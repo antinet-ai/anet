@@ -100,13 +100,21 @@ pub fn get_model(
         ),
         ComputeDevice::Gpu => {
             let offload = memory::plan_gpu_offload(real_model_path)?;
+            // After offloading, llama.cpp keeps the CPU-side tensors mapped,
+            // and a mapped fragment keeps the whole sealed copy resident.
+            // Without mmap the weights are read into their own buffers and
+            // the file is closed, so the copy is freed when the bundle drops.
+            // Loading then briefly holds the copy plus the CPU-side tensors,
+            // which llama.cpp puts in page-locked host buffers.
+            let use_mmap = !bundle.is_sealed_in_memory();
             (
                 Placement::Gpu {
                     device_index: offload.device_index,
                 },
                 LlamaModelParams::default()
                     .with_devices(&[offload.device_index])?
-                    .with_n_gpu_layers(offload.gpu_layers),
+                    .with_n_gpu_layers(offload.gpu_layers)
+                    .with_use_mmap(use_mmap),
             )
         }
     };
