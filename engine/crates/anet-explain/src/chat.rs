@@ -11,7 +11,7 @@
 //! use std::sync::Arc;
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let model = Arc::new(llm::get_model("model.gguf", true)?);
+//! let model = Arc::new(llm::get_model("model.gguf", anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN)?);
 //!
 //! let chat = ChatBuilder::new(model)
 //!     .with_system_prompt(Some("You are a helpful assistant"))
@@ -138,7 +138,7 @@ impl Default for ChatConfig {
 /// use std::sync::Arc;
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let model = Arc::new(llm::get_model("model.gguf", true)?);
+/// let model = Arc::new(llm::get_model("model.gguf", anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN)?);
 ///
 /// let chat = ChatBuilder::new(model)
 ///     .with_context_size(4096)
@@ -447,7 +447,7 @@ impl ChatHandle {
     /// # use anet_explain::chat::ChatBuilder;
     /// # use anet_explain::llm::get_model;
     /// # use std::sync::Arc;
-    /// # let model = Arc::new(get_model("model.gguf", true).unwrap());
+    /// # let model = Arc::new(get_model("model.gguf", anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN).unwrap());
     /// # let chat = ChatBuilder::new(model).build();
     /// chat.set_system_prompt(Some("You are a helpful coding assistant.".to_string()))?;
     /// # Ok::<(), anet_explain::errors::SetterError>(())
@@ -740,7 +740,7 @@ impl ChatHandleAsync {
     /// # use anet_explain::chat::ChatBuilder;
     /// # use anet_explain::llm::get_model;
     /// # use std::sync::Arc;
-    /// # let model = Arc::new(get_model("model.gguf", true).unwrap());
+    /// # let model = Arc::new(get_model("model.gguf", anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN).unwrap());
     /// # let chat = ChatBuilder::new(model).build_async();
     /// # chat.set_system_prompt(Some("You are a helpful coding assistant.".to_string())).await?;
     /// # Ok::<(), anet_explain::errors::SetterError>(())
@@ -2120,6 +2120,7 @@ mod tests {
             let chat = ChatBuilder::new(model_clone)
                 .with_context_size(4096)
                 .with_template_variable("enable_thinking".to_string(), false)
+                .with_sampler(SamplerPresets::greedy())
                 .build();
 
             chat.ask("What is the capital of Denmark?").completed()
@@ -2130,6 +2131,7 @@ mod tests {
             let chat = ChatBuilder::new(model)
                 .with_context_size(4096)
                 .with_template_variable("enable_thinking".to_string(), false)
+                .with_sampler(SamplerPresets::greedy())
                 .build();
 
             chat.ask("What is the capital of Germany?").completed()
@@ -2219,6 +2221,7 @@ mod tests {
         let chat = ChatBuilder::new(model)
             .with_context_size(2048)
             .with_template_variable("enable_thinking".to_string(), false)
+            .with_sampler(SamplerPresets::greedy())
             .build();
         let _ = chat.reset_history();
         let resp = chat

@@ -12,7 +12,7 @@ pub fn send_llamacpp_logs_to_tracing() {
 
 #[cfg(test)]
 pub mod test_utils {
-    use crate::llm::{get_model, Model};
+    use crate::llm::{get_model, ComputeDevice, Model};
     use std::sync::{Arc, Once};
 
     static INIT: Once = Once::new();
@@ -34,11 +34,15 @@ pub mod test_utils {
         std::env::var("TEST_MODEL").unwrap_or_else(|_| "model.gguf".to_string())
     }
 
-    /// Load the test model with GPU acceleration if available
+    /// Load the test model on the CPU, using every core
     pub fn load_test_model() -> Arc<Model> {
         let path = test_model_path();
+        let n_threads = std::thread::available_parallelism()
+            .ok()
+            .and_then(|cores| std::num::NonZeroU32::try_from(cores).ok())
+            .expect("Failed to read the CPU core count for tests");
         Arc::new(
-            get_model(&path, true)
+            get_model(&path, ComputeDevice::Cpu, n_threads)
                 .unwrap_or_else(|e| panic!("Failed to load test model from {}: {:?}", path, e)),
         )
     }

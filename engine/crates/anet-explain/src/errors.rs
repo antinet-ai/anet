@@ -10,6 +10,28 @@ pub enum MemoryError {
         available_gb: f64,
         suggestion: String,
     },
+
+    #[error("Model does not fit in GPU memory. Required: ~{required_gb:.1} GB, available: ~{available_gb:.1} GB")]
+    InsufficientGpuMemory { required_gb: f64, available_gb: f64 },
+
+    #[error("GPU was requested, but no GPU device is available")]
+    NoGpuDevice,
+
+    #[error("GPU device {0} chosen at load time is no longer available")]
+    GpuDeviceMissing(usize),
+
+    #[error("No CPU device is available")]
+    NoCpuDevice,
+
+    #[error("Could not read model file {path}: {source}")]
+    ModelFileUnreadable {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("Invalid model architecture: {0}")]
+    InvalidArchitecture(String),
 }
 
 // Model errors
@@ -22,6 +44,14 @@ pub enum LoadModelError {
     InvalidModel(String),
     #[error("Channel for receiving model was closed unexpectedly")]
     ModelChannelError,
+    #[error("Could not read the number of CPU cores: {0}")]
+    CoreCountUnavailable(#[source] std::io::Error),
+    #[error("Requested {requested} threads, but this machine has only {available} CPU cores")]
+    ThreadBudgetExceedsCores { requested: u32, available: usize },
+    #[error("Could not select the compute device: {0}")]
+    DeviceSelection(#[from] llama_cpp_2::LlamaCppError),
+    #[error("Memory check failed: {0}")]
+    Memory(#[from] MemoryError),
 }
 
 // Worker errors
@@ -30,8 +60,11 @@ pub enum LoadModelError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum InitWorkerError {
-    #[error("Could not determine number of threads available: {0}")]
-    ThreadCount(#[from] std::io::Error),
+    #[error("Context size must be greater than 0")]
+    ContextSizeZero,
+
+    #[error("Requested context of {requested} tokens exceeds the model's training context of {trained} tokens")]
+    ContextExceedsModel { requested: u32, trained: u32 },
 
     #[error("Could not create context: {0}")]
     CreateContext(#[from] llama_cpp_2::LlamaContextLoadError),
@@ -50,48 +83,6 @@ pub enum InitWorkerError {
 
     #[error("Insufficient memory for context: {0}")]
     Memory(#[from] MemoryError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum InitContextError {
-    #[error("Could not determine number of threads available: {0}")]
-    ThreadCount(#[from] std::io::Error),
-
-    #[error("Could not create context: {0}")]
-    CreateContext(#[from] llama_cpp_2::LlamaContextLoadError),
-}
-
-impl From<InitContextError> for InitWorkerError {
-    fn from(value: InitContextError) -> Self {
-        match value {
-            InitContextError::ThreadCount(e) => InitWorkerError::ThreadCount(e),
-            InitContextError::CreateContext(e) => InitWorkerError::CreateContext(e),
-        }
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum WorkerError {
-    #[error("Could not determine number of threads available: {0}")]
-    ThreadCount(#[from] std::io::Error),
-
-    #[error("Could not create context: {0}")]
-    CreateContext(#[from] llama_cpp_2::LlamaContextLoadError),
-
-    #[error("Could not initialize worker: {0}")]
-    InitWorker(#[from] InitWorkerError),
-
-    #[error("Error reading string: {0}")]
-    Read(#[from] ReadError),
-
-    #[error("Error getting embeddings: {0}")]
-    Embeddings(#[from] llama_cpp_2::EmbeddingsError),
-
-    #[error("Could not send newly generated token out to the game engine.")]
-    Send, // this is actually a SendError<LLMOutput>, but that becomes recursive and weird
-
-    #[error("Global Inference Lock was poisoned.")]
-    GILPoison, // this is actually a std::sync::PoisonError<std::sync::MutexGuard<'static, ()>>, but that doesn't implement Send, so we do this
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -11,6 +11,7 @@ use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::AddBos;
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::token::LlamaToken;
+use std::num::NonZeroU32;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -26,9 +27,23 @@ lazy_static! {
 static LLAMA_BACKEND: LazyLock<LlamaBackend> =
     LazyLock::new(|| LlamaBackend::init().expect("Failed to initialize llama backend"));
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComputeDevice {
+    Cpu,
+    Gpu,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placement {
+    Cpu,
+    Gpu { device_index: usize },
+}
+
 #[derive(Debug)]
 pub struct Model {
     pub(crate) language_model: LlamaModel,
+    pub(crate) placement: Placement,
+    pub(crate) n_threads: i32,
 }
 
 impl Model {
@@ -37,43 +52,20 @@ impl Model {
     }
 }
 
-pub fn has_gpu_backend() -> bool {
-    #[cfg(any(
-        all(target_os = "ios", target_arch = "aarch64", target_abi = "sim"),
-        all(target_os = "ios", target_arch = "x86_64")
-    ))]
-    {
-        // GPU-acceleration not working on ios simulators seems to be a known issue in llama.cpp:
-        // https://github.com/ggml-org/llama.cpp/blob/017eceed61e885b79f6cf3542e0879be68c6e922/examples/llama.swiftui/llama.cpp.swift/LibLlama.swift#L66
-        warn!("Running on iOS simulator. Disabling GPU support.");
-        return false;
-    }
+fn validated_thread_count(n_threads: NonZeroU32) -> Result<i32, LoadModelError> {
+    let available = std::thread::available_parallelism()
+        .map_err(LoadModelError::CoreCountUnavailable)?
+        .get();
+    let requested = n_threads.get();
+    let exceeds_cores = LoadModelError::ThreadBudgetExceedsCores {
+        requested,
+        available,
+    };
 
-    for backend_device in llama_cpp_2::list_llama_ggml_backend_devices() {
-        // TODO: account for memory available on backend device - .memory_total and .memory free
-        //       we might use these with GGUF model metadata, to decide on a number of layers to offload
-        match backend_device.device_type {
-            llama_cpp_2::LlamaBackendDeviceType::Unknown => {
-                continue;
-            }
-            llama_cpp_2::LlamaBackendDeviceType::Cpu => {
-                continue;
-            }
-            llama_cpp_2::LlamaBackendDeviceType::Accelerator => {
-                // Accelerator devices (e.g. NPUs) are auto-initialized by llama.cpp during
-                // context creation regardless of n_gpu_layers — no explicit handling needed.
-                continue;
-            }
-            llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu => {
-                return true;
-            }
-            llama_cpp_2::LlamaBackendDeviceType::Gpu => {
-                return true;
-            }
-        }
+    if usize::try_from(requested).map_or(true, |requested| requested > available) {
+        return Err(exceeds_cores);
     }
-
-    false
+    i32::try_from(requested).map_err(|_| exceeds_cores)
 }
 
 fn existing_file_path(path: &str) -> Result<std::path::PathBuf, LoadModelError> {
@@ -87,20 +79,35 @@ fn existing_file_path(path: &str) -> Result<std::path::PathBuf, LoadModelError> 
 }
 
 #[tracing::instrument(level = "info")]
-pub fn get_model(model_path: &str, use_gpu_if_available: bool) -> Result<Model, LoadModelError> {
+pub fn get_model(
+    model_path: &str,
+    device: ComputeDevice,
+    n_threads: NonZeroU32,
+) -> Result<Model, LoadModelError> {
     let real_model_path = existing_file_path(model_path)?;
+    let n_threads = validated_thread_count(n_threads)?;
 
-    // TODO: `LlamaModelParams` uses all devices by default. Set it to an empty list once an upstream device API is available.
-    let use_gpu = use_gpu_if_available && has_gpu_backend();
-    let loading_plan = memory::plan_model_loading(&real_model_path, use_gpu);
-    let gpu_layers = loading_plan.gpu_layers;
-    for warning in &loading_plan.warnings {
-        warn!("{}", warning);
-    }
+    let (placement, model_params) = match device {
+        ComputeDevice::Cpu => (
+            Placement::Cpu,
+            LlamaModelParams::default()
+                .with_devices(&[])?
+                .with_n_gpu_layers(0),
+        ),
+        ComputeDevice::Gpu => {
+            let offload = memory::plan_gpu_offload(&real_model_path)?;
+            (
+                Placement::Gpu {
+                    device_index: offload.device_index,
+                },
+                LlamaModelParams::default()
+                    .with_devices(&[offload.device_index])?
+                    .with_n_gpu_layers(offload.gpu_layers),
+            )
+        }
+    };
 
-    info!(use_gpu = use_gpu, gpu_layers = gpu_layers, "Loading model");
-
-    let model_params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
+    info!(?placement, n_threads, "Loading model");
 
     let model_params = pin!(model_params);
     let load_span = info_span!("model_load", path = %real_model_path.display());
@@ -121,7 +128,11 @@ pub fn get_model(model_path: &str, use_gpu_if_available: bool) -> Result<Model, 
 
     info!("Model loaded successfully");
 
-    Ok(Model { language_model })
+    Ok(Model {
+        language_model,
+        placement,
+        n_threads,
+    })
 }
 
 /// Asynchronously loads a GGUF model from disk.
@@ -133,7 +144,8 @@ pub fn get_model(model_path: &str, use_gpu_if_available: bool) -> Result<Model, 
 /// # Arguments
 ///
 /// * `model_path` - Path to the GGUF model file
-/// * `use_gpu_if_available` - Whether to attempt GPU acceleration if a discrete GPU is available
+/// * `device` - The device that runs the model
+/// * `n_threads` - CPU threads the model may use, at most the machine's core count
 ///
 /// # Returns
 ///
@@ -148,12 +160,11 @@ pub fn get_model(model_path: &str, use_gpu_if_available: bool) -> Result<Model, 
 #[tracing::instrument(level = "info")]
 pub async fn get_model_async(
     model_path: String,
-    use_gpu_if_available: bool,
+    device: ComputeDevice,
+    n_threads: NonZeroU32,
 ) -> Result<Model, LoadModelError> {
     let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(4096);
-    std::thread::spawn(move || {
-        output_tx.blocking_send(get_model(&model_path, use_gpu_if_available))
-    });
+    std::thread::spawn(move || output_tx.blocking_send(get_model(&model_path, device, n_threads)));
 
     match output_rx.recv().await {
         Some(model) => model,
@@ -209,11 +220,21 @@ impl<'a, T> Worker<'a, T> {
     ) -> Result<Worker<'a, T>, InitWorkerError> {
         info!("Initializing worker");
 
-        // Set up context parameters using available parallelism
+        let n_ctx_train = model.language_model.n_ctx_train();
+        if n_ctx == 0 {
+            return Err(InitWorkerError::ContextSizeZero);
+        }
+        if n_ctx > n_ctx_train {
+            return Err(InitWorkerError::ContextExceedsModel {
+                requested: n_ctx,
+                trained: n_ctx_train,
+            });
+        }
+
         let ctx = {
-            let n_threads = std::thread::available_parallelism()?.get() as i32;
             let ctx_plan = memory::plan_context(
-                std::cmp::min(n_ctx, model.language_model.n_ctx_train()),
+                n_ctx,
+                model.placement,
                 memory::ModelArchitecture {
                     n_layers: model.language_model.n_layer(),
                     n_embd: model.language_model.n_embd() as u32,
@@ -228,8 +249,9 @@ impl<'a, T> Worker<'a, T> {
                 .with_n_ctx(std::num::NonZero::new(n_ctx))
                 .with_n_batch(n_ctx) // n_batch sets the max size of a batch (i.e. max prompt size)
                 .with_n_ubatch(n_ubatch)
-                .with_n_threads(n_threads)
-                .with_n_threads_batch(n_threads)
+                .with_n_threads(model.n_threads)
+                .with_n_threads_batch(model.n_threads)
+                .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
                 .with_embeddings(false)
                 .with_pooling_type(LlamaPoolingType::None);
 
