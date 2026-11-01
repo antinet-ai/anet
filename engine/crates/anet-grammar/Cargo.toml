@@ -11,5 +11,4 @@ jsonschema = "0.41.0"
 
 [dev-dependencies]
 insta = "1.46.1"
-# Circular on purpose: the tests exercise the macro, which depends on this crate.
 anet-grammar-macro = { path = "../anet-grammar-macro" }

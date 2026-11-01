@@ -244,7 +244,6 @@ pub fn find_chunks_prefix_difference(old: &TokenizerChunks, new: &TokenizerChunk
         }
     }
 
-    // one chunk's tokens are a prefix of the other's, so re-read from the chunk start
     new_start
 }
 
