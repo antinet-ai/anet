@@ -1,7 +1,7 @@
-use crate::bundle::VerifiedBundle;
+use crate::bundle::{VerifiedBundle, VerifiedEntryFile};
 use crate::digest::{Sha256Digest, copy_and_hash, hash_reader};
 use crate::envelope::{MAX_ENVELOPE_BYTES, verify_envelope};
-use crate::errors::{StoreError, VerifyError};
+use crate::errors::{ManifestError, StoreError, VerifyError};
 use crate::keys::{SignerKeyIds, TrustAnchor, TrustAnchors};
 use crate::manifest::{BundleKind, FileEntry, MANIFEST_PAYLOAD_TYPE, Manifest, ModelRole};
 use crate::{ENVELOPE_FILE_NAME, SECURITY_LOG_TARGET};
@@ -240,17 +240,24 @@ impl ModelStore {
             });
         }
         ensure_only_listed_files(&directory, &checked.manifest)?;
+        let entry = checked
+            .manifest
+            .file(&checked.manifest.entry)
+            .ok_or_else(|| ManifestError::EntryNotListed(checked.manifest.entry.clone()))?;
         for file in &checked.manifest.files {
-            verify_stored_file(&directory.join(&file.name), file)?;
+            if file.name != entry.name {
+                verify_stored_file(&directory.join(&file.name), file)?;
+            }
         }
         if let Some(base) = checked.manifest.base_bundle {
             self.check_base_bundle(base, checked.manifest.role)?;
         }
+        let entry_file = verify_entry_file(&directory.join(&entry.name), entry)?;
         Ok(VerifiedBundle::new(
             digest,
             checked.manifest,
             checked.signer.name().to_string(),
-            directory,
+            entry_file,
         ))
     }
 
@@ -490,6 +497,61 @@ fn verify_stored_file(path: &Path, expected: &FileEntry) -> Result<(), StoreErro
     let (digest, bytes_read) =
         hash_reader(&mut file, expected.size + 1).map_err(io_error("read", path))?;
     check_file_contents(expected, digest, bytes_read)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn verify_entry_file(path: &Path, expected: &FileEntry) -> Result<VerifiedEntryFile, StoreError> {
+    use rustix::fs::{SealFlags, fcntl_add_seals};
+    use std::io::{Seek, SeekFrom};
+
+    regular_file_metadata(path)?;
+    let stored_file = fs::File::open(path).map_err(io_error("open", path))?;
+    let mut sealed_copy = fs::File::from(
+        create_sealable_memory_file().map_err(io_error("create an in-memory copy of", path))?,
+    );
+    std::io::copy(&mut stored_file.take(expected.size + 1), &mut sealed_copy)
+        .map_err(io_error("copy", path))?;
+    let seals = SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL;
+    fcntl_add_seals(&sealed_copy, seals)
+        .map_err(std::io::Error::from)
+        .map_err(io_error("seal the in-memory copy of", path))?;
+
+    sealed_copy
+        .seek(SeekFrom::Start(0))
+        .map_err(io_error("read the in-memory copy of", path))?;
+    let (digest, byte_count) = hash_reader(&mut sealed_copy, expected.size + 1)
+        .map_err(io_error("read the in-memory copy of", path))?;
+    check_file_contents(expected, digest, byte_count)?;
+
+    let entry_file = VerifiedEntryFile::sealed_copy(sealed_copy);
+    // The loader can only open the copy through /proc, so a missing /proc
+    // is reported here instead of later as an unreadable model.
+    fs::metadata(entry_file.path()).map_err(io_error(
+        "reach the in-memory copy through",
+        entry_file.path(),
+    ))?;
+    Ok(entry_file)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn create_sealable_memory_file() -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    const NAME: &str = "anet-bundle-entry";
+    let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+    // Kernels before 6.3 refuse MFD_NOEXEC_SEAL with EINVAL, and kernels
+    // with vm.memfd_noexec=2 refuse any memory file created without it, so
+    // it is asked for first and dropped only when the kernel does not know it.
+    match memfd_create(NAME, flags | MemfdFlags::NOEXEC_SEAL) {
+        Err(errno) if errno == rustix::io::Errno::INVAL => memfd_create(NAME, flags),
+        result => result,
+    }
+    .map_err(std::io::Error::from)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn verify_entry_file(path: &Path, expected: &FileEntry) -> Result<VerifiedEntryFile, StoreError> {
+    verify_stored_file(path, expected)?;
+    Ok(VerifiedEntryFile::stored_file(path.to_path_buf()))
 }
 
 fn check_file_contents(

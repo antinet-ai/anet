@@ -176,6 +176,77 @@ fn stored_file_changed_after_import_is_refused_on_open() {
 }
 
 #[test]
+fn stored_file_grown_after_import_is_refused_on_open() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base("base-one", 1);
+    store.import(&source).unwrap();
+
+    overwrite_read_only(
+        &stored_file(&site, digest, "model.gguf"),
+        b"base-one plus more",
+    );
+
+    let result = store.verified_bundle(digest);
+    assert!(matches!(result, Err(StoreError::FileSizeMismatch { .. })));
+}
+
+#[test]
+fn every_stored_file_is_checked_not_only_the_entry() {
+    let site = Site::new();
+    let store = site.store();
+    let source = site.sources.join("base-with-tokenizer");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("model.gguf"), b"weights").unwrap();
+    fs::write(source.join("tokenizer.json"), b"{}").unwrap();
+    let digest = sign_bundle_directory(&source, &base_spec(1), &site.vendor).unwrap();
+    store.import(&source).unwrap();
+
+    let bundle = store.verified_bundle(digest).unwrap();
+    assert_eq!(fs::read(bundle.entry_path()).unwrap(), b"weights");
+    drop(bundle);
+
+    overwrite_read_only(&stored_file(&site, digest, "tokenizer.json"), b"[]");
+    let result = store.verified_bundle(digest);
+    assert!(matches!(
+        result,
+        Err(StoreError::FileDigestMismatch { name }) if name == "tokenizer.json"
+    ));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn stored_file_changed_after_verification_does_not_change_what_loads() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base("base-one", 1);
+    store.import(&source).unwrap();
+    let bundle = store.verified_bundle(digest).unwrap();
+
+    overwrite_read_only(&stored_file(&site, digest, "model.gguf"), b"base-ONE");
+
+    assert_eq!(fs::read(bundle.entry_path()).unwrap(), b"base-one");
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn verified_entry_cannot_be_written() {
+    use std::io::Write;
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base("base-one", 1);
+    store.import(&source).unwrap();
+    let bundle = store.verified_bundle(digest).unwrap();
+
+    let write_result = fs::OpenOptions::new()
+        .write(true)
+        .open(bundle.entry_path())
+        .and_then(|mut entry| entry.write_all(b"base-ONE"));
+    assert!(write_result.is_err());
+    assert_eq!(fs::read(bundle.entry_path()).unwrap(), b"base-one");
+}
+
+#[test]
 fn extra_file_in_source_is_refused() {
     let site = Site::new();
     let store = site.store();

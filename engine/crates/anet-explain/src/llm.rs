@@ -99,7 +99,7 @@ pub fn get_model(
                 .with_n_gpu_layers(0),
         ),
         ComputeDevice::Gpu => {
-            let offload = memory::plan_gpu_offload(&real_model_path)?;
+            let offload = memory::plan_gpu_offload(real_model_path)?;
             (
                 Placement::Gpu {
                     device_index: offload.device_index,
@@ -117,22 +117,16 @@ pub fn get_model(
     let load_span = info_span!("model_load", path = %real_model_path.display());
     let _guard = load_span.enter();
 
-    // llama.cpp reopens the file by path after the store re-hashed it, and
-    // its FILE* entry point reads the same inode, so no API closes that gap.
-    // The store directory being private to the engine's account is what
-    // keeps the verified bytes and the loaded bytes the same.
-    let language_model =
-        LlamaModel::load_from_file(&LLAMA_BACKEND, &real_model_path, &model_params).map_err(
-            |e| {
-                let error_msg = format!(
-                    "Bad model path: {} - Llama.cpp error: {}",
-                    real_model_path.display(),
-                    e
-                );
-                error!(error = %error_msg, "Failed to load model");
-                LoadModelError::InvalidModel(error_msg)
-            },
-        )?;
+    let language_model = LlamaModel::load_from_file(&LLAMA_BACKEND, real_model_path, &model_params)
+        .map_err(|e| {
+            let error_msg = format!(
+                "Bad model path: {} - Llama.cpp error: {}",
+                real_model_path.display(),
+                e
+            );
+            error!(error = %error_msg, "Failed to load model");
+            LoadModelError::InvalidModel(error_msg)
+        })?;
 
     info!(
         target: SECURITY_LOG_TARGET,
