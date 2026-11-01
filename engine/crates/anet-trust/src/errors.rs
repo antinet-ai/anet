@@ -1,0 +1,191 @@
+use crate::digest::Sha256Digest;
+use crate::manifest::{BundleKind, ModelRole};
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DigestError {
+    #[error("Expected a SHA-256 digest as 64 lowercase hex characters, got {0:?}")]
+    InvalidHex(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
+    #[error("Manifest is not valid JSON in the expected shape: {0}")]
+    Malformed(#[source] serde_json::Error),
+    #[error("Manifest format version {0} is not supported")]
+    UnsupportedFormatVersion(u32),
+    #[error("Manifest version must be at least 1")]
+    VersionZero,
+    #[error("Adapter manifest does not name the base bundle it was trained on")]
+    AdapterWithoutBase,
+    #[error("Base manifest must not name a base bundle")]
+    BaseWithBaseBundle,
+    #[error("Manifest lists no files")]
+    NoFiles,
+    #[error("Bundle file name {0:?} is not allowed")]
+    InvalidFileName(String),
+    #[error("Bundle file {0:?} is listed twice")]
+    DuplicateFileName(String),
+    #[error("Entry file {0:?} is not listed in the manifest")]
+    EntryNotListed(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum KeyError {
+    #[error("{algorithm} public key must be {expected} bytes, got {found}")]
+    WrongPublicKeyLength {
+        algorithm: &'static str,
+        expected: usize,
+        found: usize,
+    },
+    #[error("{algorithm} public key is not a valid key")]
+    InvalidPublicKey { algorithm: &'static str },
+    #[error("Key file is not valid JSON in the expected shape: {0}")]
+    MalformedKeyFile(#[source] serde_json::Error),
+    #[error("Key file format version {0} is not supported")]
+    UnsupportedKeyFileVersion(u32),
+    #[error("Key file field {field} is not valid standard base64")]
+    InvalidBase64 { field: &'static str },
+    #[error("Signer name must not be empty")]
+    EmptySignerName,
+    #[error("Signer {0} is not allowed to sign any bundle kind")]
+    SignerMaySignNothing(String),
+    #[error("At least one trusted signer is required")]
+    NoTrustAnchors,
+    #[error("Signer name {0} is used twice")]
+    DuplicateSignerName(String),
+    #[error("Public key {0} belongs to more than one signer")]
+    DuplicateSignerKey(String),
+    #[error("Could not generate a {algorithm} key pair")]
+    KeyGeneration { algorithm: &'static str },
+    #[error("{algorithm} private key is not a valid PKCS#8 key")]
+    InvalidPrivateKey { algorithm: &'static str },
+    #[error("Could not export the {algorithm} private key")]
+    KeyExport { algorithm: &'static str },
+    #[error("Could not produce a {algorithm} signature")]
+    Signing { algorithm: &'static str },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum VerifyError {
+    #[error("Envelope is {bytes} bytes, above the {limit} byte limit")]
+    EnvelopeTooLarge { bytes: u64, limit: u64 },
+    #[error("Envelope is not a valid DSSE JSON envelope: {0}")]
+    MalformedEnvelope(#[source] serde_json::Error),
+    #[error("Envelope payload type is {found:?}, expected {expected:?}")]
+    UnsupportedPayloadType {
+        found: String,
+        expected: &'static str,
+    },
+    #[error("Envelope field {field} is not valid standard base64")]
+    InvalidBase64 { field: &'static str },
+    #[error("Envelope must carry exactly two signatures (Ed25519 and ML-DSA-65), found {0}")]
+    WrongSignatureCount(usize),
+    #[error("Envelope must carry one Ed25519 and one ML-DSA-65 signature")]
+    SignatureAlgorithmsMissing,
+    #[error("No trusted signer holds both keys named in the envelope")]
+    UnknownSigner,
+    #[error("Ed25519 signature from signer {signer} does not verify")]
+    BadEd25519Signature { signer: String },
+    #[error("ML-DSA-65 signature from signer {signer} does not verify")]
+    BadMlDsaSignature { signer: String },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SignError {
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    #[error("Could not serialize the envelope: {0}")]
+    Serialize(#[source] serde_json::Error),
+    #[error("Could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{0} is not a regular file; bundle directories hold only regular files")]
+    NotARegularFile(PathBuf),
+    #[error("{0} already holds a signed envelope; refusing to overwrite it")]
+    EnvelopeExists(PathBuf),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Verify(#[from] VerifyError),
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+    #[error("Could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("Model store {0} does not exist or is not a directory")]
+    StoreRootMissing(PathBuf),
+    #[error(
+        "{path} is writable by group or others (mode {mode:o}); the model store must be private to the engine's account"
+    )]
+    InsecurePermissions { path: PathBuf, mode: u32 },
+    #[error("Signer {signer} is not allowed to sign {kind:?} bundles")]
+    SignerNotAllowed { signer: String, kind: BundleKind },
+    #[error("Bundle {0} is already in the store")]
+    AlreadyImported(Sha256Digest),
+    #[error(
+        "{role:?} {kind:?} version {version} is not newer than version {highest} already imported"
+    )]
+    VersionNotNewer {
+        role: ModelRole,
+        kind: BundleKind,
+        version: u64,
+        highest: u64,
+    },
+    #[error("{role:?} {kind:?} version {version} was already imported with different contents")]
+    VersionReusedWithDifferentContents {
+        role: ModelRole,
+        kind: BundleKind,
+        version: u64,
+    },
+    #[error("Base bundle {0} is not in the store")]
+    BaseBundleMissing(Sha256Digest),
+    #[error(
+        "Bundle {base} is a {found_role:?} {found_kind:?} bundle, not a {expected_role:?} base"
+    )]
+    BaseBundleMismatch {
+        base: Sha256Digest,
+        expected_role: ModelRole,
+        found_role: ModelRole,
+        found_kind: BundleKind,
+    },
+    #[error("{0} is not a regular file")]
+    NotARegularFile(PathBuf),
+    #[error("Bundle file {name} should be {expected} bytes, found {found}")]
+    FileSizeMismatch {
+        name: String,
+        expected: u64,
+        found: u64,
+    },
+    #[error("Bundle file {name} does not match the SHA-256 digest in its signed manifest")]
+    FileDigestMismatch { name: String },
+    #[error("Bundle directory {0} holds a file the signed manifest does not list")]
+    UnlistedFile(PathBuf),
+    #[error("Bundle {0} is not in the store")]
+    BundleNotFound(Sha256Digest),
+    #[error("Envelope stored under bundle {expected} actually signs bundle {found}")]
+    BundleDigestMismatch {
+        expected: Sha256Digest,
+        found: Sha256Digest,
+    },
+    #[error("Model store state file is not valid: {0}")]
+    MalformedState(#[source] serde_json::Error),
+    #[error("Model store state format version {0} is not supported")]
+    UnsupportedStateVersion(u32),
+    #[error(
+        "Model store holds bundles but its state file {0} is missing, so the rollback check cannot run"
+    )]
+    StateFileMissing(PathBuf),
+}

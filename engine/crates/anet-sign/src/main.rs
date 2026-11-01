@@ -1,0 +1,288 @@
+use anet_trust::errors::{DigestError, KeyError, SignError};
+use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::{BundleKind, ModelRole, Sha256Digest, SignerKeyPair};
+use serde::de::DeserializeOwned;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "usage:
+  anet-sign keygen <new key directory>
+  anet-sign bundle <bundle directory> --key <signing-key.json> --role <explanation|alarm-decision|sensor-pattern>
+                   --kind <base|adapter> --version <number> --entry <file name> [--base <bundle digest>]";
+
+const SIGNING_KEY_FILE: &str = "signing-key.json";
+const PUBLIC_KEY_FILE: &str = "public-key.json";
+
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    #[error("{0}\n\n{USAGE}")]
+    Usage(String),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error(transparent)]
+    Sign(#[from] SignError),
+    #[error(transparent)]
+    Digest(#[from] DigestError),
+    #[error("Could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match run(&arguments) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("anet-sign: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(arguments: &[String]) -> Result<(), CliError> {
+    match arguments {
+        [command, key_directory] if command == "keygen" => generate_key(Path::new(key_directory)),
+        [command, bundle_directory, options @ ..] if command == "bundle" => {
+            sign_bundle(Path::new(bundle_directory), options)
+        }
+        _ => Err(CliError::Usage(
+            "unknown command or wrong arguments".to_string(),
+        )),
+    }
+}
+
+/// Writes a new signer into a directory that must not exist yet, so an
+/// existing key can never be overwritten by mistake.
+fn generate_key(key_directory: &Path) -> Result<(), CliError> {
+    let key_pair = SignerKeyPair::generate()?;
+    let secret_json = key_pair.to_secret_json()?;
+    let public_json = key_pair.public_keys()?.to_json()?;
+
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(key_directory)
+        .map_err(|source| CliError::Io {
+            action: "create",
+            path: key_directory.to_path_buf(),
+            source,
+        })?;
+
+    write_new_file(&key_directory.join(SIGNING_KEY_FILE), &secret_json, 0o600)?;
+    write_new_file(&key_directory.join(PUBLIC_KEY_FILE), &public_json, 0o644)?;
+    println!("{}", key_directory.join(PUBLIC_KEY_FILE).display());
+    Ok(())
+}
+
+fn sign_bundle(bundle_directory: &Path, options: &[String]) -> Result<(), CliError> {
+    let options = BundleOptions::parse(options)?;
+    let secret_json = fs::read(&options.key_path).map_err(|source| CliError::Io {
+        action: "read",
+        path: options.key_path.clone(),
+        source,
+    })?;
+    let signer = SignerKeyPair::from_secret_json(&secret_json)?;
+    let digest = sign_bundle_directory(bundle_directory, &options.spec, &signer)?;
+    println!("{digest}");
+    Ok(())
+}
+
+struct BundleOptions {
+    key_path: PathBuf,
+    spec: BundleSpec,
+}
+
+impl BundleOptions {
+    fn parse(options: &[String]) -> Result<Self, CliError> {
+        let mut key_path = None;
+        let mut role = None;
+        let mut kind = None;
+        let mut version = None;
+        let mut entry = None;
+        let mut base_bundle = None;
+
+        let mut remaining = options.iter();
+        while let Some(flag) = remaining.next() {
+            let value = remaining
+                .next()
+                .ok_or_else(|| CliError::Usage(format!("{flag} needs a value")))?;
+            let duplicate = || CliError::Usage(format!("{flag} is given twice"));
+            match flag.as_str() {
+                "--key" => set_once(&mut key_path, PathBuf::from(value), duplicate)?,
+                "--role" => set_once(
+                    &mut role,
+                    parse_kebab_case::<ModelRole>(flag, value)?,
+                    duplicate,
+                )?,
+                "--kind" => set_once(
+                    &mut kind,
+                    parse_kebab_case::<BundleKind>(flag, value)?,
+                    duplicate,
+                )?,
+                "--version" => {
+                    let parsed = value.parse::<u64>().map_err(|_| {
+                        CliError::Usage(format!("--version {value:?} is not a whole number"))
+                    })?;
+                    set_once(&mut version, parsed, duplicate)?;
+                }
+                "--entry" => set_once(&mut entry, value.clone(), duplicate)?,
+                "--base" => set_once(&mut base_bundle, value.parse::<Sha256Digest>()?, duplicate)?,
+                unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
+            }
+        }
+
+        let missing = |flag: &str| CliError::Usage(format!("{flag} is required"));
+        Ok(Self {
+            key_path: key_path.ok_or_else(|| missing("--key"))?,
+            spec: BundleSpec {
+                role: role.ok_or_else(|| missing("--role"))?,
+                kind: kind.ok_or_else(|| missing("--kind"))?,
+                version: version.ok_or_else(|| missing("--version"))?,
+                base_bundle,
+                entry: entry.ok_or_else(|| missing("--entry"))?,
+            },
+        })
+    }
+}
+
+fn set_once<T>(
+    slot: &mut Option<T>,
+    value: T,
+    duplicate: impl FnOnce() -> CliError,
+) -> Result<(), CliError> {
+    if slot.is_some() {
+        return Err(duplicate());
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// Parses a role or kind with the same kebab-case names the manifest uses,
+/// so the command line and the signed manifest cannot drift apart.
+fn parse_kebab_case<T: DeserializeOwned>(flag: &str, value: &str) -> Result<T, CliError> {
+    serde_json::from_value(serde_json::Value::String(value.to_string()))
+        .map_err(|_| CliError::Usage(format!("{flag} {value:?} is not a known value")))
+}
+
+fn write_new_file(path: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), CliError> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    set_unix_mode(&mut options, unix_mode);
+    let io_error = |action: &'static str| {
+        let path = path.to_path_buf();
+        move |source| CliError::Io {
+            action,
+            path,
+            source,
+        }
+    };
+    let mut file = options.open(path).map_err(io_error("create"))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(io_error("write"))
+}
+
+#[cfg(unix)]
+fn set_unix_mode(options: &mut fs::OpenOptions, unix_mode: u32) {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(unix_mode);
+}
+
+// On Windows the new files inherit the ACL of the key directory, which the
+// release machine's account owns.
+#[cfg(not(unix))]
+fn set_unix_mode(_options: &mut fs::OpenOptions, _unix_mode: u32) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(arguments: &[&str]) -> Vec<String> {
+        arguments
+            .iter()
+            .map(|argument| argument.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn keygen_then_bundle_produces_a_signed_bundle() {
+        let workspace = tempfile::tempdir().unwrap();
+        let key_directory = workspace.path().join("keys");
+        let bundle_directory = workspace.path().join("bundle");
+        fs::create_dir(&bundle_directory).unwrap();
+        fs::write(bundle_directory.join("model.gguf"), b"weights").unwrap();
+
+        run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
+        run(&strings(&[
+            "bundle",
+            bundle_directory.to_str().unwrap(),
+            "--key",
+            key_directory.join(SIGNING_KEY_FILE).to_str().unwrap(),
+            "--role",
+            "explanation",
+            "--kind",
+            "base",
+            "--version",
+            "1",
+            "--entry",
+            "model.gguf",
+        ]))
+        .unwrap();
+
+        assert!(
+            bundle_directory
+                .join(anet_trust::ENVELOPE_FILE_NAME)
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn keygen_refuses_an_existing_directory() {
+        let workspace = tempfile::tempdir().unwrap();
+        let result = run(&strings(&["keygen", workspace.path().to_str().unwrap()]));
+        assert!(matches!(
+            result,
+            Err(CliError::Io {
+                action: "create",
+                ..
+            })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signing_key_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = tempfile::tempdir().unwrap();
+        let key_directory = workspace.path().join("keys");
+        run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
+
+        let mode = fs::metadata(key_directory.join(SIGNING_KEY_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn missing_and_unknown_options_are_reported() {
+        let missing = BundleOptions::parse(&strings(&["--role", "explanation"]));
+        assert!(matches!(missing, Err(CliError::Usage(message)) if message.contains("--key")));
+
+        let unknown_role = BundleOptions::parse(&strings(&["--role", "safety"]));
+        assert!(matches!(unknown_role, Err(CliError::Usage(_))));
+
+        let repeated = BundleOptions::parse(&strings(&["--version", "1", "--version", "2"]));
+        assert!(matches!(repeated, Err(CliError::Usage(message)) if message.contains("twice")));
+    }
+}

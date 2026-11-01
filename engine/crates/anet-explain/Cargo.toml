@@ -7,6 +7,7 @@ publish = false
 description = "Local GGUF inference for the anet engine: chat with streaming"
 
 [dependencies]
+anet-trust = { path = "../anet-trust" }
 encoding_rs = "0.8.34"
 thiserror = "2.0.3"
 minijinja = { version = "2.11.0", features = ["builtins", "json", "loader"] }
@@ -38,6 +39,9 @@ anet-lm = { version = "=0.1.154", default-features = false, features = [
     "vulkan",
     "android-static-stdcxx",
 ] }
+
+[dev-dependencies]
+tempfile = "3.23.0"
 
 [lints]
 workspace = true

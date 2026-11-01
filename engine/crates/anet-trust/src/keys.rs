@@ -1,0 +1,365 @@
+use crate::digest::Sha256Digest;
+use crate::errors::KeyError;
+use crate::manifest::BundleKind;
+use aws_lc_rs::signature::{
+    ED25519, ED25519_PUBLIC_KEY_LEN, Ed25519KeyPair, KeyPair, ML_DSA_65, ML_DSA_65_SIGNING,
+    ParsedPublicKey, PqdsaKeyPair,
+};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt;
+
+const KEY_FILE_FORMAT_VERSION: u32 = 1;
+
+/// The two public keys of one signer. Every bundle must carry a valid
+/// signature from both, so breaking either algorithm alone is not enough to
+/// forge a bundle.
+pub struct SignerPublicKeys {
+    ed25519_bytes: Vec<u8>,
+    ml_dsa_65_bytes: Vec<u8>,
+    ed25519: ParsedPublicKey,
+    ml_dsa_65: ParsedPublicKey,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicKeyFile {
+    format_version: u32,
+    ed25519: String,
+    ml_dsa_65: String,
+}
+
+impl SignerPublicKeys {
+    pub fn from_raw(ed25519: &[u8], ml_dsa_65: &[u8]) -> Result<Self, KeyError> {
+        if ed25519.len() != ED25519_PUBLIC_KEY_LEN {
+            return Err(KeyError::WrongPublicKeyLength {
+                algorithm: "Ed25519",
+                expected: ED25519_PUBLIC_KEY_LEN,
+                found: ed25519.len(),
+            });
+        }
+        let ml_dsa_65_len = ML_DSA_65_SIGNING.public_key_len();
+        if ml_dsa_65.len() != ml_dsa_65_len {
+            return Err(KeyError::WrongPublicKeyLength {
+                algorithm: "ML-DSA-65",
+                expected: ml_dsa_65_len,
+                found: ml_dsa_65.len(),
+            });
+        }
+        let parsed_ed25519 =
+            ParsedPublicKey::new(&ED25519, ed25519).map_err(|_| KeyError::InvalidPublicKey {
+                algorithm: "Ed25519",
+            })?;
+        let parsed_ml_dsa_65 = ParsedPublicKey::new(&ML_DSA_65, ml_dsa_65).map_err(|_| {
+            KeyError::InvalidPublicKey {
+                algorithm: "ML-DSA-65",
+            }
+        })?;
+        Ok(Self {
+            ed25519_bytes: ed25519.to_vec(),
+            ml_dsa_65_bytes: ml_dsa_65.to_vec(),
+            ed25519: parsed_ed25519,
+            ml_dsa_65: parsed_ml_dsa_65,
+        })
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Result<Self, KeyError> {
+        let file: PublicKeyFile =
+            serde_json::from_slice(bytes).map_err(KeyError::MalformedKeyFile)?;
+        if file.format_version != KEY_FILE_FORMAT_VERSION {
+            return Err(KeyError::UnsupportedKeyFileVersion(file.format_version));
+        }
+        let ed25519 = decode_key_field(&file.ed25519, "ed25519")?;
+        let ml_dsa_65 = decode_key_field(&file.ml_dsa_65, "ml_dsa_65")?;
+        Self::from_raw(&ed25519, &ml_dsa_65)
+    }
+
+    pub fn to_json(&self) -> Result<Vec<u8>, KeyError> {
+        let file = PublicKeyFile {
+            format_version: KEY_FILE_FORMAT_VERSION,
+            ed25519: BASE64.encode(&self.ed25519_bytes),
+            ml_dsa_65: BASE64.encode(&self.ml_dsa_65_bytes),
+        };
+        serde_json::to_vec_pretty(&file).map_err(KeyError::MalformedKeyFile)
+    }
+
+    /// DSSE key id of the Ed25519 key. Key ids only narrow which trusted key
+    /// to try; they are never treated as proof of who signed.
+    pub fn ed25519_key_id(&self) -> String {
+        format!("ed25519:{}", Sha256Digest::of_bytes(&self.ed25519_bytes))
+    }
+
+    pub fn ml_dsa_65_key_id(&self) -> String {
+        format!(
+            "ml-dsa-65:{}",
+            Sha256Digest::of_bytes(&self.ml_dsa_65_bytes)
+        )
+    }
+
+    pub(crate) fn verify_ed25519(&self, message: &[u8], signature: &[u8]) -> bool {
+        self.ed25519.verify_sig(message, signature).is_ok()
+    }
+
+    pub(crate) fn verify_ml_dsa_65(&self, message: &[u8], signature: &[u8]) -> bool {
+        self.ml_dsa_65.verify_sig(message, signature).is_ok()
+    }
+}
+
+impl fmt::Debug for SignerPublicKeys {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SignerPublicKeys")
+            .field("ed25519", &self.ed25519_key_id())
+            .field("ml_dsa_65", &self.ml_dsa_65_key_id())
+            .finish()
+    }
+}
+
+fn decode_key_field(text: &str, field: &'static str) -> Result<Vec<u8>, KeyError> {
+    BASE64
+        .decode(text)
+        .map_err(|_| KeyError::InvalidBase64 { field })
+}
+
+/// A signer the engine trusts, and the bundle kinds it may sign. The
+/// embedding product builds these from keys compiled into its own signed
+/// binary, so nothing written on site can add a trusted signer.
+#[derive(Debug)]
+pub struct TrustAnchor {
+    name: String,
+    keys: SignerPublicKeys,
+    may_sign: BTreeSet<BundleKind>,
+}
+
+impl TrustAnchor {
+    pub fn new(
+        name: impl Into<String>,
+        keys: SignerPublicKeys,
+        may_sign: impl IntoIterator<Item = BundleKind>,
+    ) -> Result<Self, KeyError> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(KeyError::EmptySignerName);
+        }
+        let may_sign: BTreeSet<BundleKind> = may_sign.into_iter().collect();
+        if may_sign.is_empty() {
+            return Err(KeyError::SignerMaySignNothing(name));
+        }
+        Ok(Self {
+            name,
+            keys,
+            may_sign,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn keys(&self) -> &SignerPublicKeys {
+        &self.keys
+    }
+
+    pub fn may_sign(&self, kind: BundleKind) -> bool {
+        self.may_sign.contains(&kind)
+    }
+}
+
+#[derive(Debug)]
+pub struct TrustAnchors {
+    anchors: Vec<TrustAnchor>,
+}
+
+impl TrustAnchors {
+    pub fn new(anchors: Vec<TrustAnchor>) -> Result<Self, KeyError> {
+        if anchors.is_empty() {
+            return Err(KeyError::NoTrustAnchors);
+        }
+        let mut names = BTreeSet::new();
+        let mut key_ids = BTreeSet::new();
+        for anchor in &anchors {
+            if !names.insert(anchor.name.as_str()) {
+                return Err(KeyError::DuplicateSignerName(anchor.name.clone()));
+            }
+            for key_id in [anchor.keys.ed25519_key_id(), anchor.keys.ml_dsa_65_key_id()] {
+                if !key_ids.insert(key_id.clone()) {
+                    return Err(KeyError::DuplicateSignerKey(key_id));
+                }
+            }
+        }
+        Ok(Self { anchors })
+    }
+
+    /// The single anchor whose Ed25519 and ML-DSA-65 key ids match the two
+    /// given ids. Key ids are unique across anchors (checked in `new`), so at
+    /// most one anchor can match.
+    pub(crate) fn find_by_key_ids(
+        &self,
+        ed25519_key_id: &str,
+        ml_dsa_65_key_id: &str,
+    ) -> Option<&TrustAnchor> {
+        self.anchors.iter().find(|anchor| {
+            anchor.keys.ed25519_key_id() == ed25519_key_id
+                && anchor.keys.ml_dsa_65_key_id() == ml_dsa_65_key_id
+        })
+    }
+}
+
+/// The private half of a signer. Only the release build machine (vendor
+/// keys) or the site training job (site keys) ever holds one.
+pub struct SignerKeyPair {
+    ed25519: Ed25519KeyPair,
+    ml_dsa_65: PqdsaKeyPair,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretKeyFile {
+    format_version: u32,
+    ed25519_pkcs8: String,
+    ml_dsa_65_pkcs8: String,
+}
+
+impl SignerKeyPair {
+    pub fn generate() -> Result<Self, KeyError> {
+        let ed25519 = Ed25519KeyPair::generate().map_err(|_| KeyError::KeyGeneration {
+            algorithm: "Ed25519",
+        })?;
+        let ml_dsa_65 =
+            PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).map_err(|_| KeyError::KeyGeneration {
+                algorithm: "ML-DSA-65",
+            })?;
+        Ok(Self { ed25519, ml_dsa_65 })
+    }
+
+    pub fn from_secret_json(bytes: &[u8]) -> Result<Self, KeyError> {
+        let file: SecretKeyFile =
+            serde_json::from_slice(bytes).map_err(KeyError::MalformedKeyFile)?;
+        if file.format_version != KEY_FILE_FORMAT_VERSION {
+            return Err(KeyError::UnsupportedKeyFileVersion(file.format_version));
+        }
+        let ed25519_pkcs8 = decode_key_field(&file.ed25519_pkcs8, "ed25519_pkcs8")?;
+        let ml_dsa_65_pkcs8 = decode_key_field(&file.ml_dsa_65_pkcs8, "ml_dsa_65_pkcs8")?;
+        let ed25519 = Ed25519KeyPair::from_pkcs8(&ed25519_pkcs8).map_err(|_| {
+            KeyError::InvalidPrivateKey {
+                algorithm: "Ed25519",
+            }
+        })?;
+        let ml_dsa_65 =
+            PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &ml_dsa_65_pkcs8).map_err(|_| {
+                KeyError::InvalidPrivateKey {
+                    algorithm: "ML-DSA-65",
+                }
+            })?;
+        Ok(Self { ed25519, ml_dsa_65 })
+    }
+
+    pub fn to_secret_json(&self) -> Result<Vec<u8>, KeyError> {
+        let ed25519_pkcs8 = self.ed25519.to_pkcs8().map_err(|_| KeyError::KeyExport {
+            algorithm: "Ed25519",
+        })?;
+        let ml_dsa_65_pkcs8 = self
+            .ml_dsa_65
+            .to_pkcs8v1()
+            .map_err(|_| KeyError::KeyExport {
+                algorithm: "ML-DSA-65",
+            })?;
+        let file = SecretKeyFile {
+            format_version: KEY_FILE_FORMAT_VERSION,
+            ed25519_pkcs8: BASE64.encode(ed25519_pkcs8.as_ref()),
+            ml_dsa_65_pkcs8: BASE64.encode(ml_dsa_65_pkcs8.as_ref()),
+        };
+        serde_json::to_vec_pretty(&file).map_err(KeyError::MalformedKeyFile)
+    }
+
+    pub fn public_keys(&self) -> Result<SignerPublicKeys, KeyError> {
+        SignerPublicKeys::from_raw(
+            self.ed25519.public_key().as_ref(),
+            self.ml_dsa_65.public_key().as_ref(),
+        )
+    }
+
+    pub(crate) fn sign_ed25519(&self, message: &[u8]) -> Vec<u8> {
+        self.ed25519.sign(message).as_ref().to_vec()
+    }
+
+    pub(crate) fn sign_ml_dsa_65(&self, message: &[u8]) -> Result<Vec<u8>, KeyError> {
+        let mut signature = vec![0u8; ML_DSA_65_SIGNING.signature_len()];
+        let signature_len =
+            self.ml_dsa_65
+                .sign(message, &mut signature)
+                .map_err(|_| KeyError::Signing {
+                    algorithm: "ML-DSA-65",
+                })?;
+        signature.truncate(signature_len);
+        Ok(signature)
+    }
+}
+
+impl fmt::Debug for SignerKeyPair {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SignerKeyPair(<secret>)")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_and_public_key_files_round_trip() {
+        let key_pair = SignerKeyPair::generate().unwrap();
+        let public_keys = key_pair.public_keys().unwrap();
+
+        let restored =
+            SignerKeyPair::from_secret_json(&key_pair.to_secret_json().unwrap()).unwrap();
+        let restored_public = restored.public_keys().unwrap();
+        assert_eq!(
+            restored_public.ed25519_key_id(),
+            public_keys.ed25519_key_id()
+        );
+        assert_eq!(
+            restored_public.ml_dsa_65_key_id(),
+            public_keys.ml_dsa_65_key_id()
+        );
+
+        let reread = SignerPublicKeys::from_json(&public_keys.to_json().unwrap()).unwrap();
+        assert_eq!(reread.ml_dsa_65_key_id(), public_keys.ml_dsa_65_key_id());
+    }
+
+    #[test]
+    fn wrong_length_public_keys_are_rejected() {
+        let result = SignerPublicKeys::from_raw(&[0u8; 31], &[0u8; 1952]);
+        assert!(matches!(result, Err(KeyError::WrongPublicKeyLength { .. })));
+    }
+
+    #[test]
+    fn duplicate_signers_are_rejected() {
+        let key_pair = SignerKeyPair::generate().unwrap();
+        let first = TrustAnchor::new(
+            "vendor",
+            key_pair.public_keys().unwrap(),
+            [BundleKind::Base],
+        )
+        .unwrap();
+        let second = TrustAnchor::new(
+            "vendor-copy",
+            key_pair.public_keys().unwrap(),
+            [BundleKind::Base],
+        )
+        .unwrap();
+        assert!(matches!(
+            TrustAnchors::new(vec![first, second]),
+            Err(KeyError::DuplicateSignerKey(_))
+        ));
+    }
+
+    #[test]
+    fn signer_must_be_allowed_some_kind() {
+        let key_pair = SignerKeyPair::generate().unwrap();
+        let result = TrustAnchor::new("vendor", key_pair.public_keys().unwrap(), []);
+        assert!(matches!(result, Err(KeyError::SignerMaySignNothing(_))));
+    }
+}
