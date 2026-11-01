@@ -1,3 +1,7 @@
+// The model store refuses to open where it cannot check file ownership and
+// access, which today means everywhere but Unix.
+#![cfg(unix)]
+
 use anet_trust::errors::{StoreError, VerifyError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
@@ -102,13 +106,8 @@ fn adapter_spec(version: u64, base: Sha256Digest) -> BundleSpec {
 }
 
 fn create_private_directory(path: &Path) {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path).unwrap();
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
 
 fn stored_file(site: &Site, digest: Sha256Digest, name: &str) -> PathBuf {
@@ -118,18 +117,9 @@ fn stored_file(site: &Site, digest: Sha256Digest, name: &str) -> PathBuf {
         .join(name)
 }
 
-#[cfg(unix)]
 fn overwrite_read_only(path: &Path, contents: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::write(path, contents).unwrap();
-}
-
-#[cfg(windows)]
-fn overwrite_read_only(path: &Path, contents: &[u8]) {
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    permissions.set_readonly(false);
-    fs::set_permissions(path, permissions).unwrap();
     fs::write(path, contents).unwrap();
 }
 
@@ -373,7 +363,6 @@ fn envelope_swapped_between_bundles_is_refused_on_open() {
     ));
 }
 
-#[cfg(unix)]
 #[test]
 fn store_reachable_by_group_or_others_is_refused() {
     use std::os::unix::fs::PermissionsExt;
@@ -388,7 +377,6 @@ fn store_reachable_by_group_or_others_is_refused() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn store_under_a_directory_others_can_write_is_refused() {
     use std::os::unix::fs::PermissionsExt;
@@ -409,7 +397,6 @@ fn store_under_a_directory_others_can_write_is_refused() {
     ModelStore::new(&nested_store, site.anchors()).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn state_and_lock_files_are_private() {
     use std::os::unix::fs::PermissionsExt;
@@ -426,7 +413,6 @@ fn state_and_lock_files_are_private() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn state_file_others_can_reach_is_refused() {
     use std::os::unix::fs::PermissionsExt;
@@ -446,7 +432,6 @@ fn state_file_others_can_reach_is_refused() {
     ));
 }
 
-#[cfg(unix)]
 #[test]
 fn symlinked_source_file_is_refused() {
     let site = Site::new();
