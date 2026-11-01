@@ -78,9 +78,6 @@ pub enum InitWorkerError {
     #[error("Got no response after initializing worker.")]
     NoResponse,
 
-    #[error("Failed parsing tokenizer.ggml.add_bos field: {0}")]
-    InvalidAddBosData(String),
-
     #[error("Insufficient memory for context: {0}")]
     Memory(#[from] MemoryError),
 }
