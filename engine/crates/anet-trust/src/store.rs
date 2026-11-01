@@ -432,8 +432,6 @@ fn read_envelope(path: &Path) -> Result<Vec<u8>, StoreError> {
     Ok(bytes)
 }
 
-/// Every file in a bundle directory must be named by the signed manifest,
-/// apart from the envelope itself.
 fn ensure_only_listed_files(directory: &Path, manifest: &Manifest) -> Result<(), StoreError> {
     let listed: BTreeSet<&str> = manifest
         .files
@@ -443,15 +441,27 @@ fn ensure_only_listed_files(directory: &Path, manifest: &Manifest) -> Result<(),
         .collect();
     for entry in fs::read_dir(directory).map_err(io_error("list", directory))? {
         let entry = entry.map_err(io_error("list", directory))?;
-        let is_listed = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| listed.contains(name));
-        if !is_listed {
-            return Err(StoreError::UnlistedFile(entry.path()));
+        let file_name = entry.file_name();
+        let name = file_name.to_str();
+        if name.is_some_and(|name| listed.contains(name)) {
+            continue;
         }
+        // Still refused, because only signed files may enter the store, but
+        // named as macOS metadata so a bundle copied with a Mac does not
+        // turn into an unexplained support call at the factory.
+        if name.is_some_and(is_macos_metadata_file) {
+            return Err(StoreError::MacosMetadataFile(entry.path()));
+        }
+        return Err(StoreError::UnlistedFile(entry.path()));
     }
     Ok(())
+}
+
+/// `.DS_Store` is written by Finder into folders it shows, and `._` files
+/// carry extended attributes when macOS copies to FAT32, exFAT or network
+/// drives.
+fn is_macos_metadata_file(name: &str) -> bool {
+    name == ".DS_Store" || name.starts_with("._")
 }
 
 fn copy_verified_file(

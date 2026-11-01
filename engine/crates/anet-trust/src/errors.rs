@@ -22,10 +22,14 @@ pub enum ManifestError {
     BaseWithBaseBundle,
     #[error("Manifest lists no files")]
     NoFiles,
-    #[error("Bundle file name {0:?} is not allowed")]
-    InvalidFileName(String),
+    #[error("Bundle file name {name:?} is not allowed: {reason}")]
+    InvalidFileName { name: String, reason: String },
     #[error("Bundle file {0:?} is listed twice")]
     DuplicateFileName(String),
+    #[error(
+        "Bundle files {first:?} and {second:?} differ only by case, so they would be the same file on macOS and Windows"
+    )]
+    FileNamesDifferOnlyByCase { first: String, second: String },
     #[error("Entry file {0:?} is not listed in the manifest")]
     EntryNotListed(String),
 }
@@ -197,6 +201,10 @@ pub enum StoreError {
     FileDigestMismatch { name: String },
     #[error("Bundle directory {0} holds a file the signed manifest does not list")]
     UnlistedFile(PathBuf),
+    #[error(
+        "{0} is a hidden metadata file that macOS adds when it copies or shows a folder; it is not part of the signed bundle, so delete it and try again"
+    )]
+    MacosMetadataFile(PathBuf),
     #[error("Bundle {0} is not in the store")]
     BundleNotFound(Sha256Digest),
     #[error("Envelope stored under bundle {expected} actually signs bundle {found}")]

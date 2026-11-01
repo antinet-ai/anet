@@ -2,7 +2,7 @@ use crate::ENVELOPE_FILE_NAME;
 use crate::digest::Sha256Digest;
 use crate::errors::ManifestError;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub const MANIFEST_FORMAT_VERSION: u32 = 1;
 
@@ -12,6 +12,13 @@ pub const MANIFEST_FORMAT_VERSION: u32 = 1;
 pub const MANIFEST_PAYLOAD_TYPE: &str = "application/vnd.antinet.bundle-manifest+json; version=1";
 
 const MAX_FILE_NAME_LEN: usize = 128;
+
+/// Windows opens the device instead of a file for these names, with or
+/// without an extension (`NUL.txt` is `NUL`).
+const WINDOWS_DEVICE_NAMES: [&str; 24] = [
+    "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+    "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -47,7 +54,6 @@ pub struct Manifest {
     /// Raised by the signer for every release of this role and kind. Import
     /// refuses anything not above the highest version already imported.
     pub version: u64,
-    /// The base bundle an adapter was trained on; present only for adapters.
     pub base_bundle: Option<Sha256Digest>,
     /// The file the runtime opens first, for example the GGUF file.
     pub entry: String,
@@ -71,29 +77,11 @@ impl Manifest {
         if self.format_version != MANIFEST_FORMAT_VERSION {
             return Err(ManifestError::UnsupportedFormatVersion(self.format_version));
         }
-        if self.version == 0 {
-            return Err(ManifestError::VersionZero);
-        }
-        match (self.kind, &self.base_bundle) {
-            (BundleKind::Adapter, None) => return Err(ManifestError::AdapterWithoutBase),
-            (BundleKind::Base, Some(_)) => return Err(ManifestError::BaseWithBaseBundle),
-            _ => {}
-        }
-        if self.files.is_empty() {
-            return Err(ManifestError::NoFiles);
-        }
-
-        let mut seen_names = BTreeSet::new();
-        for file in &self.files {
-            validate_file_name(&file.name)?;
-            if !seen_names.insert(file.name.as_str()) {
-                return Err(ManifestError::DuplicateFileName(file.name.clone()));
-            }
-        }
-        if !seen_names.contains(self.entry.as_str()) {
-            return Err(ManifestError::EntryNotListed(self.entry.clone()));
-        }
-        Ok(())
+        validate_release(self.kind, self.version, self.base_bundle)?;
+        validate_file_list(
+            self.files.iter().map(|file| file.name.as_str()),
+            &self.entry,
+        )
     }
 
     pub fn file(&self, name: &str) -> Option<&FileEntry> {
@@ -101,21 +89,92 @@ impl Manifest {
     }
 }
 
+/// The parts of a manifest the signer states, checked apart from the file
+/// list so the signing tool can refuse them before hashing any file.
+pub fn validate_release(
+    kind: BundleKind,
+    version: u64,
+    base_bundle: Option<Sha256Digest>,
+) -> Result<(), ManifestError> {
+    if version == 0 {
+        return Err(ManifestError::VersionZero);
+    }
+    match (kind, base_bundle) {
+        (BundleKind::Adapter, None) => Err(ManifestError::AdapterWithoutBase),
+        (BundleKind::Base, Some(_)) => Err(ManifestError::BaseWithBaseBundle),
+        _ => Ok(()),
+    }
+}
+
+/// Names are also compared without case, because two names that differ
+/// only by case are one file on the default macOS and Windows filesystems,
+/// so a bundle holding both could not be copied there intact.
+pub fn validate_file_list<'name>(
+    names: impl IntoIterator<Item = &'name str>,
+    entry: &str,
+) -> Result<(), ManifestError> {
+    let mut names_by_lowercase: BTreeMap<String, &str> = BTreeMap::new();
+    for name in names {
+        validate_file_name(name)?;
+        if let Some(earlier) = names_by_lowercase.insert(name.to_ascii_lowercase(), name) {
+            if earlier == name {
+                return Err(ManifestError::DuplicateFileName(name.to_string()));
+            }
+            return Err(ManifestError::FileNamesDifferOnlyByCase {
+                first: earlier.to_string(),
+                second: name.to_string(),
+            });
+        }
+    }
+    if names_by_lowercase.is_empty() {
+        return Err(ManifestError::NoFiles);
+    }
+    if !names_by_lowercase.values().any(|name| *name == entry) {
+        return Err(ManifestError::EntryNotListed(entry.to_string()));
+    }
+    Ok(())
+}
+
 /// Bundle files live directly inside the bundle directory. Names are limited
 /// to a plain ASCII subset so a manifest can never point outside the bundle
-/// (`..`, separators, drive letters) or hide a file (leading dot).
+/// (`..`, separators, drive letters) or hide a file (leading dot), and so
+/// every name is an ordinary file on Linux, macOS and Windows alike.
 pub fn validate_file_name(name: &str) -> Result<(), ManifestError> {
-    let invalid = || ManifestError::InvalidFileName(name.to_string());
-    if name.is_empty() || name.len() > MAX_FILE_NAME_LEN || name.starts_with('.') {
-        return Err(invalid());
+    let invalid = |reason: &str| ManifestError::InvalidFileName {
+        name: name.to_string(),
+        reason: reason.to_string(),
+    };
+    if name.is_empty() {
+        return Err(invalid("it is empty"));
+    }
+    if name.len() > MAX_FILE_NAME_LEN {
+        return Err(invalid(&format!(
+            "it is longer than {MAX_FILE_NAME_LEN} characters"
+        )));
     }
     let allowed_character =
         |character: char| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-');
     if !name.chars().all(allowed_character) {
-        return Err(invalid());
+        return Err(invalid(
+            "it may only use ASCII letters, digits, '.', '_' and '-'",
+        ));
     }
-    if name == ENVELOPE_FILE_NAME {
-        return Err(invalid());
+    if name.starts_with('.') {
+        return Err(invalid("it must not start with '.'"));
+    }
+    // Windows drops a trailing dot, so `model.` would become `model`.
+    if name.ends_with('.') {
+        return Err(invalid("it must not end with '.'"));
+    }
+    if name.eq_ignore_ascii_case(ENVELOPE_FILE_NAME) {
+        return Err(invalid("it is the name of the signed envelope"));
+    }
+    let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
+    if WINDOWS_DEVICE_NAMES
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+    {
+        return Err(invalid("Windows reserves it for a device"));
     }
     Ok(())
 }
@@ -196,6 +255,64 @@ mod tests {
         assert!(matches!(
             manifest.validate(),
             Err(ManifestError::DuplicateFileName(_))
+        ));
+    }
+
+    #[test]
+    fn names_that_break_on_windows_are_rejected() {
+        for name in [
+            "CON",
+            "nul.gguf",
+            "Com1.tar.gz",
+            "lpt9",
+            "AUX.",
+            "model.",
+            "model..",
+            "BUNDLE.DSSE.JSON",
+        ] {
+            let mut manifest = base_manifest();
+            manifest.files[0].name = name.to_string();
+            manifest.entry = name.to_string();
+            assert!(
+                matches!(
+                    manifest.validate(),
+                    Err(ManifestError::InvalidFileName { .. })
+                ),
+                "{name} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn names_that_only_contain_a_device_name_are_accepted() {
+        for name in ["console.gguf", "con-model.gguf", "model.con", "com10.gguf"] {
+            let mut manifest = base_manifest();
+            manifest.files[0].name = name.to_string();
+            manifest.entry = name.to_string();
+            assert!(manifest.validate().is_ok(), "{name} was rejected");
+        }
+    }
+
+    #[test]
+    fn names_that_differ_only_by_case_are_rejected() {
+        let mut manifest = base_manifest();
+        let mut upper_case = manifest.files[0].clone();
+        upper_case.name = "Model.gguf".to_string();
+        manifest.files.push(upper_case);
+        assert!(matches!(
+            manifest.validate(),
+            Err(ManifestError::FileNamesDifferOnlyByCase { first, second })
+                if first == "model.gguf" && second == "Model.gguf"
+        ));
+    }
+
+    #[test]
+    fn entry_must_match_the_listed_name_exactly() {
+        let mut manifest = base_manifest();
+        manifest.entry = "MODEL.gguf".to_string();
+        assert!(matches!(
+            manifest.validate(),
+            Err(ManifestError::EntryNotListed(_))
         ));
     }
 

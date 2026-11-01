@@ -187,6 +187,27 @@ fn extra_file_in_source_is_refused() {
 }
 
 #[test]
+fn macos_metadata_in_source_is_refused_and_named() {
+    for name in [".DS_Store", "._model.gguf"] {
+        let site = Site::new();
+        let store = site.store();
+        let (source, _) = site.base("base-one", 1);
+        fs::write(source.join(name), b"finder metadata").unwrap();
+
+        let result = store.import(&source);
+        assert!(
+            matches!(&result, Err(StoreError::MacosMetadataFile(path)) if path.ends_with(name)),
+            "{name} gave {result:?}"
+        );
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains(name) && message.contains("delete it"));
+
+        fs::remove_file(source.join(name)).unwrap();
+        store.import(&source).unwrap();
+    }
+}
+
+#[test]
 fn older_or_equal_versions_are_refused() {
     let site = Site::new();
     let store = site.store();
