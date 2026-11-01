@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use minijinja::{Environment, Template, Value};
-use tracing::{debug, trace, warn};
+use tracing::trace;
 
 use crate::{
     chat::{Message, Role},
@@ -57,7 +57,7 @@ impl ChatTemplate {
         MINIJINJA_ENV.template_from_str(&self.template)
     }
 
-    pub fn render_unhandled(
+    pub fn render(
         &self,
         messages: &[Message],
         ctx: &ChatTemplateContext,
@@ -93,92 +93,9 @@ impl ChatTemplate {
 
         let merged_context = Value::from_iter(context_pairs);
         let rendered_messages = template.render(merged_context)?;
+        trace!(%rendered_messages, "Rendered template:\n");
 
         Ok(rendered_messages)
-    }
-
-    /// given a chat history where the first two messages are from system and user
-    /// return a history where the first message is from user, and contains the system prompt as well.
-    /// (this is what the runtime does for the gemma template too)
-    fn concat_system_and_first_user_messages(
-        &self,
-        messages: &[Message],
-    ) -> Result<Vec<Message>, minijinja::Error> {
-        warn!("System role not supported by this chat template. Concatenating first user message and system prompt.");
-        match messages {
-            [Message::Message {
-                role: Role::System,
-                content: first_content,
-            }, Message::Message {
-                role: Role::User,
-                content: second_content,
-            }, rest @ ..] => {
-                let new_first_message = Message::Message {
-                    role: Role::User,
-                    content: format!("{}\n\n{}", first_content, second_content),
-                };
-                let new_messages = vec![new_first_message]
-                    .into_iter()
-                    .chain(rest.iter().cloned())
-                    .collect();
-                Ok(new_messages)
-            }
-            _ => {
-                // HACK: this should probably be a custom error, and not a minijinja error
-                //       but this was quick and easy rn, and we "abuse" the minijinja errors for
-                //       `raise_exception` anyway...
-                Err(minijinja::Error::new(
-                    minijinja::ErrorKind::InvalidOperation,
-                    "Cannot replace system prompt unless the first two messages are from system and user roles."
-                ))
-            }
-        }
-    }
-
-    pub fn render(
-        &self,
-        messages: &[Message],
-        ctx: &ChatTemplateContext,
-    ) -> Result<String, minijinja::Error> {
-        let rendered_template = self.render_unhandled(messages, ctx);
-        let result = match rendered_template {
-            Ok(rendered) => Ok(rendered),
-            Err(err) => match err.kind() {
-                minijinja::ErrorKind::InvalidOperation
-                    if err.to_string().contains("System role not supported") =>
-                {
-                    debug!("Concatenating first user messages. System role not supported");
-                    // this is the error message we get when rendering the gemma2 template
-                    // concat the first two messages and try again
-                    self.render_unhandled(
-                        &self.concat_system_and_first_user_messages(messages)?,
-                        ctx,
-                    )
-                }
-                minijinja::ErrorKind::InvalidOperation
-                    if err.to_string().contains(
-                        "Conversation roles must alternate user/assistant/user/assistant/...",
-                    ) =>
-                {
-                    // this is the error we get when rendering the mistral 7b v0.3 template,
-                    // which, like gemma2, does not support the system role
-                    // concat the first two messages and try again
-                    debug!("Concatenating first user messages. Conversation roles must alternate");
-                    self.render_unhandled(
-                        &self.concat_system_and_first_user_messages(messages)?,
-                        ctx,
-                    )
-                }
-                _ => {
-                    debug!(error = %err, "Template render failed with InvalidOperation:");
-                    Err(err)
-                }
-            },
-        }?;
-
-        trace!(%result, "Rendered template:\n");
-
-        Ok(result)
     }
 }
 
