@@ -1,6 +1,7 @@
 use crate::errors::{InitWorkerError, LoadModelError, ReadError};
 use crate::memory;
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
+use anet_trust::{BundleKind, ModelRole, VerifiedBundle};
 use lazy_static::lazy_static;
 use llama_cpp_2::context::kv_cache::KvCacheConversionError;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -67,23 +68,19 @@ fn validated_thread_count(n_threads: NonZeroU32) -> Result<i32, LoadModelError> 
     i32::try_from(requested).map_err(|_| exceeds_cores)
 }
 
-fn existing_file_path(path: &str) -> Result<std::path::PathBuf, LoadModelError> {
-    let path = std::path::PathBuf::from(path);
-    if !path.exists() {
-        let e = LoadModelError::ModelNotFound(path.to_string_lossy().into());
-        error!(error = %e, "Model file not found");
-        return Err(e);
-    }
-    Ok(path)
-}
-
-#[tracing::instrument(level = "info")]
+#[tracing::instrument(level = "info", skip(bundle), fields(bundle = %bundle.digest()))]
 pub fn get_model(
-    model_path: &str,
+    bundle: &VerifiedBundle,
     device: ComputeDevice,
     n_threads: NonZeroU32,
 ) -> Result<Model, LoadModelError> {
-    let real_model_path = existing_file_path(model_path)?;
+    if bundle.role() != ModelRole::Explanation || bundle.kind() != BundleKind::Base {
+        return Err(LoadModelError::NotAnExplanationModel {
+            role: bundle.role(),
+            kind: bundle.kind(),
+        });
+    }
+    let real_model_path = bundle.entry_path();
     let n_threads = validated_thread_count(n_threads)?;
 
     let (placement, model_params) = match device {
@@ -112,6 +109,10 @@ pub fn get_model(
     let load_span = info_span!("model_load", path = %real_model_path.display());
     let _guard = load_span.enter();
 
+    // llama.cpp reopens the file by path after the store re-hashed it, and
+    // its FILE* entry point reads the same inode, so no API closes that gap.
+    // The store directory being private to the engine's account is what
+    // keeps the verified bytes and the loaded bytes the same.
     let language_model =
         LlamaModel::load_from_file(&LLAMA_BACKEND, &real_model_path, &model_params).map_err(
             |e| {
@@ -134,7 +135,7 @@ pub fn get_model(
     })
 }
 
-/// Asynchronously loads a GGUF model from disk.
+/// Asynchronously loads the GGUF model of a verified bundle.
 ///
 /// This function offloads the blocking model load operation to a background thread,
 /// allowing the async runtime to remain responsive. This is particularly useful when
@@ -142,7 +143,7 @@ pub fn get_model(
 ///
 /// # Arguments
 ///
-/// * `model_path` - Path to the GGUF model file
+/// * `bundle` - A base explanation bundle opened through the model store
 /// * `device` - The device that runs the model
 /// * `n_threads` - CPU threads the model may use, at most the machine's core count
 ///
@@ -153,17 +154,17 @@ pub fn get_model(
 /// # Errors
 ///
 /// This function will return an error if:
-/// * The model file is not found (`LoadModelError::ModelNotFound`)
+/// * The bundle is not a base explanation model (`LoadModelError::NotAnExplanationModel`)
 /// * The model file is invalid or unsupported (`LoadModelError::InvalidModel`)
 /// * The communication channel closes unexpectedly (`LoadModelError::ModelChannelError`)
-#[tracing::instrument(level = "info")]
+#[tracing::instrument(level = "info", skip(bundle), fields(bundle = %bundle.digest()))]
 pub async fn get_model_async(
-    model_path: String,
+    bundle: VerifiedBundle,
     device: ComputeDevice,
     n_threads: NonZeroU32,
 ) -> Result<Model, LoadModelError> {
     let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(4096);
-    std::thread::spawn(move || output_tx.blocking_send(get_model(&model_path, device, n_threads)));
+    std::thread::spawn(move || output_tx.blocking_send(get_model(&bundle, device, n_threads)));
 
     match output_rx.recv().await {
         Some(model) => model,

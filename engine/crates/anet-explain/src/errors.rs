@@ -38,8 +38,11 @@ pub enum MemoryError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadModelError {
-    #[error("Model not found: {0}")]
-    ModelNotFound(String),
+    #[error("Bundle holds a {role:?} {kind:?} model, but only base explanation models can be loaded here")]
+    NotAnExplanationModel {
+        role: anet_trust::ModelRole,
+        kind: anet_trust::BundleKind,
+    },
     #[error("Invalid or unsupported GGUF model: {0}")]
     InvalidModel(String),
     #[error("Channel for receiving model was closed unexpectedly")]

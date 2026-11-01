@@ -3,6 +3,8 @@ members = [
     "crates/anet-explain",
     "crates/anet-grammar",
     "crates/anet-grammar-macro",
+    "crates/anet-sign",
+    "crates/anet-trust",
 ]
 
 # edition = "2021" implies resolver = "2".
