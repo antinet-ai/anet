@@ -1,0 +1,9 @@
+[workspace]
+members = [
+    "crates/anet-explain",
+    "crates/anet-grammar",
+    "crates/anet-grammar-macro",
+]
+
+# edition = "2021" implies resolver = "2".
+resolver = "2"
