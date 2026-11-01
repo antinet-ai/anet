@@ -30,7 +30,6 @@ use crate::errors::{
 use crate::llm;
 use crate::llm::{GlobalInferenceLockToken, GLOBAL_INFERENCE_LOCK};
 use crate::llm::{Worker, WorkerGuard, WriteOutput};
-use crate::sampler_config::read_sampler_from_metadata;
 use crate::sampler_config::SamplerConfig;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::tokenizer::{
@@ -108,7 +107,7 @@ pub struct ChatConfig {
     /// Variables to add to the chat template context.
     pub template_variables: std::collections::HashMap<String, bool>,
     /// Sampler configuration for inference.
-    pub sampler_config: Option<SamplerConfig>,
+    pub sampler_config: SamplerConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,7 +124,7 @@ impl Default for ChatConfig {
             n_ctx: 4096,
             template_variables: std::collections::HashMap::new(),
             system_prompt: None,
-            sampler_config: None,
+            sampler_config: SamplerConfig::default(),
         }
     }
 }
@@ -203,7 +202,7 @@ impl ChatBuilder {
 
     /// Set a custom sampler configuration
     pub fn with_sampler(mut self, sampler: SamplerConfig) -> Self {
-        self.config.sampler_config = Some(sampler);
+        self.config.sampler_config = sampler;
         self
     }
 
@@ -1127,17 +1126,13 @@ impl Worker<'_, ChatWorker> {
         should_stop: Arc<AtomicBool>,
     ) -> Result<Worker<'_, ChatWorker>, InitWorkerError> {
         let template = select_template(&model.language_model)?;
-        let sampler_config = match config.sampler_config {
-            Some(sc) => sc,
-            None => read_sampler_from_metadata(&model.language_model).unwrap_or_default(),
-        };
 
         Worker::new_with_type(
             model,
             config.n_ctx,
             ChatWorker {
                 should_stop,
-                sampler_config,
+                sampler_config: config.sampler_config,
                 messages: match config.system_prompt {
                     Some(msg) => vec![Message::Message {
                         role: Role::System,
