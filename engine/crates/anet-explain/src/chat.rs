@@ -1182,10 +1182,10 @@ impl Worker<'_, ChatWorker> {
         &mut self,
         inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
     ) -> Result<(), ContextSyncError> {
-        let mut chunks = self.render_as_chunks(true)?;
+        let mut chunks = self.render_as_chunks()?;
         if chunks.n_tokens() > self.ctx.n_ctx() as usize {
             self.context_shift()?;
-            chunks = self.render_as_chunks(true)?;
+            chunks = self.render_as_chunks()?;
         }
 
         let prefix_index = find_chunks_prefix_difference(&self.extra.context.chunks, &chunks);
@@ -1261,7 +1261,7 @@ impl Worker<'_, ChatWorker> {
                 break;
             }
 
-            let chunks = self.render_as_chunks(false)?;
+            let chunks = self.render_as_chunks()?;
             if chunks.n_tokens() <= target_token_size {
                 break;
             }
@@ -1449,27 +1449,19 @@ impl Worker<'_, ChatWorker> {
 
         self.add_assistant_message(response);
 
-        self.extra.context.chunks = self.render_as_chunks(true)?;
+        self.extra.context.chunks = self.render_as_chunks()?;
 
         Ok(self)
     }
 
-    /// Go for the unhandled mode when you are context shifting.
-    /// That is for avoiding the render will concat system message with the first user message.
-    /// Otherwise please handle stuff.
-    fn render_as_chunks(&mut self, handled: bool) -> Result<TokenizerChunks, RenderError> {
+    fn render_as_chunks(&mut self) -> Result<TokenizerChunks, RenderError> {
         let messages = &self.extra.messages;
         let template_context = ChatTemplateContext::new(self.extra.template_variables.clone());
 
-        let rendered_chat = if handled {
-            self.extra
-                .chat_template
-                .render(messages, &template_context)?
-        } else {
-            self.extra
-                .chat_template
-                .render_unhandled(messages, &template_context)?
-        };
+        let rendered_chat = self
+            .extra
+            .chat_template
+            .render(messages, &template_context)?;
 
         Ok(self.tokenizer.tokenize(rendered_chat)?)
     }
@@ -1926,7 +1918,7 @@ mod tests {
         }
 
         // 5. Verify token count is within target
-        let token_count = worker.render_as_chunks(true)?.len();
+        let token_count = worker.render_as_chunks()?.len();
 
         let target_size = (n_ctx / 2) as usize;
         assert!(
