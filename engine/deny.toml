@@ -1,0 +1,75 @@
+[graph]
+all-features = true
+
+[advisories]
+ignore = []
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # Antinet makes no outbound connections (AGENTS.md section 2), so no HTTP
+    # client, socket or model downloader may enter the engine.
+    { crate = "attohttpc", reason = "HTTP client: the engine makes no network connections" },
+    { crate = "curl", reason = "HTTP client: the engine makes no network connections" },
+    { crate = "curl-sys", reason = "HTTP client: the engine makes no network connections" },
+    { crate = "h2", reason = "HTTP/2 stack: the engine makes no network connections" },
+    { crate = "hf-hub", reason = "model downloader: models arrive as signed bundles, never fetched" },
+    { crate = "hyper", reason = "HTTP stack: the engine makes no network connections" },
+    { crate = "isahc", reason = "HTTP client: the engine makes no network connections" },
+    { crate = "reqwest", reason = "HTTP client: the engine makes no network connections" },
+    { crate = "socket2", reason = "raw sockets: the engine makes no network connections" },
+    { crate = "surf", reason = "HTTP client: the engine makes no network connections" },
+    { crate = "ureq", reason = "HTTP client: the engine makes no network connections" },
+    # TLS only exists to talk to a network peer. When encrypted transport
+    # between on-site components is built, add that one crate as a wrapper on
+    # rustls instead of removing these entries.
+    { crate = "hyper-rustls", reason = "TLS transport: the engine makes no network connections" },
+    { crate = "hyper-tls", reason = "TLS transport: the engine makes no network connections" },
+    { crate = "native-tls", reason = "TLS transport: the engine makes no network connections" },
+    { crate = "openssl", reason = "TLS transport: the engine makes no network connections" },
+    { crate = "openssl-sys", reason = "TLS transport: the engine makes no network connections" },
+    { crate = "rustls", reason = "TLS transport: the engine makes no network connections" },
+    { crate = "tokio-native-tls", reason = "TLS transport: the engine makes no network connections" },
+    { crate = "tokio-rustls", reason = "TLS transport: the engine makes no network connections" },
+    # Model output must never be able to run code on the factory machine.
+    { crate = "bashkit", reason = "shell execution: model output must never run code" },
+    { crate = "boa_engine", reason = "JavaScript interpreter: model output must never run code" },
+    { crate = "deno_core", reason = "JavaScript runtime: model output must never run code" },
+    { crate = "mlua", reason = "Lua interpreter: model output must never run code" },
+    { crate = "monty", reason = "Python interpreter: model output must never run code" },
+    { crate = "pyo3", reason = "embedded Python: model output must never run code" },
+    { crate = "pythonize", reason = "embedded Python: model output must never run code" },
+    { crate = "rhai", reason = "script interpreter: model output must never run code" },
+    { crate = "rlua", reason = "Lua interpreter: model output must never run code" },
+    { crate = "wasmer", reason = "WebAssembly runtime: model output must never run code" },
+    { crate = "wasmtime", reason = "WebAssembly runtime: model output must never run code" },
+    # bindgen loads libclang through clang-sys while generating the runtime
+    # bindings at build time; nothing else may load native libraries.
+    { crate = "libloading", wrappers = ["clang-sys"], reason = "runtime loading of native libraries bypasses signature checks" },
+]
+features = [
+    { crate = "tokio", deny = ["net", "process"], reason = "the engine opens no sockets and spawns no processes" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

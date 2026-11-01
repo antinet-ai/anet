@@ -7,8 +7,11 @@ description = "GBNF grammar construction and JSON-schema conversion for the anet
 
 [dependencies]
 serde_json = "1"
-jsonschema = "0.41.0"
+jsonschema = { version = "0.41.0", default-features = false }
 
 [dev-dependencies]
 insta = "1.46.1"
 anet-grammar-macro = { path = "../anet-grammar-macro" }
+
+[lints]
+workspace = true
