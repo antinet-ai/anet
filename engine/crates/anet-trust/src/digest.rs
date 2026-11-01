@@ -27,9 +27,8 @@ impl Sha256Digest {
     }
 }
 
-/// Streams `reader` into `writer` while hashing, and returns the digest and
-/// the number of bytes copied. At most `byte_limit` bytes are read, so a file
-/// that grows beyond its declared size is caught without reading all of it.
+/// At most `byte_limit` bytes are read, so a file that grows beyond its
+/// declared size is caught without reading all of it.
 pub(crate) fn copy_and_hash(
     reader: &mut impl Read,
     writer: &mut impl Write,

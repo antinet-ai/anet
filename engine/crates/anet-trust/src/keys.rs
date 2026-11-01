@@ -85,8 +85,8 @@ impl SignerPublicKeys {
         serde_json::to_vec_pretty(&file).map_err(KeyError::MalformedKeyFile)
     }
 
-    /// DSSE key id of the Ed25519 key. Key ids only narrow which trusted key
-    /// to try; they are never treated as proof of who signed.
+    /// Key ids only narrow which trusted key to try; they are never treated
+    /// as proof of who signed.
     pub fn ed25519_key_id(&self) -> String {
         format!("ed25519:{}", Sha256Digest::of_bytes(&self.ed25519_bytes))
     }
@@ -209,9 +209,8 @@ impl TrustAnchors {
         Ok(Self { anchors })
     }
 
-    /// The single anchor whose Ed25519 and ML-DSA-65 key ids match the two
-    /// given ids. Key ids are unique across anchors (checked in `new`), so at
-    /// most one anchor can match.
+    /// Key ids are unique across anchors (checked in `new`), so at most one
+    /// anchor can match.
     pub(crate) fn find_by_key_ids(
         &self,
         ed25519_key_id: &str,

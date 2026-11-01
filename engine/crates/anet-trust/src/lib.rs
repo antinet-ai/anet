@@ -13,7 +13,6 @@ pub use keys::{SignerKeyPair, SignerPublicKeys, TrustAnchor, TrustAnchors};
 pub use manifest::{BundleKind, Manifest, ModelRole};
 pub use store::ModelStore;
 
-/// Name of the signed envelope file inside every bundle directory.
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";
 
 /// Tracing target for security events (imports, verifications, refusals and
