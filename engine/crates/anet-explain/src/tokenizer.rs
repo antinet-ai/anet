@@ -11,6 +11,8 @@ use std::hash::{Hash, Hasher};
 
 use crate::errors::TokenizationError;
 
+const ADD_SPECIAL_TOKENS: AddBos = AddBos::Always;
+
 #[derive(Clone, Debug, Default)]
 pub struct Prompt {
     text: String,
@@ -250,18 +252,17 @@ pub fn find_chunks_prefix_difference(old: &TokenizerChunks, new: &TokenizerChunk
 #[derive(Debug)]
 pub struct Tokenizer<'a> {
     model: &'a LmModel,
-    add_bos: AddBos,
 }
 
 impl<'a> Tokenizer<'a> {
-    pub fn new(model: &'a LmModel, add_bos: AddBos) -> Self {
-        Self { model, add_bos }
+    pub fn new(model: &'a LmModel) -> Self {
+        Self { model }
     }
 
     pub fn tokenize(&self, rendered_chat: String) -> Result<TokenizerChunks, TokenizationError> {
         let tokens = self
             .model
-            .str_to_token(&rendered_chat, self.add_bos)
+            .str_to_token(&rendered_chat, ADD_SPECIAL_TOKENS)
             .map_err(|e| TokenizationError::TextTokenizationFailed {
                 text_preview: rendered_chat.chars().take(100).collect(),
                 error: e.to_string(),
