@@ -98,6 +98,13 @@ impl SignerPublicKeys {
         )
     }
 
+    pub fn key_ids(&self) -> SignerKeyIds {
+        SignerKeyIds {
+            ed25519: self.ed25519_key_id(),
+            ml_dsa_65: self.ml_dsa_65_key_id(),
+        }
+    }
+
     pub(crate) fn verify_ed25519(&self, message: &[u8], signature: &[u8]) -> bool {
         self.ed25519.verify_sig(message, signature).is_ok()
     }
@@ -115,6 +122,16 @@ impl fmt::Debug for SignerPublicKeys {
             .field("ml_dsa_65", &self.ml_dsa_65_key_id())
             .finish()
     }
+}
+
+/// Identifies a signer by its public keys rather than by its anchor name, so
+/// renaming an anchor in a later product release cannot reset the version
+/// history the store keeps for that signer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignerKeyIds {
+    pub ed25519: String,
+    pub ml_dsa_65: String,
 }
 
 fn decode_key_field(text: &str, field: &'static str) -> Result<Vec<u8>, KeyError> {

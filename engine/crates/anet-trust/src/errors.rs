@@ -128,26 +128,46 @@ pub enum StoreError {
     #[error("Model store {0} does not exist or is not a directory")]
     StoreRootMissing(PathBuf),
     #[error(
-        "{path} is writable by group or others (mode {mode:o}); the model store must be private to the engine's account"
+        "{path} has mode {mode:o}; the model store must be accessible only to the engine's account"
     )]
     InsecurePermissions { path: PathBuf, mode: u32 },
+    #[error(
+        "{path} belongs to user id {owner}; the model store must belong to the engine's account (user id {engine_account})"
+    )]
+    UntrustedOwner {
+        path: PathBuf,
+        owner: u32,
+        engine_account: u32,
+    },
+    #[error(
+        "{path} (owner user id {owner}, mode {mode:o}) above the model store could let another account replace the store; every directory above it must belong to root or the engine's account and must not be writable by group or others unless the sticky bit is set"
+    )]
+    UnprotectedAncestor {
+        path: PathBuf,
+        owner: u32,
+        mode: u32,
+    },
     #[error("Signer {signer} is not allowed to sign {kind:?} bundles")]
     SignerNotAllowed { signer: String, kind: BundleKind },
     #[error("Bundle {0} is already in the store")]
     AlreadyImported(Sha256Digest),
     #[error(
-        "{role:?} {kind:?} version {version} is not newer than version {highest} already imported"
+        "{role:?} {kind:?} version {version} from signer {signer} is not newer than version {highest} already imported from that signer"
     )]
     VersionNotNewer {
         role: ModelRole,
         kind: BundleKind,
+        signer: String,
         version: u64,
         highest: u64,
     },
-    #[error("{role:?} {kind:?} version {version} was already imported with different contents")]
+    #[error(
+        "{role:?} {kind:?} version {version} from signer {signer} was already imported with different contents"
+    )]
     VersionReusedWithDifferentContents {
         role: ModelRole,
         kind: BundleKind,
+        signer: String,
         version: u64,
     },
     #[error("Base bundle {0} is not in the store")]
