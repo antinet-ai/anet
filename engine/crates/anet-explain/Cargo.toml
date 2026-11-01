@@ -38,3 +38,6 @@ llama-cpp-2 = { version = "=0.1.154", default-features = false, features = [
     "vulkan",
     "android-static-stdcxx",
 ] }
+
+[lints]
+workspace = true

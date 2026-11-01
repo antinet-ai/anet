@@ -7,3 +7,23 @@ members = [
 
 # edition = "2021" implies resolver = "2".
 resolver = "2"
+
+# The Rust rules table in AGENTS.md, enforced for every crate. Lints that are
+# allow-by-default (dbg_macro, unchecked_time_subtraction) are listed too, so
+# the whole table is denied rather than only the default-warn subset.
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+let_underscore_future = "deny"
+unchecked_time_subtraction = "deny"
+collapsible_if = "deny"
+clone_on_copy = "deny"
+redundant_closure = "deny"
+ptr_arg = "deny"
+len_zero = "deny"
+let_unit_value = "deny"
+unnecessary_lazy_evaluations = "deny"
+needless_range_loop = "deny"
+manual_clamp = "deny"
