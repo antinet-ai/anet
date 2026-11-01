@@ -47,7 +47,6 @@ dependencies = [
  "ahash",
  "chrono",
  "encoding_rs",
- "indexmap",
  "lazy_static",
  "anet-lm",
  "minijinja",
