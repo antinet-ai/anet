@@ -147,6 +147,10 @@ pub enum StoreError {
         owner: u32,
         mode: u32,
     },
+    #[error(
+        "The model store cannot check who may access its files on {platform}, so it refuses to open; it runs only on Unix systems until access checks for {platform} exist"
+    )]
+    AccessChecksUnsupported { platform: &'static str },
     #[error("Signer {signer} is not allowed to sign {kind:?} bundles")]
     SignerNotAllowed { signer: String, kind: BundleKind },
     #[error("Bundle {0} is already in the store")]

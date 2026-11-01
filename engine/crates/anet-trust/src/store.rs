@@ -621,15 +621,24 @@ fn set_private_file_mode(options: &mut fs::OpenOptions) {
 #[cfg(unix)]
 fn ensure_private(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt;
-    let engine_account = engine_account();
-    if metadata.uid() != engine_account {
+    check_private_owner_and_mode(path, metadata.uid(), metadata.mode(), engine_account())
+}
+
+#[cfg(unix)]
+fn check_private_owner_and_mode(
+    path: &Path,
+    owner: u32,
+    mode: u32,
+    engine_account: u32,
+) -> Result<(), StoreError> {
+    if owner != engine_account {
         return Err(StoreError::UntrustedOwner {
             path: path.to_path_buf(),
-            owner: metadata.uid(),
+            owner,
             engine_account,
         });
     }
-    let mode = metadata.mode() & 0o777;
+    let mode = mode & 0o777;
     if mode & 0o077 != 0 {
         return Err(StoreError::InsecurePermissions {
             path: path.to_path_buf(),
@@ -647,40 +656,54 @@ fn ensure_private(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError
 #[cfg(unix)]
 fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt;
-    const ROOT_ACCOUNT: u32 = 0;
-    const STICKY_BIT: u32 = 0o1000;
     let engine_account = engine_account();
     for ancestor in root.ancestors().skip(1) {
         let metadata = fs::metadata(ancestor).map_err(io_error("inspect", ancestor))?;
-        let owner = metadata.uid();
-        let mode = metadata.mode() & 0o7777;
-        let trusted_owner = owner == ROOT_ACCOUNT || owner == engine_account;
-        let writable_by_others = mode & 0o022 != 0;
-        let sticky = mode & STICKY_BIT != 0;
-        if !trusted_owner || (writable_by_others && !sticky) {
-            return Err(StoreError::UnprotectedAncestor {
-                path: ancestor.to_path_buf(),
-                owner,
-                mode,
-            });
-        }
+        check_ancestor_owner_and_mode(ancestor, metadata.uid(), metadata.mode(), engine_account)?;
     }
     Ok(())
 }
 
-// Windows protects the store through the ACL of the account that runs the
-// engine; there is no owner id or mode bit to inspect.
+#[cfg(unix)]
+fn check_ancestor_owner_and_mode(
+    ancestor: &Path,
+    owner: u32,
+    mode: u32,
+    engine_account: u32,
+) -> Result<(), StoreError> {
+    const ROOT_ACCOUNT: u32 = 0;
+    const STICKY_BIT: u32 = 0o1000;
+    let mode = mode & 0o7777;
+    let trusted_owner = owner == ROOT_ACCOUNT || owner == engine_account;
+    let writable_by_others = mode & 0o022 != 0;
+    let sticky = mode & STICKY_BIT != 0;
+    if !trusted_owner || (writable_by_others && !sticky) {
+        return Err(StoreError::UnprotectedAncestor {
+            path: ancestor.to_path_buf(),
+            owner,
+            mode,
+        });
+    }
+    Ok(())
+}
+
+// Windows keeps access rights in ACLs, which the store cannot check yet, so
+// it refuses to open there rather than run without its access checks.
 #[cfg(not(unix))]
 fn set_private_file_mode(_options: &mut fs::OpenOptions) {}
 
 #[cfg(not(unix))]
 fn ensure_private(_path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreError> {
-    Ok(())
+    Err(StoreError::AccessChecksUnsupported {
+        platform: std::env::consts::OS,
+    })
 }
 
 #[cfg(not(unix))]
 fn ensure_ancestors_protected(_root: &Path) -> Result<(), StoreError> {
-    Ok(())
+    Err(StoreError::AccessChecksUnsupported {
+        platform: std::env::consts::OS,
+    })
 }
 
 #[cfg(unix)]
@@ -710,18 +733,63 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
 mod tests {
     use super::*;
 
+    const ENGINE_ACCOUNT: u32 = 1000;
+    const OTHER_ACCOUNT: u32 = 1001;
+    const DIRECTORY: u32 = 0o040000;
+
     #[test]
-    fn directory_owned_by_another_account_is_refused() {
-        let filesystem_root = Path::new("/");
-        let metadata = fs::metadata(filesystem_root).unwrap();
-        let result = ensure_private(filesystem_root, &metadata);
-        if engine_account() == 0 {
-            assert!(matches!(
-                result,
-                Err(StoreError::InsecurePermissions { .. })
-            ));
-        } else {
-            assert!(matches!(result, Err(StoreError::UntrustedOwner { .. })));
+    fn entry_owned_by_the_engine_account_is_accepted() {
+        let result = check_private_owner_and_mode(
+            Path::new("/store"),
+            ENGINE_ACCOUNT,
+            DIRECTORY | 0o700,
+            ENGINE_ACCOUNT,
+        );
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn entry_owned_by_another_account_is_refused() {
+        for owner in [OTHER_ACCOUNT, 0] {
+            let result = check_private_owner_and_mode(
+                Path::new("/store"),
+                owner,
+                DIRECTORY | 0o700,
+                ENGINE_ACCOUNT,
+            );
+            assert!(
+                matches!(result, Err(StoreError::UntrustedOwner { .. })),
+                "owner {owner} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn ancestor_owned_by_root_or_the_engine_account_is_accepted() {
+        for owner in [0, ENGINE_ACCOUNT] {
+            let result = check_ancestor_owner_and_mode(
+                Path::new("/srv"),
+                owner,
+                DIRECTORY | 0o755,
+                ENGINE_ACCOUNT,
+            );
+            assert!(result.is_ok(), "owner {owner} was refused");
+        }
+    }
+
+    #[test]
+    fn ancestor_owned_by_another_account_is_refused() {
+        for mode in [0o755, 0o1777] {
+            let result = check_ancestor_owner_and_mode(
+                Path::new("/srv"),
+                OTHER_ACCOUNT,
+                DIRECTORY | mode,
+                ENGINE_ACCOUNT,
+            );
+            assert!(
+                matches!(result, Err(StoreError::UnprotectedAncestor { .. })),
+                "mode {mode:o} was accepted"
+            );
         }
     }
 }
