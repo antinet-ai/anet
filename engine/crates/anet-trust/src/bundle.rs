@@ -1,4 +1,5 @@
 use crate::digest::Sha256Digest;
+use crate::errors::ManifestError;
 use crate::manifest::{BundleKind, Manifest, ModelRole};
 use std::path::{Path, PathBuf};
 
@@ -18,26 +19,29 @@ pub struct VerifiedBundle {
     digest: Sha256Digest,
     manifest: Manifest,
     signer: String,
-    entry_file: VerifiedEntryFile,
+    files: Vec<VerifiedFile>,
+    entry_index: usize,
 }
 
 #[derive(Debug)]
-pub(crate) struct VerifiedEntryFile {
+pub(crate) struct VerifiedFile {
+    name: String,
     path: PathBuf,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     _sealed_copy: std::fs::File,
 }
 
-impl VerifiedEntryFile {
+impl VerifiedFile {
     /// An in-memory copy that was sealed against every change before it
     /// was hashed, so the bytes the loader reads are the bytes that were
     /// checked, whatever happens to the stored file afterwards. The path
     /// reaches it through /proc/self/fd, so the copy is held open for as
     /// long as the path is handed out.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(crate) fn sealed_copy(sealed_copy: std::fs::File) -> Self {
+    pub(crate) fn sealed_copy(name: String, sealed_copy: std::fs::File) -> Self {
         use std::os::fd::AsRawFd;
         Self {
+            name,
             path: PathBuf::from(format!("/proc/self/fd/{}", sealed_copy.as_raw_fd())),
             _sealed_copy: sealed_copy,
         }
@@ -47,8 +51,8 @@ impl VerifiedEntryFile {
     /// stored file, and only the store directory being private to the
     /// engine's account keeps it unchanged between verification and load.
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    pub(crate) fn stored_file(path: PathBuf) -> Self {
-        Self { path }
+    pub(crate) fn stored_file(name: String, path: PathBuf) -> Self {
+        Self { name, path }
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -61,14 +65,19 @@ impl VerifiedBundle {
         digest: Sha256Digest,
         manifest: Manifest,
         signer: String,
-        entry_file: VerifiedEntryFile,
-    ) -> Self {
-        Self {
+        files: Vec<VerifiedFile>,
+    ) -> Result<Self, ManifestError> {
+        let entry_index = files
+            .iter()
+            .position(|file| file.name == manifest.entry)
+            .ok_or_else(|| ManifestError::EntryNotListed(manifest.entry.clone()))?;
+        Ok(Self {
             digest,
             manifest,
             signer,
-            entry_file,
-        }
+            files,
+            entry_index,
+        })
     }
 
     pub fn digest(&self) -> Sha256Digest {
@@ -99,6 +108,24 @@ impl VerifiedBundle {
     /// file, and once the bundle is dropped the same path can name another
     /// file. The loader must open it while the bundle is alive.
     pub fn entry_path(&self) -> &Path {
-        self.entry_file.path()
+        self.files[self.entry_index].path()
+    }
+
+    /// Every listed file is protected the same way as the entry, so a loader
+    /// that needs more than the entry must take each path from here, never
+    /// from the store directory.
+    pub fn file_path(&self, name: &str) -> Option<&Path> {
+        self.files
+            .iter()
+            .find(|file| file.name == name)
+            .map(VerifiedFile::path)
+    }
+
+    /// Whether the files are sealed in-memory copies. The kernel cannot
+    /// reclaim their memory, and it stays in use for as long as any part of
+    /// a copy is open or mapped, so a loader should not keep them mapped
+    /// when it does not need to.
+    pub fn is_sealed_in_memory(&self) -> bool {
+        cfg!(any(target_os = "linux", target_os = "android"))
     }
 }

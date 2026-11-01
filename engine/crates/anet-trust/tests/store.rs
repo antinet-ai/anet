@@ -83,6 +83,15 @@ impl Site {
     fn base(&self, name: &str, version: u64) -> (PathBuf, Sha256Digest) {
         self.bundle(name, name.as_bytes(), base_spec(version), &self.vendor)
     }
+
+    fn base_with_tokenizer(&self) -> (PathBuf, Sha256Digest) {
+        let directory = self.sources.join("base-with-tokenizer");
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("model.gguf"), b"weights").unwrap();
+        fs::write(directory.join("tokenizer.json"), b"{}").unwrap();
+        let digest = sign_bundle_directory(&directory, &base_spec(1), &self.vendor).unwrap();
+        (directory, digest)
+    }
 }
 
 fn base_spec(version: u64) -> BundleSpec {
@@ -195,11 +204,7 @@ fn stored_file_grown_after_import_is_refused_on_open() {
 fn every_stored_file_is_checked_not_only_the_entry() {
     let site = Site::new();
     let store = site.store();
-    let source = site.sources.join("base-with-tokenizer");
-    fs::create_dir(&source).unwrap();
-    fs::write(source.join("model.gguf"), b"weights").unwrap();
-    fs::write(source.join("tokenizer.json"), b"{}").unwrap();
-    let digest = sign_bundle_directory(&source, &base_spec(1), &site.vendor).unwrap();
+    let (source, digest) = site.base_with_tokenizer();
     store.import(&source).unwrap();
 
     let bundle = store.verified_bundle(digest).unwrap();
@@ -212,6 +217,60 @@ fn every_stored_file_is_checked_not_only_the_entry() {
         result,
         Err(StoreError::FileDigestMismatch { name }) if name == "tokenizer.json"
     ));
+}
+
+#[test]
+fn every_listed_file_is_reachable_through_the_bundle() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base_with_tokenizer();
+    store.import(&source).unwrap();
+
+    let bundle = store.verified_bundle(digest).unwrap();
+    let read_listed = |name| fs::read(bundle.file_path(name).unwrap()).unwrap();
+    assert_eq!(read_listed("model.gguf"), b"weights");
+    assert_eq!(read_listed("tokenizer.json"), b"{}");
+    assert!(bundle.file_path("vocab.txt").is_none());
+    assert_eq!(Some(bundle.entry_path()), bundle.file_path("model.gguf"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn non_entry_file_changed_after_verification_does_not_change_what_loads() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base_with_tokenizer();
+    store.import(&source).unwrap();
+    let bundle = store.verified_bundle(digest).unwrap();
+
+    overwrite_read_only(&stored_file(&site, digest, "tokenizer.json"), b"[]");
+
+    assert_eq!(
+        fs::read(bundle.file_path("tokenizer.json").unwrap()).unwrap(),
+        b"{}"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn every_file_is_sealed_against_any_change() {
+    use rustix::fs::{SealFlags, fcntl_get_seals};
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base_with_tokenizer();
+    store.import(&source).unwrap();
+    let bundle = store.verified_bundle(digest).unwrap();
+    assert!(bundle.is_sealed_in_memory());
+
+    // F_SEAL_FUTURE_WRITE would not do: a writable mapping made before
+    // sealing keeps working under it, so the copy could change after it
+    // was hashed.
+    let required = SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL;
+    for name in ["model.gguf", "tokenizer.json"] {
+        let file = fs::File::open(bundle.file_path(name).unwrap()).unwrap();
+        let seals = fcntl_get_seals(&file).unwrap();
+        assert!(seals.contains(required), "{name} has seals {seals:?}");
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
