@@ -20,8 +20,6 @@ pub enum LoadModelError {
     ModelNotFound(String),
     #[error("Invalid or unsupported GGUF model: {0}")]
     InvalidModel(String),
-    #[error("Multimodal error: {0}")]
-    Multimodal(#[from] MultimodalError),
     #[error("Channel for receiving model was closed unexpectedly")]
     ModelChannelError,
 }
@@ -49,9 +47,6 @@ pub enum InitWorkerError {
 
     #[error("Failed parsing tokenizer.ggml.add_bos field: {0}")]
     InvalidAddBosData(String),
-
-    #[error("Could not initialize projection model: {0}")]
-    ProjectionModel(#[from] MultimodalError),
 
     #[error("Insufficient memory for context: {0}")]
     Memory(#[from] MemoryError),
@@ -118,12 +113,6 @@ pub enum ReadError {
 
     #[error("Llama.cpp failed decoding: {0}")]
     Decode(#[from] llama_cpp_2::DecodeError),
-
-    #[error("Projection model not initialized")]
-    ProjectionModelNotInitialized,
-
-    #[error("Llama.cpp failed reading media embeddings: {0}")]
-    FailedReadingMediaEmbeddings(#[from] llama_cpp_2::mtmd::MtmdEvalError),
 
     #[error("Could not tokenize string: {0}")]
     FailedToTokenize(#[from] TokenizationError),
@@ -250,26 +239,8 @@ pub enum SayError {
     #[error("Tokenization error: {0}")]
     Tokenization(#[from] TokenizationError),
 
-    #[error("Multimodal error: {0}")]
-    Multimodal(#[from] MultimodalError),
-
     #[error("Error generating response: {0}")]
     GenerateResponse(#[from] GenerateResponseError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum MultimodalError {
-    #[error("Failed to load image from '{path}': {error}")]
-    LoadImage { path: String, error: String },
-
-    #[error("Failed to load audio from '{path}': {error}")]
-    LoadAudio { path: String, error: String },
-
-    #[error("Multimodal context not initialized. Use with_mmproj() when building ChatHandle.")]
-    ContextNotInitialized,
-
-    #[error("Failed to set chunk ID for bitmap: {0}")]
-    FailedToSetBitmapId(#[from] std::ffi::NulError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -277,31 +248,8 @@ pub enum TokenizationError {
     #[error("Could not tokenize string: {0}")]
     StringToToken(#[from] llama_cpp_2::StringToTokenError),
 
-    #[error("Failed to tokenize image {image_index} of {total_images}: {error}")]
-    ImageTokenizationFailed {
-        image_index: usize,
-        total_images: usize,
-        error: String,
-    },
-
-    #[error(
-        "Failed to tokenize text segment at position {position} (preview: {text_preview}): {error}"
-    )]
-    TextTokenizationFailed {
-        position: usize,
-        text_preview: String,
-        error: String,
-    },
-
-    #[error("Projection model failed to tokenize image bitmap: {0}")]
-    ProjectionTokenizationError(String),
-
-    #[error("Media marker mismatch: found {n_markers} media markers in template but received {n_bitmaps} media items. Each media placeholder in the prompt must have a corresponding media item.\n\nTemplate preview: {template_preview}")]
-    MediaMarkerMismatch {
-        n_markers: usize,
-        n_bitmaps: usize,
-        template_preview: String,
-    },
+    #[error("Failed to tokenize text (preview: {text_preview}): {error}")]
+    TextTokenizationFailed { text_preview: String, error: String },
 }
 
 #[derive(Debug, thiserror::Error)]

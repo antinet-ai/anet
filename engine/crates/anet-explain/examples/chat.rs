@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .ok_or("usage: chat <path to model.gguf>")?;
 
-    let model = Arc::new(get_model(&model_path, true, None)?);
+    let model = Arc::new(get_model(&model_path, true)?);
 
     let chat = ChatBuilder::new(model)
         .with_context_size(4096)

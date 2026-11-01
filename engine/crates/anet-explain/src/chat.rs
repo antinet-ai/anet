@@ -11,7 +11,7 @@
 //! use std::sync::Arc;
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let model = Arc::new(llm::get_model("model.gguf", true, None)?);
+//! let model = Arc::new(llm::get_model("model.gguf", true)?);
 //!
 //! let chat = ChatBuilder::new(model)
 //!     .with_system_prompt(Some("You are a helpful assistant"))
@@ -25,7 +25,7 @@
 
 use crate::errors::{
     ChatWorkerError, ContextSyncError, DecodingError, GenerateResponseError, InitWorkerError,
-    MultimodalError, RenderError, SayError, SelectTemplateError, ShiftError, WrappedResponseError,
+    RenderError, SayError, SelectTemplateError, ShiftError, WrappedResponseError,
 };
 use crate::llm;
 use crate::llm::{GlobalInferenceLockToken, GLOBAL_INFERENCE_LOCK};
@@ -34,19 +34,12 @@ use crate::sampler_config::read_sampler_from_metadata;
 use crate::sampler_config::SamplerConfig;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::tokenizer::{
-    find_chunks_prefix_difference, ChunkId, Prompt, PromptPart, Promptable, TokenizerChunk,
-    TokenizerChunks,
+    find_chunks_prefix_difference, Prompt, Promptable, TokenizerChunk, TokenizerChunks,
 };
-use ahash::AHasher;
-use indexmap::IndexMap;
-use llama_cpp_2::mtmd::MtmdBitmap;
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use serde::{Deserialize, Serialize};
 use std::cmp::min;
-use std::collections::HashSet;
-use std::hash::Hasher;
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, MutexGuard};
 use tracing::{debug, error, info, trace, trace_span};
@@ -59,21 +52,10 @@ pub enum Role {
     System,
 }
 
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Debug, Hash)]
-pub struct Asset {
-    pub id: String,
-    pub path: PathBuf,
-}
-
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Message {
-    Message {
-        role: Role,
-        content: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        assets: Vec<Asset>,
-    },
+    Message { role: Role, content: String },
 }
 
 impl Message {
@@ -89,17 +71,10 @@ impl Message {
         }
     }
 
-    pub fn assets(&self) -> Vec<Asset> {
-        match self {
-            Message::Message { assets, .. } => assets.clone(),
-        }
-    }
-
     pub fn new_user(content: String) -> Self {
         Self::Message {
             role: Role::User,
             content,
-            assets: vec![],
         }
     }
 
@@ -107,7 +82,6 @@ impl Message {
         Self::Message {
             role: Role::Assistant,
             content,
-            assets: vec![],
         }
     }
 
@@ -115,7 +89,6 @@ impl Message {
         Self::Message {
             role: Role::System,
             content,
-            assets: vec![],
         }
     }
 }
@@ -166,7 +139,7 @@ impl Default for ChatConfig {
 /// use std::sync::Arc;
 ///
 /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
-/// let model = Arc::new(llm::get_model("model.gguf", true, None)?);
+/// let model = Arc::new(llm::get_model("model.gguf", true)?);
 ///
 /// let chat = ChatBuilder::new(model)
 ///     .with_context_size(4096)
@@ -475,7 +448,7 @@ impl ChatHandle {
     /// # use anet_explain::chat::ChatBuilder;
     /// # use anet_explain::llm::get_model;
     /// # use std::sync::Arc;
-    /// # let model = Arc::new(get_model("model.gguf", true, None).unwrap());
+    /// # let model = Arc::new(get_model("model.gguf", true).unwrap());
     /// # let chat = ChatBuilder::new(model).build();
     /// chat.set_system_prompt(Some("You are a helpful coding assistant.".to_string()))?;
     /// # Ok::<(), anet_explain::errors::SetterError>(())
@@ -768,7 +741,7 @@ impl ChatHandleAsync {
     /// # use anet_explain::chat::ChatBuilder;
     /// # use anet_explain::llm::get_model;
     /// # use std::sync::Arc;
-    /// # let model = Arc::new(get_model("model.gguf", true, None).unwrap());
+    /// # let model = Arc::new(get_model("model.gguf", true).unwrap());
     /// # let chat = ChatBuilder::new(model).build_async();
     /// # chat.set_system_prompt(Some("You are a helpful coding assistant.".to_string())).await?;
     /// # Ok::<(), anet_explain::errors::SetterError>(())
@@ -1126,63 +1099,14 @@ fn process_worker_msg(
 // CHAT WORKER
 
 struct ChatContext {
-    /// Here we keep the current tokens + media embeddings, which are in the KV cache.
+    /// Here we keep the current tokens, which are in the KV cache.
     chunks: TokenizerChunks,
-    /// Here we keep a list of the media bitmaps, which are needed for tokenization.
-    bitmaps: IndexMap<ChunkId, MtmdBitmap>,
 }
 
 impl ChatContext {
     fn new() -> Self {
         Self {
             chunks: TokenizerChunks::new(),
-            bitmaps: IndexMap::new(),
-        }
-    }
-
-    pub fn add_bitmaps(
-        &mut self,
-        bitmaps: Vec<MtmdBitmap>,
-    ) -> Result<Vec<String>, MultimodalError> {
-        let mut bitmap_ids = Vec::with_capacity(bitmaps.len());
-        for bitmap in bitmaps {
-            let id = self.create_bitmap_id(&bitmap);
-            bitmap.set_id(&id)?;
-            bitmap_ids.push(id.clone());
-            self.bitmaps.entry(id).or_insert(bitmap);
-        }
-        Ok(bitmap_ids)
-    }
-
-    pub fn garbage_collect_bitmaps(&mut self, messages: &[Message]) {
-        // Garbage collection for the bitmaps.
-        let referenced_bitmaps: HashSet<String> = messages
-            .iter()
-            .flat_map(|msg| msg.assets())
-            .map(|asset| asset.id)
-            .collect();
-
-        let unreferenced_bitmap_ids: Vec<_> = self
-            .bitmaps
-            .keys()
-            .filter(|id| !referenced_bitmaps.contains(id.as_str()))
-            .cloned()
-            .collect();
-
-        self.remove_bitmaps(unreferenced_bitmap_ids);
-    }
-
-    fn create_bitmap_id(&self, bitmap: &MtmdBitmap) -> String {
-        let mut hasher = AHasher::default();
-        hasher.write(bitmap.data());
-        hasher.finish().to_string()
-    }
-
-    fn remove_bitmaps(&mut self, bitmap_ids: Vec<String>) {
-        for id in bitmap_ids {
-            if let Some(bitmap) = self.bitmaps.shift_remove(&id) {
-                drop(bitmap);
-            }
         }
     }
 }
@@ -1218,7 +1142,6 @@ impl Worker<'_, ChatWorker> {
                     Some(msg) => vec![Message::Message {
                         role: Role::System,
                         content: msg,
-                        assets: vec![],
                     }],
                     None => vec![],
                 },
@@ -1236,24 +1159,19 @@ impl Worker<'_, ChatWorker> {
     }
 
     pub fn add_system_message(&mut self, content: String) {
-        // Todo: Should we allow adding media into the system prompt?
-        self.add_message(Role::System, content, vec![])
+        self.add_message(Role::System, content)
     }
 
     pub fn add_assistant_message(&mut self, content: String) {
-        self.add_message(Role::Assistant, content, vec![])
+        self.add_message(Role::Assistant, content)
     }
 
-    pub fn add_user_message(&mut self, content: String, assets: Vec<Asset>) {
-        self.add_message(Role::User, content, assets)
+    pub fn add_user_message(&mut self, content: String) {
+        self.add_message(Role::User, content)
     }
 
-    fn add_message(&mut self, role: Role, content: String, assets: Vec<Asset>) {
-        self.extra.messages.push(Message::Message {
-            role,
-            content,
-            assets,
-        });
+    fn add_message(&mut self, role: Role, content: String) {
+        self.extra.messages.push(Message::Message { role, content });
     }
 
     /// Compare tokens from a template-rendered chat history with the tokens in the LLM's context,
@@ -1299,9 +1217,6 @@ impl Worker<'_, ChatWorker> {
         }
 
         self.extra.context.chunks = chunks;
-        self.extra
-            .context
-            .garbage_collect_bitmaps(&self.extra.messages);
 
         Ok(())
     }
@@ -1524,36 +1439,7 @@ impl Worker<'_, ChatWorker> {
             .should_stop
             .store(false, std::sync::atomic::Ordering::Relaxed);
 
-        let media_assets = prompt.extract_media_assets();
-        let bitmaps = if let Some(projection_model) = self.projection_model.as_ref() {
-            media_assets
-                .iter()
-                .map(|part| match part {
-                    PromptPart::Image(path) => projection_model.load_image(path),
-                    PromptPart::Audio(path) => projection_model.load_audio(path),
-                    PromptPart::Text(_) => unreachable!(),
-                })
-                .collect::<Result<Vec<MtmdBitmap>, MultimodalError>>()?
-        } else {
-            vec![]
-        };
-
-        debug!("Detected bitmaps: {:?}", bitmaps);
-
-        let bitmap_ids = self.extra.context.add_bitmaps(bitmaps)?;
-        let assets = bitmap_ids
-            .iter()
-            .zip(media_assets.iter())
-            .map(|(id, part)| Asset {
-                id: id.clone(),
-                path: match part {
-                    PromptPart::Image(path) | PromptPart::Audio(path) => path.to_path_buf(),
-                    PromptPart::Text(_) => unreachable!(),
-                },
-            })
-            .collect::<Vec<_>>();
-
-        self.add_user_message(prompt.to_string(), assets);
+        self.add_user_message(prompt.to_string());
 
         // get the finished response
         let response: String = self.wrapped_update_context_and_generate_response(
@@ -1585,14 +1471,7 @@ impl Worker<'_, ChatWorker> {
                 .render_unhandled(messages, &template_context)?
         };
 
-        let bitmaps: Vec<&MtmdBitmap> = self
-            .extra
-            .messages
-            .iter()
-            .flat_map(|msg| msg.assets())
-            .filter_map(|asset| self.extra.context.bitmaps.get(&asset.id))
-            .collect();
-        Ok(self.tokenizer.tokenize(rendered_chat, bitmaps)?)
+        Ok(self.tokenizer.tokenize(rendered_chat)?)
     }
 
     fn wrapped_update_context_and_generate_response<F>(
@@ -1665,7 +1544,6 @@ impl Worker<'_, ChatWorker> {
                 let system_message = Message::Message {
                     role: Role::System,
                     content: sys_msg,
-                    assets: vec![],
                 };
                 if self.extra.messages.is_empty() {
                     self.extra.messages.push(system_message);
@@ -1700,7 +1578,6 @@ impl Worker<'_, ChatWorker> {
             Message::Message {
                 role: Role::System,
                 content,
-                assets: _,
             } => Some(content.clone()),
             _ => None,
         }
@@ -1722,10 +1599,6 @@ impl Worker<'_, ChatWorker> {
         // messages[0], which will result in an error. So now we never
         // sync with an empty render and we only render when there are
         // messages present in the history.
-
-        self.extra
-            .context
-            .garbage_collect_bitmaps(&self.extra.messages);
 
         Ok(())
     }
@@ -1760,12 +1633,7 @@ impl Worker<'_, ChatWorker> {
             .extra
             .chat_template
             .render(&messages, &template_context)?;
-        let bitmaps: Vec<&MtmdBitmap> = messages
-            .iter()
-            .flat_map(|msg| msg.assets())
-            .filter_map(|asset| self.extra.context.bitmaps.get(&asset.id))
-            .collect();
-        Ok(self.tokenizer.tokenize(rendered_chat, bitmaps)?.token_ids())
+        Ok(self.tokenizer.tokenize(rendered_chat)?.token_ids())
     }
 }
 
@@ -1988,17 +1856,17 @@ mod tests {
 
         // Add many exchanges with longer messages to fill up the context
         for i in 1..=n_messages {
-            worker.add_user_message(
-                format!("This is user message number {}. What is {} * {}?", i, i, i),
-                vec![],
-            );
+            worker.add_user_message(format!(
+                "This is user message number {}. What is {} * {}?",
+                i, i, i
+            ));
             worker.add_assistant_message(format!(
                 "<think> </think> The answer is {}. Do you have any further questions?",
                 i * i
             ));
         }
 
-        worker.add_user_message("Hello!".into(), vec![]);
+        worker.add_user_message("Hello!".into());
 
         // Check that we have many messages before shift
         let messages_before = worker.extra.messages.len();
@@ -2105,10 +1973,10 @@ mod tests {
 
         // Fill up the context until it's almost full
         for i in 1..=n_messages {
-            worker.add_user_message(
-                format!("This is user message number {}. What is {} * {}?", i, i, i),
-                vec![],
-            );
+            worker.add_user_message(format!(
+                "This is user message number {}. What is {} * {}?",
+                i, i, i
+            ));
             worker.add_assistant_message(format!("The answer is {}.", i * i));
         }
 
@@ -2191,10 +2059,10 @@ mod tests {
 
         // Fill up the context until it's almost full
         for i in 1..=n_messages {
-            worker.add_user_message(
-                format!("This is user message number {}. What is {} * {}?", i, i, i),
-                vec![],
-            );
+            worker.add_user_message(format!(
+                "This is user message number {}. What is {} * {}?",
+                i, i, i
+            ));
             worker.add_assistant_message(format!("The answer is {}.", i * i));
         }
 

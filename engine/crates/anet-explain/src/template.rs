@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use llama_cpp_2::mtmd::MtmdBitmap;
 use minijinja::{Environment, Template, Value};
 use tracing::{debug, trace, warn};
 
@@ -32,20 +31,6 @@ static MINIJINJA_ENV: LazyLock<Environment> = LazyLock::new(|| {
     env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
     env
 });
-
-pub struct RenderedChat {
-    pub text: String,
-    pub bitmaps: Vec<MtmdBitmap>,
-}
-
-impl RenderedChat {
-    pub fn from_text(text: String) -> Self {
-        Self {
-            text,
-            bitmaps: vec![],
-        }
-    }
-}
 
 pub struct ChatTemplate {
     template: String,
@@ -124,20 +109,13 @@ impl ChatTemplate {
             [Message::Message {
                 role: Role::System,
                 content: first_content,
-                assets: first_assets,
             }, Message::Message {
                 role: Role::User,
                 content: second_content,
-                assets: second_assets,
             }, rest @ ..] => {
                 let new_first_message = Message::Message {
                     role: Role::User,
                     content: format!("{}\n\n{}", first_content, second_content),
-                    assets: first_assets
-                        .iter()
-                        .chain(second_assets.iter())
-                        .cloned()
-                        .collect(),
                 };
                 let new_messages = vec![new_first_message]
                     .into_iter()

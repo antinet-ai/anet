@@ -77,11 +77,7 @@ fn estimate_kv_cache_bytes(arch: &ModelArchitecture, n_ctx: u32) -> u64 {
 
 /// Compute how many GPU layers to offload based on available VRAM.
 /// This function never fails: on any estimation error it falls back to current behavior.
-pub(crate) fn plan_model_loading(
-    model_path: &Path,
-    mmproj_path: Option<&Path>,
-    use_gpu: bool,
-) -> LoadingPlan {
+pub(crate) fn plan_model_loading(model_path: &Path, use_gpu: bool) -> LoadingPlan {
     if !use_gpu {
         return LoadingPlan {
             gpu_layers: 0,
@@ -107,24 +103,7 @@ pub(crate) fn plan_model_loading(
     };
 
     let gpu_free = device_free(&gpu);
-    let mut available = gpu_free;
-
-    // Reserve space for projection model
-    if let Some(mmproj) = mmproj_path {
-        match std::fs::metadata(mmproj) {
-            Ok(meta) => {
-                let mmproj_size = meta.len();
-                available = available.saturating_sub(mmproj_size);
-            }
-            Err(e) => {
-                warn!(
-                    "Could not read mmproj file size for {}: {}",
-                    mmproj.display(),
-                    e
-                );
-            }
-        }
-    }
+    let available = gpu_free;
 
     let per_layer = estimate_per_layer_bytes(&info);
     if per_layer == 0 {
@@ -175,31 +154,15 @@ pub(crate) fn plan_model_loading(
 pub struct ContextPlan {
     pub n_ctx: u32,
     pub n_ubatch: u32,
-    pub warnings: Vec<String>,
 }
 
 /// Plan context parameters and validate memory for the requested context size.
-/// Computes n_ubatch, checks both CPU and GPU memory,
-/// and returns warnings (e.g. multimodal context too small).
+/// Computes n_ubatch and checks both CPU and GPU memory.
 pub(crate) fn plan_context(
     n_ctx: u32,
-    has_projection_model: bool,
     arch: ModelArchitecture,
 ) -> Result<ContextPlan, MemoryError> {
-    let n_ubatch = if has_projection_model {
-        n_ctx.min(2048)
-    } else {
-        n_ctx.min(512)
-    };
-
-    let mut warnings = vec![];
-    if has_projection_model && n_ctx < 2048 {
-        warnings.push(
-            "Context size is less than 2048, which is the default minimum for ingesting images. \
-             This can cause issues."
-                .to_string(),
-        );
-    }
+    let n_ubatch = n_ctx.min(512);
 
     let devices = llama_cpp_2::list_llama_ggml_backend_devices();
     let cpu_free: u64 = devices
@@ -224,9 +187,5 @@ pub(crate) fn plan_context(
         });
     }
 
-    Ok(ContextPlan {
-        n_ctx,
-        n_ubatch,
-        warnings,
-    })
+    Ok(ContextPlan { n_ctx, n_ubatch })
 }

@@ -34,21 +34,11 @@ pub mod test_utils {
         std::env::var("TEST_MODEL").unwrap_or_else(|_| "model.gguf".to_string())
     }
 
-    /// Get path to test multimodal projector from TEST_MMPROJ env var
-    pub fn test_mmproj_path() -> String {
-        std::env::var("TEST_MMPROJ").unwrap_or_else(|_| "mmproj.gguf".to_string())
-    }
-
-    /// Get path to test vision model from TEST_VISION_MODEL env var
-    pub fn test_vision_model_path() -> String {
-        std::env::var("TEST_VISION_MODEL").unwrap_or_else(|_| "vision-model.gguf".to_string())
-    }
-
     /// Load the test model with GPU acceleration if available
     pub fn load_test_model() -> Arc<Model> {
         let path = test_model_path();
         Arc::new(
-            get_model(&path, true, None)
+            get_model(&path, true)
                 .unwrap_or_else(|e| panic!("Failed to load test model from {}: {:?}", path, e)),
         )
     }

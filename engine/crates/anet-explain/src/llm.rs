@@ -1,6 +1,6 @@
 use crate::errors::{InitWorkerError, LoadModelError, ReadError};
 use crate::memory;
-use crate::tokenizer::{ProjectionModel, Tokenizer, TokenizerChunk, TokenizerChunks};
+use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
 use lazy_static::lazy_static;
 use llama_cpp_2::context::kv_cache::KvCacheConversionError;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -10,10 +10,8 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::AddBos;
 use llama_cpp_2::model::LlamaModel;
-use llama_cpp_2::mtmd::MtmdInputChunks;
 use llama_cpp_2::token::LlamaToken;
 use std::pin::pin;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use tracing::{debug, debug_span, error, info, info_span, warn};
@@ -31,7 +29,6 @@ static LLAMA_BACKEND: LazyLock<LlamaBackend> =
 #[derive(Debug)]
 pub struct Model {
     pub(crate) language_model: LlamaModel,
-    pub(crate) projection_model: Option<ProjectionModel>,
 }
 
 impl Model {
@@ -90,18 +87,12 @@ fn existing_file_path(path: &str) -> Result<std::path::PathBuf, LoadModelError> 
 }
 
 #[tracing::instrument(level = "info")]
-pub fn get_model(
-    model_path: &str,
-    use_gpu_if_available: bool,
-    mmproj_path: Option<&str>,
-) -> Result<Model, LoadModelError> {
+pub fn get_model(model_path: &str, use_gpu_if_available: bool) -> Result<Model, LoadModelError> {
     let real_model_path = existing_file_path(model_path)?;
-    let real_mmproj_path = mmproj_path.map(existing_file_path).transpose()?;
 
     // TODO: `LlamaModelParams` uses all devices by default. Set it to an empty list once an upstream device API is available.
     let use_gpu = use_gpu_if_available && has_gpu_backend();
-    let loading_plan =
-        memory::plan_model_loading(&real_model_path, real_mmproj_path.as_deref(), use_gpu);
+    let loading_plan = memory::plan_model_loading(&real_model_path, use_gpu);
     let gpu_layers = loading_plan.gpu_layers;
     for warning in &loading_plan.warnings {
         warn!("{}", warning);
@@ -129,15 +120,8 @@ pub fn get_model(
         )?;
 
     info!("Model loaded successfully");
-    let projection_model = real_mmproj_path
-        .as_ref()
-        .map(|path| ProjectionModel::from_path(path, &language_model, use_gpu))
-        .transpose()?;
 
-    Ok(Model {
-        language_model,
-        projection_model,
-    })
+    Ok(Model { language_model })
 }
 
 /// Asynchronously loads a GGUF model from disk.
@@ -165,15 +149,10 @@ pub fn get_model(
 pub async fn get_model_async(
     model_path: String,
     use_gpu_if_available: bool,
-    mmproj_path: Option<String>,
 ) -> Result<Model, LoadModelError> {
     let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(4096);
     std::thread::spawn(move || {
-        output_tx.blocking_send(get_model(
-            &model_path,
-            use_gpu_if_available,
-            mmproj_path.as_deref(),
-        ))
+        output_tx.blocking_send(get_model(&model_path, use_gpu_if_available))
     });
 
     match output_rx.recv().await {
@@ -210,7 +189,6 @@ pub(crate) struct Worker<'a, S> {
     pub(crate) ctx: LlamaContext<'a>,
     pub(crate) big_batch: LlamaBatch<'a>,
     pub(crate) small_batch: LlamaBatch<'a>,
-    pub(crate) projection_model: Option<&'a ProjectionModel>,
     pub(crate) tokenizer: Tokenizer<'a>,
 
     pub(crate) extra: S,
@@ -231,14 +209,11 @@ impl<'a, T> Worker<'a, T> {
     ) -> Result<Worker<'a, T>, InitWorkerError> {
         info!("Initializing worker");
 
-        let projection_model = model.projection_model.as_ref();
-
         // Set up context parameters using available parallelism
         let ctx = {
             let n_threads = std::thread::available_parallelism()?.get() as i32;
             let ctx_plan = memory::plan_context(
                 std::cmp::min(n_ctx, model.language_model.n_ctx_train()),
-                projection_model.is_some(),
                 memory::ModelArchitecture {
                     n_layers: model.language_model.n_layer(),
                     n_embd: model.language_model.n_embd() as u32,
@@ -248,9 +223,6 @@ impl<'a, T> Worker<'a, T> {
             )?;
             let n_ctx = ctx_plan.n_ctx;
             let n_ubatch = ctx_plan.n_ubatch;
-            for w in &ctx_plan.warnings {
-                warn!("{}", w);
-            }
 
             let ctx_params = LlamaContextParams::default()
                 .with_n_ctx(std::num::NonZero::new(n_ctx))
@@ -273,14 +245,13 @@ impl<'a, T> Worker<'a, T> {
         let add_bos = read_add_bos_metadata(&model.language_model)?;
         debug!(?add_bos, "Read add_bos from GGUF metadata:");
 
-        let tokenizer = Tokenizer::new(&model.language_model, projection_model, add_bos);
+        let tokenizer = Tokenizer::new(&model.language_model, add_bos);
 
         let state = Worker {
             n_past: 0,
             ctx,
             big_batch,
             small_batch,
-            projection_model,
             extra,
             tokenizer,
         };
@@ -300,50 +271,9 @@ impl<'a, T> Worker<'a, T> {
         inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
     ) -> Result<&mut Self, ReadError> {
         for chunk in chunks.into_iter() {
-            match chunk {
-                TokenizerChunk::Text(tokens, _) => {
-                    self.read_text_tokens(tokens, inference_lock_token)?;
-                }
-                TokenizerChunk::Image(embeddings, _) | TokenizerChunk::Audio(embeddings, _) => {
-                    self.read_media_embeddings(embeddings, inference_lock_token)?;
-                }
-            }
+            let TokenizerChunk::Text(tokens, _) = chunk;
+            self.read_text_tokens(tokens, inference_lock_token)?;
         }
-
-        Ok(self)
-    }
-
-    #[tracing::instrument(level = "trace", skip(self))]
-    fn read_media_embeddings(
-        &mut self,
-        embeddings: Rc<MtmdInputChunks>,
-        inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
-    ) -> Result<&mut Self, ReadError> {
-        let projection_model = self
-            .projection_model
-            .as_ref()
-            .ok_or(ReadError::ProjectionModelNotInitialized)?;
-
-        let n_tokens = embeddings.as_ref().total_tokens();
-        debug!(n_tokens, "Reading media embeddings:");
-
-        let decode_span = debug_span!("read media embeddings", n_tokens = n_tokens);
-        let decode_guard = decode_span.enter();
-        let n_ctx = self.ctx.n_ctx() as i32;
-        self.n_past = embeddings.eval_chunks(
-            &projection_model.ctx,
-            &self.ctx,
-            self.n_past,
-            0,
-            n_ctx,
-            true,
-        )?;
-
-        drop(decode_guard);
-        debug!(
-            "Completed read media embeddings operation, n_past: {}",
-            self.n_past
-        );
 
         Ok(self)
     }
