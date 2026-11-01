@@ -1,11 +1,9 @@
 use crate::errors::MemoryError;
+use crate::llm::Placement;
 use std::path::Path;
 use tracing::warn;
 
-pub(crate) struct GgufModelInfo {
-    pub n_layers: u32,
-    pub file_size: u64,
-}
+const ALL_LAYERS: u32 = u32::MAX;
 
 pub(crate) struct ModelArchitecture {
     pub n_layers: u32,
@@ -14,9 +12,9 @@ pub(crate) struct ModelArchitecture {
     pub n_head_kv: u32,
 }
 
-pub struct LoadingPlan {
+pub(crate) struct GpuOffload {
+    pub device_index: usize,
     pub gpu_layers: u32,
-    pub warnings: Vec<String>,
 }
 
 fn device_free(d: &anet_lm::LmBackendDevice) -> u64 {
@@ -46,107 +44,50 @@ fn select_best_gpu() -> Option<anet_lm::LmBackendDevice> {
         })
 }
 
-fn read_gguf_model_info(path: &Path) -> Option<GgufModelInfo> {
-    let ctx = anet_lm::gguf::GgufContext::from_file(path)?;
-    let file_size = std::fs::metadata(path).ok()?.len();
+fn find_device(device_index: usize) -> Option<anet_lm::LmBackendDevice> {
+    anet_lm::list_runtime_backend_devices()
+        .into_iter()
+        .find(|d| d.index == device_index)
+}
 
-    let find_u32 = |suffix: &str| {
-        (0..ctx.n_kv())
-            .find(|&i| ctx.key_at(i).is_some_and(|k| k.ends_with(suffix)))
-            .map(|i| ctx.val_u32(i))
-    };
+fn find_cpu_device() -> Option<anet_lm::LmBackendDevice> {
+    anet_lm::list_runtime_backend_devices()
+        .into_iter()
+        .find(|d| matches!(d.device_type, anet_lm::LmBackendDeviceType::Cpu))
+}
 
-    Some(GgufModelInfo {
-        n_layers: find_u32(".block_count")?,
-        file_size,
+pub(crate) fn plan_gpu_offload(model_path: &Path) -> Result<GpuOffload, MemoryError> {
+    let gpu = select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
+    let model_bytes = std::fs::metadata(model_path)
+        .map_err(|source| MemoryError::ModelFileUnreadable {
+            path: model_path.display().to_string(),
+            source,
+        })?
+        .len();
+    let gpu_free = device_free(&gpu);
+
+    if model_bytes > gpu_free {
+        return Err(MemoryError::InsufficientGpuMemory {
+            required_gb: model_bytes as f64 / 1e9,
+            available_gb: gpu_free as f64 / 1e9,
+        });
+    }
+
+    Ok(GpuOffload {
+        device_index: gpu.index,
+        gpu_layers: ALL_LAYERS,
     })
 }
 
-fn estimate_per_layer_bytes(info: &GgufModelInfo) -> u64 {
-    if info.n_layers == 0 {
-        return info.file_size;
-    }
-    info.file_size / info.n_layers as u64
-}
-
-fn estimate_kv_cache_bytes(arch: &ModelArchitecture, n_ctx: u32) -> u64 {
+fn estimate_kv_cache_bytes(arch: &ModelArchitecture, n_ctx: u32) -> Result<u64, MemoryError> {
     // KV cache: 2 (K+V) * n_layers * n_ctx * n_head_kv * head_dim * 2 bytes (f16)
-    let head_dim = arch.n_embd.checked_div(arch.n_head).unwrap_or(64) as u64;
-    2 * arch.n_layers as u64 * n_ctx as u64 * arch.n_head_kv as u64 * head_dim * 2
-}
-
-/// Compute how many GPU layers to offload based on available VRAM.
-/// This function never fails: on any estimation error it falls back to current behavior.
-pub(crate) fn plan_model_loading(model_path: &Path, use_gpu: bool) -> LoadingPlan {
-    if !use_gpu {
-        return LoadingPlan {
-            gpu_layers: 0,
-            warnings: vec![],
-        };
-    }
-
-    let Some(info) = read_gguf_model_info(model_path) else {
-        return LoadingPlan {
-            gpu_layers: u32::MAX,
-            warnings: vec![format!(
-                "Could not parse GGUF metadata from {}. Falling back to full GPU offload.",
-                model_path.display()
-            )],
-        };
-    };
-
-    let Some(gpu) = select_best_gpu() else {
-        return LoadingPlan {
-            gpu_layers: 0,
-            warnings: vec![],
-        };
-    };
-
-    let gpu_free = device_free(&gpu);
-    let available = gpu_free;
-
-    let per_layer = estimate_per_layer_bytes(&info);
-    if per_layer == 0 {
-        return LoadingPlan {
-            gpu_layers: u32::MAX,
-            warnings: vec![],
-        };
-    }
-
-    let gpu_layers_estimate = (available / per_layer).min(info.n_layers as u64) as u32;
-    let min_useful_layers = (info.n_layers as f64 * 0.1).ceil() as u32;
-
-    let mut warnings = vec![];
-
-    if gpu_layers_estimate < min_useful_layers {
-        let available_gb = gpu_free as f64 / 1e9;
-        let model_gb = info.file_size as f64 / 1e9;
-        warnings.push(format!(
-            "Only {gpu_layers_estimate}/{} layers would fit in GPU VRAM \
-             ({available_gb:.1} GB free, model is {model_gb:.1} GB). \
-             Skipping GPU offload and running on CPU only.",
-            info.n_layers
-        ));
-        return LoadingPlan {
-            gpu_layers: 0,
-            warnings,
-        };
-    }
-
-    if gpu_layers_estimate < info.n_layers {
-        let available_gb = gpu_free as f64 / 1e9;
-        warnings.push(format!(
-            "Model does not fully fit in GPU VRAM ({available_gb:.1} GB free). \
-             Offloading {gpu_layers_estimate}/{} layers to GPU; \
-             remaining layers will run on CPU.",
-            info.n_layers
-        ));
-    }
-
-    LoadingPlan {
-        gpu_layers: gpu_layers_estimate,
-        warnings,
-    }
+    let head_dim = arch
+        .n_embd
+        .checked_div(arch.n_head)
+        .ok_or(MemoryError::InvalidArchitecture(
+            "attention head count is 0".to_string(),
+        ))? as u64;
+    Ok(2 * arch.n_layers as u64 * n_ctx as u64 * arch.n_head_kv as u64 * head_dim * 2)
 }
 
 // --- Context planning ---
@@ -156,33 +97,30 @@ pub struct ContextPlan {
     pub n_ubatch: u32,
 }
 
-/// Plan context parameters and validate memory for the requested context size.
-/// Computes n_ubatch and checks both CPU and GPU memory.
+/// Plan context parameters and check that the KV cache fits on the model's device.
 pub(crate) fn plan_context(
     n_ctx: u32,
+    placement: Placement,
     arch: ModelArchitecture,
 ) -> Result<ContextPlan, MemoryError> {
     let n_ubatch = n_ctx.min(512);
 
-    let devices = anet_lm::list_runtime_backend_devices();
-    let cpu_free: u64 = devices
-        .iter()
-        .find(|d| matches!(d.device_type, anet_lm::LmBackendDeviceType::Cpu))
-        .map(device_free)
-        .unwrap_or(0);
-
-    let (total_available, available_gb_label) = match select_best_gpu() {
-        Some(gpu) => (device_free(&gpu) + cpu_free, device_free(&gpu) as f64 / 1e9),
-        None => (cpu_free, cpu_free as f64 / 1e9),
+    let available = match placement {
+        Placement::Cpu => find_cpu_device()
+            .map(|d| device_free(&d))
+            .ok_or(MemoryError::NoCpuDevice)?,
+        Placement::Gpu { device_index } => find_device(device_index)
+            .map(|d| device_free(&d))
+            .ok_or(MemoryError::GpuDeviceMissing(device_index))?,
     };
 
-    let kv_estimate = estimate_kv_cache_bytes(&arch, n_ctx);
+    let kv_estimate = estimate_kv_cache_bytes(&arch, n_ctx)?;
 
-    if kv_estimate > total_available {
-        let max_n_ctx = (total_available * n_ctx as u64 / kv_estimate) as u32;
+    if kv_estimate > available {
+        let max_n_ctx = (available * n_ctx as u64 / kv_estimate) as u32;
         return Err(MemoryError::InsufficientMemory {
             required_gb: kv_estimate as f64 / 1e9,
-            available_gb: available_gb_label,
+            available_gb: available as f64 / 1e9,
             suggestion: format!("reduce n_ctx to {max_n_ctx}"),
         });
     }
