@@ -1,0 +1,15 @@
+[package]
+name = "anet-grammar"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "GBNF grammar construction and JSON-schema conversion for the anet engine"
+
+[dependencies]
+serde_json = "1"
+jsonschema = "0.41.0"
+
+[dev-dependencies]
+insta = "1.46.1"
+# Circular on purpose: the tests exercise the macro, which depends on this crate.
+anet-grammar-macro = { path = "../anet-grammar-macro" }
