@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = ModelStore::new(store_root, anchors)?;
     let bundle = store.verified_bundle(bundle_digest)?;
 
-    let model = Arc::new(get_model(&bundle, ComputeDevice::Cpu, n_threads)?);
+    let model = Arc::new(get_model(bundle, ComputeDevice::Cpu, n_threads)?);
 
     let chat = ChatBuilder::new(model)
         .with_context_size(4096)

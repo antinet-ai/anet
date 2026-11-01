@@ -15,3 +15,8 @@ pub use store::ModelStore;
 
 /// Name of the signed envelope file inside every bundle directory.
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";
+
+/// Tracing target for security events (imports, verifications, refusals and
+/// model loads), so a subscriber can route them to the security log apart
+/// from ordinary diagnostics.
+pub const SECURITY_LOG_TARGET: &str = "anet::security";

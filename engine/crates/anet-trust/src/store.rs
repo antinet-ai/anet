@@ -1,22 +1,23 @@
-use crate::ENVELOPE_FILE_NAME;
 use crate::bundle::VerifiedBundle;
 use crate::digest::{Sha256Digest, copy_and_hash, hash_reader};
 use crate::envelope::{MAX_ENVELOPE_BYTES, verify_envelope};
 use crate::errors::{StoreError, VerifyError};
-use crate::keys::TrustAnchors;
+use crate::keys::{SignerKeyIds, TrustAnchor, TrustAnchors};
 use crate::manifest::{BundleKind, FileEntry, MANIFEST_PAYLOAD_TYPE, Manifest, ModelRole};
+use crate::{ENVELOPE_FILE_NAME, SECURITY_LOG_TARGET};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use tracing::{error, info};
 
 const BUNDLES_DIRECTORY: &str = "bundles";
 const STAGING_DIRECTORY: &str = "staging";
 const STATE_FILE: &str = "state.json";
 const STATE_TEMPORARY_FILE: &str = "state.json.tmp";
 const LOCK_FILE: &str = "store.lock";
-const STATE_FORMAT_VERSION: u32 = 1;
+const STATE_FORMAT_VERSION: u32 = 2;
 
 /// The engine's private copy of every imported bundle. Bundles are verified
 /// when imported and again every time they are opened, and no bundle is
@@ -27,8 +28,10 @@ pub struct ModelStore {
     anchors: TrustAnchors,
 }
 
-/// The highest version ever imported for each role and kind. It is what
-/// stops an older, still validly signed bundle from being imported again.
+/// The highest version ever imported for each role, kind and signer. It is
+/// what stops an older, still validly signed bundle from being imported
+/// again. Keeping one history per signer means a signer can only ever block
+/// its own later releases, never another signer's.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoreState {
@@ -41,6 +44,7 @@ struct StoreState {
 struct HighestImported {
     role: ModelRole,
     kind: BundleKind,
+    signer: SignerKeyIds,
     version: u64,
     bundle: Sha256Digest,
 }
@@ -53,67 +57,127 @@ impl StoreState {
         }
     }
 
-    fn highest(&self, role: ModelRole, kind: BundleKind) -> Option<&HighestImported> {
+    fn highest(
+        &self,
+        role: ModelRole,
+        kind: BundleKind,
+        signer: &SignerKeyIds,
+    ) -> Option<&HighestImported> {
         self.highest_imported
             .iter()
-            .find(|entry| entry.role == role && entry.kind == kind)
+            .find(|entry| entry.role == role && entry.kind == kind && entry.signer == *signer)
     }
 
-    fn record(&mut self, manifest: &Manifest, bundle: Sha256Digest) {
-        self.highest_imported
-            .retain(|entry| !(entry.role == manifest.role && entry.kind == manifest.kind));
+    fn record(&mut self, checked: &CheckedEnvelope<'_>) {
+        let signer = checked.signer.keys().key_ids();
+        let manifest = &checked.manifest;
+        self.highest_imported.retain(|entry| {
+            !(entry.role == manifest.role && entry.kind == manifest.kind && entry.signer == signer)
+        });
         self.highest_imported.push(HighestImported {
             role: manifest.role,
             kind: manifest.kind,
+            signer,
             version: manifest.version,
-            bundle,
+            bundle: checked.digest,
         });
     }
 }
 
-struct CheckedEnvelope {
-    signer: String,
+struct CheckedEnvelope<'store> {
+    signer: &'store TrustAnchor,
     manifest: Manifest,
     digest: Sha256Digest,
 }
 
 impl ModelStore {
+    /// Opens the store at `root`, which must already exist, belong to the
+    /// engine's account and be accessible to nobody else.
     pub fn new(root: impl Into<PathBuf>, anchors: TrustAnchors) -> Result<Self, StoreError> {
         let root = root.into();
-        let root_metadata = match fs::symlink_metadata(&root) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(StoreError::StoreRootMissing(root));
+        match open_private_root(&root) {
+            Ok(canonical_root) => Ok(Self {
+                root: canonical_root,
+                anchors,
+            }),
+            Err(error) => {
+                error!(
+                    target: SECURITY_LOG_TARGET,
+                    event = "store_open_refused",
+                    store = %root.display(),
+                    error = %error,
+                    "Refused to open the model store"
+                );
+                Err(error)
             }
-            Err(source) => {
-                return Err(StoreError::Io {
-                    action: "inspect",
-                    path: root,
-                    source,
-                });
-            }
-        };
-        if !root_metadata.is_dir() {
-            return Err(StoreError::StoreRootMissing(root));
         }
-        ensure_private(&root, &root_metadata)?;
-
-        for subdirectory in [BUNDLES_DIRECTORY, STAGING_DIRECTORY] {
-            let path = root.join(subdirectory);
-            create_private_directory_if_missing(&path)?;
-            let metadata = fs::symlink_metadata(&path).map_err(io_error("inspect", &path))?;
-            if !metadata.is_dir() {
-                return Err(StoreError::StoreRootMissing(path));
-            }
-            ensure_private(&path, &metadata)?;
-        }
-        Ok(Self { root, anchors })
     }
 
-    /// Verifies the bundle in `source_directory` and copies it into the
-    /// store. The files are hashed while they are copied, so what lands in
-    /// the store is exactly what the signer listed.
-    pub fn import(&self, source_directory: &Path) -> Result<VerifiedBundle, StoreError> {
+    /// Verifies the bundle in `source_directory`, copies it into the store
+    /// and returns its digest. The files are hashed while they are copied,
+    /// so what lands in the store is exactly what the signer listed.
+    pub fn import(&self, source_directory: &Path) -> Result<Sha256Digest, StoreError> {
+        match self.copy_into_store(source_directory) {
+            Ok(imported) => {
+                info!(
+                    target: SECURITY_LOG_TARGET,
+                    event = "bundle_imported",
+                    bundle = %imported.digest,
+                    role = ?imported.manifest.role,
+                    kind = ?imported.manifest.kind,
+                    version = imported.manifest.version,
+                    signer = imported.signer.name(),
+                    source = %source_directory.display(),
+                    "Imported a signed bundle into the model store"
+                );
+                Ok(imported.digest)
+            }
+            Err(error) => {
+                error!(
+                    target: SECURITY_LOG_TARGET,
+                    event = "bundle_import_refused",
+                    source = %source_directory.display(),
+                    error = %error,
+                    "Refused to import a bundle into the model store"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    /// Opens a stored bundle, checking its signatures and re-hashing every
+    /// file. Any byte changed since import makes this fail. The returned
+    /// handle is consumed by the model load it is passed to, so every load
+    /// needs a fresh call here.
+    pub fn verified_bundle(&self, digest: Sha256Digest) -> Result<VerifiedBundle, StoreError> {
+        match self.verify_stored_bundle(digest) {
+            Ok(bundle) => {
+                info!(
+                    target: SECURITY_LOG_TARGET,
+                    event = "bundle_verified",
+                    bundle = %digest,
+                    role = ?bundle.role(),
+                    kind = ?bundle.kind(),
+                    version = bundle.version(),
+                    signer = bundle.signer(),
+                    "Verified a stored bundle before use"
+                );
+                Ok(bundle)
+            }
+            Err(error) => {
+                error!(
+                    target: SECURITY_LOG_TARGET,
+                    event = "bundle_verification_failed",
+                    bundle = %digest,
+                    error = %error,
+                    "A stored bundle failed verification"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    fn copy_into_store(&self, source_directory: &Path) -> Result<CheckedEnvelope<'_>, StoreError> {
         let _store_lock = self.lock()?;
 
         let envelope_bytes = read_envelope(&source_directory.join(ENVELOPE_FILE_NAME))?;
@@ -128,7 +192,7 @@ impl ModelStore {
         ensure_only_listed_files(source_directory, &checked.manifest)?;
 
         let mut state = self.read_state()?;
-        check_version_is_newer(&state, &checked.manifest, checked.digest)?;
+        check_version_is_newer(&state, &checked)?;
 
         let staging_directory = self
             .root
@@ -155,24 +219,17 @@ impl ModelStore {
         // The version is recorded before the bundle becomes visible. If the
         // import is cut off between the two steps, retrying the same bundle
         // is still accepted because its digest matches the recorded one.
-        state.record(&checked.manifest, checked.digest);
+        state.record(&checked);
         self.write_state(&state)?;
 
         fs::rename(&staging_directory, &final_directory)
             .map_err(io_error("move into place", &final_directory))?;
         sync_directory(&self.root.join(BUNDLES_DIRECTORY))?;
 
-        Ok(VerifiedBundle::new(
-            checked.digest,
-            checked.manifest,
-            checked.signer,
-            final_directory,
-        ))
+        Ok(checked)
     }
 
-    /// Opens a stored bundle, checking its signatures and re-hashing every
-    /// file. Any byte changed since import makes this fail.
-    pub fn verified_bundle(&self, digest: Sha256Digest) -> Result<VerifiedBundle, StoreError> {
+    fn verify_stored_bundle(&self, digest: Sha256Digest) -> Result<VerifiedBundle, StoreError> {
         let directory = self.existing_bundle_directory(digest)?;
         let envelope_bytes = read_envelope(&directory.join(ENVELOPE_FILE_NAME))?;
         let checked = self.check_envelope(&envelope_bytes)?;
@@ -192,12 +249,12 @@ impl ModelStore {
         Ok(VerifiedBundle::new(
             digest,
             checked.manifest,
-            checked.signer,
+            checked.signer.name().to_string(),
             directory,
         ))
     }
 
-    fn check_envelope(&self, envelope_bytes: &[u8]) -> Result<CheckedEnvelope, StoreError> {
+    fn check_envelope(&self, envelope_bytes: &[u8]) -> Result<CheckedEnvelope<'_>, StoreError> {
         let verified = verify_envelope(envelope_bytes, MANIFEST_PAYLOAD_TYPE, &self.anchors)?;
         let manifest = Manifest::from_json(&verified.payload)?;
         if !verified.signer.may_sign(manifest.kind) {
@@ -207,7 +264,7 @@ impl ModelStore {
             });
         }
         Ok(CheckedEnvelope {
-            signer: verified.signer.name().to_string(),
+            signer: verified.signer,
             digest: Sha256Digest::of_bytes(&verified.payload),
             manifest,
         })
@@ -262,20 +319,25 @@ impl ModelStore {
 
     fn lock(&self) -> Result<fs::File, StoreError> {
         let path = self.root.join(LOCK_FILE);
-        let lock_file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(io_error("open", &path))?;
+        let mut options = fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        set_private_file_mode(&mut options);
+        let lock_file = options.open(&path).map_err(io_error("open", &path))?;
+        let metadata = lock_file.metadata().map_err(io_error("inspect", &path))?;
+        ensure_private_file(&path, &metadata)?;
         lock_file.lock().map_err(io_error("lock", &path))?;
         Ok(lock_file)
     }
 
     fn read_state(&self) -> Result<StoreState, StoreError> {
         let path = self.root.join(STATE_FILE);
-        match fs::read(&path) {
-            Ok(bytes) => {
+        match fs::File::open(&path) {
+            Ok(mut file) => {
+                let metadata = file.metadata().map_err(io_error("inspect", &path))?;
+                ensure_private_file(&path, &metadata)?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)
+                    .map_err(io_error("read", &path))?;
                 let state: StoreState =
                     serde_json::from_slice(&bytes).map_err(StoreError::MalformedState)?;
                 if state.format_version != STATE_FORMAT_VERSION {
@@ -305,8 +367,14 @@ impl ModelStore {
         let bytes = serde_json::to_vec_pretty(state).map_err(StoreError::MalformedState)?;
         let temporary_path = self.root.join(STATE_TEMPORARY_FILE);
         let final_path = self.root.join(STATE_FILE);
-        let mut file =
-            fs::File::create(&temporary_path).map_err(io_error("create", &temporary_path))?;
+        // A temporary file left here can only come from a write that was cut
+        // off; imports hold the store lock, so nothing else is writing it.
+        // It is removed rather than reused so the new file gets private
+        // permissions from creation.
+        if path_exists(&temporary_path)? {
+            fs::remove_file(&temporary_path).map_err(io_error("remove", &temporary_path))?;
+        }
+        let mut file = create_private_file(&temporary_path)?;
         file.write_all(&bytes)
             .and_then(|()| file.sync_all())
             .map_err(io_error("write", &temporary_path))?;
@@ -317,28 +385,31 @@ impl ModelStore {
 
 fn check_version_is_newer(
     state: &StoreState,
-    manifest: &Manifest,
-    digest: Sha256Digest,
+    checked: &CheckedEnvelope<'_>,
 ) -> Result<(), StoreError> {
-    let Some(highest) = state.highest(manifest.role, manifest.kind) else {
+    let manifest = &checked.manifest;
+    let signer_key_ids = checked.signer.keys().key_ids();
+    let Some(highest) = state.highest(manifest.role, manifest.kind, &signer_key_ids) else {
         return Ok(());
     };
     if manifest.version > highest.version {
         return Ok(());
     }
     if manifest.version == highest.version {
-        if highest.bundle == digest {
+        if highest.bundle == checked.digest {
             return Ok(());
         }
         return Err(StoreError::VersionReusedWithDifferentContents {
             role: manifest.role,
             kind: manifest.kind,
+            signer: checked.signer.name().to_string(),
             version: manifest.version,
         });
     }
     Err(StoreError::VersionNotNewer {
         role: manifest.role,
         kind: manifest.kind,
+        signer: checked.signer.name().to_string(),
         version: manifest.version,
         highest: highest.version,
     })
@@ -390,11 +461,7 @@ fn copy_verified_file(
 ) -> Result<(), StoreError> {
     regular_file_metadata(source)?;
     let mut source_file = fs::File::open(source).map_err(io_error("open", source))?;
-    let mut destination_file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-        .map_err(io_error("create", destination))?;
+    let mut destination_file = create_private_file(destination)?;
 
     let (digest, bytes_copied) =
         copy_and_hash(&mut source_file, &mut destination_file, expected.size + 1)
@@ -446,11 +513,7 @@ fn regular_file_metadata(path: &Path) -> Result<fs::Metadata, StoreError> {
 }
 
 fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(io_error("create", path))?;
+    let mut file = create_private_file(path)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(io_error("write", path))?;
@@ -486,6 +549,13 @@ fn create_private_directory(path: &Path) -> Result<(), StoreError> {
     builder.create(path).map_err(io_error("create", path))
 }
 
+fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    set_private_file_mode(&mut options);
+    options.open(path).map_err(io_error("create", path))
+}
+
 fn make_read_only(path: &Path) -> Result<(), StoreError> {
     let mut permissions = fs::metadata(path)
         .map_err(io_error("inspect", path))?
@@ -494,11 +564,73 @@ fn make_read_only(path: &Path) -> Result<(), StoreError> {
     fs::set_permissions(path, permissions).map_err(io_error("protect", path))
 }
 
+/// Resolves the store root and checks it, every directory above it and
+/// its subdirectories, so that only the engine's account can change what
+/// the store holds.
+fn open_private_root(root: &Path) -> Result<PathBuf, StoreError> {
+    let root = match fs::canonicalize(root) {
+        Ok(canonical_root) => canonical_root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(StoreError::StoreRootMissing(root.to_path_buf()));
+        }
+        Err(source) => {
+            return Err(StoreError::Io {
+                action: "resolve",
+                path: root.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let root_metadata = fs::symlink_metadata(&root).map_err(io_error("inspect", &root))?;
+    if !root_metadata.is_dir() {
+        return Err(StoreError::StoreRootMissing(root));
+    }
+    ensure_ancestors_protected(&root)?;
+    ensure_private(&root, &root_metadata)?;
+
+    for subdirectory in [BUNDLES_DIRECTORY, STAGING_DIRECTORY] {
+        let path = root.join(subdirectory);
+        create_private_directory_if_missing(&path)?;
+        let metadata = fs::symlink_metadata(&path).map_err(io_error("inspect", &path))?;
+        if !metadata.is_dir() {
+            return Err(StoreError::StoreRootMissing(path));
+        }
+        ensure_private(&path, &metadata)?;
+    }
+    Ok(root)
+}
+
+fn ensure_private_file(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
+    if !metadata.is_file() {
+        return Err(StoreError::NotARegularFile(path.to_path_buf()));
+    }
+    ensure_private(path, metadata)
+}
+
+#[cfg(unix)]
+fn engine_account() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+#[cfg(unix)]
+fn set_private_file_mode(options: &mut fs::OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
+}
+
 #[cfg(unix)]
 fn ensure_private(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = metadata.permissions().mode() & 0o777;
-    if mode & 0o022 != 0 {
+    use std::os::unix::fs::MetadataExt;
+    let engine_account = engine_account();
+    if metadata.uid() != engine_account {
+        return Err(StoreError::UntrustedOwner {
+            path: path.to_path_buf(),
+            owner: metadata.uid(),
+            engine_account,
+        });
+    }
+    let mode = metadata.mode() & 0o777;
+    if mode & 0o077 != 0 {
         return Err(StoreError::InsecurePermissions {
             path: path.to_path_buf(),
             mode,
@@ -507,10 +639,47 @@ fn ensure_private(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError
     Ok(())
 }
 
+/// Whoever can write to a directory above the store can rename the store
+/// away and put their own in its place, so each one must belong to root or
+/// the engine's account. Shared directories such as /tmp are accepted when
+/// they carry the sticky bit, which stops other accounts renaming entries
+/// they do not own.
+#[cfg(unix)]
+fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
+    use std::os::unix::fs::MetadataExt;
+    const ROOT_ACCOUNT: u32 = 0;
+    const STICKY_BIT: u32 = 0o1000;
+    let engine_account = engine_account();
+    for ancestor in root.ancestors().skip(1) {
+        let metadata = fs::metadata(ancestor).map_err(io_error("inspect", ancestor))?;
+        let owner = metadata.uid();
+        let mode = metadata.mode() & 0o7777;
+        let trusted_owner = owner == ROOT_ACCOUNT || owner == engine_account;
+        let writable_by_others = mode & 0o022 != 0;
+        let sticky = mode & STICKY_BIT != 0;
+        if !trusted_owner || (writable_by_others && !sticky) {
+            return Err(StoreError::UnprotectedAncestor {
+                path: ancestor.to_path_buf(),
+                owner,
+                mode,
+            });
+        }
+    }
+    Ok(())
+}
+
 // Windows protects the store through the ACL of the account that runs the
-// engine; there is no mode bit to inspect.
+// engine; there is no owner id or mode bit to inspect.
+#[cfg(not(unix))]
+fn set_private_file_mode(_options: &mut fs::OpenOptions) {}
+
 #[cfg(not(unix))]
 fn ensure_private(_path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreError> {
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_ancestors_protected(_root: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
@@ -534,5 +703,25 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
         action,
         path,
         source,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_owned_by_another_account_is_refused() {
+        let filesystem_root = Path::new("/");
+        let metadata = fs::metadata(filesystem_root).unwrap();
+        let result = ensure_private(filesystem_root, &metadata);
+        if engine_account() == 0 {
+            assert!(matches!(
+                result,
+                Err(StoreError::InsecurePermissions { .. })
+            ));
+        } else {
+            assert!(matches!(result, Err(StoreError::UntrustedOwner { .. })));
+        }
     }
 }

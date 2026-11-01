@@ -55,7 +55,15 @@ pub mod test_utils {
         let source = workspace.path().join("source");
         let store_root = workspace.path().join("store");
         std::fs::create_dir(&source).expect("Failed to create the test bundle directory");
-        std::fs::create_dir(&store_root).expect("Failed to create the test store");
+        let mut store_builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            store_builder.mode(0o700);
+        }
+        store_builder
+            .create(&store_root)
+            .expect("Failed to create the test store");
         std::fs::hard_link(&path, source.join("model.gguf"))
             .expect("Failed to link the test model into the test bundle");
 
@@ -78,15 +86,18 @@ pub mod test_utils {
         .expect("Failed to build the test trust anchor");
         let anchors = TrustAnchors::new(vec![anchor]).expect("Failed to build the test anchors");
         let store = ModelStore::new(&store_root, anchors).expect("Failed to open the test store");
-        let bundle = store
+        let digest = store
             .import(&source)
             .expect("Failed to import the test bundle");
+        let bundle = store
+            .verified_bundle(digest)
+            .expect("Failed to verify the imported test bundle");
 
         let n_threads = std::thread::available_parallelism()
             .ok()
             .and_then(|cores| std::num::NonZeroU32::try_from(cores).ok())
             .expect("Failed to read the CPU core count for tests");
-        let model = get_model(&bundle, ComputeDevice::Cpu, n_threads).unwrap_or_else(|e| {
+        let model = get_model(bundle, ComputeDevice::Cpu, n_threads).unwrap_or_else(|e| {
             panic!("Failed to load test model from {}: {:?}", path.display(), e)
         });
         // The model is memory-mapped, so on Unix the copied file stays

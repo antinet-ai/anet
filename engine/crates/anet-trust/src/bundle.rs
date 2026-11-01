@@ -5,7 +5,15 @@ use std::path::{Path, PathBuf};
 /// A bundle in the model store whose signatures, signer permissions and file
 /// digests were all checked. Only the store can create one, so any code that
 /// takes a `VerifiedBundle` cannot be handed an unchecked model.
-#[derive(Debug, Clone)]
+///
+/// It is deliberately not `Clone`: a model load consumes it, so one
+/// verification can never be reused for a later load.
+///
+/// ```compile_fail
+/// fn requires_clone<T: Clone>() {}
+/// requires_clone::<anet_trust::VerifiedBundle>();
+/// ```
+#[derive(Debug)]
 pub struct VerifiedBundle {
     digest: Sha256Digest,
     manifest: Manifest,

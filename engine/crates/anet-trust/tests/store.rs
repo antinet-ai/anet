@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 struct Site {
-    _workspace: TempDir,
+    workspace: TempDir,
     sources: PathBuf,
     store_root: PathBuf,
     vendor: SignerKeyPair,
+    second_vendor: SignerKeyPair,
     site: SignerKeyPair,
 }
 
@@ -24,19 +25,26 @@ impl Site {
         fs::create_dir(&sources).unwrap();
         create_private_directory(&store_root);
         Self {
-            _workspace: workspace,
+            workspace,
             sources,
             store_root,
             vendor: SignerKeyPair::generate().unwrap(),
+            second_vendor: SignerKeyPair::generate().unwrap(),
             site: SignerKeyPair::generate().unwrap(),
         }
     }
 
-    fn store(&self) -> ModelStore {
-        let anchors = TrustAnchors::new(vec![
+    fn anchors(&self) -> TrustAnchors {
+        TrustAnchors::new(vec![
             TrustAnchor::new(
                 "vendor",
                 self.vendor.public_keys().unwrap(),
+                [BundleKind::Base],
+            )
+            .unwrap(),
+            TrustAnchor::new(
+                "second-vendor",
+                self.second_vendor.public_keys().unwrap(),
                 [BundleKind::Base],
             )
             .unwrap(),
@@ -47,8 +55,11 @@ impl Site {
             )
             .unwrap(),
         ])
-        .unwrap();
-        ModelStore::new(&self.store_root, anchors).unwrap()
+        .unwrap()
+    }
+
+    fn store(&self) -> ModelStore {
+        ModelStore::new(&self.store_root, self.anchors()).unwrap()
     }
 
     fn bundle(
@@ -129,7 +140,7 @@ fn imported_bundle_opens_with_its_metadata() {
     let (source, digest) = site.base("base-one", 1);
 
     let imported = store.import(&source).unwrap();
-    assert_eq!(imported.digest(), digest);
+    assert_eq!(imported, digest);
 
     let opened = store.verified_bundle(digest).unwrap();
     assert_eq!(opened.role(), ModelRole::Explanation);
@@ -204,6 +215,43 @@ fn older_or_equal_versions_are_refused() {
     ));
 
     store.import(&site.base("base-three", 3).0).unwrap();
+}
+
+#[test]
+fn version_history_is_kept_per_signer() {
+    let site = Site::new();
+    let store = site.store();
+    store.import(&site.base("vendor-max", u64::MAX).0).unwrap();
+
+    let (second_source, _) = site.bundle(
+        "second-vendor-one",
+        b"second-vendor-one",
+        base_spec(1),
+        &site.second_vendor,
+    );
+    store.import(&second_source).unwrap();
+
+    let older_from_vendor = store.import(&site.base("vendor-one", 1).0);
+    assert!(matches!(
+        older_from_vendor,
+        Err(StoreError::VersionNotNewer {
+            highest: u64::MAX,
+            ..
+        })
+    ));
+
+    let (second_reused, _) = site.bundle(
+        "second-vendor-one-again",
+        b"second-vendor-one-again",
+        base_spec(1),
+        &site.second_vendor,
+    );
+    let reused = store.import(&second_reused);
+    assert!(matches!(
+        reused,
+        Err(StoreError::VersionReusedWithDifferentContents { signer, version: 1, .. })
+            if signer == "second-vendor"
+    ));
 }
 
 #[test]
@@ -327,21 +375,71 @@ fn envelope_swapped_between_bundles_is_refused_on_open() {
 
 #[cfg(unix)]
 #[test]
-fn group_writable_store_is_refused() {
+fn store_reachable_by_group_or_others_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let site = Site::new();
-    fs::set_permissions(&site.store_root, fs::Permissions::from_mode(0o770)).unwrap();
-    let anchors = TrustAnchors::new(vec![
-        TrustAnchor::new(
-            "vendor",
-            site.vendor.public_keys().unwrap(),
-            [BundleKind::Base],
-        )
-        .unwrap(),
-    ])
+    for mode in [0o770, 0o750, 0o705] {
+        fs::set_permissions(&site.store_root, fs::Permissions::from_mode(mode)).unwrap();
+        let result = ModelStore::new(&site.store_root, site.anchors());
+        assert!(
+            matches!(result, Err(StoreError::InsecurePermissions { .. })),
+            "mode {mode:o} was accepted"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn store_under_a_directory_others_can_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = Site::new();
+    let shared = site.workspace.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    let nested_store = shared.join("store");
+    create_private_directory(&nested_store);
+
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    let result = ModelStore::new(&nested_store, site.anchors());
+    assert!(matches!(
+        result,
+        Err(StoreError::UnprotectedAncestor { .. })
+    ));
+
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+    ModelStore::new(&nested_store, site.anchors()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn state_and_lock_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = Site::new();
+    let store = site.store();
+    store.import(&site.base("base-one", 1).0).unwrap();
+
+    for name in ["state.json", "store.lock"] {
+        let mode = fs::metadata(site.store_root.join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{name} has mode {mode:o}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn state_file_others_can_reach_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = Site::new();
+    let store = site.store();
+    store.import(&site.base("base-one", 1).0).unwrap();
+    fs::set_permissions(
+        site.store_root.join("state.json"),
+        fs::Permissions::from_mode(0o644),
+    )
     .unwrap();
 
-    let result = ModelStore::new(&site.store_root, anchors);
+    let result = store.import(&site.base("base-two", 2).0);
     assert!(matches!(
         result,
         Err(StoreError::InsecurePermissions { .. })

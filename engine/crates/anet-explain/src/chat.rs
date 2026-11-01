@@ -12,7 +12,7 @@
 //!
 //! # async fn example(store: &anet_trust::ModelStore, bundle: anet_trust::Sha256Digest) -> Result<(), Box<dyn std::error::Error>> {
 //! let bundle = store.verified_bundle(bundle)?;
-//! let model = Arc::new(llm::get_model(&bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN)?);
+//! let model = Arc::new(llm::get_model(bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN)?);
 //!
 //! let chat = ChatBuilder::new(model)
 //!     .with_system_prompt(Some("You are a helpful assistant"))
@@ -140,7 +140,7 @@ impl Default for ChatConfig {
 ///
 /// # fn example(store: &anet_trust::ModelStore, bundle: anet_trust::Sha256Digest) -> Result<(), Box<dyn std::error::Error>> {
 /// let bundle = store.verified_bundle(bundle)?;
-/// let model = Arc::new(llm::get_model(&bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN)?);
+/// let model = Arc::new(llm::get_model(bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN)?);
 ///
 /// let chat = ChatBuilder::new(model)
 ///     .with_context_size(4096)
@@ -449,7 +449,7 @@ impl ChatHandle {
     /// # use anet_explain::chat::ChatBuilder;
     /// # use anet_explain::llm::get_model;
     /// # use std::sync::Arc;
-    /// # fn example(bundle: &anet_trust::VerifiedBundle) -> Result<(), Box<dyn std::error::Error>> {
+    /// # fn example(bundle: anet_trust::VerifiedBundle) -> Result<(), Box<dyn std::error::Error>> {
     /// # let model = Arc::new(get_model(bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN)?);
     /// # let chat = ChatBuilder::new(model).build();
     /// chat.set_system_prompt(Some("You are a helpful coding assistant.".to_string()))?;
@@ -744,7 +744,7 @@ impl ChatHandleAsync {
     /// # use anet_explain::chat::ChatBuilder;
     /// # use anet_explain::llm::get_model;
     /// # use std::sync::Arc;
-    /// # let model = Arc::new(get_model(&bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN).unwrap());
+    /// # let model = Arc::new(get_model(bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN).unwrap());
     /// # let chat = ChatBuilder::new(model).build_async();
     /// # chat.set_system_prompt(Some("You are a helpful coding assistant.".to_string())).await?;
     /// # Ok::<(), anet_explain::errors::SetterError>(())

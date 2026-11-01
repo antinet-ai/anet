@@ -1,7 +1,7 @@
 use crate::errors::{InitWorkerError, LoadModelError, ReadError};
 use crate::memory;
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
-use anet_trust::{BundleKind, ModelRole, VerifiedBundle};
+use anet_trust::{BundleKind, ModelRole, VerifiedBundle, SECURITY_LOG_TARGET};
 use lazy_static::lazy_static;
 use llama_cpp_2::context::kv_cache::KvCacheConversionError;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -70,15 +70,23 @@ fn validated_thread_count(n_threads: NonZeroU32) -> Result<i32, LoadModelError> 
 
 #[tracing::instrument(level = "info", skip(bundle), fields(bundle = %bundle.digest()))]
 pub fn get_model(
-    bundle: &VerifiedBundle,
+    bundle: VerifiedBundle,
     device: ComputeDevice,
     n_threads: NonZeroU32,
 ) -> Result<Model, LoadModelError> {
     if bundle.role() != ModelRole::Explanation || bundle.kind() != BundleKind::Base {
-        return Err(LoadModelError::NotAnExplanationModel {
+        let e = LoadModelError::NotAnExplanationModel {
             role: bundle.role(),
             kind: bundle.kind(),
-        });
+        };
+        error!(
+            target: SECURITY_LOG_TARGET,
+            event = "model_load_refused",
+            bundle = %bundle.digest(),
+            error = %e,
+            "Refused to load a bundle as the explanation model"
+        );
+        return Err(e);
     }
     let real_model_path = bundle.entry_path();
     let n_threads = validated_thread_count(n_threads)?;
@@ -126,7 +134,16 @@ pub fn get_model(
             },
         )?;
 
-    info!("Model loaded successfully");
+    info!(
+        target: SECURITY_LOG_TARGET,
+        event = "model_loaded",
+        bundle = %bundle.digest(),
+        role = ?bundle.role(),
+        kind = ?bundle.kind(),
+        version = bundle.version(),
+        signer = bundle.signer(),
+        "Model loaded successfully"
+    );
 
     Ok(Model {
         language_model,
@@ -164,7 +181,7 @@ pub async fn get_model_async(
     n_threads: NonZeroU32,
 ) -> Result<Model, LoadModelError> {
     let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(4096);
-    std::thread::spawn(move || output_tx.blocking_send(get_model(&bundle, device, n_threads)));
+    std::thread::spawn(move || output_tx.blocking_send(get_model(bundle, device, n_threads)));
 
     match output_rx.recv().await {
         Some(model) => model,

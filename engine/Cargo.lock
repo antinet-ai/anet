@@ -98,10 +98,12 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
