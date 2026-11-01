@@ -83,10 +83,6 @@ impl Manifest {
             &self.entry,
         )
     }
-
-    pub fn file(&self, name: &str) -> Option<&FileEntry> {
-        self.files.iter().find(|file| file.name == name)
-    }
 }
 
 /// The parts of a manifest the signer states, checked apart from the file

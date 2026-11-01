@@ -1,7 +1,7 @@
-use crate::bundle::{VerifiedBundle, VerifiedEntryFile};
+use crate::bundle::{VerifiedBundle, VerifiedFile};
 use crate::digest::{Sha256Digest, copy_and_hash, hash_reader};
 use crate::envelope::{MAX_ENVELOPE_BYTES, verify_envelope};
-use crate::errors::{ManifestError, StoreError, VerifyError};
+use crate::errors::{StoreError, VerifyError};
 use crate::keys::{SignerKeyIds, TrustAnchor, TrustAnchors};
 use crate::manifest::{BundleKind, FileEntry, MANIFEST_PAYLOAD_TYPE, Manifest, ModelRole};
 use crate::{ENVELOPE_FILE_NAME, SECURITY_LOG_TARGET};
@@ -240,25 +240,21 @@ impl ModelStore {
             });
         }
         ensure_only_listed_files(&directory, &checked.manifest)?;
-        let entry = checked
-            .manifest
-            .file(&checked.manifest.entry)
-            .ok_or_else(|| ManifestError::EntryNotListed(checked.manifest.entry.clone()))?;
-        for file in &checked.manifest.files {
-            if file.name != entry.name {
-                verify_stored_file(&directory.join(&file.name), file)?;
-            }
-        }
         if let Some(base) = checked.manifest.base_bundle {
             self.check_base_bundle(base, checked.manifest.role)?;
         }
-        let entry_file = verify_entry_file(&directory.join(&entry.name), entry)?;
+        let files = checked
+            .manifest
+            .files
+            .iter()
+            .map(|file| verify_bundle_file(&directory.join(&file.name), file))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(VerifiedBundle::new(
             digest,
             checked.manifest,
             checked.signer.name().to_string(),
-            entry_file,
-        ))
+            files,
+        )?)
     }
 
     fn check_envelope(&self, envelope_bytes: &[u8]) -> Result<CheckedEnvelope<'_>, StoreError> {
@@ -491,16 +487,8 @@ fn copy_verified_file(
     make_read_only(destination)
 }
 
-fn verify_stored_file(path: &Path, expected: &FileEntry) -> Result<(), StoreError> {
-    regular_file_metadata(path)?;
-    let mut file = fs::File::open(path).map_err(io_error("open", path))?;
-    let (digest, bytes_read) =
-        hash_reader(&mut file, expected.size + 1).map_err(io_error("read", path))?;
-    check_file_contents(expected, digest, bytes_read)
-}
-
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn verify_entry_file(path: &Path, expected: &FileEntry) -> Result<VerifiedEntryFile, StoreError> {
+fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile, StoreError> {
     use rustix::fs::{SealFlags, fcntl_add_seals};
     use std::io::{Seek, SeekFrom};
 
@@ -523,20 +511,20 @@ fn verify_entry_file(path: &Path, expected: &FileEntry) -> Result<VerifiedEntryF
         .map_err(io_error("read the in-memory copy of", path))?;
     check_file_contents(expected, digest, byte_count)?;
 
-    let entry_file = VerifiedEntryFile::sealed_copy(sealed_copy);
+    let verified_file = VerifiedFile::sealed_copy(expected.name.clone(), sealed_copy);
     // The loader can only open the copy through /proc, so a missing /proc
     // is reported here instead of later as an unreadable model.
-    fs::metadata(entry_file.path()).map_err(io_error(
+    fs::metadata(verified_file.path()).map_err(io_error(
         "reach the in-memory copy through",
-        entry_file.path(),
+        verified_file.path(),
     ))?;
-    Ok(entry_file)
+    Ok(verified_file)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn create_sealable_memory_file() -> std::io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::{MemfdFlags, memfd_create};
-    const NAME: &str = "anet-bundle-entry";
+    const NAME: &str = "anet-bundle-file";
     let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
     // Kernels before 6.3 refuse MFD_NOEXEC_SEAL with EINVAL, and kernels
     // with vm.memfd_noexec=2 refuse any memory file created without it, so
@@ -549,9 +537,16 @@ fn create_sealable_memory_file() -> std::io::Result<std::os::fd::OwnedFd> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn verify_entry_file(path: &Path, expected: &FileEntry) -> Result<VerifiedEntryFile, StoreError> {
-    verify_stored_file(path, expected)?;
-    Ok(VerifiedEntryFile::stored_file(path.to_path_buf()))
+fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile, StoreError> {
+    regular_file_metadata(path)?;
+    let mut file = fs::File::open(path).map_err(io_error("open", path))?;
+    let (digest, bytes_read) =
+        hash_reader(&mut file, expected.size + 1).map_err(io_error("read", path))?;
+    check_file_contents(expected, digest, bytes_read)?;
+    Ok(VerifiedFile::stored_file(
+        expected.name.clone(),
+        path.to_path_buf(),
+    ))
 }
 
 fn check_file_contents(
