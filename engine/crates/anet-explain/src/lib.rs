@@ -55,15 +55,21 @@ pub mod test_utils {
         let source = workspace.path().join("source");
         let store_root = workspace.path().join("store");
         std::fs::create_dir(&source).expect("Failed to create the test bundle directory");
-        let mut store_builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            store_builder.mode(0o700);
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&store_root)
+                .expect("Failed to create the test store");
         }
-        store_builder
-            .create(&store_root)
-            .expect("Failed to create the test store");
+        #[cfg(windows)]
+        {
+            let account = anet_trust::windows_security::current_account_sid()
+                .expect("Failed to read the account running the tests");
+            anet_trust::windows_security::create_store_root(&store_root, &account)
+                .expect("Failed to create the test store");
+        }
         std::fs::hard_link(&path, source.join("model.gguf"))
             .expect("Failed to link the test model into the test bundle");
 

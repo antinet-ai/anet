@@ -322,10 +322,7 @@ impl ModelStore {
 
     fn lock(&self) -> Result<fs::File, StoreError> {
         let path = self.root.join(LOCK_FILE);
-        let mut options = fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        set_private_file_mode(&mut options);
-        let lock_file = options.open(&path).map_err(io_error("open", &path))?;
+        let lock_file = open_or_create_private_file(&path)?;
         let metadata = lock_file.metadata().map_err(io_error("inspect", &path))?;
         ensure_private_file(&path, &metadata)?;
         lock_file.lock().map_err(io_error("lock", &path))?;
@@ -536,7 +533,51 @@ fn create_sealable_memory_file() -> std::io::Result<std::os::fd::OwnedFd> {
     .map_err(std::io::Error::from)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// The handle shares only reading, so while it is open nobody can write,
+/// truncate, delete, rename or replace the file, or rename a directory above
+/// it, and the open itself fails if a writer or a writable mapping already
+/// exists (specs/0002).
+#[cfg(windows)]
+fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile, StoreError> {
+    use crate::windows_security::{is_reparse_point, link_count};
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+
+    regular_file_metadata(path)?;
+    let mut pinned_file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|source| {
+            if source.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+                StoreError::FileInUse(path.to_path_buf())
+            } else {
+                io_error("open", path)(source)
+            }
+        })?;
+    if is_reparse_point(&pinned_file).map_err(io_error("inspect", path))? {
+        return Err(StoreError::ReparsePoint(path.to_path_buf()));
+    }
+    let links = link_count(&pinned_file).map_err(io_error("inspect", path))?;
+    if links != 1 {
+        return Err(StoreError::MultipleLinks {
+            path: path.to_path_buf(),
+            links,
+        });
+    }
+    let (digest, bytes_read) =
+        hash_reader(&mut pinned_file, expected.size + 1).map_err(io_error("read", path))?;
+    check_file_contents(expected, digest, bytes_read)?;
+    Ok(VerifiedFile::pinned_file(
+        expected.name.clone(),
+        path.to_path_buf(),
+        pinned_file,
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile, StoreError> {
     regular_file_metadata(path)?;
     let mut file = fs::File::open(path).map_err(io_error("open", path))?;
@@ -606,6 +647,7 @@ fn create_private_directory_if_missing(path: &Path) -> Result<(), StoreError> {
     create_private_directory(path)
 }
 
+#[cfg(not(windows))]
 fn create_private_directory(path: &Path) -> Result<(), StoreError> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -616,11 +658,50 @@ fn create_private_directory(path: &Path) -> Result<(), StoreError> {
     builder.create(path).map_err(io_error("create", path))
 }
 
+#[cfg(not(windows))]
 fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     set_private_file_mode(&mut options);
     options.open(path).map_err(io_error("create", path))
+}
+
+#[cfg(not(windows))]
+fn open_or_create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    set_private_file_mode(&mut options);
+    options.open(path).map_err(io_error("open", path))
+}
+
+#[cfg(windows)]
+fn create_private_directory(path: &Path) -> Result<(), StoreError> {
+    let engine_sid = engine_account_sid()?;
+    crate::windows_security::create_directory_for_accounts(
+        path,
+        &crate::windows_acl::store_account_sids(&engine_sid),
+    )
+    .map_err(io_error("create", path))
+}
+
+#[cfg(windows)]
+fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+    let engine_sid = engine_account_sid()?;
+    crate::windows_security::create_new_file_for_accounts(
+        path,
+        &crate::windows_acl::store_account_sids(&engine_sid),
+    )
+    .map_err(io_error("create", path))
+}
+
+#[cfg(windows)]
+fn open_or_create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+    let engine_sid = engine_account_sid()?;
+    crate::windows_security::open_or_create_file_for_accounts(
+        path,
+        &crate::windows_acl::store_account_sids(&engine_sid),
+    )
+    .map_err(io_error("open", path))
 }
 
 fn make_read_only(path: &Path) -> Result<(), StoreError> {
@@ -653,7 +734,7 @@ fn open_private_root(root: &Path) -> Result<PathBuf, StoreError> {
         return Err(StoreError::StoreRootMissing(root));
     }
     ensure_ancestors_protected(&root)?;
-    ensure_private(&root, &root_metadata)?;
+    ensure_private_root(&root, &root_metadata)?;
 
     for subdirectory in [BUNDLES_DIRECTORY, STAGING_DIRECTORY] {
         let path = root.join(subdirectory);
@@ -689,6 +770,11 @@ fn set_private_file_mode(options: &mut fs::OpenOptions) {
 fn ensure_private(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt;
     check_private_owner_and_mode(path, metadata.uid(), metadata.mode(), engine_account())
+}
+
+#[cfg(not(windows))]
+fn ensure_private_root(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
+    ensure_private(path, metadata)
 }
 
 #[cfg(unix)]
@@ -754,19 +840,79 @@ fn check_ancestor_owner_and_mode(
     Ok(())
 }
 
-// Windows keeps access rights in ACLs, which the store cannot check yet, so
-// it refuses to open there rather than run without its access checks.
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn engine_account_sid() -> Result<String, StoreError> {
+    crate::windows_security::current_account_sid().map_err(StoreError::EngineAccountUnavailable)
+}
+
+#[cfg(windows)]
+fn ensure_private(path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreError> {
+    let security = read_security_of_ordinary_entry(path)?;
+    crate::windows_acl::check_store_entry(path, &security, &engine_account_sid()?)
+}
+
+#[cfg(windows)]
+fn ensure_private_root(path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreError> {
+    let security = read_security_of_ordinary_entry(path)?;
+    crate::windows_acl::check_store_root(path, &security, &engine_account_sid()?)
+}
+
+/// Network shares do not enforce Windows share modes, and a volume without
+/// persistent ACLs cannot keep anyone out, so the store must sit on a local
+/// drive letter on NTFS or ReFS (specs/0002, WIN-1).
+#[cfg(windows)]
+fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
+    use crate::windows_security::{open_for_inspection, volume_keeps_acls};
+    use std::path::{Component, Prefix};
+
+    let on_local_drive = matches!(
+        root.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    if !on_local_drive {
+        return Err(StoreError::NotOnLocalDrive(root.to_path_buf()));
+    }
+    let root_handle = open_for_inspection(root).map_err(io_error("open", root))?;
+    if !volume_keeps_acls(&root_handle).map_err(io_error("inspect the volume of", root))? {
+        return Err(StoreError::VolumeWithoutAcls(root.to_path_buf()));
+    }
+
+    let engine_sid = engine_account_sid()?;
+    for ancestor in root.ancestors().skip(1) {
+        let security = read_security_of_ordinary_entry(ancestor)?;
+        crate::windows_acl::check_ancestor(ancestor, &security, &engine_sid)?;
+    }
+    Ok(())
+}
+
+/// Opens the entry itself rather than what a junction or symbolic link
+/// points at, and refuses it if it is one (specs/0002, WIN-2).
+#[cfg(windows)]
+fn read_security_of_ordinary_entry(
+    path: &Path,
+) -> Result<crate::windows_acl::SecurityInfo, StoreError> {
+    use crate::windows_security::{is_reparse_point, open_for_inspection, read_security};
+    let handle = open_for_inspection(path).map_err(io_error("open", path))?;
+    if is_reparse_point(&handle).map_err(io_error("inspect", path))? {
+        return Err(StoreError::ReparsePoint(path.to_path_buf()));
+    }
+    read_security(&handle).map_err(io_error("read the access rights of", path))
+}
+
+// Other platforms keep access rights in ways the store cannot check, so it
+// refuses to open there rather than run without its access checks.
+#[cfg(not(any(unix, windows)))]
 fn set_private_file_mode(_options: &mut fs::OpenOptions) {}
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn ensure_private(_path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreError> {
     Err(StoreError::AccessChecksUnsupported {
         platform: std::env::consts::OS,
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn ensure_ancestors_protected(_root: &Path) -> Result<(), StoreError> {
     Err(StoreError::AccessChecksUnsupported {
         platform: std::env::consts::OS,

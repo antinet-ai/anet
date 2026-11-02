@@ -8,6 +8,8 @@ pub mod sign;
 pub mod store;
 #[cfg(any(windows, test))]
 mod windows_acl;
+#[cfg(windows)]
+pub mod windows_security;
 
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;

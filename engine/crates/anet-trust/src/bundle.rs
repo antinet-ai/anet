@@ -29,6 +29,8 @@ pub(crate) struct VerifiedFile {
     path: PathBuf,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     _sealed_copy: std::fs::File,
+    #[cfg(windows)]
+    pinned_file: std::fs::File,
 }
 
 impl VerifiedFile {
@@ -47,10 +49,24 @@ impl VerifiedFile {
         }
     }
 
-    /// Only Linux can seal a file, so elsewhere the loader reopens the
-    /// stored file, and only the store directory being private to the
-    /// engine's account keeps it unchanged between verification and load.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    /// The stored file, hashed through a handle that lets nobody else write,
+    /// delete or rename it, or rename any directory above it. The loader
+    /// must read through `pinned_file`, because a second open by path could
+    /// be redirected by a junction (specs/0002).
+    #[cfg(windows)]
+    pub(crate) fn pinned_file(name: String, path: PathBuf, pinned_file: std::fs::File) -> Self {
+        Self {
+            name,
+            path,
+            pinned_file,
+        }
+    }
+
+    /// Only Linux can seal a file and only Windows can pin one, so elsewhere
+    /// the loader reopens the stored file, and only the store directory
+    /// being private to the engine's account keeps it unchanged between
+    /// verification and load.
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     pub(crate) fn stored_file(name: String, path: PathBuf) -> Self {
         Self { name, path }
     }
@@ -109,6 +125,14 @@ impl VerifiedBundle {
     /// file. The loader must open it while the bundle is alive.
     pub fn entry_path(&self) -> &Path {
         self.files[self.entry_index].path()
+    }
+
+    /// The pinned handle the entry file was verified through. The loader
+    /// must read the model through it and keep the bundle alive for as long
+    /// as the model is in use, so the file stays pinned (specs/0002).
+    #[cfg(windows)]
+    pub fn entry_file(&self) -> &std::fs::File {
+        &self.files[self.entry_index].pinned_file
     }
 
     /// Every listed file is protected the same way as the entry, so a loader

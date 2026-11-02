@@ -44,6 +44,11 @@ pub struct Model {
     pub(crate) language_model: LlamaModel,
     pub(crate) placement: Placement,
     pub(crate) n_threads: i32,
+    // Fields drop in order, so the model is gone before its file is
+    // unpinned, and nobody can write the file while the model maps it
+    // (specs/0002, WIN-9).
+    #[cfg(windows)]
+    _verified_bundle: Box<VerifiedBundle>,
 }
 
 impl Model {
@@ -188,16 +193,27 @@ pub fn get_model(
     let load_span = info_span!("model_load", path = %real_model_path.display());
     let _guard = load_span.enter();
 
-    let language_model = LlamaModel::load_from_file(&LLAMA_BACKEND, real_model_path, &model_params)
-        .map_err(|e| {
-            let error_msg = format!(
-                "Bad model path: {} - Llama.cpp error: {}",
-                real_model_path.display(),
-                e
-            );
-            error!(error = %error_msg, "Failed to load model");
-            LoadModelError::InvalidModel(error_msg)
-        })?;
+    #[cfg(not(windows))]
+    let loaded = LlamaModel::load_from_file(&LLAMA_BACKEND, real_model_path, &model_params);
+    // A second open by path could be redirected by a junction, so Windows
+    // loads through the handle the file was verified and pinned through
+    // (specs/0002, WIN-10).
+    #[cfg(windows)]
+    let loaded = {
+        let verified_stream = VerifiedCFile::open(bundle.entry_file())?;
+        unsafe {
+            LlamaModel::load_from_file_ptr(&LLAMA_BACKEND, verified_stream.0.cast(), &model_params)
+        }
+    };
+    let language_model = loaded.map_err(|e| {
+        let error_msg = format!(
+            "Bad model path: {} - Llama.cpp error: {}",
+            real_model_path.display(),
+            e
+        );
+        error!(error = %error_msg, "Failed to load model");
+        LoadModelError::InvalidModel(error_msg)
+    })?;
 
     info!(
         target: SECURITY_LOG_TARGET,
@@ -214,7 +230,59 @@ pub fn get_model(
         language_model,
         placement,
         n_threads,
+        #[cfg(windows)]
+        _verified_bundle: Box::new(bundle),
     })
+}
+
+/// A C runtime stream over a duplicate of the pinned handle the entry file
+/// was verified through. It is needed only while the model loads: the
+/// memory mapping stays valid after the stream closes, and the bundle's own
+/// handle keeps the file pinned.
+#[cfg(windows)]
+struct VerifiedCFile(*mut libc::FILE);
+
+#[cfg(windows)]
+impl VerifiedCFile {
+    fn open(pinned_file: &std::fs::File) -> Result<Self, LoadModelError> {
+        use std::os::windows::io::{FromRawHandle, IntoRawHandle};
+
+        let duplicate = pinned_file
+            .try_clone()
+            .map_err(LoadModelError::VerifiedFileDuplication)?;
+        let raw_handle = duplicate.into_raw_handle();
+        let descriptor = unsafe {
+            libc::open_osfhandle(
+                raw_handle as libc::intptr_t,
+                libc::O_RDONLY | libc::O_BINARY,
+            )
+        };
+        if descriptor == -1 {
+            // The C runtime did not take the handle, so it is closed here.
+            drop(unsafe { std::fs::File::from_raw_handle(raw_handle) });
+            return Err(LoadModelError::VerifiedFileHandoff(
+                "the C runtime refused the verified file's handle",
+            ));
+        }
+        let stream = unsafe { libc::fdopen(descriptor, c"rb".as_ptr()) };
+        if stream.is_null() {
+            // Closing the descriptor also closes the handle it took over.
+            unsafe { libc::close(descriptor) };
+            return Err(LoadModelError::VerifiedFileHandoff(
+                "the C runtime could not open a stream on the verified file",
+            ));
+        }
+        Ok(Self(stream))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for VerifiedCFile {
+    fn drop(&mut self) {
+        // Closing the stream also closes its descriptor and the duplicate
+        // handle, while the bundle's pinned handle stays open.
+        unsafe { libc::fclose(self.0) };
+    }
 }
 
 /// Asynchronously loads the GGUF model of a verified bundle.

@@ -185,6 +185,28 @@ pub enum StoreError {
         "{path} has an access entry of type {ace_type}, which the model store's access checks do not accept"
     )]
     UnsupportedAccessEntry { path: PathBuf, ace_type: u8 },
+    #[error("Could not read the account the engine runs as: {0}")]
+    EngineAccountUnavailable(#[source] std::io::Error),
+    #[error(
+        "Model store {0} is not on a local drive with a drive letter; network shares and other paths are refused because their access rights are not enforced locally"
+    )]
+    NotOnLocalDrive(PathBuf),
+    #[error(
+        "Model store {0} is on a volume that keeps no access rights, such as FAT32 or exFAT; it must be on NTFS or ReFS"
+    )]
+    VolumeWithoutAcls(PathBuf),
+    #[error(
+        "{0} is a junction, symbolic link or mount point; the model store and every directory above it must be ordinary directories and files"
+    )]
+    ReparsePoint(PathBuf),
+    #[error(
+        "{0} is open for writing or deletion, or mapped writable, by another process, so it cannot be verified until that process lets go"
+    )]
+    FileInUse(PathBuf),
+    #[error(
+        "{path} has {links} names; a bundle file may have only one, so it cannot be reached or changed through another path"
+    )]
+    MultipleLinks { path: PathBuf, links: u32 },
     #[error("Signer {signer} is not allowed to sign {kind:?} bundles")]
     SignerNotAllowed { signer: String, kind: BundleKind },
     #[error("Bundle {0} is already in the store")]

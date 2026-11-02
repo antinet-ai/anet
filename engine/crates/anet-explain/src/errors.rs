@@ -57,6 +57,10 @@ pub enum LoadModelError {
     Memory(#[from] MemoryError),
     #[error("Unsupported CPU: {0}")]
     UnsupportedCpu(#[from] UnsupportedCpuError),
+    #[error("Could not duplicate the verified model file's handle: {0}")]
+    VerifiedFileDuplication(#[source] std::io::Error),
+    #[error("Could not hand the verified model file to llama.cpp: {0}")]
+    VerifiedFileHandoff(&'static str),
 }
 
 #[derive(Debug, thiserror::Error)]
