@@ -598,4 +598,38 @@ mod tests {
             );
         }
     }
+
+    /// specs/0002, WIN-9 and WIN-10: on Windows `get_model` reads the model
+    /// through its verified handle, and the bundle the model keeps holds the
+    /// stored file pinned until the model is dropped.
+    #[cfg(windows)]
+    #[test]
+    fn loaded_model_keeps_its_stored_file_pinned() {
+        let test_store = crate::test_utils::signed_test_store();
+        let stored_model = test_store
+            .store_root
+            .join("bundles")
+            .join(test_store.digest.to_string())
+            .join("model.gguf");
+        let moved_model = stored_model.with_extension("moved");
+        let bundle = test_store
+            .store
+            .verified_bundle(test_store.digest)
+            .expect("Failed to verify the test bundle");
+        let model = get_model(
+            bundle,
+            ComputeDevice::Cpu,
+            crate::test_utils::test_thread_count(),
+        )
+        .expect("Failed to load the test model through its verified handle");
+        assert!(model.max_ctx() > 0);
+
+        assert!(
+            std::fs::rename(&stored_model, &moved_model).is_err(),
+            "The file of a loaded model was renamed"
+        );
+        drop(model);
+        std::fs::rename(&stored_model, &moved_model)
+            .expect("The file stayed pinned after the model was dropped");
+    }
 }

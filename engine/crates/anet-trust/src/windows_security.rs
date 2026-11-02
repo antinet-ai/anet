@@ -14,8 +14,9 @@ use windows_sys::Win32::Foundation::{
     INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_FILE_OBJECT,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
@@ -299,20 +300,68 @@ fn read_dacl_entries(dacl: *const ACL) -> io::Result<Vec<AccessEntry>> {
     Ok(entries)
 }
 
+/// The DACL of a file or directory written as SDDL, for diagnostics and
+/// tests. A reparse point's own DACL is read, not its target's.
+pub fn dacl_sddl(path: &Path) -> io::Result<String> {
+    let handle = open_for_inspection(path)?;
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            handle.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let descriptor = LocalMemory(descriptor);
+
+    let mut sddl: *mut u16 = null_mut();
+    if unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor.0,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut sddl,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let allocation = LocalMemory(sddl.cast());
+    let text = unsafe { wide_to_string(sddl) };
+    drop(allocation);
+    text
+}
+
 fn sid_to_string(sid: PSID) -> io::Result<String> {
     let mut wide_sid: *mut u16 = null_mut();
     if unsafe { ConvertSidToStringSidW(sid, &mut wide_sid) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let allocation = LocalMemory(wide_sid.cast());
-    let mut length = 0;
-    while unsafe { *wide_sid.add(length) } != 0 {
-        length += 1;
-    }
-    let text = String::from_utf16(unsafe { std::slice::from_raw_parts(wide_sid, length) })
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+    let text = unsafe { wide_to_string(wide_sid) };
     drop(allocation);
     text
+}
+
+/// # Safety
+///
+/// `text` must point to a NUL-terminated UTF-16 string.
+unsafe fn wide_to_string(text: *const u16) -> io::Result<String> {
+    let mut length = 0;
+    while unsafe { *text.add(length) } != 0 {
+        length += 1;
+    }
+    String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) })
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// `D:P` makes the DACL protected, so nothing is inherited from the parent.

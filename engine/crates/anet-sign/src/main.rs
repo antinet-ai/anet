@@ -302,6 +302,45 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
+    /// specs/0002, WIN-11. SDDL prints an ordinary account by its SID, so
+    /// this expects to run as an ordinary user, not as SYSTEM.
+    #[cfg(windows)]
+    #[test]
+    fn key_files_are_reachable_only_by_the_account_that_made_them() {
+        use anet_trust::windows_security::{current_account_sid, dacl_sddl};
+        let workspace = tempfile::tempdir().unwrap();
+        let key_directory = workspace.path().join("keys");
+        run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
+
+        let account = current_account_sid().unwrap();
+        for (path, entry) in [
+            (key_directory.clone(), format!("(A;OICI;FA;;;{account})")),
+            (
+                key_directory.join(SIGNING_KEY_FILE),
+                format!("(A;;FA;;;{account})"),
+            ),
+            (
+                key_directory.join(PUBLIC_KEY_FILE),
+                format!("(A;;FA;;;{account})"),
+            ),
+        ] {
+            let sddl = dacl_sddl(&path).unwrap();
+            let body = sddl.strip_prefix("D:").unwrap();
+            let entries_start = body.find('(').unwrap();
+            assert!(
+                body[..entries_start].contains('P'),
+                "{} is not protected: {sddl}",
+                path.display()
+            );
+            assert_eq!(
+                &body[entries_start..],
+                entry,
+                "{} has {sddl}",
+                path.display()
+            );
+        }
+    }
+
     #[test]
     fn missing_and_unknown_options_are_reported() {
         let missing = BundleOptions::parse(&strings(&["--role", "explanation"]));

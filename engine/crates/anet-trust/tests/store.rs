@@ -1,5 +1,5 @@
-// The model store refuses to open where it cannot check file ownership and
-// access, which today means everywhere but Unix.
+// These tests set up stores with Unix ownership and permission bits.
+// tests/windows_store.rs covers Windows.
 #![cfg(unix)]
 
 use anet_trust::errors::{StoreError, VerifyError};

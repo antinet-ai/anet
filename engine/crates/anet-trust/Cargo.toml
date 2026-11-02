@@ -30,5 +30,16 @@ windows-sys = { version = "0.61.2", features = [
 [dev-dependencies]
 tempfile = "3.23.0"
 
+# The Windows store tests set DACLs and map files writable to attack the
+# store, which the library itself never needs.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+] }
+
 [lints]
 workspace = true
