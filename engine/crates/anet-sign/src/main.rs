@@ -64,19 +64,7 @@ fn generate_key(key_directory: &Path) -> Result<(), CliError> {
     let secret_json = key_pair.to_secret_json()?;
     let public_json = key_pair.public_keys()?.to_json()?;
 
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(key_directory)
-        .map_err(|source| CliError::Io {
-            action: "create",
-            path: key_directory.to_path_buf(),
-            source,
-        })?;
+    create_key_directory(key_directory)?;
 
     write_new_file(&key_directory.join(SIGNING_KEY_FILE), &secret_json, 0o600)?;
     write_new_file(&key_directory.join(PUBLIC_KEY_FILE), &public_json, 0o644)?;
@@ -175,21 +163,31 @@ fn parse_kebab_case<T: DeserializeOwned>(flag: &str, value: &str) -> Result<T, C
 }
 
 fn write_new_file(path: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), CliError> {
+    let mut file = create_new_file(path, unix_mode)?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(io_error("write", path))
+}
+
+#[cfg(not(windows))]
+fn create_key_directory(key_directory: &Path) -> Result<(), CliError> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(key_directory)
+        .map_err(io_error("create", key_directory))
+}
+
+#[cfg(not(windows))]
+fn create_new_file(path: &Path, unix_mode: u32) -> Result<fs::File, CliError> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     set_unix_mode(&mut options, unix_mode);
-    let io_error = |action: &'static str| {
-        let path = path.to_path_buf();
-        move |source| CliError::Io {
-            action,
-            path,
-            source,
-        }
-    };
-    let mut file = options.open(path).map_err(io_error("create"))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(io_error("write"))
+    options.open(path).map_err(io_error("create", path))
 }
 
 #[cfg(unix)]
@@ -198,10 +196,40 @@ fn set_unix_mode(options: &mut fs::OpenOptions, unix_mode: u32) {
     options.mode(unix_mode);
 }
 
-// On Windows the new files inherit the ACL of the key directory, which the
-// release machine's account owns.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn set_unix_mode(_options: &mut fs::OpenOptions, _unix_mode: u32) {}
+
+/// The key directory and both key files get a protected DACL for the
+/// account running `anet-sign` alone, matching the owner-only modes used on
+/// Unix (specs/0002, WIN-11).
+#[cfg(windows)]
+fn create_key_directory(key_directory: &Path) -> Result<(), CliError> {
+    let account = current_account(key_directory)?;
+    anet_trust::windows_security::create_directory_for_accounts(key_directory, &[&account])
+        .map_err(io_error("create", key_directory))
+}
+
+#[cfg(windows)]
+fn create_new_file(path: &Path, _unix_mode: u32) -> Result<fs::File, CliError> {
+    let account = current_account(path)?;
+    anet_trust::windows_security::create_new_file_for_accounts(path, &[&account])
+        .map_err(io_error("create", path))
+}
+
+#[cfg(windows)]
+fn current_account(path: &Path) -> Result<String, CliError> {
+    anet_trust::windows_security::current_account_sid()
+        .map_err(io_error("find the account that will own", path))
+}
+
+fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> CliError {
+    let path = path.to_path_buf();
+    move |source| CliError::Io {
+        action,
+        path,
+        source,
+    }
+}
 
 #[cfg(test)]
 mod tests {

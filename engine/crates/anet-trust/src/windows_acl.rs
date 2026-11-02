@@ -12,7 +12,8 @@ pub(crate) const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 pub(crate) const TRUSTED_INSTALLER_SID: &str =
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
-// Win32 access-mask values, as defined in windows-sys 0.61.2.
+// Win32 access-mask values, written out so the rules build on every
+// platform. A Windows build checks each one against windows-sys below.
 const DELETE: u32 = 0x0001_0000;
 const WRITE_DAC: u32 = 0x0004_0000;
 const WRITE_OWNER: u32 = 0x0008_0000;
@@ -26,6 +27,26 @@ const FILE_DELETE_CHILD: u32 = 0x0000_0040;
 const FILE_GENERIC_READ: u32 = 0x0012_0089;
 const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
 const FILE_GENERIC_EXECUTE: u32 = 0x0012_00A0;
+
+#[cfg(windows)]
+const _: () = {
+    use windows_sys::Win32::Foundation as foundation;
+    use windows_sys::Win32::Storage::FileSystem as file_system;
+    use windows_sys::Win32::System::SystemServices as system_services;
+    assert!(DELETE == file_system::DELETE);
+    assert!(WRITE_DAC == file_system::WRITE_DAC);
+    assert!(WRITE_OWNER == file_system::WRITE_OWNER);
+    assert!(ACCESS_SYSTEM_SECURITY == system_services::ACCESS_SYSTEM_SECURITY);
+    assert!(MAXIMUM_ALLOWED == system_services::MAXIMUM_ALLOWED);
+    assert!(GENERIC_ALL == foundation::GENERIC_ALL);
+    assert!(GENERIC_EXECUTE == foundation::GENERIC_EXECUTE);
+    assert!(GENERIC_WRITE == foundation::GENERIC_WRITE);
+    assert!(GENERIC_READ == foundation::GENERIC_READ);
+    assert!(FILE_DELETE_CHILD == file_system::FILE_DELETE_CHILD);
+    assert!(FILE_GENERIC_READ == file_system::FILE_GENERIC_READ);
+    assert!(FILE_GENERIC_WRITE == file_system::FILE_GENERIC_WRITE);
+    assert!(FILE_GENERIC_EXECUTE == file_system::FILE_GENERIC_EXECUTE);
+};
 
 /// The rights that let a principal rename or remove the next directory on
 /// the path (`DELETE`, `FILE_DELETE_CHILD`), or grant itself those rights.
@@ -57,6 +78,17 @@ pub(crate) enum AccessEntry {
     Unsupported { ace_type: u8 },
 }
 
+/// The accounts that may own and reach the store: SYSTEM, Administrators and
+/// the engine's own account, listed once when the engine runs as one of the
+/// other two.
+pub(crate) fn store_account_sids(engine_sid: &str) -> Vec<&str> {
+    let mut accounts = vec![SYSTEM_SID, ADMINISTRATORS_SID];
+    if !accounts.contains(&engine_sid) {
+        accounts.push(engine_sid);
+    }
+    accounts
+}
+
 /// The root must also block entries inherited from its parent, so that a
 /// later change above the store cannot widen access to it.
 pub(crate) fn check_store_root(
@@ -76,7 +108,7 @@ pub(crate) fn check_store_entry(
     security: &SecurityInfo,
     engine_sid: &str,
 ) -> Result<(), StoreError> {
-    let store_accounts = [engine_sid, SYSTEM_SID, ADMINISTRATORS_SID];
+    let store_accounts = store_account_sids(engine_sid);
     check_owner(path, security, &store_accounts)?;
     for entry in dacl_entries(path, security)? {
         match entry {
@@ -108,12 +140,8 @@ pub(crate) fn check_ancestor(
     security: &SecurityInfo,
     engine_sid: &str,
 ) -> Result<(), StoreError> {
-    let ancestor_accounts = [
-        engine_sid,
-        SYSTEM_SID,
-        ADMINISTRATORS_SID,
-        TRUSTED_INSTALLER_SID,
-    ];
+    let mut ancestor_accounts = store_account_sids(engine_sid);
+    ancestor_accounts.push(TRUSTED_INSTALLER_SID);
     check_owner(path, security, &ancestor_accounts)?;
     for entry in dacl_entries(path, security)? {
         match entry {
@@ -292,6 +320,18 @@ mod tests {
             );
             assert!(check_store_entry(Path::new("store/bundles"), &descriptor, ENGINE_SID).is_ok());
         }
+    }
+
+    #[test]
+    fn store_accounts_list_each_account_once() {
+        assert_eq!(
+            store_account_sids(ENGINE_SID),
+            [SYSTEM_SID, ADMINISTRATORS_SID, ENGINE_SID]
+        );
+        assert_eq!(
+            store_account_sids(SYSTEM_SID),
+            [SYSTEM_SID, ADMINISTRATORS_SID]
+        );
     }
 
     #[test]
