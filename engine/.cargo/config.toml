@@ -1,0 +1,26 @@
+# The runtime picks its x86 instruction sets from how it is built: a normal
+# build enables AVX2, but a cross-compiled or reproducible build (with
+# SOURCE_DATE_EPOCH set) falls back to SSE2-only kernels on every machine.
+# These pin it to the supported minimum, a 64-bit x86 CPU with AVX2, which
+# anet-explain checks for before it loads a model, and keep out every
+# instruction set above it. `force` stops a value already in the environment
+# from replacing a pin. Rust's -C target-cpu and -C target-feature flags would
+# still override them inside anet-lm-sys, so anet-explain refuses to
+# compile with them (specs/0001-cpu-floor). Other architectures ignore these.
+[env]
+ANET_SSE42 = { value = "ON", force = true }
+ANET_AVX = { value = "ON", force = true }
+ANET_AVX2 = { value = "ON", force = true }
+ANET_FMA = { value = "ON", force = true }
+ANET_F16C = { value = "ON", force = true }
+ANET_BMI2 = { value = "ON", force = true }
+ANET_NATIVE = { value = "OFF", force = true }
+ANET_AVX_VNNI = { value = "OFF", force = true }
+ANET_AVX512 = { value = "OFF", force = true }
+ANET_AVX512_VBMI = { value = "OFF", force = true }
+ANET_AVX512_VNNI = { value = "OFF", force = true }
+ANET_AVX512_BF16 = { value = "OFF", force = true }
+ANET_AMX_TILE = { value = "OFF", force = true }
+ANET_AMX_INT8 = { value = "OFF", force = true }
+ANET_AMX_BF16 = { value = "OFF", force = true }
+ANET_CPU_ALL_VARIANTS = { value = "OFF", force = true }
