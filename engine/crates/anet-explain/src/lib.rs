@@ -36,11 +36,18 @@ pub mod test_utils {
         std::env::var("TEST_MODEL").unwrap_or_else(|_| "model.gguf".to_string())
     }
 
-    /// Signs the test model with a throwaway key, imports it into a
-    /// throwaway store and loads it from there, so tests use the same
-    /// verified path as production. It runs once per test binary because
-    /// importing copies the whole model file.
-    static TEST_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+    /// A throwaway store next to the test model that holds it as a signed
+    /// bundle, so tests load it through the same verified path as production.
+    pub struct TestStore {
+        pub workspace: tempfile::TempDir,
+        pub store_root: std::path::PathBuf,
+        pub store: ModelStore,
+        pub digest: anet_trust::Sha256Digest,
+    }
+
+    /// Signs the test model with a throwaway key and imports it into a
+    /// throwaway store. Importing copies the whole model file.
+    pub fn signed_test_store() -> TestStore {
         let path = std::path::PathBuf::from(test_model_path());
         let model_directory = path
             .canonicalize()
@@ -95,20 +102,40 @@ pub mod test_utils {
         let digest = store
             .import(&source)
             .expect("Failed to import the test bundle");
-        let bundle = store
-            .verified_bundle(digest)
-            .expect("Failed to verify the imported test bundle");
+        TestStore {
+            workspace,
+            store_root,
+            store,
+            digest,
+        }
+    }
 
-        let n_threads = std::thread::available_parallelism()
+    /// Every core, as the shared test model uses.
+    pub fn test_thread_count() -> std::num::NonZeroU32 {
+        std::thread::available_parallelism()
             .ok()
             .and_then(|cores| std::num::NonZeroU32::try_from(cores).ok())
-            .expect("Failed to read the CPU core count for tests");
-        let model = get_model(bundle, ComputeDevice::Cpu, n_threads).unwrap_or_else(|e| {
-            panic!("Failed to load test model from {}: {:?}", path.display(), e)
-        });
-        // The model is memory-mapped, so on Unix the copied file stays
-        // readable after the workspace is deleted here.
-        drop(workspace);
+            .expect("Failed to read the CPU core count for tests")
+    }
+
+    /// Loads the signed test model once per test binary, because importing
+    /// copies the whole model file.
+    static TEST_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+        let test_store = signed_test_store();
+        let bundle = test_store
+            .store
+            .verified_bundle(test_store.digest)
+            .expect("Failed to verify the imported test bundle");
+        let model = get_model(bundle, ComputeDevice::Cpu, test_thread_count())
+            .unwrap_or_else(|e| panic!("Failed to load the test model: {e:?}"));
+        // On Unix the model is memory-mapped, so the copied file stays
+        // readable after the workspace is deleted here. On Windows the model
+        // keeps its stored file pinned, so the workspace cannot be deleted
+        // while the test binary runs and is left in place instead.
+        #[cfg(not(windows))]
+        drop(test_store);
+        #[cfg(windows)]
+        std::mem::forget(test_store);
         Arc::new(model)
     });
 
