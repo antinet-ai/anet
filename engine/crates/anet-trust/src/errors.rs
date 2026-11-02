@@ -155,6 +155,36 @@ pub enum StoreError {
         "The model store cannot check who may access its files on {platform}, so it refuses to open; it runs only on Unix systems until access checks for {platform} exist"
     )]
     AccessChecksUnsupported { platform: &'static str },
+    #[error(
+        "{path} is owned by {owner_sid}, which is not trusted to own the model store or a directory above it"
+    )]
+    UntrustedAclOwner { path: PathBuf, owner_sid: String },
+    #[error("{0} has a NULL DACL, which grants everyone full access")]
+    MissingDacl(PathBuf),
+    #[error(
+        "{0} inherits access entries from its parent; the model store root must have a protected DACL"
+    )]
+    UnprotectedDacl(PathBuf),
+    #[error(
+        "{path} grants {sid} the rights {rights:#x}; the model store must be accessible only to the engine's account, SYSTEM and Administrators"
+    )]
+    UntrustedAccessEntry {
+        path: PathBuf,
+        sid: String,
+        rights: u32,
+    },
+    #[error(
+        "{path} above the model store gives {sid} the rights {rights:#x}, which let it rename, delete or re-permission what the directory holds and so replace the store"
+    )]
+    UnprotectedAncestorAcl {
+        path: PathBuf,
+        sid: String,
+        rights: u32,
+    },
+    #[error(
+        "{path} has an access entry of type {ace_type}, which the model store's access checks do not accept"
+    )]
+    UnsupportedAccessEntry { path: PathBuf, ace_type: u8 },
     #[error("Signer {signer} is not allowed to sign {kind:?} bundles")]
     SignerNotAllowed { signer: String, kind: BundleKind },
     #[error("Bundle {0} is already in the store")]

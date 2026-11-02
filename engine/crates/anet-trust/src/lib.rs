@@ -6,6 +6,8 @@ pub mod keys;
 pub mod manifest;
 pub mod sign;
 pub mod store;
+#[cfg(any(windows, test))]
+mod windows_acl;
 
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;

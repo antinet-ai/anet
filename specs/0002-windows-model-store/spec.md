@@ -102,20 +102,20 @@ Written in EARS form. Every requirement except WIN-12 applies WHERE the engine r
 
 Rows marked "On Windows" run on a real x86 Windows 10 or 11 IoT machine, which also covers the open items of spec 0001. None has run yet, because no such machine is available here.
 
-| ID | How it is shown |
-|---|---|
-| WIN-1 | On Windows: a store root on a FAT32 or exFAT volume, on an SMB share and on a mapped network drive is each refused. |
-| WIN-2 | On Windows: a root that is a junction target reached through the junction opens through its canonical path, and a root, ancestor or store entry that is itself a junction, symbolic link or mount folder is refused. |
-| WIN-3 | Unit tests on every platform feed the rule hand-built descriptors: an extra allow entry for Users, Authenticated Users or Everyone, an inherit-only allow entry for Users, an untrusted owner, a NULL DACL, a callback allow entry, an unprotected root and generic rights, and check each is refused while the installer's descriptor is accepted. On Windows: the same cases on real directories. |
-| WIN-4 | Unit tests on every platform: the default ACLs of `C:\` and `C:\ProgramData` are accepted, and an ancestor where Users hold `DELETE`, `FILE_DELETE_CHILD`, `WRITE_DAC` or `WRITE_OWNER`, or an ancestor owned by another user, is refused. On Windows: a vendor folder pre-created in `C:\ProgramData` by an ordinary user is refused, and the real default ACLs of Windows 10 and 11 are accepted. |
-| WIN-5 | The unit tests above check the error variant and the SID and rights it carries. |
-| WIN-6 | On Windows: every directory and file the store creates, including `store.lock`, `state.json`, staging and bundle directories and bundle files, has exactly the protected DACL, under the engine running as LocalSystem, as a virtual service account and as an ordinary user. |
-| WIN-7 | On Windows: while a bundle is verified, another process cannot open its files for writing. |
-| WIN-8 | On Windows: verification fails with the named error when another process holds a bundle file open for writing, holds it open without sharing deletion, or keeps a writable view mapped after closing its handles, and when a bundle file has a second hard link or is a symbolic link. |
-| WIN-9 | On Windows: while a loaded model is in use, writing, truncating, deleting, renaming or replacing its file (`MoveFileEx`, `ReplaceFile`, POSIX-semantics rename) fails, and so does renaming any directory on its path. After the model is dropped they succeed. |
-| WIN-10 | On Windows: a model loads through its handle with and without memory mapping, on the CPU and the GPU, and a junction retargeted between verification and loading has no effect on what loads. |
-| WIN-11 | On Windows: `anet-sign` key directories and files carry exactly the protected DACL for the running account. |
-| WIN-12 | The existing `anet-trust` and `anet-explain` test suites pass on macOS and on Linux in Docker, and clippy passes for the Linux and Android targets. |
+| ID | How it is shown | Evidence so far |
+|---|---|---|
+| WIN-1 | On Windows: a store root on a FAT32 or exFAT volume, on an SMB share and on a mapped network drive is each refused. | Not run. |
+| WIN-2 | On Windows: a root that is a junction target reached through the junction opens through its canonical path, and a root, ancestor or store entry that is itself a junction, symbolic link or mount folder is refused. | Not run. |
+| WIN-3 | Unit tests on every platform feed the rule hand-built descriptors: an extra allow entry for Users, Authenticated Users or Everyone, an inherit-only allow entry for Users, an untrusted owner, a NULL DACL, a callback allow entry, an unprotected root and generic rights, and check each is refused while the installer's descriptor is accepted. On Windows: the same cases on real directories. | macOS: the `windows_acl` unit tests for every listed case pass. The Windows half has not run. |
+| WIN-4 | Unit tests on every platform: the default ACLs of `C:\` and `C:\ProgramData` are accepted, and an ancestor where Users hold `DELETE`, `FILE_DELETE_CHILD`, `WRITE_DAC` or `WRITE_OWNER`, or an ancestor owned by another user, is refused. On Windows: a vendor folder pre-created in `C:\ProgramData` by an ordinary user is refused, and the real default ACLs of Windows 10 and 11 are accepted. | macOS: the `windows_acl` unit tests pass, using the default ACLs as published by DISA and third parties. The Windows half has not run. |
+| WIN-5 | The unit tests above check the error variant and the SID and rights it carries. | macOS: passing. The errors for WIN-1, WIN-2 and WIN-8 come with the Windows code. |
+| WIN-6 | On Windows: every directory and file the store creates, including `store.lock`, `state.json`, staging and bundle directories and bundle files, has exactly the protected DACL, under the engine running as LocalSystem, as a virtual service account and as an ordinary user. | Not run. |
+| WIN-7 | On Windows: while a bundle is verified, another process cannot open its files for writing. | Not run. |
+| WIN-8 | On Windows: verification fails with the named error when another process holds a bundle file open for writing, holds it open without sharing deletion, or keeps a writable view mapped after closing its handles, and when a bundle file has a second hard link or is a symbolic link. | Not run. |
+| WIN-9 | On Windows: while a loaded model is in use, writing, truncating, deleting, renaming or replacing its file (`MoveFileEx`, `ReplaceFile`, POSIX-semantics rename) fails, and so does renaming any directory on its path. After the model is dropped they succeed. | Not run. |
+| WIN-10 | On every platform: the patched `LlamaModel::load_from_file_ptr` loads the real test model through an open `FILE*`, with and without memory mapping, and the result matches a load by path. On Windows: a model loads through its handle with and without memory mapping, on the CPU and the GPU, and a junction retargeted between verification and loading has no effect on what loads. | macOS: `llm::tests::model_loads_through_an_open_file_pointer` passes with Qwen3 0.6B, matching parameter count, size, vocabulary and training context in both modes. The Windows half has not run. |
+| WIN-11 | On Windows: `anet-sign` key directories and files carry exactly the protected DACL for the running account. | Not run. |
+| WIN-12 | The existing `anet-trust` and `anet-explain` test suites pass on macOS and on Linux in Docker, and clippy passes for the Linux and Android targets. | macOS with the patched crate: `anet-trust` passes (44 unit tests and both integration suites), and `anet-explain` passes with the real model (30 unit tests and 5 doc tests, 1 ignored). `x86_64-linux-android`: clippy clean with `-D warnings` for both crates. Linux in Docker has not run, because Docker is stopped. |
 
 ## Design
 
@@ -162,3 +162,4 @@ Decisions made at review:
 
 - 2026-11-03: Draft written from reading our code, llama.cpp and the Rust standard library, and from research into Windows file sharing and access control.
 - 2026-11-03: Approved by Ibrahim Rayamah, who accepted the recommended answer to each open question.
+- 2026-11-03: The patched `llama-cpp-2` and the access rules were written and checked as recorded above. The Windows-only code waits for a way to build for Windows, because it cannot be compiled on this Mac without `cargo-xwin` or a Windows machine.
