@@ -41,6 +41,7 @@ llama-cpp-2 = { version = "=0.1.154", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+libc = "0.2.186"
 tempfile = "3.23.0"
 
 [lints]

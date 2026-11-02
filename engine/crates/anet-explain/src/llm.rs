@@ -483,3 +483,51 @@ impl<T> Drop for WorkerGuard<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    /// Windows hands llama.cpp the verified file as an open `FILE*` instead
+    /// of a path (specs/0002). This loads the real test model that way, with
+    /// and without memory mapping, and checks it matches a load by path.
+    #[test]
+    fn model_loads_through_an_open_file_pointer() {
+        let path = crate::test_utils::test_model_path();
+        let c_path = CString::new(path.clone()).expect("Test model path contains a NUL byte");
+        for use_mmap in [true, false] {
+            let params = LlamaModelParams::default()
+                .with_devices(&[])
+                .expect("Failed to select the CPU device")
+                .with_n_gpu_layers(0)
+                .with_use_mmap(use_mmap);
+            let by_path = LlamaModel::load_from_file(&LLAMA_BACKEND, &path, &params)
+                .expect("Failed to load the test model by path");
+
+            let file = unsafe { libc::fopen(c_path.as_ptr(), c"rb".as_ptr()) };
+            assert!(!file.is_null(), "Failed to open the test model {path}");
+            let by_file =
+                unsafe { LlamaModel::load_from_file_ptr(&LLAMA_BACKEND, file.cast(), &params) };
+            assert_eq!(
+                unsafe { libc::fclose(file) },
+                0,
+                "Failed to close the test model"
+            );
+            let by_file = by_file.expect("Failed to load the test model through a FILE pointer");
+
+            assert_eq!(
+                by_file.n_params(),
+                by_path.n_params(),
+                "use_mmap {use_mmap}"
+            );
+            assert_eq!(by_file.size(), by_path.size(), "use_mmap {use_mmap}");
+            assert_eq!(by_file.n_vocab(), by_path.n_vocab(), "use_mmap {use_mmap}");
+            assert_eq!(
+                by_file.n_ctx_train(),
+                by_path.n_ctx_train(),
+                "use_mmap {use_mmap}"
+            );
+        }
+    }
+}
