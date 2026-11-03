@@ -1,0 +1,534 @@
+//! Tests for specs/0011 on the test model of specs/0005. They need
+//! `ANET_TEST_OPENVINO_DIR`, like the decision runtime's tests.
+
+use anet_decide::{
+    DecisionModel, DecisionRuntime, NamedTensor, Platform, TensorValue, write_runtime_bundle,
+};
+use anet_host::EngineBudget;
+use anet_pipeline::{
+    Decision, ExplainError, Explainer, Pipeline, PipelineError, Route, Task, TaskError, TaskInput,
+    Verdict, input_digest,
+};
+use anet_records::{Answer, DecisionRecords, OperatorAction, ReadRecord, SiteKey};
+use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::{
+    BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
+    TrustAnchor, TrustAnchors,
+};
+use chrono::{DateTime, TimeZone, Utc};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+
+const OPENVINO_DIR_VARIABLE: &str = "ANET_TEST_OPENVINO_DIR";
+const QUALITY_ROLE: &str = "quality-check";
+
+fn openvino_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os(OPENVINO_DIR_VARIABLE).unwrap_or_else(|| {
+        panic!("Set {OPENVINO_DIR_VARIABLE} to the root of an unpacked OpenVINO 2026.4.1 archive")
+    }))
+}
+
+fn private_directory(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let account = anet_trust::windows_security::current_account_sid().unwrap();
+        anet_trust::windows_security::create_store_root(path, &account).unwrap();
+    }
+}
+
+/// The specs/0005 test model: `scores = (left + right) * weights`, weights
+/// 1, 2, 3, 4.
+const TEST_MODEL_XML: &str = r#"<?xml version="1.0"?>
+<net name="anet_test_decision" version="11">
+	<layers>
+		<layer id="0" name="left" type="Parameter" version="opset1">
+			<data shape="1,4" element_type="f32"/>
+			<output><port id="0" precision="FP32" names="left"><dim>1</dim><dim>4</dim></port></output>
+		</layer>
+		<layer id="1" name="right" type="Parameter" version="opset1">
+			<data shape="1,4" element_type="f32"/>
+			<output><port id="0" precision="FP32" names="right"><dim>1</dim><dim>4</dim></port></output>
+		</layer>
+		<layer id="2" name="sum" type="Add" version="opset1">
+			<data auto_broadcast="numpy"/>
+			<input><port id="0"><dim>1</dim><dim>4</dim></port><port id="1"><dim>1</dim><dim>4</dim></port></input>
+			<output><port id="2" precision="FP32"><dim>1</dim><dim>4</dim></port></output>
+		</layer>
+		<layer id="3" name="weights" type="Const" version="opset1">
+			<data element_type="f32" shape="1,4" offset="0" size="16"/>
+			<output><port id="0" precision="FP32"><dim>1</dim><dim>4</dim></port></output>
+		</layer>
+		<layer id="4" name="scores" type="Multiply" version="opset1">
+			<data auto_broadcast="numpy"/>
+			<input><port id="0"><dim>1</dim><dim>4</dim></port><port id="1"><dim>1</dim><dim>4</dim></port></input>
+			<output><port id="2" precision="FP32" names="scores"><dim>1</dim><dim>4</dim></port></output>
+		</layer>
+		<layer id="5" name="scores/sink_port_0" type="Result" version="opset1">
+			<input><port id="0"><dim>1</dim><dim>4</dim></port></input>
+		</layer>
+	</layers>
+	<edges>
+		<edge from-layer="0" from-port="0" to-layer="2" to-port="0"/>
+		<edge from-layer="1" from-port="0" to-layer="2" to-port="1"/>
+		<edge from-layer="2" from-port="2" to-layer="4" to-port="0"/>
+		<edge from-layer="3" from-port="0" to-layer="4" to-port="1"/>
+		<edge from-layer="4" from-port="2" to-layer="5" to-port="0"/>
+	</edges>
+</net>
+"#;
+
+fn weights_bytes() -> Vec<u8> {
+    [1.0f32, 2.0, 3.0, 4.0]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+/// A store, a security log, the signed runtime and model bundles, the
+/// loaded runtime and model, and a records stream: everything the loop needs.
+struct Loop {
+    _workspace: tempfile::TempDir,
+    model: Arc<DecisionModel>,
+    other_model: Arc<DecisionModel>,
+    records: Arc<DecisionRecords>,
+}
+
+static LOOP: LazyLock<Loop> = LazyLock::new(|| {
+    let workspace = tempfile::tempdir().unwrap();
+    let store_root = workspace.path().join("store");
+    let log_directory = workspace.path().join("security-log");
+    let records_directory = workspace.path().join("decision-log");
+    for directory in [&store_root, &log_directory, &records_directory] {
+        private_directory(directory);
+    }
+    let (security_log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+    let signer = SignerKeyPair::generate().unwrap();
+    let anchor =
+        TrustAnchor::new("vendor", signer.public_keys().unwrap(), [BundleKind::Base]).unwrap();
+    let store = ModelStore::new(
+        &store_root,
+        TrustAnchors::new(vec![anchor]).unwrap(),
+        security_log,
+    )
+    .unwrap();
+
+    let runtime_source = workspace.path().join("runtime-source");
+    write_runtime_bundle(&openvino_dir(), Platform::host().unwrap(), &runtime_source).unwrap();
+    sign_bundle_directory(
+        &runtime_source,
+        &BundleSpec {
+            role: ModelRole::inference_runtime(),
+            kind: BundleKind::Base,
+            version: 1,
+            base_bundle: None,
+            entry: "runtime.json".to_string(),
+        },
+        &signer,
+    )
+    .unwrap();
+    let runtime_digest = store.import(&runtime_source).unwrap();
+    let budget = EngineBudget::new(16 << 30, NonZeroU32::MIN).unwrap();
+    let runtime =
+        DecisionRuntime::load(store.verified_bundle(runtime_digest).unwrap(), &budget).unwrap();
+
+    let load_model = |name: &str, role: &str| {
+        let source = workspace.path().join(name);
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("model.xml"), TEST_MODEL_XML).unwrap();
+        std::fs::write(source.join("model.bin"), weights_bytes()).unwrap();
+        sign_bundle_directory(
+            &source,
+            &BundleSpec {
+                role: ModelRole::new(role).unwrap(),
+                kind: BundleKind::Base,
+                version: 1,
+                base_bundle: None,
+                entry: "model.xml".to_string(),
+            },
+            &signer,
+        )
+        .unwrap();
+        let digest = store.import(&source).unwrap();
+        Arc::new(
+            DecisionModel::load(
+                &runtime,
+                store.verified_bundle(digest).unwrap(),
+                NonZeroU32::MIN,
+                &budget,
+            )
+            .unwrap(),
+        )
+    };
+    let model = load_model("quality-model", QUALITY_ROLE);
+    let other_model = load_model("other-model", "vision-defects");
+    let (records, _initial_key) =
+        DecisionRecords::create(&records_directory, SiteKey::from_bytes([5u8; 32]), 30).unwrap();
+    Loop {
+        _workspace: workspace,
+        model,
+        other_model,
+        records: Arc::new(records),
+    }
+});
+
+/// A case for the stand-in task: the two input rows.
+struct Case {
+    name: String,
+    left: [f32; 4],
+    right: [f32; 4],
+}
+
+/// The stand-in task on the test model: the answer is "real" when the first
+/// score is positive, and the confidence is the last score divided by 200,
+/// so the inputs choose the confidence.
+struct ScoredSum {
+    /// Test switches: report a confidence of 2, or ask for an output the
+    /// model does not have.
+    bad_confidence: bool,
+    missing_output: bool,
+}
+
+impl ScoredSum {
+    fn new() -> Self {
+        Self {
+            bad_confidence: false,
+            missing_output: false,
+        }
+    }
+}
+
+impl Task for ScoredSum {
+    type Case = Case;
+
+    fn name(&self) -> &str {
+        QUALITY_ROLE
+    }
+
+    fn build_input(&self, case: &Case) -> Result<TaskInput, TaskError> {
+        Ok(TaskInput {
+            reference: format!("line-3/{}", case.name),
+            tensors: vec![
+                NamedTensor {
+                    name: "left".to_string(),
+                    shape: vec![1, 4],
+                    value: TensorValue::F32(case.left.to_vec()),
+                },
+                NamedTensor {
+                    name: "right".to_string(),
+                    shape: vec![1, 4],
+                    value: TensorValue::F32(case.right.to_vec()),
+                },
+            ],
+        })
+    }
+
+    fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError> {
+        let wanted = if self.missing_output {
+            "missing"
+        } else {
+            "scores"
+        };
+        let scores = outputs
+            .iter()
+            .find(|output| output.name == wanted)
+            .ok_or_else(|| TaskError::Outputs(format!("no output named {wanted}")))?;
+        let TensorValue::F32(values) = &scores.value else {
+            return Err(TaskError::Outputs("scores are not f32".to_string()));
+        };
+        let confidence = if self.bad_confidence {
+            2.0
+        } else {
+            (values[3] / 200.0).clamp(0.0, 1.0)
+        };
+        Ok(Verdict {
+            answer: Answer {
+                is_real: values[0] > 0.0,
+                urgency: if values[0] > 0.0 { "high" } else { "low" }.to_string(),
+                assignee: None,
+            },
+            confidence: f64::from(confidence),
+        })
+    }
+
+    fn summarise(&self, case: &Case) -> String {
+        format!("case {} on line 3", case.name)
+    }
+}
+
+struct Stand {
+    fail: bool,
+}
+
+impl Explainer for Stand {
+    fn explain(&self, summary: &str, verdict: &Verdict) -> Result<String, ExplainError> {
+        if self.fail {
+            return Err(ExplainError(
+                "the explanation model is not loaded".to_string(),
+            ));
+        }
+        Ok(format!(
+            "{summary}: {} with confidence {:.2}",
+            if verdict.answer.is_real {
+                "a real fault"
+            } else {
+                "no fault"
+            },
+            verdict.confidence
+        ))
+    }
+}
+
+fn pipeline(
+    task: ScoredSum,
+    explainer_fails: bool,
+    threshold: f64,
+) -> Result<Pipeline<ScoredSum>, PipelineError> {
+    let the_loop = &*LOOP;
+    Pipeline::new(
+        task,
+        Arc::clone(&the_loop.model),
+        Arc::new(Stand {
+            fail: explainer_fails,
+        }),
+        Arc::clone(&the_loop.records),
+        threshold,
+    )
+}
+
+fn at(minute: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, 3, 14, minute, 0).unwrap()
+}
+
+/// `right[3]` sets the last score to `right[3] * 4`, so a confidence of
+/// `c` needs `right[3] = c * 50`.
+fn case(name: &str, confidence: f32) -> Case {
+    Case {
+        name: name.to_string(),
+        left: [1.0, 0.0, 0.0, 0.0],
+        right: [0.0, 0.0, 0.0, confidence * 50.0],
+    }
+}
+
+fn decision_record(id: anet_records::DecisionId) -> anet_records::DecisionRecord {
+    let the_loop = &*LOOP;
+    let head = the_loop.records.log().head().unwrap();
+    the_loop
+        .records
+        .read(1, head.seq)
+        .unwrap()
+        .into_iter()
+        .find_map(|record| match record {
+            ReadRecord::Decision { record, .. } if record.id == id => Some(record),
+            _ => None,
+        })
+        .expect("the decision was recorded")
+}
+
+/// PIP-1
+#[test]
+fn pairing_and_threshold_are_checked_when_the_pipeline_is_built() {
+    let the_loop = &*LOOP;
+    let wrong_model = Pipeline::new(
+        ScoredSum::new(),
+        Arc::clone(&the_loop.other_model),
+        Arc::new(Stand { fail: false }),
+        Arc::clone(&the_loop.records),
+        0.5,
+    );
+    assert!(
+        matches!(&wrong_model, Err(PipelineError::RoleMismatch { task, model }) if task == QUALITY_ROLE && model == "vision-defects"),
+        "{wrong_model:?}"
+    );
+    for threshold in [1.5, -0.1, f64::NAN] {
+        assert!(matches!(
+            pipeline(ScoredSum::new(), false, threshold),
+            Err(PipelineError::ThresholdOutOfRange(_))
+        ));
+    }
+    pipeline(ScoredSum::new(), false, 0.0).unwrap();
+    pipeline(ScoredSum::new(), false, 1.0).unwrap();
+}
+
+/// PIP-2, PIP-3 and PIP-4: a confident case is advice and is recorded with
+/// every field; an unsure case goes to a person with an explanation.
+#[test]
+fn decisions_are_routed_and_recorded() {
+    let the_loop = &*LOOP;
+    let pipeline = pipeline(ScoredSum::new(), false, 0.8).unwrap();
+
+    let confident = pipeline.decide(&case("widget-1", 0.9), at(1)).unwrap();
+    assert_eq!(confident.route, Route::Advice);
+    assert!(confident.verdict.answer.is_real);
+    assert!((confident.verdict.confidence - 0.9).abs() < 1e-6);
+    let record = decision_record(confident.id);
+    assert_eq!(record.decision.input.task, QUALITY_ROLE);
+    assert_eq!(record.decision.input.reference, "line-3/widget-1");
+    let input = pipeline.task().build_input(&case("widget-1", 0.9)).unwrap();
+    assert_eq!(record.decision.input.digest, input_digest(&input.tensors));
+    assert_eq!(record.decision.model_digest, the_loop.model.digest());
+    assert_eq!(record.decision.model_version, 1);
+    assert_eq!(
+        record.decision.runtime_digest,
+        the_loop.model.runtime_digest()
+    );
+    assert_eq!(record.decision.answer, confident.verdict.answer);
+    assert_eq!(record.decision.threshold, 0.8);
+    assert!(!record.decision.sent_to_person);
+    assert_eq!(record.decision.explanation_digest, None);
+    assert_eq!(record.decision.time, at(1));
+
+    let unsure = pipeline.decide(&case("widget-2", 0.3), at(2)).unwrap();
+    let Route::ToPerson { explanation } = &unsure.route else {
+        panic!("{unsure:?}");
+    };
+    assert_eq!(
+        explanation,
+        "case widget-2 on line 3: a real fault with confidence 0.30"
+    );
+    let record = decision_record(unsure.id);
+    assert!(record.decision.sent_to_person);
+    assert_eq!(
+        record.decision.explanation_digest,
+        Some(Sha256Digest::of_bytes(explanation.as_bytes()))
+    );
+
+    // Exactly at the threshold counts as confident.
+    let boundary = pipeline.decide(&case("widget-3", 0.8), at(3)).unwrap();
+    assert_eq!(boundary.route, Route::Advice);
+}
+
+/// PIP-2: a task that misreads the model is refused without a record.
+#[test]
+fn bad_tasks_are_refused_before_recording() {
+    let the_loop = &*LOOP;
+    let before = the_loop.records.log().head().unwrap().seq;
+    let bad_confidence = pipeline(
+        ScoredSum {
+            bad_confidence: true,
+            missing_output: false,
+        },
+        false,
+        0.5,
+    )
+    .unwrap();
+    let result = bad_confidence.decide(&case("widget-4", 0.5), at(4));
+    assert!(
+        matches!(result, Err(PipelineError::ConfidenceOutOfRange(c)) if c == 2.0),
+        "{result:?}"
+    );
+    let missing = pipeline(
+        ScoredSum {
+            bad_confidence: false,
+            missing_output: true,
+        },
+        false,
+        0.5,
+    )
+    .unwrap();
+    let result = missing.decide(&case("widget-5", 0.5), at(5));
+    assert!(
+        matches!(result, Err(PipelineError::Task(TaskError::Outputs(_)))),
+        "{result:?}"
+    );
+    assert_eq!(
+        the_loop.records.log().head().unwrap().seq,
+        before,
+        "a refused decision was recorded"
+    );
+}
+
+/// PIP-4: a failing explainer keeps the record and reports the id.
+#[test]
+fn a_failing_explainer_keeps_the_record_and_reports_the_id() {
+    let pipeline = pipeline(ScoredSum::new(), true, 0.8).unwrap();
+    let result = pipeline.decide(&case("widget-6", 0.2), at(6));
+    let Err(PipelineError::Explanation { decision, source }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(source.0, "the explanation model is not loaded");
+    let record = decision_record(decision);
+    assert!(record.decision.sent_to_person);
+    assert_eq!(record.decision.explanation_digest, None);
+    let confident = pipeline.decide(&case("widget-7", 0.95), at(7)).unwrap();
+    assert_eq!(
+        confident.route,
+        Route::Advice,
+        "a confident case needs no explainer"
+    );
+}
+
+/// PIP-5: an action is recorded against the decision with the pseudonym.
+#[test]
+fn actions_are_recorded_against_the_decision() {
+    let the_loop = &*LOOP;
+    let pipeline = pipeline(ScoredSum::new(), false, 0.8).unwrap();
+    let decision = pipeline.decide(&case("widget-8", 0.9), at(8)).unwrap();
+    pipeline
+        .act(
+            decision.id,
+            "operator-17",
+            OperatorAction::Dismiss,
+            Some("false alarm".to_string()),
+            at(9),
+        )
+        .unwrap();
+    let head = the_loop.records.log().head().unwrap();
+    let action = the_loop
+        .records
+        .read(1, head.seq)
+        .unwrap()
+        .into_iter()
+        .find_map(|record| match record {
+            ReadRecord::Action { record, .. } if record.decision == decision.id => Some(record),
+            _ => None,
+        })
+        .expect("the action was recorded");
+    assert_eq!(
+        action.operator,
+        the_loop.records.pseudonym("operator-17").unwrap()
+    );
+    assert_eq!(action.action, OperatorAction::Dismiss);
+    assert_eq!(action.comment.as_deref(), Some("false alarm"));
+    assert_eq!(action.time, at(9));
+}
+
+/// PIP-6: decisions from several threads all land, one at a time.
+#[test]
+fn decisions_from_several_threads_are_all_recorded() {
+    let the_loop = &*LOOP;
+    let pipeline = Arc::new(pipeline(ScoredSum::new(), false, 0.5).unwrap());
+    let before = the_loop.records.log().head().unwrap().seq;
+    let handles: Vec<_> = (0..8)
+        .map(|index| {
+            let pipeline = Arc::clone(&pipeline);
+            std::thread::spawn(move || {
+                pipeline
+                    .decide(&case(&format!("thread-{index}"), 0.9), at(10))
+                    .unwrap()
+            })
+        })
+        .collect();
+    let decisions: Vec<Decision> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    let mut ids: Vec<_> = decisions.iter().map(|decision| decision.id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 8);
+    let head = the_loop.records.log().head().unwrap();
+    let recorded = the_loop
+        .records
+        .read(before + 1, head.seq)
+        .unwrap()
+        .into_iter()
+        .filter(|record| matches!(record, ReadRecord::Decision { record, .. } if ids.contains(&record.id)))
+        .count();
+    assert_eq!(recorded, 8);
+}

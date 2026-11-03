@@ -1,0 +1,22 @@
+[package]
+name = "anet-pipeline"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The decision loop of the anet engine: a task builds a model's input, the model answers, unsure cases go to a person with an explanation, and everything is recorded"
+
+[dependencies]
+anet-decide = { path = "../anet-decide" }
+anet-records = { path = "../anet-records" }
+anet-trust = { path = "../anet-trust" }
+chrono = { version = "0.4.39", default-features = false }
+thiserror = "2.0.3"
+
+[dev-dependencies]
+anet-host = { path = "../anet-host" }
+serde_json = "1.0.140"
+tempfile = "3.23.0"
+
+[lints]
+workspace = true
