@@ -1,4 +1,5 @@
-use crate::errors::{InitWorkerError, LoadModelError, ReadError, UnsupportedCpuError};
+use crate::budget::{EngineBudget, MemoryReservation};
+use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ReadError, UnsupportedCpuError};
 use crate::memory;
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
 use anet_trust::{BundleKind, ModelRole, SecurityEvent, SecurityEventKind, VerifiedBundle};
@@ -44,6 +45,10 @@ pub struct Model {
     pub(crate) language_model: LlamaModel,
     pub(crate) placement: Placement,
     pub(crate) n_threads: i32,
+    pub(crate) budget: Arc<EngineBudget>,
+    // Dropped after the model, so the bytes go back once they are free
+    // (specs/0004, CAP-3).
+    _memory: MemoryReservation,
     // Fields drop in order, so the model is gone before its file is
     // unpinned, and nobody can write the file while the model maps it
     // (specs/0002, WIN-9).
@@ -55,6 +60,31 @@ impl Model {
     pub fn max_ctx(&self) -> u32 {
         self.language_model.n_ctx_train()
     }
+
+    pub fn budget(&self) -> &Arc<EngineBudget> {
+        &self.budget
+    }
+}
+
+/// A CPU load holds the mapped or sealed file plus the copy llama.cpp
+/// repacks for its CPU kernels, measured at up to twice the file; a GPU load
+/// holds the sealed copy while loading and whatever stays on the host
+/// afterwards, which the file bounds (specs/0004).
+fn model_reservation_bytes(
+    entry_path: &std::path::Path,
+    device: ComputeDevice,
+) -> Result<u64, LoadModelError> {
+    let entry_bytes = std::fs::metadata(entry_path)
+        .map_err(|source| MemoryError::ModelFileUnreadable {
+            path: entry_path.display().to_string(),
+            source,
+        })?
+        .len();
+    let factor = match device {
+        ComputeDevice::Cpu => 2,
+        ComputeDevice::Gpu => 1,
+    };
+    Ok(entry_bytes * factor)
 }
 
 fn validated_thread_count(n_threads: NonZeroU32) -> Result<i32, LoadModelError> {
@@ -135,11 +165,12 @@ fn ensure_supported_cpu() -> Result<(), UnsupportedCpuError> {
     Ok(())
 }
 
-#[tracing::instrument(level = "info", skip(bundle), fields(bundle = %bundle.digest()))]
+#[tracing::instrument(level = "info", skip(bundle, budget), fields(bundle = %bundle.digest()))]
 pub fn get_model(
     bundle: VerifiedBundle,
     device: ComputeDevice,
     n_threads: NonZeroU32,
+    budget: &Arc<EngineBudget>,
 ) -> Result<Model, LoadModelError> {
     if bundle.role() != ModelRole::Explanation || bundle.kind() != BundleKind::Base {
         let refusal = LoadModelError::NotAnExplanationModel {
@@ -158,8 +189,15 @@ pub fn get_model(
         });
     }
     ensure_supported_cpu()?;
+    budget.check_threads(n_threads)?;
     let real_model_path = bundle.entry_path();
     let n_threads = validated_thread_count(n_threads)?;
+    // Reserved before any llama.cpp code runs, so a refused load costs
+    // nothing (specs/0004, CAP-3).
+    let memory = budget.reserve(
+        model_reservation_bytes(real_model_path, device)?,
+        "The explanation model",
+    )?;
 
     let (placement, model_params) = match device {
         ComputeDevice::Cpu => (
@@ -232,6 +270,8 @@ pub fn get_model(
         language_model,
         placement,
         n_threads,
+        budget: Arc::clone(budget),
+        _memory: memory,
         #[cfg(windows)]
         _verified_bundle: Box::new(bundle),
     })
@@ -299,7 +339,8 @@ impl Drop for VerifiedCFile {
 ///
 /// * `bundle` - A base explanation bundle opened through the model store
 /// * `device` - The device that runs the model
-/// * `n_threads` - CPU threads the model may use, at most the machine's core count
+/// * `n_threads` - CPU threads the model may use, at most the budget's thread count
+/// * `budget` - The engine budget the model's memory is reserved from
 ///
 /// # Returns
 ///
@@ -311,14 +352,17 @@ impl Drop for VerifiedCFile {
 /// * The bundle is not a base explanation model (`LoadModelError::NotAnExplanationModel`)
 /// * The model file is invalid or unsupported (`LoadModelError::InvalidModel`)
 /// * The communication channel closes unexpectedly (`LoadModelError::ModelChannelError`)
-#[tracing::instrument(level = "info", skip(bundle), fields(bundle = %bundle.digest()))]
+#[tracing::instrument(level = "info", skip(bundle, budget), fields(bundle = %bundle.digest()))]
 pub async fn get_model_async(
     bundle: VerifiedBundle,
     device: ComputeDevice,
     n_threads: NonZeroU32,
+    budget: Arc<EngineBudget>,
 ) -> Result<Model, LoadModelError> {
     let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(4096);
-    std::thread::spawn(move || output_tx.blocking_send(get_model(bundle, device, n_threads)));
+    std::thread::spawn(move || {
+        output_tx.blocking_send(get_model(bundle, device, n_threads, &budget))
+    });
 
     match output_rx.recv().await {
         Some(model) => model,
@@ -335,6 +379,8 @@ pub(crate) struct Worker<'a, S> {
     pub(crate) tokenizer: Tokenizer<'a>,
 
     pub(crate) extra: S,
+    // Returned to the budget when the worker ends (specs/0004, CAP-4).
+    _memory: MemoryReservation,
 }
 
 #[derive(Debug)]
@@ -363,17 +409,22 @@ impl<'a, T> Worker<'a, T> {
             });
         }
 
+        let architecture = memory::ModelArchitecture {
+            n_layers: model.language_model.n_layer(),
+            n_embd: model.language_model.n_embd() as u32,
+            n_head: model.language_model.n_head(),
+            n_head_kv: model.language_model.n_head_kv(),
+        };
+        let ctx_plan = memory::plan_context(n_ctx, model.placement, &architecture)?;
+        let context_bytes = memory::estimate_context_bytes(
+            &architecture,
+            ctx_plan.n_ctx,
+            ctx_plan.n_ubatch,
+            model.language_model.n_vocab() as u32,
+        )?;
+        let memory = model.budget.reserve(context_bytes, "The chat context")?;
+
         let ctx = {
-            let ctx_plan = memory::plan_context(
-                n_ctx,
-                model.placement,
-                memory::ModelArchitecture {
-                    n_layers: model.language_model.n_layer(),
-                    n_embd: model.language_model.n_embd() as u32,
-                    n_head: model.language_model.n_head(),
-                    n_head_kv: model.language_model.n_head_kv(),
-                },
-            )?;
             let n_ctx = ctx_plan.n_ctx;
             let n_ubatch = ctx_plan.n_ubatch;
 
@@ -405,6 +456,7 @@ impl<'a, T> Worker<'a, T> {
             small_batch,
             extra,
             tokenizer,
+            _memory: memory,
         };
         Ok(state)
     }
@@ -621,11 +673,100 @@ mod tests {
             bundle,
             ComputeDevice::Cpu,
             crate::test_utils::test_thread_count(),
+            &crate::test_utils::test_budget(),
         );
         assert!(
             matches!(result, Err(LoadModelError::SecurityLog(_))),
             "{result:?}"
         );
+    }
+
+    /// specs/0004, CAP-2: more threads than the budget allows are refused
+    /// before anything is loaded or reserved.
+    #[test]
+    fn threads_above_the_budget_are_refused() {
+        let test_store = crate::test_utils::signed_test_store();
+        let bundle = test_store
+            .store
+            .verified_bundle(test_store.digest)
+            .expect("Failed to verify the test bundle");
+        let budget = EngineBudget::new(16 << 30, NonZeroU32::new(1).unwrap())
+            .expect("Failed to make a one-thread budget");
+        let result = get_model(
+            bundle,
+            ComputeDevice::Cpu,
+            NonZeroU32::new(2).unwrap(),
+            &budget,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(LoadModelError::Budget(
+                    crate::errors::BudgetError::ThreadsExceeded {
+                        requested: 2,
+                        allowed: 1
+                    }
+                ))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(budget.reserved_bytes(), 0);
+    }
+
+    /// specs/0004, CAP-3: a CPU load reserves twice the model file, refuses
+    /// a budget one byte short of that, and returns the bytes on drop.
+    #[test]
+    fn model_reservation_is_taken_refused_and_returned() {
+        let test_store = crate::test_utils::signed_test_store();
+        let entry_bytes = std::fs::metadata(crate::test_utils::test_model_path())
+            .expect("Failed to read the test model's size")
+            .len();
+        let reservation = 2 * entry_bytes;
+
+        let short_budget = EngineBudget::new(reservation - 1, NonZeroU32::new(1).unwrap())
+            .expect("Failed to make the short budget");
+        let bundle = test_store
+            .store
+            .verified_bundle(test_store.digest)
+            .expect("Failed to verify the test bundle");
+        let result = get_model(
+            bundle,
+            ComputeDevice::Cpu,
+            NonZeroU32::new(1).unwrap(),
+            &short_budget,
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(LoadModelError::Budget(
+                    crate::errors::BudgetError::MemoryExceeded {
+                        requested,
+                        reserved: 0,
+                        limit,
+                        ..
+                    }
+                )) if *requested == reservation && *limit == reservation - 1
+            ),
+            "{result:?}"
+        );
+        assert_eq!(short_budget.reserved_bytes(), 0);
+
+        let exact_budget = EngineBudget::new(reservation, NonZeroU32::new(1).unwrap())
+            .expect("Failed to make the exact budget");
+        let bundle = test_store
+            .store
+            .verified_bundle(test_store.digest)
+            .expect("Failed to verify the test bundle again");
+        let model = get_model(
+            bundle,
+            ComputeDevice::Cpu,
+            NonZeroU32::new(1).unwrap(),
+            &exact_budget,
+        )
+        .expect("Failed to load the test model within its exact budget");
+        assert_eq!(exact_budget.reserved_bytes(), reservation);
+        drop(model);
+        assert_eq!(exact_budget.reserved_bytes(), 0);
     }
 
     /// specs/0002, WIN-9 and WIN-10: on Windows `get_model` reads the model
@@ -649,6 +790,7 @@ mod tests {
             bundle,
             ComputeDevice::Cpu,
             crate::test_utils::test_thread_count(),
+            &crate::test_utils::test_budget(),
         )
         .expect("Failed to load the test model through its verified handle");
         assert!(model.max_ctx() > 0);

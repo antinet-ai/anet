@@ -1,3 +1,4 @@
+pub mod budget;
 pub mod chat;
 pub mod errors;
 pub mod llm;
@@ -6,12 +7,15 @@ pub mod sampler_config;
 pub mod template;
 pub mod tokenizer;
 
+pub use budget::{EngineBudget, MemoryReservation};
+
 pub fn send_llamacpp_logs_to_tracing() {
     llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default().with_logs_enabled(true));
 }
 
 #[cfg(test)]
 pub mod test_utils {
+    use crate::budget::EngineBudget;
     use crate::llm::{get_model, ComputeDevice, Model};
     use anet_trust::sign::{sign_bundle_directory, BundleSpec};
     use anet_trust::{
@@ -124,12 +128,20 @@ pub mod test_utils {
         }
     }
 
-    /// Every core, as the shared test model uses.
+    /// Every core but one, which the engine budget keeps free (specs/0004).
     pub fn test_thread_count() -> std::num::NonZeroU32 {
-        std::thread::available_parallelism()
-            .ok()
-            .and_then(|cores| std::num::NonZeroU32::try_from(cores).ok())
+        let cores = std::thread::available_parallelism()
             .expect("Failed to read the CPU core count for tests")
+            .get();
+        u32::try_from(cores - 1)
+            .ok()
+            .and_then(std::num::NonZeroU32::new)
+            .expect("The tests need at least two CPU cores")
+    }
+
+    /// A budget wide enough for the test model and its contexts.
+    pub fn test_budget() -> Arc<EngineBudget> {
+        EngineBudget::new(16 << 30, test_thread_count()).expect("Failed to make the test budget")
     }
 
     /// Loads the signed test model once per test binary, because importing
@@ -140,8 +152,13 @@ pub mod test_utils {
             .store
             .verified_bundle(test_store.digest)
             .expect("Failed to verify the imported test bundle");
-        let model = get_model(bundle, ComputeDevice::Cpu, test_thread_count())
-            .unwrap_or_else(|e| panic!("Failed to load the test model: {e:?}"));
+        let model = get_model(
+            bundle,
+            ComputeDevice::Cpu,
+            test_thread_count(),
+            &test_budget(),
+        )
+        .unwrap_or_else(|e| panic!("Failed to load the test model: {e:?}"));
         // On Unix the model is memory-mapped, so the copied file stays
         // readable after the workspace is deleted here. On Windows the model
         // keeps its stored file pinned, so the workspace cannot be deleted

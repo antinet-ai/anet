@@ -34,6 +34,31 @@ pub enum MemoryError {
     InvalidArchitecture(String),
 }
 
+// Budget errors (specs/0004)
+
+#[derive(Debug, thiserror::Error)]
+pub enum BudgetError {
+    #[error(
+        "The engine budget asks for {threads} threads, but this machine has {cores} cores and at least one must stay free for the vendor's software"
+    )]
+    ThreadsLeaveNoCoreFree { threads: u32, cores: usize },
+    #[error("The engine budget must allow at least one byte of memory")]
+    ZeroMemory,
+    #[error("Could not read the number of CPU cores: {0}")]
+    CoreCountUnavailable(#[source] std::io::Error),
+    #[error("Requested {requested} threads, but the engine budget allows {allowed}")]
+    ThreadsExceeded { requested: u32, allowed: u32 },
+    #[error(
+        "{purpose} needs {requested} bytes, but {reserved} of the engine's {limit} byte memory budget are already reserved"
+    )]
+    MemoryExceeded {
+        purpose: &'static str,
+        requested: u64,
+        reserved: u64,
+        limit: u64,
+    },
+}
+
 // Model errors
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +80,8 @@ pub enum LoadModelError {
     DeviceSelection(#[from] llama_cpp_2::LlamaCppError),
     #[error("Memory check failed: {0}")]
     Memory(#[from] MemoryError),
+    #[error("The engine budget refused the load: {0}")]
+    Budget(#[from] BudgetError),
     #[error("Unsupported CPU: {0}")]
     UnsupportedCpu(#[from] UnsupportedCpuError),
     #[error("Could not duplicate the verified model file's handle: {0}")]
@@ -108,6 +135,14 @@ pub enum InitWorkerError {
 
     #[error("Insufficient memory for context: {0}")]
     Memory(#[from] MemoryError),
+
+    #[error("The engine budget refused the context: {0}")]
+    Budget(#[from] BudgetError),
+
+    #[error(
+        "Could not put the inference worker in the idle scheduling class, so it refuses to run: {0}"
+    )]
+    IdleClass(#[source] std::io::Error),
 }
 
 #[derive(Debug, thiserror::Error)]

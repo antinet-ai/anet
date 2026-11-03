@@ -40,8 +40,12 @@ llama-cpp-2 = { version = "=0.1.154", default-features = false, features = [
     "android-static-stdcxx",
 ] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.186"
+
 [target.'cfg(windows)'.dependencies]
 libc = "0.2.186"
+windows-sys = { version = "0.61.2", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 libc = "0.2.186"
