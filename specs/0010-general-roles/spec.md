@@ -34,7 +34,7 @@ Written in EARS form.
 | GEN-2 | The engine SHALL know exactly two role names: `explanation`, which only the explanation runtime loads, and `inference-runtime`, which only the runtime loader loads and which the store verifies in place; every other name SHALL be loadable by the decision runtime, with no list of allowed names anywhere in the shared crates. |
 | GEN-3 | Manifests, state files and security log records written before this change SHALL read unchanged, and roles SHALL appear in records, errors and the SBOM by their name, never by a Rust variant name. |
 | GEN-4 | A decision record's input reference SHALL be a task name, an opaque reference the task defines, and the SHA-256 of the input the task built, and the decision id SHALL be hashed over all three, the model digest and the time. |
-| GEN-5 | No crate other than `anet-alarms` SHALL contain the words `alarm` or `sensor` in code, other than in comments that name the first application as an example. |
+| GEN-5 | Withdrawn 2026-11-04, replaced by specs/0013 SEN-11, which names every application crate. Was: no crate other than `anet-alarms` SHALL contain the words `alarm` or `sensor` in code, other than in comments that name the first application as an example. |
 
 ## Verification
 
@@ -65,3 +65,4 @@ Alternatives considered: keeping an enum with an `Other(String)` variant, reject
 - 2026-11-03: Draft written from the code; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choice: a validated name rather than free text, two engine-known names only, and a grep as a test of the boundary.
 - 2026-11-03: Implemented across six crates; the test role names are now application-neutral (`quality-check`, `vision-defects`). Evidence recorded above; the spec stays Approved until the Windows run, like the specs it touches.
 - 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: the Windows run of the six crates it touches. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.
+- 2026-11-04: GEN-5 withdrawn and replaced by specs/0013 SEN-11: a second application crate, `anet-sensors`, carries the word `sensor` by design, so the rule now names the application crates instead of one crate. Approved under the same delegation.
