@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The product decision of 2026-11-03 that Antinet is the infrastructure for running AI offline in a factory and alarms are only its first application: nothing alarm-specific may live in the shared engine |
 | Affects | `anet-trust` (`manifest.rs`, `store.rs`, `errors.rs`, `sign.rs`, tests), `anet-explain` (`llm.rs`, `errors.rs`, tests), `anet-decide` (`model.rs`, `runtime.rs`, `errors.rs`, `tests.rs`), `anet-sbom` (`bundles.rs`, `document.rs`, tests), `anet-sign` (`main.rs`), `anet-records` (`records.rs`, tests) |
 | Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
@@ -64,3 +64,4 @@ Alternatives considered: keeping an enum with an `Other(String)` variant, reject
 
 - 2026-11-03: Draft written from the code; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choice: a validated name rather than free text, two engine-known names only, and a grep as a test of the boundary.
 - 2026-11-03: Implemented across six crates; the test role names are now application-neutral (`quality-check`, `vision-defects`). Evidence recorded above; the spec stays Approved until the Windows run, like the specs it touches.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: the Windows run of the six crates it touches. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

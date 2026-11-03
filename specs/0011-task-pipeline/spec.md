@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The product description's decision loop: a model decides in under a second with a calibrated confidence, an unsure case goes to a person with an explanation, and every decision and action is recorded; AGENTS.md section 3 (the operator always decides, Antinet only advises, every decision logged and explained) and section 6 (Antinet never triggers machine actions) |
 | Affects | New crate `anet-pipeline`; `anet-alarms` (`record.rs`, a reference helper); `engine/Cargo.toml` |
 | Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
@@ -75,3 +75,4 @@ Alternatives considered: a pipeline that loads its own model (rejected: the budg
 - 2026-11-03: Draft written from the three crates it joins and AGENTS.md; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choices: the role check at construction, every decision recorded before return, a failing explanation reported as an error with the record kept, and no call that acts on equipment.
 - 2026-11-03: Implemented as `anet-pipeline`, with `DecisionModel::version` and `runtime_digest` added to `anet-decide` and `AlarmRecord::transition_reference` to `anet-alarms`. Evidence recorded above; the spec stays Approved until the Windows run; the goals are in TODO.md.
 - 2026-11-03: PIP-3 and PIP-4 withdrawn by specs/0012, which moves the explanation off the run lock and into a record of its own; the other requirements stand.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: the Windows run of `anet-pipeline` and `anet-alarms`. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

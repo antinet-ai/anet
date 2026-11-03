@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | Minimum hardware decision of 2026-11-02 |
 | Affects | `engine/.cargo/config.toml`, `anet-explain` (`llm.rs`, `errors.rs`) |
 | Approved by | Ibrahim Rayamah, 2026-11-02 |
@@ -85,3 +85,4 @@ Alternatives considered:
 - 2026-11-02: The open question was whether CPU-2 binds developer builds that set `-C target-cpu=native`. Ibrahim Rayamah asked for the strongest engineering option. Reading the `llama-cpp-sys-2` build script and the `std_detect` source showed that such builds override the pins and compile out the CPU check, so CPU-2 now binds every build and CPU-5 enforces it. Researching MSVC's `/arch:AVX2` added POPCNT, BMI1 and LZCNT to CPU-3.
 - 2026-11-02: Approved by Ibrahim Rayamah, who delegated the remaining choices.
 - 2026-11-02: Code written to match this spec and checked as recorded above. The spec stays Approved, not Implemented, until a native x86 build (CPU-1) and a model load on a supported x86 CPU (CPU-3) have been run.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: a native x86 build with its `CMakeCache.txt` read (CPU-1), a model load on a supported x86 CPU (CPU-3) and the refusal on a CPU without AVX2. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

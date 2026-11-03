@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The capping rule in AGENTS.md section 2: cap Antinet's CPU and memory use so it can never slow the vendor's software |
 | Affects | `anet-explain` (new `budget.rs`, `llm.rs`, `chat.rs`, `memory.rs`, `errors.rs`, `lib.rs`, `Cargo.toml`, `examples/chat.rs`) |
 | Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
@@ -114,3 +114,4 @@ Alternatives considered:
 - 2026-11-03: Reviewed and approved by delegation from Ibrahim Rayamah, who asked for the next spec to be drafted, reviewed and implemented, with anything unverifiable recorded in TODO.md. The strictest verifiable options were taken: `SCHED_IDLE` on Linux and Android, one core always left free, and a factor of two on CPU model loads.
 - 2026-11-03: Code written to match this spec and checked as recorded above. `get_model` and `get_model_async` take the budget, and `ChatBuilder` needs no change because the worker reserves through the model. The spec stays Approved, not Implemented, until CAP-6 runs on Windows; the out-of-scope items are in TODO.md under "Resource budget goals".
 - 2026-11-03: `EngineBudget`, `MemoryReservation`, `enter_idle_class` and the CAP-1 and CAP-2 unit tests moved to the new `anet-host` crate so the decision runtime shares the budget (specs/0005); `anet-explain` re-exports the types and keeps the real-model tests. Behaviour unchanged, CAP-8 rerun: 35 unit tests and 5 doc tests of `anet-explain` pass.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: CAP-6 on Windows and the priorities of the compute threads there. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

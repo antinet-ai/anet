@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The vendor side of specs/0005: producing the signed OpenVINO runtime bundle from Intel's archive for each platform, which specs/0005 left to the vendor's signing tool and TODO.md listed as a goal |
 | Affects | `anet-decide` (new `package.rs`, `lib.rs`, `tests.rs`), `anet-sign` (`main.rs`, `Cargo.toml`) |
 | Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
@@ -75,3 +75,4 @@ Alternatives considered:
 
 - 2026-11-03: Draft written from the three unpacked archives and the vendored CMake rules; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choices: the platform is named, never guessed; every missing file is a refusal; the engine's own tests load what the packager writes.
 - 2026-11-03: Implemented as `anet_decide::package` and `anet-sign runtime`; the decision tests now build their runtime bundle with the packager. Evidence recorded above; the spec stays Approved until a Windows archive is packaged and loaded on the Windows box; the goals are in TODO.md.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: packaging the Windows archive and loading the bundle it gives. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

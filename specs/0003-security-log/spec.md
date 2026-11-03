@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The security logging rule in AGENTS.md section 2: log security events and every model change in logs that show tampering and can be exported |
 | Affects | `anet-trust` (new `security_log.rs`, `store.rs`, `bundle.rs`, `errors.rs`, `lib.rs`, `Cargo.toml`), `anet-explain` (`llm.rs`, `lib.rs`), a new binary crate `anet-audit`, the workspace `Cargo.toml` |
 | Approved by | Ibrahim Rayamah, 2026-11-03 |
@@ -173,3 +173,4 @@ Decisions made at review:
 - 2026-11-03: Draft written from reading our code and from research into IEC 62443-4-2 audit requirements, the Cyber Resilience Act Annex I, NIST AU-9, the Schneier and Kelsey scheme and its truncation weakness, and append-only file handles on Linux and Windows.
 - 2026-11-03: Approved by Ibrahim Rayamah, who accepted the recommended answer to each decision.
 - 2026-11-03: Code written to match this spec and checked as recorded above. The review of the first version found two gaps that the design now covers: an empty newest file left by a cut-off rotation would have stopped the log from opening, and a failed command-line export left a partial file. The spec stays Approved, not Implemented, until the Windows rows of LOG-5 and LOG-7 run on a Windows machine.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: the Windows rows of LOG-5 and LOG-7. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

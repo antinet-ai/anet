@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | AGENTS.md section 3: log every decision with a reference to the input, the model version, the confidence, the answer and the operator's action, and keep test cases apart from training; section 2: encrypt stored labels and records; section 7: store operator identifiers pseudonymised, keep only what training needs, delete old records on a schedule. The EU AI Act's Article 12 record-keeping and Article 19 retention duties, and the GDPR's definition of pseudonymisation |
 | Affects | New crate `anet-records`; `anet-trust` (`security_log.rs` event kinds and category); `engine/Cargo.toml` |
 | Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
@@ -107,3 +107,4 @@ Alternatives considered:
 - 2026-11-03: Draft written from the AI Act Articles 12 and 19, the GDPR Article 4, AGENTS.md and the engine's own security log; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choices: encryption of every sensitive field, pseudonyms by keyed hash under a derived key, held-out marks at decision time, crypto-shredding instead of file deletion, and the audited security log as the carrier.
 - 2026-11-03: Implemented as `anet-records` on top of the security log, with three new event kinds and the `Decision` category in `anet-trust`. One wording clarified under the same delegation: REC-4's "chain verified first" is met by reading through the live log, which only opens and serves a chain it found whole, and by `anet-audit verify` with the initial key for the full MAC check (REC-9); the engine itself never holds the initial key. Evidence recorded above; the spec stays Approved until the Windows run and the site key's TPM home; the goals are in TODO.md.
 - 2026-11-03: The decision record's explanation field left for the explanation record of specs/0012; REC-1 is unchanged in form, its field list is one field shorter. `explanation_recorded` is the fourth event kind the crate writes.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: the Windows run of `anet-records`; the site key's TPM home is a goal for a spec of its own, not a check of this one. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

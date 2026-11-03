@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | AGENTS.md section 4: the standard alarm vocabulary in the data model (active or cleared, acknowledged or unacknowledged, shelved, suppressed, priority), never hiding or deleting an alarm automatically, reading alarms in the OPC UA Alarms and Conditions form, and tracking alarm load per operator with the flood figure visible |
 | Affects | New crate `anet-alarms`; `engine/Cargo.toml` |
 | Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
@@ -104,3 +104,4 @@ Alternatives considered:
 
 - 2026-11-03: Draft written from the OPC Foundation Part 9 reference (clauses 4.6, 5.5.2, 5.7.2, 5.8.2 and 5.8.17) and published ISA-18.2 summaries; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choices: every undefined transition is a refusal, no removal API, the flood threshold as the standard states it, times only from the caller.
 - 2026-11-03: Implemented as `anet-alarms` (record, opcua, priority, load). Evidence recorded above. The spec stays Approved rather than Implemented until a reader of the ISA-18.2 text confirms the transition table (TODO.md, "Alarm record goals"); nothing platform-specific is involved.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: a reader with the ISA-18.2 text confirming the transition table against its Figure 4 and Table 10, which is a document check rather than a Windows one, and the Windows run of the crate's tests. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

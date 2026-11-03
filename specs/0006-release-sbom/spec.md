@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The rule in AGENTS.md section 2 that each release produces a CycloneDX SBOM listing every library and model, and the Cyber Resilience Act's Annex I Part II (1) duty to document a product's components in a commonly used, machine-readable bill of materials |
 | Affects | New crate `anet-sbom`; `anet-trust` (`envelope.rs` or `lib.rs` for the SBOM payload type); `engine/Cargo.toml` |
 | Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
@@ -112,3 +112,4 @@ Alternatives considered:
 - 2026-11-03: Draft written from the CycloneDX 1.7 schema and purl type definitions, the Cargo registry documentation, `cargo metadata` on the engine, and a mirror of the CRA text.
 - 2026-11-03: Reviewed and approved by delegation from Ibrahim Rayamah. The review added the licence normalisation rule (slash-separated Cargo licences) and confirmed the strictest verifiable choices: every transitive dependency rather than the regulation's top-level floor, hashes from `Cargo.lock` for registry crates, every bundle re-hashed against its signed manifest before it is listed, byte-identical output for identical inputs, and a signed document validated against the official schema.
 - 2026-11-03: Implemented as `anet-sbom` with `write` and `verify`; `anet-trust` gained `Sha256Digest::of_reader` and `SBOM_PAYLOAD_TYPE`. The 1.7 schema references `cryptography-defs.schema.json` as well, so four schema files are vendored for the tests. Evidence recorded above; the spec stays Approved, not Implemented, until the tool has run on Windows and on the build machine; the out-of-scope items are in TODO.md under "Release SBOM goals".
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: `anet-sbom write` and `verify` on Windows, and the run on the release build machine once it exists. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

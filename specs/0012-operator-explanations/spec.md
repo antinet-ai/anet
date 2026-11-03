@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The product description's loop: an unsure case goes to a person along with an explanation written by a small language model; AGENTS.md section 3 (explain every decision, log every decision with the model version, the operator always decides) and section 6 (Antinet never triggers machine actions); the explainer that specs/0011 left to a later spec |
 | Affects | `anet-pipeline` (`lib.rs`, new `explainer.rs`, `Cargo.toml`, tests); `anet-explain` (`chat.rs`, `llm.rs`, `errors.rs`); `anet-records` (`records.rs`, `store.rs`, `lib.rs`, tests); `anet-trust` (`security_log.rs`); specs/0009 and specs/0011 (one term and two requirements withdrawn, see the status log) |
 | Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
@@ -124,3 +124,4 @@ Alternatives considered:
 - 2026-11-03: Implemented. `anet-records` writes and reads `explanation_recorded`; `anet-explain` has the response cap, `try_build` and the model's identity; `anet-pipeline` records the decision under the run lock, queues the explanation to its worker and returns the handle, and `ModelExplainer` runs on the explanation runtime. Evidence recorded above. EXP-1 to EXP-3 wait for a run with the OpenVINO archive, and every row waits for Windows, so the spec stays Approved; the goals are in TODO.md under "Operator explanation goals".
 - 2026-11-03: The pipeline loop tests ran on macOS arm64 with the OpenVINO 2026.4.1 macOS archive, downloaded with Ibrahim Rayamah's approval and checked against its published SHA-256: 10 passed. EXP-1 to EXP-3 now have evidence; the spec stays Approved until the Linux and Windows runs.
 - 2026-11-03: The pipeline loop tests also ran on Linux arm64 in Docker with the Ubuntu 22 arm64 archive, downloaded with the same approval and checked against its published SHA-256: 10 passed. Every requirement now has evidence on macOS and Linux; the spec stays Approved until the Windows run.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: the Windows run of the loop tests, the explainer tests and the chat runtime tests. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.

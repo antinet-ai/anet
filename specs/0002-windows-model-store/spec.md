@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | Running the model store and verified model loading on Windows, the main operating system on factory machines |
 | Affects | `anet-trust` (`store.rs`, `bundle.rs`, `errors.rs`, `Cargo.toml`), `anet-explain` (`llm.rs`), `anet-sign` (`main.rs`), the workspace `Cargo.toml`, and a patched copy of `llama-cpp-2` in `engine/patches/` |
 | Approved by | Ibrahim Rayamah, 2026-11-03 |
@@ -168,3 +168,4 @@ Decisions made at review:
 - 2026-11-03: The Windows tests for every row were written. Writing them corrected two "How it is shown" entries that did not match their requirements: WIN-8 now tests a handle with delete access, as the requirement says, because a reader that only withholds delete sharing cannot change the file. WIN-10's junction case now tests that a junction on the bundle path is refused, because the store's checks already rule out the retargeting the old entry described.
 - 2026-11-03: The Linux half of WIN-12 was run in Docker and recorded in its evidence row. The spec stays Approved until the Windows rows run.
 - 2026-11-03: The patched copy of `llama-cpp-2` printed 24 upstream warnings (deprecated uses, unused imports, dead code, missing docs) on every build, because Cargo shows a path dependency's warnings while it caps a registry crate's with `--cap-lints allow`. Decided by delegation from Ibrahim Rayamah: the copy's own manifest now caps them (`[lints.rust] warnings = "allow"`, `[lints.clippy] all = "allow"`), which is the treatment the same code gets from crates.io; the engine's crates keep the workspace lints. Checked: `cargo check -p anet-explain` prints no warning and `cargo clippy -p anet-explain --all-targets -- -D warnings` is clean. The copy goes away with the upstream release that contains utilityai/llama-cpp-rs#1188.
+- 2026-11-03: Implemented. Every check that can run here has run and passed, as the evidence rows record. Still owed, listed in TODO.md under "Not yet verified" and run on the Windows PC when the specs are gone over again there: every Windows row, WIN-1 to WIN-11, and the Windows half of WIN-12. Decided by Ibrahim Rayamah: a check that needs a machine not at hand does not hold a spec at Approved.
