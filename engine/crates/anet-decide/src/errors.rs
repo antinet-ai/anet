@@ -1,0 +1,194 @@
+use crate::openvino::{ApiError, ElementType};
+use crate::tensor::ElementKind;
+use anet_host::{BudgetError, UnsupportedCpuError};
+use anet_trust::errors::{SecurityLogError, StoreError};
+use anet_trust::{BundleKind, ModelRole, Sha256Digest};
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadRuntimeError {
+    #[error(
+        "Bundle holds a {role:?} {kind:?}, but only a base inference runtime bundle can be loaded as the runtime"
+    )]
+    NotARuntimeBundle { role: ModelRole, kind: BundleKind },
+    #[error("Unsupported CPU: {0}")]
+    UnsupportedCpu(#[from] UnsupportedCpuError),
+    #[error("The runtime descriptor is not usable: {0}")]
+    Descriptor(#[from] DescriptorError),
+    #[error("Could not read a runtime bundle file: {0}")]
+    Store(#[from] StoreError),
+    #[error("The engine budget refused the runtime: {0}")]
+    Budget(#[from] BudgetError),
+    #[error(
+        "A runtime load was already attempted in this process with bundle {digest}; a process keeps its first runtime, so loading another needs a new process"
+    )]
+    AlreadyAttempted { digest: Sha256Digest },
+    #[error("Could not load the runtime library {name}: {source}")]
+    Library {
+        name: String,
+        #[source]
+        source: libloading::Error,
+    },
+    #[error("Could not bind the OpenVINO C API from {name}: {reason}")]
+    CApiBinding { name: String, reason: String },
+    #[error("Could not read the loaded library's version: {0}")]
+    Version(#[source] crate::openvino::ApiError),
+    #[error(
+        "The runtime descriptor declares OpenVINO {declared}, but the loaded library is build {found}"
+    )]
+    VersionMismatch { declared: String, found: String },
+    #[error("The loaded runtime images do not match the verified bundle: {0}")]
+    Images(#[from] ImageCheckError),
+    #[error(
+        "The security log could not record the runtime load, so the runtime was not handed out: {0}"
+    )]
+    SecurityLog(#[from] SecurityLogError),
+    #[error("{refusal}; and the security log could not record it: {log}")]
+    SecurityLogAfterRefusal {
+        refusal: Box<LoadRuntimeError>,
+        #[source]
+        log: SecurityLogError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DescriptorError {
+    #[error("runtime.json is not valid: {0}")]
+    Malformed(#[source] serde_json::Error),
+    #[error("runtime.json has format version {0}, but this engine reads version 1")]
+    UnsupportedFormatVersion(u32),
+    #[error("runtime.json lists no library to load")]
+    EmptyLoadOrder,
+    #[error("runtime.json names {0}, which the signed manifest does not list")]
+    FileNotListed(String),
+    #[error(
+        "runtime.json ends its load order with {0}, but the last library must be the OpenVINO C API library (openvino_c)"
+    )]
+    CApiNotLast(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ImageCheckError {
+    #[error("Could not read the process's mapped images: {0}")]
+    ImagesUnreadable(#[source] std::io::Error),
+    #[error("Could not inspect the verified runtime file {name}: {source}")]
+    FileUnreadable {
+        name: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(
+        "The runtime image {path} is loaded from outside the verified bundle directory {directory}"
+    )]
+    ImageOutsideBundle { path: PathBuf, directory: PathBuf },
+    #[error("The runtime library {name} is not mapped from its verified file at {path}")]
+    LibraryNotMappedFromVerifiedFile { name: String, path: PathBuf },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadDecisionModelError {
+    #[error(
+        "Bundle holds a {role:?} {kind:?}, but only base alarm decision and sensor pattern models can be loaded here"
+    )]
+    NotADecisionBundle { role: ModelRole, kind: BundleKind },
+    #[error("The bundle's entry {entry} must end in .xml")]
+    EntryNotXml { entry: String },
+    #[error("The bundle lists no weights file {name} next to its entry")]
+    WeightsNotListed { name: String },
+    #[error("The engine budget refused the load: {0}")]
+    Budget(#[from] BudgetError),
+    #[error("Could not read a model file: {0}")]
+    Store(#[from] StoreError),
+    #[error("The model's worker could not start: {0}")]
+    Worker(#[from] WorkerSetupError),
+    #[error("The model's worker ended before it reported its setup")]
+    WorkerGone,
+    #[error(
+        "The security log could not record the model load, so the model was not handed out: {0}"
+    )]
+    SecurityLog(#[from] SecurityLogError),
+    #[error("{refusal}; and the security log could not record it: {log}")]
+    SecurityLogAfterRefusal {
+        refusal: Box<LoadDecisionModelError>,
+        #[source]
+        log: SecurityLogError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkerSetupError {
+    #[error("Could not enter the idle scheduling class: {0}")]
+    IdleClass(#[source] std::io::Error),
+    #[error("Could not create the OpenVINO core from the runtime's plugin registry: {0}")]
+    Core(#[source] ApiError),
+    #[error("Could not place the weights in a tensor: {0}")]
+    Weights(#[source] ApiError),
+    #[error("OpenVINO could not read the model: {0}")]
+    ReadModel(#[source] ApiError),
+    #[error("OpenVINO could not compile the model for the CPU: {0}")]
+    Compile(#[source] ApiError),
+    #[error("Could not read {key} back from the compiled model: {source}")]
+    PropertyReadBack {
+        key: &'static str,
+        #[source]
+        source: ApiError,
+    },
+    #[error(
+        "The compiled model reports {found} inference threads instead of the {expected} requested"
+    )]
+    ThreadsNotApplied { expected: u32, found: String },
+    #[error("The compiled model reports CPU pinning as {found} instead of NO")]
+    PinningNotOff { found: String },
+    #[error("Could not read the model's ports: {0}")]
+    Ports(#[source] ApiError),
+    #[error("The port {name} has element type {element_type:?}, which this engine does not carry")]
+    UnsupportedElementType {
+        name: String,
+        element_type: ElementType,
+    },
+    #[error("The port {name} has a dynamic dimension; decision models must have static shapes")]
+    DynamicShape { name: String },
+    #[error("Could not create the inference request: {0}")]
+    Request(#[source] ApiError),
+    #[error(transparent)]
+    Images(#[from] ImageCheckError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum InferError {
+    #[error("The input {name} was not given")]
+    MissingInput { name: String },
+    #[error("The model has no input named {name}")]
+    UnknownInput { name: String },
+    #[error("The input {name} was given twice")]
+    DuplicateInput { name: String },
+    #[error("The input {name} must be {expected}, but {found} was given")]
+    ElementTypeMismatch {
+        name: String,
+        expected: ElementKind,
+        found: ElementKind,
+    },
+    #[error("The input {name} must have shape {expected:?}, but shape {found:?} was given")]
+    ShapeMismatch {
+        name: String,
+        expected: Vec<usize>,
+        found: Vec<usize>,
+    },
+    #[error("The input {name} holds {found} values, but its shape {shape:?} needs {expected}")]
+    ValueCountMismatch {
+        name: String,
+        shape: Vec<usize>,
+        expected: usize,
+        found: usize,
+    },
+    #[error("OpenVINO could not run the request: {0}")]
+    Inference(#[source] ApiError),
+    #[error("The output {name} came back with {found} bytes, but its shape needs {expected}")]
+    OutputSizeMismatch {
+        name: String,
+        expected: usize,
+        found: usize,
+    },
+    #[error("The model's worker has ended")]
+    WorkerGone,
+}

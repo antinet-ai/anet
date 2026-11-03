@@ -1,0 +1,28 @@
+[package]
+name = "anet-decide"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The anet decision runtime: signed OpenVINO models for alarm decisions and sensor patterns, run through a signed runtime"
+
+[dependencies]
+anet-host = { path = "../anet-host" }
+anet-trust = { path = "../anet-trust" }
+libloading = "0.8.9"
+# Pinned exactly: the bindings are generated for one OpenVINO release and the
+# runtime bundle is built from that release (specs/0005). The safe `openvino`
+# crate is not used; see src/openvino.rs.
+openvino-sys = { version = "=0.11.1", features = ["runtime-linking"] }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = "1.0.140"
+thiserror = "2.0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.186"
+
+[dev-dependencies]
+tempfile = "3.23.0"
+
+[lints]
+workspace = true
