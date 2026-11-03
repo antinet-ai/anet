@@ -4,8 +4,8 @@
 use crate::errors::RecordsError;
 use crate::keys::{DayKey, SiteKey};
 use crate::records::{
-    ActionInput, ActionRecord, DecisionId, DecisionInput, DecisionRecord, OperatorPseudonym,
-    ReadRecord,
+    ActionInput, ActionRecord, DecisionId, DecisionInput, DecisionRecord, ExplanationRecord,
+    OperatorPseudonym, ReadRecord,
 };
 use crate::sealing::{open, seal};
 use anet_trust::security_log::InitialKey;
@@ -23,6 +23,7 @@ const KEY_FILE_NAME: &str = "day-keys.json";
 const KEY_FILE_VERSION: u32 = 1;
 const DECISION_EVENT: &str = "decision_recorded";
 const ACTION_EVENT: &str = "operator_action_recorded";
+const EXPLANATION_EVENT: &str = "explanation_recorded";
 
 /// One decision in this many is held out of training (REC-7).
 pub const HELD_OUT_ONE_IN: u8 = 10;
@@ -149,6 +150,18 @@ impl DecisionRecords {
         )
     }
 
+    /// Appends what the explainer did for a decision (specs/0012, EXP-3).
+    pub fn record_explanation(&self, record: ExplanationRecord) -> Result<(), RecordsError> {
+        let body = serde_json::to_vec(&record).map_err(RecordsError::Serialize)?;
+        self.append(
+            SecurityEventKind::ExplanationRecorded,
+            EXPLANATION_EVENT,
+            record.decision,
+            record.time,
+            &body,
+        )
+    }
+
     fn append(
         &self,
         kind: SecurityEventKind,
@@ -214,7 +227,7 @@ impl DecisionRecords {
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| unreadable("a record without an event name".to_string()))?
             .to_string();
-        if event != DECISION_EVENT && event != ACTION_EVENT {
+        if event != DECISION_EVENT && event != ACTION_EVENT && event != EXPLANATION_EVENT {
             return Ok(ReadRecord::Other { seq, event });
         }
         let field = |name: &str| -> Result<&str, RecordsError> {
@@ -256,10 +269,15 @@ impl DecisionRecords {
             let record: DecisionRecord = serde_json::from_slice(&body)
                 .map_err(|error| unreadable(format!("the decision body is malformed: {error}")))?;
             Ok(ReadRecord::Decision { seq, record })
-        } else {
+        } else if event == ACTION_EVENT {
             let record: ActionRecord = serde_json::from_slice(&body)
                 .map_err(|error| unreadable(format!("the action body is malformed: {error}")))?;
             Ok(ReadRecord::Action { seq, record })
+        } else {
+            let record: ExplanationRecord = serde_json::from_slice(&body).map_err(|error| {
+                unreadable(format!("the explanation body is malformed: {error}"))
+            })?;
+            Ok(ReadRecord::Explanation { seq, record })
         }
     }
 

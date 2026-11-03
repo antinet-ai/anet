@@ -1,4 +1,5 @@
-//! Tests for specs/0011 on the test model of specs/0005. They need
+//! Tests for specs/0011 and the pipeline side of specs/0012 on the test
+//! model of specs/0005. They need
 //! `ANET_TEST_OPENVINO_DIR`, like the decision runtime's tests.
 
 use anet_decide::{
@@ -6,10 +7,13 @@ use anet_decide::{
 };
 use anet_host::EngineBudget;
 use anet_pipeline::{
-    Decision, ExplainError, Explainer, Pipeline, PipelineError, Route, Task, TaskError, TaskInput,
-    Verdict, input_digest,
+    Decision, ExplainError, Explainer, ExplainerIdentity, ExplanationRequest, Pipeline,
+    PipelineError, Route, Task, TaskError, TaskInput, Verdict, input_digest,
 };
-use anet_records::{Answer, DecisionRecords, OperatorAction, ReadRecord, SiteKey};
+use anet_records::{
+    Answer, DecisionId, DecisionRecords, ExplanationOutcome, ExplanationRecord, OperatorAction,
+    ReadRecord, SiteKey,
+};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
@@ -18,7 +22,9 @@ use anet_trust::{
 use chrono::{DateTime, TimeZone, Utc};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 const OPENVINO_DIR_VARIABLE: &str = "ANET_TEST_OPENVINO_DIR";
 const QUALITY_ROLE: &str = "quality-check";
@@ -261,25 +267,67 @@ impl Task for ScoredSum {
     }
 }
 
+/// The stand-in explainer: a fixed identity, a text built from the
+/// request, and a gate the test opens one explanation at a time.
 struct Stand {
     fail: bool,
+    gate: Option<Mutex<Receiver<()>>>,
+}
+
+impl Stand {
+    fn new(fail: bool) -> Self {
+        Self { fail, gate: None }
+    }
+
+    /// Every explanation waits for one unit on the returned sender.
+    fn gated() -> (Self, Sender<()>) {
+        let (open, wait) = channel();
+        (
+            Self {
+                fail: false,
+                gate: Some(Mutex::new(wait)),
+            },
+            open,
+        )
+    }
+}
+
+const STAND_VERSION: u64 = 3;
+
+fn stand_digest() -> Sha256Digest {
+    Sha256Digest::of_bytes(b"stand-in explainer")
 }
 
 impl Explainer for Stand {
-    fn explain(&self, summary: &str, verdict: &Verdict) -> Result<String, ExplainError> {
+    fn identity(&self) -> ExplainerIdentity {
+        ExplainerIdentity {
+            digest: stand_digest(),
+            version: STAND_VERSION,
+        }
+    }
+
+    fn explain(&self, request: &ExplanationRequest) -> Result<String, ExplainError> {
+        if let Some(gate) = &self.gate {
+            gate.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the test opens the gate");
+        }
         if self.fail {
             return Err(ExplainError(
                 "the explanation model is not loaded".to_string(),
             ));
         }
         Ok(format!(
-            "{summary}: {} with confidence {:.2}",
-            if verdict.answer.is_real {
+            "{}: {} with confidence {:.2} against {:.2}",
+            request.summary,
+            if request.verdict.answer.is_real {
                 "a real fault"
             } else {
                 "no fault"
             },
-            verdict.confidence
+            request.verdict.confidence,
+            request.threshold
         ))
     }
 }
@@ -289,16 +337,29 @@ fn pipeline(
     explainer_fails: bool,
     threshold: f64,
 ) -> Result<Pipeline<ScoredSum>, PipelineError> {
+    pipeline_with(task, Stand::new(explainer_fails), threshold)
+}
+
+fn pipeline_with(
+    task: ScoredSum,
+    explainer: Stand,
+    threshold: f64,
+) -> Result<Pipeline<ScoredSum>, PipelineError> {
     let the_loop = &*LOOP;
     Pipeline::new(
         task,
         Arc::clone(&the_loop.model),
-        Arc::new(Stand {
-            fail: explainer_fails,
-        }),
+        Arc::new(explainer),
         Arc::clone(&the_loop.records),
         threshold,
     )
+}
+
+fn pending(decision: Decision) -> anet_pipeline::PendingExplanation {
+    match decision.route {
+        Route::ToPerson(pending) => pending,
+        Route::Advice => panic!("decision {} was advice", decision.id),
+    }
 }
 
 fn at(minute: u32) -> DateTime<Utc> {
@@ -315,19 +376,28 @@ fn case(name: &str, confidence: f32) -> Case {
     }
 }
 
-fn decision_record(id: anet_records::DecisionId) -> anet_records::DecisionRecord {
-    let the_loop = &*LOOP;
-    let head = the_loop.records.log().head().unwrap();
-    the_loop
-        .records
-        .read(1, head.seq)
-        .unwrap()
+fn all_records(records: &DecisionRecords) -> Vec<ReadRecord> {
+    let head = records.log().head().unwrap();
+    records.read(1, head.seq).unwrap()
+}
+
+fn decision_record(id: DecisionId) -> anet_records::DecisionRecord {
+    all_records(&LOOP.records)
         .into_iter()
         .find_map(|record| match record {
             ReadRecord::Decision { record, .. } if record.id == id => Some(record),
             _ => None,
         })
         .expect("the decision was recorded")
+}
+
+fn explanation_record(records: &DecisionRecords, id: DecisionId) -> Option<ExplanationRecord> {
+    all_records(records)
+        .into_iter()
+        .find_map(|record| match record {
+            ReadRecord::Explanation { record, .. } if record.decision == id => Some(record),
+            _ => None,
+        })
 }
 
 /// PIP-1
@@ -337,7 +407,7 @@ fn pairing_and_threshold_are_checked_when_the_pipeline_is_built() {
     let wrong_model = Pipeline::new(
         ScoredSum::new(),
         Arc::clone(&the_loop.other_model),
-        Arc::new(Stand { fail: false }),
+        Arc::new(Stand::new(false)),
         Arc::clone(&the_loop.records),
         0.5,
     );
@@ -355,15 +425,16 @@ fn pairing_and_threshold_are_checked_when_the_pipeline_is_built() {
     pipeline(ScoredSum::new(), false, 1.0).unwrap();
 }
 
-/// PIP-2, PIP-3 and PIP-4: a confident case is advice and is recorded with
-/// every field; an unsure case goes to a person with an explanation.
+/// PIP-2, EXP-1 and EXP-3: a confident case is advice and is recorded with
+/// every field; an unsure case goes to a person and its explanation is
+/// recorded with its writer.
 #[test]
 fn decisions_are_routed_and_recorded() {
     let the_loop = &*LOOP;
     let pipeline = pipeline(ScoredSum::new(), false, 0.8).unwrap();
 
     let confident = pipeline.decide(&case("widget-1", 0.9), at(1)).unwrap();
-    assert_eq!(confident.route, Route::Advice);
+    assert!(matches!(confident.route, Route::Advice));
     assert!(confident.verdict.answer.is_real);
     assert!((confident.verdict.confidence - 0.9).abs() < 1e-6);
     let record = decision_record(confident.id);
@@ -380,27 +451,33 @@ fn decisions_are_routed_and_recorded() {
     assert_eq!(record.decision.answer, confident.verdict.answer);
     assert_eq!(record.decision.threshold, 0.8);
     assert!(!record.decision.sent_to_person);
-    assert_eq!(record.decision.explanation_digest, None);
     assert_eq!(record.decision.time, at(1));
+    assert_eq!(explanation_record(&the_loop.records, confident.id), None);
 
     let unsure = pipeline.decide(&case("widget-2", 0.3), at(2)).unwrap();
-    let Route::ToPerson { explanation } = &unsure.route else {
-        panic!("{unsure:?}");
-    };
+    let id = unsure.id;
+    assert!(decision_record(id).decision.sent_to_person);
+    let explanation = pending(unsure).wait().unwrap();
     assert_eq!(
         explanation,
-        "case widget-2 on line 3: a real fault with confidence 0.30"
+        "case widget-2 on line 3: a real fault with confidence 0.30 against 0.80"
     );
-    let record = decision_record(unsure.id);
-    assert!(record.decision.sent_to_person);
     assert_eq!(
-        record.decision.explanation_digest,
-        Some(Sha256Digest::of_bytes(explanation.as_bytes()))
+        explanation_record(&the_loop.records, id),
+        Some(ExplanationRecord {
+            decision: id,
+            time: at(2),
+            explainer_digest: stand_digest(),
+            explainer_version: STAND_VERSION,
+            outcome: ExplanationOutcome::Written {
+                text_digest: Sha256Digest::of_bytes(explanation.as_bytes()),
+            },
+        })
     );
 
     // Exactly at the threshold counts as confident.
     let boundary = pipeline.decide(&case("widget-3", 0.8), at(3)).unwrap();
-    assert_eq!(boundary.route, Route::Advice);
+    assert!(matches!(boundary.route, Route::Advice));
 }
 
 /// PIP-2: a task that misreads the model is refused without a record.
@@ -443,23 +520,162 @@ fn bad_tasks_are_refused_before_recording() {
     );
 }
 
-/// PIP-4: a failing explainer keeps the record and reports the id.
+/// EXP-3: a failing explainer is recorded with its error and reported
+/// through the handle with the decision id.
 #[test]
-fn a_failing_explainer_keeps_the_record_and_reports_the_id() {
+fn a_failing_explainer_is_recorded_and_reported() {
+    let the_loop = &*LOOP;
     let pipeline = pipeline(ScoredSum::new(), true, 0.8).unwrap();
-    let result = pipeline.decide(&case("widget-6", 0.2), at(6));
+    let unsure = pipeline.decide(&case("widget-6", 0.2), at(6)).unwrap();
+    let id = unsure.id;
+    let result = pending(unsure).wait();
     let Err(PipelineError::Explanation { decision, source }) = result else {
         panic!("{result:?}");
     };
+    assert_eq!(decision, id);
     assert_eq!(source.0, "the explanation model is not loaded");
-    let record = decision_record(decision);
-    assert!(record.decision.sent_to_person);
-    assert_eq!(record.decision.explanation_digest, None);
-    let confident = pipeline.decide(&case("widget-7", 0.95), at(7)).unwrap();
+    assert!(decision_record(id).decision.sent_to_person);
+    let record = explanation_record(&the_loop.records, id).expect("the failure was recorded");
     assert_eq!(
-        confident.route,
-        Route::Advice,
+        record.outcome,
+        ExplanationOutcome::Failed {
+            error: "the explanation model is not loaded".to_string()
+        }
+    );
+    assert_eq!(record.explainer_digest, stand_digest());
+    let confident = pipeline.decide(&case("widget-7", 0.95), at(7)).unwrap();
+    assert!(
+        matches!(confident.route, Route::Advice),
         "a confident case needs no explainer"
+    );
+}
+
+/// EXP-1: `decide` returns with the decision recorded while the explainer
+/// is still busy, and other decisions go on meanwhile.
+#[test]
+fn the_decision_returns_before_the_explanation() {
+    let the_loop = &*LOOP;
+    let (stand, open) = Stand::gated();
+    let pipeline = Arc::new(pipeline_with(ScoredSum::new(), stand, 0.8).unwrap());
+
+    let unsure = pipeline.decide(&case("gate-1", 0.3), at(11)).unwrap();
+    let id = unsure.id;
+    assert!(decision_record(id).decision.sent_to_person);
+    assert_eq!(explanation_record(&the_loop.records, id), None);
+
+    let (done, finished) = channel();
+    let other = Arc::clone(&pipeline);
+    std::thread::spawn(move || {
+        let decision = other.decide(&case("gate-2", 0.95), at(12)).unwrap();
+        done.send(decision.id).unwrap();
+    });
+    let other_id = finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a confident decision completed while the explainer was blocked");
+    assert!(!decision_record(other_id).decision.sent_to_person);
+    assert_eq!(explanation_record(&the_loop.records, id), None);
+
+    open.send(()).unwrap();
+    let text = pending(unsure).wait().unwrap();
+    assert!(text.starts_with("case gate-1 on line 3"));
+    assert!(explanation_record(&the_loop.records, id).is_some());
+}
+
+/// EXP-2: explanations are written in the order the decisions were
+/// recorded, whichever thread decided them.
+#[test]
+fn explanations_follow_decision_order() {
+    let the_loop = &*LOOP;
+    let (stand, open) = Stand::gated();
+    let pipeline = Arc::new(pipeline_with(ScoredSum::new(), stand, 0.8).unwrap());
+    let before = the_loop.records.log().head().unwrap().seq;
+    let handles: Vec<_> = (0..4)
+        .map(|index| {
+            let pipeline = Arc::clone(&pipeline);
+            std::thread::spawn(move || {
+                pipeline
+                    .decide(&case(&format!("order-{index}"), 0.3), at(13))
+                    .unwrap()
+            })
+        })
+        .collect();
+    let decisions: Vec<Decision> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    for _ in &decisions {
+        open.send(()).unwrap();
+    }
+    let ids: Vec<DecisionId> = decisions.iter().map(|decision| decision.id).collect();
+    for decision in decisions {
+        pending(decision).wait().unwrap();
+    }
+    let head = the_loop.records.log().head().unwrap();
+    let mut decided = Vec::new();
+    let mut explained = Vec::new();
+    for record in the_loop.records.read(before + 1, head.seq).unwrap() {
+        match record {
+            ReadRecord::Decision { record, .. } if ids.contains(&record.id) => {
+                decided.push(record.id);
+            }
+            ReadRecord::Explanation { record, .. } if ids.contains(&record.decision) => {
+                explained.push(record.decision);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(decided.len(), 4);
+    assert_eq!(explained, decided);
+}
+
+/// EXP-2: dropping the pipeline finishes and records what was queued.
+#[test]
+fn a_dropped_pipeline_finishes_its_queue() {
+    let the_loop = &*LOOP;
+    let (stand, open) = Stand::gated();
+    let pipeline = pipeline_with(ScoredSum::new(), stand, 0.8).unwrap();
+    let unsure = pipeline.decide(&case("queued", 0.3), at(14)).unwrap();
+    let id = unsure.id;
+    let explanation = pending(unsure);
+    assert_eq!(explanation_record(&the_loop.records, id), None);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        open.send(()).unwrap();
+    });
+    drop(pipeline);
+    assert!(explanation_record(&the_loop.records, id).is_some());
+    explanation.wait().unwrap();
+}
+
+/// EXP-3: a records stream that cannot append the explanation reports the
+/// records error through the handle, not the text.
+#[test]
+fn an_unrecordable_explanation_is_an_error() {
+    let the_loop = &*LOOP;
+    let workspace = tempfile::tempdir().unwrap();
+    let directory = workspace.path().join("decision-log");
+    private_directory(&directory);
+    let (records, _) =
+        DecisionRecords::create(&directory, SiteKey::from_bytes([6u8; 32]), 30).unwrap();
+    let records = Arc::new(records);
+    let (stand, open) = Stand::gated();
+    let pipeline = Pipeline::new(
+        ScoredSum::new(),
+        Arc::clone(&the_loop.model),
+        Arc::new(stand),
+        Arc::clone(&records),
+        0.8,
+    )
+    .unwrap();
+    let unsure = pipeline.decide(&case("blocked", 0.3), at(15)).unwrap();
+    // A directory where the key state's temporary file goes stops the log
+    // from evolving its key, so the next record fails (specs/0003).
+    std::fs::create_dir(directory.join("key.state.tmp")).unwrap();
+    open.send(()).unwrap();
+    let result = pending(unsure).wait();
+    assert!(
+        matches!(result, Err(PipelineError::Records(_))),
+        "{result:?}"
     );
 }
 

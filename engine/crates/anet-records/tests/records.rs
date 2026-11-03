@@ -1,8 +1,9 @@
 //! Tests for specs/0009.
 
 use anet_records::{
-    ActionInput, Answer, DecisionId, DecisionInput, DecisionRecords, HELD_OUT_ONE_IN,
-    InputReference, OperatorAction, ReadRecord, RecordsError, SiteKey,
+    ActionInput, Answer, DecisionId, DecisionInput, DecisionRecords, ExplanationOutcome,
+    ExplanationRecord, HELD_OUT_ONE_IN, InputReference, OperatorAction, ReadRecord, RecordsError,
+    SiteKey,
 };
 use anet_trust::Sha256Digest;
 use anet_trust::security_log::{InitialKey, export_records, verify};
@@ -92,7 +93,6 @@ fn decision(time: DateTime<Utc>, transition_index: u64) -> DecisionInput {
         confidence: 0.93,
         threshold: 0.8,
         sent_to_person: false,
-        explanation_digest: None,
     }
 }
 
@@ -186,6 +186,70 @@ fn decisions_and_actions_round_trip_sealed() {
     let reopened = site.reopen(7).unwrap();
     let again = reopened.read(1, head.seq).unwrap();
     assert_eq!(again, records);
+}
+
+/// specs/0012 EXP-4: an explanation record round-trips sealed, names its
+/// writer, and is reported as shredded with its plaintext fields only once
+/// its day's key is gone.
+#[test]
+fn explanations_round_trip_sealed() {
+    let mut site = Site::new(9, 2);
+    let id = site
+        .records()
+        .record_decision(decision(at(1, 10), 1))
+        .unwrap();
+    let written = ExplanationRecord {
+        decision: id,
+        time: at(1, 10),
+        explainer_digest: digest(4),
+        explainer_version: 7,
+        outcome: ExplanationOutcome::Written {
+            text_digest: Sha256Digest::of_bytes(b"The valve on line 3 reads high."),
+        },
+    };
+    site.records().record_explanation(written.clone()).unwrap();
+    let later = site
+        .records()
+        .record_decision(decision(at(9, 10), 2))
+        .unwrap();
+    let failed = ExplanationRecord {
+        decision: later,
+        time: at(9, 10),
+        explainer_digest: digest(4),
+        explainer_version: 7,
+        outcome: ExplanationOutcome::Failed {
+            error: "the explanation model is not loaded".to_string(),
+        },
+    };
+    site.records().record_explanation(failed.clone()).unwrap();
+    assert!(!any_file_contains(&site.directory, b"not loaded"));
+
+    let head = site.records().log().head().unwrap();
+    let explanations: Vec<_> = site
+        .records()
+        .read(1, head.seq)
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record {
+            ReadRecord::Explanation { record, .. } => Some(record),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(explanations, vec![written.clone(), failed.clone()]);
+
+    site.records()
+        .shred_day(at(1, 10).date_naive(), at(9, 12))
+        .unwrap();
+    let records = site.records().read(1, head.seq).unwrap();
+    assert!(matches!(
+        &records[2],
+        ReadRecord::Shredded { seq: 3, event, time, decision, .. }
+            if event == "explanation_recorded" && *time == at(1, 10) && *decision == id
+    ));
+    assert!(matches!(&records[4], ReadRecord::Explanation { record, .. } if *record == failed));
+
+    let reopened = site.reopen(9).unwrap();
+    assert_eq!(reopened.read(1, head.seq).unwrap(), records);
 }
 
 /// REC-1: a log that cannot record returns the error and writes nothing.

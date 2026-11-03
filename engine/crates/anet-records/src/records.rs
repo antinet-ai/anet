@@ -1,4 +1,5 @@
-//! What a decision record and an action record hold (REC-1, REC-2, REC-7).
+//! What a decision record, an action record and an explanation record hold
+//! (REC-1, REC-2, REC-7, specs/0012 EXP-3).
 
 use anet_trust::Sha256Digest;
 use chrono::{DateTime, Utc};
@@ -34,7 +35,6 @@ pub struct DecisionInput {
     pub confidence: f64,
     pub threshold: f64,
     pub sent_to_person: bool,
-    pub explanation_digest: Option<Sha256Digest>,
 }
 
 /// The SHA-256 of the input reference, the model digest and the time, so
@@ -99,6 +99,27 @@ pub struct ActionRecord {
     pub comment: Option<String>,
 }
 
+/// What the explainer did for a decision sent to a person: the text's
+/// digest, or the error when no text could be written (EXP-3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "outcome")]
+pub enum ExplanationOutcome {
+    Written { text_digest: Sha256Digest },
+    Failed { error: String },
+}
+
+/// An explanation record: which model wrote the explanation for which
+/// decision, and what came of it. The text itself is never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplanationRecord {
+    pub decision: DecisionId,
+    pub time: DateTime<Utc>,
+    pub explainer_digest: Sha256Digest,
+    pub explainer_version: u64,
+    #[serde(flatten)]
+    pub outcome: ExplanationOutcome,
+}
+
 /// One record as read back from the stream.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadRecord {
@@ -109,6 +130,10 @@ pub enum ReadRecord {
     Action {
         seq: u64,
         record: ActionRecord,
+    },
+    Explanation {
+        seq: u64,
+        record: ExplanationRecord,
     },
     /// A record whose day key was shredded: only its plaintext fields remain.
     Shredded {
