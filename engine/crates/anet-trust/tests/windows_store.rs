@@ -94,7 +94,7 @@ impl Site {
         fs::create_dir(&directory).unwrap();
         fs::write(directory.join("model.gguf"), name.as_bytes()).unwrap();
         let spec = BundleSpec {
-            role: ModelRole::Explanation,
+            role: ModelRole::explanation(),
             kind: BundleKind::Base,
             version,
             base_bundle: None,

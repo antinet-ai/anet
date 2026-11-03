@@ -98,7 +98,7 @@ pub mod test_utils {
 
         let signer = SignerKeyPair::generate().expect("Failed to generate a test signing key");
         let spec = BundleSpec {
-            role: ModelRole::Explanation,
+            role: ModelRole::explanation(),
             kind: BundleKind::Base,
             version: 1,
             base_bundle: None,

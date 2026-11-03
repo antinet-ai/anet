@@ -4,7 +4,7 @@
 
 use crate::bundles::BundleComponent;
 use crate::graph::{CrateOrigin, ResolvedCrate};
-use anet_trust::{ModelRole, Sha256Digest};
+use anet_trust::Sha256Digest;
 use serde::Serialize;
 
 pub const SPEC_VERSION: &str = "1.7";
@@ -177,11 +177,10 @@ fn bundle_purl(bundle: &BundleComponent) -> String {
 
 fn bundle_component(bundle: &BundleComponent) -> Component {
     let purl = bundle_purl(bundle);
-    let kind = match bundle.role {
-        ModelRole::InferenceRuntime => "library",
-        ModelRole::Explanation | ModelRole::AlarmDecision | ModelRole::SensorPattern => {
-            "machine-learning-model"
-        }
+    let kind = if bundle.role.is_inference_runtime() {
+        "library"
+    } else {
+        "machine-learning-model"
     };
     let mut properties = vec![
         property("anet:bundle-role", bundle.role_name.clone()),

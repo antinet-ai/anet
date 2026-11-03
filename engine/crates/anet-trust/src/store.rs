@@ -63,13 +63,13 @@ impl StoreState {
 
     fn highest(
         &self,
-        role: ModelRole,
+        role: &ModelRole,
         kind: BundleKind,
         signer: &SignerKeyIds,
     ) -> Option<&HighestImported> {
         self.highest_imported
             .iter()
-            .find(|entry| entry.role == role && entry.kind == kind && entry.signer == *signer)
+            .find(|entry| entry.role == *role && entry.kind == kind && entry.signer == *signer)
     }
 
     fn record(&mut self, checked: &CheckedEnvelope<'_>) {
@@ -79,7 +79,7 @@ impl StoreState {
             !(entry.role == manifest.role && entry.kind == manifest.kind && entry.signer == signer)
         });
         self.highest_imported.push(HighestImported {
-            role: manifest.role,
+            role: manifest.role.clone(),
             kind: manifest.kind,
             signer,
             version: manifest.version,
@@ -132,7 +132,7 @@ impl ModelStore {
                 let event =
                     SecurityEvent::new(SecurityEventKind::BundleImported, SECURITY_EVENT_SOURCE)
                         .field("bundle", imported.digest)
-                        .display_field("role", format_args!("{:?}", imported.manifest.role))
+                        .field("role", imported.manifest.role.as_str())
                         .display_field("kind", format_args!("{:?}", imported.manifest.kind))
                         .field("version", imported.manifest.version)
                         .field("signer", imported.signer.name())
@@ -162,7 +162,7 @@ impl ModelStore {
                 let event =
                     SecurityEvent::new(SecurityEventKind::BundleVerified, SECURITY_EVENT_SOURCE)
                         .field("bundle", digest)
-                        .display_field("role", format_args!("{:?}", bundle.role()))
+                        .field("role", bundle.role().as_str())
                         .display_field("kind", format_args!("{:?}", bundle.kind()))
                         .field("version", bundle.version())
                         .field("signer", bundle.signer());
@@ -191,7 +191,7 @@ impl ModelStore {
             return Err(StoreError::AlreadyImported(checked.digest));
         }
         if let Some(base) = checked.manifest.base_bundle {
-            self.check_base_bundle(base, checked.manifest.role)?;
+            self.check_base_bundle(base, &checked.manifest.role)?;
         }
         ensure_only_listed_files(source_directory, &checked.manifest)?;
 
@@ -245,9 +245,9 @@ impl ModelStore {
         }
         ensure_only_listed_files(&directory, &checked.manifest)?;
         if let Some(base) = checked.manifest.base_bundle {
-            self.check_base_bundle(base, checked.manifest.role)?;
+            self.check_base_bundle(base, &checked.manifest.role)?;
         }
-        let guard = FileGuardKind::for_role(checked.manifest.role);
+        let guard = FileGuardKind::for_role(&checked.manifest.role);
         let files = checked
             .manifest
             .files
@@ -281,7 +281,7 @@ impl ModelStore {
 
     /// An adapter is only accepted on top of a base of the same role that is
     /// already in the store and still carries a valid vendor signature.
-    fn check_base_bundle(&self, base: Sha256Digest, role: ModelRole) -> Result<(), StoreError> {
+    fn check_base_bundle(&self, base: Sha256Digest, role: &ModelRole) -> Result<(), StoreError> {
         let directory = self
             .existing_bundle_directory(base)
             .map_err(|error| match error {
@@ -295,10 +295,10 @@ impl ModelStore {
                 found: checked.digest,
             });
         }
-        if checked.manifest.kind != BundleKind::Base || checked.manifest.role != role {
+        if checked.manifest.kind != BundleKind::Base || checked.manifest.role != *role {
             return Err(StoreError::BaseBundleMismatch {
                 base,
-                expected_role: role,
+                expected_role: role.clone(),
                 found_role: checked.manifest.role,
                 found_kind: checked.manifest.kind,
             });
@@ -411,7 +411,7 @@ fn check_version_is_newer(
 ) -> Result<(), StoreError> {
     let manifest = &checked.manifest;
     let signer_key_ids = checked.signer.keys().key_ids();
-    let Some(highest) = state.highest(manifest.role, manifest.kind, &signer_key_ids) else {
+    let Some(highest) = state.highest(&manifest.role, manifest.kind, &signer_key_ids) else {
         return Ok(());
     };
     if manifest.version > highest.version {
@@ -422,14 +422,14 @@ fn check_version_is_newer(
             return Ok(());
         }
         return Err(StoreError::VersionReusedWithDifferentContents {
-            role: manifest.role,
+            role: manifest.role.clone(),
             kind: manifest.kind,
             signer: checked.signer.name().to_string(),
             version: manifest.version,
         });
     }
     Err(StoreError::VersionNotNewer {
-        role: manifest.role,
+        role: manifest.role.clone(),
         kind: manifest.kind,
         signer: checked.signer.name().to_string(),
         version: manifest.version,
@@ -519,12 +519,11 @@ enum FileGuardKind {
 }
 
 impl FileGuardKind {
-    fn for_role(role: ModelRole) -> Self {
-        match role {
-            ModelRole::InferenceRuntime => Self::InPlace,
-            ModelRole::Explanation | ModelRole::AlarmDecision | ModelRole::SensorPattern => {
-                Self::SealedCopy
-            }
+    fn for_role(role: &ModelRole) -> Self {
+        if role.is_inference_runtime() {
+            Self::InPlace
+        } else {
+            Self::SealedCopy
         }
     }
 }

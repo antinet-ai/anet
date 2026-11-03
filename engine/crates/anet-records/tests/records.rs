@@ -76,11 +76,10 @@ fn digest(byte: u8) -> Sha256Digest {
 fn decision(time: DateTime<Utc>, transition_index: u64) -> DecisionInput {
     DecisionInput {
         time,
-        input: InputReference::Alarm {
-            source: "TIC-101".to_string(),
-            condition_name: "HighTemperature".to_string(),
-            branch_id: None,
-            transition_index,
+        input: InputReference {
+            task: "quality-check".to_string(),
+            reference: format!("TIC-101/HighTemperature#{transition_index}"),
+            digest: Sha256Digest::of_bytes(format!("input {transition_index}").as_bytes()),
         },
         model_digest: digest(1),
         model_version: 3,
@@ -338,6 +337,25 @@ fn changed_bytes_and_other_keys_are_refused() {
     std::fs::write(&record_file, bytes).unwrap();
     let result = site.reopen(7);
     assert!(matches!(result, Err(RecordsError::Log(_))), "{result:?}");
+}
+
+/// GEN-4 (specs/0010): the id binds the input's hash, so the same task and
+/// reference with different input bytes are different decisions.
+#[test]
+fn decision_ids_bind_the_input_hash() {
+    let site = Site::new(7, 30);
+    let mut first = decision(at(3, 10), 1);
+    let mut second = first.clone();
+    second.input.digest = Sha256Digest::of_bytes(b"other bytes");
+    let first_id = site.records().record_decision(first.clone()).unwrap();
+    let second_id = site.records().record_decision(second).unwrap();
+    assert_ne!(first_id, second_id);
+    first.model_version = 4;
+    assert_eq!(
+        site.records().record_decision(first).unwrap(),
+        first_id,
+        "the version is not part of the id"
+    );
 }
 
 /// REC-7: about one decision in ten is held out, chosen from its own id.

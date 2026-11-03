@@ -20,15 +20,76 @@ const WINDOWS_DEVICE_NAMES: [&str; 24] = [
     "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ModelRole {
-    Explanation,
-    AlarmDecision,
-    SensorPattern,
-    /// The shared libraries a runtime executes, signed like a model so no
-    /// unverified code runs (specs/0005).
-    InferenceRuntime,
+/// What a bundle is for, named by the vendor in kebab-case (specs/0010).
+/// The engine knows two names: `explanation`, the language model, and
+/// `inference-runtime`, the shared libraries a runtime executes, signed
+/// like a model so no unverified code runs (specs/0005). Every other name
+/// is an application's model, such as `alarm-decision` for the first one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ModelRole(String);
+
+const MAX_ROLE_LEN: usize = 64;
+
+impl ModelRole {
+    pub const EXPLANATION: &'static str = "explanation";
+    pub const INFERENCE_RUNTIME: &'static str = "inference-runtime";
+
+    pub fn new(name: impl Into<String>) -> Result<Self, ManifestError> {
+        let name = name.into();
+        let well_formed = !name.is_empty()
+            && name.len() <= MAX_ROLE_LEN
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !name.starts_with('-')
+            && !name.ends_with('-')
+            && !name.contains("--");
+        if !well_formed {
+            return Err(ManifestError::InvalidRole(name));
+        }
+        Ok(Self(name))
+    }
+
+    pub fn explanation() -> Self {
+        Self(Self::EXPLANATION.to_string())
+    }
+
+    pub fn inference_runtime() -> Self {
+        Self(Self::INFERENCE_RUNTIME.to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_explanation(&self) -> bool {
+        self.0 == Self::EXPLANATION
+    }
+
+    pub fn is_inference_runtime(&self) -> bool {
+        self.0 == Self::INFERENCE_RUNTIME
+    }
+}
+
+impl TryFrom<String> for ModelRole {
+    type Error = ManifestError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::new(name)
+    }
+}
+
+impl From<ModelRole> for String {
+    fn from(role: ModelRole) -> Self {
+        role.0
+    }
+}
+
+impl std::fmt::Display for ModelRole {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -185,7 +246,7 @@ mod tests {
     fn base_manifest() -> Manifest {
         Manifest {
             format_version: MANIFEST_FORMAT_VERSION,
-            role: ModelRole::Explanation,
+            role: ModelRole::explanation(),
             kind: BundleKind::Base,
             version: 1,
             base_bundle: None,
@@ -324,5 +385,40 @@ mod tests {
             Manifest::from_json(&json),
             Err(ManifestError::Malformed(_))
         ));
+    }
+
+    /// specs/0010, GEN-1: a role is a bounded kebab-case name.
+    #[test]
+    fn roles_are_bounded_kebab_case_names() {
+        for good in [
+            "explanation",
+            "alarm-decision",
+            "quality-check-2",
+            "a",
+            &"x".repeat(64),
+        ] {
+            assert_eq!(ModelRole::new(good).unwrap().as_str(), good);
+        }
+        for bad in [
+            "",
+            "Explanation",
+            "-alarm",
+            "alarm-",
+            "alarm--decision",
+            "alarm decision",
+            "alarm_decision",
+            &"x".repeat(65),
+        ] {
+            assert!(
+                matches!(ModelRole::new(bad), Err(ManifestError::InvalidRole(text)) if text == bad),
+                "{bad:?} was accepted"
+            );
+        }
+        assert!(ModelRole::explanation().is_explanation());
+        assert!(ModelRole::inference_runtime().is_inference_runtime());
+        assert!(!ModelRole::new("alarm-decision").unwrap().is_explanation());
+        let parsed: ModelRole = serde_json::from_str("\"sensor-pattern\"").unwrap();
+        assert_eq!(parsed.to_string(), "sensor-pattern");
+        assert!(serde_json::from_str::<ModelRole>("\"Bad Role\"").is_err());
     }
 }

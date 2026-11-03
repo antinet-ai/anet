@@ -57,7 +57,7 @@ impl DecisionModel {
                 let event =
                     SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
                         .field("bundle", digest)
-                        .display_field("role", format_args!("{role:?}"))
+                        .field("role", role.as_str())
                         .field("runtime", runtime.bundle_digest())
                         .field("threads", u64::from(threads.get()));
                 // The model is dropped on failure, which ends its worker and
@@ -69,7 +69,7 @@ impl DecisionModel {
                 let event =
                     SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
                         .field("bundle", digest)
-                        .display_field("role", format_args!("{role:?}"))
+                        .field("role", role.as_str())
                         .display_field("error", &error);
                 Err(record_refusal(&security_log, event, error))
             }
@@ -82,10 +82,8 @@ impl DecisionModel {
         threads: NonZeroU32,
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadDecisionModelError> {
-        let is_decision_role = matches!(
-            bundle.role(),
-            ModelRole::AlarmDecision | ModelRole::SensorPattern
-        );
+        let role = bundle.role();
+        let is_decision_role = !role.is_explanation() && !role.is_inference_runtime();
         if !is_decision_role || bundle.kind() != BundleKind::Base {
             return Err(LoadDecisionModelError::NotADecisionBundle {
                 role: bundle.role(),
@@ -168,8 +166,8 @@ impl DecisionModel {
         self.digest
     }
 
-    pub fn role(&self) -> ModelRole {
-        self.role
+    pub fn role(&self) -> &ModelRole {
+        &self.role
     }
 
     pub fn inputs(&self) -> &[TensorSpec] {

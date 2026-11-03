@@ -5,8 +5,7 @@ use crate::errors::{DescriptorError, LoadRuntimeError};
 use crate::images::{LoadedLibrary, check_runtime_images};
 use anet_host::{EngineBudget, MemoryReservation};
 use anet_trust::{
-    BundleKind, ModelRole, SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest,
-    VerifiedBundle,
+    BundleKind, SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest, VerifiedBundle,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -139,7 +138,7 @@ impl DecisionRuntime {
         bundle: VerifiedBundle,
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadRuntimeError> {
-        if bundle.role() != ModelRole::InferenceRuntime || bundle.kind() != BundleKind::Base {
+        if !bundle.role().is_inference_runtime() || bundle.kind() != BundleKind::Base {
             return Err(LoadRuntimeError::NotARuntimeBundle {
                 role: bundle.role(),
                 kind: bundle.kind(),
