@@ -70,15 +70,15 @@ Written in EARS form. These terms are used:
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| ALM-1 | Unit tests construct every state and read its vocabulary. | Not yet run. |
-| ALM-2 | A table-driven test applies every event to every state and checks the result against the transition table of the design, including every refusal. | Not yet run. |
-| ALM-3 | Tests shelve, suppress and remove from service an active and a cleared alarm, let the condition change underneath, and check the landing state. | Not yet run. |
-| ALM-4 | Tests read the history after a sequence; a compile-fail doc test shows no removal API exists. | Not yet run. |
-| ALM-5 | Tests build snapshots for every state and for each refusal. | Not yet run. |
-| ALM-6 | Tests map boundary severities with three and four bands and check the two refusals. | Not yet run. |
-| ALM-7 | Tests feed annunciations across periods and check every figure, including a flood at 11 and none at 10. | Not yet run. |
-| ALM-8 | Tests apply an older event and check the refusal. | Not yet run. |
-| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; tests on macOS and on Linux in Docker. | Not yet run. |
+| ALM-1 | Unit tests construct every state and read its vocabulary. | macOS arm64 and Linux arm64 in Docker, 2026-11-03: `every_state_has_its_vocabulary` passes for all nine states. |
+| ALM-2 | A table-driven test applies every event to every state and checks the result against the transition table of the design, including every refusal. | macOS and Linux: `every_event_follows_the_table_or_is_refused` passes: 11 state rows (latching and non-latching) by 12 events, 132 cases, every refusal leaving the record unchanged. |
+| ALM-3 | Tests shelve, suppress and remove from service an active and a cleared alarm, let the condition change underneath, and check the landing state. | macOS and Linux: `suppression_lands_on_the_state_the_condition_dictates` passes for six landings, including the kept and the dropped cleared alarm. The first run showed a suppression marking an alarm unacknowledged by itself; the record now leaves the acknowledgement alone until suppression ends. |
+| ALM-4 | Tests read the history after a sequence; a compile-fail doc test shows the history is read-only, and the public API (`lib.rs` exports, `AlarmRecord` methods) holds no removal. | macOS and Linux: `history_is_complete_and_time_moves_forward` passes; the doc test in `lib.rs` fails to compile as intended; the API was read. |
+| ALM-5 | Tests build snapshots for every state and for each refusal. | macOS and Linux: `flags_map_to_every_state` (nine states plus an active latched alarm) and `disabled_out_of_range_and_inconsistent_snapshots_are_refused` pass. |
+| ALM-6 | Tests map boundary severities with three and four bands and check the two refusals. | macOS and Linux: `severities_map_to_one_priority_each` and `bands_must_rise` pass. |
+| ALM-7 | Tests feed annunciations across periods and check every figure, including a flood at 11 and none at 10. | macOS and Linux: `load_figures_follow_the_standard`, `history_keeps_only_the_newest_periods` and `periods_align_to_the_hour` pass. |
+| ALM-8 | Tests apply an older event and check the refusal. | macOS and Linux: covered by `history_is_complete_and_time_moves_forward`. |
+| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; tests on macOS and on Linux in Docker. | 2026-11-03: `cargo fmt --all` clean; clippy clean with `-D warnings` on all targets for macOS arm64, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; 11 unit tests and 1 doc test on macOS, 11 unit tests on Linux arm64 in Docker. |
 
 ## Design
 
@@ -103,3 +103,4 @@ Alternatives considered:
 ## Status log
 
 - 2026-11-03: Draft written from the OPC Foundation Part 9 reference (clauses 4.6, 5.5.2, 5.7.2, 5.8.2 and 5.8.17) and published ISA-18.2 summaries; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choices: every undefined transition is a refusal, no removal API, the flood threshold as the standard states it, times only from the caller.
+- 2026-11-03: Implemented as `anet-alarms` (record, opcua, priority, load). Evidence recorded above. The spec stays Approved rather than Implemented until a reader of the ISA-18.2 text confirms the transition table (TODO.md, "Alarm record goals"); nothing platform-specific is involved.

@@ -41,6 +41,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-alarms"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "anet-audit"
 version = "0.1.0"
 dependencies = [
@@ -353,6 +362,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "serde",
  "wasm-bindgen",
  "windows-link",
 ]

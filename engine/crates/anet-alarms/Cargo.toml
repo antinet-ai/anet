@@ -1,0 +1,15 @@
+[package]
+name = "anet-alarms"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Alarm records in the ISA-18.2 vocabulary, filled from OPC UA Alarms and Conditions, with alarm load per operator"
+
+[dependencies]
+chrono = { version = "0.4.39", default-features = false, features = ["serde"] }
+serde = { version = "1.0.215", features = ["derive"] }
+thiserror = "2.0.3"
+
+[lints]
+workspace = true

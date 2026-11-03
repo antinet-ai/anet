@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/anet-alarms",
     "crates/anet-audit",
     "crates/anet-decide",
     "crates/anet-explain",
