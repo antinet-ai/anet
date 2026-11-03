@@ -1,0 +1,18 @@
+[project]
+name = "anet-sensor-export"
+version = "0.1.0"
+description = "Exports the TSPulse sensor-pattern scorer to OpenVINO IR for the anet decision runtime (specs/0013)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "granite-tsfm==0.3.12",
+    "torch==2.11.0",
+    "transformers==5.22.1",
+    "openvino==2026.4.1",
+    "numpy<3",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]

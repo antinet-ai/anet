@@ -1,0 +1,22 @@
+[package]
+name = "anet-sensors"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The sensor-pattern application: windows of one sensor judged against the sensor's own noise by the TSPulse scorer on the decision runtime"
+
+[dependencies]
+anet-decide = { path = "../anet-decide" }
+anet-pipeline = { path = "../anet-pipeline" }
+anet-records = { path = "../anet-records" }
+chrono = { version = "0.4.39", default-features = false }
+thiserror = "2.0.3"
+
+[dev-dependencies]
+anet-host = { path = "../anet-host" }
+anet-trust = { path = "../anet-trust" }
+tempfile = "3.23.0"
+
+[lints]
+workspace = true
