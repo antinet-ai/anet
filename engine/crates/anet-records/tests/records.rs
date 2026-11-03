@@ -1,0 +1,401 @@
+//! Tests for specs/0009.
+
+use anet_records::{
+    ActionInput, Answer, DecisionId, DecisionInput, DecisionRecords, HELD_OUT_ONE_IN,
+    InputReference, OperatorAction, ReadRecord, RecordsError, SiteKey,
+};
+use anet_trust::Sha256Digest;
+use anet_trust::security_log::{InitialKey, export_records, verify};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use std::path::{Path, PathBuf};
+
+fn site_key(byte: u8) -> SiteKey {
+    SiteKey::from_bytes([byte; 32])
+}
+
+fn private_directory(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let account = anet_trust::windows_security::current_account_sid().unwrap();
+        anet_trust::windows_security::create_store_root(path, &account).unwrap();
+    }
+}
+
+struct Site {
+    _workspace: tempfile::TempDir,
+    directory: PathBuf,
+    /// `None` once closed, so the directory can be reopened: the log holds
+    /// an exclusive lock while an instance lives.
+    records: Option<DecisionRecords>,
+    initial_key: InitialKey,
+}
+
+impl Site {
+    fn new(key_byte: u8, retention_days: u32) -> Self {
+        let workspace = tempfile::tempdir().unwrap();
+        let directory = workspace.path().join("decision-log");
+        private_directory(&directory);
+        let (records, initial_key) =
+            DecisionRecords::create(&directory, site_key(key_byte), retention_days).unwrap();
+        Self {
+            _workspace: workspace,
+            directory,
+            records: Some(records),
+            initial_key,
+        }
+    }
+
+    fn records(&self) -> &DecisionRecords {
+        self.records.as_ref().expect("the stream is open")
+    }
+
+    fn close(&mut self) {
+        self.records.take();
+    }
+
+    /// Closes the live instance and opens the directory again.
+    fn reopen(&mut self, key_byte: u8) -> Result<DecisionRecords, RecordsError> {
+        self.close();
+        DecisionRecords::open(&self.directory, site_key(key_byte), 30)
+    }
+}
+
+fn at(day: u32, hour: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap()
+}
+
+fn digest(byte: u8) -> Sha256Digest {
+    Sha256Digest::of_bytes(&[byte])
+}
+
+fn decision(time: DateTime<Utc>, transition_index: u64) -> DecisionInput {
+    DecisionInput {
+        time,
+        input: InputReference::Alarm {
+            source: "TIC-101".to_string(),
+            condition_name: "HighTemperature".to_string(),
+            branch_id: None,
+            transition_index,
+        },
+        model_digest: digest(1),
+        model_version: 3,
+        runtime_digest: digest(2),
+        answer: Answer {
+            is_real: true,
+            urgency: "high".to_string(),
+            assignee: Some("shift-lead".to_string()),
+        },
+        confidence: 0.93,
+        threshold: 0.8,
+        sent_to_person: false,
+        explanation_digest: None,
+    }
+}
+
+fn action(decision: DecisionId, time: DateTime<Utc>, operator: &str) -> ActionInput {
+    ActionInput {
+        decision,
+        time,
+        operator: operator.to_string(),
+        action: OperatorAction::Reassign {
+            assignee: "maintenance".to_string(),
+        },
+        comment: Some("valve stuck".to_string()),
+    }
+}
+
+fn files_under(directory: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+fn any_file_contains(directory: &Path, needle: &[u8]) -> bool {
+    files_under(directory).iter().any(|path| {
+        std::fs::read(path)
+            .unwrap()
+            .windows(needle.len())
+            .any(|window| window == needle)
+    })
+}
+
+/// REC-1, REC-2, REC-4: a decision and an action round-trip through the
+/// sealed stream, and the operator's identifier is in no file.
+#[test]
+fn decisions_and_actions_round_trip_sealed() {
+    let mut site = Site::new(7, 30);
+    let input = decision(at(3, 10), 4);
+    let id = site.records().record_decision(input.clone()).unwrap();
+    site.records()
+        .record_action(action(id, at(3, 11), "operator jane.doe@plant"))
+        .unwrap();
+
+    assert!(!any_file_contains(&site.directory, b"jane.doe"));
+    assert!(!any_file_contains(&site.directory, b"TIC-101"));
+    assert!(!any_file_contains(&site.directory, b"valve stuck"));
+    assert!(!any_file_contains(&site.directory, &[7u8; 32]));
+
+    let head = site.records().log().head().unwrap();
+    let records = site.records().read(1, head.seq).unwrap();
+    let decisions: Vec<_> = records
+        .iter()
+        .filter_map(|record| match record {
+            ReadRecord::Decision { record, .. } => Some(record),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].id, id);
+    assert_eq!(decisions[0].decision, input);
+    let actions: Vec<_> = records
+        .iter()
+        .filter_map(|record| match record {
+            ReadRecord::Action { record, .. } => Some(record),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].decision, id);
+    assert_eq!(actions[0].time, at(3, 11));
+    assert_eq!(
+        actions[0].operator,
+        site.records().pseudonym("operator jane.doe@plant").unwrap()
+    );
+    assert_eq!(
+        actions[0].action,
+        OperatorAction::Reassign {
+            assignee: "maintenance".to_string()
+        }
+    );
+    assert_eq!(actions[0].comment.as_deref(), Some("valve stuck"));
+    assert!(
+        matches!(records[0], ReadRecord::Other { seq: 1, ref event } if event == "log_created")
+    );
+
+    let reopened = site.reopen(7).unwrap();
+    let again = reopened.read(1, head.seq).unwrap();
+    assert_eq!(again, records);
+}
+
+/// REC-1: a log that cannot record returns the error and writes nothing.
+#[test]
+fn a_blocked_log_refuses_the_decision() {
+    let site = Site::new(7, 30);
+    // A directory where the key state's temporary file goes stops the log
+    // from evolving its key, so the next record fails (specs/0003).
+    std::fs::create_dir(site.directory.join("key.state.tmp")).unwrap();
+    let result = site.records().record_decision(decision(at(3, 10), 1));
+    assert!(matches!(result, Err(RecordsError::Log(_))), "{result:?}");
+}
+
+/// REC-3: pseudonyms are stable per site key, differ between keys, and do
+/// not carry the identifier.
+#[test]
+fn pseudonyms_are_keyed_hashes() {
+    let mut site_a = Site::new(1, 30);
+    let site_b = Site::new(2, 30);
+    let first = site_a.records().pseudonym("jane").unwrap();
+    assert_eq!(first, site_a.records().pseudonym("jane").unwrap());
+    assert_ne!(first, site_a.records().pseudonym("john").unwrap());
+    assert_ne!(first, site_b.records().pseudonym("jane").unwrap());
+    assert_eq!(first.0.len(), 64);
+    assert!(first.0.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(!first.0.contains("jane"));
+    assert_eq!(site_a.reopen(1).unwrap().pseudonym("jane").unwrap(), first);
+}
+
+/// REC-4 and REC-6: a shredded day reads back as shredded, the current day
+/// and days within retention cannot be shredded, and the shredding is in
+/// the stream.
+#[test]
+fn shredding_a_day_leaves_only_plaintext_fields() {
+    let mut site = Site::new(7, 2);
+    let old = site
+        .records()
+        .record_decision(decision(at(1, 9), 1))
+        .unwrap();
+    let recent = site
+        .records()
+        .record_decision(decision(at(4, 9), 2))
+        .unwrap();
+    assert_eq!(
+        site.records().readable_days(),
+        [
+            NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 11, 4).unwrap()
+        ]
+    );
+    let now = at(4, 12);
+    let day = |d: u32| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+
+    assert!(matches!(
+        site.records().shred_day(day(4), now),
+        Err(RecordsError::NotShreddable {
+            reason: "it is today or later",
+            ..
+        })
+    ));
+    assert!(matches!(
+        site.records().shred_day(day(3), now),
+        Err(RecordsError::NotShreddable {
+            reason: "it is within the retention period",
+            ..
+        })
+    ));
+    assert!(matches!(
+        site.records().shred_day(day(2), now),
+        Err(RecordsError::NotShreddable {
+            reason: "it is within the retention period",
+            ..
+        })
+    ));
+    site.records().shred_day(day(1), now).unwrap();
+    assert!(matches!(
+        site.records().shred_day(day(1), now),
+        Err(RecordsError::NotShreddable { .. })
+    ));
+    assert_eq!(site.records().readable_days(), [day(4)]);
+
+    let head = site.records().log().head().unwrap();
+    let records = site.records().read(1, head.seq).unwrap();
+    assert!(matches!(
+        &records[1],
+        ReadRecord::Shredded { seq: 2, event, time, decision, day: shredded }
+            if event == "decision_recorded" && *time == at(1, 9) && *decision == old && *shredded == day(1)
+    ));
+    assert!(matches!(&records[2], ReadRecord::Decision { record, .. } if record.id == recent));
+    assert!(matches!(&records[3], ReadRecord::Other { event, .. } if event == "records_shredded"));
+
+    let reopened = site.reopen(7).unwrap();
+    assert_eq!(reopened.read(1, head.seq).unwrap(), records);
+}
+
+/// REC-5: a changed body, a changed key file and another site key are
+/// refused by name.
+#[test]
+fn changed_bytes_and_other_keys_are_refused() {
+    let mut site = Site::new(7, 30);
+    site.records()
+        .record_decision(decision(at(3, 10), 1))
+        .unwrap();
+    let head = site.records().log().head().unwrap();
+
+    let result = site.reopen(8).unwrap().read(1, head.seq);
+    assert!(
+        matches!(&result, Err(RecordsError::Unreadable { seq: 2, reason }) if reason.contains("day key does not open")),
+        "{result:?}"
+    );
+
+    let key_file = site.directory.join("day-keys.json");
+    let original = std::fs::read_to_string(&key_file).unwrap();
+    let start = original.find("\"2026-11-03\": \"").unwrap() + "\"2026-11-03\": \"".len();
+    let mut changed = original.clone().into_bytes();
+    changed[start + 20] = if changed[start + 20] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
+    std::fs::write(&key_file, &changed).unwrap();
+    let result = site.reopen(7).unwrap().read(1, head.seq);
+    assert!(
+        matches!(&result, Err(RecordsError::Unreadable { seq: 2, reason }) if reason.contains("day key does not open")),
+        "{result:?}"
+    );
+    std::fs::write(&key_file, original).unwrap();
+
+    // The sealed body itself: change one character inside it. The security
+    // log's own chain catches the change first, as it should.
+    let record_file = files_under(&site.directory)
+        .into_iter()
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("security-")
+        })
+        .unwrap();
+    let text = std::fs::read_to_string(&record_file).unwrap();
+    let position = text.find("\"sealed\":\"").unwrap() + "\"sealed\":\"".len() + 30;
+    let mut bytes = text.into_bytes();
+    bytes[position] = if bytes[position] == b'A' { b'B' } else { b'A' };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&record_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::write(&record_file, bytes).unwrap();
+    let result = site.reopen(7);
+    assert!(matches!(result, Err(RecordsError::Log(_))), "{result:?}");
+}
+
+/// REC-7: about one decision in ten is held out, chosen from its own id.
+#[test]
+fn one_in_ten_decisions_is_held_out() {
+    let site = Site::new(7, 30);
+    let mut held_out = 0;
+    let count = 400;
+    for index in 0..count {
+        let id = site
+            .records()
+            .record_decision(decision(at(3, 10), index))
+            .unwrap();
+        if id.0.as_bytes()[31].is_multiple_of(HELD_OUT_ONE_IN) {
+            held_out += 1;
+        }
+    }
+    let head = site.records().log().head().unwrap();
+    let marked = site
+        .records()
+        .read(1, head.seq)
+        .unwrap()
+        .iter()
+        .filter(|record| matches!(record, ReadRecord::Decision { record, .. } if record.held_out))
+        .count();
+    assert_eq!(marked, held_out);
+    assert!(
+        (20..=60).contains(&held_out),
+        "{held_out} of {count} held out is not near one in ten"
+    );
+    let same = site
+        .records()
+        .record_decision(decision(at(3, 10), 0))
+        .unwrap();
+    let first = site.records().read(2, 2).unwrap();
+    assert!(matches!(&first[0], ReadRecord::Decision { record, .. } if record.id == same));
+}
+
+/// REC-9: the auditor's functions, which `anet-audit` wraps, verify and
+/// export the stream with the initial key.
+#[test]
+fn the_stream_verifies_as_a_security_log() {
+    let site = Site::new(7, 30);
+    let id = site
+        .records()
+        .record_decision(decision(at(3, 10), 1))
+        .unwrap();
+    site.records()
+        .record_action(action(id, at(3, 11), "jane"))
+        .unwrap();
+    let head = site.records().log().head().unwrap();
+    let mut exported = Vec::new();
+    export_records(&site.directory, 1, head.seq, &mut exported).unwrap();
+    let verified = verify(exported.as_slice(), &site.initial_key, Some(head)).unwrap();
+    assert_eq!(verified.head, head);
+    assert_eq!(verified.first_seq, 1);
+    let text = String::from_utf8(exported).unwrap();
+    assert!(text.contains("\"event\":\"decision_recorded\""));
+    assert!(text.contains("\"event\":\"operator_action_recorded\""));
+    assert!(text.contains("\"sealed\":\""));
+}

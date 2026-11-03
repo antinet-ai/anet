@@ -71,16 +71,16 @@ Written in EARS form. These terms are used:
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| REC-1 | A test records a decision and reads it back field by field; a test blocks the log and checks the error. | Not yet run. |
-| REC-2 | A test records an action and searches every file under the directory for the identifier's bytes. | Not yet run. |
-| REC-3 | Tests compare pseudonyms across identifiers and keys, and check the pseudonym is 64 hex characters that do not contain the identifier. | Not yet run. |
-| REC-4 | A test reads back after shredding one of two days. | Not yet run. |
-| REC-5 | Tests flip a byte in a record body, in the day key file, and read with another site key. | Not yet run. |
-| REC-6 | Tests shred a past day, then try the current day and a day inside retention. | Not yet run. |
-| REC-7 | A test records many decisions and checks the held-out share lies near one in ten and is stable for the same inputs. | Not yet run. |
-| REC-8 | Reading the types shows `Zeroizing` on every key; a test checks no file under the directory holds the site key bytes. | Not yet run. |
-| REC-9 | A test runs `anet-audit verify` and `export` on the decision directory. | Not yet run. |
-| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; tests on macOS and on Linux in Docker. | Not yet run. |
+| REC-1 | A test records a decision and reads it back field by field; a test blocks the log and checks the error. | macOS arm64, 2026-11-03: `decisions_and_actions_round_trip_sealed` reads back every field equal to the input, after a reopen too; `a_blocked_log_refuses_the_decision` gets `RecordsError::Log`. |
+| REC-2 | A test records an action and searches every file under the directory for the identifier's bytes, the alarm source, the comment and the site key. | macOS: none of them appears in any file; the pseudonym read back equals `pseudonym("operator jane.doe@plant")`. The audit demo's export of a real stream holds neither `jane` nor `TIC-101`. |
+| REC-3 | Tests compare pseudonyms across identifiers and keys, and check the pseudonym is 64 hex characters that do not contain the identifier. | macOS: `pseudonyms_are_keyed_hashes` passes, stable across a reopen. Reversal without the key is the HMAC-SHA-256 property, not tested. |
+| REC-4 | A test reads back after shredding one of two days. | macOS: `shredding_a_day_leaves_only_plaintext_fields` reads the shredded day's record as `Shredded` with its event, time, decision id and day, the other day's record in full, and the `records_shredded` note, after a reopen too. |
+| REC-5 | Tests change a byte in a record body, in the day key file, and read with another site key. | macOS: `changed_bytes_and_other_keys_are_refused` passes: another site key and a changed key file give `Unreadable` naming the day key; a changed record body is refused by the security log's own chain at open, before any body is read. |
+| REC-6 | Tests shred a past day, then try the current day and a day inside retention. | macOS: the same test refuses today, a day within the two-day retention and an already shredded day, each with its reason. |
+| REC-7 | A test records many decisions and checks the held-out share lies near one in ten and is stable for the same inputs. | macOS: `one_in_ten_decisions_is_held_out` passes over 400 decisions; the mark read back equals the mark computed from the id, and the same inputs give the same id. |
+| REC-8 | Reading the types shows `Zeroizing` on every key; a test checks no file under the directory holds the site key bytes. | `SiteKey` and `DayKey` wrap `Zeroizing` arrays; the derived keys are `aws-lc-rs` key objects that zeroise on drop; the round-trip test finds no file holding the 32 site key bytes. |
+| REC-9 | A test calls the `export_records` and `verify` functions that `anet-audit` wraps; `anet-audit` itself is run on a real stream. | macOS: `the_stream_verifies_as_a_security_log` passes. On 2026-11-03 a throwaway example wrote a stream (a decision and an action), `anet-audit export` exported 3 records and `anet-audit verify` with the initial key and the head accepted records 1 to 3 (head hash `1cedef22...`). |
+| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; tests on macOS and on Linux in Docker. | 2026-11-03: `cargo fmt --all` clean; clippy clean with `-D warnings` on all targets for `anet-records`, `anet-trust` and `anet-audit` on macOS arm64, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; the 7 integration tests and the sealing unit test pass on macOS arm64 and on Linux arm64 in Docker, with the trust crate's suites unchanged. Nothing has run on Windows. |
 
 ## Design
 
@@ -105,3 +105,4 @@ Alternatives considered:
 ## Status log
 
 - 2026-11-03: Draft written from the AI Act Articles 12 and 19, the GDPR Article 4, AGENTS.md and the engine's own security log; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choices: encryption of every sensitive field, pseudonyms by keyed hash under a derived key, held-out marks at decision time, crypto-shredding instead of file deletion, and the audited security log as the carrier.
+- 2026-11-03: Implemented as `anet-records` on top of the security log, with three new event kinds and the `Decision` category in `anet-trust`. One wording clarified under the same delegation: REC-4's "chain verified first" is met by reading through the live log, which only opens and serves a chain it found whole, and by `anet-audit verify` with the initial key for the full MAC check (REC-9); the engine itself never holds the initial key. Evidence recorded above; the spec stays Approved until the Windows run and the site key's TPM home; the goals are in TODO.md.

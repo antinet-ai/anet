@@ -175,6 +175,8 @@ pub enum EventCategory {
     Store,
     Model,
     Log,
+    /// Decisions and operator actions (specs/0009).
+    Decision,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +200,9 @@ pub enum SecurityEventKind {
     ModelLoaded,
     RuntimeLoadRefused,
     RuntimeLoaded,
+    DecisionRecorded,
+    OperatorActionRecorded,
+    RecordsShredded,
     LogCreated,
     LogOpened,
     LogRotated,
@@ -216,6 +221,9 @@ impl SecurityEventKind {
             Self::ModelLoaded => "model_loaded",
             Self::RuntimeLoadRefused => "runtime_load_refused",
             Self::RuntimeLoaded => "runtime_loaded",
+            Self::DecisionRecorded => "decision_recorded",
+            Self::OperatorActionRecorded => "operator_action_recorded",
+            Self::RecordsShredded => "records_shredded",
             Self::LogCreated => "log_created",
             Self::LogOpened => "log_opened",
             Self::LogRotated => "log_rotated",
@@ -234,6 +242,9 @@ impl SecurityEventKind {
             | Self::ModelLoaded
             | Self::RuntimeLoadRefused
             | Self::RuntimeLoaded => EventCategory::Model,
+            Self::DecisionRecorded | Self::OperatorActionRecorded | Self::RecordsShredded => {
+                EventCategory::Decision
+            }
             Self::LogCreated | Self::LogOpened | Self::LogRotated | Self::LogStorageWarning => {
                 EventCategory::Log
             }
@@ -246,6 +257,9 @@ impl SecurityEventKind {
             | Self::BundleVerified
             | Self::ModelLoaded
             | Self::RuntimeLoaded
+            | Self::DecisionRecorded
+            | Self::OperatorActionRecorded
+            | Self::RecordsShredded
             | Self::LogCreated
             | Self::LogOpened
             | Self::LogRotated => EventOutcome::Success,
@@ -268,6 +282,9 @@ impl SecurityEventKind {
             Self::ModelLoaded => "Loaded a verified model",
             Self::RuntimeLoadRefused => "Refused to load a bundle as an inference runtime",
             Self::RuntimeLoaded => "Loaded a verified inference runtime",
+            Self::DecisionRecorded => "Recorded a decision",
+            Self::OperatorActionRecorded => "Recorded an operator's action on a decision",
+            Self::RecordsShredded => "Removed the key of a day of records past retention",
             Self::LogCreated => "Created the security log",
             Self::LogOpened => "Opened the security log",
             Self::LogRotated => "Started a new security log record file",
