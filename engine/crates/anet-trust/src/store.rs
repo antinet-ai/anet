@@ -1,16 +1,19 @@
+use crate::ENVELOPE_FILE_NAME;
 use crate::bundle::{VerifiedBundle, VerifiedFile};
 use crate::digest::{Sha256Digest, copy_and_hash, hash_reader};
 use crate::envelope::{MAX_ENVELOPE_BYTES, verify_envelope};
 use crate::errors::{StoreError, VerifyError};
 use crate::keys::{SignerKeyIds, TrustAnchor, TrustAnchors};
 use crate::manifest::{BundleKind, FileEntry, MANIFEST_PAYLOAD_TYPE, Manifest, ModelRole};
-use crate::{ENVELOPE_FILE_NAME, SECURITY_LOG_TARGET};
+use crate::security_log::{SecurityEvent, SecurityEventKind, SecurityLog};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use tracing::{error, info};
+use std::sync::Arc;
+
+const SECURITY_EVENT_SOURCE: &str = env!("CARGO_PKG_NAME");
 
 const BUNDLES_DIRECTORY: &str = "bundles";
 const STAGING_DIRECTORY: &str = "staging";
@@ -26,6 +29,7 @@ const STATE_FORMAT_VERSION: u32 = 2;
 pub struct ModelStore {
     root: PathBuf,
     anchors: TrustAnchors,
+    security_log: Arc<SecurityLog>,
 }
 
 /// The highest version ever imported for each role, kind and signer. It is
@@ -92,55 +96,58 @@ struct CheckedEnvelope<'store> {
 
 impl ModelStore {
     /// Opens the store at `root`, which must already exist, belong to the
-    /// engine's account and be accessible to nobody else.
-    pub fn new(root: impl Into<PathBuf>, anchors: TrustAnchors) -> Result<Self, StoreError> {
+    /// engine's account and be accessible to nobody else. Every security
+    /// event the store produces goes to `security_log` (specs/0003).
+    pub fn new(
+        root: impl Into<PathBuf>,
+        anchors: TrustAnchors,
+        security_log: Arc<SecurityLog>,
+    ) -> Result<Self, StoreError> {
         let root = root.into();
         match open_private_root(&root) {
             Ok(canonical_root) => Ok(Self {
                 root: canonical_root,
                 anchors,
+                security_log,
             }),
             Err(error) => {
-                error!(
-                    target: SECURITY_LOG_TARGET,
-                    event = "store_open_refused",
-                    store = %root.display(),
-                    error = %error,
-                    "Refused to open the model store"
-                );
-                Err(error)
+                let event =
+                    SecurityEvent::new(SecurityEventKind::StoreOpenRefused, SECURITY_EVENT_SOURCE)
+                        .display_field("store", root.display())
+                        .display_field("error", &error);
+                Err(record_failure(&security_log, event, error))
             }
         }
     }
 
     /// Verifies the bundle in `source_directory`, copies it into the store
     /// and returns its digest. The files are hashed while they are copied,
-    /// so what lands in the store is exactly what the signer listed.
+    /// so what lands in the store is exactly what the signer listed. The
+    /// import is recorded once it is durable, and a record that cannot be
+    /// written fails the call (LOG-6); the bundle is then in the store, and
+    /// its first verification will be recorded.
     pub fn import(&self, source_directory: &Path) -> Result<Sha256Digest, StoreError> {
         match self.copy_into_store(source_directory) {
             Ok(imported) => {
-                info!(
-                    target: SECURITY_LOG_TARGET,
-                    event = "bundle_imported",
-                    bundle = %imported.digest,
-                    role = ?imported.manifest.role,
-                    kind = ?imported.manifest.kind,
-                    version = imported.manifest.version,
-                    signer = imported.signer.name(),
-                    source = %source_directory.display(),
-                    "Imported a signed bundle into the model store"
-                );
+                let event =
+                    SecurityEvent::new(SecurityEventKind::BundleImported, SECURITY_EVENT_SOURCE)
+                        .field("bundle", imported.digest)
+                        .display_field("role", format_args!("{:?}", imported.manifest.role))
+                        .display_field("kind", format_args!("{:?}", imported.manifest.kind))
+                        .field("version", imported.manifest.version)
+                        .field("signer", imported.signer.name())
+                        .display_field("source", source_directory.display());
+                self.security_log.record(event)?;
                 Ok(imported.digest)
             }
             Err(error) => {
-                error!(
-                    target: SECURITY_LOG_TARGET,
-                    event = "bundle_import_refused",
-                    source = %source_directory.display(),
-                    error = %error,
-                    "Refused to import a bundle into the model store"
-                );
-                Err(error)
+                let event = SecurityEvent::new(
+                    SecurityEventKind::BundleImportRefused,
+                    SECURITY_EVENT_SOURCE,
+                )
+                .display_field("source", source_directory.display())
+                .display_field("error", &error);
+                Err(record_failure(&self.security_log, event, error))
             }
         }
     }
@@ -152,27 +159,24 @@ impl ModelStore {
     pub fn verified_bundle(&self, digest: Sha256Digest) -> Result<VerifiedBundle, StoreError> {
         match self.verify_stored_bundle(digest) {
             Ok(bundle) => {
-                info!(
-                    target: SECURITY_LOG_TARGET,
-                    event = "bundle_verified",
-                    bundle = %digest,
-                    role = ?bundle.role(),
-                    kind = ?bundle.kind(),
-                    version = bundle.version(),
-                    signer = bundle.signer(),
-                    "Verified a stored bundle before use"
-                );
+                let event =
+                    SecurityEvent::new(SecurityEventKind::BundleVerified, SECURITY_EVENT_SOURCE)
+                        .field("bundle", digest)
+                        .display_field("role", format_args!("{:?}", bundle.role()))
+                        .display_field("kind", format_args!("{:?}", bundle.kind()))
+                        .field("version", bundle.version())
+                        .field("signer", bundle.signer());
+                self.security_log.record(event)?;
                 Ok(bundle)
             }
             Err(error) => {
-                error!(
-                    target: SECURITY_LOG_TARGET,
-                    event = "bundle_verification_failed",
-                    bundle = %digest,
-                    error = %error,
-                    "A stored bundle failed verification"
-                );
-                Err(error)
+                let event = SecurityEvent::new(
+                    SecurityEventKind::BundleVerificationFailed,
+                    SECURITY_EVENT_SOURCE,
+                )
+                .field("bundle", digest)
+                .display_field("error", &error);
+                Err(record_failure(&self.security_log, event, error))
             }
         }
     }
@@ -254,6 +258,7 @@ impl ModelStore {
             checked.manifest,
             checked.signer.name().to_string(),
             files,
+            Arc::clone(&self.security_log),
         )?)
     }
 
@@ -380,6 +385,22 @@ impl ModelStore {
             .map_err(io_error("write", &temporary_path))?;
         fs::rename(&temporary_path, &final_path).map_err(io_error("replace", &final_path))?;
         sync_directory(&self.root)
+    }
+}
+
+/// A refusal is recorded before it is returned. If the record cannot be
+/// written either, the caller gets both failures (LOG-6).
+fn record_failure(
+    security_log: &SecurityLog,
+    event: SecurityEvent,
+    error: StoreError,
+) -> StoreError {
+    match security_log.record(event) {
+        Ok(_) => error,
+        Err(log) => StoreError::SecurityLogAfterFailure {
+            operation: Box::new(error),
+            log,
+        },
     }
 }
 
@@ -659,7 +680,7 @@ fn create_private_directory(path: &Path) -> Result<(), StoreError> {
 }
 
 #[cfg(not(windows))]
-fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+pub(crate) fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     set_private_file_mode(&mut options);
@@ -667,7 +688,7 @@ fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
 }
 
 #[cfg(not(windows))]
-fn open_or_create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+pub(crate) fn open_or_create_private_file(path: &Path) -> Result<fs::File, StoreError> {
     let mut options = fs::OpenOptions::new();
     options.create(true).truncate(false).write(true);
     set_private_file_mode(&mut options);
@@ -685,7 +706,7 @@ fn create_private_directory(path: &Path) -> Result<(), StoreError> {
 }
 
 #[cfg(windows)]
-fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+pub(crate) fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
     let engine_sid = engine_account_sid()?;
     crate::windows_security::create_new_file_for_accounts(
         path,
@@ -695,7 +716,7 @@ fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
 }
 
 #[cfg(windows)]
-fn open_or_create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+pub(crate) fn open_or_create_private_file(path: &Path) -> Result<fs::File, StoreError> {
     let engine_sid = engine_account_sid()?;
     crate::windows_security::open_or_create_file_for_accounts(
         path,
@@ -748,7 +769,7 @@ fn open_private_root(root: &Path) -> Result<PathBuf, StoreError> {
     Ok(root)
 }
 
-fn ensure_private_file(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
+pub(crate) fn ensure_private_file(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
     if !metadata.is_file() {
         return Err(StoreError::NotARegularFile(path.to_path_buf()));
     }
@@ -773,7 +794,7 @@ fn ensure_private(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError
 }
 
 #[cfg(not(windows))]
-fn ensure_private_root(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
+pub(crate) fn ensure_private_root(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {
     ensure_private(path, metadata)
 }
 
@@ -807,7 +828,7 @@ fn check_private_owner_and_mode(
 /// they carry the sticky bit, which stops other accounts renaming entries
 /// they do not own.
 #[cfg(unix)]
-fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
+pub(crate) fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt;
     let engine_account = engine_account();
     for ancestor in root.ancestors().skip(1) {
@@ -841,7 +862,7 @@ fn check_ancestor_owner_and_mode(
 }
 
 #[cfg(windows)]
-fn engine_account_sid() -> Result<String, StoreError> {
+pub(crate) fn engine_account_sid() -> Result<String, StoreError> {
     crate::windows_security::current_account_sid().map_err(StoreError::EngineAccountUnavailable)
 }
 
@@ -852,7 +873,7 @@ fn ensure_private(path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreErro
 }
 
 #[cfg(windows)]
-fn ensure_private_root(path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreError> {
+pub(crate) fn ensure_private_root(path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreError> {
     let security = read_security_of_ordinary_entry(path)?;
     crate::windows_acl::check_store_root(path, &security, &engine_account_sid()?)
 }
@@ -861,7 +882,7 @@ fn ensure_private_root(path: &Path, _metadata: &fs::Metadata) -> Result<(), Stor
 /// persistent ACLs cannot keep anyone out, so the store must sit on a local
 /// drive letter on NTFS or ReFS (specs/0002, WIN-1).
 #[cfg(windows)]
-fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
+pub(crate) fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
     use crate::windows_security::{open_for_inspection, volume_keeps_acls};
     use std::path::{Component, Prefix};
 
@@ -913,14 +934,14 @@ fn ensure_private(_path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreErr
 }
 
 #[cfg(not(any(unix, windows)))]
-fn ensure_ancestors_protected(_root: &Path) -> Result<(), StoreError> {
+pub(crate) fn ensure_ancestors_protected(_root: &Path) -> Result<(), StoreError> {
     Err(StoreError::AccessChecksUnsupported {
         platform: std::env::consts::OS,
     })
 }
 
 #[cfg(unix)]
-fn sync_directory(path: &Path) -> Result<(), StoreError> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), StoreError> {
     fs::File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(io_error("sync", path))
@@ -929,7 +950,7 @@ fn sync_directory(path: &Path) -> Result<(), StoreError> {
 // The standard library cannot open a directory handle on Windows, and NTFS
 // records renames in its metadata journal, so there is no directory sync.
 #[cfg(not(unix))]
-fn sync_directory(_path: &Path) -> Result<(), StoreError> {
+pub(crate) fn sync_directory(_path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 

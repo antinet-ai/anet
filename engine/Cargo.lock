@@ -41,6 +41,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-audit"
+version = "0.1.0"
+dependencies = [
+ "anet-trust",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "anet-explain"
 version = "0.1.0"
 dependencies = [
@@ -99,6 +108,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
+ "chrono",
  "rustix",
  "serde",
  "serde_json",
@@ -106,6 +116,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows-sys",
+ "zeroize",
 ]
 
 [[package]]

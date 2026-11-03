@@ -25,12 +25,12 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_CREATION_DISPOSITION,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
-    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_APPEND_DATA,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+    FILE_CREATION_DISPOSITION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileAttributeTagInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetVolumeInformationByHandleW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
@@ -123,13 +123,71 @@ fn create_file_for_accounts(
 ) -> io::Result<File> {
     let descriptor = security_descriptor(account_sids, false)?;
     let attributes = security_attributes(&descriptor);
+    create_file_with_access(
+        path,
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        &attributes,
+        disposition,
+    )
+}
+
+/// Creates a security log record file. The handle holds `FILE_APPEND_DATA`
+/// without `FILE_WRITE_DATA`, so every write lands at the end of the file
+/// and nothing already written can be changed through it (specs/0003,
+/// LOG-5), and the file gets the same protected DACL as a store file.
+pub(crate) fn create_append_only_file_for_accounts(
+    path: &Path,
+    account_sids: &[&str],
+) -> io::Result<File> {
+    let descriptor = security_descriptor(account_sids, false)?;
+    let attributes = security_attributes(&descriptor);
+    create_file_with_access(
+        path,
+        APPEND_ONLY_ACCESS,
+        FILE_SHARE_READ,
+        &attributes,
+        CREATE_NEW,
+    )
+}
+
+/// Reopens the newest record file for appending with the same rights as
+/// `create_append_only_file_for_accounts`. The existing DACL is kept.
+pub(crate) fn open_existing_append_only_file(path: &Path) -> io::Result<File> {
     let wide_path = wide(path);
     let handle = unsafe {
         CreateFileW(
             wide_path.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            &attributes,
+            APPEND_ONLY_ACCESS,
+            FILE_SHARE_READ,
+            null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+const APPEND_ONLY_ACCESS: u32 = FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+fn create_file_with_access(
+    path: &Path,
+    access: u32,
+    share_mode: u32,
+    attributes: &SECURITY_ATTRIBUTES,
+    disposition: FILE_CREATION_DISPOSITION,
+) -> io::Result<File> {
+    let wide_path = wide(path);
+    let handle = unsafe {
+        CreateFileW(
+            wide_path.as_ptr(),
+            access,
+            share_mode,
+            attributes,
             disposition,
             FILE_ATTRIBUTE_NORMAL,
             null_mut(),

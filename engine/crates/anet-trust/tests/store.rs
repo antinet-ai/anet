@@ -5,17 +5,19 @@
 use anet_trust::errors::{StoreError, VerifyError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
-    BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, Sha256Digest, SignerKeyPair,
-    TrustAnchor, TrustAnchors,
+    BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, SecurityLog, SecurityLogConfig,
+    Sha256Digest, SignerKeyPair, TrustAnchor, TrustAnchors,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tempfile::TempDir;
 
 struct Site {
     workspace: TempDir,
     sources: PathBuf,
     store_root: PathBuf,
+    security_log: Arc<SecurityLog>,
     vendor: SignerKeyPair,
     second_vendor: SignerKeyPair,
     site: SignerKeyPair,
@@ -26,12 +28,17 @@ impl Site {
         let workspace = tempfile::tempdir().unwrap();
         let sources = workspace.path().join("sources");
         let store_root = workspace.path().join("store");
+        let log_directory = workspace.path().join("security-log");
         fs::create_dir(&sources).unwrap();
         create_private_directory(&store_root);
+        create_private_directory(&log_directory);
+        let (security_log, _initial_key) =
+            SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
         Self {
             workspace,
             sources,
             store_root,
+            security_log,
             vendor: SignerKeyPair::generate().unwrap(),
             second_vendor: SignerKeyPair::generate().unwrap(),
             site: SignerKeyPair::generate().unwrap(),
@@ -63,7 +70,11 @@ impl Site {
     }
 
     fn store(&self) -> ModelStore {
-        ModelStore::new(&self.store_root, self.anchors()).unwrap()
+        self.open_store(&self.store_root).unwrap()
+    }
+
+    fn open_store(&self, root: &Path) -> Result<ModelStore, StoreError> {
+        ModelStore::new(root, self.anchors(), Arc::clone(&self.security_log))
     }
 
     fn bundle(
@@ -520,7 +531,7 @@ fn store_reachable_by_group_or_others_is_refused() {
     let site = Site::new();
     for mode in [0o770, 0o750, 0o705] {
         fs::set_permissions(&site.store_root, fs::Permissions::from_mode(mode)).unwrap();
-        let result = ModelStore::new(&site.store_root, site.anchors());
+        let result = site.open_store(&site.store_root);
         assert!(
             matches!(result, Err(StoreError::InsecurePermissions { .. })),
             "mode {mode:o} was accepted"
@@ -538,14 +549,14 @@ fn store_under_a_directory_others_can_write_is_refused() {
     create_private_directory(&nested_store);
 
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
-    let result = ModelStore::new(&nested_store, site.anchors());
+    let result = site.open_store(&nested_store);
     assert!(matches!(
         result,
         Err(StoreError::UnprotectedAncestor { .. })
     ));
 
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
-    ModelStore::new(&nested_store, site.anchors()).unwrap();
+    site.open_store(&nested_store).unwrap();
 }
 
 #[test]
