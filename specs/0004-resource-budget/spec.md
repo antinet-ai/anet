@@ -1,0 +1,114 @@
+# 0004 Resource budget
+
+| Field | Value |
+|---|---|
+| Status | Approved |
+| Implements | The capping rule in AGENTS.md section 2: cap Antinet's CPU and memory use so it can never slow the vendor's software |
+| Affects | `anet-explain` (new `budget.rs`, `llm.rs`, `chat.rs`, `memory.rs`, `errors.rs`, `lib.rs`, `Cargo.toml`, `examples/chat.rs`) |
+| Approved by | Ibrahim Rayamah, 2026-11-03, who delegated the draft's review and asked for the strictest option that can be verified here |
+
+## Intent
+
+The vendor's product tells the engine how much memory and how many CPU threads it may use, the engine refuses any model or context that would take more, and the engine's inference threads only ever get CPU time the vendor's software is not using.
+
+## Context
+
+Each fact says whether it was measured, read from source, or cited. All were checked on 2026-11-03.
+
+### Our code
+
+- Read from our code: `get_model` takes a thread count and refuses one above the machine's core count (`validated_thread_count`), but nothing stops a caller from giving the engine every core. `plan_context` estimates the KV cache (`estimate_kv_cache_bytes`) and refuses a context whose KV cache exceeds the device's free memory as ggml reports it. Nothing accounts for the model's own memory, for llama.cpp's compute buffers, or for what the engine holds in total.
+- Read from our code: the chat worker is a plain `std::thread::spawn` in `ChatHandle::new` and `ChatHandleAsync::new`, and every decode runs on it under the global inference lock, so at most one decode runs at a time and the compute threads llama.cpp uses belong to that worker.
+- Read from our code: `MemoryError::InsufficientMemory` and the device-free checks stay; this spec adds a budget the vendor sets on top of them.
+
+### Measured on the test model
+
+Measured on 2026-11-03 on macOS arm64 with Qwen3 0.6B Q4_K_M (file 484,220,320 bytes, 461.8 MiB; `n_embd` 1024, `n_layer` 28, `n_head` 16, `n_head_kv` 8, `n_vocab` 151,936), reading llama.cpp's own log lines:
+
+- Loading on the CPU maps the file (`CPU_Mapped model buffer size = 332.71 MiB`) and also keeps a second copy of most weights, repacked for the CPU kernels, in anonymous memory (`CPU_REPACK model buffer size = 372.40 MiB`). A CPU load therefore holds up to twice the file size: the file's pages, all of which are touched, plus the repacked copy. On Linux the file's pages are the sealed in-memory copy (spec 0002 context), which the kernel cannot reclaim; elsewhere they are page cache.
+- The KV cache is exactly what `estimate_kv_cache_bytes` computes: 448.00 MiB at `n_ctx` 4096 and 112.00 MiB at 1024.
+- The compute buffer is 312.76 MiB at `n_ctx` 4096 and 309.76 MiB at 1024, both with `n_ubatch` 512. It is dominated by the logits of one micro-batch, `n_ubatch × n_vocab × 4` bytes (296.75 MiB), with the rest growing with the context. The output buffer is 0.58 MiB.
+
+### Scheduling
+
+- Cited, [sched(7)](https://man7.org/linux/man-pages/man7/sched.7.html): `SCHED_IDLE` is for jobs at extremely low priority, below nice +19 under `SCHED_OTHER` or `SCHED_BATCH`; the nice value has no influence on it. Since Linux 2.6.39 an unprivileged thread may later leave it for `SCHED_OTHER` within `RLIMIT_NICE`. On Linux the nice value is a per-thread attribute.
+- Cited, [pthread_attr_setinheritsched(3)](https://man7.org/linux/man-pages/man3/pthread_attr_setinheritsched.3.html): the default inherit-scheduler attribute is `PTHREAD_INHERIT_SCHED`, so a thread created without explicit scheduling attributes takes its policy and priority from the thread that creates it.
+- Read from the ggml source pinned by `llama-cpp-sys-2` 0.1.154 (`ggml/src/ggml-cpu/ggml-cpu.c`): with the default thread priority (`GGML_SCHED_PRIO_NORMAL`) ggml keeps the inherited policy and priority on every platform, and it creates its compute threads from the thread that computes the graph, through OpenMP on Linux and Windows and through its own pthread pool on Android and macOS. On Windows ggml itself remarks that the process priority class must be set for thread priorities to take effect.
+- Documented by Microsoft, [SetThreadPriority](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriority): all threads start at `THREAD_PRIORITY_NORMAL`, so a thread's priority is not inherited by the threads it creates. `THREAD_MODE_BACKGROUND_BEGIN` lowers the calling thread's CPU, I/O and memory scheduling priorities so it does not significantly affect foreground activity, and such a thread is never starved.
+- Documented by Apple, [Prioritize Work with Quality of Service Classes](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/PrioritizeWorkWithQoS.html): `pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0)` puts the calling thread in the background class, for work that is not visible to the user. Whether a pthread created by that thread inherits the class is not documented there.
+
+## Scope
+
+In scope:
+
+- A budget of memory bytes and CPU threads that the vendor's product sets once.
+- Refusing a model load or a context whose predicted memory would exceed the budget, and refusing more threads than the budget allows.
+- The scheduling class of the chat worker and of the compute threads it creates.
+
+Out of scope, recorded in TODO.md as goals because they cannot be verified here:
+
+- Enforcement by the operating system (a cgroup v2 `memory.max` and `cpu.max` for the vendor's service on Linux, a job object on Windows). The deployment guide must ask for it; the engine's own accounting is what this spec verifies.
+- The scheduling class of the compute threads on Windows and macOS, where it is not inherited (Windows) or not documented (macOS). Windows needs llama.cpp's threadpool priority through `llama-cpp-2`, which 0.1.154 does not expose.
+- Memory held during a GPU load (the sealed copy plus page-locked host tensors) and after it, which no GPU here can measure.
+- Models other than Qwen3 0.6B for the compute-buffer bound.
+
+## Requirements
+
+Written in EARS form. These terms are used:
+
+- **The budget** is an `EngineBudget` of `memory_bytes` and `threads`, created once by the vendor's product and shared by every model and worker.
+- **A model reservation** is twice the entry file's size for a CPU load and the entry file's size for a GPU load.
+- **A context reservation** is the KV cache estimate `2 × n_layer × n_ctx × n_head_kv × (n_embd / n_head) × 2` plus the compute bound `n_ubatch × 4 × (n_vocab + 32 × n_embd + n_ctx × n_head)` bytes.
+- **The idle class** is `SCHED_IDLE` on Linux and Android, `QOS_CLASS_BACKGROUND` on macOS and background processing mode (`THREAD_MODE_BACKGROUND_BEGIN`) on Windows.
+
+| ID | Requirement |
+|---|---|
+| CAP-1 | WHEN the budget is created, the engine SHALL refuse a thread count that does not leave at least one core free, and a memory size of zero, naming the core count. |
+| CAP-2 | IF `get_model` is asked for more threads than the budget allows, THEN it SHALL return an error naming both counts before any llama.cpp code runs. |
+| CAP-3 | WHEN `get_model` loads a model, it SHALL take the model reservation from the budget before llama.cpp opens the model and SHALL release it when the model is dropped, and IF the reservation would exceed the budget, THEN it SHALL refuse the load naming the requested, reserved and budgeted bytes. |
+| CAP-4 | WHEN a chat worker creates its context, it SHALL take the context reservation from the budget before the context is created and SHALL release it when the worker ends, and IF the reservation would exceed the budget, THEN it SHALL refuse the context naming the same three sizes. |
+| CAP-5 | The model reservation plus the context reservation SHALL be at least the resident memory the process gains from loading the model on the CPU, creating the context and completing a first decode. |
+| CAP-6 | WHEN a chat worker starts, it SHALL put itself in the idle class before it creates its context or runs any decode, and IF that fails, THEN it SHALL NOT run any inference. |
+| CAP-7 | WHERE the engine runs on Linux or Android, every compute thread llama.cpp creates for the worker SHALL run under `SCHED_IDLE`. |
+| CAP-8 | The device-free checks of `plan_context` and `plan_gpu_offload` SHALL behave as they did before this change. |
+
+## Verification
+
+| ID | How it is shown | Evidence so far |
+|---|---|---|
+| CAP-1 | Unit tests create budgets with every core, with more threads than cores, with zero memory, and with one core free, and check the outcome. | None yet. |
+| CAP-2 | A test loads the real model with one thread more than its budget and checks the error and that no model is returned. | None yet. |
+| CAP-3 | A test gives a budget just below the model reservation and checks the refusal and its sizes, then a budget just above and checks the load succeeds and that dropping the model returns the bytes. | None yet. |
+| CAP-4 | A test builds a chat whose context reservation exceeds what the budget has left and checks the worker refuses, and a chat within the budget, and that ending the chat returns the bytes. | None yet. |
+| CAP-5 | On Linux in Docker, a child test process reads `/proc/self/statm` before loading the real model and after a first answer, and checks the growth against the reservations. | None yet. |
+| CAP-6 | On Linux and macOS, a test asks a chat a question, which runs only if the worker entered the idle class. On Linux the test also reads the worker's policy from `/proc`. | None yet. |
+| CAP-7 | On Linux in Docker, after a decode with four threads, a test reads the policy of every thread of the process from `/proc/self/task/*/stat` and finds at least four under `SCHED_IDLE`. | None yet. |
+| CAP-8 | The existing `anet-explain` tests pass unchanged apart from the new budget argument. | None yet. |
+| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; the test suites on macOS and on Linux in Docker with the real model. | None yet. |
+
+## Design
+
+- **`EngineBudget`.** A new module `budget.rs` in `anet-explain` holds the budget, a mutex-guarded count of reserved bytes, and `MemoryReservation`, a guard that returns its bytes to the budget when dropped. `reserve(bytes, purpose)` is the only way to take memory, so the accounting cannot drift. The budget is shared as an `Arc<EngineBudget>`: `get_model` takes a reference, `Model` keeps a clone and its reservation, and the worker takes its reservation through the model's budget. The thread limit is `available_parallelism − 1` at most, so the vendor's software always keeps a core.
+- **Model reservation.** The entry file's size comes from the verified bundle's entry path, as `plan_gpu_offload` already reads it. The CPU factor of two covers the mapped or sealed file plus the repacked copy the measurements show; the GPU factor of one covers the sealed copy held during the load and is kept for the model's lifetime because what llama.cpp keeps on the host after offloading cannot be measured here.
+- **Context reservation.** The KV estimate is the existing one. The compute bound is calibrated on the measurements above: `n_ubatch × n_vocab × 4` is the logits term that dominates, `32 × n_embd` per token covers the intermediate activations, and `n_ctx × n_head` per token covers the attention scores. At `n_ctx` 4096 it gives 489 MiB against 312.76 MiB measured, and at 1024 it gives 393 MiB against 309.76 MiB, so it is an upper bound for this model with room for others.
+- **Idle class.** The worker thread calls `sched_setscheduler(0, SCHED_IDLE)` on Linux and Android, `pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0)` on macOS and `SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN)` on Windows, as its first act. ggml's compute threads are created from that thread with inherited scheduling, which on Linux and Android puts them under `SCHED_IDLE` too (CAP-7). A failure is reported through the worker's existing setup-failure path, which stops the worker before it creates a context, so every later request to the chat fails with the worker gone.
+- **Dependencies.** `anet-explain` adds `libc` for Unix (already a Windows and development dependency) and `windows-sys` with `Win32_System_Threading` for Windows, both already locked.
+
+Alternatives considered:
+
+- **`SCHED_BATCH` with nice 19 instead of `SCHED_IDLE`.** Rejected. It still competes with the vendor's threads for CPU time in proportion to its weight, while `SCHED_IDLE` only runs when nothing else wants the CPU, which is what the rule asks for. The cost is that explanations slow down on a saturated machine, which the spec accepts.
+- **Measuring llama.cpp's buffers after creation instead of bounding them beforehand.** Rejected for now. llama.cpp knows the sizes, but `llama-cpp-2` does not expose them, and creating the context first means the memory is already taken when the engine learns the number.
+- **Capping the whole process with cgroups or a job object from inside the engine.** Rejected. The engine is a library inside the vendor's process, so a process-wide cap would cap the vendor's software too; the site's deployment sets the process cap and the engine stays within its share.
+- **Lowering the process priority class on Windows.** Rejected for the same reason: it would slow the vendor's process.
+
+## Risks and open questions
+
+- The compute bound rests on one model. A model with a far larger vocabulary or an architecture whose activations exceed 32 × `n_embd` per token could exceed it; the Linux measurement test must be rerun whenever the explanation model changes, and TODO.md records this.
+- `SCHED_IDLE` threads may wait indefinitely while the machine is saturated, so explanation latency has no bound under load. Operator screens must show that an explanation is pending rather than failing.
+- On Windows the compute threads run at normal priority until llama.cpp's threadpool priority is reachable; only the worker thread is in background mode. On macOS inheritance of the QoS class by the compute threads is unverified. Both are TODO goals.
+- Resident memory on Linux with the sealed copy includes shared memory pages that `statm` counts; the test reads the total resident figure, which is the conservative choice.
+
+## Status log
+
+- 2026-11-03: Draft written from reading our code and ggml, measurements on the test model, and the sched(7), pthread, Apple QoS and Windows thread priority documentation.
+- 2026-11-03: Reviewed and approved by delegation from Ibrahim Rayamah, who asked for the next spec to be drafted, reviewed and implemented, with anything unverifiable recorded in TODO.md. The strictest verifiable options were taken: `SCHED_IDLE` on Linux and Android, one core always left free, and a factor of two on CPU model loads.
