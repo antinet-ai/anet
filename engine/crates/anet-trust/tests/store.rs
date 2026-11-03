@@ -606,3 +606,32 @@ fn symlinked_source_file_is_refused() {
     let result = store.import(&source);
     assert!(matches!(result, Err(StoreError::NotARegularFile(_))));
 }
+
+/// specs/0005, DEC-6: a listed file read into memory is checked against
+/// its signed digest as it is read. On Linux the sealed copy is immune to a
+/// change of the stored file; elsewhere the change is caught at the read.
+#[test]
+fn read_file_returns_only_the_signed_bytes() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base_with_tokenizer();
+    store.import(&source).unwrap();
+    let bundle = store.verified_bundle(digest).unwrap();
+    assert_eq!(bundle.read_file("tokenizer.json").unwrap(), b"{}");
+    assert_eq!(bundle.read_file("model.gguf").unwrap(), b"weights");
+    assert!(matches!(
+        bundle.read_file("vocab.txt"),
+        Err(StoreError::FileNotListed(name)) if name == "vocab.txt"
+    ));
+
+    overwrite_read_only(&stored_file(&site, digest, "tokenizer.json"), b"[]");
+    let after_change = bundle.read_file("tokenizer.json");
+    if bundle.is_sealed_in_memory() {
+        assert_eq!(after_change.unwrap(), b"{}");
+    } else {
+        assert!(matches!(
+            after_change,
+            Err(StoreError::FileDigestMismatch { name }) if name == "tokenizer.json"
+        ));
+    }
+}

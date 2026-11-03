@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/anet-audit",
+    "crates/anet-decide",
     "crates/anet-explain",
     "crates/anet-grammar",
     "crates/anet-grammar-macro",
