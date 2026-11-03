@@ -23,6 +23,11 @@ pub use store::ModelStore;
 
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";
 
+/// DSSE payload type of a release bill of materials (specs/0006), the
+/// CycloneDX media type with its version, so a signature over an SBOM can
+/// never be replayed as a bundle manifest or the other way round.
+pub const SBOM_PAYLOAD_TYPE: &str = "application/vnd.cyclonedx+json; version=1.7";
+
 /// Tracing target on which every security event is repeated once its
 /// record is durable in the security log (specs/0003, LOG-13), so ordinary
 /// diagnostics can show them apart from everything else.
