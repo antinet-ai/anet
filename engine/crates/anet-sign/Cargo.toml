@@ -7,6 +7,7 @@ publish = false
 description = "Signing tool for anet model bundles, run on the release build machine"
 
 [dependencies]
+anet-decide = { path = "../anet-decide" }
 anet-trust = { path = "../anet-trust" }
 serde = "1.0.215"
 serde_json = "1.0.140"

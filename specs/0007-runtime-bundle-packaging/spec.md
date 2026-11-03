@@ -48,12 +48,12 @@ Written in EARS form. **A platform** is one of `linux-x86_64`, `linux-aarch64`, 
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| PKG-1 | Tests build synthetic archive trees for all four platforms with the documented layouts and check the copied names; the `anet-decide` runtime tests load a bundle packaged from the real archive on macOS arm64 and Linux arm64. | Not yet run. |
-| PKG-2 | The same tests parse `plugins.xml` and `runtime.json`. | Not yet run. |
-| PKG-3 | Tests remove `version.txt`, corrupt it, and remove each library in turn, and check the refusal and that no output exists. | Not yet run. |
-| PKG-4 | A test packages twice into the same directory. | Not yet run. |
-| PKG-5 | A test runs `anet-sign runtime` on the real archive, imports the result into a store and verifies it as an `inference-runtime` bundle; the `anet-decide` suite loads it. | Not yet run. |
-| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; the tests on macOS and on Linux in Docker with the archives. | Not yet run. |
+| PKG-1 | Tests build synthetic archive trees for all four platforms with the documented layouts and check the copied names; the `anet-decide` runtime tests load a bundle packaged from the real archive on macOS arm64 and Linux arm64. | 2026-11-03: `every_platform_gets_its_five_files_the_registry_and_the_descriptor` passes on macOS and Linux for all four platforms; every runtime and model test of specs/0005 (20 on macOS, 22 on Linux arm64) loads the bundle the packager wrote from the real archive. `anet-sign runtime` also packaged the Ubuntu 22 x86-64 archive on the Mac (56.8 MB CPU plugin, `libopenvino.so.2641`), which cannot be loaded here but shows the x86-64 layout is found. |
+| PKG-2 | The same tests parse `plugins.xml` and `runtime.json`. | macOS and Linux: the registry names only `CPU` by the plugin's bare name; the descriptor has format version 1, version `2026.4.1`, the three-entry load order and `plugins.xml`, and parses as the engine's `RuntimeDescriptor`. |
+| PKG-3 | Tests remove `version.txt`, corrupt it, remove each library in turn, and name the wrong platform, and check the refusal and that no output exists. | macOS and Linux: `missing_inputs_are_refused_without_output` and `version_is_read_from_the_archive_text` pass. On the Mac, `anet-sign runtime` on the x86-64 Linux archive with `--platform windows-x86_64` refused naming `runtime/3rdparty/tbb/bin/tbb12.dll` and left nothing. |
+| PKG-4 | A test packages twice into the same directory. | macOS and Linux: `existing_output_is_refused_untouched` and the second run in `runtime_packages_and_signs_an_archive` pass. |
+| PKG-5 | `runtime_packages_and_signs_an_archive` in `anet-sign` runs the command on a synthetic archive with the host's layout and verifies the envelope and manifest (role, kind, version, entry, seven files); the `anet-decide` suite imports and loads what the same packager writes from the real archive. | macOS and Linux: both pass. On the Mac, `anet-sign runtime` on the real macOS archive wrote and signed the bundle (digest `e76fd89e...`, the same files the decision tests load). |
+| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; the tests on macOS and on Linux in Docker with the archives. | 2026-11-03: `cargo fmt --all` clean; clippy clean with `-D warnings` on all targets for `anet-decide` and `anet-sign` on macOS arm64, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; `anet-decide` 25 tests on macOS and 27 on Linux arm64, `anet-sign` 5 on both. Nothing has run on Windows. |
 
 ## Design
 
@@ -74,3 +74,4 @@ Alternatives considered:
 ## Status log
 
 - 2026-11-03: Draft written from the three unpacked archives and the vendored CMake rules; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choices: the platform is named, never guessed; every missing file is a refusal; the engine's own tests load what the packager writes.
+- 2026-11-03: Implemented as `anet_decide::package` and `anet-sign runtime`; the decision tests now build their runtime bundle with the packager. Evidence recorded above; the spec stays Approved until a Windows archive is packaged and loaded on the Windows box; the goals are in TODO.md.

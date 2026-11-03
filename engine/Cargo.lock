@@ -135,6 +135,7 @@ dependencies = [
 name = "anet-sign"
 version = "0.1.0"
 dependencies = [
+ "anet-decide",
  "anet-trust",
  "serde",
  "serde_json",

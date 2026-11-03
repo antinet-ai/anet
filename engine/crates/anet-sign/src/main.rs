@@ -10,7 +10,9 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   anet-sign keygen <new key directory>
   anet-sign bundle <bundle directory> --key <signing-key.json> --role <explanation|alarm-decision|sensor-pattern>
-                   --kind <base|adapter> --version <number> --entry <file name> [--base <bundle digest>]";
+                   --kind <base|adapter> --version <number> --entry <file name> [--base <bundle digest>]
+  anet-sign runtime <unpacked OpenVINO archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64>
+                    --out <new bundle directory> --key <signing-key.json> --version <number>";
 
 const SIGNING_KEY_FILE: &str = "signing-key.json";
 const PUBLIC_KEY_FILE: &str = "public-key.json";
@@ -25,6 +27,8 @@ enum CliError {
     Sign(#[from] SignError),
     #[error(transparent)]
     Digest(#[from] DigestError),
+    #[error(transparent)]
+    Package(#[from] anet_decide::package::PackageError),
     #[error("Could not {action} {path}: {source}")]
     Io {
         action: &'static str,
@@ -50,6 +54,9 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         [command, key_directory] if command == "keygen" => generate_key(Path::new(key_directory)),
         [command, bundle_directory, options @ ..] if command == "bundle" => {
             sign_bundle(Path::new(bundle_directory), options)
+        }
+        [command, archive, options @ ..] if command == "runtime" => {
+            package_runtime(Path::new(archive), options)
         }
         _ => Err(CliError::Usage(
             "unknown command or wrong arguments".to_string(),
@@ -83,6 +90,84 @@ fn sign_bundle(bundle_directory: &Path, options: &[String]) -> Result<(), CliErr
     let digest = sign_bundle_directory(bundle_directory, &options.spec, &signer)?;
     println!("{digest}");
     Ok(())
+}
+
+/// Packages an OpenVINO archive into a runtime bundle and signs it as a
+/// base `inference-runtime` bundle (specs/0007).
+fn package_runtime(archive: &Path, options: &[String]) -> Result<(), CliError> {
+    let options = RuntimeOptions::parse(options)?;
+    let secret_json = fs::read(&options.key_path).map_err(io_error("read", &options.key_path))?;
+    let signer = SignerKeyPair::from_secret_json(&secret_json)?;
+    let packaged = anet_decide::write_runtime_bundle(archive, options.platform, &options.out)?;
+    let spec = BundleSpec {
+        role: ModelRole::InferenceRuntime,
+        kind: BundleKind::Base,
+        version: options.version,
+        base_bundle: None,
+        entry: anet_decide::package::DESCRIPTOR_FILE_NAME.to_string(),
+    };
+    let signed = sign_bundle_directory(&options.out, &spec, &signer);
+    let digest = match signed {
+        Ok(digest) => digest,
+        Err(error) => {
+            // The directory was made by this run, so nothing of the user's
+            // is lost; the signing error is what gets reported.
+            let _ = fs::remove_dir_all(&options.out);
+            return Err(error.into());
+        }
+    };
+    println!(
+        "{digest} OpenVINO {} for {}",
+        packaged.version.version, options.platform
+    );
+    Ok(())
+}
+
+struct RuntimeOptions {
+    platform: anet_decide::Platform,
+    out: PathBuf,
+    key_path: PathBuf,
+    version: u64,
+}
+
+impl RuntimeOptions {
+    fn parse(options: &[String]) -> Result<Self, CliError> {
+        let mut platform = None;
+        let mut out = None;
+        let mut key_path = None;
+        let mut version = None;
+        let mut remaining = options.iter();
+        while let Some(flag) = remaining.next() {
+            let value = remaining
+                .next()
+                .ok_or_else(|| CliError::Usage(format!("{flag} needs a value")))?;
+            let duplicate = || CliError::Usage(format!("{flag} is given twice"));
+            match flag.as_str() {
+                "--platform" => {
+                    let parsed = anet_decide::Platform::parse(value).ok_or_else(|| {
+                        CliError::Usage(format!("--platform {value:?} is not a known platform"))
+                    })?;
+                    set_once(&mut platform, parsed, duplicate)?;
+                }
+                "--out" => set_once(&mut out, PathBuf::from(value), duplicate)?,
+                "--key" => set_once(&mut key_path, PathBuf::from(value), duplicate)?,
+                "--version" => {
+                    let parsed = value.parse::<u64>().map_err(|_| {
+                        CliError::Usage(format!("--version {value:?} is not a whole number"))
+                    })?;
+                    set_once(&mut version, parsed, duplicate)?;
+                }
+                unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
+            }
+        }
+        let missing = |flag: &str| CliError::Usage(format!("{flag} is required"));
+        Ok(Self {
+            platform: platform.ok_or_else(|| missing("--platform"))?,
+            out: out.ok_or_else(|| missing("--out"))?,
+            key_path: key_path.ok_or_else(|| missing("--key"))?,
+            version: version.ok_or_else(|| missing("--version"))?,
+        })
+    }
 }
 
 struct BundleOptions {
@@ -351,5 +436,100 @@ mod tests {
 
         let repeated = BundleOptions::parse(&strings(&["--version", "1", "--version", "2"]));
         assert!(matches!(repeated, Err(CliError::Usage(message)) if message.contains("twice")));
+    }
+
+    /// specs/0007, PKG-5: a synthetic archive with the host's layout is
+    /// packaged and signed as a base inference-runtime bundle whose
+    /// envelope verifies and whose manifest lists the seven files.
+    #[test]
+    fn runtime_packages_and_signs_an_archive() {
+        use anet_decide::package::{ArchiveLayout, ArchiveVersion, read_archive_version};
+        use anet_trust::envelope::verify_envelope;
+        use anet_trust::manifest::MANIFEST_PAYLOAD_TYPE;
+        use anet_trust::{Manifest, SignerPublicKeys, TrustAnchor, TrustAnchors};
+
+        let platform = anet_decide::Platform::host().expect("a supported host");
+        let workspace = tempfile::tempdir().unwrap();
+        let key_directory = workspace.path().join("keys");
+        run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
+
+        let archive = workspace.path().join("archive");
+        let version_path = archive.join("runtime/version.txt");
+        fs::create_dir_all(version_path.parent().unwrap()).unwrap();
+        fs::write(&version_path, "2026.4.1-22982-07f9c262b05-releases/2026/4").unwrap();
+        let version: ArchiveVersion = read_archive_version(&archive).unwrap();
+        let layout = ArchiveLayout::for_platform(platform, &version);
+        for (directory, name) in [
+            (layout.tbb_dir, layout.tbb.as_str()),
+            (layout.library_dir, layout.core.as_str()),
+            (layout.library_dir, layout.c_api.as_str()),
+            (layout.library_dir, layout.ir_frontend.as_str()),
+            (layout.library_dir, layout.cpu_plugin.as_str()),
+        ] {
+            let path = archive.join(directory).join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, name).unwrap();
+        }
+
+        let out = workspace.path().join("runtime-bundle");
+        run(&strings(&[
+            "runtime",
+            archive.to_str().unwrap(),
+            "--platform",
+            platform.name(),
+            "--out",
+            out.to_str().unwrap(),
+            "--key",
+            key_directory.join(SIGNING_KEY_FILE).to_str().unwrap(),
+            "--version",
+            "3",
+        ]))
+        .unwrap();
+
+        let public = fs::read(key_directory.join(PUBLIC_KEY_FILE)).unwrap();
+        let anchor = TrustAnchor::new(
+            "vendor",
+            SignerPublicKeys::from_json(&public).unwrap(),
+            [BundleKind::Base],
+        )
+        .unwrap();
+        let anchors = TrustAnchors::new(vec![anchor]).unwrap();
+        let envelope = fs::read(out.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
+        let verified = verify_envelope(&envelope, MANIFEST_PAYLOAD_TYPE, &anchors).unwrap();
+        let manifest = Manifest::from_json(&verified.payload).unwrap();
+        assert_eq!(manifest.role, ModelRole::InferenceRuntime);
+        assert_eq!(manifest.kind, BundleKind::Base);
+        assert_eq!(manifest.version, 3);
+        assert_eq!(manifest.entry, "runtime.json");
+        assert_eq!(manifest.files.len(), 7);
+
+        let again = run(&strings(&[
+            "runtime",
+            archive.to_str().unwrap(),
+            "--platform",
+            platform.name(),
+            "--out",
+            out.to_str().unwrap(),
+            "--key",
+            key_directory.join(SIGNING_KEY_FILE).to_str().unwrap(),
+            "--version",
+            "4",
+        ]));
+        assert!(
+            matches!(
+                again,
+                Err(CliError::Package(
+                    anet_decide::package::PackageError::OutputExists(_)
+                ))
+            ),
+            "{again:?}"
+        );
+        let unknown = run(&strings(&[
+            "runtime",
+            archive.to_str().unwrap(),
+            "--platform",
+            "amiga",
+        ]));
+        assert!(matches!(unknown, Err(CliError::Usage(_))));
     }
 }

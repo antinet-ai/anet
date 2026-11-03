@@ -8,10 +8,12 @@ pub mod errors;
 mod images;
 pub mod model;
 mod openvino;
+pub mod package;
 pub mod runtime;
 pub mod tensor;
 
 pub use model::DecisionModel;
+pub use package::{Platform, write_runtime_bundle};
 pub use runtime::{DecisionRuntime, RuntimeDescriptor};
 pub use tensor::{ElementKind, NamedTensor, TensorSpec, TensorValue};
 

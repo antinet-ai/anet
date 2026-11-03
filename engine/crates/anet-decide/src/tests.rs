@@ -131,123 +131,37 @@ fn spec(role: ModelRole, version: u64, entry: &str) -> BundleSpec {
     }
 }
 
-// --- The runtime bundle, built from the archive the way a vendor would ---
+// --- The runtime bundle, packaged from the archive as the vendor does (specs/0007) ---
 
-#[cfg(target_os = "macos")]
-mod platform {
-    pub const LIBRARY_DIR: &str = "runtime/lib/arm64/Release";
-    pub const TBB_DIR: &str = "runtime/3rdparty/tbb/lib";
-    pub const TBB: &str = "libtbb.12.dylib";
-    pub const CPU_PLUGIN: &str = "libopenvino_arm_cpu_plugin.so";
-    /// `libopenvino.2641.dylib`: the install name other libraries ask for.
-    pub fn versioned(prefix: &str, name: &str) -> bool {
-        name.strip_prefix(prefix)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .and_then(|rest| rest.strip_suffix(".dylib"))
-            .is_some_and(|version| {
-                !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
-            })
-    }
-}
-
-/// The Windows archive keeps its DLLs under `runtime/bin/intel64/Release`
-/// and TBB under `runtime/3rdparty/tbb/bin`, with unversioned names. Not
-/// run here (specs/0005 scope).
-#[cfg(windows)]
-mod platform {
-    pub const LIBRARY_DIR: &str = "runtime/bin/intel64/Release";
-    pub const TBB_DIR: &str = "runtime/3rdparty/tbb/bin";
-    pub const TBB: &str = "tbb12.dll";
-    pub const CPU_PLUGIN: &str = "openvino_intel_cpu_plugin.dll";
-    /// `openvino.dll`: Windows names carry no version and no `lib` prefix.
-    pub fn versioned(prefix: &str, name: &str) -> bool {
-        let prefix = prefix.strip_prefix("lib").unwrap_or(prefix);
-        name.strip_prefix(prefix).is_some_and(|rest| rest == ".dll")
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-mod platform {
-    pub const LIBRARY_DIR: &str = if cfg!(target_arch = "aarch64") {
-        "runtime/lib/aarch64"
-    } else {
-        "runtime/lib/intel64"
-    };
-    pub const TBB_DIR: &str = "runtime/3rdparty/tbb/lib";
-    pub const TBB: &str = "libtbb.so.12";
-    pub const CPU_PLUGIN: &str = if cfg!(target_arch = "aarch64") {
-        "libopenvino_arm_cpu_plugin.so"
-    } else {
-        "libopenvino_intel_cpu_plugin.so"
-    };
-    /// `libopenvino.so.2641`: the soname other libraries ask for.
-    pub fn versioned(prefix: &str, name: &str) -> bool {
-        name.strip_prefix(prefix)
-            .and_then(|rest| rest.strip_prefix(".so."))
-            .is_some_and(|version| {
-                !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
-            })
-    }
-}
-
-/// The archive's name for a library, which on both platforms is the
-/// versioned symlink the other libraries ask for by name.
-fn versioned_library_name(directory: &Path, prefix: &str) -> String {
-    let mut names: Vec<String> = std::fs::read_dir(directory)
-        .unwrap_or_else(|error| panic!("Cannot list {}: {error}", directory.display()))
-        .map(|entry| entry.expect("Failed to read an archive entry").file_name())
-        .filter_map(|name| name.into_string().ok())
-        .filter(|name| platform::versioned(prefix, name))
-        .collect();
-    names.sort();
-    names
-        .pop()
-        .unwrap_or_else(|| panic!("No versioned {prefix} library in {}", directory.display()))
-}
-
-/// The flat runtime bundle: TBB, the core library, the C API, the IR
-/// frontend and the CPU plugin under the names the libraries and OpenVINO's
-/// own lookups use, plus the plugin registry and the descriptor.
+/// What the packager wrote, for the tests that check reservations and the
+/// load order.
 struct RuntimeFiles {
     load_order: Vec<String>,
     total_bytes: u64,
 }
 
 fn write_runtime_source(source: &Path, openvino: &Path) -> RuntimeFiles {
-    let library_dir = openvino.join(platform::LIBRARY_DIR);
-    let tbb_dir = openvino.join(platform::TBB_DIR);
-    let core = versioned_library_name(&library_dir, "libopenvino");
-    let c_api = versioned_library_name(&library_dir, "libopenvino_c");
-    let ir_frontend = versioned_library_name(&library_dir, "libopenvino_ir_frontend");
-    let copies = [
-        (tbb_dir.join(platform::TBB), platform::TBB),
-        (library_dir.join(&core), core.as_str()),
-        (library_dir.join(&c_api), c_api.as_str()),
-        (library_dir.join(&ir_frontend), ir_frontend.as_str()),
-        (library_dir.join(platform::CPU_PLUGIN), platform::CPU_PLUGIN),
-    ];
+    let platform = crate::Platform::host()
+        .expect("the decision runtime tests run only on a platform the engine supports");
+    // The packager creates the directory itself and the site's source
+    // directory already exists, so it writes next to it and the files move.
+    let packaged_dir = source.with_extension("packaged");
+    let packaged = crate::write_runtime_bundle(openvino, platform, &packaged_dir)
+        .expect("Failed to package the runtime bundle from the archive");
     let mut total_bytes = 0;
-    for (from, name) in &copies {
-        total_bytes += std::fs::copy(from, source.join(name))
-            .unwrap_or_else(|error| panic!("Cannot copy {}: {error}", from.display()));
+    for name in &packaged.files {
+        let from = packaged_dir.join(name);
+        total_bytes += std::fs::metadata(&from).expect("packaged file").len();
+        std::fs::rename(&from, source.join(name)).expect("Failed to move a packaged file");
     }
-    let registry = format!(
-        "<ie><plugins><plugin name=\"CPU\" location=\"{}\"/></plugins></ie>\n",
-        platform::CPU_PLUGIN
-    );
-    let load_order = vec![platform::TBB.to_string(), core, c_api];
-    let descriptor = serde_json::json!({
-        "format_version": 1,
-        "openvino_version": "2026.4.1",
-        "load_order": load_order,
-        "plugins_registry": "plugins.xml",
-    });
-    let descriptor = serde_json::to_vec_pretty(&descriptor).expect("Failed to write runtime.json");
-    total_bytes += registry.len() as u64 + descriptor.len() as u64;
-    std::fs::write(source.join("plugins.xml"), registry).expect("Failed to write plugins.xml");
-    std::fs::write(source.join("runtime.json"), descriptor).expect("Failed to write runtime.json");
+    std::fs::remove_dir(&packaged_dir).expect("Failed to remove the packaging directory");
     RuntimeFiles {
-        load_order,
+        load_order: packaged
+            .layout
+            .load_order()
+            .iter()
+            .map(|name| name.to_string())
+            .collect(),
         total_bytes,
     }
 }
