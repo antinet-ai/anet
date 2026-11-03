@@ -32,6 +32,7 @@ struct InferenceRequest {
 pub struct DecisionModel {
     digest: Sha256Digest,
     role: ModelRole,
+    version: u64,
     inputs: Vec<TensorSpec>,
     outputs: Vec<TensorSpec>,
     requests: Option<mpsc::Sender<InferenceRequest>>,
@@ -153,6 +154,7 @@ impl DecisionModel {
         Ok(Self {
             digest: bundle.digest(),
             role: bundle.role(),
+            version: bundle.version(),
             inputs: ports.inputs,
             outputs: ports.outputs,
             requests: Some(request_sender),
@@ -168,6 +170,16 @@ impl DecisionModel {
 
     pub fn role(&self) -> &ModelRole {
         &self.role
+    }
+
+    /// The manifest version of the bundle the model came from.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The digest of the runtime bundle the model runs on.
+    pub fn runtime_digest(&self) -> Sha256Digest {
+        self._runtime.bundle_digest()
     }
 
     pub fn inputs(&self) -> &[TensorSpec] {

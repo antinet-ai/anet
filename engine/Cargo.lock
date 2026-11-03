@@ -128,6 +128,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-pipeline"
+version = "0.1.0"
+dependencies = [
+ "anet-decide",
+ "anet-host",
+ "anet-records",
+ "anet-trust",
+ "chrono",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "anet-records"
 version = "0.1.0"
 dependencies = [

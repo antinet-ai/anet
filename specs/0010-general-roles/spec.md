@@ -45,7 +45,7 @@ Written in EARS form.
 | GEN-3 | The existing store tests, which read manifests and state files whose roles are kebab-case strings; a security log record and an SBOM component read back show the name. | macOS: the `anet-trust` suites (51 unit, 15 log, 25 store) pass unchanged on the same serialised names; the SBOM test reads `anet-quality-check` from the role string; security events carry the role as a text field. |
 | GEN-4 | The records tests, rewritten to the general reference; a test shows two references that differ only in the hash give different ids. | macOS: `decision_ids_bind_the_input_hash` and the rewritten records suite (8 tests) pass. |
 | GEN-5 | `grep -riw "alarm\|alarms\|sensor"` over `engine/crates`, excluding `anet-alarms`, shows only comments naming the example. | 2026-11-03: the grep over code lines outside `anet-alarms` shows only the role validator's own unit test, which uses `alarm-decision` and `sensor-pattern` as example names (8 lines in `manifest.rs`), and comments naming the first application as an example. |
-| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; every crate's tests on macOS and on Linux in Docker. | Not yet run. |
+| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; every crate's tests on macOS and on Linux in Docker. | 2026-11-03: `cargo fmt --all` clean; clippy clean with `-D warnings` on all targets for the whole workspace on macOS arm64 and, for every crate but `anet-explain` (which needs the Vulkan-free copy), for `x86_64-linux-android` and `x86_64-pc-windows-msvc`; every crate's tests pass on macOS arm64 (the explanation runtime with the real model) and on Linux arm64 in Docker (all but `anet-explain`). Nothing has run on Windows. |
 
 ## Design
 
@@ -63,3 +63,4 @@ Alternatives considered: keeping an enum with an `Other(String)` variant, reject
 ## Status log
 
 - 2026-11-03: Draft written from the code; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choice: a validated name rather than free text, two engine-known names only, and a grep as a test of the boundary.
+- 2026-11-03: Implemented across six crates; the test role names are now application-neutral (`quality-check`, `vision-defects`). Evidence recorded above; the spec stays Approved until the Windows run, like the specs it touches.

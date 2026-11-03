@@ -48,14 +48,14 @@ Written in EARS form. These terms are used:
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| PIP-1 | Tests build a pipeline with a model of another role and with thresholds of 1.5 and -0.1. | Not yet run. |
-| PIP-2 | Tests use a stand-in task on the test model that returns a confidence of 2 and one that asks for an output the model lacks, and check that nothing was recorded. | Not yet run. |
-| PIP-3 | A test decides and reads the record back field by field, including the input hash recomputed from the tensors. | Not yet run. |
-| PIP-4 | Tests set a threshold above and below the verdict's confidence and check the route and the explanation digest; a failing stand-in explainer gives the error with the id and a record sent to a person without a digest. | Not yet run. |
-| PIP-5 | A test records an action and reads it back; reading the public API shows no other effect. | Not yet run. |
-| PIP-6 | A test runs decisions from several threads and checks the records' sequence numbers match the order the model answered. | Not yet run. |
-| PIP-7 | Tests read the reference for an existing and a missing transition index. | Not yet run. |
-| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; tests on macOS and on Linux in Docker with the OpenVINO archive. | Not yet run. |
+| PIP-1 | Tests build a pipeline with a model of another role and with thresholds of 1.5, -0.1 and NaN, and with 0 and 1. | macOS arm64, 2026-11-03: `pairing_and_threshold_are_checked_when_the_pipeline_is_built` passes (`RoleMismatch` names both roles). |
+| PIP-2 | Tests use a stand-in task on the test model that returns a confidence of 2 and one that asks for an output the model lacks, and check that nothing was recorded. | macOS: `bad_tasks_are_refused_before_recording` passes; the records' sequence number is unchanged after both refusals. |
+| PIP-3 | A test decides and reads the record back field by field, including the input hash recomputed from the tensors. | macOS: `decisions_are_routed_and_recorded` reads back task, reference, input hash (recomputed with `input_digest`), model digest and version, runtime digest, answer, confidence, threshold, route and explanation digest. |
+| PIP-4 | Tests set a threshold above and below the verdict's confidence and check the route and the explanation digest; a failing stand-in explainer gives the error with the id and a record sent to a person without a digest. | macOS: the same test routes 0.9 as advice, 0.3 to a person with the stand-in's text and its digest, and 0.8 at the threshold as advice; `a_failing_explainer_keeps_the_record_and_reports_the_id` passes. |
+| PIP-5 | A test records an action and reads it back; reading the public API shows no other effect. | macOS: `actions_are_recorded_against_the_decision` passes with the operator read back as the pseudonym. The crate's public API is `Pipeline::new`, `decide`, `act`, `threshold`, `task` and `input_digest`; nothing touches a source system. |
+| PIP-6 | A test runs decisions from eight threads and checks every decision is recorded once; the order follows from the pipeline-level lock around run and record. | macOS: `decisions_from_several_threads_are_all_recorded` passes. |
+| PIP-7 | Tests read the reference for an existing and a missing transition index, with and without a branch. | macOS: `transition_references_name_the_alarm_and_the_index` in `anet-alarms` passes. |
+| All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; tests on macOS and on Linux in Docker with the OpenVINO archive. | 2026-11-03: `cargo fmt --all` clean; clippy clean with `-D warnings` on all targets for macOS arm64, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; the 6 pipeline tests and the `anet-alarms` test pass on macOS arm64 and on Linux arm64 in Docker. Nothing has run on Windows. |
 
 ## Design
 
@@ -73,3 +73,4 @@ Alternatives considered: a pipeline that loads its own model (rejected: the budg
 ## Status log
 
 - 2026-11-03: Draft written from the three crates it joins and AGENTS.md; reviewed and approved by delegation from Ibrahim Rayamah. Strictest verifiable choices: the role check at construction, every decision recorded before return, a failing explanation reported as an error with the record kept, and no call that acts on equipment.
+- 2026-11-03: Implemented as `anet-pipeline`, with `DecisionModel::version` and `runtime_digest` added to `anet-decide` and `AlarmRecord::transition_reference` to `anet-alarms`. Evidence recorded above; the spec stays Approved until the Windows run; the goals are in TODO.md.

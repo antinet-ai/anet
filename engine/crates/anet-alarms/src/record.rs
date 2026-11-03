@@ -279,6 +279,25 @@ impl AlarmRecord {
         &self.history
     }
 
+    /// A stable reference to one transition for a decision record
+    /// (specs/0011, PIP-7): `<source>/<condition name>[@<branch>]#<index>`,
+    /// or `None` past the history.
+    pub fn transition_reference(&self, index: usize) -> Option<String> {
+        if index >= self.history.len() {
+            return None;
+        }
+        let branch = self
+            .id
+            .branch_id
+            .as_deref()
+            .map(|branch| format!("@{branch}"))
+            .unwrap_or_default();
+        Some(format!(
+            "{}/{}{branch}#{index}",
+            self.id.source, self.id.condition_name
+        ))
+    }
+
     /// Applies an event at `time` by `actor` and returns the new state, or
     /// refuses with the record unchanged (ALM-2, ALM-8).
     pub fn apply(
@@ -870,6 +889,39 @@ mod tests {
             record.apply(AlarmEvent::ShelvingExpired, at(9), Actor::System),
             Err(TransitionError::NotDefined { .. })
         ));
+    }
+
+    /// specs/0011, PIP-7: a transition reference names the alarm and the
+    /// index, and stops at the history's end.
+    #[test]
+    fn transition_references_name_the_alarm_and_the_index() {
+        let mut record = record(false);
+        record
+            .apply(AlarmEvent::ConditionActive, at(1), Actor::System)
+            .unwrap();
+        assert_eq!(
+            record.transition_reference(0).as_deref(),
+            Some("TIC-101/HighTemperature#0")
+        );
+        assert_eq!(
+            record.transition_reference(1).as_deref(),
+            Some("TIC-101/HighTemperature#1")
+        );
+        assert_eq!(record.transition_reference(2), None);
+        let branched = AlarmRecord::new(
+            AlarmId {
+                branch_id: Some("b7".to_string()),
+                ..id()
+            },
+            Priority::Low,
+            false,
+            true,
+            at(0),
+        );
+        assert_eq!(
+            branched.transition_reference(0).as_deref(),
+            Some("TIC-101/HighTemperature@b7#0")
+        );
     }
 
     /// ALM-4 and ALM-8: the history keeps everything, and time only moves
