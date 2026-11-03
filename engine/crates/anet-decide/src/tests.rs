@@ -150,12 +150,36 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// The Windows archive keeps its DLLs under `runtime/bin/intel64/Release`
+/// and TBB under `runtime/3rdparty/tbb/bin`, with unversioned names. Not
+/// run here (specs/0005 scope).
+#[cfg(windows)]
 mod platform {
-    pub const LIBRARY_DIR: &str = "runtime/lib/intel64";
+    pub const LIBRARY_DIR: &str = "runtime/bin/intel64/Release";
+    pub const TBB_DIR: &str = "runtime/3rdparty/tbb/bin";
+    pub const TBB: &str = "tbb12.dll";
+    pub const CPU_PLUGIN: &str = "openvino_intel_cpu_plugin.dll";
+    /// `openvino.dll`: Windows names carry no version and no `lib` prefix.
+    pub fn versioned(prefix: &str, name: &str) -> bool {
+        let prefix = prefix.strip_prefix("lib").unwrap_or(prefix);
+        name.strip_prefix(prefix).is_some_and(|rest| rest == ".dll")
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod platform {
+    pub const LIBRARY_DIR: &str = if cfg!(target_arch = "aarch64") {
+        "runtime/lib/aarch64"
+    } else {
+        "runtime/lib/intel64"
+    };
     pub const TBB_DIR: &str = "runtime/3rdparty/tbb/lib";
     pub const TBB: &str = "libtbb.so.12";
-    pub const CPU_PLUGIN: &str = "libopenvino_intel_cpu_plugin.so";
+    pub const CPU_PLUGIN: &str = if cfg!(target_arch = "aarch64") {
+        "libopenvino_arm_cpu_plugin.so"
+    } else {
+        "libopenvino_intel_cpu_plugin.so"
+    };
     /// `libopenvino.so.2641`: the soname other libraries ask for.
     pub fn versioned(prefix: &str, name: &str) -> bool {
         name.strip_prefix(prefix)
@@ -961,15 +985,30 @@ fn run_helper(test_name: &str, variable: &str) -> String {
 #[cfg(target_os = "linux")]
 const SCHED_IDLE_POLICY: &str = "5";
 
-/// The scheduling policy of every thread of this process but the calling
-/// one, read from `/proc/self/task/*/stat`, where the policy is field 41.
+/// The thread ids of this process, from `/proc/self/task`.
 #[cfg(target_os = "linux")]
-fn other_thread_policies() -> Vec<String> {
-    let own_thread = unsafe { libc::gettid() }.to_string();
+fn thread_ids() -> std::collections::BTreeSet<String> {
+    std::fs::read_dir("/proc/self/task")
+        .expect("Failed to list the threads")
+        .map(|entry| {
+            entry
+                .expect("Failed to read a thread entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+/// The scheduling policy of every thread of this process that did not exist
+/// before the runtime loaded, read from `/proc/self/task/*/stat`, where the
+/// policy is field 41. The test harness's own threads are excluded that way.
+#[cfg(target_os = "linux")]
+fn new_thread_policies(before: &std::collections::BTreeSet<String>) -> Vec<String> {
     let mut policies = Vec::new();
     for entry in std::fs::read_dir("/proc/self/task").expect("Failed to list the threads") {
         let entry = entry.expect("Failed to read a thread entry");
-        if entry.file_name().to_string_lossy() == own_thread {
+        if before.contains(entry.file_name().to_string_lossy().as_ref()) {
             continue;
         }
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
@@ -1038,6 +1077,7 @@ fn helper_measures_memory_and_threads() {
         return;
     }
     let resident_before = resident_bytes();
+    let threads_before = thread_ids();
     let loaded = &*RUNTIME;
     let site = Site::new();
     let model = load_test_model(&site, ModelRole::AlarmDecision, &loaded.budget)
@@ -1046,7 +1086,7 @@ fn helper_measures_memory_and_threads() {
         .infer(&inputs([1.0; 4], [2.0; 4]))
         .expect("inference failed");
     let resident_after = resident_bytes();
-    let policies = other_thread_policies();
+    let policies = new_thread_policies(&threads_before);
     let idle_threads = policies
         .iter()
         .filter(|policy| *policy == SCHED_IDLE_POLICY)

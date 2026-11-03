@@ -8,12 +8,17 @@ use crate::errors::ImageCheckError;
 use std::path::Path;
 
 /// The images whose origin is checked, by file name prefix. OpenVINO's own
-/// libraries, plugins and frontends all start with `libopenvino`, and its
-/// thread pool is TBB.
+/// libraries, plugins and frontends all start with `libopenvino`
+/// (`openvino` on Windows), and its thread pool is TBB.
 pub(crate) fn is_runtime_image(path: &Path) -> bool {
+    let prefixes: [&str; 2] = if cfg!(windows) {
+        ["openvino", "tbb"]
+    } else {
+        ["libopenvino", "libtbb"]
+    };
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("libopenvino") || name.starts_with("libtbb"))
+        .is_some_and(|name| prefixes.iter().any(|prefix| name.starts_with(prefix)))
 }
 
 /// A library the engine loaded itself, with the handle the store hashed it
@@ -111,14 +116,15 @@ pub(crate) fn check_runtime_images(
                     name: library.name.to_string(),
                     source,
                 })?;
+        // `major` and `minor` are unsigned on Linux and signed on Android.
         let device = metadata.dev();
-        let expected_major = libc::major(device);
-        let expected_minor = libc::minor(device);
+        let expected_major = u64::try_from(libc::major(device)).ok();
+        let expected_minor = u64::try_from(libc::minor(device)).ok();
         let mapped_from_verified_file = images.iter().any(|image| {
             image.path == library.path
                 && image.inode == metadata.ino()
-                && image.device_major == expected_major
-                && image.device_minor == expected_minor
+                && Some(u64::from(image.device_major)) == expected_major
+                && Some(u64::from(image.device_minor)) == expected_minor
         });
         if !mapped_from_verified_file {
             return Err(ImageCheckError::LibraryNotMappedFromVerifiedFile {
@@ -180,12 +186,110 @@ pub(crate) fn check_runtime_images(
     Ok(())
 }
 
-/// Windows has no check yet; the module list after a load is a TODO goal
-/// (specs/0005 scope).
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+/// Windows lists the process's modules and checks each runtime image's path
+/// and each loaded library's presence by its full path. Written against the
+/// documented API and not run here (specs/0005 scope).
+#[cfg(windows)]
+pub(crate) fn check_runtime_images(
+    directory: &Path,
+    loaded: &[LoadedLibrary<'_>],
+) -> Result<(), ImageCheckError> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32EnumProcessModules, K32GetModuleFileNameExW,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let process = unsafe { GetCurrentProcess() };
+    let mut modules: Vec<HMODULE> = vec![std::ptr::null_mut(); 256];
+    loop {
+        let capacity_bytes = u32::try_from(modules.len() * std::mem::size_of::<HMODULE>())
+            .map_err(|_| {
+                ImageCheckError::ImagesUnreadable(std::io::Error::other("too many modules"))
+            })?;
+        let mut needed_bytes = 0u32;
+        let listed = unsafe {
+            K32EnumProcessModules(
+                process,
+                modules.as_mut_ptr(),
+                capacity_bytes,
+                &mut needed_bytes,
+            )
+        };
+        if listed == 0 {
+            return Err(ImageCheckError::ImagesUnreadable(
+                std::io::Error::last_os_error(),
+            ));
+        }
+        let needed = needed_bytes as usize / std::mem::size_of::<HMODULE>();
+        if needed <= modules.len() {
+            modules.truncate(needed);
+            break;
+        }
+        modules.resize(needed, std::ptr::null_mut());
+    }
+    let mut images = Vec::with_capacity(modules.len());
+    for module in modules {
+        let mut buffer = vec![0u16; 32_768];
+        let length = unsafe {
+            K32GetModuleFileNameExW(process, module, buffer.as_mut_ptr(), buffer.len() as u32)
+        };
+        if length == 0 {
+            return Err(ImageCheckError::ImagesUnreadable(
+                std::io::Error::last_os_error(),
+            ));
+        }
+        buffer.truncate(length as usize);
+        images.push(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+            &buffer,
+        )));
+    }
+    for path in &images {
+        if is_runtime_image(path) && !path.starts_with(directory) {
+            return Err(ImageCheckError::ImageOutsideBundle {
+                path: path.clone(),
+                directory: directory.to_path_buf(),
+            });
+        }
+    }
+    for library in loaded {
+        let wide: Vec<u16> = library
+            .path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { GetModuleHandleW(wide.as_ptr()) };
+        if handle.is_null() {
+            return Err(ImageCheckError::LibraryNotMappedFromVerifiedFile {
+                name: library.name.to_string(),
+                path: library.path.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// No other platform runs the engine (specs/0001 and specs/0004 name the
+/// supported ones), so the check refuses rather than passes.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 pub(crate) fn check_runtime_images(
     _directory: &Path,
-    _loaded: &[LoadedLibrary<'_>],
+    loaded: &[LoadedLibrary<'_>],
 ) -> Result<(), ImageCheckError> {
-    Ok(())
+    Err(ImageCheckError::ImagesUnreadable(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!(
+            "the engine cannot list loaded images on {} ({} libraries to check)",
+            std::env::consts::OS,
+            loaded.len()
+        ),
+    )))
 }
