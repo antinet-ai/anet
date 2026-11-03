@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "The decision loop of the anet engine: a task builds a model's input, the model answers, unsure cases go to a person with an explanation, and everything is recorded"
+description = "The decision loop of the anet engine: a task builds a model's input, the model answers, unsure cases go to a person and their explanation follows from the explanation model, and everything is recorded"
 
 [dependencies]
 anet-decide = { path = "../anet-decide" }
+anet-explain = { path = "../anet-explain" }
 anet-records = { path = "../anet-records" }
 anet-trust = { path = "../anet-trust" }
 chrono = { version = "0.4.39", default-features = false }

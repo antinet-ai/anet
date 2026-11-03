@@ -202,6 +202,7 @@ pub enum SecurityEventKind {
     RuntimeLoaded,
     DecisionRecorded,
     OperatorActionRecorded,
+    ExplanationRecorded,
     RecordsShredded,
     LogCreated,
     LogOpened,
@@ -223,6 +224,7 @@ impl SecurityEventKind {
             Self::RuntimeLoaded => "runtime_loaded",
             Self::DecisionRecorded => "decision_recorded",
             Self::OperatorActionRecorded => "operator_action_recorded",
+            Self::ExplanationRecorded => "explanation_recorded",
             Self::RecordsShredded => "records_shredded",
             Self::LogCreated => "log_created",
             Self::LogOpened => "log_opened",
@@ -242,9 +244,10 @@ impl SecurityEventKind {
             | Self::ModelLoaded
             | Self::RuntimeLoadRefused
             | Self::RuntimeLoaded => EventCategory::Model,
-            Self::DecisionRecorded | Self::OperatorActionRecorded | Self::RecordsShredded => {
-                EventCategory::Decision
-            }
+            Self::DecisionRecorded
+            | Self::OperatorActionRecorded
+            | Self::ExplanationRecorded
+            | Self::RecordsShredded => EventCategory::Decision,
             Self::LogCreated | Self::LogOpened | Self::LogRotated | Self::LogStorageWarning => {
                 EventCategory::Log
             }
@@ -259,6 +262,7 @@ impl SecurityEventKind {
             | Self::RuntimeLoaded
             | Self::DecisionRecorded
             | Self::OperatorActionRecorded
+            | Self::ExplanationRecorded
             | Self::RecordsShredded
             | Self::LogCreated
             | Self::LogOpened
@@ -284,6 +288,7 @@ impl SecurityEventKind {
             Self::RuntimeLoaded => "Loaded a verified inference runtime",
             Self::DecisionRecorded => "Recorded a decision",
             Self::OperatorActionRecorded => "Recorded an operator's action on a decision",
+            Self::ExplanationRecorded => "Recorded the explanation written for a decision",
             Self::RecordsShredded => "Removed the key of a day of records past retention",
             Self::LogCreated => "Created the security log",
             Self::LogOpened => "Opened the security log",

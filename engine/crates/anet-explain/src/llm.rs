@@ -2,7 +2,7 @@ use crate::budget::{EngineBudget, MemoryReservation};
 use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ReadError};
 use crate::memory;
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
-use anet_trust::{BundleKind, SecurityEvent, SecurityEventKind, VerifiedBundle};
+use anet_trust::{BundleKind, SecurityEvent, SecurityEventKind, Sha256Digest, VerifiedBundle};
 use lazy_static::lazy_static;
 use llama_cpp_2::context::kv_cache::KvCacheConversionError;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -43,6 +43,8 @@ pub(crate) enum Placement {
 #[derive(Debug)]
 pub struct Model {
     pub(crate) language_model: LlamaModel,
+    digest: Sha256Digest,
+    version: u64,
     pub(crate) placement: Placement,
     pub(crate) n_threads: i32,
     pub(crate) budget: Arc<EngineBudget>,
@@ -63,6 +65,17 @@ impl Model {
 
     pub fn budget(&self) -> &Arc<EngineBudget> {
         &self.budget
+    }
+
+    /// The digest of the bundle the model was loaded from (specs/0012,
+    /// EXP-11).
+    pub fn digest(&self) -> Sha256Digest {
+        self.digest
+    }
+
+    /// The manifest version of the bundle the model was loaded from.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 }
 
@@ -206,6 +219,8 @@ pub fn get_model(
 
     Ok(Model {
         language_model,
+        digest: bundle.digest(),
+        version: bundle.version(),
         placement,
         n_threads,
         budget: Arc::clone(budget),
@@ -703,6 +718,9 @@ mod tests {
         )
         .expect("Failed to load the test model within its exact budget");
         assert_eq!(exact_budget.reserved_bytes(), reservation);
+        // specs/0012, EXP-11: the model names the bundle it came from.
+        assert_eq!(model.digest(), test_store.digest);
+        assert_eq!(model.version(), 1);
         drop(model);
         assert_eq!(exact_budget.reserved_bytes(), 0);
     }

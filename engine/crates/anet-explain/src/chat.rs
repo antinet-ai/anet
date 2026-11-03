@@ -110,6 +110,9 @@ pub struct ChatConfig {
     pub template_variables: std::collections::HashMap<String, bool>,
     /// Sampler configuration for inference.
     pub sampler_config: SamplerConfig,
+    /// The most tokens one response may have; generation stops there
+    /// (specs/0012, EXP-9). `None` runs to the end-of-generation token.
+    pub max_response_tokens: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +130,7 @@ impl Default for ChatConfig {
             template_variables: std::collections::HashMap::new(),
             system_prompt: None,
             sampler_config: SamplerConfig::default(),
+            max_response_tokens: None,
         }
     }
 }
@@ -210,9 +214,27 @@ impl ChatBuilder {
         self
     }
 
+    /// Stop every response at this many tokens (specs/0012, EXP-9).
+    pub fn with_max_response_tokens(mut self, max_response_tokens: std::num::NonZeroU32) -> Self {
+        self.config.max_response_tokens = Some(max_response_tokens);
+        self
+    }
+
     /// Build a blocking chat handle and start the background worker.
     pub fn build(self) -> ChatHandle {
         ChatHandle::new(self.model, self.config)
+    }
+
+    /// Build a blocking chat handle, waiting for the worker to start, and
+    /// return the worker's error instead of a handle whose worker is gone
+    /// (specs/0012, EXP-9).
+    pub fn try_build(self) -> Result<ChatHandle, InitWorkerError> {
+        let (handle, started) = ChatHandle::start(self.model, self.config);
+        match started.recv() {
+            Ok(Ok(())) => Ok(handle),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(InitWorkerError::NoResponse),
+        }
     }
 
     /// Build an async chat handle and start the background worker.
@@ -231,7 +253,18 @@ pub struct ChatHandle {
 impl ChatHandle {
     /// Create a new chat handle directly. Consider using [`ChatBuilder`] for a more ergonomic API.
     pub fn new(model: Arc<llm::Model>, config: ChatConfig) -> Self {
+        let (handle, _started) = Self::start(model, config);
+        handle
+    }
+
+    /// Starts the worker and returns the handle with a channel that carries
+    /// the worker's set-up result once, so a caller can wait for it.
+    fn start(
+        model: Arc<llm::Model>,
+        config: ChatConfig,
+    ) -> (Self, std::sync::mpsc::Receiver<Result<(), InitWorkerError>>) {
         let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
 
         let should_stop = Arc::new(AtomicBool::new(false));
         let should_stop_clone = Arc::clone(&should_stop);
@@ -240,10 +273,14 @@ impl ChatHandle {
             let worker = Worker::new_chat_worker(&model, config, should_stop_clone);
             let mut worker_state = match worker {
                 Ok(worker_state) => worker_state,
-                Err(errmsg) => {
-                    return error!("Could not set up the worker initial state: {errmsg}")
+                Err(error) => {
+                    error!("Could not set up the worker initial state: {error}");
+                    // Nobody waiting for the result is fine: `build` does not.
+                    let _ = started_tx.send(Err(error));
+                    return;
                 }
             };
+            let _ = started_tx.send(Ok(()));
 
             while let Ok(msg) = msg_rx.recv() {
                 if let Err(e) = process_worker_msg(&mut worker_state, msg) {
@@ -252,9 +289,12 @@ impl ChatHandle {
             }
         });
 
-        Self {
-            guard: WorkerGuard::new(msg_tx, join_handle, Some(should_stop)),
-        }
+        (
+            Self {
+                guard: WorkerGuard::new(msg_tx, join_handle, Some(should_stop)),
+            },
+            started_rx,
+        )
     }
 
     /// Send a message and get a tokio channel
@@ -1120,6 +1160,7 @@ impl ChatContext {
 struct ChatWorker {
     should_stop: Arc<AtomicBool>,
     sampler_config: SamplerConfig,
+    max_response_tokens: Option<std::num::NonZeroU32>,
     messages: Vec<Message>,
     template_variables: std::collections::HashMap<String, bool>,
     chat_template: ChatTemplate,
@@ -1143,6 +1184,7 @@ impl Worker<'_, ChatWorker> {
             ChatWorker {
                 should_stop,
                 sampler_config: config.sampler_config,
+                max_response_tokens: config.max_response_tokens,
                 messages: match config.system_prompt {
                     Some(msg) => vec![Message::Message {
                         role: Role::System,
@@ -1349,7 +1391,20 @@ impl Worker<'_, ChatWorker> {
         // init statefull decoder for split up tokens like emojis
         let mut decoder = encoding_rs::UTF_8.new_decoder();
 
+        let response_cap = self
+            .extra
+            .max_response_tokens
+            .map(std::num::NonZeroU32::get);
+        let mut tokens_generated: u32 = 0;
+
         while !self.should_stop() {
+            // The cap is checked before the context-full check, so a prompt
+            // that leaves exactly the cap in the context never shifts it
+            // (specs/0012, EXP-9).
+            if response_cap.is_some_and(|cap| tokens_generated >= cap) {
+                debug!(cap = ?response_cap, "Response cap reached");
+                break;
+            }
             // Check if the context is full
             if self.n_past as u32 == self.ctx.n_ctx() {
                 self.context_shift()?;
@@ -1362,6 +1417,7 @@ impl Worker<'_, ChatWorker> {
             // using sampler.accept() will cause the sampler to crash when using grammar sampling.
             // https://github.com/utilityai/llama-cpp-rs/issues/604
             let new_token = self.sample_and_decode_next_token(&mut sampler)?;
+            tokens_generated += 1;
 
             tokens_written_until_now.append(TokenizerChunk::new_text(vec![new_token]));
 
@@ -1812,6 +1868,73 @@ mod tests {
         assert!(response.contains("5"));
         assert!(!response.contains("8"));
         Ok(())
+    }
+
+    /// specs/0012, EXP-9: a response stops at the cap, counted in tokens
+    /// on the stream.
+    #[test]
+    fn response_cap_stops_generation() {
+        let model = test_utils::load_test_model();
+        let chat = ChatBuilder::new(model)
+            .with_context_size(1024)
+            .with_template_variable("enable_thinking".to_string(), false)
+            .with_max_response_tokens(std::num::NonZeroU32::new(5).unwrap())
+            .try_build()
+            .unwrap();
+        let message = "Count from one to one hundred, every number.".to_string();
+        let prompt_tokens = chat.tokenize(message.clone()).unwrap().len() as u32;
+        let mut stream = chat.ask(message);
+        let mut tokens = 0;
+        while stream.next_token().is_some() {
+            tokens += 1;
+        }
+        assert!((1..=5).contains(&tokens), "{tokens} tokens");
+        // The context holds the rendered prompt and every decoded token:
+        // the tokens sent plus, if the model ended early, its end token.
+        let stats = chat.get_stats().unwrap();
+        let decoded = stats.context_used - prompt_tokens;
+        assert!(
+            decoded >= tokens && decoded <= 5,
+            "{stats:?} after a prompt of {prompt_tokens} and {tokens} tokens"
+        );
+    }
+
+    /// specs/0012, EXP-9: a worker that cannot start is an error, not a
+    /// handle whose first request fails.
+    #[test]
+    fn try_build_reports_a_worker_that_cannot_start() {
+        let model = test_utils::load_test_model();
+        let trained = model.max_ctx();
+        let result = ChatBuilder::new(model)
+            .with_context_size(trained + 1)
+            .try_build();
+        assert!(
+            matches!(
+                &result,
+                Err(InitWorkerError::ContextExceedsModel { requested, .. }) if *requested == trained + 1
+            ),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    /// specs/0012, EXP-10: `tokenize` counts the tokens the next `ask` of
+    /// that message reads: with a cap of one token, the context then holds
+    /// that count plus the one generated token.
+    #[test]
+    fn tokenize_counts_what_ask_reads() {
+        let model = test_utils::load_test_model();
+        let chat = ChatBuilder::new(model)
+            .with_context_size(1024)
+            .with_system_prompt(Some("You answer in one word."))
+            .with_template_variable("enable_thinking".to_string(), false)
+            .with_max_response_tokens(std::num::NonZeroU32::MIN)
+            .try_build()
+            .unwrap();
+        let message = "Which planet is the largest in the solar system?".to_string();
+        let rendered = chat.tokenize(message.clone()).unwrap().len() as u32;
+        chat.ask(message).completed().unwrap();
+        assert_eq!(chat.get_stats().unwrap().context_used, rendered + 1);
     }
 
     #[test]

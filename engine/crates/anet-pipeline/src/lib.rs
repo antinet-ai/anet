@@ -1,17 +1,25 @@
-//! The decision loop (specs/0011): an application's task turns a case into
-//! a model's input and reads the verdict from the model's outputs, the
-//! pipeline runs the model, routes an unsure case to a person with an
-//! explanation, and records every decision and every operator action. The
-//! pipeline advises; it has no call that acts on equipment.
+//! The decision loop (specs/0011 and 0012): an application's task turns a
+//! case into a model's input and reads the verdict from the model's
+//! outputs, the pipeline runs the model and records the decision, an unsure
+//! case goes to a person at once and its explanation follows from the
+//! explainer on a worker of its own, and every decision, explanation and
+//! operator action is recorded. The pipeline advises; it has no call that
+//! acts on equipment.
+
+pub mod explainer;
+
+pub use explainer::{EXPLANATION_GRAMMAR, ExplainerConfig, ExplainerSetupError, ModelExplainer};
 
 use anet_decide::{DecisionModel, ElementKind, NamedTensor, TensorValue};
 use anet_records::{
-    ActionInput, Answer, DecisionId, DecisionInput, DecisionRecords, InputReference,
-    OperatorAction, RecordsError,
+    ActionInput, Answer, DecisionId, DecisionInput, DecisionRecords, ExplanationOutcome,
+    ExplanationRecord, InputReference, OperatorAction, RecordsError,
 };
 use anet_trust::Sha256Digest;
 use chrono::{DateTime, Utc};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 /// What a task built for the model: a reference the application can find
 /// the case by again, and the tensors in the model's input order.
@@ -54,22 +62,74 @@ pub trait Task: Send + Sync {
     fn summarise(&self, case: &Self::Case) -> String;
 }
 
-/// Writes the explanation a person sees for an unsure case. The
-/// explanation runtime implements this in a later spec; tests use a stand-in.
-pub trait Explainer: Send + Sync {
-    fn explain(&self, summary: &str, verdict: &Verdict) -> Result<String, ExplainError>;
+/// What the explainer is given for one unsure case: the task's summary of
+/// it, the verdict and the threshold the site set (specs/0012).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplanationRequest {
+    pub summary: String,
+    pub verdict: Verdict,
+    pub threshold: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// The bundle digest and version of what writes the explanations, which
+/// every explanation record names (EXP-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplainerIdentity {
+    pub digest: Sha256Digest,
+    pub version: u64,
+}
+
+/// Writes the explanation a person sees for an unsure case. The model
+/// explainer runs it on the explanation runtime; tests use a stand-in.
+pub trait Explainer: Send + Sync {
+    fn identity(&self) -> ExplainerIdentity;
+    fn explain(&self, request: &ExplanationRequest) -> Result<String, ExplainError>;
+}
+
+/// The explanation of a decision sent to a person, written after `decide`
+/// returned (EXP-1). `wait` blocks until it is recorded.
+pub struct PendingExplanation {
+    decision: DecisionId,
+    outcome: mpsc::Receiver<Result<String, PipelineError>>,
+}
+
+impl PendingExplanation {
+    pub fn decision(&self) -> DecisionId {
+        self.decision
+    }
+
+    /// The explanation once its record is written, or the error that was
+    /// recorded in its place (EXP-3).
+    pub fn wait(self) -> Result<String, PipelineError> {
+        match self.outcome.recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::RecvError) => Err(PipelineError::ExplanationLost {
+                decision: self.decision,
+            }),
+        }
+    }
+}
+
+impl std::fmt::Debug for PendingExplanation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingExplanation")
+            .field("decision", &self.decision)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
 pub enum Route {
     /// The confidence reached the threshold: the product may show the
     /// answer as the system's advice.
     Advice,
-    /// Below the threshold: a person looks first, with this explanation.
-    ToPerson { explanation: String },
+    /// Below the threshold: a person looks first, and the explanation
+    /// follows through the handle.
+    ToPerson(PendingExplanation),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct Decision {
     pub id: DecisionId,
     pub verdict: Verdict,
@@ -82,6 +142,8 @@ pub enum PipelineError {
     RoleMismatch { task: String, model: String },
     #[error("The threshold {0} is not between 0 and 1")]
     ThresholdOutOfRange(f64),
+    #[error("The explanation worker could not be started: {0}")]
+    ExplanationWorker(#[source] std::io::Error),
     #[error(transparent)]
     Task(#[from] TaskError),
     #[error("The model could not run: {0}")]
@@ -98,17 +160,32 @@ pub enum PipelineError {
         #[source]
         source: ExplainError,
     },
+    #[error(
+        "Decision {decision} was recorded as sent to a person, but the explanation worker is gone and nothing was written for it"
+    )]
+    ExplanationLost { decision: DecisionId },
+}
+
+/// One explanation the worker writes and records: the decision it is for,
+/// the decision's time, and where the outcome goes.
+struct ExplanationJob {
+    decision: DecisionId,
+    time: DateTime<Utc>,
+    request: ExplanationRequest,
+    reply: mpsc::Sender<Result<String, PipelineError>>,
 }
 
 pub struct Pipeline<T: Task> {
     task: T,
     model: Arc<DecisionModel>,
-    explainer: Arc<dyn Explainer>,
     records: Arc<DecisionRecords>,
     threshold: f64,
     /// One decision at a time, so the records hold them in the order they
-    /// ran (PIP-6).
+    /// ran and explanations are queued in that order (PIP-6, EXP-2).
     run: Mutex<()>,
+    /// `None` only while dropping, so the worker sees the queue close.
+    explanation_queue: Option<mpsc::Sender<ExplanationJob>>,
+    explanation_worker: Option<JoinHandle<()>>,
 }
 
 impl<T: Task> std::fmt::Debug for Pipeline<T> {
@@ -139,13 +216,20 @@ impl<T: Task> Pipeline<T> {
         if !(0.0..=1.0).contains(&threshold) {
             return Err(PipelineError::ThresholdOutOfRange(threshold));
         }
+        let (explanation_queue, jobs) = mpsc::channel();
+        let worker_records = Arc::clone(&records);
+        let explanation_worker = std::thread::Builder::new()
+            .name(format!("anet-pipeline explanations for {}", task.name()))
+            .spawn(move || write_explanations(jobs, explainer, worker_records))
+            .map_err(PipelineError::ExplanationWorker)?;
         Ok(Self {
             task,
             model,
-            explainer,
             records,
             threshold,
             run: Mutex::new(()),
+            explanation_queue: Some(explanation_queue),
+            explanation_worker: Some(explanation_worker),
         })
     }
 
@@ -157,8 +241,9 @@ impl<T: Task> Pipeline<T> {
         &self.task
     }
 
-    /// Decides one case at `now` and records it before returning (PIP-2 to
-    /// PIP-4).
+    /// Decides one case at `now`, records the decision before returning,
+    /// and queues the explanation of an unsure case for the worker (PIP-2,
+    /// EXP-1).
     pub fn decide(&self, case: &T::Case, now: DateTime<Utc>) -> Result<Decision, PipelineError> {
         // Only this pipeline's own decisions are serialised; the guard
         // holds no data, so a panic in another decision leaves it usable.
@@ -170,15 +255,6 @@ impl<T: Task> Pipeline<T> {
             return Err(PipelineError::ConfidenceOutOfRange(verdict.confidence));
         }
         let to_person = verdict.confidence < self.threshold;
-        let explanation = if to_person {
-            Some(self.explainer.explain(&self.task.summarise(case), &verdict))
-        } else {
-            None
-        };
-        let explanation_digest = explanation
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .map(|text| Sha256Digest::of_bytes(text.as_bytes()));
         let id = self.records.record_decision(DecisionInput {
             time: now,
             input: InputReference {
@@ -193,19 +269,42 @@ impl<T: Task> Pipeline<T> {
             confidence: verdict.confidence,
             threshold: self.threshold,
             sent_to_person: to_person,
-            explanation_digest,
         })?;
-        let route = match explanation {
-            None => Route::Advice,
-            Some(Ok(explanation)) => Route::ToPerson { explanation },
-            Some(Err(source)) => {
-                return Err(PipelineError::Explanation {
-                    decision: id,
-                    source,
-                });
-            }
+        let route = if to_person {
+            let request = ExplanationRequest {
+                summary: self.task.summarise(case),
+                verdict: verdict.clone(),
+                threshold: self.threshold,
+            };
+            Route::ToPerson(self.queue_explanation(id, now, request))
+        } else {
+            Route::Advice
         };
         Ok(Decision { id, verdict, route })
+    }
+
+    /// Hands the job to the worker while the run lock is held, so the
+    /// queue order is the record order (EXP-2). A worker that is gone
+    /// leaves the handle to report the loss.
+    fn queue_explanation(
+        &self,
+        decision: DecisionId,
+        time: DateTime<Utc>,
+        request: ExplanationRequest,
+    ) -> PendingExplanation {
+        let (reply, outcome) = mpsc::channel();
+        let job = ExplanationJob {
+            decision,
+            time,
+            request,
+            reply,
+        };
+        if let Some(queue) = &self.explanation_queue {
+            // A failed send means the worker thread has ended; the job's
+            // reply sender is dropped with the job, so `wait` sees it.
+            let _ = queue.send(job);
+        }
+        PendingExplanation { decision, outcome }
     }
 
     /// Records what a person did with a decision (PIP-5). The operator's
@@ -226,6 +325,56 @@ impl<T: Task> Pipeline<T> {
             comment,
         })?;
         Ok(())
+    }
+}
+
+impl<T: Task> Drop for Pipeline<T> {
+    /// Closes the queue and waits for the worker, so every explanation
+    /// already queued is written and recorded before the pipeline is gone
+    /// (EXP-2).
+    fn drop(&mut self) {
+        drop(self.explanation_queue.take());
+        if let Some(worker) = self.explanation_worker.take() {
+            // A panic in the worker has already ended it; there is nothing
+            // left to wait for.
+            let _ = worker.join();
+        }
+    }
+}
+
+/// The explanation worker: one job at a time in queue order, each written,
+/// recorded and then answered (EXP-2, EXP-3).
+fn write_explanations(
+    jobs: mpsc::Receiver<ExplanationJob>,
+    explainer: Arc<dyn Explainer>,
+    records: Arc<DecisionRecords>,
+) {
+    let identity = explainer.identity();
+    for job in jobs {
+        let written = explainer.explain(&job.request);
+        let record = ExplanationRecord {
+            decision: job.decision,
+            time: job.time,
+            explainer_digest: identity.digest,
+            explainer_version: identity.version,
+            outcome: match &written {
+                Ok(text) => ExplanationOutcome::Written {
+                    text_digest: Sha256Digest::of_bytes(text.as_bytes()),
+                },
+                Err(error) => ExplanationOutcome::Failed {
+                    error: error.0.clone(),
+                },
+            },
+        };
+        let outcome = match records.record_explanation(record) {
+            Err(error) => Err(PipelineError::Records(error)),
+            Ok(()) => written.map_err(|source| PipelineError::Explanation {
+                decision: job.decision,
+                source,
+            }),
+        };
+        // The product may have dropped the handle; the record is what matters.
+        let _ = job.reply.send(outcome);
     }
 }
 

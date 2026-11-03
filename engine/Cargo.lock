@@ -132,6 +132,7 @@ name = "anet-pipeline"
 version = "0.1.0"
 dependencies = [
  "anet-decide",
+ "anet-explain",
  "anet-host",
  "anet-records",
  "anet-trust",
