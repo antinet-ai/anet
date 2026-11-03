@@ -1,0 +1,17 @@
+[package]
+name = "anet-audit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Auditor's tool for the anet security log: create, export and verify"
+
+[dependencies]
+anet-trust = { path = "../anet-trust" }
+thiserror = "2.0.3"
+
+[dev-dependencies]
+tempfile = "3.23.0"
+
+[lints]
+workspace = true

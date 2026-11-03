@@ -14,7 +14,10 @@ pub fn send_llamacpp_logs_to_tracing() {
 pub mod test_utils {
     use crate::llm::{get_model, ComputeDevice, Model};
     use anet_trust::sign::{sign_bundle_directory, BundleSpec};
-    use anet_trust::{BundleKind, ModelRole, ModelStore, SignerKeyPair, TrustAnchor, TrustAnchors};
+    use anet_trust::{
+        BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, SignerKeyPair,
+        TrustAnchor, TrustAnchors,
+    };
     use std::sync::{Arc, LazyLock, Once};
 
     static INIT: Once = Once::new();
@@ -41,6 +44,7 @@ pub mod test_utils {
     pub struct TestStore {
         pub workspace: tempfile::TempDir,
         pub store_root: std::path::PathBuf,
+        pub log_directory: std::path::PathBuf,
         pub store: ModelStore,
         pub digest: anet_trust::Sha256Digest,
     }
@@ -61,22 +65,30 @@ pub mod test_utils {
             .expect("Failed to create a test workspace next to the test model");
         let source = workspace.path().join("source");
         let store_root = workspace.path().join("store");
+        let log_directory = workspace.path().join("security-log");
         std::fs::create_dir(&source).expect("Failed to create the test bundle directory");
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&store_root)
-                .expect("Failed to create the test store");
+            for directory in [&store_root, &log_directory] {
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(directory)
+                    .expect("Failed to create a private test directory");
+            }
         }
         #[cfg(windows)]
         {
             let account = anet_trust::windows_security::current_account_sid()
                 .expect("Failed to read the account running the tests");
-            anet_trust::windows_security::create_store_root(&store_root, &account)
-                .expect("Failed to create the test store");
+            for directory in [&store_root, &log_directory] {
+                anet_trust::windows_security::create_store_root(directory, &account)
+                    .expect("Failed to create a private test directory");
+            }
         }
+        let (security_log, _initial_key) =
+            SecurityLog::create(SecurityLogConfig::new(&log_directory))
+                .expect("Failed to create the test security log");
         std::fs::hard_link(&path, source.join("model.gguf"))
             .expect("Failed to link the test model into the test bundle");
 
@@ -98,13 +110,15 @@ pub mod test_utils {
         )
         .expect("Failed to build the test trust anchor");
         let anchors = TrustAnchors::new(vec![anchor]).expect("Failed to build the test anchors");
-        let store = ModelStore::new(&store_root, anchors).expect("Failed to open the test store");
+        let store = ModelStore::new(&store_root, anchors, security_log)
+            .expect("Failed to open the test store");
         let digest = store
             .import(&source)
             .expect("Failed to import the test bundle");
         TestStore {
             workspace,
             store_root,
+            log_directory,
             store,
             digest,
         }

@@ -1,7 +1,7 @@
 use crate::errors::{InitWorkerError, LoadModelError, ReadError, UnsupportedCpuError};
 use crate::memory;
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
-use anet_trust::{BundleKind, ModelRole, VerifiedBundle, SECURITY_LOG_TARGET};
+use anet_trust::{BundleKind, ModelRole, SecurityEvent, SecurityEventKind, VerifiedBundle};
 use lazy_static::lazy_static;
 use llama_cpp_2::context::kv_cache::KvCacheConversionError;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -142,18 +142,20 @@ pub fn get_model(
     n_threads: NonZeroU32,
 ) -> Result<Model, LoadModelError> {
     if bundle.role() != ModelRole::Explanation || bundle.kind() != BundleKind::Base {
-        let e = LoadModelError::NotAnExplanationModel {
+        let refusal = LoadModelError::NotAnExplanationModel {
             role: bundle.role(),
             kind: bundle.kind(),
         };
-        error!(
-            target: SECURITY_LOG_TARGET,
-            event = "model_load_refused",
-            bundle = %bundle.digest(),
-            error = %e,
-            "Refused to load a bundle as the explanation model"
-        );
-        return Err(e);
+        let event = SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
+            .field("bundle", bundle.digest())
+            .display_field("error", &refusal);
+        return Err(match bundle.security_log().record(event) {
+            Ok(_) => refusal,
+            Err(log) => LoadModelError::SecurityLogAfterRefusal {
+                refusal: Box::new(refusal),
+                log,
+            },
+        });
     }
     ensure_supported_cpu()?;
     let real_model_path = bundle.entry_path();
@@ -215,16 +217,16 @@ pub fn get_model(
         LoadModelError::InvalidModel(error_msg)
     })?;
 
-    info!(
-        target: SECURITY_LOG_TARGET,
-        event = "model_loaded",
-        bundle = %bundle.digest(),
-        role = ?bundle.role(),
-        kind = ?bundle.kind(),
-        version = bundle.version(),
-        signer = bundle.signer(),
-        "Model loaded successfully"
-    );
+    // The load is recorded before the model is handed out, and a record
+    // that cannot be written drops the model (specs/0003, LOG-6).
+    let event = SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
+        .field("bundle", bundle.digest())
+        .display_field("role", format_args!("{:?}", bundle.role()))
+        .display_field("kind", format_args!("{:?}", bundle.kind()))
+        .field("version", bundle.version())
+        .field("signer", bundle.signer())
+        .display_field("device", format_args!("{placement:?}"));
+    bundle.security_log().record(event)?;
 
     Ok(Model {
         language_model,
@@ -234,6 +236,8 @@ pub fn get_model(
         _verified_bundle: Box::new(bundle),
     })
 }
+
+const SECURITY_EVENT_SOURCE: &str = env!("CARGO_PKG_NAME");
 
 /// A C runtime stream over a duplicate of the pinned handle the entry file
 /// was verified through. It is needed only while the model loads: the
@@ -597,6 +601,31 @@ mod tests {
                 "use_mmap {use_mmap}"
             );
         }
+    }
+
+    /// specs/0003, LOG-6: a model whose load cannot be recorded is not
+    /// handed out, and a refusal that cannot be recorded reports both.
+    #[test]
+    fn model_is_not_handed_out_when_the_load_cannot_be_recorded() {
+        let test_store = crate::test_utils::signed_test_store();
+        let bundle = test_store
+            .store
+            .verified_bundle(test_store.digest)
+            .expect("Failed to verify the test bundle");
+        // A directory where the key state's temporary file goes stops the
+        // log from evolving its key, so the next record fails.
+        std::fs::create_dir(test_store.log_directory.join("key.state.tmp"))
+            .expect("Failed to block the security log");
+
+        let result = get_model(
+            bundle,
+            ComputeDevice::Cpu,
+            crate::test_utils::test_thread_count(),
+        );
+        assert!(
+            matches!(result, Err(LoadModelError::SecurityLog(_))),
+            "{result:?}"
+        );
     }
 
     /// specs/0002, WIN-9 and WIN-10: on Windows `get_model` reads the model

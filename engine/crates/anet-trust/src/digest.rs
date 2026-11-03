@@ -94,6 +94,29 @@ impl FromStr for Sha256Digest {
     }
 }
 
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+/// Fills `output` from exactly its length in lowercase hex, the only
+/// spelling `encode_hex` writes, and returns `None` for anything else.
+pub(crate) fn decode_hex(text: &str, output: &mut [u8]) -> Option<()> {
+    if text.len() != output.len() * 2 {
+        return None;
+    }
+    let (hex_pairs, _) = text.as_bytes().as_chunks::<2>();
+    for (byte, [high_character, low_character]) in output.iter_mut().zip(hex_pairs) {
+        let high = lowercase_hex_value(*high_character)?;
+        let low = lowercase_hex_value(*low_character)?;
+        *byte = (high << 4) | low;
+    }
+    Some(())
+}
+
 fn lowercase_hex_value(character: u8) -> Option<u8> {
     match character {
         b'0'..=b'9' => Some(character - b'0'),

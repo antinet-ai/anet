@@ -61,6 +61,16 @@ pub enum LoadModelError {
     VerifiedFileDuplication(#[source] std::io::Error),
     #[error("Could not hand the verified model file to llama.cpp: {0}")]
     VerifiedFileHandoff(&'static str),
+    #[error(
+        "The security log could not record the model load, so the model was not handed out: {0}"
+    )]
+    SecurityLog(#[from] anet_trust::errors::SecurityLogError),
+    #[error("{refusal}; and the security log could not record it: {log}")]
+    SecurityLogAfterRefusal {
+        refusal: Box<LoadModelError>,
+        #[source]
+        log: anet_trust::errors::SecurityLogError,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -1,7 +1,9 @@
 use crate::digest::Sha256Digest;
 use crate::errors::ManifestError;
 use crate::manifest::{BundleKind, Manifest, ModelRole};
+use crate::security_log::SecurityLog;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A bundle in the model store whose signatures, signer permissions and file
 /// digests were all checked. Only the store can create one, so any code that
@@ -21,6 +23,7 @@ pub struct VerifiedBundle {
     signer: String,
     files: Vec<VerifiedFile>,
     entry_index: usize,
+    security_log: Arc<SecurityLog>,
 }
 
 #[derive(Debug)]
@@ -82,6 +85,7 @@ impl VerifiedBundle {
         manifest: Manifest,
         signer: String,
         files: Vec<VerifiedFile>,
+        security_log: Arc<SecurityLog>,
     ) -> Result<Self, ManifestError> {
         let entry_index = files
             .iter()
@@ -93,11 +97,18 @@ impl VerifiedBundle {
             signer,
             files,
             entry_index,
+            security_log,
         })
     }
 
     pub fn digest(&self) -> Sha256Digest {
         self.digest
+    }
+
+    /// The log of the store this bundle came from, so whatever loads the
+    /// bundle records the load in the same chain as its verification.
+    pub fn security_log(&self) -> &Arc<SecurityLog> {
+        &self.security_log
     }
 
     pub fn role(&self) -> ModelRole {

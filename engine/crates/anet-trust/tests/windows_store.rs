@@ -6,12 +6,12 @@
 // account covers the other accounts WIN-6 lists.
 #![cfg(windows)]
 
-use anet_trust::errors::StoreError;
+use anet_trust::errors::{SecurityLogError, StoreError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::windows_security::{create_store_root, current_account_sid, dacl_sddl};
 use anet_trust::{
-    BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, Sha256Digest, SignerKeyPair,
-    TrustAnchor, TrustAnchors,
+    BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, SecurityEvent, SecurityEventKind,
+    SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair, TrustAnchor, TrustAnchors,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -20,6 +20,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use tempfile::TempDir;
 
 const SYSTEM_SID: &str = "S-1-5-18";
@@ -31,6 +32,7 @@ struct Site {
     workspace: TempDir,
     sources: PathBuf,
     store_root: PathBuf,
+    security_log: Arc<SecurityLog>,
     vendor: SignerKeyPair,
     account: String,
 }
@@ -49,13 +51,18 @@ impl Site {
     fn in_workspace(workspace: TempDir) -> Self {
         let sources = workspace.path().join("sources");
         let store_root = workspace.path().join("store");
+        let log_directory = workspace.path().join("security-log");
         fs::create_dir(&sources).unwrap();
         let account = current_account_sid().unwrap();
         create_store_root(&store_root, &account).unwrap();
+        create_store_root(&log_directory, &account).unwrap();
+        let (security_log, _initial_key) =
+            SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
         Self {
             workspace,
             sources,
             store_root,
+            security_log,
             vendor: SignerKeyPair::generate().unwrap(),
             account,
         }
@@ -74,7 +81,11 @@ impl Site {
     }
 
     fn open_store(&self) -> Result<ModelStore, StoreError> {
-        ModelStore::new(&self.store_root, self.anchors())
+        self.open_store_at(&self.store_root)
+    }
+
+    fn open_store_at(&self, root: &Path) -> Result<ModelStore, StoreError> {
+        ModelStore::new(root, self.anchors(), Arc::clone(&self.security_log))
     }
 
     /// A signed base bundle whose model holds `name` as its bytes.
@@ -274,7 +285,7 @@ fn store_reached_through_a_junction_works_at_its_real_path() {
     let site = Site::new();
     let link = site.workspace.path().join("store-link");
     create_junction(&link, &site.store_root);
-    let store = ModelStore::new(&link, site.anchors()).unwrap();
+    let store = site.open_store_at(&link).unwrap();
     let digest = site.import(&store, "base", 1);
     assert!(site.stored_model(digest).is_file());
 }
@@ -638,4 +649,47 @@ fn verified_bundle_pins_its_file_and_every_directory_above_it() {
     let renamed = site.bundle_directory(digest).with_extension("renamed");
     fs::rename(site.bundle_directory(digest), &renamed).unwrap();
     fs::rename(&renamed, site.bundle_directory(digest)).unwrap();
+}
+
+// specs/0003, LOG-7: the security log directory passes the same checks as
+// the store root, and every file the log creates carries the store's
+// protected DACL.
+
+#[test]
+fn security_log_directory_granting_another_account_access_is_refused() {
+    let site = Site::new();
+    let log_directory = site.workspace.path().join("second-security-log");
+    create_store_root(&log_directory, &site.account).unwrap();
+    set_dacl(
+        &log_directory,
+        &site.store_directory_dacl(true, "(A;OICI;FR;;;BU)"),
+    );
+    let result = SecurityLog::create(SecurityLogConfig::new(&log_directory));
+    assert!(
+        matches!(
+            &result,
+            Err(SecurityLogError::Directory { source, .. })
+                if matches!(**source, StoreError::UntrustedAccessEntry { ref sid, .. } if sid == USERS_SID)
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn security_log_creates_every_file_with_the_protected_dacl() {
+    let site = Site::new();
+    let log_directory = site.workspace.path().join("second-security-log");
+    create_store_root(&log_directory, &site.account).unwrap();
+    let config = SecurityLogConfig::new(&log_directory).with_rotate_after_bytes(1);
+    let (log, _key) = SecurityLog::create(config).unwrap();
+    log.record(SecurityEvent::new(SecurityEventKind::ModelLoaded, "test"))
+        .unwrap();
+
+    let file_entries = site.expected_entries("");
+    let mut files = 0;
+    for entry in fs::read_dir(&log_directory).unwrap() {
+        assert_protected_dacl(&entry.unwrap().path(), &file_entries);
+        files += 1;
+    }
+    assert_eq!(files, 4, "two record files, the key state and the lock");
 }

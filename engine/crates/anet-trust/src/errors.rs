@@ -272,4 +272,101 @@ pub enum StoreError {
         "Model store holds bundles but its state file {0} is missing, so the rollback check cannot run"
     )]
     StateFileMissing(PathBuf),
+    #[error("The security log could not record the event: {0}")]
+    SecurityLog(#[from] SecurityLogError),
+    #[error("{operation}; and the security log could not record it: {log}")]
+    SecurityLogAfterFailure {
+        operation: Box<StoreError>,
+        #[source]
+        log: SecurityLogError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SecurityLogError {
+    #[error("Could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(
+        "Security log directory {path} failed the access checks the model store applies to its root: {source}"
+    )]
+    Directory {
+        path: PathBuf,
+        #[source]
+        source: Box<StoreError>,
+    },
+    #[error("Security log directory {0} does not exist or is not a directory")]
+    DirectoryMissing(PathBuf),
+    #[error("Security log at {0} already exists; a log is created once and opened afterwards")]
+    AlreadyExists(PathBuf),
+    #[error("Security log at {0} has not been created yet")]
+    NotCreated(PathBuf),
+    #[error("Security log at {0} is held open by another process or handle")]
+    InUse(PathBuf),
+    #[error("Could not generate the security log's initial key")]
+    KeyGeneration,
+    #[error("Security log key state is not valid JSON in the expected shape: {0}")]
+    MalformedKeyState(#[source] serde_json::Error),
+    #[error("Security log key state format version {0} is not supported")]
+    UnsupportedKeyStateVersion(u32),
+    #[error("{what} must be {expected_bytes} bytes as lowercase hex")]
+    InvalidHex {
+        what: &'static str,
+        expected_bytes: usize,
+    },
+    #[error("Security log record file {0} does not end with a complete record")]
+    IncompleteLastRecord(PathBuf),
+    #[error("Security log record at {location} line {line} is not valid: {reason}")]
+    MalformedRecord {
+        location: String,
+        line: usize,
+        reason: String,
+    },
+    #[error("Security log record at {location} line {line} is longer than {limit} bytes")]
+    RecordTooLong {
+        location: String,
+        line: usize,
+        limit: usize,
+    },
+    #[error("Security log record file {path} is not named after its first record, {seq}")]
+    FileNameMismatch { path: PathBuf, seq: u64 },
+    #[error("Security log record {found} follows record {previous} instead of record {expected}")]
+    SequenceGap {
+        previous: u64,
+        expected: u64,
+        found: u64,
+    },
+    #[error("Security log record {seq} fails verification: {reason}")]
+    RecordRejected { seq: u64, reason: &'static str },
+    #[error(
+        "Security log key state is for record {key_for}, but the last record written is {last_record}"
+    )]
+    KeyStateMismatch { key_for: u64, last_record: u64 },
+    #[error(
+        "Security log records end at record {found_seq} with hash {found_hash}, not at the expected record {expected_seq} with hash {expected_hash}"
+    )]
+    HeadMismatch {
+        expected_seq: u64,
+        expected_hash: Sha256Digest,
+        found_seq: u64,
+        found_hash: Sha256Digest,
+    },
+    #[error("No security log records were given")]
+    NoRecords,
+    #[error("Security log record range {from} to {to} is empty or starts before record 1")]
+    InvalidRange { from: u64, to: u64 },
+    #[error(
+        "Security log records {from} to {to} were requested, but only {found} of them are stored"
+    )]
+    RangeIncomplete { from: u64, to: u64, found: u64 },
+    #[error("Could not serialise a security log record: {0}")]
+    Serialize(#[source] serde_json::Error),
+    #[error(
+        "The security log stopped accepting events in this process after a failure, so the engine must be restarted: {reason}"
+    )]
+    Broken { reason: String },
 }

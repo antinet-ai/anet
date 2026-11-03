@@ -4,6 +4,7 @@ pub mod envelope;
 pub mod errors;
 pub mod keys;
 pub mod manifest;
+pub mod security_log;
 pub mod sign;
 pub mod store;
 #[cfg(any(windows, test))]
@@ -15,11 +16,14 @@ pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;
 pub use keys::{SignerKeyPair, SignerPublicKeys, TrustAnchor, TrustAnchors};
 pub use manifest::{BundleKind, Manifest, ModelRole};
+pub use security_log::{
+    InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
+};
 pub use store::ModelStore;
 
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";
 
-/// Tracing target for security events (imports, verifications, refusals and
-/// model loads), so a subscriber can route them to the security log apart
-/// from ordinary diagnostics.
+/// Tracing target on which every security event is repeated once its
+/// record is durable in the security log (specs/0003, LOG-13), so ordinary
+/// diagnostics can show them apart from everything else.
 pub const SECURITY_LOG_TARGET: &str = "anet::security";
