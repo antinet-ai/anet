@@ -1,0 +1,405 @@
+//! The sensor-pattern task on the pipeline (SEN-7): the window goes to the
+//! exported scorer as one tensor, and the three errors come back and are
+//! judged against the noise floor.
+
+use crate::errors::ModesError;
+use crate::floor::NoiseFloor;
+use crate::urgency::UrgencyBands;
+use crate::window::{SensorWindow, WINDOW_LENGTH};
+use anet_decide::{ElementKind, NamedTensor, TensorValue};
+use anet_pipeline::{Task, TaskError, TaskInput, Verdict};
+use anet_records::Answer;
+
+/// The model role the task needs and the task's own name.
+pub const TASK_NAME: &str = "sensor-pattern";
+pub const INPUT_NAME: &str = "window";
+pub const FORECAST_ERROR_OUTPUT: &str = "forecast_error";
+pub const TIME_ERROR_OUTPUT: &str = "time_error";
+pub const FREQUENCY_ERROR_OUTPUT: &str = "frequency_error";
+
+/// Which of the scorer's three errors the site judges by. The exported
+/// graph always returns all three; a disabled mode's error is ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScoringModes {
+    forecast: bool,
+    time: bool,
+    frequency: bool,
+}
+
+impl ScoringModes {
+    pub fn new(forecast: bool, time: bool, frequency: bool) -> Result<Self, ModesError> {
+        if !(forecast || time || frequency) {
+            return Err(ModesError::NoneEnabled);
+        }
+        Ok(Self {
+            forecast,
+            time,
+            frequency,
+        })
+    }
+
+    pub fn forecast(&self) -> bool {
+        self.forecast
+    }
+
+    pub fn time(&self) -> bool {
+        self.time
+    }
+
+    pub fn frequency(&self) -> bool {
+        self.frequency
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PatternTaskConfig {
+    pub floor: NoiseFloor,
+    pub bands: UrgencyBands,
+    pub modes: ScoringModes,
+}
+
+/// The ratios of the enabled modes and their maximum, which the verdict is
+/// made from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Score {
+    pub forecast_ratio: Option<f64>,
+    pub time_ratio: Option<f64>,
+    pub frequency_ratio: Option<f64>,
+    pub combined_ratio: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternTask {
+    config: PatternTaskConfig,
+}
+
+impl PatternTask {
+    pub fn new(config: PatternTaskConfig) -> Self {
+        Self { config }
+    }
+
+    pub fn config(&self) -> &PatternTaskConfig {
+        &self.config
+    }
+
+    /// Reads the three errors from the scorer's outputs and divides each
+    /// enabled one by its floor.
+    pub fn score(&self, outputs: &[NamedTensor]) -> Result<Score, TaskError> {
+        let modes = self.config.modes;
+        let floor = self.config.floor;
+        let ratio =
+            |enabled: bool, name: &str, mode_floor: f64| -> Result<Option<f64>, TaskError> {
+                if !enabled {
+                    return Ok(None);
+                }
+                Ok(Some(read_error(outputs, name)? / mode_floor))
+            };
+        let forecast_ratio = ratio(
+            modes.forecast,
+            FORECAST_ERROR_OUTPUT,
+            floor.forecast_floor(),
+        )?;
+        let time_ratio = ratio(modes.time, TIME_ERROR_OUTPUT, floor.reconstruction_floor())?;
+        let frequency_ratio = ratio(
+            modes.frequency,
+            FREQUENCY_ERROR_OUTPUT,
+            floor.reconstruction_floor(),
+        )?;
+        let combined_ratio = [forecast_ratio, time_ratio, frequency_ratio]
+            .into_iter()
+            .flatten()
+            .fold(0.0, f64::max);
+        Ok(Score {
+            forecast_ratio,
+            time_ratio,
+            frequency_ratio,
+            combined_ratio,
+        })
+    }
+}
+
+/// One output of shape [1], f32, finite and not negative, as an f64.
+fn read_error(outputs: &[NamedTensor], name: &str) -> Result<f64, TaskError> {
+    let output = outputs
+        .iter()
+        .find(|output| output.name == name)
+        .ok_or_else(|| TaskError::Outputs(format!("no output named {name}")))?;
+    let TensorValue::F32(values) = &output.value else {
+        return Err(TaskError::Outputs(format!(
+            "{name} is {}, not {}",
+            output.value.kind(),
+            ElementKind::F32
+        )));
+    };
+    if output.shape != [1] || values.len() != 1 {
+        return Err(TaskError::Outputs(format!(
+            "{name} has shape {:?} with {} values, not one value of shape [1]",
+            output.shape,
+            values.len()
+        )));
+    }
+    let error = f64::from(values[0]);
+    if !error.is_finite() {
+        return Err(TaskError::Outputs(format!(
+            "{name} is {error}, which is not a finite number"
+        )));
+    }
+    if error < 0.0 {
+        return Err(TaskError::Outputs(format!(
+            "{name} is {error}, which is negative for a squared error"
+        )));
+    }
+    Ok(error)
+}
+
+/// |ratio − 1| / (ratio + 1), which is tanh(|ln ratio| / 2): zero at the
+/// floor and rising towards one as the error moves away from it.
+fn confidence_for(combined_ratio: f64) -> f64 {
+    (combined_ratio - 1.0).abs() / (combined_ratio + 1.0)
+}
+
+impl Task for PatternTask {
+    type Case = SensorWindow;
+
+    fn name(&self) -> &str {
+        TASK_NAME
+    }
+
+    fn build_input(&self, case: &SensorWindow) -> Result<TaskInput, TaskError> {
+        Ok(TaskInput {
+            reference: case.reference(),
+            tensors: vec![NamedTensor {
+                name: INPUT_NAME.to_string(),
+                shape: vec![1, WINDOW_LENGTH, 1],
+                value: TensorValue::F32(case.samples().to_vec()),
+            }],
+        })
+    }
+
+    fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError> {
+        let score = self.score(outputs)?;
+        let is_real = score.combined_ratio > 1.0;
+        Ok(Verdict {
+            answer: Answer {
+                is_real,
+                urgency: self
+                    .config
+                    .bands
+                    .urgency_for(score.combined_ratio)
+                    .as_str()
+                    .to_string(),
+                assignee: None,
+            },
+            confidence: confidence_for(score.combined_ratio),
+        })
+    }
+
+    fn summarise(&self, case: &SensorWindow) -> String {
+        let context = case.context();
+        let count = context.len() as f64;
+        let mean = context.iter().map(|value| f64::from(*value)).sum::<f64>() / count;
+        let variance = context
+            .iter()
+            .map(|value| (f64::from(*value) - mean) * (f64::from(*value) - mean))
+            .sum::<f64>()
+            / count;
+        let scored = case.scored_context();
+        let lowest = scored.iter().copied().fold(f32::INFINITY, f32::min);
+        let highest = scored.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        format!(
+            "Sensor {}, {} samples ending at {}: the newest sample is {:.3}; the earlier samples average {:.3} with a standard deviation of {:.3}; the last {} of them range from {:.3} to {:.3}.",
+            case.sensor(),
+            WINDOW_LENGTH,
+            case.next_sample_time().to_rfc3339(),
+            case.next_sample(),
+            mean,
+            variance.sqrt(),
+            scored.len(),
+            lowest,
+            highest
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+    fn task(modes: ScoringModes) -> PatternTask {
+        // Differences 1, 2, 4, 1: population variance 1.5; scale 2 gives a
+        // floor of 3, a forecast floor of 3√2 and a reconstruction floor of 27.
+        let floor = NoiseFloor::from_reference(&[0.0, 1.0, 3.0, 7.0, 8.0], 2.0).unwrap();
+        PatternTask::new(PatternTaskConfig {
+            floor,
+            bands: UrgencyBands::new(2.0, 5.0).unwrap(),
+            modes,
+        })
+    }
+
+    fn output(name: &str, value: f32) -> NamedTensor {
+        NamedTensor {
+            name: name.to_string(),
+            shape: vec![1],
+            value: TensorValue::F32(vec![value]),
+        }
+    }
+
+    fn outputs(forecast: f32, time: f32, frequency: f32) -> Vec<NamedTensor> {
+        vec![
+            output(FORECAST_ERROR_OUTPUT, forecast),
+            output(TIME_ERROR_OUTPUT, time),
+            output(FREQUENCY_ERROR_OUTPUT, frequency),
+        ]
+    }
+
+    fn all_modes() -> ScoringModes {
+        ScoringModes::new(true, true, true).unwrap()
+    }
+
+    fn close(left: f64, right: f64) -> bool {
+        (left - right).abs() < 1e-9
+    }
+
+    /// SEN-7: ratios below, at and above one.
+    #[test]
+    fn verdicts_follow_the_combined_ratio() {
+        let task = task(all_modes());
+
+        let below = task.interpret(&outputs(0.0, 13.5, 2.7)).unwrap();
+        assert!(!below.answer.is_real);
+        assert_eq!(below.answer.urgency, "none");
+        assert_eq!(below.answer.assignee, None);
+        // Combined ratio 0.5: |0.5 − 1| / 1.5.
+        assert!(close(below.confidence, 1.0 / 3.0), "{}", below.confidence);
+
+        let at_floor = task.interpret(&outputs(0.0, 27.0, 0.0)).unwrap();
+        assert!(!at_floor.answer.is_real);
+        assert_eq!(at_floor.confidence, 0.0);
+
+        // Forecast error 3√2 × 10 gives a ratio of 10: high, confidence 9/11.
+        let above = task
+            .interpret(&outputs(30.0 * std::f64::consts::SQRT_2 as f32, 0.0, 0.0))
+            .unwrap();
+        assert!(above.answer.is_real);
+        assert_eq!(above.answer.urgency, "high");
+        assert!(close(above.confidence, 9.0 / 11.0), "{}", above.confidence);
+
+        // Time error 40.5 gives a ratio of 1.5: low.
+        let low = task.interpret(&outputs(0.0, 40.5, 0.0)).unwrap();
+        assert!(low.answer.is_real);
+        assert_eq!(low.answer.urgency, "low");
+
+        // Every error zero: certain normal.
+        let silent = task.interpret(&outputs(0.0, 0.0, 0.0)).unwrap();
+        assert!(!silent.answer.is_real);
+        assert_eq!(silent.confidence, 1.0);
+    }
+
+    /// SEN-7: only enabled modes count, and the score names each ratio.
+    #[test]
+    fn disabled_modes_are_ignored() {
+        let time_only = task(ScoringModes::new(false, true, false).unwrap());
+        let score = time_only.score(&outputs(1000.0, 54.0, 1000.0)).unwrap();
+        assert_eq!(score.forecast_ratio, None);
+        assert!(close(score.time_ratio.unwrap(), 2.0));
+        assert_eq!(score.frequency_ratio, None);
+        assert!(close(score.combined_ratio, 2.0));
+        let verdict = time_only.interpret(&outputs(1000.0, 54.0, 1000.0)).unwrap();
+        assert_eq!(verdict.answer.urgency, "medium");
+
+        // A disabled mode's output may be absent.
+        let only_time_output = vec![output(TIME_ERROR_OUTPUT, 54.0)];
+        assert!(time_only.interpret(&only_time_output).is_ok());
+
+        assert_eq!(
+            ScoringModes::new(false, false, false),
+            Err(ModesError::NoneEnabled)
+        );
+    }
+
+    /// SEN-7: malformed outputs are refused naming the output.
+    #[test]
+    fn malformed_outputs_are_refused() {
+        let task = task(all_modes());
+        let refusal = |outputs: Vec<NamedTensor>| -> String {
+            match task.interpret(&outputs) {
+                Err(TaskError::Outputs(message)) => message,
+                other => panic!("{other:?}"),
+            }
+        };
+
+        for missing in [
+            FORECAST_ERROR_OUTPUT,
+            TIME_ERROR_OUTPUT,
+            FREQUENCY_ERROR_OUTPUT,
+        ] {
+            let without: Vec<NamedTensor> = outputs(1.0, 1.0, 1.0)
+                .into_iter()
+                .filter(|output| output.name != missing)
+                .collect();
+            assert_eq!(refusal(without), format!("no output named {missing}"));
+        }
+
+        let mut i32_output = outputs(1.0, 1.0, 1.0);
+        i32_output[1].value = TensorValue::I32(vec![1]);
+        assert_eq!(refusal(i32_output), "time_error is i32, not f32");
+
+        let mut two_dimensional = outputs(1.0, 1.0, 1.0);
+        two_dimensional[0].shape = vec![1, 1];
+        assert_eq!(
+            refusal(two_dimensional),
+            "forecast_error has shape [1, 1] with 1 values, not one value of shape [1]"
+        );
+
+        let mut two_values = outputs(1.0, 1.0, 1.0);
+        two_values[2].value = TensorValue::F32(vec![1.0, 2.0]);
+        assert_eq!(
+            refusal(two_values),
+            "frequency_error has shape [1] with 2 values, not one value of shape [1]"
+        );
+
+        assert_eq!(
+            refusal(outputs(1.0, f32::NAN, 1.0)),
+            "time_error is NaN, which is not a finite number"
+        );
+        assert_eq!(
+            refusal(outputs(1.0, 1.0, f32::INFINITY)),
+            "frequency_error is inf, which is not a finite number"
+        );
+        assert_eq!(
+            refusal(outputs(-0.5, 1.0, 1.0)),
+            "forecast_error is -0.5, which is negative for a squared error"
+        );
+    }
+
+    /// SEN-7: the input is the window as one tensor with the reference.
+    #[test]
+    fn the_input_is_the_whole_window() {
+        let task = task(all_modes());
+        let samples: Vec<f32> = (0..WINDOW_LENGTH).map(|index| index as f32 * 0.5).collect();
+        let window = SensorWindow::new(
+            "FT-7",
+            Utc.with_ymd_and_hms(2026, 11, 4, 12, 30, 15).unwrap(),
+            samples.clone(),
+        )
+        .unwrap();
+        let input = task.build_input(&window).unwrap();
+        assert_eq!(input.reference, "FT-7@2026-11-04T12:30:15+00:00");
+        assert_eq!(
+            input.tensors,
+            vec![NamedTensor {
+                name: "window".to_string(),
+                shape: vec![1, 513, 1],
+                value: TensorValue::F32(samples),
+            }]
+        );
+        assert_eq!(task.name(), "sensor-pattern");
+        let summary = task.summarise(&window);
+        assert!(summary.starts_with("Sensor FT-7, 513 samples ending at 2026-11-04T12:30:15+00:00: the newest sample is 256.000;"), "{summary}");
+        assert!(
+            summary.ends_with("the last 64 of them range from 224.000 to 255.500."),
+            "{summary}"
+        );
+    }
+}

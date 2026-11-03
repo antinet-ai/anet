@@ -328,9 +328,22 @@ static RUNTIME: LazyLock<LoadedRuntime> = LazyLock::new(|| {
     }
 });
 
+/// Room enough for the test model's compiled graph on every platform
+/// (specs/0013 SEN-13); the floor is `decision_model_bytes`.
+const TEST_ALLOWANCE: u64 = 64 << 20;
+
 fn load_test_model(
     site: &Site,
     role: ModelRole,
+    budget: &Arc<EngineBudget>,
+) -> Result<DecisionModel, LoadDecisionModelError> {
+    load_test_model_with_allowance(site, role, TEST_ALLOWANCE, budget)
+}
+
+fn load_test_model_with_allowance(
+    site: &Site,
+    role: ModelRole,
+    allowance: u64,
     budget: &Arc<EngineBudget>,
 ) -> Result<DecisionModel, LoadDecisionModelError> {
     let digest = site.import(&decision_spec(role), write_decision_source);
@@ -338,6 +351,7 @@ fn load_test_model(
         &RUNTIME.runtime,
         site.verified(digest),
         test_thread_count(),
+        allowance,
         budget,
     )
 }
@@ -576,6 +590,7 @@ fn runtime_bundle_is_refused_as_a_model() {
         &loaded.runtime,
         loaded.site.verified(loaded.digest),
         test_thread_count(),
+        TEST_ALLOWANCE,
         &big_budget(),
     );
     assert!(
@@ -604,6 +619,7 @@ fn decision_bundle_without_weights_is_refused() {
         &RUNTIME.runtime,
         site.verified(digest),
         test_thread_count(),
+        TEST_ALLOWANCE,
         &budget,
     );
     assert!(
@@ -637,32 +653,135 @@ fn corrupted_stored_weights_are_refused() {
 
 // --- DEC-8, DEC-10: model reservations and threads ---
 
+/// DEC-8 with the allowance of specs/0013 SEN-13 as the reservation.
 #[test]
 fn model_reservation_is_taken_refused_and_returned() {
     let site = Site::new();
-    let model_bytes = decision_model_bytes();
-    let short = EngineBudget::new(model_bytes - 1, test_thread_count()).unwrap();
+    let short = EngineBudget::new(TEST_ALLOWANCE - 1, test_thread_count()).unwrap();
     let result = load_test_model(&site, ModelRole::new("quality-check").unwrap(), &short);
     assert!(
         matches!(
             result,
             Err(LoadDecisionModelError::Budget(BudgetError::MemoryExceeded {
                 purpose: "A decision model",
-                requested,
+                requested: TEST_ALLOWANCE,
                 reserved: 0,
                 limit,
-            })) if requested == model_bytes && limit == model_bytes - 1
+            })) if limit == TEST_ALLOWANCE - 1
         ),
         "{result:?}"
     );
     assert_eq!(short.reserved_bytes(), 0);
 
-    let exact = EngineBudget::new(model_bytes, test_thread_count()).unwrap();
+    let exact = EngineBudget::new(TEST_ALLOWANCE, test_thread_count()).unwrap();
     let model = load_test_model(&site, ModelRole::new("vision-defects").unwrap(), &exact)
         .expect("Failed to load the test model under the exact budget");
-    assert_eq!(exact.reserved_bytes(), model_bytes);
+    assert_eq!(exact.reserved_bytes(), TEST_ALLOWANCE);
+    assert_eq!(model.memory_allowance(), TEST_ALLOWANCE);
+    assert!(model.memory_measured() <= TEST_ALLOWANCE);
     drop(model);
     assert_eq!(exact.reserved_bytes(), 0);
+}
+
+/// SEN-13: an allowance below the entry plus twice the weights is refused
+/// before anything is reserved.
+#[test]
+fn allowance_below_the_floor_is_refused() {
+    let site = Site::new();
+    let floor = decision_model_bytes();
+    let budget = big_budget();
+    let result = load_test_model_with_allowance(
+        &site,
+        ModelRole::new("quality-check").unwrap(),
+        floor - 1,
+        &budget,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(LoadDecisionModelError::AllowanceBelowFloor { allowance, floor: reported })
+                if allowance == floor - 1 && reported == floor
+        ),
+        "{result:?}"
+    );
+    assert_eq!(budget.reserved_bytes(), 0);
+}
+
+/// SEN-15, in a child process so no other test's allocations or frees move
+/// the measurement. The child is `helper_loads_at_the_floor_allowance`.
+#[test]
+fn growth_above_the_allowance_is_refused_and_recorded() {
+    let output = run_helper(
+        "tests::helper_loads_at_the_floor_allowance",
+        "ANET_TEST_MEASURE_ALLOWANCE",
+    );
+    assert!(
+        output.contains("floor_refused=yes"),
+        "the child did not report the refusal: {output}"
+    );
+    assert!(
+        output.contains("recorded=yes"),
+        "the child did not find the event's fields: {output}"
+    );
+}
+
+/// Not a test of its own; see `growth_above_the_allowance_is_refused_and_recorded`.
+#[test]
+fn helper_loads_at_the_floor_allowance() {
+    if std::env::var("ANET_TEST_MEASURE_ALLOWANCE").is_err() {
+        return;
+    }
+    let site = Site::new();
+    let floor = decision_model_bytes();
+    let budget = big_budget();
+    let digest = site.import(
+        &decision_spec(ModelRole::new("quality-check").unwrap()),
+        write_decision_source,
+    );
+    let log = Arc::clone(site.verified(digest).security_log());
+    let result = DecisionModel::load(
+        &RUNTIME.runtime,
+        site.verified(digest),
+        test_thread_count(),
+        floor,
+        &budget,
+    );
+    match &result {
+        Err(LoadDecisionModelError::Worker(WorkerSetupError::MemoryAboveAllowance {
+            measured,
+            allowance,
+        })) if *allowance == floor && measured > allowance => {
+            println!("floor_refused=yes measured={measured} allowance={allowance}");
+        }
+        other => panic!("the floor allowance was not refused for the measured growth: {other:?}"),
+    }
+    assert_eq!(
+        budget.reserved_bytes(),
+        0,
+        "the refused model kept its memory"
+    );
+
+    let model = DecisionModel::load(
+        &RUNTIME.runtime,
+        site.verified(digest),
+        test_thread_count(),
+        TEST_ALLOWANCE,
+        &budget,
+    )
+    .expect("Failed to load the test model under a sufficient allowance");
+    let head = log.head().unwrap().seq;
+    let mut exported = Vec::new();
+    log.export(1, head, &mut exported).unwrap();
+    let records = String::from_utf8(exported).unwrap();
+    let wanted_measured = format!("\"memory_measured\":{}", model.memory_measured());
+    let wanted_allowance = format!("\"memory_allowance\":{TEST_ALLOWANCE}");
+    assert!(
+        records.lines().any(|line| line.contains("model_loaded")
+            && line.contains(&wanted_measured)
+            && line.contains(&wanted_allowance)),
+        "no model_loaded record carries {wanted_measured} and {wanted_allowance}: {records}"
+    );
+    println!("recorded=yes measured={}", model.memory_measured());
 }
 
 #[test]
@@ -677,6 +796,7 @@ fn threads_above_the_budget_are_refused() {
         &RUNTIME.runtime,
         site.verified(digest),
         NonZeroU32::new(2).unwrap(),
+        TEST_ALLOWANCE,
         &budget,
     );
     assert!(
@@ -823,7 +943,13 @@ fn model_is_not_handed_out_when_the_load_cannot_be_recorded() {
     let bundle = site.verified(digest);
     site.block_security_log();
     let budget = big_budget();
-    let result = DecisionModel::load(&RUNTIME.runtime, bundle, test_thread_count(), &budget);
+    let result = DecisionModel::load(
+        &RUNTIME.runtime,
+        bundle,
+        test_thread_count(),
+        TEST_ALLOWANCE,
+        &budget,
+    );
     assert!(
         matches!(result, Err(LoadDecisionModelError::SecurityLog(_))),
         "{result:?}"
@@ -847,7 +973,13 @@ fn refusal_that_cannot_be_recorded_reports_both() {
     );
     let bundle = site.verified(digest);
     site.block_security_log();
-    let result = DecisionModel::load(&RUNTIME.runtime, bundle, test_thread_count(), &big_budget());
+    let result = DecisionModel::load(
+        &RUNTIME.runtime,
+        bundle,
+        test_thread_count(),
+        TEST_ALLOWANCE,
+        &big_budget(),
+    );
     assert!(
         matches!(
             &result,
@@ -1055,6 +1187,7 @@ fn model_openvino_cannot_read_is_refused() {
         &RUNTIME.runtime,
         site.verified(digest),
         test_thread_count(),
+        TEST_ALLOWANCE,
         &budget,
     );
     assert!(

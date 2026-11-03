@@ -95,6 +95,10 @@ pub enum LoadDecisionModelError {
     EntryNotXml { entry: String },
     #[error("The bundle lists no weights file {name} next to its entry")]
     WeightsNotListed { name: String },
+    #[error(
+        "The memory allowance of {allowance} bytes is below the model's floor of {floor} bytes, the entry once and the weights twice"
+    )]
+    AllowanceBelowFloor { allowance: u64, floor: u64 },
     #[error("The engine budget refused the load: {0}")]
     Budget(#[from] BudgetError),
     #[error("Could not read a model file: {0}")]
@@ -139,6 +143,16 @@ pub enum WorkerSetupError {
     ThreadsNotApplied { expected: u32, found: String },
     #[error("The compiled model reports CPU pinning as {found} instead of NO")]
     PinningNotOff { found: String },
+    #[error("The compiled model reports inference precision {found} instead of f32")]
+    PrecisionNotF32 { found: String },
+    #[error("Could not read the process's private memory: {0}")]
+    PrivateMemory(#[source] std::io::Error),
+    #[error("The warm-up inference failed: {0}")]
+    WarmUp(#[source] InferError),
+    #[error(
+        "Loading the model grew the process's private memory by {measured} bytes, above its allowance of {allowance}"
+    )]
+    MemoryAboveAllowance { measured: u64, allowance: u64 },
     #[error("Could not read the model's ports: {0}")]
     Ports(#[source] ApiError),
     #[error("The port {name} has element type {element_type:?}, which this engine does not carry")]

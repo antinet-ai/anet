@@ -9,6 +9,7 @@ members = [
     "crates/anet-pipeline",
     "crates/anet-records",
     "crates/anet-sbom",
+    "crates/anet-sensors",
     "crates/anet-host",
     "crates/anet-sign",
     "crates/anet-trust",

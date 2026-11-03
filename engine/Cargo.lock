@@ -171,6 +171,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-sensors"
+version = "0.1.0"
+dependencies = [
+ "anet-decide",
+ "anet-host",
+ "anet-pipeline",
+ "anet-records",
+ "anet-trust",
+ "chrono",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "anet-sign"
 version = "0.1.0"
 dependencies = [

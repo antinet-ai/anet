@@ -166,6 +166,7 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
                 &runtime,
                 store.verified_bundle(digest).unwrap(),
                 NonZeroU32::MIN,
+                64 << 20,
                 &budget,
             )
             .unwrap(),
