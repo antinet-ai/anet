@@ -90,6 +90,25 @@ fn estimate_kv_cache_bytes(arch: &ModelArchitecture, n_ctx: u32) -> Result<u64, 
     Ok(2 * arch.n_layers as u64 * n_ctx as u64 * arch.n_head_kv as u64 * head_dim * 2)
 }
 
+/// The memory a context takes from the engine budget (specs/0004, CAP-4):
+/// the KV cache plus a bound on the runtime's compute buffer. The bound is
+/// the logits of one micro-batch, which dominate, plus 32 floats per
+/// embedding dimension per token for the activations and the attention
+/// scores over the whole context. Calibrated on Qwen3 0.6B, where it gives
+/// 489 MiB against 312.76 MiB measured at a context of 4096.
+pub(crate) fn estimate_context_bytes(
+    arch: &ModelArchitecture,
+    n_ctx: u32,
+    n_ubatch: u32,
+    n_vocab: u32,
+) -> Result<u64, MemoryError> {
+    let kv_cache = estimate_kv_cache_bytes(arch, n_ctx)?;
+    let per_token_floats =
+        n_vocab as u64 + 32 * arch.n_embd as u64 + n_ctx as u64 * arch.n_head as u64;
+    let compute = n_ubatch as u64 * 4 * per_token_floats;
+    Ok(kv_cache + compute)
+}
+
 // --- Context planning ---
 
 pub struct ContextPlan {
@@ -101,7 +120,7 @@ pub struct ContextPlan {
 pub(crate) fn plan_context(
     n_ctx: u32,
     placement: Placement,
-    arch: ModelArchitecture,
+    arch: &ModelArchitecture,
 ) -> Result<ContextPlan, MemoryError> {
     let n_ubatch = n_ctx.min(512);
 
@@ -114,7 +133,7 @@ pub(crate) fn plan_context(
             .ok_or(MemoryError::GpuDeviceMissing(device_index))?,
     };
 
-    let kv_estimate = estimate_kv_cache_bytes(&arch, n_ctx)?;
+    let kv_estimate = estimate_kv_cache_bytes(arch, n_ctx)?;
 
     if kv_estimate > available {
         let max_n_ctx = (available * n_ctx as u64 / kv_estimate) as u32;
