@@ -196,6 +196,8 @@ pub enum SecurityEventKind {
     BundleVerificationFailed,
     ModelLoadRefused,
     ModelLoaded,
+    RuntimeLoadRefused,
+    RuntimeLoaded,
     LogCreated,
     LogOpened,
     LogRotated,
@@ -212,6 +214,8 @@ impl SecurityEventKind {
             Self::BundleVerificationFailed => "bundle_verification_failed",
             Self::ModelLoadRefused => "model_load_refused",
             Self::ModelLoaded => "model_loaded",
+            Self::RuntimeLoadRefused => "runtime_load_refused",
+            Self::RuntimeLoaded => "runtime_loaded",
             Self::LogCreated => "log_created",
             Self::LogOpened => "log_opened",
             Self::LogRotated => "log_rotated",
@@ -226,7 +230,10 @@ impl SecurityEventKind {
             | Self::BundleImportRefused
             | Self::BundleVerified
             | Self::BundleVerificationFailed => EventCategory::Store,
-            Self::ModelLoadRefused | Self::ModelLoaded => EventCategory::Model,
+            Self::ModelLoadRefused
+            | Self::ModelLoaded
+            | Self::RuntimeLoadRefused
+            | Self::RuntimeLoaded => EventCategory::Model,
             Self::LogCreated | Self::LogOpened | Self::LogRotated | Self::LogStorageWarning => {
                 EventCategory::Log
             }
@@ -238,12 +245,14 @@ impl SecurityEventKind {
             Self::BundleImported
             | Self::BundleVerified
             | Self::ModelLoaded
+            | Self::RuntimeLoaded
             | Self::LogCreated
             | Self::LogOpened
             | Self::LogRotated => EventOutcome::Success,
-            Self::StoreOpenRefused | Self::BundleImportRefused | Self::ModelLoadRefused => {
-                EventOutcome::Refused
-            }
+            Self::StoreOpenRefused
+            | Self::BundleImportRefused
+            | Self::ModelLoadRefused
+            | Self::RuntimeLoadRefused => EventOutcome::Refused,
             Self::BundleVerificationFailed | Self::LogStorageWarning => EventOutcome::Failed,
         }
     }
@@ -255,8 +264,10 @@ impl SecurityEventKind {
             Self::BundleImportRefused => "Refused to import a bundle into the model store",
             Self::BundleVerified => "Verified a stored bundle before use",
             Self::BundleVerificationFailed => "A stored bundle failed verification",
-            Self::ModelLoadRefused => "Refused to load a bundle as the explanation model",
+            Self::ModelLoadRefused => "Refused to load a bundle as a model",
             Self::ModelLoaded => "Loaded a verified model",
+            Self::RuntimeLoadRefused => "Refused to load a bundle as an inference runtime",
+            Self::RuntimeLoaded => "Loaded a verified inference runtime",
             Self::LogCreated => "Created the security log",
             Self::LogOpened => "Opened the security log",
             Self::LogRotated => "Started a new security log record file",

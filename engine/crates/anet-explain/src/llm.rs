@@ -1,5 +1,5 @@
 use crate::budget::{EngineBudget, MemoryReservation};
-use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ReadError, UnsupportedCpuError};
+use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ReadError};
 use crate::memory;
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
 use anet_trust::{BundleKind, ModelRole, SecurityEvent, SecurityEventKind, VerifiedBundle};
@@ -103,68 +103,6 @@ fn validated_thread_count(n_threads: NonZeroU32) -> Result<i32, LoadModelError> 
     i32::try_from(requested).map_err(|_| exceeds_cores)
 }
 
-// `is_x86_feature_detected!` answers true without asking the CPU for any
-// feature enabled at compile time, and the compiler may use such a feature
-// before the check runs, so the check below only works when none of them is.
-// x86_64 Android is exempt for SSE4.2 and POPCNT because its ABI requires them.
-#[cfg(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    any(
-        all(
-            any(target_feature = "sse4.2", target_feature = "popcnt"),
-            not(all(target_arch = "x86_64", target_os = "android")),
-        ),
-        target_feature = "avx",
-        target_feature = "avx2",
-        target_feature = "fma",
-        target_feature = "f16c",
-        target_feature = "bmi1",
-        target_feature = "bmi2",
-        target_feature = "lzcnt",
-    ),
-))]
-compile_error!(
-    "anet-explain must be compiled for the target's default x86 CPU. Remove any \
-     -C target-cpu or -C target-feature flag that enables SSE4.2, POPCNT, AVX, \
-     AVX2, FMA, F16C, BMI1, BMI2 or LZCNT: it would compile out the CPU check and \
-     override the llama.cpp instruction-set pins (specs/0001-cpu-floor)"
-);
-
-/// llama.cpp is built for exactly these instruction sets (see
-/// engine/.cargo/config.toml), so on an older CPU its first vector
-/// instruction would kill the process instead of returning an error. POPCNT,
-/// BMI1 and LZCNT are listed because MSVC's /arch:AVX2 may also emit them.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn ensure_supported_cpu() -> Result<(), UnsupportedCpuError> {
-    let instruction_sets = [
-        ("SSE4.2", std::arch::is_x86_feature_detected!("sse4.2")),
-        ("POPCNT", std::arch::is_x86_feature_detected!("popcnt")),
-        ("AVX", std::arch::is_x86_feature_detected!("avx")),
-        ("AVX2", std::arch::is_x86_feature_detected!("avx2")),
-        ("FMA", std::arch::is_x86_feature_detected!("fma")),
-        ("F16C", std::arch::is_x86_feature_detected!("f16c")),
-        ("BMI1", std::arch::is_x86_feature_detected!("bmi1")),
-        ("BMI2", std::arch::is_x86_feature_detected!("bmi2")),
-        ("LZCNT", std::arch::is_x86_feature_detected!("lzcnt")),
-    ];
-    let missing: Vec<&'static str> = instruction_sets
-        .iter()
-        .filter(|(_, detected)| !detected)
-        .map(|(name, _)| *name)
-        .collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
-    Err(UnsupportedCpuError { missing })
-}
-
-// The pinned instruction sets are x86 ones. Builds for other architectures
-// use that architecture's baseline, which every supported CPU has.
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-fn ensure_supported_cpu() -> Result<(), UnsupportedCpuError> {
-    Ok(())
-}
-
 #[tracing::instrument(level = "info", skip(bundle, budget), fields(bundle = %bundle.digest()))]
 pub fn get_model(
     bundle: VerifiedBundle,
@@ -188,7 +126,7 @@ pub fn get_model(
             },
         });
     }
-    ensure_supported_cpu()?;
+    anet_host::ensure_supported_cpu()?;
     budget.check_threads(n_threads)?;
     let real_model_path = bundle.entry_path();
     let n_threads = validated_thread_count(n_threads)?;

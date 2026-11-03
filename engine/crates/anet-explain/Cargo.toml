@@ -7,6 +7,7 @@ publish = false
 description = "Local GGUF inference for the anet engine: chat with streaming"
 
 [dependencies]
+anet-host = { path = "../anet-host" }
 anet-trust = { path = "../anet-trust" }
 encoding_rs = "0.8.34"
 thiserror = "2.0.3"

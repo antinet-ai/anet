@@ -4,6 +4,7 @@ members = [
     "crates/anet-explain",
     "crates/anet-grammar",
     "crates/anet-grammar-macro",
+    "crates/anet-host",
     "crates/anet-sign",
     "crates/anet-trust",
 ]

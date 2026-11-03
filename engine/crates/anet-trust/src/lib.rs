@@ -15,7 +15,7 @@ pub mod windows_security;
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;
 pub use keys::{SignerKeyPair, SignerPublicKeys, TrustAnchor, TrustAnchors};
-pub use manifest::{BundleKind, Manifest, ModelRole};
+pub use manifest::{BundleKind, FileEntry, Manifest, ModelRole};
 pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
 };

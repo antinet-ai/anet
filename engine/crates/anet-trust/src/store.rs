@@ -247,11 +247,12 @@ impl ModelStore {
         if let Some(base) = checked.manifest.base_bundle {
             self.check_base_bundle(base, checked.manifest.role)?;
         }
+        let guard = FileGuardKind::for_role(checked.manifest.role);
         let files = checked
             .manifest
             .files
             .iter()
-            .map(|file| verify_bundle_file(&directory.join(&file.name), file))
+            .map(|file| verify_bundle_file(&directory.join(&file.name), file, guard))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(VerifiedBundle::new(
             digest,
@@ -505,13 +506,50 @@ fn copy_verified_file(
     make_read_only(destination)
 }
 
+/// How a verified file's bytes are kept reachable after verification. Model
+/// files get sealed in-memory copies where the platform can make them; the
+/// files of a runtime bundle must stay in their directory, because the
+/// dynamic loader finds a library's dependencies, plugins and frontends next
+/// to it (specs/0005), so they are hashed in place through a descriptor
+/// that stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileGuardKind {
+    SealedCopy,
+    InPlace,
+}
+
+impl FileGuardKind {
+    fn for_role(role: ModelRole) -> Self {
+        match role {
+            ModelRole::InferenceRuntime => Self::InPlace,
+            ModelRole::Explanation | ModelRole::AlarmDecision | ModelRole::SensorPattern => {
+                Self::SealedCopy
+            }
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile, StoreError> {
+fn verify_bundle_file(
+    path: &Path,
+    expected: &FileEntry,
+    guard: FileGuardKind,
+) -> Result<VerifiedFile, StoreError> {
     use rustix::fs::{SealFlags, fcntl_add_seals};
     use std::io::{Seek, SeekFrom};
 
     regular_file_metadata(path)?;
-    let stored_file = fs::File::open(path).map_err(io_error("open", path))?;
+    let mut stored_file = fs::File::open(path).map_err(io_error("open", path))?;
+    if guard == FileGuardKind::InPlace {
+        let (digest, byte_count) =
+            hash_reader(&mut stored_file, expected.size + 1).map_err(io_error("read", path))?;
+        check_file_contents(expected, digest, byte_count)?;
+        return Ok(VerifiedFile::stored_descriptor(
+            expected.name.clone(),
+            path.to_path_buf(),
+            stored_file,
+        ));
+    }
     let mut sealed_copy = fs::File::from(
         create_sealable_memory_file().map_err(io_error("create an in-memory copy of", path))?,
     );
@@ -559,7 +597,11 @@ fn create_sealable_memory_file() -> std::io::Result<std::os::fd::OwnedFd> {
 /// it, and the open itself fails if a writer or a writable mapping already
 /// exists (specs/0002).
 #[cfg(windows)]
-fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile, StoreError> {
+fn verify_bundle_file(
+    path: &Path,
+    expected: &FileEntry,
+    _guard: FileGuardKind,
+) -> Result<VerifiedFile, StoreError> {
     use crate::windows_security::{is_reparse_point, link_count};
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
@@ -599,7 +641,11 @@ fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile,
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
-fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile, StoreError> {
+fn verify_bundle_file(
+    path: &Path,
+    expected: &FileEntry,
+    _guard: FileGuardKind,
+) -> Result<VerifiedFile, StoreError> {
     regular_file_metadata(path)?;
     let mut file = fs::File::open(path).map_err(io_error("open", path))?;
     let (digest, bytes_read) =
@@ -611,7 +657,7 @@ fn verify_bundle_file(path: &Path, expected: &FileEntry) -> Result<VerifiedFile,
     ))
 }
 
-fn check_file_contents(
+pub(crate) fn check_file_contents(
     expected: &FileEntry,
     digest: Sha256Digest,
     byte_count: u64,
@@ -954,7 +1000,10 @@ pub(crate) fn sync_directory(_path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> StoreError {
+pub(crate) fn io_error(
+    action: &'static str,
+    path: &Path,
+) -> impl FnOnce(std::io::Error) -> StoreError {
     let path = path.to_path_buf();
     move |source| StoreError::Io {
         action,

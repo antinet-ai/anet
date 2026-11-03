@@ -1,0 +1,19 @@
+[package]
+name = "anet-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "What the host machine gives the anet engine: the memory and thread budget, the idle scheduling class and the CPU floor check"
+
+[dependencies]
+thiserror = "2.0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.186"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Threading"] }
+
+[lints]
+workspace = true
