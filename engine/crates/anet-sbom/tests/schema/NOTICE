@@ -1,0 +1,4 @@
+The schema files in this directory are the CycloneDX specification, tag 1.7.2,
+from https://github.com/CycloneDX/specification/tree/1.7.2/schema, licensed
+under the Apache License, Version 2.0 by the OWASP Foundation. They are used
+unchanged, only to validate the documents anet-sbom writes.

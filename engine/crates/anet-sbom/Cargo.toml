@@ -1,0 +1,21 @@
+[package]
+name = "anet-sbom"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Writes and verifies the signed CycloneDX bill of materials of an anet release"
+
+[dependencies]
+anet-trust = { path = "../anet-trust" }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = { version = "1.0.140", features = ["preserve_order"] }
+thiserror = "2.0.3"
+chrono = { version = "0.4.39", default-features = false }
+
+[dev-dependencies]
+jsonschema = { version = "0.41.0", default-features = false }
+tempfile = "3.23.0"
+
+[lints]
+workspace = true

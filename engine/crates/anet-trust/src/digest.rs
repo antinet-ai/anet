@@ -51,6 +51,15 @@ pub(crate) fn copy_and_hash(
     Ok((Sha256Digest::from_aws_lc(context.finish()), bytes_copied))
 }
 
+impl Sha256Digest {
+    /// Hashes everything a reader yields up to `byte_limit` bytes and
+    /// returns the digest with the number of bytes read, so a file that is
+    /// larger than its declared size is caught without reading all of it.
+    pub fn of_reader(reader: &mut impl Read, byte_limit: u64) -> std::io::Result<(Self, u64)> {
+        hash_reader(reader, byte_limit)
+    }
+}
+
 pub(crate) fn hash_reader(
     reader: &mut impl Read,
     byte_limit: u64,
