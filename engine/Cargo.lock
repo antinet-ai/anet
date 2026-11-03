@@ -54,6 +54,7 @@ name = "anet-explain"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "anet-host",
  "anet-trust",
  "chrono",
  "encoding_rs",
@@ -90,6 +91,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "anet-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "thiserror",
+ "windows-sys",
 ]
 
 [[package]]

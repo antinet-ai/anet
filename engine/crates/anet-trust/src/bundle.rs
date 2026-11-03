@@ -1,7 +1,9 @@
 use crate::digest::Sha256Digest;
-use crate::errors::ManifestError;
-use crate::manifest::{BundleKind, Manifest, ModelRole};
+use crate::errors::{ManifestError, StoreError};
+use crate::manifest::{BundleKind, FileEntry, Manifest, ModelRole};
 use crate::security_log::SecurityLog;
+use crate::store::{check_file_contents, io_error};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,52 +32,156 @@ pub struct VerifiedBundle {
 pub(crate) struct VerifiedFile {
     name: String,
     path: PathBuf,
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    _sealed_copy: std::fs::File,
-    #[cfg(windows)]
-    pinned_file: std::fs::File,
+    guard: FileGuard,
 }
 
-impl VerifiedFile {
+/// What keeps the verified bytes reachable after verification, which differs
+/// by platform and by the kind of bundle (specs/0002 and specs/0005).
+#[derive(Debug)]
+enum FileGuard {
     /// An in-memory copy that was sealed against every change before it
     /// was hashed, so the bytes the loader reads are the bytes that were
     /// checked, whatever happens to the stored file afterwards. The path
     /// reaches it through /proc/self/fd, so the copy is held open for as
     /// long as the path is handed out.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    pub(crate) fn sealed_copy(name: String, sealed_copy: std::fs::File) -> Self {
-        use std::os::fd::AsRawFd;
-        Self {
-            name,
-            path: PathBuf::from(format!("/proc/self/fd/{}", sealed_copy.as_raw_fd())),
-            _sealed_copy: sealed_copy,
-        }
-    }
-
+    SealedCopy(std::fs::File),
+    /// The stored file, hashed through this descriptor and kept open. Used
+    /// for runtime bundles, whose libraries the dynamic loader must find in
+    /// a real directory; the descriptor's device and inode let the loader's
+    /// mappings be checked against the file that was hashed.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    StoredDescriptor(std::fs::File),
     /// The stored file, hashed through a handle that lets nobody else write,
     /// delete or rename it, or rename any directory above it. The loader
-    /// must read through `pinned_file`, because a second open by path could
+    /// must read through the handle, because a second open by path could
     /// be redirected by a junction (specs/0002).
     #[cfg(windows)]
-    pub(crate) fn pinned_file(name: String, path: PathBuf, pinned_file: std::fs::File) -> Self {
-        Self {
-            name,
-            path,
-            pinned_file,
-        }
-    }
-
+    PinnedFile(std::fs::File),
     /// Only Linux can seal a file and only Windows can pin one, so elsewhere
     /// the loader reopens the stored file, and only the store directory
     /// being private to the engine's account keeps it unchanged between
     /// verification and load.
     #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    StoredPath,
+}
+
+impl VerifiedFile {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn sealed_copy(name: String, sealed_copy: std::fs::File) -> Self {
+        use std::os::fd::AsRawFd;
+        Self {
+            name,
+            path: PathBuf::from(format!("/proc/self/fd/{}", sealed_copy.as_raw_fd())),
+            guard: FileGuard::SealedCopy(sealed_copy),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn stored_descriptor(
+        name: String,
+        path: PathBuf,
+        stored_file: std::fs::File,
+    ) -> Self {
+        Self {
+            name,
+            path,
+            guard: FileGuard::StoredDescriptor(stored_file),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn pinned_file(name: String, path: PathBuf, pinned_file: std::fs::File) -> Self {
+        Self {
+            name,
+            path,
+            guard: FileGuard::PinnedFile(pinned_file),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     pub(crate) fn stored_file(name: String, path: PathBuf) -> Self {
-        Self { name, path }
+        Self {
+            name,
+            path,
+            guard: FileGuard::StoredPath,
+        }
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn is_sealed_copy(&self) -> bool {
+        match self.guard {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            FileGuard::SealedCopy(_) => true,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            FileGuard::StoredDescriptor(_) => false,
+            #[cfg(windows)]
+            FileGuard::PinnedFile(_) => false,
+            #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+            FileGuard::StoredPath => false,
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    fn handle(&self) -> &std::fs::File {
+        match &self.guard {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            FileGuard::SealedCopy(file) | FileGuard::StoredDescriptor(file) => file,
+            #[cfg(windows)]
+            FileGuard::PinnedFile(file) => file,
+        }
+    }
+
+    /// The whole file, read through the guard where there is one and hashed
+    /// as it is read, so the bytes returned are the bytes the manifest
+    /// signs even where the stored file could have changed since
+    /// verification.
+    fn read_checked(&self, expected: &FileEntry) -> Result<Vec<u8>, StoreError> {
+        #[cfg(any(target_os = "linux", target_os = "android", windows))]
+        let reader = PositionalReader {
+            file: self.handle(),
+            offset: 0,
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+        let reader = std::fs::File::open(&self.path).map_err(io_error("open", &self.path))?;
+        read_checked(reader, expected).map_err(io_error("read", &self.path))?
+    }
+}
+
+/// Reads up to one byte more than the manifest states, hashing on the way,
+/// then checks the size and the digest.
+fn read_checked(
+    reader: impl Read,
+    expected: &FileEntry,
+) -> std::io::Result<Result<Vec<u8>, StoreError>> {
+    let mut reader = reader;
+    let mut bytes = Vec::with_capacity(usize::try_from(expected.size).unwrap_or(0));
+    let (digest, byte_count) =
+        crate::digest::copy_and_hash(&mut reader, &mut bytes, expected.size + 1)?;
+    Ok(check_file_contents(expected, digest, byte_count).map(|()| bytes))
+}
+
+/// Reads a file through its handle from a fixed offset without moving the
+/// handle's own position, so a guard that is read more than once always
+/// starts at the beginning.
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+struct PositionalReader<'file> {
+    file: &'file std::fs::File,
+    offset: u64,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+impl Read for PositionalReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(unix)]
+        let count = std::os::unix::fs::FileExt::read_at(self.file, buffer, self.offset)?;
+        #[cfg(windows)]
+        let count = std::os::windows::fs::FileExt::seek_read(self.file, buffer, self.offset)?;
+        self.offset += count as u64;
+        Ok(count)
     }
 }
 
@@ -131,6 +237,15 @@ impl VerifiedBundle {
         &self.signer
     }
 
+    /// The signed file list, with each file's name, size and digest.
+    pub fn files(&self) -> &[FileEntry] {
+        &self.manifest.files
+    }
+
+    pub fn entry_name(&self) -> &str {
+        &self.manifest.entry
+    }
+
     /// Borrowed from the bundle because on Linux it names an open in-memory
     /// file, and once the bundle is dropped the same path can name another
     /// file. The loader must open it while the bundle is alive.
@@ -143,17 +258,37 @@ impl VerifiedBundle {
     /// as the model is in use, so the file stays pinned (specs/0002).
     #[cfg(windows)]
     pub fn entry_file(&self) -> &std::fs::File {
-        &self.files[self.entry_index].pinned_file
+        self.files[self.entry_index].handle()
     }
 
     /// Every listed file is protected the same way as the entry, so a loader
     /// that needs more than the entry must take each path from here, never
     /// from the store directory.
     pub fn file_path(&self, name: &str) -> Option<&Path> {
-        self.files
+        self.verified_file(name).map(VerifiedFile::path)
+    }
+
+    /// The open handle a listed file was hashed through: the sealed copy or
+    /// the stored file's descriptor on Linux and Android, the pinned handle
+    /// on Windows.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    pub fn file_handle(&self, name: &str) -> Option<&std::fs::File> {
+        self.verified_file(name).map(VerifiedFile::handle)
+    }
+
+    /// A listed file read whole into memory and checked against its signed
+    /// size and digest as it is read, on every platform (specs/0005).
+    pub fn read_file(&self, name: &str) -> Result<Vec<u8>, StoreError> {
+        let expected = self
+            .manifest
+            .files
             .iter()
             .find(|file| file.name == name)
-            .map(VerifiedFile::path)
+            .ok_or_else(|| StoreError::FileNotListed(name.to_string()))?;
+        let file = self
+            .verified_file(name)
+            .ok_or_else(|| StoreError::FileNotListed(name.to_string()))?;
+        file.read_checked(expected)
     }
 
     /// Whether the files are sealed in-memory copies. The kernel cannot
@@ -161,6 +296,19 @@ impl VerifiedBundle {
     /// a copy is open or mapped, so a loader should not keep them mapped
     /// when it does not need to.
     pub fn is_sealed_in_memory(&self) -> bool {
-        cfg!(any(target_os = "linux", target_os = "android"))
+        self.files[self.entry_index].is_sealed_copy()
+    }
+
+    /// The directory the files are loaded from when they are not sealed
+    /// copies, which is the bundle's directory in the store.
+    pub fn stored_directory(&self) -> Option<&Path> {
+        if self.is_sealed_in_memory() {
+            return None;
+        }
+        self.entry_path().parent()
+    }
+
+    fn verified_file(&self, name: &str) -> Option<&VerifiedFile> {
+        self.files.iter().find(|file| file.name == name)
     }
 }

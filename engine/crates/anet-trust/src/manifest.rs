@@ -26,6 +26,9 @@ pub enum ModelRole {
     Explanation,
     AlarmDecision,
     SensorPattern,
+    /// The shared libraries a runtime executes, signed like a model so no
+    /// unverified code runs (specs/0005).
+    InferenceRuntime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

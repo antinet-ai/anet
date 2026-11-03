@@ -251,6 +251,8 @@ pub enum StoreError {
     },
     #[error("Bundle file {name} does not match the SHA-256 digest in its signed manifest")]
     FileDigestMismatch { name: String },
+    #[error("Bundle file {0} is not in the signed manifest")]
+    FileNotListed(String),
     #[error("Bundle directory {0} holds a file the signed manifest does not list")]
     UnlistedFile(PathBuf),
     #[error(
