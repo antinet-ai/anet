@@ -105,14 +105,12 @@ features = ["json"]
 version = "0.1.154"
 features = ["metal"]
 
-[lints.clippy.pedantic]
-level = "warn"
-priority = 0
+# This copy is upstream 0.1.154 plus one function (specs/0002). Cargo shows
+# warnings for a path dependency that it hides for a registry one with
+# --cap-lints allow, so the copy caps them itself; the engine's own crates
+# keep the workspace lints.
+[lints.rust]
+warnings = "allow"
 
-[lints.rust.missing_debug_implementations]
-level = "warn"
-priority = 0
-
-[lints.rust.missing_docs]
-level = "warn"
-priority = 0
+[lints.clippy]
+all = "allow"
