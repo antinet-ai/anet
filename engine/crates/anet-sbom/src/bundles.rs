@@ -146,20 +146,14 @@ pub fn bundle_component(
     }
     files.sort_by(|left, right| left.name.cmp(&right.name));
 
-    let openvino_version = if manifest.role == ModelRole::InferenceRuntime {
+    let openvino_version = if manifest.role.is_inference_runtime() {
         Some(runtime_version(directory, &manifest.entry)?)
     } else {
         None
     };
-    let role_name = serde_json::to_value(manifest.role)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_string))
-        .ok_or_else(|| BundleError::Manifest {
-            directory: directory.to_path_buf(),
-            source: ManifestError::EntryNotListed(manifest.entry.clone()),
-        })?;
+    let role_name = manifest.role.as_str().to_string();
     Ok(BundleComponent {
-        role: manifest.role,
+        role: manifest.role.clone(),
         role_name,
         kind: manifest.kind,
         version: manifest.version,

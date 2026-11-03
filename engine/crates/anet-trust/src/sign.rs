@@ -70,7 +70,7 @@ pub fn sign_bundle_directory(
 
     let manifest = Manifest {
         format_version: MANIFEST_FORMAT_VERSION,
-        role: spec.role,
+        role: spec.role.clone(),
         kind: spec.kind,
         version: spec.version,
         base_bundle: spec.base_bundle,
@@ -152,7 +152,7 @@ mod tests {
 
     fn base_spec() -> BundleSpec {
         BundleSpec {
-            role: ModelRole::Explanation,
+            role: ModelRole::explanation(),
             kind: BundleKind::Base,
             version: 1,
             base_bundle: None,

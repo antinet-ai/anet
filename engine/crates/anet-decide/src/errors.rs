@@ -8,7 +8,7 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum LoadRuntimeError {
     #[error(
-        "Bundle holds a {role:?} {kind:?}, but only a base inference runtime bundle can be loaded as the runtime"
+        "Bundle holds a {role} {kind:?}, but only a base inference runtime bundle can be loaded as the runtime"
     )]
     NotARuntimeBundle { role: ModelRole, kind: BundleKind },
     #[error("Unsupported CPU: {0}")]
@@ -88,7 +88,7 @@ pub enum ImageCheckError {
 #[derive(Debug, thiserror::Error)]
 pub enum LoadDecisionModelError {
     #[error(
-        "Bundle holds a {role:?} {kind:?}, but only base alarm decision and sensor pattern models can be loaded here"
+        "Bundle holds a {role} {kind:?}, but only base models of an application role can be loaded here, not the explanation model or the runtime"
     )]
     NotADecisionBundle { role: ModelRole, kind: BundleKind },
     #[error("The bundle's entry {entry} must end in .xml")]

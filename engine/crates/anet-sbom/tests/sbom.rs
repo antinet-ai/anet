@@ -77,8 +77,8 @@ impl Vendor {
 
     fn model_bundle(&self) -> PathBuf {
         self.bundle(
-            "alarm-model",
-            &spec(ModelRole::AlarmDecision, "model.xml"),
+            "quality-model",
+            &spec(ModelRole::new("quality-check").unwrap(), "model.xml"),
             &[("model.xml", b"<net/>"), ("model.bin", b"\x00\x00\x80\x3f")],
         )
     }
@@ -86,7 +86,7 @@ impl Vendor {
     fn runtime_bundle(&self) -> PathBuf {
         self.bundle(
             "runtime",
-            &spec(ModelRole::InferenceRuntime, "runtime.json"),
+            &spec(ModelRole::inference_runtime(), "runtime.json"),
             &[
                 (
                     "runtime.json",
@@ -320,7 +320,7 @@ fn document_describes_the_engine_its_crates_and_its_bundles() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["name"] == "anet-alarm-decision")
+        .find(|entry| entry["name"] == "anet-quality-check")
         .expect("the model bundle is listed")["bom-ref"]
         .as_str()
         .unwrap()
@@ -328,10 +328,10 @@ fn document_describes_the_engine_its_crates_and_its_bundles() {
     let model_component = component(&document, &model_ref);
     assert_eq!(model_component["type"], "machine-learning-model");
     assert_eq!(model_component["version"], "1");
-    assert!(model_ref.starts_with("pkg:generic/anet-alarm-decision@1?checksum=sha256:"));
+    assert!(model_ref.starts_with("pkg:generic/anet-quality-check@1?checksum=sha256:"));
     assert_eq!(
         model_component["hashes"][0]["content"].as_str().unwrap(),
-        &model_ref["pkg:generic/anet-alarm-decision@1?checksum=sha256:".len()..]
+        &model_ref["pkg:generic/anet-quality-check@1?checksum=sha256:".len()..]
     );
     assert_eq!(property(model_component, "anet:signer"), Some("vendor"));
     let files = model_component["components"].as_array().unwrap();
@@ -361,7 +361,7 @@ fn bundles_that_are_not_what_was_signed_are_refused() {
     let other_signer = SignerKeyPair::generate().unwrap();
     let foreign = vendor.bundle_signed_by(
         "foreign",
-        &spec(ModelRole::SensorPattern, "model.xml"),
+        &spec(ModelRole::new("vision-defects").unwrap(), "model.xml"),
         &[("model.xml", b"<net/>"), ("model.bin", b"1234")],
         &other_signer,
     );
@@ -372,7 +372,7 @@ fn bundles_that_are_not_what_was_signed_are_refused() {
 
     let changed = vendor.bundle(
         "changed",
-        &spec(ModelRole::SensorPattern, "model.xml"),
+        &spec(ModelRole::new("vision-defects").unwrap(), "model.xml"),
         &[("model.xml", b"<net/>"), ("model.bin", b"1234")],
     );
     std::fs::write(changed.join("model.bin"), b"4321").unwrap();
@@ -382,7 +382,7 @@ fn bundles_that_are_not_what_was_signed_are_refused() {
 
     let extra = vendor.bundle(
         "extra",
-        &spec(ModelRole::SensorPattern, "model.xml"),
+        &spec(ModelRole::new("vision-defects").unwrap(), "model.xml"),
         &[("model.xml", b"<net/>"), ("model.bin", b"1234")],
     );
     std::fs::write(extra.join("notes.txt"), b"stray").unwrap();

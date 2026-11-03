@@ -32,6 +32,10 @@ pub enum ManifestError {
     FileNamesDifferOnlyByCase { first: String, second: String },
     #[error("Entry file {0:?} is not listed in the manifest")]
     EntryNotListed(String),
+    #[error(
+        "Role {0:?} is not a name of 1 to 64 lower-case letters, digits and hyphens without a hyphen at either end or two in a row"
+    )]
+    InvalidRole(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -212,7 +216,7 @@ pub enum StoreError {
     #[error("Bundle {0} is already in the store")]
     AlreadyImported(Sha256Digest),
     #[error(
-        "{role:?} {kind:?} version {version} from signer {signer} is not newer than version {highest} already imported from that signer"
+        "{role} {kind:?} version {version} from signer {signer} is not newer than version {highest} already imported from that signer"
     )]
     VersionNotNewer {
         role: ModelRole,
@@ -222,7 +226,7 @@ pub enum StoreError {
         highest: u64,
     },
     #[error(
-        "{role:?} {kind:?} version {version} from signer {signer} was already imported with different contents"
+        "{role} {kind:?} version {version} from signer {signer} was already imported with different contents"
     )]
     VersionReusedWithDifferentContents {
         role: ModelRole,
@@ -232,9 +236,7 @@ pub enum StoreError {
     },
     #[error("Base bundle {0} is not in the store")]
     BaseBundleMissing(Sha256Digest),
-    #[error(
-        "Bundle {base} is a {found_role:?} {found_kind:?} bundle, not a {expected_role:?} base"
-    )]
+    #[error("Bundle {base} is a {found_role} {found_kind:?} bundle, not a {expected_role} base")]
     BaseBundleMismatch {
         base: Sha256Digest,
         expected_role: ModelRole,

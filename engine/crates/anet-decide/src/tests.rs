@@ -167,7 +167,7 @@ fn write_runtime_source(source: &Path, openvino: &Path) -> RuntimeFiles {
 }
 
 fn runtime_spec(version: u64) -> BundleSpec {
-    spec(ModelRole::InferenceRuntime, version, "runtime.json")
+    spec(ModelRole::inference_runtime(), version, "runtime.json")
 }
 
 // --- The decision test model: scores = (left + right) * weights ---
@@ -496,8 +496,12 @@ fn second_runtime_attempt_is_refused_with_the_first_digest() {
 fn runtime_images_come_from_the_bundle() {
     let loaded = &*RUNTIME;
     let site = Site::new();
-    let model = load_test_model(&site, ModelRole::AlarmDecision, &big_budget())
-        .expect("Failed to load the test model");
+    let model = load_test_model(
+        &site,
+        ModelRole::new("quality-check").unwrap(),
+        &big_budget(),
+    )
+    .expect("Failed to load the test model");
     loaded
         .runtime
         .check_images()
@@ -549,17 +553,17 @@ fn runtime_reservation_is_refused_when_the_budget_is_short() {
 #[test]
 fn explanation_bundle_is_refused_as_a_runtime() {
     let site = Site::new();
-    let digest = site.import(&spec(ModelRole::Explanation, 1, "model.gguf"), |source| {
+    let digest = site.import(&spec(ModelRole::explanation(), 1, "model.gguf"), |source| {
         std::fs::write(source.join("model.gguf"), b"not a model").unwrap()
     });
     let result = DecisionRuntime::load(site.verified(digest), &big_budget());
     assert!(
         matches!(
-            result,
+            &result,
             Err(LoadRuntimeError::NotARuntimeBundle {
-                role: ModelRole::Explanation,
+                role,
                 kind: BundleKind::Base
-            })
+            }) if role.is_explanation()
         ),
         "{result:?}"
     );
@@ -576,11 +580,11 @@ fn runtime_bundle_is_refused_as_a_model() {
     );
     assert!(
         matches!(
-            result,
+            &result,
             Err(LoadDecisionModelError::NotADecisionBundle {
-                role: ModelRole::InferenceRuntime,
+                role,
                 kind: BundleKind::Base
-            })
+            }) if role.is_inference_runtime()
         ),
         "{result:?}"
     );
@@ -589,9 +593,12 @@ fn runtime_bundle_is_refused_as_a_model() {
 #[test]
 fn decision_bundle_without_weights_is_refused() {
     let site = Site::new();
-    let digest = site.import(&decision_spec(ModelRole::SensorPattern), |source| {
-        std::fs::write(source.join("model.xml"), TEST_MODEL_XML).unwrap();
-    });
+    let digest = site.import(
+        &decision_spec(ModelRole::new("vision-defects").unwrap()),
+        |source| {
+            std::fs::write(source.join("model.xml"), TEST_MODEL_XML).unwrap();
+        },
+    );
     let budget = big_budget();
     let result = DecisionModel::load(
         &RUNTIME.runtime,
@@ -612,7 +619,7 @@ fn decision_bundle_without_weights_is_refused() {
 fn corrupted_stored_weights_are_refused() {
     let site = Site::new();
     let digest = site.import(
-        &decision_spec(ModelRole::AlarmDecision),
+        &decision_spec(ModelRole::new("quality-check").unwrap()),
         write_decision_source,
     );
     let weights_path = site.stored_file(digest, "model.bin");
@@ -635,7 +642,7 @@ fn model_reservation_is_taken_refused_and_returned() {
     let site = Site::new();
     let model_bytes = decision_model_bytes();
     let short = EngineBudget::new(model_bytes - 1, test_thread_count()).unwrap();
-    let result = load_test_model(&site, ModelRole::AlarmDecision, &short);
+    let result = load_test_model(&site, ModelRole::new("quality-check").unwrap(), &short);
     assert!(
         matches!(
             result,
@@ -651,7 +658,7 @@ fn model_reservation_is_taken_refused_and_returned() {
     assert_eq!(short.reserved_bytes(), 0);
 
     let exact = EngineBudget::new(model_bytes, test_thread_count()).unwrap();
-    let model = load_test_model(&site, ModelRole::SensorPattern, &exact)
+    let model = load_test_model(&site, ModelRole::new("vision-defects").unwrap(), &exact)
         .expect("Failed to load the test model under the exact budget");
     assert_eq!(exact.reserved_bytes(), model_bytes);
     drop(model);
@@ -663,7 +670,7 @@ fn threads_above_the_budget_are_refused() {
     let site = Site::new();
     let budget = EngineBudget::new(16 << 30, NonZeroU32::MIN).unwrap();
     let digest = site.import(
-        &decision_spec(ModelRole::AlarmDecision),
+        &decision_spec(ModelRole::new("quality-check").unwrap()),
         write_decision_source,
     );
     let result = DecisionModel::load(
@@ -695,9 +702,13 @@ fn threads_above_the_budget_are_refused() {
 #[test]
 fn inference_returns_the_scored_sum() {
     let site = Site::new();
-    let model = load_test_model(&site, ModelRole::AlarmDecision, &big_budget())
-        .expect("Failed to load the test model");
-    assert_eq!(model.role(), ModelRole::AlarmDecision);
+    let model = load_test_model(
+        &site,
+        ModelRole::new("quality-check").unwrap(),
+        &big_budget(),
+    )
+    .expect("Failed to load the test model");
+    assert_eq!(*model.role(), ModelRole::new("quality-check").unwrap());
     let input_names: Vec<&str> = model
         .inputs()
         .iter()
@@ -729,8 +740,12 @@ fn inference_returns_the_scored_sum() {
 #[test]
 fn wrong_inputs_are_refused_before_the_request_runs() {
     let site = Site::new();
-    let model = load_test_model(&site, ModelRole::SensorPattern, &big_budget())
-        .expect("Failed to load the test model");
+    let model = load_test_model(
+        &site,
+        ModelRole::new("vision-defects").unwrap(),
+        &big_budget(),
+    )
+    .expect("Failed to load the test model");
     let good = inputs([1.0; 4], [1.0; 4]);
 
     let missing = model.infer(&good[..1]);
@@ -802,7 +817,7 @@ fn wrong_inputs_are_refused_before_the_request_runs() {
 fn model_is_not_handed_out_when_the_load_cannot_be_recorded() {
     let site = Site::new();
     let digest = site.import(
-        &decision_spec(ModelRole::AlarmDecision),
+        &decision_spec(ModelRole::new("quality-check").unwrap()),
         write_decision_source,
     );
     let bundle = site.verified(digest);
@@ -824,9 +839,12 @@ fn model_is_not_handed_out_when_the_load_cannot_be_recorded() {
 #[test]
 fn refusal_that_cannot_be_recorded_reports_both() {
     let site = Site::new();
-    let digest = site.import(&decision_spec(ModelRole::AlarmDecision), |source| {
-        std::fs::write(source.join("model.xml"), TEST_MODEL_XML).unwrap();
-    });
+    let digest = site.import(
+        &decision_spec(ModelRole::new("quality-check").unwrap()),
+        |source| {
+            std::fs::write(source.join("model.xml"), TEST_MODEL_XML).unwrap();
+        },
+    );
     let bundle = site.verified(digest);
     site.block_security_log();
     let result = DecisionModel::load(&RUNTIME.runtime, bundle, test_thread_count(), &big_budget());
@@ -994,8 +1012,12 @@ fn helper_measures_memory_and_threads() {
     let threads_before = thread_ids();
     let loaded = &*RUNTIME;
     let site = Site::new();
-    let model = load_test_model(&site, ModelRole::AlarmDecision, &loaded.budget)
-        .expect("Failed to load the test model");
+    let model = load_test_model(
+        &site,
+        ModelRole::new("quality-check").unwrap(),
+        &loaded.budget,
+    )
+    .expect("Failed to load the test model");
     model
         .infer(&inputs([1.0; 4], [2.0; 4]))
         .expect("inference failed");
@@ -1021,10 +1043,13 @@ fn helper_measures_memory_and_threads() {
 #[test]
 fn model_openvino_cannot_read_is_refused() {
     let site = Site::new();
-    let digest = site.import(&decision_spec(ModelRole::AlarmDecision), |source| {
-        std::fs::write(source.join("model.xml"), TEST_MODEL_XML).unwrap();
-        std::fs::write(source.join("model.bin"), [0u8; 4]).unwrap();
-    });
+    let digest = site.import(
+        &decision_spec(ModelRole::new("quality-check").unwrap()),
+        |source| {
+            std::fs::write(source.join("model.xml"), TEST_MODEL_XML).unwrap();
+            std::fs::write(source.join("model.bin"), [0u8; 4]).unwrap();
+        },
+    );
     let budget = big_budget();
     let result = DecisionModel::load(
         &RUNTIME.runtime,

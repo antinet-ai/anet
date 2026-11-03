@@ -5,24 +5,15 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// What the decision was made on: an alarm at one point of its history, or
-/// a window of sensor readings.
+/// What the decision was made on: the task that built the input, the
+/// reference the task uses for it (an alarm's identity and transition, a
+/// sensor window, a document), and the SHA-256 of the input bytes the
+/// model saw, so the record binds the exact input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", tag = "kind")]
-pub enum InputReference {
-    Alarm {
-        source: String,
-        condition_name: String,
-        branch_id: Option<String>,
-        /// The index into the alarm record's history of the transition the
-        /// decision answered.
-        transition_index: u64,
-    },
-    SensorWindow {
-        sensor: String,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
-    },
+pub struct InputReference {
+    pub task: String,
+    pub reference: String,
+    pub digest: Sha256Digest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

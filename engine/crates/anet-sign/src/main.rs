@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage:
   anet-sign keygen <new key directory>
-  anet-sign bundle <bundle directory> --key <signing-key.json> --role <explanation|alarm-decision|sensor-pattern>
+  anet-sign bundle <bundle directory> --key <signing-key.json> --role <kebab-case name: explanation, inference-runtime or an application's>
                    --kind <base|adapter> --version <number> --entry <file name> [--base <bundle digest>]
   anet-sign runtime <unpacked OpenVINO archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64>
                     --out <new bundle directory> --key <signing-key.json> --version <number>";
@@ -100,7 +100,7 @@ fn package_runtime(archive: &Path, options: &[String]) -> Result<(), CliError> {
     let signer = SignerKeyPair::from_secret_json(&secret_json)?;
     let packaged = anet_decide::write_runtime_bundle(archive, options.platform, &options.out)?;
     let spec = BundleSpec {
-        role: ModelRole::InferenceRuntime,
+        role: ModelRole::inference_runtime(),
         kind: BundleKind::Base,
         version: options.version,
         base_bundle: None,
@@ -497,7 +497,7 @@ mod tests {
         let envelope = fs::read(out.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
         let verified = verify_envelope(&envelope, MANIFEST_PAYLOAD_TYPE, &anchors).unwrap();
         let manifest = Manifest::from_json(&verified.payload).unwrap();
-        assert_eq!(manifest.role, ModelRole::InferenceRuntime);
+        assert_eq!(manifest.role, ModelRole::inference_runtime());
         assert_eq!(manifest.kind, BundleKind::Base);
         assert_eq!(manifest.version, 3);
         assert_eq!(manifest.entry, "runtime.json");

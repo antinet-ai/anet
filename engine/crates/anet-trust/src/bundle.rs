@@ -218,7 +218,7 @@ impl VerifiedBundle {
     }
 
     pub fn role(&self) -> ModelRole {
-        self.manifest.role
+        self.manifest.role.clone()
     }
 
     pub fn kind(&self) -> BundleKind {

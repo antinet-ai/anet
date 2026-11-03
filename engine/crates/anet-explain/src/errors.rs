@@ -39,7 +39,9 @@ pub enum MemoryError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadModelError {
-    #[error("Bundle holds a {role:?} {kind:?} model, but only base explanation models can be loaded here")]
+    #[error(
+        "Bundle holds a {role} {kind:?} model, but only base explanation models can be loaded here"
+    )]
     NotAnExplanationModel {
         role: anet_trust::ModelRole,
         kind: anet_trust::BundleKind,

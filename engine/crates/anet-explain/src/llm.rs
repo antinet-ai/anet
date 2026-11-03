@@ -2,7 +2,7 @@ use crate::budget::{EngineBudget, MemoryReservation};
 use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ReadError};
 use crate::memory;
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
-use anet_trust::{BundleKind, ModelRole, SecurityEvent, SecurityEventKind, VerifiedBundle};
+use anet_trust::{BundleKind, SecurityEvent, SecurityEventKind, VerifiedBundle};
 use lazy_static::lazy_static;
 use llama_cpp_2::context::kv_cache::KvCacheConversionError;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -110,7 +110,7 @@ pub fn get_model(
     n_threads: NonZeroU32,
     budget: &Arc<EngineBudget>,
 ) -> Result<Model, LoadModelError> {
-    if bundle.role() != ModelRole::Explanation || bundle.kind() != BundleKind::Base {
+    if !bundle.role().is_explanation() || bundle.kind() != BundleKind::Base {
         let refusal = LoadModelError::NotAnExplanationModel {
             role: bundle.role(),
             kind: bundle.kind(),
@@ -197,7 +197,7 @@ pub fn get_model(
     // that cannot be written drops the model (specs/0003, LOG-6).
     let event = SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
         .field("bundle", bundle.digest())
-        .display_field("role", format_args!("{:?}", bundle.role()))
+        .field("role", bundle.role().as_str())
         .display_field("kind", format_args!("{:?}", bundle.kind()))
         .field("version", bundle.version())
         .field("signer", bundle.signer())

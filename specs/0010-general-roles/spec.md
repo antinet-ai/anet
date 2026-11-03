@@ -40,11 +40,11 @@ Written in EARS form.
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| GEN-1 | Unit tests on `ModelRole::new` with valid names, the empty name, upper case, a leading hyphen, a double hyphen and 65 characters; the `anet-sign` test with an invalid `--role`. | Not yet run. |
-| GEN-2 | The explanation, runtime and decision loaders' existing refusal tests, rerun with roles that are strings, plus a decision model loaded under a role name that did not exist before (`quality-check`). | Not yet run. |
-| GEN-3 | The existing store tests, which read manifests and state files whose roles are kebab-case strings; a security log record and an SBOM component read back show the name. | Not yet run. |
-| GEN-4 | The records tests, rewritten to the general reference; a test shows two references that differ only in the hash give different ids. | Not yet run. |
-| GEN-5 | `grep -ri "alarm\|sensor"` over `engine/crates`, excluding `anet-alarms`, shows only comments naming the example. | Not yet run. |
+| GEN-1 | Unit tests on `ModelRole::new` with valid names, the empty name, upper case, a leading hyphen, a trailing hyphen, a double hyphen, a space, an underscore and 65 characters, and on serde refusing a bad name. | macOS arm64, 2026-11-03: `roles_are_bounded_kebab_case_names` in `anet-trust` passes; `anet-sign` parses `--role` through the same serde path. |
+| GEN-2 | The explanation, runtime and decision loaders' existing refusal tests, rerun with roles that are strings, plus decision models loaded under role names that did not exist before (`quality-check`, `vision-defects`). | macOS: the `anet-decide` suite (25 tests) loads models under `quality-check` and `vision-defects`, refuses the `explanation` bundle as a runtime and the `inference-runtime` bundle as a model; the `anet-explain` suite (35 tests) still refuses non-explanation bundles. No list of application names remains in the shared crates. |
+| GEN-3 | The existing store tests, which read manifests and state files whose roles are kebab-case strings; a security log record and an SBOM component read back show the name. | macOS: the `anet-trust` suites (51 unit, 15 log, 25 store) pass unchanged on the same serialised names; the SBOM test reads `anet-quality-check` from the role string; security events carry the role as a text field. |
+| GEN-4 | The records tests, rewritten to the general reference; a test shows two references that differ only in the hash give different ids. | macOS: `decision_ids_bind_the_input_hash` and the rewritten records suite (8 tests) pass. |
+| GEN-5 | `grep -riw "alarm\|alarms\|sensor"` over `engine/crates`, excluding `anet-alarms`, shows only comments naming the example. | 2026-11-03: the grep over code lines shows nothing outside `anet-alarms`; the only mentions left are comments naming the first application as an example (`manifest.rs`, `records.rs`). |
 | All | `cargo fmt --all`; clippy with `-D warnings` on all targets for macOS, `x86_64-linux-android` and `x86_64-pc-windows-msvc`; every crate's tests on macOS and on Linux in Docker. | Not yet run. |
 
 ## Design

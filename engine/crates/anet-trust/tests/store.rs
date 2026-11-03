@@ -107,7 +107,7 @@ impl Site {
 
 fn base_spec(version: u64) -> BundleSpec {
     BundleSpec {
-        role: ModelRole::Explanation,
+        role: ModelRole::explanation(),
         kind: BundleKind::Base,
         version,
         base_bundle: None,
@@ -117,7 +117,7 @@ fn base_spec(version: u64) -> BundleSpec {
 
 fn adapter_spec(version: u64, base: Sha256Digest) -> BundleSpec {
     BundleSpec {
-        role: ModelRole::Explanation,
+        role: ModelRole::explanation(),
         kind: BundleKind::Adapter,
         version,
         base_bundle: Some(base),
@@ -153,7 +153,7 @@ fn imported_bundle_opens_with_its_metadata() {
     assert_eq!(imported, digest);
 
     let opened = store.verified_bundle(digest).unwrap();
-    assert_eq!(opened.role(), ModelRole::Explanation);
+    assert_eq!(opened.role(), ModelRole::explanation());
     assert_eq!(opened.kind(), BundleKind::Base);
     assert_eq!(opened.version(), 1);
     assert_eq!(opened.signer(), "vendor");
