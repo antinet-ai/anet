@@ -93,7 +93,10 @@ impl ChatTemplate {
 
         let merged_context = Value::from_iter(context_pairs);
         let rendered_messages = template.render(merged_context)?;
-        trace!(%rendered_messages, "Rendered template:\n");
+        trace!(
+            rendered_bytes = rendered_messages.len(),
+            "Rendered template"
+        );
 
         Ok(rendered_messages)
     }

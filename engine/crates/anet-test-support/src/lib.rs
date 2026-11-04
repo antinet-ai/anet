@@ -184,6 +184,19 @@ pub struct SignedModelSite {
     pub socket_path: std::path::PathBuf,
     pub model_path: std::path::PathBuf,
     pub vendor_keys: SignerKeyPair,
+    /// The product program's keys, so the site can be reopened and the
+    /// program logged in again after the fixture is released.
+    pub product_keys: SignerKeyPair,
+    /// The imported test model's bundle digest.
+    pub digest: anet_trust::Sha256Digest,
+}
+
+/// A site reopened the way a product or the service opens it.
+pub struct OpenedSite {
+    pub log: Arc<SecurityLog>,
+    pub access: Arc<AccessControl>,
+    pub store: anet_trust::ModelStore,
+    pub product: Session,
 }
 
 pub const TEST_MODEL_VARIABLE: &str = "TEST_MODEL";
@@ -269,11 +282,11 @@ impl SignedModelSite {
             Arc::clone(&fixture.control),
         )
         .expect("the store opens");
-        store
+        let digest = store
             .import(&fixture.engineer, &source)
             .expect("the model is imported");
         drop(store);
-        drop(fixture);
+        let AccessFixture { product_keys, .. } = fixture;
         drop(log);
         Self {
             workspace,
@@ -283,6 +296,36 @@ impl SignedModelSite {
             socket_path: socket_directory.join("anet.sock"),
             model_path,
             vendor_keys,
+            product_keys,
+            digest,
+        }
+    }
+
+    /// Reopens the log, the access store and the model store, and logs the
+    /// product program in, for a test that loads the model itself.
+    pub fn open(&self) -> OpenedSite {
+        use anet_trust::{AccessConfig, ModelStore, SecurityLogConfig, TrustAnchors};
+        let log =
+            SecurityLog::open(SecurityLogConfig::new(&self.log_directory)).expect("the log opens");
+        let access = AccessControl::open(AccessConfig::new(
+            &self.access_directory,
+            Self::site_key(),
+            Arc::clone(&log),
+        ))
+        .expect("the access store opens");
+        let store = ModelStore::new(
+            &self.store_root,
+            TrustAnchors::new(vec![self.vendor_anchor()]).expect("anchors"),
+            Arc::clone(&log),
+            Arc::clone(&access),
+        )
+        .expect("the store opens");
+        let product = login_program(&access, "vendor-product", &self.product_keys);
+        OpenedSite {
+            log,
+            access,
+            store,
+            product,
         }
     }
 
