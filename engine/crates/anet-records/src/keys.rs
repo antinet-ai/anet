@@ -1,55 +1,21 @@
-//! The site data key and what is derived from it (REC-3, REC-8): the
-//! pseudonym key and the key that seals the day key file. Every key lives
-//! in memory only and is zeroised when dropped.
+//! The keys derived from the site key (REC-3, REC-8): the key that seals
+//! the day key file, and the day keys themselves. The site key and the
+//! pseudonym derivation live in `anet-trust` since specs/0014, so the
+//! access layer and the records write the same pseudonym for the same
+//! person. Every key lives in memory only and is zeroised when dropped.
 
 use crate::errors::RecordsError;
-use aws_lc_rs::{aead, hkdf, hmac, rand};
+pub use anet_trust::keys::SiteKey;
+use aws_lc_rs::{aead, rand};
 use zeroize::Zeroizing;
 
-pub const SITE_KEY_BYTES: usize = 32;
 pub const DAY_KEY_BYTES: usize = 32;
 
-/// Fixed for the life of the format; a change means a new record format.
-const SALT: &[u8] = b"anet records v1";
-const PSEUDONYM_INFO: &[u8] = b"operator pseudonym";
 const KEY_FILE_INFO: &[u8] = b"day key file";
 
-/// The 32-byte secret the vendor's product gives the engine at start. It is
-/// never written by this crate.
-pub struct SiteKey(Zeroizing<[u8; SITE_KEY_BYTES]>);
-
-impl SiteKey {
-    pub fn from_bytes(bytes: [u8; SITE_KEY_BYTES]) -> Self {
-        Self(Zeroizing::new(bytes))
-    }
-
-    fn pseudo_random_key(&self) -> hkdf::Prk {
-        hkdf::Salt::new(hkdf::HKDF_SHA256, SALT).extract(self.0.as_ref())
-    }
-
-    /// The HMAC key that turns an operator identifier into its pseudonym.
-    pub(crate) fn pseudonym_key(&self) -> Result<hmac::Key, RecordsError> {
-        let pseudo_random_key = self.pseudo_random_key();
-        let material = pseudo_random_key
-            .expand(&[PSEUDONYM_INFO], hkdf::HKDF_SHA256.hmac_algorithm())
-            .map_err(|_| RecordsError::Seal)?;
-        Ok(hmac::Key::from(material))
-    }
-
-    /// The AES-256-GCM key that seals the day key file.
-    pub(crate) fn key_file_key(&self) -> Result<aead::LessSafeKey, RecordsError> {
-        let pseudo_random_key = self.pseudo_random_key();
-        let material = pseudo_random_key
-            .expand(&[KEY_FILE_INFO], &aead::AES_256_GCM)
-            .map_err(|_| RecordsError::Seal)?;
-        Ok(aead::LessSafeKey::new(aead::UnboundKey::from(material)))
-    }
-}
-
-impl std::fmt::Debug for SiteKey {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("SiteKey(..)")
-    }
+/// The AES-256-GCM key that seals the day key file.
+pub(crate) fn key_file_key(site_key: &SiteKey) -> Result<aead::LessSafeKey, RecordsError> {
+    Ok(site_key.derive_aead_key(KEY_FILE_INFO)?)
 }
 
 /// The random key of one UTC day's records.

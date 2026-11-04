@@ -2,15 +2,17 @@
 //! (REC-1 to REC-9).
 
 use crate::errors::RecordsError;
-use crate::keys::{DayKey, SiteKey};
+use crate::keys::{DayKey, SiteKey, key_file_key};
 use crate::records::{
     ActionInput, ActionRecord, DecisionId, DecisionInput, DecisionRecord, ExplanationRecord,
     OperatorPseudonym, ReadRecord,
 };
 use crate::sealing::{open, seal};
 use anet_trust::security_log::InitialKey;
-use anet_trust::{SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig};
-use aws_lc_rs::hmac;
+use anet_trust::{
+    AccessControl, Action, Resource, SecurityEvent, SecurityEventKind, SecurityLog,
+    SecurityLogConfig, Session,
+};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -39,6 +41,7 @@ struct KeyFile {
 pub struct DecisionRecords {
     directory: PathBuf,
     log: Arc<SecurityLog>,
+    access: Arc<AccessControl>,
     site_key: SiteKey,
     retention_days: u32,
     key_file: Mutex<KeyFile>,
@@ -56,11 +59,13 @@ impl std::fmt::Debug for DecisionRecords {
 
 impl DecisionRecords {
     /// Creates the stream in an existing private directory and returns the
-    /// log's initial key once, for the auditor (REC-9).
+    /// log's initial key once, for the auditor (REC-9). Reading and
+    /// shredding are checked against `access` (specs/0014, ACC-23).
     pub fn create(
         directory: &Path,
         site_key: SiteKey,
         retention_days: u32,
+        access: Arc<AccessControl>,
     ) -> Result<(Self, InitialKey), RecordsError> {
         let (log, initial_key) = SecurityLog::create(SecurityLogConfig::new(directory))?;
         let key_file = KeyFile {
@@ -72,6 +77,7 @@ impl DecisionRecords {
             Self {
                 directory: directory.to_path_buf(),
                 log,
+                access,
                 site_key,
                 retention_days,
                 key_file: Mutex::new(key_file),
@@ -84,12 +90,14 @@ impl DecisionRecords {
         directory: &Path,
         site_key: SiteKey,
         retention_days: u32,
+        access: Arc<AccessControl>,
     ) -> Result<Self, RecordsError> {
         let log = SecurityLog::open(SecurityLogConfig::new(directory))?;
         let key_file = read_key_file(directory)?;
         Ok(Self {
             directory: directory.to_path_buf(),
             log,
+            access,
             site_key,
             retention_days,
             key_file: Mutex::new(key_file),
@@ -100,15 +108,13 @@ impl DecisionRecords {
         &self.log
     }
 
+    pub fn access(&self) -> &Arc<AccessControl> {
+        &self.access
+    }
+
     /// The pseudonym of an operator identifier under this site's key (REC-3).
     pub fn pseudonym(&self, operator: &str) -> Result<OperatorPseudonym, RecordsError> {
-        let tag = hmac::sign(&self.site_key.pseudonym_key()?, operator.as_bytes());
-        Ok(OperatorPseudonym(
-            tag.as_ref()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        ))
+        Ok(OperatorPseudonym(self.site_key.pseudonym(operator)?))
     }
 
     /// Appends a decision and returns its id (REC-1, REC-7).
@@ -193,10 +199,19 @@ impl DecisionRecords {
 
     /// Reads records `from_seq` to `to_seq` inclusive from the live log,
     /// which only serves a chain it found whole, opening every sealed body
-    /// whose day key still exists (REC-4, REC-5).
-    pub fn read(&self, from_seq: u64, to_seq: u64) -> Result<Vec<ReadRecord>, RecordsError> {
+    /// whose day key still exists (REC-4, REC-5), for a caller permitted
+    /// `ReadDecisionRecords` (specs/0014, ACC-23).
+    pub fn read(
+        &self,
+        session: &Session,
+        from_seq: u64,
+        to_seq: u64,
+    ) -> Result<Vec<ReadRecord>, RecordsError> {
+        let permit =
+            self.access
+                .authorize(session, Action::ReadDecisionRecords, Resource::Engine)?;
         let mut exported = Vec::new();
-        self.log.export(from_seq, to_seq, &mut exported)?;
+        self.log.export(&permit, from_seq, to_seq, &mut exported)?;
         let key_file = self.lock_key_file();
         let mut records = Vec::new();
         for line in exported
@@ -283,8 +298,16 @@ impl DecisionRecords {
 
     /// Removes a past day's key so its records can never be read again, and
     /// notes it in the stream (REC-6). The day must be before today and
-    /// older than the retention period.
-    pub fn shred_day(&self, day: NaiveDate, now: DateTime<Utc>) -> Result<(), RecordsError> {
+    /// older than the retention period, and the caller permitted
+    /// `ShredRecords` (specs/0014, ACC-23).
+    pub fn shred_day(
+        &self,
+        session: &Session,
+        day: NaiveDate,
+        now: DateTime<Utc>,
+    ) -> Result<(), RecordsError> {
+        self.access
+            .authorize(session, Action::ShredRecords, Resource::Engine)?;
         let today = now.date_naive();
         if day >= today {
             return Err(RecordsError::NotShreddable {
@@ -347,7 +370,7 @@ impl DecisionRecords {
         }
         let day_key = DayKey::generate()?;
         let sealed = seal(
-            &self.site_key.key_file_key()?,
+            &key_file_key(&self.site_key)?,
             day.to_string().as_bytes(),
             day_key.bytes(),
         )?;
@@ -357,7 +380,7 @@ impl DecisionRecords {
     }
 
     fn open_day_key(&self, day: NaiveDate, sealed: &str) -> Option<DayKey> {
-        let key = self.site_key.key_file_key().ok()?;
+        let key = key_file_key(&self.site_key).ok()?;
         let bytes = open(&key, day.to_string().as_bytes(), sealed)?;
         DayKey::from_bytes(&bytes)
     }

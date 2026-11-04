@@ -1,12 +1,14 @@
 use crate::openvino::{ApiError, ElementType};
 use crate::tensor::ElementKind;
 use anet_host::{BudgetError, UnsupportedCpuError};
-use anet_trust::errors::{SecurityLogError, StoreError};
+use anet_trust::errors::{AccessError, SecurityLogError, StoreError};
 use anet_trust::{BundleKind, ModelRole, Sha256Digest};
 use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadRuntimeError {
+    #[error(transparent)]
+    Access(#[from] AccessError),
     #[error(
         "Bundle holds a {role} {kind:?}, but only a base inference runtime bundle can be loaded as the runtime"
     )]
@@ -87,6 +89,8 @@ pub enum ImageCheckError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadDecisionModelError {
+    #[error(transparent)]
+    Access(#[from] AccessError),
     #[error(
         "Bundle holds a {role} {kind:?}, but only base models of an application role can be loaded here, not the explanation model or the runtime"
     )]

@@ -1,0 +1,1078 @@
+//! Caller authentication and access rules (specs/0014). Every person and
+//! every program that calls the engine logs in and gets a session; every
+//! guarded operation takes that session and asks the rules, which are
+//! Cedar policies checked against a schema; every login, refusal and
+//! change of account, role, rule or setting is recorded in the security
+//! log under pseudonyms.
+
+mod actions;
+mod passwords;
+mod policy;
+mod principals;
+mod program_login;
+mod roles;
+mod sessions;
+mod store;
+
+pub use actions::{Action, OwnedResource, Resource};
+pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
+pub use principals::PrincipalSummary;
+pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYPE, LoginPayload};
+pub use roles::{PrincipalKind, ProgramPurpose, Role};
+pub use sessions::{Session, SessionEndReason, SessionId, Settings};
+
+use crate::digest::Sha256Digest;
+use crate::envelope::verify_envelope_with_keys;
+use crate::errors::AccessError;
+use crate::keys::{SignerPublicKeys, SiteKey};
+use crate::security_log::{SecurityEvent, SecurityEventKind, SecurityLog};
+use actions::ResourceEntity;
+use chrono::{DateTime, Utc};
+use policy::{Outcome, PolicyEngine};
+use principals::{Credential, PrincipalRecord, PrincipalTable};
+use program_login::{ChallengeCheck, ChallengeTable};
+use sessions::SessionTable;
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use zeroize::Zeroizing;
+
+const SOURCE: &str = env!("CARGO_PKG_NAME");
+const PEPPER_INFO: &[u8] = b"password pepper";
+const TAG_KEY_INFO: &[u8] = b"access store";
+/// Hashed at start and verified for every login that names no usable
+/// person, so the time a refusal takes does not say whether the name
+/// exists (CR 1.10).
+const DECOY_PASSWORD: &str = "decoy password that is never accepted";
+
+/// Where the access layer reads the time, so tests can move it.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> DateTime<Utc>;
+}
+
+#[derive(Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+pub struct AccessConfig {
+    directory: PathBuf,
+    site_key: SiteKey,
+    log: Arc<SecurityLog>,
+    clock: Arc<dyn Clock>,
+}
+
+impl AccessConfig {
+    pub fn new(directory: impl Into<PathBuf>, site_key: SiteKey, log: Arc<SecurityLog>) -> Self {
+        Self {
+            directory: directory.into(),
+            site_key,
+            log,
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+}
+
+/// Proof that a check passed, which only `authorize` makes. A guarded
+/// operation that cannot hold the access control itself, such as the
+/// security log, takes one of these.
+pub struct Permit {
+    principal: String,
+    action: Action,
+    resource: OwnedResource,
+}
+
+impl Permit {
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    pub fn action(&self) -> Action {
+        self.action
+    }
+
+    pub fn resource(&self) -> &OwnedResource {
+        &self.resource
+    }
+}
+
+impl std::fmt::Debug for Permit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Permit")
+            .field("principal", &self.principal)
+            .field("action", &self.action)
+            .field("resource", &self.resource)
+            .finish()
+    }
+}
+
+struct State {
+    principals: PrincipalTable,
+    sessions: SessionTable,
+    challenges: ChallengeTable,
+    site_policy_text: String,
+    policies: cedar_policy::PolicySet,
+    settings: Settings,
+}
+
+enum LoginFailure {
+    Refused(&'static str),
+    Fault(AccessError),
+}
+
+impl From<AccessError> for LoginFailure {
+    fn from(error: AccessError) -> Self {
+        LoginFailure::Fault(error)
+    }
+}
+
+pub struct AccessControl {
+    store: store::AccessStore,
+    site_key: SiteKey,
+    pepper: Zeroizing<[u8; 32]>,
+    decoy_phc: String,
+    log: Arc<SecurityLog>,
+    clock: Arc<dyn Clock>,
+    engine: PolicyEngine,
+    state: Mutex<State>,
+}
+
+impl std::fmt::Debug for AccessControl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AccessControl")
+            .field("directory", &self.store.directory())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AccessControl {
+    /// Creates the store with exactly one principal, a person holding
+    /// SecurityAdmin with the given password (ACC-2).
+    pub fn create(
+        config: AccessConfig,
+        first_security_admin: &str,
+        password: &Password,
+    ) -> Result<Arc<Self>, AccessError> {
+        principals::validate_name(first_security_admin)?;
+        let normalised = passwords::normalise(password);
+        passwords::check_rules(first_security_admin, &normalised)?;
+        let engine = PolicyEngine::new()?;
+        let pepper = config.site_key.derive_bytes(PEPPER_INFO)?;
+        let tag_key = config.site_key.derive_hmac_key(TAG_KEY_INFO)?;
+        let store = store::AccessStore::create(&config.directory, tag_key)?;
+        let phc = passwords::hash(pepper.as_ref(), &normalised)?;
+        let mut principals = PrincipalTable::default();
+        principals.insert_new(PrincipalRecord {
+            name: first_security_admin.to_string(),
+            kind: PrincipalKind::Person,
+            purpose: None,
+            roles: BTreeSet::from([Role::SecurityAdmin]),
+            enabled: true,
+            credential: Credential::Password { phc },
+            failed_logins: Vec::new(),
+            locked_until: None,
+        })?;
+        let settings = Settings::default();
+        store.write(
+            store::PRINCIPALS_FILE,
+            &principals.to_bytes().map_err(AccessError::Serialize)?,
+        )?;
+        store.write(store::POLICIES_FILE, b"")?;
+        store.write(
+            store::SETTINGS_FILE,
+            &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
+        )?;
+        let policies = engine.combine("")?;
+        let decoy_phc = passwords::hash(pepper.as_ref(), DECOY_PASSWORD)?;
+        let control = Arc::new(Self {
+            store,
+            site_key: config.site_key,
+            pepper,
+            decoy_phc,
+            log: config.log,
+            clock: config.clock,
+            engine,
+            state: Mutex::new(State {
+                principals,
+                sessions: SessionTable::default(),
+                challenges: ChallengeTable::default(),
+                site_policy_text: String::new(),
+                policies,
+                settings,
+            }),
+        });
+        let admin_pseudonym = control.pseudonym(first_security_admin)?;
+        control.record(
+            SecurityEvent::new(SecurityEventKind::AccessStoreCreated, SOURCE)
+                .display_field("directory", control.store.directory().display())
+                .field("first_security_admin", admin_pseudonym),
+        )?;
+        Ok(control)
+    }
+
+    /// Opens the store, refusing one whose files fail their tags or that
+    /// has no enabled SecurityAdmin (ACC-3, ACC-21).
+    pub fn open(config: AccessConfig) -> Result<Arc<Self>, AccessError> {
+        let log = Arc::clone(&config.log);
+        match Self::open_unrecorded(config) {
+            Ok(control) => {
+                control.record(
+                    SecurityEvent::new(SecurityEventKind::AccessStoreOpened, SOURCE)
+                        .display_field("directory", control.store.directory().display()),
+                )?;
+                Ok(control)
+            }
+            Err(error) => {
+                let event = SecurityEvent::new(SecurityEventKind::AccessStoreOpenRefused, SOURCE)
+                    .display_field("error", &error);
+                match log.record(event) {
+                    Ok(_) => Err(error),
+                    Err(log_error) => Err(AccessError::SecurityLogAfterFailure {
+                        operation: Box::new(error),
+                        log: log_error,
+                    }),
+                }
+            }
+        }
+    }
+
+    fn open_unrecorded(config: AccessConfig) -> Result<Arc<Self>, AccessError> {
+        let engine = PolicyEngine::new()?;
+        let pepper = config.site_key.derive_bytes(PEPPER_INFO)?;
+        let tag_key = config.site_key.derive_hmac_key(TAG_KEY_INFO)?;
+        let store = store::AccessStore::open(&config.directory, tag_key)?;
+        let principals =
+            PrincipalTable::from_bytes(&store.read(store::PRINCIPALS_FILE)?).map_err(|reason| {
+                AccessError::MalformedStore {
+                    file: store::PRINCIPALS_FILE,
+                    reason,
+                }
+            })?;
+        if principals.enabled_security_admins() == 0 {
+            return Err(AccessError::NoSecurityAdmin);
+        }
+        let site_policy_text =
+            String::from_utf8(store.read(store::POLICIES_FILE)?).map_err(|_| {
+                AccessError::MalformedStore {
+                    file: store::POLICIES_FILE,
+                    reason: "the file is not UTF-8".to_string(),
+                }
+            })?;
+        let policies = engine.combine(&site_policy_text)?;
+        let settings: Settings = serde_json::from_slice(&store.read(store::SETTINGS_FILE)?)
+            .map_err(|error| AccessError::MalformedStore {
+                file: store::SETTINGS_FILE,
+                reason: error.to_string(),
+            })?;
+        settings.validate()?;
+        let decoy_phc = passwords::hash(pepper.as_ref(), DECOY_PASSWORD)?;
+        Ok(Arc::new(Self {
+            store,
+            site_key: config.site_key,
+            pepper,
+            decoy_phc,
+            log: config.log,
+            clock: config.clock,
+            engine,
+            state: Mutex::new(State {
+                principals,
+                sessions: SessionTable::default(),
+                challenges: ChallengeTable::default(),
+                site_policy_text,
+                policies,
+                settings,
+            }),
+        }))
+    }
+
+    pub fn directory(&self) -> &Path {
+        self.store.directory()
+    }
+
+    pub fn log(&self) -> &Arc<SecurityLog> {
+        &self.log
+    }
+
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
+    pub fn site_key(&self) -> &SiteKey {
+        &self.site_key
+    }
+
+    /// The pseudonym under which a principal appears in every log (ACC-22).
+    pub fn pseudonym(&self, principal_name: &str) -> Result<String, AccessError> {
+        Ok(self.site_key.pseudonym(principal_name)?)
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.lock_state().settings.clone()
+    }
+
+    // ----- login -----
+
+    /// A person's login (ACC-7). Every refusal is the same error; the log
+    /// holds the reason.
+    pub fn login_person(&self, name: &str, password: &Password) -> Result<Session, AccessError> {
+        let now = self.clock.now();
+        let normalised = passwords::normalise(password);
+        let outcome = self.try_login_person(name, &normalised, now);
+        self.finish_login(name, PrincipalKind::Person, outcome)
+    }
+
+    fn try_login_person(
+        &self,
+        name: &str,
+        normalised: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Session, LoginFailure> {
+        let stored_phc = {
+            let state = self.lock_state();
+            match state.principals.get(name) {
+                None => Err("unknown principal"),
+                Some(record) if record.kind != PrincipalKind::Person => Err("not a person"),
+                Some(record) if !record.enabled => Err("principal is disabled"),
+                Some(record) if record.is_locked(now) => {
+                    return Err(LoginFailure::Refused("principal is locked"));
+                }
+                Some(record) => match &record.credential {
+                    Credential::Password { phc } => Ok(phc.clone()),
+                    Credential::Keys { .. } => Err("person has no password"),
+                },
+            }
+        };
+        let (phc, refusal) = match stored_phc {
+            Ok(phc) => (phc, None),
+            Err(reason) => (self.decoy_phc.clone(), Some(reason)),
+        };
+        let matches = passwords::verify(self.pepper.as_ref(), normalised, &phc)?;
+        if let Some(reason) = refusal {
+            return Err(LoginFailure::Refused(reason));
+        }
+        let mut state = self.lock_state();
+        let Some(record) = state.principals.get_mut(name) else {
+            return Err(LoginFailure::Refused("unknown principal"));
+        };
+        if !matches {
+            let locked = record.note_failed_login(now);
+            let locked_until = record.locked_until;
+            self.write_principals(&state)?;
+            if locked {
+                let pseudonym = self.pseudonym(name)?;
+                self.record(
+                    SecurityEvent::new(SecurityEventKind::PrincipalLocked, SOURCE)
+                        .field("subject", pseudonym)
+                        .display_field(
+                            "locked_until",
+                            locked_until
+                                .map(|until| until.to_rfc3339())
+                                .unwrap_or_default(),
+                        ),
+                )?;
+                self.end_sessions_of(&mut state, name, SessionEndReason::PrincipalLocked)?;
+            }
+            return Err(LoginFailure::Refused("wrong password"));
+        }
+        if record.clear_failures() {
+            self.write_principals(&state)?;
+        }
+        let limit = state.settings.max_person_sessions as usize;
+        while state.sessions.count_of_principal(name) >= limit {
+            let Some(oldest) = state.sessions.oldest_of_principal(name) else {
+                break;
+            };
+            self.end_session_in(&mut state, oldest, SessionEndReason::Displaced)?;
+        }
+        Ok(state.sessions.open(name, PrincipalKind::Person, now)?)
+    }
+
+    /// A challenge for a program to sign (ACC-10).
+    pub fn challenge(&self) -> Result<Challenge, AccessError> {
+        let now = self.clock.now();
+        self.lock_state()
+            .challenges
+            .issue(now, self.log.log_id())
+            .map_err(|_| AccessError::Random)
+    }
+
+    /// A program's login with the envelope it signed over a challenge
+    /// (ACC-11).
+    pub fn login_program(&self, name: &str, envelope: &[u8]) -> Result<Session, AccessError> {
+        let now = self.clock.now();
+        let outcome = self.try_login_program(name, envelope, now);
+        self.finish_login(name, PrincipalKind::Program, outcome)
+    }
+
+    fn try_login_program(
+        &self,
+        name: &str,
+        envelope: &[u8],
+        now: DateTime<Utc>,
+    ) -> Result<Session, LoginFailure> {
+        let keys_json = {
+            let state = self.lock_state();
+            match state.principals.get(name) {
+                None => return Err(LoginFailure::Refused("unknown principal")),
+                Some(record) if record.kind != PrincipalKind::Program => {
+                    return Err(LoginFailure::Refused("not a program"));
+                }
+                Some(record) if !record.enabled => {
+                    return Err(LoginFailure::Refused("principal is disabled"));
+                }
+                Some(record) => match &record.credential {
+                    Credential::Keys { keys_json } => keys_json.clone(),
+                    Credential::Password { .. } => {
+                        return Err(LoginFailure::Refused("program has no keys"));
+                    }
+                },
+            }
+        };
+        let keys = SignerPublicKeys::from_json(keys_json.as_bytes()).map_err(AccessError::Key)?;
+        let payload = match verify_envelope_with_keys(envelope, LOGIN_PAYLOAD_TYPE, &keys) {
+            Ok(payload) => payload,
+            Err(_) => return Err(LoginFailure::Refused("envelope does not verify")),
+        };
+        let Ok(payload) = serde_json::from_slice::<LoginPayload>(&payload) else {
+            return Err(LoginFailure::Refused("payload is malformed"));
+        };
+        if payload.principal != name {
+            return Err(LoginFailure::Refused("payload names another principal"));
+        }
+        if payload.challenge.log_id != self.log.log_id() {
+            return Err(LoginFailure::Refused("challenge is for another engine"));
+        }
+        let Some(nonce) = payload.nonce() else {
+            return Err(LoginFailure::Refused("challenge is malformed"));
+        };
+        let mut state = self.lock_state();
+        match state.challenges.take(&nonce, now) {
+            ChallengeCheck::Accepted => {}
+            ChallengeCheck::Unknown => {
+                return Err(LoginFailure::Refused("unknown or used challenge"));
+            }
+            ChallengeCheck::Expired => return Err(LoginFailure::Refused("expired challenge")),
+        }
+        if state
+            .principals
+            .get(name)
+            .is_none_or(|record| !record.enabled)
+        {
+            return Err(LoginFailure::Refused("unknown principal"));
+        }
+        Ok(state.sessions.open(name, PrincipalKind::Program, now)?)
+    }
+
+    fn finish_login(
+        &self,
+        name: &str,
+        kind: PrincipalKind,
+        outcome: Result<Session, LoginFailure>,
+    ) -> Result<Session, AccessError> {
+        let pseudonym = self.pseudonym(name)?;
+        match outcome {
+            Ok(session) => {
+                self.record(
+                    SecurityEvent::new(SecurityEventKind::LoginSucceeded, SOURCE)
+                        .field("principal", pseudonym)
+                        .field("kind", kind.name())
+                        .field("session", session.id().to_string()),
+                )?;
+                Ok(session)
+            }
+            Err(LoginFailure::Refused(reason)) => {
+                self.record(
+                    SecurityEvent::new(SecurityEventKind::LoginRefused, SOURCE)
+                        .field("principal", pseudonym)
+                        .field("kind", kind.name())
+                        .field("reason", reason),
+                )?;
+                Err(AccessError::LoginRefused)
+            }
+            Err(LoginFailure::Fault(error)) => Err(error),
+        }
+    }
+
+    // ----- sessions -----
+
+    /// Ends the caller's own session.
+    pub fn logout(&self, session: &Session) -> Result<(), AccessError> {
+        self.end_session(session, session.id())
+    }
+
+    /// Ends a session: one's own, or any as a SecurityAdmin (ACC-13).
+    pub fn end_session(&self, session: &Session, target: SessionId) -> Result<(), AccessError> {
+        let target_principal = {
+            let state = self.lock_state();
+            state
+                .sessions
+                .get(target)
+                .map(|open| open.principal().to_string())
+                .ok_or_else(|| AccessError::UnknownSession(target.to_string()))?
+        };
+        self.authorize(
+            session,
+            Action::EndSession,
+            Resource::Principal(&target_principal),
+        )?;
+        let reason = if target == session.id() {
+            SessionEndReason::LoggedOut
+        } else {
+            SessionEndReason::EndedByAdmin
+        };
+        let mut state = self.lock_state();
+        if state.sessions.get(target).is_none() {
+            return Err(AccessError::UnknownSession(target.to_string()));
+        }
+        self.end_session_in(&mut state, target, reason)
+    }
+
+    /// Checks the session is open and its principal is still usable,
+    /// ending it when not (ACC-13).
+    fn live_session(
+        &self,
+        state: &mut State,
+        session: &Session,
+        now: DateTime<Utc>,
+    ) -> Result<(), AccessError> {
+        match state.sessions.touch(session.id(), &state.settings, now) {
+            Ok(_) => {}
+            Err(Some(reason)) => {
+                self.record_session_ended(session, reason)?;
+                return Err(AccessError::SessionEnded);
+            }
+            Err(None) => return Err(AccessError::SessionEnded),
+        }
+        let principal_state = match state.principals.get(session.principal()) {
+            None => Some(SessionEndReason::PrincipalRemoved),
+            Some(record) if !record.enabled => Some(SessionEndReason::PrincipalDisabled),
+            Some(record) if record.is_locked(now) => Some(SessionEndReason::PrincipalLocked),
+            Some(_) => None,
+        };
+        if let Some(reason) = principal_state {
+            self.end_session_in(state, session.id(), reason)?;
+            return Err(AccessError::SessionEnded);
+        }
+        Ok(())
+    }
+
+    fn end_session_in(
+        &self,
+        state: &mut State,
+        id: SessionId,
+        reason: SessionEndReason,
+    ) -> Result<(), AccessError> {
+        if let Some(session) = state.sessions.remove(id) {
+            self.record_session_ended(&session, reason)?;
+        }
+        Ok(())
+    }
+
+    fn end_sessions_of(
+        &self,
+        state: &mut State,
+        principal: &str,
+        reason: SessionEndReason,
+    ) -> Result<(), AccessError> {
+        for id in state.sessions.of_principal(principal) {
+            self.end_session_in(state, id, reason)?;
+        }
+        Ok(())
+    }
+
+    fn record_session_ended(
+        &self,
+        session: &Session,
+        reason: SessionEndReason,
+    ) -> Result<(), AccessError> {
+        let pseudonym = self.pseudonym(session.principal())?;
+        self.record(
+            SecurityEvent::new(SecurityEventKind::SessionEnded, SOURCE)
+                .field("principal", pseudonym)
+                .field("session", session.id().to_string())
+                .field("reason", reason.name()),
+        )
+    }
+
+    // ----- the check -----
+
+    /// The guarded operations' check (ACC-15, ACC-19).
+    pub fn authorize(
+        &self,
+        session: &Session,
+        action: Action,
+        resource: Resource<'_>,
+    ) -> Result<Permit, AccessError> {
+        let now = self.clock.now();
+        let mut state = self.lock_state();
+        self.live_session(&mut state, session, now)?;
+        let state = &*state;
+        let principal = state
+            .principals
+            .get(session.principal())
+            .ok_or_else(|| AccessError::UnknownPrincipal(session.principal().to_string()))?;
+        let (resource_entity, target) = match resource {
+            Resource::Engine => (ResourceEntity::Engine, None),
+            Resource::Task(name) => (ResourceEntity::Task(name.to_string()), None),
+            Resource::Principal(name) => {
+                let target = state
+                    .principals
+                    .get(name)
+                    .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+                (
+                    ResourceEntity::Principal {
+                        name: name.to_string(),
+                        kind: target.kind,
+                    },
+                    Some(target),
+                )
+            }
+        };
+        let outcome = self.engine.decide(
+            &state.policies,
+            principal,
+            action,
+            &resource_entity,
+            target,
+            now,
+        )?;
+        let owned = resource.to_owned();
+        let pseudonym = self.pseudonym(session.principal())?;
+        match outcome {
+            Outcome::Allowed { policies } => {
+                if action.is_recorded_when_permitted() {
+                    self.record(
+                        SecurityEvent::new(SecurityEventKind::AccessPermitted, SOURCE)
+                            .field("principal", pseudonym)
+                            .field("action", action.name())
+                            .display_field("resource", &owned)
+                            .field("policies", policies.join(" ")),
+                    )?;
+                }
+                Ok(Permit {
+                    principal: session.principal().to_string(),
+                    action,
+                    resource: owned,
+                })
+            }
+            Outcome::Denied { policies } => {
+                self.record(
+                    SecurityEvent::new(SecurityEventKind::AccessRefused, SOURCE)
+                        .field("principal", pseudonym)
+                        .field("action", action.name())
+                        .display_field("resource", &owned)
+                        .field("policies", policies.join(" ")),
+                )?;
+                Err(AccessError::Refused {
+                    principal: session.principal().to_string(),
+                    action,
+                    resource: owned,
+                })
+            }
+            Outcome::Errored { policies, errors } => {
+                self.record(
+                    SecurityEvent::new(SecurityEventKind::PolicyError, SOURCE)
+                        .field("principal", pseudonym)
+                        .field("action", action.name())
+                        .display_field("resource", &owned)
+                        .field("policies", policies.join(" "))
+                        .field("errors", errors.join("; ")),
+                )?;
+                Err(AccessError::Refused {
+                    principal: session.principal().to_string(),
+                    action,
+                    resource: owned,
+                })
+            }
+        }
+    }
+
+    // ----- principals (ACC-4, ACC-5) -----
+
+    pub fn create_person(
+        &self,
+        admin: &Session,
+        name: &str,
+        password: &Password,
+    ) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        principals::validate_name(name)?;
+        let normalised = passwords::normalise(password);
+        passwords::check_rules(name, &normalised)?;
+        let phc = passwords::hash(self.pepper.as_ref(), &normalised)?;
+        let mut state = self.lock_state();
+        state.principals.insert_new(PrincipalRecord {
+            name: name.to_string(),
+            kind: PrincipalKind::Person,
+            purpose: None,
+            roles: BTreeSet::new(),
+            enabled: true,
+            credential: Credential::Password { phc },
+            failed_logins: Vec::new(),
+            locked_until: None,
+        })?;
+        self.write_principals(&state)?;
+        self.record_change(admin, name, SecurityEventKind::PrincipalCreated, |event| {
+            event.field("kind", PrincipalKind::Person.name())
+        })
+    }
+
+    pub fn create_program(
+        &self,
+        admin: &Session,
+        name: &str,
+        purpose: ProgramPurpose,
+        keys: &SignerPublicKeys,
+    ) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        principals::validate_name(name)?;
+        let keys_json = String::from_utf8(keys.to_json()?).map_err(|_| AccessError::Policy {
+            reason: "the key file is not UTF-8".to_string(),
+        })?;
+        let mut state = self.lock_state();
+        state.principals.insert_new(PrincipalRecord {
+            name: name.to_string(),
+            kind: PrincipalKind::Program,
+            purpose: Some(purpose),
+            roles: BTreeSet::new(),
+            enabled: true,
+            credential: Credential::Keys { keys_json },
+            failed_logins: Vec::new(),
+            locked_until: None,
+        })?;
+        self.write_principals(&state)?;
+        self.record_change(admin, name, SecurityEventKind::PrincipalCreated, |event| {
+            event
+                .field("kind", PrincipalKind::Program.name())
+                .field("purpose", purpose.name())
+                .field("ed25519_key", keys.ed25519_key_id())
+                .field("ml_dsa_65_key", keys.ml_dsa_65_key_id())
+        })
+    }
+
+    pub fn remove_principal(&self, admin: &Session, name: &str) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        let mut state = self.lock_state();
+        let record = state
+            .principals
+            .get(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+        if record.is_enabled_security_admin() && state.principals.enabled_security_admins() == 1 {
+            return Err(AccessError::LastSecurityAdmin);
+        }
+        state.principals.remove(name);
+        self.write_principals(&state)?;
+        self.end_sessions_of(&mut state, name, SessionEndReason::PrincipalRemoved)?;
+        self.record_change(admin, name, SecurityEventKind::PrincipalRemoved, |event| {
+            event
+        })
+    }
+
+    pub fn set_enabled(
+        &self,
+        admin: &Session,
+        name: &str,
+        enabled: bool,
+    ) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        let mut state = self.lock_state();
+        let record = state
+            .principals
+            .get(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+        if !enabled
+            && record.is_enabled_security_admin()
+            && state.principals.enabled_security_admins() == 1
+        {
+            return Err(AccessError::LastSecurityAdmin);
+        }
+        if let Some(record) = state.principals.get_mut(name) {
+            record.enabled = enabled;
+        }
+        self.write_principals(&state)?;
+        if !enabled {
+            self.end_sessions_of(&mut state, name, SessionEndReason::PrincipalDisabled)?;
+        }
+        let kind = if enabled {
+            SecurityEventKind::PrincipalEnabled
+        } else {
+            SecurityEventKind::PrincipalDisabled
+        };
+        self.record_change(admin, name, kind, |event| event)
+    }
+
+    /// Ends a lock early (ACC-8).
+    pub fn unlock(&self, admin: &Session, name: &str) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        let mut state = self.lock_state();
+        let record = state
+            .principals
+            .get_mut(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+        record.clear_failures();
+        self.write_principals(&state)?;
+        self.record_change(admin, name, SecurityEventKind::PrincipalUnlocked, |event| {
+            event
+        })
+    }
+
+    pub fn set_password(
+        &self,
+        admin: &Session,
+        name: &str,
+        password: &Password,
+    ) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        let normalised = passwords::normalise(password);
+        passwords::check_rules(name, &normalised)?;
+        let phc = passwords::hash(self.pepper.as_ref(), &normalised)?;
+        let mut state = self.lock_state();
+        let record = state
+            .principals
+            .get_mut(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+        if record.kind != PrincipalKind::Person {
+            return Err(AccessError::NotAPerson(name.to_string()));
+        }
+        record.credential = Credential::Password { phc };
+        record.clear_failures();
+        self.write_principals(&state)?;
+        self.record_change(admin, name, SecurityEventKind::CredentialChanged, |event| {
+            event.field("credential", "password")
+        })
+    }
+
+    /// A person's change of their own password (ACC-23, `ChangePassword`).
+    pub fn change_own_password(
+        &self,
+        session: &Session,
+        current: &Password,
+        new: &Password,
+    ) -> Result<(), AccessError> {
+        self.authorize(
+            session,
+            Action::ChangePassword,
+            Resource::Principal(session.principal()),
+        )?;
+        let name = session.principal();
+        let current_normalised = passwords::normalise(current);
+        let new_normalised = passwords::normalise(new);
+        passwords::check_rules(name, &new_normalised)?;
+        let stored_phc = {
+            let state = self.lock_state();
+            match state.principals.get(name).map(|record| &record.credential) {
+                Some(Credential::Password { phc }) => phc.clone(),
+                _ => return Err(AccessError::NotAPerson(name.to_string())),
+            }
+        };
+        if !passwords::verify(self.pepper.as_ref(), &current_normalised, &stored_phc)? {
+            return Err(AccessError::LoginRefused);
+        }
+        let phc = passwords::hash(self.pepper.as_ref(), &new_normalised)?;
+        let mut state = self.lock_state();
+        let record = state
+            .principals
+            .get_mut(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+        record.credential = Credential::Password { phc };
+        self.write_principals(&state)?;
+        self.record_change(
+            session,
+            name,
+            SecurityEventKind::CredentialChanged,
+            |event| event.field("credential", "password"),
+        )
+    }
+
+    pub fn register_program_keys(
+        &self,
+        admin: &Session,
+        name: &str,
+        keys: &SignerPublicKeys,
+    ) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        let keys_json = String::from_utf8(keys.to_json()?).map_err(|_| AccessError::Policy {
+            reason: "the key file is not UTF-8".to_string(),
+        })?;
+        let mut state = self.lock_state();
+        let record = state
+            .principals
+            .get_mut(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+        if record.kind != PrincipalKind::Program {
+            return Err(AccessError::NotAProgram(name.to_string()));
+        }
+        record.credential = Credential::Keys { keys_json };
+        self.write_principals(&state)?;
+        self.record_change(admin, name, SecurityEventKind::CredentialChanged, |event| {
+            event
+                .field("credential", "keys")
+                .field("ed25519_key", keys.ed25519_key_id())
+                .field("ml_dsa_65_key", keys.ml_dsa_65_key_id())
+        })
+    }
+
+    pub fn assign_role(&self, admin: &Session, name: &str, role: Role) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManageRoles, Resource::Engine)?;
+        let mut state = self.lock_state();
+        let record = state
+            .principals
+            .get_mut(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+        record.roles.insert(role);
+        self.write_principals(&state)?;
+        self.record_change(admin, name, SecurityEventKind::RoleAssigned, |event| {
+            event.field("role", role.name())
+        })
+    }
+
+    pub fn revoke_role(&self, admin: &Session, name: &str, role: Role) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManageRoles, Resource::Engine)?;
+        let mut state = self.lock_state();
+        let record = state
+            .principals
+            .get(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))?;
+        if role == Role::SecurityAdmin
+            && record.is_enabled_security_admin()
+            && state.principals.enabled_security_admins() == 1
+        {
+            return Err(AccessError::LastSecurityAdmin);
+        }
+        if let Some(record) = state.principals.get_mut(name) {
+            record.roles.remove(&role);
+        }
+        self.write_principals(&state)?;
+        self.record_change(admin, name, SecurityEventKind::RoleRevoked, |event| {
+            event.field("role", role.name())
+        })
+    }
+
+    /// Every principal without its credential, for a SecurityAdmin.
+    pub fn principals(&self, admin: &Session) -> Result<Vec<PrincipalSummary>, AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        Ok(self.lock_state().principals.summaries())
+    }
+
+    // ----- rules and settings (ACC-18) -----
+
+    pub fn site_policies(&self, admin: &Session) -> Result<String, AccessError> {
+        self.authorize(admin, Action::ChangePolicy, Resource::Engine)?;
+        Ok(self.lock_state().site_policy_text.clone())
+    }
+
+    pub fn set_site_policies(&self, admin: &Session, text: &str) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ChangePolicy, Resource::Engine)?;
+        let policies = self.engine.combine(text)?;
+        let mut state = self.lock_state();
+        self.store.write(store::POLICIES_FILE, text.as_bytes())?;
+        state.site_policy_text = text.to_string();
+        state.policies = policies;
+        let pseudonym = self.pseudonym(admin.principal())?;
+        self.record(
+            SecurityEvent::new(SecurityEventKind::PolicyChanged, SOURCE)
+                .field("principal", pseudonym)
+                .field("policies_digest", Sha256Digest::of_bytes(text.as_bytes()))
+                .field("bytes", text.len() as u64),
+        )
+    }
+
+    pub fn set_settings(&self, session: &Session, settings: Settings) -> Result<(), AccessError> {
+        self.authorize(session, Action::ChangeSettings, Resource::Engine)?;
+        settings.validate()?;
+        let mut state = self.lock_state();
+        self.store.write(
+            store::SETTINGS_FILE,
+            &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
+        )?;
+        state.settings = settings.clone();
+        let pseudonym = self.pseudonym(session.principal())?;
+        self.record(
+            SecurityEvent::new(SecurityEventKind::SettingsChanged, SOURCE)
+                .field("principal", pseudonym)
+                .field(
+                    "person_idle_minutes",
+                    u64::from(settings.person_idle_minutes),
+                )
+                .field(
+                    "person_lifetime_hours",
+                    u64::from(settings.person_lifetime_hours),
+                )
+                .field(
+                    "program_idle_minutes",
+                    u64::from(settings.program_idle_minutes),
+                )
+                .field(
+                    "program_lifetime_hours",
+                    u64::from(settings.program_lifetime_hours),
+                )
+                .field(
+                    "max_person_sessions",
+                    u64::from(settings.max_person_sessions),
+                ),
+        )
+    }
+
+    // ----- the security log (ACC-23) -----
+
+    /// Writes records `from_seq` to `to_seq` of the security log for a
+    /// principal permitted `ExportSecurityLog`.
+    pub fn export_security_log(
+        &self,
+        session: &Session,
+        from_seq: u64,
+        to_seq: u64,
+        writer: &mut impl Write,
+    ) -> Result<u64, AccessError> {
+        let permit = self.authorize(session, Action::ExportSecurityLog, Resource::Engine)?;
+        Ok(self.log.export(&permit, from_seq, to_seq, writer)?)
+    }
+
+    // ----- helpers -----
+
+    fn lock_state(&self) -> MutexGuard<'_, State> {
+        // Every change to the state is applied whole, so a thread that
+        // panicked while holding it left it consistent.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_principals(&self, state: &State) -> Result<(), AccessError> {
+        let bytes = state
+            .principals
+            .to_bytes()
+            .map_err(AccessError::Serialize)?;
+        self.store.write(store::PRINCIPALS_FILE, &bytes)
+    }
+
+    fn record(&self, event: SecurityEvent) -> Result<(), AccessError> {
+        self.log.record(event)?;
+        Ok(())
+    }
+
+    /// Records an administrative change with the actor's and the subject's
+    /// pseudonyms (ACC-4, ACC-22).
+    fn record_change(
+        &self,
+        actor: &Session,
+        subject: &str,
+        kind: SecurityEventKind,
+        details: impl FnOnce(SecurityEvent) -> SecurityEvent,
+    ) -> Result<(), AccessError> {
+        let event = SecurityEvent::new(kind, SOURCE)
+            .field("principal", self.pseudonym(actor.principal())?)
+            .field("subject", self.pseudonym(subject)?);
+        self.record(details(event))
+    }
+}

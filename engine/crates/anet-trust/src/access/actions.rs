@@ -1,0 +1,148 @@
+//! The actions the schema declares (ACC-16, ACC-23, ACC-24) and the
+//! resources they apply to.
+
+use super::roles::PrincipalKind;
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    LoadModel,
+    Decide,
+    ReadExplanation,
+    ActOnDecision,
+    ReadDecisionRecords,
+    ExportTrainingData,
+    ImportBundle,
+    PromoteModel,
+    RollBackModel,
+    ChangeThreshold,
+    StartTraining,
+    ShredRecords,
+    ChangeSettings,
+    ExportSecurityLog,
+    ManagePrincipals,
+    ManageRoles,
+    ChangePolicy,
+    EndSession,
+    ChangePassword,
+}
+
+impl Action {
+    pub const ALL: [Action; 19] = [
+        Action::LoadModel,
+        Action::Decide,
+        Action::ReadExplanation,
+        Action::ActOnDecision,
+        Action::ReadDecisionRecords,
+        Action::ExportTrainingData,
+        Action::ImportBundle,
+        Action::PromoteModel,
+        Action::RollBackModel,
+        Action::ChangeThreshold,
+        Action::StartTraining,
+        Action::ShredRecords,
+        Action::ChangeSettings,
+        Action::ExportSecurityLog,
+        Action::ManagePrincipals,
+        Action::ManageRoles,
+        Action::ChangePolicy,
+        Action::EndSession,
+        Action::ChangePassword,
+    ];
+
+    /// Declared in the schema for the training-loop spec, with no
+    /// operation bound to them yet (ACC-24).
+    pub const RESERVED: [Action; 5] = [
+        Action::ExportTrainingData,
+        Action::PromoteModel,
+        Action::RollBackModel,
+        Action::ChangeThreshold,
+        Action::StartTraining,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::LoadModel => "LoadModel",
+            Action::Decide => "Decide",
+            Action::ReadExplanation => "ReadExplanation",
+            Action::ActOnDecision => "ActOnDecision",
+            Action::ReadDecisionRecords => "ReadDecisionRecords",
+            Action::ExportTrainingData => "ExportTrainingData",
+            Action::ImportBundle => "ImportBundle",
+            Action::PromoteModel => "PromoteModel",
+            Action::RollBackModel => "RollBackModel",
+            Action::ChangeThreshold => "ChangeThreshold",
+            Action::StartTraining => "StartTraining",
+            Action::ShredRecords => "ShredRecords",
+            Action::ChangeSettings => "ChangeSettings",
+            Action::ExportSecurityLog => "ExportSecurityLog",
+            Action::ManagePrincipals => "ManagePrincipals",
+            Action::ManageRoles => "ManageRoles",
+            Action::ChangePolicy => "ChangePolicy",
+            Action::EndSession => "EndSession",
+            Action::ChangePassword => "ChangePassword",
+        }
+    }
+
+    /// Permitted checks of these actions are recorded (ACC-19); the four
+    /// others are carried by the decision records already.
+    pub fn is_recorded_when_permitted(self) -> bool {
+        !matches!(
+            self,
+            Action::Decide
+                | Action::ReadExplanation
+                | Action::ReadDecisionRecords
+                | Action::ActOnDecision
+        )
+    }
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+/// What an action is asked for. A principal resource is named; its kind
+/// is looked up in the store when the check runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Resource<'a> {
+    Engine,
+    Task(&'a str),
+    Principal(&'a str),
+}
+
+impl Resource<'_> {
+    pub(crate) fn to_owned(self) -> OwnedResource {
+        match self {
+            Resource::Engine => OwnedResource::Engine,
+            Resource::Task(name) => OwnedResource::Task(name.to_string()),
+            Resource::Principal(name) => OwnedResource::Principal(name.to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OwnedResource {
+    Engine,
+    Task(String),
+    Principal(String),
+}
+
+impl fmt::Display for OwnedResource {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OwnedResource::Engine => formatter.write_str("Engine::\"site\""),
+            OwnedResource::Task(name) => write!(formatter, "Task::{name:?}"),
+            OwnedResource::Principal(name) => write!(formatter, "Principal::{name:?}"),
+        }
+    }
+}
+
+/// The Cedar entity a resource is, once a principal's kind is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ResourceEntity {
+    Engine,
+    Task(String),
+    Principal { name: String, kind: PrincipalKind },
+}

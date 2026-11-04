@@ -5,26 +5,16 @@ use anet_records::{
     ExplanationRecord, HELD_OUT_ONE_IN, InputReference, OperatorAction, ReadRecord, RecordsError,
     SiteKey,
 };
-use anet_trust::Sha256Digest;
+use anet_test_support::{AccessFixture, private_directory};
+use anet_trust::errors::AccessError;
 use anet_trust::security_log::{InitialKey, export_records, verify};
+use anet_trust::{SecurityLog, SecurityLogConfig, Sha256Digest};
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn site_key(byte: u8) -> SiteKey {
     SiteKey::from_bytes([byte; 32])
-}
-
-fn private_directory(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-    }
-    #[cfg(windows)]
-    {
-        let account = anet_trust::windows_security::current_account_sid().unwrap();
-        anet_trust::windows_security::create_store_root(path, &account).unwrap();
-    }
 }
 
 struct Site {
@@ -34,20 +24,34 @@ struct Site {
     /// an exclusive lock while an instance lives.
     records: Option<DecisionRecords>,
     initial_key: InitialKey,
+    access: AccessFixture,
 }
 
 impl Site {
     fn new(key_byte: u8, retention_days: u32) -> Self {
         let workspace = tempfile::tempdir().unwrap();
         let directory = workspace.path().join("decision-log");
+        let access_log_directory = workspace.path().join("access-log");
+        let access_directory = workspace.path().join("access");
         private_directory(&directory);
-        let (records, initial_key) =
-            DecisionRecords::create(&directory, site_key(key_byte), retention_days).unwrap();
+        private_directory(&access_log_directory);
+        private_directory(&access_directory);
+        let (access_log, _) =
+            SecurityLog::create(SecurityLogConfig::new(&access_log_directory)).unwrap();
+        let access = AccessFixture::create(&access_directory, access_log, site_key(9));
+        let (records, initial_key) = DecisionRecords::create(
+            &directory,
+            site_key(key_byte),
+            retention_days,
+            Arc::clone(&access.control),
+        )
+        .unwrap();
         Self {
             _workspace: workspace,
             directory,
             records: Some(records),
             initial_key,
+            access,
         }
     }
 
@@ -62,7 +66,12 @@ impl Site {
     /// Closes the live instance and opens the directory again.
     fn reopen(&mut self, key_byte: u8) -> Result<DecisionRecords, RecordsError> {
         self.close();
-        DecisionRecords::open(&self.directory, site_key(key_byte), 30)
+        DecisionRecords::open(
+            &self.directory,
+            site_key(key_byte),
+            30,
+            Arc::clone(&self.access.control),
+        )
     }
 }
 
@@ -147,7 +156,10 @@ fn decisions_and_actions_round_trip_sealed() {
     assert!(!any_file_contains(&site.directory, &[7u8; 32]));
 
     let head = site.records().log().head().unwrap();
-    let records = site.records().read(1, head.seq).unwrap();
+    let records = site
+        .records()
+        .read(&site.access.engineer, 1, head.seq)
+        .unwrap();
     let decisions: Vec<_> = records
         .iter()
         .filter_map(|record| match record {
@@ -184,7 +196,7 @@ fn decisions_and_actions_round_trip_sealed() {
     );
 
     let reopened = site.reopen(7).unwrap();
-    let again = reopened.read(1, head.seq).unwrap();
+    let again = reopened.read(&site.access.engineer, 1, head.seq).unwrap();
     assert_eq!(again, records);
 }
 
@@ -227,7 +239,7 @@ fn explanations_round_trip_sealed() {
     let head = site.records().log().head().unwrap();
     let explanations: Vec<_> = site
         .records()
-        .read(1, head.seq)
+        .read(&site.access.engineer, 1, head.seq)
         .unwrap()
         .into_iter()
         .filter_map(|record| match record {
@@ -238,9 +250,16 @@ fn explanations_round_trip_sealed() {
     assert_eq!(explanations, vec![written.clone(), failed.clone()]);
 
     site.records()
-        .shred_day(at(1, 10).date_naive(), at(9, 12))
+        .shred_day(
+            &site.access.configure_admin,
+            at(1, 10).date_naive(),
+            at(9, 12),
+        )
         .unwrap();
-    let records = site.records().read(1, head.seq).unwrap();
+    let records = site
+        .records()
+        .read(&site.access.engineer, 1, head.seq)
+        .unwrap();
     assert!(matches!(
         &records[2],
         ReadRecord::Shredded { seq: 3, event, time, decision, .. }
@@ -249,7 +268,10 @@ fn explanations_round_trip_sealed() {
     assert!(matches!(&records[4], ReadRecord::Explanation { record, .. } if *record == failed));
 
     let reopened = site.reopen(9).unwrap();
-    assert_eq!(reopened.read(1, head.seq).unwrap(), records);
+    assert_eq!(
+        reopened.read(&site.access.engineer, 1, head.seq).unwrap(),
+        records
+    );
 }
 
 /// REC-1: a log that cannot record returns the error and writes nothing.
@@ -304,35 +326,44 @@ fn shredding_a_day_leaves_only_plaintext_fields() {
     let day = |d: u32| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
 
     assert!(matches!(
-        site.records().shred_day(day(4), now),
+        site.records()
+            .shred_day(&site.access.configure_admin, day(4), now),
         Err(RecordsError::NotShreddable {
             reason: "it is today or later",
             ..
         })
     ));
     assert!(matches!(
-        site.records().shred_day(day(3), now),
+        site.records()
+            .shred_day(&site.access.configure_admin, day(3), now),
         Err(RecordsError::NotShreddable {
             reason: "it is within the retention period",
             ..
         })
     ));
     assert!(matches!(
-        site.records().shred_day(day(2), now),
+        site.records()
+            .shred_day(&site.access.configure_admin, day(2), now),
         Err(RecordsError::NotShreddable {
             reason: "it is within the retention period",
             ..
         })
     ));
-    site.records().shred_day(day(1), now).unwrap();
+    site.records()
+        .shred_day(&site.access.configure_admin, day(1), now)
+        .unwrap();
     assert!(matches!(
-        site.records().shred_day(day(1), now),
+        site.records()
+            .shred_day(&site.access.configure_admin, day(1), now),
         Err(RecordsError::NotShreddable { .. })
     ));
     assert_eq!(site.records().readable_days(), [day(4)]);
 
     let head = site.records().log().head().unwrap();
-    let records = site.records().read(1, head.seq).unwrap();
+    let records = site
+        .records()
+        .read(&site.access.engineer, 1, head.seq)
+        .unwrap();
     assert!(matches!(
         &records[1],
         ReadRecord::Shredded { seq: 2, event, time, decision, day: shredded }
@@ -342,7 +373,10 @@ fn shredding_a_day_leaves_only_plaintext_fields() {
     assert!(matches!(&records[3], ReadRecord::Other { event, .. } if event == "records_shredded"));
 
     let reopened = site.reopen(7).unwrap();
-    assert_eq!(reopened.read(1, head.seq).unwrap(), records);
+    assert_eq!(
+        reopened.read(&site.access.engineer, 1, head.seq).unwrap(),
+        records
+    );
 }
 
 /// REC-5: a changed body, a changed key file and another site key are
@@ -355,7 +389,10 @@ fn changed_bytes_and_other_keys_are_refused() {
         .unwrap();
     let head = site.records().log().head().unwrap();
 
-    let result = site.reopen(8).unwrap().read(1, head.seq);
+    let result = site
+        .reopen(8)
+        .unwrap()
+        .read(&site.access.engineer, 1, head.seq);
     assert!(
         matches!(&result, Err(RecordsError::Unreadable { seq: 2, reason }) if reason.contains("day key does not open")),
         "{result:?}"
@@ -371,7 +408,10 @@ fn changed_bytes_and_other_keys_are_refused() {
         b'A'
     };
     std::fs::write(&key_file, &changed).unwrap();
-    let result = site.reopen(7).unwrap().read(1, head.seq);
+    let result = site
+        .reopen(7)
+        .unwrap()
+        .read(&site.access.engineer, 1, head.seq);
     assert!(
         matches!(&result, Err(RecordsError::Unreadable { seq: 2, reason }) if reason.contains("day key does not open")),
         "{result:?}"
@@ -440,7 +480,7 @@ fn one_in_ten_decisions_is_held_out() {
     let head = site.records().log().head().unwrap();
     let marked = site
         .records()
-        .read(1, head.seq)
+        .read(&site.access.engineer, 1, head.seq)
         .unwrap()
         .iter()
         .filter(|record| matches!(record, ReadRecord::Decision { record, .. } if record.held_out))
@@ -454,7 +494,7 @@ fn one_in_ten_decisions_is_held_out() {
         .records()
         .record_decision(decision(at(3, 10), 0))
         .unwrap();
-    let first = site.records().read(2, 2).unwrap();
+    let first = site.records().read(&site.access.engineer, 2, 2).unwrap();
     assert!(matches!(&first[0], ReadRecord::Decision { record, .. } if record.id == same));
 }
 
@@ -480,4 +520,64 @@ fn the_stream_verifies_as_a_security_log() {
     assert!(text.contains("\"event\":\"decision_recorded\""));
     assert!(text.contains("\"event\":\"operator_action_recorded\""));
     assert!(text.contains("\"sealed\":\""));
+}
+
+/// specs/0014, ACC-23: reading needs `ReadDecisionRecords` and shredding
+/// `ShredRecords`; the refusals are the access layer's.
+#[test]
+fn reading_and_shredding_need_their_permits() {
+    let site = Site::new(7, 1);
+    site.records()
+        .record_decision(decision(at(1, 10), 1))
+        .unwrap();
+    let head = site.records().log().head().unwrap();
+    for session in [
+        &site.access.operator,
+        &site.access.product,
+        &site.access.training,
+        &site.access.security_admin,
+    ] {
+        let result = site.records().read(session, 1, head.seq);
+        assert!(
+            matches!(
+                result,
+                Err(RecordsError::Access(AccessError::Refused { .. }))
+            ),
+            "{} read the records",
+            session.principal()
+        );
+    }
+    for session in [
+        &site.access.observer,
+        &site.access.supervisor,
+        &site.access.engineer,
+        &site.access.configure_admin,
+        &site.access.audit,
+    ] {
+        assert_eq!(
+            site.records().read(session, 1, head.seq).unwrap().len(),
+            head.seq as usize
+        );
+    }
+    let day = at(1, 10).date_naive();
+    for session in [
+        &site.access.engineer,
+        &site.access.security_admin,
+        &site.access.training,
+    ] {
+        let result = site.records().shred_day(session, day, at(3, 12));
+        assert!(
+            matches!(
+                result,
+                Err(RecordsError::Access(AccessError::Refused { .. }))
+            ),
+            "{} shredded",
+            session.principal()
+        );
+    }
+    assert_eq!(site.records().readable_days(), [day]);
+    site.records()
+        .shred_day(&site.access.product, day, at(3, 12))
+        .unwrap();
+    assert!(site.records().readable_days().is_empty());
 }

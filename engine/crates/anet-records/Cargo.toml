@@ -17,6 +17,7 @@ thiserror = "2.0.3"
 zeroize = "1.8.1"
 
 [dev-dependencies]
+anet-test-support = { path = "../anet-test-support" }
 tempfile = "3.23.0"
 
 [lints]

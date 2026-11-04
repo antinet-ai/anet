@@ -5,7 +5,8 @@ use crate::errors::{DescriptorError, LoadRuntimeError};
 use crate::images::{LoadedLibrary, check_runtime_images};
 use anet_host::{EngineBudget, MemoryReservation};
 use anet_trust::{
-    BundleKind, SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest, VerifiedBundle,
+    Action, BundleKind, Resource, SecurityEvent, SecurityEventKind, SecurityLog, Session,
+    Sha256Digest, VerifiedBundle,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -84,11 +85,16 @@ pub struct DecisionRuntime {
 impl DecisionRuntime {
     /// Verifies and loads the runtime bundle, once per process. The bundle
     /// must already be verified by the store; the budget keeps the runtime
-    /// reservation until the process ends.
+    /// reservation until the process ends. The caller must be permitted
+    /// `LoadModel` (specs/0014, ACC-23).
     pub fn load(
+        session: &Session,
         bundle: VerifiedBundle,
         budget: &Arc<EngineBudget>,
     ) -> Result<Arc<Self>, LoadRuntimeError> {
+        bundle
+            .access()
+            .authorize(session, Action::LoadModel, Resource::Engine)?;
         let digest = bundle.digest();
         let security_log = Arc::clone(bundle.security_log());
         match Self::load_unrecorded(bundle, budget) {

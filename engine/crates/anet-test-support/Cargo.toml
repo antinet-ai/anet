@@ -1,0 +1,14 @@
+[package]
+name = "anet-test-support"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Fixtures the engine's test suites share: an access store with a session per role and purpose"
+
+[dependencies]
+anet-trust = { path = "../anet-trust" }
+chrono = { version = "0.4.39", default-features = false, features = ["clock"] }
+
+[lints]
+workspace = true

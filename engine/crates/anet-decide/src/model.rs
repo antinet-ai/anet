@@ -8,7 +8,8 @@ use crate::runtime::{DecisionRuntime, record_refusal};
 use crate::tensor::{ElementKind, NamedTensor, TensorSpec, TensorValue};
 use anet_host::{EngineBudget, MemoryReservation};
 use anet_trust::{
-    BundleKind, ModelRole, SecurityEvent, SecurityEventKind, Sha256Digest, VerifiedBundle,
+    Action, BundleKind, ModelRole, Resource, SecurityEvent, SecurityEventKind, Session,
+    Sha256Digest, VerifiedBundle,
 };
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -49,13 +50,18 @@ impl DecisionModel {
     /// Loads a verified decision bundle through the loaded runtime with at
     /// most `threads` inference threads and `memory_bytes` of the budget,
     /// which the load must stay within (specs/0013 SEN-13 and SEN-15).
+    /// The caller must be permitted `LoadModel` (specs/0014, ACC-23).
     pub fn load(
+        session: &Session,
         runtime: &Arc<DecisionRuntime>,
         bundle: VerifiedBundle,
         threads: NonZeroU32,
         memory_bytes: u64,
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadDecisionModelError> {
+        bundle
+            .access()
+            .authorize(session, Action::LoadModel, Resource::Engine)?;
         let digest = bundle.digest();
         let role = bundle.role();
         let security_log = Arc::clone(bundle.security_log());

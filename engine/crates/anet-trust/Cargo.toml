@@ -7,17 +7,20 @@ publish = false
 description = "Signed model bundles for the anet engine: verification, private store and signing"
 
 [dependencies]
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash", "rand_core"] }
 aws-lc-rs = "1.19.0"
+cedar-policy = { version = "4.14.1", default-features = false }
 base64 = "0.22.1"
-chrono = { version = "0.4.39", default-features = false, features = ["clock"] }
+chrono = { version = "0.4.39", default-features = false, features = ["clock", "serde"] }
 serde = { version = "1.0.215", features = ["derive"] }
 serde_json = "1.0.140"
 thiserror = "2.0.3"
 tracing = "0.1.41"
+unicode-normalization = "0.1.24"
 zeroize = "1.8.1"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.4", default-features = false, features = ["fs", "process", "std"] }
+rustix = { version = "1.1.4", default-features = false, features = ["fs", "mm", "process", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -25,11 +28,16 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
 
+[build-dependencies]
+unicode-normalization = "0.1.24"
+
 [dev-dependencies]
+anet-test-support = { path = "../anet-test-support" }
 tempfile = "3.23.0"
 
 # The Windows store tests set DACLs and map files writable to attack the

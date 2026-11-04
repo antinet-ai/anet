@@ -9,37 +9,26 @@ use anet_pipeline::{
     ModelExplainer, Verdict,
 };
 use anet_records::Answer;
+use anet_test_support::{AccessFixture, private_directory};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
     TrustAnchor, TrustAnchors, VerifiedBundle,
 };
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 const MODEL_VARIABLE: &str = "TEST_MODEL";
 const CONTEXT_TOKENS: u32 = 1024;
 const CAP: u32 = 400;
 
-fn private_directory(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-    }
-    #[cfg(windows)]
-    {
-        let account = anet_trust::windows_security::current_account_sid().unwrap();
-        anet_trust::windows_security::create_store_root(path, &account).unwrap();
-    }
-}
-
 /// The signed test model in a throwaway store next to the model file, so
 /// the bundle can hard-link it instead of copying half a gigabyte.
 struct SignedModel {
     _workspace: tempfile::TempDir,
     store: ModelStore,
+    access: AccessFixture,
     digest: Sha256Digest,
 }
 
@@ -78,18 +67,31 @@ fn sign_test_model() -> SignedModel {
     )
     .unwrap();
     let (security_log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+    let access_log_directory = workspace.path().join("access-log");
+    let access_directory = workspace.path().join("access");
+    private_directory(&access_log_directory);
+    private_directory(&access_directory);
+    let (access_log, _) =
+        SecurityLog::create(SecurityLogConfig::new(&access_log_directory)).unwrap();
+    let access = AccessFixture::create(
+        &access_directory,
+        access_log,
+        anet_trust::SiteKey::from_bytes([9u8; 32]),
+    );
     let anchor =
         TrustAnchor::new("vendor", signer.public_keys().unwrap(), [BundleKind::Base]).unwrap();
     let store = ModelStore::new(
         &store_root,
         TrustAnchors::new(vec![anchor]).unwrap(),
         security_log,
+        Arc::clone(&access.control),
     )
     .unwrap();
-    let digest = store.import(&source).unwrap();
+    let digest = store.import(&access.engineer, &source).unwrap();
     SignedModel {
         _workspace: workspace,
         store,
+        access,
         digest,
     }
 }
@@ -104,7 +106,14 @@ fn threads() -> NonZeroU32 {
 static MODEL: LazyLock<(SignedModel, Arc<Model>)> = LazyLock::new(|| {
     let signed = sign_test_model();
     let budget = EngineBudget::new(16 << 30, threads()).unwrap();
-    let model = get_model(signed.bundle(), ComputeDevice::Cpu, threads(), &budget).unwrap();
+    let model = get_model(
+        &signed.access.product,
+        signed.bundle(),
+        ComputeDevice::Cpu,
+        threads(),
+        &budget,
+    )
+    .unwrap();
     (signed, Arc::new(model))
 });
 
@@ -243,8 +252,16 @@ fn a_refused_worker_is_an_error_not_an_explainer() {
         .unwrap()
         .len();
     let tight = EngineBudget::new(model_bytes + 1, NonZeroU32::MIN).unwrap();
-    let tight_model =
-        Arc::new(get_model(signed.bundle(), ComputeDevice::Cpu, NonZeroU32::MIN, &tight).unwrap());
+    let tight_model = Arc::new(
+        get_model(
+            &signed.access.product,
+            signed.bundle(),
+            ComputeDevice::Cpu,
+            NonZeroU32::MIN,
+            &tight,
+        )
+        .unwrap(),
+    );
     let refused = ModelExplainer::new(tight_model, config());
     assert!(
         matches!(

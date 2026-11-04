@@ -7,6 +7,10 @@ ignore = []
 [licenses]
 allow = [
     "Apache-2.0",
+    # Build-time only: ar_archive_writer, under psm, under stacker, which
+    # Cedar uses to grow the stack (specs/0014). The exception only lifts
+    # the attribution duty for compiled binaries.
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-3-Clause",
     "ISC",
     "MIT",

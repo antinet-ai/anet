@@ -1,4 +1,4 @@
-use anet_trust::errors::SecurityLogError;
+use anet_trust::errors::{AccessError, KeyError, SecurityLogError};
 use chrono::NaiveDate;
 use std::path::PathBuf;
 
@@ -6,6 +6,10 @@ use std::path::PathBuf;
 pub enum RecordsError {
     #[error(transparent)]
     Log(#[from] SecurityLogError),
+    #[error(transparent)]
+    Access(#[from] AccessError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
     #[error("Could not {action} {path}: {source}")]
     Io {
         action: &'static str,

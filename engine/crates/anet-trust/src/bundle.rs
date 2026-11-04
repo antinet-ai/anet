@@ -1,3 +1,4 @@
+use crate::access::AccessControl;
 use crate::digest::Sha256Digest;
 use crate::errors::{ManifestError, StoreError};
 use crate::manifest::{BundleKind, FileEntry, Manifest, ModelRole};
@@ -26,6 +27,7 @@ pub struct VerifiedBundle {
     files: Vec<VerifiedFile>,
     entry_index: usize,
     security_log: Arc<SecurityLog>,
+    access: Arc<AccessControl>,
 }
 
 #[derive(Debug)]
@@ -192,6 +194,7 @@ impl VerifiedBundle {
         signer: String,
         files: Vec<VerifiedFile>,
         security_log: Arc<SecurityLog>,
+        access: Arc<AccessControl>,
     ) -> Result<Self, ManifestError> {
         let entry_index = files
             .iter()
@@ -204,6 +207,7 @@ impl VerifiedBundle {
             files,
             entry_index,
             security_log,
+            access,
         })
     }
 
@@ -215,6 +219,12 @@ impl VerifiedBundle {
     /// bundle records the load in the same chain as its verification.
     pub fn security_log(&self) -> &Arc<SecurityLog> {
         &self.security_log
+    }
+
+    /// The access control of the store this bundle came from, so whatever
+    /// loads the bundle checks the caller's permit (specs/0014, ACC-23).
+    pub fn access(&self) -> &Arc<AccessControl> {
+        &self.access
     }
 
     pub fn role(&self) -> ModelRole {

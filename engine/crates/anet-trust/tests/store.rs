@@ -2,11 +2,12 @@
 // tests/windows_store.rs covers Windows.
 #![cfg(unix)]
 
-use anet_trust::errors::{StoreError, VerifyError};
+use anet_test_support::AccessFixture;
+use anet_trust::errors::{AccessError, StoreError, VerifyError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, SecurityLog, SecurityLogConfig,
-    Sha256Digest, SignerKeyPair, TrustAnchor, TrustAnchors,
+    Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, TrustAnchors,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ struct Site {
     sources: PathBuf,
     store_root: PathBuf,
     security_log: Arc<SecurityLog>,
+    access: AccessFixture,
     vendor: SignerKeyPair,
     second_vendor: SignerKeyPair,
     site: SignerKeyPair,
@@ -34,11 +36,23 @@ impl Site {
         create_private_directory(&log_directory);
         let (security_log, _initial_key) =
             SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+        let access_log_directory = workspace.path().join("access-log");
+        let access_directory = workspace.path().join("access");
+        create_private_directory(&access_log_directory);
+        create_private_directory(&access_directory);
+        let (access_log, _) =
+            SecurityLog::create(SecurityLogConfig::new(&access_log_directory)).unwrap();
+        let access = AccessFixture::create(
+            &access_directory,
+            access_log,
+            SiteKey::from_bytes([9u8; 32]),
+        );
         Self {
             workspace,
             sources,
             store_root,
             security_log,
+            access,
             vendor: SignerKeyPair::generate().unwrap(),
             second_vendor: SignerKeyPair::generate().unwrap(),
             site: SignerKeyPair::generate().unwrap(),
@@ -74,7 +88,12 @@ impl Site {
     }
 
     fn open_store(&self, root: &Path) -> Result<ModelStore, StoreError> {
-        ModelStore::new(root, self.anchors(), Arc::clone(&self.security_log))
+        ModelStore::new(
+            root,
+            self.anchors(),
+            Arc::clone(&self.security_log),
+            Arc::clone(&self.access.control),
+        )
     }
 
     fn bundle(
@@ -149,7 +168,7 @@ fn imported_bundle_opens_with_its_metadata() {
     let store = site.store();
     let (source, digest) = site.base("base-one", 1);
 
-    let imported = store.import(&source).unwrap();
+    let imported = store.import(&site.access.engineer, &source).unwrap();
     assert_eq!(imported, digest);
 
     let opened = store.verified_bundle(digest).unwrap();
@@ -167,7 +186,7 @@ fn source_changed_after_signing_is_refused_on_import() {
     let (source, _) = site.base("base-one", 1);
     fs::write(source.join("model.gguf"), b"base-ONE").unwrap();
 
-    let result = store.import(&source);
+    let result = store.import(&site.access.engineer, &source);
     assert!(matches!(result, Err(StoreError::FileDigestMismatch { .. })));
 }
 
@@ -178,7 +197,7 @@ fn source_that_grew_after_signing_is_refused_on_import() {
     let (source, _) = site.base("base-one", 1);
     fs::write(source.join("model.gguf"), b"base-one plus more").unwrap();
 
-    let result = store.import(&source);
+    let result = store.import(&site.access.engineer, &source);
     assert!(matches!(result, Err(StoreError::FileSizeMismatch { .. })));
 }
 
@@ -187,7 +206,7 @@ fn stored_file_changed_after_import_is_refused_on_open() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base("base-one", 1);
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
 
     overwrite_read_only(&stored_file(&site, digest, "model.gguf"), b"base-ONE");
 
@@ -200,7 +219,7 @@ fn stored_file_grown_after_import_is_refused_on_open() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base("base-one", 1);
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
 
     overwrite_read_only(
         &stored_file(&site, digest, "model.gguf"),
@@ -216,7 +235,7 @@ fn every_stored_file_is_checked_not_only_the_entry() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base_with_tokenizer();
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
 
     let bundle = store.verified_bundle(digest).unwrap();
     assert_eq!(fs::read(bundle.entry_path()).unwrap(), b"weights");
@@ -235,7 +254,7 @@ fn every_listed_file_is_reachable_through_the_bundle() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base_with_tokenizer();
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
 
     let bundle = store.verified_bundle(digest).unwrap();
     let read_listed = |name| fs::read(bundle.file_path(name).unwrap()).unwrap();
@@ -251,7 +270,7 @@ fn non_entry_file_changed_after_verification_does_not_change_what_loads() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base_with_tokenizer();
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
     let bundle = store.verified_bundle(digest).unwrap();
 
     overwrite_read_only(&stored_file(&site, digest, "tokenizer.json"), b"[]");
@@ -269,7 +288,7 @@ fn every_file_is_sealed_against_any_change() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base_with_tokenizer();
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
     let bundle = store.verified_bundle(digest).unwrap();
     assert!(bundle.is_sealed_in_memory());
 
@@ -290,7 +309,7 @@ fn stored_file_changed_after_verification_does_not_change_what_loads() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base("base-one", 1);
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
     let bundle = store.verified_bundle(digest).unwrap();
 
     overwrite_read_only(&stored_file(&site, digest, "model.gguf"), b"base-ONE");
@@ -305,7 +324,7 @@ fn verified_entry_cannot_be_written() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base("base-one", 1);
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
     let bundle = store.verified_bundle(digest).unwrap();
 
     let write_result = fs::OpenOptions::new()
@@ -323,7 +342,7 @@ fn extra_file_in_source_is_refused() {
     let (source, _) = site.base("base-one", 1);
     fs::write(source.join("payload.so"), b"not signed").unwrap();
 
-    let result = store.import(&source);
+    let result = store.import(&site.access.engineer, &source);
     assert!(matches!(result, Err(StoreError::UnlistedFile(_))));
 }
 
@@ -335,7 +354,7 @@ fn macos_metadata_in_source_is_refused_and_named() {
         let (source, _) = site.base("base-one", 1);
         fs::write(source.join(name), b"finder metadata").unwrap();
 
-        let result = store.import(&source);
+        let result = store.import(&site.access.engineer, &source);
         assert!(
             matches!(&result, Err(StoreError::MacosMetadataFile(path)) if path.ends_with(name)),
             "{name} gave {result:?}"
@@ -344,7 +363,7 @@ fn macos_metadata_in_source_is_refused_and_named() {
         assert!(message.contains(name) && message.contains("delete it"));
 
         fs::remove_file(source.join(name)).unwrap();
-        store.import(&source).unwrap();
+        store.import(&site.access.engineer, &source).unwrap();
     }
 }
 
@@ -352,28 +371,34 @@ fn macos_metadata_in_source_is_refused_and_named() {
 fn older_or_equal_versions_are_refused() {
     let site = Site::new();
     let store = site.store();
-    store.import(&site.base("base-two", 2).0).unwrap();
+    store
+        .import(&site.access.engineer, &site.base("base-two", 2).0)
+        .unwrap();
 
-    let older = store.import(&site.base("base-one", 1).0);
+    let older = store.import(&site.access.engineer, &site.base("base-one", 1).0);
     assert!(matches!(
         older,
         Err(StoreError::VersionNotNewer { highest: 2, .. })
     ));
 
-    let reused = store.import(&site.base("base-two-again", 2).0);
+    let reused = store.import(&site.access.engineer, &site.base("base-two-again", 2).0);
     assert!(matches!(
         reused,
         Err(StoreError::VersionReusedWithDifferentContents { version: 2, .. })
     ));
 
-    store.import(&site.base("base-three", 3).0).unwrap();
+    store
+        .import(&site.access.engineer, &site.base("base-three", 3).0)
+        .unwrap();
 }
 
 #[test]
 fn version_history_is_kept_per_signer() {
     let site = Site::new();
     let store = site.store();
-    store.import(&site.base("vendor-max", u64::MAX).0).unwrap();
+    store
+        .import(&site.access.engineer, &site.base("vendor-max", u64::MAX).0)
+        .unwrap();
 
     let (second_source, _) = site.bundle(
         "second-vendor-one",
@@ -381,9 +406,9 @@ fn version_history_is_kept_per_signer() {
         base_spec(1),
         &site.second_vendor,
     );
-    store.import(&second_source).unwrap();
+    store.import(&site.access.engineer, &second_source).unwrap();
 
-    let older_from_vendor = store.import(&site.base("vendor-one", 1).0);
+    let older_from_vendor = store.import(&site.access.engineer, &site.base("vendor-one", 1).0);
     assert!(matches!(
         older_from_vendor,
         Err(StoreError::VersionNotNewer {
@@ -398,7 +423,7 @@ fn version_history_is_kept_per_signer() {
         base_spec(1),
         &site.second_vendor,
     );
-    let reused = store.import(&second_reused);
+    let reused = store.import(&site.access.engineer, &second_reused);
     assert!(matches!(
         reused,
         Err(StoreError::VersionReusedWithDifferentContents { signer, version: 1, .. })
@@ -411,8 +436,10 @@ fn every_imported_version_stays_available_for_rollback() {
     let site = Site::new();
     let store = site.store();
     let (first_source, first) = site.base("base-one", 1);
-    store.import(&first_source).unwrap();
-    store.import(&site.base("base-two", 2).0).unwrap();
+    store.import(&site.access.engineer, &first_source).unwrap();
+    store
+        .import(&site.access.engineer, &site.base("base-two", 2).0)
+        .unwrap();
 
     assert_eq!(store.verified_bundle(first).unwrap().version(), 1);
 }
@@ -422,9 +449,9 @@ fn reimporting_the_same_bundle_is_refused() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base("base-one", 1);
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
 
-    let result = store.import(&source);
+    let result = store.import(&site.access.engineer, &source);
     assert!(matches!(result, Err(StoreError::AlreadyImported(found)) if found == digest));
 }
 
@@ -434,7 +461,7 @@ fn site_key_cannot_sign_a_base_model() {
     let store = site.store();
     let (source, _) = site.bundle("forged-base", b"forged", base_spec(1), &site.site);
 
-    let result = store.import(&source);
+    let result = store.import(&site.access.engineer, &source);
     assert!(matches!(
         result,
         Err(StoreError::SignerNotAllowed {
@@ -451,7 +478,7 @@ fn untrusted_signer_is_refused() {
     let stranger = SignerKeyPair::generate().unwrap();
     let (source, _) = site.bundle("stranger", b"stranger", base_spec(1), &stranger);
 
-    let result = store.import(&source);
+    let result = store.import(&site.access.engineer, &source);
     assert!(matches!(
         result,
         Err(StoreError::Verify(VerifyError::UnknownSigner))
@@ -467,11 +494,13 @@ fn adapter_needs_its_base_in_the_store() {
     let (adapter_source, adapter) =
         site.bundle("adapter-one", b"adapter", adapter_spec, &site.site);
 
-    let missing = store.import(&adapter_source);
+    let missing = store.import(&site.access.engineer, &adapter_source);
     assert!(matches!(missing, Err(StoreError::BaseBundleMissing(found)) if found == base));
 
-    store.import(&base_source).unwrap();
-    store.import(&adapter_source).unwrap();
+    store.import(&site.access.engineer, &base_source).unwrap();
+    store
+        .import(&site.access.engineer, &adapter_source)
+        .unwrap();
     let opened = store.verified_bundle(adapter).unwrap();
     assert_eq!(opened.base_bundle(), Some(base));
     assert_eq!(opened.signer(), "site");
@@ -482,13 +511,13 @@ fn adapter_cannot_sit_on_another_adapter() {
     let site = Site::new();
     let store = site.store();
     let (base_source, base) = site.base("base-one", 1);
-    store.import(&base_source).unwrap();
+    store.import(&site.access.engineer, &base_source).unwrap();
     let (first_source, first) =
         site.bundle("adapter-one", b"one", adapter_spec(1, base), &site.site);
-    store.import(&first_source).unwrap();
+    store.import(&site.access.engineer, &first_source).unwrap();
 
     let (second_source, _) = site.bundle("adapter-two", b"two", adapter_spec(2, first), &site.site);
-    let result = store.import(&second_source);
+    let result = store.import(&site.access.engineer, &second_source);
     assert!(matches!(result, Err(StoreError::BaseBundleMismatch { .. })));
 }
 
@@ -496,10 +525,12 @@ fn adapter_cannot_sit_on_another_adapter() {
 fn deleted_state_file_blocks_further_imports() {
     let site = Site::new();
     let store = site.store();
-    store.import(&site.base("base-two", 2).0).unwrap();
+    store
+        .import(&site.access.engineer, &site.base("base-two", 2).0)
+        .unwrap();
     fs::remove_file(site.store_root.join("state.json")).unwrap();
 
-    let result = store.import(&site.base("base-one", 1).0);
+    let result = store.import(&site.access.engineer, &site.base("base-one", 1).0);
     assert!(matches!(result, Err(StoreError::StateFileMissing(_))));
 }
 
@@ -509,8 +540,8 @@ fn envelope_swapped_between_bundles_is_refused_on_open() {
     let store = site.store();
     let (first_source, first) = site.base("base-one", 1);
     let (second_source, _) = site.base("base-two", 2);
-    store.import(&first_source).unwrap();
-    store.import(&second_source).unwrap();
+    store.import(&site.access.engineer, &first_source).unwrap();
+    store.import(&site.access.engineer, &second_source).unwrap();
 
     let first_envelope = stored_file(&site, first, ENVELOPE_FILE_NAME);
     overwrite_read_only(
@@ -564,7 +595,9 @@ fn state_and_lock_files_are_private() {
     use std::os::unix::fs::PermissionsExt;
     let site = Site::new();
     let store = site.store();
-    store.import(&site.base("base-one", 1).0).unwrap();
+    store
+        .import(&site.access.engineer, &site.base("base-one", 1).0)
+        .unwrap();
 
     for name in ["state.json", "store.lock"] {
         let mode = fs::metadata(site.store_root.join(name))
@@ -580,14 +613,16 @@ fn state_file_others_can_reach_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let site = Site::new();
     let store = site.store();
-    store.import(&site.base("base-one", 1).0).unwrap();
+    store
+        .import(&site.access.engineer, &site.base("base-one", 1).0)
+        .unwrap();
     fs::set_permissions(
         site.store_root.join("state.json"),
         fs::Permissions::from_mode(0o644),
     )
     .unwrap();
 
-    let result = store.import(&site.base("base-two", 2).0);
+    let result = store.import(&site.access.engineer, &site.base("base-two", 2).0);
     assert!(matches!(
         result,
         Err(StoreError::InsecurePermissions { .. })
@@ -603,7 +638,7 @@ fn symlinked_source_file_is_refused() {
     fs::rename(source.join("model.gguf"), &outside).unwrap();
     std::os::unix::fs::symlink(&outside, source.join("model.gguf")).unwrap();
 
-    let result = store.import(&source);
+    let result = store.import(&site.access.engineer, &source);
     assert!(matches!(result, Err(StoreError::NotARegularFile(_))));
 }
 
@@ -615,7 +650,7 @@ fn read_file_returns_only_the_signed_bytes() {
     let site = Site::new();
     let store = site.store();
     let (source, digest) = site.base_with_tokenizer();
-    store.import(&source).unwrap();
+    store.import(&site.access.engineer, &source).unwrap();
     let bundle = store.verified_bundle(digest).unwrap();
     assert_eq!(bundle.read_file("tokenizer.json").unwrap(), b"{}");
     assert_eq!(bundle.read_file("model.gguf").unwrap(), b"weights");
@@ -634,4 +669,38 @@ fn read_file_returns_only_the_signed_bytes() {
             Err(StoreError::FileDigestMismatch { name }) if name == "tokenizer.json"
         ));
     }
+}
+
+/// specs/0014, ACC-23: an import runs only for a principal permitted
+/// `ImportBundle`; the refusal is the access layer's.
+#[test]
+fn import_needs_the_import_permit() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, digest) = site.base("base-one", 1);
+    for session in [
+        &site.access.observer,
+        &site.access.operator,
+        &site.access.supervisor,
+        &site.access.security_admin,
+        &site.access.product,
+        &site.access.audit,
+    ] {
+        let result = store.import(session, &source);
+        assert!(
+            matches!(
+                &result,
+                Err(StoreError::Access(AccessError::Refused {
+                    action: anet_trust::Action::ImportBundle,
+                    ..
+                }))
+            ),
+            "{} imported: {result:?}",
+            session.principal()
+        );
+    }
+    assert_eq!(
+        store.import(&site.access.training, &source).unwrap(),
+        digest
+    );
 }

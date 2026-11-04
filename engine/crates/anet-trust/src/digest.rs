@@ -103,7 +103,7 @@ impl FromStr for Sha256Digest {
     }
 }
 
-pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+pub fn encode_hex(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         text.push_str(&format!("{byte:02x}"));
@@ -113,7 +113,7 @@ pub(crate) fn encode_hex(bytes: &[u8]) -> String {
 
 /// Fills `output` from exactly its length in lowercase hex, the only
 /// spelling `encode_hex` writes, and returns `None` for anything else.
-pub(crate) fn decode_hex(text: &str, output: &mut [u8]) -> Option<()> {
+pub fn decode_hex(text: &str, output: &mut [u8]) -> Option<()> {
     if text.len() != output.len() * 2 {
         return None;
     }

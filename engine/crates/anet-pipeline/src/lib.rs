@@ -15,7 +15,7 @@ use anet_records::{
     ActionInput, Answer, DecisionId, DecisionInput, DecisionRecords, ExplanationOutcome,
     ExplanationRecord, InputReference, OperatorAction, RecordsError,
 };
-use anet_trust::Sha256Digest;
+use anet_trust::{AccessControl, Action, Resource, Session, Sha256Digest};
 use chrono::{DateTime, Utc};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -90,6 +90,8 @@ pub trait Explainer: Send + Sync {
 /// returned (EXP-1). `wait` blocks until it is recorded.
 pub struct PendingExplanation {
     decision: DecisionId,
+    task: String,
+    access: Arc<AccessControl>,
     outcome: mpsc::Receiver<Result<String, PipelineError>>,
 }
 
@@ -99,8 +101,11 @@ impl PendingExplanation {
     }
 
     /// The explanation once its record is written, or the error that was
-    /// recorded in its place (EXP-3).
-    pub fn wait(self) -> Result<String, PipelineError> {
+    /// recorded in its place (EXP-3), for a caller permitted
+    /// `ReadExplanation` on the task (specs/0014, ACC-23).
+    pub fn wait(self, session: &Session) -> Result<String, PipelineError> {
+        self.access
+            .authorize(session, Action::ReadExplanation, Resource::Task(&self.task))?;
         match self.outcome.recv() {
             Ok(outcome) => outcome,
             Err(mpsc::RecvError) => Err(PipelineError::ExplanationLost {
@@ -152,6 +157,8 @@ pub enum PipelineError {
     ConfidenceOutOfRange(f64),
     #[error(transparent)]
     Records(#[from] RecordsError),
+    #[error(transparent)]
+    Access(#[from] anet_trust::errors::AccessError),
     #[error(
         "Decision {decision} was recorded as sent to a person, but no explanation could be written: {source}"
     )]
@@ -243,8 +250,19 @@ impl<T: Task> Pipeline<T> {
 
     /// Decides one case at `now`, records the decision before returning,
     /// and queues the explanation of an unsure case for the worker (PIP-2,
-    /// EXP-1).
-    pub fn decide(&self, case: &T::Case, now: DateTime<Utc>) -> Result<Decision, PipelineError> {
+    /// EXP-1). The caller must be permitted `Decide` on the task
+    /// (specs/0014, ACC-23).
+    pub fn decide(
+        &self,
+        session: &Session,
+        case: &T::Case,
+        now: DateTime<Utc>,
+    ) -> Result<Decision, PipelineError> {
+        self.records.access().authorize(
+            session,
+            Action::Decide,
+            Resource::Task(self.task.name()),
+        )?;
         // Only this pipeline's own decisions are serialised; the guard
         // holds no data, so a panic in another decision leaves it usable.
         let _one_at_a_time = self.run.lock().unwrap_or_else(PoisonError::into_inner);
@@ -304,23 +322,35 @@ impl<T: Task> Pipeline<T> {
             // reply sender is dropped with the job, so `wait` sees it.
             let _ = queue.send(job);
         }
-        PendingExplanation { decision, outcome }
+        PendingExplanation {
+            decision,
+            task: self.task.name().to_string(),
+            access: Arc::clone(self.records.access()),
+            outcome,
+        }
     }
 
-    /// Records what a person did with a decision (PIP-5). The operator's
-    /// identifier is pseudonymised by the records before it is written.
+    /// Records what a person did with a decision (PIP-5). The operator is
+    /// the session's principal, pseudonymised by the records before it is
+    /// written; the session must be permitted `ActOnDecision` on the task,
+    /// which no program ever is (specs/0014, ACC-17, ACC-23).
     pub fn act(
         &self,
+        session: &Session,
         decision: DecisionId,
-        operator: &str,
         action: OperatorAction,
         comment: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<(), PipelineError> {
+        self.records.access().authorize(
+            session,
+            Action::ActOnDecision,
+            Resource::Task(self.task.name()),
+        )?;
         self.records.record_action(ActionInput {
             decision,
             time: now,
-            operator: operator.to_string(),
+            operator: session.principal().to_string(),
             action,
             comment,
         })?;

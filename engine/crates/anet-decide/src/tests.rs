@@ -34,6 +34,7 @@ struct Site {
     store_root: PathBuf,
     log_directory: PathBuf,
     store: ModelStore,
+    access: anet_test_support::AccessFixture,
     signer: SignerKeyPair,
     next_source: AtomicU32,
 }
@@ -58,13 +59,30 @@ impl Site {
         )
         .expect("Failed to build the test trust anchor");
         let anchors = TrustAnchors::new(vec![anchor]).expect("Failed to build the test anchors");
-        let store = ModelStore::new(&store_root, anchors, security_log)
-            .expect("Failed to open the test store");
+        let access_log_directory = workspace.path().join("access-log");
+        let access_directory = workspace.path().join("access");
+        create_private_directory(&access_log_directory);
+        create_private_directory(&access_directory);
+        let (access_log, _) = SecurityLog::create(SecurityLogConfig::new(&access_log_directory))
+            .expect("Failed to create the access log");
+        let access = anet_test_support::AccessFixture::create(
+            &access_directory,
+            access_log,
+            anet_trust::SiteKey::from_bytes([9u8; 32]),
+        );
+        let store = ModelStore::new(
+            &store_root,
+            anchors,
+            security_log,
+            Arc::clone(&access.control),
+        )
+        .expect("Failed to open the test store");
         Self {
             workspace,
             store_root,
             log_directory,
             store,
+            access,
             signer,
             next_source: AtomicU32::new(0),
         }
@@ -78,7 +96,7 @@ impl Site {
         write_files(&source);
         sign_bundle_directory(&source, spec, &self.signer).expect("Failed to sign the test bundle");
         self.store
-            .import(&source)
+            .import(&self.access.engineer, &source)
             .expect("Failed to import the test bundle")
     }
 
@@ -317,7 +335,7 @@ static RUNTIME: LazyLock<LoadedRuntime> = LazyLock::new(|| {
     });
     let files = files.expect("the runtime source was not written");
     let budget = big_budget();
-    let runtime = DecisionRuntime::load(site.verified(digest), &budget)
+    let runtime = DecisionRuntime::load(&site.access.product, site.verified(digest), &budget)
         .expect("Failed to load the OpenVINO runtime from the test bundle");
     LoadedRuntime {
         site,
@@ -348,6 +366,7 @@ fn load_test_model_with_allowance(
 ) -> Result<DecisionModel, LoadDecisionModelError> {
     let digest = site.import(&decision_spec(role), write_decision_source);
     DecisionModel::load(
+        &site.access.product,
         &RUNTIME.runtime,
         site.verified(digest),
         test_thread_count(),
@@ -437,7 +456,7 @@ fn helper_runtime_with_a_bad_load_order_is_refused() {
         )
         .unwrap();
     });
-    let result = DecisionRuntime::load(site.verified(digest), &big_budget());
+    let result = DecisionRuntime::load(&site.access.product, site.verified(digest), &big_budget());
     assert!(
         matches!(&result, Err(LoadRuntimeError::Library { name, .. }) if name == "plugins.xml"),
         "{result:?}"
@@ -467,7 +486,7 @@ fn runtime_whose_descriptor_does_not_end_with_the_c_api_is_refused() {
         )
         .unwrap();
     });
-    let result = DecisionRuntime::load(site.verified(digest), &big_budget());
+    let result = DecisionRuntime::load(&site.access.product, site.verified(digest), &big_budget());
     assert!(
         matches!(
             result,
@@ -484,7 +503,11 @@ fn runtime_whose_descriptor_does_not_end_with_the_c_api_is_refused() {
 #[test]
 fn second_runtime_attempt_is_refused_with_the_first_digest() {
     let loaded = &*RUNTIME;
-    let same = DecisionRuntime::load(loaded.site.verified(loaded.digest), &big_budget());
+    let same = DecisionRuntime::load(
+        &loaded.site.access.product,
+        loaded.site.verified(loaded.digest),
+        &big_budget(),
+    );
     assert!(
         matches!(same, Err(LoadRuntimeError::AlreadyAttempted { digest }) if digest == loaded.digest),
         "{same:?}"
@@ -495,7 +518,11 @@ fn second_runtime_attempt_is_refused_with_the_first_digest() {
         write_runtime_source(source, &openvino);
     });
     assert_ne!(other, loaded.digest);
-    let result = DecisionRuntime::load(other_site.verified(other), &big_budget());
+    let result = DecisionRuntime::load(
+        &other_site.access.product,
+        other_site.verified(other),
+        &big_budget(),
+    );
     assert!(
         matches!(result, Err(LoadRuntimeError::AlreadyAttempted { digest }) if digest == loaded.digest),
         "{result:?}"
@@ -546,7 +573,11 @@ fn runtime_reservation_is_refused_when_the_budget_is_short() {
     let loaded = &*RUNTIME;
     let total = loaded.files.total_bytes;
     let budget = EngineBudget::new(total - 1, test_thread_count()).unwrap();
-    let result = DecisionRuntime::load(loaded.site.verified(loaded.digest), &budget);
+    let result = DecisionRuntime::load(
+        &loaded.site.access.product,
+        loaded.site.verified(loaded.digest),
+        &budget,
+    );
     assert!(
         matches!(
             result,
@@ -570,7 +601,7 @@ fn explanation_bundle_is_refused_as_a_runtime() {
     let digest = site.import(&spec(ModelRole::explanation(), 1, "model.gguf"), |source| {
         std::fs::write(source.join("model.gguf"), b"not a model").unwrap()
     });
-    let result = DecisionRuntime::load(site.verified(digest), &big_budget());
+    let result = DecisionRuntime::load(&site.access.product, site.verified(digest), &big_budget());
     assert!(
         matches!(
             &result,
@@ -587,6 +618,7 @@ fn explanation_bundle_is_refused_as_a_runtime() {
 fn runtime_bundle_is_refused_as_a_model() {
     let loaded = &*RUNTIME;
     let result = DecisionModel::load(
+        &loaded.site.access.product,
         &loaded.runtime,
         loaded.site.verified(loaded.digest),
         test_thread_count(),
@@ -616,6 +648,7 @@ fn decision_bundle_without_weights_is_refused() {
     );
     let budget = big_budget();
     let result = DecisionModel::load(
+        &site.access.product,
         &RUNTIME.runtime,
         site.verified(digest),
         test_thread_count(),
@@ -740,6 +773,7 @@ fn helper_loads_at_the_floor_allowance() {
     );
     let log = Arc::clone(site.verified(digest).security_log());
     let result = DecisionModel::load(
+        &site.access.product,
         &RUNTIME.runtime,
         site.verified(digest),
         test_thread_count(),
@@ -762,6 +796,7 @@ fn helper_loads_at_the_floor_allowance() {
     );
 
     let model = DecisionModel::load(
+        &site.access.product,
         &RUNTIME.runtime,
         site.verified(digest),
         test_thread_count(),
@@ -771,7 +806,7 @@ fn helper_loads_at_the_floor_allowance() {
     .expect("Failed to load the test model under a sufficient allowance");
     let head = log.head().unwrap().seq;
     let mut exported = Vec::new();
-    log.export(1, head, &mut exported).unwrap();
+    anet_trust::security_log::export_records(log.directory(), 1, head, &mut exported).unwrap();
     let records = String::from_utf8(exported).unwrap();
     let wanted_measured = format!("\"memory_measured\":{}", model.memory_measured());
     let wanted_allowance = format!("\"memory_allowance\":{TEST_ALLOWANCE}");
@@ -793,6 +828,7 @@ fn threads_above_the_budget_are_refused() {
         write_decision_source,
     );
     let result = DecisionModel::load(
+        &site.access.product,
         &RUNTIME.runtime,
         site.verified(digest),
         NonZeroU32::new(2).unwrap(),
@@ -944,6 +980,7 @@ fn model_is_not_handed_out_when_the_load_cannot_be_recorded() {
     site.block_security_log();
     let budget = big_budget();
     let result = DecisionModel::load(
+        &site.access.product,
         &RUNTIME.runtime,
         bundle,
         test_thread_count(),
@@ -974,6 +1011,7 @@ fn refusal_that_cannot_be_recorded_reports_both() {
     let bundle = site.verified(digest);
     site.block_security_log();
     let result = DecisionModel::load(
+        &site.access.product,
         &RUNTIME.runtime,
         bundle,
         test_thread_count(),
@@ -1017,7 +1055,7 @@ fn helper_runtime_is_not_handed_out_when_the_load_cannot_be_recorded() {
     });
     let bundle = site.verified(digest);
     site.block_security_log();
-    let result = DecisionRuntime::load(bundle, &big_budget());
+    let result = DecisionRuntime::load(&site.access.product, bundle, &big_budget());
     assert!(
         matches!(result, Err(LoadRuntimeError::SecurityLog(_))),
         "{result:?}"
@@ -1184,6 +1222,7 @@ fn model_openvino_cannot_read_is_refused() {
     );
     let budget = big_budget();
     let result = DecisionModel::load(
+        &site.access.product,
         &RUNTIME.runtime,
         site.verified(digest),
         test_thread_count(),
