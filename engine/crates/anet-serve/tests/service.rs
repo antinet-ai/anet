@@ -1,0 +1,820 @@
+//! The service over a real Unix socket with a stub engine behind the
+//! trust layer (specs/0015): peers, logins, bounds, rules, queues and the
+//! shape of the answers. The model tests live in `model.rs`.
+#![cfg(unix)]
+
+use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
+use anet_explain::llm::WriteOutput;
+use anet_serve::engine::{
+    CompletionHandle, CompletionOptions, Conversation, Engine, LoadedSummary, ModelInfo,
+    UnloadReason,
+};
+use anet_serve::{ServeConfig, ServeError, Service};
+use anet_test_support::{AccessFixture, PERSON_PASSWORD, private_directory};
+use anet_trust::{
+    Binding, BundleKind, PeerAccount, SecurityLog, SecurityLogConfig, Session, Sha256Digest,
+    SignerKeyPair, SiteKey, TrustAnchor, security_log,
+};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::net::UnixStream;
+
+const MODEL: &str = "assistant";
+
+fn site_key() -> SiteKey {
+    SiteKey::from_bytes([7u8; 32])
+}
+
+/// The directories of one site, prepared with the test principals, the
+/// current account bound to the product program, and whatever `configure`
+/// adds, then released so the service can open them.
+struct Site {
+    _workspace: tempfile::TempDir,
+    store_root: PathBuf,
+    access_directory: PathBuf,
+    log_directory: PathBuf,
+    socket_path: PathBuf,
+    vendor_keys: SignerKeyPair,
+}
+
+impl Site {
+    fn prepare(bind_current_account: bool, configure: impl FnOnce(&AccessFixture)) -> Self {
+        let workspace = tempfile::tempdir().unwrap();
+        let store_root = workspace.path().join("store");
+        let access_directory = workspace.path().join("access");
+        let log_directory = workspace.path().join("log");
+        let socket_directory = workspace.path().join("run");
+        for directory in [
+            &store_root,
+            &access_directory,
+            &log_directory,
+            &socket_directory,
+        ] {
+            private_directory(directory);
+        }
+        let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+        let fixture = AccessFixture::create(&access_directory, log, site_key());
+        if bind_current_account {
+            fixture
+                .control
+                .set_binding(
+                    &fixture.security_admin,
+                    Binding {
+                        principal: "vendor-product".to_string(),
+                        account: PeerAccount::Unix { uid: rustix_uid() },
+                        executable_sha256: None,
+                    },
+                )
+                .unwrap();
+        }
+        configure(&fixture);
+        drop(fixture);
+        Self {
+            _workspace: workspace,
+            store_root,
+            access_directory,
+            log_directory,
+            socket_path: socket_directory.join("anet.sock"),
+            vendor_keys: SignerKeyPair::generate().unwrap(),
+        }
+    }
+
+    fn config(&self) -> ServeConfig {
+        ServeConfig {
+            listener_path: self.socket_path.clone(),
+            store_root: self.store_root.clone(),
+            access_directory: self.access_directory.clone(),
+            security_log_directory: self.log_directory.clone(),
+            site_key: site_key(),
+            vendor_anchors: vec![
+                TrustAnchor::new(
+                    "vendor",
+                    self.vendor_keys.public_keys().unwrap(),
+                    [BundleKind::Base, BundleKind::Adapter],
+                )
+                .unwrap(),
+            ],
+            memory_bytes: 1 << 30,
+            threads: NonZeroU32::new(2).unwrap(),
+        }
+    }
+
+    /// Every record of the log so far.
+    fn records(&self, log: &SecurityLog) -> Vec<serde_json::Value> {
+        let head = log.head().unwrap();
+        let mut exported = Vec::new();
+        security_log::export_records(&self.log_directory, 1, head.seq, &mut exported).unwrap();
+        exported
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect()
+    }
+
+    fn events_named(&self, log: &SecurityLog, name: &str) -> Vec<serde_json::Value> {
+        self.records(log)
+            .into_iter()
+            .filter(|record| record["event"] == name)
+            .collect()
+    }
+}
+
+fn rustix_uid() -> u32 {
+    // The same call the engine uses for its own account.
+    unsafe { libc_geteuid() }
+}
+
+unsafe extern "C" {
+    #[link_name = "geteuid"]
+    fn libc_geteuid() -> u32;
+}
+
+/// A running service and the log it writes to.
+struct Running {
+    log: Arc<SecurityLog>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<Result<(), ServeError>>>,
+    socket_path: PathBuf,
+}
+
+impl Running {
+    async fn start(site: &Site, engine: Arc<dyn Engine>) -> Self {
+        let service = Service::open_with(site.config(), move |_| engine).unwrap();
+        let log = Arc::clone(&service.state().log);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(service.run(async move {
+            let _ = shutdown_rx.await;
+        }));
+        for _ in 0..200 {
+            if site.socket_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            site.socket_path.exists(),
+            "the service did not bind its socket"
+        );
+        Self {
+            log,
+            shutdown: Some(shutdown_tx),
+            task: Some(task),
+            socket_path: site.socket_path.clone(),
+        }
+    }
+
+    async fn connect(&self) -> Client {
+        Client::connect(&self.socket_path).await
+    }
+
+    async fn stop(mut self) {
+        let _ = self.shutdown.take().unwrap().send(());
+        self.task.take().unwrap().await.unwrap().unwrap();
+    }
+}
+
+/// One HTTP/1.1 connection to the socket, kept open across requests so a
+/// test can hold a session on it.
+struct Client {
+    sender: http1::SendRequest<Full<Bytes>>,
+    _connection: tokio::task::JoinHandle<()>,
+}
+
+impl Client {
+    async fn connect(socket_path: &Path) -> Self {
+        let stream = UnixStream::connect(socket_path).await.unwrap();
+        let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+        let connection = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        Self {
+            sender,
+            _connection: connection,
+        }
+    }
+
+    async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> (u16, String, Bytes) {
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "anet");
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let bytes = match body {
+            Some(value) => {
+                request = request.header("content-type", "application/json");
+                Bytes::from(serde_json::to_vec(&value).unwrap())
+            }
+            None => Bytes::new(),
+        };
+        let response = self
+            .sender
+            .send_request(request.body(Full::new(bytes)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .map(|value| value.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, content_type, body)
+    }
+
+    async fn json(
+        &mut self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> (u16, serde_json::Value) {
+        let (status, _, bytes) = self.send(method, path, token, body).await;
+        let value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&bytes)))
+        };
+        (status, value)
+    }
+
+    async fn login(&mut self, name: &str, password: &str) -> String {
+        let (status, body) = self
+            .json(
+                "POST",
+                "/v1/login",
+                None,
+                Some(serde_json::json!({ "name": name, "password": password })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        body["token"].as_str().unwrap().to_string()
+    }
+}
+
+fn chat_body(user: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": MODEL,
+        "messages": [
+            { "role": "system", "content": "be brief" },
+            { "role": "user", "content": user }
+        ],
+        "max_tokens": 16
+    })
+}
+
+/// The engine the tests run against: answers with fixed tokens, records
+/// what it was asked, and never touches a model.
+struct StubEngine {
+    tokens: Vec<&'static str>,
+    token_delay: Duration,
+    calls: Mutex<Vec<(Conversation, CompletionOptions)>>,
+    loaded: Mutex<bool>,
+}
+
+impl StubEngine {
+    fn new(tokens: Vec<&'static str>) -> Arc<Self> {
+        Arc::new(Self {
+            tokens,
+            token_delay: Duration::ZERO,
+            calls: Mutex::new(Vec::new()),
+            loaded: Mutex::new(false),
+        })
+    }
+
+    fn slow(tokens: Vec<&'static str>, token_delay: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            tokens,
+            token_delay,
+            calls: Mutex::new(Vec::new()),
+            loaded: Mutex::new(false),
+        })
+    }
+
+    fn info(&self) -> ModelInfo {
+        ModelInfo {
+            name: MODEL.to_string(),
+            digest: Sha256Digest::of_bytes(b"stub"),
+            version: 1,
+            signer: "vendor".to_string(),
+            bytes: 1234,
+            loaded: *self.loaded.lock().unwrap(),
+        }
+    }
+}
+
+impl Engine for StubEngine {
+    fn models(&self, _session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
+        Ok(vec![self.info()])
+    }
+
+    fn load(&self, _session: &Session, name: &str) -> Result<ModelInfo, ServeError> {
+        if name != MODEL {
+            return Err(ServeError::UnknownModel(name.to_string()));
+        }
+        *self.loaded.lock().unwrap() = true;
+        Ok(self.info())
+    }
+
+    fn unload(
+        &self,
+        _session: Option<&Session>,
+        name: &str,
+        _reason: UnloadReason,
+    ) -> Result<bool, ServeError> {
+        let mut loaded = self.loaded.lock().unwrap();
+        let was_loaded = *loaded && name == MODEL;
+        *loaded = false;
+        Ok(was_loaded)
+    }
+
+    fn unload_idle(&self, _default_keep_alive_seconds: i64) -> Result<Vec<String>, ServeError> {
+        Ok(Vec::new())
+    }
+
+    fn complete(
+        &self,
+        _session: &Session,
+        _name: &str,
+        conversation: Conversation,
+        options: CompletionOptions,
+    ) -> Result<CompletionHandle, ServeError> {
+        self.calls.lock().unwrap().push((conversation, options));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (output_tx, output_rx) = tokio::sync::mpsc::unbounded_channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stopped);
+        let tokens: Vec<&'static str> = self.tokens.clone();
+        let delay = self.token_delay;
+        std::thread::spawn(move || {
+            let _ = started_tx.send(Ok(CompletionStart { prompt_tokens: 7 }));
+            let mut answer = String::new();
+            for token in tokens {
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(delay);
+                answer.push_str(token);
+                if output_tx
+                    .send(WriteOutput::Token(token.to_string()))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = output_tx.send(WriteOutput::Done(answer));
+        });
+        Ok(CompletionHandle::new(
+            Completion {
+                started: started_rx,
+                stream: TokenStreamAsync::new(output_rx),
+            },
+            Box::new(move || stopped.store(true, Ordering::SeqCst)),
+            Box::new(|| {}),
+        ))
+    }
+
+    fn loaded(&self) -> Vec<LoadedSummary> {
+        if *self.loaded.lock().unwrap() {
+            vec![LoadedSummary {
+                name: MODEL.to_string(),
+                in_flight: 0,
+                idle: Duration::ZERO,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[tokio::test]
+async fn health_needs_no_login_and_unknown_routes_are_404() {
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["hi"])).await;
+    let mut client = running.connect().await;
+    let (status, body) = client.json("GET", "/health", None, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["status"], "ok");
+    let (status, _) = client.json("GET", "/v1/nothing", None, None).await;
+    assert_eq!(status, 404);
+    let (status, _) = client.json("GET", "/completion", None, None).await;
+    assert_eq!(status, 404);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn bound_peer_gets_a_program_session_and_chats() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["Hello", ",", " world"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+
+    let (status, body) = client.json("GET", "/v1/models", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"][0]["id"], MODEL);
+    assert_eq!(body["data"][0]["loaded"], false);
+
+    let (status, body) = client
+        .json("POST", "/v1/chat/completions", None, Some(chat_body("hi")))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["object"], "chat.completion");
+    assert_eq!(body["choices"][0]["message"]["content"], "Hello, world");
+    assert_eq!(body["choices"][0]["finish_reason"], "stop");
+    assert_eq!(body["usage"]["prompt_tokens"], 7);
+    assert_eq!(body["usage"]["completion_tokens"], 3);
+    assert_eq!(body["usage"]["total_tokens"], 10);
+    {
+        let calls = engine.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.system_prompt.as_deref(), Some("be brief"));
+        assert_eq!(calls[0].0.user_message, "hi");
+        assert_eq!(calls[0].1.max_tokens.get(), 16);
+    }
+
+    let mut streamed = chat_body("again");
+    streamed["stream"] = serde_json::Value::Bool(true);
+    let (status, content_type, bytes) = client
+        .send("POST", "/v1/chat/completions", None, Some(streamed))
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let frames: Vec<&str> = text
+        .split("\n\n")
+        .filter(|frame| frame.starts_with("data:"))
+        .collect();
+    assert_eq!(
+        frames.last().map(|frame| frame.trim()),
+        Some("data: [DONE]")
+    );
+    let chunks: Vec<serde_json::Value> = frames[..frames.len() - 1]
+        .iter()
+        .map(|frame| serde_json::from_str(frame.trim_start_matches("data:").trim()).unwrap())
+        .collect();
+    assert_eq!(chunks[0]["choices"][0]["delta"]["role"], "assistant");
+    let content: String = chunks
+        .iter()
+        .filter_map(|chunk| chunk["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert_eq!(content, "Hello, world");
+    let last = chunks.last().unwrap();
+    assert_eq!(last["choices"][0]["finish_reason"], "stop");
+    assert_eq!(last["usage"]["completion_tokens"], 3);
+
+    let logins = site.events_named(&running.log, "login_succeeded");
+    assert!(
+        logins
+            .iter()
+            .any(|event| event["fields"]["reason"] == "bound"),
+        "{logins:?}"
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn unbound_peer_is_401_and_recorded() {
+    let site = Site::prepare(false, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["hi"])).await;
+    let mut client = running.connect().await;
+    let (status, body) = client.json("GET", "/v1/models", None, None).await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"]["type"], "unbound_peer");
+    let refusals = site.events_named(&running.log, "login_refused");
+    assert!(
+        refusals
+            .iter()
+            .any(|event| event["fields"]["reason"] == "unbound peer"),
+        "{refusals:?}"
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn person_login_binds_token_to_connection() {
+    let site = Site::prepare(false, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["ok"])).await;
+    let mut first = running.connect().await;
+    let token = first.login("operator", PERSON_PASSWORD).await;
+    let (status, body) = first
+        .json(
+            "POST",
+            "/v1/chat/completions",
+            Some(&token),
+            Some(chat_body("hi")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    let mut second = running.connect().await;
+    let (status, body) = second.json("GET", "/v1/models", Some(&token), None).await;
+    assert_eq!(status, 401, "{body}");
+    let refusals = site.events_named(&running.log, "login_refused");
+    assert!(
+        refusals
+            .iter()
+            .any(|event| event["fields"]["reason"] == "token moved"),
+        "{refusals:?}"
+    );
+
+    let (status, _) = first.json("POST", "/v1/logout", Some(&token), None).await;
+    assert_eq!(status, 204);
+    let (status, _) = first.json("GET", "/v1/models", Some(&token), None).await;
+    assert_eq!(status, 401);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn observer_cannot_chat_and_is_403() {
+    let site = Site::prepare(false, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["no"])).await;
+    let mut client = running.connect().await;
+    let token = client.login("observer", PERSON_PASSWORD).await;
+    let (status, body) = client.json("GET", "/v1/models", Some(&token), None).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/chat/completions",
+            Some(&token),
+            Some(chat_body("hi")),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["type"], "refused");
+    assert!(!site.events_named(&running.log, "access_refused").is_empty());
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn bounds_are_refused_with_the_field_named_and_recorded() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["never"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+    let mut over = chat_body("hi");
+    over["max_tokens"] = serde_json::json!(1_000_000);
+    let (status, body) = client
+        .json("POST", "/v1/chat/completions", None, Some(over))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["type"], "bound");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("max_tokens")
+    );
+    let refused = site.events_named(&running.log, "request_refused");
+    assert_eq!(refused.last().unwrap()["fields"]["field"], "max_tokens");
+
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/chat/completions",
+            None,
+            Some(serde_json::json!({ "model": MODEL, "messages": [] })),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(engine.calls.lock().unwrap().is_empty());
+
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/chat/completions",
+            None,
+            Some(serde_json::json!({ "model": "ghost", "messages": [{"role": "user", "content": "x"}] })),
+        )
+        .await;
+    assert_eq!(status, 404, "{body}");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn unknown_fields_are_ignored_banned_fields_never_reach_the_engine_and_stops_apply() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["Hello", " END", " never"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+    let mut body = chat_body("hi");
+    body["grammar"] = serde_json::json!("root ::= \"x\"");
+    body["n_probs"] = serde_json::json!(5);
+    body["logit_bias"] = serde_json::json!({ "1": 100 });
+    body["stop"] = serde_json::json!(["END"]);
+    body["temperature"] = serde_json::json!(0);
+    let (status, answer) = client
+        .json("POST", "/v1/chat/completions", None, Some(body))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["choices"][0]["message"]["content"], "Hello ");
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop");
+    let sampler = format!("{:?}", engine.calls.lock().unwrap()[0].1.sampler);
+    assert!(!sampler.contains("root ::= \"x\""), "{sampler}");
+    assert!(sampler.contains("Greedy"), "{sampler}");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn requests_are_queued_per_model_and_a_full_queue_is_429() {
+    let site = Site::prepare(true, |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.max_queue = 1;
+        settings.serve.max_requests_per_session = 8;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let engine = StubEngine::slow(vec!["a", "b", "c"], Duration::from_millis(150));
+    let running = Running::start(&site, engine.clone()).await;
+    let mut clients = Vec::new();
+    for _ in 0..3 {
+        clients.push(running.connect().await);
+    }
+    let mut tasks = Vec::new();
+    for mut client in clients {
+        tasks.push(tokio::spawn(async move {
+            client
+                .json("POST", "/v1/chat/completions", None, Some(chat_body("go")))
+                .await
+                .0
+        }));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let mut statuses = Vec::new();
+    for task in tasks {
+        statuses.push(task.await.unwrap());
+    }
+    statuses.sort_unstable();
+    assert_eq!(statuses, vec![200, 200, 429], "{statuses:?}");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn sessions_end_with_the_connection() {
+    let site = Site::prepare(false, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["x"])).await;
+    let client = {
+        let mut client = running.connect().await;
+        client.login("operator", PERSON_PASSWORD).await;
+        client
+    };
+    assert!(site.events_named(&running.log, "session_ended").is_empty());
+    drop(client);
+    let mut ended = Vec::new();
+    for _ in 0..100 {
+        ended = site.events_named(&running.log, "session_ended");
+        if !ended.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["fields"]["reason"], "logged_out");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn status_reports_loaded_models_and_the_budget() {
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["x"])).await;
+    let mut client = running.connect().await;
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/models/load",
+            None,
+            Some(serde_json::json!({ "model": MODEL })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["loaded"], true);
+    let (status, body) = client.json("GET", "/v1/status", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["loaded"][0]["name"], MODEL);
+    assert_eq!(body["budget_bytes"], 1u64 << 30);
+    assert_eq!(body["threads"], 2);
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/models/unload",
+            None,
+            Some(serde_json::json!({ "model": MODEL })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["unloaded"], true);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn log_and_stores_hold_no_content() {
+    let site = Site::prepare(true, |_| {});
+    let marker_in = "MARKER-PROMPT-6f1c2a";
+    let running = Running::start(&site, StubEngine::new(vec!["MARKER-ANSWER-9b3e"])).await;
+    let mut client = running.connect().await;
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/chat/completions",
+            None,
+            Some(chat_body(marker_in)),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let log = Arc::clone(&running.log);
+    running.stop().await;
+    drop(log);
+    let mut files = Vec::new();
+    collect_files(site._workspace.path(), &mut files);
+    for file in files {
+        let bytes = std::fs::read(&file).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains(marker_in),
+            "{} holds the prompt",
+            file.display()
+        );
+        assert!(
+            !text.contains("MARKER-ANSWER-9b3e"),
+            "{} holds the answer",
+            file.display()
+        );
+    }
+}
+
+fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let file_type = entry.file_type().unwrap();
+        if file_type.is_dir() {
+            collect_files(&path, files);
+        } else if file_type.is_file() {
+            files.push(path);
+        }
+    }
+}
+
+/// SRV-3: nothing that could open an outbound connection is linked.
+#[test]
+fn no_http_client_in_dependency_tree() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "-p",
+            "anet-serve",
+            "-e",
+            "normal,features",
+            "--prefix",
+            "none",
+            "-f",
+            "{p} {f}",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout).unwrap();
+    for banned in [
+        "reqwest",
+        "ureq",
+        "curl",
+        "isahc",
+        "attohttpc",
+        "hf-hub",
+        "h2 ",
+    ] {
+        assert!(
+            !tree.lines().any(|line| line.starts_with(banned)),
+            "{banned} is in the dependency tree"
+        );
+    }
+    for line in tree.lines() {
+        if line.starts_with("hyper ") || line.starts_with("hyper-util ") {
+            assert!(!line.contains("client"), "{line}");
+        }
+    }
+}

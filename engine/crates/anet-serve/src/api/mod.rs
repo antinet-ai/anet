@@ -1,0 +1,503 @@
+//! The routes (specs/0015, SRV-9) and their handlers: every request is
+//! authenticated by its connection, bounded, checked under the rules and
+//! answered in the OpenAI chat-completions shape.
+
+pub mod bounds;
+pub mod stream;
+pub mod types;
+
+use crate::engine::{CompletionHandle, Engine, UnloadReason};
+use crate::errors::ServeError;
+use crate::peer::ConnectionInfo;
+use crate::scheduler::ModelQueues;
+use crate::sessions::ConnectionSessions;
+use anet_explain::EngineBudget;
+use anet_trust::errors::AccessError;
+use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::{
+    AccessControl, Action, BundleKind, ModelRole, ModelStore, Resource, SecurityEvent,
+    SecurityEventKind, SecurityLog, ServeSettings, Session, SessionId,
+};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use bytes::Bytes;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+use types::*;
+use zeroize::Zeroizing;
+
+const SOURCE: &str = env!("CARGO_PKG_NAME");
+
+#[derive(Clone)]
+pub struct AppState {
+    pub engine: Arc<dyn Engine>,
+    pub queues: Arc<ModelQueues>,
+    pub sessions: Arc<ConnectionSessions>,
+    pub access: Arc<AccessControl>,
+    pub log: Arc<SecurityLog>,
+    pub store: Arc<ModelStore>,
+    pub budget: Arc<EngineBudget>,
+    pub import_directory: PathBuf,
+    pub started: Instant,
+    in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
+}
+
+impl AppState {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        engine: Arc<dyn Engine>,
+        queues: Arc<ModelQueues>,
+        sessions: Arc<ConnectionSessions>,
+        access: Arc<AccessControl>,
+        log: Arc<SecurityLog>,
+        store: Arc<ModelStore>,
+        budget: Arc<EngineBudget>,
+        import_directory: PathBuf,
+    ) -> Self {
+        Self {
+            engine,
+            queues,
+            sessions,
+            access,
+            log,
+            store,
+            budget,
+            import_directory,
+            started: Instant::now(),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn settings(&self) -> ServeSettings {
+        self.access.settings().serve
+    }
+
+    /// The request's session (SRV-4, SRV-6). A cached program session the
+    /// access layer has ended is forgotten, so the next request logs the
+    /// peer in again.
+    fn authenticate(
+        &self,
+        connection: &ConnectionInfo,
+        headers: &HeaderMap,
+    ) -> Result<Session, ServeError> {
+        let bearer = bearer_token(headers)?;
+        self.sessions.authenticate(connection, bearer.as_deref())
+    }
+
+    fn settle(&self, connection: &ConnectionInfo, error: ServeError) -> ServeError {
+        if matches!(error, ServeError::Access(AccessError::SessionEnded)) {
+            self.sessions.forget_program_session(connection);
+        }
+        error
+    }
+
+    /// One more request in flight for the session, within the site's limit
+    /// (SRV-11).
+    fn take_slot(&self, session: &Session, limit: u32) -> Result<InFlightSlot, ServeError> {
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let count = in_flight.entry(session.id()).or_insert(0);
+        if *count >= limit {
+            return Err(ServeError::TooManyInFlight(limit));
+        }
+        *count += 1;
+        Ok(InFlightSlot {
+            table: Arc::clone(&self.in_flight),
+            session: session.id(),
+        })
+    }
+
+    fn record_refused(&self, session: &Session, field: &str) -> Result<(), ServeError> {
+        self.log.record(
+            SecurityEvent::new(SecurityEventKind::RequestRefused, SOURCE)
+                .field("principal", self.access.pseudonym(session.principal())?)
+                .field("field", field),
+        )?;
+        Ok(())
+    }
+}
+
+struct InFlightSlot {
+    table: Arc<Mutex<HashMap<SessionId, u32>>>,
+    session: SessionId,
+}
+
+impl Drop for InFlightSlot {
+    fn drop(&mut self) {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = table.get_mut(&self.session) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                table.remove(&self.session);
+            }
+        }
+    }
+}
+
+fn bearer_token(headers: &HeaderMap) -> Result<Option<String>, ServeError> {
+    let Some(value) = headers.get(header::AUTHORIZATION) else {
+        return Ok(None);
+    };
+    let text = value
+        .to_str()
+        .map_err(|_| ServeError::Unauthenticated("the Authorization header is not text"))?;
+    let token = text
+        .strip_prefix("Bearer ")
+        .ok_or(ServeError::Unauthenticated(
+            "the Authorization header must be a bearer token",
+        ))?;
+    Ok(Some(token.to_string()))
+}
+
+/// Every error leaves as the OpenAI error object (SRV-8, SRV-11).
+pub struct ApiError(pub ServeError);
+
+impl From<ServeError> for ApiError {
+    fn from(error: ServeError) -> Self {
+        Self(error)
+    }
+}
+
+impl From<AccessError> for ApiError {
+    fn from(error: AccessError) -> Self {
+        Self(ServeError::Access(error))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status =
+            StatusCode::from_u16(self.0.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if status.is_server_error() {
+            tracing::error!(error = %self.0, "request failed");
+        }
+        let body = ErrorBody {
+            error: ErrorObject {
+                message: self.0.to_string(),
+                kind: self.0.code(),
+                code: status.as_u16(),
+            },
+        };
+        (status, Json(body)).into_response()
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/login", post(login))
+        .route("/v1/logout", post(logout))
+        .route("/v1/models", get(models))
+        .route("/v1/models/load", post(load_model))
+        .route("/v1/models/unload", post(unload_model))
+        .route("/v1/models/import", post(import_model))
+        .route("/v1/status", get(status))
+        .route("/v1/chat/completions", post(chat_completions))
+        .layer(DefaultBodyLimit::max(
+            ServeSettings::MAX_REQUEST_BYTES as usize,
+        ))
+        .with_state(state)
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "status": "ok" }))
+}
+
+fn parse_body<T: serde::de::DeserializeOwned>(
+    body: &[u8],
+    settings: &ServeSettings,
+) -> Result<T, ServeError> {
+    if body.len() as u64 > settings.max_request_bytes {
+        return Err(ServeError::Bound {
+            field: "body",
+            reason: format!("at most {} bytes", settings.max_request_bytes),
+        });
+    }
+    serde_json::from_slice(body).map_err(|error| ServeError::Malformed(error.to_string()))
+}
+
+async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    body: Bytes,
+) -> Result<Json<LoginResponse>, ApiError> {
+    let settings = state.settings();
+    let request: LoginRequest = parse_body(&body, &settings)?;
+    let password = Zeroizing::new(request.password);
+    let token = state.sessions.login_person(
+        &connection,
+        &request.name,
+        &anet_trust::Password::new(password.as_str()),
+    )?;
+    Ok(Json(LoginResponse { token }))
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let token =
+        bearer_token(&headers)?.ok_or(ServeError::Unauthenticated("a bearer token is required"))?;
+    state.sessions.logout_person(&connection, &token)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn models(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+) -> Result<Json<ModelList>, ApiError> {
+    let session = state.authenticate(&connection, &headers)?;
+    let models = state
+        .engine
+        .models(&session)
+        .map_err(|error| state.settle(&connection, error))?;
+    Ok(Json(ModelList {
+        object: "list",
+        data: models
+            .into_iter()
+            .map(|model| ModelObject {
+                id: model.name,
+                object: "model",
+                created: 0,
+                owned_by: model.signer,
+                digest: model.digest.to_string(),
+                version: model.version,
+                bytes: model.bytes,
+                loaded: model.loaded,
+            })
+            .collect(),
+    }))
+}
+
+async fn load_model(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<ModelObject>, ApiError> {
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: ModelRequest = parse_body(&body, &settings)?;
+    let info = load_blocking(&state, &session, &request.model)
+        .await
+        .map_err(|error| state.settle(&connection, error))?;
+    Ok(Json(ModelObject {
+        id: info.name,
+        object: "model",
+        created: 0,
+        owned_by: info.signer,
+        digest: info.digest.to_string(),
+        version: info.version,
+        bytes: info.bytes,
+        loaded: info.loaded,
+    }))
+}
+
+async fn load_blocking(
+    state: &AppState,
+    session: &Session,
+    name: &str,
+) -> Result<crate::engine::ModelInfo, ServeError> {
+    let engine = Arc::clone(&state.engine);
+    let session = session.clone();
+    let name = name.to_string();
+    tokio::task::spawn_blocking(move || engine.load(&session, &name))
+        .await
+        .map_err(|error| ServeError::Engine(format!("the load task failed: {error}")))?
+}
+
+async fn unload_model(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<UnloadResponse>, ApiError> {
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: ModelRequest = parse_body(&body, &settings)?;
+    state
+        .access
+        .authorize(&session, Action::UnloadModel, Resource::Engine)
+        .map_err(|error| state.settle(&connection, error.into()))?;
+    let unloaded = state
+        .engine
+        .unload(Some(&session), &request.model, UnloadReason::Requested)?;
+    Ok(Json(UnloadResponse {
+        model: request.model,
+        unloaded,
+    }))
+}
+
+async fn status(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+) -> Result<Json<StatusResponse>, ApiError> {
+    let session = state.authenticate(&connection, &headers)?;
+    state
+        .access
+        .authorize(&session, Action::ReadModels, Resource::Engine)
+        .map_err(|error| state.settle(&connection, error.into()))?;
+    Ok(Json(StatusResponse {
+        uptime_seconds: state.started.elapsed().as_secs(),
+        loaded: state
+            .engine
+            .loaded()
+            .into_iter()
+            .map(|model| LoadedModelStatus {
+                name: model.name,
+                in_flight: model.in_flight,
+                idle_seconds: model.idle.as_secs(),
+            })
+            .collect(),
+        budget_bytes: state.budget.memory_bytes(),
+        reserved_bytes: state.budget.reserved_bytes(),
+        threads: state.budget.threads().get(),
+        waiting: state.queues.waiting(),
+    }))
+}
+
+/// A site's own model becomes a signed base explanation bundle (SRV-23):
+/// the file is linked or copied into a private staging directory under
+/// the name it will be served by, signed with the site key, and imported.
+async fn import_model(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<ImportResponse>, ApiError> {
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: ImportRequest = parse_body(&body, &settings)?;
+    validate_model_name(&request.name)?;
+    let state_for_task = state.clone();
+    let session_for_task = session.clone();
+    let digest = tokio::task::spawn_blocking(move || {
+        import_blocking(&state_for_task, &session_for_task, &request)
+    })
+    .await
+    .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
+    .map_err(|error| state.settle(&connection, error))?;
+    Ok(Json(digest))
+}
+
+fn validate_model_name(name: &str) -> Result<(), ServeError> {
+    let valid = !name.is_empty()
+        && name.len() <= bounds::MAX_MODEL_NAME_BYTES
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !name.starts_with('.');
+    if valid {
+        Ok(())
+    } else {
+        Err(ServeError::Bound {
+            field: "name",
+            reason: "letters, digits, '-', '_' and '.' only, not starting with '.'".to_string(),
+        })
+    }
+}
+
+fn import_blocking(
+    state: &AppState,
+    session: &Session,
+    request: &ImportRequest,
+) -> Result<ImportResponse, ServeError> {
+    let signer = state.access.site_signing_key_pair(session)?;
+    let source = PathBuf::from(&request.path);
+    let staging = crate::service::private_subdirectory(&state.import_directory)?;
+    let result = (|| {
+        let entry = format!("{}.gguf", request.name);
+        let target = staging.join(&entry);
+        link_or_copy(&source, &target)?;
+        sign_bundle_directory(
+            &staging,
+            &BundleSpec {
+                role: ModelRole::explanation(),
+                kind: BundleKind::Base,
+                version: request.version,
+                base_bundle: None,
+                entry,
+            },
+            &signer,
+        )?;
+        let digest = state.store.import(session, &staging)?;
+        Ok(ImportResponse {
+            name: request.name.clone(),
+            version: request.version,
+            digest: digest.to_string(),
+        })
+    })();
+    std::fs::remove_dir_all(&staging).map_err(ServeError::io("remove", &staging))?;
+    result
+}
+
+/// A hard link when the store and the source share a file system, a copy
+/// otherwise; the import re-hashes the bytes either way.
+fn link_or_copy(source: &Path, target: &Path) -> Result<(), ServeError> {
+    match std::fs::hard_link(source, target) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            std::fs::copy(source, target).map_err(ServeError::io("copy", source))?;
+            Ok(())
+        }
+    }
+}
+
+async fn chat_completions(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: ChatCompletionRequest = match parse_body(&body, &settings) {
+        Ok(request) => request,
+        Err(error @ ServeError::Bound { field, .. }) => {
+            state.record_refused(&session, field)?;
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let bounded = match bounds::bound_request(request, &settings) {
+        Ok(bounded) => bounded,
+        Err(error @ ServeError::Bound { field, .. }) => {
+            state.record_refused(&session, field)?;
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    let model = bounded.model.clone();
+    // The rules decide before any engine work (SRV-8), whatever engine
+    // stands behind the trait.
+    state
+        .access
+        .authorize(&session, Action::Chat, Resource::Model(&model))
+        .map_err(|error| state.settle(&connection, error.into()))?;
+    load_blocking(&state, &session, &model)
+        .await
+        .map_err(|error| state.settle(&connection, error))?;
+    let turn = state.queues.turn(&model, settings.max_queue).await?;
+    let max_tokens = bounded.options.max_tokens;
+    let handle: CompletionHandle = state
+        .engine
+        .complete(&session, &model, bounded.conversation, bounded.options)
+        .map_err(|error| state.settle(&connection, error))?;
+    let generation = stream::Generation::start(handle, turn, bounded.stop, max_tokens).await?;
+    if bounded.stream {
+        Ok(stream::sse_response(generation, model))
+    } else {
+        Ok(stream::collected_response(generation, model).await?)
+    }
+}

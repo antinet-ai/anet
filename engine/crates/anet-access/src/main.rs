@@ -5,19 +5,18 @@
 //! password is read from the terminal, and runs against a stopped engine,
 //! since the store and the log are held exclusively while the engine runs.
 
-mod terminal;
-
+use anet_access::site_key::read_site_key;
+use anet_access::terminal;
 use anet_trust::access::PrincipalSummary;
-use anet_trust::errors::{AccessError, SecurityLogError, StoreError};
+use anet_trust::errors::{AccessError, SecurityLogError};
 use anet_trust::{
     AccessConfig, AccessControl, ProgramPurpose, Role, SecurityLog, SecurityLogConfig, Session,
-    SignerPublicKeys, SiteKey,
+    SignerPublicKeys,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use zeroize::Zeroizing;
 
 const USAGE: &str = "usage:
   anet-access init <access dir> --log-dir <dir> --site-key-file <file> --admin <name>
@@ -47,14 +46,8 @@ enum CliError {
     SecurityLog(#[from] SecurityLogError),
     #[error(transparent)]
     Key(#[from] anet_trust::errors::KeyError),
-    #[error("The site key file {path} is not protected: {source}")]
-    SiteKeyFileUnprotected {
-        path: PathBuf,
-        #[source]
-        source: StoreError,
-    },
-    #[error("The site key file {0} must hold exactly 32 bytes as 64 hex characters")]
-    SiteKeyFileMalformed(PathBuf),
+    #[error(transparent)]
+    SiteKey(#[from] anet_access::site_key::SiteKeyError),
     #[error("The two passwords typed do not match")]
     PasswordsDiffer,
     #[error("Could not {action} {path}: {source}")]
@@ -129,20 +122,6 @@ fn init(directory: &Path, options: &[String]) -> Result<(), CliError> {
         control.directory().display()
     );
     Ok(())
-}
-
-fn read_site_key(path: &Path) -> Result<SiteKey, CliError> {
-    anet_trust::store::ensure_private_path(path).map_err(|source| {
-        CliError::SiteKeyFileUnprotected {
-            path: path.to_path_buf(),
-            source,
-        }
-    })?;
-    let text = Zeroizing::new(fs::read_to_string(path).map_err(io_error("read", path))?);
-    let mut bytes = Zeroizing::new([0u8; anet_trust::keys::SITE_KEY_BYTES]);
-    anet_trust::digest::decode_hex(text.trim(), bytes.as_mut())
-        .ok_or_else(|| CliError::SiteKeyFileMalformed(path.to_path_buf()))?;
-    Ok(SiteKey::from_bytes(*bytes))
 }
 
 /// An opened store with the administrator logged in.
@@ -434,27 +413,5 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.admin.as_deref(), Some("root-admin"));
         assert_eq!(parsed.roles, [Role::Operator, Role::Observer]);
-    }
-
-    /// The site key file must be private and hold 64 hex characters.
-    #[cfg(unix)]
-    #[test]
-    fn site_key_file_is_checked() {
-        use std::os::unix::fs::PermissionsExt;
-        let workspace = tempfile::tempdir().unwrap();
-        let path = workspace.path().join("site.key");
-        fs::write(&path, "0".repeat(64)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(
-            read_site_key(&path),
-            Err(CliError::SiteKeyFileUnprotected { .. })
-        ));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(read_site_key(&path).is_ok());
-        fs::write(&path, "not hex at all").unwrap();
-        assert!(matches!(
-            read_site_key(&path),
-            Err(CliError::SiteKeyFileMalformed(_))
-        ));
     }
 }

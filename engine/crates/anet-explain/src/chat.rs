@@ -123,6 +123,37 @@ pub struct ChatStats {
     pub template_variable_count: u32,
 }
 
+/// One stateless completion over a whole message list (specs/0015, SRV-18):
+/// the worker replaces its history with `history`, asks `user_message`,
+/// and reuses whatever prefix of the rendered conversation its context
+/// already holds.
+#[derive(Clone, Debug)]
+pub struct CompletionRequest {
+    pub system_prompt: Option<String>,
+    /// The conversation before the message being asked, without a system
+    /// message; that comes from `system_prompt`.
+    pub history: Vec<Message>,
+    pub user_message: String,
+    pub sampler_config: SamplerConfig,
+    /// Overrides the worker's response cap for this completion only.
+    pub max_response_tokens: Option<std::num::NonZeroU32>,
+    pub template_variables: Option<std::collections::HashMap<String, bool>>,
+}
+
+/// What the worker knows once the prompt is in the context and before the
+/// first token is sampled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompletionStart {
+    pub prompt_tokens: u32,
+}
+
+/// A completion in progress: `started` resolves when the prompt has been
+/// read (or with the worker's error), `stream` carries the tokens.
+pub struct Completion {
+    pub started: tokio::sync::oneshot::Receiver<Result<CompletionStart, String>>,
+    pub stream: TokenStreamAsync,
+}
+
 impl Default for ChatConfig {
     fn default() -> Self {
         Self {
@@ -240,6 +271,18 @@ impl ChatBuilder {
     /// Build an async chat handle and start the background worker.
     pub fn build_async(self) -> ChatHandleAsync {
         ChatHandleAsync::new(self.model, self.config)
+    }
+
+    /// Build an async chat handle, waiting for the worker to start, and
+    /// return the worker's error instead of a handle whose worker is gone
+    /// (specs/0015, SRV-16).
+    pub fn try_build_async(self) -> Result<ChatHandleAsync, InitWorkerError> {
+        let (handle, started) = ChatHandleAsync::start(self.model, self.config);
+        match started.recv() {
+            Ok(Ok(())) => Ok(handle),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(InitWorkerError::NoResponse),
+        }
     }
 }
 
@@ -555,7 +598,18 @@ pub struct ChatHandleAsync {
 impl ChatHandleAsync {
     /// Create a new chat handle directly. Consider using [`ChatBuilder`] for a more ergonomic API.
     pub fn new(model: Arc<llm::Model>, config: ChatConfig) -> Self {
+        let (handle, _started) = Self::start(model, config);
+        handle
+    }
+
+    /// Starts the worker and returns the handle with a channel that carries
+    /// the worker's set-up result once, so a caller can wait for it.
+    fn start(
+        model: Arc<llm::Model>,
+        config: ChatConfig,
+    ) -> (Self, std::sync::mpsc::Receiver<Result<(), InitWorkerError>>) {
         let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
 
         let should_stop = Arc::new(AtomicBool::new(false));
         let should_stop_clone = Arc::clone(&should_stop);
@@ -564,10 +618,13 @@ impl ChatHandleAsync {
             let worker = Worker::new_chat_worker(&model, config, should_stop_clone);
             let mut worker_state = match worker {
                 Ok(worker_state) => worker_state,
-                Err(errmsg) => {
-                    return error!("Could not set up the worker initial state: {errmsg}")
+                Err(error) => {
+                    error!("Could not set up the worker initial state: {error}");
+                    let _ = started_tx.send(Err(error));
+                    return;
                 }
             };
+            let _ = started_tx.send(Ok(()));
 
             while let Ok(msg) = msg_rx.recv() {
                 if let Err(e) = process_worker_msg(&mut worker_state, msg) {
@@ -576,9 +633,12 @@ impl ChatHandleAsync {
             }
         });
 
-        Self {
-            guard: Arc::new(WorkerGuard::new(msg_tx, join_handle, Some(should_stop))),
-        }
+        (
+            Self {
+                guard: Arc::new(WorkerGuard::new(msg_tx, join_handle, Some(should_stop))),
+            },
+            started_rx,
+        )
     }
 
     /// Send a message and get a tokio channel
@@ -606,6 +666,23 @@ impl ChatHandleAsync {
     /// ```
     pub fn ask(&self, prompt: impl Promptable) -> TokenStreamAsync {
         TokenStreamAsync::new(self.ask_channel(prompt.to_prompt()))
+    }
+
+    /// One completion over a whole message list, replacing the worker's
+    /// history (specs/0015). The worker survives a failed completion: the
+    /// error comes back through `Completion::started` and the stream ends.
+    pub fn complete(&self, request: CompletionRequest) -> Completion {
+        let (output_tx, output_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        self.guard.send(ChatMsg::Complete {
+            request: Box::new(request),
+            output_tx,
+            started_tx,
+        });
+        Completion {
+            started: started_rx,
+            stream: TokenStreamAsync::new(output_rx),
+        }
     }
 
     // internal helper function for async setters
@@ -948,6 +1025,11 @@ enum ChatMsg {
         prompt: Prompt,
         output_tx: tokio::sync::mpsc::UnboundedSender<llm::WriteOutput>,
     },
+    Complete {
+        request: Box<CompletionRequest>,
+        output_tx: tokio::sync::mpsc::UnboundedSender<llm::WriteOutput>,
+        started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, String>>,
+    },
     ResetChat {
         system_prompt: Option<String>,
         output_tx: tokio::sync::mpsc::Sender<()>,
@@ -1002,6 +1084,11 @@ impl std::fmt::Debug for ChatMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ChatMsg::Ask { prompt, .. } => f.debug_struct("Ask").field("text", prompt).finish(),
+            ChatMsg::Complete { request, .. } => f
+                .debug_struct("Complete")
+                .field("history_messages", &request.history.len())
+                .field("user_message_bytes", &request.user_message.len())
+                .finish(),
             ChatMsg::ResetChat { system_prompt, .. } => f
                 .debug_struct("ResetChat")
                 .field("system_prompt", system_prompt)
@@ -1060,6 +1147,24 @@ fn process_worker_msg(
                 }
             };
             worker_state.ask(prompt, callback)?;
+        }
+        ChatMsg::Complete {
+            request,
+            output_tx,
+            started_tx,
+        } => {
+            let should_stop = Arc::clone(&worker_state.extra.should_stop);
+            let callback = move |out| {
+                if output_tx.send(out).is_err() {
+                    should_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            };
+            // A failed completion is the caller's error, reported through
+            // `started_tx` or a stream that ends without `Done`; the worker
+            // and its model stay up for the next request.
+            if let Err(error) = worker_state.complete(*request, callback, started_tx) {
+                error!("Completion failed: {error}");
+            }
         }
         ChatMsg::ResetChat {
             system_prompt,
@@ -1513,6 +1618,61 @@ impl Worker<'_, ChatWorker> {
         self.extra.context.chunks = self.render_as_chunks()?;
 
         Ok(self)
+    }
+
+    /// `ask` over a replaced history, reporting the prompt size once the
+    /// context is synced (specs/0015). On an error before generation the
+    /// error goes to `started_tx`; after it, the stream simply ends.
+    fn complete<F>(
+        &mut self,
+        request: CompletionRequest,
+        respond: F,
+        started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, String>>,
+    ) -> Result<(), SayError>
+    where
+        F: Fn(llm::WriteOutput) + Clone,
+    {
+        self.extra
+            .should_stop
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(variables) = request.template_variables {
+            self.extra.template_variables = variables;
+        }
+        self.extra.sampler_config = request.sampler_config;
+        self.extra.max_response_tokens = request.max_response_tokens;
+        self.extra.messages = request
+            .system_prompt
+            .map(Message::new_system)
+            .into_iter()
+            .chain(
+                request
+                    .history
+                    .into_iter()
+                    .filter(|message| *message.role() != Role::System),
+            )
+            .collect();
+        self.add_user_message(request.user_message);
+
+        let _gil_guard = GLOBAL_INFERENCE_LOCK.lock();
+        let inference_lock_token = _gil_guard.unwrap();
+        if let Err(error) = self.sync_context_with_render(&inference_lock_token) {
+            let _ = started_tx.send(Err(error.to_string()));
+            return Err(WrappedResponseError::from(error).into());
+        }
+        let _ = started_tx.send(Ok(CompletionStart {
+            prompt_tokens: self.n_past.max(0) as u32,
+        }));
+        let (wrapped_respond, resp_receiver) = wrap_respond(respond);
+        self.generate_response_until_done(
+            self.extra.sampler_config.clone(),
+            wrapped_respond,
+            &inference_lock_token,
+        )?;
+        let response = resp_receiver.recv()?;
+        drop(inference_lock_token);
+        self.add_assistant_message(response);
+        self.extra.context.chunks = self.render_as_chunks()?;
+        Ok(())
     }
 
     fn render_as_chunks(&mut self) -> Result<TokenizerChunks, RenderError> {

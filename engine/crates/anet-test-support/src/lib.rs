@@ -170,3 +170,161 @@ pub fn private_directory(path: &Path) {
             .expect("the private directory is created");
     }
 }
+
+/// A site prepared for the local service (specs/0015): the test model
+/// signed by a throwaway vendor key and imported as `test-model`, the
+/// current account bound to the product program, a site signing key, and
+/// whatever `configure` adds, then released so the service can open the
+/// directories. Needs `TEST_MODEL`.
+pub struct SignedModelSite {
+    pub workspace: tempfile::TempDir,
+    pub store_root: std::path::PathBuf,
+    pub access_directory: std::path::PathBuf,
+    pub log_directory: std::path::PathBuf,
+    pub socket_path: std::path::PathBuf,
+    pub model_path: std::path::PathBuf,
+    pub vendor_keys: SignerKeyPair,
+}
+
+pub const TEST_MODEL_VARIABLE: &str = "TEST_MODEL";
+pub const SIGNED_MODEL_NAME: &str = "test-model";
+
+impl SignedModelSite {
+    pub fn site_key() -> SiteKey {
+        SiteKey::from_bytes([11u8; 32])
+    }
+
+    pub fn prepare(configure: impl FnOnce(&AccessFixture)) -> Self {
+        use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+        use anet_trust::{
+            Binding, BundleKind, ModelRole, ModelStore, PeerAccount, SecurityLogConfig,
+            TrustAnchor, TrustAnchors,
+        };
+        let model_path =
+            std::path::PathBuf::from(std::env::var_os(TEST_MODEL_VARIABLE).unwrap_or_else(|| {
+                panic!("Set {TEST_MODEL_VARIABLE} to the test explanation model's GGUF file")
+            }))
+            .canonicalize()
+            .expect("the test model path resolves");
+        let workspace = tempfile::tempdir_in(model_path.parent().expect("a parent directory"))
+            .expect("a workspace next to the model");
+        let store_root = workspace.path().join("store");
+        let access_directory = workspace.path().join("access");
+        let log_directory = workspace.path().join("log");
+        let socket_directory = workspace.path().join("run");
+        let source = workspace.path().join("source");
+        for directory in [
+            &store_root,
+            &access_directory,
+            &log_directory,
+            &socket_directory,
+            &source,
+        ] {
+            private_directory(directory);
+        }
+        let entry = format!("{SIGNED_MODEL_NAME}.gguf");
+        std::fs::hard_link(&model_path, source.join(&entry)).expect("the model is hard-linked");
+        let vendor_keys = SignerKeyPair::generate().expect("vendor keys");
+        sign_bundle_directory(
+            &source,
+            &BundleSpec {
+                role: ModelRole::explanation(),
+                kind: BundleKind::Base,
+                version: 1,
+                base_bundle: None,
+                entry,
+            },
+            &vendor_keys,
+        )
+        .expect("the bundle is signed");
+        let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory))
+            .expect("the log is created");
+        let fixture = AccessFixture::create(&access_directory, Arc::clone(&log), Self::site_key());
+        fixture
+            .control
+            .set_binding(
+                &fixture.security_admin,
+                Binding {
+                    principal: "vendor-product".to_string(),
+                    account: PeerAccount::Unix { uid: current_uid() },
+                    executable_sha256: None,
+                },
+            )
+            .expect("the binding is set");
+        fixture
+            .control
+            .create_site_signing_key(&fixture.security_admin)
+            .expect("the site signing key is created");
+        configure(&fixture);
+        let anchor = TrustAnchor::new(
+            "vendor",
+            vendor_keys.public_keys().expect("public keys"),
+            [BundleKind::Base],
+        )
+        .expect("the vendor anchor");
+        let store = ModelStore::new(
+            &store_root,
+            TrustAnchors::new(vec![anchor]).expect("anchors"),
+            Arc::clone(&log),
+            Arc::clone(&fixture.control),
+        )
+        .expect("the store opens");
+        store
+            .import(&fixture.engineer, &source)
+            .expect("the model is imported");
+        drop(store);
+        drop(fixture);
+        drop(log);
+        Self {
+            workspace,
+            store_root,
+            access_directory,
+            log_directory,
+            socket_path: socket_directory.join("anet.sock"),
+            model_path,
+            vendor_keys,
+        }
+    }
+
+    pub fn vendor_anchor(&self) -> anet_trust::TrustAnchor {
+        anet_trust::TrustAnchor::new(
+            "vendor",
+            self.vendor_keys.public_keys().expect("public keys"),
+            [anet_trust::BundleKind::Base],
+        )
+        .expect("the vendor anchor")
+    }
+
+    /// The records of one event kind in the site's log so far.
+    pub fn events_named(&self, log: &SecurityLog, name: &str) -> Vec<serde_json::Value> {
+        let head = log.head().expect("the log head");
+        let mut exported = Vec::new();
+        anet_trust::security_log::export_records(&self.log_directory, 1, head.seq, &mut exported)
+            .expect("the log exports");
+        exported
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice::<serde_json::Value>(line).expect("a JSON record"))
+            .filter(|record| record["event"] == name)
+            .collect()
+    }
+}
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    rustix_geteuid()
+}
+
+#[cfg(unix)]
+fn rustix_geteuid() -> u32 {
+    unsafe extern "C" {
+        #[link_name = "geteuid"]
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
+#[cfg(windows)]
+fn current_uid() -> u32 {
+    unreachable!("the signed model site binds a Unix account; the Windows pass binds a SID")
+}

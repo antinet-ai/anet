@@ -1,0 +1,121 @@
+//! The service's errors (specs/0015). Each names the HTTP status and the
+//! OpenAI-style error code it is answered with, so a refusal is the same
+//! object for every client.
+
+use anet_explain::errors::{InitWorkerError, LoadModelError};
+use anet_trust::errors::{AccessError, KeyError, SecurityLogError, SignError, StoreError};
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error(transparent)]
+    Access(#[from] AccessError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Sign(#[from] SignError),
+    #[error(transparent)]
+    SecurityLog(#[from] SecurityLogError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error("The model could not be loaded: {0}")]
+    Load(#[from] LoadModelError),
+    #[error("The model's chat worker could not start: {0}")]
+    Worker(#[from] InitWorkerError),
+    #[error("Request field {field} is not allowed: {reason}")]
+    Bound { field: &'static str, reason: String },
+    #[error("The request is not valid JSON of the expected shape: {0}")]
+    Malformed(String),
+    #[error("No model is named {0:?}")]
+    UnknownModel(String),
+    #[error("Model {0:?} is busy and its queue is full")]
+    QueueFull(String),
+    #[error("The session already has its limit of {0} requests in flight")]
+    TooManyInFlight(u32),
+    #[error("The engine budget cannot hold the model: {0}")]
+    Budget(String),
+    #[error("Every loaded model is busy, so none can be unloaded to make room")]
+    NoIdleModel,
+    #[error("The engine failed: {0}")]
+    Engine(String),
+    #[error("Authentication required: {0}")]
+    Unauthenticated(&'static str),
+    #[error("Could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("The listener could not be set up: {0}")]
+    Listener(#[source] std::io::Error),
+    #[error("The service is shutting down")]
+    ShuttingDown,
+}
+
+impl ServeError {
+    pub fn io(
+        action: &'static str,
+        path: impl Into<PathBuf>,
+    ) -> impl FnOnce(std::io::Error) -> Self {
+        let path = path.into();
+        move |source| ServeError::Io {
+            action,
+            path,
+            source,
+        }
+    }
+
+    /// The HTTP status a client gets (specs/0015, SRV-8, SRV-11, SRV-15,
+    /// SRV-16, SRV-18).
+    pub fn status(&self) -> u16 {
+        match self {
+            ServeError::Access(AccessError::Refused { .. }) => 403,
+            ServeError::Access(
+                AccessError::LoginRefused | AccessError::SessionEnded | AccessError::UnboundPeer(_),
+            )
+            | ServeError::Unauthenticated(_) => 401,
+            ServeError::Bound { .. } | ServeError::Malformed(_) => 400,
+            ServeError::UnknownModel(_) => 404,
+            ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => 429,
+            ServeError::Budget(_) | ServeError::NoIdleModel | ServeError::ShuttingDown => 503,
+            ServeError::Access(_)
+            | ServeError::Store(_)
+            | ServeError::Sign(_)
+            | ServeError::SecurityLog(_)
+            | ServeError::Key(_)
+            | ServeError::Load(_)
+            | ServeError::Worker(_)
+            | ServeError::Engine(_)
+            | ServeError::Io { .. }
+            | ServeError::Listener(_) => 500,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            ServeError::Access(AccessError::Refused { .. }) => "refused",
+            ServeError::Access(AccessError::LoginRefused) => "login_refused",
+            ServeError::Access(AccessError::SessionEnded) => "session_ended",
+            ServeError::Access(AccessError::UnboundPeer(_)) => "unbound_peer",
+            ServeError::Unauthenticated(_) => "unauthenticated",
+            ServeError::Bound { .. } => "bound",
+            ServeError::Malformed(_) => "malformed",
+            ServeError::UnknownModel(_) => "unknown_model",
+            ServeError::QueueFull(_) => "queue_full",
+            ServeError::TooManyInFlight(_) => "too_many_in_flight",
+            ServeError::Budget(_) => "budget",
+            ServeError::NoIdleModel => "no_idle_model",
+            ServeError::ShuttingDown => "shutting_down",
+            ServeError::Access(_) => "access",
+            ServeError::Store(_) => "store",
+            ServeError::Sign(_) => "sign",
+            ServeError::SecurityLog(_) => "security_log",
+            ServeError::Key(_) => "key",
+            ServeError::Load(_) => "load",
+            ServeError::Worker(_) => "worker",
+            ServeError::Engine(_) => "engine",
+            ServeError::Io { .. } | ServeError::Listener(_) => "io",
+        }
+    }
+}

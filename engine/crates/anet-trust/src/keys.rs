@@ -92,6 +92,7 @@ impl fmt::Debug for SiteKey {
 /// The two public keys of one signer. Every bundle must carry a valid
 /// signature from both, so breaking either algorithm alone is not enough to
 /// forge a bundle.
+#[derive(Clone)]
 pub struct SignerPublicKeys {
     ed25519_bytes: Vec<u8>,
     ml_dsa_65_bytes: Vec<u8>,

@@ -6,6 +6,13 @@ rust-version = "1.95"
 publish = false
 description = "Administration of the anet engine's access store: the first SecurityAdmin, principals, roles, passwords, keys and site policies"
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "anet-access"
+path = "src/main.rs"
+
 [dependencies]
 anet-trust = { path = "../anet-trust" }
 thiserror = "2.0.3"

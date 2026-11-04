@@ -6,27 +6,31 @@
 //! log under pseudonyms.
 
 mod actions;
+mod bindings;
 mod passwords;
 mod policy;
 mod principals;
 mod program_login;
 mod roles;
 mod sessions;
+mod site_signing;
 mod store;
 
 pub use actions::{Action, OwnedResource, Resource};
+pub use bindings::{Binding, PeerAccount, PeerIdentity};
 pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
 pub use principals::PrincipalSummary;
 pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYPE, LoginPayload};
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
-pub use sessions::{Session, SessionEndReason, SessionId, Settings};
+pub use sessions::{ServeDevice, ServeSettings, Session, SessionEndReason, SessionId, Settings};
 
 use crate::digest::Sha256Digest;
 use crate::envelope::verify_envelope_with_keys;
 use crate::errors::AccessError;
-use crate::keys::{SignerPublicKeys, SiteKey};
+use crate::keys::{SignerKeyPair, SignerPublicKeys, SiteKey};
 use crate::security_log::{SecurityEvent, SecurityEventKind, SecurityLog};
 use actions::ResourceEntity;
+use bindings::BindingTable;
 use chrono::{DateTime, Utc};
 use policy::{Outcome, PolicyEngine};
 use principals::{Credential, PrincipalRecord, PrincipalTable};
@@ -124,6 +128,8 @@ struct State {
     site_policy_text: String,
     policies: cedar_policy::PolicySet,
     settings: Settings,
+    bindings: BindingTable,
+    site_signing_public_keys: Option<SignerPublicKeys>,
 }
 
 enum LoginFailure {
@@ -194,6 +200,11 @@ impl AccessControl {
             store::SETTINGS_FILE,
             &serde_json::to_vec_pretty(&settings).map_err(AccessError::Serialize)?,
         )?;
+        let bindings = BindingTable::default();
+        store.write(
+            store::BINDINGS_FILE,
+            &bindings.to_bytes().map_err(AccessError::Serialize)?,
+        )?;
         let policies = engine.combine("")?;
         let decoy_phc = passwords::hash(pepper.as_ref(), DECOY_PASSWORD)?;
         let control = Arc::new(Self {
@@ -211,6 +222,8 @@ impl AccessControl {
                 site_policy_text: String::new(),
                 policies,
                 settings,
+                bindings,
+                site_signing_public_keys: None,
             }),
         });
         let admin_pseudonym = control.pseudonym(first_security_admin)?;
@@ -277,6 +290,25 @@ impl AccessControl {
                 reason: error.to_string(),
             })?;
         settings.validate()?;
+        let bindings = if store.exists(store::BINDINGS_FILE)? {
+            BindingTable::from_bytes(&store.read(store::BINDINGS_FILE)?).map_err(|reason| {
+                AccessError::MalformedStore {
+                    file: store::BINDINGS_FILE,
+                    reason,
+                }
+            })?
+        } else {
+            BindingTable::default()
+        };
+        let site_signing_public_keys = if store.exists(site_signing::SITE_SIGNING_KEY_FILE)? {
+            let key_pair = site_signing::unseal(
+                &config.site_key,
+                &store.read(site_signing::SITE_SIGNING_KEY_FILE)?,
+            )?;
+            Some(key_pair.public_keys()?)
+        } else {
+            None
+        };
         let decoy_phc = passwords::hash(pepper.as_ref(), DECOY_PASSWORD)?;
         Ok(Arc::new(Self {
             store,
@@ -293,6 +325,8 @@ impl AccessControl {
                 site_policy_text,
                 policies,
                 settings,
+                bindings,
+                site_signing_public_keys,
             }),
         }))
     }
@@ -626,6 +660,7 @@ impl AccessControl {
         let (resource_entity, target) = match resource {
             Resource::Engine => (ResourceEntity::Engine, None),
             Resource::Task(name) => (ResourceEntity::Task(name.to_string()), None),
+            Resource::Model(name) => (ResourceEntity::Model(name.to_string()), None),
             Resource::Principal(name) => {
                 let target = state
                     .principals
@@ -1021,7 +1056,183 @@ impl AccessControl {
                 .field(
                     "max_person_sessions",
                     u64::from(settings.max_person_sessions),
+                )
+                .field(
+                    "serve_max_loaded_models",
+                    u64::from(settings.serve.max_loaded_models),
+                )
+                .display_field(
+                    "serve_keep_alive_seconds",
+                    settings.serve.keep_alive_seconds,
+                )
+                .field(
+                    "serve_max_response_tokens",
+                    u64::from(settings.serve.max_response_tokens),
                 ),
+        )
+    }
+
+    // ----- peer bindings (specs/0015, SRV-4, SRV-5) -----
+
+    /// The binding of a connecting account, if a SecurityAdmin made one.
+    /// The service reads it to decide whether the executable must be
+    /// hashed before `login_bound`.
+    pub fn peer_binding(&self, account: &PeerAccount) -> Option<Binding> {
+        self.lock_state().bindings.get(account).cloned()
+    }
+
+    pub fn bindings(&self, admin: &Session) -> Result<Vec<Binding>, AccessError> {
+        self.authorize(admin, Action::ManageBindings, Resource::Engine)?;
+        Ok(self.lock_state().bindings.all())
+    }
+
+    /// Sets a binding, replacing any binding of the same account (SRV-5).
+    pub fn set_binding(&self, admin: &Session, binding: Binding) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManageBindings, Resource::Engine)?;
+        let mut state = self.lock_state();
+        match state.principals.get(&binding.principal) {
+            None => return Err(AccessError::UnknownPrincipal(binding.principal.clone())),
+            Some(record) if record.kind != PrincipalKind::Program => {
+                return Err(AccessError::NotAProgram(binding.principal.clone()));
+            }
+            Some(_) => {}
+        }
+        let account = binding.account.clone();
+        let pinned = binding.executable_sha256.is_some();
+        let principal = binding.principal.clone();
+        state.bindings.set(binding);
+        self.write_bindings(&state)?;
+        self.record_binding_change(admin, &principal, &account, "set", pinned)
+    }
+
+    pub fn remove_binding(
+        &self,
+        admin: &Session,
+        account: &PeerAccount,
+    ) -> Result<(), AccessError> {
+        self.authorize(admin, Action::ManageBindings, Resource::Engine)?;
+        let mut state = self.lock_state();
+        let removed = state.bindings.remove(account)?;
+        self.write_bindings(&state)?;
+        self.record_binding_change(admin, &removed.principal, account, "removed", false)
+    }
+
+    /// A program's login by the account its connection comes from (SRV-4).
+    /// `executable_sha256` is the hash of the connecting process's
+    /// executable when the binding pins one; the service computes it only
+    /// then.
+    pub fn login_bound(
+        &self,
+        peer: &PeerIdentity,
+        executable_sha256: Option<Sha256Digest>,
+    ) -> Result<Session, AccessError> {
+        let now = self.clock.now();
+        let account_pseudonym = self.pseudonym(&peer.account.to_string())?;
+        let mut state = self.lock_state();
+        let Some(binding) = state.bindings.get(&peer.account).cloned() else {
+            drop(state);
+            self.record(
+                SecurityEvent::new(SecurityEventKind::LoginRefused, SOURCE)
+                    .field("peer", account_pseudonym)
+                    .field("kind", PrincipalKind::Program.name())
+                    .field("reason", "unbound peer"),
+            )?;
+            return Err(AccessError::UnboundPeer(peer.account.to_string()));
+        };
+        let refusal = match state.principals.get(&binding.principal) {
+            None => Some("unknown principal"),
+            Some(record) if record.kind != PrincipalKind::Program => Some("not a program"),
+            Some(record) if !record.enabled => Some("principal is disabled"),
+            Some(_) => match binding.executable_sha256 {
+                Some(expected) if executable_sha256 != Some(expected) => {
+                    Some("executable does not match the binding")
+                }
+                _ => None,
+            },
+        };
+        let outcome = match refusal {
+            Some(reason) => Err(LoginFailure::Refused(reason)),
+            None => state
+                .sessions
+                .open(&binding.principal, PrincipalKind::Program, now)
+                .map_err(LoginFailure::Fault),
+        };
+        drop(state);
+        let pseudonym = self.pseudonym(&binding.principal)?;
+        match outcome {
+            Ok(session) => {
+                self.record(
+                    SecurityEvent::new(SecurityEventKind::LoginSucceeded, SOURCE)
+                        .field("principal", pseudonym)
+                        .field("kind", PrincipalKind::Program.name())
+                        .field("session", session.id().to_string())
+                        .field("reason", "bound")
+                        .field("peer", account_pseudonym),
+                )?;
+                Ok(session)
+            }
+            Err(LoginFailure::Refused(reason)) => {
+                self.record(
+                    SecurityEvent::new(SecurityEventKind::LoginRefused, SOURCE)
+                        .field("principal", pseudonym)
+                        .field("kind", PrincipalKind::Program.name())
+                        .field("reason", reason)
+                        .field("peer", account_pseudonym),
+                )?;
+                Err(AccessError::LoginRefused)
+            }
+            Err(LoginFailure::Fault(error)) => Err(error),
+        }
+    }
+
+    // ----- the site signing key (specs/0015, SRV-23) -----
+
+    /// Generates the site's signing key pair once, for a SecurityAdmin.
+    pub fn create_site_signing_key(
+        &self,
+        admin: &Session,
+    ) -> Result<SignerPublicKeys, AccessError> {
+        self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
+        let mut state = self.lock_state();
+        if state.site_signing_public_keys.is_some()
+            || self.store.exists(site_signing::SITE_SIGNING_KEY_FILE)?
+        {
+            return Err(AccessError::SiteSigningKeyExists);
+        }
+        let key_pair = SignerKeyPair::generate()?;
+        let public_keys = key_pair.public_keys()?;
+        let sealed = site_signing::seal(&self.site_key, &key_pair)?;
+        self.store
+            .write(site_signing::SITE_SIGNING_KEY_FILE, &sealed)?;
+        state.site_signing_public_keys = Some(public_keys.clone());
+        drop(state);
+        self.record(
+            SecurityEvent::new(SecurityEventKind::CredentialChanged, SOURCE)
+                .field("principal", self.pseudonym(admin.principal())?)
+                .field("credential", "site signing key")
+                .field("ed25519_key", public_keys.ed25519_key_id())
+                .field("ml_dsa_65_key", public_keys.ml_dsa_65_key_id()),
+        )?;
+        Ok(public_keys)
+    }
+
+    /// The public half of the site signing key, for the store's `site`
+    /// trust anchor; `None` until a SecurityAdmin creates it.
+    pub fn site_signing_public_keys(&self) -> Option<SignerPublicKeys> {
+        self.lock_state().site_signing_public_keys.clone()
+    }
+
+    /// The site signing key pair, for a caller permitted `ImportBundle`,
+    /// to sign a bundle the site brings in. The caller drops it after
+    /// signing.
+    pub fn site_signing_key_pair(&self, session: &Session) -> Result<SignerKeyPair, AccessError> {
+        self.authorize(session, Action::ImportBundle, Resource::Engine)?;
+        if !self.store.exists(site_signing::SITE_SIGNING_KEY_FILE)? {
+            return Err(AccessError::NoSiteSigningKey);
+        }
+        site_signing::unseal(
+            &self.site_key,
+            &self.store.read(site_signing::SITE_SIGNING_KEY_FILE)?,
         )
     }
 
@@ -1046,6 +1257,29 @@ impl AccessControl {
         // Every change to the state is applied whole, so a thread that
         // panicked while holding it left it consistent.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_bindings(&self, state: &State) -> Result<(), AccessError> {
+        let bytes = state.bindings.to_bytes().map_err(AccessError::Serialize)?;
+        self.store.write(store::BINDINGS_FILE, &bytes)
+    }
+
+    fn record_binding_change(
+        &self,
+        actor: &Session,
+        principal: &str,
+        account: &PeerAccount,
+        change: &str,
+        pinned: bool,
+    ) -> Result<(), AccessError> {
+        self.record(
+            SecurityEvent::new(SecurityEventKind::BindingChanged, SOURCE)
+                .field("principal", self.pseudonym(actor.principal())?)
+                .field("subject", self.pseudonym(principal)?)
+                .field("peer", self.pseudonym(&account.to_string())?)
+                .field("change", change)
+                .field("executable_pinned", pinned),
+        )
     }
 
     fn write_principals(&self, state: &State) -> Result<(), AccessError> {

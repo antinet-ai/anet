@@ -87,6 +87,13 @@ impl SamplerConfig {
         }
     }
 
+    /// The seed of the distribution samplers, so a caller can repeat a
+    /// sampled answer (specs/0015, SRV-10).
+    pub fn with_seed(mut self, seed: u32) -> Self {
+        self.seed = seed;
+        self
+    }
+
     /// Appends a shift step to the end of the sampler chain.
     pub fn shift(mut self, step: ShiftStep) -> Self {
         self.steps.push(step);

@@ -34,11 +34,12 @@ deny = [
     { crate = "curl", reason = "HTTP client: the engine makes no network connections" },
     { crate = "curl-sys", reason = "HTTP client: the engine makes no network connections" },
     { crate = "h2", reason = "HTTP/2 stack: the engine makes no network connections" },
+    # hyper is allowed since specs/0015 as the HTTP/1.1 server of the local
+    # service and the client of `anet` over the local socket only; h2 stays
+    # banned so no HTTP/2 stack is built.
     { crate = "hf-hub", reason = "model downloader: models arrive as signed bundles, never fetched" },
-    { crate = "hyper", reason = "HTTP stack: the engine makes no network connections" },
     { crate = "isahc", reason = "HTTP client: the engine makes no network connections" },
     { crate = "reqwest", reason = "HTTP client: the engine makes no network connections" },
-    { crate = "socket2", reason = "raw sockets: the engine makes no network connections" },
     { crate = "surf", reason = "HTTP client: the engine makes no network connections" },
     { crate = "ureq", reason = "HTTP client: the engine makes no network connections" },
     # TLS only exists to talk to a network peer. When encrypted transport
@@ -66,10 +67,16 @@ deny = [
     { crate = "wasmtime", reason = "WebAssembly runtime: model output must never run code" },
     # bindgen loads libclang through clang-sys while generating llama.cpp
     # bindings at build time; nothing else may load native libraries.
-    { crate = "libloading", wrappers = ["clang-sys"], reason = "runtime loading of native libraries bypasses signature checks" },
+    # anet-decide loads the signed, verified OpenVINO runtime bundle this way
+    # (specs/0005); nothing else may.
+    { crate = "libloading", wrappers = ["clang-sys", "anet-decide", "openvino-sys"], reason = "runtime loading of native libraries bypasses signature checks" },
 ]
 features = [
-    { crate = "tokio", deny = ["net", "process"], reason = "the engine opens no sockets and spawns no processes" },
+    # `net` is allowed since specs/0015: the local service listens on a Unix
+    # socket or named pipe and the command line connects to it. Nothing may
+    # open a TCP connection: the HTTP clients above stay banned, and the
+    # service test `no_http_client_in_dependency_tree` checks the tree.
+    { crate = "tokio", deny = ["process"], reason = "the engine spawns no processes" },
 ]
 
 [sources]

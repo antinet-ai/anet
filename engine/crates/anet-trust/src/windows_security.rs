@@ -36,7 +36,9 @@ use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
     ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE, FILE_PERSISTENT_ACLS,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 /// Memory that a Win32 call allocated with `LocalAlloc` for the caller.
 struct LocalMemory(*mut c_void);
@@ -56,7 +58,27 @@ pub fn current_account_sid() -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    token_user_sid(&token)
+}
 
+/// The SID of the account another process runs as, from its token's user
+/// (specs/0015, SRV-2): the client of a named pipe, named by the pid
+/// `GetNamedPipeClientProcessId` returns.
+pub fn process_account_sid(pid: u32) -> io::Result<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut token: HANDLE = null_mut();
+    if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    token_user_sid(&token)
+}
+
+fn token_user_sid(token: &OwnedHandle) -> io::Result<String> {
     let mut needed = 0u32;
     if unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut needed) }
         == 0
@@ -82,6 +104,31 @@ pub fn current_account_sid() -> io::Result<String> {
     }
     let token_user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
     sid_to_string(token_user.User.Sid)
+}
+
+/// A security descriptor granting full access to exactly `account_sids`,
+/// kept alive for the `SECURITY_ATTRIBUTES` that point into it, for the
+/// service's named pipe (specs/0015, SRV-1).
+pub struct PipeSecurity {
+    descriptor: LocalMemory,
+}
+
+// The descriptor is heap memory this value owns alone and frees in `Drop`;
+// no thread affinity is attached to it, so the listener that holds it may
+// move between the runtime's threads.
+unsafe impl Send for PipeSecurity {}
+unsafe impl Sync for PipeSecurity {}
+
+impl PipeSecurity {
+    pub fn for_accounts(account_sids: &[&str]) -> io::Result<Self> {
+        Ok(Self {
+            descriptor: security_descriptor(account_sids, false)?,
+        })
+    }
+
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        security_attributes(&self.descriptor)
+    }
 }
 
 /// Creates a model store root the way the vendor's installer must: a

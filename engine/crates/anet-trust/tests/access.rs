@@ -662,10 +662,10 @@ fn store_files_hold_no_secret() {
             path.display()
         );
         for (name, value) in private_key.as_object().unwrap() {
-            if let Some(secret) = value.as_str() {
-                if secret.len() > 16 {
-                    assert!(!text.contains(secret), "{} holds {name}", path.display());
-                }
+            if let Some(secret) = value.as_str()
+                && secret.len() > 16
+            {
+                assert!(!text.contains(secret), "{} holds {name}", path.display());
             }
         }
     }
@@ -1347,6 +1347,7 @@ fn settings_are_bounded() {
         program_idle_minutes: 30,
         program_lifetime_hours: 1,
         max_person_sessions: 10,
+        serve: anet_trust::ServeSettings::default(),
     };
     assert!(matches!(
         control.set_settings(site.admin(), allowed.clone()),

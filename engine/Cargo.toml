@@ -2,6 +2,7 @@
 members = [
     "crates/anet-alarms",
     "crates/anet-audit",
+    "crates/anet-cli",
     "crates/anet-decide",
     "crates/anet-explain",
     "crates/anet-grammar",
@@ -11,6 +12,7 @@ members = [
     "crates/anet-records",
     "crates/anet-sbom",
     "crates/anet-sensors",
+    "crates/anet-serve",
     "crates/anet-host",
     "crates/anet-sign",
     "crates/anet-test-support",

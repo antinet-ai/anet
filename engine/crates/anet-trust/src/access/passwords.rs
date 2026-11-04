@@ -36,7 +36,9 @@ impl Password {
         Self(Zeroizing::new(text.into()))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    /// The text, for a client that sends it to the service over the
+    /// local connection (specs/0015, SRV-6).
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }

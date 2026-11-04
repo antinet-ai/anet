@@ -16,11 +16,13 @@ Antinet is a self-improving decision layer that runs entirely on a factory's own
     - `crates/anet-pipeline`: the decision loop: a task builds a model's input, the model answers, unsure cases go to a person with an explanation from the explanation model, and everything is recorded
     - `crates/anet-records`: decision, operator action and explanation records, encrypted at rest, chained, pseudonymised and shredded on schedule
     - `crates/anet-test-support`: fixtures the test suites share, such as an access store with a session per role and purpose
+    - `crates/anet-serve`: the engine as a local service: an authenticated Unix socket or named pipe, an OpenAI-style chat API over the signed store, model loading under the budget, and site-signed imports
   - Tools
     - `crates/anet-sign`: signs model and runtime bundles, run on the release build machine
     - `crates/anet-sbom`: writes and verifies the signed CycloneDX bill of materials of a release
     - `crates/anet-audit`: the auditor's tool for the security log: create, export and verify
     - `crates/anet-access`: administers the access store: the first SecurityAdmin, principals, roles, passwords, program keys and site policies
+    - `crates/anet-cli`: the `anet` command: `serve` runs the service, `run` chats with a model, `list`, `status` and `import` talk to it over the socket
   - `patches/llama-cpp-2`: a copy of the `llama-cpp-2` crate with `load_from_file_ptr`, kept until the upstream change is released
 - `tools/anet-sensor-export`: Python export of the TSPulse scorer to OpenVINO IR, checked against the vendor's model, with a provenance file
 - `specs/`: one specification per change, written and approved before its code (see `specs/README.md`)

@@ -1,0 +1,268 @@
+//! The service process (specs/0015): opens the log, the access store and
+//! the model store exactly as the vendor's product would, adds the site
+//! anchor, hosts the in-process engine under one budget, listens on the
+//! local socket or pipe, and unloads idle models on the keep-alive timer.
+
+use crate::api::{AppState, router};
+use crate::config::ServeConfig;
+use crate::engine::{Engine, InProcessEngine, UnloadReason};
+use crate::errors::ServeError;
+use crate::listener::PeerListener;
+use crate::peer::ConnectionInfo;
+use crate::scheduler::ModelQueues;
+use crate::sessions::ConnectionSessions;
+use anet_explain::EngineBudget;
+use anet_trust::{
+    AccessConfig, AccessControl, BundleKind, ModelStore, SecurityEvent, SecurityEventKind,
+    SecurityLog, SecurityLogConfig, TrustAnchor, TrustAnchors,
+};
+use aws_lc_rs::rand::SecureRandom;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+const SOURCE: &str = env!("CARGO_PKG_NAME");
+const IMPORTS_DIRECTORY: &str = "imports";
+const KEEP_ALIVE_TICK: Duration = Duration::from_secs(1);
+
+pub struct Service {
+    state: AppState,
+    closed_rx: mpsc::UnboundedReceiver<u64>,
+    listener_path: PathBuf,
+    memory_bytes: u64,
+}
+
+/// What `Service::open_with` hands to the engine's constructor.
+pub struct EngineParts {
+    pub store: Arc<ModelStore>,
+    pub access: Arc<AccessControl>,
+    pub log: Arc<SecurityLog>,
+    pub budget: Arc<EngineBudget>,
+}
+
+impl Service {
+    pub fn open(config: ServeConfig) -> Result<Self, ServeError> {
+        Self::open_with(config, |parts| {
+            Arc::new(InProcessEngine::new(
+                parts.store,
+                parts.access,
+                parts.log,
+                parts.budget,
+            ))
+        })
+    }
+
+    /// `open` with another engine behind the same trust layer (SRV-20),
+    /// which is how the tests run without a model.
+    pub fn open_with(
+        config: ServeConfig,
+        make_engine: impl FnOnce(EngineParts) -> Arc<dyn Engine>,
+    ) -> Result<Self, ServeError> {
+        let log = SecurityLog::open(SecurityLogConfig::new(&config.security_log_directory))?;
+        let access = AccessControl::open(AccessConfig::new(
+            &config.access_directory,
+            config.site_key,
+            Arc::clone(&log),
+        ))?;
+        let mut anchors = config.vendor_anchors;
+        if let Some(site_keys) = access.site_signing_public_keys() {
+            anchors.push(TrustAnchor::new("site", site_keys, [BundleKind::Base])?);
+        }
+        let store = Arc::new(ModelStore::new(
+            &config.store_root,
+            TrustAnchors::new(anchors)?,
+            Arc::clone(&log),
+            Arc::clone(&access),
+        )?);
+        let budget = EngineBudget::new(config.memory_bytes, config.threads)
+            .map_err(|error| ServeError::Engine(error.to_string()))?;
+        let engine = make_engine(EngineParts {
+            store: Arc::clone(&store),
+            access: Arc::clone(&access),
+            log: Arc::clone(&log),
+            budget: Arc::clone(&budget),
+        });
+        let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
+        let import_directory = config.store_root.join(IMPORTS_DIRECTORY);
+        let state = AppState::new(
+            engine,
+            Arc::new(ModelQueues::default()),
+            sessions,
+            access,
+            log,
+            store,
+            budget,
+            import_directory,
+        );
+        Ok(Self {
+            state,
+            closed_rx,
+            listener_path: config.listener_path,
+            memory_bytes: config.memory_bytes,
+        })
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    /// Listens until `shutdown` resolves, then unloads every model.
+    pub async fn run(
+        self,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Result<(), ServeError> {
+        let Self {
+            state,
+            closed_rx,
+            listener_path,
+            memory_bytes,
+        } = self;
+        let listener = bind(&listener_path, &state)?;
+        let settings = state.access.settings().serve;
+        state.log.record(
+            SecurityEvent::new(SecurityEventKind::ServeStarted, SOURCE)
+                .display_field("listener", listener_path.display())
+                .display_field("device", format_args!("{:?}", settings.device))
+                .field("memory_bytes", memory_bytes)
+                .field("threads", u64::from(state.budget.threads().get())),
+        )?;
+        let closer = tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_rx));
+        let keep_alive = tokio::spawn(keep_alive_loop(state.clone()));
+        let app = router(state.clone());
+        let served = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<ConnectionInfo>(),
+        )
+        .with_graceful_shutdown(shutdown)
+        .await;
+        keep_alive.abort();
+        let stop_result = stop_models(&state);
+        closer.abort();
+        remove_listener(&listener_path);
+        let stopped = state
+            .log
+            .record(SecurityEvent::new(SecurityEventKind::ServeStopped, SOURCE))
+            .map_err(ServeError::from);
+        served.map_err(ServeError::Listener)?;
+        stop_result?;
+        stopped?;
+        Ok(())
+    }
+}
+
+fn stop_models(state: &AppState) -> Result<(), ServeError> {
+    for model in state.engine.loaded() {
+        state
+            .engine
+            .unload(None, &model.name, UnloadReason::Stopped)?;
+    }
+    Ok(())
+}
+
+async fn keep_alive_loop(state: AppState) {
+    let mut ticks = tokio::time::interval(KEEP_ALIVE_TICK);
+    loop {
+        ticks.tick().await;
+        let keep_alive = state.access.settings().serve.keep_alive_seconds;
+        if let Err(error) = state.engine.unload_idle(keep_alive) {
+            tracing::error!(%error, "could not unload an idle model");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn bind(path: &Path, state: &AppState) -> Result<PeerListener, ServeError> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let directory = path.parent().ok_or_else(|| {
+        ServeError::Listener(std::io::Error::other("the socket path has no parent"))
+    })?;
+    anet_trust::store::open_private_directory(directory)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => {
+            std::fs::remove_file(path).map_err(ServeError::io("remove", path))?;
+        }
+        Ok(_) => {
+            return Err(ServeError::Listener(std::io::Error::other(format!(
+                "{} exists and is not a socket",
+                path.display()
+            ))));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(ServeError::io("inspect", path)(source)),
+    }
+    let listener = tokio::net::UnixListener::bind(path).map_err(ServeError::Listener)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(ServeError::io("protect", path))?;
+    Ok(PeerListener::new(
+        listener,
+        Arc::clone(&state.log),
+        Arc::clone(&state.sessions),
+    ))
+}
+
+#[cfg(windows)]
+fn bind(path: &Path, state: &AppState) -> Result<PeerListener, ServeError> {
+    // The engine's account and every authenticated local user may open the
+    // pipe; who they are is decided by the login that follows (SRV-4, SRV-6).
+    let engine_sid =
+        anet_trust::windows_security::current_account_sid().map_err(ServeError::Listener)?;
+    let security =
+        anet_trust::windows_security::PipeSecurity::for_accounts(&[engine_sid.as_str(), "AU"])
+            .map_err(ServeError::Listener)?;
+    PeerListener::new(
+        path.as_os_str().to_os_string(),
+        security,
+        Arc::clone(&state.log),
+        Arc::clone(&state.sessions),
+    )
+    .map_err(ServeError::Listener)
+}
+
+#[cfg(unix)]
+fn remove_listener(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::error!(%error, path = %path.display(), "could not remove the socket");
+    }
+}
+
+#[cfg(windows)]
+fn remove_listener(_path: &Path) {}
+
+#[cfg(unix)]
+fn private_directory_builder() -> std::fs::DirBuilder {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder
+}
+
+/// Under the store root, whose protected DACL every directory inherits
+/// (specs/0002).
+#[cfg(windows)]
+fn private_directory_builder() -> std::fs::DirBuilder {
+    std::fs::DirBuilder::new()
+}
+
+/// A fresh private directory under `parent` for one import's staging.
+pub fn private_subdirectory(parent: &Path) -> Result<PathBuf, ServeError> {
+    create_directory(parent, true)?;
+    let mut random = [0u8; 8];
+    aws_lc_rs::rand::SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| ServeError::Engine("the random source failed".to_string()))?;
+    let directory = parent.join(anet_trust::digest::encode_hex(&random));
+    create_directory(&directory, false)?;
+    Ok(directory)
+}
+
+fn create_directory(path: &Path, may_exist: bool) -> Result<(), ServeError> {
+    let builder = private_directory_builder();
+    match builder.create(path) {
+        Ok(()) => Ok(()),
+        Err(error) if may_exist && error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(source) => Err(ServeError::io("create", path)(source)),
+    }
+}
