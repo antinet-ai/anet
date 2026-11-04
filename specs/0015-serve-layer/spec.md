@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | The product promise in AGENTS.md that Antinet is the infrastructure for running AI offline in a factory, not only the alarm application: a person or a program on the factory machine uses a signed language model through the engine the way people use Ollama, with every caller authenticated (section 2), no outbound connection and only the needed local ports (section 2), the budget cap (section 2), security events logged (section 2) and all data on site (section 7). The transport spec that specs/0014 named as next. IEC 62443-4-2 CR 1.2 (software process identification) and CR 2.1 RE(1) (authorisation enforcement for software processes) across a process boundary |
-| Affects | New crate `anet-serve` (library and the service binary `anet-serve`); new binary crate `anet-cli` (binary `anet`); `anet-trust` (`access/access.cedarschema`, `access/base.cedar`, `access/actions.rs`, `access/mod.rs` for the peer binding table and the site signing key, `store.rs` for bundle listing, `security_log.rs` for the new events); `anet-explain` (`chat.rs` message-list completion entry point); `engine/Cargo.toml`; `engine/deny.toml` if a licence is new; `README.md`; `TODO.md` |
-| Approved by | not yet |
+| Affects | New crate `anet-serve` (library); new binary crate `anet-cli` (binary `anet`, whose `serve` command runs the service); `anet-trust` (`access/access.cedarschema`, `access/base.cedar`, `access/actions.rs`, `access/mod.rs` for the peer binding table and the site signing key, `store.rs` for bundle listing, `security_log.rs` for the new events); `anet-explain` (`chat.rs` message-list completion entry point); `engine/Cargo.toml`; `engine/deny.toml` if a licence is new; `README.md`; `TODO.md` |
+| Approved by | Ibrahim Rayamah, 2026-11-04, who delegated the choices on the open questions to the author under the rule that the strictest verifiable option wins, and accepted the answers recorded in the status log |
 
 ## Problem and outcome
 
@@ -105,8 +105,8 @@ Written in EARS form. These terms are used:
 |---|---|
 | SRV-4 | WHEN a connection's peer identity matches a binding, the service SHALL open a program session for the bound principal through `AccessControl::login_bound`, which checks the principal is enabled and records `login_succeeded` with reason `bound`; IF a program sends a request on a connection with no binding and no person session, THEN the service SHALL answer 401 and record `login_refused` with reason `unbound peer`. |
 | SRV-5 | WHEN a SecurityAdmin creates, changes or removes a binding, the engine SHALL check the session under ACC-15 (`ManagePrincipals`), make it durable in the access store under ACC-20 and ACC-21, and record `binding_changed` with the principal's pseudonym and a hash of the peer identity. A binding SHALL name a uid or a SID; it MAY also pin a pid's executable path hash, in which case the service checks it at every connection. |
-| SRV-6 | WHEN a person logs in by `POST /v1/login` with a name and a password over a connection, the service SHALL call `AccessControl::login_person` (ACC-7, ACC-8), return a session token on success, bind the token to the connection's peer identity, and SHALL refuse the token on any connection whose peer identity differs with 401 and `login_refused` reason `token moved`. |
-| SRV-7 | The service SHALL end a connection's sessions under ACC-13 and SHALL end a person session when its connection closes unless the site setting `session_survives_connection` is on (default off). |
+| SRV-6 | WHEN a person logs in by `POST /v1/login` with a name and a password over a connection, the service SHALL call `AccessControl::login_person` (ACC-7, ACC-8), return a session token on success, bind the token to that connection, and SHALL refuse the token on any other connection with 401 and `login_refused` reason `token moved`, so that no other process, even under the same operating-system account, can use it. |
+| SRV-7 | The service SHALL end a connection's sessions under ACC-13 and SHALL end a person session when its connection closes. |
 | SRV-8 | The service SHALL check every API request as a guarded operation under ACC-15 with the actions of SRV-22, and SHALL answer 403 with the `AccessError::Refused` fields on `Deny`. |
 
 ### The API
@@ -135,7 +135,7 @@ Written in EARS form. These terms are used:
 
 | ID | Requirement |
 |---|---|
-| SRV-21 | The `anet` binary SHALL offer `serve` (start the service in the foreground), `run <model> [prompt]` (a person's chat in the terminal over the socket, with echo-off password entry as `anet-access` does; an interactive loop when no prompt is given), `list`, `status` (loaded models, budget use, queue length) and `import <file> --name <name> --version <n>`, SHALL talk to the service only over the listener, and SHALL hold no credential in a file. |
+| SRV-21 | The `anet` binary SHALL offer `serve` (run the service in the foreground, in process), `run <model> [prompt]` (a person's chat in the terminal over the socket, with echo-off password entry as `anet-access` does; an interactive loop when no prompt is given), `list`, `status` (loaded models, budget use, queue length) and `import <file> --name <name> --version <n>`, SHALL talk to the service only over the listener, and SHALL hold no credential in a file. |
 | SRV-22 | The schema SHALL gain resource `Model` and actions `Chat` (resource `Model`), `ReadModels`, `UnloadModel` and `ManageBindings` (resource `Engine`); the base policies SHALL permit `Chat` to Operator, Engineer, Supervisor, ConfigureAdmin and programs of purpose `product`, `ReadModels` to every role and every program, `UnloadModel` and `LoadModel` to Engineer and ConfigureAdmin and programs of purpose `product`, and `ManageBindings` to SecurityAdmin only; and the forbid of ACC-17 for security actions SHALL cover `ManageBindings`. |
 | SRV-23 | WHEN a site imports a model with `anet import`, the service SHALL check `ImportBundle` for the session, build a bundle directory with the file as entry, sign it with the site signing key pair (generated by a SecurityAdmin with `anet-access site-key create`, stored in the access store encrypted under a key derived from the site key with HKDF-SHA256 info `site signing key`), import it through `ModelStore::import`, and record `bundle_imported` as today; the store's anchors SHALL include a `site` anchor for kind `Base` whose keys are the site key pair's public keys. |
 
@@ -156,8 +156,8 @@ Checks that need a Windows machine go to TODO.md under the Windows pass. Every r
 | SRV-3 | `no_http_client_in_dependency_tree` parses `cargo metadata` and asserts none of `reqwest`, `ureq`, `hyper-util` client features, `curl`, `isahc`, `attohttpc` is present; `cargo deny` bans them. | |
 | SRV-4 | `bound_peer_gets_a_program_session`, `unbound_peer_is_401_and_recorded` with the AccessFixture. | |
 | SRV-5 | `binding_changes_need_security_admin_and_are_recorded`; a pinned executable hash that no longer matches refuses the connection. | |
-| SRV-6 | `person_login_binds_token_to_peer`: the token presented from a second socket under a different uid (a child process after `setuid` on Linux in Docker; skipped on macOS) is refused. | |
-| SRV-7 | `sessions_end_with_the_connection` and the setting that keeps them. | |
+| SRV-6 | `person_login_binds_token_to_connection`: the token presented on a second connection from the same process is refused with 401 and `login_refused` reason `token moved`. | |
+| SRV-7 | `sessions_end_with_the_connection`. | |
 | SRV-8 | `observer_cannot_chat_and_is_403`. | |
 | SRV-9 | `unknown_routes_are_404`; the route table in the test equals the list. | |
 | SRV-10 | `unknown_fields_are_ignored_and_banned_fields_never_reach_the_runtime`: a request with `grammar` set generates under no grammar; a stub `Engine` records what it was given. | |
@@ -225,13 +225,13 @@ From Ollama: the command verbs, keep-alive semantics, lazy loading on first requ
 
 ## Risks and open questions
 
-- Does the user want the command line named `anet` with `anet serve`, or a separate `anet-serve` binary only, keeping the `anet-<role>` convention for every executable? Recommended: `anet` for people, since it is what they type daily, with `anet serve` starting the service.
-- People logging in over the socket with a password means a program on the same machine under the same uid could present the token; SRV-6 ties it to the peer identity, which on Unix is per uid, not per process. Is that acceptable for pilot sites, with executable pinning as the stronger option? Recommended: yes, since the alternative is a second factor, which is the identity-provider spec.
-- `max_loaded_models` of one means a vendor product and an engineer's chat share one model. Is a per-site override enough, or should the pipeline's explainer and the service always keep separate models? Recommended: the override, since the floor cannot hold two.
+Decided on 2026-11-04 under delegation; see the status log. What stays open:
+
 - The first-token target of SRV-19 is a guess from this Mac's numbers scaled to an N100; the Windows pass sets the real figure and the spec is amended if it misses.
-- The OpenVINO backend for the NPU is a build flag of the pinned llama.cpp; whether `llama-cpp-sys-2` 0.1.154 can pass it is unverified and is a separate spec.
-- Unverified: axum's `Listener` trait is implemented for `UnixListener` as the rendered documentation says; the named-pipe implementation of the same trait is ours and is the one piece of this spec with no prior art read.
+- The OpenVINO backend for the NPU is a build flag of the pinned llama.cpp; whether `llama-cpp-sys-2` 0.1.154 can pass it is unverified and is a separate spec (TODO.md).
+- The named-pipe implementation of axum's `Listener` trait is ours and is the one piece of this spec with no prior art read; its Windows checks go to the Windows pass.
 
 ## Status log
 
 - 2026-11-04: Draft written from reading our code; from source reads of llama.cpp `tools/server`, Ollama, Docker Model Runner, fox, mistral.rs, mullama and OpenVINO Model Server at that week's head; from the llama.cpp advisory record (repository advisories, CVE records, Debian tracker); from measurements of `anet-explain` against llama-server on this Mac; from release asset sizes; and from a language comparison the user asked to be made without regard to the existing code. Decided by Ibrahim Rayamah on 2026-11-04: language is never a filter; the product must not be as heavy as Ollama; the spec template gains Problem and outcome. Decided by the author: in-process engine behind an `Engine` trait, llama-server kept as a reversible option; the OpenAI chat-completions subset with a whitelist and bounds; no continuous batching; site signing key for imports; chat content never recorded.
+- 2026-11-04: Approved by Ibrahim Rayamah, who delegated the open questions. Decided under the strictest-verifiable rule against AGENTS.md: (1) one executable for people, `anet`, whose `serve` command runs the service in process, because AGENTS.md asks for less code and the `anet-<role>` convention is for administrators' tools (`anet-sign`, `anet-audit`, `anet-access`, `anet-sbom`), while `anet` is what an engineer types every day; (2) a person's session token is bound to the connection that logged in, not to the operating-system account, since section 2 says every program must authenticate and a token usable by any process under the same account would let one program ride on a person's login; the setting that let sessions outlive connections is dropped; (3) one loaded model by default with a site override, since section 2 caps the engine's memory and the floor holds one explanation model; (4) the first-token figure stays a measurement obligation; (5) the NPU backend is a separate spec; (6) the named-pipe listener is written here and checked on the Windows PC. Decided the same day: every piece of this spec is written in Rust, with the inference kernels staying the C and C++ libraries the engine already links, by the language judgement recorded in Context.
