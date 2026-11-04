@@ -1,4 +1,5 @@
 use crate::ENVELOPE_FILE_NAME;
+use crate::access::{AccessControl, Action, Resource, Session};
 use crate::bundle::{VerifiedBundle, VerifiedFile};
 use crate::digest::{Sha256Digest, copy_and_hash, hash_reader};
 use crate::envelope::{MAX_ENVELOPE_BYTES, verify_envelope};
@@ -30,6 +31,7 @@ pub struct ModelStore {
     root: PathBuf,
     anchors: TrustAnchors,
     security_log: Arc<SecurityLog>,
+    access: Arc<AccessControl>,
 }
 
 /// The highest version ever imported for each role, kind and signer. It is
@@ -97,11 +99,13 @@ struct CheckedEnvelope<'store> {
 impl ModelStore {
     /// Opens the store at `root`, which must already exist, belong to the
     /// engine's account and be accessible to nobody else. Every security
-    /// event the store produces goes to `security_log` (specs/0003).
+    /// event the store produces goes to `security_log` (specs/0003), and
+    /// every import is checked against `access` (specs/0014).
     pub fn new(
         root: impl Into<PathBuf>,
         anchors: TrustAnchors,
         security_log: Arc<SecurityLog>,
+        access: Arc<AccessControl>,
     ) -> Result<Self, StoreError> {
         let root = root.into();
         match open_private_root(&root) {
@@ -109,6 +113,7 @@ impl ModelStore {
                 root: canonical_root,
                 anchors,
                 security_log,
+                access,
             }),
             Err(error) => {
                 let event =
@@ -125,8 +130,15 @@ impl ModelStore {
     /// so what lands in the store is exactly what the signer listed. The
     /// import is recorded once it is durable, and a record that cannot be
     /// written fails the call (LOG-6); the bundle is then in the store, and
-    /// its first verification will be recorded.
-    pub fn import(&self, source_directory: &Path) -> Result<Sha256Digest, StoreError> {
+    /// its first verification will be recorded. The caller must be
+    /// permitted `ImportBundle` (specs/0014, ACC-23).
+    pub fn import(
+        &self,
+        session: &Session,
+        source_directory: &Path,
+    ) -> Result<Sha256Digest, StoreError> {
+        self.access
+            .authorize(session, Action::ImportBundle, Resource::Engine)?;
         match self.copy_into_store(source_directory) {
             Ok(imported) => {
                 let event =
@@ -260,6 +272,7 @@ impl ModelStore {
             checked.signer.name().to_string(),
             files,
             Arc::clone(&self.security_log),
+            Arc::clone(&self.access),
         )?)
     }
 
@@ -778,29 +791,37 @@ fn make_read_only(path: &Path) -> Result<(), StoreError> {
     fs::set_permissions(path, permissions).map_err(io_error("protect", path))
 }
 
-/// Resolves the store root and checks it, every directory above it and
-/// its subdirectories, so that only the engine's account can change what
-/// the store holds.
-fn open_private_root(root: &Path) -> Result<PathBuf, StoreError> {
-    let root = match fs::canonicalize(root) {
-        Ok(canonical_root) => canonical_root,
+/// Resolves a directory that must belong to the engine's account alone,
+/// and checks it and every directory above it (specs/0002). The model
+/// store root, the security log and the access store all go through it.
+pub(crate) fn open_private_directory(directory: &Path) -> Result<PathBuf, StoreError> {
+    let directory = match fs::canonicalize(directory) {
+        Ok(canonical) => canonical,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(StoreError::StoreRootMissing(root.to_path_buf()));
+            return Err(StoreError::StoreRootMissing(directory.to_path_buf()));
         }
         Err(source) => {
             return Err(StoreError::Io {
                 action: "resolve",
-                path: root.to_path_buf(),
+                path: directory.to_path_buf(),
                 source,
             });
         }
     };
-    let root_metadata = fs::symlink_metadata(&root).map_err(io_error("inspect", &root))?;
-    if !root_metadata.is_dir() {
-        return Err(StoreError::StoreRootMissing(root));
+    let metadata = fs::symlink_metadata(&directory).map_err(io_error("inspect", &directory))?;
+    if !metadata.is_dir() {
+        return Err(StoreError::StoreRootMissing(directory));
     }
-    ensure_ancestors_protected(&root)?;
-    ensure_private_root(&root, &root_metadata)?;
+    ensure_ancestors_protected(&directory)?;
+    ensure_private_root(&directory, &metadata)?;
+    Ok(directory)
+}
+
+/// Resolves the store root and checks it, every directory above it and
+/// its subdirectories, so that only the engine's account can change what
+/// the store holds.
+fn open_private_root(root: &Path) -> Result<PathBuf, StoreError> {
+    let root = open_private_directory(root)?;
 
     for subdirectory in [BUNDLES_DIRECTORY, STAGING_DIRECTORY] {
         let path = root.join(subdirectory);
@@ -812,6 +833,13 @@ fn open_private_root(root: &Path) -> Result<PathBuf, StoreError> {
         ensure_private(&path, &metadata)?;
     }
     Ok(root)
+}
+
+/// Checks that a file outside the store, such as the site key file an
+/// administration tool reads, belongs to the engine's account alone.
+pub fn ensure_private_path(path: &Path) -> Result<(), StoreError> {
+    let metadata = fs::symlink_metadata(path).map_err(io_error("inspect", path))?;
+    ensure_private_file(path, &metadata)
 }
 
 pub(crate) fn ensure_private_file(path: &Path, metadata: &fs::Metadata) -> Result<(), StoreError> {

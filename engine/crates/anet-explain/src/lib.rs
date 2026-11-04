@@ -50,6 +50,7 @@ pub mod test_utils {
         pub store_root: std::path::PathBuf,
         pub log_directory: std::path::PathBuf,
         pub store: ModelStore,
+        pub access: anet_test_support::AccessFixture,
         pub digest: anet_trust::Sha256Digest,
     }
 
@@ -114,16 +115,33 @@ pub mod test_utils {
         )
         .expect("Failed to build the test trust anchor");
         let anchors = TrustAnchors::new(vec![anchor]).expect("Failed to build the test anchors");
-        let store = ModelStore::new(&store_root, anchors, security_log)
-            .expect("Failed to open the test store");
+        let access_log_directory = workspace.path().join("access-log");
+        let access_directory = workspace.path().join("access");
+        anet_test_support::private_directory(&access_log_directory);
+        anet_test_support::private_directory(&access_directory);
+        let (access_log, _) = SecurityLog::create(SecurityLogConfig::new(&access_log_directory))
+            .expect("Failed to create the access log");
+        let access = anet_test_support::AccessFixture::create(
+            &access_directory,
+            access_log,
+            anet_trust::SiteKey::from_bytes([9u8; 32]),
+        );
+        let store = ModelStore::new(
+            &store_root,
+            anchors,
+            security_log,
+            Arc::clone(&access.control),
+        )
+        .expect("Failed to open the test store");
         let digest = store
-            .import(&source)
+            .import(&access.engineer, &source)
             .expect("Failed to import the test bundle");
         TestStore {
             workspace,
             store_root,
             log_directory,
             store,
+            access,
             digest,
         }
     }
@@ -153,6 +171,7 @@ pub mod test_utils {
             .verified_bundle(test_store.digest)
             .expect("Failed to verify the imported test bundle");
         let model = get_model(
+            &test_store.access.product,
             bundle,
             ComputeDevice::Cpu,
             test_thread_count(),

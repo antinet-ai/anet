@@ -1,3 +1,4 @@
+pub mod access;
 pub mod bundle;
 pub mod digest;
 pub mod envelope;
@@ -12,9 +13,13 @@ mod windows_acl;
 #[cfg(windows)]
 pub mod windows_security;
 
+pub use access::{
+    AccessConfig, AccessControl, Action, Clock, Password, Permit, PrincipalKind, ProgramPurpose,
+    Resource, Role, Session, SessionId, Settings, SystemClock,
+};
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;
-pub use keys::{SignerKeyPair, SignerPublicKeys, TrustAnchor, TrustAnchors};
+pub use keys::{SignerKeyPair, SignerPublicKeys, SiteKey, TrustAnchor, TrustAnchors};
 pub use manifest::{BundleKind, FileEntry, Manifest, ModelRole};
 pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,

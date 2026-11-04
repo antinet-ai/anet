@@ -39,6 +39,8 @@ pub enum MemoryError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadModelError {
+    #[error(transparent)]
+    Access(#[from] anet_trust::errors::AccessError),
     #[error(
         "Bundle holds a {role} {kind:?} model, but only base explanation models can be loaded here"
     )]

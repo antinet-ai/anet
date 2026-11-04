@@ -14,6 +14,7 @@ use anet_records::{
     Answer, DecisionId, DecisionRecords, ExplanationOutcome, ExplanationRecord, OperatorAction,
     ReadRecord, SiteKey,
 };
+use anet_test_support::{AccessFixture, private_directory};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
@@ -21,7 +22,7 @@ use anet_trust::{
 };
 use chrono::{DateTime, TimeZone, Utc};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -33,19 +34,6 @@ fn openvino_dir() -> PathBuf {
     PathBuf::from(std::env::var_os(OPENVINO_DIR_VARIABLE).unwrap_or_else(|| {
         panic!("Set {OPENVINO_DIR_VARIABLE} to the root of an unpacked OpenVINO 2026.4.1 archive")
     }))
-}
-
-fn private_directory(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-    }
-    #[cfg(windows)]
-    {
-        let account = anet_trust::windows_security::current_account_sid().unwrap();
-        anet_trust::windows_security::create_store_root(path, &account).unwrap();
-    }
 }
 
 /// The specs/0005 test model: `scores = (left + right) * weights`, weights
@@ -103,6 +91,7 @@ struct Loop {
     model: Arc<DecisionModel>,
     other_model: Arc<DecisionModel>,
     records: Arc<DecisionRecords>,
+    access: AccessFixture,
 }
 
 static LOOP: LazyLock<Loop> = LazyLock::new(|| {
@@ -110,10 +99,25 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
     let store_root = workspace.path().join("store");
     let log_directory = workspace.path().join("security-log");
     let records_directory = workspace.path().join("decision-log");
-    for directory in [&store_root, &log_directory, &records_directory] {
+    let access_log_directory = workspace.path().join("access-log");
+    let access_directory = workspace.path().join("access");
+    for directory in [
+        &store_root,
+        &log_directory,
+        &records_directory,
+        &access_log_directory,
+        &access_directory,
+    ] {
         private_directory(directory);
     }
     let (security_log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+    let (access_log, _) =
+        SecurityLog::create(SecurityLogConfig::new(&access_log_directory)).unwrap();
+    let access = AccessFixture::create(
+        &access_directory,
+        access_log,
+        SiteKey::from_bytes([9u8; 32]),
+    );
     let signer = SignerKeyPair::generate().unwrap();
     let anchor =
         TrustAnchor::new("vendor", signer.public_keys().unwrap(), [BundleKind::Base]).unwrap();
@@ -121,6 +125,7 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
         &store_root,
         TrustAnchors::new(vec![anchor]).unwrap(),
         security_log,
+        Arc::clone(&access.control),
     )
     .unwrap();
 
@@ -138,10 +143,14 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
         &signer,
     )
     .unwrap();
-    let runtime_digest = store.import(&runtime_source).unwrap();
+    let runtime_digest = store.import(&access.engineer, &runtime_source).unwrap();
     let budget = EngineBudget::new(16 << 30, NonZeroU32::MIN).unwrap();
-    let runtime =
-        DecisionRuntime::load(store.verified_bundle(runtime_digest).unwrap(), &budget).unwrap();
+    let runtime = DecisionRuntime::load(
+        &access.product,
+        store.verified_bundle(runtime_digest).unwrap(),
+        &budget,
+    )
+    .unwrap();
 
     let load_model = |name: &str, role: &str| {
         let source = workspace.path().join(name);
@@ -160,9 +169,10 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
             &signer,
         )
         .unwrap();
-        let digest = store.import(&source).unwrap();
+        let digest = store.import(&access.engineer, &source).unwrap();
         Arc::new(
             DecisionModel::load(
+                &access.product,
                 &runtime,
                 store.verified_bundle(digest).unwrap(),
                 NonZeroU32::MIN,
@@ -174,13 +184,19 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
     };
     let model = load_model("quality-model", QUALITY_ROLE);
     let other_model = load_model("other-model", "vision-defects");
-    let (records, _initial_key) =
-        DecisionRecords::create(&records_directory, SiteKey::from_bytes([5u8; 32]), 30).unwrap();
+    let (records, _initial_key) = DecisionRecords::create(
+        &records_directory,
+        SiteKey::from_bytes([5u8; 32]),
+        30,
+        Arc::clone(&access.control),
+    )
+    .unwrap();
     Loop {
         _workspace: workspace,
         model,
         other_model,
         records: Arc::new(records),
+        access,
     }
 });
 
@@ -379,7 +395,7 @@ fn case(name: &str, confidence: f32) -> Case {
 
 fn all_records(records: &DecisionRecords) -> Vec<ReadRecord> {
     let head = records.log().head().unwrap();
-    records.read(1, head.seq).unwrap()
+    records.read(&LOOP.access.engineer, 1, head.seq).unwrap()
 }
 
 fn decision_record(id: DecisionId) -> anet_records::DecisionRecord {
@@ -434,7 +450,9 @@ fn decisions_are_routed_and_recorded() {
     let the_loop = &*LOOP;
     let pipeline = pipeline(ScoredSum::new(), false, 0.8).unwrap();
 
-    let confident = pipeline.decide(&case("widget-1", 0.9), at(1)).unwrap();
+    let confident = pipeline
+        .decide(&LOOP.access.product, &case("widget-1", 0.9), at(1))
+        .unwrap();
     assert!(matches!(confident.route, Route::Advice));
     assert!(confident.verdict.answer.is_real);
     assert!((confident.verdict.confidence - 0.9).abs() < 1e-6);
@@ -455,10 +473,12 @@ fn decisions_are_routed_and_recorded() {
     assert_eq!(record.decision.time, at(1));
     assert_eq!(explanation_record(&the_loop.records, confident.id), None);
 
-    let unsure = pipeline.decide(&case("widget-2", 0.3), at(2)).unwrap();
+    let unsure = pipeline
+        .decide(&LOOP.access.product, &case("widget-2", 0.3), at(2))
+        .unwrap();
     let id = unsure.id;
     assert!(decision_record(id).decision.sent_to_person);
-    let explanation = pending(unsure).wait().unwrap();
+    let explanation = pending(unsure).wait(&LOOP.access.operator).unwrap();
     assert_eq!(
         explanation,
         "case widget-2 on line 3: a real fault with confidence 0.30 against 0.80"
@@ -477,7 +497,9 @@ fn decisions_are_routed_and_recorded() {
     );
 
     // Exactly at the threshold counts as confident.
-    let boundary = pipeline.decide(&case("widget-3", 0.8), at(3)).unwrap();
+    let boundary = pipeline
+        .decide(&LOOP.access.product, &case("widget-3", 0.8), at(3))
+        .unwrap();
     assert!(matches!(boundary.route, Route::Advice));
 }
 
@@ -495,7 +517,7 @@ fn bad_tasks_are_refused_before_recording() {
         0.5,
     )
     .unwrap();
-    let result = bad_confidence.decide(&case("widget-4", 0.5), at(4));
+    let result = bad_confidence.decide(&LOOP.access.product, &case("widget-4", 0.5), at(4));
     assert!(
         matches!(result, Err(PipelineError::ConfidenceOutOfRange(c)) if c == 2.0),
         "{result:?}"
@@ -509,16 +531,29 @@ fn bad_tasks_are_refused_before_recording() {
         0.5,
     )
     .unwrap();
-    let result = missing.decide(&case("widget-5", 0.5), at(5));
+    let result = missing.decide(&LOOP.access.product, &case("widget-5", 0.5), at(5));
     assert!(
         matches!(result, Err(PipelineError::Task(TaskError::Outputs(_)))),
         "{result:?}"
     );
-    assert_eq!(
-        the_loop.records.log().head().unwrap().seq,
-        before,
-        "a refused decision was recorded"
-    );
+    // Other tests decide on the shared records meanwhile, so what is
+    // checked is that neither refused case left a record, not the head.
+    let head = the_loop.records.log().head().unwrap().seq;
+    if head > before {
+        let recorded = the_loop
+            .records
+            .read(&LOOP.access.engineer, before + 1, head)
+            .unwrap();
+        let refused_was_recorded = recorded.iter().any(|record| {
+            matches!(
+                record,
+                ReadRecord::Decision { record, .. }
+                    if record.decision.input.reference.ends_with("widget-4")
+                        || record.decision.input.reference.ends_with("widget-5")
+            )
+        });
+        assert!(!refused_was_recorded, "a refused decision was recorded");
+    }
 }
 
 /// EXP-3: a failing explainer is recorded with its error and reported
@@ -527,9 +562,11 @@ fn bad_tasks_are_refused_before_recording() {
 fn a_failing_explainer_is_recorded_and_reported() {
     let the_loop = &*LOOP;
     let pipeline = pipeline(ScoredSum::new(), true, 0.8).unwrap();
-    let unsure = pipeline.decide(&case("widget-6", 0.2), at(6)).unwrap();
+    let unsure = pipeline
+        .decide(&LOOP.access.product, &case("widget-6", 0.2), at(6))
+        .unwrap();
     let id = unsure.id;
-    let result = pending(unsure).wait();
+    let result = pending(unsure).wait(&LOOP.access.operator);
     let Err(PipelineError::Explanation { decision, source }) = result else {
         panic!("{result:?}");
     };
@@ -544,7 +581,9 @@ fn a_failing_explainer_is_recorded_and_reported() {
         }
     );
     assert_eq!(record.explainer_digest, stand_digest());
-    let confident = pipeline.decide(&case("widget-7", 0.95), at(7)).unwrap();
+    let confident = pipeline
+        .decide(&LOOP.access.product, &case("widget-7", 0.95), at(7))
+        .unwrap();
     assert!(
         matches!(confident.route, Route::Advice),
         "a confident case needs no explainer"
@@ -559,7 +598,9 @@ fn the_decision_returns_before_the_explanation() {
     let (stand, open) = Stand::gated();
     let pipeline = Arc::new(pipeline_with(ScoredSum::new(), stand, 0.8).unwrap());
 
-    let unsure = pipeline.decide(&case("gate-1", 0.3), at(11)).unwrap();
+    let unsure = pipeline
+        .decide(&LOOP.access.product, &case("gate-1", 0.3), at(11))
+        .unwrap();
     let id = unsure.id;
     assert!(decision_record(id).decision.sent_to_person);
     assert_eq!(explanation_record(&the_loop.records, id), None);
@@ -567,7 +608,9 @@ fn the_decision_returns_before_the_explanation() {
     let (done, finished) = channel();
     let other = Arc::clone(&pipeline);
     std::thread::spawn(move || {
-        let decision = other.decide(&case("gate-2", 0.95), at(12)).unwrap();
+        let decision = other
+            .decide(&LOOP.access.product, &case("gate-2", 0.95), at(12))
+            .unwrap();
         done.send(decision.id).unwrap();
     });
     let other_id = finished
@@ -577,7 +620,7 @@ fn the_decision_returns_before_the_explanation() {
     assert_eq!(explanation_record(&the_loop.records, id), None);
 
     open.send(()).unwrap();
-    let text = pending(unsure).wait().unwrap();
+    let text = pending(unsure).wait(&LOOP.access.operator).unwrap();
     assert!(text.starts_with("case gate-1 on line 3"));
     assert!(explanation_record(&the_loop.records, id).is_some());
 }
@@ -595,7 +638,11 @@ fn explanations_follow_decision_order() {
             let pipeline = Arc::clone(&pipeline);
             std::thread::spawn(move || {
                 pipeline
-                    .decide(&case(&format!("order-{index}"), 0.3), at(13))
+                    .decide(
+                        &LOOP.access.product,
+                        &case(&format!("order-{index}"), 0.3),
+                        at(13),
+                    )
                     .unwrap()
             })
         })
@@ -609,12 +656,16 @@ fn explanations_follow_decision_order() {
     }
     let ids: Vec<DecisionId> = decisions.iter().map(|decision| decision.id).collect();
     for decision in decisions {
-        pending(decision).wait().unwrap();
+        pending(decision).wait(&LOOP.access.operator).unwrap();
     }
     let head = the_loop.records.log().head().unwrap();
     let mut decided = Vec::new();
     let mut explained = Vec::new();
-    for record in the_loop.records.read(before + 1, head.seq).unwrap() {
+    for record in the_loop
+        .records
+        .read(&LOOP.access.engineer, before + 1, head.seq)
+        .unwrap()
+    {
         match record {
             ReadRecord::Decision { record, .. } if ids.contains(&record.id) => {
                 decided.push(record.id);
@@ -635,7 +686,9 @@ fn a_dropped_pipeline_finishes_its_queue() {
     let the_loop = &*LOOP;
     let (stand, open) = Stand::gated();
     let pipeline = pipeline_with(ScoredSum::new(), stand, 0.8).unwrap();
-    let unsure = pipeline.decide(&case("queued", 0.3), at(14)).unwrap();
+    let unsure = pipeline
+        .decide(&LOOP.access.product, &case("queued", 0.3), at(14))
+        .unwrap();
     let id = unsure.id;
     let explanation = pending(unsure);
     assert_eq!(explanation_record(&the_loop.records, id), None);
@@ -645,7 +698,7 @@ fn a_dropped_pipeline_finishes_its_queue() {
     });
     drop(pipeline);
     assert!(explanation_record(&the_loop.records, id).is_some());
-    explanation.wait().unwrap();
+    explanation.wait(&LOOP.access.operator).unwrap();
 }
 
 /// EXP-3: a records stream that cannot append the explanation reports the
@@ -656,8 +709,13 @@ fn an_unrecordable_explanation_is_an_error() {
     let workspace = tempfile::tempdir().unwrap();
     let directory = workspace.path().join("decision-log");
     private_directory(&directory);
-    let (records, _) =
-        DecisionRecords::create(&directory, SiteKey::from_bytes([6u8; 32]), 30).unwrap();
+    let (records, _) = DecisionRecords::create(
+        &directory,
+        SiteKey::from_bytes([6u8; 32]),
+        30,
+        Arc::clone(&the_loop.access.control),
+    )
+    .unwrap();
     let records = Arc::new(records);
     let (stand, open) = Stand::gated();
     let pipeline = Pipeline::new(
@@ -668,12 +726,14 @@ fn an_unrecordable_explanation_is_an_error() {
         0.8,
     )
     .unwrap();
-    let unsure = pipeline.decide(&case("blocked", 0.3), at(15)).unwrap();
+    let unsure = pipeline
+        .decide(&LOOP.access.product, &case("blocked", 0.3), at(15))
+        .unwrap();
     // A directory where the key state's temporary file goes stops the log
     // from evolving its key, so the next record fails (specs/0003).
     std::fs::create_dir(directory.join("key.state.tmp")).unwrap();
     open.send(()).unwrap();
-    let result = pending(unsure).wait();
+    let result = pending(unsure).wait(&LOOP.access.operator);
     assert!(
         matches!(result, Err(PipelineError::Records(_))),
         "{result:?}"
@@ -685,11 +745,13 @@ fn an_unrecordable_explanation_is_an_error() {
 fn actions_are_recorded_against_the_decision() {
     let the_loop = &*LOOP;
     let pipeline = pipeline(ScoredSum::new(), false, 0.8).unwrap();
-    let decision = pipeline.decide(&case("widget-8", 0.9), at(8)).unwrap();
+    let decision = pipeline
+        .decide(&LOOP.access.product, &case("widget-8", 0.9), at(8))
+        .unwrap();
     pipeline
         .act(
+            &LOOP.access.operator,
             decision.id,
-            "operator-17",
             OperatorAction::Dismiss,
             Some("false alarm".to_string()),
             at(9),
@@ -698,7 +760,7 @@ fn actions_are_recorded_against_the_decision() {
     let head = the_loop.records.log().head().unwrap();
     let action = the_loop
         .records
-        .read(1, head.seq)
+        .read(&LOOP.access.engineer, 1, head.seq)
         .unwrap()
         .into_iter()
         .find_map(|record| match record {
@@ -708,7 +770,7 @@ fn actions_are_recorded_against_the_decision() {
         .expect("the action was recorded");
     assert_eq!(
         action.operator,
-        the_loop.records.pseudonym("operator-17").unwrap()
+        the_loop.records.pseudonym("operator").unwrap()
     );
     assert_eq!(action.action, OperatorAction::Dismiss);
     assert_eq!(action.comment.as_deref(), Some("false alarm"));
@@ -726,7 +788,11 @@ fn decisions_from_several_threads_are_all_recorded() {
             let pipeline = Arc::clone(&pipeline);
             std::thread::spawn(move || {
                 pipeline
-                    .decide(&case(&format!("thread-{index}"), 0.9), at(10))
+                    .decide(
+                        &LOOP.access.product,
+                        &case(&format!("thread-{index}"), 0.9),
+                        at(10),
+                    )
                     .unwrap()
             })
         })
@@ -742,7 +808,7 @@ fn decisions_from_several_threads_are_all_recorded() {
     let head = the_loop.records.log().head().unwrap();
     let recorded = the_loop
         .records
-        .read(before + 1, head.seq)
+        .read(&LOOP.access.engineer, before + 1, head.seq)
         .unwrap()
         .into_iter()
         .filter(|record| matches!(record, ReadRecord::Decision { record, .. } if ids.contains(&record.id)))

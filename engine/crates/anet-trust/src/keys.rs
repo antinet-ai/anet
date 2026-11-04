@@ -1,17 +1,93 @@
-use crate::digest::Sha256Digest;
+use crate::digest::{Sha256Digest, encode_hex};
 use crate::errors::KeyError;
 use crate::manifest::BundleKind;
 use aws_lc_rs::signature::{
     ED25519, ED25519_PUBLIC_KEY_LEN, Ed25519KeyPair, KeyPair, ML_DSA_65, ML_DSA_65_SIGNING,
     ParsedPublicKey, PqdsaKeyPair,
 };
+use aws_lc_rs::{aead, hkdf, hmac};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
+use zeroize::Zeroizing;
 
 const KEY_FILE_FORMAT_VERSION: u32 = 1;
+
+pub const SITE_KEY_BYTES: usize = 32;
+/// Fixed for the life of the record format (specs/0009); the pseudonym of
+/// an operator must stay the same across releases.
+const SITE_KEY_SALT: &[u8] = b"anet records v1";
+const PSEUDONYM_INFO: &[u8] = b"operator pseudonym";
+
+/// The 32-byte secret the vendor's product gives the engine at start, from
+/// which the records' and the access layer's keys are derived (specs/0009
+/// REC-3 and REC-8, specs/0014 ACC-6 and ACC-21). It lives in memory only
+/// and is never written by the engine.
+#[derive(Clone)]
+pub struct SiteKey(Zeroizing<[u8; SITE_KEY_BYTES]>);
+
+impl SiteKey {
+    pub fn from_bytes(bytes: [u8; SITE_KEY_BYTES]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    fn pseudo_random_key(&self) -> hkdf::Prk {
+        hkdf::Salt::new(hkdf::HKDF_SHA256, SITE_KEY_SALT).extract(self.0.as_ref())
+    }
+
+    /// An HMAC-SHA-256 key for one purpose, named by `info`.
+    pub fn derive_hmac_key(&self, info: &[u8]) -> Result<hmac::Key, KeyError> {
+        let pseudo_random_key = self.pseudo_random_key();
+        let info = [info];
+        let material = pseudo_random_key
+            .expand(&info, hkdf::HKDF_SHA256.hmac_algorithm())
+            .map_err(|_| KeyError::Derivation)?;
+        Ok(hmac::Key::from(material))
+    }
+
+    /// An AES-256-GCM key for one purpose, named by `info`.
+    pub fn derive_aead_key(&self, info: &[u8]) -> Result<aead::LessSafeKey, KeyError> {
+        let pseudo_random_key = self.pseudo_random_key();
+        let info = [info];
+        let material = pseudo_random_key
+            .expand(&info, &aead::AES_256_GCM)
+            .map_err(|_| KeyError::Derivation)?;
+        Ok(aead::LessSafeKey::new(aead::UnboundKey::from(material)))
+    }
+
+    /// 32 bytes of key material for one purpose, named by `info`.
+    pub fn derive_bytes(&self, info: &[u8]) -> Result<Zeroizing<[u8; SITE_KEY_BYTES]>, KeyError> {
+        let pseudo_random_key = self.pseudo_random_key();
+        let info = [info];
+        let material = pseudo_random_key
+            .expand(&info, hkdf::HKDF_SHA256)
+            .map_err(|_| KeyError::Derivation)?;
+        let mut bytes = Zeroizing::new([0u8; SITE_KEY_BYTES]);
+        material
+            .fill(bytes.as_mut())
+            .map_err(|_| KeyError::Derivation)?;
+        Ok(bytes)
+    }
+
+    /// The pseudonym of an identifier under this site's key: HMAC-SHA-256
+    /// as 64 hex characters, the same for the same identifier within a
+    /// site and reversible by no one without the key.
+    pub fn pseudonym(&self, identifier: &str) -> Result<String, KeyError> {
+        let tag = hmac::sign(
+            &self.derive_hmac_key(PSEUDONYM_INFO)?,
+            identifier.as_bytes(),
+        );
+        Ok(encode_hex(tag.as_ref()))
+    }
+}
+
+impl fmt::Debug for SiteKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SiteKey(..)")
+    }
+}
 
 /// The two public keys of one signer. Every bundle must carry a valid
 /// signature from both, so breaking either algorithm alone is not enough to

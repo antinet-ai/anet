@@ -6,12 +6,14 @@ members = [
     "crates/anet-explain",
     "crates/anet-grammar",
     "crates/anet-grammar-macro",
+    "crates/anet-access",
     "crates/anet-pipeline",
     "crates/anet-records",
     "crates/anet-sbom",
     "crates/anet-sensors",
     "crates/anet-host",
     "crates/anet-sign",
+    "crates/anet-test-support",
     "crates/anet-trust",
 ]
 exclude = ["patches"]

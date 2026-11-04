@@ -10,10 +10,10 @@
 //! use anet_explain::llm;
 //! use std::sync::Arc;
 //!
-//! # async fn example(store: &anet_trust::ModelStore, bundle: anet_trust::Sha256Digest) -> Result<(), Box<dyn std::error::Error>> {
+//! # async fn example(store: &anet_trust::ModelStore, bundle: anet_trust::Sha256Digest, session: &anet_trust::Session) -> Result<(), Box<dyn std::error::Error>> {
 //! let bundle = store.verified_bundle(bundle)?;
 //! let budget = anet_explain::EngineBudget::new(2 << 30, std::num::NonZeroU32::MIN)?;
-//! let model = Arc::new(llm::get_model(bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN, &budget)?);
+//! let model = Arc::new(llm::get_model(session, bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN, &budget)?);
 //!
 //! let chat = ChatBuilder::new(model)
 //!     .with_system_prompt(Some("You are a helpful assistant"))
@@ -143,10 +143,10 @@ impl Default for ChatConfig {
 /// use anet_explain::llm;
 /// use std::sync::Arc;
 ///
-/// # fn example(store: &anet_trust::ModelStore, bundle: anet_trust::Sha256Digest) -> Result<(), Box<dyn std::error::Error>> {
+/// # fn example(store: &anet_trust::ModelStore, bundle: anet_trust::Sha256Digest, session: &anet_trust::Session) -> Result<(), Box<dyn std::error::Error>> {
 /// let bundle = store.verified_bundle(bundle)?;
 /// let budget = anet_explain::EngineBudget::new(2 << 30, std::num::NonZeroU32::MIN)?;
-/// let model = Arc::new(llm::get_model(bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN, &budget)?);
+/// let model = Arc::new(llm::get_model(session, bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN, &budget)?);
 ///
 /// let chat = ChatBuilder::new(model)
 ///     .with_context_size(4096)
@@ -491,9 +491,9 @@ impl ChatHandle {
     /// # use anet_explain::chat::ChatBuilder;
     /// # use anet_explain::llm::get_model;
     /// # use std::sync::Arc;
-    /// # fn example(bundle: anet_trust::VerifiedBundle) -> Result<(), Box<dyn std::error::Error>> {
+    /// # fn example(session: &anet_trust::Session, bundle: anet_trust::VerifiedBundle) -> Result<(), Box<dyn std::error::Error>> {
     /// # let budget = anet_explain::EngineBudget::new(2 << 30, std::num::NonZeroU32::MIN)?;
-    /// # let model = Arc::new(get_model(bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN, &budget)?);
+    /// # let model = Arc::new(get_model(session, bundle, anet_explain::llm::ComputeDevice::Cpu, std::num::NonZeroU32::MIN, &budget)?);
     /// # let chat = ChatBuilder::new(model).build();
     /// chat.set_system_prompt(Some("You are a helpful coding assistant.".to_string()))?;
     /// # Ok(())

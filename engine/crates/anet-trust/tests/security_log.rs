@@ -3,12 +3,13 @@
 // covered by tests/windows_store.rs through the shared store rules.
 #![cfg(unix)]
 
+use anet_test_support::AccessFixture;
 use anet_trust::errors::{SecurityLogError, StoreError};
 use anet_trust::security_log::{self, LogHead, SecurityEvent, SecurityEventKind};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, InitialKey, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest,
-    SignerKeyPair, TrustAnchor, TrustAnchors,
+    SignerKeyPair, SiteKey, TrustAnchor, TrustAnchors,
 };
 use std::fs;
 use std::io::Cursor;
@@ -24,6 +25,7 @@ struct Fixture {
     store_root: PathBuf,
     sources: PathBuf,
     vendor: SignerKeyPair,
+    access: AccessFixture,
 }
 
 impl Fixture {
@@ -35,12 +37,24 @@ impl Fixture {
         create_private_directory(&log_directory);
         create_private_directory(&store_root);
         fs::create_dir(&sources).unwrap();
+        let access_log_directory = workspace.path().join("access-log");
+        let access_directory = workspace.path().join("access");
+        create_private_directory(&access_log_directory);
+        create_private_directory(&access_directory);
+        let (access_log, _) =
+            SecurityLog::create(SecurityLogConfig::new(&access_log_directory)).unwrap();
+        let access = AccessFixture::create(
+            &access_directory,
+            access_log,
+            SiteKey::from_bytes([9u8; 32]),
+        );
         Self {
             workspace,
             log_directory,
             store_root,
             sources,
             vendor: SignerKeyPair::generate().unwrap(),
+            access,
         }
     }
 
@@ -62,7 +76,12 @@ impl Fixture {
             .unwrap(),
         ])
         .unwrap();
-        ModelStore::new(&self.store_root, anchors, Arc::clone(log))
+        ModelStore::new(
+            &self.store_root,
+            anchors,
+            Arc::clone(log),
+            Arc::clone(&self.access.control),
+        )
     }
 
     fn signed_source(&self, name: &str, version: u64) -> PathBuf {
@@ -116,7 +135,7 @@ impl Fixture {
 
     fn export(&self, log: &SecurityLog, from: u64, to: u64) -> Vec<u8> {
         let mut exported = Vec::new();
-        log.export(from, to, &mut exported).unwrap();
+        security_log::export_records(log.directory(), from, to, &mut exported).unwrap();
         exported
     }
 }
@@ -170,11 +189,13 @@ fn store_operations_are_recorded_with_every_member() {
     let fixture = Fixture::new();
     let (log, _key) = fixture.create_log();
     let store = fixture.open_store(&log).unwrap();
-    let digest = store.import(&fixture.signed_source("base", 1)).unwrap();
+    let digest = store
+        .import(&fixture.access.engineer, &fixture.signed_source("base", 1))
+        .unwrap();
     store.verified_bundle(digest).unwrap();
     let unsigned = fixture.sources.join("unsigned");
     fs::create_dir(&unsigned).unwrap();
-    assert!(store.import(&unsigned).is_err());
+    assert!(store.import(&fixture.access.engineer, &unsigned).is_err());
     assert!(
         store
             .verified_bundle(Sha256Digest::of_bytes(b"missing"))
@@ -356,12 +377,17 @@ fn operations_fail_when_the_log_cannot_record() {
     let fixture = Fixture::new();
     let (log, _key) = fixture.create_log();
     let store = fixture.open_store(&log).unwrap();
-    let digest = store.import(&fixture.signed_source("base", 1)).unwrap();
+    let digest = store
+        .import(&fixture.access.engineer, &fixture.signed_source("base", 1))
+        .unwrap();
 
     // A directory where the key state's temporary file goes stops the key
     // from evolving, which fails the record whoever runs the test.
     fs::create_dir(fixture.log_directory.join("key.state.tmp")).unwrap();
-    let result = store.import(&fixture.signed_source("base-two", 2));
+    let result = store.import(
+        &fixture.access.engineer,
+        &fixture.signed_source("base-two", 2),
+    );
     assert!(
         matches!(result, Err(StoreError::SecurityLog(_))),
         "{result:?}"
@@ -671,11 +697,11 @@ fn export_is_the_stored_records_byte_for_byte() {
     );
     let mut sink = Vec::new();
     assert!(matches!(
-        log.export(1, lines.len() as u64 + 1, &mut sink),
+        security_log::export_records(log.directory(), 1, lines.len() as u64 + 1, &mut sink),
         Err(SecurityLogError::RangeIncomplete { .. })
     ));
     assert!(matches!(
-        log.export(0, 1, &mut sink),
+        security_log::export_records(log.directory(), 0, 1, &mut sink),
         Err(SecurityLogError::InvalidRange { .. })
     ));
 }

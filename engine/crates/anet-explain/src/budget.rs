@@ -31,8 +31,14 @@ mod tests {
                 .expect("Failed to verify the test bundle");
             let budget = EngineBudget::new(memory_bytes, test_thread_count())
                 .expect("Failed to make the budget");
-            let model = get_model(bundle, ComputeDevice::Cpu, test_thread_count(), &budget)
-                .expect("Failed to load the test model");
+            let model = get_model(
+                &test_store.access.product,
+                bundle,
+                ComputeDevice::Cpu,
+                test_thread_count(),
+                &budget,
+            )
+            .expect("Failed to load the test model");
             (Arc::new(model), budget)
         }
 
@@ -184,8 +190,14 @@ mod tests {
                 .verified_bundle(test_store.digest)
                 .expect("Failed to verify the test bundle");
             let model = Arc::new(
-                get_model(bundle, ComputeDevice::Cpu, test_thread_count(), &budget)
-                    .expect("Failed to load the test model"),
+                get_model(
+                    &test_store.access.product,
+                    bundle,
+                    ComputeDevice::Cpu,
+                    test_thread_count(),
+                    &budget,
+                )
+                .expect("Failed to load the test model"),
             );
             let chat = ChatBuilder::new(model).with_context_size(1024).build();
             let mut stream = chat.ask("Name one colour.");

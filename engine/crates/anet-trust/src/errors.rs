@@ -72,6 +72,101 @@ pub enum KeyError {
     KeyExport { algorithm: &'static str },
     #[error("Could not produce a {algorithm} signature")]
     Signing { algorithm: &'static str },
+    #[error("Could not derive a key from the site key")]
+    Derivation,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AccessError {
+    #[error(
+        "The access store has no enabled person with the SecurityAdmin role, so it cannot be opened"
+    )]
+    NoSecurityAdmin,
+    #[error("The change would leave no enabled person with the SecurityAdmin role")]
+    LastSecurityAdmin,
+    #[error(
+        "{0:?} is not a role; the roles are Observer, Operator, Engineer, Supervisor, ConfigureAdmin and SecurityAdmin"
+    )]
+    UnknownRole(String),
+    #[error("{0:?} is not a program purpose; the purposes are product, training and audit")]
+    UnknownPurpose(String),
+    #[error("Principal name {name:?} is not allowed: {reason}")]
+    InvalidPrincipalName { name: String, reason: &'static str },
+    #[error("A principal named {0:?} already exists")]
+    PrincipalExists(String),
+    #[error("No principal is named {0:?}")]
+    UnknownPrincipal(String),
+    #[error("Principal {0:?} is not a person")]
+    NotAPerson(String),
+    #[error("Principal {0:?} is not a program")]
+    NotAProgram(String),
+    #[error("The password is {chars} characters; it must be {min} to {max}")]
+    PasswordLength {
+        chars: usize,
+        min: usize,
+        max: usize,
+    },
+    #[error("The password is not allowed: {reason}")]
+    PasswordBlocked { reason: &'static str },
+    #[error("Password hashing failed: {0}")]
+    PasswordHashing(String),
+    #[error("The random number source failed")]
+    Random,
+    #[error("Login refused")]
+    LoginRefused,
+    #[error("The session has ended")]
+    SessionEnded,
+    #[error("{principal:?} is not permitted {action} on {resource}")]
+    Refused {
+        principal: String,
+        action: crate::access::Action,
+        resource: crate::access::OwnedResource,
+    },
+    #[error("The access rules are not usable: {reason}")]
+    Policy { reason: String },
+    #[error("The settings are not allowed: {reason}")]
+    Settings { reason: &'static str },
+    #[error("{0:?} is not a session id")]
+    InvalidSessionId(String),
+    #[error("No open session has the id {0}")]
+    UnknownSession(String),
+    #[error("{path} failed the access checks the model store applies: {source}")]
+    Protection {
+        path: PathBuf,
+        #[source]
+        source: Box<StoreError>,
+    },
+    #[error(
+        "Access store file {file} does not carry a valid tag; it was changed outside the engine"
+    )]
+    Tampered { file: &'static str },
+    #[error("Access store file {file} is not usable: {reason}")]
+    MalformedStore { file: &'static str, reason: String },
+    #[error("Access store at {0} already exists; it is created once and opened afterwards")]
+    AlreadyExists(PathBuf),
+    #[error("Access store at {0} has not been created yet")]
+    NotCreated(PathBuf),
+    #[error("Access store at {0} is held open by another process or handle")]
+    InUse(PathBuf),
+    #[error("Could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error("The security log could not record the event: {0}")]
+    SecurityLog(#[from] SecurityLogError),
+    #[error("{operation}; and the security log could not record it: {log}")]
+    SecurityLogAfterFailure {
+        operation: Box<AccessError>,
+        #[source]
+        log: SecurityLogError,
+    },
+    #[error("Could not serialise an access store file: {0}")]
+    Serialize(#[source] serde_json::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +192,8 @@ pub enum VerifyError {
     BadEd25519Signature { signer: String },
     #[error("ML-DSA-65 signature from signer {signer} does not verify")]
     BadMlDsaSignature { signer: String },
+    #[error("Envelope names keys other than the ones it is checked against")]
+    WrongKeys,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -284,6 +381,8 @@ pub enum StoreError {
         #[source]
         log: SecurityLogError,
     },
+    #[error(transparent)]
+    Access(#[from] AccessError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -373,4 +472,6 @@ pub enum SecurityLogError {
         "The security log stopped accepting events in this process after a failure, so the engine must be restarted: {reason}"
     )]
     Broken { reason: String },
+    #[error("A permit for {action} does not allow reading the security log")]
+    NotPermitted { action: crate::access::Action },
 }

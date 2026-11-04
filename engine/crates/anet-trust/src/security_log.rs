@@ -6,6 +6,7 @@
 //! noticing.
 
 use crate::SECURITY_LOG_TARGET;
+use crate::access::{Action, Permit};
 use crate::digest::{Sha256Digest, decode_hex, encode_hex};
 use crate::errors::{SecurityLogError, StoreError};
 use crate::store;
@@ -177,6 +178,8 @@ pub enum EventCategory {
     Log,
     /// Decisions and operator actions (specs/0009).
     Decision,
+    /// Logins, sessions, principals, roles and rules (specs/0014).
+    Access,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +211,26 @@ pub enum SecurityEventKind {
     LogOpened,
     LogRotated,
     LogStorageWarning,
+    AccessStoreCreated,
+    AccessStoreOpened,
+    AccessStoreOpenRefused,
+    PrincipalCreated,
+    PrincipalRemoved,
+    PrincipalEnabled,
+    PrincipalDisabled,
+    PrincipalUnlocked,
+    PrincipalLocked,
+    CredentialChanged,
+    RoleAssigned,
+    RoleRevoked,
+    PolicyChanged,
+    SettingsChanged,
+    LoginSucceeded,
+    LoginRefused,
+    SessionEnded,
+    AccessPermitted,
+    AccessRefused,
+    PolicyError,
 }
 
 impl SecurityEventKind {
@@ -230,6 +253,26 @@ impl SecurityEventKind {
             Self::LogOpened => "log_opened",
             Self::LogRotated => "log_rotated",
             Self::LogStorageWarning => "log_storage_warning",
+            Self::AccessStoreCreated => "access_store_created",
+            Self::AccessStoreOpened => "access_store_opened",
+            Self::AccessStoreOpenRefused => "access_store_open_refused",
+            Self::PrincipalCreated => "principal_created",
+            Self::PrincipalRemoved => "principal_removed",
+            Self::PrincipalEnabled => "principal_enabled",
+            Self::PrincipalDisabled => "principal_disabled",
+            Self::PrincipalUnlocked => "principal_unlocked",
+            Self::PrincipalLocked => "principal_locked",
+            Self::CredentialChanged => "credential_changed",
+            Self::RoleAssigned => "role_assigned",
+            Self::RoleRevoked => "role_revoked",
+            Self::PolicyChanged => "policy_changed",
+            Self::SettingsChanged => "settings_changed",
+            Self::LoginSucceeded => "login_succeeded",
+            Self::LoginRefused => "login_refused",
+            Self::SessionEnded => "session_ended",
+            Self::AccessPermitted => "access_permitted",
+            Self::AccessRefused => "access_refused",
+            Self::PolicyError => "policy_error",
         }
     }
 
@@ -251,6 +294,26 @@ impl SecurityEventKind {
             Self::LogCreated | Self::LogOpened | Self::LogRotated | Self::LogStorageWarning => {
                 EventCategory::Log
             }
+            Self::AccessStoreCreated
+            | Self::AccessStoreOpened
+            | Self::AccessStoreOpenRefused
+            | Self::PrincipalCreated
+            | Self::PrincipalRemoved
+            | Self::PrincipalEnabled
+            | Self::PrincipalDisabled
+            | Self::PrincipalUnlocked
+            | Self::PrincipalLocked
+            | Self::CredentialChanged
+            | Self::RoleAssigned
+            | Self::RoleRevoked
+            | Self::PolicyChanged
+            | Self::SettingsChanged
+            | Self::LoginSucceeded
+            | Self::LoginRefused
+            | Self::SessionEnded
+            | Self::AccessPermitted
+            | Self::AccessRefused
+            | Self::PolicyError => EventCategory::Access,
         }
     }
 
@@ -266,12 +329,33 @@ impl SecurityEventKind {
             | Self::RecordsShredded
             | Self::LogCreated
             | Self::LogOpened
-            | Self::LogRotated => EventOutcome::Success,
+            | Self::LogRotated
+            | Self::AccessStoreCreated
+            | Self::AccessStoreOpened
+            | Self::PrincipalCreated
+            | Self::PrincipalRemoved
+            | Self::PrincipalEnabled
+            | Self::PrincipalDisabled
+            | Self::PrincipalUnlocked
+            | Self::CredentialChanged
+            | Self::RoleAssigned
+            | Self::RoleRevoked
+            | Self::PolicyChanged
+            | Self::SettingsChanged
+            | Self::LoginSucceeded
+            | Self::SessionEnded
+            | Self::AccessPermitted => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
-            | Self::RuntimeLoadRefused => EventOutcome::Refused,
-            Self::BundleVerificationFailed | Self::LogStorageWarning => EventOutcome::Failed,
+            | Self::RuntimeLoadRefused
+            | Self::AccessStoreOpenRefused
+            | Self::PrincipalLocked
+            | Self::LoginRefused
+            | Self::AccessRefused => EventOutcome::Refused,
+            Self::BundleVerificationFailed | Self::LogStorageWarning | Self::PolicyError => {
+                EventOutcome::Failed
+            }
         }
     }
 
@@ -296,6 +380,26 @@ impl SecurityEventKind {
             Self::LogStorageWarning => {
                 "The security log record files exceed the configured warning size"
             }
+            Self::AccessStoreCreated => "Created the access store with its first SecurityAdmin",
+            Self::AccessStoreOpened => "Opened the access store",
+            Self::AccessStoreOpenRefused => "Refused to open the access store",
+            Self::PrincipalCreated => "Created a principal",
+            Self::PrincipalRemoved => "Removed a principal",
+            Self::PrincipalEnabled => "Enabled a principal",
+            Self::PrincipalDisabled => "Disabled a principal",
+            Self::PrincipalUnlocked => "Ended a principal's lock early",
+            Self::PrincipalLocked => "Locked a principal after repeated failed logins",
+            Self::CredentialChanged => "Changed a principal's credential",
+            Self::RoleAssigned => "Assigned a role to a principal",
+            Self::RoleRevoked => "Revoked a role from a principal",
+            Self::PolicyChanged => "Changed the site's access policies",
+            Self::SettingsChanged => "Changed the session settings",
+            Self::LoginSucceeded => "A principal logged in",
+            Self::LoginRefused => "Refused a login",
+            Self::SessionEnded => "A session ended",
+            Self::AccessPermitted => "Permitted an administrative action",
+            Self::AccessRefused => "Refused an action",
+            Self::PolicyError => "A policy failed to evaluate, so the action was refused",
         }
     }
 }
@@ -448,6 +552,7 @@ struct WriterState {
 /// verified bundle hold it through an `Arc`.
 pub struct SecurityLog {
     directory: PathBuf,
+    log_id: Sha256Digest,
     config: SecurityLogConfig,
     state: Mutex<WriterState>,
     _lock_file: fs::File,
@@ -496,6 +601,7 @@ impl SecurityLog {
                 broken: None,
             }),
             directory,
+            log_id,
             config,
             _lock_file: lock_file,
         });
@@ -575,6 +681,7 @@ impl SecurityLog {
                 broken: None,
             }),
             directory,
+            log_id: key_state.log_id,
             config,
             _lock_file: lock_file,
         });
@@ -625,14 +732,30 @@ impl SecurityLog {
         })
     }
 
+    /// The log's id: the SHA-256 of its initial key, which names the log
+    /// without revealing the key.
+    pub fn log_id(&self) -> Sha256Digest {
+        self.log_id
+    }
+
     /// Writes records `from_seq` to `to_seq` inclusive, byte for byte as
-    /// stored (LOG-12). Held under the writer's lock so no record is cut.
+    /// stored (LOG-12), for a caller permitted to read them (specs/0014,
+    /// ACC-23). Held under the writer's lock so no record is cut.
     pub fn export(
         &self,
+        permit: &Permit,
         from_seq: u64,
         to_seq: u64,
         writer: &mut impl Write,
     ) -> Result<u64, SecurityLogError> {
+        if !matches!(
+            permit.action(),
+            Action::ExportSecurityLog | Action::ReadDecisionRecords
+        ) {
+            return Err(SecurityLogError::NotPermitted {
+                action: permit.action(),
+            });
+        }
         let _state = self.state.lock().map_err(|_| SecurityLogError::Broken {
             reason: "a thread panicked while it held the security log".to_string(),
         })?;

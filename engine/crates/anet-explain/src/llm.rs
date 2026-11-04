@@ -2,7 +2,10 @@ use crate::budget::{EngineBudget, MemoryReservation};
 use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ReadError};
 use crate::memory;
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
-use anet_trust::{BundleKind, SecurityEvent, SecurityEventKind, Sha256Digest, VerifiedBundle};
+use anet_trust::{
+    Action, BundleKind, Resource, SecurityEvent, SecurityEventKind, Session, Sha256Digest,
+    VerifiedBundle,
+};
 use lazy_static::lazy_static;
 use llama_cpp_2::context::kv_cache::KvCacheConversionError;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -116,13 +119,17 @@ fn validated_thread_count(n_threads: NonZeroU32) -> Result<i32, LoadModelError> 
     i32::try_from(requested).map_err(|_| exceeds_cores)
 }
 
-#[tracing::instrument(level = "info", skip(bundle, budget), fields(bundle = %bundle.digest()))]
+#[tracing::instrument(level = "info", skip(session, bundle, budget), fields(bundle = %bundle.digest()))]
 pub fn get_model(
+    session: &Session,
     bundle: VerifiedBundle,
     device: ComputeDevice,
     n_threads: NonZeroU32,
     budget: &Arc<EngineBudget>,
 ) -> Result<Model, LoadModelError> {
+    bundle
+        .access()
+        .authorize(session, Action::LoadModel, Resource::Engine)?;
     if !bundle.role().is_explanation() || bundle.kind() != BundleKind::Base {
         let refusal = LoadModelError::NotAnExplanationModel {
             role: bundle.role(),
@@ -305,8 +312,9 @@ impl Drop for VerifiedCFile {
 /// * The bundle is not a base explanation model (`LoadModelError::NotAnExplanationModel`)
 /// * The model file is invalid or unsupported (`LoadModelError::InvalidModel`)
 /// * The communication channel closes unexpectedly (`LoadModelError::ModelChannelError`)
-#[tracing::instrument(level = "info", skip(bundle, budget), fields(bundle = %bundle.digest()))]
+#[tracing::instrument(level = "info", skip(session, bundle, budget), fields(bundle = %bundle.digest()))]
 pub async fn get_model_async(
+    session: Session,
     bundle: VerifiedBundle,
     device: ComputeDevice,
     n_threads: NonZeroU32,
@@ -314,7 +322,7 @@ pub async fn get_model_async(
 ) -> Result<Model, LoadModelError> {
     let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(4096);
     std::thread::spawn(move || {
-        output_tx.blocking_send(get_model(bundle, device, n_threads, &budget))
+        output_tx.blocking_send(get_model(&session, bundle, device, n_threads, &budget))
     });
 
     match output_rx.recv().await {
@@ -623,6 +631,7 @@ mod tests {
             .expect("Failed to block the security log");
 
         let result = get_model(
+            &test_store.access.product,
             bundle,
             ComputeDevice::Cpu,
             crate::test_utils::test_thread_count(),
@@ -646,6 +655,7 @@ mod tests {
         let budget = EngineBudget::new(16 << 30, NonZeroU32::new(1).unwrap())
             .expect("Failed to make a one-thread budget");
         let result = get_model(
+            &test_store.access.product,
             bundle,
             ComputeDevice::Cpu,
             NonZeroU32::new(2).unwrap(),
@@ -683,6 +693,7 @@ mod tests {
             .verified_bundle(test_store.digest)
             .expect("Failed to verify the test bundle");
         let result = get_model(
+            &test_store.access.product,
             bundle,
             ComputeDevice::Cpu,
             NonZeroU32::new(1).unwrap(),
@@ -711,6 +722,7 @@ mod tests {
             .verified_bundle(test_store.digest)
             .expect("Failed to verify the test bundle again");
         let model = get_model(
+            &test_store.access.product,
             bundle,
             ComputeDevice::Cpu,
             NonZeroU32::new(1).unwrap(),
@@ -743,6 +755,7 @@ mod tests {
             .verified_bundle(test_store.digest)
             .expect("Failed to verify the test bundle");
         let model = get_model(
+            &test_store.access.product,
             bundle,
             ComputeDevice::Cpu,
             crate::test_utils::test_thread_count(),

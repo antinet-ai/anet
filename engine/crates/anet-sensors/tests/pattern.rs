@@ -17,6 +17,7 @@ use anet_sensors::{
     PatternTask, PatternTaskConfig, SCORED_LENGTH, ScoringModes, SensorWindow, TASK_NAME,
     TIME_ERROR_OUTPUT, UrgencyBands, WINDOW_LENGTH,
 };
+use anet_test_support::{AccessFixture, private_directory};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
@@ -24,7 +25,7 @@ use anet_trust::{
 };
 use chrono::{DateTime, TimeZone, Utc};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -40,19 +41,6 @@ fn directory_from(variable: &str, what: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| panic!("Set {variable} to {what}")))
 }
 
-fn private_directory(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-    }
-    #[cfg(windows)]
-    {
-        let account = anet_trust::windows_security::current_account_sid().unwrap();
-        anet_trust::windows_security::create_store_root(path, &account).unwrap();
-    }
-}
-
 /// A store with the signed runtime and sensor bundles, the loaded runtime,
 /// the budget and a records stream: a process loads one runtime, so the
 /// model is loaded from here as often as a test needs.
@@ -63,6 +51,7 @@ struct Site {
     model_digest: Sha256Digest,
     records: Arc<DecisionRecords>,
     budget: Arc<EngineBudget>,
+    access: AccessFixture,
 }
 
 impl Site {
@@ -75,6 +64,7 @@ impl Site {
         allowance: u64,
     ) -> Result<DecisionModel, anet_decide::errors::LoadDecisionModelError> {
         DecisionModel::load(
+            &self.access.product,
             &self.runtime,
             self.store.verified_bundle(self.model_digest).unwrap(),
             NonZeroU32::MIN,
@@ -105,10 +95,25 @@ fn site() -> Site {
     let store_root = workspace.path().join("store");
     let log_directory = workspace.path().join("security-log");
     let records_directory = workspace.path().join("decision-log");
-    for directory in [&store_root, &log_directory, &records_directory] {
+    let access_log_directory = workspace.path().join("access-log");
+    let access_directory = workspace.path().join("access");
+    for directory in [
+        &store_root,
+        &log_directory,
+        &records_directory,
+        &access_log_directory,
+        &access_directory,
+    ] {
         private_directory(directory);
     }
     let (security_log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+    let (access_log, _) =
+        SecurityLog::create(SecurityLogConfig::new(&access_log_directory)).unwrap();
+    let access = AccessFixture::create(
+        &access_directory,
+        access_log,
+        SiteKey::from_bytes([9u8; 32]),
+    );
     let signer = SignerKeyPair::generate().unwrap();
     let anchor =
         TrustAnchor::new("vendor", signer.public_keys().unwrap(), [BundleKind::Base]).unwrap();
@@ -116,6 +121,7 @@ fn site() -> Site {
         &store_root,
         TrustAnchors::new(vec![anchor]).unwrap(),
         security_log,
+        Arc::clone(&access.control),
     )
     .unwrap();
 
@@ -141,10 +147,14 @@ fn site() -> Site {
         &signer,
     )
     .unwrap();
-    let runtime_digest = store.import(&runtime_source).unwrap();
+    let runtime_digest = store.import(&access.engineer, &runtime_source).unwrap();
     let budget = EngineBudget::new(16 << 30, NonZeroU32::MIN).unwrap();
-    let runtime =
-        DecisionRuntime::load(store.verified_bundle(runtime_digest).unwrap(), &budget).unwrap();
+    let runtime = DecisionRuntime::load(
+        &access.product,
+        store.verified_bundle(runtime_digest).unwrap(),
+        &budget,
+    )
+    .unwrap();
 
     let export = directory_from(
         SENSOR_MODEL_DIR_VARIABLE,
@@ -167,9 +177,14 @@ fn site() -> Site {
         &signer,
     )
     .unwrap();
-    let model_digest = store.import(&model_source).unwrap();
-    let (records, _initial_key) =
-        DecisionRecords::create(&records_directory, SiteKey::from_bytes([5u8; 32]), 30).unwrap();
+    let model_digest = store.import(&access.engineer, &model_source).unwrap();
+    let (records, _initial_key) = DecisionRecords::create(
+        &records_directory,
+        SiteKey::from_bytes([5u8; 32]),
+        30,
+        Arc::clone(&access.control),
+    )
+    .unwrap();
     Site {
         _workspace: workspace,
         store,
@@ -177,6 +192,7 @@ fn site() -> Site {
         model_digest,
         records: Arc::new(records),
         budget,
+        access,
     }
 }
 
@@ -297,7 +313,7 @@ fn decision_record(id: DecisionId) -> anet_records::DecisionRecord {
     let records = &LOADED.site.records;
     let head = records.log().head().unwrap();
     records
-        .read(1, head.seq)
+        .read(&LOADED.site.access.engineer, 1, head.seq)
         .unwrap()
         .into_iter()
         .find_map(|record| match record {
@@ -380,7 +396,9 @@ fn normal_and_abnormal_windows_are_decided_and_recorded() {
     let task = task(&reference);
     let confident = pipeline(task.clone(), 0.2);
 
-    let calm = confident.decide(&normal, at(1)).unwrap();
+    let calm = confident
+        .decide(&LOADED.site.access.product, &normal, at(1))
+        .unwrap();
     assert!(!calm.verdict.answer.is_real, "{:?}", calm.verdict);
     assert_eq!(calm.verdict.answer.urgency, "none");
     assert_eq!(calm.verdict.answer.assignee, None);
@@ -405,7 +423,9 @@ fn normal_and_abnormal_windows_are_decided_and_recorded() {
     assert_eq!(record.decision.answer, calm.verdict.answer);
     assert!(!record.decision.sent_to_person);
 
-    let alarmed = confident.decide(&burst, at(2)).unwrap();
+    let alarmed = confident
+        .decide(&LOADED.site.access.product, &burst, at(2))
+        .unwrap();
     assert!(alarmed.verdict.answer.is_real, "{:?}", alarmed.verdict);
     assert_eq!(alarmed.verdict.answer.urgency, "high");
     assert!(alarmed.verdict.confidence > 0.8, "{:?}", alarmed.verdict);
@@ -416,11 +436,13 @@ fn normal_and_abnormal_windows_are_decided_and_recorded() {
     assert_eq!(score.frequency_ratio, None);
 
     // Below the threshold the case goes to a person with the summary.
-    let unsure = pipeline(task.clone(), 1.0).decide(&normal, at(3)).unwrap();
+    let unsure = pipeline(task.clone(), 1.0)
+        .decide(&LOADED.site.access.product, &normal, at(3))
+        .unwrap();
     let Route::ToPerson(pending) = unsure.route else {
         panic!("a confidence below 1 must go to a person");
     };
-    let explanation = pending.wait().unwrap();
+    let explanation = pending.wait(&LOADED.site.access.operator).unwrap();
     assert!(
         explanation.starts_with("Sensor TIC-101, 513 samples ending at 2026-11-04T10:01:00+00:00:"),
         "{explanation}"

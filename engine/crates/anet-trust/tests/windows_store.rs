@@ -33,6 +33,7 @@ struct Site {
     sources: PathBuf,
     store_root: PathBuf,
     security_log: Arc<SecurityLog>,
+    access: anet_test_support::AccessFixture,
     vendor: SignerKeyPair,
     account: String,
 }
@@ -58,11 +59,23 @@ impl Site {
         create_store_root(&log_directory, &account).unwrap();
         let (security_log, _initial_key) =
             SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+        let access_log_directory = workspace.path().join("access-log");
+        let access_directory = workspace.path().join("access");
+        create_store_root(&access_log_directory, &account).unwrap();
+        create_store_root(&access_directory, &account).unwrap();
+        let (access_log, _) =
+            SecurityLog::create(SecurityLogConfig::new(&access_log_directory)).unwrap();
+        let access = anet_test_support::AccessFixture::create(
+            &access_directory,
+            access_log,
+            anet_trust::SiteKey::from_bytes([9u8; 32]),
+        );
         Self {
             workspace,
             sources,
             store_root,
             security_log,
+            access,
             vendor: SignerKeyPair::generate().unwrap(),
             account,
         }
@@ -85,7 +98,12 @@ impl Site {
     }
 
     fn open_store_at(&self, root: &Path) -> Result<ModelStore, StoreError> {
-        ModelStore::new(root, self.anchors(), Arc::clone(&self.security_log))
+        ModelStore::new(
+            root,
+            self.anchors(),
+            Arc::clone(&self.security_log),
+            Arc::clone(&self.access.control),
+        )
     }
 
     /// A signed base bundle whose model holds `name` as its bytes.
@@ -105,7 +123,9 @@ impl Site {
     }
 
     fn import(&self, store: &ModelStore, name: &str, version: u64) -> Sha256Digest {
-        store.import(&self.signed_source(name, version)).unwrap()
+        store
+            .import(&self.access.engineer, &self.signed_source(name, version))
+            .unwrap()
     }
 
     fn bundle_directory(&self, digest: Sha256Digest) -> PathBuf {
@@ -414,7 +434,7 @@ fn state_file_granting_another_account_access_is_refused() {
     site.import(&store, "base-one", 1);
     let state = site.store_root.join("state.json");
     set_dacl(&state, &site.store_file_dacl("(A;;FR;;;BU)"));
-    let result = store.import(&site.signed_source("base-two", 2));
+    let result = store.import(&site.access.engineer, &site.signed_source("base-two", 2));
     assert!(
         matches!(&result, Err(StoreError::UntrustedAccessEntry { sid, .. }) if sid == USERS_SID),
         "{result:?}"

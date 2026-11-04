@@ -1,0 +1,31 @@
+// The engine's authorisation model (specs/0014, ACC-16). Principals are
+// people and programs; roles are groups they belong to; resources are the
+// engine as a whole, a task, or a principal (for sessions and passwords).
+
+entity Role;
+entity Person in [Role];
+entity Program in [Role] {
+    purpose: String,
+};
+entity Engine;
+entity Task;
+
+action LoadModel, ImportBundle, ReadDecisionRecords, ExportTrainingData,
+    PromoteModel, RollBackModel, StartTraining, ShredRecords, ChangeSettings,
+    ExportSecurityLog, ManagePrincipals, ManageRoles, ChangePolicy appliesTo {
+    principal: [Person, Program],
+    resource: [Engine],
+    context: { time: Long },
+};
+
+action Decide, ReadExplanation, ActOnDecision, ChangeThreshold appliesTo {
+    principal: [Person, Program],
+    resource: [Task],
+    context: { time: Long },
+};
+
+action EndSession, ChangePassword appliesTo {
+    principal: [Person, Program],
+    resource: [Person, Program],
+    context: { time: Long },
+};

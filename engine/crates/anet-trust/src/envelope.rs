@@ -1,7 +1,7 @@
 //! DSSE envelopes (https://github.com/secure-systems-lab/dsse, protocol 1.0).
 
 use crate::errors::{SignError, VerifyError};
-use crate::keys::{SignerKeyPair, TrustAnchor, TrustAnchors};
+use crate::keys::{SignerKeyPair, SignerPublicKeys, TrustAnchor, TrustAnchors};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
@@ -76,11 +76,21 @@ pub struct VerifiedPayload<'anchors> {
     pub payload: Vec<u8>,
 }
 
-pub fn verify_envelope<'anchors>(
+/// An envelope parsed and checked for shape, with its two signatures told
+/// apart, before any key is tried.
+struct ParsedEnvelope {
+    payload_type: String,
+    payload: Vec<u8>,
+    ed25519_key_id: String,
+    ed25519_signature: Vec<u8>,
+    ml_dsa_65_key_id: String,
+    ml_dsa_65_signature: Vec<u8>,
+}
+
+fn parse_envelope(
     envelope_bytes: &[u8],
     expected_payload_type: &'static str,
-    anchors: &'anchors TrustAnchors,
-) -> Result<VerifiedPayload<'anchors>, VerifyError> {
+) -> Result<ParsedEnvelope, VerifyError> {
     if envelope_bytes.len() as u64 > MAX_ENVELOPE_BYTES {
         return Err(VerifyError::EnvelopeTooLarge {
             bytes: envelope_bytes.len() as u64,
@@ -115,26 +125,67 @@ pub fn verify_envelope<'anchors>(
     {
         return Err(VerifyError::SignatureAlgorithmsMissing);
     }
+    Ok(ParsedEnvelope {
+        payload_type: envelope.payload_type,
+        payload,
+        ed25519_key_id: ed25519_signature.keyid.clone(),
+        ed25519_signature: decode_base64(&ed25519_signature.sig, "signatures[].sig")?,
+        ml_dsa_65_key_id: ml_dsa_65_signature.keyid.clone(),
+        ml_dsa_65_signature: decode_base64(&ml_dsa_65_signature.sig, "signatures[].sig")?,
+    })
+}
 
-    let signer = anchors
-        .find_by_key_ids(&ed25519_signature.keyid, &ml_dsa_65_signature.keyid)
-        .ok_or(VerifyError::UnknownSigner)?;
-
-    let message = pre_authentication_encoding(&envelope.payload_type, &payload);
-    let ed25519_bytes = decode_base64(&ed25519_signature.sig, "signatures[].sig")?;
-    if !signer.keys().verify_ed25519(&message, &ed25519_bytes) {
+fn check_signatures(
+    parsed: &ParsedEnvelope,
+    keys: &SignerPublicKeys,
+    signer_name: &str,
+) -> Result<(), VerifyError> {
+    let message = pre_authentication_encoding(&parsed.payload_type, &parsed.payload);
+    if !keys.verify_ed25519(&message, &parsed.ed25519_signature) {
         return Err(VerifyError::BadEd25519Signature {
-            signer: signer.name().to_string(),
+            signer: signer_name.to_string(),
         });
     }
-    let ml_dsa_65_bytes = decode_base64(&ml_dsa_65_signature.sig, "signatures[].sig")?;
-    if !signer.keys().verify_ml_dsa_65(&message, &ml_dsa_65_bytes) {
+    if !keys.verify_ml_dsa_65(&message, &parsed.ml_dsa_65_signature) {
         return Err(VerifyError::BadMlDsaSignature {
-            signer: signer.name().to_string(),
+            signer: signer_name.to_string(),
         });
     }
+    Ok(())
+}
 
-    Ok(VerifiedPayload { signer, payload })
+pub fn verify_envelope<'anchors>(
+    envelope_bytes: &[u8],
+    expected_payload_type: &'static str,
+    anchors: &'anchors TrustAnchors,
+) -> Result<VerifiedPayload<'anchors>, VerifyError> {
+    let parsed = parse_envelope(envelope_bytes, expected_payload_type)?;
+    let signer = anchors
+        .find_by_key_ids(&parsed.ed25519_key_id, &parsed.ml_dsa_65_key_id)
+        .ok_or(VerifyError::UnknownSigner)?;
+    check_signatures(&parsed, signer.keys(), signer.name())?;
+    Ok(VerifiedPayload {
+        signer,
+        payload: parsed.payload,
+    })
+}
+
+/// Verifies an envelope against one signer's keys rather than a set of
+/// trust anchors, for a program logging in with its registered keys
+/// (specs/0014, ACC-11).
+pub fn verify_envelope_with_keys(
+    envelope_bytes: &[u8],
+    expected_payload_type: &'static str,
+    keys: &SignerPublicKeys,
+) -> Result<Vec<u8>, VerifyError> {
+    let parsed = parse_envelope(envelope_bytes, expected_payload_type)?;
+    if parsed.ed25519_key_id != keys.ed25519_key_id()
+        || parsed.ml_dsa_65_key_id != keys.ml_dsa_65_key_id()
+    {
+        return Err(VerifyError::WrongKeys);
+    }
+    check_signatures(&parsed, keys, &parsed.ed25519_key_id)?;
+    Ok(parsed.payload)
 }
 
 fn decode_base64(text: &str, field: &'static str) -> Result<Vec<u8>, VerifyError> {
