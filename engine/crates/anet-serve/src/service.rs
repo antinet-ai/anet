@@ -191,7 +191,15 @@ fn bind(path: &Path, state: &AppState) -> Result<PeerListener, ServeError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => return Err(ServeError::io("inspect", path)(source)),
     }
-    let listener = tokio::net::UnixListener::bind(path).map_err(ServeError::Listener)?;
+    let listener = tokio::net::UnixListener::bind(path).map_err(|error| {
+        ServeError::Listener(std::io::Error::new(
+            error.kind(),
+            format!(
+                "could not bind {} ({error}); a Unix socket path must stay under about 100 bytes",
+                path.display()
+            ),
+        ))
+    })?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .map_err(ServeError::io("protect", path))?;
     Ok(PeerListener::new(
