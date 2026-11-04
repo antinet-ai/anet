@@ -1,0 +1,145 @@
+# Antinet TODO
+
+Open work and decisions found while checking the cloned components against the Antinet architecture (2026-11-01).
+
+## Gaps between the plan and the code
+
+- [x] **Relicense Quaynor to Apache-2.0.**
+- [x] **Add an OpenVINO backend.** Done as `anet-decide` (specs/0005): signed runtime bundle, IR decision models from buffers, CPU device. GPU and NPU devices are goals below.
+- [x] **Give TSPulse a runtime.** Done as specs/0013: `tools/anet-sensor-export` exports the scorer to IR (input `window` f32 [1, 513, 1]; outputs `forecast_error`, `time_error`, `frequency_error` f32 [1]), checked against the vendor's model at export, and `anet-sensors` runs it as the `sensor-pattern` task on the pipeline. Its memory was measured on Linux and macOS (see the decision runtime goals).
+- [ ] **Check how Laya's decision head is exported.** The Laya repo ships an `rl_agent_config.json` on top of the mmBERT encoder. Confirm whether a GGUF conversion keeps that head, since Quaynor's `encoder.rs` and `crossencoder.rs` only cover plain encoders.
+- [ ] **Plan the Python training job on site.** PEFT, Transformers and MAPIE are Python, so weekly adapter training needs Python and PyTorch on the factory machine next to the Rust runtime.
+- [ ] **Split calibration between training and runtime.** Run MAPIE at training time to compute confidence thresholds, store them with each model, and have the Rust runtime only read and apply them.
+- [ ] **Pick the Gemma 4 size for explanations.** Gemma 4 (April 2026, Apache-2.0) comes in E2B and E4B sizes that suit factory CPUs. On the 8 GB minimum the explainer must stay near 1B parameters; 16 GB allows 2–4B.
+- [ ] **Re-download Laya-multilingual when it is approved.** The weights were removed on hold. Source: `convaiinnovations/laya-multilingual` on Hugging Face.
+- [ ] **Fetch OpenVINO submodules if we build it from source.** They are not downloaded; skip this if we use the prebuilt packages.
+  ```bash
+  git -C vendor/openvino submodule update --init --recursive --depth 1
+  ```
+
+## Model store and signing
+
+- [ ] **Windows model store (specs/0002, approved).** The code and its Windows tests are written and compile, lint and link for Windows from this Mac, but none has run. On a real x86 Windows box with the Vulkan SDK and NASM: run `cargo test -p anet-trust -p anet-sign -p anet-explain` with `TEST_MODEL` set, then `--ignored` after setting the `ANET_TEST_*` directories the ignored tests name, then repeat as LocalSystem and as a virtual service account.
+- [x] **Upstream `load_from_file_ptr`.** Sent as utilityai/llama-cpp-rs#1188 (2026-11-03, from the fork iBz-04/llama-cpp-rs). Still to do: drop `engine/patches/llama-cpp-2` once a release contains it; the upstream signature takes `*mut c_void`, so the call in `anet-explain` changes with it.
+- [x] **Warnings from the patched llama-cpp-2.** Capped in the copy's own manifest on 2026-11-03 (specs/0002 status log), the same treatment crates.io gives the code.
+- [ ] **Size the memory cap for sealed model copies on Linux.** The kernel cannot reclaim a sealed copy without swap. A CPU model keeps its copy while loaded, so the cap must include the full model size. A GPU model frees its copy after loading, but during the load it also holds the CPU-side tensors in page-locked memory, which for Gemma 4 include its large per-layer embeddings.
+- [ ] **Consider fs-verity on Linux to drop the in-memory copy.** It gives the same guarantee with reclaimable memory, but Debian's default ext4 leaves the `verity` feature off, XFS lacks it, and it could not be tested here because the Docker Desktop kernel has no `CONFIG_FS_VERITY`. Needs a test machine with verity enabled on ext4, f2fs or btrfs.
+- [ ] **Support split GGUF models.** They fail to load from a sealed copy because llama.cpp finds the later parts by the first file's name. `llama_model_load_from_splits` with `VerifiedBundle::file_path` would work, but `llama-cpp-2` 0.1.154 does not expose it.
+- [x] **Make the security log tamper-evident (specs/0003).** Done: `anet_trust::security_log` (hash chain plus evolving-key MAC, append-only files, fail-closed recording) and the `anet-audit` tool. Still to run on Windows: the LOG-5 and LOG-7 Windows tests. Later specs: a checkpoint signed by the TPM site key, and writing the log head into the OS event log as an external witness.
+
+## Resource budget goals (specs/0004, not verifiable here)
+
+- [ ] **Operating-system enforcement of the budget.** The engine refuses what exceeds its budget, but nothing outside it enforces the cap. The deployment guide must ask the site for a cgroup v2 `memory.max` and `cpu.max` on the vendor's service on Linux and a job object with a memory limit and CPU rate control on Windows, and the Windows and Linux test boxes must show the engine staying inside them.
+- [ ] **Idle class for the compute threads on Windows.** Windows threads start at normal priority whatever their creator's, so only the chat worker is in background mode there. Needs llama.cpp's threadpool priority (`ggml_threadpool_params.prio`, LOW is `THREAD_PRIORITY_BELOW_NORMAL`) through `llama-cpp-2`, which 0.1.154 does not expose: a second upstream change or a patch like `load_from_file_ptr`, then a Windows run that reads the compute threads' priorities.
+- [ ] **Idle class for the compute threads on macOS.** Whether ggml's pthreads inherit the worker's `QOS_CLASS_BACKGROUND` is not documented by Apple and was not measured. Development platform only.
+- [ ] **GPU memory peak.** A GPU load reserves one file size for the sealed copy and page-locked host tensors during the load and keeps it afterwards. Measure the real peak and what stays on the host once a GPU machine exists, and tighten the factor.
+- [ ] **Compute-buffer bound on other models.** The bound `n_ubatch × 4 × (n_vocab + 32 × n_embd + n_ctx × n_head)` was checked against llama.cpp's own figures for Qwen3 0.6B only (489 MiB against 312.76 MiB measured at 4096). Rerun the Linux measurement test (`memory_growth_and_compute_threads_stay_within_the_budget`) whenever the explanation model changes, and before Gemma 4 is chosen.
+
+## Decision runtime goals (specs/0005, not verifiable here)
+
+- [ ] **Run anything on Windows.** `LoadLibrary` of a file the store holds open with read-only sharing rests on the documented sharing rules; the module check in `anet-decide/src/images.rs` (`K32EnumProcessModules`, `GetModuleHandleW` by full path) compiles and lints but has not run. Run `cargo test -p anet-decide` with `ANET_TEST_OPENVINO_DIR` set to the unpacked Windows archive on the Windows box, and read the module list after a model load.
+- [ ] **GPU and NPU devices.** Only `CPU` is compiled for. An Intel Core Ultra box with the NPU driver is needed to add the NPU plugin to the runtime bundle, compile for it, and measure what it keeps in host memory.
+- [x] **Memory factors on real models.** Measured on the exported TSPulse scorer (specs/0013): the compiled graph takes 80 MB on Linux arm64 and 95 MB on macOS against 12.8 MB from the old rule, so the rule is gone. The caller now declares an allowance of at least the entry plus twice the weights, the whole allowance is reserved, and the worker measures the private memory growth over compile and a warm-up inference and refuses a model above its allowance; the `model_loaded` event records both figures. Still to do: read the figures on the Windows box and on an x86 Linux machine (oneDNN kernels differ from the arm ones), and set each product's allowances from them.
+- [ ] **Adapter bundles for decision models.** `BundleKind::Adapter` is refused by `DecisionModel::load`; the weekly training spec decides whether a site adapter is a whole IR or a delta.
+- [ ] **Laya ports.** TSPulse's ports are recorded in specs/0013 and the export tool's `provenance.json`, and its task is `anet-sensors`. Still to do: export Laya to IR, record its ports, and write the alarm task on top of `DecisionModel::infer`.
+- [ ] **Android.** OpenVINO ships no Android package, so every runtime load fails at the first library there. The crate compiles and lints for `x86_64-linux-android` only.
+- [ ] **Thread classes of TBB workers beyond Linux.** On Linux every thread the runtime created ran under `SCHED_IDLE` (DEC-11). macOS inheritance of `QOS_CLASS_BACKGROUND` by TBB workers and Windows priorities are unmeasured, as for specs/0004.
+- [ ] **Build OpenVINO from source for releases.** The runtime bundle is made from Intel's compiled 2026.4.1 archive today. For a reproducible release the controlled build machine should build the same tag from `vendor/openvino` (submodules not yet fetched) and sign that, so the SBOM can name source commits and not only downloaded files. The engine does not change; only how the bundle is produced.
+- [x] **A signing tool for runtime bundles.** `anet-sign runtime <archive> --platform ... --out ... --key ... --version ...` (specs/0007). Still to do on the Windows box: package the Windows archive and load it, since its DLL names come from the build rules, not from an unpacked archive.
+
+## Release SBOM goals (specs/0006, not verifiable here)
+
+- [ ] **Run `anet-sbom` on the controlled build machine.** The release process does not exist yet; when it does, each release target runs `anet-sbom write` with the commit it built, every bundle it ships, and the vendor key, and keeps the document and its envelope with the release.
+- [ ] **Vulnerability matching.** The 24-hour reporting duty needs a vulnerability source (cargo-audit's advisory database for crates, Intel's advisories for OpenVINO) matched against each release's SBOM, and a process for who is told.
+- [ ] **Model cards.** CycloneDX's `modelCard` (training approach, datasets, their provenance and consent) is not written yet; it waits for the training spec that records where each vendor's and each factory's data came from.
+- [ ] **Intel's components by commit.** The OpenVINO libraries are listed by file hash and the descriptor's version; building OpenVINO from source (goal above) would let the SBOM name the source commit.
+
+## Alarm record goals (specs/0008, not verifiable here)
+
+- [ ] **Check the transition table against the ISA-18.2 text.** The table follows published summaries and OPC UA Part 9; a reviewer with the standard should check it against its Figure 4 and Table 10 before the vocabulary reaches operator screens.
+- [ ] **OPC UA transport.** `anet-alarms` fills records from Part 9 snapshots but reads nothing from a server; the data-source decision (OPC UA, historian, SCADA logs) comes first, then a client that subscribes to conditions and applies `ConditionActive`, `ConditionCleared`, `Acknowledge` and the shelving and suppression events as they arrive.
+- [ ] **Storage and pseudonymised operator identifiers.** Records and their histories live in memory; the storage spec writes them encrypted at rest with operator identifiers pseudonymised (AGENTS.md section 7) and deletes old records on a schedule.
+- [ ] **Latching while suppressed.** A latching alarm that becomes active and clears while suppressed lands as Return to Normal Unacknowledged or Normal, not as Latched; decide with the site whether such alarms should latch on landing.
+
+## Decision record goals (specs/0009, not verifiable here)
+
+- [ ] **Where the site data key lives.** `anet-records` takes the 32-byte site key from the vendor's product at start and never writes it; sealing it in the machine's TPM belongs with the site signing key (signing design). A product that stores it next to the records would void the encryption.
+- [ ] **Training export.** Reading back decisions and actions with held-out marks works; the export format the Python training job reads, and the test gate that refuses held-out cases, wait for the training spec and the Python-on-site decision.
+- [ ] **Retention schedule.** `shred_day` refuses the current day and days within retention; the job that calls it daily, and the site's chosen retention (at least six months of logs under the AI Act, which the plaintext fields satisfy after shredding), are deployment matters.
+- [ ] **KVKK review.** The pseudonymisation meets the GDPR definition; a review against Türkiye's KVKK is for the site's lawyers.
+
+## Task pipeline goals (specs/0011, not verifiable here)
+
+- [x] **Explainer on the explanation runtime.** Done as `anet_pipeline::ModelExplainer` (specs/0012): greedy under a sentence grammar, thinking off, a worker-side token cap, a refusal before generation when the prompt would not fit, and an explanation record naming the writer. The prompt wording and the Gemma 4 size are tuned once the model is chosen (goals below).
+- [ ] **Calibrated thresholds.** The site gives the threshold today; MAPIE at training time should store calibrated thresholds with each model bundle and the pipeline read them from the bundle.
+- [ ] **Real tasks.** The sensor task is `anet_sensors::PatternTask` (specs/0013). The alarm task (Laya) is written once its model is exported; `AlarmRecord::transition_reference` is ready for its input reference.
+- [ ] **Operator screens.** Confidence shown the same way everywhere (ISA-101) is the vendor's screen work; the pipeline's `Decision` carries the confidence and the threshold for it.
+
+## Operator explanation goals (specs/0012, not verifiable here)
+
+- [ ] **Prompt and model tuning.** The system prompt and the user message in `anet-pipeline/src/explainer.rs` were written against the test model only; once the production explanation model is chosen, read its explanations on real cases in the site's language and tune the wording, the context size and the cap. The tests check shape, bounds, repeatability and records, not wording.
+- [ ] **Special-token text in message content.** The chat runtime tokenizes the whole rendered template with special-token parsing on (`tokenizer.rs`, `str_to_token`), so a message that spells a control token is read as that token. The explainer's summary comes from the task and its output grammar bans `<` and `>`, but the runtime should tokenize message content with special parsing off and only the template's own markers as specials: a chat-runtime spec.
+- [ ] **Streaming to the screen.** `PendingExplanation::wait` gives the whole text; a product that wants tokens as they come needs a streaming handle, and the record must still be written once at the end.
+- [ ] **Explanations on Windows.** The pipeline tests and the explainer tests have not run there; the explainer test fixture (`anet-pipeline/tests/explainer.rs`) hard-links the model next to it like the explain crate's tests.
+
+## Sensor pattern goals (specs/0013, not verifiable here)
+
+- [ ] **Where sensor windows come from.** `anet-sensors` judges windows the application hands it; the intake decision (OPC UA, a historian, SCADA logs) decides who builds the 513-sample windows and the reference series.
+- [ ] **Floor scale and urgency bands on real data.** The site's scale and bands were only exercised on synthetic signals. On a noisy sine the time and forecast modes sit near half the floor at a scale of 1, while the frequency reconstruction's baseline error is ten times the time mode's, so a site that enables the frequency mode needs a scale set from its own data. The training spec may replace both with calibrated values.
+- [ ] **Smoothing across windows.** The vendor's pipeline smooths scores over eight consecutive windows; the task scores one window. Decide with the site whether consecutive decisions are smoothed on the product side.
+- [ ] **Inference time on the CPU floor.** One inference of the nine-row graph takes about 70 ms at one thread on this Mac; measure it on the Windows box and on an N100-class CPU.
+- [ ] **Sensor wording in explanations.** The explainer's prompt was tuned on alarm summaries; read its texts on sensor summaries once the production explanation model is chosen.
+- [ ] **Export from the controlled build machine.** The IR was exported here with `uv run --locked`; the release process should export, sign and record the provenance file on the build machine so the SBOM names the checkpoint commit.
+- [ ] **Memory growth masked by the allocator's cache (SEN-15).** A large block freed before a model load stays in macOS libmalloc's large cache and in the footprint, so the load's measured growth under-reports by up to the cached size; `MallocLargeCache=0` showed it, and `malloc_zone_pressure_relief` did not release it. Argon2id now bypasses the allocator (specs/0014). If another large, short-lived allocation appears before loads, measure the growth from allocator statistics (`malloc_zone_statistics`, `mallinfo2`) instead of the footprint, which needs a change to SEN-14.
+
+## Access control goals (specs/0014, not verifiable here)
+
+- [x] **The transport spec.** Implemented as specs/0015 (serve layer): `anet-serve` listens on a Unix socket or named pipe, reads the peer's account from the kernel, and logs bound programs in through `login_bound`; people log in over the connection. Mutual TLS between machines stays a goal under the serve layer. In-process callers remain the vendor's product and its own threads.
+- [ ] **A site identity provider.** Windows domain accounts and OPC UA user certificates for people, and a second factor (CR 1.1 RE(2)). The password store is the floor that works on every machine offline.
+- [ ] **Dual approval (CR 2.1 RE(4), SL-4)** for model promotion, if a site asks for it.
+- [ ] **Argon2id on the weakest supported CPU.** One verification at 19 MiB, 2 iterations, 1 lane was not timed on an N100-class CPU; the Windows pass times it. If it exceeds a second the parameters stand, since a login is not on the alarm path.
+- [ ] **Password blocklist on the controlled build machine.** The 100,000-entry list is `xato-net-10-million-passwords-100000.txt` from SecLists (MIT), checked in as `anet-trust/src/access/blocklist.txt`; the release process should record its commit in the SBOM.
+- [ ] **The training-loop actions.** `ExportTrainingData`, `PromoteModel`, `RollBackModel`, `ChangeThreshold` and `StartTraining` are declared in the schema and the base policies with no operation bound to them; the training spec binds each.
+
+## Serve layer goals (specs/0015, not verifiable here)
+
+- [ ] **Inference time on the floor (SRV-19).** On this Mac the first token of a 32-token answer to a 60-token prompt arrived after the model load plus about 0.3 s; the N100 figure is the Windows pass's.
+
+- [ ] **Mutual TLS between machines.** The listener type of SRV-1 is where a `rustls` listener with a site certificate authority attaches, so a program on another machine can reach the service; peer identity then comes from the client certificate.
+- [ ] **More of the API.** The Anthropic Messages and Responses APIs as translations onto the chat handler (as Ollama and llama-server do), tool calling (with the output parsed under a grammar, never free text), embeddings and vision; each a later spec with its own bounds.
+- [ ] **A model worker in its own process.** `WorkerProcessEngine` behind the `Engine` trait of SRV-20: our runtime in a child under a job object or cgroup, so the operating-system cap of specs/0004 wraps the model; and `ChildServerEngine`, llama-server behind a private socket with the sanitising proxy, if a site ever needs its API breadth. Both are reversible choices recorded in specs/0015.
+- [ ] **Service packaging.** A Windows service wrapper and a systemd unit for `anet serve`, the dedicated operating-system account, and the cgroup and job object of specs/0004, in the deployment guide.
+- [ ] **The OpenVINO backend for the NPU.** llama.cpp's in-tree `ggml-openvino` backend (present at the pinned commit) runs GGUF on Intel CPU, GPU and NPU through the OpenVINO 2026.4.1 runtime `anet-decide` already bundles; whether `llama-cpp-sys-2` can be built with it, what it keeps in host memory and how the NPU's Q4_0 and stateless limits affect the explanation model are a separate spec.
+- [ ] **ModelPack import.** A reader for CNCF ModelPack and Docker model artifacts, if sites bring models packaged that way; today a site imports a GGUF file and the service signs it.
+- [ ] **A web UI.** Not planned; a site that wants one points an existing OpenAI-compatible UI at the socket.
+
+## Not yet verified
+
+- [ ] **Set up the Windows test box.** Use the other PC if it is x86-64 with AVX2, otherwise an N100 or N150 mini PC, with Windows 11 IoT Enterprise LTSC (free 90-day evaluation). Install VS 2022 Build Tools (C++ and Windows SDK), rustup (MSVC), CMake, NASM, LLVM, the Vulkan SDK, Git and the test model, and turn on OpenSSH Server so the suites can run from the Mac. For the gated tests: a FAT32 or exFAT USB stick, a `\\localhost` share and a mapped drive on it, a VHDX mounted into a folder, a second account, Developer Mode and PsExec. The no-AVX2 refusal check (specs/0001) needs Intel SDE (`-nhm`) or an old Celeron box.
+
+- [ ] **CPU floor on real x86 machines (specs/0001).** Run a native x86 build and read its `CMakeCache.txt`, and load a model on a supported CPU. On Windows, check that the MSVC build refuses cleanly on a CPU without AVX2, and confirm which instructions `/arch:AVX2` emits beyond the checked ones (MOVBE is unconfirmed).
+- [ ] **GPU loads.** No model has been loaded on a GPU. On Linux, check that a Vulkan load works from the sealed copy with `use_mmap` off, and that the copy and the page-locked buffers are freed once loading ends.
+- [ ] **Linux build with Vulkan.** The default Linux build enables Vulkan but has never been built, because Debian 12's Vulkan headers are too old for the pinned llama.cpp. The Linux tests ran on a CPU-only copy.
+- [ ] **Windows pass over every spec (decided 2026-11-03).** No crate has run on Windows; every spec is Implemented on macOS and Linux evidence and is gone over again on the Windows PC. Per spec, what the pass must run and write back into the evidence rows:
+  - 0001: a native x86 build with its `CMakeCache.txt` read, a model load on a supported CPU, the refusal on a CPU without AVX2 (Intel SDE `-nhm` or an old Celeron).
+  - 0002: `cargo test -p anet-trust -p anet-sign -p anet-explain` with `TEST_MODEL`, then `--ignored` with the `ANET_TEST_*` directories, as the user, as LocalSystem and as a virtual service account (WIN-1 to WIN-12).
+  - 0003: the LOG-5 and LOG-7 Windows tests.
+  - 0004: CAP-6 (`worker_runs_in_the_idle_class`) and a read of the compute threads' priorities.
+  - 0005 and 0007: `anet-sign runtime` on the unpacked Windows archive, then `cargo test -p anet-decide` with `ANET_TEST_OPENVINO_DIR` set to it, and the module list after a model load.
+  - 0006: `anet-sbom write` and `verify` on a Windows build.
+  - 0008 to 0012: `cargo test -p anet-alarms -p anet-records -p anet-pipeline` with `ANET_TEST_OPENVINO_DIR` and `TEST_MODEL` set, plus clippy with `-D warnings` on all targets natively.
+  - 0013: `cargo test -p anet-host -p anet-decide -p anet-sensors` with `ANET_TEST_OPENVINO_DIR` and `ANET_TEST_SENSOR_MODEL_DIR` set to an export made on that box with `uv run --locked`; the inference timing; the precision read-back on an x86 CPU with native bf16 if one is at hand; and the `PrivateUsage` memory reading with the measured figures of the test model and the sensor model written back here.
+  - 0015: `cargo test -p anet-serve -p anet-cli -p anet-access` natively with `TEST_MODEL` set, so the named-pipe listener (SRV-1, SRV-2) accepts a client, `GetNamedPipeClientProcessId` and the token SID identify it, the pipe's DACL admits the engine's account and Authenticated Users and nothing else, and `anet run` chats through it; `QueryFullProcessImageNameW` resolves a pinned executable (SRV-5). The crates compile and pass clippy for `x86_64-pc-windows-msvc` from this Mac with cargo-xwin; nothing has run.
+  - 0014: `cargo test -p anet-trust -p anet-access -p anet-records` natively, so the access store's directory and file checks (ACC-20, ACC-21) run against DACLs through `tests/windows_store.rs` and the Unix-only `tests/access.rs` cases are repeated by hand; `anet-access init` and a `person add` from a real console, so the echo-off path of `terminal.rs` is exercised; and one Argon2id verification timed on the N100-class CPU.
+- [ ] **Linux run of the guarded model loads (specs/0014).** `anet-decide`, `anet-pipeline`, `anet-sensors` and `anet-explain` ran with sessions on macOS only; the Linux run needs the Ubuntu 22.04 arm64 OpenVINO 2026.4.1 archive and the Vulkan-free engine copy of the Linux recipe, neither of which is on this machine any more.
+- [ ] **Android.** The Android targets are only linted. Nothing has run on a device or emulator.
+- [ ] **Load integrity in the code itself.** The TLA+ model checks the copy, seal, hash and load design, and the Linux tests check the code, but no proof covers the Rust code. Kani proofs were deferred.
+
+## Decisions needed
+
+- [ ] **`AGENTS.md` and `CLAUDE.md` are ignored by git.** The project's rules live only on this machine. Decide whether they belong in the repository (specs/0016 finding 4); `TODO.md` is tracked since that spec.
+- [ ] **Role of vLLM Semantic Router.** It is a large Go service built to route requests between LLM servers. Sending unsure cases to a person can come straight from MAPIE's confidence output, so decide whether the router is needed at all.
+- [ ] **Python on the factory machine.** Confirm that Python may run on site for weekly training, or choose Rust-based training, which is much less mature.
+- [x] **Minimum hardware.** A 4-core x86-64 CPU with AVX2 (Intel N97, N100 or N150, Core 6th gen or later, Ryzen Embedded) and 8 GB of RAM, of which the engine gets about 2 GB beside the vendor's software. An NPU or iGPU is used when present, never required. SSE4.2-only Atoms, Windows 7 and 8, and 32-bit ARM are not supported.
+- [ ] **Alarm and sensor sources.** Decide where alarms and sensor data come from (OPC UA, a historian, SCADA alarm logs or something else) so the intake layer can be designed.
+- [ ] **Repo layout.** Choose between one monorepo for the Rust runtime, Python training and deployment tooling, or separate repos for Quaynor and Antinet.

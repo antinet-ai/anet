@@ -1083,7 +1083,10 @@ enum ChatMsg {
 impl std::fmt::Debug for ChatMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ChatMsg::Ask { prompt, .. } => f.debug_struct("Ask").field("text", prompt).finish(),
+            ChatMsg::Ask { prompt, .. } => f
+                .debug_struct("Ask")
+                .field("prompt_bytes", &prompt.len())
+                .finish(),
             ChatMsg::Complete { request, .. } => f
                 .debug_struct("Complete")
                 .field("history_messages", &request.history.len())
@@ -1091,11 +1094,17 @@ impl std::fmt::Debug for ChatMsg {
                 .finish(),
             ChatMsg::ResetChat { system_prompt, .. } => f
                 .debug_struct("ResetChat")
-                .field("system_prompt", system_prompt)
+                .field(
+                    "system_prompt_bytes",
+                    &system_prompt.as_ref().map(String::len),
+                )
                 .finish(),
             ChatMsg::SetSystemPrompt { system_prompt, .. } => f
                 .debug_struct("SetSystemPrompt")
-                .field("system_prompt", system_prompt)
+                .field(
+                    "system_prompt_bytes",
+                    &system_prompt.as_ref().map(String::len),
+                )
                 .finish(),
             ChatMsg::GetSystemPrompt { .. } => f.debug_struct("GetSystemPrompt").finish(),
             ChatMsg::SetThinking { allow_thinking, .. } => f
@@ -1125,7 +1134,7 @@ impl std::fmt::Debug for ChatMsg {
             ChatMsg::GetStats { .. } => f.debug_struct("GetStats").finish(),
             ChatMsg::Tokenize { message, .. } => f
                 .debug_struct("Tokenize")
-                .field("message", message)
+                .field("message_bytes", &message.len())
                 .finish(),
         }
     }
@@ -1556,11 +1565,10 @@ impl Worker<'_, ChatWorker> {
                 decoder.decode_to_string(&token_bytes, &mut token_str, false);
 
             let has_eog = self.ctx.model.is_eog_token(new_token);
-            trace!(?new_token, ?token_str, ?has_eog);
+            trace!(?new_token, token_bytes = token_str.len(), ?has_eog);
 
             if !has_eog {
                 full_response.push_str(&token_str);
-                trace!(?token_str, "Sending out token:");
                 respond(WriteOutput::Token(token_str.to_string()));
             }
 
@@ -1570,7 +1578,7 @@ impl Worker<'_, ChatWorker> {
         }
 
         // we're done!
-        debug!(%full_response, "Sending out");
+        debug!(response_bytes = full_response.len(), "Sending out");
         respond(WriteOutput::Done(full_response));
         Ok(self)
     }

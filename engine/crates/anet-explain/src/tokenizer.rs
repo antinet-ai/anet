@@ -32,6 +32,14 @@ impl Prompt {
     pub fn push_text(&mut self, text: impl Into<String>) {
         self.text.push_str(&text.into());
     }
+
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
 }
 
 pub trait Promptable {
