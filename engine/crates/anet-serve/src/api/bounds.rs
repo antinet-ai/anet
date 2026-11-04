@@ -1,0 +1,458 @@
+//! Every request is bounded before anything of it reaches the runtime
+//! (specs/0015, SRV-10, SRV-11): named fields only, each number within the
+//! site's limits, a JSON schema within its depth and size, and the
+//! sampler built here from those values alone.
+
+use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
+use crate::engine::{CompletionOptions, Conversation};
+use crate::errors::ServeError;
+use anet_explain::chat::Message;
+use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
+use anet_trust::ServeSettings;
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+
+pub const MAX_STOP_STRINGS: usize = 4;
+pub const MAX_STOP_BYTES: usize = 64;
+pub const MAX_TEMPLATE_VARIABLES: usize = 16;
+pub const MAX_TEMPLATE_VARIABLE_NAME_BYTES: usize = 64;
+pub const MAX_MODEL_NAME_BYTES: usize = 128;
+const DEFAULT_TEMPERATURE: f32 = 0.8;
+const DEFAULT_TOP_P: f32 = 0.95;
+const DEFAULT_TOP_K: u32 = 40;
+
+pub struct BoundedRequest {
+    pub model: String,
+    pub conversation: Conversation,
+    pub options: CompletionOptions,
+    pub stream: bool,
+    pub stop: Vec<String>,
+}
+
+fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
+    ServeError::Bound {
+        field,
+        reason: reason.into(),
+    }
+}
+
+pub fn bound_request(
+    request: ChatCompletionRequest,
+    settings: &ServeSettings,
+) -> Result<BoundedRequest, ServeError> {
+    let model = request
+        .model
+        .ok_or_else(|| bound("model", "a model name is required"))?;
+    if model.is_empty() || model.len() > MAX_MODEL_NAME_BYTES {
+        return Err(bound(
+            "model",
+            format!("a model name is 1 to {MAX_MODEL_NAME_BYTES} bytes"),
+        ));
+    }
+    let conversation = bound_messages(request.messages, settings)?;
+    let max_tokens = match request.max_tokens {
+        None => settings.max_response_tokens,
+        Some(0) => return Err(bound("max_tokens", "must be at least 1")),
+        Some(requested) if requested > settings.max_response_tokens => {
+            return Err(bound(
+                "max_tokens",
+                format!("must be at most {}", settings.max_response_tokens),
+            ));
+        }
+        Some(requested) => requested,
+    };
+    let max_tokens = NonZeroU32::new(max_tokens).ok_or_else(|| bound("max_tokens", "zero"))?;
+    let temperature = bound_float(
+        "temperature",
+        request.temperature,
+        0.0,
+        2.0,
+        DEFAULT_TEMPERATURE,
+    )?;
+    let top_p = bound_float("top_p", request.top_p, f32::EPSILON, 1.0, DEFAULT_TOP_P)?;
+    let top_k = match request.top_k {
+        None => DEFAULT_TOP_K,
+        Some(value) if value > 1000 => return Err(bound("top_k", "must be at most 1000")),
+        Some(value) => value,
+    };
+    let stop = bound_stop(request.stop)?;
+    let template_variables = bound_template_variables(request.chat_template_kwargs)?;
+    let grammar = bound_response_format(request.response_format, settings)?;
+    let keep_alive_seconds = match request.keep_alive {
+        None => None,
+        Some(seconds) if seconds > i64::from(u32::MAX) => {
+            return Err(bound("keep_alive", "is too large"));
+        }
+        Some(seconds) => Some(seconds),
+    };
+    let sampler = build_sampler(temperature, top_p, top_k, request.seed, grammar);
+    Ok(BoundedRequest {
+        model,
+        conversation,
+        options: CompletionOptions {
+            max_tokens,
+            sampler,
+            template_variables,
+            keep_alive_seconds,
+        },
+        stream: request.stream.unwrap_or(false),
+        stop,
+    })
+}
+
+fn bound_float(
+    field: &'static str,
+    value: Option<f32>,
+    min: f32,
+    max: f32,
+    default: f32,
+) -> Result<f32, ServeError> {
+    match value {
+        None => Ok(default),
+        Some(value) if value.is_nan() => Err(bound(field, "is not a number")),
+        Some(value) if value < min || value > max => {
+            Err(bound(field, format!("must be between {min} and {max}")))
+        }
+        Some(value) => Ok(value),
+    }
+}
+
+fn bound_messages(
+    messages: Vec<ApiMessage>,
+    settings: &ServeSettings,
+) -> Result<Conversation, ServeError> {
+    if messages.is_empty() {
+        return Err(bound("messages", "at least one message is required"));
+    }
+    if messages.len() > settings.max_messages as usize {
+        return Err(bound(
+            "messages",
+            format!("at most {} messages are allowed", settings.max_messages),
+        ));
+    }
+    let mut system_prompt = None;
+    let mut history = Vec::with_capacity(messages.len());
+    for (index, message) in messages.into_iter().enumerate() {
+        let content = match message.content {
+            serde_json::Value::String(text) => text,
+            _ => {
+                return Err(bound(
+                    "messages",
+                    format!("message {index} has content that is not a string"),
+                ));
+            }
+        };
+        match message.role.as_str() {
+            "system" if index == 0 => system_prompt = Some(content),
+            "system" => {
+                return Err(bound(
+                    "messages",
+                    "a system message is allowed only as the first message",
+                ));
+            }
+            "user" => history.push(Message::new_user(content)),
+            "assistant" => history.push(Message::new_assistant(content)),
+            other => {
+                return Err(bound(
+                    "messages",
+                    format!("message {index} has unknown role {other:?}"),
+                ));
+            }
+        }
+    }
+    let user_message = match history.pop() {
+        Some(Message::Message {
+            role: anet_explain::chat::Role::User,
+            content,
+        }) => content,
+        _ => {
+            return Err(bound("messages", "the last message must be from the user"));
+        }
+    };
+    Ok(Conversation {
+        system_prompt,
+        history,
+        user_message,
+    })
+}
+
+fn bound_stop(stop: Option<StopSpec>) -> Result<Vec<String>, ServeError> {
+    let strings = match stop {
+        None => Vec::new(),
+        Some(StopSpec::One(one)) => vec![one],
+        Some(StopSpec::Many(many)) => many,
+    };
+    if strings.len() > MAX_STOP_STRINGS {
+        return Err(bound(
+            "stop",
+            format!("at most {MAX_STOP_STRINGS} stop strings are allowed"),
+        ));
+    }
+    for string in &strings {
+        if string.is_empty() || string.len() > MAX_STOP_BYTES {
+            return Err(bound(
+                "stop",
+                format!("a stop string is 1 to {MAX_STOP_BYTES} bytes"),
+            ));
+        }
+    }
+    Ok(strings)
+}
+
+fn bound_template_variables(
+    variables: Option<HashMap<String, serde_json::Value>>,
+) -> Result<Option<HashMap<String, bool>>, ServeError> {
+    let Some(variables) = variables else {
+        return Ok(None);
+    };
+    if variables.len() > MAX_TEMPLATE_VARIABLES {
+        return Err(bound(
+            "chat_template_kwargs",
+            format!("at most {MAX_TEMPLATE_VARIABLES} variables are allowed"),
+        ));
+    }
+    let mut bounded = HashMap::with_capacity(variables.len());
+    for (name, value) in variables {
+        if name.is_empty() || name.len() > MAX_TEMPLATE_VARIABLE_NAME_BYTES {
+            return Err(bound(
+                "chat_template_kwargs",
+                format!("a variable name is 1 to {MAX_TEMPLATE_VARIABLE_NAME_BYTES} bytes"),
+            ));
+        }
+        match value {
+            serde_json::Value::Bool(flag) => {
+                bounded.insert(name, flag);
+            }
+            _ => {
+                return Err(bound(
+                    "chat_template_kwargs",
+                    format!("variable {name:?} is not a boolean"),
+                ));
+            }
+        }
+    }
+    Ok(Some(bounded))
+}
+
+/// The grammar a response format asks for: none for text, the JSON
+/// grammar for `json_object`, the schema's grammar for `json_schema`.
+fn bound_response_format(
+    format: Option<super::types::ResponseFormat>,
+    settings: &ServeSettings,
+) -> Result<Option<String>, ServeError> {
+    let Some(format) = format else {
+        return Ok(None);
+    };
+    match format.kind.as_str() {
+        "text" => Ok(None),
+        "json_object" => Ok(Some(JSON_GRAMMAR.to_string())),
+        "json_schema" => {
+            let schema = format
+                .json_schema
+                .and_then(|spec| spec.schema)
+                .ok_or_else(|| bound("response_format", "json_schema needs a schema"))?;
+            let bytes = serde_json::to_vec(&schema)
+                .map_err(|error| bound("response_format", error.to_string()))?;
+            if bytes.len() as u64 > settings.max_schema_bytes {
+                return Err(bound(
+                    "response_format",
+                    format!("the schema is at most {} bytes", settings.max_schema_bytes),
+                ));
+            }
+            let depth = json_depth(&schema);
+            if depth > settings.max_schema_depth as usize {
+                return Err(bound(
+                    "response_format",
+                    format!(
+                        "the schema is at most {} levels deep",
+                        settings.max_schema_depth
+                    ),
+                ));
+            }
+            let grammar = anet_grammar::json::json_schema_to_grammar(schema, "root")
+                .map_err(|error| bound("response_format", error.to_string()))?;
+            Ok(Some(grammar.gbnf_string))
+        }
+        other => Err(bound(
+            "response_format",
+            format!("unknown type {other:?}; text, json_object and json_schema are allowed"),
+        )),
+    }
+}
+
+fn json_depth(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
+        serde_json::Value::Object(fields) => 1 + fields.values().map(json_depth).max().unwrap_or(0),
+        _ => 1,
+    }
+}
+
+fn build_sampler(
+    temperature: f32,
+    top_p: f32,
+    top_k: u32,
+    seed: Option<u32>,
+    grammar: Option<String>,
+) -> SamplerConfig {
+    let mut sampler = SamplerConfig::new();
+    if let Some(grammar) = grammar {
+        sampler = sampler.shift(ShiftStep::Grammar {
+            root: "root".to_string(),
+            grammar,
+        });
+    }
+    if temperature == 0.0 {
+        return sampler.sample(SampleStep::Greedy);
+    }
+    if top_k > 0 {
+        sampler = sampler.shift(ShiftStep::TopK {
+            top_k: top_k as i32,
+        });
+    }
+    sampler = sampler
+        .shift(ShiftStep::TopP { min_keep: 1, top_p })
+        .shift(ShiftStep::Temperature { temperature });
+    if let Some(seed) = seed {
+        sampler = sampler.with_seed(seed);
+    }
+    sampler.sample(SampleStep::Dist)
+}
+
+/// The runtime's JSON grammar, the one `json_object` answers must follow.
+const JSON_GRAMMAR: &str = r#"root   ::= object
+value  ::= object | array | string | number | ("true" | "false" | "null") ws
+
+object ::=
+  "{" ws (
+            string ":" ws value
+    ("," ws string ":" ws value)*
+  )? "}" ws
+
+array  ::=
+  "[" ws (
+            value
+    ("," ws value)*
+  )? "]" ws
+
+string ::=
+  "\"" (
+    [^"\\\x7F\x00-\x1F] |
+    "\\" (["\\bfnrt] | "u" [0-9a-fA-F]{4})
+  )* "\"" ws
+
+number ::= ("-"? ([0-9] | [1-9] [0-9]{0,15})) ("." [0-9]+)? ([eE] [-+]? [0-9] [1-9]{0,15})? ws
+
+ws ::= | " " | "\n" [ \t]{0,20}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(messages: Vec<(&str, &str)>) -> ChatCompletionRequest {
+        ChatCompletionRequest {
+            model: Some("assistant".to_string()),
+            messages: messages
+                .into_iter()
+                .map(|(role, content)| ApiMessage {
+                    role: role.to_string(),
+                    content: serde_json::Value::String(content.to_string()),
+                })
+                .collect(),
+            max_tokens: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            stream: None,
+            stop: None,
+            seed: None,
+            response_format: None,
+            chat_template_kwargs: None,
+            keep_alive: None,
+        }
+    }
+
+    #[test]
+    fn a_plain_request_is_bounded_with_defaults() {
+        let bounded = bound_request(
+            request(vec![("system", "be brief"), ("user", "hi")]),
+            &ServeSettings::default(),
+        )
+        .unwrap();
+        assert_eq!(bounded.model, "assistant");
+        assert_eq!(
+            bounded.conversation.system_prompt.as_deref(),
+            Some("be brief")
+        );
+        assert_eq!(bounded.conversation.user_message, "hi");
+        assert!(bounded.conversation.history.is_empty());
+        assert_eq!(bounded.options.max_tokens.get(), 2048);
+        assert!(!bounded.stream);
+    }
+
+    #[test]
+    fn every_bound_names_its_field() {
+        let settings = ServeSettings::default();
+        let field = |request: ChatCompletionRequest| match bound_request(request, &settings) {
+            Err(ServeError::Bound { field, .. }) => field,
+            Err(other) => panic!("expected a bound, got {other:?}"),
+            Ok(_) => panic!("expected a bound, got a bounded request"),
+        };
+        assert_eq!(field(request(vec![])), "messages");
+        assert_eq!(field(request(vec![("assistant", "x")])), "messages");
+        assert_eq!(
+            field(request(vec![("user", "x"), ("system", "late")])),
+            "messages"
+        );
+        let mut too_many = request(vec![("user", "x")]);
+        too_many.max_tokens = Some(settings.max_response_tokens + 1);
+        assert_eq!(field(too_many), "max_tokens");
+        let mut hot = request(vec![("user", "x")]);
+        hot.temperature = Some(2.5);
+        assert_eq!(field(hot), "temperature");
+        let mut wide = request(vec![("user", "x")]);
+        wide.top_k = Some(1001);
+        assert_eq!(field(wide), "top_k");
+        let mut stops = request(vec![("user", "x")]);
+        stops.stop = Some(StopSpec::Many(vec!["a".into(); 5]));
+        assert_eq!(field(stops), "stop");
+        let mut deep = request(vec![("user", "x")]);
+        let mut schema = serde_json::json!({"type": "string"});
+        for _ in 0..settings.max_schema_depth {
+            schema = serde_json::json!({"type": "object", "properties": {"a": schema}});
+        }
+        deep.response_format = Some(super::super::types::ResponseFormat {
+            kind: "json_schema".to_string(),
+            json_schema: Some(super::super::types::JsonSchemaSpec {
+                name: None,
+                schema: Some(schema),
+            }),
+        });
+        assert_eq!(field(deep), "response_format");
+        let mut unnamed = request(vec![("user", "x")]);
+        unnamed.model = None;
+        assert_eq!(field(unnamed), "model");
+    }
+
+    #[test]
+    fn a_schema_becomes_a_grammar_and_zero_temperature_is_greedy() {
+        let mut request = request(vec![("user", "x")]);
+        request.temperature = Some(0.0);
+        request.response_format = Some(super::super::types::ResponseFormat {
+            kind: "json_schema".to_string(),
+            json_schema: Some(super::super::types::JsonSchemaSpec {
+                name: None,
+                schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {"ok": {"type": "boolean"}},
+                    "required": ["ok"]
+                })),
+            }),
+        });
+        let bounded = bound_request(request, &ServeSettings::default()).unwrap();
+        let text = format!("{:?}", bounded.options.sampler);
+        assert!(text.contains("Grammar"));
+        assert!(text.contains("Greedy"));
+    }
+}

@@ -4,11 +4,13 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "Fixtures the engine's test suites share: an access store with a session per role and purpose"
+description = "Fixtures the engine's test suites share: an access store with a session per role and purpose, and a site with the signed test model for the service"
 
 [dependencies]
 anet-trust = { path = "../anet-trust" }
 chrono = { version = "0.4.39", default-features = false, features = ["clock"] }
+serde_json = "1.0.140"
+tempfile = "3.23.0"
 
 [lints]
 workspace = true

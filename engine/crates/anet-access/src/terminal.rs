@@ -94,7 +94,7 @@ impl Drop for EchoOff {
         if let Some(original) = &self.original {
             // Echo is restored on a best-effort basis; a terminal that
             // cannot be restored is already in an unusable state.
-            let _ = tcsetattr(&std::io::stdin(), OptionalActions::Flush, original);
+            let _ = tcsetattr(std::io::stdin(), OptionalActions::Flush, original);
         }
     }
 }

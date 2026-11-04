@@ -148,6 +148,16 @@ pub enum AccessError {
     NotCreated(PathBuf),
     #[error("Access store at {0} is held open by another process or handle")]
     InUse(PathBuf),
+    #[error("No binding maps the connecting account {0} to a principal")]
+    UnboundPeer(String),
+    #[error("No binding exists for account {0}")]
+    UnknownBinding(String),
+    #[error("A site signing key already exists; it is created once")]
+    SiteSigningKeyExists,
+    #[error("No site signing key has been created; a SecurityAdmin creates it with anet-access")]
+    NoSiteSigningKey,
+    #[error("The site signing key file does not decrypt under this site key")]
+    SiteSigningKeySealed,
     #[error("Could not {action} {path}: {source}")]
     Io {
         action: &'static str,

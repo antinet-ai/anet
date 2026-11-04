@@ -14,8 +14,9 @@ mod windows_acl;
 pub mod windows_security;
 
 pub use access::{
-    AccessConfig, AccessControl, Action, Clock, Password, Permit, PrincipalKind, ProgramPurpose,
-    Resource, Role, Session, SessionId, Settings, SystemClock,
+    AccessConfig, AccessControl, Action, Binding, Clock, Password, PeerAccount, PeerIdentity,
+    Permit, PrincipalKind, ProgramPurpose, Resource, Role, ServeDevice, ServeSettings, Session,
+    SessionId, Settings, SystemClock,
 };
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;
@@ -24,7 +25,7 @@ pub use manifest::{BundleKind, FileEntry, Manifest, ModelRole};
 pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
 };
-pub use store::ModelStore;
+pub use store::{BundleSummary, ModelStore};
 
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";
 

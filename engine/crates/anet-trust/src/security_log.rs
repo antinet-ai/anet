@@ -180,6 +180,8 @@ pub enum EventCategory {
     Decision,
     /// Logins, sessions, principals, roles and rules (specs/0014).
     Access,
+    /// The local service: its listeners, peers and requests (specs/0015).
+    Serve,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +233,12 @@ pub enum SecurityEventKind {
     AccessPermitted,
     AccessRefused,
     PolicyError,
+    ServeStarted,
+    ServeStopped,
+    PeerRefused,
+    BindingChanged,
+    RequestRefused,
+    ModelUnloaded,
 }
 
 impl SecurityEventKind {
@@ -273,6 +281,12 @@ impl SecurityEventKind {
             Self::AccessPermitted => "access_permitted",
             Self::AccessRefused => "access_refused",
             Self::PolicyError => "policy_error",
+            Self::ServeStarted => "serve_started",
+            Self::ServeStopped => "serve_stopped",
+            Self::PeerRefused => "peer_refused",
+            Self::BindingChanged => "binding_changed",
+            Self::RequestRefused => "request_refused",
+            Self::ModelUnloaded => "model_unloaded",
         }
     }
 
@@ -286,7 +300,8 @@ impl SecurityEventKind {
             Self::ModelLoadRefused
             | Self::ModelLoaded
             | Self::RuntimeLoadRefused
-            | Self::RuntimeLoaded => EventCategory::Model,
+            | Self::RuntimeLoaded
+            | Self::ModelUnloaded => EventCategory::Model,
             Self::DecisionRecorded
             | Self::OperatorActionRecorded
             | Self::ExplanationRecorded
@@ -313,7 +328,11 @@ impl SecurityEventKind {
             | Self::SessionEnded
             | Self::AccessPermitted
             | Self::AccessRefused
-            | Self::PolicyError => EventCategory::Access,
+            | Self::PolicyError
+            | Self::BindingChanged => EventCategory::Access,
+            Self::ServeStarted | Self::ServeStopped | Self::PeerRefused | Self::RequestRefused => {
+                EventCategory::Serve
+            }
         }
     }
 
@@ -344,7 +363,11 @@ impl SecurityEventKind {
             | Self::SettingsChanged
             | Self::LoginSucceeded
             | Self::SessionEnded
-            | Self::AccessPermitted => EventOutcome::Success,
+            | Self::AccessPermitted
+            | Self::ServeStarted
+            | Self::ServeStopped
+            | Self::BindingChanged
+            | Self::ModelUnloaded => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
@@ -352,7 +375,9 @@ impl SecurityEventKind {
             | Self::AccessStoreOpenRefused
             | Self::PrincipalLocked
             | Self::LoginRefused
-            | Self::AccessRefused => EventOutcome::Refused,
+            | Self::AccessRefused
+            | Self::PeerRefused
+            | Self::RequestRefused => EventOutcome::Refused,
             Self::BundleVerificationFailed | Self::LogStorageWarning | Self::PolicyError => {
                 EventOutcome::Failed
             }
@@ -400,6 +425,12 @@ impl SecurityEventKind {
             Self::AccessPermitted => "Permitted an administrative action",
             Self::AccessRefused => "Refused an action",
             Self::PolicyError => "A policy failed to evaluate, so the action was refused",
+            Self::ServeStarted => "The local service started listening",
+            Self::ServeStopped => "The local service stopped",
+            Self::PeerRefused => "Refused a connection whose peer could not be identified",
+            Self::BindingChanged => "Changed a binding from a peer account to a principal",
+            Self::RequestRefused => "Refused a request that exceeded a bound",
+            Self::ModelUnloaded => "Unloaded a model from the service",
         }
     }
 }

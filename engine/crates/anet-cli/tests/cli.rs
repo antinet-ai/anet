@@ -1,0 +1,123 @@
+//! `anet` against a running service on the signed test model (specs/0015,
+//! SRV-21): `list`, `status`, `run` with a prompt, and `import` as an
+//! engineer whose password arrives on stdin. Needs `TEST_MODEL`.
+#![cfg(unix)]
+
+use anet_serve::{ServeConfig, Service};
+use anet_test_support::{PERSON_PASSWORD, SIGNED_MODEL_NAME, SignedModelSite};
+use std::num::NonZeroU32;
+use std::process::Stdio;
+use std::time::Duration;
+
+#[tokio::test]
+async fn list_status_run_and_import_work_over_the_socket() {
+    let site = SignedModelSite::prepare(|_| {});
+    let service = Service::open(ServeConfig {
+        listener_path: site.socket_path.clone(),
+        store_root: site.store_root.clone(),
+        access_directory: site.access_directory.clone(),
+        security_log_directory: site.log_directory.clone(),
+        site_key: SignedModelSite::site_key(),
+        vendor_anchors: vec![site.vendor_anchor()],
+        memory_bytes: 16 << 30,
+        threads: NonZeroU32::new(2).unwrap(),
+    })
+    .unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let service_task = tokio::spawn(service.run(async move {
+        let _ = shutdown_rx.await;
+    }));
+    for _ in 0..200 {
+        if site.socket_path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let run_in_background = |arguments: Vec<String>, stdin: Option<String>| {
+        let site_socket = site.socket_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_anet"));
+            command
+                .args(&arguments)
+                .arg("--socket")
+                .arg(&site_socket)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            match stdin {
+                Some(text) => {
+                    use std::io::Write;
+                    child
+                        .stdin
+                        .take()
+                        .unwrap()
+                        .write_all(text.as_bytes())
+                        .unwrap();
+                }
+                None => drop(child.stdin.take()),
+            }
+            let output = child.wait_with_output().unwrap();
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        })
+    };
+
+    let (ok, stdout, stderr) = run_in_background(vec!["list".into()], None).await.unwrap();
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains(SIGNED_MODEL_NAME), "{stdout}");
+
+    let (ok, stdout, stderr) = run_in_background(
+        vec![
+            "run".into(),
+            SIGNED_MODEL_NAME.into(),
+            "Say hello.".into(),
+            "--max-tokens".into(),
+            "4".into(),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(ok, "{stderr}");
+    assert!(!stdout.trim().is_empty(), "no answer: {stderr}");
+
+    let (ok, stdout, stderr) = run_in_background(vec!["status".into()], None)
+        .await
+        .unwrap();
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains(&format!("loaded: {SIGNED_MODEL_NAME}")),
+        "{stdout}"
+    );
+
+    let (ok, stdout, stderr) = run_in_background(
+        vec![
+            "import".into(),
+            site.model_path.to_string_lossy().into_owned(),
+            "--name".into(),
+            "site-model".into(),
+            "--version".into(),
+            "1".into(),
+            "--as".into(),
+            "engineer".into(),
+        ],
+        Some(format!("{PERSON_PASSWORD}\n")),
+    )
+    .await
+    .unwrap();
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("imported site-model v1"), "{stdout}");
+
+    let (ok, stdout, stderr) = run_in_background(vec!["list".into()], None).await.unwrap();
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("site-model"), "{stdout}");
+
+    let _ = shutdown_tx.send(());
+    service_task.await.unwrap().unwrap();
+}

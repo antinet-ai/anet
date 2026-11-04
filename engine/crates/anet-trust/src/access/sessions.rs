@@ -117,6 +117,95 @@ pub struct Settings {
     pub program_idle_minutes: u32,
     pub program_lifetime_hours: u32,
     pub max_person_sessions: u32,
+    /// The local service's bounds and limits (specs/0015). Defaulted so a
+    /// settings file written before that spec still opens.
+    #[serde(default)]
+    pub serve: ServeSettings,
+}
+
+/// The device the service loads language models on (specs/0015, SRV-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServeDevice {
+    Cpu,
+    Gpu,
+}
+
+/// The request bounds, memory limits and scheduling limits of the local
+/// service (specs/0015, SRV-11, SRV-16, SRV-17, SRV-18). A ConfigureAdmin
+/// changes them through `set_settings`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServeSettings {
+    pub max_request_bytes: u64,
+    pub max_messages: u32,
+    pub max_response_tokens: u32,
+    pub max_schema_depth: u32,
+    pub max_schema_bytes: u64,
+    pub max_requests_per_session: u32,
+    pub max_loaded_models: u32,
+    /// Seconds a model stays loaded after its last request; 0 unloads at
+    /// once, a negative value never unloads.
+    pub keep_alive_seconds: i64,
+    pub max_queue: u32,
+    pub context_tokens: u32,
+    pub device: ServeDevice,
+}
+
+impl ServeSettings {
+    pub const MAX_REQUEST_BYTES: u64 = 64 << 20;
+    pub const MAX_RESPONSE_TOKENS: u32 = 32_768;
+    pub const MAX_SCHEMA_DEPTH: u32 = 64;
+    pub const MIN_CONTEXT_TOKENS: u32 = 512;
+    pub const MAX_CONTEXT_TOKENS: u32 = 262_144;
+
+    pub fn validate(&self) -> Result<(), AccessError> {
+        let reason =
+            if self.max_request_bytes == 0 || self.max_request_bytes > Self::MAX_REQUEST_BYTES {
+                "the request size limit must be between 1 byte and 64 MiB"
+            } else if self.max_messages == 0 {
+                "a request must be allowed at least one message"
+            } else if self.max_response_tokens == 0
+                || self.max_response_tokens > Self::MAX_RESPONSE_TOKENS
+            {
+                "the response token limit must be between 1 and 32768"
+            } else if self.max_schema_depth == 0 || self.max_schema_depth > Self::MAX_SCHEMA_DEPTH {
+                "the schema depth limit must be between 1 and 64"
+            } else if self.max_schema_bytes == 0 || self.max_schema_bytes > self.max_request_bytes {
+                "the schema size limit must be between 1 byte and the request size limit"
+            } else if self.max_requests_per_session == 0 {
+                "a session must be allowed at least one request in flight"
+            } else if self.max_loaded_models == 0 {
+                "at least one model must be allowed to load"
+            } else if self.max_queue == 0 {
+                "the queue must hold at least one request"
+            } else if self.context_tokens < Self::MIN_CONTEXT_TOKENS
+                || self.context_tokens > Self::MAX_CONTEXT_TOKENS
+            {
+                "the context size must be between 512 and 262144 tokens"
+            } else {
+                return Ok(());
+            };
+        Err(AccessError::Settings { reason })
+    }
+}
+
+impl Default for ServeSettings {
+    fn default() -> Self {
+        Self {
+            max_request_bytes: 1 << 20,
+            max_messages: 64,
+            max_response_tokens: 2048,
+            max_schema_depth: 16,
+            max_schema_bytes: 64 << 10,
+            max_requests_per_session: 2,
+            max_loaded_models: 1,
+            keep_alive_seconds: 300,
+            max_queue: 16,
+            context_tokens: 4096,
+            device: ServeDevice::Cpu,
+        }
+    }
 }
 
 impl Settings {
@@ -142,7 +231,7 @@ impl Settings {
         } else if self.max_person_sessions > Self::MAX_PERSON_SESSIONS {
             "a person may be allowed at most 10 sessions"
         } else {
-            return Ok(());
+            return self.serve.validate();
         };
         Err(AccessError::Settings { reason })
     }
@@ -172,6 +261,7 @@ impl Default for Settings {
             program_idle_minutes: 0,
             program_lifetime_hours: 24,
             max_person_sessions: 2,
+            serve: ServeSettings::default(),
         }
     }
 }

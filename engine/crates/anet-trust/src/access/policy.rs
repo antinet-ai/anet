@@ -23,6 +23,7 @@ const ROLE_TYPE: &str = "Role";
 const ENGINE_TYPE: &str = "Engine";
 const ENGINE_ID: &str = "site";
 const TASK_TYPE: &str = "Task";
+const MODEL_TYPE: &str = "Model";
 const ACTION_TYPE: &str = "Action";
 const PURPOSE_ATTRIBUTE: &str = "purpose";
 const TIME_CONTEXT: &str = "time";
@@ -154,6 +155,11 @@ impl PolicyEngine {
             }
             ResourceEntity::Task(name) => {
                 let uid = uid(TASK_TYPE, name)?;
+                entities.push(Entity::new_no_attrs(uid.clone(), HashSet::new()));
+                uid
+            }
+            ResourceEntity::Model(name) => {
+                let uid = uid(MODEL_TYPE, name)?;
                 entities.push(Entity::new_no_attrs(uid.clone(), HashSet::new()));
                 uid
             }
@@ -335,16 +341,20 @@ mod tests {
             ManagePrincipals,
             ManageRoles,
             ChangePolicy,
+            ReadModels,
+            UnloadModel,
+            ManageBindings,
         ];
         let task_actions = [Decide, ReadExplanation, ActOnDecision, ChangeThreshold];
+        let model_actions = [Chat];
         let table: Vec<(PrincipalRecord, Vec<Action>)> = vec![
             (
                 person("observer", &[Role::Observer]),
-                vec![ReadExplanation, ReadDecisionRecords],
+                vec![ReadExplanation, ReadDecisionRecords, ReadModels],
             ),
             (
                 person("operator", &[Role::Operator]),
-                vec![ReadExplanation, ActOnDecision],
+                vec![ReadExplanation, ActOnDecision, Chat, ReadModels],
             ),
             (
                 person("supervisor", &[Role::Supervisor]),
@@ -353,6 +363,8 @@ mod tests {
                     ActOnDecision,
                     ReadDecisionRecords,
                     RollBackModel,
+                    Chat,
+                    ReadModels,
                 ],
             ),
             (
@@ -367,6 +379,9 @@ mod tests {
                     PromoteModel,
                     RollBackModel,
                     StartTraining,
+                    Chat,
+                    ReadModels,
+                    UnloadModel,
                 ],
             ),
             (
@@ -380,6 +395,9 @@ mod tests {
                     RollBackModel,
                     ShredRecords,
                     ChangeSettings,
+                    Chat,
+                    ReadModels,
+                    UnloadModel,
                 ],
             ),
             (
@@ -389,11 +407,21 @@ mod tests {
                     ManagePrincipals,
                     ManageRoles,
                     ChangePolicy,
+                    ReadModels,
+                    ManageBindings,
                 ],
             ),
             (
                 program("product", ProgramPurpose::Product),
-                vec![LoadModel, ShredRecords, Decide, ReadExplanation],
+                vec![
+                    LoadModel,
+                    ShredRecords,
+                    Decide,
+                    ReadExplanation,
+                    Chat,
+                    ReadModels,
+                    UnloadModel,
+                ],
             ),
             (
                 program("training", ProgramPurpose::Training),
@@ -402,11 +430,12 @@ mod tests {
                     ImportBundle,
                     PromoteModel,
                     StartTraining,
+                    ReadModels,
                 ],
             ),
             (
                 program("audit", ProgramPurpose::Audit),
-                vec![ReadDecisionRecords, ExportSecurityLog],
+                vec![ReadDecisionRecords, ExportSecurityLog, ReadModels],
             ),
         ];
         for (principal, permitted) in &table {
@@ -433,6 +462,16 @@ mod tests {
                     got,
                     permitted.contains(&action),
                     "{} and {action} on a task",
+                    principal.name
+                );
+            }
+            for action in model_actions {
+                let resource = ResourceEntity::Model("assistant".to_string());
+                let got = allowed(&engine, &policies, principal, action, &resource, None);
+                assert_eq!(
+                    got,
+                    permitted.contains(&action),
+                    "{} and {action} on a model",
                     principal.name
                 );
             }
@@ -544,6 +583,7 @@ mod tests {
             permit(principal in Role::"Operator", action == Action::"ManagePrincipals", resource is Engine);
             permit(principal in Role::"Observer", action == Action::"ExportSecurityLog", resource is Engine);
             permit(principal in Role::"Operator", action == Action::"ShredRecords", resource is Engine);
+            permit(principal in Role::"Operator", action == Action::"ManageBindings", resource is Engine);
         "#;
         let policies = engine.combine(site).unwrap();
         let product = program("product", ProgramPurpose::Product);
@@ -579,6 +619,14 @@ mod tests {
             &policies,
             &operator,
             Action::ShredRecords,
+            &ResourceEntity::Engine,
+            None
+        ));
+        assert!(!allowed(
+            &engine,
+            &policies,
+            &operator,
+            Action::ManageBindings,
             &ResourceEntity::Engine,
             None
         ));

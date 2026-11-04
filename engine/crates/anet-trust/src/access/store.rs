@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const PRINCIPALS_FILE: &str = "principals.json";
 pub(crate) const POLICIES_FILE: &str = "policies.cedar";
 pub(crate) const SETTINGS_FILE: &str = "settings.json";
+pub(crate) const BINDINGS_FILE: &str = "bindings.json";
 const LOCK_FILE: &str = "access.lock";
 const TEMPORARY_SUFFIX: &str = ".tmp";
 const TAGGED_FORMAT_VERSION: u32 = 1;
@@ -66,6 +67,10 @@ impl AccessStore {
 
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    pub(crate) fn exists(&self, name: &'static str) -> Result<bool, AccessError> {
+        path_exists(&self.directory.join(name))
     }
 
     /// The content of a store file, after its tag has verified (ACC-21).

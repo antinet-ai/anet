@@ -50,6 +50,30 @@ when { principal.purpose == "training" };
 permit(principal is Program, action in [Action::"ReadDecisionRecords", Action::"ExportSecurityLog"], resource is Engine)
 when { principal.purpose == "audit" };
 
+// Models served to people and programs (specs/0015, SRV-22).
+@id("operator-chat")
+permit(principal in Role::"Operator", action == Action::"Chat", resource is Model);
+@id("supervisor-chat")
+permit(principal in Role::"Supervisor", action == Action::"Chat", resource is Model);
+@id("engineer-chat")
+permit(principal in Role::"Engineer", action == Action::"Chat", resource is Model);
+@id("configure-admin-chat")
+permit(principal in Role::"ConfigureAdmin", action == Action::"Chat", resource is Model);
+@id("product-program-chat")
+permit(principal is Program, action == Action::"Chat", resource is Model)
+when { principal.purpose == "product" };
+@id("read-models-everyone")
+permit(principal, action == Action::"ReadModels", resource is Engine);
+@id("engineer-unload-model")
+permit(principal in Role::"Engineer", action == Action::"UnloadModel", resource is Engine);
+@id("configure-admin-unload-model")
+permit(principal in Role::"ConfigureAdmin", action == Action::"UnloadModel", resource is Engine);
+@id("product-program-unload-model")
+permit(principal is Program, action == Action::"UnloadModel", resource is Engine)
+when { principal.purpose == "product" };
+@id("security-admin-bindings")
+permit(principal in Role::"SecurityAdmin", action == Action::"ManageBindings", resource is Engine);
+
 // Every principal on itself.
 @id("person-own-session")
 permit(principal is Person, action == Action::"EndSession", resource is Person)
@@ -65,7 +89,7 @@ when { principal == resource };
 @id("forbid-program-acting-on-decisions")
 forbid(principal is Program, action == Action::"ActOnDecision", resource);
 @id("forbid-security-actions-outside-security-admin")
-forbid(principal, action in [Action::"ManagePrincipals", Action::"ManageRoles", Action::"ChangePolicy"], resource)
+forbid(principal, action in [Action::"ManagePrincipals", Action::"ManageRoles", Action::"ChangePolicy", Action::"ManageBindings"], resource)
 unless { principal in Role::"SecurityAdmin" };
 @id("forbid-security-log-export-outside-security-admin-and-audit")
 forbid(principal, action == Action::"ExportSecurityLog", resource)

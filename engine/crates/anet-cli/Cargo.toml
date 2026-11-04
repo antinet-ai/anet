@@ -1,0 +1,40 @@
+[package]
+name = "anet-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The anet command line: serve, run, list, status and import over the local service"
+
+[[bin]]
+name = "anet"
+path = "src/main.rs"
+
+[dependencies]
+anet-access = { path = "../anet-access" }
+anet-serve = { path = "../anet-serve" }
+anet-trust = { path = "../anet-trust" }
+http = "1.3.1"
+http-body-util = "0.1.3"
+hyper = { version = "1.7.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = "1.0.140"
+bytes = "1.10.1"
+tracing = "0.1.41"
+thiserror = "2.0.3"
+tokio = { version = "1.43.0", features = ["rt-multi-thread", "net", "macros", "signal", "io-util"] }
+tracing-subscriber = "0.3.19"
+zeroize = "1.8.1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", default-features = false, features = ["termios", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[dev-dependencies]
+anet-test-support = { path = "../anet-test-support" }
+
+[lints]
+workspace = true

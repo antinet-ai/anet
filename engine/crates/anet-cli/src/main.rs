@@ -1,0 +1,464 @@
+//! `anet`: the command line of the local service (specs/0015, SRV-21).
+//! `serve` runs the service in this process; every other command is a
+//! client of the socket or pipe, so the service's rules apply to the
+//! person at the keyboard exactly as to a program.
+
+mod client;
+
+use anet_access::terminal;
+use anet_serve::{ServeConfig, Service};
+use anet_trust::{BundleKind, SignerPublicKeys, TrustAnchor};
+use client::{Client, ClientError};
+use std::io::{BufRead, Write};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "usage:
+  anet serve --store <dir> --access <dir> --log-dir <dir> --site-key-file <file>
+             --vendor-keys <public key file>... [--socket <path>] [--memory-mib <n>] [--threads <n>]
+  anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--socket <path>]
+  anet list [--as <person>] [--socket <path>]
+  anet status [--as <person>] [--socket <path>]
+  anet import <gguf file> --name <name> --version <n> [--as <person>] [--socket <path>]
+
+The socket defaults to $ANET_SOCKET, then /var/run/anet/anet.sock (Unix) or
+\\\\.\\pipe\\anet (Windows). Without --as, a command runs as the program the
+service has bound this account to; with --as, the person's password is read
+from the terminal and the session lasts for the command.";
+
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    #[error("{0}\n\n{USAGE}")]
+    Usage(String),
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    #[error(transparent)]
+    Serve(#[from] anet_serve::ServeError),
+    #[error(transparent)]
+    Terminal(#[from] terminal::TerminalError),
+    #[error(transparent)]
+    SiteKey(#[from] anet_access::site_key::SiteKeyError),
+    #[error(transparent)]
+    Key(#[from] anet_trust::errors::KeyError),
+    #[error("Could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("The service answered {status}: {message}")]
+    Refused { status: u16, message: String },
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("anet: could not start the runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(&arguments)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("anet: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(arguments: &[String]) -> Result<(), CliError> {
+    match arguments.split_first() {
+        Some((command, rest)) if command == "serve" => serve(rest).await,
+        Some((command, rest)) if command == "run" => chat(rest).await,
+        Some((command, rest)) if command == "list" => list(rest).await,
+        Some((command, rest)) if command == "status" => status(rest).await,
+        Some((command, rest)) if command == "import" => import(rest).await,
+        Some((command, _)) => Err(CliError::Usage(format!("unknown command {command}"))),
+        None => Err(CliError::Usage("a command is required".to_string())),
+    }
+}
+
+/// The options every command shares, with the positional arguments left
+/// over in order.
+#[derive(Default)]
+struct Options {
+    positional: Vec<String>,
+    socket: Option<PathBuf>,
+    person: Option<String>,
+    system: Option<String>,
+    max_tokens: Option<u32>,
+    name: Option<String>,
+    version: Option<u64>,
+    store: Option<PathBuf>,
+    access: Option<PathBuf>,
+    log_dir: Option<PathBuf>,
+    site_key_file: Option<PathBuf>,
+    vendor_keys: Vec<PathBuf>,
+    memory_mib: Option<u64>,
+    threads: Option<u32>,
+}
+
+impl Options {
+    fn parse(arguments: &[String]) -> Result<Self, CliError> {
+        let mut options = Self::default();
+        let mut iter = arguments.iter();
+        while let Some(argument) = iter.next() {
+            let mut value = |name: &str| -> Result<String, CliError> {
+                iter.next()
+                    .cloned()
+                    .ok_or_else(|| CliError::Usage(format!("{name} needs a value")))
+            };
+            match argument.as_str() {
+                "--socket" => options.socket = Some(PathBuf::from(value("--socket")?)),
+                "--as" => options.person = Some(value("--as")?),
+                "--system" => options.system = Some(value("--system")?),
+                "--max-tokens" => {
+                    options.max_tokens =
+                        Some(parse_number("--max-tokens", &value("--max-tokens")?)?)
+                }
+                "--name" => options.name = Some(value("--name")?),
+                "--version" => {
+                    options.version = Some(parse_number("--version", &value("--version")?)?)
+                }
+                "--store" => options.store = Some(PathBuf::from(value("--store")?)),
+                "--access" => options.access = Some(PathBuf::from(value("--access")?)),
+                "--log-dir" => options.log_dir = Some(PathBuf::from(value("--log-dir")?)),
+                "--site-key-file" => {
+                    options.site_key_file = Some(PathBuf::from(value("--site-key-file")?))
+                }
+                "--vendor-keys" => options
+                    .vendor_keys
+                    .push(PathBuf::from(value("--vendor-keys")?)),
+                "--memory-mib" => {
+                    options.memory_mib =
+                        Some(parse_number("--memory-mib", &value("--memory-mib")?)?)
+                }
+                "--threads" => {
+                    options.threads = Some(parse_number("--threads", &value("--threads")?)?)
+                }
+                other if other.starts_with("--") => {
+                    return Err(CliError::Usage(format!("unknown option {other}")));
+                }
+                positional => options.positional.push(positional.to_string()),
+            }
+        }
+        Ok(options)
+    }
+
+    fn socket(&self) -> PathBuf {
+        if let Some(socket) = &self.socket {
+            return socket.clone();
+        }
+        if let Some(socket) = std::env::var_os("ANET_SOCKET") {
+            return PathBuf::from(socket);
+        }
+        PathBuf::from(client::DEFAULT_SOCKET)
+    }
+
+    fn required<'a, T>(&self, value: &'a Option<T>, name: &str) -> Result<&'a T, CliError> {
+        value
+            .as_ref()
+            .ok_or_else(|| CliError::Usage(format!("{name} is required")))
+    }
+}
+
+fn parse_number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, CliError> {
+    text.parse()
+        .map_err(|_| CliError::Usage(format!("{name} must be a number, not {text:?}")))
+}
+
+fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> CliError {
+    let path = path.to_path_buf();
+    move |source| CliError::Io {
+        action,
+        path,
+        source,
+    }
+}
+
+/// A connected client, logged in as a person when `--as` was given.
+async fn connect(options: &Options) -> Result<Client, CliError> {
+    let mut client = Client::connect(&options.socket()).await?;
+    if let Some(person) = &options.person {
+        let password = terminal::read_password(&format!("Password of {person}"))?;
+        client.login(person, &password).await?;
+    }
+    Ok(client)
+}
+
+fn refused(status: u16, body: &serde_json::Value) -> CliError {
+    CliError::Refused {
+        status,
+        message: body["error"]["message"]
+            .as_str()
+            .unwrap_or("no message")
+            .to_string(),
+    }
+}
+
+async fn serve(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::stderr)
+        .init();
+    let site_key = anet_access::site_key::read_site_key(
+        options.required(&options.site_key_file, "--site-key-file")?,
+    )?;
+    if options.vendor_keys.is_empty() {
+        return Err(CliError::Usage(
+            "at least one --vendor-keys file is required".to_string(),
+        ));
+    }
+    let mut vendor_anchors = Vec::with_capacity(options.vendor_keys.len());
+    for path in &options.vendor_keys {
+        let keys =
+            SignerPublicKeys::from_json(&std::fs::read(path).map_err(io_error("read", path))?)?;
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "vendor".to_string());
+        vendor_anchors.push(TrustAnchor::new(
+            name,
+            keys,
+            [BundleKind::Base, BundleKind::Adapter],
+        )?);
+    }
+    let threads = match options.threads {
+        Some(threads) => NonZeroU32::new(threads)
+            .ok_or_else(|| CliError::Usage("--threads must be at least 1".to_string()))?,
+        None => default_threads()?,
+    };
+    let config = ServeConfig {
+        listener_path: options.socket(),
+        store_root: options.required(&options.store, "--store")?.clone(),
+        access_directory: options.required(&options.access, "--access")?.clone(),
+        security_log_directory: options.required(&options.log_dir, "--log-dir")?.clone(),
+        site_key,
+        vendor_anchors,
+        memory_bytes: options.memory_mib.unwrap_or(2048) << 20,
+        threads,
+    };
+    let service = Service::open(config)?;
+    eprintln!("anet: serving on {}", options.socket().display());
+    service
+        .run(async {
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                tracing::error!(%error, "could not listen for Ctrl-C");
+            }
+        })
+        .await?;
+    eprintln!("anet: stopped");
+    Ok(())
+}
+
+/// One thread fewer than the cores, never fewer than one, as the engine's
+/// own tests choose (specs/0004).
+fn default_threads() -> Result<NonZeroU32, CliError> {
+    let cores = std::thread::available_parallelism().map_err(|source| CliError::Io {
+        action: "read the core count of",
+        path: PathBuf::from("this machine"),
+        source,
+    })?;
+    let threads = u32::try_from(cores.get().saturating_sub(1).max(1)).unwrap_or(1);
+    Ok(NonZeroU32::new(threads).unwrap_or(NonZeroU32::MIN))
+}
+
+async fn list(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let mut client = connect(&options).await?;
+    let (status, body) = client.json("GET", "/v1/models", None).await?;
+    if status != 200 {
+        return Err(refused(status, &body));
+    }
+    let empty = Vec::new();
+    let models = body["data"].as_array().unwrap_or(&empty);
+    if models.is_empty() {
+        println!("no models; import one with `anet import <file> --name <name> --version 1`");
+    }
+    for model in models {
+        println!(
+            "{:<32} v{:<4} {:<10} {:>8} MB  {}",
+            model["id"].as_str().unwrap_or("?"),
+            model["version"],
+            model["owned_by"].as_str().unwrap_or("?"),
+            model["bytes"].as_u64().unwrap_or(0) / 1_000_000,
+            if model["loaded"] == true {
+                "loaded"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(())
+}
+
+async fn status(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let mut client = connect(&options).await?;
+    let (status, body) = client.json("GET", "/v1/status", None).await?;
+    if status != 200 {
+        return Err(refused(status, &body));
+    }
+    println!("uptime: {} s", body["uptime_seconds"]);
+    println!(
+        "budget: {} MB reserved of {} MB, {} threads",
+        body["reserved_bytes"].as_u64().unwrap_or(0) >> 20,
+        body["budget_bytes"].as_u64().unwrap_or(0) >> 20,
+        body["threads"]
+    );
+    println!("waiting requests: {}", body["waiting"]);
+    let empty = Vec::new();
+    for model in body["loaded"].as_array().unwrap_or(&empty) {
+        println!(
+            "loaded: {} ({} in flight, idle {} s)",
+            model["name"].as_str().unwrap_or("?"),
+            model["in_flight"],
+            model["idle_seconds"]
+        );
+    }
+    Ok(())
+}
+
+async fn import(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let file = options
+        .positional
+        .first()
+        .ok_or_else(|| CliError::Usage("the model file is required".to_string()))?;
+    let path = std::fs::canonicalize(file).map_err(io_error("resolve", Path::new(file)))?;
+    let name = options.required(&options.name, "--name")?;
+    let version = *options.required(&options.version, "--version")?;
+    let mut client = connect(&options).await?;
+    eprintln!(
+        "anet: signing and importing {} as {name} v{version}",
+        path.display()
+    );
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/models/import",
+            Some(serde_json::json!({
+                "path": path.to_string_lossy(),
+                "name": name,
+                "version": version,
+            })),
+        )
+        .await?;
+    if status != 200 {
+        return Err(refused(status, &body));
+    }
+    println!(
+        "imported {name} v{version} as {}",
+        body["digest"].as_str().unwrap_or("?")
+    );
+    Ok(())
+}
+
+async fn chat(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let model = options
+        .positional
+        .first()
+        .cloned()
+        .ok_or_else(|| CliError::Usage("the model name is required".to_string()))?;
+    let one_shot = options.positional.get(1).cloned();
+    let mut client = connect(&options).await?;
+    let mut messages: Vec<serde_json::Value> = Vec::new();
+    if let Some(system) = &options.system {
+        messages.push(serde_json::json!({ "role": "system", "content": system }));
+    }
+    match one_shot {
+        Some(prompt) => {
+            ask(
+                &mut client,
+                &model,
+                &mut messages,
+                &prompt,
+                options.max_tokens,
+            )
+            .await?;
+        }
+        None => {
+            eprintln!("anet: chatting with {model}; an empty line or Ctrl-D ends the chat");
+            let stdin = std::io::stdin();
+            loop {
+                eprint!("> ");
+                std::io::stderr().flush().map_err(|source| CliError::Io {
+                    action: "flush",
+                    path: PathBuf::from("stderr"),
+                    source,
+                })?;
+                let mut line = String::new();
+                let read = stdin
+                    .lock()
+                    .read_line(&mut line)
+                    .map_err(|source| CliError::Io {
+                        action: "read from",
+                        path: PathBuf::from("stdin"),
+                        source,
+                    })?;
+                let prompt = line.trim_end_matches(['\r', '\n']);
+                if read == 0 || prompt.is_empty() {
+                    break;
+                }
+                ask(
+                    &mut client,
+                    &model,
+                    &mut messages,
+                    prompt,
+                    options.max_tokens,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One turn: the user's message goes into the history, the answer streams
+/// to the terminal and joins the history afterwards.
+async fn ask(
+    client: &mut Client,
+    model: &str,
+    messages: &mut Vec<serde_json::Value>,
+    prompt: &str,
+    max_tokens: Option<u32>,
+) -> Result<(), CliError> {
+    messages.push(serde_json::json!({ "role": "user", "content": prompt }));
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "stream": true,
+    });
+    if let Some(max_tokens) = max_tokens {
+        body["max_tokens"] = serde_json::json!(max_tokens);
+    }
+    let mut stdout = std::io::stdout();
+    let answer = client
+        .stream_chat(body, |text| {
+            let _ = stdout
+                .write_all(text.as_bytes())
+                .and_then(|()| stdout.flush());
+        })
+        .await;
+    println!();
+    match answer {
+        Ok(answer) => {
+            messages.push(serde_json::json!({ "role": "assistant", "content": answer }));
+            Ok(())
+        }
+        Err(ClientError::Refused { status, body }) => {
+            messages.pop();
+            Err(refused(status, &body))
+        }
+        Err(error) => Err(error.into()),
+    }
+}

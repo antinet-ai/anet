@@ -90,6 +90,18 @@ impl StoreState {
     }
 }
 
+/// One stored bundle as `ModelStore::list` describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleSummary {
+    pub digest: Sha256Digest,
+    pub role: ModelRole,
+    pub kind: BundleKind,
+    pub version: u64,
+    pub signer: String,
+    pub entry: String,
+    pub bytes: u64,
+}
+
 struct CheckedEnvelope<'store> {
     signer: &'store TrustAnchor,
     manifest: Manifest,
@@ -162,6 +174,59 @@ impl ModelStore {
                 Err(record_failure(&self.security_log, event, error))
             }
         }
+    }
+
+    /// Every bundle in the store whose envelope verifies under the anchors,
+    /// for a caller permitted `ReadModels` (specs/0015, SRV-14). Signatures
+    /// are checked here; the files are re-hashed by `verified_bundle` at
+    /// load. A bundle whose envelope no longer verifies fails the whole
+    /// listing, since a store with an unverifiable bundle is a store that
+    /// needs an operator's attention, not a shorter list.
+    pub fn list(&self, session: &Session) -> Result<Vec<BundleSummary>, StoreError> {
+        self.access
+            .authorize(session, Action::ReadModels, Resource::Engine)?;
+        let bundles_directory = self.root.join(BUNDLES_DIRECTORY);
+        let entries = match fs::read_dir(&bundles_directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => {
+                return Err(StoreError::Io {
+                    action: "list",
+                    path: bundles_directory,
+                    source,
+                });
+            }
+        };
+        let mut summaries = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io_error("list", &bundles_directory))?;
+            let file_type = entry
+                .file_type()
+                .map_err(io_error("inspect", &entry.path()))?;
+            if !file_type.is_dir() {
+                continue;
+            }
+            let envelope_bytes = read_envelope(&entry.path().join(ENVELOPE_FILE_NAME))?;
+            let checked = self.check_envelope(&envelope_bytes)?;
+            let bytes = checked.manifest.files.iter().map(|file| file.size).sum();
+            summaries.push(BundleSummary {
+                digest: checked.digest,
+                role: checked.manifest.role.clone(),
+                kind: checked.manifest.kind,
+                version: checked.manifest.version,
+                signer: checked.signer.name().to_string(),
+                entry: checked.manifest.entry.clone(),
+                bytes,
+            });
+        }
+        summaries.sort_by(|a, b| {
+            (a.role.as_str(), a.version, a.digest.to_string()).cmp(&(
+                b.role.as_str(),
+                b.version,
+                b.digest.to_string(),
+            ))
+        });
+        Ok(summaries)
     }
 
     /// Opens a stored bundle, checking its signatures and re-hashing every
@@ -794,7 +859,7 @@ fn make_read_only(path: &Path) -> Result<(), StoreError> {
 /// Resolves a directory that must belong to the engine's account alone,
 /// and checks it and every directory above it (specs/0002). The model
 /// store root, the security log and the access store all go through it.
-pub(crate) fn open_private_directory(directory: &Path) -> Result<PathBuf, StoreError> {
+pub fn open_private_directory(directory: &Path) -> Result<PathBuf, StoreError> {
     let directory = match fs::canonicalize(directory) {
         Ok(canonical) => canonical,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
