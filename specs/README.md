@@ -22,12 +22,13 @@ A fix that makes the code meet a requirement an approved spec already states nee
 Use the sections of `0001-cpu-floor/spec.md`:
 
 - A header table with the status, what the spec implements, which code it affects, and who approved it and when.
+- **Problem and outcome**: the pain a factory or vendor has today, in their words, and the measurable outcome that shows it is solved. A spec that cannot name the problem is not written.
 - **Intent**: the outcome wanted, in one or two sentences.
 - **Context**: the facts the requirements rest on. Each one says whether it was measured, read from source or cited.
 - **Scope**: what is in and what is out.
 - **Requirements**: one testable statement each, with an ID made of a short prefix and a number (`CPU-1`), written in an EARS form.
 - **Verification**: for each requirement, how it is shown to hold (a named test, a build check, a formal model) and the evidence so far.
-- **Design**: how the requirements are met, with the alternatives considered and why each was not chosen.
+- **Design**: how the requirements are met, with the alternatives considered and why each was not chosen, the trade-offs made on purpose, and which choices are reversible later.
 - **Risks and open questions**: what is unverified and what the reviewer must decide.
 - **Status log**: a dated entry for each change of status and each decision.
 
