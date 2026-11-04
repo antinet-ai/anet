@@ -16,13 +16,14 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage:
   anet serve --store <dir> --access <dir> --log-dir <dir> --site-key-file <file>
-             --vendor-keys <public key file>... [--socket <path>] [--memory-mib <n>] [--threads <n>]
-  anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--socket <path>]
+             [--vendor-keys <public key file>]... [--socket <path>] [--memory-mib <n>] [--threads <n>]
+  anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
   anet import <gguf file> --name <name> --version <n> [--as <person>] [--socket <path>]
 
-The socket defaults to $ANET_SOCKET, then /var/run/anet/anet.sock (Unix) or
+`--think` lets a model that supports it think before answering; by default the
+chat template is asked not to. The socket defaults to $ANET_SOCKET, then /var/run/anet/anet.sock (Unix) or
 \\\\.\\pipe\\anet (Windows). Without --as, a command runs as the program the
 service has bound this account to; with --as, the person's password is read
 from the terminal and the session lasts for the command.";
@@ -94,6 +95,7 @@ struct Options {
     person: Option<String>,
     system: Option<String>,
     max_tokens: Option<u32>,
+    think: bool,
     name: Option<String>,
     version: Option<u64>,
     store: Option<PathBuf>,
@@ -123,6 +125,7 @@ impl Options {
                     options.max_tokens =
                         Some(parse_number("--max-tokens", &value("--max-tokens")?)?)
                 }
+                "--think" => options.think = true,
                 "--name" => options.name = Some(value("--name")?),
                 "--version" => {
                     options.version = Some(parse_number("--version", &value("--version")?)?)
@@ -212,11 +215,6 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
     let site_key = anet_access::site_key::read_site_key(
         options.required(&options.site_key_file, "--site-key-file")?,
     )?;
-    if options.vendor_keys.is_empty() {
-        return Err(CliError::Usage(
-            "at least one --vendor-keys file is required".to_string(),
-        ));
-    }
     let mut vendor_anchors = Vec::with_capacity(options.vendor_keys.len());
     for path in &options.vendor_keys {
         let keys =
@@ -246,6 +244,9 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         memory_bytes: options.memory_mib.unwrap_or(2048) << 20,
         threads,
     };
+    // Without a vendor key the site signing key is the only anchor, which
+    // `Service::open` adds from the access store; a site with neither has
+    // nothing it could ever load, and the trust anchors say so.
     let service = Service::open(config)?;
     eprintln!("anet: serving on {}", options.socket().display());
     service
@@ -377,14 +378,7 @@ async fn chat(arguments: &[String]) -> Result<(), CliError> {
     }
     match one_shot {
         Some(prompt) => {
-            ask(
-                &mut client,
-                &model,
-                &mut messages,
-                &prompt,
-                options.max_tokens,
-            )
-            .await?;
+            ask(&mut client, &model, &mut messages, &prompt, &options).await?;
         }
         None => {
             eprintln!("anet: chatting with {model}; an empty line or Ctrl-D ends the chat");
@@ -409,14 +403,7 @@ async fn chat(arguments: &[String]) -> Result<(), CliError> {
                 if read == 0 || prompt.is_empty() {
                     break;
                 }
-                ask(
-                    &mut client,
-                    &model,
-                    &mut messages,
-                    prompt,
-                    options.max_tokens,
-                )
-                .await?;
+                ask(&mut client, &model, &mut messages, prompt, &options).await?;
             }
         }
     }
@@ -430,15 +417,16 @@ async fn ask(
     model: &str,
     messages: &mut Vec<serde_json::Value>,
     prompt: &str,
-    max_tokens: Option<u32>,
+    options: &Options,
 ) -> Result<(), CliError> {
     messages.push(serde_json::json!({ "role": "user", "content": prompt }));
     let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
         "stream": true,
+        "chat_template_kwargs": { "enable_thinking": options.think },
     });
-    if let Some(max_tokens) = max_tokens {
+    if let Some(max_tokens) = options.max_tokens {
         body["max_tokens"] = serde_json::json!(max_tokens);
     }
     let mut stdout = std::io::stdout();

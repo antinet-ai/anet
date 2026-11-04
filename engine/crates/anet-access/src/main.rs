@@ -10,8 +10,8 @@ use anet_access::terminal;
 use anet_trust::access::PrincipalSummary;
 use anet_trust::errors::{AccessError, SecurityLogError};
 use anet_trust::{
-    AccessConfig, AccessControl, ProgramPurpose, Role, SecurityLog, SecurityLogConfig, Session,
-    SignerPublicKeys,
+    AccessConfig, AccessControl, Binding, PeerAccount, ProgramPurpose, Role, SecurityLog,
+    SecurityLogConfig, Session, SignerPublicKeys,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,10 @@ const USAGE: &str = "usage:
   anet-access password set <access dir> <common options> --name <name>
   anet-access keys set <access dir> <common options> --name <name> --keys <public key file>
   anet-access policy show|set <access dir> <common options> [--file <cedar file>]
+  anet-access site-key create <access dir> <common options>
+  anet-access binding list <access dir> <common options>
+  anet-access binding set <access dir> <common options> --name <program> (--uid <n> | --sid <S-1-...>) [--executable <file>]
+  anet-access binding remove <access dir> <common options> (--uid <n> | --sid <S-1-...>)
 
 common options: --log-dir <security log dir> --site-key-file <file> --as <SecurityAdmin name>
 
@@ -34,7 +38,9 @@ The site key file holds the site's 32-byte data key as 64 hex characters
 and must be readable by the engine's account only. Passwords are read from
 the terminal and never from the command line. The roles are Observer,
 Operator, Engineer, Supervisor, ConfigureAdmin and SecurityAdmin; the
-program purposes are product, training and audit.";
+program purposes are product, training and audit. A binding makes every
+connection to the local service from that operating-system account the
+named program (specs/0015); `--executable` pins the program's file by hash.";
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
@@ -92,6 +98,10 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
                 ("keys", "set") => store.set_keys(&options),
                 ("policy", "show") => store.show_policies(),
                 ("policy", "set") => store.set_policies(&options),
+                ("site-key", "create") => store.create_site_key(),
+                ("binding", "list") => store.list_bindings(),
+                ("binding", "set") => store.set_binding(&options),
+                ("binding", "remove") => store.remove_binding(&options),
                 _ => Err(CliError::Usage(format!(
                     "unknown command {group} {command}"
                 ))),
@@ -232,6 +242,62 @@ impl OpenStore {
         Ok(())
     }
 
+    fn create_site_key(&self) -> Result<(), CliError> {
+        let keys = self.control.create_site_signing_key(&self.admin)?;
+        eprintln!(
+            "anet-access: created the site signing key (Ed25519 {}, ML-DSA-65 {}); models the site imports are signed with it",
+            keys.ed25519_key_id(),
+            keys.ml_dsa_65_key_id()
+        );
+        Ok(())
+    }
+
+    fn list_bindings(&self) -> Result<(), CliError> {
+        for binding in self.control.bindings(&self.admin)? {
+            println!(
+                "{}  {}  {}",
+                binding.account,
+                binding.principal,
+                match binding.executable_sha256 {
+                    Some(digest) => format!("executable {digest}"),
+                    None => "any executable".to_string(),
+                }
+            );
+        }
+        Ok(())
+    }
+
+    fn set_binding(&self, options: &Options) -> Result<(), CliError> {
+        let name = options.required(&options.name, "--name")?;
+        let account = options.account()?;
+        let executable_sha256 = match &options.executable {
+            Some(path) => {
+                let mut file = fs::File::open(path).map_err(io_error("open", path))?;
+                let (digest, _) = anet_trust::Sha256Digest::of_reader(&mut file, u64::MAX)
+                    .map_err(io_error("hash", path))?;
+                Some(digest)
+            }
+            None => None,
+        };
+        self.control.set_binding(
+            &self.admin,
+            Binding {
+                principal: name.to_string(),
+                account: account.clone(),
+                executable_sha256,
+            },
+        )?;
+        eprintln!("anet-access: connections from {account} are now program {name:?}");
+        Ok(())
+    }
+
+    fn remove_binding(&self, options: &Options) -> Result<(), CliError> {
+        let account = options.account()?;
+        self.control.remove_binding(&self.admin, &account)?;
+        eprintln!("anet-access: removed the binding of {account}");
+        Ok(())
+    }
+
     fn show_policies(&self) -> Result<(), CliError> {
         print!("{}", self.control.site_policies(&self.admin)?);
         Ok(())
@@ -279,6 +345,9 @@ struct Options {
     purpose: Option<ProgramPurpose>,
     keys: Option<PathBuf>,
     file: Option<PathBuf>,
+    uid: Option<u32>,
+    sid: Option<String>,
+    executable: Option<PathBuf>,
 }
 
 impl Options {
@@ -305,6 +374,17 @@ impl Options {
                 )?,
                 "--keys" => set_once(&mut parsed.keys, PathBuf::from(value), duplicate)?,
                 "--file" => set_once(&mut parsed.file, PathBuf::from(value), duplicate)?,
+                "--uid" => set_once(
+                    &mut parsed.uid,
+                    value.parse().map_err(|_| {
+                        CliError::Usage(format!("--uid must be a number, not {value:?}"))
+                    })?,
+                    duplicate,
+                )?,
+                "--sid" => set_once(&mut parsed.sid, value.clone(), duplicate)?,
+                "--executable" => {
+                    set_once(&mut parsed.executable, PathBuf::from(value), duplicate)?
+                }
                 unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
             }
         }
@@ -325,6 +405,18 @@ impl Options {
         value
             .as_deref()
             .ok_or_else(|| CliError::Usage(format!("{flag} is required")))
+    }
+
+    /// The operating-system account a binding names: exactly one of
+    /// `--uid` and `--sid`.
+    fn account(&self) -> Result<PeerAccount, CliError> {
+        match (self.uid, &self.sid) {
+            (Some(uid), None) => Ok(PeerAccount::Unix { uid }),
+            (None, Some(sid)) => Ok(PeerAccount::Windows { sid: sid.clone() }),
+            _ => Err(CliError::Usage(
+                "exactly one of --uid and --sid is required".to_string(),
+            )),
+        }
     }
 }
 
