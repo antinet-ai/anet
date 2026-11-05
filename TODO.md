@@ -137,7 +137,16 @@ Open work and decisions found while checking the cloned components against the A
 - [ ] **Android.** The Android targets are only linted. Nothing has run on a device or emulator.
 - [ ] **Load integrity in the code itself.** The TLA+ model checks the copy, seal, hash and load design, and the Linux tests check the code, but no proof covers the Rust code. Kani proofs were deferred.
 
+## Threat model findings (specs/0019, not yet fixed)
+
+- [ ] **The import route reads a path the caller chooses.** `POST /v1/models/import` reads any file the engine's account can read and signs it with the site key; limit it to a directory the site names, or take the file over the connection.
+- [ ] **Anchors restrict kinds, not roles.** The site key's limit to explanation models rests on the service; add the roles a key may sign to `TrustAnchor` and check them on verification.
+- [ ] **Vendor public key files are not checked.** `anet serve --vendor-keys` reads them without the owner and mode check the site key file gets; a writable file lets another account add a trusted signer.
+- [ ] **Fuzz the other external readers.** Only envelopes and manifests are fuzzed; add targets for GGUF headers, IR files, `runtime.json`, the access store files, the log parser and the service's request types (AGENTS.md section 1).
+
 ## Decisions needed
+
+- [ ] **Security contact and reporting entity.** `SECURITY.md` routes reports through the vendor contract until a dedicated security contact exists; decide the address, the private tracker for report records, and, with legal counsel, which entity submits Cyber Resilience Act reports for Antinet and how Antinet and vendors tell each other within 24 hours.
 
 - [ ] **`AGENTS.md` and `CLAUDE.md` are ignored by git.** The project's rules live only on this machine. Decide whether they belong in the repository (specs/0016 finding 4); `TODO.md` is tracked since that spec.
 - [ ] **Role of vLLM Semantic Router.** It is a large Go service built to route requests between LLM servers. Sending unsure cases to a person can come straight from MAPIE's confidence output, so decide whether the router is needed at all.

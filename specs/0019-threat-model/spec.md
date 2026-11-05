@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | AGENTS.md section 1 ("Keep a threat model that lists who could attack Antinet and how, and update it every release"; "Keep a written process for security bugs that covers how reports come in, how fast they are fixed and how customers are told"); section 2 (report an actively exploited vulnerability to the EU within 24 hours); IEC 62443-4-1 practices SR-2 (threat model) and DM-1 to DM-5 (security defect management), as AGENTS.md cites them |
 | Affects | New `security/threat-model.md`; new `SECURITY.md`; `specs/README.md` (lifecycle step 5); `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-05, who asked for the threat model to be done and finished; the text and the fix times were chosen by delegation and not read by the approver, who can veto them |
@@ -46,11 +46,11 @@ Out of scope: fixing the three findings, which the user asked to stay in TODO.md
 
 | ID | How it is shown | Evidence |
 |---|---|---|
-| TM-1 | Review of `security/threat-model.md` against the requirements of specs/0001 to specs/0020: every ID it cites exists, and every Risks item and security-relevant TODO.md entry appears as a control or a gap. | Not yet run. |
-| TM-2 | The same review: every control row names its platforms. | Not yet run. |
-| TM-3 | Review of `SECURITY.md` against AGENTS.md section 1 and the cited Article 14 deadlines. | Not yet run. |
-| TM-4 | `specs/README.md` step 5 states the rule. | Not yet run. |
-| TM-5 | TODO.md holds the three findings of Context. | Not yet run. |
+| TM-1 | Review of `security/threat-model.md` against the requirements of specs/0001 to specs/0020: every ID it cites exists, and every Risks item and security-relevant TODO.md entry appears as a control or a gap. | 2026-11-05: a script found all 67 requirement IDs the file cites defined in specs/0001 to specs/0020, and 15 of them were read against what the file says they do. The author reviewed the Risks sections and the security-relevant TODO.md entries against the Gaps table; a review by someone other than the author is owed before the first release (Risks). |
+| TM-2 | The same review: every control row names its platforms. | 2026-11-05: every control row has a "Shown on" column, and the opening section states that nothing has run on Windows and that specs 0014 to 0020 ran on macOS only. |
+| TM-3 | Review of `SECURITY.md` against AGENTS.md section 1 and the cited Article 14 deadlines. | 2026-11-05: `SECURITY.md` states the intake (through the vendor contract until a security contact is decided), triage and rating (CVSS 4.0), fix times per rating, advisories to vendors, the Article 14 steps and deadlines as cited, and the record kept per report. |
+| TM-4 | `specs/README.md` step 5 states the rule. | `specs/README.md` step 5 states the rule; specs/0020 is the first spec it applies to, and `security/threat-model.md` lists its route. |
+| TM-5 | TODO.md holds the three findings of Context. | TODO.md holds the three findings, and the missing fuzz targets, under "Threat model findings", and the contact and reporting decision under "Decisions needed". |
 
 ## Design
 
@@ -73,3 +73,4 @@ Alternatives considered: a threat model inside each spec only (the reviewer woul
 
 - 2026-11-05: Drafted after the user asked for the threat model to be done and finished (2026-11-05).
 - 2026-11-05: Approved as the header states.
+- 2026-11-05: Implemented: `security/threat-model.md`, `SECURITY.md`, the lifecycle rule and the TODO.md entries.

@@ -1,0 +1,135 @@
+# Antinet threat model
+
+This is the threat model AGENTS.md section 1 asks for (specs/0019). It names what an attacker would want from Antinet, every way in, who could try, and for each threat the control that stops it with the requirement IDs that show it holds. Where nothing stops a threat yet, it says so and names the TODO.md entry or spec that tracks it. A spec that adds or changes an asset, an entry point, a trust boundary or a security control updates this file before it is marked Implemented (specs/README.md, step 5), and each release records the commit of this file.
+
+Last reviewed: 2026-11-05, against specs/0001 to specs/0020.
+
+## How to read the platform column
+
+Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on macOS arm64 and on Linux arm64 in Docker. Specs 0014 to 0020 ran on macOS arm64 only; their Linux run is owed (TODO.md, "Linux run of the guarded model loads"). Nothing has run on Windows: the Windows code paths compile, pass clippy and link from macOS, and every spec is gone over again on the Windows PC (TODO.md, "Windows pass over every spec"). A row that says "macOS, Linux" therefore means "not yet shown on Windows".
+
+## What is protected
+
+| Asset | Where it lives | Why it matters |
+|---|---|---|
+| Model and runtime bundles | The signed model store: `bundles`, `staging`, `state.json` (specs/0002, specs/0007) | A changed model gives wrong advice; a changed runtime bundle is native code the engine loads into its own process. |
+| The vendor signing key | `signing-key.json` on the vendor's build machine, owner-only (WIN-11) | Whoever holds it can sign models and runtimes every site trusts. |
+| The site signing key | `site-signing-key.json` in the access store, encrypted under a key derived from the site data key (SRV-23) | Whoever holds it can sign explanation models that site trusts. |
+| The site data key | 32 bytes the vendor's product supplies; the tools read it from a private hex file (REC-8) | Every other site secret derives from it: record keys, pseudonyms, the password pepper, the access store's tags and the site signing key's wrap. |
+| The security log | `security-*.jsonl`, the evolving key state and `security.lock` (specs/0003) | It is the record of who did what, which certifiers and incident responders rely on. Its initial key is kept off the machine (LOG-14). |
+| Decision, action and explanation records | `decision-log`, sealed per day (specs/0009, specs/0012) | They hold what operators did and why, under GDPR and KVKK. |
+| The access store | `principals.json`, `policies.cedar`, `settings.json`, `bindings.json`, each with an HMAC tag (specs/0014, specs/0015) | It decides who may do what. |
+| Passwords and session tokens | Argon2id hashes with a pepper; tokens bound to one connection (ACC-6, SRV-6) | They are how people prove who they are. |
+| Prompts and answers | In memory only; never logged (SRV-24, LOGH-1, LOGH-2, CTL-5) | Operators' questions and a site's process knowledge are confidential. |
+| Alarm and sensor data | In memory today (specs/0008, specs/0013) | They describe the plant. |
+| The release SBOM and its envelope | Produced per release (specs/0006) | Customers rely on it to know what they run. |
+
+## Ways in
+
+1. **Bundle files**: envelopes, manifests, GGUF entries, OpenVINO IR files, `runtime.json`, `plugins.xml` and runtime libraries, read on import and on every load.
+2. **Engine state files**: the access store, the security log and its key state, the day key file, the site key file and the vendor public key files.
+3. **The local service** (`anet serve`): a Unix socket or a named pipe with the routes of MSG-8: `GET /health`, `GET /v1/models`, `GET /v1/status`, `POST /v1/login`, `POST /v1/logout`, `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/models/load`, `POST /v1/models/unload`, `POST /v1/models/import`.
+4. **The command-line tools**: `anet`, `anet-access`, `anet-sign`, `anet-sbom` and `anet-audit`.
+5. **The in-process Rust API** the vendor's product calls, where every guarded operation takes a session (ACC-23).
+6. **Text that reaches a prompt**: chat messages, alarm descriptions and task summaries that become explanation prompts.
+7. **The process environment**: `ANET_SOCKET` for the client, and the tracing configuration of an embedding product (specs/0016).
+
+## Trust boundaries
+
+- **The vendor's build machine and the site.** Bundles and the SBOM are signed on the build machine and verified on site against anchors that restrict which bundle kinds each key may sign (WIN-7 to WIN-10, SRV-23).
+- **The vendor's product and the engine.** They share one process. The engine's guards check every call, but they cannot stop a hostile host (specs/0014, Risks); the only process boundary is the local service.
+- **Operating-system accounts.** The store, the log and the access store must belong to the engine's account; administrators and the kernel are trusted (specs/0002, decision 3).
+- **Peers of the local service.** A peer is a program known by its account (and optionally its executable's hash), or a person who logged in on that connection (SRV-2, SRV-4 to SRV-6).
+- **Roles.** Observer, Operator, Engineer, Supervisor, ConfigureAdmin and SecurityAdmin, with security actions reserved to SecurityAdmin and no program able to act on a decision (ACC-1, ACC-17, SRV-22).
+- **The model.** Its output is untrusted text: it advises, an explanation follows a grammar, no component lets it act on equipment, and only the chat template may write a control token (EXP-6, EXP-12, PIP-5, SEN-12, CTL-1).
+
+## Who could attack
+
+| ID | Adversary | What they can reach |
+|---|---|---|
+| A1 | Someone on the plant network with no account | Nothing of the engine: it opens no network port and makes no outbound connection. |
+| A2 | An authenticated person with a low role | The local service's routes their role allows. |
+| A3 | A program under another account on the same machine | The local service's socket or pipe, and any file the operating system lets that account read. |
+| A4 | Whoever can change a file between the vendor's build machine and the site | Bundles and update packages in transit or on removable media. |
+| A5 | Whoever writes text that reaches a prompt | Chat messages, alarm descriptions in a PLC, task summaries. |
+| A6 | A SecurityAdmin acting against the site | The access store and the engine's settings. |
+| A7 | Someone with the disk | Every file at rest. |
+| A8 | The model itself | Its own output. |
+
+Outside what the engine can stop, as specs/0002 and specs/0014 state: a hostile host process, code running under the engine's own account, an administrator of the machine, the kernel and raw disk access while the machine runs.
+
+## Threats and controls
+
+### Bundles and the supply chain (A4, A3)
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| Tampering: a model or runtime bundle is changed or replaced | Two signatures (Ed25519 and ML-DSA-65) checked on import and again on every load; kinds checked against the anchor; stray files refused | WIN-7 to WIN-10, DEC-1 to DEC-7, GEN-1, GEN-2, PKG-1 to PKG-5 | macOS, Linux |
+| Tampering between verification and load | Linux loads from a sealed in-memory copy; Windows loads through the pinned handle it verified; macOS reopens by path inside a private store | WIN-10, `anet-trust/spec/LoadIntegrity.tla` | macOS, Linux (Windows path written, not run) |
+| Tampering with runtime libraries after loading | The loaded images are checked against the bundle's files | DEC-4 (Linux), DEC-5 (macOS) | macOS, Linux (Windows module check written, not run) |
+| Parsing attacks through crafted envelopes and manifests | Strict names and sizes; the envelope and manifest parser is fuzzed | `anet-trust/fuzz/fuzz_targets/envelope_and_manifest.rs` | macOS |
+| A bundle signed by the site key passes for a vendor model of another role | The site anchor may sign only `Base` bundles, and the service signs only explanation models | SRV-23 | macOS (gap: the anchor restricts kinds, not roles; see Gaps) |
+
+### The local service (A2, A3, A5)
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| Spoofing a program | The peer's account comes from the kernel, optionally with its executable's hash; no password exists for a bound program | SRV-2, SRV-4, SRV-5 | macOS |
+| Spoofing a person or stealing a token | Argon2id passwords with a pepper, uniform refusal, lockout; tokens bound to the connection that logged in | ACC-6 to ACC-9, SRV-6 | macOS |
+| Elevation of privilege | Cedar policies checked before any engine work; security actions only for SecurityAdmin; programs never act on decisions | ACC-15 to ACC-19, ACC-17, SRV-8, SRV-22, MSG-1 | macOS |
+| Smuggling options the runtime should not take | A field whitelist, bounds on every number, no caller-supplied grammar | SRV-10, SRV-11, MSG-2 | macOS |
+| Prompt injection that forges turns | A conversation whose text adds, removes or reorders a control token is refused on every path, with 400 from the service | CTL-1 to CTL-3, MSG-5 | macOS (production model owed) |
+| Denial of service | One engine budget for memory and threads, per-model queues, per-session limits, idle unloading, the idle scheduling class | SRV-11, SRV-16 to SRV-18, CAP-1 to CAP-7 | macOS, Linux (service: macOS) |
+| Information disclosure through logs | No prompt, answer, password or token in any log or error at any level | SRV-24, LOGH-1, LOGH-2, CTL-4, CTL-5 | macOS |
+| Repudiation | Every login, refusal, session end, load, import and model change is recorded in the tamper-evident log | LOG-1 to LOG-14, SRV-7, REV-8 | macOS, Linux (service events: macOS) |
+| Reaching the service from the network | No TCP listener and no HTTP client in the dependency tree | SRV-1, SRV-3 | macOS (named pipe and its DACL on Windows not run) |
+
+### Engine state at rest (A3, A6, A7)
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| Tampering with the security log | A hash chain with an evolving MAC key, append-only handles, one writer, fail-closed recording, verification against an initial key kept off the machine | LOG-1 to LOG-14 | macOS, Linux (LOG-5 and LOG-7 on Windows not run) |
+| Tampering with the access store | Each file carries an HMAC tag under a key derived from the site key; owner and mode checks | ACC-20, ACC-21 | macOS (Windows DACL checks not run) |
+| Reading records from a stolen disk | Records sealed with AES-256-GCM under day keys; operators only as pseudonyms; old days crypto-shredded | REC-1 to REC-9, ACC-22 | macOS, Linux |
+| Reading or changing the store as another account | The store root must belong to the engine's account with no access for others | WIN-1 to WIN-6 (Windows), store checks on Unix | macOS, Linux |
+| A SecurityAdmin hides their own changes | Every change to principals, roles, policies, keys and bindings is recorded in the log, whose verification needs the initial key kept off the machine | ACC-15 to ACC-21, REV-4 | macOS |
+
+### The model and the plant (A5, A8)
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| The model triggers an action on equipment | No component has a call that acts on equipment; the engine never connects to safety systems | PIP-5, SEN-12, AGENTS.md section 6 | By design and code review |
+| A wrong answer is taken as an order | The operator decides; unsure cases go to a person with an explanation; every decision is recorded with its confidence | PIP-1 to PIP-5, EXP-1 to EXP-12, REC-1 | macOS, Linux |
+| Explanations carry markup or instructions | Explanations are generated under a sentence grammar with a token cap | EXP-6, EXP-12 | macOS, Linux |
+| An alarm flood hides the real alarm | Antinet ranks and explains and never hides or deletes an alarm | ALM-1 to ALM-8, AGENTS.md section 4 | macOS, Linux |
+
+### The command-line tools (A3, A6)
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A password on the command line or in shell history | Passwords are read from the terminal with echo off, or from standard input, never from arguments | `anet-access` (specs/0014), REV-4 | macOS (echo-off console on Windows not run) |
+| A site key file readable by others | The tools refuse a site key file that is not private | `anet-access/src/site_key.rs` (specs/0014) | macOS |
+| Reading the log of a running engine around its access rules | A running engine exports its log only through `export_security_log` with a permit; `anet-audit` reads a stopped engine's files | ACC-23, specs/0003 | macOS, Linux |
+
+## Gaps
+
+Each gap is tracked where the right column says; none is hidden by this document.
+
+| Gap | Effect | Tracked in |
+|---|---|---|
+| Nothing has run on Windows | Every Windows control above is unshown | TODO.md, "Windows pass over every spec" |
+| The guarded loads and the service have not run on Linux | Specs 0014 to 0020 are shown on macOS only | TODO.md, "Linux run of the guarded model loads" |
+| The site data key is not sealed in a TPM | A product that stores it beside the records voids their encryption | TODO.md, "Where the site data key lives" |
+| No signed checkpoint or external witness of the log head | Truncating the log's tail is detected only against a head the customer kept | TODO.md, security log entry |
+| No CI, no controlled build machine, no release process | Reviews, dependency audits, secret scanning and release signing are not automated or enforced | AGENTS.md section 1; TODO.md, release SBOM goals |
+| No vulnerability matching against the SBOM | The 24-hour duty depends on someone noticing an advisory | TODO.md, "Vulnerability matching"; SECURITY.md |
+| Fuzzing covers envelopes and manifests only | GGUF, IR, `runtime.json`, access store files, the log parser and the service's request types are not fuzzed | TODO.md, threat model findings |
+| `POST /v1/models/import` reads a path the caller chooses | A person allowed `ImportBundle` makes the engine read any file its account can read and sign it as a site model | TODO.md, threat model findings |
+| Anchors restrict bundle kinds, not model roles | The site key's limit to explanation models rests on the service, not on verification | TODO.md, threat model findings |
+| Vendor public key files are read without a protection check | A writable key file lets another account add a trusted signer | TODO.md, threat model findings |
+| No mutual TLS | The service is local only; a program on another machine cannot use it safely yet | TODO.md, "Mutual TLS between machines" |
+| No site identity provider, second factor or dual approval | Passwords are the only factor for people | TODO.md, access control goals |
+| No operating-system cap on the engine | The engine refuses what exceeds its budget, but nothing outside it enforces the cap | TODO.md, "Operating-system enforcement of the budget" |
+| A hostile host process | In-process guards cannot stop the product they run in | specs/0014, Risks |
+| The production explanation model is not chosen | The control-token refusal and the single BOS are shown on the test model only | TODO.md, "Special-token text in message content" |
+| `AGENTS.md` is not tracked | The project's rules are not in the repository | TODO.md, "Decisions needed" |
