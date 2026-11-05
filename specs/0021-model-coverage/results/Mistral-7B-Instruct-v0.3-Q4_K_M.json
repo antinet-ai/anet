@@ -1,0 +1,76 @@
+{
+  "file": "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
+  "file_bytes": 4372812000,
+  "sha256": "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6",
+  "recorded_at": "2026-11-05T22:37:28.206175+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "llama",
+  "name": "Mistral-7B-Instruct-v0.3",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 7248023552,
+  "tensor_bytes": 4372054016,
+  "training_context": 32768,
+  "vocabulary_size": 32768,
+  "has_chat_template": true,
+  "system_role_supported": false,
+  "fits_floor_budget": false,
+  "floor_refusal_requested_bytes": 8745624000,
+  "reserved_bytes": 9483821504,
+  "memory_growth_bytes": 4625979992,
+  "prompt_tokens": 34,
+  "leading_bos": 1,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 14,
+  "finish_reason": "stop",
+  "first_token_ms": 1031.5091670000002,
+  "tokens_per_second": 8.494374098931496,
+  "schema_answer_valid": true,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "system role",
+      "passed": true,
+      "detail": "the template rejects a system message; checked without one"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "34 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "1 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "14 tokens, first after 1032 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 4625979992 bytes against 9483821504 reserved"
+    }
+  ]
+}

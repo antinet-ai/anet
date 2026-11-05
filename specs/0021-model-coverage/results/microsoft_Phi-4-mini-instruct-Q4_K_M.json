@@ -1,0 +1,70 @@
+{
+  "file": "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",
+  "file_bytes": 2491874688,
+  "sha256": "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2",
+  "recorded_at": "2026-11-05T22:29:06.925058+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "phi3",
+  "name": "Phi 4 Mini Instruct",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 3836021856,
+  "tensor_bytes": 2483623296,
+  "training_context": 131072,
+  "vocabulary_size": 200064,
+  "has_chat_template": true,
+  "fits_floor_budget": false,
+  "floor_refusal_requested_bytes": 4983749376,
+  "reserved_bytes": 5963905792,
+  "memory_growth_bytes": 2943635392,
+  "prompt_tokens": 39,
+  "leading_bos": 0,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 16,
+  "finish_reason": "stop",
+  "first_token_ms": 1042.041542,
+  "tokens_per_second": 11.925345751907145,
+  "schema_answer_valid": true,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "39 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "0 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "16 tokens, first after 1042 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 2943635392 bytes against 5963905792 reserved"
+    }
+  ]
+}
