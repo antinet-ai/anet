@@ -2,7 +2,7 @@
   "file": "Qwen_Qwen3-0.6B-Q4_K_M.gguf",
   "file_bytes": 484220320,
   "sha256": "9acfc1e001311f34b4252001b626f2e466d592a42065f66571bff3790d4e1b14",
-  "recorded_at": "2026-11-05T21:14:22.839108+00:00",
+  "recorded_at": "2026-11-05T22:58:41.335145+00:00",
   "machine": "macos aarch64 (10 cores)",
   "threads": 4,
   "context_tokens": 2048,
@@ -17,18 +17,20 @@
   "training_context": 32768,
   "vocabulary_size": 151936,
   "has_chat_template": true,
+  "system_role_supported": true,
   "fits_floor_budget": true,
   "floor_refusal_requested_bytes": null,
   "reserved_bytes": 1531263808,
-  "memory_growth_bytes": 721798056,
+  "memory_growth_bytes": 791168128,
+  "resident_growth_bytes": 1165885440,
   "prompt_tokens": 57,
   "leading_bos": 0,
   "control_tokens_tested": 8,
   "control_tokens_refused": 8,
   "answer_tokens": 13,
   "finish_reason": "stop",
-  "first_token_ms": 159.875042,
-  "tokens_per_second": 73.646214118782,
+  "first_token_ms": 98.19175,
+  "tokens_per_second": 116.92587265067297,
   "schema_answer_valid": true,
   "checks": [
     {
@@ -54,7 +56,7 @@
     {
       "name": "answers a question",
       "passed": true,
-      "detail": "13 tokens, first after 160 ms"
+      "detail": "13 tokens, first after 98 ms"
     },
     {
       "name": "schema answer validates",
@@ -64,7 +66,7 @@
     {
       "name": "memory within reservation",
       "passed": true,
-      "detail": "grew 721798056 bytes against 1531263808 reserved"
+      "detail": "grew 791168128 bytes against 1531263808 reserved"
     }
   ]
 }
