@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | AGENTS.md section 2 (cap the engine's CPU and memory so it can never slow the vendor's software) with a reservation that is exact instead of a guess; specs/0004 CAP-3 and CAP-4 (the model and context reservations) and specs/0012, whose factor of two this spec replaces; specs/0021 finding 1 |
 | Affects | `anet-explain` (`memory.rs`, `llm.rs`: the estimator and the reservation), a new GGUF header reader with a fuzz target (`anet-explain/src/gguf.rs`, `fuzz/`), `anet-host` (CPU feature detection for the repack set), `anet-trust` (`ServeSettings`: repack on or off), `anet-coverage` (a check of the estimate against llama.cpp's own accounting), specs/0004 (CAP-3, CAP-4 withdrawn and replaced), `TODO.md` |
-| Approved by | not yet |
+| Approved by | Ibrahim Rayamah, 2026-11-06 ("Approve and build"; choices delegated under the strictest-verifiable rule) |
 
 ## Problem and outcome
 
@@ -120,3 +120,4 @@ Alternatives considered: calling llama.cpp's dry run through a shim over `llama_
 ## Status log
 
 - 2026-11-06: Draft written from source reads of llama.cpp (two commits), Ollama and Docker Model Runner, the GGUF specification and ggml's block definitions, the maintainers' PRs #613, #9921, #10446, #15860 and #16653 and issue #11204, the papers of Kwon et al. 2023, Sheng et al. 2023, Pope et al. 2022, Yuan et al. 2024, Zhou et al. 2024, Kim et al. 2024 and Banerjee 2026, and the ten coverage records with llama.cpp's own buffer sizes extracted from the run logs. The user asked on 2026-11-06 for research from papers and code before this is solved; the draft waits for review.
+- 2026-11-06: Approved by Ibrahim Rayamah ("Approve and build"). Implementation choices are delegated under the strictest-verifiable rule and recorded below as they are taken.
