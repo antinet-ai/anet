@@ -207,12 +207,27 @@ impl Client {
         token: Option<&str>,
         body: Option<serde_json::Value>,
     ) -> (u16, String, Bytes) {
+        let bearer = token.map(|token| format!("Bearer {token}"));
+        let headers: Vec<(&str, &str)> = bearer
+            .iter()
+            .map(|value| ("authorization", value.as_str()))
+            .collect();
+        self.send_with_headers(method, path, &headers, body).await
+    }
+
+    async fn send_with_headers(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<serde_json::Value>,
+    ) -> (u16, String, Bytes) {
         let mut request = hyper::Request::builder()
             .method(method)
             .uri(path)
             .header("host", "anet");
-        if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         let bytes = match body {
             Some(value) => {
@@ -561,6 +576,243 @@ async fn observer_cannot_chat_and_is_403() {
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["error"]["type"], "refused");
     assert!(!site.events_named(&running.log, "access_refused").is_empty());
+    running.stop().await;
+}
+
+fn messages_body(user: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": MODEL,
+        "system": "be brief",
+        "messages": [{ "role": "user", "content": [{ "type": "text", "text": user }] }],
+        "max_tokens": 16
+    })
+}
+
+fn json_of(bytes: &Bytes) -> serde_json::Value {
+    serde_json::from_slice(bytes)
+        .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(bytes)))
+}
+
+/// specs/0020 MSG-1, MSG-3, MSG-4: the Messages route reaches the engine
+/// with the conversation and options of the equivalent chat completion and
+/// answers in the Messages shape, whole or as named events.
+#[tokio::test]
+async fn messages_answer_in_the_anthropic_format() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["Hello", ",", " wor", "ld END and more"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+
+    let (status, _, bytes) = client
+        .send("POST", "/v1/messages", None, Some(messages_body("hi")))
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["role"], "assistant");
+    assert_eq!(body["model"], MODEL);
+    let id = body["id"].as_str().unwrap();
+    assert!(id.starts_with("msg_") && id.len() == 28, "{id}");
+    assert_eq!(body["content"][0]["type"], "text");
+    assert_eq!(body["content"][0]["text"], "Hello, world END and more");
+    assert_eq!(body["stop_reason"], "end_turn");
+    assert_eq!(body["stop_sequence"], serde_json::Value::Null);
+    assert_eq!(body["usage"]["input_tokens"], 7);
+    assert_eq!(body["usage"]["output_tokens"], 4);
+    {
+        let calls = engine.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.system_prompt.as_deref(), Some("be brief"));
+        assert_eq!(calls[0].0.user_message, "hi");
+        assert_eq!(calls[0].1.max_tokens.get(), 16);
+    }
+
+    let mut stopped = messages_body("again");
+    stopped["stop_sequences"] = serde_json::json!(["END"]);
+    let (status, _, bytes) = client
+        .send("POST", "/v1/messages", None, Some(stopped.clone()))
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["content"][0]["text"], "Hello, world ");
+    assert_eq!(body["stop_reason"], "stop_sequence");
+    assert_eq!(body["stop_sequence"], "END");
+
+    stopped["stream"] = serde_json::Value::Bool(true);
+    let (status, content_type, bytes) = client
+        .send("POST", "/v1/messages", None, Some(stopped))
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let mut names = Vec::new();
+    let mut deltas = String::new();
+    let mut last_delta = serde_json::Value::Null;
+    for frame in text.split("\n\n").filter(|frame| frame.contains("data:")) {
+        let name = frame
+            .lines()
+            .find_map(|line| line.strip_prefix("event: "))
+            .unwrap_or_else(|| panic!("no event name in {frame:?}"));
+        let data: serde_json::Value = serde_json::from_str(
+            frame
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data["type"], name, "{frame}");
+        if name == "content_block_delta" {
+            assert_eq!(data["delta"]["type"], "text_delta");
+            deltas.push_str(data["delta"]["text"].as_str().unwrap());
+        }
+        if name == "message_delta" {
+            last_delta = data.clone();
+        }
+        if names.last() != Some(&name.to_string()) {
+            names.push(name.to_string());
+        }
+    }
+    assert_eq!(
+        names,
+        [
+            "message_start",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop"
+        ]
+    );
+    assert_eq!(deltas, "Hello, world ");
+    assert_eq!(last_delta["delta"]["stop_reason"], "stop_sequence");
+    assert_eq!(last_delta["delta"]["stop_sequence"], "END");
+    assert_eq!(last_delta["usage"]["output_tokens"], 4);
+    running.stop().await;
+}
+
+/// specs/0020 MSG-2, MSG-5: refusals on the Messages route take the
+/// Messages error shape with the service's own codes, and a refused bound
+/// is recorded as on the chat route.
+#[tokio::test]
+async fn messages_errors_use_the_anthropic_shape() {
+    let site = Site::prepare(false, |_| {});
+    let engine = StubEngine::new(vec!["no"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+
+    let (status, _, bytes) = client
+        .send("POST", "/v1/messages", None, Some(messages_body("hi")))
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "authentication_error");
+
+    let observer = client.login("observer", PERSON_PASSWORD).await;
+    let (status, _, bytes) = client
+        .send(
+            "POST",
+            "/v1/messages",
+            Some(&observer),
+            Some(messages_body("hi")),
+        )
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["type"], "permission_error");
+    assert_eq!(body["error"]["code"], "refused");
+
+    let mut client = running.connect().await;
+    let operator = client.login("operator", PERSON_PASSWORD).await;
+    let refused_before = site.events_named(&running.log, "request_refused").len();
+    let mut image = messages_body("hi");
+    image["messages"][0]["content"] =
+        serde_json::json!([{ "type": "image", "source": { "type": "base64" } }]);
+    let mut no_cap = messages_body("hi");
+    no_cap.as_object_mut().unwrap().remove("max_tokens");
+    let mut tools = messages_body("hi");
+    tools["tools"] = serde_json::json!([{ "name": "read_historian", "input_schema": {} }]);
+    for (request, field) in [
+        (image, "messages"),
+        (no_cap, "max_tokens"),
+        (tools, "tools"),
+    ] {
+        let (status, _, bytes) = client
+            .send("POST", "/v1/messages", Some(&operator), Some(request))
+            .await;
+        let body = json_of(&bytes);
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+        assert_eq!(body["error"]["code"], "bound");
+        assert!(
+            body["error"]["message"].as_str().unwrap().contains(field),
+            "{body}"
+        );
+    }
+    let mut unknown = messages_body("hi");
+    unknown["model"] = serde_json::json!("no-such-model");
+    let (status, _, bytes) = client
+        .send("POST", "/v1/messages", Some(&operator), Some(unknown))
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["type"], "not_found_error");
+    assert_eq!(
+        site.events_named(&running.log, "request_refused").len(),
+        refused_before + 3
+    );
+    assert!(engine.calls.lock().unwrap().is_empty());
+    running.stop().await;
+}
+
+/// specs/0020 MSG-6: `x-api-key` carries the session token on any route,
+/// differing tokens are refused, and an empty key presents nothing.
+#[tokio::test]
+async fn x_api_key_carries_the_session_token() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["ok"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+
+    let (status, _, bytes) = client
+        .send_with_headers(
+            "POST",
+            "/v1/messages",
+            &[("x-api-key", "")],
+            Some(messages_body("hi")),
+        )
+        .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+
+    let token = client.login("operator", PERSON_PASSWORD).await;
+    let (status, _, bytes) = client
+        .send_with_headers(
+            "POST",
+            "/v1/messages",
+            &[("x-api-key", &token), ("anthropic-version", "2023-06-01")],
+            Some(messages_body("hi")),
+        )
+        .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let (status, _, bytes) = client
+        .send_with_headers("GET", "/v1/models", &[("x-api-key", &token)], None)
+        .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+
+    let bearer = format!("Bearer {token}");
+    let (status, _, bytes) = client
+        .send_with_headers(
+            "POST",
+            "/v1/chat/completions",
+            &[("authorization", &bearer), ("x-api-key", "another-token")],
+            Some(chat_body("hi")),
+        )
+        .await;
+    assert_eq!(status, 401, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(engine.calls.lock().unwrap().len(), 2);
     running.stop().await;
 }
 
