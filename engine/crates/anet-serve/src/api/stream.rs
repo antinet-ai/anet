@@ -9,6 +9,7 @@ use super::types::{
 use crate::engine::CompletionHandle;
 use crate::errors::ServeError;
 use crate::scheduler::Turn;
+use anet_explain::errors::RequestError;
 use aws_lc_rs::rand::SecureRandom;
 use axum::Json;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -39,7 +40,10 @@ impl Generation {
         let started = (&mut handle.completion.started)
             .await
             .map_err(|_| ServeError::Engine("the model's worker is gone".to_string()))?
-            .map_err(ServeError::Engine)?;
+            .map_err(|error| match error {
+                RequestError::Refused(refusal) => ServeError::Refused(refusal),
+                RequestError::Failed(text) => ServeError::Engine(text),
+            })?;
         Ok(Self {
             handle,
             _turn: turn,

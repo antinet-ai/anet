@@ -2,7 +2,7 @@
 //! OpenAI-style error code it is answered with, so a refusal is the same
 //! object for every client.
 
-use anet_explain::errors::{InitWorkerError, LoadModelError};
+use anet_explain::errors::{InitWorkerError, LoadModelError, Refusal};
 use anet_trust::errors::{AccessError, KeyError, SecurityLogError, SignError, StoreError};
 use std::path::PathBuf;
 
@@ -38,6 +38,8 @@ pub enum ServeError {
     NoIdleModel,
     #[error("The engine failed: {0}")]
     Engine(String),
+    #[error(transparent)]
+    Refused(#[from] Refusal),
     #[error("Authentication required: {0}")]
     Unauthenticated(&'static str),
     #[error("Could not {action} {path}: {source}")]
@@ -81,7 +83,7 @@ impl ServeError {
                 AccessError::LoginRefused | AccessError::SessionEnded | AccessError::UnboundPeer(_),
             )
             | ServeError::Unauthenticated(_) => 401,
-            ServeError::Bound { .. } | ServeError::Malformed(_) => 400,
+            ServeError::Bound { .. } | ServeError::Malformed(_) | ServeError::Refused(_) => 400,
             ServeError::UnknownModel(_) => 404,
             ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => 429,
             ServeError::Budget(_) | ServeError::NoIdleModel | ServeError::ShuttingDown => 503,
@@ -108,6 +110,7 @@ impl ServeError {
             ServeError::Unauthenticated(_) => "unauthenticated",
             ServeError::Bound { .. } => "bound",
             ServeError::Malformed(_) => "malformed",
+            ServeError::Refused(Refusal::ControlTokenInContent) => "control_token_in_content",
             ServeError::UnknownModel(_) => "unknown_model",
             ServeError::QueueFull(_) => "queue_full",
             ServeError::TooManyInFlight(_) => "too_many_in_flight",

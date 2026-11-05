@@ -24,8 +24,10 @@ exclude = ["patches"]
 resolver = "2"
 
 # llama-cpp-2 0.1.154 with one added function, LlamaModel::load_from_file_ptr,
-# so Windows can load a model through the handle it verified (specs/0002).
-# Remove this once an upstream release contains the function.
+# so Windows can load a model through the handle it verified (specs/0002),
+# and token_to_piece_bytes freeing its buffer on every outcome (specs/0018).
+# Remove this once an upstream release contains the function; upstream has
+# already rewritten token_to_piece_bytes.
 [patch.crates-io]
 llama-cpp-2 = { path = "patches/llama-cpp-2" }
 

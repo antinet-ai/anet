@@ -348,6 +348,7 @@ pub(crate) struct Worker<'a, S> {
 pub enum WriteOutput {
     Token(String),
     Done(String),
+    Refused(crate::errors::Refusal),
 }
 
 // Common methods for any workstate type

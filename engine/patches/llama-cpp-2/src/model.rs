@@ -431,16 +431,20 @@ impl LlamaModel {
         special: bool,
         lstrip: Option<NonZeroU16>,
     ) -> Result<Vec<u8>, TokenToStringError> {
-        let string = CString::new(vec![b'*'; buffer_size]).expect("no null");
-        let len = string.as_bytes().len();
-        let len = c_int::try_from(len).expect("length fits into c_int");
-        let buf = string.into_raw();
+        // anet: the buffer is a Vec owned for the whole call. The released
+        // code handed a CString to C with `into_raw`, took it back only on
+        // success (leaking it on every error, including the short-buffer
+        // retry), and rebuilt it with `strlen`, which frees a piece holding
+        // a NUL byte with the wrong size. Upstream has since rewritten this
+        // conversion around a Vec as well (specs/0018 CTL-8).
+        let mut bytes = vec![0u8; buffer_size];
+        let len = c_int::try_from(bytes.len()).expect("length fits into c_int");
         let lstrip = lstrip.map_or(0, |it| i32::from(it.get()));
         let size = unsafe {
             llama_cpp_sys_2::llama_token_to_piece(
                 self.vocab_ptr(),
                 token.0,
-                buf,
+                bytes.as_mut_ptr().cast::<c_char>(),
                 len,
                 lstrip,
                 special,
@@ -451,8 +455,6 @@ impl LlamaModel {
             0 => Err(TokenToStringError::UnknownTokenType),
             i if i.is_negative() => Err(TokenToStringError::InsufficientBufferSpace(i)),
             size => {
-                let string = unsafe { CString::from_raw(buf) };
-                let mut bytes = string.into_bytes();
                 let len = usize::try_from(size).expect("size is positive and fits into usize");
                 bytes.truncate(len);
                 Ok(bytes)
@@ -533,16 +535,20 @@ impl LlamaModel {
             Special::Plaintext => false,
         };
 
-        let string = CString::new(vec![b'*'; buffer_size]).expect("no null");
-        let len = string.as_bytes().len();
-        let len = c_int::try_from(len).expect("length fits into c_int");
-        let buf = string.into_raw();
+        // anet: the buffer is a Vec owned for the whole call. The released
+        // code handed a CString to C with `into_raw`, took it back only on
+        // success (leaking it on every error, including the short-buffer
+        // retry), and rebuilt it with `strlen`, which frees a piece holding
+        // a NUL byte with the wrong size. Upstream has since rewritten this
+        // conversion around a Vec as well (specs/0018 CTL-8).
+        let mut bytes = vec![0u8; buffer_size];
+        let len = c_int::try_from(bytes.len()).expect("length fits into c_int");
         let lstrip = lstrip.map_or(0, |it| i32::from(it.get()));
         let size = unsafe {
             llama_cpp_sys_2::llama_token_to_piece(
                 self.vocab_ptr(),
                 token.0,
-                buf,
+                bytes.as_mut_ptr().cast::<c_char>(),
                 len,
                 lstrip,
                 special,
@@ -553,8 +559,6 @@ impl LlamaModel {
             0 => Err(TokenToStringError::UnknownTokenType),
             i if i.is_negative() => Err(TokenToStringError::InsufficientBufferSpace(i)),
             size => {
-                let string = unsafe { CString::from_raw(buf) };
-                let mut bytes = string.into_bytes();
                 let len = usize::try_from(size).expect("size is positive and fits into usize");
                 bytes.truncate(len);
                 Ok(bytes)

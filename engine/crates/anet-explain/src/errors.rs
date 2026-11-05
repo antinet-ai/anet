@@ -120,12 +120,63 @@ pub enum InitWorkerError {
 pub enum SetterError {
     #[error("Worker terminated before processing setter: {0}")]
     SetterError(String),
+
+    #[error(transparent)]
+    Refused(#[from] Refusal),
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum GetterError {
     #[error("Worker terminated before processing getter: {0}")]
     GetterError(String),
+
+    #[error(transparent)]
+    Request(#[from] RequestError),
+}
+
+/// A conversation the chat runtime will not read. It carries no content,
+/// the worker stays up, and nothing of the conversation reached the
+/// context (specs/0018 CTL-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error(
+        "A message spells a control token of the model, which only the chat template may write, so the conversation was refused"
+    )]
+    ControlTokenInContent,
+}
+
+impl Refusal {
+    /// The refusal in `error` or anywhere in its chain of sources.
+    pub fn found_in(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let mut current = Some(error);
+        while let Some(error) = current {
+            if let Some(refusal) = error.downcast_ref::<Refusal>() {
+                return Some(*refusal);
+            }
+            current = error.source();
+        }
+        None
+    }
+}
+
+/// What a worker that stays up answers to a request it refused or could not
+/// serve.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RequestError {
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl RequestError {
+    pub(crate) fn from_error(error: &(dyn std::error::Error + 'static)) -> Self {
+        match Refusal::found_in(error) {
+            Some(refusal) => Self::Refused(refusal),
+            None => Self::Failed(error.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -270,8 +321,14 @@ pub enum TokenizationError {
     #[error("Could not tokenize string: {0}")]
     StringToToken(#[from] llama_cpp_2::StringToTokenError),
 
-    #[error("Failed to tokenize text (preview: {text_preview}): {error}")]
-    TextTokenizationFailed { text_preview: String, error: String },
+    #[error("Failed to tokenize the rendered conversation of {rendered_bytes} bytes: {error}")]
+    TextTokenizationFailed {
+        rendered_bytes: usize,
+        error: String,
+    },
+
+    #[error("{0}")]
+    Refused(#[source] Refusal),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -344,4 +401,7 @@ pub enum SelectTemplateError {
 pub enum CompletionError {
     #[error("Worker thread terminated before completing the response. This usually indicates an error occurred during token generation (e.g., context shift failure, sampling error, or token decoding issue).")]
     WorkerCrashed,
+
+    #[error(transparent)]
+    Refused(#[from] Refusal),
 }
