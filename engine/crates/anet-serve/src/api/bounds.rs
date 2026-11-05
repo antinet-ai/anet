@@ -142,6 +142,14 @@ fn bound_messages(
                 ));
             }
         };
+        // The runtime hands text to the runtime as a C string, which ends at a
+        // NUL, so such a message is the client's error (specs/0018 CTL-4).
+        if content.contains('\0') {
+            return Err(bound(
+                "messages",
+                format!("message {index} holds a NUL character"),
+            ));
+        }
         match message.role.as_str() {
             "system" if index == 0 => system_prompt = Some(content),
             "system" => {
@@ -400,6 +408,11 @@ mod tests {
             Ok(_) => panic!("expected a bound, got a bounded request"),
         };
         assert_eq!(field(request(vec![])), "messages");
+        assert_eq!(field(request(vec![("user", "pump\u{0}P-3")])), "messages");
+        assert_eq!(
+            field(request(vec![("system", "\u{0}"), ("user", "x")])),
+            "messages"
+        );
         assert_eq!(field(request(vec![("assistant", "x")])), "messages");
         assert_eq!(
             field(request(vec![("user", "x"), ("system", "late")])),

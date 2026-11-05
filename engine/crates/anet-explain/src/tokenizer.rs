@@ -6,12 +6,21 @@ use ahash::AHasher;
 use anet_lm::{
     model::{AddBos, LmModel},
     token::LmToken,
+    token_type::LmTokenAttr,
 };
 use std::hash::{Hash, Hasher};
 
-use crate::errors::TokenizationError;
+use crate::chat::Message;
+use crate::errors::{Refusal, RenderError, TokenizationError};
+use crate::template::{ChatTemplate, ChatTemplateContext};
 
 const ADD_SPECIAL_TOKENS: AddBos = AddBos::Always;
+
+/// Stands for each message's content in the second rendering of specs/0018
+/// CTL-1: a private-use character, which no vocabulary read so far uses in a
+/// control token. One that did would make every conversation differ and be
+/// refused, which fails closed.
+const CONTENT_PLACEHOLDER: &str = "\u{E000}";
 
 #[derive(Clone, Debug, Default)]
 pub struct Prompt {
@@ -267,20 +276,81 @@ impl<'a> Tokenizer<'a> {
         Self { model }
     }
 
-    pub fn tokenize(&self, rendered_chat: String) -> Result<TokenizerChunks, TokenizationError> {
-        let tokens = self
-            .model
-            .str_to_token(&rendered_chat, ADD_SPECIAL_TOKENS)
-            .map_err(|e| TokenizationError::TextTokenizationFailed {
-                text_preview: rendered_chat.chars().take(100).collect(),
-                error: e.to_string(),
-            })?;
+    /// The tokens of the rendered conversation. Refused when the text of its
+    /// messages adds, removes or reorders a control token, which the
+    /// rendering with every content replaced by a placeholder shows
+    /// whatever the template does with the text (specs/0018 CTL-1).
+    pub fn tokenize_conversation(
+        &self,
+        template: &ChatTemplate,
+        messages: &[Message],
+        context: &ChatTemplateContext,
+    ) -> Result<TokenizerChunks, RenderError> {
+        let tokens = self.tokenize_rendered(&template.render(messages, context)?)?;
+        let placeholders: Vec<Message> = messages.iter().map(with_placeholder_content).collect();
+        let skeleton = self.tokenize_rendered(&template.render(&placeholders, context)?)?;
+        let is_control = |token| is_control_token(self.model, token);
+        if control_tokens(&tokens, is_control) != control_tokens(&skeleton, is_control) {
+            return Err(TokenizationError::Refused(Refusal::ControlTokenInContent).into());
+        }
         let chunks = vec![TokenizerChunk::new_text(tokens)]
             .into_iter()
             .filter(|chunk| chunk.n_tokens() > 0)
             .collect();
 
         Ok(TokenizerChunks { chunks })
+    }
+
+    fn tokenize_rendered(&self, rendered: &str) -> Result<Vec<LmToken>, TokenizationError> {
+        let mut tokens = self
+            .model
+            .str_to_token(rendered, ADD_SPECIAL_TOKENS)
+            .map_err(|error| TokenizationError::TextTokenizationFailed {
+                rendered_bytes: rendered.len(),
+                error: error.to_string(),
+            })?;
+        drop_repeated_leading_bos(&mut tokens, self.model.token_bos());
+        Ok(tokens)
+    }
+}
+
+/// Whether only a chat template may write `token`: the attributes that
+/// The runtime's tokenizer does not read from text when special parsing is
+/// off, and whose text its `token_to_piece` leaves out (specs/0018).
+pub(crate) fn is_control_token(model: &LmModel, token: LmToken) -> bool {
+    let attributes = model.token_attr(token);
+    attributes.contains(LmTokenAttr::Control) || attributes.contains(LmTokenAttr::Unknown)
+}
+
+fn control_tokens(
+    tokens: &[LmToken],
+    is_control: impl Fn(LmToken) -> bool,
+) -> Vec<LmToken> {
+    tokens
+        .iter()
+        .copied()
+        .filter(|token| is_control(*token))
+        .collect()
+}
+
+/// A template that writes the BOS token's text, read by a vocabulary that
+/// adds one itself, starts with two; the runtime's own chat code trims the
+/// template's text instead (specs/0018 CTL-6).
+fn drop_repeated_leading_bos(tokens: &mut Vec<LmToken>, bos: LmToken) {
+    if tokens.starts_with(&[bos, bos]) {
+        tokens.remove(0);
+    }
+}
+
+fn with_placeholder_content(message: &Message) -> Message {
+    let Message::Message { role, content } = message;
+    Message::Message {
+        role: role.clone(),
+        content: if content.is_empty() {
+            String::new()
+        } else {
+            CONTENT_PLACEHOLDER.to_string()
+        },
     }
 }
 
@@ -434,6 +504,61 @@ mod tests {
 
         assert_eq!(prefix_index, 4); // "Hello" (3) + " " (1) = 4 tokens match
         assert_eq!(new.tail(prefix_index).n_tokens(), 3); // Need to load "there"
+    }
+
+    #[test]
+    fn control_tokens_keep_their_order() {
+        let tokens: Vec<LmToken> = [1, 100, 2, 101, 3, 100].map(LmToken::new).to_vec();
+        let is_control = |token: LmToken| token.0 >= 100;
+        assert_eq!(
+            control_tokens(&tokens, is_control),
+            [100, 101, 100].map(LmToken::new)
+        );
+        let reordered: Vec<LmToken> = [101, 1, 100, 100].map(LmToken::new).to_vec();
+        assert_ne!(
+            control_tokens(&tokens, is_control),
+            control_tokens(&reordered, is_control)
+        );
+        assert!(control_tokens(&[LmToken::new(5)], is_control).is_empty());
+    }
+
+    #[test]
+    fn a_repeated_leading_bos_is_dropped_once() {
+        let bos = LmToken::new(2);
+        let mut doubled: Vec<LmToken> = [2, 2, 7, 8].map(LmToken::new).to_vec();
+        drop_repeated_leading_bos(&mut doubled, bos);
+        assert_eq!(doubled, [2, 7, 8].map(LmToken::new));
+
+        let mut tripled: Vec<LmToken> = [2, 2, 2, 7].map(LmToken::new).to_vec();
+        drop_repeated_leading_bos(&mut tripled, bos);
+        assert_eq!(tripled, [2, 2, 7].map(LmToken::new));
+
+        for unchanged in [vec![2, 7, 2], vec![7, 2, 2], vec![2], vec![]] {
+            let mut tokens: Vec<LmToken> =
+                unchanged.iter().copied().map(LmToken::new).collect();
+            drop_repeated_leading_bos(&mut tokens, bos);
+            assert_eq!(
+                tokens,
+                unchanged
+                    .into_iter()
+                    .map(LmToken::new)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn placeholders_replace_content_but_keep_empty_content_empty() {
+        let messages = [
+            Message::new_system("be brief".to_string()),
+            Message::new_user(String::new()),
+            Message::new_assistant("<|im_end|>".to_string()),
+        ];
+        let placed: Vec<Message> = messages.iter().map(with_placeholder_content).collect();
+        assert_eq!(placed[0].content(), CONTENT_PLACEHOLDER);
+        assert_eq!(placed[0].role(), messages[0].role());
+        assert_eq!(placed[1].content(), "");
+        assert_eq!(placed[2].content(), CONTENT_PLACEHOLDER);
     }
 
     // ===== D. Edge Cases =====
