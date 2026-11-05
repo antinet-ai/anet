@@ -26,6 +26,7 @@ pub struct Generation {
     prompt_tokens: u32,
     completion_tokens: u32,
     finished: Option<&'static str>,
+    stopped_by: Option<String>,
 }
 
 impl Generation {
@@ -52,6 +53,7 @@ impl Generation {
             prompt_tokens: started.prompt_tokens,
             completion_tokens: 0,
             finished: None,
+            stopped_by: None,
         })
     }
 
@@ -67,9 +69,10 @@ impl Generation {
                                 return Some(text);
                             }
                         }
-                        StopOutcome::Stopped(text) => {
+                        StopOutcome::Stopped { text, stop } => {
                             self.handle.stop();
                             self.finished = Some("stop");
+                            self.stopped_by = Some(stop);
                             if !text.is_empty() {
                                 return Some(text);
                             }
@@ -96,6 +99,11 @@ impl Generation {
         self.finished.unwrap_or("stop")
     }
 
+    /// The stop string that ended the answer, if one did (specs/0020).
+    pub fn stopped_by(&self) -> Option<&str> {
+        self.stopped_by.as_deref()
+    }
+
     pub fn usage(&self) -> Usage {
         Usage {
             prompt_tokens: self.prompt_tokens,
@@ -107,7 +115,7 @@ impl Generation {
 
 enum StopOutcome {
     Emit(String),
-    Stopped(String),
+    Stopped { text: String, stop: String },
 }
 
 /// Holds back as many bytes as the longest stop string minus one, so a stop
@@ -137,15 +145,16 @@ impl StopMatcher {
             return StopOutcome::Emit(token.to_string());
         }
         self.pending.push_str(token);
-        if let Some(index) = self
+        if let Some((index, stop)) = self
             .stops
             .iter()
-            .filter_map(|stop| self.pending.find(stop.as_str()))
-            .min()
+            .filter_map(|stop| self.pending.find(stop.as_str()).map(|index| (index, stop)))
+            .min_by_key(|(index, _)| *index)
         {
+            let stop = stop.clone();
             let text = self.pending[..index].to_string();
             self.pending.clear();
-            return StopOutcome::Stopped(text);
+            return StopOutcome::Stopped { text, stop };
         }
         if self.pending.len() <= self.hold_back {
             return StopOutcome::Emit(String::new());
@@ -164,15 +173,21 @@ impl StopMatcher {
     }
 }
 
-fn completion_id() -> String {
+/// `prefix` and twelve bytes from the system random source in hexadecimal.
+/// A failed source is an error, never a fixed identifier (specs/0020 MSG-7).
+pub fn random_id(prefix: &str) -> Result<String, ServeError> {
     let mut bytes = [0u8; 12];
-    if aws_lc_rs::rand::SystemRandom::new()
+    aws_lc_rs::rand::SystemRandom::new()
         .fill(&mut bytes)
-        .is_err()
-    {
-        bytes = [0u8; 12];
-    }
-    format!("chatcmpl-{}", anet_trust::digest::encode_hex(&bytes))
+        .map_err(|_| ServeError::Engine("the random source failed".to_string()))?;
+    Ok(format!(
+        "{prefix}{}",
+        anet_trust::digest::encode_hex(&bytes)
+    ))
+}
+
+fn completion_id() -> Result<String, ServeError> {
+    random_id("chatcmpl-")
 }
 
 fn created_now() -> i64 {
@@ -183,7 +198,7 @@ pub async fn collected_response(
     mut generation: Generation,
     model: String,
 ) -> Result<Response, ServeError> {
-    let id = completion_id();
+    let id = completion_id()?;
     let created = created_now();
     let mut content = String::new();
     while let Some(text) = generation.next_text().await {
@@ -209,9 +224,9 @@ pub async fn collected_response(
 
 /// The generation runs on its own task so a client that stops reading
 /// stops it (the channel closes, the worker's send fails, generation ends).
-pub fn sse_response(mut generation: Generation, model: String) -> Response {
+pub fn sse_response(mut generation: Generation, model: String) -> Result<Response, ServeError> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
-    let id = completion_id();
+    let id = completion_id()?;
     let created = created_now();
     tokio::spawn(async move {
         let chunk = |choices: Vec<ChunkChoice>, usage: Option<Usage>| ChatCompletionChunk {
@@ -271,9 +286,9 @@ pub fn sse_response(mut generation: Generation, model: String) -> Response {
         }
         let _ = tx.send(Ok(Event::default().data("[DONE]")));
     });
-    Sse::new(UnboundedReceiverStream::new(rx))
+    Ok(Sse::new(UnboundedReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
-        .into_response()
+        .into_response())
 }
 
 #[cfg(test)]
@@ -285,7 +300,13 @@ mod tests {
         let mut matcher = StopMatcher::new(vec!["END".to_string()]);
         assert!(matches!(matcher.push("hello E"), StopOutcome::Emit(text) if text == "hello"));
         assert!(matches!(matcher.push("N"), StopOutcome::Emit(text) if text == " "));
-        assert!(matches!(matcher.push("D more"), StopOutcome::Stopped(text) if text.is_empty()));
+        assert!(
+            matches!(matcher.push("D more"), StopOutcome::Stopped { text, stop } if text.is_empty() && stop == "END")
+        );
+        let mut two = StopMatcher::new(vec!["zz".to_string(), "b".to_string()]);
+        assert!(
+            matches!(two.push("abzz"), StopOutcome::Stopped { text, stop } if text == "a" && stop == "b")
+        );
         let mut plain = StopMatcher::new(vec!["\n\n".to_string()]);
         assert!(matches!(plain.push("a"), StopOutcome::Emit(text) if text.is_empty()));
         assert!(matches!(plain.push("b"), StopOutcome::Emit(text) if text == "a"));

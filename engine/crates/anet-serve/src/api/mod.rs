@@ -1,8 +1,10 @@
-//! The routes (specs/0015, SRV-9) and their handlers: every request is
-//! authenticated by its connection, bounded, checked under the rules and
-//! answered in the OpenAI chat-completions shape.
+//! The routes (specs/0015, specs/0020 MSG-8) and their handlers: every
+//! request is authenticated by its connection, bounded, checked under the
+//! rules and answered in the OpenAI chat-completions shape or, on
+//! `/v1/messages`, the Anthropic Messages shape.
 
 pub mod bounds;
+pub mod messages;
 pub mod stream;
 pub mod types;
 
@@ -141,19 +143,40 @@ impl Drop for InFlightSlot {
     }
 }
 
+/// The session token a request presents, from `Authorization: Bearer` or a
+/// non-empty `x-api-key` (specs/0020 MSG-6). An empty `x-api-key` presents
+/// nothing, so a bound program can use a client that insists on a key.
 fn bearer_token(headers: &HeaderMap) -> Result<Option<String>, ServeError> {
-    let Some(value) = headers.get(header::AUTHORIZATION) else {
-        return Ok(None);
+    let bearer = match headers.get(header::AUTHORIZATION) {
+        None => None,
+        Some(value) => {
+            let text = value
+                .to_str()
+                .map_err(|_| ServeError::Unauthenticated("the Authorization header is not text"))?;
+            let token = text
+                .strip_prefix("Bearer ")
+                .ok_or(ServeError::Unauthenticated(
+                    "the Authorization header must be a bearer token",
+                ))?;
+            Some(token.to_string())
+        }
     };
-    let text = value
-        .to_str()
-        .map_err(|_| ServeError::Unauthenticated("the Authorization header is not text"))?;
-    let token = text
-        .strip_prefix("Bearer ")
-        .ok_or(ServeError::Unauthenticated(
-            "the Authorization header must be a bearer token",
-        ))?;
-    Ok(Some(token.to_string()))
+    let api_key = match headers.get("x-api-key") {
+        None => None,
+        Some(value) => {
+            let key = value
+                .to_str()
+                .map_err(|_| ServeError::Unauthenticated("the x-api-key header is not text"))?;
+            (!key.is_empty()).then(|| key.to_string())
+        }
+    };
+    match (bearer, api_key) {
+        (Some(bearer), Some(api_key)) if bearer != api_key => Err(ServeError::Unauthenticated(
+            "the Authorization and x-api-key headers carry different tokens",
+        )),
+        (Some(token), _) | (None, Some(token)) => Ok(Some(token)),
+        (None, None) => Ok(None),
+    }
 }
 
 /// Every error leaves as the OpenAI error object (SRV-8, SRV-11).
@@ -171,13 +194,19 @@ impl From<AccessError> for ApiError {
     }
 }
 
+/// The status of a failed request, with every server error logged once
+/// whichever route's shape the body takes.
+fn failed_status(error: &ServeError) -> StatusCode {
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    if status.is_server_error() {
+        tracing::error!(%error, "request failed");
+    }
+    status
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status =
-            StatusCode::from_u16(self.0.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        if status.is_server_error() {
-            tracing::error!(error = %self.0, "request failed");
-        }
+        let status = failed_status(&self.0);
         let body = ErrorBody {
             error: ErrorObject {
                 message: self.0.to_string(),
@@ -200,6 +229,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/models/import", post(import_model))
         .route("/v1/status", get(status))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/messages", post(messages::messages))
         .layer(DefaultBodyLimit::max(
             ServeSettings::MAX_REQUEST_BYTES as usize,
         ))
@@ -461,43 +491,74 @@ async fn chat_completions(
 ) -> Result<Response, ApiError> {
     let settings = state.settings();
     let session = state.authenticate(&connection, &headers)?;
-    let request: ChatCompletionRequest = match parse_body(&body, &settings) {
-        Ok(request) => request,
-        Err(error @ ServeError::Bound { field, .. }) => {
-            state.record_refused(&session, field)?;
-            return Err(error.into());
+    let request: ChatCompletionRequest =
+        state.refuse_recorded(&session, parse_body(&body, &settings))?;
+    let started = start_chat(&state, &connection, &session, request).await?;
+    if started.stream {
+        Ok(stream::sse_response(started.generation, started.model)?)
+    } else {
+        Ok(stream::collected_response(started.generation, started.model).await?)
+    }
+}
+
+/// A chat that has its prompt in the context, with the in-flight slot it
+/// holds until the handler returns.
+pub struct StartedChat {
+    pub generation: stream::Generation,
+    pub model: String,
+    pub stream: bool,
+    _slot: InFlightSlot,
+}
+
+impl AppState {
+    /// A refused bound is recorded under the session before it is answered.
+    fn refuse_recorded<T>(
+        &self,
+        session: &Session,
+        result: Result<T, ServeError>,
+    ) -> Result<T, ServeError> {
+        match result {
+            Err(error @ ServeError::Bound { field, .. }) => {
+                self.record_refused(session, field)?;
+                Err(error)
+            }
+            other => other,
         }
-        Err(error) => return Err(error.into()),
-    };
-    let bounded = match bounds::bound_request(request, &settings) {
-        Ok(bounded) => bounded,
-        Err(error @ ServeError::Bound { field, .. }) => {
-            state.record_refused(&session, field)?;
-            return Err(error.into());
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    }
+}
+
+/// The one path from a chat request to a started generation, for every
+/// route that chats (specs/0020 MSG-1).
+async fn start_chat(
+    state: &AppState,
+    connection: &ConnectionInfo,
+    session: &Session,
+    request: ChatCompletionRequest,
+) -> Result<StartedChat, ServeError> {
+    let settings = state.settings();
+    let bounded = state.refuse_recorded(session, bounds::bound_request(request, &settings))?;
+    let slot = state.take_slot(session, settings.max_requests_per_session)?;
     let model = bounded.model.clone();
     // The rules decide before any engine work (SRV-8), whatever engine
     // stands behind the trait.
     state
         .access
-        .authorize(&session, Action::Chat, Resource::Model(&model))
-        .map_err(|error| state.settle(&connection, error.into()))?;
-    load_blocking(&state, &session, &model)
+        .authorize(session, Action::Chat, Resource::Model(&model))
+        .map_err(|error| state.settle(connection, error.into()))?;
+    load_blocking(state, session, &model)
         .await
-        .map_err(|error| state.settle(&connection, error))?;
+        .map_err(|error| state.settle(connection, error))?;
     let turn = state.queues.turn(&model, settings.max_queue).await?;
     let max_tokens = bounded.options.max_tokens;
     let handle: CompletionHandle = state
         .engine
-        .complete(&session, &model, bounded.conversation, bounded.options)
-        .map_err(|error| state.settle(&connection, error))?;
+        .complete(session, &model, bounded.conversation, bounded.options)
+        .map_err(|error| state.settle(connection, error))?;
     let generation = stream::Generation::start(handle, turn, bounded.stop, max_tokens).await?;
-    if bounded.stream {
-        Ok(stream::sse_response(generation, model))
-    } else {
-        Ok(stream::collected_response(generation, model).await?)
-    }
+    Ok(StartedChat {
+        generation,
+        model,
+        stream: bounded.stream,
+        _slot: slot,
+    })
 }
