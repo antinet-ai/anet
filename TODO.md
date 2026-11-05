@@ -2,6 +2,14 @@
 
 Open work and decisions found while checking the cloned components against the Antinet architecture (2026-11-01).
 
+## Platform priorities (decided 2026-11-05)
+
+Antinet is model-agnostic infrastructure, so these come before customer features such as alarms and sensor patterns.
+
+- [ ] **Model coverage, proven by tests.** The chat runtime is built to run any GGUF that llama.cpp supports with the model's own chat template, but it has been tested on Qwen3 0.6B only. Build a compatibility suite and run it on the main families (Llama, Qwen, Gemma, Mistral, Phi, DeepSeek, Granite and others, at the sizes the hardware floor allows), each imported as a signed bundle. Per model, check that its template renders, the control-token refusal (specs/0018) holds with its own control tokens, it starts with one BOS, grammars and JSON-schema answers work, and memory and speed stay within the budget. Record the results per model and family, so "supported" means "tested". Needs approval to download the model files.
+- [ ] **Vendor surfaces over the local service.** Vendors integrate from Python, C#, Node and similar, but the decision loop (running a decision model, deciding, recording the operator's action, reading explanations and records) is reachable only from in-process Rust. Add it to the local service with the same login, roles, bounds and records as chat. Then tool calling and embeddings (see "More of the API" under the serve layer goals).
+- [ ] **More model formats.** The decision runtime accepts only OpenVINO IR (`.xml` plus `.bin`), and the signed runtime bundle packages only OpenVINO's IR reader, although Intel's 2026.4.1 package also has ONNX, PyTorch, TensorFlow, TensorFlow Lite, PaddlePaddle and GGUF readers. Accept ONNX directly, adding its reader to the bundle with fuzzing (AGENTS.md section 1), so the accepted formats are GGUF for language models and IR plus ONNX for everything else. Add a conversion tool for the vendor's build machine that turns Hugging Face safetensors into GGUF or IR, signs the result and records its provenance, so nothing converts models on site. Later, language models through OpenVINO for Intel NPUs and GPUs (see "The OpenVINO backend for the NPU" under the serve layer goals).
+
 ## Gaps between the plan and the code
 
 - [x] **Relicense Quaynor to Apache-2.0.**
