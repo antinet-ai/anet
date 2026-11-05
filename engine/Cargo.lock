@@ -97,6 +97,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-coverage"
+version = "0.1.0"
+dependencies = [
+ "anet-explain",
+ "anet-grammar",
+ "anet-host",
+ "anet-test-support",
+ "anet-trust",
+ "chrono",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "anet-decide"
 version = "0.1.0"
 dependencies = [

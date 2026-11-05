@@ -1,0 +1,31 @@
+[package]
+name = "anet-coverage"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Runs every GGUF model given to it through the chat runtime's own path and records, per model, whether the runtime's guarantees hold (specs/0021)"
+
+[[bin]]
+name = "anet-coverage"
+path = "src/main.rs"
+
+[dependencies]
+anet-explain = { path = "../anet-explain" }
+anet-grammar = { path = "../anet-grammar" }
+anet-host = { path = "../anet-host" }
+anet-test-support = { path = "../anet-test-support" }
+anet-trust = { path = "../anet-trust" }
+chrono = { version = "0.4.39", default-features = false, features = ["clock"] }
+jsonschema = { version = "0.41.0", default-features = false }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = "1.0.140"
+tempfile = "3.23.0"
+thiserror = "2.0.3"
+tokio = { version = "1.43.0", features = ["rt-multi-thread", "macros", "time"] }
+
+[package.metadata.anet]
+release = false
+
+[lints]
+workspace = true

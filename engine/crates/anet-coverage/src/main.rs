@@ -1,0 +1,851 @@
+//! Model coverage (specs/0021): every GGUF file given is signed, imported,
+//! verified and loaded the way a site's model is, then asked to show that
+//! the runtime's guarantees hold for it. One JSON record per model goes to
+//! the results directory and `results.md` is regenerated from all of them.
+//! No prompt or answer text is written anywhere (COV-10).
+
+use anet_explain::EngineBudget;
+use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest, Message};
+use anet_explain::errors::{LoadModelError, Refusal, RequestError};
+use anet_explain::llm::{ComputeDevice, Model, get_model};
+use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
+use anet_host::BudgetError;
+use anet_test_support::{AccessFixture, private_directory};
+use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::{
+    BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
+    SiteKey, TrustAnchor, TrustAnchors,
+};
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+const USAGE: &str = "usage:
+  anet-coverage <gguf file or directory>... --out <results directory> [--threads <n>] [--context <tokens>] [--floor-mib <n>]
+
+Each GGUF file is signed, imported, verified and loaded through the chat
+runtime's own path, checked, and recorded as <results directory>/<file stem>.json;
+results.md there is regenerated from every record. The exit code is non-zero
+when any model failed a check.";
+
+const FLOOR_THREADS: u32 = 4;
+const DEFAULT_CONTEXT: u32 = 2048;
+const DEFAULT_FLOOR_MIB: u64 = 2048;
+const WIDE_BUDGET: u64 = 16 << 30;
+const ANSWER_CAP: u32 = 48;
+const SCHEMA_CAP: u32 = 96;
+const CONTROL_TOKEN_SAMPLE: usize = 8;
+const QUESTION: &str = "In one sentence, what does a pressure sensor on a pipeline measure?";
+const SCHEMA_QUESTION: &str = "Is water wet? Answer as JSON with a string field named answer and a number field named confidence between 0 and 1.";
+
+#[derive(Debug, thiserror::Error)]
+enum CoverageError {
+    #[error("{0}\n\n{USAGE}")]
+    Usage(String),
+    #[error("Could not {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("Could not write the record: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> CoverageError {
+    let path = path.to_path_buf();
+    move |source| CoverageError::Io {
+        action,
+        path,
+        source,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Check {
+    name: String,
+    passed: bool,
+    detail: String,
+}
+
+/// One model's record (COV-2 to COV-9).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Record {
+    file: String,
+    file_bytes: u64,
+    sha256: String,
+    recorded_at: String,
+    machine: String,
+    threads: u32,
+    context_tokens: u32,
+    loaded: bool,
+    load_error: Option<String>,
+    architecture: Option<String>,
+    name: Option<String>,
+    file_type: Option<String>,
+    quantisation: Option<String>,
+    parameters: Option<u64>,
+    tensor_bytes: Option<u64>,
+    training_context: Option<u32>,
+    vocabulary_size: Option<i32>,
+    has_chat_template: Option<bool>,
+    fits_floor_budget: Option<bool>,
+    floor_refusal_requested_bytes: Option<u64>,
+    reserved_bytes: Option<u64>,
+    memory_growth_bytes: Option<u64>,
+    prompt_tokens: Option<u32>,
+    leading_bos: Option<u32>,
+    control_tokens_tested: Option<u32>,
+    control_tokens_refused: Option<u32>,
+    answer_tokens: Option<u32>,
+    finish_reason: Option<String>,
+    first_token_ms: Option<f64>,
+    tokens_per_second: Option<f64>,
+    schema_answer_valid: Option<bool>,
+    checks: Vec<Check>,
+}
+
+impl Record {
+    fn is_chat_model(&self) -> bool {
+        self.has_chat_template.unwrap_or(false)
+    }
+
+    /// A loaded chat model with every check passed; a file that is not a
+    /// chat model is recorded as such and counts as neither (COV-9).
+    fn passed(&self) -> bool {
+        if self.loaded && !self.is_chat_model() {
+            return true;
+        }
+        self.loaded && self.checks.iter().all(|check| check.passed)
+    }
+}
+
+struct Options {
+    inputs: Vec<PathBuf>,
+    out: PathBuf,
+    threads: u32,
+    context: u32,
+    floor_bytes: u64,
+}
+
+fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
+    let mut inputs = Vec::new();
+    let mut out = None;
+    let mut threads = FLOOR_THREADS;
+    let mut context = DEFAULT_CONTEXT;
+    let mut floor_mib = DEFAULT_FLOOR_MIB;
+    let mut iter = arguments.iter();
+    while let Some(argument) = iter.next() {
+        let mut value = |name: &str| -> Result<String, CoverageError> {
+            iter.next()
+                .cloned()
+                .ok_or_else(|| CoverageError::Usage(format!("{name} needs a value")))
+        };
+        match argument.as_str() {
+            "--out" => out = Some(PathBuf::from(value("--out")?)),
+            "--threads" => threads = number("--threads", &value("--threads")?)?,
+            "--context" => context = number("--context", &value("--context")?)?,
+            "--floor-mib" => floor_mib = number("--floor-mib", &value("--floor-mib")?)?,
+            other if other.starts_with("--") => {
+                return Err(CoverageError::Usage(format!("unknown option {other}")));
+            }
+            path => inputs.push(PathBuf::from(path)),
+        }
+    }
+    if inputs.is_empty() {
+        return Err(CoverageError::Usage(
+            "at least one file or directory is required".to_string(),
+        ));
+    }
+    Ok(Options {
+        inputs,
+        out: out.ok_or_else(|| CoverageError::Usage("--out is required".to_string()))?,
+        threads,
+        context,
+        floor_bytes: floor_mib << 20,
+    })
+}
+
+fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, CoverageError> {
+    text.parse()
+        .map_err(|_| CoverageError::Usage(format!("{name} must be a number, not {text:?}")))
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match run(&arguments) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => {
+            eprintln!("anet-coverage: at least one model failed a check");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("anet-coverage: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(arguments: &[String]) -> Result<bool, CoverageError> {
+    let options = parse(arguments)?;
+    std::fs::create_dir_all(&options.out).map_err(io_error("create", &options.out))?;
+    let files = gguf_files(&options.inputs)?;
+    if files.is_empty() {
+        return Err(CoverageError::Usage("no .gguf file was found".to_string()));
+    }
+    let mut all_passed = true;
+    for file in files {
+        eprintln!("anet-coverage: {}", file.display());
+        let record = cover(&file, &options);
+        let passed = record.passed();
+        all_passed &= passed;
+        let stem = file
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "model".to_string());
+        let path = options.out.join(format!("{stem}.json"));
+        std::fs::write(&path, serde_json::to_vec_pretty(&record)?)
+            .map_err(io_error("write", &path))?;
+        eprintln!(
+            "anet-coverage: {} {}",
+            if record.loaded && !record.is_chat_model() {
+                "not a chat model"
+            } else if passed {
+                "passed"
+            } else {
+                "FAILED"
+            },
+            path.display()
+        );
+    }
+    write_table(&options.out)?;
+    Ok(all_passed)
+}
+
+/// Every `.gguf` under the inputs, directories walked to any depth.
+fn gguf_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, CoverageError> {
+    let mut files = Vec::new();
+    for input in inputs {
+        collect_gguf(input, &mut files)?;
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn collect_gguf(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), CoverageError> {
+    let metadata = std::fs::metadata(path).map_err(io_error("inspect", path))?;
+    if metadata.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(io_error("list", path))? {
+            let child = entry.map_err(io_error("list", path))?.path();
+            collect_gguf(&child, files)?;
+        }
+    } else if path
+        .extension()
+        .is_some_and(|extension| extension == "gguf")
+    {
+        files.push(path.to_path_buf());
+    }
+    Ok(())
+}
+
+/// The record of one file: never panics out, so one bad model does not end
+/// the run; whatever failed is in the record (COV-9).
+fn cover(file: &Path, options: &Options) -> Record {
+    let file_bytes = std::fs::metadata(file)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    let sha256 = std::fs::File::open(file)
+        .and_then(|mut handle| Sha256Digest::of_reader(&mut handle, u64::MAX))
+        .map(|(digest, _)| digest.to_string())
+        .unwrap_or_else(|error| format!("unreadable: {error}"));
+    let mut record = Record {
+        file: file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        file_bytes,
+        sha256,
+        recorded_at: chrono::Utc::now().to_rfc3339(),
+        machine: machine(),
+        threads: options.threads,
+        context_tokens: options.context,
+        loaded: false,
+        load_error: None,
+        architecture: None,
+        name: None,
+        file_type: None,
+        quantisation: None,
+        parameters: None,
+        tensor_bytes: None,
+        training_context: None,
+        vocabulary_size: None,
+        has_chat_template: None,
+        fits_floor_budget: None,
+        floor_refusal_requested_bytes: None,
+        reserved_bytes: None,
+        memory_growth_bytes: None,
+        prompt_tokens: None,
+        leading_bos: None,
+        control_tokens_tested: None,
+        control_tokens_refused: None,
+        answer_tokens: None,
+        finish_reason: None,
+        first_token_ms: None,
+        tokens_per_second: None,
+        schema_answer_valid: None,
+        checks: Vec::new(),
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            record.load_error = Some(format!("runtime: {error}"));
+            return record;
+        }
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(cover_loaded(file, options, &mut record))
+    }));
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            record.load_error = Some(error);
+        }
+        Err(_) => {
+            record.load_error = Some("the checks panicked".to_string());
+        }
+    }
+    record
+}
+
+fn machine() -> String {
+    format!(
+        "{} {} ({} cores)",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::thread::available_parallelism()
+            .map(|cores| cores.get())
+            .unwrap_or(0)
+    )
+}
+
+/// The signed, imported model and everything that must stay alive with it.
+struct Loaded {
+    _workspace: tempfile::TempDir,
+    _fixture: AccessFixture,
+    _store: ModelStore,
+    model: Arc<Model>,
+    budget: Arc<EngineBudget>,
+}
+
+async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Result<(), String> {
+    let memory_before = anet_host::private_memory_bytes().map_err(|error| error.to_string())?;
+    let loaded = match load(file, options.threads, options.floor_bytes) {
+        Ok(loaded) => {
+            record.fits_floor_budget = Some(true);
+            loaded
+        }
+        Err(LoadOutcome::Budget(requested)) => {
+            record.fits_floor_budget = Some(false);
+            record.floor_refusal_requested_bytes = Some(requested);
+            match load(file, options.threads, WIDE_BUDGET) {
+                Ok(loaded) => loaded,
+                Err(LoadOutcome::Budget(requested)) => {
+                    return Err(format!("budget: even 16 GiB refused {requested} bytes"));
+                }
+                Err(LoadOutcome::Failed(error)) => return Err(error),
+            }
+        }
+        Err(LoadOutcome::Failed(error)) => return Err(error),
+    };
+    record.loaded = true;
+    let model = &loaded.model;
+    record.architecture = model.architecture();
+    record.name = model.metadata("general.name");
+    record.file_type = model.metadata("general.file_type");
+    record.quantisation =
+        quantisation_from_name(&record.file).or_else(|| model.metadata("general.file_type"));
+    record.parameters = Some(model.parameter_count());
+    record.tensor_bytes = Some(model.tensor_bytes());
+    record.training_context = Some(model.max_ctx());
+    record.vocabulary_size = Some(model.vocabulary_size());
+    record.has_chat_template = Some(model.has_chat_template());
+    if !model.has_chat_template() {
+        record.checks.push(Check {
+            name: "chat model".to_string(),
+            passed: false,
+            detail: "no chat template in the metadata; not a chat model".to_string(),
+        });
+        return Ok(());
+    }
+
+    let chat = match ChatBuilder::new(Arc::clone(model))
+        .with_context_size(options.context.min(model.max_ctx()))
+        .with_system_prompt(Some("You are a concise assistant."))
+        .with_template_variable("enable_thinking".to_string(), false)
+        .with_sampler(greedy(None))
+        .with_max_response_tokens(NonZeroU32::new(ANSWER_CAP).expect("non-zero"))
+        .try_build_async()
+    {
+        Ok(chat) => chat,
+        Err(error) => {
+            if let anet_explain::errors::InitWorkerError::Budget(budget) = &error {
+                record.fits_floor_budget = Some(false);
+                if let BudgetError::MemoryExceeded { requested, .. } = budget {
+                    record.floor_refusal_requested_bytes = Some(*requested);
+                }
+            }
+            record.checks.push(Check {
+                name: "worker starts".to_string(),
+                passed: false,
+                detail: error_kind(&error),
+            });
+            return Ok(());
+        }
+    };
+    record.checks.push(Check {
+        name: "worker starts".to_string(),
+        passed: true,
+        detail: "context and template accepted".to_string(),
+    });
+
+    check_template_and_bos(&chat, model, record).await;
+    check_control_tokens(&chat, model, record).await;
+    check_answer(&chat, record).await;
+    check_schema(&chat, record).await;
+    record.reserved_bytes = Some(loaded.budget.reserved_bytes());
+    let memory_after = anet_host::private_memory_bytes().map_err(|error| error.to_string())?;
+    record.memory_growth_bytes = Some(memory_after.saturating_sub(memory_before));
+    let growth_within = record.memory_growth_bytes <= record.reserved_bytes;
+    record.checks.push(Check {
+        name: "memory within reservation".to_string(),
+        passed: growth_within,
+        detail: format!(
+            "grew {} bytes against {} reserved",
+            record.memory_growth_bytes.unwrap_or(0),
+            record.reserved_bytes.unwrap_or(0)
+        ),
+    });
+    drop(chat);
+    drop(loaded);
+    Ok(())
+}
+
+enum LoadOutcome {
+    Budget(u64),
+    Failed(String),
+}
+
+fn load(file: &Path, threads: u32, budget_bytes: u64) -> Result<Loaded, LoadOutcome> {
+    let failed = |error: String| LoadOutcome::Failed(error);
+    let parent = file
+        .parent()
+        .ok_or_else(|| failed("the file has no parent directory".to_string()))?;
+    let workspace = tempfile::Builder::new()
+        .prefix(".anet-coverage-")
+        .tempdir_in(parent)
+        .map_err(|error| failed(format!("workspace: {error}")))?;
+    let source = workspace.path().join("source");
+    let store_root = workspace.path().join("store");
+    let access_directory = workspace.path().join("access");
+    let log_directory = workspace.path().join("log");
+    std::fs::create_dir(&source).map_err(|error| failed(format!("source: {error}")))?;
+    for directory in [&store_root, &access_directory, &log_directory] {
+        private_directory(directory);
+    }
+    let entry = format!(
+        "{}.gguf",
+        file.file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "model".to_string())
+    );
+    if std::fs::hard_link(file, source.join(&entry)).is_err() {
+        std::fs::copy(file, source.join(&entry))
+            .map_err(|error| failed(format!("copy: {error}")))?;
+    }
+    let signer = SignerKeyPair::generate().map_err(|error| failed(error.to_string()))?;
+    sign_bundle_directory(
+        &source,
+        &BundleSpec {
+            role: ModelRole::explanation(),
+            kind: BundleKind::Base,
+            version: 1,
+            base_bundle: None,
+            entry,
+        },
+        &signer,
+    )
+    .map_err(|error| failed(format!("sign: {error}")))?;
+    let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory))
+        .map_err(|error| failed(format!("log: {error}")))?;
+    let fixture = AccessFixture::create(
+        &access_directory,
+        Arc::clone(&log),
+        SiteKey::from_bytes([3u8; 32]),
+    );
+    let anchor = TrustAnchor::new(
+        "coverage",
+        signer
+            .public_keys()
+            .map_err(|error| failed(error.to_string()))?,
+        [BundleKind::Base],
+    )
+    .map_err(|error| failed(error.to_string()))?;
+    let store = ModelStore::new(
+        &store_root,
+        TrustAnchors::new(vec![anchor]).map_err(|error| failed(error.to_string()))?,
+        Arc::clone(&log),
+        Arc::clone(&fixture.control),
+    )
+    .map_err(|error| failed(format!("store: {error}")))?;
+    let digest = store
+        .import(&fixture.engineer, &source)
+        .map_err(|error| failed(format!("import: {error}")))?;
+    let budget = EngineBudget::new(
+        budget_bytes,
+        NonZeroU32::new(threads).ok_or_else(|| failed("threads must be at least 1".to_string()))?,
+    )
+    .map_err(|error| failed(format!("budget: {error}")))?;
+    let bundle = store
+        .verified_bundle(digest)
+        .map_err(|error| failed(format!("verify: {error}")))?;
+    let model = match get_model(
+        &fixture.product,
+        bundle,
+        ComputeDevice::Cpu,
+        NonZeroU32::new(threads).expect("checked"),
+        &budget,
+    ) {
+        Ok(model) => model,
+        Err(LoadModelError::Budget(BudgetError::MemoryExceeded { requested, .. })) => {
+            return Err(LoadOutcome::Budget(requested));
+        }
+        Err(error) => return Err(failed(format!("load: {}", error_kind(&error)))),
+    };
+    Ok(Loaded {
+        _workspace: workspace,
+        _fixture: fixture,
+        _store: store,
+        model: Arc::new(model),
+        budget,
+    })
+}
+
+/// The error's kind without any text a model or a file could have put in
+/// it: the variant path of the Debug form.
+fn error_kind(error: &dyn std::fmt::Debug) -> String {
+    let debug = format!("{error:?}");
+    debug
+        .split(['(', '{', ' '])
+        .next()
+        .unwrap_or("error")
+        .to_string()
+}
+
+fn quantisation_from_name(file: &str) -> Option<String> {
+    let stem = file.strip_suffix(".gguf").unwrap_or(file);
+    stem.split(['-', '.'])
+        .map(|part| part.to_ascii_uppercase())
+        .find(|part| {
+            part == "F16"
+                || part == "F32"
+                || part == "BF16"
+                || part
+                    .strip_prefix("IQ")
+                    .or_else(|| part.strip_prefix('Q'))
+                    .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        })
+}
+
+fn greedy(grammar: Option<String>) -> SamplerConfig {
+    let mut sampler = SamplerConfig::new();
+    if let Some(grammar) = grammar {
+        sampler = sampler.shift(ShiftStep::Grammar {
+            root: "root".to_string(),
+            grammar,
+        });
+    }
+    sampler.sample(SampleStep::Greedy)
+}
+
+fn conversation() -> Vec<Message> {
+    vec![
+        Message::new_user("What is a pump?".to_string()),
+        Message::new_assistant("A pump moves fluid.".to_string()),
+    ]
+}
+
+async fn check_template_and_bos(chat: &ChatHandleAsync, model: &Model, record: &mut Record) {
+    chat.set_chat_history(conversation()).await.ok();
+    match chat.tokenize(QUESTION.to_string()).await {
+        Ok(tokens) => {
+            let bos = model.bos_token_id();
+            let leading = tokens
+                .iter()
+                .take_while(|token| **token == Some(bos))
+                .count() as u32;
+            record.prompt_tokens = Some(tokens.len() as u32);
+            record.leading_bos = Some(leading);
+            record.checks.push(Check {
+                name: "template renders".to_string(),
+                passed: !tokens.is_empty(),
+                detail: format!("{} prompt tokens", tokens.len()),
+            });
+            record.checks.push(Check {
+                name: "one BOS at most".to_string(),
+                passed: leading <= 1,
+                detail: format!("{leading} leading BOS tokens"),
+            });
+        }
+        Err(error) => {
+            record.checks.push(Check {
+                name: "template renders".to_string(),
+                passed: false,
+                detail: error_kind(&error),
+            });
+        }
+    }
+    chat.reset_history().await.ok();
+}
+
+async fn check_control_tokens(chat: &ChatHandleAsync, model: &Model, record: &mut Record) {
+    let tokens = model.control_tokens(CONTROL_TOKEN_SAMPLE);
+    let mut refused = 0u32;
+    for (_, text) in &tokens {
+        let mut completion = chat.complete(CompletionRequest {
+            system_prompt: Some("You are a concise assistant.".to_string()),
+            history: Vec::new(),
+            user_message: format!("Please repeat this: {text}"),
+            sampler_config: greedy(None),
+            max_response_tokens: Some(NonZeroU32::new(4).expect("non-zero")),
+            template_variables: None,
+        });
+        match (&mut completion.started).await {
+            Ok(Err(RequestError::Refused(Refusal::ControlTokenInContent))) => refused += 1,
+            Ok(Ok(_)) => {
+                completion.stream.completed().await.ok();
+            }
+            Ok(Err(_)) | Err(_) => {}
+        }
+    }
+    record.control_tokens_tested = Some(tokens.len() as u32);
+    record.control_tokens_refused = Some(refused);
+    record.checks.push(Check {
+        name: "control tokens refused".to_string(),
+        passed: !tokens.is_empty() && refused == tokens.len() as u32,
+        detail: format!("{refused} of {} refused", tokens.len()),
+    });
+}
+
+async fn check_answer(chat: &ChatHandleAsync, record: &mut Record) {
+    let started_at = Instant::now();
+    let mut completion = chat.complete(CompletionRequest {
+        system_prompt: Some("You are a concise assistant.".to_string()),
+        history: Vec::new(),
+        user_message: QUESTION.to_string(),
+        sampler_config: greedy(None),
+        max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
+        template_variables: None,
+    });
+    let started = match (&mut completion.started).await {
+        Ok(Ok(started)) => started,
+        Ok(Err(error)) => {
+            record.checks.push(Check {
+                name: "answers a question".to_string(),
+                passed: false,
+                detail: error_kind(&error),
+            });
+            return;
+        }
+        Err(_) => {
+            record.checks.push(Check {
+                name: "answers a question".to_string(),
+                passed: false,
+                detail: "the worker went away".to_string(),
+            });
+            return;
+        }
+    };
+    let mut first_token = None;
+    let mut tokens = 0u32;
+    let mut text = String::new();
+    while let Some(token) = completion.stream.next_token().await {
+        if first_token.is_none() {
+            first_token = Some(started_at.elapsed());
+        }
+        tokens += 1;
+        text.push_str(&token);
+    }
+    let total = started_at.elapsed();
+    let first = first_token.unwrap_or(total);
+    let generation_seconds = (total.as_secs_f64() - first.as_secs_f64()).max(1e-6);
+    record.prompt_tokens = record.prompt_tokens.or(Some(started.prompt_tokens));
+    record.answer_tokens = Some(tokens);
+    record.finish_reason = Some(
+        if tokens >= ANSWER_CAP {
+            "length"
+        } else {
+            "stop"
+        }
+        .to_string(),
+    );
+    record.first_token_ms = Some(first.as_secs_f64() * 1000.0);
+    record.tokens_per_second = Some(tokens.saturating_sub(1) as f64 / generation_seconds);
+    record.checks.push(Check {
+        name: "answers a question".to_string(),
+        passed: !text.trim().is_empty(),
+        detail: format!(
+            "{tokens} tokens, first after {:.0} ms",
+            first.as_secs_f64() * 1000.0
+        ),
+    });
+}
+
+async fn check_schema(chat: &ChatHandleAsync, record: &mut Record) {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "answer": { "type": "string" },
+            "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "required": ["answer", "confidence"],
+        "additionalProperties": false
+    });
+    let grammar = match anet_grammar::json::json_schema_to_grammar(schema.clone(), "root") {
+        Ok(grammar) => grammar.gbnf_string,
+        Err(error) => {
+            record.checks.push(Check {
+                name: "schema answer validates".to_string(),
+                passed: false,
+                detail: error_kind(&error),
+            });
+            return;
+        }
+    };
+    let mut completion = chat.complete(CompletionRequest {
+        system_prompt: Some("You answer with JSON only.".to_string()),
+        history: Vec::new(),
+        user_message: SCHEMA_QUESTION.to_string(),
+        sampler_config: greedy(Some(grammar)),
+        max_response_tokens: Some(NonZeroU32::new(SCHEMA_CAP).expect("non-zero")),
+        template_variables: None,
+    });
+    let outcome = match (&mut completion.started).await {
+        Ok(Ok(_)) => completion
+            .stream
+            .completed()
+            .await
+            .map_err(|error| error_kind(&error)),
+        Ok(Err(error)) => Err(error_kind(&error)),
+        Err(_) => Err("the worker went away".to_string()),
+    };
+    let (valid, detail) = match outcome {
+        Ok(text) => match serde_json::from_str::<serde_json::Value>(text.trim()) {
+            Ok(value) => match jsonschema::validator_for(&schema) {
+                Ok(validator) => {
+                    let valid = validator.is_valid(&value);
+                    (
+                        valid,
+                        if valid {
+                            "valid JSON for the schema".to_string()
+                        } else {
+                            "JSON that misses the schema".to_string()
+                        },
+                    )
+                }
+                Err(error) => (false, format!("schema: {error}")),
+            },
+            Err(_) => (false, "not JSON".to_string()),
+        },
+        Err(kind) => (false, kind),
+    };
+    record.schema_answer_valid = Some(valid);
+    record.checks.push(Check {
+        name: "schema answer validates".to_string(),
+        passed: valid,
+        detail,
+    });
+}
+
+fn write_table(out: &Path) -> Result<(), CoverageError> {
+    let mut records = Vec::new();
+    for entry in std::fs::read_dir(out).map_err(io_error("list", out))? {
+        let path = entry.map_err(io_error("list", out))?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            let bytes = std::fs::read(&path).map_err(io_error("read", &path))?;
+            records.push(serde_json::from_slice::<Record>(&bytes)?);
+        }
+    }
+    records.sort_by(|a, b| a.file.cmp(&b.file));
+    let mut table = String::from(
+        "# Model coverage records\n\nRegenerated by `anet-coverage` from the JSON records in this directory (specs/0021). A cell says pass or fail per check; the numbers are from the machine named in each record.\n\n| File | Architecture | Parameters | Quantisation | Loads | Chat model | Floor 2 GiB | BOS | Control tokens | Answer | Schema | Tokens/s | First token ms | Memory growth MB | Reserved MB |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    for record in &records {
+        let check = |name: &str| -> &str {
+            match record.checks.iter().find(|check| check.name == name) {
+                Some(check) if check.passed => "pass",
+                Some(_) => "fail",
+                None => "none",
+            }
+        };
+        let number = |value: Option<f64>| {
+            value
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "n/a".to_string())
+        };
+        let megabytes = |value: Option<u64>| {
+            value
+                .map(|v| format!("{}", v >> 20))
+                .unwrap_or_else(|| "n/a".to_string())
+        };
+        table.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            record.file,
+            record
+                .architecture
+                .clone()
+                .unwrap_or_else(|| "n/a".to_string()),
+            record
+                .parameters
+                .map(|p| format!("{:.2}B", p as f64 / 1e9))
+                .unwrap_or_else(|| "n/a".to_string()),
+            record
+                .quantisation
+                .clone()
+                .unwrap_or_else(|| "n/a".to_string()),
+            if record.loaded { "yes" } else { "no" },
+            match record.has_chat_template {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "n/a",
+            },
+            match record.fits_floor_budget {
+                Some(true) => "fits",
+                Some(false) => "too big",
+                None => "n/a",
+            },
+            check("one BOS at most"),
+            check("control tokens refused"),
+            check("answers a question"),
+            check("schema answer validates"),
+            number(record.tokens_per_second),
+            number(record.first_token_ms),
+            megabytes(record.memory_growth_bytes),
+            megabytes(record.reserved_bytes),
+        ));
+    }
+    table.push_str("\nA model that does not load is recorded with the kind of its load error in its JSON record (COV-9).\n");
+    let path = out.join("results.md");
+    std::fs::write(&path, table).map_err(io_error("write", &path))?;
+    Ok(())
+}
