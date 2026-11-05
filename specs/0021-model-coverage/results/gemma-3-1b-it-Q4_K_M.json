@@ -1,0 +1,70 @@
+{
+  "file": "gemma-3-1b-it-Q4_K_M.gguf",
+  "file_bytes": 806058240,
+  "sha256": "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135",
+  "recorded_at": "2026-11-05T22:10:59.738386+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "gemma3",
+  "name": "Gemma 3 1b It",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 999885952,
+  "tensor_bytes": 799525120,
+  "training_context": 32768,
+  "vocabulary_size": 262144,
+  "has_chat_template": true,
+  "fits_floor_budget": false,
+  "floor_refusal_requested_bytes": 690487296,
+  "reserved_bytes": 2302603776,
+  "memory_growth_bytes": 744555792,
+  "prompt_tokens": 50,
+  "leading_bos": 1,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 14,
+  "finish_reason": "stop",
+  "first_token_ms": 382.714584,
+  "tokens_per_second": 37.51767663371942,
+  "schema_answer_valid": true,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "50 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "1 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "14 tokens, first after 383 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 744555792 bytes against 2302603776 reserved"
+    }
+  ]
+}

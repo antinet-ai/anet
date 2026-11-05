@@ -1,0 +1,70 @@
+{
+  "file": "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
+  "file_bytes": 1055609824,
+  "sha256": "77665ea4815999596525c636fbeb56ba8b080b46ae85efef4f0d986a139834d7",
+  "recorded_at": "2026-11-05T22:10:45.780527+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "llama",
+  "name": "Smollm2 1.7B 8k Mix7 Ep2 v2",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 1711376384,
+  "tensor_bytes": 1053827072,
+  "training_context": 8192,
+  "vocabulary_size": 49152,
+  "has_chat_template": true,
+  "fits_floor_budget": false,
+  "floor_refusal_requested_bytes": 771751936,
+  "reserved_bytes": 2882971584,
+  "memory_growth_bytes": 1515685736,
+  "prompt_tokens": 55,
+  "leading_bos": 1,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 16,
+  "finish_reason": "stop",
+  "first_token_ms": 426.518542,
+  "tokens_per_second": 34.924662706222335,
+  "schema_answer_valid": true,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "55 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "1 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "16 tokens, first after 427 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 1515685736 bytes against 2882971584 reserved"
+    }
+  ]
+}

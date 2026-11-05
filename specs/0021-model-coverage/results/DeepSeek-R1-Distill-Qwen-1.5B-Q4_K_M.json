@@ -1,0 +1,70 @@
+{
+  "file": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf",
+  "file_bytes": 1117320800,
+  "sha256": "1741e5b2d062b07acf048bf0d2c514dadf2a48f94e2b4aa0cfe069af3838ee2f",
+  "recorded_at": "2026-11-05T22:07:39.730363+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "qwen2",
+  "name": "DeepSeek R1 Distill Qwen 1.5B",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 1777088000,
+  "tensor_bytes": 1111370240,
+  "training_context": 131072,
+  "vocabulary_size": 151936,
+  "has_chat_template": true,
+  "fits_floor_budget": false,
+  "floor_refusal_requested_bytes": 2234641600,
+  "reserved_bytes": 2755521728,
+  "memory_growth_bytes": 1213876072,
+  "prompt_tokens": 36,
+  "leading_bos": 1,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 48,
+  "finish_reason": "length",
+  "first_token_ms": 365.888291,
+  "tokens_per_second": 35.856446798828244,
+  "schema_answer_valid": true,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "36 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "1 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "48 tokens, first after 366 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 1213876072 bytes against 2755521728 reserved"
+    }
+  ]
+}

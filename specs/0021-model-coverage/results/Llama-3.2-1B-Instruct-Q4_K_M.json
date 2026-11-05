@@ -1,0 +1,70 @@
+{
+  "file": "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+  "file_bytes": 807694464,
+  "sha256": "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83",
+  "recorded_at": "2026-11-05T22:10:32.841389+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "llama",
+  "name": "Llama 3.2 1B Instruct",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 1235814432,
+  "tensor_bytes": 799862912,
+  "training_context": 131072,
+  "vocabulary_size": 128256,
+  "has_chat_template": true,
+  "fits_floor_budget": false,
+  "floor_refusal_requested_bytes": 598212608,
+  "reserved_bytes": 2213601536,
+  "memory_growth_bytes": 1030358624,
+  "prompt_tokens": 75,
+  "leading_bos": 1,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 33,
+  "finish_reason": "stop",
+  "first_token_ms": 411.807125,
+  "tokens_per_second": 41.46734356697006,
+  "schema_answer_valid": true,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "75 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "1 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "33 tokens, first after 412 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 1030358624 bytes against 2213601536 reserved"
+    }
+  ]
+}

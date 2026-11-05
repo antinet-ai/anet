@@ -1,0 +1,70 @@
+{
+  "file": "granite-3.3-2b-instruct-Q4_K_M.gguf",
+  "file_bytes": 1545303328,
+  "sha256": "ac71e9e32c0bea919b409c5918f69ca74339854b0319c5065e4e9fb6d95c4852",
+  "recorded_at": "2026-11-05T22:08:27.344078+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "granite",
+  "name": "Granite 3.3 2b Instruct",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 2533539840,
+  "tensor_bytes": 1543556592,
+  "training_context": 131072,
+  "vocabulary_size": 49159,
+  "has_chat_template": true,
+  "fits_floor_budget": false,
+  "floor_refusal_requested_bytes": 3090606656,
+  "reserved_bytes": 3627491904,
+  "memory_growth_bytes": 1657964800,
+  "prompt_tokens": 53,
+  "leading_bos": 0,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 24,
+  "finish_reason": "stop",
+  "first_token_ms": 757.820125,
+  "tokens_per_second": 19.451164948789675,
+  "schema_answer_valid": true,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "53 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "0 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "24 tokens, first after 758 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 1657964800 bytes against 3627491904 reserved"
+    }
+  ]
+}

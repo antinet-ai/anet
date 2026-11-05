@@ -347,67 +347,24 @@ struct Loaded {
 
 async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Result<(), String> {
     let memory_before = anet_host::private_memory_bytes().map_err(|error| error.to_string())?;
-    let loaded = match load(file, options.threads, options.floor_bytes) {
-        Ok(loaded) => {
+    // The floor budget first; if the model or its context does not fit, the
+    // wide budget, with the refused reservation recorded (COV-7).
+    let (loaded, chat) = match start(file, options, options.floor_bytes, record)? {
+        Started::Ready(loaded, chat) => {
             record.fits_floor_budget = Some(true);
-            loaded
+            (loaded, chat)
         }
-        Err(LoadOutcome::Budget(requested)) => {
+        Started::NotAChatModel => return Ok(()),
+        Started::BudgetRefused(requested) => {
             record.fits_floor_budget = Some(false);
             record.floor_refusal_requested_bytes = Some(requested);
-            match load(file, options.threads, WIDE_BUDGET) {
-                Ok(loaded) => loaded,
-                Err(LoadOutcome::Budget(requested)) => {
+            match start(file, options, WIDE_BUDGET, record)? {
+                Started::Ready(loaded, chat) => (loaded, chat),
+                Started::NotAChatModel => return Ok(()),
+                Started::BudgetRefused(requested) => {
                     return Err(format!("budget: even 16 GiB refused {requested} bytes"));
                 }
-                Err(LoadOutcome::Failed(error)) => return Err(error),
             }
-        }
-        Err(LoadOutcome::Failed(error)) => return Err(error),
-    };
-    record.loaded = true;
-    let model = &loaded.model;
-    record.architecture = model.architecture();
-    record.name = model.metadata("general.name");
-    record.file_type = model.metadata("general.file_type");
-    record.quantisation =
-        quantisation_from_name(&record.file).or_else(|| model.metadata("general.file_type"));
-    record.parameters = Some(model.parameter_count());
-    record.tensor_bytes = Some(model.tensor_bytes());
-    record.training_context = Some(model.max_ctx());
-    record.vocabulary_size = Some(model.vocabulary_size());
-    record.has_chat_template = Some(model.has_chat_template());
-    if !model.has_chat_template() {
-        record.checks.push(Check {
-            name: "chat model".to_string(),
-            passed: false,
-            detail: "no chat template in the metadata; not a chat model".to_string(),
-        });
-        return Ok(());
-    }
-
-    let chat = match ChatBuilder::new(Arc::clone(model))
-        .with_context_size(options.context.min(model.max_ctx()))
-        .with_system_prompt(Some("You are a concise assistant."))
-        .with_template_variable("enable_thinking".to_string(), false)
-        .with_sampler(greedy(None))
-        .with_max_response_tokens(NonZeroU32::new(ANSWER_CAP).expect("non-zero"))
-        .try_build_async()
-    {
-        Ok(chat) => chat,
-        Err(error) => {
-            if let anet_explain::errors::InitWorkerError::Budget(budget) = &error {
-                record.fits_floor_budget = Some(false);
-                if let BudgetError::MemoryExceeded { requested, .. } = budget {
-                    record.floor_refusal_requested_bytes = Some(*requested);
-                }
-            }
-            record.checks.push(Check {
-                name: "worker starts".to_string(),
-                passed: false,
-                detail: error_kind(&error),
-            });
-            return Ok(());
         }
     };
     record.checks.push(Check {
@@ -415,7 +372,7 @@ async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Re
         passed: true,
         detail: "context and template accepted".to_string(),
     });
-
+    let model = &loaded.model;
     check_template_and_bos(&chat, model, record).await;
     check_control_tokens(&chat, model, record).await;
     check_answer(&chat, record).await;
@@ -436,6 +393,69 @@ async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Re
     drop(chat);
     drop(loaded);
     Ok(())
+}
+
+enum Started {
+    Ready(Box<Loaded>, ChatHandleAsync),
+    NotAChatModel,
+    BudgetRefused(u64),
+}
+
+/// Loads the model and starts its worker under one budget; a refusal of
+/// either reservation comes back as the bytes it asked for.
+fn start(
+    file: &Path,
+    options: &Options,
+    budget_bytes: u64,
+    record: &mut Record,
+) -> Result<Started, String> {
+    let loaded = match load(file, options.threads, budget_bytes) {
+        Ok(loaded) => loaded,
+        Err(LoadOutcome::Budget(requested)) => return Ok(Started::BudgetRefused(requested)),
+        Err(LoadOutcome::Failed(error)) => return Err(error),
+    };
+    record.loaded = true;
+    let model = &loaded.model;
+    record.architecture = model.architecture();
+    record.name = model.metadata("general.name");
+    record.file_type = model.metadata("general.file_type");
+    record.quantisation =
+        quantisation_from_name(&record.file).or_else(|| model.metadata("general.file_type"));
+    record.parameters = Some(model.parameter_count());
+    record.tensor_bytes = Some(model.tensor_bytes());
+    record.training_context = Some(model.max_ctx());
+    record.vocabulary_size = Some(model.vocabulary_size());
+    record.has_chat_template = Some(model.has_chat_template());
+    if !model.has_chat_template() {
+        record.checks.push(Check {
+            name: "chat model".to_string(),
+            passed: false,
+            detail: "no chat template in the metadata; not a chat model".to_string(),
+        });
+        return Ok(Started::NotAChatModel);
+    }
+    match ChatBuilder::new(Arc::clone(model))
+        .with_context_size(options.context.min(model.max_ctx()))
+        .with_system_prompt(Some("You are a concise assistant."))
+        .with_template_variable("enable_thinking".to_string(), false)
+        .with_sampler(greedy(None))
+        .with_max_response_tokens(NonZeroU32::new(ANSWER_CAP).expect("non-zero"))
+        .try_build_async()
+    {
+        Ok(chat) => Ok(Started::Ready(Box::new(loaded), chat)),
+        Err(anet_explain::errors::InitWorkerError::Budget(BudgetError::MemoryExceeded {
+            requested,
+            ..
+        })) => Ok(Started::BudgetRefused(requested)),
+        Err(error) => {
+            record.checks.push(Check {
+                name: "worker starts".to_string(),
+                passed: false,
+                detail: error_kind(&error),
+            });
+            Err(format!("worker: {}", error_kind(&error)))
+        }
+    }
 }
 
 enum LoadOutcome {
