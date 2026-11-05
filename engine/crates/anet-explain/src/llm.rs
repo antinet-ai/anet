@@ -80,6 +80,76 @@ impl Model {
     pub fn version(&self) -> u64 {
         self.version
     }
+
+    // ----- read-only facts about the model, for the coverage tool
+    // (specs/0021, COV-2 to COV-4) -----
+
+    /// A string value of the GGUF metadata, `None` when the key is absent
+    /// or not a string.
+    pub fn metadata(&self, key: &str) -> Option<String> {
+        self.language_model.meta_val_str(key).ok()
+    }
+
+    pub fn architecture(&self) -> Option<String> {
+        self.metadata("general.architecture")
+    }
+
+    pub fn parameter_count(&self) -> u64 {
+        self.language_model.n_params()
+    }
+
+    /// The bytes of the model's tensors as llama.cpp counts them.
+    pub fn tensor_bytes(&self) -> u64 {
+        self.language_model.size()
+    }
+
+    pub fn vocabulary_size(&self) -> i32 {
+        self.language_model.n_vocab()
+    }
+
+    pub fn bos_token_id(&self) -> i32 {
+        self.language_model.token_bos().0
+    }
+
+    pub fn eos_token_id(&self) -> i32 {
+        self.language_model.token_eos().0
+    }
+
+    pub fn has_chat_template(&self) -> bool {
+        self.language_model.chat_template(None).is_ok()
+    }
+
+    /// Up to `limit` control tokens of the vocabulary with their text,
+    /// skipping BOS and EOS, in id order. The text is what the tokenizer
+    /// reads back as that token, so a message spelling it tests the
+    /// refusal of specs/0018.
+    pub fn control_tokens(&self, limit: usize) -> Vec<(i32, String)> {
+        let bos = self.language_model.token_bos();
+        let eos = self.language_model.token_eos();
+        let mut found = Vec::new();
+        for id in 0..self.language_model.n_vocab() {
+            if found.len() >= limit {
+                break;
+            }
+            let token = LlamaToken::new(id);
+            if token == bos
+                || token == eos
+                || !crate::tokenizer::is_control_token(&self.language_model, token)
+            {
+                continue;
+            }
+            let mut decoder = encoding_rs::UTF_8.new_decoder();
+            if let Ok(text) = self
+                .language_model
+                .token_to_piece(token, &mut decoder, true, None)
+            {
+                if !text.is_empty() {
+                    found.push((id, text));
+                }
+            }
+        }
+        found
+    }
 }
 
 /// A CPU load holds the mapped or sealed file plus the copy llama.cpp

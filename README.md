@@ -20,6 +20,7 @@ Antinet is a self-improving decision layer that runs entirely on a factory's own
 | `anet-sign`, `anet-sbom`, `anet-audit`, `anet-access` | Tools for signing, the SBOM, the security log and access |
 | `anet-cli` | The `anet` command |
 | `anet-test-support` | Shared test fixtures |
+| `anet-coverage` | Runs GGUF files through the chat runtime and records whether its guarantees hold (specs/0021); not released |
 | `engine/patches/llama-cpp-2` | Patched `llama-cpp-2`, until upstream releases the fix |
 | `tools/anet-sensor-export` | Exports the TSPulse scorer to OpenVINO IR |
 | `specs/` | One approved spec per change (`specs/README.md`) |

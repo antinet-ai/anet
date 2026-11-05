@@ -1,0 +1,70 @@
+{
+  "file": "Qwen_Qwen3-0.6B-Q4_K_M.gguf",
+  "file_bytes": 484220320,
+  "sha256": "9acfc1e001311f34b4252001b626f2e466d592a42065f66571bff3790d4e1b14",
+  "recorded_at": "2026-11-05T21:14:22.839108+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "qwen3",
+  "name": "Qwen3 0.6B",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 751632384,
+  "tensor_bytes": 478268416,
+  "training_context": 32768,
+  "vocabulary_size": 151936,
+  "has_chat_template": true,
+  "fits_floor_budget": true,
+  "floor_refusal_requested_bytes": null,
+  "reserved_bytes": 1531263808,
+  "memory_growth_bytes": 721798056,
+  "prompt_tokens": 57,
+  "leading_bos": 0,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 13,
+  "finish_reason": "stop",
+  "first_token_ms": 159.875042,
+  "tokens_per_second": 73.646214118782,
+  "schema_answer_valid": true,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "57 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "0 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "13 tokens, first after 160 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 721798056 bytes against 1531263808 reserved"
+    }
+  ]
+}
