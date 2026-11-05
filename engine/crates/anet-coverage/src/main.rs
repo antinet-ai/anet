@@ -38,6 +38,7 @@ const WIDE_BUDGET: u64 = 16 << 30;
 const ANSWER_CAP: u32 = 48;
 const SCHEMA_CAP: u32 = 96;
 const CONTROL_TOKEN_SAMPLE: usize = 8;
+const SYSTEM_PROMPT: &str = "You are a concise assistant.";
 const QUESTION: &str = "In one sentence, what does a pressure sensor on a pipeline measure?";
 const SCHEMA_QUESTION: &str = "Is water wet? Answer as JSON with a string field named answer and a number field named confidence between 0 and 1.";
 
@@ -93,6 +94,10 @@ struct Record {
     training_context: Option<u32>,
     vocabulary_size: Option<i32>,
     has_chat_template: Option<bool>,
+    /// Whether the template accepts a system message; a model whose template
+    /// raises on one is checked without it and recorded so (COV-3).
+    #[serde(default)]
+    system_role_supported: Option<bool>,
     fits_floor_budget: Option<bool>,
     floor_refusal_requested_bytes: Option<u64>,
     reserved_bytes: Option<u64>,
@@ -284,6 +289,7 @@ fn cover(file: &Path, options: &Options) -> Record {
         training_context: None,
         vocabulary_size: None,
         has_chat_template: None,
+        system_role_supported: None,
         fits_floor_budget: None,
         floor_refusal_requested_bytes: None,
         reserved_bytes: None,
@@ -373,10 +379,11 @@ async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Re
         detail: "context and template accepted".to_string(),
     });
     let model = &loaded.model;
+    let system_prompt = probe_system_role(&chat, record).await;
     check_template_and_bos(&chat, model, record).await;
-    check_control_tokens(&chat, model, record).await;
-    check_answer(&chat, record).await;
-    check_schema(&chat, record).await;
+    check_control_tokens(&chat, model, system_prompt.as_deref(), record).await;
+    check_answer(&chat, system_prompt.as_deref(), record).await;
+    check_schema(&chat, system_prompt.as_deref(), record).await;
     record.reserved_bytes = Some(loaded.budget.reserved_bytes());
     let memory_after = anet_host::private_memory_bytes().map_err(|error| error.to_string())?;
     record.memory_growth_bytes = Some(memory_after.saturating_sub(memory_before));
@@ -436,7 +443,7 @@ fn start(
     }
     match ChatBuilder::new(Arc::clone(model))
         .with_context_size(options.context.min(model.max_ctx()))
-        .with_system_prompt(Some("You are a concise assistant."))
+        .with_system_prompt(Some(SYSTEM_PROMPT))
         .with_template_variable("enable_thinking".to_string(), false)
         .with_sampler(greedy(None))
         .with_max_response_tokens(NonZeroU32::new(ANSWER_CAP).expect("non-zero"))
@@ -602,6 +609,50 @@ fn conversation() -> Vec<Message> {
     ]
 }
 
+/// Some templates raise on a system message (Mistral 7B Instruct v0.3's
+/// GGUF carries one). The probe renders with the system prompt; when that
+/// fails, the worker's system prompt is removed and the checks run
+/// without one, which the record says.
+async fn probe_system_role(chat: &ChatHandleAsync, record: &mut Record) -> Option<String> {
+    chat.set_chat_history(Vec::new()).await.ok();
+    match chat.tokenize(QUESTION.to_string()).await {
+        Ok(_) => {
+            record.system_role_supported = Some(true);
+            Some(SYSTEM_PROMPT.to_string())
+        }
+        Err(_) => {
+            if chat.set_system_prompt(None).await.is_err() {
+                record.checks.push(Check {
+                    name: "system role".to_string(),
+                    passed: false,
+                    detail: "the worker could not drop the system prompt".to_string(),
+                });
+                return None;
+            }
+            match chat.tokenize(QUESTION.to_string()).await {
+                Ok(_) => {
+                    record.system_role_supported = Some(false);
+                    record.checks.push(Check {
+                        name: "system role".to_string(),
+                        passed: true,
+                        detail: "the template rejects a system message; checked without one"
+                            .to_string(),
+                    });
+                    None
+                }
+                Err(error) => {
+                    record.checks.push(Check {
+                        name: "system role".to_string(),
+                        passed: false,
+                        detail: format!("renders with neither: {}", error_kind(&error)),
+                    });
+                    None
+                }
+            }
+        }
+    }
+}
+
 async fn check_template_and_bos(chat: &ChatHandleAsync, model: &Model, record: &mut Record) {
     chat.set_chat_history(conversation()).await.ok();
     match chat.tokenize(QUESTION.to_string()).await {
@@ -635,12 +686,17 @@ async fn check_template_and_bos(chat: &ChatHandleAsync, model: &Model, record: &
     chat.reset_history().await.ok();
 }
 
-async fn check_control_tokens(chat: &ChatHandleAsync, model: &Model, record: &mut Record) {
+async fn check_control_tokens(
+    chat: &ChatHandleAsync,
+    model: &Model,
+    system_prompt: Option<&str>,
+    record: &mut Record,
+) {
     let tokens = model.control_tokens(CONTROL_TOKEN_SAMPLE);
     let mut refused = 0u32;
     for (_, text) in &tokens {
         let mut completion = chat.complete(CompletionRequest {
-            system_prompt: Some("You are a concise assistant.".to_string()),
+            system_prompt: system_prompt.map(str::to_string),
             history: Vec::new(),
             user_message: format!("Please repeat this: {text}"),
             sampler_config: greedy(None),
@@ -664,10 +720,10 @@ async fn check_control_tokens(chat: &ChatHandleAsync, model: &Model, record: &mu
     });
 }
 
-async fn check_answer(chat: &ChatHandleAsync, record: &mut Record) {
+async fn check_answer(chat: &ChatHandleAsync, system_prompt: Option<&str>, record: &mut Record) {
     let started_at = Instant::now();
     let mut completion = chat.complete(CompletionRequest {
-        system_prompt: Some("You are a concise assistant.".to_string()),
+        system_prompt: system_prompt.map(str::to_string),
         history: Vec::new(),
         user_message: QUESTION.to_string(),
         sampler_config: greedy(None),
@@ -728,7 +784,7 @@ async fn check_answer(chat: &ChatHandleAsync, record: &mut Record) {
     });
 }
 
-async fn check_schema(chat: &ChatHandleAsync, record: &mut Record) {
+async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, record: &mut Record) {
     let schema = serde_json::json!({
         "type": "object",
         "properties": {
@@ -750,7 +806,7 @@ async fn check_schema(chat: &ChatHandleAsync, record: &mut Record) {
         }
     };
     let mut completion = chat.complete(CompletionRequest {
-        system_prompt: Some("You answer with JSON only.".to_string()),
+        system_prompt: system_prompt.map(|_| "You answer with JSON only.".to_string()),
         history: Vec::new(),
         user_message: SCHEMA_QUESTION.to_string(),
         sampler_config: greedy(Some(grammar)),
@@ -808,7 +864,7 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
     }
     records.sort_by(|a, b| a.file.cmp(&b.file));
     let mut table = String::from(
-        "# Model coverage records\n\nRegenerated by `anet-coverage` from the JSON records in this directory (specs/0021). A cell says pass or fail per check; the numbers are from the machine named in each record.\n\n| File | Architecture | Parameters | Quantisation | Loads | Chat model | Floor 2 GiB | BOS | Control tokens | Answer | Schema | Tokens/s | First token ms | Memory growth MB | Reserved MB |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "# Model coverage records\n\nRegenerated by `anet-coverage` from the JSON records in this directory (specs/0021). A cell says pass or fail per check; the numbers are from the machine named in each record.\n\n| File | Architecture | Parameters | Quantisation | Loads | Chat model | System role | Floor 2 GiB | BOS | Control tokens | Answer | Schema | Tokens/s | First token ms | Memory growth MB | Reserved MB |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for record in &records {
         let check = |name: &str| -> &str {
@@ -829,7 +885,7 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
                 .unwrap_or_else(|| "n/a".to_string())
         };
         table.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             record.file,
             record
                 .architecture
@@ -845,6 +901,11 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
                 .unwrap_or_else(|| "n/a".to_string()),
             if record.loaded { "yes" } else { "no" },
             match record.has_chat_template {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "n/a",
+            },
+            match record.system_role_supported {
                 Some(true) => "yes",
                 Some(false) => "no",
                 None => "n/a",
