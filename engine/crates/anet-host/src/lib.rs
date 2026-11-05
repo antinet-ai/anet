@@ -11,4 +11,4 @@ pub mod memory;
 pub use budget::{EngineBudget, MemoryReservation, enter_idle_class};
 pub use cpu::ensure_supported_cpu;
 pub use errors::{BudgetError, UnsupportedCpuError};
-pub use memory::private_memory_bytes;
+pub use memory::{private_memory_bytes, resident_memory_bytes};
