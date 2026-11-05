@@ -8,7 +8,7 @@ use anet_trust::{AccessControl, Password, SecurityEvent, SecurityEventKind, Secu
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const SOURCE: &str = env!("CARGO_PKG_NAME");
 const TOKEN_BYTES: usize = 32;
@@ -58,19 +58,41 @@ impl ConnectionSessions {
     }
 
     /// Ends every session of closed connections as their ids arrive
-    /// (SRV-7). Runs until the service drops the sender.
-    pub async fn run_closer(self: Arc<Self>, mut closed_rx: mpsc::UnboundedReceiver<u64>) {
-        while let Some(connection_id) = closed_rx.recv().await {
-            let registry = Arc::clone(&self);
-            let ended =
-                tokio::task::spawn_blocking(move || registry.end_connection(connection_id)).await;
-            match ended {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    tracing::error!(connection_id, %error, "could not end a connection's sessions")
-                }
-                Err(error) => tracing::error!(connection_id, %error, "the closer task panicked"),
+    /// (SRV-7), until `stop` fires; then ends the sessions of every close
+    /// still queued and returns. The service fires `stop` once every
+    /// connection has closed and waits for this to return before it records
+    /// `serve_stopped`. Aborting the task instead left a blocking logout
+    /// writing to the log after the service had stopped, and dropped the
+    /// queued closes unrecorded (specs/0017).
+    pub async fn run_closer(
+        self: Arc<Self>,
+        mut closed_rx: mpsc::UnboundedReceiver<u64>,
+        mut stop: oneshot::Receiver<()>,
+    ) {
+        loop {
+            tokio::select! {
+                biased;
+                closed = closed_rx.recv() => match closed {
+                    Some(connection_id) => Arc::clone(&self).end_off_the_runtime(connection_id).await,
+                    None => return,
+                },
+                _ = &mut stop => break,
             }
+        }
+        closed_rx.close();
+        while let Some(connection_id) = closed_rx.recv().await {
+            Arc::clone(&self).end_off_the_runtime(connection_id).await;
+        }
+    }
+
+    async fn end_off_the_runtime(self: Arc<Self>, connection_id: u64) {
+        let ended = tokio::task::spawn_blocking(move || self.end_connection(connection_id)).await;
+        match ended {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::error!(connection_id, %error, "could not end a connection's sessions")
+            }
+            Err(error) => tracing::error!(connection_id, %error, "the closer task panicked"),
         }
     }
 

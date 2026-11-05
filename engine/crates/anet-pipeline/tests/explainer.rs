@@ -9,7 +9,7 @@ use anet_pipeline::{
     ModelExplainer, Verdict,
 };
 use anet_records::Answer;
-use anet_test_support::{AccessFixture, private_directory};
+use anet_test_support::{AccessFixture, delete_at_exit, private_directory};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
@@ -24,9 +24,9 @@ const CONTEXT_TOKENS: u32 = 1024;
 const CAP: u32 = 400;
 
 /// The signed test model in a throwaway store next to the model file, so
-/// the bundle can hard-link it instead of copying half a gigabyte.
+/// the bundle can hard-link it instead of copying half a gigabyte. The
+/// store lives as long as the test process and is deleted when it exits.
 struct SignedModel {
-    _workspace: tempfile::TempDir,
     store: ModelStore,
     access: AccessFixture,
     digest: Sha256Digest,
@@ -38,16 +38,18 @@ impl SignedModel {
     }
 }
 
-fn sign_test_model() -> SignedModel {
-    let model_path = PathBuf::from(std::env::var_os(MODEL_VARIABLE).unwrap_or_else(|| {
+fn test_model_path() -> PathBuf {
+    PathBuf::from(std::env::var_os(MODEL_VARIABLE).unwrap_or_else(|| {
         panic!("Set {MODEL_VARIABLE} to the test explanation model's GGUF file")
     }))
-    .canonicalize()
-    .unwrap();
-    let workspace = tempfile::tempdir_in(model_path.parent().unwrap()).unwrap();
-    let source = workspace.path().join("source");
-    let store_root = workspace.path().join("store");
-    let log_directory = workspace.path().join("security-log");
+}
+
+fn sign_test_model() -> SignedModel {
+    let model_path = test_model_path().canonicalize().unwrap();
+    let workspace = delete_at_exit(tempfile::tempdir_in(model_path.parent().unwrap()).unwrap());
+    let source = workspace.join("source");
+    let store_root = workspace.join("store");
+    let log_directory = workspace.join("security-log");
     std::fs::create_dir(&source).unwrap();
     for directory in [&store_root, &log_directory] {
         private_directory(directory);
@@ -67,8 +69,8 @@ fn sign_test_model() -> SignedModel {
     )
     .unwrap();
     let (security_log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
-    let access_log_directory = workspace.path().join("access-log");
-    let access_directory = workspace.path().join("access");
+    let access_log_directory = workspace.join("access-log");
+    let access_directory = workspace.join("access");
     private_directory(&access_log_directory);
     private_directory(&access_directory);
     let (access_log, _) =
@@ -89,7 +91,6 @@ fn sign_test_model() -> SignedModel {
     .unwrap();
     let digest = store.import(&access.engineer, &source).unwrap();
     SignedModel {
-        _workspace: workspace,
         store,
         access,
         digest,
@@ -117,6 +118,14 @@ static MODEL: LazyLock<(SignedModel, Arc<Model>)> = LazyLock::new(|| {
     (signed, Arc::new(model))
 });
 
+/// The shared model. Reads the setting first, so a run without it names
+/// the setting in every test instead of reporting the poisoned `MODEL`
+/// the first test left behind (specs/0017 REV-5).
+fn shared_model() -> &'static (SignedModel, Arc<Model>) {
+    test_model_path();
+    &MODEL
+}
+
 /// The tests generate one at a time: the chat workers run in the idle
 /// scheduling class (specs/0004), and four of them decoding at once on
 /// every core starve each other and the timing check.
@@ -135,7 +144,7 @@ fn config() -> ExplainerConfig {
 }
 
 fn explainer() -> ModelExplainer {
-    ModelExplainer::new(Arc::clone(&MODEL.1), config()).unwrap()
+    ModelExplainer::new(Arc::clone(&shared_model().1), config()).unwrap()
 }
 
 fn request(summary: &str, is_real: bool, confidence: f64) -> ExplanationRequest {
@@ -206,7 +215,7 @@ fn matches_grammar(text: &str) -> Result<(), String> {
 #[test]
 fn a_refused_worker_is_an_error_not_an_explainer() {
     let _one_at_a_time = serial();
-    let (signed, model) = &*MODEL;
+    let (signed, model) = shared_model();
     let no_language = ModelExplainer::new(
         Arc::clone(model),
         ExplainerConfig {
@@ -248,9 +257,7 @@ fn a_refused_worker_is_an_error_not_an_explainer() {
 
     // A budget with room for the model and nothing else refuses the
     // context (specs/0004, CAP-4), and the explainer reports it.
-    let model_bytes = 2 * std::fs::metadata(std::env::var_os(MODEL_VARIABLE).unwrap())
-        .unwrap()
-        .len();
+    let model_bytes = 2 * std::fs::metadata(test_model_path()).unwrap().len();
     let tight = EngineBudget::new(model_bytes + 1, NonZeroU32::MIN).unwrap();
     let tight_model = Arc::new(
         get_model(
@@ -327,7 +334,7 @@ fn too_long_prompts_and_texts_are_refused() {
     );
 
     let capped = ModelExplainer::new(
-        Arc::clone(&MODEL.1),
+        Arc::clone(&shared_model().1),
         ExplainerConfig {
             max_explanation_tokens: NonZeroU32::new(4).unwrap(),
             ..config()

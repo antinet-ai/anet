@@ -693,6 +693,30 @@ async fn sessions_end_with_the_connection() {
     running.stop().await;
 }
 
+/// SRV-7 at shutdown (specs/0017): a connection that closes as the service
+/// stops still has its sessions ended, and nothing is written after
+/// `serve_stopped`.
+#[tokio::test]
+async fn sessions_of_the_last_connections_end_before_the_service_stops() {
+    let site = Site::prepare(false, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["x"])).await;
+    let mut client = running.connect().await;
+    client.login("operator", PERSON_PASSWORD).await;
+    drop(client);
+    let log = Arc::clone(&running.log);
+    running.stop().await;
+
+    let records = site.records(&log);
+    let events: Vec<&str> = records
+        .iter()
+        .map(|record| record["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(events.last(), Some(&"serve_stopped"), "{events:?}");
+    let ended = site.events_named(&log, "session_ended");
+    assert_eq!(ended.len(), 1, "{events:?}");
+    assert_eq!(ended[0]["fields"]["reason"], "logged_out");
+}
+
 #[tokio::test]
 async fn status_reports_loaded_models_and_the_budget() {
     let site = Site::prepare(true, |_| {});

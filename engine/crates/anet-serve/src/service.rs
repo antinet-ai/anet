@@ -127,7 +127,8 @@ impl Service {
                 .field("memory_bytes", memory_bytes)
                 .field("threads", u64::from(state.budget.threads().get())),
         )?;
-        let closer = tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_rx));
+        let (stop_closer, closer_stop) = tokio::sync::oneshot::channel();
+        let closer = tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_rx, closer_stop));
         let keep_alive = tokio::spawn(keep_alive_loop(state.clone()));
         let app = router(state.clone());
         let served = axum::serve(
@@ -137,17 +138,38 @@ impl Service {
         .with_graceful_shutdown(shutdown)
         .await;
         keep_alive.abort();
+        let keep_alive_result = wait_for_aborted("keep-alive", keep_alive).await;
         let stop_result = stop_models(&state);
-        closer.abort();
+        let _ = stop_closer.send(());
+        let closer_result = closer.await.map_err(|source| ServeError::BackgroundTask {
+            task: "session closer",
+            source,
+        });
         remove_listener(&listener_path);
         let stopped = state
             .log
             .record(SecurityEvent::new(SecurityEventKind::ServeStopped, SOURCE))
             .map_err(ServeError::from);
         served.map_err(ServeError::Listener)?;
+        keep_alive_result?;
         stop_result?;
+        closer_result?;
         stopped?;
         Ok(())
+    }
+}
+
+/// Waits until an aborted task has really stopped, since an abort only
+/// takes effect at the task's next await; a cancellation is the expected
+/// outcome and a panic is an error.
+async fn wait_for_aborted(
+    task: &'static str,
+    handle: tokio::task::JoinHandle<()>,
+) -> Result<(), ServeError> {
+    match handle.await {
+        Ok(()) => Ok(()),
+        Err(source) if source.is_cancelled() => Ok(()),
+        Err(source) => Err(ServeError::BackgroundTask { task, source }),
     }
 }
 

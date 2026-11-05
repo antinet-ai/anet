@@ -33,6 +33,8 @@ pub enum GraphError {
     PackageMissing(String),
     #[error("cargo metadata gave no resolved graph; it must be run with a lock file")]
     NoResolve,
+    #[error("{0} is marked release = false, but a shipped crate depends on it, so it would ship")]
+    UnreleasedMemberShipped(String),
 }
 
 /// One crate of the release, with what the bill of materials says about it.
@@ -78,6 +80,30 @@ struct Package {
     source: Option<String>,
     license: Option<String>,
     manifest_path: PathBuf,
+    metadata: Option<PackageMetadata>,
+}
+
+/// A package's `[package.metadata]` table; other tools' keys are ignored.
+#[derive(Deserialize)]
+struct PackageMetadata {
+    anet: Option<AnetMetadata>,
+}
+
+/// `[package.metadata.anet]`: `release = false` keeps a workspace member
+/// out of the release (specs/0017 REV-9).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnetMetadata {
+    release: bool,
+}
+
+impl Package {
+    fn is_released(&self) -> bool {
+        self.metadata
+            .as_ref()
+            .and_then(|metadata| metadata.anet.as_ref())
+            .is_none_or(|anet| anet.release)
+    }
 }
 
 #[derive(Deserialize)]
@@ -111,8 +137,29 @@ fn is_shipped_edge(dependency: &Dependency) -> bool {
         .any(|kind| kind.kind.as_deref() != Some("dev"))
 }
 
-/// Every crate a workspace member reaches for `target`, sorted by name and
-/// version.
+/// The workspace members the release starts from: every member except one
+/// whose manifest says `[package.metadata.anet] release = false`, such as
+/// the crate of shared test fixtures (specs/0017 REV-9). The rule is a
+/// marker and not the dependency graph, because a shipped library such as
+/// `anet-grammar-macro` may also be used by other members only in tests.
+fn shipped_workspace_members<'metadata>(
+    workspace_members: &'metadata [String],
+    packages: &BTreeMap<&str, &'metadata Package>,
+) -> Result<Vec<&'metadata str>, GraphError> {
+    let mut shipped = Vec::with_capacity(workspace_members.len());
+    for member in workspace_members {
+        let package = packages
+            .get(member.as_str())
+            .ok_or_else(|| GraphError::PackageMissing(member.clone()))?;
+        if package.is_released() {
+            shipped.push(member.as_str());
+        }
+    }
+    Ok(shipped)
+}
+
+/// Every crate the shipped workspace members reach for `target`, sorted by
+/// name and version.
 pub fn resolved_crates(engine: &Path, target: &str) -> Result<Vec<ResolvedCrate>, GraphError> {
     let metadata = cargo_metadata(engine, target)?;
     let checksums = lock_checksums(&metadata.workspace_root.join("Cargo.lock"))?;
@@ -129,11 +176,10 @@ pub fn resolved_crates(engine: &Path, target: &str) -> Result<Vec<ResolvedCrate>
         .collect();
 
     let mut reached: BTreeSet<&str> = BTreeSet::new();
-    let mut queue: VecDeque<&str> = metadata
-        .workspace_members
-        .iter()
-        .map(String::as_str)
-        .collect();
+    let mut queue: VecDeque<&str> =
+        shipped_workspace_members(&metadata.workspace_members, &packages)?
+            .into_iter()
+            .collect();
     while let Some(id) = queue.pop_front() {
         if !reached.insert(id) {
             continue;
@@ -155,6 +201,9 @@ pub fn resolved_crates(engine: &Path, target: &str) -> Result<Vec<ResolvedCrate>
         let package = packages
             .get(id)
             .ok_or_else(|| GraphError::PackageMissing((*id).to_string()))?;
+        if !package.is_released() {
+            return Err(GraphError::UnreleasedMemberShipped(package.name.clone()));
+        }
         let node = nodes
             .get(id)
             .ok_or_else(|| GraphError::PackageMissing((*id).to_string()))?;

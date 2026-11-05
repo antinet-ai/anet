@@ -27,10 +27,27 @@ fn openvino_dir() -> PathBuf {
     PathBuf::from(path)
 }
 
+/// Where a site keeps its files: a directory deleted with the site, or one
+/// deleted when the process exits, for the site of the shared runtime,
+/// which lives in a static and is never dropped (specs/0017 REV-2).
+enum SiteWorkspace {
+    DeletedWithTheSite(tempfile::TempDir),
+    DeletedAtExit(PathBuf),
+}
+
+impl SiteWorkspace {
+    fn path(&self) -> &Path {
+        match self {
+            Self::DeletedWithTheSite(directory) => directory.path(),
+            Self::DeletedAtExit(path) => path,
+        }
+    }
+}
+
 /// A throwaway store with its own signing key, trust anchor and security
 /// log, into which tests import the bundles they build.
 struct Site {
-    workspace: tempfile::TempDir,
+    workspace: SiteWorkspace,
     store_root: PathBuf,
     log_directory: PathBuf,
     store: ModelStore,
@@ -41,7 +58,20 @@ struct Site {
 
 impl Site {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().expect("Failed to create a test workspace");
+        Self::in_workspace(SiteWorkspace::DeletedWithTheSite(
+            tempfile::tempdir().expect("Failed to create a test workspace"),
+        ))
+    }
+
+    fn for_the_whole_process() -> Self {
+        Self::in_workspace(SiteWorkspace::DeletedAtExit(
+            anet_test_support::delete_at_exit(
+                tempfile::tempdir().expect("Failed to create a test workspace"),
+            ),
+        ))
+    }
+
+    fn in_workspace(workspace: SiteWorkspace) -> Self {
         let store_root = workspace.path().join("store");
         let log_directory = workspace.path().join("security-log");
         create_private_directory(&store_root);
@@ -327,8 +357,8 @@ struct LoadedRuntime {
 }
 
 static RUNTIME: LazyLock<LoadedRuntime> = LazyLock::new(|| {
-    let site = Site::new();
     let openvino = openvino_dir();
+    let site = Site::for_the_whole_process();
     let mut files = None;
     let digest = site.import(&runtime_spec(1), |source| {
         files = Some(write_runtime_source(source, &openvino));
@@ -345,6 +375,14 @@ static RUNTIME: LazyLock<LoadedRuntime> = LazyLock::new(|| {
         files,
     }
 });
+
+/// The shared runtime. Reads the setting first, so a run without it names
+/// the setting in every test instead of reporting the poisoned `RUNTIME`
+/// the first test left behind (specs/0017 REV-5).
+fn shared_runtime() -> &'static LoadedRuntime {
+    openvino_dir();
+    &RUNTIME
+}
 
 /// Room enough for the test model's compiled graph on every platform
 /// (specs/0013 SEN-13); the floor is `decision_model_bytes`.
@@ -367,7 +405,7 @@ fn load_test_model_with_allowance(
     let digest = site.import(&decision_spec(role), write_decision_source);
     DecisionModel::load(
         &site.access.product,
-        &RUNTIME.runtime,
+        &shared_runtime().runtime,
         site.verified(digest),
         test_thread_count(),
         allowance,
@@ -396,7 +434,7 @@ fn inputs(left: [f32; 4], right: [f32; 4]) -> Vec<NamedTensor> {
 /// the C API; DEC-8: it reserved exactly its file sizes.
 #[test]
 fn runtime_loads_from_its_bundle_and_reserves_its_files() {
-    let loaded = &*RUNTIME;
+    let loaded = shared_runtime();
     assert_eq!(loaded.runtime.bundle_digest(), loaded.digest);
     assert_eq!(
         loaded.runtime.load_order(),
@@ -502,7 +540,7 @@ fn runtime_whose_descriptor_does_not_end_with_the_c_api_is_refused() {
 /// refused with the first digest, whether the bundle is the same or another.
 #[test]
 fn second_runtime_attempt_is_refused_with_the_first_digest() {
-    let loaded = &*RUNTIME;
+    let loaded = shared_runtime();
     let same = DecisionRuntime::load(
         &loaded.site.access.product,
         loaded.site.verified(loaded.digest),
@@ -535,7 +573,7 @@ fn second_runtime_attempt_is_refused_with_the_first_digest() {
 /// repeats the check from outside.
 #[test]
 fn runtime_images_come_from_the_bundle() {
-    let loaded = &*RUNTIME;
+    let loaded = shared_runtime();
     let site = Site::new();
     let model = load_test_model(
         &site,
@@ -570,7 +608,7 @@ fn runtime_images_come_from_the_bundle() {
 /// runtime naming the three sizes, before the process is committed.
 #[test]
 fn runtime_reservation_is_refused_when_the_budget_is_short() {
-    let loaded = &*RUNTIME;
+    let loaded = shared_runtime();
     let total = loaded.files.total_bytes;
     let budget = EngineBudget::new(total - 1, test_thread_count()).unwrap();
     let result = DecisionRuntime::load(
@@ -616,7 +654,7 @@ fn explanation_bundle_is_refused_as_a_runtime() {
 
 #[test]
 fn runtime_bundle_is_refused_as_a_model() {
-    let loaded = &*RUNTIME;
+    let loaded = shared_runtime();
     let result = DecisionModel::load(
         &loaded.site.access.product,
         &loaded.runtime,
@@ -649,7 +687,7 @@ fn decision_bundle_without_weights_is_refused() {
     let budget = big_budget();
     let result = DecisionModel::load(
         &site.access.product,
-        &RUNTIME.runtime,
+        &shared_runtime().runtime,
         site.verified(digest),
         test_thread_count(),
         TEST_ALLOWANCE,
@@ -774,7 +812,7 @@ fn helper_loads_at_the_floor_allowance() {
     let log = Arc::clone(site.verified(digest).security_log());
     let result = DecisionModel::load(
         &site.access.product,
-        &RUNTIME.runtime,
+        &shared_runtime().runtime,
         site.verified(digest),
         test_thread_count(),
         floor,
@@ -797,7 +835,7 @@ fn helper_loads_at_the_floor_allowance() {
 
     let model = DecisionModel::load(
         &site.access.product,
-        &RUNTIME.runtime,
+        &shared_runtime().runtime,
         site.verified(digest),
         test_thread_count(),
         TEST_ALLOWANCE,
@@ -829,7 +867,7 @@ fn threads_above_the_budget_are_refused() {
     );
     let result = DecisionModel::load(
         &site.access.product,
-        &RUNTIME.runtime,
+        &shared_runtime().runtime,
         site.verified(digest),
         NonZeroU32::new(2).unwrap(),
         TEST_ALLOWANCE,
@@ -981,7 +1019,7 @@ fn model_is_not_handed_out_when_the_load_cannot_be_recorded() {
     let budget = big_budget();
     let result = DecisionModel::load(
         &site.access.product,
-        &RUNTIME.runtime,
+        &shared_runtime().runtime,
         bundle,
         test_thread_count(),
         TEST_ALLOWANCE,
@@ -1012,7 +1050,7 @@ fn refusal_that_cannot_be_recorded_reports_both() {
     site.block_security_log();
     let result = DecisionModel::load(
         &site.access.product,
-        &RUNTIME.runtime,
+        &shared_runtime().runtime,
         bundle,
         test_thread_count(),
         TEST_ALLOWANCE,
@@ -1180,7 +1218,7 @@ fn helper_measures_memory_and_threads() {
     }
     let resident_before = resident_bytes();
     let threads_before = thread_ids();
-    let loaded = &*RUNTIME;
+    let loaded = shared_runtime();
     let site = Site::new();
     let model = load_test_model(
         &site,
@@ -1223,7 +1261,7 @@ fn model_openvino_cannot_read_is_refused() {
     let budget = big_budget();
     let result = DecisionModel::load(
         &site.access.product,
-        &RUNTIME.runtime,
+        &shared_runtime().runtime,
         site.verified(digest),
         test_thread_count(),
         TEST_ALLOWANCE,

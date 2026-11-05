@@ -17,7 +17,7 @@ use anet_sensors::{
     PatternTask, PatternTaskConfig, SCORED_LENGTH, ScoringModes, SensorWindow, TASK_NAME,
     TIME_ERROR_OUTPUT, UrgencyBands, WINDOW_LENGTH,
 };
-use anet_test_support::{AccessFixture, private_directory};
+use anet_test_support::{AccessFixture, delete_at_exit, private_directory};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
@@ -41,11 +41,24 @@ fn directory_from(variable: &str, what: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| panic!("Set {variable} to {what}")))
 }
 
+fn openvino_dir() -> PathBuf {
+    directory_from(
+        OPENVINO_DIR_VARIABLE,
+        "the root of an unpacked OpenVINO 2026.4.1 archive",
+    )
+}
+
+fn sensor_model_dir() -> PathBuf {
+    directory_from(
+        SENSOR_MODEL_DIR_VARIABLE,
+        "the export tool's output directory",
+    )
+}
+
 /// A store with the signed runtime and sensor bundles, the loaded runtime,
 /// the budget and a records stream: a process loads one runtime, so the
 /// model is loaded from here as often as a test needs.
 struct Site {
-    _workspace: tempfile::TempDir,
     store: ModelStore,
     runtime: Arc<DecisionRuntime>,
     model_digest: Sha256Digest,
@@ -75,10 +88,7 @@ impl Site {
 
     /// The entry once and the weights twice: the least any allowance may be.
     fn floor(&self) -> u64 {
-        let export = directory_from(
-            SENSOR_MODEL_DIR_VARIABLE,
-            "the export tool's output directory",
-        );
+        let export = sensor_model_dir();
         let size = |name: &str| std::fs::metadata(export.join(name)).unwrap().len();
         size("model.xml") + 2 * size("model.bin")
     }
@@ -91,12 +101,14 @@ struct Loaded {
 }
 
 fn site() -> Site {
-    let workspace = tempfile::tempdir().unwrap();
-    let store_root = workspace.path().join("store");
-    let log_directory = workspace.path().join("security-log");
-    let records_directory = workspace.path().join("decision-log");
-    let access_log_directory = workspace.path().join("access-log");
-    let access_directory = workspace.path().join("access");
+    let openvino = openvino_dir();
+    let export = sensor_model_dir();
+    let workspace = delete_at_exit(tempfile::tempdir().unwrap());
+    let store_root = workspace.join("store");
+    let log_directory = workspace.join("security-log");
+    let records_directory = workspace.join("decision-log");
+    let access_log_directory = workspace.join("access-log");
+    let access_directory = workspace.join("access");
     for directory in [
         &store_root,
         &log_directory,
@@ -125,16 +137,8 @@ fn site() -> Site {
     )
     .unwrap();
 
-    let runtime_source = workspace.path().join("runtime-source");
-    write_runtime_bundle(
-        &directory_from(
-            OPENVINO_DIR_VARIABLE,
-            "the root of an unpacked OpenVINO 2026.4.1 archive",
-        ),
-        Platform::host().unwrap(),
-        &runtime_source,
-    )
-    .unwrap();
+    let runtime_source = workspace.join("runtime-source");
+    write_runtime_bundle(&openvino, Platform::host().unwrap(), &runtime_source).unwrap();
     sign_bundle_directory(
         &runtime_source,
         &BundleSpec {
@@ -156,11 +160,7 @@ fn site() -> Site {
     )
     .unwrap();
 
-    let export = directory_from(
-        SENSOR_MODEL_DIR_VARIABLE,
-        "the export tool's output directory",
-    );
-    let model_source = workspace.path().join("sensor-source");
+    let model_source = workspace.join("sensor-source");
     std::fs::create_dir(&model_source).unwrap();
     for name in BUNDLE_FILES {
         std::fs::copy(export.join(name), model_source.join(name)).unwrap();
@@ -186,7 +186,6 @@ fn site() -> Site {
     )
     .unwrap();
     Site {
-        _workspace: workspace,
         store,
         runtime,
         model_digest,
@@ -201,6 +200,15 @@ static LOADED: LazyLock<Loaded> = LazyLock::new(|| {
     let model = site.load_model();
     Loaded { site, model }
 });
+
+/// The shared site and model. Reads the settings first, so a run without
+/// them names them in every test instead of reporting the poisoned `LOADED`
+/// the first test left behind (specs/0017 REV-5).
+fn shared_site_and_model() -> &'static Loaded {
+    openvino_dir();
+    sensor_model_dir();
+    &LOADED
+}
 
 /// A small deterministic generator for the synthetic signals: xorshift64*
 /// for uniform bits and Box-Muller for normal noise.
@@ -298,7 +306,7 @@ impl Explainer for Stand {
 }
 
 fn pipeline(task: PatternTask, threshold: f64) -> Pipeline<PatternTask> {
-    let loaded = &*LOADED;
+    let loaded = shared_site_and_model();
     Pipeline::new(
         task,
         Arc::clone(&loaded.model),
@@ -310,10 +318,10 @@ fn pipeline(task: PatternTask, threshold: f64) -> Pipeline<PatternTask> {
 }
 
 fn decision_record(id: DecisionId) -> anet_records::DecisionRecord {
-    let records = &LOADED.site.records;
+    let records = &shared_site_and_model().site.records;
     let head = records.log().head().unwrap();
     records
-        .read(&LOADED.site.access.engineer, 1, head.seq)
+        .read(&shared_site_and_model().site.access.engineer, 1, head.seq)
         .unwrap()
         .into_iter()
         .find_map(|record| match record {
@@ -345,7 +353,7 @@ fn error_value(outputs: &[NamedTensor], name: &str) -> f64 {
 /// SEN-1
 #[test]
 fn ports_are_the_exported_ones() {
-    let model = &LOADED.model;
+    let model = &shared_site_and_model().model;
     assert_eq!(model.role().as_str(), TASK_NAME);
     assert_eq!(
         model.inputs(),
@@ -375,15 +383,16 @@ fn ports_are_the_exported_ones() {
     // and the measured growth stayed within it (SEN-15).
     assert_eq!(model.memory_allowance(), MODEL_ALLOWANCE);
     assert!(
-        LOADED.site.budget.reserved_bytes() >= MODEL_ALLOWANCE,
+        shared_site_and_model().site.budget.reserved_bytes() >= MODEL_ALLOWANCE,
         "{} bytes reserved, below the allowance",
-        LOADED.site.budget.reserved_bytes()
+        shared_site_and_model().site.budget.reserved_bytes()
     );
     assert!(
-        model.memory_measured() > LOADED.site.floor() && model.memory_measured() <= MODEL_ALLOWANCE,
+        model.memory_measured() > shared_site_and_model().site.floor()
+            && model.memory_measured() <= MODEL_ALLOWANCE,
         "measured {} bytes against a floor of {} and an allowance of {MODEL_ALLOWANCE}",
         model.memory_measured(),
-        LOADED.site.floor()
+        shared_site_and_model().site.floor()
     );
     println!("memory measured: {} bytes", model.memory_measured());
 }
@@ -391,13 +400,13 @@ fn ports_are_the_exported_ones() {
 /// SEN-7 on the real model, with the record read back.
 #[test]
 fn normal_and_abnormal_windows_are_decided_and_recorded() {
-    let loaded = &*LOADED;
+    let loaded = shared_site_and_model();
     let (reference, normal, burst) = reference_and_windows();
     let task = task(&reference);
     let confident = pipeline(task.clone(), 0.2);
 
     let calm = confident
-        .decide(&LOADED.site.access.product, &normal, at(1))
+        .decide(&shared_site_and_model().site.access.product, &normal, at(1))
         .unwrap();
     assert!(!calm.verdict.answer.is_real, "{:?}", calm.verdict);
     assert_eq!(calm.verdict.answer.urgency, "none");
@@ -424,7 +433,7 @@ fn normal_and_abnormal_windows_are_decided_and_recorded() {
     assert!(!record.decision.sent_to_person);
 
     let alarmed = confident
-        .decide(&LOADED.site.access.product, &burst, at(2))
+        .decide(&shared_site_and_model().site.access.product, &burst, at(2))
         .unwrap();
     assert!(alarmed.verdict.answer.is_real, "{:?}", alarmed.verdict);
     assert_eq!(alarmed.verdict.answer.urgency, "high");
@@ -437,12 +446,14 @@ fn normal_and_abnormal_windows_are_decided_and_recorded() {
 
     // Below the threshold the case goes to a person with the summary.
     let unsure = pipeline(task.clone(), 1.0)
-        .decide(&LOADED.site.access.product, &normal, at(3))
+        .decide(&shared_site_and_model().site.access.product, &normal, at(3))
         .unwrap();
     let Route::ToPerson(pending) = unsure.route else {
         panic!("a confidence below 1 must go to a person");
     };
-    let explanation = pending.wait(&LOADED.site.access.operator).unwrap();
+    let explanation = pending
+        .wait(&shared_site_and_model().site.access.operator)
+        .unwrap();
     assert!(
         explanation.starts_with("Sensor TIC-101, 513 samples ending at 2026-11-04T10:01:00+00:00:"),
         "{explanation}"
@@ -457,7 +468,10 @@ fn large_windows_stay_finite_at_f32() {
     let mut noise = Noise(7);
     let samples = signal(&mut noise, WINDOW_LENGTH, 0, 30.0, 12.0, 1.0);
     let window = SensorWindow::new("PT-9", at(4), samples).unwrap();
-    let outputs = LOADED.model.infer(&window_tensor(&window)).unwrap();
+    let outputs = shared_site_and_model()
+        .model
+        .infer(&window_tensor(&window))
+        .unwrap();
     let count = window.samples().len() as f64;
     let mean = window.samples().iter().map(|v| f64::from(*v)).sum::<f64>() / count;
     let variance = window
@@ -484,7 +498,7 @@ fn large_windows_stay_finite_at_f32() {
 /// SEN-9
 #[test]
 fn the_same_window_gives_the_same_outputs_within_a_second() {
-    let model = &LOADED.model;
+    let model = &shared_site_and_model().model;
     let (_, normal, _) = reference_and_windows();
     let tensors = window_tensor(&normal);
     let mut timings = Vec::new();

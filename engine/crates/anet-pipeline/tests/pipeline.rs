@@ -14,7 +14,7 @@ use anet_records::{
     Answer, DecisionId, DecisionRecords, ExplanationOutcome, ExplanationRecord, OperatorAction,
     ReadRecord, SiteKey,
 };
-use anet_test_support::{AccessFixture, private_directory};
+use anet_test_support::{AccessFixture, delete_at_exit, private_directory};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
     BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
@@ -87,7 +87,6 @@ fn weights_bytes() -> Vec<u8> {
 /// A store, a security log, the signed runtime and model bundles, the
 /// loaded runtime and model, and a records stream: everything the loop needs.
 struct Loop {
-    _workspace: tempfile::TempDir,
     model: Arc<DecisionModel>,
     other_model: Arc<DecisionModel>,
     records: Arc<DecisionRecords>,
@@ -95,12 +94,12 @@ struct Loop {
 }
 
 static LOOP: LazyLock<Loop> = LazyLock::new(|| {
-    let workspace = tempfile::tempdir().unwrap();
-    let store_root = workspace.path().join("store");
-    let log_directory = workspace.path().join("security-log");
-    let records_directory = workspace.path().join("decision-log");
-    let access_log_directory = workspace.path().join("access-log");
-    let access_directory = workspace.path().join("access");
+    let workspace = delete_at_exit(tempfile::tempdir().unwrap());
+    let store_root = workspace.join("store");
+    let log_directory = workspace.join("security-log");
+    let records_directory = workspace.join("decision-log");
+    let access_log_directory = workspace.join("access-log");
+    let access_directory = workspace.join("access");
     for directory in [
         &store_root,
         &log_directory,
@@ -129,7 +128,7 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
     )
     .unwrap();
 
-    let runtime_source = workspace.path().join("runtime-source");
+    let runtime_source = workspace.join("runtime-source");
     write_runtime_bundle(&openvino_dir(), Platform::host().unwrap(), &runtime_source).unwrap();
     sign_bundle_directory(
         &runtime_source,
@@ -153,7 +152,7 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
     .unwrap();
 
     let load_model = |name: &str, role: &str| {
-        let source = workspace.path().join(name);
+        let source = workspace.join(name);
         std::fs::create_dir(&source).unwrap();
         std::fs::write(source.join("model.xml"), TEST_MODEL_XML).unwrap();
         std::fs::write(source.join("model.bin"), weights_bytes()).unwrap();
@@ -192,13 +191,20 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
     )
     .unwrap();
     Loop {
-        _workspace: workspace,
         model,
         other_model,
         records: Arc::new(records),
         access,
     }
 });
+
+/// The shared loop. Reads the setting first, so a run without it names the
+/// setting in every test instead of reporting the poisoned `LOOP` the first
+/// test left behind (specs/0017 REV-5).
+fn shared_loop() -> &'static Loop {
+    openvino_dir();
+    &LOOP
+}
 
 /// A case for the stand-in task: the two input rows.
 struct Case {
@@ -362,7 +368,7 @@ fn pipeline_with(
     explainer: Stand,
     threshold: f64,
 ) -> Result<Pipeline<ScoredSum>, PipelineError> {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     Pipeline::new(
         task,
         Arc::clone(&the_loop.model),
@@ -395,11 +401,13 @@ fn case(name: &str, confidence: f32) -> Case {
 
 fn all_records(records: &DecisionRecords) -> Vec<ReadRecord> {
     let head = records.log().head().unwrap();
-    records.read(&LOOP.access.engineer, 1, head.seq).unwrap()
+    records
+        .read(&shared_loop().access.engineer, 1, head.seq)
+        .unwrap()
 }
 
 fn decision_record(id: DecisionId) -> anet_records::DecisionRecord {
-    all_records(&LOOP.records)
+    all_records(&shared_loop().records)
         .into_iter()
         .find_map(|record| match record {
             ReadRecord::Decision { record, .. } if record.id == id => Some(record),
@@ -420,7 +428,7 @@ fn explanation_record(records: &DecisionRecords, id: DecisionId) -> Option<Expla
 /// PIP-1
 #[test]
 fn pairing_and_threshold_are_checked_when_the_pipeline_is_built() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let wrong_model = Pipeline::new(
         ScoredSum::new(),
         Arc::clone(&the_loop.other_model),
@@ -447,11 +455,11 @@ fn pairing_and_threshold_are_checked_when_the_pipeline_is_built() {
 /// recorded with its writer.
 #[test]
 fn decisions_are_routed_and_recorded() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let pipeline = pipeline(ScoredSum::new(), false, 0.8).unwrap();
 
     let confident = pipeline
-        .decide(&LOOP.access.product, &case("widget-1", 0.9), at(1))
+        .decide(&shared_loop().access.product, &case("widget-1", 0.9), at(1))
         .unwrap();
     assert!(matches!(confident.route, Route::Advice));
     assert!(confident.verdict.answer.is_real);
@@ -474,11 +482,13 @@ fn decisions_are_routed_and_recorded() {
     assert_eq!(explanation_record(&the_loop.records, confident.id), None);
 
     let unsure = pipeline
-        .decide(&LOOP.access.product, &case("widget-2", 0.3), at(2))
+        .decide(&shared_loop().access.product, &case("widget-2", 0.3), at(2))
         .unwrap();
     let id = unsure.id;
     assert!(decision_record(id).decision.sent_to_person);
-    let explanation = pending(unsure).wait(&LOOP.access.operator).unwrap();
+    let explanation = pending(unsure)
+        .wait(&shared_loop().access.operator)
+        .unwrap();
     assert_eq!(
         explanation,
         "case widget-2 on line 3: a real fault with confidence 0.30 against 0.80"
@@ -498,7 +508,7 @@ fn decisions_are_routed_and_recorded() {
 
     // Exactly at the threshold counts as confident.
     let boundary = pipeline
-        .decide(&LOOP.access.product, &case("widget-3", 0.8), at(3))
+        .decide(&shared_loop().access.product, &case("widget-3", 0.8), at(3))
         .unwrap();
     assert!(matches!(boundary.route, Route::Advice));
 }
@@ -506,7 +516,7 @@ fn decisions_are_routed_and_recorded() {
 /// PIP-2: a task that misreads the model is refused without a record.
 #[test]
 fn bad_tasks_are_refused_before_recording() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let before = the_loop.records.log().head().unwrap().seq;
     let bad_confidence = pipeline(
         ScoredSum {
@@ -517,7 +527,8 @@ fn bad_tasks_are_refused_before_recording() {
         0.5,
     )
     .unwrap();
-    let result = bad_confidence.decide(&LOOP.access.product, &case("widget-4", 0.5), at(4));
+    let result =
+        bad_confidence.decide(&shared_loop().access.product, &case("widget-4", 0.5), at(4));
     assert!(
         matches!(result, Err(PipelineError::ConfidenceOutOfRange(c)) if c == 2.0),
         "{result:?}"
@@ -531,7 +542,7 @@ fn bad_tasks_are_refused_before_recording() {
         0.5,
     )
     .unwrap();
-    let result = missing.decide(&LOOP.access.product, &case("widget-5", 0.5), at(5));
+    let result = missing.decide(&shared_loop().access.product, &case("widget-5", 0.5), at(5));
     assert!(
         matches!(result, Err(PipelineError::Task(TaskError::Outputs(_)))),
         "{result:?}"
@@ -542,7 +553,7 @@ fn bad_tasks_are_refused_before_recording() {
     if head > before {
         let recorded = the_loop
             .records
-            .read(&LOOP.access.engineer, before + 1, head)
+            .read(&shared_loop().access.engineer, before + 1, head)
             .unwrap();
         let refused_was_recorded = recorded.iter().any(|record| {
             matches!(
@@ -560,13 +571,13 @@ fn bad_tasks_are_refused_before_recording() {
 /// through the handle with the decision id.
 #[test]
 fn a_failing_explainer_is_recorded_and_reported() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let pipeline = pipeline(ScoredSum::new(), true, 0.8).unwrap();
     let unsure = pipeline
-        .decide(&LOOP.access.product, &case("widget-6", 0.2), at(6))
+        .decide(&shared_loop().access.product, &case("widget-6", 0.2), at(6))
         .unwrap();
     let id = unsure.id;
-    let result = pending(unsure).wait(&LOOP.access.operator);
+    let result = pending(unsure).wait(&shared_loop().access.operator);
     let Err(PipelineError::Explanation { decision, source }) = result else {
         panic!("{result:?}");
     };
@@ -582,7 +593,11 @@ fn a_failing_explainer_is_recorded_and_reported() {
     );
     assert_eq!(record.explainer_digest, stand_digest());
     let confident = pipeline
-        .decide(&LOOP.access.product, &case("widget-7", 0.95), at(7))
+        .decide(
+            &shared_loop().access.product,
+            &case("widget-7", 0.95),
+            at(7),
+        )
         .unwrap();
     assert!(
         matches!(confident.route, Route::Advice),
@@ -594,12 +609,12 @@ fn a_failing_explainer_is_recorded_and_reported() {
 /// is still busy, and other decisions go on meanwhile.
 #[test]
 fn the_decision_returns_before_the_explanation() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let (stand, open) = Stand::gated();
     let pipeline = Arc::new(pipeline_with(ScoredSum::new(), stand, 0.8).unwrap());
 
     let unsure = pipeline
-        .decide(&LOOP.access.product, &case("gate-1", 0.3), at(11))
+        .decide(&shared_loop().access.product, &case("gate-1", 0.3), at(11))
         .unwrap();
     let id = unsure.id;
     assert!(decision_record(id).decision.sent_to_person);
@@ -609,7 +624,7 @@ fn the_decision_returns_before_the_explanation() {
     let other = Arc::clone(&pipeline);
     std::thread::spawn(move || {
         let decision = other
-            .decide(&LOOP.access.product, &case("gate-2", 0.95), at(12))
+            .decide(&shared_loop().access.product, &case("gate-2", 0.95), at(12))
             .unwrap();
         done.send(decision.id).unwrap();
     });
@@ -620,7 +635,9 @@ fn the_decision_returns_before_the_explanation() {
     assert_eq!(explanation_record(&the_loop.records, id), None);
 
     open.send(()).unwrap();
-    let text = pending(unsure).wait(&LOOP.access.operator).unwrap();
+    let text = pending(unsure)
+        .wait(&shared_loop().access.operator)
+        .unwrap();
     assert!(text.starts_with("case gate-1 on line 3"));
     assert!(explanation_record(&the_loop.records, id).is_some());
 }
@@ -629,7 +646,7 @@ fn the_decision_returns_before_the_explanation() {
 /// recorded, whichever thread decided them.
 #[test]
 fn explanations_follow_decision_order() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let (stand, open) = Stand::gated();
     let pipeline = Arc::new(pipeline_with(ScoredSum::new(), stand, 0.8).unwrap());
     let before = the_loop.records.log().head().unwrap().seq;
@@ -639,7 +656,7 @@ fn explanations_follow_decision_order() {
             std::thread::spawn(move || {
                 pipeline
                     .decide(
-                        &LOOP.access.product,
+                        &shared_loop().access.product,
                         &case(&format!("order-{index}"), 0.3),
                         at(13),
                     )
@@ -656,14 +673,16 @@ fn explanations_follow_decision_order() {
     }
     let ids: Vec<DecisionId> = decisions.iter().map(|decision| decision.id).collect();
     for decision in decisions {
-        pending(decision).wait(&LOOP.access.operator).unwrap();
+        pending(decision)
+            .wait(&shared_loop().access.operator)
+            .unwrap();
     }
     let head = the_loop.records.log().head().unwrap();
     let mut decided = Vec::new();
     let mut explained = Vec::new();
     for record in the_loop
         .records
-        .read(&LOOP.access.engineer, before + 1, head.seq)
+        .read(&shared_loop().access.engineer, before + 1, head.seq)
         .unwrap()
     {
         match record {
@@ -683,11 +702,11 @@ fn explanations_follow_decision_order() {
 /// EXP-2: dropping the pipeline finishes and records what was queued.
 #[test]
 fn a_dropped_pipeline_finishes_its_queue() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let (stand, open) = Stand::gated();
     let pipeline = pipeline_with(ScoredSum::new(), stand, 0.8).unwrap();
     let unsure = pipeline
-        .decide(&LOOP.access.product, &case("queued", 0.3), at(14))
+        .decide(&shared_loop().access.product, &case("queued", 0.3), at(14))
         .unwrap();
     let id = unsure.id;
     let explanation = pending(unsure);
@@ -698,14 +717,14 @@ fn a_dropped_pipeline_finishes_its_queue() {
     });
     drop(pipeline);
     assert!(explanation_record(&the_loop.records, id).is_some());
-    explanation.wait(&LOOP.access.operator).unwrap();
+    explanation.wait(&shared_loop().access.operator).unwrap();
 }
 
 /// EXP-3: a records stream that cannot append the explanation reports the
 /// records error through the handle, not the text.
 #[test]
 fn an_unrecordable_explanation_is_an_error() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let workspace = tempfile::tempdir().unwrap();
     let directory = workspace.path().join("decision-log");
     private_directory(&directory);
@@ -727,13 +746,13 @@ fn an_unrecordable_explanation_is_an_error() {
     )
     .unwrap();
     let unsure = pipeline
-        .decide(&LOOP.access.product, &case("blocked", 0.3), at(15))
+        .decide(&shared_loop().access.product, &case("blocked", 0.3), at(15))
         .unwrap();
     // A directory where the key state's temporary file goes stops the log
     // from evolving its key, so the next record fails (specs/0003).
     std::fs::create_dir(directory.join("key.state.tmp")).unwrap();
     open.send(()).unwrap();
-    let result = pending(unsure).wait(&LOOP.access.operator);
+    let result = pending(unsure).wait(&shared_loop().access.operator);
     assert!(
         matches!(result, Err(PipelineError::Records(_))),
         "{result:?}"
@@ -743,14 +762,14 @@ fn an_unrecordable_explanation_is_an_error() {
 /// PIP-5: an action is recorded against the decision with the pseudonym.
 #[test]
 fn actions_are_recorded_against_the_decision() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let pipeline = pipeline(ScoredSum::new(), false, 0.8).unwrap();
     let decision = pipeline
-        .decide(&LOOP.access.product, &case("widget-8", 0.9), at(8))
+        .decide(&shared_loop().access.product, &case("widget-8", 0.9), at(8))
         .unwrap();
     pipeline
         .act(
-            &LOOP.access.operator,
+            &shared_loop().access.operator,
             decision.id,
             OperatorAction::Dismiss,
             Some("false alarm".to_string()),
@@ -760,7 +779,7 @@ fn actions_are_recorded_against_the_decision() {
     let head = the_loop.records.log().head().unwrap();
     let action = the_loop
         .records
-        .read(&LOOP.access.engineer, 1, head.seq)
+        .read(&shared_loop().access.engineer, 1, head.seq)
         .unwrap()
         .into_iter()
         .find_map(|record| match record {
@@ -780,7 +799,7 @@ fn actions_are_recorded_against_the_decision() {
 /// PIP-6: decisions from several threads all land, one at a time.
 #[test]
 fn decisions_from_several_threads_are_all_recorded() {
-    let the_loop = &*LOOP;
+    let the_loop = shared_loop();
     let pipeline = Arc::new(pipeline(ScoredSum::new(), false, 0.5).unwrap());
     let before = the_loop.records.log().head().unwrap().seq;
     let handles: Vec<_> = (0..8)
@@ -789,7 +808,7 @@ fn decisions_from_several_threads_are_all_recorded() {
             std::thread::spawn(move || {
                 pipeline
                     .decide(
-                        &LOOP.access.product,
+                        &shared_loop().access.product,
                         &case(&format!("thread-{index}"), 0.9),
                         at(10),
                     )
@@ -808,7 +827,7 @@ fn decisions_from_several_threads_are_all_recorded() {
     let head = the_loop.records.log().head().unwrap();
     let recorded = the_loop
         .records
-        .read(&LOOP.access.engineer, before + 1, head.seq)
+        .read(&shared_loop().access.engineer, before + 1, head.seq)
         .unwrap()
         .into_iter()
         .filter(|record| matches!(record, ReadRecord::Decision { record, .. } if ids.contains(&record.id)))
