@@ -47,6 +47,7 @@ dependencies = [
  "anet-test-support",
  "anet-trust",
  "rustix",
+ "serde_json",
  "tempfile",
  "thiserror",
  "windows-sys",

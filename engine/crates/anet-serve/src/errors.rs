@@ -51,6 +51,12 @@ pub enum ServeError {
     Listener(#[source] std::io::Error),
     #[error("The service is shutting down")]
     ShuttingDown,
+    #[error("The service's {task} task failed: {source}")]
+    BackgroundTask {
+        task: &'static str,
+        #[source]
+        source: tokio::task::JoinError,
+    },
 }
 
 impl ServeError {
@@ -88,7 +94,8 @@ impl ServeError {
             | ServeError::Worker(_)
             | ServeError::Engine(_)
             | ServeError::Io { .. }
-            | ServeError::Listener(_) => 500,
+            | ServeError::Listener(_)
+            | ServeError::BackgroundTask { .. } => 500,
         }
     }
 
@@ -116,6 +123,7 @@ impl ServeError {
             ServeError::Worker(_) => "worker",
             ServeError::Engine(_) => "engine",
             ServeError::Io { .. } | ServeError::Listener(_) => "io",
+            ServeError::BackgroundTask { .. } => "background_task",
         }
     }
 }

@@ -294,16 +294,31 @@ fn document_describes_the_engine_its_crates_and_its_bundles() {
             .all(|entry| entry["name"] != "tempfile"),
         "a development dependency was listed"
     );
+    assert!(
+        document["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["name"] != "anet-test-support"),
+        "a workspace member used only by tests was listed"
+    );
 
     let engine_dependencies = dependencies_of(&document, "anet@2026.11.0");
     for member in [
+        "anet-access",
+        "anet-alarms",
         "anet-audit",
+        "anet-cli",
         "anet-decide",
         "anet-explain",
         "anet-grammar",
         "anet-grammar-macro",
         "anet-host",
+        "anet-pipeline",
+        "anet-records",
         "anet-sbom",
+        "anet-sensors",
+        "anet-serve",
         "anet-sign",
         "anet-trust",
     ] {

@@ -8,8 +8,8 @@ use anet_trust::{
     SignerKeyPair, SiteKey,
 };
 use chrono::{DateTime, Duration, Utc};
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 
 pub const SECURITY_ADMIN: &str = "security-admin";
 pub const SECURITY_ADMIN_PASSWORD: &str = "factory floor seven lamps";
@@ -351,6 +351,51 @@ impl SignedModelSite {
             .filter(|record| record["event"] == name)
             .collect()
     }
+}
+
+/// Workspaces of fixtures held in a `static`, deleted when the process exits.
+static WORKSPACES_TO_DELETE_AT_EXIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static EXIT_HANDLER_REGISTERED: Once = Once::new();
+
+/// Keeps `workspace` until the test process exits and deletes it then, for
+/// a fixture held in a `static`: Rust never drops a static, so a `TempDir`
+/// inside one outlived every test run and filled the disk with model and
+/// runtime copies (specs/0017 REV-2). A process that is killed or aborts
+/// still leaves its workspace.
+pub fn delete_at_exit(workspace: tempfile::TempDir) -> PathBuf {
+    let path = workspace.keep();
+    WORKSPACES_TO_DELETE_AT_EXIT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(path.clone());
+    EXIT_HANDLER_REGISTERED.call_once(|| {
+        let status = unsafe { atexit(delete_workspaces_at_exit) };
+        assert_eq!(
+            status, 0,
+            "Could not register the exit handler that deletes test workspaces"
+        );
+    });
+    path
+}
+
+extern "C" fn delete_workspaces_at_exit() {
+    let workspaces = std::mem::take(
+        &mut *WORKSPACES_TO_DELETE_AT_EXIT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+    for workspace in workspaces {
+        if let Err(error) = std::fs::remove_dir_all(&workspace) {
+            eprintln!(
+                "Could not delete the test workspace {}: {error}",
+                workspace.display()
+            );
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
 }
 
 #[cfg(unix)]
