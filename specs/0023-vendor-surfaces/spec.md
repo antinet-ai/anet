@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | TODO.md "First priorities", item 2 (vendor surfaces over the local service: the decision loop reachable from Python, C#, Node and similar with the same login, roles, bounds and records as chat; then tool calling and embeddings); the "More of the API" goal of the serve layer (specs/0015) for tool calling and embeddings; AGENTS.md section 2 (every caller authenticated, roles, no outbound connection), section 3 (every decision logged and explained, the operator always decides) and section 6 (Antinet never triggers machine actions) across a process boundary |
 | Affects | `anet-serve` (new `api/tasks.rs`, `api/tools.rs`, `api/embeddings.rs`, `api/records.rs`, `decisions.rs`; `api/mod.rs`, `api/types.rs`, `api/bounds.rs`, `api/messages.rs`, `api/stream.rs`, `engine.rs`, `config.rs`, `errors.rs`, `tests/service.rs`, `tests/model.rs`, new `tests/decisions.rs` and `tests/embeddings.rs`); `anet-explain` (new `embed.rs`; `chat.rs` for the fresh-context option; `memory/shape.rs` for architectures without a memory); `anet-pipeline` (`Explainer::explain` takes the deciding session; the explanation prompt functions become public; a `JsonTask` trait); `anet-sensors` (`PatternTask` implements `JsonTask`); `anet-trust` (`ModelRole::embedding`, the `Embed` action, `Settings.tasks`, `ServeSettings` additions, `access.cedarschema`, `base.cedar`); `anet-cli` (`serve` registers the tasks; `import --role`); `security/threat-model.md`; specs/0012 (EXP trait signature), specs/0013 (SEN-11 withdrawn), specs/0020 (MSG-2 and MSG-8 withdrawn), specs/0022 (the cache term for encoder architectures); `TODO.md` |
-| Approved by | Not yet |
+| Approved by | Ibrahim Rayamah, 2026-11-06 ("Approve"), after answering open questions 1, 2, 3 and 7; the remaining Risks items are recorded as risks, not decisions |
 
 ## Problem and outcome
 
@@ -231,3 +231,4 @@ Reversible: batching, the role name, and the normalisation (recorded in the answ
 
 - 2026-11-06: Draft written from reading our code (the serve, pipeline, records, decide, sensors, trust, grammar and explain crates and the tests that exercise them), OpenAI's generated SDK sources for the tool and embeddings shapes (the API reference pages refused automated reads), llama.cpp's `common/chat.cpp` at the pinned copy and at tags b4900 and b5200, its server README, `llama-model.cpp` and `llama-vocab.cpp`, and the `llama-cpp-2` bindings. Decided by the author, to be confirmed on review: the loop as routes over the unchanged pipeline; tasks registered by the product's assembly; the explainer through the engine with the deciding session; the generic grammar-constrained tool format; embeddings as an engine call with a role and an action of their own; settings as a route; the threshold left under `ChangeSettings`.
 - 2026-11-06: Open questions 1, 2, 3 and 7 answered by Ibrahim Rayamah: `ChangeThreshold` stays reserved; a loaded task pins its explanation model (VEN-29 added); the explanation runs under the deciding session; `parallel_tool_calls` defaults to false. Still Draft, awaiting approval.
+- 2026-11-06: Approved by Ibrahim Rayamah as the header states. Implementation may start; the spec stays Approved until every check that can run here has run.
