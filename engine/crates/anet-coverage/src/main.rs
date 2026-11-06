@@ -8,6 +8,7 @@ use anet_explain::EngineBudget;
 use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest, Message};
 use anet_explain::errors::{LoadModelError, Refusal, RequestError};
 use anet_explain::llm::{ComputeDevice, Model, get_model};
+use anet_explain::memory::RepackCpu;
 use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
 use anet_host::BudgetError;
 use anet_test_support::{AccessFixture, private_directory};
@@ -20,11 +21,11 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const USAGE: &str = "usage:
-  anet-coverage <gguf file or directory>... --out <results directory> [--threads <n>] [--context <tokens>] [--floor-mib <n>]
+  anet-coverage <gguf file or directory>... --out <results directory> [--threads <n>] [--context <tokens>] [--floor-mib <n>] [--no-repack]
 
 Each GGUF file is signed, imported, verified and loaded through the chat
 runtime's own path, checked, and recorded as <results directory>/<file stem>.json;
@@ -35,6 +36,9 @@ const FLOOR_THREADS: u32 = 4;
 const DEFAULT_CONTEXT: u32 = 2048;
 const DEFAULT_FLOOR_MIB: u64 = 2048;
 const WIDE_BUDGET: u64 = 16 << 30;
+/// llama.cpp prints its buffer sizes with two decimals of a MiB, so an
+/// exact estimate may differ from the printed size by half of 0.01 MiB.
+const LOG_ROUNDING_BYTES: u64 = (1 << 20) / 200 + 1;
 const ANSWER_CAP: u32 = 48;
 const SCHEMA_CAP: u32 = 96;
 const CONTROL_TOKEN_SAMPLE: usize = 8;
@@ -73,6 +77,33 @@ struct Check {
     detail: String,
 }
 
+/// The memory estimate's parts, llama.cpp's own accounting from its log
+/// lines, and the reservations (specs/0022, MEM-7).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MemoryRecord {
+    repack_enabled: bool,
+    /// The CPU features the pinned llama.cpp was built with, which choose
+    /// the repack set.
+    repack_cpu: String,
+    repacked_tensors: u32,
+    estimated_weights_bytes: u64,
+    estimated_repack_bytes: u64,
+    estimated_kv_bytes: u64,
+    estimated_recurrent_bytes: u64,
+    estimated_compute_bytes: u64,
+    estimated_output_bytes: u64,
+    model_reservation_bytes: u64,
+    context_reservation_bytes: u64,
+    llama_model_size_bytes: u64,
+    llama_mapped_bytes: u64,
+    llama_repack_bytes: u64,
+    llama_kv_bytes: u64,
+    llama_compute_bytes: u64,
+    /// The reservations over llama.cpp's mapped, repacked, cache and
+    /// compute sizes together.
+    reservation_over_llama_total: f64,
+}
+
 /// One model's record (COV-2 to COV-9).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Record {
@@ -106,6 +137,9 @@ struct Record {
     /// out (specs/0021 finding 1).
     #[serde(default)]
     resident_growth_bytes: Option<u64>,
+    /// The estimate of specs/0022 beside llama.cpp's own logged sizes.
+    #[serde(default)]
+    memory: Option<MemoryRecord>,
     prompt_tokens: Option<u32>,
     leading_bos: Option<u32>,
     control_tokens_tested: Option<u32>,
@@ -139,6 +173,7 @@ struct Options {
     threads: u32,
     context: u32,
     floor_bytes: u64,
+    repack: bool,
 }
 
 fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
@@ -147,6 +182,7 @@ fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
     let mut threads = FLOOR_THREADS;
     let mut context = DEFAULT_CONTEXT;
     let mut floor_mib = DEFAULT_FLOOR_MIB;
+    let mut repack = true;
     let mut iter = arguments.iter();
     while let Some(argument) = iter.next() {
         let mut value = |name: &str| -> Result<String, CoverageError> {
@@ -159,6 +195,7 @@ fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
             "--threads" => threads = number("--threads", &value("--threads")?)?,
             "--context" => context = number("--context", &value("--context")?)?,
             "--floor-mib" => floor_mib = number("--floor-mib", &value("--floor-mib")?)?,
+            "--no-repack" => repack = false,
             other if other.starts_with("--") => {
                 return Err(CoverageError::Usage(format!("unknown option {other}")));
             }
@@ -176,6 +213,7 @@ fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
         threads,
         context,
         floor_bytes: floor_mib << 20,
+        repack,
     })
 }
 
@@ -201,6 +239,7 @@ fn main() -> ExitCode {
 
 fn run(arguments: &[String]) -> Result<bool, CoverageError> {
     let options = parse(arguments)?;
+    install_log_capture();
     std::fs::create_dir_all(&options.out).map_err(io_error("create", &options.out))?;
     let files = gguf_files(&options.inputs)?;
     if files.is_empty() {
@@ -299,6 +338,7 @@ fn cover(file: &Path, options: &Options) -> Record {
         reserved_bytes: None,
         memory_growth_bytes: None,
         resident_growth_bytes: None,
+        memory: None,
         prompt_tokens: None,
         leading_bos: None,
         control_tokens_tested: None,
@@ -385,6 +425,7 @@ async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Re
         detail: "context and template accepted".to_string(),
     });
     let model = &loaded.model;
+    check_memory_estimate(model, options, record)?;
     let system_prompt = probe_system_role(&chat, record).await;
     check_template_and_bos(&chat, model, record).await;
     check_control_tokens(&chat, model, system_prompt.as_deref(), record).await;
@@ -405,8 +446,209 @@ async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Re
             record.reserved_bytes.unwrap_or(0)
         ),
     });
+    let resident_within = record.resident_growth_bytes <= record.reserved_bytes;
+    record.checks.push(Check {
+        name: "resident growth within reservation".to_string(),
+        passed: resident_within,
+        detail: format!(
+            "resident grew {} bytes against {} reserved",
+            record.resident_growth_bytes.unwrap_or(0),
+            record.reserved_bytes.unwrap_or(0)
+        ),
+    });
     drop(chat);
     drop(loaded);
+    Ok(())
+}
+
+/// llama.cpp's log lines, forwarded through tracing and kept here so the
+/// sizes it prints for its own buffers can be read back (MEM-7).
+static LOG_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct LogCapture;
+
+struct MessageVisitor {
+    message: Option<String>,
+}
+
+impl tracing::field::Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = Some(format!("{value:?}"));
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.message = Some(value.to_string());
+        }
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogCapture {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut visitor = MessageVisitor { message: None };
+        event.record(&mut visitor);
+        if let Some(message) = visitor.message {
+            LOG_LINES
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(message);
+        }
+    }
+}
+
+fn install_log_capture() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    tracing_subscriber::registry()
+        .with(LogCapture)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_target(false),
+        )
+        .init();
+    anet_explain::send_llamacpp_logs_to_tracing();
+}
+
+fn clear_log_capture() {
+    LOG_LINES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+}
+
+/// llama.cpp's own sizes from its log lines: the mapped and repacked
+/// model buffers, every cache (`size = ... MiB (... cells, ... layers`) and
+/// the compute buffer, in bytes.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct LlamaSizes {
+    mapped: u64,
+    repack: u64,
+    kv: u64,
+    compute: u64,
+}
+
+fn mebibytes_after(line: &str, marker: &str) -> Option<u64> {
+    let rest = line.split(marker).nth(1)?;
+    let number = rest.trim_start().split(" MiB").next()?.trim();
+    let value: f64 = number.parse().ok()?;
+    Some((value * f64::from(1u32 << 20)).round() as u64)
+}
+
+fn llama_sizes_from_log() -> LlamaSizes {
+    let lines = LOG_LINES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut sizes = LlamaSizes::default();
+    for line in lines.iter() {
+        if line.contains("CPU_REPACK model buffer size =") {
+            sizes.repack += mebibytes_after(line, "buffer size =").unwrap_or(0);
+        } else if line.contains("model buffer size =")
+            && (line.contains("CPU_Mapped") || line.contains("CPU model buffer"))
+        {
+            sizes.mapped += mebibytes_after(line, "buffer size =").unwrap_or(0);
+        } else if line.contains("compute buffer size =") {
+            sizes.compute += mebibytes_after(line, "buffer size =").unwrap_or(0);
+        } else if line.trim_start().starts_with("size =") && line.contains("cells") {
+            sizes.kv += mebibytes_after(line, "size =").unwrap_or(0);
+        }
+    }
+    sizes
+}
+
+fn within_rounding(estimate: u64, logged: u64) -> bool {
+    estimate.abs_diff(logged) <= LOG_ROUNDING_BYTES
+}
+
+/// MEM-2 to MEM-5 and MEM-7: the estimate's parts against llama.cpp's own
+/// accounting of the load that just happened.
+fn check_memory_estimate(
+    model: &Model,
+    options: &Options,
+    record: &mut Record,
+) -> Result<(), String> {
+    let logged = llama_sizes_from_log();
+    let n_ctx = options.context.min(model.max_ctx());
+    let model_memory = *model.model_memory();
+    let context = model
+        .context_memory(n_ctx)
+        .map_err(|error| format!("estimate: {error}"))?;
+    let reservation = model_memory.reservation() + context.reservation();
+    let llama_total = logged.mapped + logged.repack + logged.kv + logged.compute;
+    record.memory = Some(MemoryRecord {
+        repack_enabled: options.repack,
+        repack_cpu: format!("{:?}", RepackCpu::of_build()),
+        repacked_tensors: model_memory.repacked_tensors,
+        estimated_weights_bytes: model_memory.weights,
+        estimated_repack_bytes: model_memory.repack,
+        estimated_kv_bytes: context.kv,
+        estimated_recurrent_bytes: context.recurrent,
+        estimated_compute_bytes: context.compute,
+        estimated_output_bytes: context.output,
+        model_reservation_bytes: model_memory.reservation(),
+        context_reservation_bytes: context.reservation(),
+        llama_model_size_bytes: model.tensor_bytes(),
+        llama_mapped_bytes: logged.mapped,
+        llama_repack_bytes: logged.repack,
+        llama_kv_bytes: logged.kv,
+        llama_compute_bytes: logged.compute,
+        reservation_over_llama_total: if llama_total == 0 {
+            0.0
+        } else {
+            reservation as f64 / llama_total as f64
+        },
+    });
+    let mut check = |name: &str, passed: bool, detail: String| {
+        record.checks.push(Check {
+            name: name.to_string(),
+            passed,
+            detail,
+        });
+    };
+    check(
+        "weights equal llama_model_size",
+        model_memory.weights == model.tensor_bytes(),
+        format!(
+            "estimated {} bytes, llama.cpp {}",
+            model_memory.weights,
+            model.tensor_bytes()
+        ),
+    );
+    check(
+        "repack matches llama.cpp",
+        within_rounding(model_memory.repack, logged.repack),
+        format!(
+            "estimated {} bytes over {} tensors, llama.cpp logged {}",
+            model_memory.repack, model_memory.repacked_tensors, logged.repack
+        ),
+    );
+    check(
+        "cache matches llama.cpp",
+        within_rounding(context.kv + context.recurrent, logged.kv),
+        format!(
+            "estimated {} bytes of key-value and {} of recurrent state, llama.cpp logged {}",
+            context.kv, context.recurrent, logged.kv
+        ),
+    );
+    check(
+        "compute bound holds",
+        logged.compute > 0 && context.compute >= logged.compute,
+        format!(
+            "bound {} bytes, llama.cpp allocated {}",
+            context.compute, logged.compute
+        ),
+    );
+    check(
+        "reservation covers llama.cpp",
+        llama_total > 0 && reservation >= llama_total,
+        format!("reserved {reservation} bytes against llama.cpp's {llama_total}"),
+    );
     Ok(())
 }
 
@@ -424,7 +666,8 @@ fn start(
     budget_bytes: u64,
     record: &mut Record,
 ) -> Result<Started, String> {
-    let loaded = match load(file, options.threads, budget_bytes) {
+    clear_log_capture();
+    let loaded = match load(file, options.threads, budget_bytes, options.repack) {
         Ok(loaded) => loaded,
         Err(LoadOutcome::Budget(requested)) => return Ok(Started::BudgetRefused(requested)),
         Err(LoadOutcome::Failed(error)) => return Err(error),
@@ -478,7 +721,7 @@ enum LoadOutcome {
     Failed(String),
 }
 
-fn load(file: &Path, threads: u32, budget_bytes: u64) -> Result<Loaded, LoadOutcome> {
+fn load(file: &Path, threads: u32, budget_bytes: u64, repack: bool) -> Result<Loaded, LoadOutcome> {
     let failed = |error: String| LoadOutcome::Failed(error);
     let parent = file
         .parent()
@@ -554,7 +797,7 @@ fn load(file: &Path, threads: u32, budget_bytes: u64) -> Result<Loaded, LoadOutc
     let model = match get_model(
         &fixture.product,
         bundle,
-        ComputeDevice::Cpu,
+        ComputeDevice::Cpu { repack },
         NonZeroU32::new(threads).expect("checked"),
         &budget,
     ) {
@@ -872,7 +1115,7 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
     }
     records.sort_by(|a, b| a.file.cmp(&b.file));
     let mut table = String::from(
-        "# Model coverage records\n\nRegenerated by `anet-coverage` from the JSON records in this directory (specs/0021). A cell says pass or fail per check; the numbers are from the machine named in each record.\n\n| File | Architecture | Parameters | Quantisation | Loads | Chat model | System role | Floor 2 GiB | BOS | Control tokens | Answer | Schema | Tokens/s | First token ms | Private growth MB | Resident growth MB | Reserved MB |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "# Model coverage records\n\nRegenerated by `anet-coverage` from the JSON records in this directory (specs/0021). A cell says pass or fail per check; the numbers are from the machine named in each record.\n\n| File | Architecture | Parameters | Quantisation | Loads | Chat model | System role | Floor 2 GiB | BOS | Control tokens | Answer | Schema | Tokens/s | First token ms | Private growth MB | Resident growth MB | Reserved MB | Estimate parts | Reserved / llama.cpp |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for record in &records {
         let check = |name: &str| -> &str {
@@ -892,8 +1135,36 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
                 .map(|v| format!("{}", v >> 20))
                 .unwrap_or_else(|| "n/a".to_string())
         };
+        let (parts, ratio) = match &record.memory {
+            Some(memory) => (
+                format!(
+                    "weights {} repack {} cache {} compute {} ({})",
+                    memory.estimated_weights_bytes >> 20,
+                    memory.estimated_repack_bytes >> 20,
+                    (memory.estimated_kv_bytes + memory.estimated_recurrent_bytes) >> 20,
+                    memory.estimated_compute_bytes >> 20,
+                    if record.checks.iter().any(|check| {
+                        !check.passed
+                            && matches!(
+                                check.name.as_str(),
+                                "weights equal llama_model_size"
+                                    | "repack matches llama.cpp"
+                                    | "cache matches llama.cpp"
+                                    | "compute bound holds"
+                                    | "reservation covers llama.cpp"
+                            )
+                    }) {
+                        "fail"
+                    } else {
+                        "pass"
+                    }
+                ),
+                format!("{:.2}", memory.reservation_over_llama_total),
+            ),
+            None => ("n/a".to_string(), "n/a".to_string()),
+        };
         table.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             record.file,
             record
                 .architecture
@@ -932,9 +1203,11 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
             megabytes(record.memory_growth_bytes),
             megabytes(record.resident_growth_bytes),
             megabytes(record.reserved_bytes),
+            parts,
+            ratio,
         ));
     }
-    table.push_str("\nA model that does not load is recorded with the kind of its load error in its JSON record (COV-9).\n");
+    table.push_str("\nA model that does not load is recorded with the kind of its load error in its JSON record (COV-9). The estimate parts are in MiB with the verdict of the specs/0022 checks (weights equal `llama_model_size`, repack and cache match llama.cpp's logged sizes, the compute bound holds, the reservation covers llama.cpp's total); the last column is the reservation over llama.cpp's mapped, repacked, cache and compute sizes together.\n");
     let path = out.join("results.md");
     std::fs::write(&path, table).map_err(io_error("write", &path))?;
     Ok(())

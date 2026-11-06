@@ -33,7 +33,12 @@ static LLAMA_BACKEND: LazyLock<LlamaBackend> =
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComputeDevice {
-    Cpu,
+    /// `repack` lets llama.cpp's CPU backend repack weights into its own
+    /// layout for speed, at the cost of a second copy of every repacked
+    /// tensor (specs/0022, MEM-8).
+    Cpu {
+        repack: bool,
+    },
     Gpu,
 }
 
@@ -51,6 +56,9 @@ pub struct Model {
     pub(crate) placement: Placement,
     pub(crate) n_threads: i32,
     pub(crate) budget: Arc<EngineBudget>,
+    shape: memory::ModelShape,
+    model_memory: memory::ModelMemory,
+    reserved_bytes: u64,
     // Dropped after the model, so the bytes go back once they are free
     // (specs/0004, CAP-3).
     _memory: MemoryReservation,
@@ -68,6 +76,33 @@ impl Model {
 
     pub fn budget(&self) -> &Arc<EngineBudget> {
         &self.budget
+    }
+
+    /// What the header says about the model's caches (specs/0022).
+    pub fn shape(&self) -> &memory::ModelShape {
+        &self.shape
+    }
+
+    /// The weights and repack copies the load was estimated at (MEM-2,
+    /// MEM-3).
+    pub fn model_memory(&self) -> &memory::ModelMemory {
+        &self.model_memory
+    }
+
+    /// The bytes the load reserved from the budget (MEM-6).
+    pub fn reserved_bytes(&self) -> u64 {
+        self.reserved_bytes
+    }
+
+    /// What a context of `n_ctx` tokens on this model will reserve.
+    pub fn context_memory(&self, n_ctx: u32) -> Result<memory::ContextMemory, MemoryError> {
+        memory::context_memory(
+            &self.shape,
+            n_ctx,
+            memory::runtime_ubatch(n_ctx),
+            1,
+            memory::RUNTIME_SWA_FULL,
+        )
     }
 
     /// The digest of the bundle the model was loaded from (specs/0012,
@@ -152,25 +187,47 @@ impl Model {
     }
 }
 
-/// A CPU load holds the mapped or sealed file plus the copy llama.cpp
-/// repacks for its CPU kernels, measured at up to twice the file; a GPU load
-/// holds the sealed copy while loading and whatever stays on the host
-/// afterwards, which the file bounds (specs/0004).
-fn model_reservation_bytes(
+/// A CPU load holds the weights once, mapped or sealed, plus the copies
+/// llama.cpp's CPU kernels repack, estimated from the header for the way
+/// the pinned llama.cpp was built (specs/0022, MEM-6). A GPU load holds the
+/// sealed copy while loading and whatever stays on the host afterwards,
+/// which the file bounds (specs/0004).
+fn model_memory_for(
+    header: &anet_gguf::GgufHeader,
     entry_path: &std::path::Path,
     device: ComputeDevice,
-) -> Result<u64, LoadModelError> {
-    let entry_bytes = std::fs::metadata(entry_path)
-        .map_err(|source| MemoryError::ModelFileUnreadable {
-            path: entry_path.display().to_string(),
-            source,
-        })?
-        .len();
-    let factor = match device {
-        ComputeDevice::Cpu => 2,
-        ComputeDevice::Gpu => 1,
-    };
-    Ok(entry_bytes * factor)
+) -> Result<(memory::ModelMemory, u64), LoadModelError> {
+    match device {
+        ComputeDevice::Cpu { repack } => {
+            let estimate = memory::model_memory(header, &memory::RepackCpu::of_build(), repack)?;
+            Ok((estimate, estimate.reservation()))
+        }
+        ComputeDevice::Gpu => {
+            let entry_bytes = std::fs::metadata(entry_path)
+                .map_err(|source| MemoryError::ModelFileUnreadable {
+                    path: entry_path.display().to_string(),
+                    source,
+                })?
+                .len();
+            let estimate = memory::ModelMemory {
+                weights: header.tensors.iter().map(|tensor| tensor.bytes).sum(),
+                repack: 0,
+                repacked_tensors: 0,
+            };
+            Ok((estimate, entry_bytes))
+        }
+    }
+}
+
+/// The header is read through the handle the file was verified through
+/// where the platform has one (specs/0002, WIN-10), and by its verified
+/// path elsewhere.
+fn read_header(bundle: &VerifiedBundle) -> Result<anet_gguf::GgufHeader, LoadModelError> {
+    #[cfg(windows)]
+    let header = anet_gguf::read_file(bundle.entry_file());
+    #[cfg(not(windows))]
+    let header = anet_gguf::read(bundle.entry_path());
+    Ok(header.map_err(MemoryError::Header)?)
 }
 
 fn validated_thread_count(n_threads: NonZeroU32) -> Result<i32, LoadModelError> {
@@ -221,18 +278,20 @@ pub fn get_model(
     let real_model_path = bundle.entry_path();
     let n_threads = validated_thread_count(n_threads)?;
     // Reserved before any llama.cpp code runs, so a refused load costs
-    // nothing (specs/0004, CAP-3).
-    let memory = budget.reserve(
-        model_reservation_bytes(real_model_path, device)?,
-        "The explanation model",
-    )?;
+    // nothing (specs/0004, CAP-3; specs/0022, MEM-6).
+    let header = read_header(&bundle)?;
+    let shape = memory::ModelShape::from_header(&header)?;
+    let (model_memory, reserved_bytes) = model_memory_for(&header, real_model_path, device)?;
+    drop(header);
+    let memory = budget.reserve(reserved_bytes, "The explanation model")?;
 
     let (placement, model_params) = match device {
-        ComputeDevice::Cpu => (
+        ComputeDevice::Cpu { repack } => (
             Placement::Cpu,
             LlamaModelParams::default()
                 .with_devices(&[])?
-                .with_n_gpu_layers(0),
+                .with_n_gpu_layers(0)
+                .with_use_extra_bufts(repack),
         ),
         ComputeDevice::Gpu => {
             let offload = memory::plan_gpu_offload(real_model_path)?;
@@ -255,7 +314,14 @@ pub fn get_model(
         }
     };
 
-    info!(?placement, n_threads, "Loading model");
+    info!(
+        ?placement,
+        n_threads,
+        weights = model_memory.weights,
+        repack = model_memory.repack,
+        reserved = reserved_bytes,
+        "Loading model"
+    );
 
     let model_params = pin!(model_params);
     let load_span = info_span!("model_load", path = %real_model_path.display());
@@ -301,6 +367,9 @@ pub fn get_model(
         placement,
         n_threads,
         budget: Arc::clone(budget),
+        shape,
+        model_memory,
+        reserved_bytes,
         _memory: memory,
         #[cfg(windows)]
         _verified_bundle: Box::new(bundle),
@@ -392,7 +461,9 @@ pub async fn get_model_async(
 ) -> Result<Model, LoadModelError> {
     let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(4096);
     std::thread::spawn(move || {
-        output_tx.blocking_send(get_model(&session, bundle, device, n_threads, &budget))
+        // The receiver may be gone when the caller stopped waiting; the
+        // loaded model then drops with the send and nobody is told.
+        let _ = output_tx.blocking_send(get_model(&session, bundle, device, n_threads, &budget));
     });
 
     match output_rx.recv().await {
@@ -441,20 +512,20 @@ impl<'a, T> Worker<'a, T> {
             });
         }
 
-        let architecture = memory::ModelArchitecture {
-            n_layers: model.language_model.n_layer(),
-            n_embd: model.language_model.n_embd() as u32,
-            n_head: model.language_model.n_head(),
-            n_head_kv: model.language_model.n_head_kv(),
-        };
-        let ctx_plan = memory::plan_context(n_ctx, model.placement, &architecture)?;
-        let context_bytes = memory::estimate_context_bytes(
-            &architecture,
-            ctx_plan.n_ctx,
-            ctx_plan.n_ubatch,
-            model.language_model.n_vocab() as u32,
-        )?;
-        let memory = model.budget.reserve(context_bytes, "The chat context")?;
+        let (ctx_plan, context_memory) =
+            memory::plan_context(n_ctx, model.placement, &model.shape)?;
+        let memory = model
+            .budget
+            .reserve(context_memory.reservation(), "The chat context")?;
+        info!(
+            n_ctx = ctx_plan.n_ctx,
+            kv = context_memory.kv,
+            recurrent = context_memory.recurrent,
+            compute = context_memory.compute,
+            output = context_memory.output,
+            reserved = context_memory.reservation(),
+            "Reserved the context"
+        );
 
         let ctx = {
             let n_ctx = ctx_plan.n_ctx;
@@ -704,7 +775,7 @@ mod tests {
         let result = get_model(
             &test_store.access.product,
             bundle,
-            ComputeDevice::Cpu,
+            ComputeDevice::Cpu { repack: true },
             crate::test_utils::test_thread_count(),
             &crate::test_utils::test_budget(),
         );
@@ -728,7 +799,7 @@ mod tests {
         let result = get_model(
             &test_store.access.product,
             bundle,
-            ComputeDevice::Cpu,
+            ComputeDevice::Cpu { repack: true },
             NonZeroU32::new(2).unwrap(),
             &budget,
         );
@@ -747,15 +818,13 @@ mod tests {
         assert_eq!(budget.reserved_bytes(), 0);
     }
 
-    /// specs/0004, CAP-3: a CPU load reserves twice the model file, refuses
-    /// a budget one byte short of that, and returns the bytes on drop.
+    /// specs/0022, MEM-6: a CPU load reserves the estimated weights and
+    /// repack copies plus the margin, refuses a budget one byte short of
+    /// that, and returns the bytes on drop.
     #[test]
     fn model_reservation_is_taken_refused_and_returned() {
         let test_store = crate::test_utils::signed_test_store();
-        let entry_bytes = std::fs::metadata(crate::test_utils::test_model_path())
-            .expect("Failed to read the test model's size")
-            .len();
-        let reservation = 2 * entry_bytes;
+        let reservation = crate::test_utils::test_model_reservation(true);
 
         let short_budget = EngineBudget::new(reservation - 1, NonZeroU32::new(1).unwrap())
             .expect("Failed to make the short budget");
@@ -766,7 +835,7 @@ mod tests {
         let result = get_model(
             &test_store.access.product,
             bundle,
-            ComputeDevice::Cpu,
+            ComputeDevice::Cpu { repack: true },
             NonZeroU32::new(1).unwrap(),
             &short_budget,
         );
@@ -795,7 +864,7 @@ mod tests {
         let model = get_model(
             &test_store.access.product,
             bundle,
-            ComputeDevice::Cpu,
+            ComputeDevice::Cpu { repack: true },
             NonZeroU32::new(1).unwrap(),
             &exact_budget,
         )
@@ -828,7 +897,7 @@ mod tests {
         let model = get_model(
             &test_store.access.product,
             bundle,
-            ComputeDevice::Cpu,
+            ComputeDevice::Cpu { repack: true },
             crate::test_utils::test_thread_count(),
             &crate::test_utils::test_budget(),
         )

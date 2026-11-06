@@ -526,6 +526,20 @@ impl LlamaModelParams {
         self
     }
 
+    /// sets `use_extra_bufts`: whether the CPU backend may repack weights
+    /// into its extra buffer types (anet, specs/0022).
+    #[must_use]
+    pub fn with_use_extra_bufts(mut self, use_extra_bufts: bool) -> Self {
+        self.params.use_extra_bufts = use_extra_bufts;
+        self
+    }
+
+    /// get `use_extra_bufts`
+    #[must_use]
+    pub fn use_extra_bufts(&self) -> bool {
+        self.params.use_extra_bufts
+    }
+
     /// sets `vocab_only`
     #[must_use]
     pub fn with_vocab_only(mut self, vocab_only: bool) -> Self {

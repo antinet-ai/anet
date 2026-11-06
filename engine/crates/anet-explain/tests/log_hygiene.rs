@@ -51,7 +51,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         get_model(
             &opened.product,
             opened.store.verified_bundle(site.digest).unwrap(),
-            ComputeDevice::Cpu,
+            ComputeDevice::Cpu { repack: true },
             NonZeroU32::new(2).unwrap(),
             &budget,
         )

@@ -112,6 +112,9 @@ pub struct ModelObject {
     pub digest: String,
     pub version: u64,
     pub bytes: u64,
+    /// What loading the model at the site's context size reserves
+    /// (specs/0022, MEM-10).
+    pub estimated_bytes: u64,
     pub loaded: bool,
 }
 

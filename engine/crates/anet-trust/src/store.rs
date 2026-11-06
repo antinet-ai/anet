@@ -99,6 +99,10 @@ pub struct BundleSummary {
     pub version: u64,
     pub signer: String,
     pub entry: String,
+    /// The entry file in the store, for readers of its header that need no
+    /// verified load, such as the memory estimate of a listing
+    /// (specs/0022, MEM-10). A load still goes through `verified_bundle`.
+    pub entry_path: PathBuf,
     pub bytes: u64,
 }
 
@@ -215,6 +219,7 @@ impl ModelStore {
                 kind: checked.manifest.kind,
                 version: checked.manifest.version,
                 signer: checked.signer.name().to_string(),
+                entry_path: entry.path().join(&checked.manifest.entry),
                 entry: checked.manifest.entry.clone(),
                 bytes,
             });

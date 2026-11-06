@@ -302,6 +302,7 @@ async fn models(
                 digest: model.digest.to_string(),
                 version: model.version,
                 bytes: model.bytes,
+                estimated_bytes: model.estimated_bytes,
                 loaded: model.loaded,
             })
             .collect(),
@@ -328,6 +329,7 @@ async fn load_model(
         digest: info.digest.to_string(),
         version: info.version,
         bytes: info.bytes,
+        estimated_bytes: info.estimated_bytes,
         loaded: info.loaded,
     }))
 }

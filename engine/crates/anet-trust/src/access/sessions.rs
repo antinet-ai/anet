@@ -150,6 +150,16 @@ pub struct ServeSettings {
     pub max_queue: u32,
     pub context_tokens: u32,
     pub device: ServeDevice,
+    /// Whether llama.cpp's CPU backend may repack weights for speed, at
+    /// the cost of a second copy of every repacked tensor (specs/0022,
+    /// MEM-8). Defaulted so a settings file written before that spec still
+    /// opens.
+    #[serde(default = "repack_default")]
+    pub repack: bool,
+}
+
+fn repack_default() -> bool {
+    true
 }
 
 impl ServeSettings {
@@ -204,6 +214,7 @@ impl Default for ServeSettings {
             max_queue: 16,
             context_tokens: 4096,
             device: ServeDevice::Cpu,
+            repack: true,
         }
     }
 }

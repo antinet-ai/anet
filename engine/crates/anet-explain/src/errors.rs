@@ -33,6 +33,18 @@ pub enum MemoryError {
 
     #[error("Invalid model architecture: {0}")]
     InvalidArchitecture(String),
+
+    #[error("Could not read the model's GGUF header: {0}")]
+    Header(#[from] anet_gguf::GgufError),
+
+    #[error("The model's metadata has no {0}")]
+    MissingMetadata(String),
+
+    #[error("The memory of a {0} model cannot be estimated: its cache rules are not transcribed (specs/0022)")]
+    UnsupportedArchitecture(String),
+
+    #[error("A memory size overflows 64 bits")]
+    SizeOverflow,
 }
 
 // Model errors

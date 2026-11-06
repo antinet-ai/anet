@@ -1,0 +1,606 @@
+//! The memory a load takes, derived from the header and the way the
+//! pinned llama.cpp was built (specs/0022): the weights once, the CPU
+//! repack copy of every tensor its kernels repack, the key-value and
+//! recurrent caches, a bound on the compute buffer and the output buffer,
+//! each with the margin MEM-6 states.
+
+use super::shape::ModelShape;
+use crate::errors::MemoryError;
+use anet_gguf::{GgmlType, GgufHeader, TensorInfo};
+
+/// The margin on top of each reservation (MEM-6): the graph metadata and
+/// the allocator's rounding, in hundredths.
+pub const MARGIN_PERCENT: u64 = 3;
+/// The context the runtime pads its cache to (`llama-context.cpp`).
+pub const KV_CELL_PADDING: u64 = 256;
+/// `TENSOR_ALIGNMENT`: what every tensor in a CPU buffer is padded to.
+pub const TENSOR_ALIGNMENT: u64 = 32;
+/// The bindings pin llama.cpp's default of a full-size sliding-window
+/// cache (`swa_full`), so a sliding-window layer holds as many cells as a
+/// full one in this runtime.
+pub const RUNTIME_SWA_FULL: bool = true;
+
+/// Weights whose matrix multiplication llama.cpp's CPU backend may repack
+/// (`LLM_TENSOR_INFOS`, op `GGML_OP_MUL_MAT`, two-dimensional). A number
+/// in a name is written `%d` as the table writes it.
+const MUL_MAT_WEIGHTS: &[&str] = &[
+    "altup_proj",
+    "altup_unembd_proj",
+    "blk.%d.altup_correct_coef",
+    "blk.%d.altup_predict_coef",
+    "blk.%d.altup_router",
+    "blk.%d.attn_compressor_gate",
+    "blk.%d.attn_compressor_kv",
+    "blk.%d.attn_gate",
+    "blk.%d.attn_k",
+    "blk.%d.attn_k_b",
+    "blk.%d.attn_kv",
+    "blk.%d.attn_kv_a_mqa",
+    "blk.%d.attn_kv_b",
+    "blk.%d.attn_output",
+    "blk.%d.attn_output_a",
+    "blk.%d.attn_output_b",
+    "blk.%d.attn_q",
+    "blk.%d.attn_q_a",
+    "blk.%d.attn_q_b",
+    "blk.%d.attn_qkv",
+    "blk.%d.attn_v",
+    "blk.%d.attn_v_b",
+    "blk.%d.channel_mix_key",
+    "blk.%d.channel_mix_receptance",
+    "blk.%d.channel_mix_value",
+    "blk.%d.ffn_down",
+    "blk.%d.ffn_down_shexp",
+    "blk.%d.ffn_gate",
+    "blk.%d.ffn_gate_inp",
+    "blk.%d.ffn_gate_inp_shexp",
+    "blk.%d.ffn_gate_shexp",
+    "blk.%d.ffn_latent_down",
+    "blk.%d.ffn_latent_up",
+    "blk.%d.ffn_up",
+    "blk.%d.ffn_up_shexp",
+    "blk.%d.hc_attn_fn",
+    "blk.%d.hc_ffn_fn",
+    "blk.%d.indexer.attn_k",
+    "blk.%d.indexer.attn_q_b",
+    "blk.%d.indexer.k_proj",
+    "blk.%d.indexer.proj",
+    "blk.%d.indexer.q_proj",
+    "blk.%d.indexer_compressor_gate",
+    "blk.%d.indexer_compressor_kv",
+    "blk.%d.inp_gate",
+    "blk.%d.laurel_l",
+    "blk.%d.laurel_r",
+    "blk.%d.nextn.eh_proj",
+    "blk.%d.nextn.shared_head_head",
+    "blk.%d.proj",
+    "blk.%d.shortconv.in_proj",
+    "blk.%d.shortconv.out_proj",
+    "blk.%d.ssm_alpha",
+    "blk.%d.ssm_ba",
+    "blk.%d.ssm_beta",
+    "blk.%d.ssm_dt",
+    "blk.%d.ssm_f_a",
+    "blk.%d.ssm_f_b",
+    "blk.%d.ssm_g_a",
+    "blk.%d.ssm_g_b",
+    "blk.%d.ssm_in",
+    "blk.%d.ssm_out",
+    "blk.%d.ssm_x",
+    "blk.%d.time_mix_a1",
+    "blk.%d.time_mix_a2",
+    "blk.%d.time_mix_decay_w1",
+    "blk.%d.time_mix_decay_w2",
+    "blk.%d.time_mix_g1",
+    "blk.%d.time_mix_g2",
+    "blk.%d.time_mix_gate",
+    "blk.%d.time_mix_key",
+    "blk.%d.time_mix_output",
+    "blk.%d.time_mix_receptance",
+    "blk.%d.time_mix_v1",
+    "blk.%d.time_mix_v2",
+    "blk.%d.time_mix_value",
+    "blk.%d.time_mix_w1",
+    "blk.%d.time_mix_w2",
+    "blk.%d.vis_attn_output",
+    "blk.%d.vis_attn_qkv",
+    "blk.%d.vis_down",
+    "blk.%d.vis_gate",
+    "blk.%d.vis_up",
+    "cls",
+    "cls.output",
+    "conf_proj",
+    "convnext.%d.pw1",
+    "convnext.%d.pw2",
+    "dec.blk.%d.attn_k",
+    "dec.blk.%d.attn_o",
+    "dec.blk.%d.attn_q",
+    "dec.blk.%d.attn_v",
+    "dec.blk.%d.cross_attn_k",
+    "dec.blk.%d.cross_attn_o",
+    "dec.blk.%d.cross_attn_q",
+    "dec.blk.%d.cross_attn_v",
+    "dec.blk.%d.ffn_down",
+    "dec.blk.%d.ffn_gate",
+    "dec.blk.%d.ffn_up",
+    "dense_2",
+    "dense_3",
+    "enc.blk.%d.attn_k",
+    "enc.blk.%d.attn_o",
+    "enc.blk.%d.attn_q",
+    "enc.blk.%d.attn_v",
+    "enc.blk.%d.ffn_down",
+    "enc.blk.%d.ffn_gate",
+    "enc.blk.%d.ffn_up",
+    "fc",
+    "markov_w2",
+    "nextn.post_projection",
+    "nextn.pre_projection",
+    "output",
+    "output_hc_fn",
+    "per_layer_model_proj",
+    "posnet.%d.attn_k",
+    "posnet.%d.attn_output",
+    "posnet.%d.attn_q",
+    "posnet.%d.attn_v",
+];
+
+/// Expert weights (op `GGML_OP_MUL_MAT_ID`, three-dimensional), which the
+/// repack buffer accepts too.
+const MUL_MAT_ID_WEIGHTS: &[&str] = &[
+    "blk.%d.ffn_down_chexps",
+    "blk.%d.ffn_down_exps",
+    "blk.%d.ffn_gate_chexps",
+    "blk.%d.ffn_gate_exps",
+    "blk.%d.ffn_gate_up_exps",
+    "blk.%d.ffn_up_chexps",
+    "blk.%d.ffn_up_exps",
+];
+
+/// The CPU features ggml answers for, which are those the pinned
+/// llama.cpp was compiled with (`ggml_cpu_has_*` are `#if defined` on the
+/// build's instruction sets, not probes of the running CPU). The repack
+/// kernels are chosen by exactly these answers
+/// (`ggml-cpu/repack.cpp`, `ggml_repack_get_optimal_repack_type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepackCpu {
+    pub avx2: bool,
+    pub avx512: bool,
+    pub neon: bool,
+    pub dotprod: bool,
+    pub matmul_int8: bool,
+    pub sve: bool,
+    /// `ggml_cpu_get_sve_cnt`: the SVE vector length in bytes.
+    pub sve_bytes: u32,
+}
+
+impl RepackCpu {
+    pub const NONE: RepackCpu = RepackCpu {
+        avx2: false,
+        avx512: false,
+        neon: false,
+        dotprod: false,
+        matmul_int8: false,
+        sve: false,
+        sve_bytes: 0,
+    };
+
+    /// The x86 floor build (specs/0001): AVX2 and nothing above it.
+    pub const X86_FLOOR: RepackCpu = RepackCpu {
+        avx2: true,
+        ..RepackCpu::NONE
+    };
+
+    /// An Arm build with the integer matrix-multiply extensions.
+    pub const ARM_I8MM: RepackCpu = RepackCpu {
+        neon: true,
+        dotprod: true,
+        matmul_int8: true,
+        ..RepackCpu::NONE
+    };
+
+    pub fn of_build() -> RepackCpu {
+        // Plain C calls into ggml's CPU backend that read compile-time
+        // constants and one static the backend initialised.
+        unsafe {
+            RepackCpu {
+                avx2: llama_cpp_sys_2::ggml_cpu_has_avx2() != 0,
+                avx512: llama_cpp_sys_2::ggml_cpu_has_avx512() != 0,
+                neon: llama_cpp_sys_2::ggml_cpu_has_neon() != 0,
+                dotprod: llama_cpp_sys_2::ggml_cpu_has_dotprod() != 0,
+                matmul_int8: llama_cpp_sys_2::ggml_cpu_has_matmul_int8() != 0,
+                sve: llama_cpp_sys_2::ggml_cpu_has_sve() != 0,
+                sve_bytes: u32::try_from(llama_cpp_sys_2::ggml_cpu_get_sve_cnt()).unwrap_or(0),
+            }
+        }
+    }
+
+    /// `ggml_repack_get_optimal_repack_type` answers with a kernel: whether
+    /// a weight of this type and row count is repacked.
+    pub fn repacks(&self, ggml_type: GgmlType, rows: u64) -> bool {
+        let by_eight = rows.is_multiple_of(8);
+        let by_four = rows.is_multiple_of(4);
+        let neon_int8 = self.neon && self.matmul_int8;
+        let neon_dot = self.neon && self.dotprod;
+        match ggml_type {
+            GgmlType::Q4_0 => {
+                ((self.avx2 || (self.sve && self.matmul_int8 && self.sve_bytes == 32)) && by_eight)
+                    || (neon_int8 && by_four)
+                    || (neon_dot && by_four)
+            }
+            GgmlType::Q4K => (self.avx2 || neon_int8 || neon_dot) && by_eight,
+            GgmlType::Q2K => self.avx512 && by_eight,
+            GgmlType::Q5K | GgmlType::Q6K => (neon_int8 || neon_dot) && by_eight,
+            GgmlType::Iq4Nl | GgmlType::Mxfp4 => (self.avx2 && by_eight) || (neon_dot && by_four),
+            GgmlType::Q8_0 => (neon_int8 || neon_dot) && by_four,
+            _ => false,
+        }
+    }
+}
+
+/// The matrix-multiplication rank the loader builds the tensor's op with
+/// (2 for `MUL_MAT`, 3 for `MUL_MAT_ID`), or none for every other op.
+pub fn matmul_rank(tensor_name: &str) -> Option<usize> {
+    let base = tensor_name.strip_suffix(".weight")?;
+    let pattern: String = base
+        .split('.')
+        .map(|segment| {
+            if !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()) {
+                "%d"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<&str>>()
+        .join(".");
+    if MUL_MAT_WEIGHTS.contains(&pattern.as_str()) {
+        Some(2)
+    } else if MUL_MAT_ID_WEIGHTS.contains(&pattern.as_str()) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelMemory {
+    /// `llama_model_size`: every tensor once (MEM-2).
+    pub weights: u64,
+    /// The CPU repack copies, each padded to the tensor alignment (MEM-3).
+    pub repack: u64,
+    pub repacked_tensors: u32,
+}
+
+impl ModelMemory {
+    pub fn total(&self) -> u64 {
+        self.weights + self.repack
+    }
+
+    pub fn reservation(&self) -> u64 {
+        with_margin(self.total())
+    }
+}
+
+fn repack_bytes(tensor: &TensorInfo, cpu: &RepackCpu, required_rank: usize) -> Option<u64> {
+    if tensor.rank() != required_rank || !cpu.repacks(tensor.ggml_type, tensor.ne(1)) {
+        return None;
+    }
+    Some(anet_gguf::pad(tensor.bytes, TENSOR_ALIGNMENT).unwrap_or(u64::MAX))
+}
+
+/// MEM-2 and MEM-3 over a parsed header.
+pub fn model_memory(
+    header: &GgufHeader,
+    cpu: &RepackCpu,
+    repack_enabled: bool,
+) -> Result<ModelMemory, MemoryError> {
+    let mut weights = 0u64;
+    let mut repack = 0u64;
+    let mut repacked_tensors = 0u32;
+    for tensor in &header.tensors {
+        weights = weights
+            .checked_add(tensor.bytes)
+            .ok_or(MemoryError::SizeOverflow)?;
+        if !repack_enabled {
+            continue;
+        }
+        let copy = matmul_rank(&tensor.name)
+            .and_then(|required_rank| repack_bytes(tensor, cpu, required_rank));
+        if let Some(bytes) = copy {
+            repack = repack.checked_add(bytes).ok_or(MemoryError::SizeOverflow)?;
+            repacked_tensors += 1;
+        }
+    }
+    // A model without its own output weight multiplies by the token
+    // embedding, which the loader duplicates into the buffer the
+    // multiplication wants: a second copy when that is the repack buffer.
+    let tied_output_copy = if repack_enabled && header.tensor("output.weight").is_none() {
+        header
+            .tensor("token_embd.weight")
+            .and_then(|embedding| repack_bytes(embedding, cpu, 2))
+    } else {
+        None
+    };
+    if let Some(bytes) = tied_output_copy {
+        repack = repack.checked_add(bytes).ok_or(MemoryError::SizeOverflow)?;
+        repacked_tensors += 1;
+    }
+    Ok(ModelMemory {
+        weights,
+        repack,
+        repacked_tensors,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextMemory {
+    /// The key-value cache (MEM-4).
+    pub kv: u64,
+    /// The recurrent state (MEM-4).
+    pub recurrent: u64,
+    /// The compute buffer bound (MEM-5).
+    pub compute: u64,
+    /// The output buffer (MEM-5).
+    pub output: u64,
+}
+
+impl ContextMemory {
+    pub fn total(&self) -> u64 {
+        self.kv + self.recurrent + self.compute + self.output
+    }
+
+    pub fn reservation(&self) -> u64 {
+        with_margin(self.total())
+    }
+
+    /// What the cache alone needs on the device, for the placement check.
+    pub fn cache(&self) -> u64 {
+        self.kv + self.recurrent
+    }
+}
+
+/// MEM-4 and MEM-5 for a context of `n_ctx` tokens.
+pub fn context_memory(
+    shape: &ModelShape,
+    n_ctx: u32,
+    n_ubatch: u32,
+    n_seq_max: u32,
+    swa_full: bool,
+) -> Result<ContextMemory, MemoryError> {
+    let n_ctx = u64::from(n_ctx);
+    let n_seq_max = u64::from(n_seq_max);
+    let cells_full = anet_gguf::pad(n_ctx, KV_CELL_PADDING)?;
+    let cells_swa = if swa_full {
+        cells_full
+    } else {
+        anet_gguf::pad(
+            cells_full.min(u64::from(shape.n_swa) + u64::from(n_ubatch)),
+            KV_CELL_PADDING,
+        )?
+    };
+    let mut kv = 0u64;
+    let mut recurrent = 0u64;
+    for layer in 0..shape.n_layer {
+        if shape.kv_layer(layer) {
+            let cells = if shape.is_swa(layer) {
+                cells_swa
+            } else {
+                cells_full
+            };
+            let heads = u64::from(shape.n_head_kv[layer as usize]);
+            let key_row = GgmlType::F16.row_size(u64::from(shape.head_k(layer)) * heads)?;
+            let value_row = if shape.mla {
+                0
+            } else {
+                GgmlType::F16.row_size(u64::from(shape.head_v(layer)) * heads)?
+            };
+            kv = kv
+                .checked_add(
+                    (key_row + value_row)
+                        .checked_mul(cells * n_seq_max)
+                        .ok_or(MemoryError::SizeOverflow)?,
+                )
+                .ok_or(MemoryError::SizeOverflow)?;
+        }
+        if shape.has_memory && shape.is_recurrent(layer) {
+            recurrent = recurrent
+                .checked_add(4 * (shape.n_embd_r + shape.n_embd_s) * n_seq_max)
+                .ok_or(MemoryError::SizeOverflow)?;
+        }
+    }
+    let n_vocab = u64::from(shape.n_vocab);
+    let n_embd = u64::from(shape.n_embd);
+    let per_token_floats = n_vocab + 32 * n_embd + n_ctx * u64::from(shape.n_head_max());
+    let compute = u64::from(n_ubatch)
+        .checked_mul(4 * per_token_floats)
+        .ok_or(MemoryError::SizeOverflow)?;
+    let output = (n_vocab + n_embd) * 4 * n_seq_max;
+    Ok(ContextMemory {
+        kv,
+        recurrent,
+        compute,
+        output,
+    })
+}
+
+/// MEM-6: the bytes plus the margin, rounded up.
+pub fn with_margin(bytes: u64) -> u64 {
+    bytes + bytes.div_ceil(100) * MARGIN_PERCENT
+}
+
+/// The micro-batch the chat runtime uses for a context.
+pub fn runtime_ubatch(n_ctx: u32) -> u32 {
+    n_ctx.min(512)
+}
+
+/// Everything a load of the file will reserve (MEM-10), for callers that
+/// have no model loaded: the service's listing and the coverage tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadEstimate {
+    pub model: ModelMemory,
+    pub context: ContextMemory,
+}
+
+impl LoadEstimate {
+    pub fn for_header(
+        header: &GgufHeader,
+        cpu: &RepackCpu,
+        repack_enabled: bool,
+        n_ctx: u32,
+    ) -> Result<LoadEstimate, MemoryError> {
+        let shape = ModelShape::from_header(header)?;
+        Ok(LoadEstimate {
+            model: model_memory(header, cpu, repack_enabled)?,
+            context: context_memory(&shape, n_ctx, runtime_ubatch(n_ctx), 1, RUNTIME_SWA_FULL)?,
+        })
+    }
+
+    pub fn for_file(
+        path: &std::path::Path,
+        repack_enabled: bool,
+        n_ctx: u32,
+    ) -> Result<LoadEstimate, MemoryError> {
+        let header = anet_gguf::read(path)?;
+        LoadEstimate::for_header(&header, &RepackCpu::of_build(), repack_enabled, n_ctx)
+    }
+
+    pub fn reservation(&self) -> u64 {
+        self.model.reservation() + self.context.reservation()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    /// A Gemma 3 1B shape as its header states it: 26 layers, one
+    /// key-value head of 256, window 512 every sixth layer dense.
+    fn gemma_3_1b() -> ModelShape {
+        ModelShape {
+            architecture: "gemma3".to_string(),
+            n_layer: 26,
+            n_embd: 1152,
+            n_vocab: 262_144,
+            n_head: vec![4; 26],
+            n_head_kv: vec![1; 26],
+            n_ff: vec![6912; 26],
+            head_k_full: 256,
+            head_v_full: 256,
+            head_k_swa: 256,
+            head_v_swa: 256,
+            n_swa: 512,
+            swa_layers: (0..26).map(|layer| layer % 6 < 5).collect(),
+            kv_layers_from_start: None,
+            mla: false,
+            recurrent_layers: vec![false; 26],
+            n_embd_r: 0,
+            n_embd_s: 0,
+            has_memory: true,
+            kv_on_recurrent_layers: false,
+        }
+    }
+
+    /// MEM-4 on the coverage record of gemma-3-1b-it at a context of 2048:
+    /// llama.cpp logged 8 MiB for the 4 dense layers and 44 MiB for the 22
+    /// window layers with its default full-size window cache.
+    #[test]
+    fn kv_matches_the_gemma_3_record() {
+        let full = context_memory(&gemma_3_1b(), 2048, 512, 1, true).unwrap();
+        assert_eq!(full.kv, 52 * MIB);
+        let windowed = context_memory(&gemma_3_1b(), 2048, 512, 1, false).unwrap();
+        assert_eq!(windowed.kv, 8 * MIB + 22 * MIB);
+        assert_eq!(full.output, (262_144 + 1152) * 4);
+        assert_eq!(full.recurrent, 0);
+    }
+
+    /// MEM-4 on the Qwen3 0.6B record: 28 layers, 8 key-value heads of 128,
+    /// 224 MiB at 2048; and the context is padded to 256 cells.
+    #[test]
+    fn kv_matches_the_qwen3_record_and_pads_cells() {
+        let shape = ModelShape {
+            architecture: "qwen3".to_string(),
+            n_layer: 28,
+            n_embd: 1024,
+            n_vocab: 151_936,
+            n_head: vec![16; 28],
+            n_head_kv: vec![8; 28],
+            n_ff: vec![3072; 28],
+            head_k_full: 128,
+            head_v_full: 128,
+            head_k_swa: 128,
+            head_v_swa: 128,
+            n_swa: 0,
+            swa_layers: vec![false; 28],
+            kv_layers_from_start: None,
+            mla: false,
+            recurrent_layers: vec![false; 28],
+            n_embd_r: 0,
+            n_embd_s: 0,
+            has_memory: true,
+            kv_on_recurrent_layers: false,
+        };
+        assert_eq!(
+            context_memory(&shape, 2048, 512, 1, true).unwrap().kv,
+            224 * MIB
+        );
+        assert_eq!(
+            context_memory(&shape, 2000, 512, 1, true).unwrap().kv,
+            224 * MIB
+        );
+        assert_eq!(
+            context_memory(&shape, 2049, 512, 1, true).unwrap().kv,
+            252 * MIB
+        );
+        let compute = context_memory(&shape, 2048, 512, 1, true).unwrap().compute;
+        assert_eq!(compute, 512 * 4 * (151_936 + 32 * 1024 + 2048 * 16));
+    }
+
+    /// MEM-3: the repack rule per type and CPU, as `repack.cpp` chooses
+    /// kernels.
+    #[test]
+    fn repack_rule_follows_the_build() {
+        let x86 = RepackCpu::X86_FLOOR;
+        assert!(x86.repacks(GgmlType::Q4K, 1024));
+        assert!(x86.repacks(GgmlType::Q4_0, 8));
+        assert!(!x86.repacks(GgmlType::Q4_0, 4));
+        assert!(!x86.repacks(GgmlType::Q6K, 1024));
+        assert!(!x86.repacks(GgmlType::Q8_0, 1024));
+        assert!(!x86.repacks(GgmlType::Q2K, 1024));
+        assert!(x86.repacks(GgmlType::Iq4Nl, 16));
+        assert!(x86.repacks(GgmlType::Mxfp4, 16));
+        let avx512 = RepackCpu {
+            avx512: true,
+            ..RepackCpu::X86_FLOOR
+        };
+        assert!(avx512.repacks(GgmlType::Q2K, 1024));
+        let arm = RepackCpu::ARM_I8MM;
+        assert!(arm.repacks(GgmlType::Q6K, 1024));
+        assert!(arm.repacks(GgmlType::Q8_0, 4));
+        assert!(arm.repacks(GgmlType::Q4_0, 4));
+        assert!(!arm.repacks(GgmlType::Q5K, 4));
+        assert!(!arm.repacks(GgmlType::Q2K, 1024));
+        assert!(!RepackCpu::NONE.repacks(GgmlType::Q4K, 1024));
+        assert!(!arm.repacks(GgmlType::F16, 1024));
+    }
+
+    #[test]
+    fn matmul_rank_follows_the_tensor_table() {
+        assert_eq!(matmul_rank("blk.12.attn_q.weight"), Some(2));
+        assert_eq!(matmul_rank("output.weight"), Some(2));
+        assert_eq!(matmul_rank("blk.3.ffn_up_exps.weight"), Some(3));
+        assert_eq!(matmul_rank("token_embd.weight"), None);
+        assert_eq!(matmul_rank("blk.0.attn_norm.weight"), None);
+        assert_eq!(matmul_rank("blk.0.attn_q.bias"), None);
+        assert_eq!(matmul_rank("rope_freqs.weight"), None);
+        assert_eq!(matmul_rank("per_layer_token_embd.weight"), None);
+    }
+
+    #[test]
+    fn margin_is_three_percent_rounded_up() {
+        assert_eq!(with_margin(100), 103);
+        assert_eq!(with_margin(101), 107);
+        assert_eq!(with_margin(0), 0);
+    }
+}

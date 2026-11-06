@@ -11,6 +11,7 @@ Antinet is a self-improving decision layer that runs entirely on a factory's own
 | `anet-trust` | Signed model store, security log, access control |
 | `anet-decide` | Decision models on OpenVINO |
 | `anet-explain` | Local GGUF chat for explanations |
+| `anet-gguf` | GGUF header reader, fuzzed, behind the memory estimate (specs/0022) |
 | `anet-grammar`, `anet-grammar-macro` | GBNF grammars and JSON-schema conversion |
 | `anet-alarms` | ISA-18.2 alarm records from OPC UA snapshots |
 | `anet-sensors` | Sensor-pattern task on TSPulse |

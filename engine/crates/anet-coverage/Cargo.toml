@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anet-explain = { path = "../anet-explain" }
+anet-gguf = { path = "../anet-gguf" }
 anet-grammar = { path = "../anet-grammar" }
 anet-host = { path = "../anet-host" }
 anet-test-support = { path = "../anet-test-support" }
@@ -23,6 +24,8 @@ serde_json = "1.0.140"
 tempfile = "3.23.0"
 thiserror = "2.0.3"
 tokio = { version = "1.43.0", features = ["rt-multi-thread", "macros", "time"] }
+tracing = "0.1.41"
+tracing-subscriber = "0.3.19"
 
 [package.metadata.anet]
 release = false

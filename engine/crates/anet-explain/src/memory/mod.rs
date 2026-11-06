@@ -1,16 +1,21 @@
+//! Where a model runs and what it takes there: the device placement of
+//! specs/0004 and the estimate of specs/0022.
+
+pub mod estimate;
+pub mod shape;
+
+pub use estimate::{
+    context_memory, matmul_rank, model_memory, runtime_ubatch, with_margin, ContextMemory,
+    LoadEstimate, ModelMemory, RepackCpu, MARGIN_PERCENT, RUNTIME_SWA_FULL,
+};
+pub use shape::ModelShape;
+
 use crate::errors::MemoryError;
 use crate::llm::Placement;
 use std::path::Path;
 use tracing::warn;
 
 const ALL_LAYERS: u32 = u32::MAX;
-
-pub(crate) struct ModelArchitecture {
-    pub n_layers: u32,
-    pub n_embd: u32,
-    pub n_head: u32,
-    pub n_head_kv: u32,
-}
 
 pub(crate) struct GpuOffload {
     pub device_index: usize,
@@ -79,36 +84,6 @@ pub(crate) fn plan_gpu_offload(model_path: &Path) -> Result<GpuOffload, MemoryEr
     })
 }
 
-fn estimate_kv_cache_bytes(arch: &ModelArchitecture, n_ctx: u32) -> Result<u64, MemoryError> {
-    // KV cache: 2 (K+V) * n_layers * n_ctx * n_head_kv * head_dim * 2 bytes (f16)
-    let head_dim = arch
-        .n_embd
-        .checked_div(arch.n_head)
-        .ok_or(MemoryError::InvalidArchitecture(
-            "attention head count is 0".to_string(),
-        ))? as u64;
-    Ok(2 * arch.n_layers as u64 * n_ctx as u64 * arch.n_head_kv as u64 * head_dim * 2)
-}
-
-/// The memory a context takes from the engine budget (specs/0004, CAP-4):
-/// the KV cache plus a bound on llama.cpp's compute buffer. The bound is
-/// the logits of one micro-batch, which dominate, plus 32 floats per
-/// embedding dimension per token for the activations and the attention
-/// scores over the whole context. Calibrated on Qwen3 0.6B, where it gives
-/// 489 MiB against 312.76 MiB measured at a context of 4096.
-pub(crate) fn estimate_context_bytes(
-    arch: &ModelArchitecture,
-    n_ctx: u32,
-    n_ubatch: u32,
-    n_vocab: u32,
-) -> Result<u64, MemoryError> {
-    let kv_cache = estimate_kv_cache_bytes(arch, n_ctx)?;
-    let per_token_floats =
-        n_vocab as u64 + 32 * arch.n_embd as u64 + n_ctx as u64 * arch.n_head as u64;
-    let compute = n_ubatch as u64 * 4 * per_token_floats;
-    Ok(kv_cache + compute)
-}
-
 // --- Context planning ---
 
 pub struct ContextPlan {
@@ -116,13 +91,15 @@ pub struct ContextPlan {
     pub n_ubatch: u32,
 }
 
-/// Plan context parameters and check that the KV cache fits on the model's device.
+/// Plans the context parameters and checks that its cache fits on the
+/// model's device.
 pub(crate) fn plan_context(
     n_ctx: u32,
     placement: Placement,
-    arch: &ModelArchitecture,
-) -> Result<ContextPlan, MemoryError> {
-    let n_ubatch = n_ctx.min(512);
+    shape: &ModelShape,
+) -> Result<(ContextPlan, ContextMemory), MemoryError> {
+    let n_ubatch = runtime_ubatch(n_ctx);
+    let memory = context_memory(shape, n_ctx, n_ubatch, 1, RUNTIME_SWA_FULL)?;
 
     let available = match placement {
         Placement::Cpu => find_cpu_device()
@@ -133,16 +110,15 @@ pub(crate) fn plan_context(
             .ok_or(MemoryError::GpuDeviceMissing(device_index))?,
     };
 
-    let kv_estimate = estimate_kv_cache_bytes(arch, n_ctx)?;
-
-    if kv_estimate > available {
-        let max_n_ctx = (available * n_ctx as u64 / kv_estimate) as u32;
+    let cache = memory.cache();
+    if cache > available {
+        let max_n_ctx = (available * n_ctx as u64 / cache) as u32;
         return Err(MemoryError::InsufficientMemory {
-            required_gb: kv_estimate as f64 / 1e9,
+            required_gb: cache as f64 / 1e9,
             available_gb: available as f64 / 1e9,
             suggestion: format!("reduce n_ctx to {max_n_ctx}"),
         });
     }
 
-    Ok(ContextPlan { n_ctx, n_ubatch })
+    Ok((ContextPlan { n_ctx, n_ubatch }, memory))
 }

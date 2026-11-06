@@ -1068,7 +1068,8 @@ impl AccessControl {
                 .field(
                     "serve_max_response_tokens",
                     u64::from(settings.serve.max_response_tokens),
-                ),
+                )
+                .field("serve_repack", settings.serve.repack),
         )
     }
 
