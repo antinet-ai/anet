@@ -204,6 +204,13 @@ impl<'model> LlamaContext<'model> {
         }
     }
 
+    /// The pooling the context runs with, as llama.cpp resolved it from
+    /// the parameters and the model's metadata.
+    pub fn pooling_type(&self) -> crate::context::params::LlamaPoolingType {
+        let pooling = unsafe { llama_cpp_sys_2::llama_pooling_type(self.context.as_ptr()) };
+        crate::context::params::LlamaPoolingType::from(pooling)
+    }
+
     /// The correct output width for an embeddings read, keyed on the context's
     /// LIVE pooling type rather than the model's `n_embd`.
     ///

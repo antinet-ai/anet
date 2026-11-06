@@ -308,6 +308,18 @@ impl LlamaModel {
             AddBos::Always => true,
             AddBos::Never => false,
         };
+        self.tokenize(str, add_bos, true)
+    }
+
+    /// `llama_tokenize` with both of its flags: `add_special` adds the
+    /// vocabulary's leading and trailing tokens, and `parse_special` lets
+    /// the text spell control tokens; with it off no text can produce one.
+    pub fn tokenize(
+        &self,
+        str: &str,
+        add_bos: bool,
+        parse_special: bool,
+    ) -> Result<Vec<LlamaToken>, StringToTokenError> {
 
         let tokens_estimation = std::cmp::max(8, (str.len() / 2) + usize::from(add_bos));
         let mut buffer: Vec<LlamaToken> = Vec::with_capacity(tokens_estimation);
@@ -324,7 +336,7 @@ impl LlamaModel {
                 buffer.as_mut_ptr().cast::<llama_cpp_sys_2::llama_token>(),
                 buffer_capacity,
                 add_bos,
-                true,
+                parse_special,
             )
         };
 
@@ -340,7 +352,7 @@ impl LlamaModel {
                     buffer.as_mut_ptr().cast::<llama_cpp_sys_2::llama_token>(),
                     -size,
                     add_bos,
-                    true,
+                    parse_special,
                 )
             }
         } else {
