@@ -101,6 +101,7 @@ name = "anet-coverage"
 version = "0.1.0"
 dependencies = [
  "anet-explain",
+ "anet-gguf",
  "anet-grammar",
  "anet-host",
  "anet-test-support",
@@ -112,6 +113,8 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -136,6 +139,7 @@ name = "anet-explain"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "anet-gguf",
  "anet-host",
  "anet-test-support",
  "anet-trust",
@@ -144,6 +148,7 @@ dependencies = [
  "lazy_static",
  "libc",
  "anet-lm",
+ "anet-lm-sys",
  "minijinja",
  "minijinja-contrib",
  "serde",
@@ -154,6 +159,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows-sys",
+]
+
+[[package]]
+name = "anet-gguf"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

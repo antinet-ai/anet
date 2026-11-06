@@ -1,0 +1,13 @@
+[package]
+name = "anet-gguf"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Reads the header of a GGUF file without touching its tensor data, so the anet engine can estimate a model's memory before loading it (specs/0022)"
+
+[dependencies]
+thiserror = "2.0.3"
+
+[lints]
+workspace = true

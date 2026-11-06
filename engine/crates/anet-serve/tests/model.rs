@@ -397,6 +397,40 @@ async fn a_site_import_is_signed_listed_and_served() {
     running.stop().await;
 }
 
+/// specs/0022, MEM-10: the listing carries what a load at the site's
+/// context size reserves, and that is what the engine then reserves.
+#[tokio::test]
+async fn the_listing_estimates_what_a_load_reserves() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let mut connection = Connection::open(&site.socket_path).await;
+    let (status, listed) = connection.get("/v1/models").await;
+    assert_eq!(status, 200, "{listed}");
+    let model = listed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == MODEL_NAME)
+        .unwrap_or_else(|| panic!("{listed}"));
+    let estimated = model["estimated_bytes"].as_u64().unwrap();
+    assert!(estimated > model["bytes"].as_u64().unwrap(), "{model}");
+    assert_eq!(model["loaded"], false);
+
+    let (status, loaded) = connection
+        .post(
+            "/v1/models/load",
+            None,
+            serde_json::json!({ "model": MODEL_NAME }),
+        )
+        .await;
+    assert_eq!(status, 200, "{loaded}");
+    assert_eq!(loaded["estimated_bytes"], estimated);
+    let (status, state) = connection.get("/v1/status").await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], estimated, "{state}");
+    running.stop().await;
+}
+
 /// One connection kept across requests.
 struct Connection {
     sender: http1::SendRequest<Full<Bytes>>,
@@ -414,6 +448,19 @@ impl Connection {
             sender,
             _task: task,
         }
+    }
+
+    async fn get(&mut self, path: &str) -> (u16, serde_json::Value) {
+        let request = hyper::Request::builder()
+            .method("GET")
+            .uri(path)
+            .header("host", "anet")
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let response = self.sender.send_request(request).await.unwrap();
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
     }
 
     async fn post(

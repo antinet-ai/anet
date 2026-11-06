@@ -328,6 +328,7 @@ impl StubEngine {
             version: 1,
             signer: "vendor".to_string(),
             bytes: 1234,
+            estimated_bytes: 5678,
             loaded: *self.loaded.lock().unwrap(),
         }
     }

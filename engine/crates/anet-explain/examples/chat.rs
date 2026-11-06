@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model = Arc::new(get_model(
         &session,
         bundle,
-        ComputeDevice::Cpu,
+        ComputeDevice::Cpu { repack: true },
         n_threads,
         &budget,
     )?);

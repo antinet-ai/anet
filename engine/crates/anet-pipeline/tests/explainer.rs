@@ -110,7 +110,7 @@ static MODEL: LazyLock<(SignedModel, Arc<Model>)> = LazyLock::new(|| {
     let model = get_model(
         &signed.access.product,
         signed.bundle(),
-        ComputeDevice::Cpu,
+        ComputeDevice::Cpu { repack: true },
         threads(),
         &budget,
     )
@@ -263,7 +263,7 @@ fn a_refused_worker_is_an_error_not_an_explainer() {
         get_model(
             &signed.access.product,
             signed.bundle(),
-            ComputeDevice::Cpu,
+            ComputeDevice::Cpu { repack: true },
             NonZeroU32::MIN,
             &tight,
         )

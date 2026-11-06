@@ -1,0 +1,24 @@
+[package]
+name = "anet-gguf-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+anet-gguf = { path = ".." }
+libfuzzer-sys = "0.4.10"
+
+# The fuzz crate needs a nightly toolchain, so it stays out of the engine
+# workspace and its stable builds.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "gguf_header"
+path = "fuzz_targets/gguf_header.rs"
+test = false
+doc = false
+bench = false

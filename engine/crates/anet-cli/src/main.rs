@@ -286,11 +286,12 @@ async fn list(arguments: &[String]) -> Result<(), CliError> {
     }
     for model in models {
         println!(
-            "{:<32} v{:<4} {:<10} {:>8} MB  {}",
+            "{:<32} v{:<4} {:<10} {:>8} MB  {:>8} MB reserved  {}",
             model["id"].as_str().unwrap_or("?"),
             model["version"],
             model["owned_by"].as_str().unwrap_or("?"),
             model["bytes"].as_u64().unwrap_or(0) / 1_000_000,
+            model["estimated_bytes"].as_u64().unwrap_or(0) / 1_000_000,
             if model["loaded"] == true {
                 "loaded"
             } else {

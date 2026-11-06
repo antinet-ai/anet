@@ -43,6 +43,15 @@ pub mod test_utils {
         std::env::var("TEST_MODEL").unwrap_or_else(|_| "model.gguf".to_string())
     }
 
+    /// What a CPU load of the test model reserves (specs/0022, MEM-6).
+    pub fn test_model_reservation(repack: bool) -> u64 {
+        let header = anet_gguf::read(std::path::Path::new(&test_model_path()))
+            .expect("Failed to read the test model's header");
+        crate::memory::model_memory(&header, &crate::memory::RepackCpu::of_build(), repack)
+            .expect("Failed to estimate the test model")
+            .reservation()
+    }
+
     /// A throwaway store next to the test model that holds it as a signed
     /// bundle, so tests load it through the same verified path as production.
     pub struct TestStore {
@@ -173,7 +182,7 @@ pub mod test_utils {
         let model = get_model(
             &test_store.access.product,
             bundle,
-            ComputeDevice::Cpu,
+            ComputeDevice::Cpu { repack: true },
             test_thread_count(),
             &test_budget(),
         )

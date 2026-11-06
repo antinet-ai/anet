@@ -14,13 +14,10 @@ mod tests {
         use super::*;
         use crate::chat::ChatBuilder;
         use crate::llm::{get_model, ComputeDevice};
-        use crate::memory::{estimate_context_bytes, ModelArchitecture};
-        use crate::test_utils::{signed_test_store, test_model_path, test_thread_count};
+        use crate::test_utils::{signed_test_store, test_model_reservation, test_thread_count};
 
         fn model_reservation() -> u64 {
-            2 * std::fs::metadata(test_model_path())
-                .expect("Failed to read the test model's size")
-                .len()
+            test_model_reservation(true)
         }
 
         fn load_with_budget(memory_bytes: u64) -> (Arc<crate::llm::Model>, Arc<EngineBudget>) {
@@ -34,7 +31,7 @@ mod tests {
             let model = get_model(
                 &test_store.access.product,
                 bundle,
-                ComputeDevice::Cpu,
+                ComputeDevice::Cpu { repack: true },
                 test_thread_count(),
                 &budget,
             )
@@ -43,19 +40,10 @@ mod tests {
         }
 
         fn context_reservation(model: &crate::llm::Model, n_ctx: u32) -> u64 {
-            let architecture = ModelArchitecture {
-                n_layers: model.language_model.n_layer(),
-                n_embd: model.language_model.n_embd() as u32,
-                n_head: model.language_model.n_head(),
-                n_head_kv: model.language_model.n_head_kv(),
-            };
-            estimate_context_bytes(
-                &architecture,
-                n_ctx,
-                n_ctx.min(512),
-                model.language_model.n_vocab() as u32,
-            )
-            .expect("Failed to estimate the context")
+            model
+                .context_memory(n_ctx)
+                .expect("Failed to estimate the context")
+                .reservation()
         }
 
         /// CAP-4: a context beyond what the budget has left stops the
@@ -193,7 +181,7 @@ mod tests {
                 get_model(
                     &test_store.access.product,
                     bundle,
-                    ComputeDevice::Cpu,
+                    ComputeDevice::Cpu { repack: true },
                     test_thread_count(),
                     &budget,
                 )

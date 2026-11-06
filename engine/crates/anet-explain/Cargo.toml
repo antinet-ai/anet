@@ -7,6 +7,7 @@ publish = false
 description = "Local GGUF inference for the anet engine: chat with streaming"
 
 [dependencies]
+anet-gguf = { path = "../anet-gguf" }
 anet-host = { path = "../anet-host" }
 anet-trust = { path = "../anet-trust" }
 encoding_rs = "0.8.34"
@@ -21,6 +22,9 @@ anet-lm = { version = "=0.1.154", default-features = false, features = [
     "openmp",
     "android-static-stdcxx",
 ] }
+# The same pin as anet-lm, for anet's own CPU feature answers, which
+# decide the repack set (specs/0022, MEM-3).
+anet-lm-sys = { version = "=0.1.154", default-features = false }
 lazy_static = "1.5.0"
 tokio = { version = "1.43.0", features = [
     "sync",

@@ -28,6 +28,12 @@ pub enum ServeError {
     Malformed(String),
     #[error("No model is named {0:?}")]
     UnknownModel(String),
+    #[error("The memory of model {model:?} could not be estimated: {error}")]
+    Estimate {
+        model: String,
+        #[source]
+        error: anet_explain::errors::MemoryError,
+    },
     #[error("Model {0:?} is busy and its queue is full")]
     QueueFull(String),
     #[error("The session already has its limit of {0} requests in flight")]
@@ -93,6 +99,7 @@ impl ServeError {
             | ServeError::SecurityLog(_)
             | ServeError::Key(_)
             | ServeError::Load(_)
+            | ServeError::Estimate { .. }
             | ServeError::Worker(_)
             | ServeError::Engine(_)
             | ServeError::Io { .. }
@@ -123,6 +130,7 @@ impl ServeError {
             ServeError::SecurityLog(_) => "security_log",
             ServeError::Key(_) => "key",
             ServeError::Load(_) => "load",
+            ServeError::Estimate { .. } => "estimate",
             ServeError::Worker(_) => "worker",
             ServeError::Engine(_) => "engine",
             ServeError::Io { .. } | ServeError::Listener(_) => "io",

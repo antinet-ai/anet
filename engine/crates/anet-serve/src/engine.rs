@@ -7,6 +7,7 @@ use anet_explain::EngineBudget;
 use anet_explain::chat::{ChatBuilder, ChatHandleAsync, Completion, CompletionRequest, Message};
 use anet_explain::errors::LoadModelError;
 use anet_explain::llm::{ComputeDevice, get_model};
+use anet_explain::memory::LoadEstimate;
 use anet_explain::sampler_config::SamplerConfig;
 use anet_trust::{
     AccessControl, BundleSummary, ModelStore, SecurityEvent, SecurityEventKind, SecurityLog,
@@ -30,6 +31,9 @@ pub struct ModelInfo {
     pub version: u64,
     pub signer: String,
     pub bytes: u64,
+    /// What a load at the site's context size reserves from the budget,
+    /// estimated from the file's header (specs/0022, MEM-10).
+    pub estimated_bytes: u64,
     pub loaded: bool,
 }
 
@@ -235,13 +239,32 @@ impl InProcessEngine {
             .into_iter()
             .find(|(candidate, _)| candidate == name)
             .ok_or_else(|| ServeError::UnknownModel(name.to_string()))?;
+        self.info_of(name, summary, false)
+    }
+
+    /// The listing's view of one bundle, with the estimate of what loading
+    /// it at the site's settings reserves (MEM-10).
+    fn info_of(
+        &self,
+        name: &str,
+        summary: BundleSummary,
+        loaded: bool,
+    ) -> Result<ModelInfo, ServeError> {
+        let settings = self.access.settings().serve;
+        let repack = matches!(settings.device, ServeDevice::Cpu) && settings.repack;
+        let estimate = LoadEstimate::for_file(&summary.entry_path, repack, settings.context_tokens)
+            .map_err(|error| ServeError::Estimate {
+                model: name.to_string(),
+                error,
+            })?;
         Ok(ModelInfo {
             name: name.to_string(),
             digest: summary.digest,
             version: summary.version,
             signer: summary.signer,
             bytes: summary.bytes,
-            loaded: false,
+            estimated_bytes: estimate.reservation(),
+            loaded,
         })
     }
 
@@ -294,18 +317,13 @@ pub fn model_name(entry: &str) -> String {
 impl Engine for InProcessEngine {
     fn models(&self, session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
         let loaded = self.lock_loaded();
-        Ok(self
-            .catalogue(session)?
+        self.catalogue(session)?
             .into_iter()
-            .map(|(name, summary)| ModelInfo {
-                loaded: loaded.contains_key(&name),
-                name,
-                digest: summary.digest,
-                version: summary.version,
-                signer: summary.signer,
-                bytes: summary.bytes,
+            .map(|(name, summary)| {
+                let is_loaded = loaded.contains_key(&name);
+                self.info_of(&name, summary, is_loaded)
             })
-            .collect())
+            .collect()
     }
 
     fn load(&self, session: &Session, name: &str) -> Result<ModelInfo, ServeError> {
@@ -319,7 +337,9 @@ impl Engine for InProcessEngine {
             self.unload_one_idle(session)?;
         }
         let device = match settings.device {
-            ServeDevice::Cpu => ComputeDevice::Cpu,
+            ServeDevice::Cpu => ComputeDevice::Cpu {
+                repack: settings.repack,
+            },
             ServeDevice::Gpu => ComputeDevice::Gpu,
         };
         let threads = self.budget.threads();
