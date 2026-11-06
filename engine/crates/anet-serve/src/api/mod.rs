@@ -1,13 +1,18 @@
-//! The routes (specs/0015, specs/0020 MSG-8) and their handlers: every
-//! request is authenticated by its connection, bounded, checked under the
-//! rules and answered in the OpenAI chat-completions shape or, on
-//! `/v1/messages`, the Anthropic Messages shape.
+//! The routes (specs/0015, specs/0020, specs/0023 VEN-26) and their
+//! handlers: every request is authenticated by its connection, bounded,
+//! checked under the rules and answered in the OpenAI chat-completions
+//! shape or, on `/v1/messages`, the Anthropic Messages shape.
 
 pub mod bounds;
+pub mod embeddings;
 pub mod messages;
+pub mod records;
 pub mod stream;
+pub mod tasks;
+pub mod tools;
 pub mod types;
 
+use crate::decisions::Tasks;
 use crate::engine::{CompletionHandle, Engine, UnloadReason};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
@@ -30,6 +35,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
+use tools::ToolPlan;
 use types::*;
 use zeroize::Zeroizing;
 
@@ -44,6 +50,7 @@ pub struct AppState {
     pub log: Arc<SecurityLog>,
     pub store: Arc<ModelStore>,
     pub budget: Arc<EngineBudget>,
+    pub tasks: Arc<Tasks>,
     pub import_directory: PathBuf,
     pub started: Instant,
     in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
@@ -60,6 +67,7 @@ impl AppState {
         store: Arc<ModelStore>,
         budget: Arc<EngineBudget>,
         import_directory: PathBuf,
+        tasks: Arc<Tasks>,
     ) -> Self {
         Self {
             engine,
@@ -69,6 +77,7 @@ impl AppState {
             log,
             store,
             budget,
+            tasks,
             import_directory,
             started: Instant::now(),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
@@ -123,6 +132,21 @@ impl AppState {
                 .field("field", field),
         )?;
         Ok(())
+    }
+
+    /// A refused bound is recorded under the session before it is answered.
+    fn refuse_recorded<T>(
+        &self,
+        session: &Session,
+        result: Result<T, ServeError>,
+    ) -> Result<T, ServeError> {
+        match result {
+            Err(error @ ServeError::Bound { field, .. }) => {
+                self.record_refused(session, field)?;
+                Err(error)
+            }
+            other => other,
+        }
     }
 }
 
@@ -230,6 +254,21 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/messages", post(messages::messages))
+        .route("/v1/embeddings", post(embeddings::embeddings))
+        .route("/v1/tasks", get(tasks::list_tasks))
+        .route("/v1/tasks/{task}/load", post(tasks::load_task))
+        .route("/v1/tasks/{task}/unload", post(tasks::unload_task))
+        .route("/v1/tasks/{task}/decisions", post(tasks::decide))
+        .route(
+            "/v1/tasks/{task}/decisions/{id}/explanation",
+            get(tasks::explanation),
+        )
+        .route("/v1/tasks/{task}/decisions/{id}/actions", post(tasks::act))
+        .route("/v1/records", get(records::read_records))
+        .route(
+            "/v1/settings",
+            get(tasks::read_settings).put(tasks::write_settings),
+        )
         .layer(DefaultBodyLimit::max(
             ServeSettings::MAX_REQUEST_BYTES as usize,
         ))
@@ -280,6 +319,21 @@ async fn logout(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn model_object(info: crate::engine::ModelInfo) -> ModelObject {
+    ModelObject {
+        id: info.name,
+        object: "model",
+        created: 0,
+        owned_by: info.signer,
+        role: info.role.to_string(),
+        digest: info.digest.to_string(),
+        version: info.version,
+        bytes: info.bytes,
+        estimated_bytes: info.estimated_bytes,
+        loaded: info.loaded,
+    }
+}
+
 async fn models(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
@@ -292,20 +346,7 @@ async fn models(
         .map_err(|error| state.settle(&connection, error))?;
     Ok(Json(ModelList {
         object: "list",
-        data: models
-            .into_iter()
-            .map(|model| ModelObject {
-                id: model.name,
-                object: "model",
-                created: 0,
-                owned_by: model.signer,
-                digest: model.digest.to_string(),
-                version: model.version,
-                bytes: model.bytes,
-                estimated_bytes: model.estimated_bytes,
-                loaded: model.loaded,
-            })
-            .collect(),
+        data: models.into_iter().map(model_object).collect(),
     }))
 }
 
@@ -321,17 +362,7 @@ async fn load_model(
     let info = load_blocking(&state, &session, &request.model)
         .await
         .map_err(|error| state.settle(&connection, error))?;
-    Ok(Json(ModelObject {
-        id: info.name,
-        object: "model",
-        created: 0,
-        owned_by: info.signer,
-        digest: info.digest.to_string(),
-        version: info.version,
-        bytes: info.bytes,
-        estimated_bytes: info.estimated_bytes,
-        loaded: info.loaded,
-    }))
+    Ok(Json(model_object(info)))
 }
 
 async fn load_blocking(
@@ -389,6 +420,7 @@ async fn status(
                 name: model.name,
                 in_flight: model.in_flight,
                 idle_seconds: model.idle.as_secs(),
+                pinned: model.pinned,
             })
             .collect(),
         budget_bytes: state.budget.memory_bytes(),
@@ -398,9 +430,10 @@ async fn status(
     }))
 }
 
-/// A site's own model becomes a signed base explanation bundle (SRV-23):
-/// the file is linked or copied into a private staging directory under
-/// the name it will be served by, signed with the site key, and imported.
+/// A site's own model becomes a signed base explanation or embedding
+/// bundle (SRV-23, VEN-20): the file is linked or copied into a private
+/// staging directory under the name it will be served by, signed with the
+/// site key, and imported.
 async fn import_model(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
@@ -411,10 +444,11 @@ async fn import_model(
     let session = state.authenticate(&connection, &headers)?;
     let request: ImportRequest = parse_body(&body, &settings)?;
     validate_model_name(&request.name)?;
+    let role = import_role(request.role.as_deref())?;
     let state_for_task = state.clone();
     let session_for_task = session.clone();
     let digest = tokio::task::spawn_blocking(move || {
-        import_blocking(&state_for_task, &session_for_task, &request)
+        import_blocking(&state_for_task, &session_for_task, &request, role)
     })
     .await
     .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
@@ -439,10 +473,26 @@ fn validate_model_name(name: &str) -> Result<(), ServeError> {
     }
 }
 
+/// The role an import signs the bundle with: explanation by default,
+/// embedding on request, nothing else (VEN-20).
+fn import_role(role: Option<&str>) -> Result<ModelRole, ServeError> {
+    match role {
+        None | Some(ModelRole::EXPLANATION) => Ok(ModelRole::explanation()),
+        Some(ModelRole::EMBEDDING) => Ok(ModelRole::embedding()),
+        Some(other) => Err(ServeError::Bound {
+            field: "role",
+            reason: format!(
+                "{other:?} is not a role a site may import; explanation and embedding are"
+            ),
+        }),
+    }
+}
+
 fn import_blocking(
     state: &AppState,
     session: &Session,
     request: &ImportRequest,
+    role: ModelRole,
 ) -> Result<ImportResponse, ServeError> {
     let signer = state.access.site_signing_key_pair(session)?;
     let source = PathBuf::from(&request.path);
@@ -454,7 +504,7 @@ fn import_blocking(
         sign_bundle_directory(
             &staging,
             &BundleSpec {
-                role: ModelRole::explanation(),
+                role: role.clone(),
                 kind: BundleKind::Base,
                 version: request.version,
                 base_bundle: None,
@@ -466,6 +516,7 @@ fn import_blocking(
         Ok(ImportResponse {
             name: request.name.clone(),
             version: request.version,
+            role: role.to_string(),
             digest: digest.to_string(),
         })
     })();
@@ -496,10 +547,17 @@ async fn chat_completions(
     let request: ChatCompletionRequest =
         state.refuse_recorded(&session, parse_body(&body, &settings))?;
     let started = start_chat(&state, &connection, &session, request).await?;
-    if started.stream {
-        Ok(stream::sse_response(started.generation, started.model)?)
-    } else {
-        Ok(stream::collected_response(started.generation, started.model).await?)
+    match (started.tool_plan, started.stream) {
+        (Some(plan), true) => Ok(stream::tool_sse_response(
+            started.generation,
+            started.model,
+            plan,
+        )?),
+        (Some(plan), false) => {
+            Ok(stream::tool_collected_response(started.generation, started.model, plan).await?)
+        }
+        (None, true) => Ok(stream::sse_response(started.generation, started.model)?),
+        (None, false) => Ok(stream::collected_response(started.generation, started.model).await?),
     }
 }
 
@@ -509,24 +567,8 @@ pub struct StartedChat {
     pub generation: stream::Generation,
     pub model: String,
     pub stream: bool,
+    pub tool_plan: Option<ToolPlan>,
     _slot: InFlightSlot,
-}
-
-impl AppState {
-    /// A refused bound is recorded under the session before it is answered.
-    fn refuse_recorded<T>(
-        &self,
-        session: &Session,
-        result: Result<T, ServeError>,
-    ) -> Result<T, ServeError> {
-        match result {
-            Err(error @ ServeError::Bound { field, .. }) => {
-                self.record_refused(session, field)?;
-                Err(error)
-            }
-            other => other,
-        }
-    }
 }
 
 /// The one path from a chat request to a started generation, for every
@@ -561,6 +603,7 @@ async fn start_chat(
         generation,
         model,
         stream: bounded.stream,
+        tool_plan: bounded.tool_plan,
         _slot: slot,
     })
 }

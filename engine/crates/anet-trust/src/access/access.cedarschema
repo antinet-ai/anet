@@ -26,7 +26,7 @@ action Decide, ReadExplanation, ActOnDecision, ChangeThreshold appliesTo {
     context: { time: Long },
 };
 
-action Chat appliesTo {
+action Chat, Embed appliesTo {
     principal: [Person, Program],
     resource: [Model],
     context: { time: Long },

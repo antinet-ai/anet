@@ -1,0 +1,237 @@
+//! Shared helpers of the service tests that run on real models
+//! (specs/0023): a running service on a signed site, one HTTP/1.1
+//! connection with an optional person login, the log's events and the
+//! import of further signed bundles into the site.
+#![allow(dead_code)]
+
+use anet_serve::{ServeConfig, Service, TaskRegistry};
+use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site};
+use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::{Password, SecurityLog, security_log};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::UnixStream;
+
+pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
+    ServeConfig {
+        listener_path: site.socket_path.clone(),
+        store_root: site.store_root.clone(),
+        access_directory: site.access_directory.clone(),
+        security_log_directory: site.log_directory.clone(),
+        records_directory: None,
+        site_key: Site::site_key(),
+        vendor_anchors: vec![site.vendor_anchor()],
+        memory_bytes,
+        threads: NonZeroU32::new(2).unwrap(),
+        tasks: TaskRegistry::new(),
+    }
+}
+
+pub struct Running {
+    pub log: Arc<SecurityLog>,
+    pub socket_path: PathBuf,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<Result<(), anet_serve::ServeError>>>,
+}
+
+impl Running {
+    pub async fn start(config: ServeConfig) -> Self {
+        let socket_path = config.listener_path.clone();
+        let service = Service::open(config).unwrap();
+        let log = Arc::clone(&service.state().log);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(service.run(async move {
+            let _ = shutdown_rx.await;
+        }));
+        for _ in 0..200 {
+            if socket_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(socket_path.exists(), "the service did not bind its socket");
+        Self {
+            log,
+            socket_path,
+            shutdown: Some(shutdown_tx),
+            task: Some(task),
+        }
+    }
+
+    pub async fn connect(&self) -> Connection {
+        Connection::open(&self.socket_path).await
+    }
+
+    pub async fn stop(mut self) {
+        let _ = self.shutdown.take().unwrap().send(());
+        self.task.take().unwrap().await.unwrap().unwrap();
+    }
+}
+
+/// Every record of the site's log so far.
+pub fn records(site: &Site, log: &SecurityLog) -> Vec<serde_json::Value> {
+    let head = log.head().unwrap();
+    let mut exported = Vec::new();
+    security_log::export_records(&site.log_directory, 1, head.seq, &mut exported).unwrap();
+    exported
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect()
+}
+
+pub fn events_named(site: &Site, log: &SecurityLog, name: &str) -> Vec<serde_json::Value> {
+    records(site, log)
+        .into_iter()
+        .filter(|record| record["event"] == name)
+        .collect()
+}
+
+/// One HTTP/1.1 connection, kept open so a person's token stays valid on
+/// it (SRV-6).
+pub struct Connection {
+    sender: http1::SendRequest<Full<Bytes>>,
+    token: Option<String>,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+impl Connection {
+    pub async fn open(socket_path: &Path) -> Self {
+        let stream = UnixStream::connect(socket_path).await.unwrap();
+        let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+        let task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        Self {
+            sender,
+            token: None,
+            _task: task,
+        }
+    }
+
+    /// Logs the person in on this connection; later requests carry the
+    /// token.
+    pub async fn login(&mut self, name: &str) {
+        let (status, body) = self
+            .request(
+                "POST",
+                "/v1/login",
+                Some(serde_json::json!({ "name": name, "password": PERSON_PASSWORD })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        self.token = Some(body["token"].as_str().unwrap().to_string());
+    }
+
+    pub async fn raw(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> (u16, String, Bytes) {
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "anet");
+        if let Some(token) = &self.token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let bytes = match body {
+            Some(value) => {
+                request = request.header("content-type", "application/json");
+                Bytes::from(serde_json::to_vec(&value).unwrap())
+            }
+            None => Bytes::new(),
+        };
+        let response = self
+            .sender
+            .send_request(request.body(Full::new(bytes)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .map(|value| value.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, content_type, body)
+    }
+
+    pub async fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> (u16, serde_json::Value) {
+        let (status, _, bytes) = self.raw(method, path, body).await;
+        let value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&bytes)))
+        };
+        (status, value)
+    }
+}
+
+/// The `data:` objects of an OpenAI stream, without the final `[DONE]`.
+pub fn sse_chunks(text: &str) -> Vec<serde_json::Value> {
+    let frames: Vec<&str> = text
+        .split("\n\n")
+        .filter(|frame| frame.starts_with("data:"))
+        .collect();
+    assert_eq!(
+        frames.last().map(|frame| frame.trim()),
+        Some("data: [DONE]"),
+        "{text}"
+    );
+    frames[..frames.len() - 1]
+        .iter()
+        .map(|frame| serde_json::from_str(frame.trim_start_matches("data:").trim()).unwrap())
+        .collect()
+}
+
+/// The named events of a Messages stream, in order.
+pub fn sse_events(text: &str) -> Vec<(String, serde_json::Value)> {
+    text.split("\n\n")
+        .filter(|frame| frame.contains("event:"))
+        .map(|frame| {
+            let mut name = String::new();
+            let mut data = String::new();
+            for line in frame.lines() {
+                if let Some(value) = line.strip_prefix("event:") {
+                    name = value.trim().to_string();
+                } else if let Some(value) = line.strip_prefix("data:") {
+                    data.push_str(value.trim());
+                }
+            }
+            (name, serde_json::from_str(&data).unwrap())
+        })
+        .collect()
+}
+
+/// Signs `source` with the site's vendor keys and imports it as the
+/// engineer, so a test can add bundles the fixture does not make.
+pub fn import_bundle(site: &Site, source: &Path, spec: &BundleSpec) -> anet_trust::Sha256Digest {
+    sign_bundle_directory(source, spec, &site.vendor_keys).unwrap();
+    let opened = site.open();
+    let engineer = opened
+        .access
+        .login_person("engineer", &Password::new(PERSON_PASSWORD))
+        .unwrap();
+    opened.store.import(&engineer, source).unwrap()
+}
+
+/// A private directory under the site's workspace.
+pub fn site_directory(site: &Site, name: &str) -> PathBuf {
+    let directory = site.workspace.path().join(name);
+    anet_test_support::private_directory(&directory);
+    directory
+}

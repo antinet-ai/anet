@@ -257,7 +257,7 @@ pub fn get_model(
     bundle
         .access()
         .authorize(session, Action::LoadModel, Resource::Engine)?;
-    if !bundle.role().is_explanation() || bundle.kind() != BundleKind::Base {
+    if !bundle.role().is_language_model() || bundle.kind() != BundleKind::Base {
         let refusal = LoadModelError::NotAnExplanationModel {
             role: bundle.role(),
             kind: bundle.kind(),
@@ -283,7 +283,7 @@ pub fn get_model(
     let shape = memory::ModelShape::from_header(&header)?;
     let (model_memory, reserved_bytes) = model_memory_for(&header, real_model_path, device)?;
     drop(header);
-    let memory = budget.reserve(reserved_bytes, "The explanation model")?;
+    let memory = budget.reserve(reserved_bytes, "The language model")?;
 
     let (placement, model_params) = match device {
         ComputeDevice::Cpu { repack } => (
@@ -485,6 +485,23 @@ pub(crate) struct Worker<'a, S> {
     _memory: MemoryReservation,
 }
 
+/// What a context is created for: a chat decodes token by token with a
+/// cache, an embedding context pools a whole input (specs/0023, VEN-24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContextKind {
+    Chat,
+    Embedding,
+}
+
+impl ContextKind {
+    fn reservation_name(self) -> &'static str {
+        match self {
+            ContextKind::Chat => "The chat context",
+            ContextKind::Embedding => "The embedding context",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum WriteOutput {
     Token(String),
@@ -498,6 +515,7 @@ impl<'a, T> Worker<'a, T> {
         model: &'a Model,
         n_ctx: u32,
         extra: T,
+        kind: ContextKind,
     ) -> Result<Worker<'a, T>, InitWorkerError> {
         info!("Initializing worker");
 
@@ -512,11 +530,19 @@ impl<'a, T> Worker<'a, T> {
             });
         }
 
+        // An embedding model reads a whole input in one micro-batch, since
+        // pooled, non-causal attention cannot span two (llama.cpp refuses
+        // a sequence longer than the micro-batch), so its micro-batch is
+        // the context.
+        let n_ubatch = match kind {
+            ContextKind::Chat => memory::runtime_ubatch(n_ctx),
+            ContextKind::Embedding => n_ctx,
+        };
         let (ctx_plan, context_memory) =
-            memory::plan_context(n_ctx, model.placement, &model.shape)?;
+            memory::plan_context(n_ctx, n_ubatch, model.placement, &model.shape)?;
         let memory = model
             .budget
-            .reserve(context_memory.reservation(), "The chat context")?;
+            .reserve(context_memory.reservation(), kind.reservation_name())?;
         info!(
             n_ctx = ctx_plan.n_ctx,
             kv = context_memory.kv,
@@ -538,8 +564,12 @@ impl<'a, T> Worker<'a, T> {
                 .with_n_threads(model.n_threads)
                 .with_n_threads_batch(model.n_threads)
                 .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
-                .with_embeddings(false)
-                .with_pooling_type(LlamaPoolingType::None);
+                .with_embeddings(matches!(kind, ContextKind::Embedding))
+                .with_pooling_type(match kind {
+                    ContextKind::Chat => LlamaPoolingType::None,
+                    // The model's own pooling, from its metadata (VEN-24).
+                    ContextKind::Embedding => LlamaPoolingType::Unspecified,
+                });
 
             // Create inference context and sampler
             model

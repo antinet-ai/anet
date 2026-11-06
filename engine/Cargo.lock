@@ -77,6 +77,7 @@ name = "anet-cli"
 version = "0.1.0"
 dependencies = [
  "anet-access",
+ "anet-sensors",
  "anet-serve",
  "anet-test-support",
  "anet-trust",
@@ -253,6 +254,8 @@ dependencies = [
  "anet-test-support",
  "anet-trust",
  "chrono",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]
@@ -261,18 +264,24 @@ dependencies = [
 name = "anet-serve"
 version = "0.1.0"
 dependencies = [
+ "anet-decide",
  "anet-explain",
  "anet-grammar",
  "anet-host",
+ "anet-pipeline",
+ "anet-records",
+ "anet-sensors",
  "anet-test-support",
  "anet-trust",
  "aws-lc-rs",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jsonschema",
  "libc",
  "serde",
  "serde_json",

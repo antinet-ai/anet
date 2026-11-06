@@ -99,7 +99,7 @@ impl DecisionModel {
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadDecisionModelError> {
         let role = bundle.role();
-        let is_decision_role = !role.is_explanation() && !role.is_inference_runtime();
+        let is_decision_role = !role.is_language_model() && !role.is_inference_runtime();
         if !is_decision_role || bundle.kind() != BundleKind::Base {
             return Err(LoadDecisionModelError::NotADecisionBundle {
                 role: bundle.role(),

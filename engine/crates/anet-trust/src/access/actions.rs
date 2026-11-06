@@ -29,10 +29,11 @@ pub enum Action {
     ReadModels,
     UnloadModel,
     ManageBindings,
+    Embed,
 }
 
 impl Action {
-    pub const ALL: [Action; 23] = [
+    pub const ALL: [Action; 24] = [
         Action::LoadModel,
         Action::Decide,
         Action::ReadExplanation,
@@ -56,6 +57,7 @@ impl Action {
         Action::ReadModels,
         Action::UnloadModel,
         Action::ManageBindings,
+        Action::Embed,
     ];
 
     /// Declared in the schema for the training-loop spec, with no
@@ -93,12 +95,14 @@ impl Action {
             Action::ReadModels => "ReadModels",
             Action::UnloadModel => "UnloadModel",
             Action::ManageBindings => "ManageBindings",
+            Action::Embed => "Embed",
         }
     }
 
     /// Permitted checks of these actions are recorded (ACC-19); the four
     /// decision actions are carried by the decision records already, and a
-    /// chat or a models listing happens per request (specs/0015, SRV-24).
+    /// chat, an embedding or a models listing happens per request
+    /// (specs/0015, SRV-24; specs/0023, VEN-21).
     pub fn is_recorded_when_permitted(self) -> bool {
         !matches!(
             self,
@@ -108,6 +112,7 @@ impl Action {
                 | Action::ActOnDecision
                 | Action::Chat
                 | Action::ReadModels
+                | Action::Embed
         )
     }
 }

@@ -6,14 +6,14 @@
 use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
 use anet_explain::llm::WriteOutput;
 use anet_serve::engine::{
-    CompletionHandle, CompletionOptions, Conversation, Engine, LoadedSummary, ModelInfo,
-    UnloadReason,
+    CompletionHandle, CompletionOptions, Conversation, EmbeddingBatch, Engine, LoadedSummary,
+    ModelInfo, UnloadReason,
 };
 use anet_serve::{ServeConfig, ServeError, Service};
 use anet_test_support::{AccessFixture, PERSON_PASSWORD, private_directory};
 use anet_trust::{
-    Binding, BundleKind, PeerAccount, SecurityLog, SecurityLogConfig, Session, Sha256Digest,
-    SignerKeyPair, SiteKey, TrustAnchor, security_log,
+    Binding, BundleKind, ModelRole, PeerAccount, SecurityLog, SecurityLogConfig, Session,
+    Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, security_log,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -101,8 +101,10 @@ impl Site {
                 )
                 .unwrap(),
             ],
+            records_directory: None,
             memory_bytes: 1 << 30,
             threads: NonZeroU32::new(2).unwrap(),
+            tasks: Vec::new(),
         }
     }
 
@@ -324,6 +326,7 @@ impl StubEngine {
     fn info(&self) -> ModelInfo {
         ModelInfo {
             name: MODEL.to_string(),
+            role: ModelRole::explanation(),
             digest: Sha256Digest::of_bytes(b"stub"),
             version: 1,
             signer: "vendor".to_string(),
@@ -405,12 +408,34 @@ impl Engine for StubEngine {
         ))
     }
 
+    fn embed(
+        &self,
+        _session: &Session,
+        name: &str,
+        _inputs: &[String],
+    ) -> Result<EmbeddingBatch, ServeError> {
+        Err(ServeError::ModelRole {
+            model: name.to_string(),
+            role: ModelRole::EXPLANATION.to_string(),
+            wanted: ModelRole::EMBEDDING,
+        })
+    }
+
+    fn pin(&self, _name: &str) -> Result<(), ServeError> {
+        Ok(())
+    }
+
+    fn unpin(&self, _name: &str) -> Result<(), ServeError> {
+        Ok(())
+    }
+
     fn loaded(&self) -> Vec<LoadedSummary> {
         if *self.loaded.lock().unwrap() {
             vec![LoadedSummary {
                 name: MODEL.to_string(),
                 in_flight: 0,
                 idle: Duration::ZERO,
+                pinned: false,
             }]
         } else {
             Vec::new()
@@ -734,8 +759,10 @@ async fn messages_errors_use_the_anthropic_shape() {
         serde_json::json!([{ "type": "image", "source": { "type": "base64" } }]);
     let mut no_cap = messages_body("hi");
     no_cap.as_object_mut().unwrap().remove("max_tokens");
+    // A tool without a name is refused naming the field; tools themselves
+    // are read since specs/0023.
     let mut tools = messages_body("hi");
-    tools["tools"] = serde_json::json!([{ "name": "read_historian", "input_schema": {} }]);
+    tools["tools"] = serde_json::json!([{ "description": "no name", "input_schema": {} }]);
     for (request, field) in [
         (image, "messages"),
         (no_cap, "max_tokens"),
@@ -1094,4 +1121,329 @@ fn no_http_client_in_dependency_tree() {
             assert!(!line.contains("client"), "{line}");
         }
     }
+}
+
+/// The tools a request offers in these tests (specs/0023).
+fn weather_tools() -> serde_json::Value {
+    serde_json::json!([{
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "The weather in a city",
+            "parameters": {
+                "type": "object",
+                "properties": { "city": { "type": "string" } },
+                "required": ["city"],
+                "additionalProperties": false
+            }
+        }
+    }])
+}
+
+/// VEN-12 to VEN-14, VEN-16, VEN-17 on the stub engine: the rendered
+/// conversation the engine receives, the answer shapes both ways, and the
+/// refusals naming their field.
+#[tokio::test]
+async fn tool_requests_are_bounded_and_translated() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec![
+        "{\"tool_calls\":[{\"name\":\"get_weather\",",
+        "\"arguments\":{\"city\":\"Paris\"}}]}",
+    ]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+
+    let mut body = chat_body("Weather in Paris?");
+    body["tools"] = weather_tools();
+    body["messages"].as_array_mut().unwrap().push(serde_json::json!({
+        "role": "assistant", "content": null,
+        "tool_calls": [{ "id": "call_a", "type": "function", "function": { "name": "get_weather", "arguments": "{\"city\":\"Lyon\"}" } }]
+    }));
+    body["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "role": "tool", "tool_call_id": "call_a", "content": "18 C"
+        }));
+    let (status, answer) = client
+        .json("POST", "/v1/chat/completions", None, Some(body.clone()))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(
+        answer["choices"][0]["message"]["content"],
+        serde_json::Value::Null
+    );
+    let call = &answer["choices"][0]["message"]["tool_calls"][0];
+    assert!(call["id"].as_str().unwrap().starts_with("call_"), "{call}");
+    assert_eq!(call["id"].as_str().unwrap().len(), 5 + 24);
+    assert_eq!(call["type"], "function");
+    assert_eq!(call["function"]["name"], "get_weather");
+    assert_eq!(call["function"]["arguments"], "{\"city\":\"Paris\"}");
+    {
+        let calls = engine.calls.lock().unwrap();
+        let (conversation, options) = &calls[0];
+        let system = conversation.system_prompt.as_deref().unwrap();
+        assert!(
+            system.starts_with("be brief\n\nYou can call these tools"),
+            "{system}"
+        );
+        assert!(system.contains("\"get_weather\""), "{system}");
+        assert_eq!(conversation.history.len(), 2);
+        assert_eq!(conversation.history[0].content(), "Weather in Paris?");
+        assert_eq!(
+            conversation.history[1].content(),
+            "{\"tool_calls\":[{\"id\":\"call_a\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Lyon\"}}]}"
+        );
+        assert_eq!(
+            conversation.user_message,
+            "{\"tool_responses\":[{\"tool_call_id\":\"call_a\",\"content\":\"18 C\"}]}"
+        );
+        assert!(format!("{:?}", options.sampler).contains("Grammar"));
+    }
+
+    // Streamed: the role chunk, one delta per call, the finish chunk.
+    let mut streamed = body.clone();
+    streamed["stream"] = serde_json::Value::Bool(true);
+    let (status, content_type, bytes) = client
+        .send("POST", "/v1/chat/completions", None, Some(streamed))
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let frames: Vec<&str> = text
+        .split("\n\n")
+        .filter(|frame| frame.starts_with("data:"))
+        .collect();
+    assert_eq!(
+        frames.last().map(|frame| frame.trim()),
+        Some("data: [DONE]")
+    );
+    let chunks: Vec<serde_json::Value> = frames[..frames.len() - 1]
+        .iter()
+        .map(|frame| serde_json::from_str(frame.trim_start_matches("data:").trim()).unwrap())
+        .collect();
+    assert_eq!(chunks[0]["choices"][0]["delta"]["role"], "assistant");
+    let delta = &chunks[1]["choices"][0]["delta"]["tool_calls"][0];
+    assert_eq!(delta["index"], 0);
+    assert_eq!(delta["function"]["name"], "get_weather");
+    assert_eq!(delta["function"]["arguments"], "{\"city\":\"Paris\"}");
+    let last = chunks.last().unwrap();
+    assert_eq!(last["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(last["usage"]["completion_tokens"], 2);
+
+    // With `tool_choice` none the engine sees the plain conversation.
+    let mut none = chat_body("hi");
+    none["tools"] = weather_tools();
+    none["tool_choice"] = serde_json::json!("none");
+    let (status, answer) = client
+        .json("POST", "/v1/chat/completions", None, Some(none))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop");
+    {
+        let calls = engine.calls.lock().unwrap();
+        let (conversation, options) = calls.last().unwrap();
+        assert_eq!(conversation.system_prompt.as_deref(), Some("be brief"));
+        assert!(!format!("{:?}", options.sampler).contains("Grammar"));
+    }
+
+    // The Messages route translates both ways (VEN-18).
+    let (status, answer) = client
+        .json(
+            "POST",
+            "/v1/messages",
+            None,
+            Some(serde_json::json!({
+                "model": MODEL,
+                "max_tokens": 16,
+                "tools": [{ "name": "get_weather", "input_schema": { "type": "object", "properties": { "city": { "type": "string" } } } }],
+                "tool_choice": { "type": "any" },
+                "messages": [{ "role": "user", "content": "Weather in Paris?" }]
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["stop_reason"], "tool_use");
+    assert_eq!(answer["content"][0]["type"], "tool_use");
+    assert!(
+        answer["content"][0]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("toolu_")
+    );
+    assert_eq!(answer["content"][0]["name"], "get_weather");
+    assert_eq!(
+        answer["content"][0]["input"],
+        serde_json::json!({ "city": "Paris" })
+    );
+
+    // Every bound names its field and is recorded (VEN-13).
+    let refused = |mut client: Client, body: serde_json::Value| async move {
+        let (status, answer) = client
+            .json("POST", "/v1/chat/completions", None, Some(body))
+            .await;
+        assert_eq!(status, 400, "{answer}");
+        assert_eq!(answer["error"]["type"], "bound", "{answer}");
+        answer["error"]["message"].as_str().unwrap().to_string()
+    };
+    let mut many = Vec::new();
+    for index in 0..33 {
+        many.push(
+            serde_json::json!({ "type": "function", "function": { "name": format!("t{index}") } }),
+        );
+    }
+    let with = |tools: serde_json::Value, extra: serde_json::Value| {
+        let mut body = chat_body("hi");
+        body["tools"] = tools;
+        if let Some(object) = extra.as_object() {
+            for (key, value) in object {
+                body[key] = value.clone();
+            }
+        }
+        body
+    };
+    let cases = [
+        (
+            with(serde_json::Value::Array(many), serde_json::json!({})),
+            "tools",
+        ),
+        (
+            with(
+                serde_json::json!([{ "type": "function", "function": { "name": "bad name" } }]),
+                serde_json::json!({}),
+            ),
+            "tools",
+        ),
+        (
+            with(
+                serde_json::json!([weather_tools()[0], weather_tools()[0]]),
+                serde_json::json!({}),
+            ),
+            "tools",
+        ),
+        (
+            with(
+                weather_tools(),
+                serde_json::json!({ "tool_choice": { "type": "function", "function": { "name": "other" } } }),
+            ),
+            "tool_choice",
+        ),
+        (
+            with(
+                weather_tools(),
+                serde_json::json!({ "response_format": { "type": "json_object" } }),
+            ),
+            "response_format",
+        ),
+    ];
+    for (body, field) in cases {
+        let message = refused(running.connect().await, body).await;
+        assert!(message.contains(field), "{field}: {message}");
+    }
+    let mut deep_schema = serde_json::json!({ "type": "string" });
+    for _ in 0..20 {
+        deep_schema = serde_json::json!({ "type": "object", "properties": { "a": deep_schema } });
+    }
+    let deep = with(
+        serde_json::json!([{ "type": "function", "function": { "name": "deep", "parameters": deep_schema } }]),
+        serde_json::json!({}),
+    );
+    assert!(
+        refused(running.connect().await, deep)
+            .await
+            .contains("levels deep")
+    );
+    let mut orphan = chat_body("hi");
+    orphan["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({ "role": "tool", "content": "x" }));
+    assert!(
+        refused(running.connect().await, orphan)
+            .await
+            .contains("tool_call_id")
+    );
+    let mut unnamed_call = chat_body("hi");
+    unnamed_call["messages"].as_array_mut().unwrap().insert(
+        1,
+        serde_json::json!({ "role": "assistant", "tool_calls": [{ "function": { "name": "x", "arguments": "{}" } }] }),
+    );
+    assert!(
+        refused(running.connect().await, unnamed_call)
+            .await
+            .contains("has no id")
+    );
+    let refusals = site.events_named(&running.log, "request_refused");
+    let fields: Vec<&str> = refusals
+        .iter()
+        .map(|event| event["fields"]["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "tools",
+            "tools",
+            "tools",
+            "tool_choice",
+            "response_format",
+            "tools",
+            "messages",
+            "messages"
+        ],
+        "{refusals:?}"
+    );
+    running.stop().await;
+}
+
+/// VEN-26, VEN-27: every new route needs a session, and the routes that
+/// need the decision loop say so when the service has none.
+#[tokio::test]
+async fn new_routes_need_a_session_and_name_what_is_missing() {
+    let site = Site::prepare(false, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["hi"])).await;
+    let mut client = running.connect().await;
+    for (method, path) in [
+        ("GET", "/v1/tasks"),
+        ("POST", "/v1/tasks/sensor-pattern/load"),
+        ("POST", "/v1/tasks/sensor-pattern/unload"),
+        ("POST", "/v1/tasks/sensor-pattern/decisions"),
+        ("GET", "/v1/tasks/sensor-pattern/decisions/abc/explanation"),
+        ("POST", "/v1/tasks/sensor-pattern/decisions/abc/actions"),
+        ("GET", "/v1/records"),
+        ("GET", "/v1/settings"),
+        ("PUT", "/v1/settings"),
+        ("POST", "/v1/embeddings"),
+    ] {
+        let (status, body) = client.json(method, path, None, None).await;
+        assert_eq!(status, 401, "{method} {path}: {body}");
+    }
+    running.stop().await;
+
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["hi"])).await;
+    let mut client = running.connect().await;
+    let (status, body) = client.json("GET", "/v1/tasks", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"], serde_json::json!([]));
+    let (status, body) = client.json("POST", "/v1/tasks/nope/load", None, None).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["type"], "unknown_task");
+    let (status, body) = client.json("GET", "/v1/records", None, None).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "no_records");
+    let (status, body) = client
+        .json(
+            "POST",
+            "/v1/embeddings",
+            None,
+            Some(serde_json::json!({ "model": MODEL, "input": "x" })),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["type"], "model_role");
+    running.stop().await;
 }

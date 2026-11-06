@@ -1,8 +1,10 @@
 //! Every request is bounded before anything of it reaches the runtime
-//! (specs/0015, SRV-10, SRV-11): named fields only, each number within the
-//! site's limits, a JSON schema within its depth and size, and the
-//! sampler built here from those values alone.
+//! (specs/0015, SRV-10, SRV-11; specs/0023, VEN-13, VEN-14): named fields
+//! only, each number within the site's limits, a JSON schema within its
+//! depth and size, tool calls and results rendered as plain content, and
+//! the sampler built here from those values alone.
 
+use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use crate::engine::{CompletionOptions, Conversation};
 use crate::errors::ServeError;
@@ -27,6 +29,8 @@ pub struct BoundedRequest {
     pub options: CompletionOptions,
     pub stream: bool,
     pub stop: Vec<String>,
+    /// Present when tools are in effect (VEN-15).
+    pub tool_plan: Option<ToolPlan>,
 }
 
 fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
@@ -36,20 +40,36 @@ fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
     }
 }
 
-pub fn bound_request(
-    request: ChatCompletionRequest,
-    settings: &ServeSettings,
-) -> Result<BoundedRequest, ServeError> {
-    let model = request
-        .model
-        .ok_or_else(|| bound("model", "a model name is required"))?;
+/// The model a request names, within the name bound (SRV-11).
+pub fn bound_model_name(model: Option<String>) -> Result<String, ServeError> {
+    let model = model.ok_or_else(|| bound("model", "a model name is required"))?;
     if model.is_empty() || model.len() > MAX_MODEL_NAME_BYTES {
         return Err(bound(
             "model",
             format!("a model name is 1 to {MAX_MODEL_NAME_BYTES} bytes"),
         ));
     }
-    let conversation = bound_messages(request.messages, settings)?;
+    Ok(model)
+}
+
+pub fn bound_request(
+    request: ChatCompletionRequest,
+    settings: &ServeSettings,
+) -> Result<BoundedRequest, ServeError> {
+    let model = bound_model_name(request.model)?;
+    let tool_plan = tools::bound_tools(
+        request.tools.as_ref(),
+        request.tool_choice.as_ref(),
+        request.parallel_tool_calls,
+        settings,
+    )?;
+    if tool_plan.is_some() && request.response_format.is_some() {
+        return Err(bound(
+            "response_format",
+            "cannot be given together with tools, whose answer shape is fixed",
+        ));
+    }
+    let conversation = bound_messages(request.messages, settings, tool_plan.as_ref())?;
     let max_tokens = match request.max_tokens {
         None => settings.max_response_tokens,
         Some(0) => return Err(bound("max_tokens", "must be at least 1")),
@@ -77,7 +97,10 @@ pub fn bound_request(
     };
     let stop = bound_stop(request.stop)?;
     let template_variables = bound_template_variables(request.chat_template_kwargs)?;
-    let grammar = bound_response_format(request.response_format, settings)?;
+    let grammar = match &tool_plan {
+        Some(plan) => Some(plan.grammar.clone()),
+        None => bound_response_format(request.response_format, settings)?,
+    };
     let keep_alive_seconds = match request.keep_alive {
         None => None,
         Some(seconds) if seconds > i64::from(u32::MAX) => {
@@ -94,9 +117,11 @@ pub fn bound_request(
             sampler,
             template_variables,
             keep_alive_seconds,
+            fresh_context: false,
         },
         stream: request.stream.unwrap_or(false),
         stop,
+        tool_plan,
     })
 }
 
@@ -117,9 +142,32 @@ fn bound_float(
     }
 }
 
+/// The runtime hands text to llama.cpp as a C string, which ends at a NUL,
+/// so such a message is the client's error (specs/0018 CTL-4).
+fn without_nul(index: usize, content: String) -> Result<String, ServeError> {
+    if content.contains('\0') {
+        return Err(bound(
+            "messages",
+            format!("message {index} holds a NUL character"),
+        ));
+    }
+    Ok(content)
+}
+
+fn string_content(index: usize, content: serde_json::Value) -> Result<String, ServeError> {
+    match content {
+        serde_json::Value::String(text) => without_nul(index, text),
+        _ => Err(bound(
+            "messages",
+            format!("message {index} has content that is not a string"),
+        )),
+    }
+}
+
 fn bound_messages(
     messages: Vec<ApiMessage>,
     settings: &ServeSettings,
+    tool_plan: Option<&ToolPlan>,
 ) -> Result<Conversation, ServeError> {
     if messages.is_empty() {
         return Err(bound("messages", "at least one message is required"));
@@ -131,35 +179,52 @@ fn bound_messages(
         ));
     }
     let mut system_prompt = None;
-    let mut history = Vec::with_capacity(messages.len());
-    for (index, message) in messages.into_iter().enumerate() {
-        let content = match message.content {
-            serde_json::Value::String(text) => text,
-            _ => {
-                return Err(bound(
-                    "messages",
-                    format!("message {index} has content that is not a string"),
-                ));
+    let mut history: Vec<Message> = Vec::with_capacity(messages.len());
+    // Consecutive tool messages are one user message (VEN-14).
+    let mut tool_responses: Vec<ToolResponse> = Vec::new();
+    let flush_responses =
+        |responses: &mut Vec<ToolResponse>, history: &mut Vec<Message>| -> Result<(), ServeError> {
+            if !responses.is_empty() {
+                history.push(Message::new_user(tools::render_tool_responses(responses)?));
+                responses.clear();
             }
+            Ok(())
         };
-        // The runtime hands text to llama.cpp as a C string, which ends at a
-        // NUL, so such a message is the client's error (specs/0018 CTL-4).
-        if content.contains('\0') {
-            return Err(bound(
-                "messages",
-                format!("message {index} holds a NUL character"),
-            ));
+    for (index, message) in messages.into_iter().enumerate() {
+        if message.role != "tool" {
+            flush_responses(&mut tool_responses, &mut history)?;
         }
         match message.role.as_str() {
-            "system" if index == 0 => system_prompt = Some(content),
+            "system" if index == 0 => {
+                system_prompt = Some(string_content(index, message.content)?);
+            }
             "system" => {
                 return Err(bound(
                     "messages",
                     "a system message is allowed only as the first message",
                 ));
             }
-            "user" => history.push(Message::new_user(content)),
-            "assistant" => history.push(Message::new_assistant(content)),
+            "user" => history.push(Message::new_user(string_content(index, message.content)?)),
+            "assistant" => {
+                let content = match message.tool_calls {
+                    Some(calls) => without_nul(
+                        index,
+                        tools::render_tool_calls(index, &message.content, &calls)?,
+                    )?,
+                    None => string_content(index, message.content)?,
+                };
+                history.push(Message::new_assistant(content));
+            }
+            "tool" => {
+                let tool_call_id = message.tool_call_id.ok_or_else(|| {
+                    bound("messages", format!("message {index} needs a tool_call_id"))
+                })?;
+                tool_responses.push(ToolResponse {
+                    tool_call_id,
+                    content: string_content(index, message.content)?,
+                    is_error: message.is_error,
+                });
+            }
             other => {
                 return Err(bound(
                     "messages",
@@ -168,13 +233,24 @@ fn bound_messages(
             }
         }
     }
+    flush_responses(&mut tool_responses, &mut history)?;
+    if let Some(plan) = tool_plan {
+        let tool_text = tools::tool_system_text(plan);
+        system_prompt = Some(match system_prompt {
+            Some(prompt) => format!("{prompt}\n\n{tool_text}"),
+            None => tool_text,
+        });
+    }
     let user_message = match history.pop() {
         Some(Message::Message {
             role: anet_explain::chat::Role::User,
             content,
         }) => content,
         _ => {
-            return Err(bound("messages", "the last message must be from the user"));
+            return Err(bound(
+                "messages",
+                "the last message must be from the user or a tool",
+            ));
         }
     };
     Ok(Conversation {
@@ -363,10 +439,7 @@ mod tests {
             model: Some("assistant".to_string()),
             messages: messages
                 .into_iter()
-                .map(|(role, content)| ApiMessage {
-                    role: role.to_string(),
-                    content: serde_json::Value::String(content.to_string()),
-                })
+                .map(|(role, content)| ApiMessage::text(role, content.to_string()))
                 .collect(),
             max_tokens: None,
             temperature: None,
@@ -378,6 +451,9 @@ mod tests {
             response_format: None,
             chat_template_kwargs: None,
             keep_alive: None,
+            tools: None,
+            tool_choice: None,
+            parallel_tool_calls: None,
         }
     }
 
@@ -397,6 +473,7 @@ mod tests {
         assert!(bounded.conversation.history.is_empty());
         assert_eq!(bounded.options.max_tokens.get(), 2048);
         assert!(!bounded.stream);
+        assert!(bounded.tool_plan.is_none());
     }
 
     #[test]
@@ -446,6 +523,22 @@ mod tests {
         let mut unnamed = request(vec![("user", "x")]);
         unnamed.model = None;
         assert_eq!(field(unnamed), "model");
+        let mut both = request(vec![("user", "x")]);
+        both.tools = Some(serde_json::json!([{ "type": "function", "function": { "name": "t" } }]));
+        both.response_format = Some(super::super::types::ResponseFormat {
+            kind: "json_object".to_string(),
+            json_schema: None,
+        });
+        assert_eq!(field(both), "response_format");
+        let mut orphan = request(vec![("user", "x")]);
+        orphan.messages.push(ApiMessage {
+            role: "tool".to_string(),
+            content: serde_json::Value::String("21".to_string()),
+            tool_calls: None,
+            tool_call_id: None,
+            is_error: false,
+        });
+        assert_eq!(field(orphan), "messages");
     }
 
     #[test]
@@ -467,5 +560,66 @@ mod tests {
         let text = format!("{:?}", bounded.options.sampler);
         assert!(text.contains("Grammar"));
         assert!(text.contains("Greedy"));
+    }
+
+    /// VEN-14: with tools the system prompt carries the tool text, the
+    /// assistant's calls and the tool results render as plain content,
+    /// and with `tool_choice` none nothing changes.
+    #[test]
+    fn tools_render_into_the_conversation() {
+        let tools =
+            serde_json::json!([{ "type": "function", "function": { "name": "get_weather" } }]);
+        let mut with_tools = request(vec![("system", "be brief"), ("user", "Weather in Paris?")]);
+        with_tools.tools = Some(tools.clone());
+        with_tools.messages.push(ApiMessage {
+            role: "assistant".to_string(),
+            content: serde_json::Value::Null,
+            tool_calls: Some(serde_json::json!([
+                { "id": "call_a", "type": "function", "function": { "name": "get_weather", "arguments": "{\"city\":\"Paris\"}" } }
+            ])),
+            tool_call_id: None,
+            is_error: false,
+        });
+        for (id, text) in [("call_a", "21 C"), ("call_b", "sunny")] {
+            with_tools.messages.push(ApiMessage {
+                role: "tool".to_string(),
+                content: serde_json::Value::String(text.to_string()),
+                tool_calls: None,
+                tool_call_id: Some(id.to_string()),
+                is_error: false,
+            });
+        }
+        let bounded = bound_request(with_tools, &ServeSettings::default()).unwrap();
+        let system = bounded.conversation.system_prompt.unwrap();
+        assert!(
+            system.starts_with("be brief\n\nYou can call these tools"),
+            "{system}"
+        );
+        assert!(system.contains("get_weather"));
+        assert_eq!(bounded.conversation.history.len(), 2);
+        assert!(
+            bounded.conversation.history[1].content().starts_with(
+                r#"{"tool_calls":[{"id":"call_a","name":"get_weather","arguments":{"city":"Paris"}"#
+            ),
+            "{}",
+            bounded.conversation.history[1].content()
+        );
+        assert_eq!(
+            bounded.conversation.user_message,
+            r#"{"tool_responses":[{"tool_call_id":"call_a","content":"21 C"},{"tool_call_id":"call_b","content":"sunny"}]}"#
+        );
+        assert!(bounded.tool_plan.is_some());
+        assert!(format!("{:?}", bounded.options.sampler).contains("Grammar"));
+
+        let mut none = request(vec![("system", "be brief"), ("user", "hi")]);
+        none.tools = Some(tools);
+        none.tool_choice = Some(serde_json::json!("none"));
+        let bounded = bound_request(none, &ServeSettings::default()).unwrap();
+        assert_eq!(
+            bounded.conversation.system_prompt.as_deref(),
+            Some("be brief")
+        );
+        assert!(bounded.tool_plan.is_none());
+        assert!(!format!("{:?}", bounded.options.sampler).contains("Grammar"));
     }
 }

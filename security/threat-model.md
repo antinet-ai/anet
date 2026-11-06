@@ -2,7 +2,7 @@
 
 This is the threat model AGENTS.md section 1 asks for (specs/0019). It names what an attacker would want from Antinet, every way in, who could try, and for each threat the control that stops it with the requirement IDs that show it holds. Where nothing stops a threat yet, it says so and names the TODO.md entry or spec that tracks it. A spec that adds or changes an asset, an entry point, a trust boundary or a security control updates this file before it is marked Implemented (specs/README.md, step 5), and each release records the commit of this file.
 
-Last reviewed: 2026-11-05, against specs/0001 to specs/0020.
+Last reviewed: 2026-11-06, against specs/0001 to specs/0023.
 
 ## How to read the platform column
 
@@ -20,7 +20,7 @@ Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on
 | Decision, action and explanation records | `decision-log`, sealed per day (specs/0009, specs/0012) | They hold what operators did and why, under GDPR and KVKK. |
 | The access store | `principals.json`, `policies.cedar`, `settings.json`, `bindings.json`, each with an HMAC tag (specs/0014, specs/0015) | It decides who may do what. |
 | Passwords and session tokens | Argon2id hashes with a pepper; tokens bound to one connection (ACC-6, SRV-6) | They are how people prove who they are. |
-| Prompts and answers | In memory only; never logged (SRV-24, LOGH-1, LOGH-2, CTL-5) | Operators' questions and a site's process knowledge are confidential. |
+| Prompts, answers, tool definitions and results, embedding inputs and vectors, cases and explanation texts | In memory only; never logged (SRV-24, LOGH-1, LOGH-2, CTL-5, VEN-5, VEN-27) | Operators' questions, a site's process knowledge and its plant data are confidential. |
 | Alarm and sensor data | In memory today (specs/0008, specs/0013) | They describe the plant. |
 | The release SBOM and its envelope | Produced per release (specs/0006) | Customers rely on it to know what they run. |
 
@@ -28,10 +28,10 @@ Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on
 
 1. **Bundle files**: envelopes, manifests, GGUF entries, OpenVINO IR files, `runtime.json`, `plugins.xml` and runtime libraries, read on import and on every load.
 2. **Engine state files**: the access store, the security log and its key state, the day key file, the site key file and the vendor public key files.
-3. **The local service** (`anet serve`): a Unix socket or a named pipe with the routes of MSG-8: `GET /health`, `GET /v1/models`, `GET /v1/status`, `POST /v1/login`, `POST /v1/logout`, `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/models/load`, `POST /v1/models/unload`, `POST /v1/models/import`.
+3. **The local service** (`anet serve`): a Unix socket or a named pipe with the routes of VEN-26: `GET /health`, `GET /v1/models`, `GET /v1/status`, `POST /v1/login`, `POST /v1/logout`, `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/embeddings`, `POST /v1/models/load`, `POST /v1/models/unload`, `POST /v1/models/import`, `GET /v1/tasks`, `POST /v1/tasks/{task}/load`, `POST /v1/tasks/{task}/unload`, `POST /v1/tasks/{task}/decisions`, `GET /v1/tasks/{task}/decisions/{id}/explanation`, `POST /v1/tasks/{task}/decisions/{id}/actions`, `GET /v1/records`, `GET /v1/settings`, `PUT /v1/settings`.
 4. **The command-line tools**: `anet`, `anet-access`, `anet-sign`, `anet-sbom` and `anet-audit`.
 5. **The in-process Rust API** the vendor's product calls, where every guarded operation takes a session (ACC-23).
-6. **Text that reaches a prompt**: chat messages, alarm descriptions and task summaries that become explanation prompts.
+6. **Text that reaches a prompt or a model**: chat messages, tool definitions, tool calls and results, alarm descriptions and task summaries that become explanation prompts, cases posted to a task, and embedding inputs.
 7. **The process environment**: `ANET_SOCKET` for the client, and the tracing configuration of an embedding product (specs/0016).
 
 ## Trust boundaries
@@ -40,8 +40,8 @@ Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on
 - **The vendor's product and the engine.** They share one process. The engine's guards check every call, but they cannot stop a hostile host (specs/0014, Risks); the only process boundary is the local service.
 - **Operating-system accounts.** The store, the log and the access store must belong to the engine's account; administrators and the kernel are trusted (specs/0002, decision 3).
 - **Peers of the local service.** A peer is a program known by its account (and optionally its executable's hash), or a person who logged in on that connection (SRV-2, SRV-4 to SRV-6).
-- **Roles.** Observer, Operator, Engineer, Supervisor, ConfigureAdmin and SecurityAdmin, with security actions reserved to SecurityAdmin and no program able to act on a decision (ACC-1, ACC-17, SRV-22).
-- **The model.** Its output is untrusted text: it advises, an explanation follows a grammar, no component lets it act on equipment, and only the chat template may write a control token (EXP-6, EXP-12, PIP-5, SEN-12, CTL-1).
+- **Roles.** Observer, Operator, Engineer, Supervisor, ConfigureAdmin and SecurityAdmin, with security actions reserved to SecurityAdmin and no program able to act on a decision (ACC-1, ACC-17, SRV-22); over the socket an operator's action therefore rests on the operator's own login on that connection, never on the product program's session (VEN-6).
+- **The model.** Its output is untrusted text: it advises, an explanation follows a grammar, a tool answer follows a grammar built from the tools' schemas so it is parsed and never free text, no component lets it act on equipment, and only the chat template may write a control token (EXP-6, EXP-12, PIP-5, SEN-12, CTL-1, VEN-15, VEN-16).
 
 ## Who could attack
 
@@ -77,9 +77,14 @@ Outside what the engine can stop, as specs/0002 and specs/0014 state: a hostile 
 | Spoofing a program | The peer's account comes from the kernel, optionally with its executable's hash; no password exists for a bound program | SRV-2, SRV-4, SRV-5 | macOS |
 | Spoofing a person or stealing a token | Argon2id passwords with a pepper, uniform refusal, lockout; tokens bound to the connection that logged in | ACC-6 to ACC-9, SRV-6 | macOS |
 | Elevation of privilege | Cedar policies checked before any engine work; security actions only for SecurityAdmin; programs never act on decisions | ACC-15 to ACC-19, ACC-17, SRV-8, SRV-22, MSG-1 | macOS |
-| Smuggling options the runtime should not take | A field whitelist, bounds on every number, no caller-supplied grammar | SRV-10, SRV-11, MSG-2 | macOS |
-| Prompt injection that forges turns | A conversation whose text adds, removes or reorders a control token is refused on every path, with 400 from the service | CTL-1 to CTL-3, MSG-5 | macOS (production model owed) |
-| Denial of service | One engine budget for memory and threads, per-model queues, per-session limits, idle unloading, the idle scheduling class | SRV-11, SRV-16 to SRV-18, CAP-1 to CAP-7 | macOS, Linux (service: macOS) |
+| Smuggling options the runtime should not take | A field whitelist, bounds on every number, no caller-supplied grammar; tools are bounded in count, name, description and schema, and `response_format` is refused beside them | SRV-10, SRV-11, MSG-2, VEN-13, VEN-23 | macOS |
+| A tool answer that is not a call: free text taken as a call, or arguments outside the tool's schema | The generation runs under a grammar built from the tool set, the answer is parsed as JSON and checked against the schema it came from, and tools are never passed to the template | VEN-14 to VEN-16 | macOS |
+| Control tokens through tool text or embedding inputs | Tool definitions, calls and results render as message content under the control-token refusal; embedding inputs are tokenised with special parsing off, so no text produces a control token | VEN-19, VEN-24, CTL-1 | macOS |
+| A program acting as an operator over the socket | `ActOnDecision` is forbidden to programs by a base policy no site can remove, so an action needs a person's own login on the connection | ACC-17, VEN-6, SRV-6 | macOS |
+| Reaching the decision loop without a session or role | Every task route authenticates the connection, the pipeline checks `Decide`, `ReadExplanation` and `ActOnDecision` on the task, the records route checks `ReadDecisionRecords`, loads check `LoadModel`, settings `ChangeSettings` | VEN-3 to VEN-6, VEN-9, VEN-11, ACC-23 | macOS |
+| An explanation or a case leaking through the service | Explanations are held in memory only, bounded in count and age; cases, explanations, tool text and vectors are never written to a log or a file | VEN-5, VEN-27 | macOS |
+| Prompt injection that forges turns | A conversation whose text adds, removes or reorders a control token is refused on every path, with 400 from the service, tool text included | CTL-1 to CTL-3, MSG-5, VEN-19 | macOS (production model owed) |
+| Denial of service | One engine budget for memory and threads, per-model and per-task queues, per-session limits, idle unloading with pinned explanation models, the idle scheduling class, a bound on embedding inputs and records per read | SRV-11, SRV-16 to SRV-18, CAP-1 to CAP-7, VEN-4, VEN-9, VEN-23, VEN-29 | macOS, Linux (service: macOS) |
 | Information disclosure through logs | No prompt, answer, password or token in any log or error at any level | SRV-24, LOGH-1, LOGH-2, CTL-4, CTL-5 | macOS |
 | Repudiation | Every login, refusal, session end, load, import and model change is recorded in the tamper-evident log | LOG-1 to LOG-14, SRV-7, REV-8 | macOS, Linux (service events: macOS) |
 | Reaching the service from the network | No TCP listener and no HTTP client in the dependency tree | SRV-1, SRV-3 | macOS (named pipe and its DACL on Windows not run) |

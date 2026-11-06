@@ -79,6 +79,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         sampler_config: SamplerPresets::greedy(),
         max_response_tokens: Some(NonZeroU32::new(12).unwrap()),
         template_variables: None,
+        fresh_context: false,
     });
     completion.started.await.unwrap().unwrap();
     let complete_answer = completion.stream.completed().await.unwrap();

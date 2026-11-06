@@ -5,6 +5,7 @@
 
 use crate::api::{AppState, router};
 use crate::config::ServeConfig;
+use crate::decisions::Tasks;
 use crate::engine::{Engine, InProcessEngine, UnloadReason};
 use crate::errors::ServeError;
 use crate::listener::PeerListener;
@@ -12,6 +13,7 @@ use crate::peer::ConnectionInfo;
 use crate::scheduler::ModelQueues;
 use crate::sessions::ConnectionSessions;
 use anet_explain::EngineBudget;
+use anet_records::DecisionRecords;
 use anet_trust::{
     AccessConfig, AccessControl, BundleKind, ModelStore, SecurityEvent, SecurityEventKind,
     SecurityLog, SecurityLogConfig, TrustAnchor, TrustAnchors,
@@ -62,7 +64,7 @@ impl Service {
         let log = SecurityLog::open(SecurityLogConfig::new(&config.security_log_directory))?;
         let access = AccessControl::open(AccessConfig::new(
             &config.access_directory,
-            config.site_key,
+            config.site_key.clone(),
             Arc::clone(&log),
         ))?;
         let mut anchors = config.vendor_anchors;
@@ -85,6 +87,16 @@ impl Service {
         });
         let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
         let import_directory = config.store_root.join(IMPORTS_DIRECTORY);
+        let records = match &config.records_directory {
+            Some(directory) => Some(Arc::new(DecisionRecords::open(
+                directory,
+                config.site_key.clone(),
+                access.settings().serve.records_retention_days,
+                Arc::clone(&access),
+            )?)),
+            None => None,
+        };
+        let tasks = Arc::new(Tasks::new(config.tasks, records));
         let state = AppState::new(
             engine,
             Arc::new(ModelQueues::default()),
@@ -94,6 +106,7 @@ impl Service {
             store,
             budget,
             import_directory,
+            tasks,
         );
         Ok(Self {
             state,
@@ -139,6 +152,9 @@ impl Service {
         .await;
         keep_alive.abort();
         let keep_alive_result = wait_for_aborted("keep-alive", keep_alive).await;
+        // The tasks go first: a pipeline finishes its queued explanations on
+        // the engine before the engine's models are unloaded (EXP-2).
+        state.tasks.stop();
         let stop_result = stop_models(&state);
         let _ = stop_closer.send(());
         let closer_result = closer.await.map_err(|source| ServeError::BackgroundTask {

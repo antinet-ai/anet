@@ -1,0 +1,696 @@
+//! The decision loop on the service (specs/0023, VEN-1 to VEN-9, VEN-29):
+//! the tasks a product registers, each loaded with its decision model, the
+//! runtime and the explanation model, decided through the unchanged
+//! pipeline, with the explanations held in memory for reading and the
+//! explainer running through the chat engine.
+
+use crate::api::stream::Generation;
+use crate::engine::{CompletionOptions, Conversation, Engine};
+use crate::errors::ServeError;
+use crate::scheduler::ModelQueues;
+use anet_decide::{DecisionModel, DecisionRuntime};
+use anet_explain::EngineBudget;
+use anet_explain::sampler_config::{SampleStep, SamplerPresets};
+use anet_pipeline::{
+    Decision, EXPLANATION_GRAMMAR, ExplainError, Explainer, ExplainerIdentity, ExplanationRequest,
+    JsonTask, PendingExplanation, Pipeline, PipelineError, Route, TaskError,
+    explanation_system_prompt, explanation_user_message,
+};
+use anet_records::{DecisionId, DecisionRecords, OperatorAction};
+use anet_trust::{
+    AccessControl, Action, BundleKind, BundleSummary, ModelRole, ModelStore, Resource,
+    SecurityEvent, SecurityEventKind, SecurityLog, ServeSettings, Session, Sha256Digest,
+    TaskSettings,
+};
+use chrono::{DateTime, Utc};
+use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+const SOURCE: &str = env!("CARGO_PKG_NAME");
+const THINKING_VARIABLE: &str = "enable_thinking";
+
+type TaskBuilder =
+    Box<dyn Fn(&serde_json::Value) -> Result<Box<dyn ErasedTask>, TaskError> + Send + Sync>;
+
+/// A task the product registers (VEN-1): its name and how to build it
+/// from its site settings' `config`.
+pub struct TaskRegistration {
+    name: &'static str,
+    build: TaskBuilder,
+}
+
+impl TaskRegistration {
+    pub fn of<T: JsonTask + 'static>() -> Self {
+        Self {
+            name: T::NAME,
+            build: Box::new(|config| {
+                let task = T::from_config(config)?;
+                Ok(Box::new(task) as Box<dyn ErasedTask>)
+            }),
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl std::fmt::Debug for TaskRegistration {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TaskRegistration")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+pub type TaskRegistry = Vec<TaskRegistration>;
+
+/// A built task whose case type the service need not know.
+trait ErasedTask: Send + Sync {
+    fn into_pipeline(
+        self: Box<Self>,
+        model: Arc<DecisionModel>,
+        explainer: Arc<dyn Explainer>,
+        records: Arc<DecisionRecords>,
+        threshold: f64,
+    ) -> Result<Box<dyn DecisionSurface>, PipelineError>;
+}
+
+impl<T: JsonTask + 'static> ErasedTask for T {
+    fn into_pipeline(
+        self: Box<Self>,
+        model: Arc<DecisionModel>,
+        explainer: Arc<dyn Explainer>,
+        records: Arc<DecisionRecords>,
+        threshold: f64,
+    ) -> Result<Box<dyn DecisionSurface>, PipelineError> {
+        let pipeline = Pipeline::new(*self, model, explainer, records, threshold)?;
+        Ok(Box::new(pipeline))
+    }
+}
+
+/// The pipeline with its case parsed from JSON, so the routes are generic
+/// over nothing (VEN-4, VEN-6).
+trait DecisionSurface: Send + Sync {
+    fn decide(
+        &self,
+        session: &Session,
+        case: &serde_json::Value,
+        now: DateTime<Utc>,
+    ) -> Result<Decision, PipelineError>;
+
+    fn act(
+        &self,
+        session: &Session,
+        decision: DecisionId,
+        action: OperatorAction,
+        comment: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<(), PipelineError>;
+}
+
+impl<T: JsonTask + 'static> DecisionSurface for Pipeline<T> {
+    fn decide(
+        &self,
+        session: &Session,
+        case: &serde_json::Value,
+        now: DateTime<Utc>,
+    ) -> Result<Decision, PipelineError> {
+        let case = self.task().parse_case(case)?;
+        Pipeline::decide(self, session, &case, now)
+    }
+
+    fn act(
+        &self,
+        session: &Session,
+        decision: DecisionId,
+        action: OperatorAction,
+        comment: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<(), PipelineError> {
+        Pipeline::act(self, session, decision, action, comment, now)
+    }
+}
+
+/// What a read of an explanation answers (VEN-5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExplanationOutcome {
+    Written(String),
+    Failed(String),
+}
+
+enum SlotState {
+    /// The decision was advice, so nothing is written for it.
+    Advice,
+    /// The handle, taken by the first reader while it waits.
+    Pending(Option<PendingExplanation>),
+    Done(ExplanationOutcome),
+}
+
+/// One decision's explanation as the service holds it, in memory only.
+pub struct ExplanationSlot {
+    state: tokio::sync::Mutex<SlotState>,
+}
+
+/// The explanations of one task, bounded in count and age (VEN-5).
+struct ExplanationTable {
+    slots: HashMap<DecisionId, Arc<ExplanationSlot>>,
+    order: VecDeque<(DecisionId, Instant)>,
+    max: usize,
+    retention: Duration,
+}
+
+impl ExplanationTable {
+    fn insert(&mut self, id: DecisionId, state: SlotState) {
+        let now = Instant::now();
+        while let Some((oldest, at)) = self.order.front() {
+            if self.order.len() >= self.max || now.saturating_duration_since(*at) > self.retention {
+                self.slots.remove(oldest);
+                self.order.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.slots.insert(
+            id,
+            Arc::new(ExplanationSlot {
+                state: tokio::sync::Mutex::new(state),
+            }),
+        );
+        self.order.push_back((id, now));
+    }
+}
+
+/// A task with its pipeline, models and explanations in memory (VEN-3).
+pub struct LoadedTask {
+    pub name: String,
+    pub model_digest: Sha256Digest,
+    pub model_version: u64,
+    pub runtime_digest: Sha256Digest,
+    pub explanation_model: String,
+    pub threshold: f64,
+    pipeline: Box<dyn DecisionSurface>,
+    explanations: Mutex<ExplanationTable>,
+}
+
+/// What `decide` answers (VEN-4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecisionAnswer {
+    pub id: DecisionId,
+    pub time: DateTime<Utc>,
+    pub answer: anet_records::Answer,
+    pub confidence: f64,
+    pub to_person: bool,
+}
+
+impl LoadedTask {
+    /// Decides one case and keeps its explanation handle for reading.
+    pub fn decide(
+        &self,
+        session: &Session,
+        case: &serde_json::Value,
+    ) -> Result<DecisionAnswer, ServeError> {
+        let now = Utc::now();
+        let decision = self
+            .pipeline
+            .decide(session, case, now)
+            .map_err(pipeline_error)?;
+        let (to_person, state) = match decision.route {
+            Route::Advice => (false, SlotState::Advice),
+            Route::ToPerson(pending) => (true, SlotState::Pending(Some(pending))),
+        };
+        self.explanations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(decision.id, state);
+        Ok(DecisionAnswer {
+            id: decision.id,
+            time: now,
+            answer: decision.verdict.answer,
+            confidence: decision.verdict.confidence,
+            to_person,
+        })
+    }
+
+    pub fn act(
+        &self,
+        session: &Session,
+        decision: DecisionId,
+        action: OperatorAction,
+        comment: Option<String>,
+    ) -> Result<(), ServeError> {
+        self.pipeline
+            .act(session, decision, action, comment, Utc::now())
+            .map_err(pipeline_error)
+    }
+
+    fn slot(&self, id: DecisionId) -> Result<Arc<ExplanationSlot>, ServeError> {
+        self.explanations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .slots
+            .get(&id)
+            .map(Arc::clone)
+            .ok_or_else(|| ServeError::ExplanationUnknown(id.to_string()))
+    }
+
+    /// The explanation of a decision once it is recorded (VEN-5): the first
+    /// reader waits on the pipeline's handle, every later reader gets what
+    /// it stored. The caller has already been checked for `ReadExplanation`
+    /// on the task; `wait` checks it again.
+    pub async fn explanation(
+        &self,
+        session: &Session,
+        id: DecisionId,
+    ) -> Result<ExplanationOutcome, ServeError> {
+        let slot = self.slot(id)?;
+        let mut state = slot.state.lock().await;
+        let pending = match &mut *state {
+            SlotState::Advice => return Err(ServeError::NoExplanation(id.to_string())),
+            SlotState::Done(outcome) => return Ok(outcome.clone()),
+            SlotState::Pending(handle) => handle.take().ok_or_else(|| {
+                ServeError::Engine(format!("the explanation handle of {id} was lost"))
+            })?,
+        };
+        let session = session.clone();
+        let waited = tokio::task::spawn_blocking(move || pending.wait(&session))
+            .await
+            .map_err(|error| ServeError::Engine(format!("the explanation wait failed: {error}")))?;
+        let outcome = match waited {
+            Ok(text) => ExplanationOutcome::Written(text),
+            Err(PipelineError::Explanation { source, .. }) => ExplanationOutcome::Failed(source.0),
+            Err(error @ PipelineError::ExplanationLost { .. }) => {
+                ExplanationOutcome::Failed(error.to_string())
+            }
+            Err(error) => return Err(pipeline_error(error)),
+        };
+        *state = SlotState::Done(outcome.clone());
+        Ok(outcome)
+    }
+}
+
+/// A pipeline error as the client sees it: a refusal keeps its status, a
+/// bad case names the field, and anything else is the engine's (VEN-4).
+fn pipeline_error(error: PipelineError) -> ServeError {
+    match error {
+        PipelineError::Access(error) => ServeError::Access(error),
+        PipelineError::Task(TaskError::Case(reason)) => ServeError::Bound {
+            field: "case",
+            reason,
+        },
+        other => ServeError::Pipeline(other),
+    }
+}
+
+/// Everything a task load needs from the service (VEN-3).
+pub struct LoadParts<'a> {
+    pub session: &'a Session,
+    pub store: &'a ModelStore,
+    pub access: &'a AccessControl,
+    pub log: &'a SecurityLog,
+    pub budget: &'a Arc<EngineBudget>,
+    pub engine: &'a Arc<dyn Engine>,
+    pub queues: &'a Arc<ModelQueues>,
+    pub runtime: tokio::runtime::Handle,
+}
+
+/// The registered tasks and the loaded ones.
+pub struct Tasks {
+    registry: HashMap<&'static str, TaskRegistration>,
+    records: Option<Arc<DecisionRecords>>,
+    loaded: Mutex<HashMap<String, Arc<LoadedTask>>>,
+    /// Held for the whole of a load, so two loads of one task load it once.
+    loading: Mutex<()>,
+}
+
+/// One registered task as `GET /v1/tasks` lists it (VEN-2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskListing {
+    pub name: String,
+    pub configured: bool,
+    pub threshold: Option<f64>,
+    pub bundle: Option<(Sha256Digest, u64)>,
+    pub loaded: bool,
+}
+
+impl Tasks {
+    pub fn new(registry: TaskRegistry, records: Option<Arc<DecisionRecords>>) -> Self {
+        Self {
+            registry: registry
+                .into_iter()
+                .map(|registration| (registration.name, registration))
+                .collect(),
+            records,
+            loaded: Mutex::new(HashMap::new()),
+            loading: Mutex::new(()),
+        }
+    }
+
+    pub fn records(&self) -> Result<&Arc<DecisionRecords>, ServeError> {
+        self.records.as_ref().ok_or(ServeError::NoRecords)
+    }
+
+    fn registration(&self, name: &str) -> Result<&TaskRegistration, ServeError> {
+        self.registry
+            .get(name)
+            .ok_or_else(|| ServeError::UnknownTask(name.to_string()))
+    }
+
+    pub fn loaded(&self, name: &str) -> Result<Arc<LoadedTask>, ServeError> {
+        self.registration(name)?;
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .map(Arc::clone)
+            .ok_or_else(|| ServeError::TaskNotLoaded(name.to_string()))
+    }
+
+    pub fn list(
+        &self,
+        session: &Session,
+        store: &ModelStore,
+        settings: &anet_trust::Settings,
+    ) -> Result<Vec<TaskListing>, ServeError> {
+        let bundles = store.list(session)?;
+        let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut names: Vec<&&'static str> = self.registry.keys().collect();
+        names.sort();
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                let task_settings = settings.tasks.get(*name);
+                TaskListing {
+                    name: name.to_string(),
+                    configured: task_settings.is_some(),
+                    threshold: task_settings.map(|task| task.threshold),
+                    bundle: highest_bundle(&bundles, |role| role.as_str() == *name)
+                        .map(|bundle| (bundle.digest, bundle.version)),
+                    loaded: loaded.contains_key(*name),
+                }
+            })
+            .collect())
+    }
+
+    /// Loads the runtime, the task's model and the explanation model,
+    /// builds the pipeline and keeps it (VEN-3). Blocking.
+    pub fn load(&self, name: &str, parts: LoadParts<'_>) -> Result<Arc<LoadedTask>, ServeError> {
+        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        let registration = self.registration(name)?;
+        if let Some(task) = self
+            .loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+        {
+            return Ok(Arc::clone(task));
+        }
+        let records = Arc::clone(self.records()?);
+        parts
+            .access
+            .authorize(parts.session, Action::LoadModel, Resource::Engine)?;
+        let settings = parts.access.settings();
+        let not_ready = |missing: String| ServeError::TaskNotReady {
+            task: name.to_string(),
+            missing,
+        };
+        let task_settings: &TaskSettings = settings
+            .tasks
+            .get(name)
+            .ok_or_else(|| not_ready("it has no task settings".to_string()))?;
+        let explanation_model = settings
+            .serve
+            .explanation_model
+            .clone()
+            .ok_or_else(|| not_ready("no explanation model is set".to_string()))?;
+        let bundles = parts.store.list(parts.session)?;
+        let runtime = match DecisionRuntime::loaded() {
+            Some(runtime) => runtime,
+            None => {
+                let bundle = highest_bundle(&bundles, ModelRole::is_inference_runtime)
+                    .ok_or_else(|| not_ready("the store holds no runtime bundle".to_string()))?;
+                DecisionRuntime::load(
+                    parts.session,
+                    parts.store.verified_bundle(bundle.digest)?,
+                    parts.budget,
+                )
+                .map_err(ServeError::RuntimeLoad)?
+            }
+        };
+        let model_bundle = highest_bundle(&bundles, |role| role.as_str() == name)
+            .ok_or_else(|| not_ready(format!("the store holds no bundle of role {name}")))?;
+        let model = Arc::new(
+            DecisionModel::load(
+                parts.session,
+                &runtime,
+                parts.store.verified_bundle(model_bundle.digest)?,
+                parts.budget.threads(),
+                task_settings.model_allowance_bytes,
+                parts.budget,
+            )
+            .map_err(ServeError::DecisionModelLoad)?,
+        );
+        let explanation_info = parts
+            .engine
+            .load(parts.session, &explanation_model)
+            .map_err(|error| match error {
+                ServeError::UnknownModel(model) => not_ready(format!(
+                    "the explanation model {model:?} is not in the store"
+                )),
+                other => other,
+            })?;
+        parts.engine.pin(&explanation_model)?;
+        let built = (|| {
+            let task = (registration.build)(&task_settings.config).map_err(|error| {
+                not_ready(format!("its settings do not build the task: {error}"))
+            })?;
+            let explainer = Arc::new(EngineExplainer::new(
+                Arc::clone(parts.engine),
+                Arc::clone(parts.queues),
+                parts.runtime.clone(),
+                &explanation_model,
+                ExplainerIdentity {
+                    digest: explanation_info.digest,
+                    version: explanation_info.version,
+                },
+                &settings.serve,
+            )?);
+            let pipeline = task
+                .into_pipeline(
+                    Arc::clone(&model),
+                    explainer,
+                    Arc::clone(&records),
+                    task_settings.threshold,
+                )
+                .map_err(pipeline_error)?;
+            Ok::<Box<dyn DecisionSurface>, ServeError>(pipeline)
+        })();
+        let pipeline = match built {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                parts.engine.unpin(&explanation_model)?;
+                return Err(error);
+            }
+        };
+        let task = Arc::new(LoadedTask {
+            name: name.to_string(),
+            model_digest: model.digest(),
+            model_version: model.version(),
+            runtime_digest: runtime.bundle_digest(),
+            explanation_model: explanation_model.clone(),
+            threshold: task_settings.threshold,
+            pipeline,
+            explanations: Mutex::new(ExplanationTable {
+                slots: HashMap::new(),
+                order: VecDeque::new(),
+                max: settings.serve.max_retained_explanations as usize,
+                retention: Duration::from_secs(settings.serve.explanation_retention_seconds),
+            }),
+        });
+        parts.log.record(
+            SecurityEvent::new(SecurityEventKind::TaskLoaded, SOURCE)
+                .field("task", name)
+                .field("model", task.model_digest)
+                .field("runtime", task.runtime_digest)
+                .field("explanation_model", explanation_model.as_str())
+                .field(
+                    "principal",
+                    parts.access.pseudonym(parts.session.principal())?,
+                ),
+        )?;
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_string(), Arc::clone(&task));
+        Ok(task)
+    }
+
+    /// Drops the pipeline, which finishes the explanations already queued
+    /// (EXP-2), and releases the explanation model's pin. Blocking.
+    pub fn unload(
+        &self,
+        name: &str,
+        session: &Session,
+        access: &AccessControl,
+        log: &SecurityLog,
+        engine: &Arc<dyn Engine>,
+    ) -> Result<bool, ServeError> {
+        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        self.registration(name)?;
+        access.authorize(session, Action::UnloadModel, Resource::Engine)?;
+        let Some(task) = self
+            .loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name)
+        else {
+            return Ok(false);
+        };
+        let explanation_model = task.explanation_model.clone();
+        let model_digest = task.model_digest;
+        // Every handle to the task is gone once the map's is, except a
+        // request still running on it, which finishes first.
+        drop(task);
+        engine.unpin(&explanation_model)?;
+        log.record(
+            SecurityEvent::new(SecurityEventKind::TaskUnloaded, SOURCE)
+                .field("task", name)
+                .field("model", model_digest)
+                .field("principal", access.pseudonym(session.principal())?),
+        )?;
+        Ok(true)
+    }
+
+    /// Unloads every task at shutdown, releasing nothing the engine's own
+    /// stop does not release.
+    pub fn stop(&self) {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+fn highest_bundle(
+    bundles: &[BundleSummary],
+    role_matches: impl Fn(&ModelRole) -> bool,
+) -> Option<&BundleSummary> {
+    bundles
+        .iter()
+        .filter(|bundle| bundle.kind == BundleKind::Base && role_matches(&bundle.role))
+        .max_by_key(|bundle| bundle.version)
+}
+
+/// The explainer of specs/0012 on the service's engine (VEN-7): the same
+/// prompts, grammar and checks as `ModelExplainer`, through
+/// `Engine::complete` with a fresh context, under the model's FIFO turn.
+pub struct EngineExplainer {
+    engine: Arc<dyn Engine>,
+    queues: Arc<ModelQueues>,
+    runtime: tokio::runtime::Handle,
+    model: String,
+    identity: ExplainerIdentity,
+    language: String,
+    context_tokens: u32,
+    cap: NonZeroU32,
+    max_queue: u32,
+}
+
+impl EngineExplainer {
+    pub fn new(
+        engine: Arc<dyn Engine>,
+        queues: Arc<ModelQueues>,
+        runtime: tokio::runtime::Handle,
+        model: &str,
+        identity: ExplainerIdentity,
+        settings: &ServeSettings,
+    ) -> Result<Self, ServeError> {
+        let cap = NonZeroU32::new(settings.max_explanation_tokens).ok_or(ServeError::Engine(
+            "the explanation cap is zero".to_string(),
+        ))?;
+        Ok(Self {
+            engine,
+            queues,
+            runtime,
+            model: model.to_string(),
+            identity,
+            language: settings.explanation_language.clone(),
+            context_tokens: settings.explanation_context_tokens,
+            cap,
+            max_queue: settings.max_queue,
+        })
+    }
+}
+
+impl Explainer for EngineExplainer {
+    fn identity(&self) -> ExplainerIdentity {
+        self.identity
+    }
+
+    fn explain(
+        &self,
+        session: &Session,
+        request: &ExplanationRequest,
+    ) -> Result<String, ExplainError> {
+        let failed = |error: ServeError| ExplainError(error.to_string());
+        let turn = self
+            .runtime
+            .block_on(self.queues.turn(&self.model, self.max_queue))
+            .map_err(failed)?;
+        let sampler =
+            SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy);
+        let handle = self
+            .engine
+            .complete(
+                session,
+                &self.model,
+                Conversation {
+                    system_prompt: Some(explanation_system_prompt(&self.language)),
+                    history: Vec::new(),
+                    user_message: explanation_user_message(request),
+                },
+                CompletionOptions {
+                    max_tokens: self.cap,
+                    sampler,
+                    template_variables: Some(HashMap::from([(
+                        THINKING_VARIABLE.to_string(),
+                        false,
+                    )])),
+                    keep_alive_seconds: None,
+                    fresh_context: true,
+                },
+            )
+            .map_err(failed)?;
+        let mut generation = self
+            .runtime
+            .block_on(Generation::start(handle, turn, Vec::new(), self.cap))
+            .map_err(failed)?;
+        let prompt_tokens = generation.usage().prompt_tokens;
+        let cap = self.cap.get();
+        if prompt_tokens.saturating_add(cap) > self.context_tokens {
+            generation.stop();
+            return Err(ExplainError(format!(
+                "The prompt of {prompt_tokens} tokens plus the cap of {cap} tokens exceeds the context of {} tokens",
+                self.context_tokens
+            )));
+        }
+        let mut text = String::new();
+        while let Some(piece) = self.runtime.block_on(generation.next_text()) {
+            text.push_str(&piece);
+        }
+        if generation.usage().completion_tokens >= cap {
+            return Err(ExplainError(format!(
+                "The explanation reached the cap of {cap} tokens and was discarded"
+            )));
+        }
+        if text.is_empty() {
+            return Err(ExplainError(
+                "The explanation model wrote nothing".to_string(),
+            ));
+        }
+        Ok(text)
+    }
+}

@@ -62,6 +62,19 @@ permit(principal in Role::"ConfigureAdmin", action == Action::"Chat", resource i
 @id("product-program-chat")
 permit(principal is Program, action == Action::"Chat", resource is Model)
 when { principal.purpose == "product" };
+// Embeddings on served models (specs/0023, VEN-21): the same principals as
+// chat, as an action of its own so a site can allow one without the other.
+@id("operator-embed")
+permit(principal in Role::"Operator", action == Action::"Embed", resource is Model);
+@id("supervisor-embed")
+permit(principal in Role::"Supervisor", action == Action::"Embed", resource is Model);
+@id("engineer-embed")
+permit(principal in Role::"Engineer", action == Action::"Embed", resource is Model);
+@id("configure-admin-embed")
+permit(principal in Role::"ConfigureAdmin", action == Action::"Embed", resource is Model);
+@id("product-program-embed")
+permit(principal is Program, action == Action::"Embed", resource is Model)
+when { principal.purpose == "product" };
 @id("read-models-everyone")
 permit(principal, action == Action::"ReadModels", resource is Engine);
 @id("engineer-unload-model")

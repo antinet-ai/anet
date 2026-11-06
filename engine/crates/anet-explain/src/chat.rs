@@ -140,6 +140,9 @@ pub struct CompletionRequest {
     /// Overrides the worker's response cap for this completion only.
     pub max_response_tokens: Option<std::num::NonZeroU32>,
     pub template_variables: Option<std::collections::HashMap<String, bool>>,
+    /// Clears the context before the prompt, so the request reads from an
+    /// empty cache and repeats exactly (specs/0012 EXP-8; specs/0023 VEN-8).
+    pub fresh_context: bool,
 }
 
 /// What the worker knows once the prompt is in the context and before the
@@ -1353,6 +1356,7 @@ impl Worker<'_, ChatWorker> {
                 template_variables: config.template_variables,
                 context: ChatContext::new(),
             },
+            llm::ContextKind::Chat,
         )
     }
 
@@ -1702,6 +1706,10 @@ impl Worker<'_, ChatWorker> {
             )
             .collect();
         self.add_user_message(request.user_message);
+        if request.fresh_context {
+            self.reset_context();
+            self.extra.context = ChatContext::new();
+        }
 
         let _gil_guard = GLOBAL_INFERENCE_LOCK.lock();
         let inference_lock_token = _gil_guard.unwrap();
@@ -2720,6 +2728,7 @@ mod tests {
                 sampler_config: SamplerPresets::greedy(),
                 max_response_tokens: Some(std::num::NonZeroU32::new(8).unwrap()),
                 template_variables: None,
+                fresh_context: false,
             });
             let started = completion.started.await.unwrap();
             assert!(
@@ -2738,6 +2747,41 @@ mod tests {
             .await
             .unwrap();
         assert!(!next.trim().is_empty());
+    }
+
+    /// specs/0023 VEN-8: a completion with a fresh context reads from an
+    /// empty cache, so two identical requests use the same context count
+    /// and give the same text.
+    #[tokio::test]
+    async fn a_fresh_context_completion_reads_from_an_empty_cache() {
+        let model = test_utils::load_test_model();
+        let chat = ChatBuilder::new(model)
+            .with_context_size(1024)
+            .try_build_async()
+            .unwrap();
+        let request = || CompletionRequest {
+            system_prompt: Some("You are brief.".to_string()),
+            history: Vec::new(),
+            user_message: "Name one valve.".to_string(),
+            sampler_config: SamplerPresets::greedy(),
+            max_response_tokens: Some(std::num::NonZeroU32::new(12).unwrap()),
+            template_variables: Some(std::collections::HashMap::from([(
+                "enable_thinking".to_string(),
+                false,
+            )])),
+            fresh_context: true,
+        };
+        let mut first = chat.complete(request());
+        first.started.await.unwrap().unwrap();
+        let first_text = first.stream.completed().await.unwrap();
+        let used_after_first = chat.get_stats().await.unwrap().context_used;
+        let mut second = chat.complete(request());
+        second.started.await.unwrap().unwrap();
+        let second_text = second.stream.completed().await.unwrap();
+        let used_after_second = chat.get_stats().await.unwrap().context_used;
+        assert_eq!(first_text, second_text);
+        assert_eq!(used_after_first, used_after_second);
+        assert!(used_after_first > 0);
     }
 
     /// specs/0018 CTL-1, CTL-6, CTL-7, CTL-8: on the test model, ordinary

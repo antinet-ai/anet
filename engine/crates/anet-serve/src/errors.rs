@@ -2,7 +2,10 @@
 //! OpenAI-style error code it is answered with, so a refusal is the same
 //! object for every client.
 
-use anet_explain::errors::{InitWorkerError, LoadModelError, Refusal};
+use anet_decide::errors::{LoadDecisionModelError, LoadRuntimeError};
+use anet_explain::errors::{EmbedError, InitWorkerError, LoadModelError, Refusal};
+use anet_pipeline::PipelineError;
+use anet_records::RecordsError;
 use anet_trust::errors::{AccessError, KeyError, SecurityLogError, SignError, StoreError};
 use std::path::PathBuf;
 
@@ -44,6 +47,36 @@ pub enum ServeError {
     NoIdleModel,
     #[error("The engine failed: {0}")]
     Engine(String),
+    #[error("Model {model:?} is a {role} model; this route needs a {wanted} model")]
+    ModelRole {
+        model: String,
+        role: String,
+        wanted: &'static str,
+    },
+    #[error("Model {0:?} is pinned by a loaded task and cannot be unloaded")]
+    ModelPinned(String),
+    #[error("The embedding failed: {0}")]
+    Embed(#[from] EmbedError),
+    #[error("No task is named {0:?}")]
+    UnknownTask(String),
+    #[error("Task {task:?} cannot be loaded: {missing}")]
+    TaskNotReady { task: String, missing: String },
+    #[error("Task {0:?} is not loaded")]
+    TaskNotLoaded(String),
+    #[error("Decision {0} was routed as advice, so it has no explanation")]
+    NoExplanation(String),
+    #[error("Decision {0} is unknown to this service or its explanation is no longer held")]
+    ExplanationUnknown(String),
+    #[error("The decision runtime could not be loaded: {0}")]
+    RuntimeLoad(#[source] LoadRuntimeError),
+    #[error("The decision model could not be loaded: {0}")]
+    DecisionModelLoad(#[source] LoadDecisionModelError),
+    #[error("The decision loop failed: {0}")]
+    Pipeline(#[source] PipelineError),
+    #[error(transparent)]
+    Records(#[from] RecordsError),
+    #[error("The service was started without a records directory, so it holds no decision loop")]
+    NoRecords,
     #[error(transparent)]
     Refused(#[from] Refusal),
     #[error("Authentication required: {0}")]
@@ -84,15 +117,31 @@ impl ServeError {
     /// SRV-16, SRV-18).
     pub fn status(&self) -> u16 {
         match self {
-            ServeError::Access(AccessError::Refused { .. }) => 403,
+            ServeError::Access(AccessError::Refused { .. })
+            | ServeError::Pipeline(PipelineError::Access(AccessError::Refused { .. }))
+            | ServeError::Records(RecordsError::Access(AccessError::Refused { .. })) => 403,
+            ServeError::Access(AccessError::Settings { .. }) => 400,
             ServeError::Access(
                 AccessError::LoginRefused | AccessError::SessionEnded | AccessError::UnboundPeer(_),
             )
             | ServeError::Unauthenticated(_) => 401,
-            ServeError::Bound { .. } | ServeError::Malformed(_) | ServeError::Refused(_) => 400,
-            ServeError::UnknownModel(_) => 404,
+            ServeError::Bound { .. }
+            | ServeError::Malformed(_)
+            | ServeError::Refused(_)
+            | ServeError::ModelRole { .. } => 400,
+            ServeError::UnknownModel(_)
+            | ServeError::UnknownTask(_)
+            | ServeError::TaskNotReady { .. }
+            | ServeError::NoExplanation(_)
+            | ServeError::ExplanationUnknown(_) => 404,
+            ServeError::ModelPinned(_) | ServeError::TaskNotLoaded(_) => 409,
             ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => 429,
-            ServeError::Budget(_) | ServeError::NoIdleModel | ServeError::ShuttingDown => 503,
+            ServeError::Budget(_)
+            | ServeError::NoIdleModel
+            | ServeError::ShuttingDown
+            | ServeError::NoRecords
+            | ServeError::RuntimeLoad(LoadRuntimeError::Budget(_))
+            | ServeError::DecisionModelLoad(LoadDecisionModelError::Budget(_)) => 503,
             ServeError::Access(_)
             | ServeError::Store(_)
             | ServeError::Sign(_)
@@ -102,6 +151,11 @@ impl ServeError {
             | ServeError::Estimate { .. }
             | ServeError::Worker(_)
             | ServeError::Engine(_)
+            | ServeError::Embed(_)
+            | ServeError::RuntimeLoad(_)
+            | ServeError::DecisionModelLoad(_)
+            | ServeError::Pipeline(_)
+            | ServeError::Records(_)
             | ServeError::Io { .. }
             | ServeError::Listener(_)
             | ServeError::BackgroundTask { .. } => 500,
@@ -110,7 +164,10 @@ impl ServeError {
 
     pub fn code(&self) -> &'static str {
         match self {
-            ServeError::Access(AccessError::Refused { .. }) => "refused",
+            ServeError::Access(AccessError::Refused { .. })
+            | ServeError::Pipeline(PipelineError::Access(AccessError::Refused { .. }))
+            | ServeError::Records(RecordsError::Access(AccessError::Refused { .. })) => "refused",
+            ServeError::Access(AccessError::Settings { .. }) => "settings",
             ServeError::Access(AccessError::LoginRefused) => "login_refused",
             ServeError::Access(AccessError::SessionEnded) => "session_ended",
             ServeError::Access(AccessError::UnboundPeer(_)) => "unbound_peer",
@@ -133,6 +190,21 @@ impl ServeError {
             ServeError::Estimate { .. } => "estimate",
             ServeError::Worker(_) => "worker",
             ServeError::Engine(_) => "engine",
+            ServeError::ModelRole { .. } => "model_role",
+            ServeError::ModelPinned(_) => "model_pinned",
+            ServeError::Embed(_) => "embed",
+            ServeError::UnknownTask(_) => "unknown_task",
+            ServeError::TaskNotReady { .. } => "task_not_ready",
+            ServeError::TaskNotLoaded(_) => "task_not_loaded",
+            ServeError::NoExplanation(_) => "no_explanation",
+            ServeError::ExplanationUnknown(_) => "explanation_unknown",
+            ServeError::RuntimeLoad(LoadRuntimeError::Budget(_))
+            | ServeError::DecisionModelLoad(LoadDecisionModelError::Budget(_)) => "budget",
+            ServeError::RuntimeLoad(_) => "runtime_load",
+            ServeError::DecisionModelLoad(_) => "decision_model_load",
+            ServeError::Pipeline(_) => "pipeline",
+            ServeError::Records(_) => "records",
+            ServeError::NoRecords => "no_records",
             ServeError::Io { .. } | ServeError::Listener(_) => "io",
             ServeError::BackgroundTask { .. } => "background_task",
         }

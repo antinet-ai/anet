@@ -17,10 +17,12 @@ async fn list_status_run_and_import_work_over_the_socket() {
         store_root: site.store_root.clone(),
         access_directory: site.access_directory.clone(),
         security_log_directory: site.log_directory.clone(),
+        records_directory: None,
         site_key: SignedModelSite::site_key(),
         vendor_anchors: vec![site.vendor_anchor()],
         memory_bytes: 16 << 30,
         threads: NonZeroU32::new(2).unwrap(),
+        tasks: Vec::new(),
     })
     .unwrap();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();

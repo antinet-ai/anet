@@ -22,7 +22,9 @@ pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
 pub use principals::PrincipalSummary;
 pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYPE, LoginPayload};
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
-pub use sessions::{ServeDevice, ServeSettings, Session, SessionEndReason, SessionId, Settings};
+pub use sessions::{
+    ServeDevice, ServeSettings, Session, SessionEndReason, SessionId, Settings, TaskSettings,
+};
 
 use crate::digest::Sha256Digest;
 use crate::envelope::verify_envelope_with_keys;

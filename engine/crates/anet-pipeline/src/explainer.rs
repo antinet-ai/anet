@@ -9,6 +9,7 @@ use anet_explain::chat::{ChatBuilder, ChatHandle};
 use anet_explain::errors::InitWorkerError;
 use anet_explain::llm::Model;
 use anet_explain::sampler_config::{SampleStep, SamplerPresets};
+use anet_trust::Session;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -84,7 +85,7 @@ impl ModelExplainer {
             digest: model.digest(),
             version: model.version(),
         };
-        let system_prompt = system_prompt(&config.language);
+        let system_prompt = explanation_system_prompt(&config.language);
         let chat = ChatBuilder::new(model)
             .with_context_size(config.context_tokens)
             .with_system_prompt(Some(system_prompt.clone()))
@@ -109,11 +110,15 @@ impl Explainer for ModelExplainer {
         self.identity
     }
 
-    fn explain(&self, request: &ExplanationRequest) -> Result<String, ExplainError> {
+    fn explain(
+        &self,
+        _session: &Session,
+        request: &ExplanationRequest,
+    ) -> Result<String, ExplainError> {
         // The handle carries no state of its own, so a request that
         // panicked while holding it leaves it usable.
         let chat = self.chat.lock().unwrap_or_else(PoisonError::into_inner);
-        let message = user_message(request);
+        let message = explanation_user_message(request);
         let prompt_tokens = chat
             .tokenize(message.clone())
             .map_err(|error| ExplainError(error.to_string()))?
@@ -156,13 +161,18 @@ impl Explainer for ModelExplainer {
     }
 }
 
-fn system_prompt(language: &str) -> String {
+/// The system prompt of every explanation (EXP-12): the model is told the
+/// operator decides. Public so the service's engine explainer writes the
+/// same prompt (specs/0023, VEN-7).
+pub fn explanation_system_prompt(language: &str) -> String {
     format!(
         "You write a short explanation for a factory operator. The decision system has looked at a case and is not sure of its answer. In {language}, in one to three plain sentences, say what the system's answer was, how sure it was against the site's threshold, and what in the case could explain the doubt. Do not tell the operator what to do: the operator decides. Do not use lists, headings, markup or line breaks."
     )
 }
 
-fn user_message(request: &ExplanationRequest) -> String {
+/// The user message of one explanation: the case, the answer and the
+/// confidence against the threshold.
+pub fn explanation_user_message(request: &ExplanationRequest) -> String {
     let answer = &request.verdict.answer;
     format!(
         "Case: {}\nSystem answer: {}; urgency {}; assignee {}.\nConfidence: {:.2}; the site's threshold is {:.2}.",

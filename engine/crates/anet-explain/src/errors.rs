@@ -54,7 +54,7 @@ pub enum LoadModelError {
     #[error(transparent)]
     Access(#[from] anet_trust::errors::AccessError),
     #[error(
-        "Bundle holds a {role} {kind:?} model, but only base explanation models can be loaded here"
+        "Bundle holds a {role} {kind:?} model, but only base explanation and embedding models can be loaded here"
     )]
     NotAnExplanationModel {
         role: anet_trust::ModelRole,
@@ -126,6 +126,14 @@ pub enum InitWorkerError {
         "Could not put the inference worker in the idle scheduling class, so it refuses to run: {0}"
     )]
     IdleClass(#[source] std::io::Error),
+
+    #[error("The worker thread could not be started: {0}")]
+    Spawn(#[source] std::io::Error),
+
+    #[error(
+        "The model's pooling is {0:?}, which gives no sequence embedding, so it is not an embedding model"
+    )]
+    NotAnEmbeddingModel(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -416,4 +424,24 @@ pub enum CompletionError {
 
     #[error(transparent)]
     Refused(#[from] Refusal),
+}
+
+/// Why an embedding model could not start or an input could not be
+/// embedded (specs/0023, VEN-24).
+#[derive(Debug, thiserror::Error)]
+pub enum EmbedError {
+    #[error("The input has {tokens} tokens; the model's context holds at most {limit}")]
+    TooLong { tokens: usize, limit: u32 },
+    #[error("The input could not be tokenized: {0}")]
+    Tokenize(String),
+    #[error("Could not add to batch: {0}")]
+    BatchAdd(#[from] llama_cpp_2::llama_batch::BatchAddError),
+    #[error("llama.cpp failed decoding: {0}")]
+    Decode(#[from] llama_cpp_2::DecodeError),
+    #[error("llama.cpp gave no embedding: {0}")]
+    Embeddings(#[from] llama_cpp_2::EmbeddingsError),
+    #[error("The model gave a zero vector, which has no direction to normalise")]
+    ZeroVector,
+    #[error("The embedding worker is gone")]
+    WorkerGone,
 }

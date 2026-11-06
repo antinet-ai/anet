@@ -239,6 +239,8 @@ pub enum SecurityEventKind {
     BindingChanged,
     RequestRefused,
     ModelUnloaded,
+    TaskLoaded,
+    TaskUnloaded,
 }
 
 impl SecurityEventKind {
@@ -287,6 +289,8 @@ impl SecurityEventKind {
             Self::BindingChanged => "binding_changed",
             Self::RequestRefused => "request_refused",
             Self::ModelUnloaded => "model_unloaded",
+            Self::TaskLoaded => "task_loaded",
+            Self::TaskUnloaded => "task_unloaded",
         }
     }
 
@@ -301,7 +305,9 @@ impl SecurityEventKind {
             | Self::ModelLoaded
             | Self::RuntimeLoadRefused
             | Self::RuntimeLoaded
-            | Self::ModelUnloaded => EventCategory::Model,
+            | Self::ModelUnloaded
+            | Self::TaskLoaded
+            | Self::TaskUnloaded => EventCategory::Model,
             Self::DecisionRecorded
             | Self::OperatorActionRecorded
             | Self::ExplanationRecorded
@@ -367,7 +373,9 @@ impl SecurityEventKind {
             | Self::ServeStarted
             | Self::ServeStopped
             | Self::BindingChanged
-            | Self::ModelUnloaded => EventOutcome::Success,
+            | Self::ModelUnloaded
+            | Self::TaskLoaded
+            | Self::TaskUnloaded => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
@@ -431,6 +439,8 @@ impl SecurityEventKind {
             Self::BindingChanged => "Changed a binding from a peer account to a principal",
             Self::RequestRefused => "Refused a request that exceeded a bound",
             Self::ModelUnloaded => "Unloaded a model from the service",
+            Self::TaskLoaded => "Loaded a decision task on the service",
+            Self::TaskUnloaded => "Unloaded a decision task from the service",
         }
     }
 }
