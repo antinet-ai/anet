@@ -12,12 +12,12 @@ anet-explain = { path = "../anet-explain" }
 anet-records = { path = "../anet-records" }
 anet-trust = { path = "../anet-trust" }
 chrono = { version = "0.4.39", default-features = false }
+serde_json = "1.0.140"
 thiserror = "2.0.3"
 
 [dev-dependencies]
 anet-test-support = { path = "../anet-test-support" }
 anet-host = { path = "../anet-host" }
-serde_json = "1.0.140"
 tempfile = "3.23.0"
 
 [lints]

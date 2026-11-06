@@ -109,7 +109,7 @@ impl SessionEndReason {
 
 /// The site's session limits, changed by a ConfigureAdmin (ACC-13,
 /// ACC-14). Zero idle minutes means no idle limit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub person_idle_minutes: u32,
@@ -121,6 +121,23 @@ pub struct Settings {
     /// settings file written before that spec still opens.
     #[serde(default)]
     pub serve: ServeSettings,
+    /// The settings of each registered task, by the task's name
+    /// (specs/0023, VEN-1, VEN-11). Defaulted so a settings file written
+    /// before that spec still opens.
+    #[serde(default)]
+    pub tasks: BTreeMap<String, TaskSettings>,
+}
+
+/// What a site sets for one decision task (specs/0023): the confidence
+/// below which a case goes to a person (specs/0011), the memory the task's
+/// decision model may take (specs/0013, SEN-13), and the task's own
+/// configuration, which the task alone reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSettings {
+    pub threshold: f64,
+    pub model_allowance_bytes: u64,
+    pub config: serde_json::Value,
 }
 
 /// The device the service loads language models on (specs/0015, SRV-16).
@@ -156,10 +173,84 @@ pub struct ServeSettings {
     /// opens.
     #[serde(default = "repack_default")]
     pub repack: bool,
+    /// The explanation model a loaded task explains with (specs/0023,
+    /// VEN-3); none means no task can be loaded.
+    #[serde(default)]
+    pub explanation_model: Option<String>,
+    /// The language the site's operators read explanations in (VEN-7).
+    #[serde(default = "explanation_language_default")]
+    pub explanation_language: String,
+    #[serde(default = "explanation_context_tokens_default")]
+    pub explanation_context_tokens: u32,
+    #[serde(default = "max_explanation_tokens_default")]
+    pub max_explanation_tokens: u32,
+    /// How many explanations the service keeps in memory for reading, and
+    /// for how long (VEN-5).
+    #[serde(default = "max_retained_explanations_default")]
+    pub max_retained_explanations: u32,
+    #[serde(default = "explanation_retention_seconds_default")]
+    pub explanation_retention_seconds: u64,
+    #[serde(default = "max_records_per_read_default")]
+    pub max_records_per_read: u32,
+    #[serde(default = "max_comment_bytes_default")]
+    pub max_comment_bytes: u32,
+    /// Days before a day of records may be shredded (specs/0009, REC-6).
+    #[serde(default = "records_retention_days_default")]
+    pub records_retention_days: u32,
+    #[serde(default = "max_tools_default")]
+    pub max_tools: u32,
+    #[serde(default = "max_tool_calls_default")]
+    pub max_tool_calls: u32,
+    #[serde(default = "max_embedding_inputs_default")]
+    pub max_embedding_inputs: u32,
 }
 
 fn repack_default() -> bool {
     true
+}
+
+fn explanation_language_default() -> String {
+    "English".to_string()
+}
+
+fn explanation_context_tokens_default() -> u32 {
+    2048
+}
+
+fn max_explanation_tokens_default() -> u32 {
+    160
+}
+
+fn max_retained_explanations_default() -> u32 {
+    4096
+}
+
+fn explanation_retention_seconds_default() -> u64 {
+    86_400
+}
+
+fn max_records_per_read_default() -> u32 {
+    1000
+}
+
+fn max_comment_bytes_default() -> u32 {
+    1024
+}
+
+fn records_retention_days_default() -> u32 {
+    30
+}
+
+fn max_tools_default() -> u32 {
+    32
+}
+
+fn max_tool_calls_default() -> u32 {
+    4
+}
+
+fn max_embedding_inputs_default() -> u32 {
+    64
 }
 
 impl ServeSettings {
@@ -193,10 +284,52 @@ impl ServeSettings {
                 || self.context_tokens > Self::MAX_CONTEXT_TOKENS
             {
                 "the context size must be between 512 and 262144 tokens"
+            } else if self
+                .explanation_model
+                .as_deref()
+                .is_some_and(|name| name.is_empty())
+            {
+                "the explanation model name must not be empty"
+            } else if self.explanation_language.trim().is_empty() {
+                "the explanation language must not be empty"
+            } else if self.explanation_context_tokens < Self::MIN_CONTEXT_TOKENS
+                || self.explanation_context_tokens > Self::MAX_CONTEXT_TOKENS
+            {
+                "the explanation context size must be between 512 and 262144 tokens"
+            } else if self.max_explanation_tokens == 0
+                || self.max_explanation_tokens >= self.explanation_context_tokens
+            {
+                "the explanation cap must be at least 1 and below the explanation context size"
+            } else if self.max_retained_explanations == 0 {
+                "at least one explanation must be retained"
+            } else if self.max_records_per_read == 0 {
+                "a records read must be allowed at least one record"
+            } else if self.max_tools == 0 {
+                "a request must be allowed at least one tool"
+            } else if self.max_tool_calls == 0 {
+                "an answer must be allowed at least one tool call"
+            } else if self.max_embedding_inputs == 0 {
+                "an embeddings request must be allowed at least one input"
             } else {
                 return Ok(());
             };
         Err(AccessError::Settings { reason })
+    }
+}
+
+impl TaskSettings {
+    pub fn validate(&self) -> Result<(), AccessError> {
+        if !(0.0..=1.0).contains(&self.threshold) {
+            return Err(AccessError::Settings {
+                reason: "a task's threshold must be between 0 and 1",
+            });
+        }
+        if self.model_allowance_bytes == 0 {
+            return Err(AccessError::Settings {
+                reason: "a task's model allowance must be at least one byte",
+            });
+        }
+        Ok(())
     }
 }
 
@@ -215,6 +348,18 @@ impl Default for ServeSettings {
             context_tokens: 4096,
             device: ServeDevice::Cpu,
             repack: true,
+            explanation_model: None,
+            explanation_language: explanation_language_default(),
+            explanation_context_tokens: explanation_context_tokens_default(),
+            max_explanation_tokens: max_explanation_tokens_default(),
+            max_retained_explanations: max_retained_explanations_default(),
+            explanation_retention_seconds: explanation_retention_seconds_default(),
+            max_records_per_read: max_records_per_read_default(),
+            max_comment_bytes: max_comment_bytes_default(),
+            records_retention_days: records_retention_days_default(),
+            max_tools: max_tools_default(),
+            max_tool_calls: max_tool_calls_default(),
+            max_embedding_inputs: max_embedding_inputs_default(),
         }
     }
 }
@@ -242,7 +387,11 @@ impl Settings {
         } else if self.max_person_sessions > Self::MAX_PERSON_SESSIONS {
             "a person may be allowed at most 10 sessions"
         } else {
-            return self.serve.validate();
+            self.serve.validate()?;
+            for task in self.tasks.values() {
+                task.validate()?;
+            }
+            return Ok(());
         };
         Err(AccessError::Settings { reason })
     }
@@ -273,6 +422,7 @@ impl Default for Settings {
             program_lifetime_hours: 24,
             max_person_sessions: 2,
             serve: ServeSettings::default(),
+            tasks: BTreeMap::new(),
         }
     }
 }

@@ -1,8 +1,10 @@
-//! The Anthropic Messages API (specs/0020): a request is translated into a
-//! chat-completions request and runs through the same path, and the answer,
-//! the stream and the errors take the Messages shape.
+//! The Anthropic Messages API (specs/0020; specs/0023 VEN-12, VEN-18): a
+//! request is translated into a chat-completions request and runs through
+//! the same path, and the answer, the stream and the errors take the
+//! Messages shape, with tools translated both ways.
 
-use super::stream::{Generation, random_id};
+use super::stream::{Generation, ToolOutcome, collect_tool_answer, random_id};
+use super::tools::ToolPlan;
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use super::{AppState, failed_status, parse_body, start_chat};
 use crate::errors::ServeError;
@@ -14,6 +16,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -23,29 +26,22 @@ pub struct MessagesRequest {
     pub model: Option<String>,
     pub max_tokens: Option<u32>,
     pub messages: Vec<MessagesMessage>,
-    pub system: Option<serde_json::Value>,
+    pub system: Option<Value>,
     pub stop_sequences: Option<Vec<String>>,
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub top_k: Option<u32>,
     pub stream: Option<bool>,
-    pub chat_template_kwargs: Option<HashMap<String, serde_json::Value>>,
+    pub chat_template_kwargs: Option<HashMap<String, Value>>,
     pub keep_alive: Option<i64>,
-    pub tools: Option<serde_json::Value>,
-    pub tool_choice: Option<serde_json::Value>,
+    pub tools: Option<Value>,
+    pub tool_choice: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct MessagesMessage {
     pub role: String,
-    pub content: serde_json::Value,
-}
-
-#[derive(Debug, Serialize)]
-struct TextBlock {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    text: String,
+    pub content: Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -61,7 +57,7 @@ struct MessageObject {
     kind: &'static str,
     role: &'static str,
     model: String,
-    content: Vec<TextBlock>,
+    content: Vec<Value>,
     stop_reason: Option<&'static str>,
     stop_sequence: Option<String>,
     usage: MessagesUsage,
@@ -76,10 +72,10 @@ fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
 
 /// The text of a content or system value: a string, or text blocks whose
 /// texts are joined in order with nothing between them (MSG-2).
-fn text_of(value: serde_json::Value, field: &'static str) -> Result<String, ServeError> {
+fn text_of(value: Value, field: &'static str) -> Result<String, ServeError> {
     match value {
-        serde_json::Value::String(text) => Ok(text),
-        serde_json::Value::Array(blocks) => {
+        Value::String(text) => Ok(text),
+        Value::Array(blocks) => {
             let mut text = String::new();
             for block in blocks {
                 if block["type"] != "text" {
@@ -99,42 +95,250 @@ fn text_of(value: serde_json::Value, field: &'static str) -> Result<String, Serv
     }
 }
 
+/// The Messages tools as chat-completions function tools (VEN-12).
+fn translate_tools(tools: Option<Value>) -> Result<Option<Value>, ServeError> {
+    let Some(tools) = tools else {
+        return Ok(None);
+    };
+    let definitions = tools
+        .as_array()
+        .ok_or_else(|| bound("tools", "tools is an array"))?;
+    let mut functions = Vec::with_capacity(definitions.len());
+    for (index, tool) in definitions.iter().enumerate() {
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bound("tools", format!("tool {index} has no name")))?;
+        let mut function = json!({ "name": name });
+        if let Some(description) = tool.get("description") {
+            function["description"] = description.clone();
+        }
+        if let Some(schema) = tool.get("input_schema") {
+            function["parameters"] = schema.clone();
+        }
+        functions.push(json!({ "type": "function", "function": function }));
+    }
+    Ok(Some(Value::Array(functions)))
+}
+
+/// The Messages `tool_choice` as the chat-completions one, with the
+/// parallel flag it carries.
+fn translate_tool_choice(
+    choice: Option<Value>,
+) -> Result<(Option<Value>, Option<bool>), ServeError> {
+    let Some(choice) = choice else {
+        return Ok((None, None));
+    };
+    let object = choice
+        .as_object()
+        .ok_or_else(|| bound("tool_choice", "is an object with a type"))?;
+    let parallel = match object.get("disable_parallel_tool_use") {
+        None => None,
+        Some(Value::Bool(disabled)) => Some(!disabled),
+        Some(_) => {
+            return Err(bound(
+                "tool_choice",
+                "disable_parallel_tool_use is a boolean",
+            ));
+        }
+    };
+    let translated = match object.get("type").and_then(Value::as_str) {
+        Some("auto") => json!("auto"),
+        Some("any") => json!("required"),
+        Some("none") => json!("none"),
+        Some("tool") => {
+            let name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bound("tool_choice", "a tool choice of type tool needs a name"))?;
+            json!({ "type": "function", "function": { "name": name } })
+        }
+        other => {
+            return Err(bound(
+                "tool_choice",
+                format!("unknown type {other:?}; auto, any, tool and none are allowed"),
+            ));
+        }
+    };
+    Ok((Some(translated), parallel))
+}
+
+/// A user turn's blocks: tool results become tool messages and the text
+/// one user message after them.
+fn translate_user(
+    index: usize,
+    content: Value,
+    out: &mut Vec<ApiMessage>,
+) -> Result<(), ServeError> {
+    let blocks = match content {
+        Value::String(text) => {
+            out.push(ApiMessage::text("user", text));
+            return Ok(());
+        }
+        Value::Array(blocks) => blocks,
+        _ => {
+            return Err(bound(
+                "messages",
+                format!("message {index}: content is a string or an array of blocks"),
+            ));
+        }
+    };
+    let mut text = String::new();
+    let mut saw_text = false;
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let piece = block.get("text").and_then(Value::as_str).ok_or_else(|| {
+                    bound(
+                        "messages",
+                        format!("message {index}: a text block needs a text string"),
+                    )
+                })?;
+                text.push_str(piece);
+                saw_text = true;
+            }
+            Some("tool_result") => {
+                let tool_use_id = block
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        bound(
+                            "messages",
+                            format!("message {index}: a tool_result block needs tool_use_id"),
+                        )
+                    })?;
+                let result_text = match block.get("content") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(content) => text_of(content.clone(), "messages")?,
+                };
+                let is_error = match block.get("is_error") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(flag)) => *flag,
+                    Some(_) => {
+                        return Err(bound(
+                            "messages",
+                            format!("message {index}: is_error is a boolean"),
+                        ));
+                    }
+                };
+                out.push(ApiMessage {
+                    role: "tool".to_string(),
+                    content: Value::String(result_text),
+                    tool_calls: None,
+                    tool_call_id: Some(tool_use_id.to_string()),
+                    is_error,
+                });
+            }
+            _ => {
+                return Err(bound(
+                    "messages",
+                    format!("message {index}: only text and tool_result blocks are supported"),
+                ));
+            }
+        }
+    }
+    if saw_text {
+        out.push(ApiMessage::text("user", text));
+    }
+    Ok(())
+}
+
+/// An assistant turn's blocks: text and tool_use blocks become one
+/// message with `tool_calls`.
+fn translate_assistant(index: usize, content: Value) -> Result<ApiMessage, ServeError> {
+    let blocks = match content {
+        Value::String(text) => return Ok(ApiMessage::text("assistant", text)),
+        Value::Array(blocks) => blocks,
+        _ => {
+            return Err(bound(
+                "messages",
+                format!("message {index}: content is a string or an array of blocks"),
+            ));
+        }
+    };
+    let mut text = String::new();
+    let mut saw_text = false;
+    let mut calls = Vec::new();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let piece = block.get("text").and_then(Value::as_str).ok_or_else(|| {
+                    bound(
+                        "messages",
+                        format!("message {index}: a text block needs a text string"),
+                    )
+                })?;
+                text.push_str(piece);
+                saw_text = true;
+            }
+            Some("tool_use") => {
+                let id = block.get("id").and_then(Value::as_str).ok_or_else(|| {
+                    bound(
+                        "messages",
+                        format!("message {index}: a tool_use block needs an id"),
+                    )
+                })?;
+                let name = block.get("name").and_then(Value::as_str).ok_or_else(|| {
+                    bound(
+                        "messages",
+                        format!("message {index}: a tool_use block needs a name"),
+                    )
+                })?;
+                let input = block.get("input").cloned().unwrap_or(json!({}));
+                let arguments = serde_json::to_string(&input)
+                    .map_err(|error| bound("messages", error.to_string()))?;
+                calls.push(json!({
+                    "id": id,
+                    "type": "function",
+                    "function": { "name": name, "arguments": arguments }
+                }));
+            }
+            _ => {
+                return Err(bound(
+                    "messages",
+                    format!("message {index}: only text and tool_use blocks are supported"),
+                ));
+            }
+        }
+    }
+    Ok(ApiMessage {
+        role: "assistant".to_string(),
+        content: if saw_text {
+            Value::String(text)
+        } else {
+            Value::Null
+        },
+        tool_calls: (!calls.is_empty()).then_some(Value::Array(calls)),
+        tool_call_id: None,
+        is_error: false,
+    })
+}
+
 /// The chat-completions request a Messages request stands for (MSG-1,
-/// MSG-2); the chat path's bounds then apply to it unchanged.
+/// MSG-2, VEN-12); the chat path's bounds then apply to it unchanged.
 pub fn translate(request: MessagesRequest) -> Result<ChatCompletionRequest, ServeError> {
-    if request.tools.is_some() {
-        return Err(bound("tools", "tools are not supported by this service"));
-    }
-    if request.tool_choice.is_some() {
-        return Err(bound(
-            "tool_choice",
-            "tools are not supported by this service",
-        ));
-    }
     let max_tokens = request
         .max_tokens
         .ok_or_else(|| bound("max_tokens", "max_tokens is required"))?;
+    let tools = translate_tools(request.tools)?;
+    let (tool_choice, parallel_tool_calls) = translate_tool_choice(request.tool_choice)?;
     let mut messages = Vec::with_capacity(request.messages.len() + 1);
     if let Some(system) = request.system {
-        messages.push(ApiMessage {
-            role: "system".to_string(),
-            content: serde_json::Value::String(text_of(system, "system")?),
-        });
+        messages.push(ApiMessage::text("system", text_of(system, "system")?));
     }
     for (index, message) in request.messages.into_iter().enumerate() {
-        if message.role != "user" && message.role != "assistant" {
-            return Err(bound(
-                "messages",
-                format!(
-                    "message {index} has role {:?}; only user and assistant are allowed",
-                    message.role
-                ),
-            ));
+        match message.role.as_str() {
+            "user" => translate_user(index, message.content, &mut messages)?,
+            "assistant" => messages.push(translate_assistant(index, message.content)?),
+            other => {
+                return Err(bound(
+                    "messages",
+                    format!(
+                        "message {index} has role {other:?}; only user and assistant are allowed"
+                    ),
+                ));
+            }
         }
-        messages.push(ApiMessage {
-            role: message.role,
-            content: serde_json::Value::String(text_of(message.content, "messages")?),
-        });
     }
     Ok(ChatCompletionRequest {
         model: request.model,
@@ -149,6 +353,9 @@ pub fn translate(request: MessagesRequest) -> Result<ChatCompletionRequest, Serv
         response_format: None,
         chat_template_kwargs: request.chat_template_kwargs,
         keep_alive: request.keep_alive,
+        tools,
+        tool_choice,
+        parallel_tool_calls,
     })
 }
 
@@ -186,7 +393,7 @@ fn error_type(status: StatusCode) -> &'static str {
 impl IntoResponse for MessagesError {
     fn into_response(self) -> Response {
         let status = failed_status(&self.0);
-        let body = serde_json::json!({
+        let body = json!({
             "type": "error",
             "error": {
                 "type": error_type(status),
@@ -210,10 +417,13 @@ pub async fn messages(
     let request = state.refuse_recorded(&session, translate(request))?;
     let started = start_chat(&state, &connection, &session, request).await?;
     let id = random_id("msg_")?;
-    if started.stream {
-        Ok(streamed(started.generation, started.model, id))
-    } else {
-        Ok(collected(started.generation, started.model, id).await)
+    match (started.tool_plan, started.stream) {
+        (Some(plan), true) => Ok(tool_streamed(started.generation, started.model, id, plan)),
+        (Some(plan), false) => {
+            Ok(tool_collected(started.generation, started.model, id, plan).await?)
+        }
+        (None, true) => Ok(streamed(started.generation, started.model, id)),
+        (None, false) => Ok(collected(started.generation, started.model, id).await),
     }
 }
 
@@ -229,7 +439,7 @@ async fn collected(mut generation: Generation, model: String, id: String) -> Res
         kind: "message",
         role: "assistant",
         model,
-        content: vec![TextBlock { kind: "text", text }],
+        content: vec![json!({ "type": "text", "text": text })],
         stop_reason: Some(reason),
         stop_sequence,
         usage: MessagesUsage {
@@ -240,39 +450,114 @@ async fn collected(mut generation: Generation, model: String, id: String) -> Res
     .into_response()
 }
 
+/// A tool answer's blocks (VEN-18): a text block for the reply, a
+/// `tool_use` block per call with its input as an object.
+fn tool_blocks(outcome: &ToolOutcome) -> Result<(Vec<Value>, &'static str), ServeError> {
+    let mut blocks = Vec::new();
+    if let Some(content) = &outcome.content {
+        blocks.push(json!({ "type": "text", "text": content }));
+    }
+    for call in &outcome.tool_calls {
+        let input: Value = serde_json::from_str(&call.function.arguments).map_err(|error| {
+            ServeError::Engine(format!("a call's arguments are not JSON: {error}"))
+        })?;
+        blocks.push(json!({
+            "type": "tool_use",
+            "id": call.id,
+            "name": call.function.name,
+            "input": input
+        }));
+    }
+    let reason = match outcome.finish_reason {
+        "tool_calls" => "tool_use",
+        "length" => "max_tokens",
+        _ => "end_turn",
+    };
+    Ok((blocks, reason))
+}
+
+async fn tool_collected(
+    mut generation: Generation,
+    model: String,
+    id: String,
+    plan: ToolPlan,
+) -> Result<Response, ServeError> {
+    let outcome = collect_tool_answer(&mut generation, &plan, "toolu_").await?;
+    let (content, reason) = tool_blocks(&outcome)?;
+    let usage = generation.usage();
+    Ok(Json(MessageObject {
+        id,
+        kind: "message",
+        role: "assistant",
+        model,
+        content,
+        stop_reason: Some(reason),
+        stop_sequence: None,
+        usage: MessagesUsage {
+            input_tokens: usage.prompt_tokens,
+            output_tokens: usage.completion_tokens,
+        },
+    })
+    .into_response())
+}
+
+type EventSender = tokio::sync::mpsc::UnboundedSender<Result<Event, Infallible>>;
+
+fn send_event(tx: &EventSender, name: &'static str, data: Value) -> bool {
+    match Event::default().event(name).json_data(data) {
+        Ok(event) => tx.send(Ok(event)).is_ok(),
+        Err(error) => {
+            tracing::error!(%error, "could not serialise an event");
+            false
+        }
+    }
+}
+
+fn message_start(id: &str, model: &str, input_tokens: u32) -> Value {
+    json!({
+        "type": "message_start",
+        "message": {
+            "id": id,
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": [],
+            "stop_reason": null,
+            "stop_sequence": null,
+            "usage": { "input_tokens": input_tokens, "output_tokens": 0 },
+        },
+    })
+}
+
+fn message_end(tx: &EventSender, reason: &str, stop_sequence: Option<String>, output_tokens: u32) {
+    let ended = send_event(
+        tx,
+        "message_delta",
+        json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": reason, "stop_sequence": stop_sequence },
+            "usage": { "output_tokens": output_tokens },
+        }),
+    );
+    if ended {
+        send_event(tx, "message_stop", json!({ "type": "message_stop" }));
+    }
+}
+
 /// The generation runs on its own task, so a client that stops reading
 /// stops it, as on the chat-completions route (MSG-4, SRV-12).
 fn streamed(mut generation: Generation, model: String, id: String) -> Response {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
     tokio::spawn(async move {
-        let send = |name: &'static str, data: serde_json::Value| -> bool {
-            match Event::default().event(name).json_data(data) {
-                Ok(event) => tx.send(Ok(event)).is_ok(),
-                Err(error) => {
-                    tracing::error!(%error, "could not serialise an event");
-                    false
-                }
-            }
-        };
         let input_tokens = generation.usage().prompt_tokens;
-        let opened = send(
+        let opened = send_event(
+            &tx,
             "message_start",
-            serde_json::json!({
-                "type": "message_start",
-                "message": {
-                    "id": id,
-                    "type": "message",
-                    "role": "assistant",
-                    "model": model,
-                    "content": [],
-                    "stop_reason": null,
-                    "stop_sequence": null,
-                    "usage": { "input_tokens": input_tokens, "output_tokens": 0 },
-                },
-            }),
-        ) && send(
+            message_start(&id, &model, input_tokens),
+        ) && send_event(
+            &tx,
             "content_block_start",
-            serde_json::json!({
+            json!({
                 "type": "content_block_start",
                 "index": 0,
                 "content_block": { "type": "text", "text": "" },
@@ -282,9 +567,10 @@ fn streamed(mut generation: Generation, model: String, id: String) -> Response {
             return;
         }
         while let Some(piece) = generation.next_text().await {
-            if !send(
+            if !send_event(
+                &tx,
                 "content_block_delta",
-                serde_json::json!({
+                json!({
                     "type": "content_block_delta",
                     "index": 0,
                     "delta": { "type": "text_delta", "text": piece },
@@ -295,23 +581,82 @@ fn streamed(mut generation: Generation, model: String, id: String) -> Response {
         }
         let (reason, stop_sequence) = stop_reason(&generation);
         let output_tokens = generation.usage().completion_tokens;
-        let ended = send(
+        if send_event(
+            &tx,
             "content_block_stop",
-            serde_json::json!({ "type": "content_block_stop", "index": 0 }),
-        ) && send(
-            "message_delta",
-            serde_json::json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": reason, "stop_sequence": stop_sequence },
-                "usage": { "output_tokens": output_tokens },
-            }),
-        );
-        if ended {
-            send(
-                "message_stop",
-                serde_json::json!({ "type": "message_stop" }),
-            );
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ) {
+            message_end(&tx, reason, stop_sequence, output_tokens);
         }
+    });
+    Sse::new(UnboundedReceiverStream::new(rx))
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// The streamed form of a tool answer (VEN-18): one block per text or
+/// call, each opened, delivered whole and closed, once the answer is
+/// parsed.
+fn tool_streamed(
+    mut generation: Generation,
+    model: String,
+    id: String,
+    plan: ToolPlan,
+) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
+    tokio::spawn(async move {
+        let input_tokens = generation.usage().prompt_tokens;
+        if !send_event(
+            &tx,
+            "message_start",
+            message_start(&id, &model, input_tokens),
+        ) {
+            return;
+        }
+        let outcome = match collect_tool_answer(&mut generation, &plan, "toolu_").await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tracing::error!(%error, "a tool answer could not be parsed");
+                return;
+            }
+        };
+        let (blocks, reason) = match tool_blocks(&outcome) {
+            Ok(blocks) => blocks,
+            Err(error) => {
+                tracing::error!(%error, "a tool answer could not be shaped");
+                return;
+            }
+        };
+        for (index, block) in blocks.into_iter().enumerate() {
+            let (start, delta) = if block["type"] == "text" {
+                (
+                    json!({ "type": "text", "text": "" }),
+                    json!({ "type": "text_delta", "text": block["text"] }),
+                )
+            } else {
+                (
+                    json!({ "type": "tool_use", "id": block["id"], "name": block["name"], "input": {} }),
+                    json!({ "type": "input_json_delta", "partial_json": block["input"].to_string() }),
+                )
+            };
+            let delivered = send_event(
+                &tx,
+                "content_block_start",
+                json!({ "type": "content_block_start", "index": index, "content_block": start }),
+            ) && send_event(
+                &tx,
+                "content_block_delta",
+                json!({ "type": "content_block_delta", "index": index, "delta": delta }),
+            ) && send_event(
+                &tx,
+                "content_block_stop",
+                json!({ "type": "content_block_stop", "index": index }),
+            );
+            if !delivered {
+                return;
+            }
+        }
+        message_end(&tx, reason, None, generation.usage().completion_tokens);
     });
     Sse::new(UnboundedReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
@@ -324,11 +669,11 @@ mod tests {
     use crate::api::bounds::bound_request;
     use anet_trust::ServeSettings;
 
-    fn request(body: serde_json::Value) -> MessagesRequest {
+    fn request(body: Value) -> MessagesRequest {
         serde_json::from_value(body).unwrap()
     }
 
-    fn refused_field(body: serde_json::Value) -> &'static str {
+    fn refused_field(body: Value) -> &'static str {
         let translated = translate(request(body))
             .and_then(|chat| bound_request(chat, &ServeSettings::default()).map(|_| ()));
         match translated {
@@ -339,7 +684,7 @@ mod tests {
 
     #[test]
     fn a_messages_request_becomes_the_same_chat_request() {
-        let chat = translate(request(serde_json::json!({
+        let chat = translate(request(json!({
             "model": "assistant",
             "max_tokens": 64,
             "system": [{ "type": "text", "text": "Be " }, { "type": "text", "text": "brief.", "cache_control": { "type": "ephemeral" } }],
@@ -382,53 +727,110 @@ mod tests {
         assert_eq!(bounded.stop, ["END"]);
         assert_eq!(bounded.options.max_tokens.get(), 64);
         assert!(!bounded.stream);
+        assert!(bounded.tool_plan.is_none());
     }
 
     #[test]
     fn unsupported_requests_are_refused_naming_the_field() {
-        let user = serde_json::json!([{ "role": "user", "content": "hi" }]);
+        let user = json!([{ "role": "user", "content": "hi" }]);
         assert_eq!(
-            refused_field(serde_json::json!({ "model": "a", "messages": user })),
+            refused_field(json!({ "model": "a", "messages": user })),
             "max_tokens"
         );
         assert_eq!(
-            refused_field(serde_json::json!({
+            refused_field(json!({
                 "model": "a", "max_tokens": 8,
                 "messages": [{ "role": "system", "content": "x" }, { "role": "user", "content": "hi" }]
             })),
             "messages"
         );
         assert_eq!(
-            refused_field(serde_json::json!({
+            refused_field(json!({
                 "model": "a", "max_tokens": 8,
                 "messages": [{ "role": "user", "content": [{ "type": "image", "source": {} }] }]
             })),
             "messages"
         );
         assert_eq!(
-            refused_field(serde_json::json!({
+            refused_field(json!({
                 "model": "a", "max_tokens": 8, "messages": user, "system": [{ "type": "document" }]
             })),
             "system"
         );
         assert_eq!(
-            refused_field(serde_json::json!({
-                "model": "a", "max_tokens": 8, "messages": user, "tools": []
+            refused_field(json!({
+                "model": "a", "max_tokens": 8, "messages": user, "tools": [{ "description": "no name" }]
             })),
             "tools"
         );
         assert_eq!(
-            refused_field(serde_json::json!({
-                "model": "a", "max_tokens": 8, "messages": user, "tool_choice": { "type": "auto" }
+            refused_field(json!({
+                "model": "a", "max_tokens": 8, "messages": user, "tool_choice": { "type": "any" }
             })),
             "tool_choice"
         );
         assert_eq!(
-            refused_field(serde_json::json!({
+            refused_field(json!({
                 "model": "a", "max_tokens": 8,
                 "messages": [{ "role": "user", "content": "pump\u{0}P-3" }]
             })),
             "messages"
+        );
+    }
+
+    /// VEN-12: tools, tool choices, tool_use and tool_result blocks become
+    /// the chat request's shapes.
+    #[test]
+    fn messages_tools_translate_to_the_chat_request() {
+        let chat = translate(request(json!({
+            "model": "assistant",
+            "max_tokens": 64,
+            "tools": [{ "name": "get_weather", "description": "Weather", "input_schema": { "type": "object", "properties": { "city": { "type": "string" } }, "required": ["city"] } }],
+            "tool_choice": { "type": "any", "disable_parallel_tool_use": false },
+            "messages": [
+                { "role": "user", "content": "Weather in Paris?" },
+                { "role": "assistant", "content": [
+                    { "type": "text", "text": "Checking." },
+                    { "type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": { "city": "Paris" } }
+                ] },
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "toolu_1", "content": [{ "type": "text", "text": "21 C" }], "is_error": true },
+                    { "type": "text", "text": "And now?" }
+                ] }
+            ]
+        })))
+        .unwrap();
+        assert_eq!(chat.tool_choice, Some(json!("required")));
+        assert_eq!(chat.parallel_tool_calls, Some(true));
+        assert_eq!(
+            chat.tools.as_ref().unwrap()[0]["function"]["name"],
+            "get_weather"
+        );
+        assert_eq!(chat.messages.len(), 4);
+        assert_eq!(chat.messages[1].role, "assistant");
+        assert_eq!(chat.messages[1].content, json!("Checking."));
+        assert_eq!(
+            chat.messages[1].tool_calls.as_ref().unwrap()[0]["function"]["arguments"],
+            json!("{\"city\":\"Paris\"}")
+        );
+        assert_eq!(chat.messages[2].role, "tool");
+        assert_eq!(chat.messages[2].tool_call_id.as_deref(), Some("toolu_1"));
+        assert!(chat.messages[2].is_error);
+        assert_eq!(chat.messages[3].content, json!("And now?"));
+        let bounded = bound_request(chat, &ServeSettings::default()).unwrap();
+        assert!(bounded.tool_plan.is_some());
+        assert_eq!(bounded.tool_plan.unwrap().max_calls, 4);
+
+        let named = translate(request(json!({
+            "model": "a", "max_tokens": 8,
+            "tools": [{ "name": "t" }],
+            "tool_choice": { "type": "tool", "name": "t" },
+            "messages": [{ "role": "user", "content": "x" }]
+        })))
+        .unwrap();
+        assert_eq!(
+            named.tool_choice,
+            Some(json!({ "type": "function", "function": { "name": "t" } }))
         );
     }
 

@@ -6,7 +6,7 @@
 mod client;
 
 use anet_access::terminal;
-use anet_serve::{ServeConfig, Service};
+use anet_serve::{ServeConfig, Service, TaskRegistration};
 use anet_trust::{BundleKind, SignerPublicKeys, TrustAnchor};
 use client::{Client, ClientError};
 use std::io::{BufRead, Write};
@@ -16,14 +16,18 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage:
   anet serve --store <dir> --access <dir> --log-dir <dir> --site-key-file <file>
-             [--vendor-keys <public key file>]... [--socket <path>] [--memory-mib <n>] [--threads <n>]
+             [--records <dir>] [--vendor-keys <public key file>]... [--socket <path>]
+             [--memory-mib <n>] [--threads <n>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
-  anet import <gguf file> --name <name> --version <n> [--as <person>] [--socket <path>]
+  anet import <gguf file> --name <name> --version <n> [--role explanation|embedding]
+             [--as <person>] [--socket <path>]
 
-`--think` lets a model that supports it think before answering; by default the
-chat template is asked not to. The socket defaults to $ANET_SOCKET, then /var/run/anet/anet.sock (Unix) or
+`--records` names the decision records stream the product created; without it
+the service serves chat, tools and embeddings but no decision loop. `--think`
+lets a model that supports it think before answering; by default the chat
+template is asked not to. The socket defaults to $ANET_SOCKET, then /var/run/anet/anet.sock (Unix) or
 \\\\.\\pipe\\anet (Windows). Without --as, a command runs as the program the
 service has bound this account to; with --as, the person's password is read
 from the terminal and the session lasts for the command.";
@@ -98,7 +102,9 @@ struct Options {
     think: bool,
     name: Option<String>,
     version: Option<u64>,
+    role: Option<String>,
     store: Option<PathBuf>,
+    records: Option<PathBuf>,
     access: Option<PathBuf>,
     log_dir: Option<PathBuf>,
     site_key_file: Option<PathBuf>,
@@ -130,7 +136,9 @@ impl Options {
                 "--version" => {
                     options.version = Some(parse_number("--version", &value("--version")?)?)
                 }
+                "--role" => options.role = Some(value("--role")?),
                 "--store" => options.store = Some(PathBuf::from(value("--store")?)),
+                "--records" => options.records = Some(PathBuf::from(value("--records")?)),
                 "--access" => options.access = Some(PathBuf::from(value("--access")?)),
                 "--log-dir" => options.log_dir = Some(PathBuf::from(value("--log-dir")?)),
                 "--site-key-file" => {
@@ -239,10 +247,14 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         store_root: options.required(&options.store, "--store")?.clone(),
         access_directory: options.required(&options.access, "--access")?.clone(),
         security_log_directory: options.required(&options.log_dir, "--log-dir")?.clone(),
+        records_directory: options.records.clone(),
         site_key,
         vendor_anchors,
         memory_bytes: options.memory_mib.unwrap_or(2048) << 20,
         threads,
+        // The product's assembly names the application tasks it serves
+        // (specs/0023, VEN-1, VEN-10).
+        tasks: vec![TaskRegistration::of::<anet_sensors::PatternTask>()],
     };
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has
@@ -338,9 +350,13 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
     let path = std::fs::canonicalize(file).map_err(io_error("resolve", Path::new(file)))?;
     let name = options.required(&options.name, "--name")?;
     let version = *options.required(&options.version, "--version")?;
+    let role = options
+        .role
+        .clone()
+        .unwrap_or_else(|| "explanation".to_string());
     let mut client = connect(&options).await?;
     eprintln!(
-        "anet: signing and importing {} as {name} v{version}",
+        "anet: signing and importing {} as {name} v{version} ({role})",
         path.display()
     );
     let (status, body) = client
@@ -351,6 +367,7 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
                 "path": path.to_string_lossy(),
                 "name": name,
                 "version": version,
+                "role": role,
             })),
         )
         .await?;

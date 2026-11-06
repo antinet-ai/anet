@@ -11,6 +11,8 @@ anet-decide = { path = "../anet-decide" }
 anet-pipeline = { path = "../anet-pipeline" }
 anet-records = { path = "../anet-records" }
 chrono = { version = "0.4.39", default-features = false }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = "1.0.140"
 thiserror = "2.0.3"
 
 [dev-dependencies]

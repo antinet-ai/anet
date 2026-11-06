@@ -20,8 +20,8 @@ use anet_sensors::{
 use anet_test_support::{AccessFixture, delete_at_exit, private_directory};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
-    BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Sha256Digest, SignerKeyPair,
-    TrustAnchor, TrustAnchors,
+    BundleKind, ModelRole, ModelStore, SecurityLog, SecurityLogConfig, Session, Sha256Digest,
+    SignerKeyPair, TrustAnchor, TrustAnchors,
 };
 use chrono::{DateTime, TimeZone, Utc};
 use std::num::NonZeroU32;
@@ -297,7 +297,11 @@ impl Explainer for Stand {
         }
     }
 
-    fn explain(&self, request: &ExplanationRequest) -> Result<String, ExplainError> {
+    fn explain(
+        &self,
+        _session: &Session,
+        request: &ExplanationRequest,
+    ) -> Result<String, ExplainError> {
         Ok(format!(
             "{} ({:.2})",
             request.summary, request.verdict.confidence

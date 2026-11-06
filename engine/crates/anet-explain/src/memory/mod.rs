@@ -95,10 +95,10 @@ pub struct ContextPlan {
 /// model's device.
 pub(crate) fn plan_context(
     n_ctx: u32,
+    n_ubatch: u32,
     placement: Placement,
     shape: &ModelShape,
 ) -> Result<(ContextPlan, ContextMemory), MemoryError> {
-    let n_ubatch = runtime_ubatch(n_ctx);
     let memory = context_memory(shape, n_ctx, n_ubatch, 1, RUNTIME_SWA_FULL)?;
 
     let available = match placement {

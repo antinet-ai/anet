@@ -2,6 +2,7 @@
 //! is in the access store's settings, which a ConfigureAdmin changes while
 //! the engine runs.
 
+use crate::decisions::TaskRegistry;
 use anet_trust::{SiteKey, TrustAnchor};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -13,6 +14,10 @@ pub struct ServeConfig {
     pub store_root: PathBuf,
     pub access_directory: PathBuf,
     pub security_log_directory: PathBuf,
+    /// The decision records stream (specs/0009), already created by the
+    /// product with the site key; without one the service serves no
+    /// decision loop and the task and records routes answer 503 (VEN-9).
+    pub records_directory: Option<PathBuf>,
     pub site_key: SiteKey,
     /// The vendor's anchors; the site anchor is added from the access store
     /// when a site signing key exists (SRV-23).
@@ -20,4 +25,7 @@ pub struct ServeConfig {
     /// The whole engine budget of specs/0004 for this process.
     pub memory_bytes: u64,
     pub threads: NonZeroU32,
+    /// The tasks the product registers (VEN-1), which the service never
+    /// names itself (VEN-10).
+    pub tasks: TaskRegistry,
 }

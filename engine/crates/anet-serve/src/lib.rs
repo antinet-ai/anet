@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod config;
+pub mod decisions;
 pub mod engine;
 pub mod errors;
 pub mod listener;
@@ -13,6 +14,7 @@ pub mod service;
 pub mod sessions;
 
 pub use config::ServeConfig;
-pub use engine::{Engine, InProcessEngine, ModelInfo, UnloadReason};
+pub use decisions::{TaskRegistration, TaskRegistry};
+pub use engine::{EmbeddingBatch, Engine, InProcessEngine, ModelInfo, UnloadReason};
 pub use errors::ServeError;
 pub use service::{EngineParts, Service};

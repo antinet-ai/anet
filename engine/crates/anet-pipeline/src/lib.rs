@@ -8,7 +8,10 @@
 
 pub mod explainer;
 
-pub use explainer::{EXPLANATION_GRAMMAR, ExplainerConfig, ExplainerSetupError, ModelExplainer};
+pub use explainer::{
+    EXPLANATION_GRAMMAR, ExplainerConfig, ExplainerSetupError, ModelExplainer,
+    explanation_system_prompt, explanation_user_message,
+};
 
 use anet_decide::{DecisionModel, ElementKind, NamedTensor, TensorValue};
 use anet_records::{
@@ -44,6 +47,10 @@ pub enum TaskError {
     Input(String),
     #[error("The task could not read the model's outputs: {0}")]
     Outputs(String),
+    #[error("The task's configuration is not valid: {0}")]
+    Config(String),
+    #[error("The case is not valid: {0}")]
+    Case(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -60,6 +67,18 @@ pub trait Task: Send + Sync {
     fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError>;
     /// What the explainer is told about the case.
     fn summarise(&self, case: &Self::Case) -> String;
+}
+
+/// A task a product configures and drives over the local service
+/// (specs/0023, VEN-1): built from the site's settings for it, with cases
+/// that arrive as JSON. Each task documents the shape of both.
+pub trait JsonTask: Task + Sized {
+    /// The task's name, without an instance: the role of the model it
+    /// needs and the key of its settings.
+    const NAME: &'static str;
+
+    fn from_config(config: &serde_json::Value) -> Result<Self, TaskError>;
+    fn parse_case(&self, case: &serde_json::Value) -> Result<Self::Case, TaskError>;
 }
 
 /// What the explainer is given for one unsure case: the task's summary of
@@ -80,10 +99,18 @@ pub struct ExplainerIdentity {
 }
 
 /// Writes the explanation a person sees for an unsure case. The model
-/// explainer runs it on the explanation runtime; tests use a stand-in.
+/// explainer runs it on the explanation runtime; the service runs it
+/// through its engine; tests use a stand-in. `session` is the session
+/// that decided the case (specs/0023, VEN-8), for an explainer that
+/// reaches the model through a guarded path; it may have ended by the time
+/// the explanation runs, since the decision was already authorised.
 pub trait Explainer: Send + Sync {
     fn identity(&self) -> ExplainerIdentity;
-    fn explain(&self, request: &ExplanationRequest) -> Result<String, ExplainError>;
+    fn explain(
+        &self,
+        session: &Session,
+        request: &ExplanationRequest,
+    ) -> Result<String, ExplainError>;
 }
 
 /// The explanation of a decision sent to a person, written after `decide`
@@ -178,6 +205,7 @@ pub enum PipelineError {
 struct ExplanationJob {
     decision: DecisionId,
     time: DateTime<Utc>,
+    session: Session,
     request: ExplanationRequest,
     reply: mpsc::Sender<Result<String, PipelineError>>,
 }
@@ -294,7 +322,7 @@ impl<T: Task> Pipeline<T> {
                 verdict: verdict.clone(),
                 threshold: self.threshold,
             };
-            Route::ToPerson(self.queue_explanation(id, now, request))
+            Route::ToPerson(self.queue_explanation(id, now, session.clone(), request))
         } else {
             Route::Advice
         };
@@ -308,12 +336,14 @@ impl<T: Task> Pipeline<T> {
         &self,
         decision: DecisionId,
         time: DateTime<Utc>,
+        session: Session,
         request: ExplanationRequest,
     ) -> PendingExplanation {
         let (reply, outcome) = mpsc::channel();
         let job = ExplanationJob {
             decision,
             time,
+            session,
             request,
             reply,
         };
@@ -381,7 +411,7 @@ fn write_explanations(
 ) {
     let identity = explainer.identity();
     for job in jobs {
-        let written = explainer.explain(&job.request);
+        let written = explainer.explain(&job.session, &job.request);
         let record = ExplanationRecord {
             decision: job.decision,
             time: job.time,

@@ -1,6 +1,7 @@
-//! The wire types of the API (specs/0015, SRV-9, SRV-10, SRV-12): the
-//! OpenAI chat-completions subset the service reads and the objects it
-//! answers with. Unknown request fields are ignored, never passed on.
+//! The wire types of the API (specs/0015, SRV-9, SRV-10, SRV-12; specs/0023,
+//! VEN-12, VEN-16, VEN-22): the OpenAI chat-completions subset the service
+//! reads and the objects it answers with. Unknown request fields are
+//! ignored, never passed on.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,12 +20,37 @@ pub struct ChatCompletionRequest {
     pub response_format: Option<ResponseFormat>,
     pub chat_template_kwargs: Option<HashMap<String, serde_json::Value>>,
     pub keep_alive: Option<i64>,
+    /// Read as JSON and bounded in `tools.rs` (VEN-13), so a malformed tool
+    /// is refused naming it and not the whole request.
+    pub tools: Option<serde_json::Value>,
+    pub tool_choice: Option<serde_json::Value>,
+    pub parallel_tool_calls: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ApiMessage {
     pub role: String,
+    /// Null for an assistant message that only calls tools (VEN-12).
+    #[serde(default)]
     pub content: serde_json::Value,
+    pub tool_calls: Option<serde_json::Value>,
+    pub tool_call_id: Option<String>,
+    /// Set by the Messages translation for a `tool_result` block whose
+    /// tool failed (VEN-12); never read from a chat-completions request.
+    #[serde(skip)]
+    pub is_error: bool,
+}
+
+impl ApiMessage {
+    pub fn text(role: &str, content: String) -> Self {
+        Self {
+            role: role.to_string(),
+            content: serde_json::Value::String(content),
+            tool_calls: None,
+            tool_call_id: None,
+            is_error: false,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,10 +80,28 @@ pub struct Usage {
     pub total_tokens: u32,
 }
 
+/// One call the model made (VEN-16): `arguments` is the JSON text of the
+/// arguments object, as OpenAI's clients expect.
+#[derive(Clone, Debug, Serialize)]
+pub struct ToolCallObject {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub function: FunctionCallObject,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FunctionCallObject {
+    pub name: String,
+    pub arguments: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ResponseMessage {
     pub role: &'static str,
-    pub content: String,
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCallObject>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,12 +121,25 @@ pub struct ChatCompletion {
     pub usage: Usage,
 }
 
+/// One call's fragment in a stream (VEN-17); the service sends each call
+/// whole in one fragment.
+#[derive(Debug, Serialize)]
+pub struct ToolCallDelta {
+    pub index: u32,
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub function: FunctionCallObject,
+}
+
 #[derive(Debug, Serialize, Default)]
 pub struct Delta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCallDelta>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -109,6 +166,8 @@ pub struct ModelObject {
     pub object: &'static str,
     pub created: i64,
     pub owned_by: String,
+    /// `explanation` or `embedding` (VEN-20).
+    pub role: String,
     pub digest: String,
     pub version: u64,
     pub bytes: u64,
@@ -151,12 +210,15 @@ pub struct ImportRequest {
     pub path: String,
     pub name: String,
     pub version: u64,
+    /// `explanation` (the default) or `embedding` (VEN-20).
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ImportResponse {
     pub name: String,
     pub version: u64,
+    pub role: String,
     pub digest: String,
 }
 
@@ -165,6 +227,7 @@ pub struct LoadedModelStatus {
     pub name: String,
     pub in_flight: u32,
     pub idle_seconds: u64,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -175,6 +238,37 @@ pub struct StatusResponse {
     pub reserved_bytes: u64,
     pub threads: u32,
     pub waiting: u32,
+}
+
+/// `POST /v1/embeddings` (VEN-22): `input` is read as JSON so that a
+/// token-id input is refused naming the field.
+#[derive(Debug, Deserialize)]
+pub struct EmbeddingsRequest {
+    pub model: Option<String>,
+    pub input: Option<serde_json::Value>,
+    pub encoding_format: Option<String>,
+    pub dimensions: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EmbeddingObject {
+    pub object: &'static str,
+    pub index: u32,
+    pub embedding: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EmbeddingsUsage {
+    pub prompt_tokens: u32,
+    pub total_tokens: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EmbeddingsResponse {
+    pub object: &'static str,
+    pub data: Vec<EmbeddingObject>,
+    pub model: String,
+    pub usage: EmbeddingsUsage,
 }
 
 #[derive(Debug, Serialize)]

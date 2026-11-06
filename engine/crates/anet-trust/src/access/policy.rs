@@ -346,7 +346,7 @@ mod tests {
             ManageBindings,
         ];
         let task_actions = [Decide, ReadExplanation, ActOnDecision, ChangeThreshold];
-        let model_actions = [Chat];
+        let model_actions = [Chat, Embed];
         let table: Vec<(PrincipalRecord, Vec<Action>)> = vec![
             (
                 person("observer", &[Role::Observer]),
@@ -354,7 +354,7 @@ mod tests {
             ),
             (
                 person("operator", &[Role::Operator]),
-                vec![ReadExplanation, ActOnDecision, Chat, ReadModels],
+                vec![ReadExplanation, ActOnDecision, Chat, Embed, ReadModels],
             ),
             (
                 person("supervisor", &[Role::Supervisor]),
@@ -364,6 +364,7 @@ mod tests {
                     ReadDecisionRecords,
                     RollBackModel,
                     Chat,
+                    Embed,
                     ReadModels,
                 ],
             ),
@@ -380,6 +381,7 @@ mod tests {
                     RollBackModel,
                     StartTraining,
                     Chat,
+                    Embed,
                     ReadModels,
                     UnloadModel,
                 ],
@@ -396,6 +398,7 @@ mod tests {
                     ShredRecords,
                     ChangeSettings,
                     Chat,
+                    Embed,
                     ReadModels,
                     UnloadModel,
                 ],
@@ -419,6 +422,7 @@ mod tests {
                     Decide,
                     ReadExplanation,
                     Chat,
+                    Embed,
                     ReadModels,
                     UnloadModel,
                 ],

@@ -1,5 +1,6 @@
 pub mod budget;
 pub mod chat;
+pub mod embed;
 pub mod errors;
 pub mod llm;
 pub mod memory;

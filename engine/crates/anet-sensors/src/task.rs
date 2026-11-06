@@ -7,8 +7,10 @@ use crate::floor::NoiseFloor;
 use crate::urgency::UrgencyBands;
 use crate::window::{SensorWindow, WINDOW_LENGTH};
 use anet_decide::{ElementKind, NamedTensor, TensorValue};
-use anet_pipeline::{Task, TaskError, TaskInput, Verdict};
+use anet_pipeline::{JsonTask, Task, TaskError, TaskInput, Verdict};
 use anet_records::Answer;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
 
 /// The model role the task needs and the task's own name.
 pub const TASK_NAME: &str = "sensor-pattern";
@@ -221,10 +223,87 @@ impl Task for PatternTask {
     }
 }
 
+/// The task's site settings `config` over the service (specs/0023, VEN-1):
+/// the reference series and scale of the noise floor, the urgency bands and
+/// the scoring modes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigJson {
+    floor: FloorJson,
+    bands: BandsJson,
+    modes: ModesJson,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FloorJson {
+    reference: Vec<f32>,
+    scale: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BandsJson {
+    medium: f64,
+    high: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModesJson {
+    forecast: bool,
+    time: bool,
+    frequency: bool,
+}
+
+/// One case over the service: the sensor, the time of the newest sample
+/// (RFC 3339) and the 513 samples, oldest first.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseJson {
+    sensor: String,
+    next_sample_time: String,
+    samples: Vec<f32>,
+}
+
+impl JsonTask for PatternTask {
+    const NAME: &'static str = TASK_NAME;
+
+    fn from_config(config: &serde_json::Value) -> Result<Self, TaskError> {
+        let parsed: ConfigJson = serde_json::from_value(config.clone())
+            .map_err(|error| TaskError::Config(format!("config: {error}")))?;
+        let floor = NoiseFloor::from_reference(&parsed.floor.reference, parsed.floor.scale)
+            .map_err(|error| TaskError::Config(format!("floor: {error}")))?;
+        let bands = UrgencyBands::new(parsed.bands.medium, parsed.bands.high)
+            .map_err(|error| TaskError::Config(format!("bands: {error}")))?;
+        let modes = ScoringModes::new(
+            parsed.modes.forecast,
+            parsed.modes.time,
+            parsed.modes.frequency,
+        )
+        .map_err(|error| TaskError::Config(format!("modes: {error}")))?;
+        Ok(PatternTask::new(PatternTaskConfig {
+            floor,
+            bands,
+            modes,
+        }))
+    }
+
+    fn parse_case(&self, case: &serde_json::Value) -> Result<SensorWindow, TaskError> {
+        let parsed: CaseJson = serde_json::from_value(case.clone())
+            .map_err(|error| TaskError::Case(format!("case: {error}")))?;
+        let next_sample_time = DateTime::parse_from_rfc3339(&parsed.next_sample_time)
+            .map_err(|error| TaskError::Case(format!("next_sample_time: {error}")))?
+            .with_timezone(&Utc);
+        SensorWindow::new(parsed.sensor, next_sample_time, parsed.samples)
+            .map_err(|error| TaskError::Case(format!("samples: {error}")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Utc};
+    use chrono::TimeZone;
 
     fn task(modes: ScoringModes) -> PatternTask {
         // Differences 1, 2, 4, 1: population variance 1.5; scale 2 gives a

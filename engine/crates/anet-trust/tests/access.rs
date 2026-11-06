@@ -1348,6 +1348,7 @@ fn settings_are_bounded() {
         program_lifetime_hours: 1,
         max_person_sessions: 10,
         serve: anet_trust::ServeSettings::default(),
+        tasks: Default::default(),
     };
     assert!(matches!(
         control.set_settings(site.admin(), allowed.clone()),

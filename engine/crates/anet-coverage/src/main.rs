@@ -953,6 +953,7 @@ async fn check_control_tokens(
             sampler_config: greedy(None),
             max_response_tokens: Some(NonZeroU32::new(4).expect("non-zero")),
             template_variables: None,
+            fresh_context: false,
         });
         match (&mut completion.started).await {
             Ok(Err(RequestError::Refused(Refusal::ControlTokenInContent))) => refused += 1,
@@ -980,6 +981,7 @@ async fn check_answer(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
         sampler_config: greedy(None),
         max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
         template_variables: None,
+        fresh_context: false,
     });
     let started = match (&mut completion.started).await {
         Ok(Ok(started)) => started,
@@ -1063,6 +1065,7 @@ async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
         sampler_config: greedy(Some(grammar)),
         max_response_tokens: Some(NonZeroU32::new(SCHEMA_CAP).expect("non-zero")),
         template_variables: None,
+        fresh_context: false,
     });
     let outcome = match (&mut completion.started).await {
         Ok(Ok(_)) => completion

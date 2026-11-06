@@ -607,14 +607,19 @@ impl JsonSchemaConverter {
             (Some(prefix), Some(items)) => self.convert_tuple_array(prefix, Some(items)),
 
             // Only items or neither: homogeneous array
-            _ => self.convert_homogeneous_array(items_schema),
+            _ => {
+                let bounds = ArrayBounds::from_schema(schema)?;
+                self.convert_homogeneous_array(items_schema, bounds)
+            }
         }
     }
 
-    /// Convert a homogeneous array (all elements same type)
+    /// Convert a homogeneous array (all elements same type) whose length
+    /// stays within `bounds` (`minItems` and `maxItems`).
     fn convert_homogeneous_array(
         &mut self,
         items_schema: Option<&Value>,
+        bounds: ArrayBounds,
     ) -> Result<Expr, JsonSchemaError> {
         let items_expr = if let Some(items) = items_schema {
             self.convert_schema(items)?
@@ -626,31 +631,56 @@ impl JsonSchemaConverter {
         self.declarations
             .push(GbnfDeclaration::new(item_rule.clone(), items_expr));
 
-        let rule_name = self.next_rule_name("array");
-        let expr = Expr::Sequence(vec![
-            Expr::Characters("[".to_string()),
+        let more_items = Expr::Sequence(vec![
             Expr::NonTerminal("ws".to_string()),
-            Expr::Quantified {
+            Expr::Characters(",".to_string()),
+            Expr::NonTerminal("ws".to_string()),
+            Expr::NonTerminal(item_rule.clone()),
+        ]);
+        let rule_name = self.next_rule_name("array");
+        // The first item stands alone and every later one follows a comma,
+        // so a bound of n items is a bound of n − 1 repetitions.
+        let items = match bounds {
+            ArrayBounds {
+                min: 0,
+                max: Some(0),
+            } => None,
+            ArrayBounds { min: 0, max } => Some(Expr::Quantified {
                 expr: Box::new(Expr::Sequence(vec![
-                    Expr::NonTerminal(item_rule.clone()),
+                    Expr::NonTerminal(item_rule),
                     Expr::Quantified {
-                        expr: Box::new(Expr::Sequence(vec![
-                            Expr::NonTerminal("ws".to_string()),
-                            Expr::Characters(",".to_string()),
-                            Expr::NonTerminal("ws".to_string()),
-                            Expr::NonTerminal(item_rule),
-                        ])),
-                        quantifier: Quantifier::ZeroOrMore,
+                        expr: Box::new(more_items),
+                        quantifier: match max {
+                            None => Quantifier::ZeroOrMore,
+                            Some(max) => Quantifier::Range(0, max - 1),
+                        },
                     },
                 ])),
                 quantifier: Quantifier::Optional,
-            },
+            }),
+            ArrayBounds { min, max } => Some(Expr::Sequence(vec![
+                Expr::NonTerminal(item_rule),
+                Expr::Quantified {
+                    expr: Box::new(more_items),
+                    quantifier: match max {
+                        None => Quantifier::AtLeast(min - 1),
+                        Some(max) => Quantifier::Range(min - 1, max - 1),
+                    },
+                },
+            ])),
+        };
+        let mut parts = vec![
+            Expr::Characters("[".to_string()),
             Expr::NonTerminal("ws".to_string()),
-            Expr::Characters("]".to_string()),
-        ]);
+        ];
+        parts.extend(items);
+        parts.push(Expr::NonTerminal("ws".to_string()));
+        parts.push(Expr::Characters("]".to_string()));
 
-        self.declarations
-            .push(GbnfDeclaration::new(rule_name.clone(), expr));
+        self.declarations.push(GbnfDeclaration::new(
+            rule_name.clone(),
+            Expr::Sequence(parts),
+        ));
         Ok(Expr::NonTerminal(rule_name))
     }
 
@@ -662,7 +692,7 @@ impl JsonSchemaConverter {
     ) -> Result<Expr, JsonSchemaError> {
         if prefix_items.is_empty() {
             // No prefix items, fall back to homogeneous array
-            return self.convert_homogeneous_array(additional_items);
+            return self.convert_homogeneous_array(additional_items, ArrayBounds::default());
         }
 
         // Convert each prefix item schema to a rule
@@ -1072,9 +1102,73 @@ pub fn json_schema_to_grammar(
     converter.convert(&value, root)
 }
 
+/// `minItems` and `maxItems` of an array schema (specs/0023, VEN-15).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ArrayBounds {
+    min: usize,
+    max: Option<usize>,
+}
+
+impl ArrayBounds {
+    fn from_schema(schema: &serde_json::Map<String, Value>) -> Result<Self, JsonSchemaError> {
+        let read = |key: &str| -> Result<Option<usize>, JsonSchemaError> {
+            match schema.get(key) {
+                None => Ok(None),
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|count| usize::try_from(count).ok())
+                    .map(Some)
+                    .ok_or_else(|| {
+                        JsonSchemaError::InvalidSchema(format!(
+                            "{key} must be a non-negative integer, not {value}"
+                        ))
+                    }),
+            }
+        };
+        let min = read("minItems")?.unwrap_or(0);
+        let max = read("maxItems")?;
+        if max.is_some_and(|max| max < min) {
+            return Err(JsonSchemaError::InvalidSchema(format!(
+                "maxItems {} is below minItems {min}",
+                max.unwrap_or(0)
+            )));
+        }
+        Ok(Self { min, max })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_bounds_become_repetitions() {
+        let grammar =
+            |schema: serde_json::Value| json_schema_to_grammar(schema, "root").unwrap().gbnf_string;
+        let bounded = grammar(serde_json::json!({
+            "type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 4
+        }));
+        assert!(bounded.contains("{0,3}"), "{bounded}");
+        let exact = grammar(serde_json::json!({
+            "type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": 1
+        }));
+        assert!(exact.contains("{0,0}"), "{exact}");
+        let at_least = grammar(serde_json::json!({
+            "type": "array", "items": {"type": "integer"}, "minItems": 2
+        }));
+        assert!(at_least.contains("{1,}"), "{at_least}");
+        let empty = grammar(serde_json::json!({
+            "type": "array", "items": {"type": "integer"}, "maxItems": 0
+        }));
+        assert!(empty.contains("\"[\" ws ws \"]\""), "{empty}");
+        assert!(
+            json_schema_to_grammar(
+                serde_json::json!({"type": "array", "minItems": 3, "maxItems": 2}),
+                "root"
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn test_simple_string() {

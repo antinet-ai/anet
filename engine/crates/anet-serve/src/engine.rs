@@ -1,17 +1,19 @@
 //! The engine boundary (specs/0015, SRV-20) and the in-process engine
 //! behind it: `anet-explain` models loaded through the signed store under
-//! the one budget of the process, each with its chat worker.
+//! the one budget of the process, each with its chat worker or, for an
+//! embedding model, its embedding worker (specs/0023, VEN-20, VEN-24).
 
 use crate::errors::ServeError;
 use anet_explain::EngineBudget;
 use anet_explain::chat::{ChatBuilder, ChatHandleAsync, Completion, CompletionRequest, Message};
-use anet_explain::errors::LoadModelError;
+use anet_explain::embed::EmbeddingHandle;
+use anet_explain::errors::{EmbedError, LoadModelError};
 use anet_explain::llm::{ComputeDevice, get_model};
 use anet_explain::memory::LoadEstimate;
 use anet_explain::sampler_config::SamplerConfig;
 use anet_trust::{
-    AccessControl, BundleSummary, ModelStore, SecurityEvent, SecurityEventKind, SecurityLog,
-    ServeDevice, Session, Sha256Digest,
+    AccessControl, BundleSummary, ModelRole, ModelStore, SecurityEvent, SecurityEventKind,
+    SecurityLog, ServeDevice, Session, Sha256Digest,
 };
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -27,6 +29,7 @@ const SOURCE: &str = env!("CARGO_PKG_NAME");
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelInfo {
     pub name: String,
+    pub role: ModelRole,
     pub digest: Sha256Digest,
     pub version: u64,
     pub signer: String,
@@ -72,6 +75,17 @@ pub struct CompletionOptions {
     /// The request's own keep-alive, applied to the model afterwards
     /// (SRV-17); `None` keeps the site's setting.
     pub keep_alive_seconds: Option<i64>,
+    /// Clears the model's context before the prompt, so the completion
+    /// reads from an empty cache (specs/0023, VEN-8).
+    pub fresh_context: bool,
+}
+
+/// The unit vectors of one embeddings request and the tokens they took
+/// (VEN-22, VEN-24).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmbeddingBatch {
+    pub vectors: Vec<Vec<f32>>,
+    pub prompt_tokens: u32,
 }
 
 /// What the engine reports about a loaded model.
@@ -80,6 +94,9 @@ pub struct LoadedSummary {
     pub name: String,
     pub in_flight: u32,
     pub idle: Duration,
+    /// Held by a loaded task, so never unloaded for idleness or room
+    /// (VEN-29).
+    pub pinned: bool,
 }
 
 /// A generation in progress. Dropping it runs the engine's release (the
@@ -139,16 +156,21 @@ pub trait Engine: Send + Sync {
     /// Loads a model by name, making room under the budget first (SRV-16).
     /// Blocking: a load takes seconds.
     fn load(&self, session: &Session, name: &str) -> Result<ModelInfo, ServeError>;
-    /// Returns whether a model was loaded.
+    /// Returns whether a model was loaded. A pinned model is refused unless
+    /// the service is stopping (VEN-29).
     fn unload(
         &self,
         session: Option<&Session>,
         name: &str,
         reason: UnloadReason,
     ) -> Result<bool, ServeError>;
-    /// Unloads every model idle past its keep-alive (SRV-17) and returns
-    /// their names.
+    /// Unloads every unpinned model idle past its keep-alive (SRV-17) and
+    /// returns their names.
     fn unload_idle(&self, default_keep_alive_seconds: i64) -> Result<Vec<String>, ServeError>;
+    /// A chat completion on a loaded explanation model. The session is the
+    /// one the API layer authorised; the service's explainer passes the
+    /// deciding session, which may have ended by then (VEN-8), so an engine
+    /// treats it as already authorised.
     fn complete(
         &self,
         session: &Session,
@@ -156,15 +178,33 @@ pub trait Engine: Send + Sync {
         conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError>;
+    /// The unit vectors of `inputs` on a loaded embedding model, one input
+    /// per decode (VEN-24). Blocking.
+    fn embed(
+        &self,
+        session: &Session,
+        name: &str,
+        inputs: &[String],
+    ) -> Result<EmbeddingBatch, ServeError>;
+    /// Holds a loaded model against idleness and making room (VEN-29);
+    /// each pin needs its unpin.
+    fn pin(&self, name: &str) -> Result<(), ServeError>;
+    fn unpin(&self, name: &str) -> Result<(), ServeError>;
     fn loaded(&self) -> Vec<LoadedSummary>;
+}
+
+enum LoadedWorker {
+    Chat(Arc<ChatHandleAsync>),
+    Embedding(Arc<EmbeddingHandle>),
 }
 
 struct LoadedModel {
     info: ModelInfo,
-    chat: Arc<ChatHandleAsync>,
+    worker: LoadedWorker,
     in_flight: Arc<AtomicU32>,
     last_used: Arc<Mutex<Instant>>,
     keep_alive_override: Option<i64>,
+    pins: u32,
 }
 
 impl LoadedModel {
@@ -178,6 +218,25 @@ impl LoadedModel {
                 .unwrap_or_else(PoisonError::into_inner)
                 .elapsed(),
         )
+    }
+
+    fn pinned(&self) -> bool {
+        self.pins > 0
+    }
+
+    fn take_in_flight(&mut self, keep_alive_seconds: Option<i64>) -> InFlightGuard {
+        if let Some(keep_alive) = keep_alive_seconds {
+            self.keep_alive_override = Some(keep_alive);
+        }
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        *self
+            .last_used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        InFlightGuard {
+            in_flight: Arc::clone(&self.in_flight),
+            last_used: Arc::clone(&self.last_used),
+        }
     }
 }
 
@@ -213,11 +272,11 @@ impl InProcessEngine {
         self.loaded.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The explanation bundles by name, highest version per name.
+    /// The language-model bundles by name, highest version per name.
     fn catalogue(&self, session: &Session) -> Result<Vec<(String, BundleSummary)>, ServeError> {
         let mut by_name: HashMap<String, BundleSummary> = HashMap::new();
         for summary in self.store.list(session)? {
-            if !summary.role.is_explanation() {
+            if !summary.role.is_language_model() {
                 continue;
             }
             let name = model_name(&summary.entry);
@@ -259,6 +318,7 @@ impl InProcessEngine {
             })?;
         Ok(ModelInfo {
             name: name.to_string(),
+            role: summary.role,
             digest: summary.digest,
             version: summary.version,
             signer: summary.signer,
@@ -268,12 +328,14 @@ impl InProcessEngine {
         })
     }
 
-    /// Unloads the idle model that has been idle longest, for room.
+    /// Unloads the unpinned idle model that has been idle longest, for
+    /// room.
     fn unload_one_idle(&self, session: &Session) -> Result<(), ServeError> {
         let victim = {
             let loaded = self.lock_loaded();
             loaded
                 .iter()
+                .filter(|(_, model)| !model.pinned())
                 .filter_map(|(name, model)| model.idle().map(|idle| (idle, name.clone())))
                 .max_by_key(|(idle, _)| *idle)
                 .map(|(_, name)| name)
@@ -303,6 +365,15 @@ impl InProcessEngine {
         self.log.record(event)?;
         Ok(())
     }
+
+    fn with_pins(&self, name: &str, change: impl FnOnce(&mut u32)) -> Result<(), ServeError> {
+        let mut loaded = self.lock_loaded();
+        let model = loaded
+            .get_mut(name)
+            .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
+        change(&mut model.pins);
+        Ok(())
+    }
 }
 
 /// The name a bundle is served under: its entry file without the
@@ -312,6 +383,18 @@ pub fn model_name(entry: &str) -> String {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| entry.to_string())
+}
+
+/// Why an input could not be embedded, as the client's error when the
+/// input itself is at fault (VEN-23) and the engine's otherwise.
+fn embed_error(index: usize, error: EmbedError) -> ServeError {
+    match error {
+        EmbedError::TooLong { .. } | EmbedError::Tokenize(_) => ServeError::Bound {
+            field: "input",
+            reason: format!("input {index}: {error}"),
+        },
+        other => ServeError::Embed(other),
+    }
 }
 
 impl Engine for InProcessEngine {
@@ -369,18 +452,29 @@ impl Engine for InProcessEngine {
             }
             Err(error) => return Err(error),
         };
-        let chat = ChatBuilder::new(Arc::new(model))
-            .with_context_size(settings.context_tokens)
-            .try_build_async()?;
+        let model = Arc::new(model);
+        let worker = if info.role.is_embedding() {
+            // An input is at most the model's context, within the site's
+            // context size (VEN-24).
+            let context_tokens = model.max_ctx().min(settings.context_tokens);
+            LoadedWorker::Embedding(Arc::new(EmbeddingHandle::start(model, context_tokens)?))
+        } else {
+            LoadedWorker::Chat(Arc::new(
+                ChatBuilder::new(model)
+                    .with_context_size(settings.context_tokens)
+                    .try_build_async()?,
+            ))
+        };
         info.loaded = true;
         self.lock_loaded().insert(
             name.to_string(),
             LoadedModel {
                 info: info.clone(),
-                chat: Arc::new(chat),
+                worker,
                 in_flight: Arc::new(AtomicU32::new(0)),
                 last_used: Arc::new(Mutex::new(Instant::now())),
                 keep_alive_override: None,
+                pins: 0,
             },
         );
         Ok(info)
@@ -392,9 +486,17 @@ impl Engine for InProcessEngine {
         name: &str,
         reason: UnloadReason,
     ) -> Result<bool, ServeError> {
-        let Some(model) = self.lock_loaded().remove(name) else {
+        let mut loaded = self.lock_loaded();
+        let Some(model) = loaded.get(name) else {
             return Ok(false);
         };
+        if model.pinned() && reason != UnloadReason::Stopped {
+            return Err(ServeError::ModelPinned(name.to_string()));
+        }
+        let model = loaded
+            .remove(name)
+            .ok_or_else(|| ServeError::Engine(format!("model {name:?} vanished")))?;
+        drop(loaded);
         self.record_unloaded(session, &model, reason)?;
         drop(model);
         Ok(true)
@@ -405,6 +507,7 @@ impl Engine for InProcessEngine {
             let loaded = self.lock_loaded();
             loaded
                 .iter()
+                .filter(|(_, model)| !model.pinned())
                 .filter(|(_, model)| {
                     let keep_alive = model
                         .keep_alive_override
@@ -439,19 +542,17 @@ impl Engine for InProcessEngine {
         let model = loaded
             .get_mut(name)
             .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
-        if let Some(keep_alive) = options.keep_alive_seconds {
-            model.keep_alive_override = Some(keep_alive);
-        }
-        model.in_flight.fetch_add(1, Ordering::SeqCst);
-        *model
-            .last_used
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
-        let in_flight = InFlightGuard {
-            in_flight: Arc::clone(&model.in_flight),
-            last_used: Arc::clone(&model.last_used),
+        let chat = match &model.worker {
+            LoadedWorker::Chat(chat) => Arc::clone(chat),
+            LoadedWorker::Embedding(_) => {
+                return Err(ServeError::ModelRole {
+                    model: name.to_string(),
+                    role: model.info.role.to_string(),
+                    wanted: ModelRole::EXPLANATION,
+                });
+            }
         };
-        let chat = Arc::clone(&model.chat);
+        let in_flight = model.take_in_flight(options.keep_alive_seconds);
         drop(loaded);
         let completion = chat.complete(CompletionRequest {
             system_prompt: conversation.system_prompt,
@@ -460,6 +561,7 @@ impl Engine for InProcessEngine {
             sampler_config: options.sampler,
             max_response_tokens: Some(options.max_tokens),
             template_variables: options.template_variables,
+            fresh_context: options.fresh_context,
         });
         let stop_chat = Arc::clone(&chat);
         Ok(CompletionHandle::new(
@@ -467,6 +569,51 @@ impl Engine for InProcessEngine {
             Box::new(move || stop_chat.stop_generation()),
             Box::new(move || drop(in_flight)),
         ))
+    }
+
+    fn embed(
+        &self,
+        _session: &Session,
+        name: &str,
+        inputs: &[String],
+    ) -> Result<EmbeddingBatch, ServeError> {
+        let mut loaded = self.lock_loaded();
+        let model = loaded
+            .get_mut(name)
+            .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
+        let handle = match &model.worker {
+            LoadedWorker::Embedding(handle) => Arc::clone(handle),
+            LoadedWorker::Chat(_) => {
+                return Err(ServeError::ModelRole {
+                    model: name.to_string(),
+                    role: model.info.role.to_string(),
+                    wanted: ModelRole::EMBEDDING,
+                });
+            }
+        };
+        let _in_flight = model.take_in_flight(None);
+        drop(loaded);
+        let mut vectors = Vec::with_capacity(inputs.len());
+        let mut prompt_tokens: u32 = 0;
+        for (index, input) in inputs.iter().enumerate() {
+            let embedding = handle
+                .embed(input)
+                .map_err(|error| embed_error(index, error))?;
+            prompt_tokens = prompt_tokens.saturating_add(embedding.tokens);
+            vectors.push(embedding.vector);
+        }
+        Ok(EmbeddingBatch {
+            vectors,
+            prompt_tokens,
+        })
+    }
+
+    fn pin(&self, name: &str) -> Result<(), ServeError> {
+        self.with_pins(name, |pins| *pins = pins.saturating_add(1))
+    }
+
+    fn unpin(&self, name: &str) -> Result<(), ServeError> {
+        self.with_pins(name, |pins| *pins = pins.saturating_sub(1))
     }
 
     fn loaded(&self) -> Vec<LoadedSummary> {
@@ -477,6 +624,7 @@ impl Engine for InProcessEngine {
                 name: name.clone(),
                 in_flight: model.in_flight.load(Ordering::SeqCst),
                 idle: model.idle().unwrap_or(Duration::ZERO),
+                pinned: model.pinned(),
             })
             .collect();
         summaries.sort_by(|a, b| a.name.cmp(&b.name));

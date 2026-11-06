@@ -3,8 +3,10 @@
 //! the finish reason is `length` when the cap stopped it, and the usage
 //! counts come from the runtime.
 
+use super::tools::{ToolAnswer, ToolPlan, parse_tool_answer};
 use super::types::{
-    ChatCompletion, ChatCompletionChunk, Choice, ChunkChoice, Delta, ResponseMessage, Usage,
+    ChatCompletion, ChatCompletionChunk, Choice, ChunkChoice, Delta, FunctionCallObject,
+    ResponseMessage, ToolCallDelta, ToolCallObject, Usage,
 };
 use crate::engine::CompletionHandle;
 use crate::errors::ServeError;
@@ -97,6 +99,15 @@ impl Generation {
 
     pub fn finish_reason(&self) -> &'static str {
         self.finished.unwrap_or("stop")
+    }
+
+    /// Ends the generation before its answer is read, as a stop string
+    /// would (specs/0023, VEN-7).
+    pub fn stop(&mut self) {
+        if self.finished.is_none() {
+            self.handle.stop();
+            self.finished = Some("stop");
+        }
     }
 
     /// The stop string that ended the answer, if one did (specs/0020).
@@ -213,13 +224,200 @@ pub async fn collected_response(
             index: 0,
             message: ResponseMessage {
                 role: "assistant",
-                content,
+                content: Some(content),
+                tool_calls: None,
             },
             finish_reason: generation.finish_reason(),
         }],
         usage: generation.usage(),
     })
     .into_response())
+}
+
+/// A tool answer once it is parsed (VEN-16): the reply text, or the
+/// calls with their identifiers, or the raw text of an answer the cap cut.
+pub struct ToolOutcome {
+    pub content: Option<String>,
+    pub tool_calls: Vec<ToolCallObject>,
+    pub finish_reason: &'static str,
+}
+
+/// Collects the whole answer, since the JSON is only parseable whole, and
+/// turns it into the OpenAI shapes; `id_prefix` names the calls
+/// (`call_` on the chat route, `toolu_` on the Messages route).
+pub async fn collect_tool_answer(
+    generation: &mut Generation,
+    plan: &ToolPlan,
+    id_prefix: &str,
+) -> Result<ToolOutcome, ServeError> {
+    let mut text = String::new();
+    while let Some(piece) = generation.next_text().await {
+        text.push_str(&piece);
+    }
+    if generation.finish_reason() == "length" {
+        return Ok(ToolOutcome {
+            content: Some(text),
+            tool_calls: Vec::new(),
+            finish_reason: "length",
+        });
+    }
+    match parse_tool_answer(&text, plan)? {
+        ToolAnswer::Response(content) => Ok(ToolOutcome {
+            content: Some(content),
+            tool_calls: Vec::new(),
+            finish_reason: "stop",
+        }),
+        ToolAnswer::Calls(calls) => {
+            let mut tool_calls = Vec::with_capacity(calls.len());
+            for call in calls {
+                tool_calls.push(ToolCallObject {
+                    id: random_id(id_prefix)?,
+                    kind: "function",
+                    function: FunctionCallObject {
+                        name: call.name,
+                        arguments: serde_json::to_string(&call.arguments)
+                            .map_err(|error| ServeError::Engine(error.to_string()))?,
+                    },
+                });
+            }
+            Ok(ToolOutcome {
+                content: None,
+                tool_calls,
+                finish_reason: "tool_calls",
+            })
+        }
+    }
+}
+
+pub async fn tool_collected_response(
+    mut generation: Generation,
+    model: String,
+    plan: ToolPlan,
+) -> Result<Response, ServeError> {
+    let id = completion_id()?;
+    let created = created_now();
+    let outcome = collect_tool_answer(&mut generation, &plan, "call_").await?;
+    Ok(Json(ChatCompletion {
+        id,
+        object: "chat.completion",
+        created,
+        model,
+        choices: vec![Choice {
+            index: 0,
+            message: ResponseMessage {
+                role: "assistant",
+                content: outcome.content,
+                tool_calls: (!outcome.tool_calls.is_empty()).then_some(outcome.tool_calls),
+            },
+            finish_reason: outcome.finish_reason,
+        }],
+        usage: generation.usage(),
+    })
+    .into_response())
+}
+
+/// The streamed form of a tool answer (VEN-17): the role chunk at once,
+/// then one chunk with the content or one chunk per call, then the
+/// finish chunk. The generation runs on its own task, so a client that
+/// stops reading stops it.
+pub fn tool_sse_response(
+    mut generation: Generation,
+    model: String,
+    plan: ToolPlan,
+) -> Result<Response, ServeError> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
+    let id = completion_id()?;
+    let created = created_now();
+    tokio::spawn(async move {
+        let chunk = |choices: Vec<ChunkChoice>, usage: Option<Usage>| ChatCompletionChunk {
+            id: id.clone(),
+            object: "chat.completion.chunk",
+            created,
+            model: model.clone(),
+            choices,
+            usage,
+        };
+        let send = |event: ChatCompletionChunk| -> bool {
+            match Event::default().json_data(event) {
+                Ok(event) => tx.send(Ok(event)).is_ok(),
+                Err(error) => {
+                    tracing::error!(%error, "could not serialise a chunk");
+                    false
+                }
+            }
+        };
+        if !send(chunk(
+            vec![ChunkChoice {
+                index: 0,
+                delta: Delta {
+                    role: Some("assistant"),
+                    ..Delta::default()
+                },
+                finish_reason: None,
+            }],
+            None,
+        )) {
+            return;
+        }
+        let outcome = match collect_tool_answer(&mut generation, &plan, "call_").await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // The stream ends without `[DONE]`, which tells the client
+                // the answer did not complete; the cause is logged once.
+                tracing::error!(%error, "a tool answer could not be parsed");
+                return;
+            }
+        };
+        if let Some(content) = outcome.content
+            && !send(chunk(
+                vec![ChunkChoice {
+                    index: 0,
+                    delta: Delta {
+                        content: Some(content),
+                        ..Delta::default()
+                    },
+                    finish_reason: None,
+                }],
+                None,
+            ))
+        {
+            return;
+        }
+        for (index, call) in outcome.tool_calls.into_iter().enumerate() {
+            if !send(chunk(
+                vec![ChunkChoice {
+                    index: 0,
+                    delta: Delta {
+                        tool_calls: Some(vec![ToolCallDelta {
+                            index: index as u32,
+                            id: call.id,
+                            kind: call.kind,
+                            function: call.function,
+                        }]),
+                        ..Delta::default()
+                    },
+                    finish_reason: None,
+                }],
+                None,
+            )) {
+                return;
+            }
+        }
+        if !send(chunk(
+            vec![ChunkChoice {
+                index: 0,
+                delta: Delta::default(),
+                finish_reason: Some(outcome.finish_reason),
+            }],
+            Some(generation.usage()),
+        )) {
+            return;
+        }
+        let _ = tx.send(Ok(Event::default().data("[DONE]")));
+    });
+    Ok(Sse::new(UnboundedReceiverStream::new(rx))
+        .keep_alive(KeepAlive::default())
+        .into_response())
 }
 
 /// The generation runs on its own task so a client that stops reading
@@ -251,7 +449,7 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
                 index: 0,
                 delta: Delta {
                     role: Some("assistant"),
-                    content: None,
+                    ..Delta::default()
                 },
                 finish_reason: None,
             }],
@@ -264,8 +462,8 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
                 vec![ChunkChoice {
                     index: 0,
                     delta: Delta {
-                        role: None,
                         content: Some(text),
+                        ..Delta::default()
                     },
                     finish_reason: None,
                 }],

@@ -34,6 +34,8 @@ const MAX_ROLE_LEN: usize = 64;
 impl ModelRole {
     pub const EXPLANATION: &'static str = "explanation";
     pub const INFERENCE_RUNTIME: &'static str = "inference-runtime";
+    /// A model that turns text into vectors (specs/0023, VEN-20).
+    pub const EMBEDDING: &'static str = "embedding";
 
     pub fn new(name: impl Into<String>) -> Result<Self, ManifestError> {
         let name = name.into();
@@ -59,6 +61,10 @@ impl ModelRole {
         Self(Self::INFERENCE_RUNTIME.to_string())
     }
 
+    pub fn embedding() -> Self {
+        Self(Self::EMBEDDING.to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -69,6 +75,16 @@ impl ModelRole {
 
     pub fn is_inference_runtime(&self) -> bool {
         self.0 == Self::INFERENCE_RUNTIME
+    }
+
+    pub fn is_embedding(&self) -> bool {
+        self.0 == Self::EMBEDDING
+    }
+
+    /// Whether the chat runtime loads bundles of this role: explanation
+    /// and embedding models are both GGUF files it reads (VEN-20).
+    pub fn is_language_model(&self) -> bool {
+        self.is_explanation() || self.is_embedding()
     }
 }
 
