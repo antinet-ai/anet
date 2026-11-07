@@ -194,8 +194,13 @@ fn write_runtime_source(source: &Path, openvino: &Path) -> RuntimeFiles {
     // The packager creates the directory itself and the site's source
     // directory already exists, so it writes next to it and the files move.
     let packaged_dir = source.with_extension("packaged");
-    let packaged = crate::write_runtime_bundle(openvino, platform, &packaged_dir)
-        .expect("Failed to package the runtime bundle from the archive");
+    let packaged = crate::write_runtime_bundle(
+        openvino,
+        platform,
+        crate::DeviceSet::CPU_ONLY,
+        &packaged_dir,
+    )
+    .expect("Failed to package the runtime bundle from the archive");
     let mut total_bytes = 0;
     for name in &packaged.files {
         let from = packaged_dir.join(name);
@@ -410,6 +415,7 @@ fn load_test_model_with_allowance(
         test_thread_count(),
         allowance,
         &[],
+        crate::Device::Cpu,
         budget,
     )
 }
@@ -663,6 +669,7 @@ fn runtime_bundle_is_refused_as_a_model() {
         test_thread_count(),
         TEST_ALLOWANCE,
         &[],
+        crate::Device::Cpu,
         &big_budget(),
     );
     assert!(
@@ -694,6 +701,7 @@ fn decision_bundle_without_weights_is_refused() {
         test_thread_count(),
         TEST_ALLOWANCE,
         &[],
+        crate::Device::Cpu,
         &budget,
     );
     assert!(
@@ -820,6 +828,7 @@ fn helper_loads_at_the_floor_allowance() {
         test_thread_count(),
         floor,
         &[],
+        crate::Device::Cpu,
         &budget,
     );
     match &result {
@@ -844,6 +853,7 @@ fn helper_loads_at_the_floor_allowance() {
         test_thread_count(),
         TEST_ALLOWANCE,
         &[],
+        crate::Device::Cpu,
         &budget,
     )
     .expect("Failed to load the test model under a sufficient allowance");
@@ -877,6 +887,7 @@ fn threads_above_the_budget_are_refused() {
         NonZeroU32::new(2).unwrap(),
         TEST_ALLOWANCE,
         &[],
+        crate::Device::Cpu,
         &budget,
     );
     assert!(
@@ -1030,6 +1041,7 @@ fn model_is_not_handed_out_when_the_load_cannot_be_recorded() {
         test_thread_count(),
         TEST_ALLOWANCE,
         &[],
+        crate::Device::Cpu,
         &budget,
     );
     assert!(
@@ -1062,6 +1074,7 @@ fn refusal_that_cannot_be_recorded_reports_both() {
         test_thread_count(),
         TEST_ALLOWANCE,
         &[],
+        crate::Device::Cpu,
         &big_budget(),
     );
     assert!(
@@ -1284,6 +1297,7 @@ fn model_openvino_cannot_read_is_refused() {
         test_thread_count(),
         TEST_ALLOWANCE,
         &[],
+        crate::Device::Cpu,
         &budget,
     );
     assert!(
@@ -1328,6 +1342,7 @@ fn load_onnx(
         test_thread_count(),
         allowance,
         shapes,
+        crate::Device::Cpu,
         budget,
     )
 }
@@ -1425,6 +1440,7 @@ fn entry_of_another_format_is_refused() {
         test_thread_count(),
         TEST_ALLOWANCE,
         &[],
+        crate::Device::Cpu,
         &budget,
     );
     assert!(
@@ -1671,6 +1687,7 @@ fn load_dynamic_test_model(
         test_thread_count(),
         TEST_ALLOWANCE,
         shapes,
+        crate::Device::Cpu,
         budget,
     )
 }
@@ -1819,4 +1836,75 @@ fn loaded_image_paths() -> Vec<PathBuf> {
 #[cfg(windows)]
 fn loaded_image_paths() -> Vec<PathBuf> {
     Vec::new()
+}
+
+// --- specs/0025: the device a model compiles for ---
+
+/// DEV-2, DEV-4: a device the runtime does not find is refused naming it
+/// and the ones available, before the model is read, with nothing kept
+/// reserved and the refusal logged with its device.
+#[test]
+fn a_device_the_runtime_does_not_have_is_refused_naming_the_available_ones() {
+    let budget = big_budget();
+    for device in [crate::Device::Gpu, crate::Device::Npu] {
+        let site = Site::new();
+        let digest = site.import(
+            &decision_spec(ModelRole::new("quality-check").unwrap()),
+            write_decision_source,
+        );
+        let result = DecisionModel::load(
+            &site.access.product,
+            &shared_runtime().runtime,
+            site.verified(digest),
+            test_thread_count(),
+            TEST_ALLOWANCE,
+            &[],
+            device,
+            &budget,
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(LoadDecisionModelError::Worker(WorkerSetupError::DeviceNotAvailable {
+                    device: refused,
+                    available,
+                })) if *refused == device && available.iter().any(|name| name == "CPU")
+                    && !available.iter().any(|name| name == device.as_openvino())
+            ),
+            "{result:?}"
+        );
+        assert_eq!(budget.reserved_bytes(), 0);
+        let lines = security_log_lines(&site);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("\"event\":\"model_load_refused\"")
+                    && line.contains(&format!("\"device\":\"{}\"", device.as_str()))),
+            "{lines:?}"
+        );
+    }
+}
+
+/// DEV-3, DEV-4: a CPU load reports its device and the f32 precision in
+/// the model and in the log.
+#[test]
+fn a_cpu_load_reports_its_device_and_precision() {
+    let site = Site::new();
+    let model = load_test_model(
+        &site,
+        ModelRole::new("quality-check").unwrap(),
+        &big_budget(),
+    )
+    .expect("Failed to load the test model");
+    assert_eq!(model.device(), crate::Device::Cpu);
+    assert_eq!(model.precision(), "f32");
+    let lines = security_log_lines(&site);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("\"event\":\"model_loaded\"")
+                && line.contains("\"device\":\"cpu\"")
+                && line.contains("\"precision\":\"f32\"")),
+        "{lines:?}"
+    );
 }

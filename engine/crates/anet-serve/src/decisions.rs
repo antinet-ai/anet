@@ -8,7 +8,7 @@ use crate::api::stream::Generation;
 use crate::engine::{CompletionOptions, Conversation, Engine};
 use crate::errors::ServeError;
 use crate::scheduler::ModelQueues;
-use anet_decide::{DecisionModel, DecisionRuntime, InputShape};
+use anet_decide::{DecisionModel, DecisionRuntime, Device, InputShape};
 use anet_explain::EngineBudget;
 use anet_explain::sampler_config::{SampleStep, SamplerPresets};
 use anet_pipeline::{
@@ -20,7 +20,7 @@ use anet_records::{DecisionId, DecisionRecords, OperatorAction};
 use anet_trust::{
     AccessControl, Action, BundleKind, BundleSummary, ModelRole, ModelStore, Resource,
     SecurityEvent, SecurityEventKind, SecurityLog, ServeSettings, Session, Sha256Digest,
-    TaskSettings,
+    TaskDevice, TaskSettings,
 };
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, VecDeque};
@@ -340,6 +340,8 @@ pub struct TaskListing {
     pub name: String,
     pub configured: bool,
     pub threshold: Option<f64>,
+    /// The device the task's settings name (specs/0025, DEV-7).
+    pub device: Option<TaskDevice>,
     pub bundle: Option<(Sha256Digest, u64)>,
     pub loaded: bool,
 }
@@ -395,6 +397,7 @@ impl Tasks {
                     name: name.to_string(),
                     configured: task_settings.is_some(),
                     threshold: task_settings.map(|task| task.threshold),
+                    device: task_settings.map(|task| task.device),
                     bundle: highest_bundle(&bundles, |role| role.as_str() == *name)
                         .map(|bundle| (bundle.digest, bundle.version)),
                     loaded: loaded.contains_key(*name),
@@ -460,6 +463,7 @@ impl Tasks {
                 parts.budget.threads(),
                 task_settings.model_allowance_bytes,
                 &task.input_shapes(),
+                device_for(task_settings.device),
                 parts.budget,
             )
             .map_err(ServeError::DecisionModelLoad)?,
@@ -700,5 +704,14 @@ impl Explainer for EngineExplainer {
             ));
         }
         Ok(text)
+    }
+}
+
+/// The runtime's device for a task setting (specs/0025, DEV-7).
+fn device_for(device: TaskDevice) -> Device {
+    match device {
+        TaskDevice::Cpu => Device::Cpu,
+        TaskDevice::Gpu => Device::Gpu,
+        TaskDevice::Npu => Device::Npu,
     }
 }

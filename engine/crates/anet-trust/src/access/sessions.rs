@@ -137,7 +137,31 @@ pub struct Settings {
 pub struct TaskSettings {
     pub threshold: f64,
     pub model_allowance_bytes: u64,
+    /// The device the task's model compiles for (specs/0025, DEV-1);
+    /// settings written before that spec carry none and mean the CPU.
+    #[serde(default)]
+    pub device: TaskDevice,
     pub config: serde_json::Value,
+}
+
+/// The device a decision task's model runs on (specs/0025).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskDevice {
+    #[default]
+    Cpu,
+    Gpu,
+    Npu,
+}
+
+impl TaskDevice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+            Self::Npu => "npu",
+        }
+    }
 }
 
 /// The device the service loads language models on (specs/0015, SRV-16).
@@ -532,5 +556,31 @@ impl SessionTable {
             .values()
             .filter(|open| open.session.principal() == principal)
             .count()
+    }
+}
+
+#[cfg(test)]
+mod task_device_tests {
+    use super::{TaskDevice, TaskSettings};
+
+    /// specs/0025 DEV-1: settings written before the device existed mean
+    /// the CPU; a named device is kept and written back in lower case.
+    #[test]
+    fn a_task_without_a_device_means_the_cpu() {
+        let without: TaskSettings =
+            serde_json::from_str(r#"{"threshold":0.5,"model_allowance_bytes":1,"config":{}}"#)
+                .unwrap();
+        assert_eq!(without.device, TaskDevice::Cpu);
+        let with: TaskSettings = serde_json::from_str(
+            r#"{"threshold":0.5,"model_allowance_bytes":1,"device":"npu","config":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(with.device, TaskDevice::Npu);
+        let written = serde_json::to_value(&with).unwrap();
+        assert_eq!(written["device"], "npu");
+        let unknown: Result<TaskSettings, _> = serde_json::from_str(
+            r#"{"threshold":0.5,"model_allowance_bytes":1,"device":"tpu","config":{}}"#,
+        );
+        assert!(unknown.is_err());
     }
 }

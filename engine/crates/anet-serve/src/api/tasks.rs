@@ -21,6 +21,7 @@ pub struct TaskObject {
     pub name: String,
     pub configured: bool,
     pub threshold: Option<f64>,
+    pub device: Option<&'static str>,
     pub bundle: Option<BundleRef>,
     pub loaded: bool,
 }
@@ -139,6 +140,7 @@ pub async fn list_tasks(
                 name: task.name,
                 configured: task.configured,
                 threshold: task.threshold,
+                device: task.device.map(|device| device.as_str()),
                 bundle: task.bundle.map(|(digest, version)| BundleRef {
                     digest: digest.to_string(),
                     version,

@@ -11,7 +11,7 @@ const USAGE: &str = "usage:
   anet-sign keygen <new key directory>
   anet-sign bundle <bundle directory> --key <signing-key.json> --role <kebab-case name: explanation, inference-runtime or an application's>
                    --kind <base|adapter> --version <number> --entry <file name> [--base <bundle digest>]
-  anet-sign runtime <unpacked OpenVINO archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64>
+  anet-sign runtime <unpacked OpenVINO archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64> [--devices cpu,gpu,npu]
                     --out <new bundle directory> --key <signing-key.json> --version <number>";
 
 const SIGNING_KEY_FILE: &str = "signing-key.json";
@@ -98,7 +98,12 @@ fn package_runtime(archive: &Path, options: &[String]) -> Result<(), CliError> {
     let options = RuntimeOptions::parse(options)?;
     let secret_json = fs::read(&options.key_path).map_err(io_error("read", &options.key_path))?;
     let signer = SignerKeyPair::from_secret_json(&secret_json)?;
-    let packaged = anet_decide::write_runtime_bundle(archive, options.platform, &options.out)?;
+    let packaged = anet_decide::write_runtime_bundle(
+        archive,
+        options.platform,
+        options.devices,
+        &options.out,
+    )?;
     let spec = BundleSpec {
         role: ModelRole::inference_runtime(),
         kind: BundleKind::Base,
@@ -128,6 +133,7 @@ struct RuntimeOptions {
     out: PathBuf,
     key_path: PathBuf,
     version: u64,
+    devices: anet_decide::DeviceSet,
 }
 
 impl RuntimeOptions {
@@ -136,6 +142,7 @@ impl RuntimeOptions {
         let mut out = None;
         let mut key_path = None;
         let mut version = None;
+        let mut devices = None;
         let mut remaining = options.iter();
         while let Some(flag) = remaining.next() {
             let value = remaining
@@ -157,6 +164,11 @@ impl RuntimeOptions {
                     })?;
                     set_once(&mut version, parsed, duplicate)?;
                 }
+                "--devices" => {
+                    let parsed = anet_decide::DeviceSet::parse(value)
+                        .map_err(|error| CliError::Usage(format!("--devices: {error}")))?;
+                    set_once(&mut devices, parsed, duplicate)?;
+                }
                 unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
             }
         }
@@ -166,6 +178,7 @@ impl RuntimeOptions {
             out: out.ok_or_else(|| missing("--out"))?,
             key_path: key_path.ok_or_else(|| missing("--key"))?,
             version: version.ok_or_else(|| missing("--version"))?,
+            devices: devices.unwrap_or(anet_decide::DeviceSet::CPU_ONLY),
         })
     }
 }
@@ -533,5 +546,85 @@ mod tests {
             "amiga",
         ]));
         assert!(matches!(unknown, Err(CliError::Usage(_))));
+    }
+
+    /// specs/0025 DEV-6: `--devices` packages the GPU and NPU plugin files
+    /// of a Linux x86-64 archive and the manifest lists all fifteen files.
+    #[test]
+    fn runtime_packages_the_devices_asked_for() {
+        use anet_decide::package::{
+            ArchiveLayout, ArchiveVersion, DeviceSet, read_archive_version,
+        };
+        use anet_trust::envelope::verify_envelope;
+        use anet_trust::manifest::MANIFEST_PAYLOAD_TYPE;
+        use anet_trust::{Manifest, SignerPublicKeys, TrustAnchor, TrustAnchors};
+
+        let platform = anet_decide::Platform::LinuxX86_64;
+        let workspace = tempfile::tempdir().unwrap();
+        let key_directory = workspace.path().join("keys");
+        run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
+        let archive = workspace.path().join("archive");
+        let version_path = archive.join("runtime/version.txt");
+        fs::create_dir_all(version_path.parent().unwrap()).unwrap();
+        fs::write(&version_path, "2026.4.1-22982-07f9c262b05-releases/2026/4").unwrap();
+        let version: ArchiveVersion = read_archive_version(&archive).unwrap();
+        let layout = ArchiveLayout::for_platform(platform, &version);
+        let all = DeviceSet {
+            gpu: true,
+            npu: true,
+        };
+        for (_, directory, name) in layout.copies(all).unwrap() {
+            let path = archive.join(directory).join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, name).unwrap();
+        }
+        let out = workspace.path().join("runtime-bundle");
+        run(&strings(&[
+            "runtime",
+            archive.to_str().unwrap(),
+            "--platform",
+            platform.name(),
+            "--devices",
+            "cpu,gpu,npu",
+            "--out",
+            out.to_str().unwrap(),
+            "--key",
+            key_directory.join(SIGNING_KEY_FILE).to_str().unwrap(),
+            "--version",
+            "1",
+        ]))
+        .unwrap();
+        let public = fs::read(key_directory.join(PUBLIC_KEY_FILE)).unwrap();
+        let anchor = TrustAnchor::new(
+            "vendor",
+            SignerPublicKeys::from_json(&public).unwrap(),
+            [BundleKind::Base],
+        )
+        .unwrap();
+        let anchors = TrustAnchors::new(vec![anchor]).unwrap();
+        let envelope = fs::read(out.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
+        let verified = verify_envelope(&envelope, MANIFEST_PAYLOAD_TYPE, &anchors).unwrap();
+        let manifest = Manifest::from_json(&verified.payload).unwrap();
+        assert_eq!(manifest.files.len(), 6 + 2 + 5 + 2);
+        let registry = fs::read_to_string(out.join("plugins.xml")).unwrap();
+        assert!(
+            registry.contains("name=\"GPU\"") && registry.contains("name=\"NPU\""),
+            "{registry}"
+        );
+        let refused = run(&strings(&[
+            "runtime",
+            archive.to_str().unwrap(),
+            "--platform",
+            platform.name(),
+            "--devices",
+            "cpu,tpu",
+            "--out",
+            workspace.path().join("other").to_str().unwrap(),
+            "--key",
+            key_directory.join(SIGNING_KEY_FILE).to_str().unwrap(),
+            "--version",
+            "1",
+        ]));
+        assert!(matches!(refused, Err(CliError::Usage(message)) if message.contains("tpu")));
     }
 }

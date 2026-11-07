@@ -16,7 +16,7 @@ pub mod windows_security;
 pub use access::{
     AccessConfig, AccessControl, Action, Binding, Clock, Password, PeerAccount, PeerIdentity,
     Permit, PrincipalKind, ProgramPurpose, Resource, Role, ServeDevice, ServeSettings, Session,
-    SessionId, Settings, SystemClock, TaskSettings,
+    SessionId, Settings, SystemClock, TaskDevice, TaskSettings,
 };
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;

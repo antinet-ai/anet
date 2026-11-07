@@ -1,3 +1,4 @@
+use crate::model::Device;
 use crate::openvino::{ApiError, ElementType};
 use crate::tensor::ElementKind;
 use anet_host::{BudgetError, UnsupportedCpuError};
@@ -137,8 +138,21 @@ pub enum WorkerSetupError {
     Weights(#[source] ApiError),
     #[error("OpenVINO could not read the model: {0}")]
     ReadModel(#[source] ApiError),
-    #[error("OpenVINO could not compile the model for the CPU: {0}")]
-    Compile(#[source] ApiError),
+    #[error("Could not list the runtime's devices: {0}")]
+    Devices(#[source] ApiError),
+    #[error(
+        "The device {device} is not available to the runtime; it has {available:?} (specs/0025, DEV-2)"
+    )]
+    DeviceNotAvailable {
+        device: Device,
+        available: Vec<String>,
+    },
+    #[error("OpenVINO could not compile the model for {device}: {source}")]
+    Compile {
+        device: Device,
+        #[source]
+        source: ApiError,
+    },
     #[error("Could not read {key} back from the compiled model: {source}")]
     PropertyReadBack {
         key: &'static str,

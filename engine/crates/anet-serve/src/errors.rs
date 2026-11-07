@@ -2,7 +2,7 @@
 //! OpenAI-style error code it is answered with, so a refusal is the same
 //! object for every client.
 
-use anet_decide::errors::{LoadDecisionModelError, LoadRuntimeError};
+use anet_decide::errors::{LoadDecisionModelError, LoadRuntimeError, WorkerSetupError};
 use anet_explain::errors::{EmbedError, InitWorkerError, LoadModelError, Refusal};
 use anet_pipeline::PipelineError;
 use anet_records::RecordsError;
@@ -141,7 +141,10 @@ impl ServeError {
             | ServeError::ShuttingDown
             | ServeError::NoRecords
             | ServeError::RuntimeLoad(LoadRuntimeError::Budget(_))
-            | ServeError::DecisionModelLoad(LoadDecisionModelError::Budget(_)) => 503,
+            | ServeError::DecisionModelLoad(LoadDecisionModelError::Budget(_))
+            | ServeError::DecisionModelLoad(LoadDecisionModelError::Worker(
+                WorkerSetupError::DeviceNotAvailable { .. },
+            )) => 503,
             ServeError::Access(_)
             | ServeError::Store(_)
             | ServeError::Sign(_)
@@ -201,6 +204,9 @@ impl ServeError {
             ServeError::RuntimeLoad(LoadRuntimeError::Budget(_))
             | ServeError::DecisionModelLoad(LoadDecisionModelError::Budget(_)) => "budget",
             ServeError::RuntimeLoad(_) => "runtime_load",
+            ServeError::DecisionModelLoad(LoadDecisionModelError::Worker(
+                WorkerSetupError::DeviceNotAvailable { .. },
+            )) => "device_not_available",
             ServeError::DecisionModelLoad(_) => "decision_model_load",
             ServeError::Pipeline(_) => "pipeline",
             ServeError::Records(_) => "records",

@@ -129,7 +129,13 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
     .unwrap();
 
     let runtime_source = workspace.join("runtime-source");
-    write_runtime_bundle(&openvino_dir(), Platform::host().unwrap(), &runtime_source).unwrap();
+    write_runtime_bundle(
+        &openvino_dir(),
+        Platform::host().unwrap(),
+        anet_decide::DeviceSet::CPU_ONLY,
+        &runtime_source,
+    )
+    .unwrap();
     sign_bundle_directory(
         &runtime_source,
         &BundleSpec {
@@ -177,6 +183,7 @@ static LOOP: LazyLock<Loop> = LazyLock::new(|| {
                 NonZeroU32::MIN,
                 64 << 20,
                 &[],
+                anet_decide::Device::Cpu,
                 &budget,
             )
             .unwrap(),

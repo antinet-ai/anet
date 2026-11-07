@@ -130,13 +130,42 @@ impl Core {
         Ok(Model { pointer })
     }
 
-    pub fn compile_for_cpu(
+    /// The devices the registered plugins find right now, by OpenVINO's
+    /// names (`CPU`, `GPU`, `NPU`, and numbered ones such as `GPU.1`).
+    pub fn available_devices(&self) -> Result<Vec<String>, ApiError> {
+        let call = "ov_core_get_available_devices";
+        let mut list = sys::ov_available_devices_t {
+            devices: ptr::null_mut(),
+            size: 0,
+        };
+        check(call, unsafe {
+            sys::ov_core_get_available_devices(self.pointer, &mut list)
+        })?;
+        let mut names = Vec::with_capacity(list.size);
+        if !list.devices.is_null() {
+            for index in 0..list.size {
+                let name = unsafe { *list.devices.add(index) };
+                if !name.is_null() {
+                    names.push(
+                        unsafe { CStr::from_ptr(name) }
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
+        unsafe { sys::ov_available_devices_free(&mut list) };
+        Ok(names)
+    }
+
+    pub fn compile(
         &self,
         model: &Model,
+        device: &str,
         properties: &[(&str, &str)],
     ) -> Result<CompiledModel, ApiError> {
         let call = "ov_core_compile_model_props";
-        let device = c_string(call, "CPU")?;
+        let device = c_string(call, device)?;
         let strings = properties
             .iter()
             .map(|(key, value)| Ok((c_string(call, key)?, c_string(call, value)?)))

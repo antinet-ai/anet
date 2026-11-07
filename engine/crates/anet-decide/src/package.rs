@@ -71,6 +71,12 @@ pub enum PackageError {
     },
     #[error("{path} does not start with an OpenVINO version such as 2026.4.1: {text:?}")]
     MalformedVersion { path: PathBuf, text: String },
+    #[error("{0:?} is not a device; the devices are cpu, gpu and npu")]
+    UnknownDevice(String),
+    #[error(
+        "The archive for this platform ships no {description}; only Linux x86-64 and Windows carry the GPU and NPU plugins"
+    )]
+    DeviceNotOnPlatform { description: &'static str },
     #[error("The archive has no {description} at {path} for {platform}")]
     FileMissing {
         description: &'static str,
@@ -114,7 +120,60 @@ impl ArchiveVersion {
     }
 }
 
-/// Where the six files sit in the archive and what the bundle calls them.
+/// The devices a runtime bundle carries plugins for (specs/0025, DEV-5):
+/// the CPU always, the GPU and the NPU when the vendor chooses them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeviceSet {
+    pub gpu: bool,
+    pub npu: bool,
+}
+
+impl DeviceSet {
+    pub const CPU_ONLY: DeviceSet = DeviceSet {
+        gpu: false,
+        npu: false,
+    };
+
+    /// Parses `cpu,gpu,npu` in any order; `cpu` may be named or not.
+    pub fn parse(text: &str) -> Result<Self, PackageError> {
+        let mut set = Self::default();
+        for name in text.split(',').map(str::trim) {
+            match name {
+                "cpu" => {}
+                "gpu" => set.gpu = true,
+                "npu" => set.npu = true,
+                other => {
+                    return Err(PackageError::UnknownDevice(other.to_string()));
+                }
+            }
+        }
+        Ok(set)
+    }
+
+    /// The registry names, in the order the registry lists them.
+    pub fn names(self) -> Vec<&'static str> {
+        let mut names = vec!["CPU"];
+        if self.gpu {
+            names.push("GPU");
+        }
+        if self.npu {
+            names.push("NPU");
+        }
+        names
+    }
+}
+
+/// The files one device's plugin needs beside it: the plugin first, then
+/// what it reads or loads from next to itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginFiles {
+    pub plugin: String,
+    /// `(directory under the archive, file name)` for every file beside the
+    /// plugin, the plugin included.
+    pub files: Vec<(&'static str, String)>,
+}
+
+/// Where the files sit in the archive and what the bundle calls them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveLayout {
     pub library_dir: &'static str,
@@ -125,6 +184,12 @@ pub struct ArchiveLayout {
     pub ir_frontend: String,
     pub onnx_frontend: String,
     pub cpu_plugin: String,
+    /// The GPU plugin and its kernel cache, on the platforms whose archive
+    /// ships them (specs/0025, DEV-5).
+    pub gpu: Option<PluginFiles>,
+    /// The NPU plugin with its compiler, compiler loader, VM runtime and
+    /// the compiler version file.
+    pub npu: Option<PluginFiles>,
 }
 
 impl ArchiveLayout {
@@ -148,6 +213,38 @@ impl ArchiveLayout {
                 } else {
                     "libopenvino_arm_cpu_plugin.so".to_string()
                 },
+                gpu: (platform == Platform::LinuxX86_64).then(|| PluginFiles {
+                    plugin: "libopenvino_intel_gpu_plugin.so".to_string(),
+                    files: vec![
+                        (
+                            "runtime/lib/intel64",
+                            "libopenvino_intel_gpu_plugin.so".to_string(),
+                        ),
+                        ("runtime/lib/intel64", "cache.json".to_string()),
+                    ],
+                }),
+                npu: (platform == Platform::LinuxX86_64).then(|| PluginFiles {
+                    plugin: "libopenvino_intel_npu_plugin.so".to_string(),
+                    files: vec![
+                        (
+                            "runtime/lib/intel64",
+                            "libopenvino_intel_npu_plugin.so".to_string(),
+                        ),
+                        (
+                            "runtime/lib/intel64",
+                            "libopenvino_intel_npu_compiler.so".to_string(),
+                        ),
+                        (
+                            "runtime/lib/intel64",
+                            "libopenvino_intel_npu_compiler_loader.so".to_string(),
+                        ),
+                        (
+                            "runtime/lib/intel64",
+                            "libopenvino_intel_npu_vm_runtime.so".to_string(),
+                        ),
+                        ("runtime", "npu_compiler_version.txt".to_string()),
+                    ],
+                }),
             },
             Platform::MacosAarch64 => Self {
                 library_dir: "runtime/lib/arm64/Release",
@@ -158,6 +255,8 @@ impl ArchiveLayout {
                 ir_frontend: format!("libopenvino_ir_frontend.{so}.dylib"),
                 onnx_frontend: format!("libopenvino_onnx_frontend.{so}.dylib"),
                 cpu_plugin: "libopenvino_arm_cpu_plugin.so".to_string(),
+                gpu: None,
+                npu: None,
             },
             Platform::WindowsX86_64 => Self {
                 library_dir: "runtime/bin/intel64/Release",
@@ -168,6 +267,38 @@ impl ArchiveLayout {
                 ir_frontend: "openvino_ir_frontend.dll".to_string(),
                 onnx_frontend: "openvino_onnx_frontend.dll".to_string(),
                 cpu_plugin: "openvino_intel_cpu_plugin.dll".to_string(),
+                gpu: Some(PluginFiles {
+                    plugin: "openvino_intel_gpu_plugin.dll".to_string(),
+                    files: vec![
+                        (
+                            "runtime/bin/intel64/Release",
+                            "openvino_intel_gpu_plugin.dll".to_string(),
+                        ),
+                        ("runtime/bin/intel64/Release", "cache.json".to_string()),
+                    ],
+                }),
+                npu: Some(PluginFiles {
+                    plugin: "openvino_intel_npu_plugin.dll".to_string(),
+                    files: vec![
+                        (
+                            "runtime/bin/intel64/Release",
+                            "openvino_intel_npu_plugin.dll".to_string(),
+                        ),
+                        (
+                            "runtime/bin/intel64/Release",
+                            "openvino_intel_npu_compiler.dll".to_string(),
+                        ),
+                        (
+                            "runtime/bin/intel64/Release",
+                            "openvino_intel_npu_compiler_loader.dll".to_string(),
+                        ),
+                        (
+                            "runtime/bin/intel64/Release",
+                            "openvino_intel_npu_vm_runtime.dll".to_string(),
+                        ),
+                        ("runtime", "npu_compiler_version.txt".to_string()),
+                    ],
+                }),
             },
         }
     }
@@ -178,15 +309,60 @@ impl ArchiveLayout {
         [&self.tbb, &self.core, &self.c_api]
     }
 
-    fn copies(&self) -> [(&'static str, &'static str, &str); 6] {
-        [
+    /// The files a bundle for `devices` copies: the six of specs/0024 and
+    /// each chosen device's plugin files.
+    pub fn copies(
+        &self,
+        devices: DeviceSet,
+    ) -> Result<Vec<(&'static str, &'static str, &str)>, PackageError> {
+        let mut copies: Vec<(&'static str, &'static str, &str)> = vec![
             ("TBB library", self.tbb_dir, &self.tbb),
             ("core library", self.library_dir, &self.core),
             ("C API library", self.library_dir, &self.c_api),
             ("IR frontend", self.library_dir, &self.ir_frontend),
             ("ONNX frontend", self.library_dir, &self.onnx_frontend),
             ("CPU plugin", self.library_dir, &self.cpu_plugin),
-        ]
+        ];
+        for (wanted, description, plugin) in [
+            (devices.gpu, "GPU plugin files", &self.gpu),
+            (devices.npu, "NPU plugin files", &self.npu),
+        ] {
+            if !wanted {
+                continue;
+            }
+            let plugin = plugin
+                .as_ref()
+                .ok_or(PackageError::DeviceNotOnPlatform { description })?;
+            for (directory, name) in &plugin.files {
+                copies.push((description, directory, name));
+            }
+        }
+        Ok(copies)
+    }
+
+    /// `plugins.xml` for the devices carried (specs/0025, DEV-5).
+    pub fn registry(&self, devices: DeviceSet) -> Result<String, PackageError> {
+        let mut entries = vec![("CPU", self.cpu_plugin.as_str())];
+        for (wanted, name, description, plugin) in [
+            (devices.gpu, "GPU", "GPU plugin files", &self.gpu),
+            (devices.npu, "NPU", "NPU plugin files", &self.npu),
+        ] {
+            if !wanted {
+                continue;
+            }
+            let plugin = plugin
+                .as_ref()
+                .ok_or(PackageError::DeviceNotOnPlatform { description })?;
+            entries.push((name, plugin.plugin.as_str()));
+        }
+        let mut registry = String::from("<ie><plugins>");
+        for (name, location) in entries {
+            registry.push_str(&format!(
+                "<plugin name=\"{name}\" location=\"{location}\"/>"
+            ));
+        }
+        registry.push_str("</plugins></ie>\n");
+        Ok(registry)
     }
 }
 
@@ -209,11 +385,14 @@ pub fn read_archive_version(archive: &Path) -> Result<ArchiveVersion, PackageErr
 pub fn write_runtime_bundle(
     archive: &Path,
     platform: Platform,
+    devices: DeviceSet,
     out: &Path,
 ) -> Result<PackagedRuntime, PackageError> {
     let version = read_archive_version(archive)?;
     let layout = ArchiveLayout::for_platform(platform, &version);
-    for (description, directory, name) in layout.copies() {
+    let copies = layout.copies(devices)?;
+    let registry = layout.registry(devices)?;
+    for (description, directory, name) in &copies {
         let source = archive.join(directory).join(name);
         if !source.is_file() {
             return Err(PackageError::FileMissing {
@@ -227,7 +406,7 @@ pub fn write_runtime_bundle(
         return Err(PackageError::OutputExists(out.to_path_buf()));
     }
     std::fs::create_dir(out).map_err(io_error("create", out))?;
-    let written = write_files(archive, &layout, &version, out);
+    let written = write_files(archive, &layout, &version, &copies, &registry, out);
     if written.is_err() {
         // Best effort: the error being reported is the one that matters.
         let _ = std::fs::remove_dir_all(out);
@@ -239,19 +418,17 @@ fn write_files(
     archive: &Path,
     layout: &ArchiveLayout,
     version: &ArchiveVersion,
+    copies: &[(&'static str, &'static str, &str)],
+    registry: &str,
     out: &Path,
 ) -> Result<PackagedRuntime, PackageError> {
-    let mut files = Vec::with_capacity(8);
-    for (_, directory, name) in layout.copies() {
+    let mut files = Vec::with_capacity(copies.len() + 2);
+    for (_, directory, name) in copies {
         let source = archive.join(directory).join(name);
         let destination = out.join(name);
         std::fs::copy(&source, &destination).map_err(io_error("copy", &source))?;
-        files.push(name.to_string());
+        files.push((*name).to_string());
     }
-    let registry = format!(
-        "<ie><plugins><plugin name=\"CPU\" location=\"{}\"/></plugins></ie>\n",
-        layout.cpu_plugin
-    );
     let registry_path = out.join(REGISTRY_FILE_NAME);
     std::fs::write(&registry_path, registry).map_err(io_error("write", &registry_path))?;
     files.push(REGISTRY_FILE_NAME.to_string());
@@ -298,7 +475,11 @@ mod tests {
         std::fs::write(&version_path, version_text).unwrap();
         let version = ArchiveVersion::parse(&version_path, version_text).unwrap();
         let layout = ArchiveLayout::for_platform(platform, &version);
-        for (_, directory, name) in layout.copies() {
+        let every_device = DeviceSet {
+            gpu: layout.gpu.is_some(),
+            npu: layout.npu.is_some(),
+        };
+        for (_, directory, name) in layout.copies(every_device).unwrap() {
             let path = archive.path().join(directory).join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, format!("{platform} {name}")).unwrap();
@@ -387,7 +568,8 @@ mod tests {
         for (platform, names) in expected_names {
             let archive = synthetic_archive(platform, "2026.4.1-22982-07f9c262b05-releases/2026/4");
             let out = archive.path().join("bundle");
-            let packaged = write_runtime_bundle(archive.path(), platform, &out).unwrap();
+            let packaged =
+                write_runtime_bundle(archive.path(), platform, DeviceSet::CPU_ONLY, &out).unwrap();
             let mut expected: Vec<String> = names.iter().map(|name| name.to_string()).collect();
             expected.push(REGISTRY_FILE_NAME.to_string());
             expected.push(DESCRIPTOR_FILE_NAME.to_string());
@@ -405,6 +587,16 @@ mod tests {
                     "<ie><plugins><plugin name=\"CPU\" location=\"{}\"/></plugins></ie>\n",
                     names[5]
                 )
+            );
+            let bundle_files: Vec<_> = std::fs::read_dir(&out)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                !bundle_files
+                    .iter()
+                    .any(|name| name.contains("gpu") || name.contains("npu")),
+                "{platform}: a CPU-only bundle carries a device plugin: {bundle_files:?}"
             );
             let descriptor: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(out.join(DESCRIPTOR_FILE_NAME)).unwrap())
@@ -432,13 +624,13 @@ mod tests {
 
         std::fs::write(archive.path().join(VERSION_FILE), "broken").unwrap();
         assert!(matches!(
-            write_runtime_bundle(archive.path(), platform, &out),
+            write_runtime_bundle(archive.path(), platform, DeviceSet::CPU_ONLY, &out),
             Err(PackageError::MalformedVersion { .. })
         ));
         assert!(!out.exists());
         std::fs::remove_file(archive.path().join(VERSION_FILE)).unwrap();
         assert!(matches!(
-            write_runtime_bundle(archive.path(), platform, &out),
+            write_runtime_bundle(archive.path(), platform, DeviceSet::CPU_ONLY, &out),
             Err(PackageError::Io { action: "read", .. })
         ));
         assert!(!out.exists());
@@ -446,11 +638,11 @@ mod tests {
 
         let version = read_archive_version(archive.path()).unwrap();
         let layout = ArchiveLayout::for_platform(platform, &version);
-        for (description, directory, name) in layout.copies() {
+        for (description, directory, name) in layout.copies(DeviceSet::CPU_ONLY).unwrap() {
             let path = archive.path().join(directory).join(name);
             let bytes = std::fs::read(&path).unwrap();
             std::fs::remove_file(&path).unwrap();
-            let result = write_runtime_bundle(archive.path(), platform, &out);
+            let result = write_runtime_bundle(archive.path(), platform, DeviceSet::CPU_ONLY, &out);
             assert!(
                 matches!(&result, Err(PackageError::FileMissing { description: found, path: missing, .. })
                     if *found == description && *missing == path),
@@ -460,7 +652,12 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
         }
 
-        let wrong_platform = write_runtime_bundle(archive.path(), Platform::MacosAarch64, &out);
+        let wrong_platform = write_runtime_bundle(
+            archive.path(),
+            Platform::MacosAarch64,
+            DeviceSet::CPU_ONLY,
+            &out,
+        );
         assert!(matches!(
             wrong_platform,
             Err(PackageError::FileMissing {
@@ -480,7 +677,7 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         std::fs::write(out.join("keep.txt"), "mine").unwrap();
         assert!(matches!(
-            write_runtime_bundle(archive.path(), platform, &out),
+            write_runtime_bundle(archive.path(), platform, DeviceSet::CPU_ONLY, &out),
             Err(PackageError::OutputExists(_))
         ));
         assert_eq!(listed_names(&out), ["keep.txt"]);
@@ -492,5 +689,135 @@ mod tests {
             assert_eq!(Platform::parse(platform.name()), Some(platform));
         }
         assert_eq!(Platform::parse("linux"), None);
+    }
+
+    /// specs/0025 DEV-5: the GPU and NPU plugin files on the platforms
+    /// whose archives ship them, the registry naming the devices carried.
+    #[test]
+    fn gpu_and_npu_plugins_are_packaged_where_the_archive_ships_them() {
+        let all = DeviceSet {
+            gpu: true,
+            npu: true,
+        };
+        for (platform, gpu_files, npu_files) in [
+            (
+                Platform::LinuxX86_64,
+                vec!["libopenvino_intel_gpu_plugin.so", "cache.json"],
+                vec![
+                    "libopenvino_intel_npu_plugin.so",
+                    "libopenvino_intel_npu_compiler.so",
+                    "libopenvino_intel_npu_compiler_loader.so",
+                    "libopenvino_intel_npu_vm_runtime.so",
+                    "npu_compiler_version.txt",
+                ],
+            ),
+            (
+                Platform::WindowsX86_64,
+                vec!["openvino_intel_gpu_plugin.dll", "cache.json"],
+                vec![
+                    "openvino_intel_npu_plugin.dll",
+                    "openvino_intel_npu_compiler.dll",
+                    "openvino_intel_npu_compiler_loader.dll",
+                    "openvino_intel_npu_vm_runtime.dll",
+                    "npu_compiler_version.txt",
+                ],
+            ),
+        ] {
+            let archive = synthetic_archive(platform, "2026.4.1-22982-07f9c262b05-releases/2026/4");
+            let out = archive.path().join("bundle");
+            let packaged = write_runtime_bundle(archive.path(), platform, all, &out).unwrap();
+            assert_eq!(packaged.files.len(), 6 + 2 + 5 + 2, "{platform}");
+            let listed = listed_names(&out);
+            for name in gpu_files.iter().chain(npu_files.iter()) {
+                assert!(
+                    listed.contains(&(*name).to_string()),
+                    "{platform}: {name} missing"
+                );
+            }
+            let registry = std::fs::read_to_string(out.join(REGISTRY_FILE_NAME)).unwrap();
+            assert_eq!(
+                registry,
+                format!(
+                    "<ie><plugins><plugin name=\"CPU\" location=\"{}\"/><plugin name=\"GPU\" location=\"{}\"/><plugin name=\"NPU\" location=\"{}\"/></plugins></ie>\n",
+                    packaged.layout.cpu_plugin, gpu_files[0], npu_files[0]
+                )
+            );
+            let gpu_only = archive.path().join("gpu-bundle");
+            let packaged = write_runtime_bundle(
+                archive.path(),
+                platform,
+                DeviceSet {
+                    gpu: true,
+                    npu: false,
+                },
+                &gpu_only,
+            )
+            .unwrap();
+            assert_eq!(packaged.files.len(), 6 + 2 + 2, "{platform}");
+            let registry = std::fs::read_to_string(gpu_only.join(REGISTRY_FILE_NAME)).unwrap();
+            assert!(
+                registry.contains("name=\"GPU\"") && !registry.contains("NPU"),
+                "{registry}"
+            );
+            let without_npu = archive
+                .path()
+                .join(packaged.layout.library_dir)
+                .join(npu_files[1]);
+            std::fs::remove_file(&without_npu).unwrap();
+            let refused = write_runtime_bundle(
+                archive.path(),
+                platform,
+                all,
+                &archive.path().join("npu-bundle"),
+            );
+            assert!(
+                matches!(
+                    &refused,
+                    Err(PackageError::FileMissing {
+                        description: "NPU plugin files",
+                        ..
+                    })
+                ),
+                "{refused:?}"
+            );
+        }
+        for platform in [Platform::MacosAarch64, Platform::LinuxAarch64] {
+            let archive = synthetic_archive(platform, "2026.4.1-22982-07f9c262b05-releases/2026/4");
+            let out = archive.path().join("bundle");
+            for devices in [
+                DeviceSet {
+                    gpu: true,
+                    npu: false,
+                },
+                DeviceSet {
+                    gpu: false,
+                    npu: true,
+                },
+            ] {
+                let refused = write_runtime_bundle(archive.path(), platform, devices, &out);
+                assert!(
+                    matches!(&refused, Err(PackageError::DeviceNotOnPlatform { .. })),
+                    "{platform}: {refused:?}"
+                );
+                assert!(!out.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn device_sets_parse_and_name_their_registry_entries() {
+        assert_eq!(DeviceSet::parse("cpu").unwrap(), DeviceSet::CPU_ONLY);
+        assert_eq!(
+            DeviceSet::parse("npu, gpu").unwrap(),
+            DeviceSet {
+                gpu: true,
+                npu: true
+            }
+        );
+        assert_eq!(DeviceSet::parse("cpu,gpu").unwrap().names(), ["CPU", "GPU"]);
+        assert!(matches!(
+            DeviceSet::parse("cpu,tpu"),
+            Err(PackageError::UnknownDevice(name)) if name == "tpu"
+        ));
     }
 }
