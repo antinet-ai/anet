@@ -21,7 +21,7 @@ const USAGE: &str = "usage:
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
-  anet import <gguf file> --name <name> --version <n> [--role explanation|embedding]
+  anet import <gguf file> --name <name> --version <n> [--role explanation|embedding] [--projector <mmproj gguf>]
              [--as <person>] [--socket <path>]
 
 `--records` names the decision records stream the product created; without it
@@ -103,6 +103,7 @@ struct Options {
     name: Option<String>,
     version: Option<u64>,
     role: Option<String>,
+    projector: Option<PathBuf>,
     store: Option<PathBuf>,
     records: Option<PathBuf>,
     access: Option<PathBuf>,
@@ -137,6 +138,7 @@ impl Options {
                     options.version = Some(parse_number("--version", &value("--version")?)?)
                 }
                 "--role" => options.role = Some(value("--role")?),
+                "--projector" => options.projector = Some(PathBuf::from(value("--projector")?)),
                 "--store" => options.store = Some(PathBuf::from(value("--store")?)),
                 "--records" => options.records = Some(PathBuf::from(value("--records")?)),
                 "--access" => options.access = Some(PathBuf::from(value("--access")?)),
@@ -354,6 +356,15 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         .role
         .clone()
         .unwrap_or_else(|| "explanation".to_string());
+    let projector = match &options.projector {
+        Some(projector) => Some(
+            std::fs::canonicalize(projector)
+                .map_err(io_error("resolve", projector))?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        None => None,
+    };
     let mut client = connect(&options).await?;
     eprintln!(
         "anet: signing and importing {} as {name} v{version} ({role})",
@@ -368,6 +379,7 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
                 "name": name,
                 "version": version,
                 "role": role,
+                "projector_path": projector,
             })),
         )
         .await?;

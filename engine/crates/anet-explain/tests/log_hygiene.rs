@@ -76,6 +76,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
             Message::new_assistant("Noted.".to_string()),
         ],
         user_message: format!("Repeat this word exactly: {COMPLETE_MARKER}"),
+        media: Vec::new(),
         sampler_config: SamplerPresets::greedy(),
         max_response_tokens: Some(NonZeroU32::new(12).unwrap()),
         template_variables: None,

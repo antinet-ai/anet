@@ -53,6 +53,8 @@ pub enum MemoryError {
 pub enum LoadModelError {
     #[error(transparent)]
     Access(#[from] anet_trust::errors::AccessError),
+    #[error("The bundle's projector was refused: {0}")]
+    Projector(#[from] ProjectorError),
     #[error(
         "Bundle holds a {role} {kind:?} model, but only base explanation and embedding models can be loaded here"
     )]
@@ -163,6 +165,32 @@ pub enum Refusal {
         "A message spells a control token of the model, which only the chat template may write, so the conversation was refused"
     )]
     ControlTokenInContent,
+    #[error("The model carries no projector, so it takes no image or audio (specs/0026, VIS-1)")]
+    MediaNotSupported,
+    #[error("The model's projector reads no {kind}")]
+    MediaKindNotSupported { kind: MediaKindName },
+    #[error("An audio clip is sampled at {found} Hz, but the projector takes {required} Hz")]
+    AudioSampleRate { found: u32, required: u32 },
+    #[error(
+        "A message spells the media marker, which only the engine may write for a medium, so the conversation was refused"
+    )]
+    MediaMarkerInContent,
+}
+
+/// The kind of a medium, for refusals (specs/0026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKindName {
+    Image,
+    Audio,
+}
+
+impl std::fmt::Display for MediaKindName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Image => "image",
+            Self::Audio => "audio",
+        })
+    }
 }
 
 impl Refusal {
@@ -209,6 +237,12 @@ pub enum ReadError {
 
     #[error("Could not tokenize string: {0}")]
     FailedToTokenize(#[from] TokenizationError),
+
+    #[error("The projector could not evaluate a media chunk: {0}")]
+    Media(#[from] llama_cpp_2::mtmd::MtmdEvalError),
+
+    #[error("A media chunk reached a worker whose model has no projector")]
+    MediaWithoutProjector,
 }
 
 // ChatWorker errors
@@ -349,10 +383,29 @@ pub enum TokenizationError {
 
     #[error("{0}")]
     Refused(#[source] Refusal),
+
+    #[error("The projector could not tokenize the conversation with its media: {0}")]
+    Media(#[from] llama_cpp_2::mtmd::MtmdTokenizeError),
+
+    #[error("Could not place a medium in a bitmap for the projector: {0}")]
+    Bitmap(#[from] llama_cpp_2::mtmd::MtmdBitmapError),
+
+    #[error("Could not keep a media chunk: {0}")]
+    Chunk(#[from] llama_cpp_2::mtmd::MtmdInputChunkError),
+
+    #[error(
+        "The rendered conversation holds {markers} media markers for {media} media; a template may not drop or add one"
+    )]
+    MediaMarkerMismatch { markers: usize, media: usize },
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShiftError {
+    #[error(
+        "The context is full and the conversation holds media, which a shift cannot cut (specs/0026, VIS-4)"
+    )]
+    MediaInHistory,
+
     #[error("Missing expected message {0}")]
     Message(String),
 
@@ -444,4 +497,22 @@ pub enum EmbedError {
     ZeroVector,
     #[error("The embedding worker is gone")]
     WorkerGone,
+}
+
+/// Why a bundle's `mmproj.gguf` could not be used beside its model
+/// (specs/0026, VIS-1).
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectorError {
+    #[error("Could not read the projector's header: {0}")]
+    Header(#[from] anet_gguf::GgufError),
+    #[error("The projector's architecture is {architecture:?}, not clip")]
+    NotClip { architecture: String },
+    #[error("The projector's header lacks {key}")]
+    MissingKey { key: &'static str },
+    #[error("The projector reads neither images nor audio")]
+    NoEncoder,
+    #[error("The projector's path is not UTF-8, which llama.cpp needs to open it")]
+    PathNotUtf8,
+    #[error("llama.cpp refused the projector beside this model: {0}")]
+    Init(#[from] llama_cpp_2::mtmd::MtmdInitError),
 }

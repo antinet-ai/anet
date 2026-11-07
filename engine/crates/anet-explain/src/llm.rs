@@ -1,7 +1,7 @@
 use crate::budget::{EngineBudget, MemoryReservation};
-use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ReadError};
+use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ProjectorError, ReadError};
 use crate::memory;
-use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
+use crate::tokenizer::{ProjectorCapabilities, Tokenizer, TokenizerChunk, TokenizerChunks};
 use anet_trust::{
     Action, BundleKind, Resource, SecurityEvent, SecurityEventKind, Session, Sha256Digest,
     VerifiedBundle,
@@ -51,6 +51,8 @@ pub(crate) enum Placement {
 #[derive(Debug)]
 pub struct Model {
     pub(crate) language_model: LlamaModel,
+    /// The bundle's `mmproj.gguf`, opened beside the model (specs/0026).
+    projector: Option<Projector>,
     digest: Sha256Digest,
     version: u64,
     pub(crate) placement: Placement,
@@ -69,9 +71,108 @@ pub struct Model {
     _verified_bundle: Box<VerifiedBundle>,
 }
 
+/// A projector loaded beside its model (specs/0026, VIS-1).
+pub struct Projector {
+    context: llama_cpp_2::mtmd::MtmdContext,
+    info: ProjectorInfo,
+}
+
+impl std::fmt::Debug for Projector {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Projector")
+            .field("info", &self.info)
+            .finish()
+    }
+}
+
+/// What a projector's header and llama.cpp say about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectorInfo {
+    pub digest: Sha256Digest,
+    pub projector_type: String,
+    pub tensor_bytes: u64,
+    pub capabilities: ProjectorCapabilities,
+}
+
+/// The name of the projector file a bundle may list beside its entry.
+pub const PROJECTOR_FILE_NAME: &str = "mmproj.gguf";
+/// Reserved for the projector's encoder buffers beside its weights, until
+/// the specs/0026 records set a per-family figure.
+const PROJECTOR_ENCODER_ALLOWANCE: u64 = 256 << 20;
+
+/// The header facts of a projector, read before anything is reserved.
+struct ProjectorHeader {
+    tensor_bytes: u64,
+    projector_type: String,
+}
+
+fn read_projector_header(
+    bundle: &VerifiedBundle,
+) -> Result<Option<ProjectorHeader>, ProjectorError> {
+    let Some(path) = bundle.file_path(PROJECTOR_FILE_NAME) else {
+        return Ok(None);
+    };
+    let header = anet_gguf::read(path)?;
+    let architecture =
+        header
+            .string("general.architecture")?
+            .ok_or(ProjectorError::MissingKey {
+                key: "general.architecture",
+            })?;
+    if architecture != "clip" {
+        return Err(ProjectorError::NotClip {
+            architecture: architecture.to_string(),
+        });
+    }
+    // Older projectors name their type under `clip`, newer ones under the
+    // encoder they carry (`clip.vision` or `clip.audio`).
+    let mut projector_type = None;
+    for key in [
+        "clip.projector_type",
+        "clip.vision.projector_type",
+        "clip.audio.projector_type",
+    ] {
+        if let Some(value) = header.string(key)? {
+            projector_type = Some(value.to_string());
+            break;
+        }
+    }
+    let projector_type = projector_type.ok_or(ProjectorError::MissingKey {
+        key: "clip.projector_type (or clip.vision.projector_type, clip.audio.projector_type)",
+    })?;
+    let vision = header.bool("clip.has_vision_encoder")?.unwrap_or(false);
+    let audio = header.bool("clip.has_audio_encoder")?.unwrap_or(false);
+    if !vision && !audio {
+        return Err(ProjectorError::NoEncoder);
+    }
+    let mut tensor_bytes = 0u64;
+    for tensor in &header.tensors {
+        tensor_bytes =
+            tensor_bytes.saturating_add(anet_gguf::tensor_bytes(tensor.ggml_type, &tensor.dims)?);
+    }
+    Ok(Some(ProjectorHeader {
+        tensor_bytes,
+        projector_type,
+    }))
+}
+
 impl Model {
     pub fn max_ctx(&self) -> u32 {
         self.language_model.n_ctx_train()
+    }
+
+    /// The projector the bundle carries, if any (specs/0026, VIS-8).
+    pub fn projector(&self) -> Option<&ProjectorInfo> {
+        self.projector.as_ref().map(|projector| &projector.info)
+    }
+
+    pub(crate) fn projector_context(
+        &self,
+    ) -> Option<(&llama_cpp_2::mtmd::MtmdContext, ProjectorCapabilities)> {
+        self.projector
+            .as_ref()
+            .map(|projector| (&projector.context, projector.info.capabilities))
     }
 
     pub fn budget(&self) -> &Arc<EngineBudget> {
@@ -281,8 +382,18 @@ pub fn get_model(
     // nothing (specs/0004, CAP-3; specs/0022, MEM-6).
     let header = read_header(&bundle)?;
     let shape = memory::ModelShape::from_header(&header)?;
-    let (model_memory, reserved_bytes) = model_memory_for(&header, real_model_path, device)?;
+    let (model_memory, model_reserved_bytes) = model_memory_for(&header, real_model_path, device)?;
     drop(header);
+    // The projector's weights twice (its file and the CPU plan) and its
+    // encoder buffers join the model's reservation (specs/0026, VIS-1).
+    let projector_header = read_projector_header(&bundle)?;
+    let projector_reserved_bytes = projector_header.as_ref().map_or(0, |projector| {
+        projector
+            .tensor_bytes
+            .saturating_mul(2)
+            .saturating_add(PROJECTOR_ENCODER_ALLOWANCE)
+    });
+    let reserved_bytes = model_reserved_bytes.saturating_add(projector_reserved_bytes);
     let memory = budget.reserve(reserved_bytes, "The language model")?;
 
     let (placement, model_params) = match device {
@@ -349,19 +460,37 @@ pub fn get_model(
         LoadModelError::InvalidModel(error_msg)
     })?;
 
+    let projector = match projector_header {
+        Some(projector_header) => Some(open_projector(
+            &bundle,
+            &language_model,
+            n_threads,
+            projector_header,
+        )?),
+        None => None,
+    };
+
     // The load is recorded before the model is handed out, and a record
     // that cannot be written drops the model (specs/0003, LOG-6).
-    let event = SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
+    let mut event = SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
         .field("bundle", bundle.digest())
         .field("role", bundle.role().as_str())
         .display_field("kind", format_args!("{:?}", bundle.kind()))
         .field("version", bundle.version())
         .field("signer", bundle.signer())
         .display_field("device", format_args!("{placement:?}"));
+    if let Some(projector) = &projector {
+        event = event
+            .field("projector", projector.info.digest)
+            .field("projector_type", projector.info.projector_type.as_str())
+            .field("vision", projector.info.capabilities.vision)
+            .field("audio", projector.info.capabilities.audio);
+    }
     bundle.security_log().record(event)?;
 
     Ok(Model {
         language_model,
+        projector,
         digest: bundle.digest(),
         version: bundle.version(),
         placement,
@@ -377,6 +506,52 @@ pub fn get_model(
 }
 
 const SECURITY_EVENT_SOURCE: &str = env!("CARGO_PKG_NAME");
+
+/// Opens the projector through llama.cpp beside the loaded model, which
+/// checks that the two fit (the projector's embedding width against the
+/// model's), on the CPU with the worker's thread count.
+fn open_projector(
+    bundle: &VerifiedBundle,
+    language_model: &LlamaModel,
+    n_threads: i32,
+    header: ProjectorHeader,
+) -> Result<Projector, ProjectorError> {
+    let path = bundle
+        .file_path(PROJECTOR_FILE_NAME)
+        .ok_or(ProjectorError::MissingKey {
+            key: PROJECTOR_FILE_NAME,
+        })?;
+    let path = path.to_str().ok_or(ProjectorError::PathNotUtf8)?;
+    let digest = bundle
+        .files()
+        .iter()
+        .find(|file| file.name == PROJECTOR_FILE_NAME)
+        .map(|file| file.sha256)
+        .ok_or(ProjectorError::MissingKey {
+            key: PROJECTOR_FILE_NAME,
+        })?;
+    let params = llama_cpp_2::mtmd::MtmdContextParams {
+        use_gpu: false,
+        print_timings: false,
+        n_threads,
+        ..llama_cpp_2::mtmd::MtmdContextParams::default()
+    };
+    let context = llama_cpp_2::mtmd::MtmdContext::init_from_file(path, language_model, &params)?;
+    let capabilities = ProjectorCapabilities {
+        vision: context.support_vision(),
+        audio: context.support_audio(),
+        audio_sample_rate: context.get_audio_sample_rate(),
+    };
+    Ok(Projector {
+        context,
+        info: ProjectorInfo {
+            digest,
+            projector_type: header.projector_type,
+            tensor_bytes: header.tensor_bytes,
+            capabilities,
+        },
+    })
+}
 
 /// A C runtime stream over a duplicate of the pinned handle the entry file
 /// was verified through. It is needed only while the model loads: the
@@ -475,6 +650,8 @@ pub async fn get_model_async(
 #[derive(Debug)]
 pub(crate) struct Worker<'a, S> {
     pub(crate) n_past: i32,
+    /// The micro-batch a media chunk is decoded in (specs/0026, VIS-4).
+    pub(crate) n_ubatch: i32,
     pub(crate) ctx: LlamaContext<'a>,
     pub(crate) big_batch: LlamaBatch<'a>,
     pub(crate) small_batch: LlamaBatch<'a>,
@@ -580,10 +757,14 @@ impl<'a, T> Worker<'a, T> {
         let big_batch = LlamaBatch::new(ctx.n_ctx() as usize, 1);
         let small_batch = LlamaBatch::new(1, 1);
 
-        let tokenizer = Tokenizer::new(&model.language_model);
+        let tokenizer =
+            Tokenizer::new(&model.language_model).with_projector(model.projector_context());
+        let n_ubatch =
+            i32::try_from(ctx.n_ubatch()).map_err(|_| InitWorkerError::ContextSizeZero)?;
 
         let state = Worker {
             n_past: 0,
+            n_ubatch,
             ctx,
             big_batch,
             small_batch,
@@ -607,10 +788,44 @@ impl<'a, T> Worker<'a, T> {
         inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
     ) -> Result<&mut Self, ReadError> {
         for chunk in chunks.into_iter() {
-            let TokenizerChunk::Text(tokens, _) = chunk;
-            self.read_text_tokens(tokens, inference_lock_token)?;
+            match chunk {
+                TokenizerChunk::Text(tokens, _) => {
+                    self.read_text_tokens(tokens, inference_lock_token)?;
+                }
+                TokenizerChunk::Media(media, _) => {
+                    self.read_media_chunk(&media, inference_lock_token)?;
+                }
+            }
         }
 
+        Ok(self)
+    }
+
+    /// Encodes a medium through the projector and decodes its embeddings
+    /// into the context, in micro-batches, moving `n_past` past it
+    /// (specs/0026, VIS-4).
+    fn read_media_chunk(
+        &mut self,
+        media: &crate::tokenizer::MediaChunk,
+        _inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
+    ) -> Result<&mut Self, ReadError> {
+        let (projector, _) = self
+            .tokenizer
+            .projector()
+            .ok_or(ReadError::MediaWithoutProjector)?;
+        let decode_span = debug_span!("read media", n_positions = media.n_positions());
+        let decode_guard = decode_span.enter();
+        let new_n_past = media.chunk().eval_single(
+            projector,
+            &self.ctx,
+            self.n_past,
+            0,
+            self.n_ubatch,
+            false,
+        )?;
+        drop(decode_guard);
+        self.n_past = new_n_past;
+        debug!("Completed read media operation, n_past: {}", self.n_past);
         Ok(self)
     }
 

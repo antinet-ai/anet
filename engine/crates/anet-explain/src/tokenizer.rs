@@ -11,8 +11,12 @@ use llama_cpp_2::{
 use std::hash::{Hash, Hasher};
 
 use crate::chat::Message;
-use crate::errors::{Refusal, RenderError, TokenizationError};
+use crate::errors::{MediaKindName, Refusal, RenderError, TokenizationError};
 use crate::template::{ChatTemplate, ChatTemplateContext};
+use llama_cpp_2::mtmd::{
+    MtmdBitmap, MtmdContext, MtmdInputChunk, MtmdInputChunkType, MtmdInputText,
+};
+use std::sync::Arc;
 
 const ADD_SPECIAL_TOKENS: AddBos = AddBos::Always;
 
@@ -94,6 +98,82 @@ pub type ChunkId = String;
 #[derive(Clone, Debug)]
 pub enum TokenizerChunk {
     Text(Vec<LlamaToken>, ChunkId),
+    /// An image or an audio clip, encoded by the projector when the worker
+    /// reads it (specs/0026, VIS-3). Its id is the medium's SHA-256, so an
+    /// unchanged medium keeps its place in the context across turns.
+    Media(Arc<MediaChunk>, ChunkId),
+}
+
+/// A projector chunk the worker evaluates as one unit. It is immutable once
+/// made and read by the worker alone under the inference lock, which is why
+/// it may cross into the worker's thread.
+pub struct MediaChunk {
+    chunk: MtmdInputChunk<'static>,
+    n_positions: usize,
+}
+
+// SAFETY: the chunk is plain data llama.cpp wrote once; nothing mutates it
+// after creation, and the only reader is the worker that holds the global
+// inference lock while it evaluates it.
+unsafe impl Send for MediaChunk {}
+unsafe impl Sync for MediaChunk {}
+
+impl MediaChunk {
+    pub(crate) fn chunk(&self) -> &MtmdInputChunk<'static> {
+        &self.chunk
+    }
+
+    pub(crate) fn n_positions(&self) -> usize {
+        self.n_positions
+    }
+}
+
+impl std::fmt::Debug for MediaChunk {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MediaChunk")
+            .field("n_positions", &self.n_positions)
+            .finish()
+    }
+}
+
+/// A medium a message carries, decoded by `anet-media` into what the
+/// projector takes (specs/0026, VIS-2): pixels or samples, and the SHA-256
+/// of the bytes it came from, which names it in logs and chunk ids.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaItem {
+    pub kind: MediaKind,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaKind {
+    Image {
+        width: u32,
+        height: u32,
+        rgb: Vec<u8>,
+    },
+    Audio {
+        sample_rate: u32,
+        samples: Vec<f32>,
+    },
+}
+
+impl MediaKind {
+    pub fn name(&self) -> MediaKindName {
+        match self {
+            Self::Image { .. } => MediaKindName::Image,
+            Self::Audio { .. } => MediaKindName::Audio,
+        }
+    }
+}
+
+/// What the projector of a loaded model can take (specs/0026, VIS-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectorCapabilities {
+    pub vision: bool,
+    pub audio: bool,
+    pub audio_sample_rate: Option<u32>,
 }
 
 impl TokenizerChunk {
@@ -106,13 +186,16 @@ impl TokenizerChunk {
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Text(_, id) => id,
+            Self::Text(_, id) | Self::Media(_, id) => id,
         }
     }
 
+    /// The positions the chunk takes in the context: one per token for
+    /// text, what the projector reports for a medium.
     pub fn n_tokens(&self) -> usize {
         match self {
             TokenizerChunk::Text(tokens, _) => tokens.len(),
+            TokenizerChunk::Media(chunk, _) => chunk.n_positions,
         }
     }
 }
@@ -145,7 +228,10 @@ impl TokenizerChunks {
         self.chunks
             .iter()
             .flat_map(|chunk| match chunk {
-                TokenizerChunk::Text(tokens, _) => tokens.iter().map(|token| Some(token.0)),
+                TokenizerChunk::Text(tokens, _) => {
+                    tokens.iter().map(|token| Some(token.0)).collect::<Vec<_>>()
+                }
+                TokenizerChunk::Media(media, _) => vec![None; media.n_positions],
             })
             .collect()
     }
@@ -181,11 +267,32 @@ impl TokenizerChunks {
 
                 TokenizerChunk::new_text(tokens)
             }
+            (Some(previous), other) => {
+                self.chunks.push(previous);
+                other
+            }
             (None, other) => other,
         };
 
         self.chunks.push(next);
         self
+    }
+
+    /// `pos`, moved back to the start of the media chunk it falls inside,
+    /// since a medium is evaluated whole (specs/0026, VIS-3).
+    pub fn snap_to_chunk_start(&self, pos: usize) -> usize {
+        let mut start = 0;
+        for chunk in &self.chunks {
+            let end = start + chunk.n_tokens();
+            if pos > start && pos < end && matches!(chunk, TokenizerChunk::Media(..)) {
+                return start;
+            }
+            if pos < end {
+                return pos;
+            }
+            start = end;
+        }
+        pos
     }
 
     /// Returns [start, end) position of the chunk at the given index.
@@ -223,9 +330,16 @@ impl TokenizerChunks {
         // Calculate offset within the current chunk
         let offset_in_chunk = from_pos - pos;
 
-        let TokenizerChunk::Text(tokens, _) = &self.chunks[i];
-        let (_, tail_tokens) = tokens.split_at(offset_in_chunk);
-        let mut new_chunks = vec![TokenizerChunk::new_text(tail_tokens.to_vec())];
+        let first = match &self.chunks[i] {
+            TokenizerChunk::Text(tokens, _) => {
+                let (_, tail_tokens) = tokens.split_at(offset_in_chunk);
+                TokenizerChunk::new_text(tail_tokens.to_vec())
+            }
+            // A medium is evaluated whole; the caller snapped the position
+            // to its start (`snap_to_chunk_start`).
+            media @ TokenizerChunk::Media(..) => media.clone(),
+        };
+        let mut new_chunks = vec![first];
         new_chunks.extend_from_slice(&self.chunks[i + 1..]);
 
         TokenizerChunks { chunks: new_chunks }
@@ -269,11 +383,34 @@ pub fn find_chunks_prefix_difference(old: &TokenizerChunks, new: &TokenizerChunk
 #[derive(Debug)]
 pub struct Tokenizer<'a> {
     model: &'a LlamaModel,
+    projector: Option<(&'a MtmdContext, ProjectorCapabilities)>,
 }
 
 impl<'a> Tokenizer<'a> {
     pub fn new(model: &'a LlamaModel) -> Self {
-        Self { model }
+        Self {
+            model,
+            projector: None,
+        }
+    }
+
+    /// The projector that turns media into chunks (specs/0026).
+    pub fn with_projector(
+        mut self,
+        projector: Option<(&'a MtmdContext, ProjectorCapabilities)>,
+    ) -> Self {
+        self.projector = projector;
+        self
+    }
+
+    pub(crate) fn projector(&self) -> Option<(&'a MtmdContext, ProjectorCapabilities)> {
+        self.projector
+    }
+
+    /// The marker the engine writes into a message's content for each
+    /// medium, in order; a message may not spell it itself.
+    pub fn media_marker() -> &'static str {
+        llama_cpp_2::mtmd::mtmd_default_marker()
     }
 
     /// The tokens of the rendered conversation. Refused when the text of its
@@ -285,20 +422,130 @@ impl<'a> Tokenizer<'a> {
         template: &ChatTemplate,
         messages: &[Message],
         context: &ChatTemplateContext,
+        media: &[MediaItem],
     ) -> Result<TokenizerChunks, RenderError> {
-        let tokens = self.tokenize_rendered(&template.render(messages, context)?)?;
+        let rendered = template.render(messages, context)?;
+        let tokens = self.tokenize_rendered(&rendered)?;
         let placeholders: Vec<Message> = messages.iter().map(with_placeholder_content).collect();
         let skeleton = self.tokenize_rendered(&template.render(&placeholders, context)?)?;
         let is_control = |token| is_control_token(self.model, token);
         if control_tokens(&tokens, is_control) != control_tokens(&skeleton, is_control) {
             return Err(TokenizationError::Refused(Refusal::ControlTokenInContent).into());
         }
-        let chunks = vec![TokenizerChunk::new_text(tokens)]
-            .into_iter()
-            .filter(|chunk| chunk.n_tokens() > 0)
-            .collect();
+        if media.is_empty() {
+            if rendered.contains(Self::media_marker()) {
+                return Err(TokenizationError::Refused(Refusal::MediaMarkerInContent).into());
+            }
+            let chunks = vec![TokenizerChunk::new_text(tokens)]
+                .into_iter()
+                .filter(|chunk| chunk.n_tokens() > 0)
+                .collect();
+            return Ok(TokenizerChunks { chunks });
+        }
+        Ok(self.tokenize_with_media(&rendered, media)?)
+    }
 
-        Ok(TokenizerChunks { chunks })
+    /// The render with its media, through the projector: text chunks as
+    /// llama.cpp tokenizes them and one media chunk per marker, whose id is
+    /// the medium's digest (specs/0026, VIS-3).
+    fn tokenize_with_media(
+        &self,
+        rendered: &str,
+        media: &[MediaItem],
+    ) -> Result<TokenizerChunks, TokenizationError> {
+        let (projector, capabilities) = self
+            .projector
+            .ok_or(TokenizationError::Refused(Refusal::MediaNotSupported))?;
+        let markers = rendered.matches(Self::media_marker()).count();
+        if markers != media.len() {
+            return Err(TokenizationError::MediaMarkerMismatch {
+                markers,
+                media: media.len(),
+            });
+        }
+        let mut bitmaps = Vec::with_capacity(media.len());
+        for item in media {
+            let bitmap = match &item.kind {
+                MediaKind::Image { width, height, rgb } => {
+                    if !capabilities.vision {
+                        return Err(TokenizationError::Refused(Refusal::MediaKindNotSupported {
+                            kind: MediaKindName::Image,
+                        }));
+                    }
+                    MtmdBitmap::from_image_data(*width, *height, rgb)?
+                }
+                MediaKind::Audio {
+                    sample_rate,
+                    samples,
+                } => {
+                    if !capabilities.audio {
+                        return Err(TokenizationError::Refused(Refusal::MediaKindNotSupported {
+                            kind: MediaKindName::Audio,
+                        }));
+                    }
+                    if let Some(required) = capabilities.audio_sample_rate {
+                        if required != *sample_rate {
+                            return Err(TokenizationError::Refused(Refusal::AudioSampleRate {
+                                found: *sample_rate,
+                                required,
+                            }));
+                        }
+                    }
+                    MtmdBitmap::from_audio_data(samples)?
+                }
+            };
+            bitmaps.push(bitmap);
+        }
+        let bitmap_refs: Vec<&MtmdBitmap> = bitmaps.iter().collect();
+        let input = MtmdInputText {
+            text: rendered.to_string(),
+            add_special: true,
+            parse_special: true,
+        };
+        let projected = projector.tokenize(input, &bitmap_refs)?;
+        let mut chunks = TokenizerChunks::new();
+        let mut media_index = 0;
+        let mut first_text = true;
+        for index in 0..projected.len() {
+            let Some(chunk) = projected.get(index) else {
+                break;
+            };
+            match chunk.chunk_type() {
+                MtmdInputChunkType::Text => {
+                    let mut tokens = chunk
+                        .text_tokens()
+                        .map(<[LlamaToken]>::to_vec)
+                        .unwrap_or_default();
+                    if first_text {
+                        drop_repeated_leading_bos(&mut tokens, self.model.token_bos());
+                        first_text = false;
+                    }
+                    if !tokens.is_empty() {
+                        chunks.append(TokenizerChunk::new_text(tokens));
+                    }
+                }
+                MtmdInputChunkType::Image | MtmdInputChunkType::Audio => {
+                    let owned = chunk.copy()?;
+                    let n_positions = usize::try_from(chunk.n_positions()).unwrap_or(0);
+                    let id = media
+                        .get(media_index)
+                        .map(|item| item.sha256.clone())
+                        .ok_or(TokenizationError::MediaMarkerMismatch {
+                            markers,
+                            media: media.len(),
+                        })?;
+                    media_index += 1;
+                    chunks.append(TokenizerChunk::Media(
+                        Arc::new(MediaChunk {
+                            chunk: owned,
+                            n_positions,
+                        }),
+                        id,
+                    ));
+                }
+            }
+        }
+        Ok(chunks)
     }
 
     fn tokenize_rendered(&self, rendered: &str) -> Result<Vec<LlamaToken>, TokenizationError> {

@@ -9,6 +9,8 @@ description = "The anet engine as a local service: an authenticated socket or na
 [dependencies]
 anet-decide = { path = "../anet-decide" }
 anet-explain = { path = "../anet-explain" }
+anet-gguf = { path = "../anet-gguf" }
+anet-media = { path = "../anet-media" }
 anet-grammar = { path = "../anet-grammar" }
 anet-host = { path = "../anet-host" }
 anet-pipeline = { path = "../anet-pipeline" }
@@ -40,6 +42,7 @@ anet-sensors = { path = "../anet-sensors" }
 http-body-util = "0.1.3"
 hyper = { version = "1.7.0", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+png = "0.18.1"
 tempfile = "3.23.0"
 
 [lints]

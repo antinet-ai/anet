@@ -227,6 +227,17 @@ pub struct ServeSettings {
     pub max_tool_calls: u32,
     #[serde(default = "max_embedding_inputs_default")]
     pub max_embedding_inputs: u32,
+    /// The bounds on media a chat request carries (specs/0026, VIS-6):
+    /// the bytes of one image before decoding, its pixels after, the
+    /// seconds of one clip, and the media per request.
+    #[serde(default = "max_image_bytes_default")]
+    pub max_image_bytes: u64,
+    #[serde(default = "max_image_pixels_default")]
+    pub max_image_pixels: u64,
+    #[serde(default = "max_audio_seconds_default")]
+    pub max_audio_seconds: u32,
+    #[serde(default = "max_media_per_request_default")]
+    pub max_media_per_request: u32,
 }
 
 fn repack_default() -> bool {
@@ -270,6 +281,22 @@ fn max_tools_default() -> u32 {
 }
 
 fn max_tool_calls_default() -> u32 {
+    4
+}
+
+fn max_image_bytes_default() -> u64 {
+    4 << 20
+}
+
+fn max_image_pixels_default() -> u64 {
+    4_000_000
+}
+
+fn max_audio_seconds_default() -> u32 {
+    30
+}
+
+fn max_media_per_request_default() -> u32 {
     4
 }
 
@@ -332,6 +359,12 @@ impl ServeSettings {
                 "a request must be allowed at least one tool"
             } else if self.max_tool_calls == 0 {
                 "an answer must be allowed at least one tool call"
+            } else if self.max_image_bytes == 0
+                || self.max_image_pixels == 0
+                || self.max_audio_seconds == 0
+                || self.max_media_per_request == 0
+            {
+                "the media bounds must each be at least one"
             } else if self.max_embedding_inputs == 0 {
                 "an embeddings request must be allowed at least one input"
             } else {
@@ -384,6 +417,10 @@ impl Default for ServeSettings {
             max_tools: max_tools_default(),
             max_tool_calls: max_tool_calls_default(),
             max_embedding_inputs: max_embedding_inputs_default(),
+            max_image_bytes: max_image_bytes_default(),
+            max_image_pixels: max_image_pixels_default(),
+            max_audio_seconds: max_audio_seconds_default(),
+            max_media_per_request: max_media_per_request_default(),
         }
     }
 }

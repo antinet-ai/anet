@@ -1637,6 +1637,9 @@ fn allowance_below_three_times_a_single_file_entry_is_refused() {
         &[],
         &budget,
     );
+    // At the floor the floor rule passes; the load then succeeds or the
+    // worker refuses a measured growth above 492 bytes, which depends on
+    // what the allocator already holds in this process (SEN-15).
     assert!(
         !matches!(
             &at_the_floor,
@@ -1644,6 +1647,7 @@ fn allowance_below_three_times_a_single_file_entry_is_refused() {
         ),
         "{at_the_floor:?}"
     );
+    drop(at_the_floor);
     assert_eq!(budget.reserved_bytes(), 0);
 }
 

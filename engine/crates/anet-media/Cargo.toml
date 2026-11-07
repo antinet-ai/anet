@@ -1,0 +1,25 @@
+[package]
+name = "anet-media"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Decodes the images (PNG, JPEG) and audio (WAV) a chat request carries into pixels and samples through Rust decoders only, checking the header's size against the site's bounds before any pixel or sample is read (specs/0026, VIS-2)"
+
+[package.metadata.anet]
+release = true
+
+[dependencies]
+hound = "3.5.1"
+png = "0.18.1"
+thiserror = "2.0.3"
+# 0.5.15 panics on crafted baseline JPEGs (zune-image issue 409, found by this
+# crate's fuzz target on 2026-11-08); the fix is in the 0.5.16 release
+# candidates and no stable release carries it yet (specs/0026).
+zune-jpeg = "0.5.16-rc3"
+
+[dev-dependencies]
+jpeg-encoder = "0.7.1"
+
+[lints]
+workspace = true

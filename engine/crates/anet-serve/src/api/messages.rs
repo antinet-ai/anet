@@ -183,8 +183,10 @@ fn translate_user(
             ));
         }
     };
-    let mut text = String::new();
-    let mut saw_text = false;
+    // Text and media blocks keep their order as chat-completions parts;
+    // text alone stays one string (MSG-2, specs/0026 VIS-5).
+    let mut parts: Vec<Value> = Vec::new();
+    let mut saw_media = false;
     for block in blocks {
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
@@ -194,8 +196,11 @@ fn translate_user(
                         format!("message {index}: a text block needs a text string"),
                     )
                 })?;
-                text.push_str(piece);
-                saw_text = true;
+                parts.push(serde_json::json!({ "type": "text", "text": piece }));
+            }
+            Some(kind @ ("image" | "audio")) => {
+                parts.push(media_block_as_part(index, kind, &block)?);
+                saw_media = true;
             }
             Some("tool_result") => {
                 let tool_use_id = block
@@ -232,15 +237,78 @@ fn translate_user(
             _ => {
                 return Err(bound(
                     "messages",
-                    format!("message {index}: only text and tool_result blocks are supported"),
+                    format!(
+                        "message {index}: only text, image, audio and tool_result blocks are supported"
+                    ),
                 ));
             }
         }
     }
-    if saw_text {
+    if saw_media {
+        out.push(ApiMessage {
+            role: "user".to_string(),
+            content: Value::Array(parts),
+            tool_calls: None,
+            tool_call_id: None,
+            is_error: false,
+        });
+    } else if !parts.is_empty() {
+        let text: String = parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect();
         out.push(ApiMessage::text("user", text));
     }
     Ok(())
+}
+
+/// An `image` or `audio` block with a base64 `source` as the
+/// chat-completions part the bounds read (specs/0026, VIS-5); a `url`
+/// source is refused, since nothing is fetched.
+fn media_block_as_part(index: usize, kind: &str, block: &Value) -> Result<Value, ServeError> {
+    let source = block.get("source").ok_or_else(|| {
+        bound(
+            "messages",
+            format!("message {index}: a {kind} block needs a source"),
+        )
+    })?;
+    if source.get("type").and_then(Value::as_str) != Some("base64") {
+        return Err(bound(
+            "messages",
+            format!("message {index}: a {kind} source must be base64; nothing is fetched"),
+        ));
+    }
+    let media_type = source
+        .get("media_type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            bound(
+                "messages",
+                format!("message {index}: a {kind} source needs a media_type"),
+            )
+        })?;
+    let data = source.get("data").and_then(Value::as_str).ok_or_else(|| {
+        bound(
+            "messages",
+            format!("message {index}: a {kind} source needs base64 data"),
+        )
+    })?;
+    match (kind, media_type) {
+        ("image", "image/png" | "image/jpeg") => Ok(serde_json::json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{media_type};base64,{data}") }
+        })),
+        ("audio", "audio/wav") => Ok(serde_json::json!({
+            "type": "input_audio",
+            "input_audio": { "data": data, "format": "wav" }
+        })),
+        _ => Err(bound(
+            "messages",
+            format!(
+                "message {index}: a {kind} block of media type {media_type:?} is not supported (image/png, image/jpeg, audio/wav)"
+            ),
+        )),
+    }
 }
 
 /// An assistant turn's blocks: text and tool_use blocks become one

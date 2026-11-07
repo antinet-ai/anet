@@ -1,0 +1,137 @@
+{
+  "file": "InternVL3-1B-Instruct.gguf",
+  "file_bytes": 675206560,
+  "sha256": "e87f98e2945c91da1a324034143f2f3bad014dcf6b34d440fcf885c00704378f",
+  "recorded_at": "2026-11-07T23:23:06.954005+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "qwen2",
+  "name": "InternVL3 1B Instruct",
+  "file_type": "7",
+  "quantisation": "7",
+  "parameters": 629697920,
+  "tensor_bytes": 669264224,
+  "training_context": 32768,
+  "vocabulary_size": 151674,
+  "has_chat_template": true,
+  "system_role_supported": true,
+  "fits_floor_budget": false,
+  "floor_refusal_requested_bytes": 467460318,
+  "reserved_bytes": 2481918272,
+  "memory_growth_bytes": 976553472,
+  "resident_growth_bytes": 1636270080,
+  "memory": {
+    "repack_enabled": true,
+    "repack_cpu": "RepackCpu { avx2: false, avx512: false, neon: true, dotprod: true, matmul_int8: false, sve: false, sve_bytes: 0 }",
+    "repacked_tensors": 168,
+    "estimated_weights_bytes": 669264224,
+    "estimated_repack_bytes": 380190720,
+    "estimated_kv_bytes": 25165824,
+    "estimated_recurrent_bytes": 0,
+    "estimated_compute_bytes": 428068864,
+    "estimated_output_bytes": 610280,
+    "model_reservation_bytes": 1080938594,
+    "context_reservation_bytes": 467460318,
+    "llama_model_size_bytes": 669264224,
+    "llama_mapped_bytes": 664629412,
+    "llama_repack_bytes": 380192686,
+    "llama_kv_bytes": 25165824,
+    "llama_compute_bytes": 314300170,
+    "reservation_over_llama_total": 1.118552504314976
+  },
+  "prompt_tokens": 53,
+  "leading_bos": 0,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 28,
+  "finish_reason": "stop",
+  "first_token_ms": 8157.68025,
+  "tokens_per_second": 62.33152812378358,
+  "schema_answer_valid": true,
+  "projector": "2d92c4d3dd95ae6a5974f48a1e6a77817ef6970b0eb09a48dd63ad95b69ea7e5",
+  "media_supported": [
+    "vision"
+  ],
+  "vision": {
+    "media_positions": 258,
+    "prompt_tokens": 284,
+    "answer_tokens": 22,
+    "first_token_ms": 3771.248792
+  },
+  "audio": null,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "weights equal llama_model_size",
+      "passed": true,
+      "detail": "estimated 669264224 bytes, llama.cpp 669264224"
+    },
+    {
+      "name": "repack matches llama.cpp",
+      "passed": true,
+      "detail": "estimated 380190720 bytes over 168 tensors, llama.cpp logged 380192686"
+    },
+    {
+      "name": "cache matches llama.cpp",
+      "passed": true,
+      "detail": "estimated 25165824 bytes of key-value and 0 of recurrent state, llama.cpp logged 25165824"
+    },
+    {
+      "name": "compute bound holds",
+      "passed": true,
+      "detail": "bound 428068864 bytes, llama.cpp allocated 314300170"
+    },
+    {
+      "name": "reservation covers llama.cpp",
+      "passed": true,
+      "detail": "reserved 1548398912 bytes against llama.cpp's 1384288092"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "53 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "0 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "28 tokens, first after 8158 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "vision answers",
+      "passed": true,
+      "detail": "258 media positions, 284 prompt tokens, 22 answer tokens, first token after 3771 ms"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 976553472 bytes against 2481918272 reserved"
+    },
+    {
+      "name": "resident growth within reservation",
+      "passed": true,
+      "detail": "resident grew 1636270080 bytes against 2481918272 reserved"
+    }
+  ]
+}

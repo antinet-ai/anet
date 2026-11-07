@@ -40,6 +40,8 @@ use crate::tokenizer::{
     TokenizerChunks,
 };
 use llama_cpp_2::sampling::LlamaSampler;
+
+pub use crate::tokenizer::{MediaItem, MediaKind, ProjectorCapabilities};
 use llama_cpp_2::token::LlamaToken;
 use serde::{Deserialize, Serialize};
 use std::cmp::min;
@@ -136,6 +138,10 @@ pub struct CompletionRequest {
     /// message; that comes from `system_prompt`.
     pub history: Vec<Message>,
     pub user_message: String,
+    /// The media of the whole conversation in the order their markers
+    /// appear in the messages' contents (specs/0026, VIS-3); the engine
+    /// writes the markers, a message may not spell one.
+    pub media: Vec<MediaItem>,
     pub sampler_config: SamplerConfig,
     /// Overrides the worker's response cap for this completion only.
     pub max_response_tokens: Option<std::num::NonZeroU32>,
@@ -1122,6 +1128,7 @@ impl std::fmt::Debug for ChatMsg {
                 .debug_struct("Complete")
                 .field("history_messages", &request.history.len())
                 .field("user_message_bytes", &request.user_message.len())
+                .field("media", &request.media.len())
                 .finish(),
             ChatMsg::ResetChat { system_prompt, .. } => f
                 .debug_struct("ResetChat")
@@ -1322,6 +1329,8 @@ struct ChatWorker {
     sampler_config: SamplerConfig,
     max_response_tokens: Option<std::num::NonZeroU32>,
     messages: Vec<Message>,
+    /// The media behind the markers in `messages`, in marker order.
+    media: Vec<MediaItem>,
     template_variables: std::collections::HashMap<String, bool>,
     chat_template: ChatTemplate,
     context: ChatContext,
@@ -1352,6 +1361,7 @@ impl Worker<'_, ChatWorker> {
                     }],
                     None => vec![],
                 },
+                media: Vec::new(),
                 chat_template: template,
                 template_variables: config.template_variables,
                 context: ChatContext::new(),
@@ -1396,7 +1406,10 @@ impl Worker<'_, ChatWorker> {
             chunks = self.render_as_chunks()?;
         }
 
-        let prefix_index = find_chunks_prefix_difference(&self.extra.context.chunks, &chunks);
+        let prefix_index = chunks.snap_to_chunk_start(find_chunks_prefix_difference(
+            &self.extra.context.chunks,
+            &chunks,
+        ));
 
         // We should never try to sync with an empty render
         debug_assert!(!chunks.is_empty());
@@ -1430,6 +1443,9 @@ impl Worker<'_, ChatWorker> {
     }
 
     fn context_shift(&mut self) -> Result<(), ShiftError> {
+        if !self.extra.media.is_empty() {
+            return Err(ShiftError::MediaInHistory);
+        }
         info!("Context shift happens!");
         let target_token_size = (self.ctx.n_ctx() / 2) as usize;
         let mut messages = self.extra.messages.clone();
@@ -1694,6 +1710,7 @@ impl Worker<'_, ChatWorker> {
         self.extra.sampler_config = request.sampler_config;
         self.extra.max_response_tokens = request.max_response_tokens;
         let previous_messages = std::mem::take(&mut self.extra.messages);
+        let previous_media = std::mem::replace(&mut self.extra.media, request.media);
         self.extra.messages = request
             .system_prompt
             .map(Message::new_system)
@@ -1716,6 +1733,7 @@ impl Worker<'_, ChatWorker> {
         if let Err(error) = self.sync_context_with_render(&inference_lock_token) {
             if Refusal::found_in(&error).is_some() {
                 self.extra.messages = previous_messages;
+                self.extra.media = previous_media;
             }
             let _ = started_tx.send(Err(RequestError::from_error(&error)));
             return Err(WrappedResponseError::from(error).into());
@@ -1742,6 +1760,7 @@ impl Worker<'_, ChatWorker> {
             &self.extra.chat_template,
             &self.extra.messages,
             &template_context,
+            &self.extra.media,
         )
     }
 
@@ -1908,7 +1927,12 @@ impl Worker<'_, ChatWorker> {
         let template_context = ChatTemplateContext::new(self.extra.template_variables.clone());
         Ok(self
             .tokenizer
-            .tokenize_conversation(&self.extra.chat_template, &messages, &template_context)?
+            .tokenize_conversation(
+                &self.extra.chat_template,
+                &messages,
+                &template_context,
+                &self.extra.media,
+            )?
             .token_ids())
     }
 }
@@ -2725,6 +2749,7 @@ mod tests {
                 system_prompt,
                 history,
                 user_message: user_message.to_string(),
+                media: Vec::new(),
                 sampler_config: SamplerPresets::greedy(),
                 max_response_tokens: Some(std::num::NonZeroU32::new(8).unwrap()),
                 template_variables: None,
@@ -2763,6 +2788,7 @@ mod tests {
             system_prompt: Some("You are brief.".to_string()),
             history: Vec::new(),
             user_message: "Name one valve.".to_string(),
+            media: Vec::new(),
             sampler_config: SamplerPresets::greedy(),
             max_response_tokens: Some(std::num::NonZeroU32::new(12).unwrap()),
             template_variables: Some(std::collections::HashMap::from([(
@@ -2878,7 +2904,7 @@ mod tests {
             let alone = read_alone.elapsed();
             let checked = std::time::Instant::now();
             let tokens = tokenizer
-                .tokenize_conversation(&template, &messages, &context)
+                .tokenize_conversation(&template, &messages, &context, &[])
                 .unwrap();
             println!(
                 "{} tokens: {:?} with the check, {:?} for the rendered text alone",

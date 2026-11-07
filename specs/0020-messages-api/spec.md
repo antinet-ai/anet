@@ -87,3 +87,4 @@ Reversible: every choice here; the route is additive.
 - 2026-11-05: Found when implementing: specs/0015 SRV-9 lists the routes "and no others", so adding the route changes its meaning. SRV-9 is withdrawn and MSG-8 states the new list, under the same delegation.
 - 2026-11-05: Implemented on macOS arm64. The threat model lists the new route (specs/0019 TM-4).
 - 2026-11-06: MSG-2's refusal of `tools` and `tool_choice`, and MSG-8's route list, are replaced by specs/0023 VEN-12 and VEN-26: both routes read tools and the list gains the embeddings, task, records and settings routes. The other requirements stand.
+- 2026-11-08: MSG-2's refusal of `image` blocks is withdrawn by specs/0026 VIS-5: an `image` block with a base64 `source` of `image/png` or `image/jpeg`, and an `audio` block of the same shape with `audio/wav`, are translated to chat-completions parts and decoded by the service; a `url` source stays refused.

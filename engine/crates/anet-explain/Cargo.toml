@@ -21,6 +21,7 @@ chrono = "0.4.39"
 llama-cpp-2 = { version = "=0.1.154", default-features = false, features = [
     "openmp",
     "android-static-stdcxx",
+    "mtmd",
 ] }
 # The same pin as llama-cpp-2, for ggml's own CPU feature answers, which
 # decide the repack set (specs/0022, MEM-3).
@@ -43,6 +44,7 @@ llama-cpp-2 = { version = "=0.1.154", default-features = false, features = [
     "openmp",
     "vulkan",
     "android-static-stdcxx",
+    "mtmd",
 ] }
 
 [target.'cfg(unix)'.dependencies]

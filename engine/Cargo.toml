@@ -17,6 +17,7 @@ members = [
     "crates/anet-sensors",
     "crates/anet-serve",
     "crates/anet-host",
+    "crates/anet-media",
     "crates/anet-sign",
     "crates/anet-test-support",
     "crates/anet-trust",
