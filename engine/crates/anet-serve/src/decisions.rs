@@ -8,7 +8,7 @@ use crate::api::stream::Generation;
 use crate::engine::{CompletionOptions, Conversation, Engine};
 use crate::errors::ServeError;
 use crate::scheduler::ModelQueues;
-use anet_decide::{DecisionModel, DecisionRuntime};
+use anet_decide::{DecisionModel, DecisionRuntime, InputShape};
 use anet_explain::EngineBudget;
 use anet_explain::sampler_config::{SampleStep, SamplerPresets};
 use anet_pipeline::{
@@ -70,6 +70,10 @@ pub type TaskRegistry = Vec<TaskRegistration>;
 
 /// A built task whose case type the service need not know.
 trait ErasedTask: Send + Sync {
+    /// The shapes the task's model is fixed to before it compiles
+    /// (specs/0024, FMT-12).
+    fn input_shapes(&self) -> Vec<InputShape>;
+
     fn into_pipeline(
         self: Box<Self>,
         model: Arc<DecisionModel>,
@@ -80,6 +84,10 @@ trait ErasedTask: Send + Sync {
 }
 
 impl<T: JsonTask + 'static> ErasedTask for T {
+    fn input_shapes(&self) -> Vec<InputShape> {
+        anet_pipeline::Task::input_shapes(self)
+    }
+
     fn into_pipeline(
         self: Box<Self>,
         model: Arc<DecisionModel>,
@@ -442,6 +450,8 @@ impl Tasks {
         };
         let model_bundle = highest_bundle(&bundles, |role| role.as_str() == name)
             .ok_or_else(|| not_ready(format!("the store holds no bundle of role {name}")))?;
+        let task = (registration.build)(&task_settings.config)
+            .map_err(|error| not_ready(format!("its settings do not build the task: {error}")))?;
         let model = Arc::new(
             DecisionModel::load(
                 parts.session,
@@ -449,6 +459,7 @@ impl Tasks {
                 parts.store.verified_bundle(model_bundle.digest)?,
                 parts.budget.threads(),
                 task_settings.model_allowance_bytes,
+                &task.input_shapes(),
                 parts.budget,
             )
             .map_err(ServeError::DecisionModelLoad)?,
@@ -464,9 +475,6 @@ impl Tasks {
             })?;
         parts.engine.pin(&explanation_model)?;
         let built = (|| {
-            let task = (registration.build)(&task_settings.config).map_err(|error| {
-                not_ready(format!("its settings do not build the task: {error}"))
-            })?;
             let explainer = Arc::new(EngineExplainer::new(
                 Arc::clone(parts.engine),
                 Arc::clone(parts.queues),

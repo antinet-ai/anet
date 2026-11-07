@@ -409,6 +409,7 @@ fn load_test_model_with_allowance(
         site.verified(digest),
         test_thread_count(),
         allowance,
+        &[],
         budget,
     )
 }
@@ -661,6 +662,7 @@ fn runtime_bundle_is_refused_as_a_model() {
         loaded.site.verified(loaded.digest),
         test_thread_count(),
         TEST_ALLOWANCE,
+        &[],
         &big_budget(),
     );
     assert!(
@@ -691,6 +693,7 @@ fn decision_bundle_without_weights_is_refused() {
         site.verified(digest),
         test_thread_count(),
         TEST_ALLOWANCE,
+        &[],
         &budget,
     );
     assert!(
@@ -816,6 +819,7 @@ fn helper_loads_at_the_floor_allowance() {
         site.verified(digest),
         test_thread_count(),
         floor,
+        &[],
         &budget,
     );
     match &result {
@@ -839,6 +843,7 @@ fn helper_loads_at_the_floor_allowance() {
         site.verified(digest),
         test_thread_count(),
         TEST_ALLOWANCE,
+        &[],
         &budget,
     )
     .expect("Failed to load the test model under a sufficient allowance");
@@ -871,6 +876,7 @@ fn threads_above_the_budget_are_refused() {
         site.verified(digest),
         NonZeroU32::new(2).unwrap(),
         TEST_ALLOWANCE,
+        &[],
         &budget,
     );
     assert!(
@@ -1023,6 +1029,7 @@ fn model_is_not_handed_out_when_the_load_cannot_be_recorded() {
         bundle,
         test_thread_count(),
         TEST_ALLOWANCE,
+        &[],
         &budget,
     );
     assert!(
@@ -1054,6 +1061,7 @@ fn refusal_that_cannot_be_recorded_reports_both() {
         bundle,
         test_thread_count(),
         TEST_ALLOWANCE,
+        &[],
         &big_budget(),
     );
     assert!(
@@ -1106,9 +1114,19 @@ fn helper_runtime_is_not_handed_out_when_the_load_cannot_be_recorded() {
 /// Runs one helper test of this binary in a child process with `variable`
 /// set and returns its stdout.
 fn run_helper(test_name: &str, variable: &str) -> String {
+    run_helper_in(
+        test_name,
+        variable,
+        &std::env::current_dir().expect("Failed to read the working directory"),
+    )
+}
+
+/// Runs a helper test in a child process with the given working directory.
+fn run_helper_in(test_name: &str, variable: &str, working_directory: &Path) -> String {
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
         .env(variable, "1")
+        .current_dir(working_directory)
         .output()
         .expect("Failed to run the helper child");
     let output = String::from_utf8_lossy(&child.stdout).into_owned();
@@ -1265,6 +1283,7 @@ fn model_openvino_cannot_read_is_refused() {
         site.verified(digest),
         test_thread_count(),
         TEST_ALLOWANCE,
+        &[],
         &budget,
     );
     assert!(
@@ -1277,4 +1296,527 @@ fn model_openvino_cannot_read_is_refused() {
         "{result:?}"
     );
     assert_eq!(budget.reserved_bytes(), 0);
+}
+
+// --- specs/0024: ONNX entries, the guard, the single-file floor and declared shapes ---
+
+const ADD_ABC_ONNX: &[u8] = include_bytes!("../tests/fixtures/onnx/add_abc.onnx");
+const EXTERNAL_DATA_ONNX: &[u8] = include_bytes!("../tests/fixtures/onnx/external_data.onnx");
+const EXTERNAL_TENSOR_DATA: &[u8] = include_bytes!("../tests/fixtures/onnx/data/tensor.data");
+const MORE_FIELDS_ONNX: &[u8] = include_bytes!("../tests/fixtures/onnx/more_fields.onnx");
+const NO_GRAPH_ONNX: &[u8] = include_bytes!("../tests/fixtures/onnx/no_graph_field.onnx");
+
+fn onnx_spec(role: &str) -> BundleSpec {
+    spec(ModelRole::new(role).unwrap(), 1, "model.onnx")
+}
+
+fn load_onnx(
+    site: &Site,
+    role: &str,
+    bytes: &'static [u8],
+    allowance: u64,
+    shapes: &[crate::InputShape],
+    budget: &Arc<EngineBudget>,
+) -> Result<DecisionModel, LoadDecisionModelError> {
+    let digest = site.import(&onnx_spec(role), |source| {
+        std::fs::write(source.join("model.onnx"), bytes).unwrap();
+    });
+    DecisionModel::load(
+        &site.access.product,
+        &shared_runtime().runtime,
+        site.verified(digest),
+        test_thread_count(),
+        allowance,
+        shapes,
+        budget,
+    )
+}
+
+/// Every record line of the site's security log, for the field checks of
+/// FMT-8.
+fn security_log_lines(site: &Site) -> Vec<String> {
+    let mut lines = Vec::new();
+    for entry in std::fs::read_dir(&site.log_directory).expect("Failed to list the log") {
+        let path = entry.expect("Failed to read a log entry").path();
+        if path.is_file() {
+            let text = std::fs::read_to_string(&path).expect("Failed to read a log file");
+            lines.extend(text.lines().map(str::to_string));
+        }
+    }
+    lines
+}
+
+fn scalar(name: &str, value: f32) -> NamedTensor {
+    NamedTensor {
+        name: name.to_string(),
+        shape: vec![1],
+        value: TensorValue::F32(vec![value]),
+    }
+}
+
+/// FMT-1, FMT-8: a single-file entry loads through the verified bundle with
+/// no weights tensor, answers, and is logged with its format and header.
+#[test]
+fn onnx_model_loads_and_adds_its_inputs() {
+    let site = Site::new();
+    let budget = big_budget();
+    let model = load_onnx(
+        &site,
+        "quality-check",
+        ADD_ABC_ONNX,
+        TEST_ALLOWANCE,
+        &[],
+        &budget,
+    )
+    .expect("Failed to load the ONNX test model");
+    assert_eq!(model.format(), crate::EntryFormat::Onnx);
+    let header = model
+        .onnx_header()
+        .expect("an ONNX model carries its header");
+    assert!(header.ir_version.is_some(), "{header:?}");
+    let input_names: Vec<&str> = model
+        .inputs()
+        .iter()
+        .map(|port| port.name.as_str())
+        .collect();
+    assert_eq!(input_names, ["A", "B", "C"]);
+    assert!(
+        model
+            .inputs()
+            .iter()
+            .all(|port| port.kind == ElementKind::F32 && port.shape == [1]),
+        "{:?}",
+        model.inputs()
+    );
+    assert_eq!(model.outputs().len(), 1);
+    assert_eq!(model.outputs()[0].name, "Y");
+    let outputs = model
+        .infer(&[scalar("A", 1.0), scalar("B", 2.0), scalar("C", 3.0)])
+        .expect("Failed to infer");
+    assert_eq!(outputs[0].value, TensorValue::F32(vec![6.0]));
+
+    let lines = security_log_lines(&site);
+    let loaded = lines
+        .iter()
+        .find(|line| {
+            line.contains("\"event\":\"model_loaded\"") && line.contains("\"format\":\"onnx\"")
+        })
+        .unwrap_or_else(|| panic!("no ONNX load in the log: {lines:?}"));
+    assert!(loaded.contains("\"ir_version\":\""), "{loaded}");
+    assert!(loaded.contains("\"opset\":\""), "{loaded}");
+}
+
+/// FMT-2: an entry of neither format is refused before OpenVINO sees it,
+/// with nothing reserved.
+#[test]
+fn entry_of_another_format_is_refused() {
+    let site = Site::new();
+    let digest = site.import(
+        &spec(ModelRole::new("quality-check").unwrap(), 1, "model.bin"),
+        |source| {
+            std::fs::write(source.join("model.bin"), test_weights_bytes()).unwrap();
+        },
+    );
+    let budget = big_budget();
+    let result = DecisionModel::load(
+        &site.access.product,
+        &shared_runtime().runtime,
+        site.verified(digest),
+        test_thread_count(),
+        TEST_ALLOWANCE,
+        &[],
+        &budget,
+    );
+    assert!(
+        matches!(&result, Err(LoadDecisionModelError::EntryFormatNotSupported { entry }) if entry == "model.bin"),
+        "{result:?}"
+    );
+    assert_eq!(budget.reserved_bytes(), 0);
+}
+
+/// FMT-3: a file naming external data is refused by the guard, logged as a
+/// refusal with its format, and the reservation comes back.
+#[test]
+fn onnx_naming_external_data_is_refused_by_the_guard() {
+    let site = Site::new();
+    let budget = big_budget();
+    let result = load_onnx(
+        &site,
+        "quality-check",
+        EXTERNAL_DATA_ONNX,
+        TEST_ALLOWANCE,
+        &[],
+        &budget,
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(LoadDecisionModelError::Guard(anet_onnx::OnnxError::ExternalData { location: Some(location) }))
+                if location == "data/tensor.data"
+        ),
+        "{result:?}"
+    );
+    assert_eq!(budget.reserved_bytes(), 0);
+    let lines = security_log_lines(&site);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("\"event\":\"model_load_refused\"")
+                && line.contains("\"format\":\"onnx\"")
+                && line.contains("data/tensor.data")),
+        "{lines:?}"
+    );
+}
+
+/// The measurement of specs/0024 Context, kept as a test so the guard's
+/// reason stays on record: given bytes, the reader resolves an external
+/// data location against the process's working directory and reads the
+/// file there, which is why the guard runs first (FMT-3). The read runs in
+/// a child whose working directory is a private temporary directory with
+/// the data file planted in it.
+#[test]
+fn reader_resolves_external_data_against_the_working_directory() {
+    let planted = tempfile::tempdir().expect("Failed to create the planting directory");
+    std::fs::create_dir(planted.path().join("data")).expect("Failed to plant the data directory");
+    std::fs::write(
+        planted.path().join("data/tensor.data"),
+        EXTERNAL_TENSOR_DATA,
+    )
+    .expect("Failed to plant the external data");
+    let output = run_helper_in(
+        "tests::helper_reader_reads_external_data_from_the_working_directory",
+        "ANET_TEST_EXTERNAL_DATA",
+        planted.path(),
+    );
+    assert!(
+        output.contains("external_data_from_working_directory=read"),
+        "the child did not report the read: {output}"
+    );
+}
+
+#[test]
+fn helper_reader_reads_external_data_from_the_working_directory() {
+    if std::env::var("ANET_TEST_EXTERNAL_DATA").is_err() {
+        return;
+    }
+    let loaded = shared_runtime();
+    let core = crate::openvino::Core::with_registry(loaded.runtime.registry_path())
+        .expect("Failed to create a core");
+    let planted = std::env::current_dir()
+        .expect("Failed to read the working directory")
+        .join("data/tensor.data");
+    assert!(planted.is_file(), "{} was not planted", planted.display());
+    let with_file = core.read_model_from_memory(EXTERNAL_DATA_ONNX, None);
+    assert!(
+        with_file.is_ok(),
+        "the reader no longer reads external data from the working directory; the guard is still right, but update the spec's Context: {with_file:?}",
+        with_file = with_file.err()
+    );
+    std::fs::remove_file(&planted).expect("Failed to remove the planted file");
+    let without_file = core.read_model_from_memory(EXTERNAL_DATA_ONNX, None);
+    assert!(
+        without_file.is_err(),
+        "the reader accepted external data with no file to read"
+    );
+    println!("external_data_from_working_directory=read");
+}
+
+/// `more_fields.onnx` with its one node's operator (`Cosh`) renamed to one
+/// no opset defines: well-formed, so the guard passes it, and unreadable
+/// for OpenVINO.
+fn unknown_operator_onnx() -> &'static [u8] {
+    static BYTES: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        let op_type_tag: &[u8] = b"\x22\x04Cosh";
+        let at = MORE_FIELDS_ONNX
+            .windows(op_type_tag.len())
+            .position(|window| window == op_type_tag)
+            .expect("the fixture names its operator");
+        let mut bytes = MORE_FIELDS_ONNX.to_vec();
+        bytes[at + 2..at + 6].copy_from_slice(b"Nope");
+        bytes
+    });
+    &BYTES
+}
+
+/// FMT-5: a well-formed file the guard passes but the reader cannot turn
+/// into a model is refused through the worker, and the reservation comes
+/// back.
+#[test]
+fn onnx_the_reader_cannot_read_is_refused() {
+    assert!(
+        anet_onnx::inspect(unknown_operator_onnx()).is_ok(),
+        "the guard refused the file the reader is meant to refuse"
+    );
+    let site = Site::new();
+    let budget = big_budget();
+    let result = load_onnx(
+        &site,
+        "quality-check",
+        unknown_operator_onnx(),
+        TEST_ALLOWANCE,
+        &[],
+        &budget,
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(LoadDecisionModelError::Worker(WorkerSetupError::ReadModel(
+                _
+            )))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(budget.reserved_bytes(), 0);
+}
+
+/// FMT-3: bytes that are not an ONNX message are refused by the guard.
+#[test]
+fn onnx_without_a_graph_is_refused_by_the_guard() {
+    let site = Site::new();
+    let budget = big_budget();
+    let result = load_onnx(
+        &site,
+        "quality-check",
+        NO_GRAPH_ONNX,
+        TEST_ALLOWANCE,
+        &[],
+        &budget,
+    );
+    assert!(
+        matches!(&result, Err(LoadDecisionModelError::Guard(_))),
+        "{result:?}"
+    );
+    assert_eq!(budget.reserved_bytes(), 0);
+}
+
+/// FMT-6: a single-file entry's floor is three times its size.
+#[test]
+fn allowance_below_three_times_a_single_file_entry_is_refused() {
+    let site = Site::new();
+    let budget = big_budget();
+    let floor = 3 * ADD_ABC_ONNX.len() as u64;
+    let result = load_onnx(
+        &site,
+        "quality-check",
+        ADD_ABC_ONNX,
+        floor - 1,
+        &[],
+        &budget,
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(LoadDecisionModelError::AllowanceBelowFloor { allowance, floor: reported })
+                if *allowance == floor - 1 && *reported == floor
+        ),
+        "{result:?}"
+    );
+    assert_eq!(budget.reserved_bytes(), 0);
+    let second_site = Site::new();
+    let at_the_floor = load_onnx(
+        &second_site,
+        "quality-check",
+        ADD_ABC_ONNX,
+        floor,
+        &[],
+        &budget,
+    );
+    assert!(
+        !matches!(
+            &at_the_floor,
+            Err(LoadDecisionModelError::AllowanceBelowFloor { .. })
+        ),
+        "{at_the_floor:?}"
+    );
+    assert_eq!(budget.reserved_bytes(), 0);
+}
+
+/// The IR test model with both parameters' batch dimension left dynamic.
+fn dynamic_test_model_xml() -> String {
+    let static_parameter = r#"<data shape="1,4" element_type="f32"/>
+			<output>
+				<port id="0" precision="FP32" names="left">
+					<dim>1</dim>"#;
+    let dynamic_parameter = r#"<data shape="?,4" element_type="f32"/>
+			<output>
+				<port id="0" precision="FP32" names="left">
+					<dim>-1</dim>"#;
+    assert!(TEST_MODEL_XML.contains(static_parameter));
+    TEST_MODEL_XML
+        .replace(static_parameter, dynamic_parameter)
+        .replace(
+            &static_parameter.replace("left", "right"),
+            &dynamic_parameter.replace("left", "right"),
+        )
+}
+
+fn write_dynamic_decision_source(source: &Path) {
+    std::fs::write(source.join("model.xml"), dynamic_test_model_xml()).unwrap();
+    std::fs::write(source.join("model.bin"), test_weights_bytes()).unwrap();
+}
+
+fn load_dynamic_test_model(
+    site: &Site,
+    shapes: &[crate::InputShape],
+    budget: &Arc<EngineBudget>,
+) -> Result<DecisionModel, LoadDecisionModelError> {
+    let digest = site.import(
+        &decision_spec(ModelRole::new("quality-check").unwrap()),
+        write_dynamic_decision_source,
+    );
+    DecisionModel::load(
+        &site.access.product,
+        &shared_runtime().runtime,
+        site.verified(digest),
+        test_thread_count(),
+        TEST_ALLOWANCE,
+        shapes,
+        budget,
+    )
+}
+
+fn declared(name: &str, shape: &[usize]) -> crate::InputShape {
+    crate::InputShape {
+        name: name.to_string(),
+        shape: shape.to_vec(),
+    }
+}
+
+/// FMT-7: a model with a dynamic dimension is refused naming the port,
+/// loads once its inputs are declared, and a declared name that is not an
+/// input is refused naming it.
+#[test]
+fn dynamic_ports_are_refused_unless_their_shapes_are_declared() {
+    let budget = big_budget();
+    let undeclared = load_dynamic_test_model(&Site::new(), &[], &budget);
+    assert!(
+        matches!(
+            &undeclared,
+            Err(LoadDecisionModelError::Worker(WorkerSetupError::DynamicShape { name })) if name == "left"
+        ),
+        "{undeclared:?}"
+    );
+    assert_eq!(budget.reserved_bytes(), 0);
+
+    let half_declared =
+        load_dynamic_test_model(&Site::new(), &[declared("left", &[1, 4])], &budget);
+    assert!(
+        matches!(
+            &half_declared,
+            Err(LoadDecisionModelError::Worker(WorkerSetupError::DynamicShape { name })) if name == "right"
+        ),
+        "{half_declared:?}"
+    );
+
+    let unknown = load_dynamic_test_model(
+        &Site::new(),
+        &[
+            declared("left", &[1, 4]),
+            declared("right", &[1, 4]),
+            declared("nope", &[1, 4]),
+        ],
+        &budget,
+    );
+    assert!(
+        matches!(
+            &unknown,
+            Err(LoadDecisionModelError::Worker(WorkerSetupError::DeclaredShapeRefused { name, .. })) if name == "nope"
+        ),
+        "{unknown:?}"
+    );
+
+    let model = load_dynamic_test_model(
+        &Site::new(),
+        &[declared("left", &[1, 4]), declared("right", &[1, 4])],
+        &budget,
+    )
+    .expect("Failed to load the model with its shapes declared");
+    assert!(
+        model.inputs().iter().all(|port| port.shape == [1, 4]),
+        "{:?}",
+        model.inputs()
+    );
+    assert_eq!(model.outputs()[0].shape, [1, 4]);
+    let outputs = model
+        .infer(&inputs([1.0, 2.0, 3.0, 4.0], [1.0, 1.0, 1.0, 1.0]))
+        .expect("Failed to infer on the reshaped model");
+    assert_eq!(
+        outputs[0].value,
+        TensorValue::F32(vec![2.0, 6.0, 12.0, 20.0])
+    );
+}
+
+/// FMT-10: after an ONNX load the lazily loaded ONNX frontend is among the
+/// runtime images, and the image check still passes.
+#[test]
+fn onnx_frontend_image_comes_from_the_bundle() {
+    let loaded = shared_runtime();
+    let site = Site::new();
+    let model = load_onnx(
+        &site,
+        "quality-check",
+        ADD_ABC_ONNX,
+        TEST_ALLOWANCE,
+        &[],
+        &big_budget(),
+    )
+    .expect("Failed to load the ONNX test model");
+    loaded
+        .runtime
+        .check_images()
+        .expect("a runtime image comes from outside the bundle");
+    let images = loaded_image_paths();
+    let frontend = images
+        .iter()
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("openvino_onnx_frontend"))
+        })
+        .unwrap_or_else(|| panic!("the ONNX frontend is not loaded: {images:?}"));
+    let directory = loaded.runtime.directory().canonicalize().unwrap();
+    assert!(
+        frontend.canonicalize().unwrap().starts_with(&directory),
+        "{} is outside {}",
+        frontend.display(),
+        directory.display()
+    );
+    drop(model);
+}
+
+#[cfg(target_os = "macos")]
+fn loaded_image_paths() -> Vec<PathBuf> {
+    unsafe extern "C" {
+        fn _dyld_image_count() -> u32;
+        fn _dyld_get_image_name(image_index: u32) -> *const std::ffi::c_char;
+    }
+    (0..unsafe { _dyld_image_count() })
+        .filter_map(|index| {
+            let name = unsafe { _dyld_get_image_name(index) };
+            if name.is_null() {
+                return None;
+            }
+            Some(PathBuf::from(
+                unsafe { std::ffi::CStr::from_ptr(name) }
+                    .to_string_lossy()
+                    .into_owned(),
+            ))
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn loaded_image_paths() -> Vec<PathBuf> {
+    std::fs::read_to_string("/proc/self/maps")
+        .expect("Failed to read the process's maps")
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .filter(|path| path.starts_with('/'))
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[cfg(windows)]
+fn loaded_image_paths() -> Vec<PathBuf> {
+    Vec::new()
 }

@@ -4,17 +4,19 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "Runs every GGUF model given to it through the chat runtime's own path and records, per model, whether the runtime's guarantees hold (specs/0021)"
+description = "Runs every GGUF model given to it through the chat runtime's own path, and every ONNX or IR model through the decision runtime's, and records per model whether the runtime's guarantees hold (specs/0021, specs/0024)"
 
 [[bin]]
 name = "anet-coverage"
 path = "src/main.rs"
 
 [dependencies]
+anet-decide = { path = "../anet-decide" }
 anet-explain = { path = "../anet-explain" }
 anet-gguf = { path = "../anet-gguf" }
 anet-grammar = { path = "../anet-grammar" }
 anet-host = { path = "../anet-host" }
+anet-onnx = { path = "../anet-onnx" }
 anet-test-support = { path = "../anet-test-support" }
 anet-trust = { path = "../anet-trust" }
 chrono = { version = "0.4.39", default-features = false, features = ["clock"] }

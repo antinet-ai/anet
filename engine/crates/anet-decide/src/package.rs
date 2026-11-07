@@ -114,7 +114,7 @@ impl ArchiveVersion {
     }
 }
 
-/// Where the five files sit in the archive and what the bundle calls them.
+/// Where the six files sit in the archive and what the bundle calls them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveLayout {
     pub library_dir: &'static str,
@@ -123,6 +123,7 @@ pub struct ArchiveLayout {
     pub core: String,
     pub c_api: String,
     pub ir_frontend: String,
+    pub onnx_frontend: String,
     pub cpu_plugin: String,
 }
 
@@ -141,6 +142,7 @@ impl ArchiveLayout {
                 core: format!("libopenvino.so.{so}"),
                 c_api: format!("libopenvino_c.so.{so}"),
                 ir_frontend: format!("libopenvino_ir_frontend.so.{so}"),
+                onnx_frontend: format!("libopenvino_onnx_frontend.so.{so}"),
                 cpu_plugin: if platform == Platform::LinuxX86_64 {
                     "libopenvino_intel_cpu_plugin.so".to_string()
                 } else {
@@ -154,6 +156,7 @@ impl ArchiveLayout {
                 core: format!("libopenvino.{so}.dylib"),
                 c_api: format!("libopenvino_c.{so}.dylib"),
                 ir_frontend: format!("libopenvino_ir_frontend.{so}.dylib"),
+                onnx_frontend: format!("libopenvino_onnx_frontend.{so}.dylib"),
                 cpu_plugin: "libopenvino_arm_cpu_plugin.so".to_string(),
             },
             Platform::WindowsX86_64 => Self {
@@ -163,6 +166,7 @@ impl ArchiveLayout {
                 core: "openvino.dll".to_string(),
                 c_api: "openvino_c.dll".to_string(),
                 ir_frontend: "openvino_ir_frontend.dll".to_string(),
+                onnx_frontend: "openvino_onnx_frontend.dll".to_string(),
                 cpu_plugin: "openvino_intel_cpu_plugin.dll".to_string(),
             },
         }
@@ -174,12 +178,13 @@ impl ArchiveLayout {
         [&self.tbb, &self.core, &self.c_api]
     }
 
-    fn copies(&self) -> [(&'static str, &'static str, &str); 5] {
+    fn copies(&self) -> [(&'static str, &'static str, &str); 6] {
         [
             ("TBB library", self.tbb_dir, &self.tbb),
             ("core library", self.library_dir, &self.core),
             ("C API library", self.library_dir, &self.c_api),
             ("IR frontend", self.library_dir, &self.ir_frontend),
+            ("ONNX frontend", self.library_dir, &self.onnx_frontend),
             ("CPU plugin", self.library_dir, &self.cpu_plugin),
         ]
     }
@@ -236,7 +241,7 @@ fn write_files(
     version: &ArchiveVersion,
     out: &Path,
 ) -> Result<PackagedRuntime, PackageError> {
-    let mut files = Vec::with_capacity(7);
+    let mut files = Vec::with_capacity(8);
     for (_, directory, name) in layout.copies() {
         let source = archive.join(directory).join(name);
         let destination = out.join(name);
@@ -330,10 +335,10 @@ mod tests {
         }
     }
 
-    /// PKG-1 and PKG-2 for every platform, on synthetic archives.
+    /// PKG-2 and specs/0024 FMT-9 for every platform, on synthetic archives.
     #[test]
-    fn every_platform_gets_its_five_files_the_registry_and_the_descriptor() {
-        let expected_names: [(Platform, [&str; 5]); 4] = [
+    fn every_platform_gets_its_six_files_the_registry_and_the_descriptor() {
+        let expected_names: [(Platform, [&str; 6]); 4] = [
             (
                 Platform::LinuxX86_64,
                 [
@@ -341,6 +346,7 @@ mod tests {
                     "libopenvino.so.2641",
                     "libopenvino_c.so.2641",
                     "libopenvino_ir_frontend.so.2641",
+                    "libopenvino_onnx_frontend.so.2641",
                     "libopenvino_intel_cpu_plugin.so",
                 ],
             ),
@@ -351,6 +357,7 @@ mod tests {
                     "libopenvino.so.2641",
                     "libopenvino_c.so.2641",
                     "libopenvino_ir_frontend.so.2641",
+                    "libopenvino_onnx_frontend.so.2641",
                     "libopenvino_arm_cpu_plugin.so",
                 ],
             ),
@@ -361,6 +368,7 @@ mod tests {
                     "libopenvino.2641.dylib",
                     "libopenvino_c.2641.dylib",
                     "libopenvino_ir_frontend.2641.dylib",
+                    "libopenvino_onnx_frontend.2641.dylib",
                     "libopenvino_arm_cpu_plugin.so",
                 ],
             ),
@@ -371,6 +379,7 @@ mod tests {
                     "openvino.dll",
                     "openvino_c.dll",
                     "openvino_ir_frontend.dll",
+                    "openvino_onnx_frontend.dll",
                     "openvino_intel_cpu_plugin.dll",
                 ],
             ),
@@ -384,7 +393,7 @@ mod tests {
             expected.push(DESCRIPTOR_FILE_NAME.to_string());
             expected.sort();
             assert_eq!(listed_names(&out), expected, "{platform}");
-            assert_eq!(packaged.files.len(), 7);
+            assert_eq!(packaged.files.len(), 8);
             assert_eq!(
                 std::fs::read_to_string(out.join(names[1])).unwrap(),
                 format!("{platform} {}", names[1])
@@ -394,7 +403,7 @@ mod tests {
                 registry,
                 format!(
                     "<ie><plugins><plugin name=\"CPU\" location=\"{}\"/></plugins></ie>\n",
-                    names[4]
+                    names[5]
                 )
             );
             let descriptor: serde_json::Value =

@@ -82,6 +82,7 @@ impl Site {
             self.store.verified_bundle(self.model_digest).unwrap(),
             NonZeroU32::MIN,
             allowance,
+            &PatternTask::declared_input_shapes(),
             &self.budget,
         )
     }

@@ -2,7 +2,10 @@
 //! verified and loaded the way a site's model is, then asked to show that
 //! the runtime's guarantees hold for it. One JSON record per model goes to
 //! the results directory and `results.md` is regenerated from all of them.
-//! No prompt or answer text is written anywhere (COV-10).
+//! No prompt or answer text is written anywhere (COV-10). The `decide`
+//! mode does the same for decision models (specs/0024, `decide.rs`).
+
+mod decide;
 
 use anet_explain::EngineBudget;
 use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest, Message};
@@ -26,6 +29,7 @@ use std::time::Instant;
 
 const USAGE: &str = "usage:
   anet-coverage <gguf file or directory>... --out <results directory> [--threads <n>] [--context <tokens>] [--floor-mib <n>] [--no-repack]
+  anet-coverage decide <onnx file or IR directory>... --runtime <unpacked OpenVINO archive> --out <results directory> [--threads <n>] [--allowance-mib <n>] [--one]
 
 Each GGUF file is signed, imported, verified and loaded through the chat
 runtime's own path, checked, and recorded as <results directory>/<file stem>.json;
@@ -50,6 +54,8 @@ const SCHEMA_QUESTION: &str = "Is water wet? Answer as JSON with a string field 
 enum CoverageError {
     #[error("{0}\n\n{USAGE}")]
     Usage(String),
+    #[error("Could not set up the run at step {step}: {detail}")]
+    Site { step: String, detail: String },
     #[error("Could not {action} {path}: {source}")]
     Io {
         action: &'static str,
@@ -238,6 +244,9 @@ fn main() -> ExitCode {
 }
 
 fn run(arguments: &[String]) -> Result<bool, CoverageError> {
+    if arguments.first().is_some_and(|first| first == "decide") {
+        return decide::run(&arguments[1..]);
+    }
     let options = parse(arguments)?;
     install_log_capture();
     std::fs::create_dir_all(&options.out).map_err(io_error("create", &options.out))?;

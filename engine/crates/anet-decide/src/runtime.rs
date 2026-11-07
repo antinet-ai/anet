@@ -280,7 +280,7 @@ fn verified_path<'bundle>(
 /// dependencies are found among the libraries already loaded, which is why
 /// the descriptor's order matters.
 #[cfg(not(windows))]
-fn open_library(path: &Path) -> Result<libloading::Library, libloading::Error> {
+pub(crate) fn open_library(path: &Path) -> Result<libloading::Library, libloading::Error> {
     unsafe { libloading::Library::new(path) }
 }
 
@@ -288,7 +288,7 @@ fn open_library(path: &Path) -> Result<libloading::Library, libloading::Error> {
 /// application's directory and the system, not next to it; these flags add
 /// the loaded library's directory, which is the verified bundle.
 #[cfg(windows)]
-fn open_library(path: &Path) -> Result<libloading::Library, libloading::Error> {
+pub(crate) fn open_library(path: &Path) -> Result<libloading::Library, libloading::Error> {
     use libloading::os::windows::{
         LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, Library,
     };

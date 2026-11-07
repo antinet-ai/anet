@@ -440,7 +440,8 @@ mod tests {
 
     /// specs/0007, PKG-5: a synthetic archive with the host's layout is
     /// packaged and signed as a base inference-runtime bundle whose
-    /// envelope verifies and whose manifest lists the seven files.
+    /// envelope verifies and whose manifest lists the eight files
+    /// (specs/0024, FMT-9).
     #[test]
     fn runtime_packages_and_signs_an_archive() {
         use anet_decide::package::{ArchiveLayout, ArchiveVersion, read_archive_version};
@@ -464,6 +465,7 @@ mod tests {
             (layout.library_dir, layout.core.as_str()),
             (layout.library_dir, layout.c_api.as_str()),
             (layout.library_dir, layout.ir_frontend.as_str()),
+            (layout.library_dir, layout.onnx_frontend.as_str()),
             (layout.library_dir, layout.cpu_plugin.as_str()),
         ] {
             let path = archive.join(directory).join(name);
@@ -501,7 +503,7 @@ mod tests {
         assert_eq!(manifest.kind, BundleKind::Base);
         assert_eq!(manifest.version, 3);
         assert_eq!(manifest.entry, "runtime.json");
-        assert_eq!(manifest.files.len(), 7);
+        assert_eq!(manifest.files.len(), 8);
 
         let again = run(&strings(&[
             "runtime",
