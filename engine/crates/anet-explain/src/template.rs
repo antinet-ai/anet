@@ -36,7 +36,15 @@ pub struct ChatTemplate {
     template: String,
     bos_token: String,
     eos_token: String,
+    /// The template reads `content` as a list of typed parts, not a string
+    /// (the SmolVLM and other vision templates), found by a probe render at
+    /// load as the runtime does; every content is then passed as one text
+    /// part (specs/0026, VIS-3).
+    typed_content: bool,
 }
+
+/// A content no template writes by itself, looked for in the probe render.
+const PROBE_CONTENT: &str = "anet-probe-\u{E001}";
 
 impl ChatTemplate {
     pub fn new(
@@ -46,11 +54,59 @@ impl ChatTemplate {
     ) -> Result<Self, minijinja::Error> {
         trace!("Loading chat template: {}", original_template);
 
-        Ok(Self {
+        let mut template = Self {
             template: original_template.to_string(),
             bos_token: bos_token.to_string(),
             eos_token: eos_token.to_string(),
-        })
+            typed_content: false,
+        };
+        let probe = [Message::new_user(PROBE_CONTENT.to_string())];
+        let context = ChatTemplateContext::new(HashMap::new());
+        let keeps_string_content = template
+            .render(&probe, &context)
+            .is_ok_and(|rendered| rendered.contains(PROBE_CONTENT));
+        if !keeps_string_content {
+            template.typed_content = true;
+            let rendered = template.render(&probe, &context)?;
+            if !rendered.contains(PROBE_CONTENT) {
+                return Err(minijinja::Error::new(
+                    minijinja::ErrorKind::InvalidOperation,
+                    "the chat template writes a user message's content neither as a string nor as typed parts",
+                ));
+            }
+        }
+        Ok(template)
+    }
+
+    /// Whether contents reach the template as typed parts.
+    pub fn typed_content(&self) -> bool {
+        self.typed_content
+    }
+
+    /// The messages as the template reads them.
+    fn messages_value(&self, messages: &[Message]) -> Value {
+        if !self.typed_content {
+            return Value::from_serialize(messages);
+        }
+        let typed: Vec<Value> = messages
+            .iter()
+            .map(|message| {
+                let role = match message.role() {
+                    Role::User => "user",
+                    Role::Assistant => "assistant",
+                    Role::System => "system",
+                };
+                let part = Value::from_iter([
+                    ("type", Value::from("text")),
+                    ("text", Value::from(message.content())),
+                ]);
+                Value::from_iter([
+                    ("role", Value::from(role)),
+                    ("content", Value::from(vec![part])),
+                ])
+            })
+            .collect();
+        Value::from(typed)
     }
 
     fn get_template(&self) -> Result<Template<'_, '_>, minijinja::Error> {
@@ -77,7 +133,7 @@ impl ChatTemplate {
         // Build context with all template variables merged in
         // We build a Vec of (key, value) pairs and then create the context from it
         let mut context_pairs: Vec<(String, Value)> = vec![
-            ("messages".to_string(), Value::from_serialize(messages)),
+            ("messages".to_string(), self.messages_value(messages)),
             (
                 "add_generation_prompt".to_string(),
                 Value::from(add_generation_prompt),
@@ -210,6 +266,34 @@ mod tests {
         assert!(rendered4.starts_with("<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nYou are a helpful assistant.<|eot_id|>"));
         assert!(rendered4.contains("<|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|>"));
         assert!(rendered4.ends_with("<|start_header_id|>assistant<|end_header_id|>\n\n"));
+    }
+
+    /// specs/0026 VIS-3: a template that reads content as typed parts gets
+    /// each content as one text part, so the text and its media markers
+    /// reach the render.
+    #[test]
+    fn typed_content_templates_get_each_content_as_one_text_part() {
+        let template = "<|im_start|>{% for message in messages %}{{message['role'] | capitalize}}{% if message['content'][0]['type'] == 'image' %}{{':'}}{% else %}{{': '}}{% endif %}{% for line in message['content'] %}{% if line['type'] == 'text' %}{{line['text']}}{% elif line['type'] == 'image' %}{{ '<image>' }}{% endif %}{% endfor %}<end_of_utterance>\n{% endfor %}{% if add_generation_prompt %}{{ 'Assistant:' }}{% endif %}";
+        let chat_template = ChatTemplate::new(template, "<s>", "</s>").unwrap();
+        assert!(chat_template.typed_content());
+        let ctx = ChatTemplateContext::new(HashMap::new());
+        let rendered = chat_template
+            .render(
+                &[Message::new_user("<__media__>What is this?".to_string())],
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(
+            rendered,
+            "<|im_start|>User: <__media__>What is this?<end_of_utterance>\nAssistant:"
+        );
+        let plain = ChatTemplate::new(
+            "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}",
+            "<s>",
+            "</s>",
+        )
+        .unwrap();
+        assert!(!plain.typed_content());
     }
 
     #[test]

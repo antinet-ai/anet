@@ -333,6 +333,7 @@ impl StubEngine {
             bytes: 1234,
             estimated_bytes: 5678,
             loaded: *self.loaded.lock().unwrap(),
+            media: Vec::new(),
         }
     }
 }

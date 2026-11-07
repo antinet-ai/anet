@@ -9,8 +9,12 @@ use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
 use crate::engine::{CompletionOptions, Conversation};
 use crate::errors::ServeError;
 use anet_explain::chat::Message;
+use anet_explain::chat::{MediaItem, MediaKind};
 use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
+use anet_explain::tokenizer::Tokenizer;
 use anet_trust::ServeSettings;
+use anet_trust::Sha256Digest;
+use base64::Engine as _;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 
@@ -156,11 +160,231 @@ fn without_nul(index: usize, content: String) -> Result<String, ServeError> {
 
 fn string_content(index: usize, content: serde_json::Value) -> Result<String, ServeError> {
     match content {
-        serde_json::Value::String(text) => without_nul(index, text),
+        serde_json::Value::String(text) => without_marker(index, without_nul(index, text)?),
         _ => Err(bound(
             "messages",
             format!("message {index} has content that is not a string"),
         )),
+    }
+}
+
+/// A message may not spell the media marker the engine writes for a medium
+/// (specs/0026, VIS-3), or the media would land in the wrong places.
+fn without_marker(index: usize, content: String) -> Result<String, ServeError> {
+    if content.contains(Tokenizer::media_marker()) {
+        return Err(bound(
+            "messages",
+            format!("message {index} holds the media marker"),
+        ));
+    }
+    Ok(content)
+}
+
+/// The media a conversation carries, in marker order, with the bounds a
+/// site set (specs/0026, VIS-5, VIS-6).
+struct MediaCollector<'settings> {
+    settings: &'settings ServeSettings,
+    items: Vec<MediaItem>,
+}
+
+impl<'settings> MediaCollector<'settings> {
+    fn new(settings: &'settings ServeSettings) -> Self {
+        Self {
+            settings,
+            items: Vec::new(),
+        }
+    }
+
+    /// A user message's content: a string, or parts of `text`, `image_url`
+    /// (a `data:` URL of a PNG or JPEG) and `input_audio` (base64 WAV);
+    /// each medium becomes the marker in the text and an item here.
+    fn user_content(
+        &mut self,
+        index: usize,
+        content: serde_json::Value,
+    ) -> Result<String, ServeError> {
+        let parts = match content {
+            serde_json::Value::String(text) => {
+                return without_marker(index, without_nul(index, text)?);
+            }
+            serde_json::Value::Array(parts) => parts,
+            _ => {
+                return Err(bound(
+                    "messages",
+                    format!("message {index} has content that is neither a string nor parts"),
+                ));
+            }
+        };
+        let mut text = String::new();
+        for (part_index, part) in parts.into_iter().enumerate() {
+            let name = |what: &str| format!("message {index} part {part_index}: {what}");
+            match part.get("type").and_then(serde_json::Value::as_str) {
+                Some("text") => {
+                    let piece = part
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| {
+                            bound("messages", name("a text part needs a text string"))
+                        })?;
+                    text.push_str(&without_marker(
+                        index,
+                        without_nul(index, piece.to_string())?,
+                    )?);
+                }
+                Some("image_url") => {
+                    let url = part
+                        .get("image_url")
+                        .and_then(|image| image.get("url"))
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| {
+                            bound("messages", name("an image_url part needs image_url.url"))
+                        })?;
+                    let bytes = self.data_url_bytes(url, &name)?;
+                    self.push_image(&bytes, &name)?;
+                    text.push_str(Tokenizer::media_marker());
+                }
+                Some("input_audio") => {
+                    let audio = part.get("input_audio").ok_or_else(|| {
+                        bound("messages", name("an input_audio part needs input_audio"))
+                    })?;
+                    let format = audio.get("format").and_then(serde_json::Value::as_str);
+                    if format != Some("wav") {
+                        return Err(bound("messages", name("input_audio.format must be wav")));
+                    }
+                    let data = audio
+                        .get("data")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| {
+                            bound("messages", name("input_audio.data must be base64"))
+                        })?;
+                    let bytes = self.decode_base64(data, &name)?;
+                    self.push_audio(&bytes, &name)?;
+                    text.push_str(Tokenizer::media_marker());
+                }
+                Some(other) => {
+                    return Err(bound(
+                        "messages",
+                        name(&format!("unknown part type {other:?}")),
+                    ));
+                }
+                None => {
+                    return Err(bound("messages", name("a part needs a type")));
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    /// The bytes of a `data:image/png;base64,...` or
+    /// `data:image/jpeg;base64,...` URL; nothing is ever fetched.
+    fn data_url_bytes(
+        &self,
+        url: &str,
+        name: &dyn Fn(&str) -> String,
+    ) -> Result<Vec<u8>, ServeError> {
+        let payload = url
+            .strip_prefix("data:image/png;base64,")
+            .or_else(|| url.strip_prefix("data:image/jpeg;base64,"))
+            .ok_or_else(|| {
+                bound(
+                    "messages",
+                    name("an image is a data:image/png or data:image/jpeg base64 URL; nothing is fetched"),
+                )
+            })?;
+        self.decode_base64(payload, name)
+    }
+
+    fn decode_base64(
+        &self,
+        payload: &str,
+        name: &dyn Fn(&str) -> String,
+    ) -> Result<Vec<u8>, ServeError> {
+        let limit = usize::try_from(self.settings.max_image_bytes).unwrap_or(usize::MAX);
+        // Four base64 characters make three bytes, so the bound is checked
+        // on the text before anything is decoded.
+        if payload.len() / 4 * 3 > limit.saturating_add(3) {
+            return Err(bound(
+                "messages",
+                name(&format!(
+                    "a medium is at most {} bytes",
+                    self.settings.max_image_bytes
+                )),
+            ));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .map_err(|error| bound("messages", name(&format!("not base64: {error}"))))?;
+        if bytes.len() > limit {
+            return Err(bound(
+                "messages",
+                name(&format!(
+                    "a medium is at most {} bytes",
+                    self.settings.max_image_bytes
+                )),
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn check_count(&self, name: &dyn Fn(&str) -> String) -> Result<(), ServeError> {
+        if self.items.len() >= self.settings.max_media_per_request as usize {
+            return Err(bound(
+                "messages",
+                name(&format!(
+                    "at most {} media per request",
+                    self.settings.max_media_per_request
+                )),
+            ));
+        }
+        Ok(())
+    }
+
+    fn push_image(
+        &mut self,
+        bytes: &[u8],
+        name: &dyn Fn(&str) -> String,
+    ) -> Result<(), ServeError> {
+        self.check_count(name)?;
+        let image = anet_media::decode_image(
+            bytes,
+            &anet_media::ImageBounds {
+                max_pixels: self.settings.max_image_pixels,
+            },
+        )
+        .map_err(|error| bound("messages", name(&error.to_string())))?;
+        self.items.push(MediaItem {
+            kind: MediaKind::Image {
+                width: image.width,
+                height: image.height,
+                rgb: image.rgb,
+            },
+            sha256: Sha256Digest::of_bytes(bytes).to_string(),
+        });
+        Ok(())
+    }
+
+    fn push_audio(
+        &mut self,
+        bytes: &[u8],
+        name: &dyn Fn(&str) -> String,
+    ) -> Result<(), ServeError> {
+        self.check_count(name)?;
+        let audio = anet_media::decode_wav(
+            bytes,
+            &anet_media::AudioBounds {
+                max_seconds: f64::from(self.settings.max_audio_seconds),
+                required_sample_rate: None,
+            },
+        )
+        .map_err(|error| bound("messages", name(&error.to_string())))?;
+        self.items.push(MediaItem {
+            kind: MediaKind::Audio {
+                sample_rate: audio.sample_rate,
+                samples: audio.samples,
+            },
+            sha256: Sha256Digest::of_bytes(bytes).to_string(),
+        });
+        Ok(())
     }
 }
 
@@ -180,6 +404,7 @@ fn bound_messages(
     }
     let mut system_prompt = None;
     let mut history: Vec<Message> = Vec::with_capacity(messages.len());
+    let mut media = MediaCollector::new(settings);
     // Consecutive tool messages are one user message (VEN-14).
     let mut tool_responses: Vec<ToolResponse> = Vec::new();
     let flush_responses =
@@ -204,7 +429,9 @@ fn bound_messages(
                     "a system message is allowed only as the first message",
                 ));
             }
-            "user" => history.push(Message::new_user(string_content(index, message.content)?)),
+            "user" => history.push(Message::new_user(
+                media.user_content(index, message.content)?,
+            )),
             "assistant" => {
                 let content = match message.tool_calls {
                     Some(calls) => without_nul(
@@ -257,6 +484,7 @@ fn bound_messages(
         system_prompt,
         history,
         user_message,
+        media: media.items,
     })
 }
 

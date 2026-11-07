@@ -90,6 +90,10 @@ impl StoreState {
     }
 }
 
+/// The projector file a language-model bundle may list beside its entry
+/// (specs/0026).
+pub const PROJECTOR_FILE_NAME: &str = "mmproj.gguf";
+
 /// One stored bundle as `ModelStore::list` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleSummary {
@@ -103,6 +107,9 @@ pub struct BundleSummary {
     /// verified load, such as the memory estimate of a listing
     /// (specs/0022, MEM-10). A load still goes through `verified_bundle`.
     pub entry_path: PathBuf,
+    /// The bundle's `mmproj.gguf`, when it lists one (specs/0026, VIS-8),
+    /// for the listing's reader of its header.
+    pub projector_path: Option<PathBuf>,
     pub bytes: u64,
 }
 
@@ -220,6 +227,12 @@ impl ModelStore {
                 version: checked.manifest.version,
                 signer: checked.signer.name().to_string(),
                 entry_path: entry.path().join(&checked.manifest.entry),
+                projector_path: checked
+                    .manifest
+                    .files
+                    .iter()
+                    .find(|file| file.name == PROJECTOR_FILE_NAME)
+                    .map(|file| entry.path().join(&file.name)),
                 entry: checked.manifest.entry.clone(),
                 bytes,
             });

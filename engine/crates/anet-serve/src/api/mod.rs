@@ -331,6 +331,7 @@ fn model_object(info: crate::engine::ModelInfo) -> ModelObject {
         bytes: info.bytes,
         estimated_bytes: info.estimated_bytes,
         loaded: info.loaded,
+        media: info.media,
     }
 }
 
@@ -501,6 +502,12 @@ fn import_blocking(
         let entry = format!("{}.gguf", request.name);
         let target = staging.join(&entry);
         link_or_copy(&source, &target)?;
+        if let Some(projector) = &request.projector_path {
+            link_or_copy(
+                &PathBuf::from(projector),
+                &staging.join(anet_trust::PROJECTOR_FILE_NAME),
+            )?;
+        }
         sign_bundle_directory(
             &staging,
             &BundleSpec {

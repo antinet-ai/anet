@@ -663,6 +663,7 @@ impl Explainer for EngineExplainer {
                     system_prompt: Some(explanation_system_prompt(&self.language)),
                     history: Vec::new(),
                     user_message: explanation_user_message(request),
+                    media: Vec::new(),
                 },
                 CompletionOptions {
                     max_tokens: self.cap,

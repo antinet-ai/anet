@@ -25,7 +25,7 @@ pub use manifest::{BundleKind, FileEntry, Manifest, ModelRole};
 pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
 };
-pub use store::{BundleSummary, ModelStore};
+pub use store::{BundleSummary, ModelStore, PROJECTOR_FILE_NAME};
 
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";
 

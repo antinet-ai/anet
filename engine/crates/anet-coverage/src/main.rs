@@ -155,7 +155,27 @@ struct Record {
     first_token_ms: Option<f64>,
     tokens_per_second: Option<f64>,
     schema_answer_valid: Option<bool>,
+    /// The projector beside the model, by digest, and what it reads
+    /// (specs/0026, VIS-9).
+    #[serde(default)]
+    projector: Option<String>,
+    #[serde(default)]
+    media_supported: Vec<String>,
+    #[serde(default)]
+    vision: Option<MediaRecord>,
+    #[serde(default)]
+    audio: Option<MediaRecord>,
     checks: Vec<Check>,
+}
+
+/// One medium's round trip through the projector (VIS-9): the positions
+/// the projector took in the context, the answer and its timing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MediaRecord {
+    media_positions: u32,
+    prompt_tokens: u32,
+    answer_tokens: u32,
+    first_token_ms: f64,
 }
 
 impl Record {
@@ -303,10 +323,25 @@ fn collect_gguf(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), CoverageErr
     } else if path
         .extension()
         .is_some_and(|extension| extension == "gguf")
+        && !is_projector_file(path)
     {
         files.push(path.to_path_buf());
     }
     Ok(())
+}
+
+/// `<stem>.mmproj.gguf` beside `<stem>.gguf` is that model's projector
+/// (specs/0026, VIS-9), not a model of its own.
+fn is_projector_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".mmproj.gguf"))
+}
+
+fn projector_beside(file: &Path) -> Option<PathBuf> {
+    let stem = file.file_stem()?.to_str()?;
+    let projector = file.with_file_name(format!("{stem}.mmproj.gguf"));
+    projector.is_file().then_some(projector)
 }
 
 /// The record of one file: never panics out, so one bad model does not end
@@ -357,6 +392,10 @@ fn cover(file: &Path, options: &Options) -> Record {
         first_token_ms: None,
         tokens_per_second: None,
         schema_answer_valid: None,
+        projector: None,
+        media_supported: Vec::new(),
+        vision: None,
+        audio: None,
         checks: Vec::new(),
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -440,6 +479,7 @@ async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Re
     check_control_tokens(&chat, model, system_prompt.as_deref(), record).await;
     check_answer(&chat, system_prompt.as_deref(), record).await;
     check_schema(&chat, system_prompt.as_deref(), record).await;
+    check_media(&chat, model, system_prompt.as_deref(), record).await;
     record.reserved_bytes = Some(loaded.budget.reserved_bytes());
     let memory_after = anet_host::private_memory_bytes().map_err(|error| error.to_string())?;
     let resident_after = anet_host::resident_memory_bytes().map_err(|error| error.to_string())?;
@@ -757,6 +797,13 @@ fn load(file: &Path, threads: u32, budget_bytes: u64, repack: bool) -> Result<Lo
         std::fs::copy(file, source.join(&entry))
             .map_err(|error| failed(format!("copy: {error}")))?;
     }
+    if let Some(projector) = projector_beside(file) {
+        let target = source.join(anet_trust::PROJECTOR_FILE_NAME);
+        if std::fs::hard_link(&projector, &target).is_err() {
+            std::fs::copy(&projector, &target)
+                .map_err(|error| failed(format!("copy projector: {error}")))?;
+        }
+    }
     let signer = SignerKeyPair::generate().map_err(|error| failed(error.to_string()))?;
     sign_bundle_directory(
         &source,
@@ -959,6 +1006,7 @@ async fn check_control_tokens(
             system_prompt: system_prompt.map(str::to_string),
             history: Vec::new(),
             user_message: format!("Please repeat this: {text}"),
+            media: Vec::new(),
             sampler_config: greedy(None),
             max_response_tokens: Some(NonZeroU32::new(4).expect("non-zero")),
             template_variables: None,
@@ -987,6 +1035,7 @@ async fn check_answer(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
         system_prompt: system_prompt.map(str::to_string),
         history: Vec::new(),
         user_message: QUESTION.to_string(),
+        media: Vec::new(),
         sampler_config: greedy(None),
         max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
         template_variables: None,
@@ -1071,6 +1120,7 @@ async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
         system_prompt: system_prompt.map(|_| "You answer with JSON only.".to_string()),
         history: Vec::new(),
         user_message: SCHEMA_QUESTION.to_string(),
+        media: Vec::new(),
         sampler_config: greedy(Some(grammar)),
         max_response_tokens: Some(NonZeroU32::new(SCHEMA_CAP).expect("non-zero")),
         template_variables: None,
@@ -1113,6 +1163,223 @@ async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
     });
 }
 
+const VISION_QUESTION: &str = "Describe this image in one sentence.";
+const AUDIO_QUESTION: &str = "Describe this sound in one sentence.";
+const MEDIA_CAP: u32 = 48;
+const SYNTHETIC_IMAGE_SIDE: u32 = 64;
+const SYNTHETIC_AUDIO_SECONDS: u32 = 1;
+const SYNTHETIC_TONE_HZ: f32 = 440.0;
+
+/// A 64 by 64 RGB pattern: red rising left to right, green top to bottom,
+/// a blue square in the middle. Synthesised, so no picture is downloaded
+/// or committed (specs/0026, Decided).
+fn synthetic_image() -> anet_explain::chat::MediaItem {
+    let side = SYNTHETIC_IMAGE_SIDE;
+    let mut rgb = Vec::with_capacity((side * side * 3) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let centre =
+                (side / 4..side * 3 / 4).contains(&x) && (side / 4..side * 3 / 4).contains(&y);
+            rgb.push((x * 255 / (side - 1)) as u8);
+            rgb.push((y * 255 / (side - 1)) as u8);
+            rgb.push(if centre { 255 } else { 0 });
+        }
+    }
+    anet_explain::chat::MediaItem {
+        sha256: Sha256Digest::of_bytes(&rgb).to_string(),
+        kind: anet_explain::chat::MediaKind::Image {
+            width: side,
+            height: side,
+            rgb,
+        },
+    }
+}
+
+/// One second of a 440 Hz tone at the projector's rate.
+fn synthetic_audio(sample_rate: u32) -> anet_explain::chat::MediaItem {
+    let samples: Vec<f32> = (0..sample_rate * SYNTHETIC_AUDIO_SECONDS)
+        .map(|index| {
+            let seconds = index as f32 / sample_rate as f32;
+            (seconds * SYNTHETIC_TONE_HZ * std::f32::consts::TAU).sin() * 0.5
+        })
+        .collect();
+    let bytes: Vec<u8> = samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    anet_explain::chat::MediaItem {
+        sha256: Sha256Digest::of_bytes(&bytes).to_string(),
+        kind: anet_explain::chat::MediaKind::Audio {
+            sample_rate,
+            samples,
+        },
+    }
+}
+
+/// VIS-9: a model with a projector answers a question about a
+/// synthesised image and, where it hears, a synthesised tone.
+async fn check_media(
+    chat: &ChatHandleAsync,
+    model: &Model,
+    system_prompt: Option<&str>,
+    record: &mut Record,
+) {
+    let Some(projector) = model.projector() else {
+        return;
+    };
+    record.projector = Some(projector.digest.to_string());
+    if projector.capabilities.vision {
+        record.media_supported.push("vision".to_string());
+    }
+    if projector.capabilities.audio {
+        record.media_supported.push("audio".to_string());
+    }
+    let marker = anet_explain::tokenizer::Tokenizer::media_marker();
+    if projector.capabilities.vision {
+        let outcome = media_round_trip(
+            chat,
+            system_prompt,
+            format!("{marker}{VISION_QUESTION}"),
+            synthetic_image(),
+        )
+        .await;
+        record_media(record, "vision answers", outcome, |record, media| {
+            record.vision = Some(media)
+        });
+    }
+    if projector.capabilities.audio {
+        let sample_rate = projector.capabilities.audio_sample_rate.unwrap_or(16_000);
+        let outcome = media_round_trip(
+            chat,
+            system_prompt,
+            format!("{marker}{AUDIO_QUESTION}"),
+            synthetic_audio(sample_rate),
+        )
+        .await;
+        record_media(record, "audio answers", outcome, |record, media| {
+            record.audio = Some(media)
+        });
+    }
+}
+
+fn record_media(
+    record: &mut Record,
+    check_name: &str,
+    outcome: Result<MediaRecord, String>,
+    store: impl FnOnce(&mut Record, MediaRecord),
+) {
+    match outcome {
+        Ok(media) => {
+            let passed = media.answer_tokens > 0 && media.media_positions > 0;
+            record.checks.push(Check {
+                name: check_name.to_string(),
+                passed,
+                detail: format!(
+                    "{} media positions, {} prompt tokens, {} answer tokens, first token after {:.0} ms",
+                    media.media_positions, media.prompt_tokens, media.answer_tokens, media.first_token_ms
+                ),
+            });
+            store(record, media);
+        }
+        Err(detail) => record.checks.push(Check {
+            name: check_name.to_string(),
+            passed: false,
+            detail,
+        }),
+    }
+}
+
+/// Asks the question with its medium, with a fresh context so the medium's
+/// positions are read from the prompt-token difference against the same
+/// question without it.
+async fn media_round_trip(
+    chat: &ChatHandleAsync,
+    system_prompt: Option<&str>,
+    user_message: String,
+    item: anet_explain::chat::MediaItem,
+) -> Result<MediaRecord, String> {
+    let text_only =
+        user_message.replacen(anet_explain::tokenizer::Tokenizer::media_marker(), "", 1);
+    let mut without = chat.complete(CompletionRequest {
+        system_prompt: system_prompt.map(str::to_string),
+        history: Vec::new(),
+        user_message: text_only,
+        media: Vec::new(),
+        sampler_config: greedy(None),
+        max_response_tokens: Some(NonZeroU32::new(1).expect("non-zero")),
+        template_variables: None,
+        fresh_context: true,
+    });
+    let text_prompt_tokens = match (&mut without.started).await {
+        Ok(Ok(started)) => started.prompt_tokens,
+        Ok(Err(error)) => return Err(format!("text prompt: {}", error_kind(&error))),
+        Err(_) => return Err("text prompt: the worker went away".to_string()),
+    };
+    without.stream.completed().await.ok();
+    let started_at = Instant::now();
+    let mut completion = chat.complete(CompletionRequest {
+        system_prompt: system_prompt.map(str::to_string),
+        history: Vec::new(),
+        user_message,
+        media: vec![item],
+        sampler_config: greedy(None),
+        max_response_tokens: Some(NonZeroU32::new(MEDIA_CAP).expect("non-zero")),
+        template_variables: None,
+        fresh_context: true,
+    });
+    let started = match (&mut completion.started).await {
+        Ok(Ok(started)) => started,
+        Ok(Err(error)) => return Err(error_kind(&error)),
+        Err(_) => return Err("the worker went away".to_string()),
+    };
+    let mut first_token_ms = None;
+    let mut answer_tokens = 0u32;
+    while let Some(_token) = completion.stream.next_token().await {
+        if first_token_ms.is_none() {
+            first_token_ms = Some(started_at.elapsed().as_secs_f64() * 1000.0);
+        }
+        answer_tokens += 1;
+    }
+    Ok(MediaRecord {
+        media_positions: started.prompt_tokens.saturating_sub(text_prompt_tokens),
+        prompt_tokens: started.prompt_tokens,
+        answer_tokens,
+        first_token_ms: first_token_ms.unwrap_or(0.0),
+    })
+}
+
+/// The media column: what the projector reads with its checks' verdicts
+/// and positions, or `none` for a text-only model.
+fn media_cell(record: &Record) -> String {
+    if record.projector.is_none() {
+        return "none".to_string();
+    }
+    let verdict = |name: &str, media: &Option<MediaRecord>| -> Option<String> {
+        let check = record.checks.iter().find(|check| check.name == name)?;
+        let positions = media
+            .as_ref()
+            .map(|media| media.media_positions.to_string())
+            .unwrap_or_else(|| "?".to_string());
+        Some(format!(
+            "{} {} ({positions} positions)",
+            name.split(' ').next().unwrap_or(name),
+            if check.passed { "pass" } else { "fail" }
+        ))
+    };
+    let cells: Vec<String> = [
+        verdict("vision answers", &record.vision),
+        verdict("audio answers", &record.audio),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if cells.is_empty() {
+        "projector, unchecked".to_string()
+    } else {
+        cells.join("; ")
+    }
+}
+
 fn write_table(out: &Path) -> Result<(), CoverageError> {
     let mut records = Vec::new();
     for entry in std::fs::read_dir(out).map_err(io_error("list", out))? {
@@ -1127,7 +1394,7 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
     }
     records.sort_by(|a, b| a.file.cmp(&b.file));
     let mut table = String::from(
-        "# Model coverage records\n\nRegenerated by `anet-coverage` from the JSON records in this directory (specs/0021). A cell says pass or fail per check; the numbers are from the machine named in each record.\n\n| File | Architecture | Parameters | Quantisation | Loads | Chat model | System role | Floor 2 GiB | BOS | Control tokens | Answer | Schema | Tokens/s | First token ms | Private growth MB | Resident growth MB | Reserved MB | Estimate parts | Reserved / the runtime |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "# Model coverage records\n\nRegenerated by `anet-coverage` from the JSON records in this directory (specs/0021). A cell says pass or fail per check; the numbers are from the machine named in each record.\n\n| File | Architecture | Parameters | Quantisation | Loads | Chat model | System role | Floor 2 GiB | BOS | Control tokens | Answer | Schema | Tokens/s | First token ms | Private growth MB | Resident growth MB | Reserved MB | Estimate parts | Reserved / the runtime | Media |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for record in &records {
         let check = |name: &str| -> &str {
@@ -1176,7 +1443,7 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
             None => ("n/a".to_string(), "n/a".to_string()),
         };
         table.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             record.file,
             record
                 .architecture
@@ -1217,6 +1484,7 @@ fn write_table(out: &Path) -> Result<(), CoverageError> {
             megabytes(record.reserved_bytes),
             parts,
             ratio,
+            media_cell(record),
         ));
     }
     table.push_str("\nA model that does not load is recorded with the kind of its load error in its JSON record (COV-9). The estimate parts are in MiB with the verdict of the specs/0022 checks (weights equal `lm_model_size`, repack and cache match the runtime's logged sizes, the compute bound holds, the reservation covers the runtime's total); the last column is the reservation over the runtime's mapped, repacked, cache and compute sizes together.\n");

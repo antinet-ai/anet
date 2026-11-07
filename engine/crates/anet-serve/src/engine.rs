@@ -5,7 +5,9 @@
 
 use crate::errors::ServeError;
 use anet_explain::EngineBudget;
-use anet_explain::chat::{ChatBuilder, ChatHandleAsync, Completion, CompletionRequest, Message};
+use anet_explain::chat::{
+    ChatBuilder, ChatHandleAsync, Completion, CompletionRequest, MediaItem, Message,
+};
 use anet_explain::embed::EmbeddingHandle;
 use anet_explain::errors::{EmbedError, LoadModelError};
 use anet_explain::llm::{ComputeDevice, get_model};
@@ -38,6 +40,9 @@ pub struct ModelInfo {
     /// estimated from the file's header (specs/0022, MEM-10).
     pub estimated_bytes: u64,
     pub loaded: bool,
+    /// What the bundle's projector reads, from its header: `vision`,
+    /// `audio`, or nothing for a text-only model (specs/0026, VIS-8).
+    pub media: Vec<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +70,9 @@ pub struct Conversation {
     pub system_prompt: Option<String>,
     pub history: Vec<Message>,
     pub user_message: String,
+    /// The media behind the markers in the messages, in marker order
+    /// (specs/0026, VIS-3).
+    pub media: Vec<MediaItem>,
 }
 
 #[derive(Clone, Debug)]
@@ -316,6 +324,13 @@ impl InProcessEngine {
                 model: name.to_string(),
                 error,
             })?;
+        let media = match &summary.projector_path {
+            Some(path) => projector_media(path).map_err(|error| ServeError::Estimate {
+                model: name.to_string(),
+                error: anet_explain::errors::MemoryError::from(error),
+            })?,
+            None => Vec::new(),
+        };
         Ok(ModelInfo {
             name: name.to_string(),
             role: summary.role,
@@ -325,6 +340,7 @@ impl InProcessEngine {
             bytes: summary.bytes,
             estimated_bytes: estimate.reservation(),
             loaded,
+            media,
         })
     }
 
@@ -374,6 +390,19 @@ impl InProcessEngine {
         change(&mut model.pins);
         Ok(())
     }
+}
+
+/// The media a projector's header says it reads (specs/0026, VIS-8).
+fn projector_media(path: &Path) -> Result<Vec<&'static str>, anet_gguf::GgufError> {
+    let header = anet_gguf::read(path)?;
+    let mut media = Vec::new();
+    if header.bool("clip.has_vision_encoder")?.unwrap_or(false) {
+        media.push("vision");
+    }
+    if header.bool("clip.has_audio_encoder")?.unwrap_or(false) {
+        media.push("audio");
+    }
+    Ok(media)
 }
 
 /// The name a bundle is served under: its entry file without the
@@ -558,6 +587,7 @@ impl Engine for InProcessEngine {
             system_prompt: conversation.system_prompt,
             history: conversation.history,
             user_message: conversation.user_message,
+            media: conversation.media,
             sampler_config: options.sampler,
             max_response_tokens: Some(options.max_tokens),
             template_variables: options.template_variables,

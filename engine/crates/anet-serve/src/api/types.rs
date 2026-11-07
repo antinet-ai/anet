@@ -174,6 +174,9 @@ pub struct ModelObject {
     /// What loading the model at the site's context size reserves
     /// (specs/0022, MEM-10).
     pub estimated_bytes: u64,
+    /// `vision` and `audio` as the model's projector reads them; empty
+    /// for a text-only model (specs/0026, VIS-8).
+    pub media: Vec<&'static str>,
     pub loaded: bool,
 }
 
@@ -212,6 +215,9 @@ pub struct ImportRequest {
     pub version: u64,
     /// `explanation` (the default) or `embedding` (VEN-20).
     pub role: Option<String>,
+    /// The projector GGUF to list beside the model as `mmproj.gguf`
+    /// (specs/0026, VIS-1).
+    pub projector_path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

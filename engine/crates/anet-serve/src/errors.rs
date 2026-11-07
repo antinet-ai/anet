@@ -178,6 +178,12 @@ impl ServeError {
             ServeError::Bound { .. } => "bound",
             ServeError::Malformed(_) => "malformed",
             ServeError::Refused(Refusal::ControlTokenInContent) => "control_token_in_content",
+            ServeError::Refused(Refusal::MediaNotSupported) => "media_not_supported",
+            ServeError::Refused(Refusal::MediaKindNotSupported { .. }) => {
+                "media_kind_not_supported"
+            }
+            ServeError::Refused(Refusal::AudioSampleRate { .. }) => "audio_sample_rate",
+            ServeError::Refused(Refusal::MediaMarkerInContent) => "media_marker_in_content",
             ServeError::UnknownModel(_) => "unknown_model",
             ServeError::QueueFull(_) => "queue_full",
             ServeError::TooManyInFlight(_) => "too_many_in_flight",
