@@ -4,7 +4,7 @@
 //! own call. Compiled only with the `fuzz-harness` feature.
 
 use crate::openvino::{ApiError, Core, Tensor};
-use crate::package::{PackageError, Platform, write_runtime_bundle};
+use crate::package::{DeviceSet, PackageError, Platform, write_runtime_bundle};
 use crate::runtime::open_library;
 use std::path::Path;
 
@@ -37,7 +37,8 @@ impl ReaderHarness {
     /// bundle's registry. One per process, like the runtime itself.
     pub fn from_archive(archive: &Path, bundle_directory: &Path) -> Result<Self, HarnessError> {
         let platform = Platform::host().ok_or(HarnessError::UnsupportedHost)?;
-        let packaged = write_runtime_bundle(archive, platform, bundle_directory)?;
+        let packaged =
+            write_runtime_bundle(archive, platform, DeviceSet::CPU_ONLY, bundle_directory)?;
         let load_order = packaged.layout.load_order();
         let (c_api_name, dependencies) = load_order
             .split_last()

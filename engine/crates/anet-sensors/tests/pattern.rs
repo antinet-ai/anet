@@ -83,6 +83,7 @@ impl Site {
             NonZeroU32::MIN,
             allowance,
             &PatternTask::declared_input_shapes(),
+            anet_decide::Device::Cpu,
             &self.budget,
         )
     }
@@ -139,7 +140,13 @@ fn site() -> Site {
     .unwrap();
 
     let runtime_source = workspace.join("runtime-source");
-    write_runtime_bundle(&openvino, Platform::host().unwrap(), &runtime_source).unwrap();
+    write_runtime_bundle(
+        &openvino,
+        Platform::host().unwrap(),
+        anet_decide::DeviceSet::CPU_ONLY,
+        &runtime_source,
+    )
+    .unwrap();
     sign_bundle_directory(
         &runtime_source,
         &BundleSpec {

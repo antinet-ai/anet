@@ -8,10 +8,12 @@
       "sha256": "55541cf123d69f3e5778b93a0c5b4aa746687cff2d4435d1400d8d1038d78bc2"
     }
   ],
-  "recorded_at": "2026-11-07T22:03:07.506748+00:00",
+  "recorded_at": "2026-11-07T22:45:36.620842+00:00",
   "machine": "macos aarch64 (10 cores)",
   "threads": 4,
   "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": "f32",
   "onnx_ir_version": 8,
   "onnx_producer": "pytorch",
   "onnx_opsets": {
@@ -60,17 +62,17 @@
     }
   ],
   "allowance_bytes": 1073741824,
-  "memory_measured_bytes": 114950408,
-  "private_growth_bytes": 114966792,
-  "load_ms": 1683.681584,
-  "zero_inference_ms": 8.3145,
-  "fixed_inference_ms": 8.103000000000002,
+  "memory_measured_bytes": 114917616,
+  "private_growth_bytes": 114966768,
+  "load_ms": 3997.4642080000003,
+  "zero_inference_ms": 54.556958,
+  "fixed_inference_ms": 50.063333,
   "deterministic": true,
   "checks": [
     {
       "name": "loads",
       "passed": true,
-      "detail": "2 inputs, 1 outputs, 114950408 bytes measured against 1073741824 allowed"
+      "detail": "2 inputs, 1 outputs, 114917616 bytes measured against 1073741824 allowed"
     },
     {
       "name": "ports static",
@@ -90,7 +92,7 @@
     {
       "name": "inference under one second",
       "passed": true,
-      "detail": "8.1 ms on 4 threads"
+      "detail": "50.1 ms on 4 threads"
     }
   ]
 }

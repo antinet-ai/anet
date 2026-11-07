@@ -8,10 +8,12 @@
       "sha256": "27c99606471e444c69672dbf60a6524c06d324a5b982f27fab6e099ba36fc77d"
     }
   ],
-  "recorded_at": "2026-11-07T22:03:20.978961+00:00",
+  "recorded_at": "2026-11-07T22:45:55.696483+00:00",
   "machine": "macos aarch64 (10 cores)",
   "threads": 4,
   "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": null,
   "onnx_ir_version": 10,
   "onnx_producer": "skl2onnx",
   "onnx_opsets": {

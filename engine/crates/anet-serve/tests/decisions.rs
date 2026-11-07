@@ -155,6 +155,7 @@ impl DecisionSite {
         write_runtime_bundle(
             &directory_from(OPENVINO_DIR_VARIABLE, "the unpacked OpenVINO archive"),
             Platform::host().unwrap(),
+            anet_decide::DeviceSet::CPU_ONLY,
             &runtime_source,
         )
         .unwrap();
@@ -243,6 +244,7 @@ async fn the_decision_loop_runs_over_the_socket() {
     tasks_are_listed_configured_loaded_and_unloaded(&signals, &site, &running).await;
     let (calm_request, calm_text, marker_sensor) =
         decisions_are_recorded_and_explained(&signals, &site, &running).await;
+    a_task_on_a_device_the_runtime_does_not_have_is_refused(&signals, &site, &running).await;
     the_engine_explainer_refuses_what_does_not_fit_and_waits_its_turn(&signals, &site, &running)
         .await;
     let log = Arc::clone(&running.log);
@@ -389,6 +391,7 @@ async fn tasks_are_listed_configured_loaded_and_unloaded(
     assert_eq!(body["data"][0]["loaded"], true);
     assert_eq!(body["data"][0]["configured"], true);
     assert_eq!(body["data"][0]["threshold"], THRESHOLD);
+    assert_eq!(body["data"][0]["device"], "cpu");
 
     // The explanation model is pinned (VEN-29).
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -815,6 +818,47 @@ fn collect_files(directory: &std::path::Path, files: &mut Vec<PathBuf>) {
             files.push(path);
         }
     }
+}
+
+/// specs/0025 DEV-7: a task whose settings name a device the runtime does
+/// not find is refused at its load with 503 naming the device, the listing
+/// shows the device, and the task loads again once the setting is back
+/// on the CPU.
+async fn a_task_on_a_device_the_runtime_does_not_have_is_refused(
+    signals: &Signals,
+    site: &DecisionSite,
+    running: &Running,
+) {
+    let _ = (signals, site);
+    let mut product = running.connect().await;
+    let (status, body) = product
+        .request("POST", &format!("/v1/tasks/{TASK_NAME}/unload"), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    put_settings(running, |settings| {
+        settings["tasks"][TASK_NAME]["device"] = serde_json::json!("gpu");
+    })
+    .await;
+    let (status, body) = product.request("GET", "/v1/tasks", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"][0]["device"], "gpu");
+    let (status, body) = product
+        .request("POST", &format!("/v1/tasks/{TASK_NAME}/load"), None)
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "device_not_available", "{body}");
+    assert!(
+        body["error"]["message"].as_str().unwrap().contains("gpu"),
+        "{body}"
+    );
+    put_settings(running, |settings| {
+        settings["tasks"][TASK_NAME]["device"] = serde_json::json!("cpu");
+    })
+    .await;
+    let (status, body) = product
+        .request("POST", &format!("/v1/tasks/{TASK_NAME}/load"), None)
+        .await;
+    assert_eq!(status, 200, "{body}");
 }
 
 /// VEN-7: a prompt that leaves no room for the cap is refused and the

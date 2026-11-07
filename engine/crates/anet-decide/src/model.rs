@@ -46,6 +46,39 @@ impl EntryFormat {
     }
 }
 
+/// The device a decision model compiles for (specs/0025, DEV-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Cpu,
+    Gpu,
+    Npu,
+}
+
+impl Device {
+    /// OpenVINO's name for the device.
+    pub fn as_openvino(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::Gpu => "GPU",
+            Self::Npu => "NPU",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+            Self::Npu => "npu",
+        }
+    }
+}
+
+impl std::fmt::Display for Device {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// A static shape a task declares for one named input, applied to the
 /// model before it compiles (FMT-7).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,11 +102,13 @@ enum ModelSource {
 }
 
 /// What the worker reports once its model is compiled and warmed up: the
-/// port descriptions and the private memory the load took (SEN-15).
+/// port descriptions, the private memory the load took (SEN-15) and the
+/// precision the compiled model reported (DEV-3).
 struct Ports {
     inputs: Vec<TensorSpec>,
     outputs: Vec<TensorSpec>,
     memory_measured: u64,
+    precision: String,
 }
 
 struct InferenceRequest {
@@ -88,6 +123,8 @@ pub struct DecisionModel {
     version: u64,
     format: EntryFormat,
     onnx_header: Option<OnnxHeader>,
+    device: Device,
+    precision: String,
     inputs: Vec<TensorSpec>,
     outputs: Vec<TensorSpec>,
     memory_measured: u64,
@@ -103,8 +140,10 @@ impl DecisionModel {
     /// most `threads` inference threads and `memory_bytes` of the budget,
     /// which the load must stay within (specs/0013 SEN-13 and SEN-15), with
     /// the model's inputs fixed to `shapes` before it compiles (specs/0024
-    /// FMT-7). The caller must be permitted `LoadModel` (specs/0014,
-    /// ACC-23).
+    /// FMT-7) on `device`, which must be available to the runtime
+    /// (specs/0025, DEV-2). The caller must be permitted `LoadModel`
+    /// (specs/0014, ACC-23).
+    #[allow(clippy::too_many_arguments)]
     pub fn load(
         session: &Session,
         runtime: &Arc<DecisionRuntime>,
@@ -112,6 +151,7 @@ impl DecisionModel {
         threads: NonZeroU32,
         memory_bytes: u64,
         shapes: &[InputShape],
+        device: Device,
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadDecisionModelError> {
         bundle
@@ -121,13 +161,23 @@ impl DecisionModel {
         let role = bundle.role();
         let format = EntryFormat::from_entry_name(bundle.entry_name());
         let security_log = Arc::clone(bundle.security_log());
-        match Self::load_unrecorded(runtime, bundle, threads, memory_bytes, shapes, budget) {
+        match Self::load_unrecorded(
+            runtime,
+            bundle,
+            threads,
+            memory_bytes,
+            shapes,
+            device,
+            budget,
+        ) {
             Ok(model) => {
                 let mut event =
                     SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
                         .field("bundle", digest)
                         .field("role", role.as_str())
                         .field("format", model.format.as_str())
+                        .field("device", device.as_str())
+                        .field("precision", model.precision.as_str())
                         .field("runtime", runtime.bundle_digest())
                         .field("threads", u64::from(threads.get()))
                         .field("memory_measured", model.memory_measured)
@@ -145,6 +195,7 @@ impl DecisionModel {
                     SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
                         .field("bundle", digest)
                         .field("role", role.as_str())
+                        .field("device", device.as_str())
                         .display_field("error", &error);
                 if let Some(format) = format {
                     event = event.field("format", format.as_str());
@@ -160,6 +211,7 @@ impl DecisionModel {
         threads: NonZeroU32,
         memory_bytes: u64,
         shapes: &[InputShape],
+        device: Device,
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadDecisionModelError> {
         let role = bundle.role();
@@ -257,6 +309,7 @@ impl DecisionModel {
                     memory_bytes,
                     source,
                     &declared_shapes,
+                    device,
                     &setup_sender,
                     &request_receiver,
                 );
@@ -282,6 +335,8 @@ impl DecisionModel {
             version: bundle.version(),
             format,
             onnx_header,
+            device,
+            precision: ports.precision,
             inputs: ports.inputs,
             outputs: ports.outputs,
             memory_measured: ports.memory_measured,
@@ -309,6 +364,16 @@ impl DecisionModel {
     /// What the guard read from an ONNX entry; `None` for IR.
     pub fn onnx_header(&self) -> Option<OnnxHeader> {
         self.onnx_header
+    }
+
+    /// The device the model compiled for (DEV-2).
+    pub fn device(&self) -> Device {
+        self.device
+    }
+
+    /// The inference precision the compiled model reported (DEV-3).
+    pub fn precision(&self) -> &str {
+        &self.precision
     }
 
     /// The manifest version of the bundle the model came from.
@@ -396,17 +461,19 @@ impl Drop for DecisionModel {
 /// The worker owns everything OpenVINO, because none of it is `Sync`, and
 /// enters the idle class before it creates the core so every thread the
 /// runtime creates for this model inherits that class on Linux (DEC-11).
+#[allow(clippy::too_many_arguments)]
 fn run_worker(
     runtime: &Arc<DecisionRuntime>,
     threads: NonZeroU32,
     memory_allowance: u64,
     source: ModelSource,
     shapes: &[InputShape],
+    device: Device,
     setup: &mpsc::Sender<Result<Ports, WorkerSetupError>>,
     requests: &mpsc::Receiver<InferenceRequest>,
 ) {
-    let (mut compiled, memory_measured) =
-        match set_up(runtime, threads, memory_allowance, source, shapes) {
+    let (mut compiled, memory_measured, precision) =
+        match set_up(runtime, threads, memory_allowance, source, shapes, device) {
             Ok(set_up) => set_up,
             Err(error) => {
                 let _ = setup.send(Err(error));
@@ -417,6 +484,7 @@ fn run_worker(
         inputs: compiled.inputs.clone(),
         outputs: compiled.outputs.clone(),
         memory_measured,
+        precision,
     };
     if setup.send(Ok(ports)).is_err() {
         return;
@@ -476,20 +544,32 @@ const PRECISION_KEY: &str = "INFERENCE_PRECISION_HINT";
 /// bf16, and f16 overflowed on a real model (specs/0013 SEN-4).
 const PRECISION: &str = "f32";
 
-/// Compiles the model and warms it up, measuring the private memory the
-/// process gains from before the core exists to after the first inference,
-/// and refuses a growth above the allowance (SEN-15).
+/// Compiles the model for its device and warms it up, measuring the
+/// private memory the process gains from before the core exists to after
+/// the first inference, and refuses a growth above the allowance (SEN-15).
+/// The device must be among those the core finds (DEV-2), and each device
+/// takes the properties it supports (DEV-3): the CPU its thread count,
+/// pinning off and f32; the GPU pinning off and f32; the NPU the f32 hint,
+/// whose read-back is recorded and not compared, since the hardware
+/// computes in f16.
 fn set_up(
     runtime: &Arc<DecisionRuntime>,
     threads: NonZeroU32,
     memory_allowance: u64,
     source: ModelSource,
     shapes: &[InputShape],
-) -> Result<(CompiledDecisionModel, u64), WorkerSetupError> {
+    device: Device,
+) -> Result<(CompiledDecisionModel, u64, String), WorkerSetupError> {
     anet_host::enter_idle_class().map_err(WorkerSetupError::IdleClass)?;
     let memory_before =
         anet_host::private_memory_bytes().map_err(WorkerSetupError::PrivateMemory)?;
     let core = Core::with_registry(runtime.registry_path()).map_err(WorkerSetupError::Core)?;
+    let available = core
+        .available_devices()
+        .map_err(WorkerSetupError::Devices)?;
+    if !available.iter().any(|name| name == device.as_openvino()) {
+        return Err(WorkerSetupError::DeviceNotAvailable { device, available });
+    }
     let (weights_tensor, model) = match &source {
         ModelSource::Ir { xml, weights } => {
             let weights_tensor = Tensor::from_bytes(weights).map_err(WorkerSetupError::Weights)?;
@@ -520,30 +600,36 @@ fn set_up(
         });
     }
     let thread_count = threads.get().to_string();
+    let properties: Vec<(&str, &str)> = match device {
+        Device::Cpu => vec![
+            (THREADS_KEY, thread_count.as_str()),
+            (PINNING_KEY, "NO"),
+            (PRECISION_KEY, PRECISION),
+        ],
+        Device::Gpu => vec![(PINNING_KEY, "NO"), (PRECISION_KEY, PRECISION)],
+        Device::Npu => vec![(PRECISION_KEY, PRECISION)],
+    };
     let compiled = core
-        .compile_for_cpu(
-            &model,
-            &[
-                (THREADS_KEY, &thread_count),
-                (PINNING_KEY, "NO"),
-                (PRECISION_KEY, PRECISION),
-            ],
-        )
-        .map_err(WorkerSetupError::Compile)?;
+        .compile(&model, device.as_openvino(), &properties)
+        .map_err(|source| WorkerSetupError::Compile { device, source })?;
 
-    let applied_threads = read_back(&compiled, THREADS_KEY)?;
-    if applied_threads != thread_count {
-        return Err(WorkerSetupError::ThreadsNotApplied {
-            expected: threads.get(),
-            found: applied_threads,
-        });
+    if device == Device::Cpu {
+        let applied_threads = read_back(&compiled, THREADS_KEY)?;
+        if applied_threads != thread_count {
+            return Err(WorkerSetupError::ThreadsNotApplied {
+                expected: threads.get(),
+                found: applied_threads,
+            });
+        }
     }
-    let pinning = read_back(&compiled, PINNING_KEY)?;
-    if pinning != "NO" {
-        return Err(WorkerSetupError::PinningNotOff { found: pinning });
+    if matches!(device, Device::Cpu | Device::Gpu) {
+        let pinning = read_back(&compiled, PINNING_KEY)?;
+        if pinning != "NO" {
+            return Err(WorkerSetupError::PinningNotOff { found: pinning });
+        }
     }
     let precision = read_back(&compiled, PRECISION_KEY)?;
-    if precision != PRECISION {
+    if device != Device::Npu && precision != PRECISION {
         return Err(WorkerSetupError::PrecisionNotF32 { found: precision });
     }
     runtime.check_images()?;
@@ -582,7 +668,7 @@ fn set_up(
             allowance: memory_allowance,
         });
     }
-    Ok((compiled, memory_measured))
+    Ok((compiled, memory_measured, precision))
 }
 
 /// The name of the first input or output whose shape is still dynamic
