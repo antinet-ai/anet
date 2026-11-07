@@ -1,0 +1,1 @@
+Copied unchanged from the OpenVINO repository (Apache-2.0), src/frontends/onnx/tests/: tests_python/models/add_abc.onnx, tests_python/models/external_data.onnx with its data/tensor.data, models/support_test/unsupported/no_graph_field.onnx and models/support_test/supported/more_fields.onnx (specs/0024).

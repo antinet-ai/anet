@@ -1,0 +1,96 @@
+{
+  "name": "chronos-bolt-tiny",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "chronos-bolt-tiny.onnx",
+      "bytes": 34832138,
+      "sha256": "55541cf123d69f3e5778b93a0c5b4aa746687cff2d4435d1400d8d1038d78bc2"
+    }
+  ],
+  "recorded_at": "2026-11-07T22:03:07.506748+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "onnx_ir_version": 8,
+  "onnx_producer": "pytorch",
+  "onnx_opsets": {
+    "": 17
+  },
+  "declared_shapes": {
+    "context": [
+      1,
+      2048
+    ],
+    "mask": [
+      1,
+      2048
+    ]
+  },
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "context",
+      "kind": "f32",
+      "shape": [
+        1,
+        2048
+      ]
+    },
+    {
+      "name": "mask",
+      "kind": "f32",
+      "shape": [
+        1,
+        2048
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "quantiles",
+      "kind": "f32",
+      "shape": [
+        1,
+        9,
+        64
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 114950408,
+  "private_growth_bytes": 114966792,
+  "load_ms": 1683.681584,
+  "zero_inference_ms": 8.3145,
+  "fixed_inference_ms": 8.103000000000002,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "2 inputs, 1 outputs, 114950408 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "8.1 ms on 4 threads"
+    }
+  ]
+}

@@ -141,7 +141,7 @@ async fn embeddings_answer_in_the_openai_shape() {
     assert_eq!(hello.len(), 384);
     assert!((norm(&hello) - 1.0).abs() < 1e-4, "{}", norm(&hello));
     let tokens = body["usage"]["prompt_tokens"].as_u64().unwrap();
-    assert!(tokens >= 2 && tokens < 10, "{body}");
+    assert!((2..10).contains(&tokens), "{body}");
     assert_eq!(body["usage"]["total_tokens"], tokens);
 
     let (status, body) = client

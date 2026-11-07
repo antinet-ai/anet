@@ -95,14 +95,18 @@ pub enum LoadDecisionModelError {
         "Bundle holds a {role} {kind:?}, but only base models of an application role can be loaded here, not the explanation model or the runtime"
     )]
     NotADecisionBundle { role: ModelRole, kind: BundleKind },
-    #[error("The bundle's entry {entry} must end in .xml")]
-    EntryNotXml { entry: String },
+    #[error("The bundle's entry {entry} must end in .xml (IR) or .onnx (ONNX)")]
+    EntryFormatNotSupported { entry: String },
     #[error("The bundle lists no weights file {name} next to its entry")]
     WeightsNotListed { name: String },
+    #[error("The bundle does not list its entry {name}")]
+    EntryNotListed { name: String },
     #[error(
-        "The memory allowance of {allowance} bytes is below the model's floor of {floor} bytes, the entry once and the weights twice"
+        "The memory allowance of {allowance} bytes is below the model's floor of {floor} bytes (the entry once and the weights twice for IR, three times the file for ONNX)"
     )]
     AllowanceBelowFloor { allowance: u64, floor: u64 },
+    #[error("The ONNX file was refused before it reached the reader: {0}")]
+    Guard(#[from] anet_onnx::OnnxError),
     #[error("The engine budget refused the load: {0}")]
     Budget(#[from] BudgetError),
     #[error("Could not read a model file: {0}")]
@@ -164,8 +168,22 @@ pub enum WorkerSetupError {
         name: String,
         element_type: ElementType,
     },
-    #[error("The port {name} has a dynamic dimension; decision models must have static shapes")]
+    #[error(
+        "The port {name} has a dynamic dimension after the declared shapes were applied; decision models must have static shapes"
+    )]
     DynamicShape { name: String },
+    #[error(
+        "The declared shape for {name} was refused by OpenVINO (the name is not an input, or the shape does not fit the model): {source}"
+    )]
+    DeclaredShapeRefused {
+        name: String,
+        #[source]
+        source: ApiError,
+    },
+    #[error("The model has a dynamic operation although every port is static")]
+    DynamicModel,
+    #[error("Could not read the model's ports before compiling: {0}")]
+    ModelPorts(#[source] ApiError),
     #[error("Could not create the inference request: {0}")]
     Request(#[source] ApiError),
     #[error(transparent)]

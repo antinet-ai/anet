@@ -1,0 +1,46 @@
+{
+  "name": "sklearn-linear-regressor",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "sklearn-linear-regressor.onnx",
+      "bytes": 250,
+      "sha256": "27c99606471e444c69672dbf60a6524c06d324a5b982f27fab6e099ba36fc77d"
+    }
+  ],
+  "recorded_at": "2026-11-07T22:03:20.978961+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "onnx_ir_version": 10,
+  "onnx_producer": "skl2onnx",
+  "onnx_opsets": {
+    "": 22,
+    "ai.onnx.ml": 1
+  },
+  "declared_shapes": {
+    "X": [
+      1,
+      3
+    ]
+  },
+  "loaded": false,
+  "refused_by": "reader",
+  "load_error": "Worker",
+  "inputs": [],
+  "outputs": [],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": null,
+  "private_growth_bytes": null,
+  "load_ms": null,
+  "zero_inference_ms": null,
+  "fixed_inference_ms": null,
+  "deterministic": null,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": false,
+      "detail": "refused by OpenVINO's reader"
+    }
+  ]
+}

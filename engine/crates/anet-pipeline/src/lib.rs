@@ -13,7 +13,7 @@ pub use explainer::{
     explanation_system_prompt, explanation_user_message,
 };
 
-use anet_decide::{DecisionModel, ElementKind, NamedTensor, TensorValue};
+use anet_decide::{DecisionModel, ElementKind, InputShape, NamedTensor, TensorValue};
 use anet_records::{
     ActionInput, Answer, DecisionId, DecisionInput, DecisionRecords, ExplanationOutcome,
     ExplanationRecord, InputReference, OperatorAction, RecordsError,
@@ -67,6 +67,12 @@ pub trait Task: Send + Sync {
     fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError>;
     /// What the explainer is told about the case.
     fn summarise(&self, case: &Self::Case) -> String;
+    /// The static shapes the task's model is fixed to before it compiles
+    /// (specs/0024, FMT-12); none by default, for a model whose ports are
+    /// static already.
+    fn input_shapes(&self) -> Vec<InputShape> {
+        Vec::new()
+    }
 }
 
 /// A task a product configures and drives over the local service

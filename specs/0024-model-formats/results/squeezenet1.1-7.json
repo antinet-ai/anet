@@ -1,0 +1,80 @@
+{
+  "name": "squeezenet1.1-7",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "squeezenet1.1-7.onnx",
+      "bytes": 4956208,
+      "sha256": "1eeff551a67ae8d565ca33b572fc4b66e3ef357b0eb2863bb9ff47a918cc4088"
+    }
+  ],
+  "recorded_at": "2026-11-07T22:03:23.212136+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "onnx_ir_version": 3,
+  "onnx_producer": null,
+  "onnx_opsets": {
+    "": 7
+  },
+  "declared_shapes": {},
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "data",
+      "kind": "f32",
+      "shape": [
+        1,
+        3,
+        224,
+        224
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "squeezenet0_flatten0_reshape0",
+      "kind": "f32",
+      "shape": [
+        1,
+        1000
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 39551096,
+  "private_growth_bytes": 39567480,
+  "load_ms": 928.0018749999999,
+  "zero_inference_ms": 4.810417,
+  "fixed_inference_ms": 4.675625,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "1 inputs, 1 outputs, 39551096 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "4.7 ms on 4 threads"
+    }
+  ]
+}

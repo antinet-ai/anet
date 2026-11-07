@@ -1,0 +1,16 @@
+[package]
+name = "anet-onnx"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Walks an ONNX file's protobuf before OpenVINO reads it, refusing any tensor that keeps its data outside the file and reporting the IR version, producer and opsets (specs/0024)"
+
+[dependencies]
+thiserror = "2.0.3"
+
+[package.metadata.anet]
+release = true
+
+[lints]
+workspace = true

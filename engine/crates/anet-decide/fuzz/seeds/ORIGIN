@@ -1,0 +1,1 @@
+onnx_model: the OpenVINO test files of ../tests/fixtures/onnx (Apache-2.0). ir_model: the suite's TEST_MODEL_XML, the marker and its four f32 weights.

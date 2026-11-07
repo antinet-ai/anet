@@ -8,6 +8,7 @@ description = "The anet decision runtime: signed OpenVINO models for alarm decis
 
 [dependencies]
 anet-host = { path = "../anet-host" }
+anet-onnx = { path = "../anet-onnx" }
 anet-trust = { path = "../anet-trust" }
 libloading = "0.8.9"
 # Pinned exactly: the bindings are generated for one OpenVINO release and the
@@ -28,6 +29,11 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
+
+[features]
+# The reader harness the fuzz targets of specs/0024 (FMT-11) build on; never
+# enabled in a release.
+fuzz-harness = []
 
 [dev-dependencies]
 anet-test-support = { path = "../anet-test-support" }

@@ -1,6 +1,6 @@
-//! A decision model: an IR model read from its verified bundle into memory,
-//! compiled for the CPU and run on its own worker in the idle class (DEC-6
-//! to DEC-13).
+//! A decision model: an IR or ONNX model read from its verified bundle into
+//! memory, compiled for the CPU and run on its own worker in the idle class
+//! (DEC-6 to DEC-13, specs/0024 FMT-1 to FMT-8).
 
 use crate::errors::{InferError, LoadDecisionModelError, WorkerSetupError};
 use crate::openvino::{CompiledModel, Core, InferRequest, Model, Tensor};
@@ -17,6 +17,56 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 const SECURITY_EVENT_SOURCE: &str = "anet-decide";
+
+/// The format of a decision bundle's entry, told by its name (FMT-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryFormat {
+    /// OpenVINO IR: the `.xml` entry and its `.bin` weights.
+    Ir,
+    /// A single `.onnx` file with the weights inside (FMT-1).
+    Onnx,
+}
+
+impl EntryFormat {
+    pub fn from_entry_name(entry: &str) -> Option<Self> {
+        if entry.ends_with(".xml") {
+            Some(Self::Ir)
+        } else if entry.ends_with(".onnx") {
+            Some(Self::Onnx)
+        } else {
+            None
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ir => "ir",
+            Self::Onnx => "onnx",
+        }
+    }
+}
+
+/// A static shape a task declares for one named input, applied to the
+/// model before it compiles (FMT-7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputShape {
+    pub name: String,
+    pub shape: Vec<usize>,
+}
+
+/// What the guard read from an ONNX entry, for the log and the records
+/// (FMT-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnnxHeader {
+    pub ir_version: Option<i64>,
+    pub opset: Option<i64>,
+}
+
+/// The verified bytes a worker reads its model from.
+enum ModelSource {
+    Ir { xml: Vec<u8>, weights: Vec<u8> },
+    Onnx { bytes: Vec<u8> },
+}
 
 /// What the worker reports once its model is compiled and warmed up: the
 /// port descriptions and the private memory the load took (SEN-15).
@@ -36,6 +86,8 @@ pub struct DecisionModel {
     digest: Sha256Digest,
     role: ModelRole,
     version: u64,
+    format: EntryFormat,
+    onnx_header: Option<OnnxHeader>,
     inputs: Vec<TensorSpec>,
     outputs: Vec<TensorSpec>,
     memory_measured: u64,
@@ -49,14 +101,17 @@ pub struct DecisionModel {
 impl DecisionModel {
     /// Loads a verified decision bundle through the loaded runtime with at
     /// most `threads` inference threads and `memory_bytes` of the budget,
-    /// which the load must stay within (specs/0013 SEN-13 and SEN-15).
-    /// The caller must be permitted `LoadModel` (specs/0014, ACC-23).
+    /// which the load must stay within (specs/0013 SEN-13 and SEN-15), with
+    /// the model's inputs fixed to `shapes` before it compiles (specs/0024
+    /// FMT-7). The caller must be permitted `LoadModel` (specs/0014,
+    /// ACC-23).
     pub fn load(
         session: &Session,
         runtime: &Arc<DecisionRuntime>,
         bundle: VerifiedBundle,
         threads: NonZeroU32,
         memory_bytes: u64,
+        shapes: &[InputShape],
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadDecisionModelError> {
         bundle
@@ -64,28 +119,36 @@ impl DecisionModel {
             .authorize(session, Action::LoadModel, Resource::Engine)?;
         let digest = bundle.digest();
         let role = bundle.role();
+        let format = EntryFormat::from_entry_name(bundle.entry_name());
         let security_log = Arc::clone(bundle.security_log());
-        match Self::load_unrecorded(runtime, bundle, threads, memory_bytes, budget) {
+        match Self::load_unrecorded(runtime, bundle, threads, memory_bytes, shapes, budget) {
             Ok(model) => {
-                let event =
+                let mut event =
                     SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
                         .field("bundle", digest)
                         .field("role", role.as_str())
+                        .field("format", model.format.as_str())
                         .field("runtime", runtime.bundle_digest())
                         .field("threads", u64::from(threads.get()))
                         .field("memory_measured", model.memory_measured)
                         .field("memory_allowance", model.memory_allowance);
+                if let Some(header) = model.onnx_header {
+                    event = with_onnx_header(event, header);
+                }
                 // The model is dropped on failure, which ends its worker and
                 // returns its reservation (DEC-13).
                 security_log.record(event)?;
                 Ok(model)
             }
             Err(error) => {
-                let event =
+                let mut event =
                     SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
                         .field("bundle", digest)
                         .field("role", role.as_str())
                         .display_field("error", &error);
+                if let Some(format) = format {
+                    event = event.field("format", format.as_str());
+                }
                 Err(record_refusal(&security_log, event, error))
             }
         }
@@ -96,6 +159,7 @@ impl DecisionModel {
         bundle: VerifiedBundle,
         threads: NonZeroU32,
         memory_bytes: u64,
+        shapes: &[InputShape],
         budget: &Arc<EngineBudget>,
     ) -> Result<Self, LoadDecisionModelError> {
         let role = bundle.role();
@@ -107,12 +171,11 @@ impl DecisionModel {
             });
         }
         let entry_name = bundle.entry_name().to_string();
-        let weights_name = entry_name
-            .strip_suffix(".xml")
-            .map(|stem| format!("{stem}.bin"))
-            .ok_or_else(|| LoadDecisionModelError::EntryNotXml {
+        let format = EntryFormat::from_entry_name(&entry_name).ok_or_else(|| {
+            LoadDecisionModelError::EntryFormatNotSupported {
                 entry: entry_name.clone(),
-            })?;
+            }
+        })?;
         let file_size = |name: &str| {
             bundle
                 .files()
@@ -121,18 +184,33 @@ impl DecisionModel {
                 .map(|file| file.size)
         };
         let entry_size =
-            file_size(&entry_name).ok_or_else(|| LoadDecisionModelError::WeightsNotListed {
+            file_size(&entry_name).ok_or_else(|| LoadDecisionModelError::EntryNotListed {
                 name: entry_name.clone(),
             })?;
-        let weights_size =
-            file_size(&weights_name).ok_or_else(|| LoadDecisionModelError::WeightsNotListed {
-                name: weights_name.clone(),
-            })?;
+        // The least any load takes. IR: the engine's copy of both files and
+        // the copy of the weights the CPU plugin keeps after compiling
+        // (SEN-13). ONNX: the engine's buffer, the model the frontend decodes
+        // out of it and the plugin's copy (FMT-6). The compiled graph takes
+        // more, which the worker measures (SEN-15).
+        let (weights_name, floor) = match format {
+            EntryFormat::Ir => {
+                let weights_name = entry_name
+                    .strip_suffix(".xml")
+                    .map(|stem| format!("{stem}.bin"))
+                    .ok_or_else(|| LoadDecisionModelError::EntryFormatNotSupported {
+                        entry: entry_name.clone(),
+                    })?;
+                let weights_size = file_size(&weights_name).ok_or_else(|| {
+                    LoadDecisionModelError::WeightsNotListed {
+                        name: weights_name.clone(),
+                    }
+                })?;
+                let floor = entry_size.saturating_add(weights_size.saturating_mul(2));
+                (Some(weights_name), floor)
+            }
+            EntryFormat::Onnx => (None, entry_size.saturating_mul(3)),
+        };
         budget.check_threads(threads)?;
-        // The least any load takes: the engine's copy of both files and the
-        // copy of the weights the CPU plugin keeps after compiling. The
-        // compiled graph takes more, which the worker measures (SEN-15).
-        let floor = entry_size.saturating_add(weights_size.saturating_mul(2));
         if memory_bytes < floor {
             return Err(LoadDecisionModelError::AllowanceBelowFloor {
                 allowance: memory_bytes,
@@ -140,8 +218,32 @@ impl DecisionModel {
             });
         }
         let memory = budget.reserve(memory_bytes, "A decision model")?;
-        let model_xml = bundle.read_file(&entry_name)?;
-        let weights = bundle.read_file(&weights_name)?;
+        let entry_bytes = bundle.read_file(&entry_name)?;
+        let (source, onnx_header) = match weights_name {
+            Some(weights_name) => {
+                let weights = bundle.read_file(&weights_name)?;
+                (
+                    ModelSource::Ir {
+                        xml: entry_bytes,
+                        weights,
+                    },
+                    None,
+                )
+            }
+            None => {
+                // The guard runs before any OpenVINO code sees the bytes, so
+                // a file naming external data never reaches the reader, which
+                // would resolve the name against the working directory
+                // (FMT-3).
+                let summary = anet_onnx::inspect(&entry_bytes)?;
+                let header = OnnxHeader {
+                    ir_version: summary.ir_version,
+                    opset: summary.default_domain_opset(),
+                };
+                (ModelSource::Onnx { bytes: entry_bytes }, Some(header))
+            }
+        };
+        let declared_shapes = shapes.to_vec();
 
         let (setup_sender, setup_receiver) = mpsc::channel::<Result<Ports, WorkerSetupError>>();
         let (request_sender, request_receiver) = mpsc::channel::<InferenceRequest>();
@@ -153,8 +255,8 @@ impl DecisionModel {
                     &worker_runtime,
                     threads,
                     memory_bytes,
-                    &model_xml,
-                    &weights,
+                    source,
+                    &declared_shapes,
                     &setup_sender,
                     &request_receiver,
                 );
@@ -178,6 +280,8 @@ impl DecisionModel {
             digest: bundle.digest(),
             role: bundle.role(),
             version: bundle.version(),
+            format,
+            onnx_header,
             inputs: ports.inputs,
             outputs: ports.outputs,
             memory_measured: ports.memory_measured,
@@ -195,6 +299,16 @@ impl DecisionModel {
 
     pub fn role(&self) -> &ModelRole {
         &self.role
+    }
+
+    /// The format the entry was read as (FMT-8).
+    pub fn format(&self) -> EntryFormat {
+        self.format
+    }
+
+    /// What the guard read from an ONNX entry; `None` for IR.
+    pub fn onnx_header(&self) -> Option<OnnxHeader> {
+        self.onnx_header
     }
 
     /// The manifest version of the bundle the model came from.
@@ -286,13 +400,13 @@ fn run_worker(
     runtime: &Arc<DecisionRuntime>,
     threads: NonZeroU32,
     memory_allowance: u64,
-    model_xml: &[u8],
-    weights: &[u8],
+    source: ModelSource,
+    shapes: &[InputShape],
     setup: &mpsc::Sender<Result<Ports, WorkerSetupError>>,
     requests: &mpsc::Receiver<InferenceRequest>,
 ) {
     let (mut compiled, memory_measured) =
-        match set_up(runtime, threads, memory_allowance, model_xml, weights) {
+        match set_up(runtime, threads, memory_allowance, source, shapes) {
             Ok(set_up) => set_up,
             Err(error) => {
                 let _ = setup.send(Err(error));
@@ -313,10 +427,11 @@ fn run_worker(
     }
 }
 
-/// What the worker keeps between requests. The weights tensor and the model
-/// stay alive because OpenVINO shares the weights with the model it read.
+/// What the worker keeps between requests. The weights tensor of an IR
+/// model and the model stay alive because OpenVINO shares the weights with
+/// the model it read.
 struct CompiledDecisionModel {
-    _weights: Tensor,
+    _weights: Option<Tensor>,
     _model: Model,
     _compiled: CompiledModel,
     request: InferRequest,
@@ -368,17 +483,42 @@ fn set_up(
     runtime: &Arc<DecisionRuntime>,
     threads: NonZeroU32,
     memory_allowance: u64,
-    model_xml: &[u8],
-    weights: &[u8],
+    source: ModelSource,
+    shapes: &[InputShape],
 ) -> Result<(CompiledDecisionModel, u64), WorkerSetupError> {
     anet_host::enter_idle_class().map_err(WorkerSetupError::IdleClass)?;
     let memory_before =
         anet_host::private_memory_bytes().map_err(WorkerSetupError::PrivateMemory)?;
     let core = Core::with_registry(runtime.registry_path()).map_err(WorkerSetupError::Core)?;
-    let weights_tensor = Tensor::from_bytes(weights).map_err(WorkerSetupError::Weights)?;
-    let model = core
-        .read_model_from_memory(model_xml, &weights_tensor)
-        .map_err(WorkerSetupError::ReadModel)?;
+    let (weights_tensor, model) = match &source {
+        ModelSource::Ir { xml, weights } => {
+            let weights_tensor = Tensor::from_bytes(weights).map_err(WorkerSetupError::Weights)?;
+            let model = core
+                .read_model_from_memory(xml, Some(&weights_tensor))
+                .map_err(WorkerSetupError::ReadModel)?;
+            (Some(weights_tensor), model)
+        }
+        ModelSource::Onnx { bytes } => {
+            let model = core
+                .read_model_from_memory(bytes, None)
+                .map_err(WorkerSetupError::ReadModel)?;
+            (None, model)
+        }
+    };
+    for declared in shapes {
+        model
+            .reshape_input(&declared.name, &declared.shape)
+            .map_err(|source| WorkerSetupError::DeclaredShapeRefused {
+                name: declared.name.clone(),
+                source,
+            })?;
+    }
+    if model.is_dynamic() {
+        return Err(match first_dynamic_port(&model)? {
+            Some(name) => WorkerSetupError::DynamicShape { name },
+            None => WorkerSetupError::DynamicModel,
+        });
+    }
     let thread_count = threads.get().to_string();
     let compiled = core
         .compile_for_cpu(
@@ -443,6 +583,37 @@ fn set_up(
         });
     }
     Ok((compiled, memory_measured))
+}
+
+/// The name of the first input or output whose shape is still dynamic
+/// after the declared shapes were applied (FMT-7).
+fn first_dynamic_port(model: &Model) -> Result<Option<String>, WorkerSetupError> {
+    let ports = model.input_count().map_err(WorkerSetupError::ModelPorts)?;
+    for index in 0..ports {
+        let port = model.input(index).map_err(WorkerSetupError::ModelPorts)?;
+        if port.is_dynamic().map_err(WorkerSetupError::ModelPorts)? {
+            return Ok(Some(port.name().map_err(WorkerSetupError::ModelPorts)?));
+        }
+    }
+    let ports = model.output_count().map_err(WorkerSetupError::ModelPorts)?;
+    for index in 0..ports {
+        let port = model.output(index).map_err(WorkerSetupError::ModelPorts)?;
+        if port.is_dynamic().map_err(WorkerSetupError::ModelPorts)? {
+            return Ok(Some(port.name().map_err(WorkerSetupError::ModelPorts)?));
+        }
+    }
+    Ok(None)
+}
+
+fn with_onnx_header(event: SecurityEvent, header: OnnxHeader) -> SecurityEvent {
+    let event = match header.ir_version {
+        Some(ir_version) => event.display_field("ir_version", ir_version),
+        None => event,
+    };
+    match header.opset {
+        Some(opset) => event.display_field("opset", opset),
+        None => event,
+    }
 }
 
 /// A zero-filled tensor for a port, for the warm-up inference.

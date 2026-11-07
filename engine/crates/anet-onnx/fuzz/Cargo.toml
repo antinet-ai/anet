@@ -1,0 +1,24 @@
+[package]
+name = "anet-onnx-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+anet-onnx = { path = ".." }
+libfuzzer-sys = "0.4.10"
+
+# The fuzz crate needs a nightly toolchain, so it stays out of the engine
+# workspace and its stable builds.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "onnx_inspect"
+path = "fuzz_targets/onnx_inspect.rs"
+test = false
+doc = false
+bench = false

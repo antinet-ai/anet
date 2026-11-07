@@ -107,16 +107,23 @@ impl Core {
         Ok(Self { pointer })
     }
 
-    /// The model shares `weights` with the tensor, so the tensor must
-    /// outlive the model and everything compiled from it.
-    pub fn read_model_from_memory(&self, xml: &[u8], weights: &Tensor) -> Result<Model, ApiError> {
+    /// Reads a model from `bytes`, which the frontends identify by content
+    /// (IR first, then ONNX). An IR model shares `weights` with the tensor,
+    /// so the tensor must outlive the model and everything compiled from
+    /// it; a single-file model is read with no tensor (specs/0024, FMT-1).
+    pub fn read_model_from_memory(
+        &self,
+        bytes: &[u8],
+        weights: Option<&Tensor>,
+    ) -> Result<Model, ApiError> {
         let mut pointer = ptr::null_mut();
+        let weights_pointer = weights.map_or(ptr::null(), |tensor| tensor.pointer.cast_const());
         check("ov_core_read_model_from_memory_buffer", unsafe {
             sys::ov_core_read_model_from_memory_buffer(
                 self.pointer,
-                xml.as_ptr().cast::<c_char>(),
-                xml.len(),
-                weights.pointer,
+                bytes.as_ptr().cast::<c_char>(),
+                bytes.len(),
+                weights_pointer,
                 &mut pointer,
             )
         })?;
@@ -164,6 +171,80 @@ impl Drop for Core {
 
 pub struct Model {
     pointer: *mut sys::ov_model_t,
+}
+
+impl Model {
+    /// Fixes the shape of the input `name` before the model is compiled
+    /// (specs/0024, FMT-7). OpenVINO refuses a name that is not an input.
+    pub fn reshape_input(&self, name: &str, shape: &[usize]) -> Result<(), ApiError> {
+        let call = "ov_model_reshape_input_by_name";
+        let name = c_string(call, name)?;
+        let dims = shape
+            .iter()
+            .map(|dimension| {
+                i64::try_from(*dimension).map_err(|_| ApiError {
+                    call,
+                    status: sys::ov_status_e::INVALID_C_PARAM,
+                    message: format!("the dimension {dimension} does not fit the C API"),
+                })
+            })
+            .collect::<Result<Vec<i64>, ApiError>>()?;
+        let rank = i64::try_from(dims.len()).map_err(|_| ApiError {
+            call,
+            status: sys::ov_status_e::INVALID_C_PARAM,
+            message: format!("a rank of {} does not fit the C API", dims.len()),
+        })?;
+        let mut partial_shape = sys::ov_partial_shape_t {
+            rank: sys::ov_dimension_t { min: 0, max: 0 },
+            dims: ptr::null_mut(),
+        };
+        check("ov_partial_shape_create_static", unsafe {
+            sys::ov_partial_shape_create_static(rank, dims.as_ptr(), &mut partial_shape)
+        })?;
+        let reshaped = check(call, unsafe {
+            sys::ov_model_reshape_input_by_name(self.pointer, name.as_ptr(), partial_shape)
+        });
+        unsafe { sys::ov_partial_shape_free(&mut partial_shape) };
+        reshaped
+    }
+
+    /// Whether any port or operation of the model still has a dynamic
+    /// dimension.
+    pub fn is_dynamic(&self) -> bool {
+        unsafe { sys::ov_model_is_dynamic(self.pointer) }
+    }
+
+    pub fn input_count(&self) -> Result<usize, ApiError> {
+        let mut size = 0;
+        check("ov_model_inputs_size", unsafe {
+            sys::ov_model_inputs_size(self.pointer, &mut size)
+        })?;
+        Ok(size)
+    }
+
+    pub fn input(&self, index: usize) -> Result<Port, ApiError> {
+        let mut pointer = ptr::null_mut();
+        check("ov_model_const_input_by_index", unsafe {
+            sys::ov_model_const_input_by_index(self.pointer, index, &mut pointer)
+        })?;
+        Ok(Port { pointer })
+    }
+
+    pub fn output_count(&self) -> Result<usize, ApiError> {
+        let mut size = 0;
+        check("ov_model_outputs_size", unsafe {
+            sys::ov_model_outputs_size(self.pointer, &mut size)
+        })?;
+        Ok(size)
+    }
+
+    pub fn output(&self, index: usize) -> Result<Port, ApiError> {
+        let mut pointer = ptr::null_mut();
+        check("ov_model_const_output_by_index", unsafe {
+            sys::ov_model_const_output_by_index(self.pointer, index, &mut pointer)
+        })?;
+        Ok(Port { pointer })
+    }
 }
 
 impl Drop for Model {
@@ -256,7 +337,22 @@ impl Port {
         Ok(element_type)
     }
 
-    /// The dimensions, negative where dynamic.
+    /// Whether the port's rank or any of its dimensions is dynamic.
+    pub fn is_dynamic(&self) -> Result<bool, ApiError> {
+        let mut partial_shape = sys::ov_partial_shape_t {
+            rank: sys::ov_dimension_t { min: 0, max: 0 },
+            dims: ptr::null_mut(),
+        };
+        check("ov_port_get_partial_shape", unsafe {
+            sys::ov_port_get_partial_shape(self.pointer, &mut partial_shape)
+        })?;
+        let dynamic = unsafe { sys::ov_partial_shape_is_dynamic(partial_shape) };
+        unsafe { sys::ov_partial_shape_free(&mut partial_shape) };
+        Ok(dynamic)
+    }
+
+    /// The dimensions of a static port; OpenVINO refuses the call on a
+    /// dynamic one.
     pub fn shape(&self) -> Result<Vec<i64>, ApiError> {
         let mut shape = sys::ov_shape_t {
             rank: 0,

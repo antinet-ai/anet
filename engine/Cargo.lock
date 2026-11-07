@@ -101,10 +101,12 @@ dependencies = [
 name = "anet-coverage"
 version = "0.1.0"
 dependencies = [
+ "anet-decide",
  "anet-explain",
  "anet-gguf",
  "anet-grammar",
  "anet-host",
+ "anet-onnx",
  "anet-test-support",
  "anet-trust",
  "chrono",
@@ -123,6 +125,7 @@ name = "anet-decide"
 version = "0.1.0"
 dependencies = [
  "anet-host",
+ "anet-onnx",
  "anet-test-support",
  "anet-trust",
  "libc",
@@ -196,6 +199,13 @@ dependencies = [
  "libc",
  "thiserror",
  "windows-sys",
+]
+
+[[package]]
+name = "anet-onnx"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

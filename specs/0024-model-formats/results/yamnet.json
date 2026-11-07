@@ -1,0 +1,98 @@
+{
+  "name": "yamnet",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "yamnet.onnx",
+      "bytes": 16093355,
+      "sha256": "d3835ffbbd4a1bb3e777f0ca217b5007907f5171dd5d17c4236b95b2af8f908e"
+    }
+  ],
+  "recorded_at": "2026-11-07T22:03:30.450083+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "onnx_ir_version": 8,
+  "onnx_producer": "tf2onnx",
+  "onnx_opsets": {
+    "": 15,
+    "ai.onnx.ml": 2
+  },
+  "declared_shapes": {
+    "waveform": [
+      15360
+    ]
+  },
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "waveform",
+      "kind": "f32",
+      "shape": [
+        15360
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "output_0",
+      "kind": "f32",
+      "shape": [
+        1,
+        521
+      ]
+    },
+    {
+      "name": "output_1",
+      "kind": "f32",
+      "shape": [
+        1,
+        1024
+      ]
+    },
+    {
+      "name": "StatefulPartitionedCall/yamnet_frames/tf_op_layer_StridedSlice_1/StridedSlice_1:0",
+      "kind": "f32",
+      "shape": [
+        96,
+        64
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 56557760,
+  "private_growth_bytes": 56574144,
+  "load_ms": 1035.480083,
+  "zero_inference_ms": 2.3215839999999996,
+  "fixed_inference_ms": 2.014208,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "1 inputs, 3 outputs, 56557760 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 3 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "2.0 ms on 4 threads"
+    }
+  ]
+}

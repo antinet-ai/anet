@@ -1,0 +1,108 @@
+{
+  "name": "bert-tiny",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "bert-tiny.onnx",
+      "bytes": 17517364,
+      "sha256": "e07718b39d4201fe4af0d8d9df1dda65f1115406dc9a8acafea97b5ebdf946b9"
+    }
+  ],
+  "recorded_at": "2026-11-07T22:03:04.487716+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "onnx_ir_version": 8,
+  "onnx_producer": "pytorch",
+  "onnx_opsets": {
+    "": 18
+  },
+  "declared_shapes": {
+    "attention_mask": [
+      1,
+      128
+    ],
+    "input_ids": [
+      1,
+      128
+    ],
+    "token_type_ids": [
+      1,
+      128
+    ]
+  },
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "input_ids",
+      "kind": "i64",
+      "shape": [
+        1,
+        128
+      ]
+    },
+    {
+      "name": "attention_mask",
+      "kind": "i64",
+      "shape": [
+        1,
+        128
+      ]
+    },
+    {
+      "name": "token_type_ids",
+      "kind": "i64",
+      "shape": [
+        1,
+        128
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "last_hidden_state",
+      "kind": "f32",
+      "shape": [
+        1,
+        128,
+        128
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 32227496,
+  "private_growth_bytes": 32243880,
+  "load_ms": 998.471125,
+  "zero_inference_ms": 2.400459,
+  "fixed_inference_ms": 1.174792,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "3 inputs, 1 outputs, 32227496 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "1.2 ms on 4 threads"
+    }
+  ]
+}

@@ -6,7 +6,7 @@ use crate::errors::ModesError;
 use crate::floor::NoiseFloor;
 use crate::urgency::UrgencyBands;
 use crate::window::{SensorWindow, WINDOW_LENGTH};
-use anet_decide::{ElementKind, NamedTensor, TensorValue};
+use anet_decide::{ElementKind, InputShape, NamedTensor, TensorValue};
 use anet_pipeline::{JsonTask, Task, TaskError, TaskInput, Verdict};
 use anet_records::Answer;
 use chrono::{DateTime, Utc};
@@ -160,11 +160,26 @@ fn confidence_for(combined_ratio: f64) -> f64 {
     (combined_ratio - 1.0).abs() / (combined_ratio + 1.0)
 }
 
+impl PatternTask {
+    /// The one input the scorer takes, fixed to a single window
+    /// (specs/0024, FMT-12).
+    pub fn declared_input_shapes() -> Vec<InputShape> {
+        vec![InputShape {
+            name: INPUT_NAME.to_string(),
+            shape: vec![1, WINDOW_LENGTH, 1],
+        }]
+    }
+}
+
 impl Task for PatternTask {
     type Case = SensorWindow;
 
     fn name(&self) -> &str {
         TASK_NAME
+    }
+
+    fn input_shapes(&self) -> Vec<InputShape> {
+        Self::declared_input_shapes()
     }
 
     fn build_input(&self, case: &SensorWindow) -> Result<TaskInput, TaskError> {

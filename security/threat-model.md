@@ -26,7 +26,7 @@ Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on
 
 ## Ways in
 
-1. **Bundle files**: envelopes, manifests, GGUF entries, OpenVINO IR files, `runtime.json`, `plugins.xml` and runtime libraries, read on import and on every load.
+1. **Bundle files**: envelopes, manifests, GGUF entries, OpenVINO IR files, ONNX files, `runtime.json`, `plugins.xml` and runtime libraries, read on import and on every load.
 2. **Engine state files**: the access store, the security log and its key state, the day key file, the site key file and the vendor public key files.
 3. **The local service** (`anet serve`): a Unix socket or a named pipe with the routes of VEN-26: `GET /health`, `GET /v1/models`, `GET /v1/status`, `POST /v1/login`, `POST /v1/logout`, `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/embeddings`, `POST /v1/models/load`, `POST /v1/models/unload`, `POST /v1/models/import`, `GET /v1/tasks`, `POST /v1/tasks/{task}/load`, `POST /v1/tasks/{task}/unload`, `POST /v1/tasks/{task}/decisions`, `GET /v1/tasks/{task}/decisions/{id}/explanation`, `POST /v1/tasks/{task}/decisions/{id}/actions`, `GET /v1/records`, `GET /v1/settings`, `PUT /v1/settings`.
 4. **The command-line tools**: `anet`, `anet-access`, `anet-sign`, `anet-sbom` and `anet-audit`.
@@ -68,6 +68,8 @@ Outside what the engine can stop, as specs/0002 and specs/0014 state: a hostile 
 | Tampering between verification and load | Linux loads from a sealed in-memory copy; Windows loads through the pinned handle it verified; macOS reopens by path inside a private store | WIN-10, `anet-trust/spec/LoadIntegrity.tla` | macOS, Linux (Windows path written, not run) |
 | Tampering with runtime libraries after loading | The loaded images are checked against the bundle's files | DEC-4 (Linux), DEC-5 (macOS) | macOS, Linux (Windows module check written, not run) |
 | Parsing attacks through crafted envelopes and manifests | Strict names and sizes; the envelope and manifest parser is fuzzed | `anet-trust/fuzz/fuzz_targets/envelope_and_manifest.rs` | macOS |
+| Parsing attacks through crafted IR and ONNX files | OpenVINO's IR and ONNX readers are the only parsers of a decision entry and are fuzzed through the engine's own read call; the ONNX guard (`anet-onnx`, no dependency, fuzzed on its own) walks the file first and refuses it before the reader sees it when it is malformed or names external data | FMT-3, FMT-4, FMT-11; `anet-decide/fuzz`, `anet-onnx/fuzz` | macOS |
+| An ONNX file whose weights name an external location makes the reader open a file outside the bundle (measured 2026-11-08: from a memory buffer OpenVINO resolves the location against the working directory and reads the file there) | The guard refuses any tensor with external data before any OpenVINO code runs on the bytes, without opening a file | FMT-3 | macOS |
 | A bundle signed by the site key passes for a vendor model of another role | The site anchor may sign only `Base` bundles, and the service signs only explanation models | SRV-23 | macOS (gap: the anchor restricts kinds, not roles; see Gaps) |
 
 ### The local service (A2, A3, A5)
@@ -128,7 +130,7 @@ Each gap is tracked where the right column says; none is hidden by this document
 | No signed checkpoint or external witness of the log head | Truncating the log's tail is detected only against a head the customer kept | TODO.md, security log entry |
 | No CI, no controlled build machine, no release process | Reviews, dependency audits, secret scanning and release signing are not automated or enforced | AGENTS.md section 1; TODO.md, release SBOM goals |
 | No vulnerability matching against the SBOM | The 24-hour duty depends on someone noticing an advisory | TODO.md, "Vulnerability matching"; SECURITY.md |
-| Fuzzing covers envelopes and manifests only | GGUF, IR, `runtime.json`, access store files, the log parser and the service's request types are not fuzzed | TODO.md, threat model findings |
+| Fuzzing covers envelopes, manifests, GGUF headers, the ONNX guard and the IR and ONNX readers | `runtime.json`, access store files, the log parser and the service's request types are not fuzzed; the reader fuzz runs see crashes, hangs and leaks only, since no sanitizer sees inside the prebuilt runtime | TODO.md, threat model findings |
 | `POST /v1/models/import` reads a path the caller chooses | A person allowed `ImportBundle` makes the engine read any file its account can read and sign it as a site model | TODO.md, threat model findings |
 | Anchors restrict bundle kinds, not model roles | The site key's limit to explanation models rests on the service, not on verification | TODO.md, threat model findings |
 | Vendor public key files are read without a protection check | A writable key file lets another account add a trusted signer | TODO.md, threat model findings |
