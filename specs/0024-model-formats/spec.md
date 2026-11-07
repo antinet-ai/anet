@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | TODO.md "First priorities", item 3 (more model formats: accept ONNX directly, its reader in the signed runtime bundle, fuzzed), without the conversion tool, which gets a spec of its own; AGENTS.md section 1 (fuzz anything that reads files from outside, especially model files; keep evidence), section 2 (verify every model file before loading it; no read outside what was verified), section 3 (document what each model is for and what it cannot do, at the platform level: whether a model of a given format and modality runs on the runtime at all) |
 | Affects | New crate `anet-onnx` (the guard that walks an ONNX file, with its fuzz target); `anet-decide` (`model.rs`: the entry format, the guard, the reshape step and the single-file floor; `openvino.rs`: reading without weights, reshaping, the dynamic check; `errors.rs`; `package.rs`: the ONNX frontend in the bundle; `tests.rs` and copied test files; new `fuzz/`); `anet-pipeline` (`Task::input_shapes`); `anet-sensors` (`PatternTask` declares its window shape); `anet-serve` (`decisions.rs` passes the task's shapes); `anet-coverage` (new `decide` mode and its records); `engine/Cargo.toml`; `specs/0024-model-formats/results/`; specs/0005 (DEC-6, DEC-7 extended), specs/0007 (PKG-1 replaced), specs/0013 (SEN-13 extended); `security/threat-model.md`; `TODO.md` |
-| Approved by | Not yet |
+| Approved by | Ibrahim Rayamah, 2026-11-08, by the instruction to finish implementing the specs left, with the design as drafted and the model downloads of the record set approved with it |
 
 ## Problem and outcome
 
@@ -166,3 +166,4 @@ Alternatives considered: converting ONNX to IR on import (rejected: a conversion
 ## Status log
 
 - 2026-11-08: Draft written from reading our code (`anet-decide`, `anet-trust`, `anet-coverage`, `anet-pipeline`, `anet-serve`, the specs 0005, 0007, 0013, 0021, 0022 and the threat model), the vendored OpenVINO source (the C bindings, the core, the ONNX frontend and its tests) and the source at tag 2026.4.1 (the frontend manager, the ONNX build and opset ceiling, the `ai.onnx.ml` operators), the Linux and Windows archive listings and dependencies, the `openvino-sys` 0.11.1 bindings, the ONNX schema at v1.22.0, the public ONNX models above read with the `onnx` package, and two measurements of ONNX reading from memory with the archive's Python package, the second of which showed the working-directory read that the guard prevents. Decided by the author, to be confirmed on review: the guard in Rust; the conversion tool as its own spec; shapes declared by the task; single-file ONNX only; no other frontend in the bundle. Awaiting approval and the download approval for the record set.
+- 2026-11-08: Approved by Ibrahim Rayamah as the header states, by the instruction to finish implementing the specs left. The decisions marked to be confirmed on review stand as drafted. Implementation may start; the spec stays Approved until every check that can run here has run.
