@@ -494,6 +494,12 @@ impl<'a> Tokenizer<'a> {
                     MtmdBitmap::from_audio_data(samples)?
                 }
             };
+            // The projector names every chunk it makes from this bitmap
+            // by the bitmap's id, so a medium the projector splits into
+            // several chunks (an image and its tiles) keeps one name.
+            bitmap
+                .set_id(&item.sha256)
+                .map_err(|_| TokenizationError::MediaIdNotText)?;
             bitmaps.push(bitmap);
         }
         let bitmap_refs: Vec<&MtmdBitmap> = bitmaps.iter().collect();
@@ -504,7 +510,8 @@ impl<'a> Tokenizer<'a> {
         };
         let projected = projector.tokenize(input, &bitmap_refs)?;
         let mut chunks = TokenizerChunks::new();
-        let mut media_index = 0;
+        let mut chunks_per_medium: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         let mut first_text = true;
         for index in 0..projected.len() {
             let Some(chunk) = projected.get(index) else {
@@ -526,15 +533,15 @@ impl<'a> Tokenizer<'a> {
                 }
                 MtmdInputChunkType::Image | MtmdInputChunkType::Audio => {
                     let owned = chunk.copy()?;
-                    let n_positions = usize::try_from(chunk.n_positions()).unwrap_or(0);
-                    let id = media
-                        .get(media_index)
-                        .map(|item| item.sha256.clone())
-                        .ok_or(TokenizationError::MediaMarkerMismatch {
-                            markers,
-                            media: media.len(),
-                        })?;
-                    media_index += 1;
+                    let n_positions = usize::try_from(chunk.n_positions())
+                        .map_err(|_| TokenizationError::MediaChunkWithoutPositions)?;
+                    let medium = chunk
+                        .id()
+                        .filter(|id| media.iter().any(|item| &item.sha256 == id))
+                        .ok_or(TokenizationError::MediaChunkWithoutMedium)?;
+                    let ordinal = chunks_per_medium.entry(medium.clone()).or_insert(0);
+                    let id = format!("{medium}#{ordinal}");
+                    *ordinal += 1;
                     chunks.append(TokenizerChunk::Media(
                         Arc::new(MediaChunk {
                             chunk: owned,
