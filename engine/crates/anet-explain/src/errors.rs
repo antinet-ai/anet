@@ -397,6 +397,15 @@ pub enum TokenizationError {
         "The rendered conversation holds {markers} media markers for {media} media; a template may not drop or add one"
     )]
     MediaMarkerMismatch { markers: usize, media: usize },
+
+    #[error("A medium's digest could not name its bitmap for the projector")]
+    MediaIdNotText,
+
+    #[error("The projector made a media chunk that names none of the conversation's media")]
+    MediaChunkWithoutMedium,
+
+    #[error("The projector made a media chunk whose position count does not fit")]
+    MediaChunkWithoutPositions,
 }
 
 #[derive(Debug, thiserror::Error)]

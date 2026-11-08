@@ -1,0 +1,31 @@
+[package]
+name = "anet-convert"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Quantizes a GGUF with the engine's own llama.cpp, and tokenizes and evaluates a GGUF for the conversion tool's parity check, on the vendor's build machine (specs/0027)"
+
+[[bin]]
+name = "anet-convert"
+path = "src/main.rs"
+
+[dependencies]
+# The engine's pin (anet-explain), patched by the workspace, so the file is
+# quantized and read by the same llama.cpp that loads it on site.
+llama-cpp-2 = { version = "=0.1.154", default-features = false, features = [
+    "openmp",
+    "android-static-stdcxx",
+] }
+llama-cpp-sys-2 = { version = "=0.1.154", default-features = false }
+serde = "1.0.215"
+serde_json = "1.0.140"
+tempfile = "3.23.0"
+thiserror = "2.0.3"
+tracing-subscriber = "0.3.19"
+
+[package.metadata.anet]
+release = false
+
+[lints]
+workspace = true

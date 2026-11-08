@@ -1,0 +1,92 @@
+{
+  "name": "vit-tiny-patch16-224-ir",
+  "format": "ir",
+  "files": [
+    {
+      "name": "model.xml",
+      "bytes": 356243,
+      "sha256": "e95902d6ef23055259f9df0e98b83c1191e54d84d9a070bec52c9efda1510065"
+    },
+    {
+      "name": "model.bin",
+      "bytes": 22869800,
+      "sha256": "77d688f408084694073db876e57b0d2fba1d575f33ac6e5405a20c9f2c89d557"
+    }
+  ],
+  "recorded_at": "2026-11-08T00:13:58.848303+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": "f32",
+  "onnx_ir_version": null,
+  "onnx_producer": null,
+  "onnx_opsets": {},
+  "declared_shapes": {
+    "pixel_values": [
+      1,
+      3,
+      224,
+      224
+    ]
+  },
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "pixel_values",
+      "kind": "f32",
+      "shape": [
+        1,
+        3,
+        224,
+        224
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "logits",
+      "kind": "f32",
+      "shape": [
+        1,
+        1000
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 97026240,
+  "private_growth_bytes": 120324312,
+  "load_ms": 1127.665125,
+  "zero_inference_ms": 21.763125000000002,
+  "fixed_inference_ms": 20.462042,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "1 inputs, 1 outputs, 97026240 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "20.5 ms on 4 threads"
+    }
+  ]
+}

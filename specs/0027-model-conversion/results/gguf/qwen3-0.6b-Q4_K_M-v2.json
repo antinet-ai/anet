@@ -1,0 +1,125 @@
+{
+  "file": "qwen3-0.6b-Q4_K_M-v2.gguf",
+  "file_bytes": 484219744,
+  "sha256": "1a0b208aa6ed8c2b8b20aaf9cb23e2c23a3eb1200337c7b0155dbc4f438695a5",
+  "recorded_at": "2026-11-08T02:28:32.718548+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens": 2048,
+  "loaded": true,
+  "load_error": null,
+  "architecture": "qwen3",
+  "name": "Qwen Qwen3 0.6B",
+  "file_type": "15",
+  "quantisation": "Q4_K_M",
+  "parameters": 751632384,
+  "tensor_bytes": 478268416,
+  "training_context": 40960,
+  "vocabulary_size": 151936,
+  "has_chat_template": true,
+  "system_role_supported": true,
+  "fits_floor_budget": true,
+  "floor_refusal_requested_bytes": null,
+  "reserved_bytes": 1596124128,
+  "memory_growth_bytes": 795821184,
+  "resident_growth_bytes": 1170784256,
+  "memory": {
+    "repack_enabled": true,
+    "repack_cpu": "RepackCpu { avx2: false, avx512: false, neon: true, dotprod: true, matmul_int8: false, sve: false, sve_bytes: 0 }",
+    "repacked_tensors": 197,
+    "estimated_weights_bytes": 478268416,
+    "estimated_repack_bytes": 390491136,
+    "estimated_kv_bytes": 234881024,
+    "estimated_recurrent_bytes": 0,
+    "estimated_compute_bytes": 445382656,
+    "estimated_output_bytes": 611840,
+    "model_reservation_bytes": 894822340,
+    "context_reservation_bytes": 701301788,
+    "llama_model_size_bytes": 478268416,
+    "llama_mapped_bytes": 348871721,
+    "llama_repack_bytes": 390489702,
+    "llama_kv_bytes": 234881024,
+    "llama_compute_bytes": 315359232,
+    "reservation_over_llama_total": 1.2376876937983576
+  },
+  "prompt_tokens": 57,
+  "leading_bos": 0,
+  "control_tokens_tested": 8,
+  "control_tokens_refused": 8,
+  "answer_tokens": 19,
+  "finish_reason": "stop",
+  "first_token_ms": 176.145167,
+  "tokens_per_second": 28.220995479937223,
+  "schema_answer_valid": true,
+  "projector": null,
+  "media_supported": [],
+  "vision": null,
+  "audio": null,
+  "checks": [
+    {
+      "name": "worker starts",
+      "passed": true,
+      "detail": "context and template accepted"
+    },
+    {
+      "name": "weights equal llama_model_size",
+      "passed": true,
+      "detail": "estimated 478268416 bytes, llama.cpp 478268416"
+    },
+    {
+      "name": "repack matches llama.cpp",
+      "passed": true,
+      "detail": "estimated 390491136 bytes over 197 tensors, llama.cpp logged 390489702"
+    },
+    {
+      "name": "cache matches llama.cpp",
+      "passed": true,
+      "detail": "estimated 234881024 bytes of key-value and 0 of recurrent state, llama.cpp logged 234881024"
+    },
+    {
+      "name": "compute bound holds",
+      "passed": true,
+      "detail": "bound 445382656 bytes, llama.cpp allocated 315359232"
+    },
+    {
+      "name": "reservation covers llama.cpp",
+      "passed": true,
+      "detail": "reserved 1596124128 bytes against llama.cpp's 1289601679"
+    },
+    {
+      "name": "template renders",
+      "passed": true,
+      "detail": "57 prompt tokens"
+    },
+    {
+      "name": "one BOS at most",
+      "passed": true,
+      "detail": "0 leading BOS tokens"
+    },
+    {
+      "name": "control tokens refused",
+      "passed": true,
+      "detail": "8 of 8 refused"
+    },
+    {
+      "name": "answers a question",
+      "passed": true,
+      "detail": "19 tokens, first after 176 ms"
+    },
+    {
+      "name": "schema answer validates",
+      "passed": true,
+      "detail": "valid JSON for the schema"
+    },
+    {
+      "name": "memory within reservation",
+      "passed": true,
+      "detail": "grew 795821184 bytes against 1596124128 reserved"
+    },
+    {
+      "name": "resident growth within reservation",
+      "passed": true,
+      "detail": "resident grew 1170784256 bytes against 1596124128 reserved"
+    }
+  ]
+}

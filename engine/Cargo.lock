@@ -104,6 +104,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-convert"
+version = "0.1.0"
+dependencies = [
+ "llama-cpp-2",
+ "llama-cpp-sys-2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "anet-coverage"
 version = "0.1.0"
 dependencies = [

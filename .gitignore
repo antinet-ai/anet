@@ -4,5 +4,9 @@
 /AGENTS.md
 /CLAUDE.md
 /tools/anet-sensor-export/.venv/
+/tools/anet-convert-gguf/.venv/
+/tools/anet-convert-gguf/llama.cpp-5f55650a/
+/tools/anet-convert-gguf/llama.cpp-5f55650a.partial/
+/tools/anet-convert-decide/.venv/
 __pycache__/
 .pytest_cache/

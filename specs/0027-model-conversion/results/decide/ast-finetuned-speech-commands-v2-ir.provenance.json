@@ -1,0 +1,85 @@
+{
+  "tool": "anet-convert-decide",
+  "python": "3.12.13",
+  "versions": {
+    "torch": "2.11.0",
+    "transformers": "5.22.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "huggingface-hub": "2.4.0",
+    "openvino": "2026.4.1",
+    "onnx": "1.20.0",
+    "onnxscript": "0.6.2",
+    "onnx-ir": "0.1.16",
+    "numpy": "2.5.4",
+    "pillow": "13.0.0"
+  },
+  "checkpoint": {
+    "directory": "/Users/ibz/Desktop/antinet/models/convert/MIT--ast-finetuned-speech-commands-v2",
+    "repository": null,
+    "commit": "315b0b847a3ca207e68b718503ad72066612eacd",
+    "commit_source": "download metadata",
+    "files": {
+      "config.json": "455148c413d4678d020af3a8e4cdf892fb27db667183392b11bb61c637681c03",
+      "model.safetensors": "bde0444230420731a792dc26c873420800a655625c8dc4323d980623e74a464b",
+      "preprocessor_config.json": "c4a58ad8b269ecd70052b9cf0512d4ef38fdec97c0fa933e66f86d8cd51694ea"
+    }
+  },
+  "task": "audio-classification",
+  "format": "ir",
+  "entry": "model.xml",
+  "conversion_path": "openvino.convert_model trace",
+  "trace_failure": null,
+  "attention_implementation": "sdpa",
+  "declared_shapes": {
+    "input_values": [
+      1,
+      128,
+      128
+    ]
+  },
+  "ports": {
+    "inputs": [
+      {
+        "name": "input_values",
+        "shape": [
+          1,
+          128,
+          128
+        ],
+        "element_type": "f32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "logits",
+        "shape": [
+          1,
+          35
+        ],
+        "element_type": "f32"
+      }
+    ]
+  },
+  "parity": {
+    "device": "CPU",
+    "precision": "f32",
+    "inputs": 4,
+    "bound": {
+      "absolute": 0.001,
+      "relative": 0.001,
+      "rule": "abs(diff) <= absolute + relative * abs(pytorch)"
+    },
+    "outputs": {
+      "logits": {
+        "worst_absolute_difference": 4.5299530029296875e-06,
+        "worst_fraction_of_bound": 0.000952866157878488,
+        "worst_input_index": 0
+      }
+    },
+    "predicted_class_agreement": {
+      "agreeing": 4,
+      "compared": 4
+    }
+  }
+}

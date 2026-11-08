@@ -1,0 +1,97 @@
+{
+  "name": "distilbert-base-uncased-finetuned-sst-2-english-onnx",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "distilbert-base-uncased-finetuned-sst-2-english-onnx.onnx",
+      "bytes": 268542127,
+      "sha256": "d35744ec0e3e1061c2579ecd1f93e79c96a46a8f2146d178bd4022abbcb17a83"
+    }
+  ],
+  "recorded_at": "2026-11-08T00:13:53.914946+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": "f32",
+  "onnx_ir_version": 10,
+  "onnx_producer": "pytorch",
+  "onnx_opsets": {
+    "": 20
+  },
+  "declared_shapes": {
+    "attention_mask": [
+      1,
+      128
+    ],
+    "input_ids": [
+      1,
+      128
+    ]
+  },
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "input_ids",
+      "kind": "i64",
+      "shape": [
+        1,
+        128
+      ]
+    },
+    {
+      "name": "attention_mask",
+      "kind": "i64",
+      "shape": [
+        1,
+        128
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "logits",
+      "kind": "f32",
+      "shape": [
+        1,
+        2
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 466076248,
+  "private_growth_bytes": 466092632,
+  "load_ms": 1847.4809169999999,
+  "zero_inference_ms": 78.697291,
+  "fixed_inference_ms": 74.555333,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "2 inputs, 1 outputs, 466076248 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "74.6 ms on 4 threads"
+    }
+  ]
+}
