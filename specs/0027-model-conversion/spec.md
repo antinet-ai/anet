@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented |
+| Status | Approved |
 | Implements | TODO.md "First priorities", item 3, its remaining part: a conversion tool for the vendor's build machine that turns Hugging Face safetensors into GGUF or IR, signs the result and records its provenance, so nothing converts models on site; AGENTS.md section 1 (keep evidence; only a controlled build machine makes releases), section 2 (verify every model before loading it: the signature now covers a parity record), section 3 (record where each model came from; document what it is for and what it cannot do) |
 | Affects | New tool `tools/anet-convert-gguf` (Python, uv-locked: drives llama.cpp's own converter at the engine's pinned commit, the parity check and signing); new tool `tools/anet-convert-decide` (Python, uv-locked: Hugging Face classifiers and encoders to IR or ONNX with a parity check and signing); new crate `anet-convert` (Rust, not released: quantizes a GGUF with the engine's own llama.cpp, and tokenizes and evaluates a GGUF for the parity check); `engine/Cargo.toml`; `specs/0027-model-conversion/results/`; `.gitignore`; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-08, by the instruction to finish implementing the specs left, with the design as drafted and the record set's downloads approved with it |
@@ -127,6 +127,7 @@ Alternatives considered: one Python environment with a newer converter (rejected
 
 ## Status log
 
+- 2026-11-09: Reopened under Ibrahim Rayamah's instruction to complete the last spec. The requirements and parity bounds are unchanged. Completion checks: CNV-7, CNV-13 and CNV-14 must refuse non-finite reference outputs and comparisons with no observations, remove failed outputs and never reach signing; CNV-8 must verify the decision checkpoint's complete download records and record the installed package versions. Run both locked Python suites with real checkpoints, the Rust conversion tests with real GGUFs, and inspect the signed conversion path again. Linux x86-64 and native Windows evidence remains outstanding until those machines run the tools.
 - 2026-11-08: Draft written from llama.cpp at the engine's pin read through the GitHub API (the converter, gguf-py, requirements, `llama.h` and `llama-quant.cpp`), the OpenVINO 2026.4, PyTorch 2.11 and `huggingface_hub` 2.4 sources and documentation, PyPI manifests of optimum-intel and optimum-onnx, our build output's bindings and our tools. Decided by the author, to be confirmed on review: two Python tools for the two dependency sets; the converter fetched by commit and digest, not committed; quantization and GGUF parity in Rust on the engine's llama.cpp.
 - 2026-11-08: Approved by Ibrahim Rayamah as the header states, by the instruction to finish implementing the specs left. The decisions marked to be confirmed on review stand as drafted. Implementation may start.
 - 2026-11-08: Record set changed within the approved design: `superb/wav2vec2-base-superb-ks` publishes only a pickled `pytorch_model.bin` (its safetensors variant is an unmerged bot pull request), so the audio classifier is `MIT/ast-finetuned-speech-commands-v2`, which publishes `model.safetensors`. The checkpoints were downloaded with `huggingface_hub` 1.1.2 `snapshot_download(local_dir=...)`, which writes the per-file revision metadata CNV-8 reads.
