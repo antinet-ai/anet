@@ -1,6 +1,6 @@
 # Antinet
 
-Antinet is a self-improving decision layer that runs entirely on a factory's own computers.
+Antinet is infrastructure for industrial and data-sensitive companies to own their intelligence: the models, the data and the compute stay on machines the company controls. Software vendors embed its engine, anet, in their products. It runs open language models and small decision models on ordinary industrial PCs, verifies the signature of every model before loading it, gives every user and program a role, keeps a tamper-evident security log and encrypted, pseudonymised records of every decision, and ships with a bill of materials for every release. A fully offline site is the strictest deployment mode, not the only one.
 
 ## Layout
 
@@ -9,20 +9,25 @@ Antinet is a self-improving decision layer that runs entirely on a factory's own
 | `engine/` | The anet engine, a Rust workspace; its crates are in `engine/crates/` |
 | `anet-host` | Memory and thread budget, idle scheduling, CPU floor check |
 | `anet-trust` | Signed model store, security log, access control |
-| `anet-decide` | Decision models on OpenVINO |
-| `anet-explain` | Local GGUF chat for explanations |
+| `anet-decide` | Decision models on OpenVINO: IR and ONNX, on the CPU, GPU or NPU a task names |
+| `anet-onnx` | Guard that refuses ONNX files with external data before the reader sees them (specs/0024) |
+| `anet-explain` | Local GGUF chat runtime: text, images and audio, grammars, JSON-schema answers and tool calls |
+| `anet-media` | Image and WAV decoding for the chat runtime, in Rust (specs/0026) |
 | `anet-gguf` | GGUF header reader, fuzzed, behind the memory estimate (specs/0022) |
 | `anet-grammar`, `anet-grammar-macro` | GBNF grammars and JSON-schema conversion |
 | `anet-alarms` | ISA-18.2 alarm records from OPC UA snapshots |
 | `anet-sensors` | Sensor-pattern task on TSPulse |
-| `anet-pipeline` | The decision loop, from task to recorded advice |
+| `anet-pipeline` | The decision loop, from task to recorded advice and its explanation |
 | `anet-records` | Encrypted, pseudonymised decision records |
-| `anet-serve` | Local service with OpenAI and Anthropic chat APIs |
+| `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, tasks, decisions and records |
 | `anet-sign`, `anet-sbom`, `anet-audit`, `anet-access` | Tools for signing, the SBOM, the security log and access |
 | `anet-cli` | The `anet` command |
 | `anet-test-support` | Shared test fixtures |
-| `anet-coverage` | Runs GGUF files through the chat runtime and records whether its guarantees hold (specs/0021); not released |
+| `anet-coverage` | Runs model files through the runtimes and records whether their guarantees hold (specs/0021, 0024); not released |
+| `anet-convert` | Quantizes, tokenizes and evaluates GGUF files on the engine's own llama.cpp for the conversion tools (specs/0027); not released |
 | `engine/patches/llama-cpp-2` | Patched `llama-cpp-2`, until upstream releases the fix |
+| `tools/anet-convert-gguf` | Build-machine tool: Hugging Face checkpoint to GGUF at the engine's llama.cpp commit, with tokenizer and logit parity checks, provenance and signing |
+| `tools/anet-convert-decide` | Build-machine tool: Hugging Face classifiers and encoders to IR or ONNX at f32, with parity checks against PyTorch, provenance and signing |
 | `tools/anet-sensor-export` | Exports the TSPulse scorer to OpenVINO IR |
 | `specs/` | One approved spec per change (`specs/README.md`) |
 | `security/`, `SECURITY.md` | Threat model and security bug process |
