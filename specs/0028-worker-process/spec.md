@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | TODO.md "A model worker in its own process" under the serve layer goals; specs/0015 SRV-20 (the engine boundary) and its recorded reversible bet; TODO.md "Operating-system enforcement of the budget" for the language-model part; AGENTS.md section 2 (cap the engine's memory; verify every model before loading it; log every model change) |
 | Affects | `anet-host` (new `process.rs`: a process identity and an exit watch); `anet-serve` (`engine.rs` split into shared bookkeeping and two runtimes; new `worker/` module; new binary `anet-worker`; `config.rs`; `service.rs`); `anet-explain` (`llm.rs`: `get_model` split into its authorisation, its load and its record); `anet-trust` (`bundle.rs`: handing a verified bundle's files to a worker; `security_log.rs`: two event kinds); `anet-cli` (`serve --worker`); `anet-audit`; `security/threat-model.md`; `TODO.md`; `README.md` |
-| Approved by | Not yet approved |
+| Approved by | Ibrahim Rayamah, 2026-11-10, in reply to the revised draft, with the design and decisions 1 to 4 of Risks as drafted |
 
 ## Problem and outcome
 
@@ -139,3 +139,4 @@ Written in EARS form. **The service** is the process that runs `Service`. **The 
 
 - 2026-11-10: Draft written from our code (`engine.rs`, `service.rs`, `llm.rs`, `chat.rs`, `bundle.rs`, `store.rs`, `security_log.rs`) and the cited kernel, manual-page and Windows documentation, after Ibrahim Rayamah's instruction to do the worker process first. Reading the load path showed that the watch and the lifetime are a small part of the work and that the rest redraws the load path across three crates, so the draft was stopped here for review instead of being approved by that instruction. Decisions 1 to 4 under Risks are the author's and await the reviewer.
 - 2026-11-10: Revised on Ibrahim Rayamah's instruction: the watch and the lifetime are the engine's own code, written in Rust in `anet-host` and `anet-serve`. WRK-8, WRK-9 and WRK-14 and their verification rows changed while the spec is still a draft, the foreign-function crate left the design, and the estimate fell with it.
+- 2026-11-10: Approved by Ibrahim Rayamah as the header states ("Approve, build it"). Decisions 1 to 4 under Risks stand as drafted: the service makes the sealed copy and hands the descriptor over, the worker is opt-in, the Linux cap needs a cgroup the site delegated, and decision models stay in the service process. Implementation may start.
