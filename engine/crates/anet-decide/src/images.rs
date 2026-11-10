@@ -246,8 +246,11 @@ pub(crate) fn check_runtime_images(
             &buffer,
         )));
     }
+    // The loader reports the plain form of a path while the bundle directory
+    // is canonical, in the verbatim `\\?\` form; compare both plain.
+    let plain_directory = plain_windows_path(directory);
     for path in &images {
-        if is_runtime_image(path) && !path.starts_with(directory) {
+        if is_runtime_image(path) && !plain_windows_path(path).starts_with(&plain_directory) {
             return Err(ImageCheckError::ImageOutsideBundle {
                 path: path.clone(),
                 directory: directory.to_path_buf(),
@@ -270,6 +273,46 @@ pub(crate) fn check_runtime_images(
         }
     }
     Ok(())
+}
+
+/// `\\?\C:\x` as `C:\x` and `\\?\UNC\server\share\x` as `\\server\share\x`;
+/// any other path unchanged.
+#[cfg(any(windows, test))]
+fn plain_windows_path(path: &Path) -> std::path::PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => std::path::PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod plain_path_tests {
+    use super::plain_windows_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn verbatim_paths_become_plain() {
+        assert_eq!(
+            plain_windows_path(Path::new(r"\\?\C:\store\bundles\x")),
+            PathBuf::from(r"C:\store\bundles\x")
+        );
+        assert_eq!(
+            plain_windows_path(Path::new(r"\\?\UNC\server\share\x")),
+            PathBuf::from(r"\\server\share\x")
+        );
+        assert_eq!(
+            plain_windows_path(Path::new(r"C:\store")),
+            PathBuf::from(r"C:\store")
+        );
+        assert_eq!(
+            plain_windows_path(Path::new(r"\\?\GLOBALROOT\Device\x")),
+            PathBuf::from(r"\\?\GLOBALROOT\Device\x")
+        );
+    }
 }
 
 /// No other platform runs the engine (specs/0001 and specs/0004 name the
