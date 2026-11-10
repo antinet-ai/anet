@@ -17,7 +17,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from importlib.metadata import version as installed_version
+from importlib.metadata import distributions
 from pathlib import Path
 
 import numpy as np
@@ -35,19 +35,6 @@ from transformers import (
 )
 
 TOOL_NAME = "anet-convert-decide"
-RECORDED_PACKAGES = (
-    "torch",
-    "transformers",
-    "tokenizers",
-    "safetensors",
-    "huggingface-hub",
-    "openvino",
-    "onnx",
-    "onnxscript",
-    "onnx-ir",
-    "numpy",
-    "pillow",
-)
 PRECISION_HINT = "f32"
 DEVICE = "CPU"
 IR_FILES = ("model.xml", "model.bin")
@@ -478,6 +465,8 @@ def check_parity(
     raises naming the output, the input index and the worst difference when
     the bound or the predicted class does not hold."""
     bound = task.bound
+    if not batches:
+        raise ConversionError("Parity requires at least one input batch")
     worst_difference = 0.0
     worst_bound_fraction = 0.0
     worst_input_index = 0
@@ -485,6 +474,8 @@ def check_parity(
     compared_predictions = 0
     for input_index, batch in enumerate(batches):
         expected = run_torch(reference, batch).astype(np.float64)
+        if expected.size == 0 or not np.all(np.isfinite(expected)):
+            raise ConversionError(f"The PyTorch {task.output_name} on input {input_index} must be nonempty and finite")
         actual = np.asarray(compiled(batch)[task.output_name], dtype=np.float64)
         if actual.shape != expected.shape:
             raise ConversionError(
@@ -576,6 +567,7 @@ def download_metadata_commit(checkpoint: Path, file_digests: dict[str, str]) -> 
     if not metadata_root.is_dir():
         return None
     commits = set()
+    recorded = set()
     for metadata in sorted(metadata_root.rglob("*.metadata")):
         lines = metadata.read_text(encoding="utf-8").splitlines()
         if len(lines) < 2 or not COMMIT_PATTERN.match(lines[0]):
@@ -583,11 +575,30 @@ def download_metadata_commit(checkpoint: Path, file_digests: dict[str, str]) -> 
         commits.add(lines[0])
         relative = metadata.relative_to(metadata_root).as_posix().removesuffix(".metadata")
         etag = lines[1]
-        if relative in file_digests and SHA256_PATTERN.match(etag) and file_digests[relative] != etag:
+        if relative not in file_digests:
+            raise ConversionError(f"{metadata} records {relative}, which the checkpoint does not hold")
+        if SHA256_PATTERN.fullmatch(etag):
+            actual = file_digests[relative]
+        elif COMMIT_PATTERN.fullmatch(etag):
+            file_path = checkpoint / relative
+            digest = hashlib.sha1(f"blob {file_path.stat().st_size}\0".encode())
+            with file_path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            actual = digest.hexdigest()
+        else:
+            raise ConversionError(f"{metadata} records the etag {etag!r}, neither a SHA-256 nor a git hash")
+        if actual != etag:
             raise ConversionError(
-                f"The checkpoint file {relative} has SHA-256 {file_digests[relative]}, "
-                f"but its download metadata records {etag}"
+                f"The checkpoint file {relative} no longer matches its download record "
+                f"({actual}, recorded {etag})"
             )
+        recorded.add(relative)
+    unrecorded = sorted(set(file_digests) - recorded)
+    if unrecorded:
+        raise ConversionError(
+            f"{unrecorded[0]} (and {len(unrecorded) - 1} more) has no download record in {metadata_root}"
+        )
     if len(commits) > 1:
         raise ConversionError(f"The download metadata of {checkpoint} names several commits: {sorted(commits)}")
     return commits.pop() if commits else None
@@ -629,7 +640,10 @@ def provenance(
     return {
         "tool": TOOL_NAME,
         "python": platform.python_version(),
-        "versions": {name: installed_version(name) for name in RECORDED_PACKAGES},
+        "versions": {
+            distribution.metadata["Name"]: distribution.version
+            for distribution in sorted(distributions(), key=lambda item: item.metadata["Name"].lower())
+        },
         "checkpoint": checkpoint_record,
         "task": task.name,
         "format": model_format,
@@ -645,7 +659,7 @@ def provenance(
 
 def write_json(path: Path, value: dict) -> None:
     with path.open("x", encoding="utf-8") as handle:
-        json.dump(value, handle, indent=2)
+        json.dump(value, handle, indent=2, allow_nan=False)
         handle.write("\n")
 
 

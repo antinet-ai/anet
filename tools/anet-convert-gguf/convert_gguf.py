@@ -380,7 +380,7 @@ def require_checkpoint(checkpoint: Path) -> None:
 
 def require_no_checkpoint_code(checkpoint: Path) -> None:
     for path in sorted(checkpoint.rglob("*.py")):
-        if DOWNLOAD_METADATA_DIRECTORY.parts[0] in path.relative_to(checkpoint).parts:
+        if path.is_relative_to(checkpoint / DOWNLOAD_METADATA_DIRECTORY):
             continue
         raise ConversionError(
             f"The checkpoint ships Python code ({path.relative_to(checkpoint)}), which the converter "
@@ -569,14 +569,20 @@ def compare_logits(reference: list[np.ndarray], candidate: list[np.ndarray]) -> 
     position, in float64."""
     if len(reference) != len(candidate):
         raise ConversionError(f"{len(candidate)} sequences of logits for {len(reference)} prompts")
+    if not reference:
+        raise ConversionError("Parity requires at least one prompt with logits")
     agreeing = 0
     divergences = []
     for index, (expected, actual) in enumerate(zip(reference, candidate)):
+        if expected.ndim != 2 or expected.size == 0:
+            raise ConversionError(f"Prompt {index} requires a nonempty positions-by-vocabulary matrix of logits")
         if expected.shape != actual.shape:
             raise ConversionError(
                 f"Prompt {index} gives logits of shape {actual.shape} from the GGUF and {expected.shape} "
                 "from the checkpoint"
             )
+        if not np.all(np.isfinite(expected)):
+            raise ConversionError(f"The checkpoint's logits for prompt {index} are not all finite")
         if not np.all(np.isfinite(actual)):
             raise ConversionError(f"The GGUF's logits for prompt {index} are not all finite")
         expected_log = log_softmax(expected.astype(np.float64))
@@ -593,6 +599,10 @@ def compare_logits(reference: list[np.ndarray], candidate: list[np.ndarray]) -> 
 
 
 def require_parity(label: str, figures: ParityFigures, bound: ParityBound) -> None:
+    if figures.positions < 1 or not all(
+        np.isfinite(value) for value in (figures.agreement, figures.mean_kl, figures.max_kl)
+    ):
+        raise ConversionError(f"The {label} GGUF's parity requires observed positions and finite figures: {figures}")
     if figures.agreement < bound.minimum_agreement or figures.mean_kl > bound.maximum_mean_kl:
         raise ConversionError(
             f"The {label} GGUF's parity failed over {figures.positions} positions: most likely token agreement "
@@ -815,7 +825,7 @@ def convert(
                 converter_directory,
             )
         with (output / PROVENANCE_FILE).open("x", encoding="utf-8") as handle:
-            json.dump(record, handle, indent=2, ensure_ascii=False)
+            json.dump(record, handle, indent=2, ensure_ascii=False, allow_nan=False)
             handle.write("\n")
         if signing is not None:
             sign(signing, output)

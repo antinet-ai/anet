@@ -5,9 +5,11 @@ with `snapshot_download(local_dir=...)`) and ANET_TEST_ANET_CONVERT set to the
 anet-convert binary, and the converter fetched with `convert_gguf.py fetch`.
 The fetch test downloads one file from GitHub."""
 
+import base64
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -37,10 +39,18 @@ def anet_convert() -> Path:
 
 
 @pytest.fixture(scope="module")
-def converted(tmp_path_factory) -> Path:
+def signing(tmp_path_factory):
+    binary = required_path("ANET_TEST_ANET_SIGN", "the anet-sign binary")
+    key_directory = tmp_path_factory.mktemp("signing") / "key"
+    subprocess.run([str(binary), "keygen", str(key_directory)], check=True, capture_output=True)
+    return tool.Signing(binary, key_directory / "signing-key.json", "explanation", 1)
+
+
+@pytest.fixture(scope="module")
+def converted(tmp_path_factory, signing) -> Path:
     """The checkpoint converted at f16 through the whole tool."""
     output = tmp_path_factory.mktemp("converted") / "f16"
-    tool.convert(checkpoint_directory(), output, "f16", None, False, anet_convert())
+    tool.convert(checkpoint_directory(), output, "f16", None, False, anet_convert(), signing=signing)
     return output
 
 
@@ -94,6 +104,36 @@ def test_compare_logits_measures_agreement_and_kl():
     broken[1][2, 3] = np.nan
     with pytest.raises(tool.ConversionError, match="not all finite"):
         tool.compare_logits(reference, broken)
+
+
+@pytest.mark.parametrize("invalid", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("side", ["checkpoint", "GGUF"])
+def test_nonfinite_logits_cannot_pass_parity(invalid, side):
+    reference = np.tile(np.array([[1.0, 0.0]], dtype=np.float32), (200, 1))
+    candidate = reference.copy()
+    (reference if side == "checkpoint" else candidate)[0, 0] = invalid
+    with pytest.raises(tool.ConversionError, match=f"{side}'s logits.*not all finite"):
+        tool.compare_logits([reference], [candidate])
+
+
+@pytest.mark.parametrize("values", [[], [np.empty((0, 2))], [np.empty((2, 0))], [np.ones(2)]])
+def test_parity_requires_observed_logits(values):
+    with pytest.raises(tool.ConversionError, match="requires"):
+        tool.compare_logits(values, values)
+
+
+@pytest.mark.parametrize(
+    "figures",
+    [
+        tool.ParityFigures(0, 1.0, 0.0, 0.0),
+        tool.ParityFigures(200, 1.0, np.nan, np.nan),
+        tool.ParityFigures(200, np.nan, 0.0, 0.0),
+        tool.ParityFigures(200, 1.0, 0.0, np.inf),
+    ],
+)
+def test_nonfinite_or_unobserved_figures_cannot_pass_parity(figures):
+    with pytest.raises(tool.ConversionError, match="observed positions and finite figures"):
+        tool.require_parity("f32", figures, tool.CORRECTNESS_BOUND)
 
 
 def write_download_record(checkpoint: Path, relative: str, commit: str, etag: str) -> None:
@@ -181,7 +221,13 @@ def test_verification_refuses_a_file_the_lock_does_not_list(tmp_path):
 
 
 def test_untouched_conversion_passes_and_records_provenance(converted):
-    assert sorted(path.name for path in converted.iterdir()) == [tool.MODEL_FILE, tool.PROVENANCE_FILE]
+    assert sorted(path.name for path in converted.iterdir()) == ["bundle.dsse.json", tool.MODEL_FILE, tool.PROVENANCE_FILE]
+    envelope = json.loads((converted / "bundle.dsse.json").read_text(encoding="utf-8"))
+    manifest = json.loads(base64.b64decode(envelope["payload"]))
+    assert len(envelope["signatures"]) == 2
+    assert tool.PROVENANCE_FILE in {entry["name"] for entry in manifest["files"]}
+    for entry in manifest["files"]:
+        assert entry["sha256"] == tool.sha256_of(converted / entry["name"])
     record = json.loads((converted / tool.PROVENANCE_FILE).read_text(encoding="utf-8"))
     assert record["output"]["files"][tool.MODEL_FILE] == tool.sha256_of(converted / tool.MODEL_FILE)
     assert record["converter"]["commit"] == tool.load_lock(tool.LOCK_PATH).commit
@@ -217,13 +263,22 @@ ORIGINAL_LOAD_REFERENCE_MODEL = tool.load_reference_model
 PERTURBATION_SCALE = 1.1
 
 
-def test_a_perturbed_weight_fails_parity_and_removes_the_output(tmp_path, monkeypatch):
+def test_a_perturbed_weight_fails_parity_and_removes_the_output(tmp_path, monkeypatch, signing):
     monkeypatch.setattr(tool, "load_reference_model", perturbed_reference_loader)
+    signed = []
+    original_sign = tool.sign
+
+    def observed_sign(request, output):
+        signed.append(output)
+        original_sign(request, output)
+
+    monkeypatch.setattr(tool, "sign", observed_sign)
     output = tmp_path / "perturbed"
     with pytest.raises(tool.ConversionError, match="The f32 GGUF's parity failed"):
-        tool.convert(checkpoint_directory(), output, "f16", None, False, anet_convert())
+        tool.convert(checkpoint_directory(), output, "f16", None, False, anet_convert(), signing=signing)
     assert not output.exists()
     assert list(tmp_path.iterdir()) == []
+    assert signed == []
 
 
 def test_a_tokenizer_missing_one_merge_fails_with_its_position(converted, tmp_path):
@@ -257,3 +312,19 @@ def test_a_checkpoint_that_ships_code_is_refused(tmp_path):
     (checkpoint / "tokenizer_config.json").write_text('{"auto_map": {"AutoTokenizer": ["x.Y", null]}}', encoding="utf-8")
     with pytest.raises(tool.ConversionError, match="names custom classes"):
         tool.require_checkpoint(checkpoint)
+
+
+@pytest.mark.parametrize("directory", [".cache", "nested/.cache", "nested/.cache/huggingface/download"])
+def test_checkpoint_code_outside_download_metadata_is_refused(tmp_path, directory):
+    source = tmp_path / directory / "custom.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("raise SystemExit\n", encoding="utf-8")
+    with pytest.raises(tool.ConversionError, match="ships Python code"):
+        tool.require_no_checkpoint_code(tmp_path)
+
+
+def test_checkpoint_code_exception_is_limited_to_download_metadata(tmp_path):
+    metadata = tmp_path / tool.DOWNLOAD_METADATA_DIRECTORY / "custom.py"
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text("download metadata", encoding="utf-8")
+    tool.require_no_checkpoint_code(tmp_path)
