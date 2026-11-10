@@ -801,6 +801,16 @@ impl VerifiedCFile {
                 "the C runtime could not open a stream on the verified file",
             ));
         }
+        // A duplicated handle shares its file position with the pinned one,
+        // which verification left wherever its last read ended; llama.cpp
+        // reads the header from the stream's current position.
+        if unsafe { libc::fseek(stream, 0, libc::SEEK_SET) } != 0 {
+            // Closing the stream also closes the descriptor and the handle.
+            unsafe { libc::fclose(stream) };
+            return Err(LoadModelError::VerifiedFileHandoff(
+                "the C runtime could not rewind the verified file",
+            ));
+        }
         Ok(Self(stream))
     }
 }
