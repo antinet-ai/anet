@@ -109,6 +109,26 @@ impl MemoryReservation {
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
+
+    /// Gives back all but `bytes` of the reservation. A reservation never
+    /// grows: more memory is a new reservation, which the budget may
+    /// refuse.
+    pub fn shrink_to(&mut self, bytes: u64) -> Result<(), BudgetError> {
+        if bytes > self.bytes {
+            return Err(BudgetError::ReservationCannotGrow {
+                held: self.bytes,
+                asked: bytes,
+            });
+        }
+        let mut reserved = self
+            .budget
+            .reserved_bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *reserved -= self.bytes - bytes;
+        self.bytes = bytes;
+        Ok(())
+    }
 }
 
 impl Drop for MemoryReservation {
@@ -220,6 +240,28 @@ mod tests {
                 allowed: 1
             })
         ));
+    }
+
+    /// specs/0028, WRK-4: a reservation gives back what a load turned
+    /// out not to need, and never grows.
+    #[test]
+    fn a_reservation_shrinks_and_never_grows() {
+        let budget = EngineBudget::new(100, threads(1)).unwrap();
+        let mut reservation = budget.reserve(80, "planned").unwrap();
+        reservation.shrink_to(50).unwrap();
+        assert_eq!(reservation.bytes(), 50);
+        assert_eq!(budget.reserved_bytes(), 50);
+        assert!(matches!(
+            reservation.shrink_to(51),
+            Err(BudgetError::ReservationCannotGrow {
+                held: 50,
+                asked: 51
+            })
+        ));
+        assert_eq!(budget.reserved_bytes(), 50);
+        reservation.shrink_to(50).unwrap();
+        drop(reservation);
+        assert_eq!(budget.reserved_bytes(), 0);
     }
 
     /// CAP-3 and CAP-4 accounting: reservations add up, refuse past the

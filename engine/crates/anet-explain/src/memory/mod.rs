@@ -12,7 +12,6 @@ pub use shape::ModelShape;
 
 use crate::errors::MemoryError;
 use crate::llm::Placement;
-use std::path::Path;
 use tracing::warn;
 
 const ALL_LAYERS: u32 = u32::MAX;
@@ -61,14 +60,8 @@ fn find_cpu_device() -> Option<llama_cpp_2::LlamaBackendDevice> {
         .find(|d| matches!(d.device_type, llama_cpp_2::LlamaBackendDeviceType::Cpu))
 }
 
-pub(crate) fn plan_gpu_offload(model_path: &Path) -> Result<GpuOffload, MemoryError> {
+pub(crate) fn plan_gpu_offload(model_bytes: u64) -> Result<GpuOffload, MemoryError> {
     let gpu = select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
-    let model_bytes = std::fs::metadata(model_path)
-        .map_err(|source| MemoryError::ModelFileUnreadable {
-            path: model_path.display().to_string(),
-            source,
-        })?
-        .len();
     let gpu_free = device_free(&gpu);
 
     if model_bytes > gpu_free {

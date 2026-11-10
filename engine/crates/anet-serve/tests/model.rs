@@ -1,8 +1,11 @@
-//! The in-process engine on the signed test model (specs/0015): lazy
+//! The engine on the signed test model (specs/0015), in process or in a
+//! worker as `ANET_TEST_ENGINE` says (specs/0028, WRK-6): lazy
 //! loading, prefix reuse, keep-alive unloading, the budget refusal and
 //! answers that follow a schema. Needs `TEST_MODEL`, like the explanation
 //! runtime's own tests.
 #![cfg(unix)]
+
+mod common;
 
 use anet_serve::{ServeConfig, Service};
 use anet_test_support::{SIGNED_MODEL_NAME as MODEL_NAME, SignedModelSite as Site};
@@ -29,6 +32,7 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         memory_bytes,
         threads: NonZeroU32::new(2).unwrap(),
         tasks: Vec::new(),
+        worker: common::engine_under_test(),
     }
 }
 

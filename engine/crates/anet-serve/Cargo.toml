@@ -6,6 +6,10 @@ rust-version = "1.95"
 publish = false
 description = "The anet engine as a local service: an authenticated socket or named pipe, an OpenAI-style chat API, model loading under the budget, and the import of site-signed models"
 
+[[bin]]
+name = "anet-worker"
+path = "src/bin/anet-worker.rs"
+
 [dependencies]
 anet-decide = { path = "../anet-decide" }
 anet-explain = { path = "../anet-explain" }
@@ -28,13 +32,14 @@ thiserror = "2.0.3"
 tokio = { version = "1.43.0", features = ["rt-multi-thread", "net", "sync", "macros", "time", "io-util", "signal"] }
 tokio-stream = "0.1.17"
 tracing = "0.1.41"
+tracing-subscriber = "0.3.19"
 zeroize = "1.8.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.186"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]
 anet-test-support = { path = "../anet-test-support" }

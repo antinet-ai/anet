@@ -1,0 +1,818 @@
+//! The worker engine (specs/0028) on the signed test model: what the load
+//! records, what the worker holds, what happens when it is killed, and the
+//! worker executable driven by hand. Needs `TEST_MODEL`. The cgroup tests
+//! run on Linux when `ANET_TEST_WORKER_CGROUP` names a writable cgroup
+//! directory.
+#![cfg(unix)]
+
+mod common;
+
+use anet_host::{ProcessIdentity, ProcessWatch, ProcessWatchError};
+use anet_serve::worker::protocol::{
+    PROTOCOL_VERSION, Packet, PacketLimits, ProtocolError, ServiceMessage, WireIdentity,
+    WorkerMessage, read_packet, write_packet,
+};
+use anet_serve::{ServeConfig, ServeError, Service, WorkerConfig};
+use anet_test_support::{SIGNED_MODEL_NAME as MODEL_NAME, SignedModelSite as Site};
+use common::{Running, events_named};
+use std::num::NonZeroU32;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const WORKER_EXECUTABLE: &str = env!("CARGO_BIN_EXE_anet-worker");
+const LARGE_BUDGET: u64 = 16 << 30;
+const LIMITS: PacketLimits = PacketLimits {
+    max_bytes: 1 << 20,
+    max_parts: 2,
+};
+
+fn worker_config(site: &Site, memory_bytes: u64) -> ServeConfig {
+    let mut config = common::config(site, memory_bytes);
+    config.worker = Some(WorkerConfig {
+        executable: PathBuf::from(WORKER_EXECUTABLE),
+        cgroup_directory: None,
+    });
+    config
+}
+
+fn in_process_config(site: &Site, memory_bytes: u64) -> ServeConfig {
+    let mut config = common::config(site, memory_bytes);
+    config.worker = None;
+    config
+}
+
+fn chat(content: &str, max_tokens: u32) -> serde_json::Value {
+    serde_json::json!({
+        "model": MODEL_NAME,
+        "messages": [{ "role": "user", "content": content }],
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        "chat_template_kwargs": { "enable_thinking": false }
+    })
+}
+
+fn field_u64(event: &serde_json::Value, name: &str) -> u64 {
+    event["fields"][name]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{name} is not a number in {event}"))
+}
+
+/// The identity `worker_started` recorded for its `index`-th worker.
+fn started_worker(site: &Site, running: &Running, index: usize) -> ProcessIdentity {
+    let started = events_named(site, &running.log, "worker_started");
+    let event = started
+        .get(index)
+        .unwrap_or_else(|| panic!("no worker_started number {index} in {started:?}"));
+    ProcessIdentity::new(
+        u32::try_from(field_u64(event, "process")).unwrap(),
+        field_u64(event, "creation_stamp"),
+    )
+    .unwrap()
+}
+
+fn assert_gone(identity: ProcessIdentity) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match ProcessWatch::new(identity) {
+            Err(ProcessWatchError::Stale { .. }) => return,
+            Ok(mut watch) => {
+                if watch
+                    .wait_until(Instant::now() + Duration::from_millis(100))
+                    .unwrap()
+                {
+                    return;
+                }
+            }
+            Err(error) => panic!("the worker could not be watched: {error}"),
+        }
+        assert!(Instant::now() < deadline, "the worker is still running");
+    }
+}
+
+fn event_names(site: &Site, running: &Running) -> Vec<String> {
+    common::records(site, &running.log)
+        .iter()
+        .map(|record| record["event"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// WRK-4, WRK-11: a load through the worker leaves the records an
+/// in-process load leaves, with the worker's start before them, its
+/// process in the load record and its stop at the end.
+#[tokio::test]
+async fn a_worker_load_is_recorded_like_an_in_process_one() {
+    let load = serde_json::json!({ "model": MODEL_NAME });
+
+    let plain_site = Site::prepare(|_| {});
+    let plain = Running::start(in_process_config(&plain_site, LARGE_BUDGET)).await;
+    let (status, body) = plain
+        .connect()
+        .await
+        .request("POST", "/v1/models/load", Some(load.clone()))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let plain_names = event_names(&plain_site, &plain);
+    let plain_loaded = events_named(&plain_site, &plain.log, "model_loaded");
+    plain.stop().await;
+
+    let site = Site::prepare(|_| {});
+    let running = Running::start(worker_config(&site, LARGE_BUDGET)).await;
+    let (status, body) = running
+        .connect()
+        .await
+        .request("POST", "/v1/models/load", Some(load))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let names = event_names(&site, &running);
+    let without_worker: Vec<&String> = names
+        .iter()
+        .filter(|name| !name.starts_with("worker_"))
+        .collect();
+    assert_eq!(without_worker, plain_names.iter().collect::<Vec<_>>());
+
+    let worker = started_worker(&site, &running, 0);
+    let started = &events_named(&site, &running.log, "worker_started")[0];
+    let executable = std::fs::read(WORKER_EXECUTABLE).unwrap();
+    assert_eq!(
+        started["fields"]["executable"],
+        anet_trust::Sha256Digest::of_bytes(&executable).to_string()
+    );
+    assert_eq!(started["fields"]["cap"], "none");
+    let loaded = events_named(&site, &running.log, "model_loaded");
+    assert_eq!(loaded.len(), 1, "{loaded:?}");
+    assert_eq!(
+        field_u64(&loaded[0], "worker_process"),
+        u64::from(worker.process_id())
+    );
+    for name in ["bundle", "role", "kind", "version", "signer", "device"] {
+        assert_eq!(
+            loaded[0]["fields"][name], plain_loaded[0]["fields"][name],
+            "{name}"
+        );
+    }
+    assert!(plain_loaded[0]["fields"]["worker_process"].is_null());
+    let position = |name: &str| names.iter().position(|event| event == name).unwrap();
+    assert!(position("worker_started") < position("model_loaded"));
+
+    let log = std::sync::Arc::clone(&running.log);
+    running.stop().await;
+    let after = common::records(&site, &log);
+    let stopped: Vec<&serde_json::Value> = after
+        .iter()
+        .filter(|record| record["event"] == "worker_stopped")
+        .collect();
+    assert_eq!(stopped.len(), 1, "{after:?}");
+    assert_eq!(
+        field_u64(stopped[0], "process"),
+        u64::from(worker.process_id())
+    );
+    assert!(
+        after
+            .iter()
+            .all(|record| record["event"] != "worker_exited")
+    );
+    assert_gone(worker);
+}
+
+/// WRK-4: the budget refuses in the service, before any worker exists.
+#[tokio::test]
+async fn a_load_the_budget_refuses_starts_no_worker() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(worker_config(&site, 64 << 20)).await;
+    let mut connection = running.connect().await;
+    let (status, body) = connection
+        .request("POST", "/v1/chat/completions", Some(chat("Say hello.", 4)))
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "budget");
+    assert!(events_named(&site, &running.log, "worker_started").is_empty());
+    let (status, state) = connection.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], 0);
+    running.stop().await;
+}
+
+/// WRK-6: the same request gives the same text from both engines.
+#[tokio::test]
+async fn both_engines_give_the_same_answer() {
+    let mut answers = Vec::new();
+    for worker in [false, true] {
+        let site = Site::prepare(|_| {});
+        let config = if worker {
+            worker_config(&site, LARGE_BUDGET)
+        } else {
+            in_process_config(&site, LARGE_BUDGET)
+        };
+        let running = Running::start(config).await;
+        let (status, body) = running
+            .connect()
+            .await
+            .request(
+                "POST",
+                "/v1/chat/completions",
+                Some(chat("Name three colours of the rainbow.", 24)),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        answers.push((
+            body["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+            body["usage"].clone(),
+            body["choices"][0]["finish_reason"].clone(),
+        ));
+        running.stop().await;
+    }
+    assert!(!answers[0].0.is_empty());
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// The worker's open descriptors as the paths they name.
+#[cfg(target_os = "linux")]
+fn open_files(process_id: u32) -> Vec<String> {
+    std::fs::read_dir(format!("/proc/{process_id}/fd"))
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
+        .map(|target| target.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// WRK-2, WRK-3, WRK-5 on Linux: the worker was started with no argument
+/// and no environment, holds a socket and no listener, has no file of the
+/// engine's state open, and maps the model from a sealed in-memory file.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_worker_holds_the_model_and_nothing_of_the_engine() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(worker_config(&site, LARGE_BUDGET)).await;
+    let (status, body) = running
+        .connect()
+        .await
+        .request("POST", "/v1/chat/completions", Some(chat("Say hello.", 4)))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let worker = started_worker(&site, &running, 0).process_id();
+
+    let command_line = std::fs::read(format!("/proc/{worker}/cmdline")).unwrap();
+    let arguments: Vec<&[u8]> = command_line
+        .split(|byte| *byte == 0)
+        .filter(|argument| !argument.is_empty())
+        .collect();
+    assert_eq!(arguments, [WORKER_EXECUTABLE.as_bytes()]);
+    assert!(
+        std::fs::read(format!("/proc/{worker}/environ"))
+            .unwrap()
+            .is_empty()
+    );
+
+    let files = open_files(worker);
+    let workspace = site
+        .store_root
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    for file in &files {
+        assert!(!file.starts_with(&workspace), "the worker has {file} open");
+    }
+    assert!(
+        files.iter().any(|file| file.starts_with("socket:")),
+        "{files:?}"
+    );
+
+    let maps = std::fs::read_to_string(format!("/proc/{worker}/maps")).unwrap();
+    assert!(
+        maps.lines().any(|line| line.contains("/memfd:")),
+        "the model is not mapped from an in-memory file"
+    );
+    assert!(
+        !maps.contains(&workspace),
+        "the worker maps a file of the site"
+    );
+    running.stop().await;
+}
+
+async fn wait_for_generation(connection: &mut common::Connection) {
+    for _ in 0..500 {
+        let (status, state) = connection.request("GET", "/v1/status", None).await;
+        assert_eq!(status, 200, "{state}");
+        if state["loaded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["in_flight"].as_u64().unwrap() > 0)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no generation started");
+}
+
+fn kill(identity: ProcessIdentity) {
+    let process_id = libc::pid_t::try_from(identity.process_id()).unwrap();
+    assert_eq!(unsafe { libc::kill(process_id, libc::SIGKILL) }, 0);
+}
+
+/// WRK-10: a worker killed in the middle of an answer fails that request
+/// with 503, gives its memory back and is recorded; the service keeps
+/// answering, and the next request is served by a new worker that loaded
+/// the model again.
+#[tokio::test]
+async fn a_killed_worker_fails_its_request_and_the_next_one_is_served() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(worker_config(&site, LARGE_BUDGET)).await;
+    let mut control = running.connect().await;
+    let (status, body) = control
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first_worker = started_worker(&site, &running, 0);
+
+    let mut asking = running.connect().await;
+    let long_answer = tokio::spawn(async move {
+        asking
+            .request(
+                "POST",
+                "/v1/chat/completions",
+                Some(chat("Count from one to five hundred in words.", 2000)),
+            )
+            .await
+    });
+    wait_for_generation(&mut control).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    kill(first_worker);
+    let (status, body) = long_answer.await.unwrap();
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "worker_exited");
+
+    let (status, _) = control.request("GET", "/health", None).await;
+    assert_eq!(status, 200);
+    let (status, state) = control.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], 0, "{state}");
+    let exited = events_named(&site, &running.log, "worker_exited");
+    assert_eq!(exited.len(), 1, "{exited:?}");
+    assert_eq!(
+        field_u64(&exited[0], "process"),
+        u64::from(first_worker.process_id())
+    );
+    assert_eq!(exited[0]["fields"]["models"], MODEL_NAME);
+    assert!(
+        exited[0]["fields"]["status"]
+            .as_str()
+            .unwrap()
+            .contains('9'),
+        "{exited:?}"
+    );
+    assert_gone(first_worker);
+
+    let (status, body) = control
+        .request("POST", "/v1/chat/completions", Some(chat("Say hello.", 4)))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let second_worker = started_worker(&site, &running, 1);
+    assert_ne!(second_worker, first_worker);
+    let loaded = events_named(&site, &running.log, "model_loaded");
+    assert_eq!(loaded.len(), 2, "{loaded:?}");
+    assert_eq!(
+        field_u64(&loaded[1], "worker_process"),
+        u64::from(second_worker.process_id())
+    );
+    let (status, state) = control.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert!(state["reserved_bytes"].as_u64().unwrap() > 0, "{state}");
+
+    // A streamed answer that loses its worker ends without `[DONE]`.
+    let mut streaming = running.connect().await;
+    let stream = tokio::spawn(async move {
+        let mut request = chat("Count from one to five hundred in words.", 2000);
+        request["stream"] = serde_json::json!(true);
+        streaming
+            .raw("POST", "/v1/chat/completions", Some(request))
+            .await
+    });
+    wait_for_generation(&mut control).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    kill(second_worker);
+    let (status, _, body) = stream.await.unwrap();
+    assert_eq!(status, 200);
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("data:"), "{text}");
+    assert!(!text.contains("[DONE]"), "{text}");
+    assert_eq!(events_named(&site, &running.log, "worker_exited").len(), 2);
+    running.stop().await;
+}
+
+/// WRK-1: the worker's executable must be an absolute path to a regular
+/// file, and a cgroup directory is refused where there is no cgroup.
+#[tokio::test]
+async fn a_worker_that_cannot_be_what_it_says_is_refused_at_the_start() {
+    let site = Site::prepare(|_| {});
+    let refused = |worker: WorkerConfig| {
+        let mut config = common::config(&site, LARGE_BUDGET);
+        config.worker = Some(worker);
+        match Service::open(config) {
+            Err(ServeError::WorkerConfig(reason)) => reason,
+            Err(other) => panic!("expected a configuration error, got {other}"),
+            Ok(_) => panic!("the service opened"),
+        }
+    };
+    assert!(
+        refused(WorkerConfig {
+            executable: PathBuf::from("anet-worker"),
+            cgroup_directory: None,
+        })
+        .contains("absolute")
+    );
+    assert!(
+        refused(WorkerConfig {
+            executable: site.store_root.clone(),
+            cgroup_directory: None,
+        })
+        .contains("regular file")
+    );
+    assert!(
+        refused(WorkerConfig {
+            executable: site.store_root.join("no-such-worker"),
+            cgroup_directory: None,
+        })
+        .contains("inspected")
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert!(
+        refused(WorkerConfig {
+            executable: PathBuf::from(WORKER_EXECUTABLE),
+            cgroup_directory: Some(PathBuf::from("/sys/fs/cgroup/anet")),
+        })
+        .contains("Linux")
+    );
+}
+
+/// WRK-7: a worker that sends a frame no worker may send is ended, the
+/// load that waited on it fails with 503, the exit is recorded with the
+/// violation, and the service keeps answering.
+#[tokio::test]
+async fn a_worker_that_breaks_the_protocol_is_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = Site::prepare(|_| {});
+    let script = site.store_root.parent().unwrap().join("bad-worker");
+    // A frame header whose kind byte is 9, written to the inherited
+    // channel; `read` then waits on the channel so the process stays.
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '\\000\\000\\000\\000\\000\\000\\000\\000\\011\\000\\000\\000\\000\\000\\000\\000' >&0\nread -r line\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = common::config(&site, LARGE_BUDGET);
+    config.worker = Some(WorkerConfig {
+        executable: script,
+        cgroup_directory: None,
+    });
+    let running = Running::start(config).await;
+    let mut connection = running.connect().await;
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "worker_exited");
+    let exited = events_named(&site, &running.log, "worker_exited");
+    assert_eq!(exited.len(), 1, "{exited:?}");
+    assert!(
+        exited[0]["fields"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("kind 9"),
+        "{exited:?}"
+    );
+    assert!(events_named(&site, &running.log, "model_loaded").is_empty());
+    let (status, state) = connection.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], 0);
+    running.stop().await;
+}
+
+/// The worker executable with one end of a socket pair as its standard
+/// input, driven by this test in the service's place.
+struct HandDrivenWorker {
+    child: Child,
+    channel: UnixStream,
+}
+
+impl HandDrivenWorker {
+    fn start() -> Self {
+        let (channel, worker_end) = UnixStream::pair().unwrap();
+        let child = Command::new(WORKER_EXECUTABLE)
+            .env_clear()
+            .stdin(Stdio::from(OwnedFd::from(worker_end)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self { child, channel }
+    }
+
+    fn hello(&mut self, version: u32, service: ProcessIdentity) {
+        let hello = Packet::message(
+            0,
+            &ServiceMessage::Hello {
+                version,
+                memory_bytes: 1 << 30,
+                threads: NonZeroU32::new(1).unwrap(),
+                service: WireIdentity {
+                    process_id: service.process_id(),
+                    creation_stamp: service.creation_stamp(),
+                },
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        write_packet(&mut self.channel, &hello).unwrap();
+    }
+
+    fn exit_code_within(&mut self, limit: Duration) -> Option<i32> {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker is still running after {limit:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for HandDrivenWorker {
+    fn drop(&mut self) {
+        // The worker has exited in every test that passes.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn sleeping_process() -> Child {
+    Command::new("sleep")
+        .arg("120")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// WRK-8: a worker whose channel is not a channel, or closes before a
+/// hello, exits at once.
+#[test]
+fn a_worker_without_a_service_exits() {
+    let mut no_channel = Command::new(WORKER_EXECUTABLE)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let status = no_channel.wait().unwrap();
+    assert!(!status.success());
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    let mut closed = HandDrivenWorker::start();
+    closed.channel.shutdown(std::net::Shutdown::Both).unwrap();
+    assert_eq!(closed.exit_code_within(Duration::from_secs(5)), Some(0));
+}
+
+/// WRK-8: a worker nobody says hello to exits at its deadline.
+#[test]
+fn a_worker_nobody_greets_exits_at_its_deadline() {
+    let mut silent = HandDrivenWorker::start();
+    let started = Instant::now();
+    assert_eq!(silent.exit_code_within(Duration::from_secs(20)), Some(3));
+    assert!(
+        started.elapsed() >= Duration::from_secs(9),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// WRK-7, WRK-8: another protocol version ends the worker; a greeted
+/// worker answers with its own identity and exits in order when the
+/// channel closes.
+#[test]
+fn a_greeted_worker_answers_and_exits_with_its_channel() {
+    let this_process = ProcessIdentity::current().unwrap();
+
+    let mut other_version = HandDrivenWorker::start();
+    other_version.hello(PROTOCOL_VERSION + 1, this_process);
+    assert_eq!(
+        other_version.exit_code_within(Duration::from_secs(5)),
+        Some(1)
+    );
+
+    let mut stale_service = HandDrivenWorker::start();
+    let wrong_stamp =
+        ProcessIdentity::new(this_process.process_id(), this_process.creation_stamp() + 1).unwrap();
+    stale_service.hello(PROTOCOL_VERSION, wrong_stamp);
+    assert_eq!(
+        stale_service.exit_code_within(Duration::from_secs(5)),
+        Some(1)
+    );
+
+    let mut greeted = HandDrivenWorker::start();
+    greeted.hello(PROTOCOL_VERSION, this_process);
+    let ready = read_packet(&mut greeted.channel, &LIMITS).unwrap();
+    let WorkerMessage::Ready { version, worker } = ready.parse().unwrap() else {
+        panic!("the worker did not answer ready");
+    };
+    assert_eq!(version, PROTOCOL_VERSION);
+    assert_eq!(
+        ProcessIdentity::new(worker.process_id, worker.creation_stamp).unwrap(),
+        ProcessIdentity::of_running(greeted.child.id()).unwrap()
+    );
+    greeted.channel.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(greeted.exit_code_within(Duration::from_secs(10)), Some(0));
+    assert!(matches!(
+        read_packet(&mut greeted.channel, &LIMITS),
+        Err(ProtocolError::Closed)
+    ));
+}
+
+/// WRK-9: the worker exits within two seconds of the service's exit even
+/// though the channel stays open. The service here is a process this test
+/// starts and kills, while the test itself keeps the channel.
+#[test]
+fn a_worker_exits_when_its_service_does_though_the_channel_is_open() {
+    let mut service = sleeping_process();
+    let service_identity = ProcessIdentity::of_running(service.id()).unwrap();
+    let mut worker = HandDrivenWorker::start();
+    worker.hello(PROTOCOL_VERSION, service_identity);
+    let ready = read_packet(&mut worker.channel, &LIMITS).unwrap();
+    assert!(matches!(
+        ready.parse::<WorkerMessage>().unwrap(),
+        WorkerMessage::Ready { .. }
+    ));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(worker.child.try_wait().unwrap().is_none());
+
+    service.kill().unwrap();
+    let killed = Instant::now();
+    service.wait().unwrap();
+    assert_eq!(worker.exit_code_within(Duration::from_secs(2)), Some(0));
+    assert!(killed.elapsed() < Duration::from_secs(2));
+}
+
+/// WRK-12 on Linux: the worker is in the cgroup the site named, under the
+/// engine's budget, before it loads; and a cap it exceeds ends the worker
+/// while the service keeps answering. Needs `ANET_TEST_WORKER_CGROUP`.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_worker_runs_under_the_cgroup_the_site_named() {
+    let directory = PathBuf::from(
+        std::env::var_os("ANET_TEST_WORKER_CGROUP")
+            .expect("Set ANET_TEST_WORKER_CGROUP to a writable cgroup directory"),
+    );
+    let site = Site::prepare(|_| {});
+    let mut config = common::config(&site, LARGE_BUDGET);
+    config.worker = Some(WorkerConfig {
+        executable: PathBuf::from(WORKER_EXECUTABLE),
+        cgroup_directory: Some(directory.clone()),
+    });
+    let running = Running::start(config).await;
+    let mut connection = running.connect().await;
+    let (status, body) = connection
+        .request("POST", "/v1/chat/completions", Some(chat("Say hello.", 4)))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let worker = started_worker(&site, &running, 0);
+    let cgroup = directory.join(format!("anet-worker-{}", worker.process_id()));
+    let read = |file: &str| std::fs::read_to_string(cgroup.join(file)).unwrap();
+    assert_eq!(read("memory.max").trim(), LARGE_BUDGET.to_string());
+    assert!(
+        read("cgroup.procs")
+            .lines()
+            .any(|line| line == worker.process_id().to_string())
+    );
+    let started = &events_named(&site, &running.log, "worker_started")[0];
+    assert_eq!(
+        started["fields"]["cap"],
+        format!("cgroup {} memory.max {LARGE_BUDGET}", cgroup.display())
+    );
+
+    // The cap is lowered under what the worker already holds, as a wrong
+    // estimate would leave it, and the next answer needs more memory.
+    std::fs::write(cgroup.join("memory.max"), (8u64 << 20).to_string()).unwrap();
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/chat/completions",
+            Some(chat("Count from one to one hundred in words.", 400)),
+        )
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "worker_exited");
+    let (status, _) = connection.request("GET", "/health", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(events_named(&site, &running.log, "worker_exited").len(), 1);
+    assert!(!cgroup.exists(), "the worker's cgroup was left behind");
+    running.stop().await;
+}
+
+/// WRK-12: a cgroup directory that cannot be used refuses the load, naming
+/// the file, and leaves no worker.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_cgroup_that_cannot_be_used_refuses_the_load() {
+    let site = Site::prepare(|_| {});
+    let mut config = common::config(&site, LARGE_BUDGET);
+    config.worker = Some(WorkerConfig {
+        executable: PathBuf::from(WORKER_EXECUTABLE),
+        cgroup_directory: Some(PathBuf::from("/sys/fs/cgroup/anet-no-such-directory")),
+    });
+    let running = Running::start(config).await;
+    let mut connection = running.connect().await;
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["error"]["type"], "worker_cap");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("anet-no-such-directory/anet-worker-"),
+        "{body}"
+    );
+    assert!(events_named(&site, &running.log, "worker_started").is_empty());
+    let (status, state) = connection.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], 0);
+    running.stop().await;
+}
+
+/// WRK-13 on Linux: while the worker generates, its inference threads are
+/// in the idle scheduling class.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_worker_infers_in_the_idle_class() {
+    const SCHED_IDLE_POLICY: &str = "5";
+    const POLICY_FIELD: usize = 41;
+    const FIRST_FIELD_AFTER_NAME: usize = 3;
+    let site = Site::prepare(|_| {});
+    let running = Running::start(worker_config(&site, LARGE_BUDGET)).await;
+    let mut control = running.connect().await;
+    let mut asking = running.connect().await;
+    let answer = tokio::spawn(async move {
+        asking
+            .request(
+                "POST",
+                "/v1/chat/completions",
+                Some(chat("Count from one to one hundred in words.", 300)),
+            )
+            .await
+    });
+    wait_for_generation(&mut control).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let worker = started_worker(&site, &running, 0).process_id();
+    let mut idle_threads = 0;
+    for entry in std::fs::read_dir(format!("/proc/{worker}/task")).unwrap() {
+        let Ok(stat) = std::fs::read_to_string(entry.unwrap().path().join("stat")) else {
+            continue;
+        };
+        let after_name = &stat[stat.rfind(')').unwrap() + 1..];
+        let policy = after_name
+            .split_whitespace()
+            .nth(POLICY_FIELD - FIRST_FIELD_AFTER_NAME)
+            .unwrap();
+        if policy == SCHED_IDLE_POLICY {
+            idle_threads += 1;
+        }
+    }
+    // The chat worker and the compute threads it started (specs/0004,
+    // CAP-6 and CAP-7); the service was given two threads.
+    assert!(
+        idle_threads >= 2,
+        "{idle_threads} threads are in the idle class"
+    );
+    let (status, body) = answer.await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    running.stop().await;
+}

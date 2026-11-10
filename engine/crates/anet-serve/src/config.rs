@@ -3,6 +3,7 @@
 //! the engine runs.
 
 use crate::decisions::TaskRegistry;
+use crate::worker::WorkerConfig;
 use anet_trust::{SiteKey, TrustAnchor};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -25,6 +26,10 @@ pub struct ServeConfig {
     /// The whole engine budget of specs/0004 for this process.
     pub memory_bytes: u64,
     pub threads: NonZeroU32,
+    /// Where the language models run: in this process when `None`, in a
+    /// worker process started from the named executable otherwise
+    /// (specs/0028, WRK-1).
+    pub worker: Option<WorkerConfig>,
     /// The tasks the product registers (VEN-1), which the service never
     /// names itself (VEN-10).
     pub tasks: TaskRegistry,

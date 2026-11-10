@@ -7,7 +7,7 @@ Antinet is infrastructure for industrial and data-sensitive companies to own the
 | Path | What it is |
 |---|---|
 | `engine/` | The anet engine, a Rust workspace; its crates are in `engine/crates/` |
-| `anet-host` | Memory and thread budget, idle scheduling, CPU floor check |
+| `anet-host` | Memory and thread budget, idle scheduling, CPU floor check, exact process identity and exit watch |
 | `anet-trust` | Signed model store, security log, access control |
 | `anet-decide` | Decision models on OpenVINO: IR and ONNX, on the CPU, GPU or NPU a task names |
 | `anet-onnx` | Guard that refuses ONNX files with external data before the reader sees them (specs/0024) |
@@ -19,7 +19,7 @@ Antinet is infrastructure for industrial and data-sensitive companies to own the
 | `anet-sensors` | Sensor-pattern task on TSPulse |
 | `anet-pipeline` | The decision loop, from task to recorded advice and its explanation |
 | `anet-records` | Encrypted, pseudonymised decision records |
-| `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, tasks, decisions and records |
+| `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, tasks, decisions and records; its `anet-worker` binary holds the language models in a separate process when a site asks for it (specs/0028) |
 | `anet-sign`, `anet-sbom`, `anet-audit`, `anet-access` | Tools for signing, the SBOM, the security log and access |
 | `anet-cli` | The `anet` command |
 | `anet-test-support` | Shared test fixtures |

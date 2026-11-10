@@ -305,7 +305,7 @@ impl Model {
 /// which the file bounds (specs/0004).
 fn model_memory_for(
     header: &anet_gguf::GgufHeader,
-    entry_path: &std::path::Path,
+    files: &dyn ModelFiles,
     device: ComputeDevice,
 ) -> Result<(memory::ModelMemory, u64), LoadModelError> {
     match device {
@@ -314,12 +314,7 @@ fn model_memory_for(
             Ok((estimate, estimate.reservation()))
         }
         ComputeDevice::Gpu => {
-            let entry_bytes = std::fs::metadata(entry_path)
-                .map_err(|source| MemoryError::ModelFileUnreadable {
-                    path: entry_path.display().to_string(),
-                    source,
-                })?
-                .len();
+            let entry_bytes = entry_bytes_of(files)?;
             let estimate = memory::ModelMemory {
                 weights: header.tensors.iter().map(|tensor| tensor.bytes).sum(),
                 repack: 0,
@@ -355,6 +350,8 @@ pub trait ModelFiles: Send + Sync + std::fmt::Debug + 'static {
     /// read the model through (specs/0002, WIN-10).
     #[cfg(windows)]
     fn entry_file(&self) -> &std::fs::File;
+    /// The size of the entry file, which a GPU load reserves.
+    fn entry_bytes(&self) -> std::io::Result<u64>;
     fn projector(&self) -> Option<ProjectorFile<'_>>;
     fn is_sealed_in_memory(&self) -> bool;
 }
@@ -382,6 +379,10 @@ impl ModelFiles for VerifiedBundle {
     #[cfg(windows)]
     fn entry_file(&self) -> &std::fs::File {
         VerifiedBundle::entry_file(self)
+    }
+
+    fn entry_bytes(&self) -> std::io::Result<u64> {
+        Ok(std::fs::metadata(VerifiedBundle::entry_path(self))?.len())
     }
 
     fn projector(&self) -> Option<ProjectorFile<'_>> {
@@ -447,6 +448,15 @@ pub fn load_reservation(
     })
 }
 
+fn entry_bytes_of(files: &dyn ModelFiles) -> Result<u64, MemoryError> {
+    files
+        .entry_bytes()
+        .map_err(|source| MemoryError::ModelFileUnreadable {
+            path: files.entry_path().display().to_string(),
+            source,
+        })
+}
+
 /// The header facts a load rests on, read before anything is reserved.
 struct ModelPlan {
     shape: memory::ModelShape,
@@ -461,8 +471,7 @@ struct ModelPlan {
 fn plan_model(files: &dyn ModelFiles, device: ComputeDevice) -> Result<ModelPlan, LoadModelError> {
     let header = read_header(files)?;
     let shape = memory::ModelShape::from_header(&header)?;
-    let (model_memory, model_reserved_bytes) =
-        model_memory_for(&header, files.entry_path(), device)?;
+    let (model_memory, model_reserved_bytes) = model_memory_for(&header, files, device)?;
     drop(header);
     let projector_header = read_projector_header(files)?;
     let projector_reserved_bytes = projector_header.as_ref().map_or(0, |projector| {
@@ -631,7 +640,7 @@ pub fn load_files(
                 .with_use_extra_bufts(repack),
         ),
         ComputeDevice::Gpu => {
-            let offload = memory::plan_gpu_offload(real_model_path)?;
+            let offload = memory::plan_gpu_offload(entry_bytes_of(files.as_ref())?)?;
             // After offloading, llama.cpp keeps the CPU-side tensors mapped,
             // and a mapped fragment keeps the whole sealed copy resident.
             // Without mmap the weights are read into their own buffers and

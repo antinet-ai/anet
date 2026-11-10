@@ -694,6 +694,9 @@ impl Explainer for EngineExplainer {
         while let Some(piece) = self.runtime.block_on(generation.next_text()) {
             text.push_str(&piece);
         }
+        if let Some(error) = generation.failure() {
+            return Err(failed(error));
+        }
         if generation.usage().completion_tokens >= cap {
             return Err(ExplainError(format!(
                 "The explanation reached the cap of {cap} tokens and was discarded"

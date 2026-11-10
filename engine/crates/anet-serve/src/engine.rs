@@ -1,21 +1,23 @@
-//! The engine boundary (specs/0015, SRV-20) and the in-process engine
-//! behind it: `anet-explain` models loaded through the signed store under
-//! the one budget of the process, each with its chat worker or, for an
-//! embedding model, its embedding worker (specs/0023, VEN-20, VEN-24).
+//! The engine boundary (specs/0015, SRV-20) and the engine behind it. The
+//! bookkeeping every engine shares (the catalogue, making room, pins, the
+//! keep-alive and the unload record) is `ManagedEngine`; what holds a loaded
+//! model is its `ModelRuntime`: `anet-explain` in this process, each model
+//! with its chat worker or, for an embedding model, its embedding worker
+//! (specs/0023, VEN-20, VEN-24), or a worker process (specs/0028).
 
 use crate::errors::ServeError;
 use anet_explain::EngineBudget;
 use anet_explain::chat::{
     ChatBuilder, ChatHandleAsync, Completion, CompletionRequest, MediaItem, Message,
 };
-use anet_explain::embed::EmbeddingHandle;
+use anet_explain::embed::{Embedding, EmbeddingHandle};
 use anet_explain::errors::{EmbedError, LoadModelError};
 use anet_explain::llm::{ComputeDevice, get_model};
 use anet_explain::memory::LoadEstimate;
 use anet_explain::sampler_config::SamplerConfig;
 use anet_trust::{
     AccessControl, BundleSummary, ModelRole, ModelStore, SecurityEvent, SecurityEventKind,
-    SecurityLog, ServeDevice, Session, Sha256Digest,
+    SecurityLog, ServeDevice, ServeSettings, Session, Sha256Digest,
 };
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -107,13 +109,17 @@ pub struct LoadedSummary {
     pub pinned: bool,
 }
 
+/// Says why a completion ended without finishing, once it has; `None`
+/// while it runs and after it finished in order (specs/0028, WRK-10).
+pub type FailureSource = Box<dyn Fn() -> Option<ServeError> + Send + Sync>;
+
 /// A generation in progress. Dropping it runs the engine's release (the
-/// in-process engine's in-flight count); `stop` ends the generation early
-/// (for stop strings).
+/// in-flight count); `stop` ends the generation early (for stop strings).
 pub struct CompletionHandle {
     pub completion: Completion,
     stop: Box<dyn Fn() + Send + Sync>,
     release: Option<Box<dyn FnOnce() + Send>>,
+    failure: Option<FailureSource>,
 }
 
 impl CompletionHandle {
@@ -126,11 +132,23 @@ impl CompletionHandle {
             completion,
             stop,
             release: Some(release),
+            failure: None,
         }
+    }
+
+    pub fn with_failure_source(mut self, failure: FailureSource) -> Self {
+        self.failure = Some(failure);
+        self
     }
 
     pub fn stop(&self) {
         (self.stop)();
+    }
+
+    /// Why the completion's stream ended early, if its runtime can tell.
+    /// A stream that merely stops is otherwise read as a finished answer.
+    pub fn failure(&self) -> Option<ServeError> {
+        self.failure.as_ref().and_then(|failure| failure())
     }
 }
 
@@ -201,21 +219,88 @@ pub trait Engine: Send + Sync {
     fn loaded(&self) -> Vec<LoadedSummary>;
 }
 
-enum LoadedWorker {
-    Chat(Arc<ChatHandleAsync>),
-    Embedding(Arc<EmbeddingHandle>),
+/// A completion a runtime has started.
+pub struct RunningCompletion {
+    pub completion: Completion,
+    pub stop: Box<dyn Fn() + Send + Sync>,
+    pub failure: Option<FailureSource>,
 }
 
-struct LoadedModel {
+/// Why one input could not be embedded: the input itself (VEN-23), or the
+/// engine.
+pub enum EmbedFailure {
+    Input(String),
+    Engine(ServeError),
+}
+
+pub trait ChatModel: Send + Sync + 'static {
+    fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError>;
+
+    /// Makes a loaded model servable again where its runtime can lose it
+    /// (specs/0028, WRK-10). Blocking, like a load.
+    fn ensure_ready(&self) -> Result<(), ServeError> {
+        Ok(())
+    }
+}
+
+pub trait EmbeddingModel: Send + Sync + 'static {
+    fn embed(&self, input: &str) -> Result<Embedding, EmbedFailure>;
+
+    /// As `ChatModel::ensure_ready`.
+    fn ensure_ready(&self) -> Result<(), ServeError> {
+        Ok(())
+    }
+}
+
+/// What a runtime hands back for a loaded bundle; dropping it unloads the
+/// model.
+pub enum RuntimeModel<R: ModelRuntime + ?Sized> {
+    Chat(Arc<R::Chat>),
+    Embedding(Arc<R::Embedding>),
+}
+
+impl<R: ModelRuntime + ?Sized> RuntimeModel<R> {
+    fn share(&self) -> Self {
+        match self {
+            Self::Chat(chat) => Self::Chat(Arc::clone(chat)),
+            Self::Embedding(embedding) => Self::Embedding(Arc::clone(embedding)),
+        }
+    }
+
+    fn ensure_ready(&self) -> Result<(), ServeError> {
+        match self {
+            Self::Chat(chat) => chat.ensure_ready(),
+            Self::Embedding(embedding) => embedding.ensure_ready(),
+        }
+    }
+}
+
+/// What holds the loaded models of a `ManagedEngine`.
+pub trait ModelRuntime: Send + Sync + 'static {
+    type Chat: ChatModel;
+    type Embedding: EmbeddingModel;
+
+    /// Loads the bundle `info` names for `session` under the budget. A
+    /// refusal of the budget is `ServeError::Load(LoadModelError::Budget)`,
+    /// which the engine answers by making room once (SRV-16).
+    fn load(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        settings: &ServeSettings,
+    ) -> Result<RuntimeModel<Self>, ServeError>;
+}
+
+struct LoadedModel<R: ModelRuntime> {
     info: ModelInfo,
-    worker: LoadedWorker,
+    runtime_model: RuntimeModel<R>,
     in_flight: Arc<AtomicU32>,
     last_used: Arc<Mutex<Instant>>,
     keep_alive_override: Option<i64>,
     pins: u32,
 }
 
-impl LoadedModel {
+impl<R: ModelRuntime> LoadedModel<R> {
     fn idle(&self) -> Option<Duration> {
         if self.in_flight.load(Ordering::SeqCst) > 0 {
             return None;
@@ -248,35 +333,126 @@ impl LoadedModel {
     }
 }
 
-pub struct InProcessEngine {
+/// The models of this process (specs/0015).
+pub struct InProcessRuntime {
+    store: Arc<ModelStore>,
+    budget: Arc<EngineBudget>,
+}
+
+impl ChatModel for ChatHandleAsync {
+    fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
+        let completion = ChatHandleAsync::complete(self, request);
+        let chat = self.clone();
+        Ok(RunningCompletion {
+            completion,
+            stop: Box::new(move || chat.stop_generation()),
+            failure: None,
+        })
+    }
+}
+
+impl EmbeddingModel for EmbeddingHandle {
+    fn embed(&self, input: &str) -> Result<Embedding, EmbedFailure> {
+        EmbeddingHandle::embed(self, input).map_err(|error| match error {
+            EmbedError::TooLong { .. } | EmbedError::Tokenize(_) => {
+                EmbedFailure::Input(error.to_string())
+            }
+            other => EmbedFailure::Engine(ServeError::Embed(other)),
+        })
+    }
+}
+
+impl ModelRuntime for InProcessRuntime {
+    type Chat = ChatHandleAsync;
+    type Embedding = EmbeddingHandle;
+
+    fn load(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        settings: &ServeSettings,
+    ) -> Result<RuntimeModel<Self>, ServeError> {
+        let model = Arc::new(get_model(
+            session,
+            self.store.verified_bundle(info.digest)?,
+            compute_device(settings),
+            self.budget.threads(),
+            &self.budget,
+        )?);
+        if info.role.is_embedding() {
+            // An input is at most the model's context, within the site's
+            // context size (VEN-24).
+            let context_tokens = model.max_ctx().min(settings.context_tokens);
+            Ok(RuntimeModel::Embedding(Arc::new(EmbeddingHandle::start(
+                model,
+                context_tokens,
+            )?)))
+        } else {
+            Ok(RuntimeModel::Chat(Arc::new(
+                ChatBuilder::new(model)
+                    .with_context_size(settings.context_tokens)
+                    .try_build_async()?,
+            )))
+        }
+    }
+}
+
+/// The device the site's settings name for language models (SRV-16).
+pub fn compute_device(settings: &ServeSettings) -> ComputeDevice {
+    match settings.device {
+        ServeDevice::Cpu => ComputeDevice::Cpu {
+            repack: settings.repack,
+        },
+        ServeDevice::Gpu => ComputeDevice::Gpu,
+    }
+}
+
+pub struct ManagedEngine<R: ModelRuntime> {
     store: Arc<ModelStore>,
     access: Arc<AccessControl>,
     log: Arc<SecurityLog>,
-    budget: Arc<EngineBudget>,
-    loaded: Mutex<HashMap<String, LoadedModel>>,
+    runtime: R,
+    loaded: Mutex<HashMap<String, LoadedModel<R>>>,
     /// Held for the whole of a load, so two requests for the same cold
     /// model load it once and `loaded` is never locked across a load.
     loading: Mutex<()>,
 }
 
-impl InProcessEngine {
+pub type InProcessEngine = ManagedEngine<InProcessRuntime>;
+
+impl ManagedEngine<InProcessRuntime> {
     pub fn new(
         store: Arc<ModelStore>,
         access: Arc<AccessControl>,
         log: Arc<SecurityLog>,
         budget: Arc<EngineBudget>,
     ) -> Self {
+        let runtime = InProcessRuntime {
+            store: Arc::clone(&store),
+            budget,
+        };
+        Self::with_runtime(store, access, log, runtime)
+    }
+}
+
+impl<R: ModelRuntime> ManagedEngine<R> {
+    pub fn with_runtime(
+        store: Arc<ModelStore>,
+        access: Arc<AccessControl>,
+        log: Arc<SecurityLog>,
+        runtime: R,
+    ) -> Self {
         Self {
             store,
             access,
             log,
-            budget,
+            runtime,
             loaded: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
         }
     }
 
-    fn lock_loaded(&self) -> MutexGuard<'_, HashMap<String, LoadedModel>> {
+    fn lock_loaded(&self) -> MutexGuard<'_, HashMap<String, LoadedModel<R>>> {
         self.loaded.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -368,7 +544,7 @@ impl InProcessEngine {
     fn record_unloaded(
         &self,
         session: Option<&Session>,
-        model: &LoadedModel,
+        model: &LoadedModel<R>,
         reason: UnloadReason,
     ) -> Result<(), ServeError> {
         let mut event = SecurityEvent::new(SecurityEventKind::ModelUnloaded, SOURCE)
@@ -414,19 +590,7 @@ pub fn model_name(entry: &str) -> String {
         .unwrap_or_else(|| entry.to_string())
 }
 
-/// Why an input could not be embedded, as the client's error when the
-/// input itself is at fault (VEN-23) and the engine's otherwise.
-fn embed_error(index: usize, error: EmbedError) -> ServeError {
-    match error {
-        EmbedError::TooLong { .. } | EmbedError::Tokenize(_) => ServeError::Bound {
-            field: "input",
-            reason: format!("input {index}: {error}"),
-        },
-        other => ServeError::Embed(other),
-    }
-}
-
-impl Engine for InProcessEngine {
+impl<R: ModelRuntime> Engine for ManagedEngine<R> {
     fn models(&self, session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
         let loaded = self.lock_loaded();
         self.catalogue(session)?
@@ -440,33 +604,22 @@ impl Engine for InProcessEngine {
 
     fn load(&self, session: &Session, name: &str) -> Result<ModelInfo, ServeError> {
         let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(model) = self.lock_loaded().get(name) {
-            return Ok(model.info.clone());
+        let already_loaded = self
+            .lock_loaded()
+            .get(name)
+            .map(|model| (model.info.clone(), model.runtime_model.share()));
+        if let Some((info, runtime_model)) = already_loaded {
+            runtime_model.ensure_ready()?;
+            return Ok(info);
         }
         let mut info = self.resolve(session, name)?;
         let settings = self.access.settings().serve;
         while self.lock_loaded().len() >= settings.max_loaded_models as usize {
             self.unload_one_idle(session)?;
         }
-        let device = match settings.device {
-            ServeDevice::Cpu => ComputeDevice::Cpu {
-                repack: settings.repack,
-            },
-            ServeDevice::Gpu => ComputeDevice::Gpu,
-        };
-        let threads = self.budget.threads();
-        let load = || {
-            get_model(
-                session,
-                self.store.verified_bundle(info.digest)?,
-                device,
-                threads,
-                &self.budget,
-            )
-            .map_err(ServeError::from)
-        };
-        let model = match load() {
-            Ok(model) => model,
+        let load = || self.runtime.load(session, &info, &settings);
+        let runtime_model = match load() {
+            Ok(runtime_model) => runtime_model,
             Err(ServeError::Load(LoadModelError::Budget(first_refusal))) => {
                 // One retry after making room (SRV-16); a second refusal is
                 // the answer.
@@ -481,25 +634,12 @@ impl Engine for InProcessEngine {
             }
             Err(error) => return Err(error),
         };
-        let model = Arc::new(model);
-        let worker = if info.role.is_embedding() {
-            // An input is at most the model's context, within the site's
-            // context size (VEN-24).
-            let context_tokens = model.max_ctx().min(settings.context_tokens);
-            LoadedWorker::Embedding(Arc::new(EmbeddingHandle::start(model, context_tokens)?))
-        } else {
-            LoadedWorker::Chat(Arc::new(
-                ChatBuilder::new(model)
-                    .with_context_size(settings.context_tokens)
-                    .try_build_async()?,
-            ))
-        };
         info.loaded = true;
         self.lock_loaded().insert(
             name.to_string(),
             LoadedModel {
                 info: info.clone(),
-                worker,
+                runtime_model,
                 in_flight: Arc::new(AtomicU32::new(0)),
                 last_used: Arc::new(Mutex::new(Instant::now())),
                 keep_alive_override: None,
@@ -571,9 +711,9 @@ impl Engine for InProcessEngine {
         let model = loaded
             .get_mut(name)
             .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
-        let chat = match &model.worker {
-            LoadedWorker::Chat(chat) => Arc::clone(chat),
-            LoadedWorker::Embedding(_) => {
+        let chat = match &model.runtime_model {
+            RuntimeModel::Chat(chat) => Arc::clone(chat),
+            RuntimeModel::Embedding(_) => {
                 return Err(ServeError::ModelRole {
                     model: name.to_string(),
                     role: model.info.role.to_string(),
@@ -583,7 +723,7 @@ impl Engine for InProcessEngine {
         };
         let in_flight = model.take_in_flight(options.keep_alive_seconds);
         drop(loaded);
-        let completion = chat.complete(CompletionRequest {
+        let running = chat.complete(CompletionRequest {
             system_prompt: conversation.system_prompt,
             history: conversation.history,
             user_message: conversation.user_message,
@@ -592,13 +732,16 @@ impl Engine for InProcessEngine {
             max_response_tokens: Some(options.max_tokens),
             template_variables: options.template_variables,
             fresh_context: options.fresh_context,
-        });
-        let stop_chat = Arc::clone(&chat);
-        Ok(CompletionHandle::new(
-            completion,
-            Box::new(move || stop_chat.stop_generation()),
+        })?;
+        let handle = CompletionHandle::new(
+            running.completion,
+            running.stop,
             Box::new(move || drop(in_flight)),
-        ))
+        );
+        Ok(match running.failure {
+            Some(failure) => handle.with_failure_source(failure),
+            None => handle,
+        })
     }
 
     fn embed(
@@ -611,9 +754,9 @@ impl Engine for InProcessEngine {
         let model = loaded
             .get_mut(name)
             .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
-        let handle = match &model.worker {
-            LoadedWorker::Embedding(handle) => Arc::clone(handle),
-            LoadedWorker::Chat(_) => {
+        let embedding_model = match &model.runtime_model {
+            RuntimeModel::Embedding(embedding_model) => Arc::clone(embedding_model),
+            RuntimeModel::Chat(_) => {
                 return Err(ServeError::ModelRole {
                     model: name.to_string(),
                     role: model.info.role.to_string(),
@@ -626,9 +769,15 @@ impl Engine for InProcessEngine {
         let mut vectors = Vec::with_capacity(inputs.len());
         let mut prompt_tokens: u32 = 0;
         for (index, input) in inputs.iter().enumerate() {
-            let embedding = handle
+            let embedding = embedding_model
                 .embed(input)
-                .map_err(|error| embed_error(index, error))?;
+                .map_err(|failure| match failure {
+                    EmbedFailure::Input(reason) => ServeError::Bound {
+                        field: "input",
+                        reason: format!("input {index}: {reason}"),
+                    },
+                    EmbedFailure::Engine(error) => error,
+                })?;
             prompt_tokens = prompt_tokens.saturating_add(embedding.tokens);
             vectors.push(embedding.vector);
         }
