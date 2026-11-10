@@ -2,9 +2,10 @@ use crate::budget::{EngineBudget, MemoryReservation};
 use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ProjectorError, ReadError};
 use crate::memory;
 use crate::tokenizer::{ProjectorCapabilities, Tokenizer, TokenizerChunk, TokenizerChunks};
+use anet_trust::errors::SecurityLogError;
 use anet_trust::{
-    Action, BundleKind, Resource, SecurityEvent, SecurityEventKind, Session, Sha256Digest,
-    VerifiedBundle,
+    Action, BundleKind, ModelRole, Resource, SecurityEvent, SecurityEventKind, SecurityLog,
+    Session, Sha256Digest, VerifiedBundle,
 };
 use lazy_static::lazy_static;
 use llama_cpp_2::context::kv_cache::KvCacheConversionError;
@@ -68,7 +69,7 @@ pub struct Model {
     // unpinned, and nobody can write the file while the model maps it
     // (specs/0002, WIN-9).
     #[cfg(windows)]
-    _verified_bundle: Box<VerifiedBundle>,
+    _verified_files: Box<dyn ModelFiles>,
 }
 
 /// A projector loaded beside its model (specs/0026, VIS-1).
@@ -108,12 +109,12 @@ struct ProjectorHeader {
 }
 
 fn read_projector_header(
-    bundle: &VerifiedBundle,
+    files: &dyn ModelFiles,
 ) -> Result<Option<ProjectorHeader>, ProjectorError> {
-    let Some(path) = bundle.file_path(PROJECTOR_FILE_NAME) else {
+    let Some(projector) = files.projector() else {
         return Ok(None);
     };
-    let header = anet_gguf::read(path)?;
+    let header = anet_gguf::read(projector.path)?;
     let architecture =
         header
             .string("general.architecture")?
@@ -177,6 +178,15 @@ impl Model {
 
     pub fn budget(&self) -> &Arc<EngineBudget> {
         &self.budget
+    }
+
+    /// What the load's record states about where and with what the model
+    /// runs.
+    pub fn loaded_facts(&self) -> LoadedFacts {
+        LoadedFacts {
+            device: format!("{:?}", self.placement),
+            projector: self.projector().cloned(),
+        }
     }
 
     /// What the header says about the model's caches (specs/0022).
@@ -323,12 +333,236 @@ fn model_memory_for(
 /// The header is read through the handle the file was verified through
 /// where the platform has one (specs/0002, WIN-10), and by its verified
 /// path elsewhere.
-fn read_header(bundle: &VerifiedBundle) -> Result<anet_gguf::GgufHeader, LoadModelError> {
+fn read_header(files: &dyn ModelFiles) -> Result<anet_gguf::GgufHeader, LoadModelError> {
     #[cfg(windows)]
-    let header = anet_gguf::read_file(bundle.entry_file());
+    let header = anet_gguf::read_file(files.entry_file());
     #[cfg(not(windows))]
-    let header = anet_gguf::read(bundle.entry_path());
+    let header = anet_gguf::read(files.entry_path());
     Ok(header.map_err(MemoryError::Header)?)
+}
+
+/// The verified files a language model is loaded from (specs/0028, WRK-5).
+/// In the process that verified them this is the `VerifiedBundle`; in a
+/// worker process it is what the service handed over.
+pub trait ModelFiles: Send + Sync + std::fmt::Debug + 'static {
+    /// The digest and version of the bundle the files belong to.
+    fn digest(&self) -> Sha256Digest;
+    fn version(&self) -> u64;
+    /// Valid only while `self` is alive: on Linux it names an open
+    /// in-memory file.
+    fn entry_path(&self) -> &std::path::Path;
+    /// The handle the entry was verified through, which the loader must
+    /// read the model through (specs/0002, WIN-10).
+    #[cfg(windows)]
+    fn entry_file(&self) -> &std::fs::File;
+    fn projector(&self) -> Option<ProjectorFile<'_>>;
+    fn is_sealed_in_memory(&self) -> bool;
+}
+
+/// The bundle's `mmproj.gguf` as it was verified.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectorFile<'files> {
+    pub path: &'files std::path::Path,
+    pub digest: Sha256Digest,
+}
+
+impl ModelFiles for VerifiedBundle {
+    fn digest(&self) -> Sha256Digest {
+        VerifiedBundle::digest(self)
+    }
+
+    fn version(&self) -> u64 {
+        VerifiedBundle::version(self)
+    }
+
+    fn entry_path(&self) -> &std::path::Path {
+        VerifiedBundle::entry_path(self)
+    }
+
+    #[cfg(windows)]
+    fn entry_file(&self) -> &std::fs::File {
+        VerifiedBundle::entry_file(self)
+    }
+
+    fn projector(&self) -> Option<ProjectorFile<'_>> {
+        let path = self.file_path(PROJECTOR_FILE_NAME)?;
+        let digest = self
+            .files()
+            .iter()
+            .find(|file| file.name == PROJECTOR_FILE_NAME)?
+            .sha256;
+        Some(ProjectorFile { path, digest })
+    }
+
+    fn is_sealed_in_memory(&self) -> bool {
+        VerifiedBundle::is_sealed_in_memory(self)
+    }
+}
+
+/// What a context is opened for, which decides its micro-batch and so its
+/// memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextUse {
+    Chat,
+    Embedding,
+}
+
+/// What loading the files and opening one context will reserve from the
+/// budget at most, read from the headers alone, so a process that does not
+/// load the model can hold the same bytes (specs/0028, WRK-4). An embedding
+/// context is capped by the model's own context, so it may reserve less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadReservation {
+    pub model_bytes: u64,
+    pub context_bytes: u64,
+}
+
+impl LoadReservation {
+    pub fn total(&self) -> u64 {
+        self.model_bytes.saturating_add(self.context_bytes)
+    }
+}
+
+pub fn load_reservation(
+    files: &dyn ModelFiles,
+    device: ComputeDevice,
+    context_tokens: u32,
+    context_use: ContextUse,
+) -> Result<LoadReservation, LoadModelError> {
+    let plan = plan_model(files, device)?;
+    let micro_batch = match context_use {
+        ContextUse::Chat => memory::runtime_ubatch(context_tokens),
+        ContextUse::Embedding => context_tokens,
+    };
+    let context = memory::context_memory(
+        &plan.shape,
+        context_tokens,
+        micro_batch,
+        1,
+        memory::RUNTIME_SWA_FULL,
+    )?;
+    Ok(LoadReservation {
+        model_bytes: plan.reserved_bytes,
+        context_bytes: context.reservation(),
+    })
+}
+
+/// The header facts a load rests on, read before anything is reserved.
+struct ModelPlan {
+    shape: memory::ModelShape,
+    model_memory: memory::ModelMemory,
+    projector_header: Option<ProjectorHeader>,
+    /// The model's weights and repack copies, and the projector's weights
+    /// twice (its file and the CPU plan) with its encoder buffers
+    /// (specs/0022, MEM-6; specs/0026, VIS-1).
+    reserved_bytes: u64,
+}
+
+fn plan_model(files: &dyn ModelFiles, device: ComputeDevice) -> Result<ModelPlan, LoadModelError> {
+    let header = read_header(files)?;
+    let shape = memory::ModelShape::from_header(&header)?;
+    let (model_memory, model_reserved_bytes) =
+        model_memory_for(&header, files.entry_path(), device)?;
+    drop(header);
+    let projector_header = read_projector_header(files)?;
+    let projector_reserved_bytes = projector_header.as_ref().map_or(0, |projector| {
+        projector
+            .tensor_bytes
+            .saturating_mul(2)
+            .saturating_add(PROJECTOR_ENCODER_ALLOWANCE)
+    });
+    Ok(ModelPlan {
+        shape,
+        model_memory,
+        projector_header,
+        reserved_bytes: model_reserved_bytes.saturating_add(projector_reserved_bytes),
+    })
+}
+
+/// What a finished load reports for its record (specs/0003, LOG-6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedFacts {
+    /// The placement as the record states it.
+    pub device: String,
+    pub projector: Option<ProjectorInfo>,
+}
+
+/// The part of a verified bundle a load record needs, taken before the
+/// bundle is consumed by the load.
+#[derive(Clone, Debug)]
+pub struct LoadRecord {
+    security_log: Arc<SecurityLog>,
+    digest: Sha256Digest,
+    role: ModelRole,
+    kind: BundleKind,
+    version: u64,
+    signer: String,
+}
+
+impl LoadRecord {
+    pub fn of(bundle: &VerifiedBundle) -> Self {
+        Self {
+            security_log: Arc::clone(bundle.security_log()),
+            digest: bundle.digest(),
+            role: bundle.role(),
+            kind: bundle.kind(),
+            version: bundle.version(),
+            signer: bundle.signer().to_string(),
+        }
+    }
+
+    /// Records `ModelLoaded`. `worker_process` names the process that holds
+    /// the model when it is not this one (specs/0028, WRK-4).
+    pub fn record_loaded(
+        &self,
+        facts: &LoadedFacts,
+        worker_process: Option<u32>,
+    ) -> Result<(), SecurityLogError> {
+        let mut event = SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
+            .field("bundle", self.digest)
+            .field("role", self.role.as_str())
+            .display_field("kind", format_args!("{:?}", self.kind))
+            .field("version", self.version)
+            .field("signer", self.signer.as_str())
+            .field("device", facts.device.as_str());
+        if let Some(projector) = &facts.projector {
+            event = event
+                .field("projector", projector.digest)
+                .field("projector_type", projector.projector_type.as_str())
+                .field("vision", projector.capabilities.vision)
+                .field("audio", projector.capabilities.audio);
+        }
+        if let Some(worker_process) = worker_process {
+            event = event.field("worker_process", u64::from(worker_process));
+        }
+        self.security_log.record(event)?;
+        Ok(())
+    }
+}
+
+/// The permit and the role check of a load, both recorded (specs/0014,
+/// ACC-23): only a base language model may be loaded here.
+pub fn authorize_load(session: &Session, bundle: &VerifiedBundle) -> Result<(), LoadModelError> {
+    bundle
+        .access()
+        .authorize(session, Action::LoadModel, Resource::Engine)?;
+    if !bundle.role().is_language_model() || bundle.kind() != BundleKind::Base {
+        let refusal = LoadModelError::NotAnExplanationModel {
+            role: bundle.role(),
+            kind: bundle.kind(),
+        };
+        let event = SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
+            .field("bundle", bundle.digest())
+            .display_field("error", &refusal);
+        return Err(match bundle.security_log().record(event) {
+            Ok(_) => refusal,
+            Err(log) => LoadModelError::SecurityLogAfterRefusal {
+                refusal: Box::new(refusal),
+                log,
+            },
+        });
+    }
+    Ok(())
 }
 
 fn validated_thread_count(n_threads: NonZeroU32) -> Result<i32, LoadModelError> {
@@ -355,45 +589,37 @@ pub fn get_model(
     n_threads: NonZeroU32,
     budget: &Arc<EngineBudget>,
 ) -> Result<Model, LoadModelError> {
-    bundle
-        .access()
-        .authorize(session, Action::LoadModel, Resource::Engine)?;
-    if !bundle.role().is_language_model() || bundle.kind() != BundleKind::Base {
-        let refusal = LoadModelError::NotAnExplanationModel {
-            role: bundle.role(),
-            kind: bundle.kind(),
-        };
-        let event = SecurityEvent::new(SecurityEventKind::ModelLoadRefused, SECURITY_EVENT_SOURCE)
-            .field("bundle", bundle.digest())
-            .display_field("error", &refusal);
-        return Err(match bundle.security_log().record(event) {
-            Ok(_) => refusal,
-            Err(log) => LoadModelError::SecurityLogAfterRefusal {
-                refusal: Box::new(refusal),
-                log,
-            },
-        });
-    }
+    authorize_load(session, &bundle)?;
+    let record = LoadRecord::of(&bundle);
+    let model = load_files(Box::new(bundle), device, n_threads, budget)?;
+    // The load is recorded before the model is handed out, and a record
+    // that cannot be written drops the model (specs/0003, LOG-6).
+    record.record_loaded(&model.loaded_facts(), None)?;
+    Ok(model)
+}
+
+/// Loads a model from verified files under the budget, with no permit and
+/// no record of its own: `get_model` wraps it with both, and a worker
+/// process calls it for files the service authorised and records
+/// (specs/0028, WRK-4).
+pub fn load_files(
+    files: Box<dyn ModelFiles>,
+    device: ComputeDevice,
+    n_threads: NonZeroU32,
+    budget: &Arc<EngineBudget>,
+) -> Result<Model, LoadModelError> {
     anet_host::ensure_supported_cpu()?;
     budget.check_threads(n_threads)?;
-    let real_model_path = bundle.entry_path();
+    let real_model_path = files.entry_path();
     let n_threads = validated_thread_count(n_threads)?;
     // Reserved before any llama.cpp code runs, so a refused load costs
     // nothing (specs/0004, CAP-3; specs/0022, MEM-6).
-    let header = read_header(&bundle)?;
-    let shape = memory::ModelShape::from_header(&header)?;
-    let (model_memory, model_reserved_bytes) = model_memory_for(&header, real_model_path, device)?;
-    drop(header);
-    // The projector's weights twice (its file and the CPU plan) and its
-    // encoder buffers join the model's reservation (specs/0026, VIS-1).
-    let projector_header = read_projector_header(&bundle)?;
-    let projector_reserved_bytes = projector_header.as_ref().map_or(0, |projector| {
-        projector
-            .tensor_bytes
-            .saturating_mul(2)
-            .saturating_add(PROJECTOR_ENCODER_ALLOWANCE)
-    });
-    let reserved_bytes = model_reserved_bytes.saturating_add(projector_reserved_bytes);
+    let ModelPlan {
+        shape,
+        model_memory,
+        projector_header,
+        reserved_bytes,
+    } = plan_model(files.as_ref(), device)?;
     let memory = budget.reserve(reserved_bytes, "The language model")?;
 
     let (placement, model_params) = match device {
@@ -409,10 +635,10 @@ pub fn get_model(
             // After offloading, llama.cpp keeps the CPU-side tensors mapped,
             // and a mapped fragment keeps the whole sealed copy resident.
             // Without mmap the weights are read into their own buffers and
-            // the file is closed, so the copy is freed when the bundle drops.
+            // the file is closed, so the copy is freed when the files drop.
             // Loading then briefly holds the copy plus the CPU-side tensors,
             // which llama.cpp puts in page-locked host buffers.
-            let use_mmap = !bundle.is_sealed_in_memory();
+            let use_mmap = !files.is_sealed_in_memory();
             (
                 Placement::Gpu {
                     device_index: offload.device_index,
@@ -445,7 +671,7 @@ pub fn get_model(
     // (specs/0002, WIN-10).
     #[cfg(windows)]
     let loaded = {
-        let verified_stream = VerifiedCFile::open(bundle.entry_file())?;
+        let verified_stream = VerifiedCFile::open(files.entry_file())?;
         unsafe {
             LlamaModel::load_from_file_ptr(&LLAMA_BACKEND, verified_stream.0.cast(), &model_params)
         }
@@ -462,7 +688,7 @@ pub fn get_model(
 
     let projector = match projector_header {
         Some(projector_header) => Some(open_projector(
-            &bundle,
+            files.as_ref(),
             &language_model,
             n_threads,
             projector_header,
@@ -470,29 +696,11 @@ pub fn get_model(
         None => None,
     };
 
-    // The load is recorded before the model is handed out, and a record
-    // that cannot be written drops the model (specs/0003, LOG-6).
-    let mut event = SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
-        .field("bundle", bundle.digest())
-        .field("role", bundle.role().as_str())
-        .display_field("kind", format_args!("{:?}", bundle.kind()))
-        .field("version", bundle.version())
-        .field("signer", bundle.signer())
-        .display_field("device", format_args!("{placement:?}"));
-    if let Some(projector) = &projector {
-        event = event
-            .field("projector", projector.info.digest)
-            .field("projector_type", projector.info.projector_type.as_str())
-            .field("vision", projector.info.capabilities.vision)
-            .field("audio", projector.info.capabilities.audio);
-    }
-    bundle.security_log().record(event)?;
-
     Ok(Model {
         language_model,
         projector,
-        digest: bundle.digest(),
-        version: bundle.version(),
+        digest: files.digest(),
+        version: files.version(),
         placement,
         n_threads,
         budget: Arc::clone(budget),
@@ -501,7 +709,7 @@ pub fn get_model(
         reserved_bytes,
         _memory: memory,
         #[cfg(windows)]
-        _verified_bundle: Box::new(bundle),
+        _verified_files: files,
     })
 }
 
@@ -511,25 +719,19 @@ const SECURITY_EVENT_SOURCE: &str = env!("CARGO_PKG_NAME");
 /// checks that the two fit (the projector's embedding width against the
 /// model's), on the CPU with the worker's thread count.
 fn open_projector(
-    bundle: &VerifiedBundle,
+    files: &dyn ModelFiles,
     language_model: &LlamaModel,
     n_threads: i32,
     header: ProjectorHeader,
 ) -> Result<Projector, ProjectorError> {
-    let path = bundle
-        .file_path(PROJECTOR_FILE_NAME)
-        .ok_or(ProjectorError::MissingKey {
-            key: PROJECTOR_FILE_NAME,
-        })?;
-    let path = path.to_str().ok_or(ProjectorError::PathNotUtf8)?;
-    let digest = bundle
-        .files()
-        .iter()
-        .find(|file| file.name == PROJECTOR_FILE_NAME)
-        .map(|file| file.sha256)
-        .ok_or(ProjectorError::MissingKey {
-            key: PROJECTOR_FILE_NAME,
-        })?;
+    let projector_file = files.projector().ok_or(ProjectorError::MissingKey {
+        key: PROJECTOR_FILE_NAME,
+    })?;
+    let path = projector_file
+        .path
+        .to_str()
+        .ok_or(ProjectorError::PathNotUtf8)?;
+    let digest = projector_file.digest;
     let params = llama_cpp_2::mtmd::MtmdContextParams {
         use_gpu: false,
         print_timings: false,

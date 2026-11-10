@@ -241,6 +241,9 @@ pub enum SecurityEventKind {
     ModelUnloaded,
     TaskLoaded,
     TaskUnloaded,
+    WorkerStarted,
+    WorkerStopped,
+    WorkerExited,
 }
 
 impl SecurityEventKind {
@@ -291,6 +294,9 @@ impl SecurityEventKind {
             Self::ModelUnloaded => "model_unloaded",
             Self::TaskLoaded => "task_loaded",
             Self::TaskUnloaded => "task_unloaded",
+            Self::WorkerStarted => "worker_started",
+            Self::WorkerStopped => "worker_stopped",
+            Self::WorkerExited => "worker_exited",
         }
     }
 
@@ -336,9 +342,13 @@ impl SecurityEventKind {
             | Self::AccessRefused
             | Self::PolicyError
             | Self::BindingChanged => EventCategory::Access,
-            Self::ServeStarted | Self::ServeStopped | Self::PeerRefused | Self::RequestRefused => {
-                EventCategory::Serve
-            }
+            Self::ServeStarted
+            | Self::ServeStopped
+            | Self::PeerRefused
+            | Self::RequestRefused
+            | Self::WorkerStarted
+            | Self::WorkerStopped
+            | Self::WorkerExited => EventCategory::Serve,
         }
     }
 
@@ -375,7 +385,9 @@ impl SecurityEventKind {
             | Self::BindingChanged
             | Self::ModelUnloaded
             | Self::TaskLoaded
-            | Self::TaskUnloaded => EventOutcome::Success,
+            | Self::TaskUnloaded
+            | Self::WorkerStarted
+            | Self::WorkerStopped => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
@@ -386,9 +398,10 @@ impl SecurityEventKind {
             | Self::AccessRefused
             | Self::PeerRefused
             | Self::RequestRefused => EventOutcome::Refused,
-            Self::BundleVerificationFailed | Self::LogStorageWarning | Self::PolicyError => {
-                EventOutcome::Failed
-            }
+            Self::BundleVerificationFailed
+            | Self::LogStorageWarning
+            | Self::PolicyError
+            | Self::WorkerExited => EventOutcome::Failed,
         }
     }
 
@@ -441,6 +454,9 @@ impl SecurityEventKind {
             Self::ModelUnloaded => "Unloaded a model from the service",
             Self::TaskLoaded => "Loaded a decision task on the service",
             Self::TaskUnloaded => "Unloaded a decision task from the service",
+            Self::WorkerStarted => "Started the worker process that holds the language models",
+            Self::WorkerStopped => "Stopped the worker process in order",
+            Self::WorkerExited => "The worker process exited or was ended while in use",
         }
     }
 }
