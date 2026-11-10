@@ -42,7 +42,11 @@ impl Generation {
     ) -> Result<Self, ServeError> {
         let started = (&mut handle.completion.started)
             .await
-            .map_err(|_| ServeError::Engine("the model's worker is gone".to_string()))?
+            .map_err(|_| {
+                handle
+                    .failure()
+                    .unwrap_or_else(|| ServeError::Engine("the model's worker is gone".to_string()))
+            })?
             .map_err(|error| match error {
                 RequestError::Refused(refusal) => ServeError::Refused(refusal),
                 RequestError::Failed(text) => ServeError::Engine(text),
@@ -99,6 +103,12 @@ impl Generation {
 
     pub fn finish_reason(&self) -> &'static str {
         self.finished.unwrap_or("stop")
+    }
+
+    /// Why the answer ended before it finished, where the engine can tell
+    /// (specs/0028, WRK-10); read once the text has ended.
+    pub fn failure(&self) -> Option<ServeError> {
+        self.handle.failure()
     }
 
     /// Ends the generation before its answer is read, as a stop string
@@ -215,6 +225,9 @@ pub async fn collected_response(
     while let Some(text) = generation.next_text().await {
         content.push_str(&text);
     }
+    if let Some(error) = generation.failure() {
+        return Err(error);
+    }
     Ok(Json(ChatCompletion {
         id,
         object: "chat.completion",
@@ -253,6 +266,9 @@ pub async fn collect_tool_answer(
     let mut text = String::new();
     while let Some(piece) = generation.next_text().await {
         text.push_str(&piece);
+    }
+    if let Some(error) = generation.failure() {
+        return Err(error);
     }
     if generation.finish_reason() == "length" {
         return Ok(ToolOutcome {
@@ -471,6 +487,12 @@ pub fn sse_response(mut generation: Generation, model: String) -> Result<Respons
             )) {
                 return;
             }
+        }
+        if let Some(error) = generation.failure() {
+            // As for an unparsable tool answer: the stream ends without
+            // `[DONE]`, and the cause is logged once.
+            tracing::error!(%error, "the answer did not complete");
+            return;
         }
         if !send(chunk(
             vec![ChunkChoice {

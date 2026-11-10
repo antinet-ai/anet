@@ -102,6 +102,7 @@ impl Site {
                 .unwrap(),
             ],
             records_directory: None,
+            worker: None,
             memory_bytes: 1 << 30,
             threads: NonZeroU32::new(2).unwrap(),
             tasks: Vec::new(),
@@ -148,7 +149,7 @@ struct Running {
 
 impl Running {
     async fn start(site: &Site, engine: Arc<dyn Engine>) -> Self {
-        let service = Service::open_with(site.config(), move |_| engine).unwrap();
+        let service = Service::open_with(site.config(), move |_| Ok(engine)).unwrap();
         let log = Arc::clone(&service.state().log);
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(service.run(async move {

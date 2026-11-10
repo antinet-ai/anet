@@ -98,6 +98,20 @@ pub enum ServeError {
         #[source]
         source: tokio::task::JoinError,
     },
+    #[error("The worker engine cannot be used as configured: {0}")]
+    WorkerConfig(String),
+    #[error("The worker process could not be started: {0}")]
+    WorkerStart(String),
+    #[error("The worker's memory cap could not be applied at {file}: {source}")]
+    WorkerCap {
+        file: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("The model could not be loaded: {0}")]
+    WorkerLoad(String),
+    #[error("The worker process that held the model is gone: {0}")]
+    WorkerExited(String),
 }
 
 impl ServeError {
@@ -144,8 +158,13 @@ impl ServeError {
             | ServeError::DecisionModelLoad(LoadDecisionModelError::Budget(_))
             | ServeError::DecisionModelLoad(LoadDecisionModelError::Worker(
                 WorkerSetupError::DeviceNotAvailable { .. },
-            )) => 503,
-            ServeError::Access(_)
+            ))
+            | ServeError::WorkerExited(_) => 503,
+            ServeError::WorkerConfig(_)
+            | ServeError::WorkerStart(_)
+            | ServeError::WorkerCap { .. }
+            | ServeError::WorkerLoad(_)
+            | ServeError::Access(_)
             | ServeError::Store(_)
             | ServeError::Sign(_)
             | ServeError::SecurityLog(_)
@@ -219,6 +238,11 @@ impl ServeError {
             ServeError::NoRecords => "no_records",
             ServeError::Io { .. } | ServeError::Listener(_) => "io",
             ServeError::BackgroundTask { .. } => "background_task",
+            ServeError::WorkerConfig(_) => "worker_config",
+            ServeError::WorkerStart(_) => "worker_start",
+            ServeError::WorkerCap { .. } => "worker_cap",
+            ServeError::WorkerLoad(_) => "load",
+            ServeError::WorkerExited(_) => "worker_exited",
         }
     }
 }

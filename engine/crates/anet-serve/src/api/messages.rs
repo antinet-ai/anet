@@ -491,18 +491,25 @@ pub async fn messages(
             Ok(tool_collected(started.generation, started.model, id, plan).await?)
         }
         (None, true) => Ok(streamed(started.generation, started.model, id)),
-        (None, false) => Ok(collected(started.generation, started.model, id).await),
+        (None, false) => Ok(collected(started.generation, started.model, id).await?),
     }
 }
 
-async fn collected(mut generation: Generation, model: String, id: String) -> Response {
+async fn collected(
+    mut generation: Generation,
+    model: String,
+    id: String,
+) -> Result<Response, ServeError> {
     let mut text = String::new();
     while let Some(piece) = generation.next_text().await {
         text.push_str(&piece);
     }
+    if let Some(error) = generation.failure() {
+        return Err(error);
+    }
     let (reason, stop_sequence) = stop_reason(&generation);
     let usage = generation.usage();
-    Json(MessageObject {
+    Ok(Json(MessageObject {
         id,
         kind: "message",
         role: "assistant",
@@ -515,7 +522,7 @@ async fn collected(mut generation: Generation, model: String, id: String) -> Res
             output_tokens: usage.completion_tokens,
         },
     })
-    .into_response()
+    .into_response())
 }
 
 /// A tool answer's blocks (VEN-18): a text block for the reply, a
@@ -646,6 +653,10 @@ fn streamed(mut generation: Generation, model: String, id: String) -> Response {
             ) {
                 return;
             }
+        }
+        if let Some(error) = generation.failure() {
+            tracing::error!(%error, "the answer did not complete");
+            return;
         }
         let (reason, stop_sequence) = stop_reason(&generation);
         let output_tokens = generation.usage().completion_tokens;

@@ -1,0 +1,29 @@
+[package]
+name = "anet-serve-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+anet-serve = { path = ".." }
+libfuzzer-sys = "0.4.10"
+
+# The fuzz crate needs a nightly toolchain, so it stays out of the engine
+# workspace and its stable builds.
+[workspace]
+members = ["."]
+
+# The engine's own patch of anet-lm (engine/Cargo.toml), which a
+# workspace of its own does not inherit.
+[patch.crates-io]
+anet-lm = { path = "../../../runtime/lm" }
+
+[[bin]]
+name = "worker_protocol"
+path = "fuzz_targets/worker_protocol.rs"
+test = false
+doc = false
+bench = false

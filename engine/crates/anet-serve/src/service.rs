@@ -1,6 +1,6 @@
 //! The service process (specs/0015): opens the log, the access store and
 //! the model store exactly as the vendor's product would, adds the site
-//! anchor, hosts the in-process engine under one budget, listens on the
+//! anchor, hosts the engine the site chose under one budget, listens on the
 //! local socket or pipe, and unloads idle models on the keep-alive timer.
 
 use crate::api::{AppState, router};
@@ -12,6 +12,7 @@ use crate::listener::PeerListener;
 use crate::peer::ConnectionInfo;
 use crate::scheduler::ModelQueues;
 use crate::sessions::ConnectionSessions;
+use crate::worker::WorkerEngine;
 use anet_explain::EngineBudget;
 use anet_records::DecisionRecords;
 use anet_trust::{
@@ -44,22 +45,35 @@ pub struct EngineParts {
 }
 
 impl Service {
-    pub fn open(config: ServeConfig) -> Result<Self, ServeError> {
-        Self::open_with(config, |parts| {
-            Arc::new(InProcessEngine::new(
-                parts.store,
-                parts.access,
-                parts.log,
-                parts.budget,
-            ))
-        })
+    pub fn open(mut config: ServeConfig) -> Result<Self, ServeError> {
+        match config.worker.take() {
+            None => Self::open_with(config, |parts| {
+                let engine: Arc<dyn Engine> = Arc::new(InProcessEngine::new(
+                    parts.store,
+                    parts.access,
+                    parts.log,
+                    parts.budget,
+                ));
+                Ok(engine)
+            }),
+            Some(worker) => Self::open_with(config, |parts| {
+                let engine: Arc<dyn Engine> = Arc::new(WorkerEngine::with_worker(
+                    parts.store,
+                    parts.access,
+                    parts.log,
+                    parts.budget,
+                    worker,
+                )?);
+                Ok(engine)
+            }),
+        }
     }
 
     /// `open` with another engine behind the same trust layer (SRV-20),
     /// which is how the tests run without a model.
     pub fn open_with(
         config: ServeConfig,
-        make_engine: impl FnOnce(EngineParts) -> Arc<dyn Engine>,
+        make_engine: impl FnOnce(EngineParts) -> Result<Arc<dyn Engine>, ServeError>,
     ) -> Result<Self, ServeError> {
         let log = SecurityLog::open(SecurityLogConfig::new(&config.security_log_directory))?;
         let access = AccessControl::open(AccessConfig::new(
@@ -84,7 +98,7 @@ impl Service {
             access: Arc::clone(&access),
             log: Arc::clone(&log),
             budget: Arc::clone(&budget),
-        });
+        })?;
         let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
         let import_directory = config.store_root.join(IMPORTS_DIRECTORY);
         let records = match &config.records_directory {

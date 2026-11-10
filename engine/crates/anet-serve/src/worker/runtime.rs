@@ -1,0 +1,428 @@
+//! The models of a worker process, as the engine's bookkeeping sees them
+//! (specs/0028). The service keeps everything that decides and records:
+//! it verifies the bundle, checks the permit, reserves the budget and
+//! writes the load record. The worker gets the verified files and loads
+//! them (WRK-4, WRK-5).
+
+use super::protocol::{ServiceMessage, WireDevice, WireFile, WireProjector};
+use super::supervisor::{Connection, ReleasedWithWorker, Supervisor, WorkerConfig};
+use super::transport::SentDescriptor;
+use crate::engine::{
+    ChatModel, EmbedFailure, EmbeddingModel, ManagedEngine, ModelInfo, ModelRuntime,
+    RunningCompletion, RuntimeModel, compute_device,
+};
+use crate::errors::ServeError;
+use anet_explain::chat::CompletionRequest;
+use anet_explain::embed::Embedding;
+use anet_explain::errors::LoadModelError;
+use anet_explain::llm::{
+    ComputeDevice, ContextUse, LoadRecord, LoadedFacts, ModelFiles, ProjectorInfo, authorize_load,
+    load_reservation,
+};
+use anet_explain::tokenizer::ProjectorCapabilities;
+use anet_explain::{EngineBudget, MemoryReservation};
+use anet_trust::{
+    AccessControl, ModelStore, SecurityLog, ServeSettings, Session, Sha256Digest, VerifiedBundle,
+};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+/// The engine whose language models live in a worker process.
+pub type WorkerEngine = ManagedEngine<WorkerRuntime>;
+
+impl ManagedEngine<WorkerRuntime> {
+    pub fn with_worker(
+        store: Arc<ModelStore>,
+        access: Arc<AccessControl>,
+        log: Arc<SecurityLog>,
+        budget: Arc<EngineBudget>,
+        config: WorkerConfig,
+    ) -> Result<Self, ServeError> {
+        let supervisor = Arc::new(Supervisor::new(
+            config,
+            Arc::clone(&log),
+            Arc::clone(&budget),
+        )?);
+        let runtime = WorkerRuntime {
+            store: Arc::clone(&store),
+            budget,
+            supervisor,
+        };
+        Ok(Self::with_runtime(store, access, log, runtime))
+    }
+}
+
+pub struct WorkerRuntime {
+    store: Arc<ModelStore>,
+    budget: Arc<EngineBudget>,
+    supervisor: Arc<Supervisor>,
+}
+
+/// What a load was asked with, kept so the model can be loaded again in a
+/// new worker (WRK-10).
+struct LoadParameters {
+    name: String,
+    bundle: Sha256Digest,
+    embedding: bool,
+    device: ComputeDevice,
+    context_tokens: u32,
+}
+
+/// What the service holds for a model while a worker has it loaded.
+struct Held {
+    connection: Arc<Connection>,
+    // Kept until the worker lets go of the model (WRK-5).
+    _bundle: VerifiedBundle,
+    _reservation: MemoryReservation,
+}
+
+/// One model in the worker. Dropping it unloads the model there.
+pub struct WorkerModel {
+    parameters: LoadParameters,
+    store: Arc<ModelStore>,
+    budget: Arc<EngineBudget>,
+    supervisor: Arc<Supervisor>,
+    held: Mutex<Option<Held>>,
+    this: Weak<WorkerModel>,
+}
+
+impl ModelRuntime for WorkerRuntime {
+    type Chat = WorkerModel;
+    type Embedding = WorkerModel;
+
+    fn load(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        settings: &ServeSettings,
+    ) -> Result<RuntimeModel<Self>, ServeError> {
+        let embedding = info.role.is_embedding();
+        let model = Arc::new_cyclic(|this| WorkerModel {
+            parameters: LoadParameters {
+                name: info.name.clone(),
+                bundle: info.digest,
+                embedding,
+                device: compute_device(settings),
+                context_tokens: settings.context_tokens,
+            },
+            store: Arc::clone(&self.store),
+            budget: Arc::clone(&self.budget),
+            supervisor: Arc::clone(&self.supervisor),
+            held: Mutex::new(None),
+            this: this.clone(),
+        });
+        let held = model.establish(Some(session))?;
+        *model.lock_held() = Some(held);
+        Ok(if embedding {
+            RuntimeModel::Embedding(model)
+        } else {
+            RuntimeModel::Chat(model)
+        })
+    }
+}
+
+impl WorkerModel {
+    fn lock_held(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The worker that holds this model. A model whose worker went is
+    /// loaded again in a new one first, without a new permit: the load it
+    /// replaces was permitted (WRK-10).
+    fn connection(&self) -> Result<Arc<Connection>, ServeError> {
+        let mut held = self.lock_held();
+        if let Some(current) = held.as_ref()
+            && current.connection.is_alive()
+        {
+            return Ok(Arc::clone(&current.connection));
+        }
+        *held = None;
+        let restored = self.establish(None)?;
+        let connection = Arc::clone(&restored.connection);
+        *held = Some(restored);
+        Ok(connection)
+    }
+
+    /// Everything a load does on the service's side (WRK-4), around the
+    /// worker's own load.
+    fn establish(&self, session: Option<&Session>) -> Result<Held, ServeError> {
+        let parameters = &self.parameters;
+        let bundle = self.store.verified_bundle(parameters.bundle)?;
+        if let Some(session) = session {
+            authorize_load(session, &bundle)?;
+        }
+        anet_host::ensure_supported_cpu().map_err(LoadModelError::from)?;
+        self.budget
+            .check_threads(self.budget.threads())
+            .map_err(LoadModelError::from)?;
+        let context_use = if parameters.embedding {
+            ContextUse::Embedding
+        } else {
+            ContextUse::Chat
+        };
+        let planned = load_reservation(
+            &bundle,
+            parameters.device,
+            parameters.context_tokens,
+            context_use,
+        )?;
+        let mut reservation = self
+            .budget
+            .reserve(planned.total(), "The language model in the worker")
+            .map_err(LoadModelError::from)?;
+        let connection = self.supervisor.acquire()?;
+        let loaded = self.load_in_worker(&connection, &bundle);
+        let (facts, reserved_bytes) = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.supervisor.release(&connection);
+                return Err(error);
+            }
+        };
+        let recorded = reservation
+            .shrink_to(reserved_bytes)
+            .map_err(|_| {
+                ServeError::WorkerLoad(format!(
+                    "the worker reserved {reserved_bytes} bytes for model {:?}, more than the {} the service planned",
+                    parameters.name,
+                    planned.total()
+                ))
+            })
+            .and_then(|()| {
+                LoadRecord::of(&bundle)
+                    .record_loaded(&facts, Some(connection.process_id()))
+                    .map_err(|error| ServeError::Load(LoadModelError::SecurityLog(error)))
+            });
+        if let Err(error) = recorded {
+            // A load that cannot be accounted for or recorded is not handed
+            // out (specs/0003, LOG-6).
+            if let Err(unload) = connection.unload(&parameters.name) {
+                tracing::warn!(%unload, "the worker could not unload a model whose load was refused");
+            }
+            self.supervisor.release(&connection);
+            return Err(error);
+        }
+        let this: Weak<dyn ReleasedWithWorker> = self.this.clone();
+        connection.register_model(parameters.name.clone(), this);
+        Ok(Held {
+            connection,
+            _bundle: bundle,
+            _reservation: reservation,
+        })
+    }
+
+    fn load_in_worker(
+        &self,
+        connection: &Arc<Connection>,
+        bundle: &VerifiedBundle,
+    ) -> Result<(LoadedFacts, u64), ServeError> {
+        let parameters = &self.parameters;
+        let projector_digest = ModelFiles::projector(bundle).map(|projector| projector.digest);
+        let handed = hand_over(connection, bundle)?;
+        let projector = match (handed.projector, projector_digest) {
+            (Some(file), Some(digest)) => Some(WireProjector { file, digest }),
+            _ => None,
+        };
+        let message = ServiceMessage::Load {
+            name: parameters.name.clone(),
+            embedding: parameters.embedding,
+            device: match parameters.device {
+                ComputeDevice::Cpu { repack } => WireDevice::Cpu { repack },
+                ComputeDevice::Gpu => WireDevice::Gpu,
+            },
+            context_tokens: parameters.context_tokens,
+            bundle: bundle.digest(),
+            version: bundle.version(),
+            entry: handed.entry,
+            projector,
+        };
+        let reply = connection
+            .load(&message, &handed.descriptors)?
+            .map_err(|refusal| {
+                if refusal.budget {
+                    ServeError::Budget(refusal.error)
+                } else {
+                    ServeError::WorkerLoad(refusal.error)
+                }
+            })?;
+        // The digest in the record is the one the service verified; what
+        // the worker says about the projector is recorded as reported.
+        let projector = match (reply.projector, projector_digest) {
+            (Some(reported), Some(digest)) => Some(ProjectorInfo {
+                digest,
+                projector_type: reported.projector_type,
+                tensor_bytes: reported.tensor_bytes,
+                capabilities: ProjectorCapabilities {
+                    vision: reported.vision,
+                    audio: reported.audio,
+                    audio_sample_rate: reported.audio_sample_rate,
+                },
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(ServeError::WorkerLoad(format!(
+                    "the worker and the bundle disagree on whether model {:?} has a projector",
+                    parameters.name
+                )));
+            }
+        };
+        Ok((
+            LoadedFacts {
+                device: reply.device,
+                projector,
+            },
+            reply.reserved_bytes,
+        ))
+    }
+}
+
+impl ReleasedWithWorker for WorkerModel {
+    fn release_after_worker_exit(&self, gone: &Connection) {
+        let mut held = self.lock_held();
+        if held
+            .as_ref()
+            .is_some_and(|held| std::ptr::eq(Arc::as_ptr(&held.connection), gone))
+        {
+            *held = None;
+        }
+    }
+}
+
+impl ChatModel for WorkerModel {
+    fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
+        self.connection()?.complete(&self.parameters.name, request)
+    }
+
+    fn ensure_ready(&self) -> Result<(), ServeError> {
+        self.connection().map(|_| ())
+    }
+}
+
+impl EmbeddingModel for WorkerModel {
+    fn embed(&self, input: &str) -> Result<Embedding, EmbedFailure> {
+        self.connection()
+            .map_err(EmbedFailure::Engine)?
+            .embed(&self.parameters.name, input)
+    }
+
+    fn ensure_ready(&self) -> Result<(), ServeError> {
+        self.connection().map(|_| ())
+    }
+}
+
+impl Drop for WorkerModel {
+    fn drop(&mut self) {
+        let Some(held) = self.lock_held().take() else {
+            return;
+        };
+        if held.connection.is_alive()
+            && let Err(error) = held.connection.unload(&self.parameters.name)
+        {
+            tracing::warn!(%error, model = %self.parameters.name, "the worker did not confirm an unload");
+        }
+        let connection = Arc::clone(&held.connection);
+        // The service's hold on the files and the budget ends only after
+        // the worker's.
+        drop(held);
+        self.supervisor.release(&connection);
+    }
+}
+
+/// The verified files as the worker receives them.
+struct HandedOver<'bundle> {
+    entry: WireFile,
+    projector: Option<WireFile>,
+    descriptors: Vec<SentDescriptor<'bundle>>,
+}
+
+/// On Linux the worker gets the sealed copies themselves, so it reads the
+/// bytes that were hashed and can name no file of the store (WRK-5).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn hand_over<'bundle>(
+    _connection: &Connection,
+    bundle: &'bundle VerifiedBundle,
+) -> Result<HandedOver<'bundle>, ServeError> {
+    use std::os::fd::AsFd;
+    if !bundle.is_sealed_in_memory() {
+        return Err(ServeError::WorkerLoad(
+            "the bundle's files are not sealed copies, so they cannot be handed to the worker"
+                .to_string(),
+        ));
+    }
+    let entry = bundle.file_handle(bundle.entry_name()).ok_or_else(|| {
+        ServeError::WorkerLoad("the bundle does not hold its entry file".to_string())
+    })?;
+    let mut descriptors = vec![entry.as_fd()];
+    let projector = bundle
+        .file_handle(anet_trust::PROJECTOR_FILE_NAME)
+        .map(|projector| {
+            descriptors.push(projector.as_fd());
+            WireFile::Descriptor { index: 1 }
+        });
+    Ok(HandedOver {
+        entry: WireFile::Descriptor { index: 0 },
+        projector,
+        descriptors,
+    })
+}
+
+/// On Windows the worker gets duplicates of the pinned handles, so the
+/// files stay pinned for it and it loads through what was hashed (WRK-5).
+#[cfg(windows)]
+fn hand_over<'bundle>(
+    connection: &Connection,
+    bundle: &'bundle VerifiedBundle,
+) -> Result<HandedOver<'bundle>, ServeError> {
+    let duplicate = |name: &str| -> Result<Option<WireFile>, ServeError> {
+        let (Some(file), Some(path)) = (bundle.file_handle(name), bundle.file_path(name)) else {
+            return Ok(None);
+        };
+        let path = path.to_str().ok_or_else(|| {
+            ServeError::WorkerLoad(format!("the stored path of {name} is not valid Unicode"))
+        })?;
+        let value = connection.duplicate_into_worker(file).map_err(|error| {
+            ServeError::WorkerLoad(format!(
+                "the handle of {name} could not be given to the worker: {error}"
+            ))
+        })?;
+        Ok(Some(WireFile::Handle {
+            value,
+            path: path.to_string(),
+        }))
+    };
+    let entry = duplicate(bundle.entry_name())?.ok_or_else(|| {
+        ServeError::WorkerLoad("the bundle does not hold its entry file".to_string())
+    })?;
+    Ok(HandedOver {
+        entry,
+        projector: duplicate(anet_trust::PROJECTOR_FILE_NAME)?,
+        descriptors: Vec::new(),
+    })
+}
+
+/// Elsewhere the store gives no guard (specs/0002), so the worker gets the
+/// verified path, as the in-process engine does.
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+fn hand_over<'bundle>(
+    _connection: &Connection,
+    bundle: &'bundle VerifiedBundle,
+) -> Result<HandedOver<'bundle>, ServeError> {
+    let as_path = |path: &std::path::Path| -> Result<WireFile, ServeError> {
+        let path = path.to_str().ok_or_else(|| {
+            ServeError::WorkerLoad(format!(
+                "the stored path {} is not valid Unicode",
+                path.display()
+            ))
+        })?;
+        Ok(WireFile::Path {
+            path: path.to_string(),
+        })
+    };
+    Ok(HandedOver {
+        entry: as_path(bundle.entry_path())?,
+        projector: bundle
+            .file_path(anet_trust::PROJECTOR_FILE_NAME)
+            .map(as_path)
+            .transpose()?,
+        descriptors: Vec::new(),
+    })
+}

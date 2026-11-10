@@ -4,7 +4,7 @@
 //! import of further signed bundles into the site.
 #![allow(dead_code)]
 
-use anet_serve::{ServeConfig, Service, TaskRegistry};
+use anet_serve::{ServeConfig, Service, TaskRegistry, WorkerConfig};
 use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{Password, SecurityLog, security_log};
@@ -30,6 +30,22 @@ pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         memory_bytes,
         threads: NonZeroU32::new(2).unwrap(),
         tasks: TaskRegistry::new(),
+        worker: engine_under_test(),
+    }
+}
+
+/// The engine the suites run on (specs/0028, WRK-6): the in-process one,
+/// or the worker process when `ANET_TEST_ENGINE` is `worker`.
+/// `ANET_TEST_WORKER_CGROUP` then names a delegated cgroup directory to
+/// cap the worker under (WRK-12).
+pub fn engine_under_test() -> Option<WorkerConfig> {
+    match std::env::var("ANET_TEST_ENGINE").as_deref() {
+        Ok("worker") => Some(WorkerConfig {
+            executable: PathBuf::from(env!("CARGO_BIN_EXE_anet-worker")),
+            cgroup_directory: std::env::var_os("ANET_TEST_WORKER_CGROUP").map(PathBuf::from),
+        }),
+        Ok("in-process") | Err(std::env::VarError::NotPresent) => None,
+        other => panic!("ANET_TEST_ENGINE must be `worker` or `in-process`, not {other:?}"),
     }
 }
 

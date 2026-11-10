@@ -19,6 +19,10 @@ pub enum BudgetError {
         reserved: u64,
         limit: u64,
     },
+    #[error(
+        "A reservation of {held} bytes cannot be changed to {asked} bytes, since it only shrinks"
+    )]
+    ReservationCannotGrow { held: u64, asked: u64 },
 }
 
 #[derive(Debug, thiserror::Error)]

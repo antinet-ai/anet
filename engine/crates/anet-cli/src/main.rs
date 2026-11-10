@@ -6,7 +6,7 @@
 mod client;
 
 use anet_access::terminal;
-use anet_serve::{ServeConfig, Service, TaskRegistration};
+use anet_serve::{ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, SignerPublicKeys, TrustAnchor};
 use client::{Client, ClientError};
 use std::io::{BufRead, Write};
@@ -17,13 +17,16 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   anet serve --store <dir> --access <dir> --log-dir <dir> --site-key-file <file>
              [--records <dir>] [--vendor-keys <public key file>]... [--socket <path>]
-             [--memory-mib <n>] [--threads <n>]
+             [--memory-mib <n>] [--threads <n>] [--worker <anet-worker file> [--worker-cgroup <dir>]]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
   anet import <gguf file> --name <name> --version <n> [--role explanation|embedding] [--projector <mmproj gguf>]
              [--as <person>] [--socket <path>]
 
+`--worker` runs the language models in a worker process started from that
+executable, and `--worker-cgroup` caps it under a cgroup directory the site
+delegated to the engine's account (Linux).
 `--records` names the decision records stream the product created; without it
 the service serves chat, tools and embeddings but no decision loop. `--think`
 lets a model that supports it think before answering; by default the chat
@@ -112,6 +115,8 @@ struct Options {
     vendor_keys: Vec<PathBuf>,
     memory_mib: Option<u64>,
     threads: Option<u32>,
+    worker: Option<PathBuf>,
+    worker_cgroup: Option<PathBuf>,
 }
 
 impl Options {
@@ -155,6 +160,10 @@ impl Options {
                 }
                 "--threads" => {
                     options.threads = Some(parse_number("--threads", &value("--threads")?)?)
+                }
+                "--worker" => options.worker = Some(PathBuf::from(value("--worker")?)),
+                "--worker-cgroup" => {
+                    options.worker_cgroup = Some(PathBuf::from(value("--worker-cgroup")?))
                 }
                 other if other.starts_with("--") => {
                     return Err(CliError::Usage(format!("unknown option {other}")));
@@ -244,6 +253,18 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
             .ok_or_else(|| CliError::Usage("--threads must be at least 1".to_string()))?,
         None => default_threads()?,
     };
+    let worker = match (&options.worker, &options.worker_cgroup) {
+        (Some(executable), cgroup_directory) => Some(WorkerConfig {
+            executable: executable.clone(),
+            cgroup_directory: cgroup_directory.clone(),
+        }),
+        (None, Some(_)) => {
+            return Err(CliError::Usage(
+                "--worker-cgroup needs --worker".to_string(),
+            ));
+        }
+        (None, None) => None,
+    };
     let config = ServeConfig {
         listener_path: options.socket(),
         store_root: options.required(&options.store, "--store")?.clone(),
@@ -257,6 +278,7 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         // The product's assembly names the application tasks it serves
         // (specs/0023, VEN-1, VEN-10).
         tasks: vec![TaskRegistration::of::<anet_sensors::PatternTask>()],
+        worker,
     };
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has

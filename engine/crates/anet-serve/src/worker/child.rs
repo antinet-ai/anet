@@ -1,0 +1,657 @@
+//! The worker process (specs/0028): the language-model runtime with
+//! nothing else. It is started by the service with a private channel as
+//! its standard input, takes verified files and requests from it, and
+//! holds no key and opens no file of the engine's state (WRK-3).
+
+use super::lifetime::{WorkGuard, WorkerLifetime};
+use super::protocol::{
+    PROTOCOL_VERSION, Packet, PacketLimits, ProtocolError, ServiceMessage, WireDevice, WireFile,
+    WireIdentity, WireProjector, WireProjectorFacts, WorkerMessage, decode_completion,
+    samples_to_bytes,
+};
+use super::transport::{ChannelWriter, ReceivedDescriptor, inherited_channel};
+use anet_explain::EngineBudget;
+use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest};
+use anet_explain::embed::EmbeddingHandle;
+use anet_explain::errors::{
+    CompletionError, EmbedError, InitWorkerError, LoadModelError, RequestError,
+};
+use anet_explain::llm::{ComputeDevice, ModelFiles, ProjectorFile, load_files};
+use anet_host::{ProcessIdentity, ProcessWatch, ProcessWatchError};
+use anet_trust::Sha256Digest;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+const SERVICE_ATTACH_DEADLINE: Duration = Duration::from_secs(10);
+const SERVICE_WATCH_INTERVAL: Duration = Duration::from_millis(500);
+const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+const EXIT_NO_SERVICE: i32 = 3;
+
+/// What the worker accepts from the service in one packet. The service
+/// has already bounded every request it forwards (specs/0015 SRV-11,
+/// specs/0026), so this only stops a runaway length: the system prompt and
+/// history as one part, and one part per medium.
+const SERVICE_PACKET_LIMITS: PacketLimits = PacketLimits {
+    max_bytes: 4 << 30,
+    max_parts: 1 + 64,
+};
+
+#[derive(Debug, thiserror::Error)]
+enum WorkerError {
+    #[error("The channel from the service could not be used: {0}")]
+    Channel(#[source] std::io::Error),
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
+    #[error("The service sent {0}, which the worker does not expect here")]
+    Unexpected(&'static str),
+    #[error("The service that started the worker could not be watched: {0}")]
+    ServiceWatch(#[from] ProcessWatchError),
+    #[error("The budget the service sent cannot be used: {0}")]
+    Budget(#[from] anet_host::BudgetError),
+    #[error("A thread could not be started: {0}")]
+    Thread(#[source] std::io::Error),
+    #[error("The forwarding runtime could not be built: {0}")]
+    Runtime(#[source] std::io::Error),
+}
+
+enum LoadedModel {
+    Chat(ChatHandleAsync),
+    Embedding(Arc<EmbeddingHandle>),
+}
+
+struct Worker {
+    budget: Arc<EngineBudget>,
+    writer: Mutex<ChannelWriter>,
+    lifetime: WorkerLifetime,
+    models: Mutex<HashMap<String, LoadedModel>>,
+    /// The chats that are generating, by the request that started them.
+    generating: Mutex<HashMap<u64, ChatHandleAsync>>,
+    /// Held for a whole load, so what one load reserved can be read from
+    /// the budget.
+    loading: Mutex<()>,
+    forwarding: tokio::runtime::Runtime,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The entry point of the `anet-worker` executable.
+pub fn run() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::stderr)
+        .init();
+    match serve() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "the worker stopped");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), WorkerError> {
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(work)
+        .map(|_| ())
+        .map_err(WorkerError::Thread)
+}
+
+fn serve() -> Result<(), WorkerError> {
+    let lifetime = WorkerLifetime::new();
+    let awaiting = lifetime.clone();
+    spawn("anet-worker attach deadline", move || {
+        std::thread::sleep(SERVICE_ATTACH_DEADLINE);
+        if awaiting.state() == super::lifetime::LifetimeState::AwaitingService {
+            tracing::error!("no service attached in time, so the worker exits");
+            std::process::exit(EXIT_NO_SERVICE);
+        }
+    })?;
+
+    let (mut reader, mut writer) = inherited_channel().map_err(WorkerError::Channel)?;
+    let hello = match reader.receive(&SERVICE_PACKET_LIMITS) {
+        Ok(hello) => hello,
+        Err(ProtocolError::Closed) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let ServiceMessage::Hello {
+        version,
+        memory_bytes,
+        threads,
+        service,
+    } = hello.packet.parse()?
+    else {
+        return Err(WorkerError::Unexpected("a message before the hello"));
+    };
+    if version != PROTOCOL_VERSION {
+        return Err(ProtocolError::Version { found: version }.into());
+    }
+    let mut service_watch = ProcessWatch::new(ProcessIdentity::new(
+        service.process_id,
+        service.creation_stamp,
+    )?)?;
+    let budget = EngineBudget::new(memory_bytes, threads)?;
+    let identity = ProcessIdentity::current()?;
+    let ready = Packet::message(
+        hello.packet.request,
+        &WorkerMessage::Ready {
+            version: PROTOCOL_VERSION,
+            worker: WireIdentity {
+                process_id: identity.process_id(),
+                creation_stamp: identity.creation_stamp(),
+            },
+        },
+        Vec::new(),
+    )?;
+    writer.send(&ready, &[]).map_err(WorkerError::Channel)?;
+    if !lifetime.attach() {
+        return Ok(());
+    }
+
+    let worker = Arc::new(Worker {
+        budget,
+        writer: Mutex::new(writer),
+        lifetime,
+        models: Mutex::new(HashMap::new()),
+        generating: Mutex::new(HashMap::new()),
+        loading: Mutex::new(()),
+        forwarding: tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .map_err(WorkerError::Runtime)?,
+    });
+
+    let watched = Arc::clone(&worker);
+    spawn("anet-worker service watch", move || {
+        loop {
+            match service_watch.wait_until(Instant::now() + SERVICE_WATCH_INTERVAL) {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::warn!("the service has exited, so the worker exits");
+                    watched.stop_generating();
+                    std::process::exit(0);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "the service can no longer be watched, so the worker exits");
+                    watched.stop_generating();
+                    std::process::exit(1);
+                }
+            }
+        }
+    })?;
+
+    let outcome = worker.read_requests(&mut reader);
+    worker.lifetime.begin_draining();
+    worker.stop_generating();
+    lock(&worker.models).clear();
+    if !worker
+        .lifetime
+        .wait_until_stopped(Instant::now() + DRAIN_DEADLINE)
+    {
+        tracing::warn!("admitted work did not end in time; the worker exits with it");
+    }
+    outcome
+}
+
+impl Worker {
+    fn read_requests(
+        self: &Arc<Self>,
+        reader: &mut super::transport::ChannelReader,
+    ) -> Result<(), WorkerError> {
+        loop {
+            let received = match reader.receive(&SERVICE_PACKET_LIMITS) {
+                Ok(received) => received,
+                Err(ProtocolError::Closed) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            let request = received.packet.request;
+            let worker = Arc::clone(self);
+            match received.packet.parse()? {
+                ServiceMessage::Hello { .. } => {
+                    return Err(WorkerError::Unexpected("a second hello"));
+                }
+                ServiceMessage::Shutdown => return Ok(()),
+                ServiceMessage::Stop => {
+                    if let Some(chat) = lock(&self.generating).get(&request) {
+                        chat.stop_generation();
+                    }
+                }
+                ServiceMessage::Load {
+                    name,
+                    embedding,
+                    device,
+                    context_tokens,
+                    bundle,
+                    version,
+                    entry,
+                    projector,
+                } => {
+                    let Some(admitted) = self.lifetime.admit() else {
+                        return Ok(());
+                    };
+                    let descriptors = received.descriptors;
+                    spawn("anet-worker load", move || {
+                        let reply = match worker.load(LoadRequest {
+                            name,
+                            embedding,
+                            device,
+                            context_tokens,
+                            bundle,
+                            version,
+                            entry,
+                            projector,
+                            descriptors,
+                        }) {
+                            Ok(loaded) => loaded,
+                            Err(refusal) => refusal,
+                        };
+                        worker.reply(request, &reply, Vec::new());
+                        drop(admitted);
+                    })?;
+                }
+                ServiceMessage::Unload { name } => {
+                    let Some(admitted) = self.lifetime.admit() else {
+                        return Ok(());
+                    };
+                    spawn("anet-worker unload", move || {
+                        let unloaded = lock(&worker.models).remove(&name);
+                        if let Some(LoadedModel::Chat(chat)) = &unloaded {
+                            chat.stop_generation();
+                        }
+                        drop(unloaded);
+                        worker.reply(request, &WorkerMessage::Unloaded, Vec::new());
+                        drop(admitted);
+                    })?;
+                }
+                ServiceMessage::Complete {
+                    name,
+                    request: wire,
+                } => {
+                    let Some(admitted) = self.lifetime.admit() else {
+                        return Ok(());
+                    };
+                    let completion = decode_completion(*wire, received.packet.blobs)?;
+                    worker.complete(request, &name, completion, admitted)?;
+                }
+                ServiceMessage::Embed { name, input } => {
+                    let Some(admitted) = self.lifetime.admit() else {
+                        return Ok(());
+                    };
+                    spawn("anet-worker embed", move || {
+                        let (reply, vector) = worker.embed(&name, &input);
+                        worker.reply(request, &reply, vector);
+                        drop(admitted);
+                    })?;
+                }
+            }
+        }
+    }
+
+    /// Answers the service. A channel that fails means the service is
+    /// going, which the reader and the watch each notice; nothing more is
+    /// generated meanwhile.
+    fn reply(&self, request: u64, message: &WorkerMessage, blobs: Vec<Vec<u8>>) {
+        let sent = Packet::message(request, message, blobs)
+            .map_err(|error| error.to_string())
+            .and_then(|packet| {
+                lock(&self.writer)
+                    .send(&packet, &[])
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = sent {
+            tracing::warn!(%error, "an answer could not be sent to the service");
+            self.stop_generating();
+        }
+    }
+
+    fn stop_generating(&self) {
+        for chat in lock(&self.generating).values() {
+            chat.stop_generation();
+        }
+    }
+
+    fn load(&self, request: LoadRequest) -> Result<WorkerMessage, WorkerMessage> {
+        let refused = |error: String, budget: bool| WorkerMessage::LoadFailed { error, budget };
+        let _loading = lock(&self.loading);
+        if lock(&self.models).contains_key(&request.name) {
+            return Err(refused(
+                format!("model {:?} is already loaded in the worker", request.name),
+                false,
+            ));
+        }
+        let reserved_before = self.budget.reserved_bytes();
+        let files = HandedFiles::receive(&request).map_err(|error| refused(error, false))?;
+        let device = match request.device {
+            WireDevice::Cpu { repack } => ComputeDevice::Cpu { repack },
+            WireDevice::Gpu => ComputeDevice::Gpu,
+        };
+        let model = load_files(Box::new(files), device, self.budget.threads(), &self.budget)
+            .map_err(|error| {
+                let budget = matches!(error, LoadModelError::Budget(_));
+                refused(error.to_string(), budget)
+            })?;
+        let model = Arc::new(model);
+        let facts = model.loaded_facts();
+        let context_refused = |error: InitWorkerError| {
+            let budget = matches!(error, InitWorkerError::Budget(_));
+            refused(error.to_string(), budget)
+        };
+        let loaded = if request.embedding {
+            // An input is at most the model's context, within the site's
+            // context size (VEN-24).
+            let context_tokens = model.max_ctx().min(request.context_tokens);
+            LoadedModel::Embedding(Arc::new(
+                EmbeddingHandle::start(model, context_tokens).map_err(context_refused)?,
+            ))
+        } else {
+            LoadedModel::Chat(
+                ChatBuilder::new(model)
+                    .with_context_size(request.context_tokens)
+                    .try_build_async()
+                    .map_err(context_refused)?,
+            )
+        };
+        let reserved_bytes = self.budget.reserved_bytes().saturating_sub(reserved_before);
+        lock(&self.models).insert(request.name, loaded);
+        Ok(WorkerMessage::Loaded {
+            reserved_bytes,
+            device: facts.device,
+            projector: facts.projector.map(|projector| WireProjectorFacts {
+                projector_type: projector.projector_type,
+                tensor_bytes: projector.tensor_bytes,
+                vision: projector.capabilities.vision,
+                audio: projector.capabilities.audio,
+                audio_sample_rate: projector.capabilities.audio_sample_rate,
+            }),
+        })
+    }
+
+    fn complete(
+        self: &Arc<Self>,
+        request: u64,
+        name: &str,
+        completion: CompletionRequest,
+        admitted: WorkGuard,
+    ) -> Result<(), WorkerError> {
+        let chat = match lock(&self.models).get(name) {
+            Some(LoadedModel::Chat(chat)) => chat.clone(),
+            _ => {
+                self.reply(
+                    request,
+                    &WorkerMessage::StartFailed {
+                        refusal: None,
+                        error: format!(
+                            "model {name:?} is not loaded as a chat model in the worker"
+                        ),
+                    },
+                    Vec::new(),
+                );
+                return Ok(());
+            }
+        };
+        let running = chat.complete(completion);
+        lock(&self.generating).insert(request, chat);
+        let worker = Arc::clone(self);
+        spawn("anet-worker completion", move || {
+            worker.forwarding.block_on(worker.forward(request, running));
+            lock(&worker.generating).remove(&request);
+            drop(admitted);
+        })
+    }
+
+    async fn forward(&self, request: u64, mut running: anet_explain::chat::Completion) {
+        let started = match running.started.await {
+            Ok(Ok(started)) => started,
+            Ok(Err(RequestError::Refused(refusal))) => {
+                return self.reply(
+                    request,
+                    &WorkerMessage::StartFailed {
+                        refusal: Some(refusal.into()),
+                        error: refusal.to_string(),
+                    },
+                    Vec::new(),
+                );
+            }
+            Ok(Err(RequestError::Failed(error))) => {
+                return self.reply(
+                    request,
+                    &WorkerMessage::StartFailed {
+                        refusal: None,
+                        error,
+                    },
+                    Vec::new(),
+                );
+            }
+            Err(_) => {
+                return self.reply(
+                    request,
+                    &WorkerMessage::StartFailed {
+                        refusal: None,
+                        error: "the model's worker is gone".to_string(),
+                    },
+                    Vec::new(),
+                );
+            }
+        };
+        self.reply(
+            request,
+            &WorkerMessage::Started {
+                prompt_tokens: started.prompt_tokens,
+            },
+            Vec::new(),
+        );
+        while let Some(text) = running.stream.next_token().await {
+            self.reply(request, &WorkerMessage::Token { text }, Vec::new());
+        }
+        let ended = match running.stream.completed().await {
+            Ok(_) => WorkerMessage::Finished,
+            Err(CompletionError::Refused(refusal)) => WorkerMessage::Refused {
+                refusal: refusal.into(),
+            },
+            Err(error @ CompletionError::WorkerCrashed) => WorkerMessage::Failed {
+                error: error.to_string(),
+            },
+        };
+        self.reply(request, &ended, Vec::new());
+    }
+
+    fn embed(&self, name: &str, input: &str) -> (WorkerMessage, Vec<Vec<u8>>) {
+        let handle = match lock(&self.models).get(name) {
+            Some(LoadedModel::Embedding(handle)) => Arc::clone(handle),
+            _ => {
+                return (
+                    WorkerMessage::EmbedFailed {
+                        input_fault: false,
+                        error: format!(
+                            "model {name:?} is not loaded as an embedding model in the worker"
+                        ),
+                    },
+                    Vec::new(),
+                );
+            }
+        };
+        match handle.embed(input) {
+            Ok(embedding) => (
+                WorkerMessage::Embedded {
+                    tokens: embedding.tokens,
+                },
+                vec![samples_to_bytes(&embedding.vector)],
+            ),
+            Err(error) => (
+                WorkerMessage::EmbedFailed {
+                    input_fault: matches!(
+                        error,
+                        EmbedError::TooLong { .. } | EmbedError::Tokenize(_)
+                    ),
+                    error: error.to_string(),
+                },
+                Vec::new(),
+            ),
+        }
+    }
+}
+
+struct LoadRequest {
+    name: String,
+    embedding: bool,
+    device: WireDevice,
+    context_tokens: u32,
+    bundle: Sha256Digest,
+    version: u64,
+    entry: WireFile,
+    projector: Option<WireProjector>,
+    descriptors: Vec<ReceivedDescriptor>,
+}
+
+/// One file as the service handed it over (WRK-5).
+#[derive(Debug)]
+struct HandedFile {
+    path: PathBuf,
+    /// The descriptor or handle that was handed over. It keeps a sealed
+    /// copy reachable through `path` and a pinned file pinned.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    file: std::fs::File,
+}
+
+/// The verified files of one bundle in the worker.
+#[derive(Debug)]
+struct HandedFiles {
+    bundle: Sha256Digest,
+    version: u64,
+    entry: HandedFile,
+    projector: Option<(HandedFile, Sha256Digest)>,
+}
+
+impl HandedFiles {
+    fn receive(request: &LoadRequest) -> Result<Self, String> {
+        let entry = HandedFile::receive(&request.entry, &request.descriptors)?;
+        let projector = match &request.projector {
+            Some(projector) => Some((
+                HandedFile::receive(&projector.file, &request.descriptors)?,
+                projector.digest,
+            )),
+            None => None,
+        };
+        Ok(Self {
+            bundle: request.bundle,
+            version: request.version,
+            entry,
+            projector,
+        })
+    }
+}
+
+impl HandedFile {
+    /// A sealed copy as its descriptor, which must carry every seal: a
+    /// descriptor that could still change is not what the service
+    /// verified.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn receive(file: &WireFile, descriptors: &[ReceivedDescriptor]) -> Result<Self, String> {
+        use std::os::fd::AsRawFd;
+        const ALL_SEALS: libc::c_int =
+            libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+        let WireFile::Descriptor { index } = file else {
+            return Err(
+                "on Linux the worker takes a model only as a sealed descriptor".to_string(),
+            );
+        };
+        let descriptor = descriptors
+            .get(*index as usize)
+            .ok_or_else(|| format!("descriptor {index} did not arrive with the load"))?;
+        let seals = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GET_SEALS) };
+        if seals < 0 {
+            return Err(format!(
+                "descriptor {index} is not a sealable in-memory file: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if seals & ALL_SEALS != ALL_SEALS {
+            return Err(format!("descriptor {index} is not sealed against change"));
+        }
+        let owned = descriptor
+            .try_clone()
+            .map_err(|error| format!("descriptor {index} could not be kept: {error}"))?;
+        Ok(Self {
+            path: PathBuf::from(format!("/proc/self/fd/{}", owned.as_raw_fd())),
+            file: std::fs::File::from(owned),
+        })
+    }
+
+    #[cfg(windows)]
+    fn receive(file: &WireFile, _descriptors: &[ReceivedDescriptor]) -> Result<Self, String> {
+        use std::os::windows::io::{FromRawHandle, RawHandle};
+        let WireFile::Handle { value, path } = file else {
+            return Err("on Windows the worker takes a model only as a pinned handle".to_string());
+        };
+        let handle = usize::try_from(*value)
+            .map_err(|_| format!("handle {value} does not fit this process"))?
+            as RawHandle;
+        Ok(Self {
+            path: PathBuf::from(path),
+            // SAFETY: the service duplicated this handle into this process
+            // for this load alone, so nothing else owns it.
+            file: unsafe { std::fs::File::from_raw_handle(handle) },
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    fn receive(file: &WireFile, _descriptors: &[ReceivedDescriptor]) -> Result<Self, String> {
+        let WireFile::Path { path } = file else {
+            return Err(format!(
+                "on {} the worker takes a model only as its verified path",
+                std::env::consts::OS
+            ));
+        };
+        Ok(Self {
+            path: PathBuf::from(path),
+        })
+    }
+
+    fn bytes(&self) -> std::io::Result<u64> {
+        #[cfg(any(target_os = "linux", target_os = "android", windows))]
+        let metadata = self.file.metadata()?;
+        #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+        let metadata = std::fs::metadata(&self.path)?;
+        Ok(metadata.len())
+    }
+}
+
+impl ModelFiles for HandedFiles {
+    fn digest(&self) -> Sha256Digest {
+        self.bundle
+    }
+
+    fn version(&self) -> u64 {
+        self.version
+    }
+
+    fn entry_path(&self) -> &Path {
+        &self.entry.path
+    }
+
+    #[cfg(windows)]
+    fn entry_file(&self) -> &std::fs::File {
+        &self.entry.file
+    }
+
+    fn entry_bytes(&self) -> std::io::Result<u64> {
+        self.entry.bytes()
+    }
+
+    fn projector(&self) -> Option<ProjectorFile<'_>> {
+        self.projector.as_ref().map(|(file, digest)| ProjectorFile {
+            path: &file.path,
+            digest: *digest,
+        })
+    }
+
+    fn is_sealed_in_memory(&self) -> bool {
+        cfg!(any(target_os = "linux", target_os = "android"))
+    }
+}
