@@ -33,12 +33,14 @@ Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on
 5. **The in-process Rust API** the vendor's product calls, where every guarded operation takes a session (ACC-23).
 6. **Text that reaches a prompt or a model**: chat messages, tool definitions, tool calls and results, alarm descriptions and task summaries that become explanation prompts, cases posted to a task, and embedding inputs.
 8. **Images and audio in chat requests** (specs/0026): PNG and JPEG images and WAV clips, inline as base64 only, decoded by `anet-media` in Rust (fuzzed) before their pixels and samples reach llama.cpp's projector; the projector itself is a second GGUF (`mmproj.gguf`) in the signed bundle, read by `anet-gguf` and llama.cpp. `stb_image` and `miniaudio` are compiled into the multimodal library and never called.
+9. **The worker's channel** (specs/0028): frames the worker process writes to the service over an inherited socket pair (Unix) or its standard pipes (Windows), read by a bounded decoder that is fuzzed.
 7. **The process environment**: `ANET_SOCKET` for the client, and the tracing configuration of an embedding product (specs/0016).
 
 ## Trust boundaries
 
 - **The vendor's build machine and the site.** Bundles and the SBOM are signed on the build machine and verified on site against anchors that restrict which bundle kinds each key may sign (WIN-7 to WIN-10, SRV-23).
 - **The vendor's product and the engine.** They share one process. The engine's guards check every call, but they cannot stop a hostile host (specs/0014, Risks); the only process boundary is the local service.
+- **The service and its worker.** Where a site runs the worker engine (specs/0028), the language-model runtime is a child process of the service that holds no key and opens no file of the engine's state. The service trusts the worker only for its answers: every frame is bounded and checked, and what the worker reports about a load is recorded and decides nothing. The worker runs under the engine's account, so this is a boundary between address spaces, not between accounts.
 - **Operating-system accounts.** The store, the log and the access store must belong to the engine's account; administrators and the kernel are trusted (specs/0002, decision 3).
 - **Peers of the local service.** A peer is a program known by its account (and optionally its executable's hash), or a person who logged in on that connection (SRV-2, SRV-4 to SRV-6).
 - **Roles.** Observer, Operator, Engineer, Supervisor, ConfigureAdmin and SecurityAdmin, with security actions reserved to SecurityAdmin and no program able to act on a decision (ACC-1, ACC-17, SRV-22); over the socket an operator's action therefore rests on the operator's own login on that connection, never on the product program's session (VEN-6).
@@ -114,6 +116,21 @@ Outside what the engine can stop, as specs/0002 and specs/0014 state: a hostile 
 | Explanations carry markup or instructions | Explanations are generated under a sentence grammar with a token cap | EXP-6, EXP-12 | macOS, Linux |
 | An alarm flood hides the real alarm | Antinet ranks and explains and never hides or deletes an alarm | ALM-1 to ALM-8, AGENTS.md section 4 | macOS, Linux |
 
+### The worker process (A5, A8)
+
+These rows hold where the site chose the worker engine (`anet serve --worker`); the in-process engine is unchanged.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A memory fault in llama.cpp, driven by a model file or a prompt, reaches the site's keys | The runtime is in a process that is given no key, session token or password, opens no file of the store, the access store, the log or the records, and receives a model only as sealed descriptors (Linux), pinned handles (Windows) or the verified path (macOS) | WRK-2, WRK-3, WRK-5 | macOS, Linux (Windows not run) |
+| The runtime crashes or is killed and takes logins, the log and the decision loop with it | The service outlives its worker: the requests in flight are answered 503, the memory goes back to the budget, the exit is recorded with its status, and the next request starts a new worker that loads the model again | WRK-10 | macOS, Linux |
+| A compromised worker feeds the service malformed data | A frame's length is checked before its payload is read, packets are bounded, messages refuse unknown fields, an answer no request waits for ends the worker, and the decoder is fuzzed | WRK-7 | macOS, Linux |
+| A worker misreports what it loaded | The load record carries the digests the service verified; the device and projector the worker reports are recorded as reported and decide nothing; a worker that reserved more than the service planned is refused | WRK-4 | macOS, Linux |
+| A wrong memory estimate takes memory from the vendor's software | Where the site delegated a cgroup the worker runs under the engine's budget with swap off, and on Windows in a job object; a worker over its cap is ended while the service stays up | WRK-12 | Linux in a container (Windows not run) |
+| A worker keeps running after its service is gone | The worker watches the service's process ID and creation stamp and exits within two seconds of its exit, and exits at once when its channel closes or nobody greets it | WRK-8, WRK-9, WRK-14 | macOS, Linux |
+| Another program connects to the worker | The channel is inherited and has no name, and the worker listens on nothing | WRK-2 | macOS, Linux |
+| A compromised worker reads the engine's files | Not stopped: the worker runs under the engine's account, so it can open what that account can. A sandbox is tracked in TODO.md | specs/0028, Risks | Not controlled |
+
 ### The command-line tools (A3, A6)
 
 | Threat | Control | IDs | Shown on |
@@ -140,7 +157,8 @@ Each gap is tracked where the right column says; none is hidden by this document
 | Vendor public key files are read without a protection check | A writable key file lets another account add a trusted signer | TODO.md, threat model findings |
 | No mutual TLS | The service is local only; a program on another machine cannot use it safely yet | TODO.md, "Mutual TLS between machines" |
 | No site identity provider, second factor or dual approval | Passwords are the only factor for people | TODO.md, access control goals |
-| No operating-system cap on the engine | The engine refuses what exceeds its budget, but nothing outside it enforces the cap | TODO.md, "Operating-system enforcement of the budget" |
+| No operating-system cap on the engine by default | The worker engine caps the language models under a delegated cgroup on Linux and a job object on Windows (WRK-12); the in-process engine and the decision models are bounded only by the engine's own refusals | TODO.md, "Operating-system enforcement of the budget" |
+| The worker is opt-in and not sandboxed | A site that does not ask for it keeps the keys and the model runtime in one process; a worker that is compromised can still read the files of the engine's account | TODO.md, "A model worker in its own process" |
 | A hostile host process | In-process guards cannot stop the product they run in | specs/0014, Risks |
 | The production explanation model is not chosen | The control-token refusal and the single BOS are shown on the test model only | TODO.md, "Special-token text in message content" |
 | `AGENTS.md` is not tracked | The project's rules are not in the repository | TODO.md, "Decisions needed" |
