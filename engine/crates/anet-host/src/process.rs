@@ -499,12 +499,25 @@ mod platform {
     pub(super) fn read_stamp(process_id: u32) -> Result<Option<CreationStamp>, ProcessWatchError> {
         let Some(process) = ProcessHandle::open(
             process_id,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             "open the process to read its creation time",
         )?
         else {
             return Ok(None);
         };
+        // A process that has exited stays open, with its creation time,
+        // while any handle to it is held (its parent's, until the parent
+        // drops it). It names no running process, so it is stale (WRK-14).
+        match unsafe { WaitForSingleObject(process.0, 0) } {
+            WAIT_OBJECT_0 => return Ok(None),
+            WAIT_TIMEOUT => {}
+            _ => {
+                return Err(observation(
+                    "check whether the process has exited",
+                    io::Error::last_os_error(),
+                ));
+            }
+        }
         Ok(Some(CreationStamp {
             value: process.creation_time()?,
             unobservable: false,
