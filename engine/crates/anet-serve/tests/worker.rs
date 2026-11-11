@@ -532,6 +532,47 @@ async fn a_worker_that_breaks_the_protocol_is_ended() {
     running.stop().await;
 }
 
+/// WRK-7 on Windows: the fake worker is `tasklist.exe`, which writes its
+/// table to its standard output, the channel, as soon as it starts; the
+/// service reads the first bytes as a frame header whose kind no frame may
+/// have, ends the worker and keeps answering.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_worker_that_breaks_the_protocol_is_ended() {
+    let system_root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let site = Site::prepare(|_| {});
+    let mut config = common::config(&site, LARGE_BUDGET);
+    config.worker = Some(WorkerConfig {
+        executable: system_root.join("System32").join("tasklist.exe"),
+        cgroup_directory: None,
+    });
+    let running = Running::start(config).await;
+    let mut connection = running.connect().await;
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "worker_exited");
+    let exited = events_named(&site, &running.log, "worker_exited");
+    assert_eq!(exited.len(), 1, "{exited:?}");
+    assert!(
+        exited[0]["fields"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("which no frame may have"),
+        "{exited:?}"
+    );
+    assert!(events_named(&site, &running.log, "model_loaded").is_empty());
+    let (status, state) = connection.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], 0);
+    running.stop().await;
+}
+
 /// The worker executable driven by this test in the service's place: on
 /// Unix one end of a socket pair is its standard input; on Windows its
 /// standard input and output are pipes, as the service starts it.
