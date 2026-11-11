@@ -573,6 +573,63 @@ async fn a_worker_that_breaks_the_protocol_is_ended() {
     running.stop().await;
 }
 
+/// WRK-12 on Windows: a worker that outgrows its job object's memory limit
+/// is stopped by the operating system, its load fails with 503 and is
+/// recorded, and the service keeps answering. The worker is the
+/// `memory_hog_worker` example, which answers the hello and then commits
+/// memory until the limit stops it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_worker_over_its_job_memory_limit_is_ended() {
+    const BUDGET: u64 = 2 << 30;
+    let examples = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples");
+    let hog = examples.join("memory_hog_worker.exe");
+    assert!(hog.is_file(), "{} was not built", hog.display());
+    let site = Site::prepare(|_| {});
+    let mut config = common::config(&site, BUDGET);
+    config.worker = Some(WorkerConfig {
+        executable: hog,
+        cgroup_directory: None,
+    });
+    let running = Running::start(config).await;
+    let mut connection = running.connect().await;
+    let started = Instant::now();
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "worker_exited");
+    assert!(
+        started.elapsed() < Duration::from_secs(120),
+        "{:?}",
+        started.elapsed()
+    );
+    let worker_started = &events_named(&site, &running.log, "worker_started")[0];
+    assert_eq!(
+        worker_started["fields"]["cap"],
+        format!("job_object memory {BUDGET}")
+    );
+    let exited = events_named(&site, &running.log, "worker_exited");
+    assert_eq!(exited.len(), 1, "{exited:?}");
+    eprintln!("worker over its job memory limit: {}", exited[0]["fields"]);
+    // A commit past the job's limit fails, and the worker aborts on it.
+    assert_ne!(exited[0]["fields"]["status"], "exit code: 0", "{exited:?}");
+    let (status, state) = connection.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], 0);
+    running.stop().await;
+}
+
 /// The worker executable driven by this test in the service's place: on
 /// Unix one end of a socket pair is its standard input; on Windows its
 /// standard input and output are pipes, as the service starts it.
