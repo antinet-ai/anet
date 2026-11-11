@@ -5,13 +5,15 @@
 //! identity of a process with a watch on its exit (specs/0028).
 
 pub mod budget;
+pub mod cores;
 pub mod cpu;
 pub mod errors;
 pub mod memory;
 pub mod process;
 
 pub use budget::{EngineBudget, MemoryReservation, enter_idle_class};
+pub use cores::{cpu_inference_thread_cap, physical_cores};
 pub use cpu::ensure_supported_cpu;
-pub use errors::{BudgetError, UnsupportedCpuError};
+pub use errors::{BudgetError, CoreCountError, UnsupportedCpuError};
 pub use memory::{private_memory_bytes, resident_memory_bytes};
 pub use process::{ProcessIdentity, ProcessWatch, ProcessWatchError};

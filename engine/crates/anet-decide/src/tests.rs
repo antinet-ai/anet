@@ -340,15 +340,10 @@ fn big_budget() -> Arc<EngineBudget> {
     EngineBudget::new(16 << 30, test_thread_count()).expect("Failed to make the budget")
 }
 
-/// Every core but one, which the engine budget keeps free (specs/0004).
+/// Every physical core but one (DEC-10 as amended), which is also within
+/// the budget's limit of every logical processor but one (specs/0004).
 fn test_thread_count() -> NonZeroU32 {
-    let cores = std::thread::available_parallelism()
-        .expect("Failed to read the CPU core count for tests")
-        .get();
-    u32::try_from(cores - 1)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .expect("these tests need at least two cores")
+    anet_host::cpu_inference_thread_cap().expect("these tests need at least two physical cores")
 }
 
 // --- The one runtime of this process ---
@@ -728,6 +723,14 @@ fn corrupted_stored_weights_are_refused() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&weights_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    // The store marks its files read-only on Windows, which blocks the write.
+    #[cfg(windows)]
+    {
+        let mut permissions = std::fs::metadata(&weights_path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&weights_path, permissions).unwrap();
+    }
     std::fs::write(&weights_path, corrupted).expect("Failed to corrupt the stored weights");
     let result = site.store.verified_bundle(digest);
     assert!(result.is_err(), "a corrupted bundle verified");
@@ -903,6 +906,35 @@ fn threads_above_the_budget_are_refused() {
         "{result:?}"
     );
     assert_eq!(budget.reserved_bytes(), 0);
+}
+
+/// DEC-10 as amended on 2026-11-11: a CPU request above the physical cores
+/// less one is refused naming the counts, and the callers' limit is the
+/// smaller of the budget's and that cap.
+#[test]
+fn threads_above_the_physical_cores_are_refused() {
+    use crate::model::check_physical_cores;
+    let six = NonZeroU32::new(6).unwrap();
+    assert!(check_physical_cores(NonZeroU32::new(5).unwrap(), six).is_ok());
+    assert!(matches!(
+        check_physical_cores(NonZeroU32::new(11).unwrap(), six),
+        Err(LoadDecisionModelError::ThreadsAbovePhysicalCores {
+            requested: 11,
+            cap: 5,
+            physical: 6
+        })
+    ));
+    assert!(matches!(
+        check_physical_cores(NonZeroU32::MIN, NonZeroU32::MIN),
+        Err(LoadDecisionModelError::ThreadsAbovePhysicalCores { cap: 0, .. })
+    ));
+
+    let cap = anet_host::cpu_inference_thread_cap().unwrap();
+    let logical = std::thread::available_parallelism().unwrap().get() as u32;
+    let budget = EngineBudget::new(16 << 30, NonZeroU32::new(logical - 1).unwrap()).unwrap();
+    assert_eq!(crate::cpu_thread_limit(&budget).unwrap(), cap);
+    let small = EngineBudget::new(16 << 30, NonZeroU32::MIN).unwrap();
+    assert_eq!(crate::cpu_thread_limit(&small).unwrap(), NonZeroU32::MIN);
 }
 
 // --- DEC-11, DEC-12: inference ---
@@ -1353,7 +1385,10 @@ fn security_log_lines(site: &Site) -> Vec<String> {
     let mut lines = Vec::new();
     for entry in std::fs::read_dir(&site.log_directory).expect("Failed to list the log") {
         let path = entry.expect("Failed to read a log entry").path();
-        if path.is_file() {
+        // The lock file holds no records, and Windows refuses to read the
+        // byte range the open log keeps locked.
+        let is_lock = path.extension().is_some_and(|extension| extension == "lock");
+        if path.is_file() && !is_lock {
             let text = std::fs::read_to_string(&path).expect("Failed to read a log file");
             lines.extend(text.lines().map(str::to_string));
         }
@@ -1839,7 +1874,40 @@ fn loaded_image_paths() -> Vec<PathBuf> {
 
 #[cfg(windows)]
 fn loaded_image_paths() -> Vec<PathBuf> {
-    Vec::new()
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32EnumProcessModules, K32GetModuleFileNameExW,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let process = unsafe { GetCurrentProcess() };
+    let mut modules: Vec<HMODULE> = vec![std::ptr::null_mut(); 1024];
+    let mut needed_bytes = 0u32;
+    let listed = unsafe {
+        K32EnumProcessModules(
+            process,
+            modules.as_mut_ptr(),
+            (modules.len() * std::mem::size_of::<HMODULE>()) as u32,
+            &mut needed_bytes,
+        )
+    };
+    assert_ne!(listed, 0, "{}", std::io::Error::last_os_error());
+    let count = needed_bytes as usize / std::mem::size_of::<HMODULE>();
+    assert!(count <= modules.len(), "more than {} modules", modules.len());
+    modules.truncate(count);
+    modules
+        .into_iter()
+        .map(|module| {
+            let mut buffer = vec![0u16; 32_768];
+            let length = unsafe {
+                K32GetModuleFileNameExW(process, module, buffer.as_mut_ptr(), buffer.len() as u32)
+            };
+            assert_ne!(length, 0, "{}", std::io::Error::last_os_error());
+            buffer.truncate(length as usize);
+            PathBuf::from(std::ffi::OsString::from_wide(&buffer))
+        })
+        .collect()
 }
 
 // --- specs/0025: the device a model compiles for ---

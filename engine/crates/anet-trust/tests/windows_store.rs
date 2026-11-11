@@ -540,10 +540,13 @@ fn bundle_file_open_for_writing_elsewhere_is_refused() {
     let stored = site.stored_model(digest);
     clear_read_only(&stored);
 
+    // The store reports paths under its canonical root, which Windows gives
+    // in the verbatim `\\?\` form.
+    let stored_canonical = fs::canonicalize(&stored).unwrap();
     let writer = fs::OpenOptions::new().write(true).open(&stored).unwrap();
     let result = store.verified_bundle(digest);
     assert!(
-        matches!(&result, Err(StoreError::FileInUse(path)) if *path == stored),
+        matches!(&result, Err(StoreError::FileInUse(path)) if *path == stored_canonical),
         "{result:?}"
     );
     drop(writer);

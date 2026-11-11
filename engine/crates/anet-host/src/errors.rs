@@ -33,3 +33,16 @@ pub enum BudgetError {
 pub struct UnsupportedCpuError {
     pub missing: Vec<&'static str>,
 }
+
+/// The physical core count of specs/0005 DEC-10 could not be used.
+#[derive(Debug, thiserror::Error)]
+pub enum CoreCountError {
+    #[error("Could not read the machine's physical core count: {0}")]
+    Unreadable(#[source] std::io::Error),
+    #[error("The operating system reports no physical cores")]
+    NoCores,
+    #[error(
+        "This machine has {physical} physical core, and one must stay free for the vendor's software, so no CPU inference threads are left"
+    )]
+    NoCoreFree { physical: u32 },
+}

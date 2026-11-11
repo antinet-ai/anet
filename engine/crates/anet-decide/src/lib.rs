@@ -14,7 +14,7 @@ pub mod package;
 pub mod runtime;
 pub mod tensor;
 
-pub use model::{DecisionModel, Device, EntryFormat, InputShape, OnnxHeader};
+pub use model::{DecisionModel, Device, EntryFormat, InputShape, OnnxHeader, cpu_thread_limit};
 pub use package::{DeviceSet, Platform, write_runtime_bundle};
 pub use runtime::{DecisionRuntime, RuntimeDescriptor};
 pub use tensor::{ElementKind, NamedTensor, TensorSpec, TensorValue};
