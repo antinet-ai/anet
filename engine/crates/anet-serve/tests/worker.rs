@@ -2,8 +2,8 @@
 //! records, what the worker holds, what happens when it is killed, and the
 //! worker executable driven by hand. Needs `TEST_MODEL`. The cgroup tests
 //! run on Linux when `ANET_TEST_WORKER_CGROUP` names a writable cgroup
-//! directory.
-#![cfg(unix)]
+//! directory. On Windows the worker's channel is its standard input and
+//! output (specs/0028, WRK-2), which the hand-driven tests drive as pipes.
 
 mod common;
 
@@ -16,7 +16,9 @@ use anet_serve::{ServeConfig, ServeError, Service, WorkerConfig};
 use anet_test_support::{SIGNED_MODEL_NAME as MODEL_NAME, SignedModelSite as Site};
 use common::{Running, events_named};
 use std::num::NonZeroU32;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -140,6 +142,14 @@ async fn a_worker_load_is_recorded_like_an_in_process_one() {
         started["fields"]["executable"],
         anet_trust::Sha256Digest::of_bytes(&executable).to_string()
     );
+    // On Windows the worker always runs in a job object capped at the
+    // engine's budget (WRK-12); elsewhere only a site's cgroup caps it.
+    #[cfg(windows)]
+    assert_eq!(
+        started["fields"]["cap"],
+        format!("job_object memory {LARGE_BUDGET}")
+    );
+    #[cfg(not(windows))]
     assert_eq!(started["fields"]["cap"], "none");
     let loaded = events_named(&site, &running.log, "model_loaded");
     assert_eq!(loaded.len(), 1, "{loaded:?}");
@@ -313,9 +323,22 @@ async fn wait_for_generation(connection: &mut common::Connection) {
     panic!("no generation started");
 }
 
+#[cfg(unix)]
 fn kill(identity: ProcessIdentity) {
     let process_id = libc::pid_t::try_from(identity.process_id()).unwrap();
     assert_eq!(unsafe { libc::kill(process_id, libc::SIGKILL) }, 0);
+}
+
+#[cfg(windows)]
+fn kill(identity: ProcessIdentity) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    let process = unsafe { OpenProcess(PROCESS_TERMINATE, 0, identity.process_id()) };
+    assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+    let terminated = unsafe { TerminateProcess(process, 1) };
+    let error = std::io::Error::last_os_error();
+    unsafe { CloseHandle(process) };
+    assert_ne!(terminated, 0, "{error}");
 }
 
 /// WRK-10: a worker killed in the middle of an answer fails that request
@@ -366,11 +389,13 @@ async fn a_killed_worker_fails_its_request_and_the_next_one_is_served() {
         u64::from(first_worker.process_id())
     );
     assert_eq!(exited[0]["fields"]["models"], MODEL_NAME);
+    // SIGKILL on Unix; `TerminateProcess` with exit code 1 on Windows.
+    let killed_status = if cfg!(windows) { "exit code: 1" } else { "9" };
     assert!(
         exited[0]["fields"]["status"]
             .as_str()
             .unwrap()
-            .contains('9'),
+            .contains(killed_status),
         "{exited:?}"
     );
     assert_gone(first_worker);
@@ -459,7 +484,9 @@ async fn a_worker_that_cannot_be_what_it_says_is_refused_at_the_start() {
 
 /// WRK-7: a worker that sends a frame no worker may send is ended, the
 /// load that waited on it fails with 503, the exit is recorded with the
-/// violation, and the service keeps answering.
+/// violation, and the service keeps answering. The fake worker is a shell
+/// script, so this runs on Unix.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_worker_that_breaks_the_protocol_is_ended() {
     use std::os::unix::fs::PermissionsExt;
@@ -505,14 +532,62 @@ async fn a_worker_that_breaks_the_protocol_is_ended() {
     running.stop().await;
 }
 
-/// The worker executable with one end of a socket pair as its standard
-/// input, driven by this test in the service's place.
+/// The worker executable driven by this test in the service's place: on
+/// Unix one end of a socket pair is its standard input; on Windows its
+/// standard input and output are pipes, as the service starts it.
 struct HandDrivenWorker {
     child: Child,
+    #[cfg(unix)]
     channel: UnixStream,
+    #[cfg(windows)]
+    channel: PipeChannel,
+}
+
+/// The test's end of a Windows worker's channel: writes go to the worker's
+/// standard input, reads come from its standard output, and shutting down
+/// the write side closes its input.
+#[cfg(windows)]
+struct PipeChannel {
+    to_worker: Option<std::process::ChildStdin>,
+    from_worker: std::process::ChildStdout,
+}
+
+#[cfg(windows)]
+impl PipeChannel {
+    fn shutdown(&mut self, how: std::net::Shutdown) -> std::io::Result<()> {
+        if matches!(how, std::net::Shutdown::Write | std::net::Shutdown::Both) {
+            self.to_worker = None;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl std::io::Read for PipeChannel {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.from_worker.read(buffer)
+    }
+}
+
+#[cfg(windows)]
+impl std::io::Write for PipeChannel {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.to_worker
+            .as_mut()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?
+            .write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self.to_worker.as_mut() {
+            Some(to_worker) => to_worker.flush(),
+            None => Ok(()),
+        }
+    }
 }
 
 impl HandDrivenWorker {
+    #[cfg(unix)]
     fn start() -> Self {
         let (channel, worker_end) = UnixStream::pair().unwrap();
         let child = Command::new(WORKER_EXECUTABLE)
@@ -522,6 +597,27 @@ impl HandDrivenWorker {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        Self { child, channel }
+    }
+
+    /// As the service starts it: only `SystemRoot` in its environment.
+    #[cfg(windows)]
+    fn start() -> Self {
+        let mut command = Command::new(WORKER_EXECUTABLE);
+        command.env_clear();
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let channel = PipeChannel {
+            to_worker: child.stdin.take(),
+            from_worker: child.stdout.take().unwrap(),
+        };
         Self { child, channel }
     }
 
@@ -567,8 +663,24 @@ impl Drop for HandDrivenWorker {
 }
 
 fn sleeping_process() -> Child {
-    Command::new("sleep")
-        .arg("120")
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = Command::new("sleep");
+        command.arg("120");
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep 120",
+        ]);
+        command
+    };
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -589,7 +701,13 @@ fn a_worker_without_a_service_exits() {
         .unwrap();
     let started = Instant::now();
     let status = no_channel.wait().unwrap();
+    // On Unix a null standard input is not a socket and is refused; on
+    // Windows the channel is the standard handles, and the null device
+    // reads as a channel that closed, which ends the worker in order.
+    #[cfg(unix)]
     assert!(!status.success());
+    #[cfg(windows)]
+    let _ = status;
     assert!(started.elapsed() < Duration::from_secs(5));
 
     let mut closed = HandDrivenWorker::start();
