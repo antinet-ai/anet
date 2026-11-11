@@ -728,6 +728,14 @@ fn corrupted_stored_weights_are_refused() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&weights_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    // The store marks its files read-only on Windows, which blocks the write.
+    #[cfg(windows)]
+    {
+        let mut permissions = std::fs::metadata(&weights_path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&weights_path, permissions).unwrap();
+    }
     std::fs::write(&weights_path, corrupted).expect("Failed to corrupt the stored weights");
     let result = site.store.verified_bundle(digest);
     assert!(result.is_err(), "a corrupted bundle verified");
@@ -1353,7 +1361,10 @@ fn security_log_lines(site: &Site) -> Vec<String> {
     let mut lines = Vec::new();
     for entry in std::fs::read_dir(&site.log_directory).expect("Failed to list the log") {
         let path = entry.expect("Failed to read a log entry").path();
-        if path.is_file() {
+        // The lock file holds no records, and Windows refuses to read the
+        // byte range the open log keeps locked.
+        let is_lock = path.extension().is_some_and(|extension| extension == "lock");
+        if path.is_file() && !is_lock {
             let text = std::fs::read_to_string(&path).expect("Failed to read a log file");
             lines.extend(text.lines().map(str::to_string));
         }
