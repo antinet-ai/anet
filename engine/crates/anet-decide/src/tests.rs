@@ -1387,7 +1387,9 @@ fn security_log_lines(site: &Site) -> Vec<String> {
         let path = entry.expect("Failed to read a log entry").path();
         // The lock file holds no records, and Windows refuses to read the
         // byte range the open log keeps locked.
-        let is_lock = path.extension().is_some_and(|extension| extension == "lock");
+        let is_lock = path
+            .extension()
+            .is_some_and(|extension| extension == "lock");
         if path.is_file() && !is_lock {
             let text = std::fs::read_to_string(&path).expect("Failed to read a log file");
             lines.extend(text.lines().map(str::to_string));
@@ -1894,7 +1896,11 @@ fn loaded_image_paths() -> Vec<PathBuf> {
     };
     assert_ne!(listed, 0, "{}", std::io::Error::last_os_error());
     let count = needed_bytes as usize / std::mem::size_of::<HMODULE>();
-    assert!(count <= modules.len(), "more than {} modules", modules.len());
+    assert!(
+        count <= modules.len(),
+        "more than {} modules",
+        modules.len()
+    );
     modules.truncate(count);
     modules
         .into_iter()

@@ -70,7 +70,10 @@ impl Running {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(anet_test_support::listener_ready(&socket_path), "the service did not bind its socket");
+        assert!(
+            anet_test_support::listener_ready(&socket_path),
+            "the service did not bind its socket"
+        );
         Self {
             log,
             socket_path,

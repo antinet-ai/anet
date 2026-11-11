@@ -210,8 +210,8 @@ impl SignedModelSite {
     pub fn prepare(configure: impl FnOnce(&AccessFixture)) -> Self {
         use anet_trust::sign::{BundleSpec, sign_bundle_directory};
         use anet_trust::{
-            Binding, BundleKind, ModelRole, ModelStore, SecurityLogConfig,
-            TrustAnchor, TrustAnchors,
+            Binding, BundleKind, ModelRole, ModelStore, SecurityLogConfig, TrustAnchor,
+            TrustAnchors,
         };
         let model_path =
             std::path::PathBuf::from(std::env::var_os(TEST_MODEL_VARIABLE).unwrap_or_else(|| {
