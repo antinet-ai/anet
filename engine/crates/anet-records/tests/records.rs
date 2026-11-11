@@ -131,7 +131,10 @@ fn files_under(directory: &Path) -> Vec<PathBuf> {
 }
 
 fn any_file_contains(directory: &Path, needle: &[u8]) -> bool {
-    files_under(directory).iter().any(|path| {
+    // A lock file holds no data, and Windows refuses to read the byte range
+    // an open log keeps locked.
+    let is_lock = |path: &&PathBuf| path.extension().is_some_and(|extension| extension == "lock");
+    files_under(directory).iter().filter(|path| !is_lock(path)).any(|path| {
         std::fs::read(path)
             .unwrap()
             .windows(needle.len())
