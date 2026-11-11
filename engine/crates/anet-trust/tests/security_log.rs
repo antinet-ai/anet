@@ -20,12 +20,14 @@ use tempfile::TempDir;
 const KEY_STATE_FILE: &str = "key.state";
 
 struct Fixture {
-    workspace: TempDir,
     log_directory: PathBuf,
     store_root: PathBuf,
     sources: PathBuf,
     vendor: SignerKeyPair,
     access: AccessFixture,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    workspace: anet_test_support::TempWorkspace,
 }
 
 impl Fixture {
@@ -49,7 +51,7 @@ impl Fixture {
             SiteKey::from_bytes([9u8; 32]),
         );
         Self {
-            workspace,
+            workspace: workspace.into(),
             log_directory,
             store_root,
             sources,

@@ -56,12 +56,14 @@ pub mod test_utils {
     /// A throwaway store next to the test model that holds it as a signed
     /// bundle, so tests load it through the same verified path as production.
     pub struct TestStore {
-        pub workspace: tempfile::TempDir,
         pub store_root: std::path::PathBuf,
         pub log_directory: std::path::PathBuf,
         pub store: ModelStore,
         pub access: anet_test_support::AccessFixture,
         pub digest: anet_trust::Sha256Digest,
+        /// Last, so it is deleted after what holds its files open: Windows
+        /// cannot delete a directory while a file in it is pinned.
+        pub workspace: anet_test_support::TempWorkspace,
     }
 
     /// Signs the test model with a throwaway key and imports it into a
@@ -147,7 +149,7 @@ pub mod test_utils {
             .import(&access.engineer, &source)
             .expect("Failed to import the test bundle");
         TestStore {
-            workspace,
+            workspace: workspace.into(),
             store_root,
             log_directory,
             store,

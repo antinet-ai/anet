@@ -177,7 +177,7 @@ pub fn private_directory(path: &Path) {
 /// whatever `configure` adds, then released so the service can open the
 /// directories. Needs `TEST_MODEL`.
 pub struct SignedModelSite {
-    pub workspace: tempfile::TempDir,
+    pub workspace: TempWorkspace,
     pub store_root: std::path::PathBuf,
     pub access_directory: std::path::PathBuf,
     pub log_directory: std::path::PathBuf,
@@ -290,7 +290,7 @@ impl SignedModelSite {
         drop(log);
         let socket_path = listener_path(&socket_directory, workspace.path());
         Self {
-            workspace,
+            workspace: workspace.into(),
             store_root,
             access_directory,
             log_directory,
@@ -354,6 +354,58 @@ impl SignedModelSite {
     }
 }
 
+/// A test workspace that is deleted when dropped, like `TempDir`, but that
+/// does not give up when a file in it is still open: on Windows a directory
+/// cannot be deleted while a file in it is pinned, and a model's worker
+/// thread can still hold its bundle for a moment after the test drops it.
+/// The removal is retried for five seconds, and on Windows anything still
+/// held then is deleted by a helper once this process has ended.
+pub struct TempWorkspace(Option<tempfile::TempDir>);
+
+impl TempWorkspace {
+    pub fn path(&self) -> &Path {
+        self.0.as_ref().expect("not yet dropped").path()
+    }
+}
+
+impl From<tempfile::TempDir> for TempWorkspace {
+    fn from(directory: tempfile::TempDir) -> Self {
+        Self(Some(directory))
+    }
+}
+
+impl Drop for TempWorkspace {
+    fn drop(&mut self) {
+        let Some(directory) = self.0.take() else {
+            return;
+        };
+        let path = directory.keep();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(error) => {
+                    #[cfg(windows)]
+                    {
+                        let _ = error;
+                        delete_after_this_process(&[path]);
+                    }
+                    #[cfg(not(windows))]
+                    eprintln!(
+                        "Could not delete the test workspace {}: {error}",
+                        path.display()
+                    );
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// Workspaces of fixtures held in a `static`, deleted when the process exits.
 static WORKSPACES_TO_DELETE_AT_EXIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static EXIT_HANDLER_REGISTERED: Once = Once::new();
@@ -385,13 +437,56 @@ extern "C" fn delete_workspaces_at_exit() {
             .lock()
             .unwrap_or_else(PoisonError::into_inner),
     );
+    let mut left = Vec::new();
     for workspace in workspaces {
         if let Err(error) = std::fs::remove_dir_all(&workspace) {
-            eprintln!(
-                "Could not delete the test workspace {}: {error}",
-                workspace.display()
-            );
+            if cfg!(windows) {
+                left.push(workspace);
+            } else {
+                eprintln!(
+                    "Could not delete the test workspace {}: {error}",
+                    workspace.display()
+                );
+            }
         }
+    }
+    #[cfg(windows)]
+    delete_after_this_process(&left);
+    #[cfg(not(windows))]
+    let _ = left;
+}
+
+/// A static fixture's store keeps its files pinned until the process ends,
+/// and Windows cannot delete a directory while a file in it is pinned, so
+/// the exit handler cannot. A detached helper waits for this process to end
+/// and deletes them then.
+#[cfg(windows)]
+fn delete_after_this_process(workspaces: &[PathBuf]) {
+    use std::os::windows::process::CommandExt;
+    // Not DETACHED_PROCESS: PowerShell started without a console exits at once.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    if workspaces.is_empty() {
+        return;
+    }
+    let paths = workspaces
+        .iter()
+        .map(|path| format!("'{}'", path.display().to_string().replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = format!(
+        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Remove-Item -LiteralPath {paths} -Recurse -Force -ErrorAction SilentlyContinue",
+        std::process::id()
+    );
+    let spawned = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .spawn();
+    if let Err(error) = spawned {
+        eprintln!("Could not start the helper that deletes the test workspaces: {error}");
     }
 }
 

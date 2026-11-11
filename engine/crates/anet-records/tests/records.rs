@@ -18,13 +18,15 @@ fn site_key(byte: u8) -> SiteKey {
 }
 
 struct Site {
-    _workspace: tempfile::TempDir,
     directory: PathBuf,
     /// `None` once closed, so the directory can be reopened: the log holds
     /// an exclusive lock while an instance lives.
     records: Option<DecisionRecords>,
     initial_key: InitialKey,
     access: AccessFixture,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    _workspace: anet_test_support::TempWorkspace,
 }
 
 impl Site {
@@ -47,7 +49,7 @@ impl Site {
         )
         .unwrap();
         Self {
-            _workspace: workspace,
+            _workspace: workspace.into(),
             directory,
             records: Some(records),
             initial_key,
@@ -133,13 +135,19 @@ fn files_under(directory: &Path) -> Vec<PathBuf> {
 fn any_file_contains(directory: &Path, needle: &[u8]) -> bool {
     // A lock file holds no data, and Windows refuses to read the byte range
     // an open log keeps locked.
-    let is_lock = |path: &&PathBuf| path.extension().is_some_and(|extension| extension == "lock");
-    files_under(directory).iter().filter(|path| !is_lock(path)).any(|path| {
-        std::fs::read(path)
-            .unwrap()
-            .windows(needle.len())
-            .any(|window| window == needle)
-    })
+    let is_lock = |path: &&PathBuf| {
+        path.extension()
+            .is_some_and(|extension| extension == "lock")
+    };
+    files_under(directory)
+        .iter()
+        .filter(|path| !is_lock(path))
+        .any(|path| {
+            std::fs::read(path)
+                .unwrap()
+                .windows(needle.len())
+                .any(|window| window == needle)
+        })
 }
 
 /// REC-1, REC-2, REC-4: a decision and an action round-trip through the

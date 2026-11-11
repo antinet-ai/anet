@@ -31,7 +31,7 @@ fn openvino_dir() -> PathBuf {
 /// deleted when the process exits, for the site of the shared runtime,
 /// which lives in a static and is never dropped (specs/0017 REV-2).
 enum SiteWorkspace {
-    DeletedWithTheSite(tempfile::TempDir),
+    DeletedWithTheSite(anet_test_support::TempWorkspace),
     DeletedAtExit(PathBuf),
 }
 
@@ -47,19 +47,23 @@ impl SiteWorkspace {
 /// A throwaway store with its own signing key, trust anchor and security
 /// log, into which tests import the bundles they build.
 struct Site {
-    workspace: SiteWorkspace,
     store_root: PathBuf,
     log_directory: PathBuf,
     store: ModelStore,
     access: anet_test_support::AccessFixture,
     signer: SignerKeyPair,
     next_source: AtomicU32,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    workspace: SiteWorkspace,
 }
 
 impl Site {
     fn new() -> Self {
         Self::in_workspace(SiteWorkspace::DeletedWithTheSite(
-            tempfile::tempdir().expect("Failed to create a test workspace"),
+            tempfile::tempdir()
+                .expect("Failed to create a test workspace")
+                .into(),
         ))
     }
 

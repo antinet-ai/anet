@@ -34,12 +34,14 @@ fn site_key() -> SiteKey {
 /// current account bound to the product program, and whatever `configure`
 /// adds, then released so the service can open them.
 struct Site {
-    _workspace: tempfile::TempDir,
     store_root: PathBuf,
     access_directory: PathBuf,
     log_directory: PathBuf,
     socket_path: PathBuf,
     vendor_keys: SignerKeyPair,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    _workspace: anet_test_support::TempWorkspace,
 }
 
 impl Site {
@@ -76,7 +78,7 @@ impl Site {
         drop(fixture);
         let socket_path = anet_test_support::listener_path(&socket_directory, workspace.path());
         Self {
-            _workspace: workspace,
+            _workspace: workspace.into(),
             store_root,
             access_directory,
             log_directory,

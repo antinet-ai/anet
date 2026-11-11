@@ -263,13 +263,15 @@ fn collect_models(path: &Path, models: &mut Vec<ModelInput>) -> Result<(), Cover
 /// The throwaway site of one run: its key, log, access store, model store
 /// and the one runtime of the process.
 struct Site {
-    _workspace: tempfile::TempDir,
     fixture: AccessFixture,
     store: ModelStore,
     signer: SignerKeyPair,
     runtime: Arc<DecisionRuntime>,
     budget: Arc<EngineBudget>,
     next_version: u64,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    _workspace: anet_test_support::TempWorkspace,
 }
 
 impl Site {
@@ -351,7 +353,7 @@ impl Site {
         let runtime = DecisionRuntime::load(&fixture.product, bundle, &budget)
             .map_err(|error| failed("load runtime", error.to_string()))?;
         Ok(Self {
-            _workspace: workspace,
+            _workspace: workspace.into(),
             fixture,
             store,
             signer,
