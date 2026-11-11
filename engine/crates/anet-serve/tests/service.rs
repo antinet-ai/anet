@@ -11,8 +11,8 @@ use anet_serve::engine::{
 use anet_serve::{ServeConfig, ServeError, Service};
 use anet_test_support::{AccessFixture, PERSON_PASSWORD, private_directory};
 use anet_trust::{
-    Binding, BundleKind, ModelRole, SecurityLog, SecurityLogConfig, Session,
-    Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, security_log,
+    Binding, BundleKind, ModelRole, SecurityLog, SecurityLogConfig, Session, Sha256Digest,
+    SignerKeyPair, SiteKey, TrustAnchor, security_log,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};

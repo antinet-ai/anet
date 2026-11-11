@@ -564,7 +564,10 @@ pub fn samples_from_bytes(bytes: &[u8]) -> Result<Vec<f32>, ProtocolError> {
         )));
     }
     let (samples, _) = bytes.as_chunks::<BYTES_PER_SAMPLE>();
-    Ok(samples.iter().map(|sample| f32::from_le_bytes(*sample)).collect())
+    Ok(samples
+        .iter()
+        .map(|sample| f32::from_le_bytes(*sample))
+        .collect())
 }
 
 #[cfg(test)]

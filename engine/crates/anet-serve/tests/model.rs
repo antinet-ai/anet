@@ -690,7 +690,9 @@ async fn tool_answers_stream_as_one_delta_per_call() {
         serde_json::json!({ "tool_choice": "required" }),
     );
     body["stream"] = serde_json::Value::Bool(true);
-    let stream = anet_test_support::connect_local(&site.socket_path).await.unwrap();
+    let stream = anet_test_support::connect_local(&site.socket_path)
+        .await
+        .unwrap();
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
     tokio::spawn(async move {
         let _ = connection.await;
@@ -782,7 +784,9 @@ async fn messages_tool_use_on_the_test_model() {
 
     let mut streamed = request(ask.clone(), serde_json::json!({ "type": "any" }));
     streamed["stream"] = serde_json::Value::Bool(true);
-    let stream = anet_test_support::connect_local(&site.socket_path).await.unwrap();
+    let stream = anet_test_support::connect_local(&site.socket_path)
+        .await
+        .unwrap();
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
     tokio::spawn(async move {
         let _ = connection.await;
