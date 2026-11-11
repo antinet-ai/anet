@@ -2,7 +2,6 @@
 //! VIS-8). Needs `TEST_MODEL` (the text-only chat model the fixture
 //! imports) and `ANET_TEST_VISION_MODEL`, a GGUF vision model whose
 //! projector sits beside it as `<stem>.mmproj.gguf`.
-#![cfg(unix)]
 
 mod common;
 

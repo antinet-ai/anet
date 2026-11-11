@@ -210,7 +210,7 @@ impl SignedModelSite {
     pub fn prepare(configure: impl FnOnce(&AccessFixture)) -> Self {
         use anet_trust::sign::{BundleSpec, sign_bundle_directory};
         use anet_trust::{
-            Binding, BundleKind, ModelRole, ModelStore, PeerAccount, SecurityLogConfig,
+            Binding, BundleKind, ModelRole, ModelStore, SecurityLogConfig,
             TrustAnchor, TrustAnchors,
         };
         let model_path =
@@ -259,7 +259,7 @@ impl SignedModelSite {
                 &fixture.security_admin,
                 Binding {
                     principal: "vendor-product".to_string(),
-                    account: PeerAccount::Unix { uid: current_uid() },
+                    account: current_peer_account(),
                     executable_sha256: None,
                 },
             )
@@ -288,12 +288,13 @@ impl SignedModelSite {
         drop(store);
         let AccessFixture { product_keys, .. } = fixture;
         drop(log);
+        let socket_path = listener_path(&socket_directory, workspace.path());
         Self {
             workspace,
             store_root,
             access_directory,
             log_directory,
-            socket_path: socket_directory.join("anet.sock"),
+            socket_path,
             model_path,
             vendor_keys,
             product_keys,
@@ -398,21 +399,100 @@ unsafe extern "C" {
     fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
 }
 
-#[cfg(unix)]
-fn current_uid() -> u32 {
-    rustix_geteuid()
-}
-
-#[cfg(unix)]
-fn rustix_geteuid() -> u32 {
-    unsafe extern "C" {
-        #[link_name = "geteuid"]
-        fn geteuid() -> u32;
+/// The account running the tests, as the service identifies a peer: its
+/// uid on Unix, its SID on Windows (specs/0015, SRV-2).
+pub fn current_peer_account() -> anet_trust::PeerAccount {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            #[link_name = "geteuid"]
+            fn geteuid() -> u32;
+        }
+        anet_trust::PeerAccount::Unix {
+            uid: unsafe { geteuid() },
+        }
     }
-    unsafe { geteuid() }
+    #[cfg(windows)]
+    {
+        anet_trust::PeerAccount::Windows {
+            sid: anet_trust::windows_security::current_account_sid()
+                .expect("the account running the tests is known"),
+        }
+    }
 }
 
+/// Where a test service listens: a socket in the site's private run
+/// directory on Unix, and on Windows a pipe named after the workspace, so
+/// tests running at once never share one.
+pub fn listener_path(socket_directory: &Path, workspace: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        let _ = workspace;
+        socket_directory.join("anet.sock")
+    }
+    #[cfg(windows)]
+    {
+        let _ = socket_directory;
+        let name = workspace
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("the workspace has a name")
+            .trim_start_matches('.');
+        PathBuf::from(format!(r"\\.\pipe\anet-test-{name}"))
+    }
+}
+
+/// The client end of the service's listener.
+#[cfg(unix)]
+pub type LocalStream = tokio::net::UnixStream;
 #[cfg(windows)]
-fn current_uid() -> u32 {
-    unreachable!("the signed model site binds a Unix account; the Windows pass binds a SID")
+pub type LocalStream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+/// Whether the service is listening at `path`. On Windows this asks for a
+/// free pipe instance without connecting, so the check opens no session.
+pub fn listener_ready(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        path.exists()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{ERROR_SEM_TIMEOUT, GetLastError};
+        use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // A pipe that exists but has every instance busy times out instead
+        // of reporting that it does not exist.
+        unsafe { WaitNamedPipeW(wide.as_ptr(), 1) != 0 || GetLastError() == ERROR_SEM_TIMEOUT }
+    }
+}
+
+/// Connects to the service's listener. On Windows a pipe whose instances
+/// are all taken answers `ERROR_PIPE_BUSY` until the server makes the next
+/// one, so that is retried for a few seconds.
+pub async fn connect_local(path: &Path) -> std::io::Result<LocalStream> {
+    #[cfg(unix)]
+    {
+        tokio::net::UnixStream::connect(path).await
+    }
+    #[cfg(windows)]
+    {
+        const ERROR_PIPE_BUSY: i32 = 231;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(path) {
+                Err(error)
+                    if error.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                result => return result,
+            }
+        }
+    }
 }

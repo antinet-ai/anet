@@ -1,7 +1,6 @@
-//! The service over a real Unix socket with a stub engine behind the
-//! trust layer (specs/0015): peers, logins, bounds, rules, queues and the
-//! shape of the answers. The model tests live in `model.rs`.
-#![cfg(unix)]
+//! The service over a real Unix socket or named pipe with a stub engine
+//! behind the trust layer (specs/0015): peers, logins, bounds, rules,
+//! queues and the shape of the answers. The model tests live in `model.rs`.
 
 use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
 use anet_explain::llm::WriteOutput;
@@ -12,7 +11,7 @@ use anet_serve::engine::{
 use anet_serve::{ServeConfig, ServeError, Service};
 use anet_test_support::{AccessFixture, PERSON_PASSWORD, private_directory};
 use anet_trust::{
-    Binding, BundleKind, ModelRole, PeerAccount, SecurityLog, SecurityLogConfig, Session,
+    Binding, BundleKind, ModelRole, SecurityLog, SecurityLogConfig, Session,
     Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, security_log,
 };
 use bytes::Bytes;
@@ -24,7 +23,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::UnixStream;
 
 const MODEL: &str = "assistant";
 
@@ -68,7 +66,7 @@ impl Site {
                     &fixture.security_admin,
                     Binding {
                         principal: "vendor-product".to_string(),
-                        account: PeerAccount::Unix { uid: rustix_uid() },
+                        account: anet_test_support::current_peer_account(),
                         executable_sha256: None,
                     },
                 )
@@ -76,12 +74,13 @@ impl Site {
         }
         configure(&fixture);
         drop(fixture);
+        let socket_path = anet_test_support::listener_path(&socket_directory, workspace.path());
         Self {
             _workspace: workspace,
             store_root,
             access_directory,
             log_directory,
-            socket_path: socket_directory.join("anet.sock"),
+            socket_path,
             vendor_keys: SignerKeyPair::generate().unwrap(),
         }
     }
@@ -129,16 +128,6 @@ impl Site {
     }
 }
 
-fn rustix_uid() -> u32 {
-    // The same call the engine uses for its own account.
-    unsafe { libc_geteuid() }
-}
-
-unsafe extern "C" {
-    #[link_name = "geteuid"]
-    fn libc_geteuid() -> u32;
-}
-
 /// A running service and the log it writes to.
 struct Running {
     log: Arc<SecurityLog>,
@@ -156,13 +145,13 @@ impl Running {
             let _ = shutdown_rx.await;
         }));
         for _ in 0..200 {
-            if site.socket_path.exists() {
+            if anet_test_support::listener_ready(&site.socket_path) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(
-            site.socket_path.exists(),
+            anet_test_support::listener_ready(&site.socket_path),
             "the service did not bind its socket"
         );
         Self {
@@ -192,7 +181,7 @@ struct Client {
 
 impl Client {
     async fn connect(socket_path: &Path) -> Self {
-        let stream = UnixStream::connect(socket_path).await.unwrap();
+        let stream = anet_test_support::connect_local(socket_path).await.unwrap();
         let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         let connection = tokio::spawn(async move {
             let _ = connection.await;
