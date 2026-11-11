@@ -71,6 +71,22 @@ impl Device {
             Self::Npu => "npu",
         }
     }
+
+    /// Whether the core's device list holds this device (DEV-2). A machine
+    /// with more than one device of a kind lists them numbered, `GPU.0` and
+    /// `GPU.1`, and not the bare name, which the compile still accepts.
+    pub(crate) fn is_among(self, available: &[String]) -> bool {
+        let name = self.as_openvino();
+        available.iter().any(|listed| {
+            listed == name
+                || listed
+                    .strip_prefix(name)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|index| {
+                        !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+        })
+    }
 }
 
 impl std::fmt::Display for Device {
@@ -596,7 +612,7 @@ fn set_up(
     let available = core
         .available_devices()
         .map_err(WorkerSetupError::Devices)?;
-    if !available.iter().any(|name| name == device.as_openvino()) {
+    if !device.is_among(&available) {
         return Err(WorkerSetupError::DeviceNotAvailable { device, available });
     }
     let (weights_tensor, model) = match &source {

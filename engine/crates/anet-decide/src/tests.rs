@@ -1952,7 +1952,7 @@ fn a_device_the_runtime_does_not_have_is_refused_naming_the_available_ones() {
                     device: refused,
                     available,
                 })) if *refused == device && available.iter().any(|name| name == "CPU")
-                    && !available.iter().any(|name| name == device.as_openvino())
+                    && !device.is_among(available)
             ),
             "{result:?}"
         );
@@ -1964,6 +1964,35 @@ fn a_device_the_runtime_does_not_have_is_refused_naming_the_available_ones() {
                 .any(|line| line.contains("\"event\":\"model_load_refused\"")
                     && line.contains(&format!("\"device\":\"{}\"", device.as_str()))),
             "{lines:?}"
+        );
+    }
+}
+
+/// DEV-2: a machine with two GPUs lists `GPU.0` and `GPU.1` and no bare
+/// `GPU` (read on the Windows box, which has an Intel UHD and an NVIDIA GPU), and the
+/// device is still found there; a name that only starts the same is not.
+#[test]
+fn numbered_devices_count_as_the_device() {
+    let listed = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    let two_gpus = listed(&["CPU", "GPU.0", "GPU.1"]);
+    assert!(crate::Device::Gpu.is_among(&two_gpus));
+    assert!(crate::Device::Cpu.is_among(&two_gpus));
+    assert!(!crate::Device::Npu.is_among(&two_gpus));
+    assert!(crate::Device::Gpu.is_among(&listed(&["CPU", "GPU"])));
+    for not_a_gpu in [
+        &["CPU", "GPU."][..],
+        &["CPU", "GPUX"],
+        &["CPU", "GPU.a"],
+        &["CPU", "HETERO"],
+    ] {
+        assert!(
+            !crate::Device::Gpu.is_among(&listed(not_a_gpu)),
+            "{not_a_gpu:?}"
         );
     }
 }
