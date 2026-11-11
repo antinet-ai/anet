@@ -62,10 +62,12 @@ impl VisionConfig {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub(crate) fn library_directory(&self) -> PathBuf {
         self.install_directory.join("lib")
     }
 
+    #[cfg(unix)]
     pub(crate) fn working_directory(&self) -> Result<&Path, ServeError> {
         self.executable
             .parent()
