@@ -1874,7 +1874,40 @@ fn loaded_image_paths() -> Vec<PathBuf> {
 
 #[cfg(windows)]
 fn loaded_image_paths() -> Vec<PathBuf> {
-    Vec::new()
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32EnumProcessModules, K32GetModuleFileNameExW,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let process = unsafe { GetCurrentProcess() };
+    let mut modules: Vec<HMODULE> = vec![std::ptr::null_mut(); 1024];
+    let mut needed_bytes = 0u32;
+    let listed = unsafe {
+        K32EnumProcessModules(
+            process,
+            modules.as_mut_ptr(),
+            (modules.len() * std::mem::size_of::<HMODULE>()) as u32,
+            &mut needed_bytes,
+        )
+    };
+    assert_ne!(listed, 0, "{}", std::io::Error::last_os_error());
+    let count = needed_bytes as usize / std::mem::size_of::<HMODULE>();
+    assert!(count <= modules.len(), "more than {} modules", modules.len());
+    modules.truncate(count);
+    modules
+        .into_iter()
+        .map(|module| {
+            let mut buffer = vec![0u16; 32_768];
+            let length = unsafe {
+                K32GetModuleFileNameExW(process, module, buffer.as_mut_ptr(), buffer.len() as u32)
+            };
+            assert_ne!(length, 0, "{}", std::io::Error::last_os_error());
+            buffer.truncate(length as usize);
+            PathBuf::from(std::ffi::OsString::from_wide(&buffer))
+        })
+        .collect()
 }
 
 // --- specs/0025: the device a model compiles for ---
