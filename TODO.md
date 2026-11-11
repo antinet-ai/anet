@@ -292,7 +292,7 @@ Do these first, in this order, before anything else in this file. Antinet is mod
 
 ## Decisions needed
 
-- [ ] **The chat runtime's threads on CPUs with simultaneous multithreading.** specs/0005's DEC-10, amended 2026-11-11, caps CPU decision models at the physical cores less one; the chat runtime (specs/0004) still allows every logical processor but one, and llama.cpp also tends to slow on a second logical processor per core. Decide whether it takes the same cap, measured on the Windows PC.
+- [x] **The chat runtime's threads on CPUs with simultaneous multithreading.** Decided 2026-11-17 from a measurement on the Windows PC (i5-11400H, 6 cores and 12 logical processors; specs/0063 results, `anet-coverage speed` on Qwen3 0.6B Q4_K_M, repack on): 11 threads against 5 decode at the same speed at an empty context (68 to 69 tokens a second both), read prompts 17 percent faster (353 against 301 tokens a second at 512) and decode 26 percent faster at 2,048 tokens of context (31.2 against 24.8). The chat runtime keeps the cap of every logical processor but one: the second logical processor per core does not slow llama.cpp here, unlike OpenVINO's CPU plugin (DEC-10). How many threads a site gives the engine stays the site's choice in its budget, since five threads leave the vendor's software six free cores for 0 to 26 percent less speed.
 
 - [ ] **Security contact and reporting entity.** `SECURITY.md` routes reports through the vendor contract until a dedicated security contact exists; decide the address, the private tracker for report records, and, with legal counsel, which entity submits Cyber Resilience Act reports for Antinet and how Antinet and vendors tell each other within 24 hours.
 
