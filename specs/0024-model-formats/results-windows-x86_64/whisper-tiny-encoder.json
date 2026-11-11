@@ -1,0 +1,88 @@
+{
+  "name": "whisper-tiny-encoder",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "whisper-tiny-encoder.onnx",
+      "bytes": 32904992,
+      "sha256": "6642befb640f950d4a8cbbd17834d59e7e75f575b81ccf213e06b050623ab1dd"
+    }
+  ],
+  "recorded_at": "2026-11-11T03:02:32.149523+00:00",
+  "machine": "windows x86_64 (12 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": "f32",
+  "onnx_ir_version": 7,
+  "onnx_producer": "pytorch",
+  "onnx_opsets": {
+    "": 14
+  },
+  "declared_shapes": {
+    "input_features": [
+      1,
+      80,
+      3000
+    ]
+  },
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "input_features",
+      "kind": "f32",
+      "shape": [
+        1,
+        80,
+        3000
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "last_hidden_state",
+      "kind": "f32",
+      "shape": [
+        1,
+        1500,
+        384
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 123035648,
+  "private_growth_bytes": 123092992,
+  "load_ms": 409.0915,
+  "zero_inference_ms": 106.7796,
+  "fixed_inference_ms": 110.0384,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "1 inputs, 1 outputs, 123035648 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "110.0 ms on 4 threads"
+    }
+  ]
+}

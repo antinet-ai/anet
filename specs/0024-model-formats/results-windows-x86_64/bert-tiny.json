@@ -1,0 +1,110 @@
+{
+  "name": "bert-tiny",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "bert-tiny.onnx",
+      "bytes": 17517364,
+      "sha256": "e07718b39d4201fe4af0d8d9df1dda65f1115406dc9a8acafea97b5ebdf946b9"
+    }
+  ],
+  "recorded_at": "2026-11-11T03:01:01.581480800+00:00",
+  "machine": "windows x86_64 (12 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": "f32",
+  "onnx_ir_version": 8,
+  "onnx_producer": "pytorch",
+  "onnx_opsets": {
+    "": 18
+  },
+  "declared_shapes": {
+    "attention_mask": [
+      1,
+      128
+    ],
+    "input_ids": [
+      1,
+      128
+    ],
+    "token_type_ids": [
+      1,
+      128
+    ]
+  },
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "input_ids",
+      "kind": "i64",
+      "shape": [
+        1,
+        128
+      ]
+    },
+    {
+      "name": "attention_mask",
+      "kind": "i64",
+      "shape": [
+        1,
+        128
+      ]
+    },
+    {
+      "name": "token_type_ids",
+      "kind": "i64",
+      "shape": [
+        1,
+        128
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "last_hidden_state",
+      "kind": "f32",
+      "shape": [
+        1,
+        128,
+        128
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 41684992,
+  "private_growth_bytes": 41750528,
+  "load_ms": 181.6103,
+  "zero_inference_ms": 1.0819,
+  "fixed_inference_ms": 0.9457,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "3 inputs, 1 outputs, 41684992 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "0.9 ms on 4 threads"
+    }
+  ]
+}

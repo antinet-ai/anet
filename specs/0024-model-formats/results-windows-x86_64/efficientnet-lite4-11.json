@@ -1,0 +1,82 @@
+{
+  "name": "efficientnet-lite4-11",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "efficientnet-lite4-11.onnx",
+      "bytes": 51946641,
+      "sha256": "d111689907c06eea7c82e4833ddef758da6453b9d4cf60b7e99ca05c7cbd9c12"
+    }
+  ],
+  "recorded_at": "2026-11-11T03:01:27.702197800+00:00",
+  "machine": "windows x86_64 (12 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": "f32",
+  "onnx_ir_version": 6,
+  "onnx_producer": "tf2onnx",
+  "onnx_opsets": {
+    "": 11
+  },
+  "declared_shapes": {},
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "images:0",
+      "kind": "f32",
+      "shape": [
+        1,
+        224,
+        224,
+        3
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "Softmax:0",
+      "kind": "f32",
+      "shape": [
+        1,
+        1000
+      ]
+    }
+  ],
+  "allowance_bytes": 1073741824,
+  "memory_measured_bytes": 180576256,
+  "private_growth_bytes": 180641792,
+  "load_ms": 438.8632,
+  "zero_inference_ms": 10.4282,
+  "fixed_inference_ms": 9.9924,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "1 inputs, 1 outputs, 180576256 bytes measured against 1073741824 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "10.0 ms on 4 threads"
+    }
+  ]
+}
