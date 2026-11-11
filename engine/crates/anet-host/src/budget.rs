@@ -168,11 +168,19 @@ pub fn enter_idle_class() -> std::io::Result<()> {
 
 #[cfg(windows)]
 pub fn enter_idle_class() -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_THREAD_MODE_ALREADY_BACKGROUND;
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
     };
     if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) } == 0 {
-        return Err(std::io::Error::last_os_error());
+        let error = std::io::Error::last_os_error();
+        // A thread that starts a second worker is already in background
+        // mode, which is the class asked for; Linux and macOS accept the
+        // repeated call the same way.
+        if error.raw_os_error() == i32::try_from(ERROR_THREAD_MODE_ALREADY_BACKGROUND).ok() {
+            return Ok(());
+        }
+        return Err(error);
     }
     Ok(())
 }
