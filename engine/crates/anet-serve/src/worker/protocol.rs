@@ -557,16 +557,14 @@ pub fn samples_to_bytes(samples: &[f32]) -> Vec<u8> {
 }
 
 pub fn samples_from_bytes(bytes: &[u8]) -> Result<Vec<f32>, ProtocolError> {
-    if bytes.len() % BYTES_PER_SAMPLE != 0 {
+    if !bytes.len().is_multiple_of(BYTES_PER_SAMPLE) {
         return Err(ProtocolError::Parts(format!(
             "{} bytes are not a whole number of 32-bit values",
             bytes.len()
         )));
     }
-    Ok(bytes
-        .chunks_exact(BYTES_PER_SAMPLE)
-        .map(|chunk| f32::from_le_bytes(chunk.try_into().expect("four bytes")))
-        .collect())
+    let (samples, _) = bytes.as_chunks::<BYTES_PER_SAMPLE>();
+    Ok(samples.iter().map(|sample| f32::from_le_bytes(*sample)).collect())
 }
 
 #[cfg(test)]
