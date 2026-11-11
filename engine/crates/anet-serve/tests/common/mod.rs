@@ -16,7 +16,6 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::UnixStream;
 
 pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
     ServeConfig {
@@ -66,12 +65,12 @@ impl Running {
             let _ = shutdown_rx.await;
         }));
         for _ in 0..200 {
-            if socket_path.exists() {
+            if anet_test_support::listener_ready(&socket_path) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(socket_path.exists(), "the service did not bind its socket");
+        assert!(anet_test_support::listener_ready(&socket_path), "the service did not bind its socket");
         Self {
             log,
             socket_path,
@@ -119,7 +118,7 @@ pub struct Connection {
 
 impl Connection {
     pub async fn open(socket_path: &Path) -> Self {
-        let stream = UnixStream::connect(socket_path).await.unwrap();
+        let stream = anet_test_support::connect_local(socket_path).await.unwrap();
         let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         let task = tokio::spawn(async move {
             let _ = connection.await;

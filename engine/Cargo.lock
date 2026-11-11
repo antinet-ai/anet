@@ -358,6 +358,8 @@ dependencies = [
  "chrono",
  "serde_json",
  "tempfile",
+ "tokio",
+ "windows-sys",
 ]
 
 [[package]]

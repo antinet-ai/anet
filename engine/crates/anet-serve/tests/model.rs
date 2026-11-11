@@ -3,7 +3,6 @@
 //! loading, prefix reuse, keep-alive unloading, the budget refusal and
 //! answers that follow a schema. Needs `TEST_MODEL`, like the explanation
 //! runtime's own tests.
-#![cfg(unix)]
 
 mod common;
 
@@ -18,7 +17,6 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::UnixStream;
 
 fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
     ServeConfig {
@@ -51,12 +49,12 @@ impl Running {
             let _ = shutdown_rx.await;
         }));
         for _ in 0..200 {
-            if site.socket_path.exists() {
+            if anet_test_support::listener_ready(&site.socket_path) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(site.socket_path.exists());
+        assert!(anet_test_support::listener_ready(&site.socket_path));
         Self {
             log,
             shutdown: Some(shutdown_tx),
@@ -71,7 +69,7 @@ impl Running {
 }
 
 async fn post(socket_path: &Path, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
-    let stream = UnixStream::connect(socket_path).await.unwrap();
+    let stream = anet_test_support::connect_local(socket_path).await.unwrap();
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
     tokio::spawn(async move {
         let _ = connection.await;
@@ -445,7 +443,7 @@ struct Connection {
 
 impl Connection {
     async fn open(socket_path: &Path) -> Self {
-        let stream = UnixStream::connect(socket_path).await.unwrap();
+        let stream = anet_test_support::connect_local(socket_path).await.unwrap();
         let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         let task = tokio::spawn(async move {
             let _ = connection.await;
@@ -692,7 +690,7 @@ async fn tool_answers_stream_as_one_delta_per_call() {
         serde_json::json!({ "tool_choice": "required" }),
     );
     body["stream"] = serde_json::Value::Bool(true);
-    let stream = UnixStream::connect(&site.socket_path).await.unwrap();
+    let stream = anet_test_support::connect_local(&site.socket_path).await.unwrap();
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
     tokio::spawn(async move {
         let _ = connection.await;
@@ -784,7 +782,7 @@ async fn messages_tool_use_on_the_test_model() {
 
     let mut streamed = request(ask.clone(), serde_json::json!({ "type": "any" }));
     streamed["stream"] = serde_json::Value::Bool(true);
-    let stream = UnixStream::connect(&site.socket_path).await.unwrap();
+    let stream = anet_test_support::connect_local(&site.socket_path).await.unwrap();
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
     tokio::spawn(async move {
         let _ = connection.await;
