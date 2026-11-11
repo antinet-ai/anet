@@ -455,15 +455,23 @@ impl Tasks {
             .ok_or_else(|| not_ready(format!("the store holds no bundle of role {name}")))?;
         let task = (registration.build)(&task_settings.config)
             .map_err(|error| not_ready(format!("its settings do not build the task: {error}")))?;
+        let device = device_for(task_settings.device);
+        // A CPU model gets every thread the budget allows up to the physical
+        // cores less one (specs/0005, DEC-10); other devices ignore the count.
+        let threads = match device {
+            anet_decide::Device::Cpu => anet_decide::cpu_thread_limit(parts.budget)
+                .map_err(ServeError::DecisionModelLoad)?,
+            _ => parts.budget.threads(),
+        };
         let model = Arc::new(
             DecisionModel::load(
                 parts.session,
                 &runtime,
                 parts.store.verified_bundle(model_bundle.digest)?,
-                parts.budget.threads(),
+                threads,
                 task_settings.model_allowance_bytes,
                 &task.input_shapes(),
-                device_for(task_settings.device),
+                device,
                 parts.budget,
             )
             .map_err(ServeError::DecisionModelLoad)?,

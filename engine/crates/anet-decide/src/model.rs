@@ -116,6 +116,32 @@ struct InferenceRequest {
     reply: mpsc::Sender<Result<Vec<NamedTensor>, InferError>>,
 }
 
+/// The threads a CPU decision model may use under `budget`: the budget's
+/// limit or the physical cores less one, whichever is smaller (DEC-10).
+/// Callers that give a model all they may pass this rather than the
+/// budget's limit, which counts logical processors.
+pub fn cpu_thread_limit(budget: &EngineBudget) -> Result<NonZeroU32, LoadDecisionModelError> {
+    Ok(budget.threads().min(anet_host::cpu_inference_thread_cap()?))
+}
+
+/// OpenVINO's CPU plugin runs one thread per physical core, so a request
+/// above the physical cores less one would be cut down after compiling
+/// (DEC-10); it is refused before anything is read instead.
+pub(crate) fn check_physical_cores(
+    requested: NonZeroU32,
+    physical: NonZeroU32,
+) -> Result<(), LoadDecisionModelError> {
+    let cap = physical.get().saturating_sub(1);
+    if requested.get() > cap {
+        return Err(LoadDecisionModelError::ThreadsAbovePhysicalCores {
+            requested: requested.get(),
+            cap,
+            physical: physical.get(),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct DecisionModel {
     digest: Sha256Digest,
@@ -263,6 +289,9 @@ impl DecisionModel {
             EntryFormat::Onnx => (None, entry_size.saturating_mul(3)),
         };
         budget.check_threads(threads)?;
+        if device == Device::Cpu {
+            check_physical_cores(threads, anet_host::physical_cores()?)?;
+        }
         if memory_bytes < floor {
             return Err(LoadDecisionModelError::AllowanceBelowFloor {
                 allowance: memory_bytes,

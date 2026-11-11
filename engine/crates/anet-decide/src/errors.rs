@@ -110,6 +110,16 @@ pub enum LoadDecisionModelError {
     Guard(#[from] anet_onnx::OnnxError),
     #[error("The engine budget refused the load: {0}")]
     Budget(#[from] BudgetError),
+    #[error(
+        "Requested {requested} CPU inference threads, but this machine has {physical} physical cores and one stays free, so at most {cap} are allowed"
+    )]
+    ThreadsAbovePhysicalCores {
+        requested: u32,
+        cap: u32,
+        physical: u32,
+    },
+    #[error("The physical core count limits CPU decision models and could not be read: {0}")]
+    CoreCount(#[from] anet_host::CoreCountError),
     #[error("Could not read a model file: {0}")]
     Store(#[from] StoreError),
     #[error("The model's worker could not start: {0}")]

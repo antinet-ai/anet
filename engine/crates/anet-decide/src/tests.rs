@@ -340,15 +340,10 @@ fn big_budget() -> Arc<EngineBudget> {
     EngineBudget::new(16 << 30, test_thread_count()).expect("Failed to make the budget")
 }
 
-/// Every core but one, which the engine budget keeps free (specs/0004).
+/// Every physical core but one (DEC-10 as amended), which is also within
+/// the budget's limit of every logical processor but one (specs/0004).
 fn test_thread_count() -> NonZeroU32 {
-    let cores = std::thread::available_parallelism()
-        .expect("Failed to read the CPU core count for tests")
-        .get();
-    u32::try_from(cores - 1)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .expect("these tests need at least two cores")
+    anet_host::cpu_inference_thread_cap().expect("these tests need at least two physical cores")
 }
 
 // --- The one runtime of this process ---
@@ -911,6 +906,35 @@ fn threads_above_the_budget_are_refused() {
         "{result:?}"
     );
     assert_eq!(budget.reserved_bytes(), 0);
+}
+
+/// DEC-10 as amended on 2026-11-11: a CPU request above the physical cores
+/// less one is refused naming the counts, and the callers' limit is the
+/// smaller of the budget's and that cap.
+#[test]
+fn threads_above_the_physical_cores_are_refused() {
+    use crate::model::check_physical_cores;
+    let six = NonZeroU32::new(6).unwrap();
+    assert!(check_physical_cores(NonZeroU32::new(5).unwrap(), six).is_ok());
+    assert!(matches!(
+        check_physical_cores(NonZeroU32::new(11).unwrap(), six),
+        Err(LoadDecisionModelError::ThreadsAbovePhysicalCores {
+            requested: 11,
+            cap: 5,
+            physical: 6
+        })
+    ));
+    assert!(matches!(
+        check_physical_cores(NonZeroU32::MIN, NonZeroU32::MIN),
+        Err(LoadDecisionModelError::ThreadsAbovePhysicalCores { cap: 0, .. })
+    ));
+
+    let cap = anet_host::cpu_inference_thread_cap().unwrap();
+    let logical = std::thread::available_parallelism().unwrap().get() as u32;
+    let budget = EngineBudget::new(16 << 30, NonZeroU32::new(logical - 1).unwrap()).unwrap();
+    assert_eq!(crate::cpu_thread_limit(&budget).unwrap(), cap);
+    let small = EngineBudget::new(16 << 30, NonZeroU32::MIN).unwrap();
+    assert_eq!(crate::cpu_thread_limit(&small).unwrap(), NonZeroU32::MIN);
 }
 
 // --- DEC-11, DEC-12: inference ---
