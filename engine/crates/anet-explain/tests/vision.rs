@@ -9,7 +9,7 @@ use anet_explain::llm::{get_model, ComputeDevice, Model};
 use anet_explain::sampler_config::SamplerPresets;
 use anet_explain::tokenizer::Tokenizer;
 use anet_explain::EngineBudget;
-use anet_test_support::{SignedModelSite, PERSON_PASSWORD};
+use anet_test_support::{OpenedSite, SignedModelSite, PERSON_PASSWORD};
 use anet_trust::sign::{sign_bundle_directory, BundleSpec};
 use anet_trust::{BundleKind, ModelRole, Password, Sha256Digest, PROJECTOR_FILE_NAME};
 use std::num::NonZeroU32;
@@ -42,6 +42,7 @@ fn link_or_copy(source: &Path, target: &Path) {
 /// `version` of the explanation role and imports it into the site.
 fn import_model(
     site: &SignedModelSite,
+    opened: &OpenedSite,
     name: &str,
     model: &Path,
     projector: Option<&Path>,
@@ -66,7 +67,6 @@ fn import_model(
         &site.vendor_keys,
     )
     .unwrap();
-    let opened = site.open();
     let engineer = opened
         .access
         .login_person("engineer", &Password::new(PERSON_PASSWORD))
@@ -74,8 +74,10 @@ fn import_model(
     opened.store.import(&engineer, &source).unwrap()
 }
 
-fn load(site: &SignedModelSite, digest: Sha256Digest) -> Result<Model, LoadModelError> {
-    let opened = site.open();
+/// Loads through the one opened site of a test: on Windows a loaded model
+/// keeps its bundle pinned, and with it the store's log, which a second
+/// opener in the same process is refused.
+fn load(opened: &OpenedSite, digest: Sha256Digest) -> Result<Model, LoadModelError> {
     let budget = EngineBudget::new(16 << 30, NonZeroU32::new(2).unwrap()).unwrap();
     get_model(
         &opened.product,
@@ -124,21 +126,23 @@ fn request(user_message: String, media: Vec<MediaItem>) -> CompletionRequest {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn projectors_load_beside_their_models_and_mismatches_are_refused() {
     let site = SignedModelSite::prepare(|_| {});
+    let opened = site.open();
     let vision_digest = import_model(
         &site,
+        &opened,
         "vision",
         &vision_model_path(),
         Some(&projector_path()),
         2,
     );
-    let vision = load(&site, vision_digest).unwrap();
+    let vision = load(&opened, vision_digest).unwrap();
     let projector = vision
         .projector()
         .expect("the vision model carries a projector");
     assert!(projector.capabilities.vision, "{projector:?}");
     assert!(projector.tensor_bytes > 0, "{projector:?}");
 
-    let text = load(&site, site.digest).unwrap();
+    let text = load(&opened, site.digest).unwrap();
     assert!(text.projector().is_none());
     let chat = ChatBuilder::new(Arc::new(text))
         .with_context_size(1024)
@@ -158,12 +162,13 @@ async fn projectors_load_beside_their_models_and_mismatches_are_refused() {
 
     let mismatched_digest = import_model(
         &site,
+        &opened,
         "mismatch",
         &site.model_path,
         Some(&projector_path()),
         3,
     );
-    let mismatched = load(&site, mismatched_digest);
+    let mismatched = load(&opened, mismatched_digest);
     assert!(
         matches!(
             mismatched,
@@ -181,14 +186,16 @@ async fn projectors_load_beside_their_models_and_mismatches_are_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn media_become_chunks_and_never_shift_out_of_the_context() {
     let site = SignedModelSite::prepare(|_| {});
+    let opened = site.open();
     let vision_digest = import_model(
         &site,
+        &opened,
         "vision",
         &vision_model_path(),
         Some(&projector_path()),
         2,
     );
-    let vision = Arc::new(load(&site, vision_digest).unwrap());
+    let vision = Arc::new(load(&opened, vision_digest).unwrap());
     let marker = Tokenizer::media_marker();
     let chat = ChatBuilder::new(Arc::clone(&vision))
         .with_context_size(1024)
