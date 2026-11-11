@@ -65,22 +65,68 @@ pub fn quantize(
     require_file(input)?;
     let threads = resolve_threads(threads)?;
     let destination = NewOutput::beside(output)?;
-    let input_path = c_path(input)?;
-    let written_path = c_path(destination.path())?;
+    // The runtime runs in a child process of this tool: on Windows its MSVC
+    // build keeps the output file open after it refuses a model, and a file
+    // open in a process cannot be deleted, so the partial output would stay
+    // behind. Once the child has exited, nothing holds the file and a
+    // refused run leaves nothing.
+    let executable = std::env::current_exe().map_err(|source| ConvertError::Io {
+        action: "find this program to run the runtime in",
+        path: std::path::PathBuf::from("anet-convert"),
+        source,
+    })?;
+    let status = std::process::Command::new(&executable)
+        .arg(CHILD_ARGUMENT)
+        .arg(input)
+        .arg(destination.path())
+        .arg(quantization.file_type().to_string())
+        .arg(threads.to_string())
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|source| ConvertError::Io {
+            action: "run the runtime's quantization in a child of",
+            path: executable.clone(),
+            source,
+        })?;
+    if !status.success() {
+        return Err(ConvertError::QuantizeFailed {
+            input: input.to_path_buf(),
+            status: status
+                .code()
+                .and_then(|code| u32::try_from(code).ok())
+                .unwrap_or(u32::MAX),
+        });
+    }
+    destination.persist()
+}
 
+/// The first argument that makes this program the child `quantize` starts.
+pub const CHILD_ARGUMENT: &str = "--lm-quantize-child";
+
+/// The child's half of `quantize`: `lm_model_quantize` from `input` into
+/// `written`, its status as the exit code. Only `quantize` starts it, with
+/// arguments it has already checked.
+pub fn quantize_in_child(arguments: &[String]) -> std::process::ExitCode {
+    let [input, written, file_type, threads] = arguments else {
+        eprintln!("anet-convert: the quantization child takes four arguments");
+        return std::process::ExitCode::from(2);
+    };
+    let (Ok(file_type), Ok(threads)) = (file_type.parse(), threads.parse()) else {
+        eprintln!("anet-convert: the quantization child's type or thread count is not a number");
+        return std::process::ExitCode::from(2);
+    };
+    let (Ok(input_path), Ok(written_path)) = (c_path(Path::new(input)), c_path(Path::new(written)))
+    else {
+        eprintln!("anet-convert: the quantization child's paths are not usable");
+        return std::process::ExitCode::from(2);
+    };
     let mut params = unsafe { anet_lm_sys::lm_model_quantize_default_params() };
-    params.ftype = quantization.file_type();
+    params.ftype = file_type;
     params.nthread = threads;
     let status = unsafe {
         anet_lm_sys::lm_model_quantize(input_path.as_ptr(), written_path.as_ptr(), &params)
     };
-    if status != 0 {
-        return Err(ConvertError::QuantizeFailed {
-            input: input.to_path_buf(),
-            status,
-        });
-    }
-    destination.persist()
+    std::process::ExitCode::from(u8::try_from(status).unwrap_or(u8::MAX))
 }
 
 #[cfg(test)]

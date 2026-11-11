@@ -18,6 +18,13 @@ use tracing_subscriber::filter::LevelFilter;
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some(quantize::CHILD_ARGUMENT) {
+        if let Err(error) = start_runtime() {
+            eprintln!("anet-convert: {error}");
+            return ExitCode::FAILURE;
+        }
+        return quantize::quantize_in_child(&arguments[1..]);
+    }
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -38,10 +45,7 @@ fn run(arguments: &[String]) -> Result<(), ConvertError> {
             output,
             quantization,
             threads,
-        } => {
-            let _backend = start_runtime()?;
-            quantize::quantize(&input, &output, quantization, threads)
-        }
+        } => quantize::quantize(&input, &output, quantization, threads),
         Command::Tokenize {
             model,
             texts,
