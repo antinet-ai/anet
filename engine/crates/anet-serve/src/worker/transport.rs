@@ -7,6 +7,8 @@
 use super::protocol::{Packet, PacketLimits, ProtocolError, read_packet};
 
 /// The most descriptors one packet may carry: a model and its projector.
+/// Only Unix packets carry descriptors.
+#[cfg(unix)]
 pub(crate) const MAX_DESCRIPTORS_PER_PACKET: usize = 2;
 
 pub(crate) struct Received {
@@ -258,7 +260,9 @@ mod platform {
     #[derive(Debug)]
     pub(crate) enum NoDescriptor {}
 
-    pub(crate) type SentDescriptor<'descriptor> = NoDescriptor;
+    /// A borrow, like the Unix `BorrowedFd`, so types holding one keep the
+    /// lifetime of what they would lend; no value of it can exist.
+    pub(crate) type SentDescriptor<'descriptor> = &'descriptor NoDescriptor;
     pub(crate) type ReceivedDescriptor = NoDescriptor;
 
     pub(crate) struct ChannelReader {
