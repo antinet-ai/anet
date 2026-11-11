@@ -524,6 +524,62 @@ async fn bound_peer_gets_a_program_session_and_chats() {
     running.stop().await;
 }
 
+/// SRV-5: a binding may pin the executable of the connecting process; the
+/// service hashes it at every connection, so the test binary's own hash is
+/// accepted and any other is refused and recorded.
+#[tokio::test]
+async fn a_pinned_executable_is_checked_at_every_connection() {
+    let own = anet_trust::Sha256Digest::of_bytes(
+        &std::fs::read(std::env::current_exe().unwrap()).unwrap(),
+    );
+    let other = anet_trust::Sha256Digest::of_bytes(b"another program");
+    for (pinned, admitted) in [(own, true), (other, false)] {
+        let site = Site::prepare(true, |fixture| {
+            fixture
+                .control
+                .set_binding(
+                    &fixture.security_admin,
+                    Binding {
+                        principal: "vendor-product".to_string(),
+                        account: anet_test_support::current_peer_account(),
+                        executable_sha256: Some(pinned),
+                    },
+                )
+                .unwrap();
+        });
+        let running = Running::start(&site, StubEngine::new(vec!["ok"])).await;
+        let mut client = running.connect().await;
+        let (status, body) = client.json("GET", "/v1/models", None, None).await;
+        if admitted {
+            assert_eq!(status, 200, "{body}");
+        } else {
+            assert_eq!(status, 401, "{body}");
+            let refusals = site.events_named(&running.log, "login_refused");
+            assert!(
+                refusals
+                    .iter()
+                    .any(|event| event["fields"]["reason"]
+                        == "executable does not match the binding"),
+                "{refusals:?}"
+            );
+        }
+        running.stop().await;
+    }
+}
+
+/// SRV-1 on Windows: the pipe's DACL is protected and grants the engine's
+/// account and authenticated users, and nobody else.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_pipe_admits_the_engine_account_and_authenticated_users_only() {
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["ok"])).await;
+    let sddl = anet_trust::windows_security::dacl_sddl(&site.socket_path).unwrap();
+    let engine = anet_trust::windows_security::current_account_sid().unwrap();
+    assert_eq!(sddl, format!("D:P(A;;FA;;;{engine})(A;;FA;;;AU)"));
+    running.stop().await;
+}
+
 #[tokio::test]
 async fn unbound_peer_is_401_and_recorded() {
     let site = Site::prepare(false, |_| {});
