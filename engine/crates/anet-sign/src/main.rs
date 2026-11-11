@@ -410,7 +410,14 @@ mod tests {
         let key_directory = workspace.path().join("keys");
         run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
 
-        let account = current_account_sid().unwrap();
+        // SDDL writes well-known accounts by their alias: LocalSystem as SY,
+        // Local Service as LS, Network Service as NS.
+        let account = match current_account_sid().unwrap().as_str() {
+            "S-1-5-18" => "SY".to_string(),
+            "S-1-5-19" => "LS".to_string(),
+            "S-1-5-20" => "NS".to_string(),
+            other => other.to_string(),
+        };
         for (path, entry) in [
             (key_directory.clone(), format!("(A;OICI;FA;;;{account})")),
             (
