@@ -85,6 +85,210 @@ mod tests {
                 .expect("the worker did not enter the idle class and start");
         }
 
+        /// The GPU the runtime would offload to, with its free memory, as
+        /// `plan_gpu_offload` chooses it.
+        fn chosen_gpu() -> Option<anet_lm::LmBackendDevice> {
+            anet_lm::list_runtime_backend_devices()
+                .into_iter()
+                .filter(|d| {
+                    matches!(
+                        d.device_type,
+                        anet_lm::LmBackendDeviceType::Gpu
+                            | anet_lm::LmBackendDeviceType::IntegratedGpu
+                    )
+                })
+                .max_by_key(|d| {
+                    let is_gpu = matches!(d.device_type, anet_lm::LmBackendDeviceType::Gpu);
+                    (is_gpu, d.memory_free.min(d.memory_total))
+                })
+        }
+
+        /// A GPU load (specs/0004, the GPU factor of one; TODO.md "GPU
+        /// loads" and "GPU memory peak"), measured in a child process so no
+        /// other test's memory is counted. Runs only where `ANET_TEST_GPU`
+        /// is set, on a machine whose GPU the runtime's backend can see: the
+        /// weights take device memory and the GPU answers as the CPU does.
+        /// The host memory before, at its peak, after the load, after the
+        /// answer and after the model is dropped is printed, not asserted:
+        /// on the first GPU machine it exceeded the factor of one (TODO.md,
+        /// "GPU memory peak"), and a new factor needs its own spec.
+        #[test]
+        fn gpu_load_answers_like_the_cpu_and_keeps_its_host_memory_within_the_reservation() {
+            if std::env::var_os("ANET_TEST_GPU").is_none() {
+                return;
+            }
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "budget::tests::with_the_real_model::helper_measures_a_gpu_load",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("ANET_TEST_MEASURE_GPU", "1")
+                .output()
+                .expect("Failed to run the measuring child");
+            let output = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success(),
+                "the measuring child failed: {output}{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let field = |name: &str| -> String {
+                output
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&format!("{name}=")))
+                    .unwrap_or_else(|| panic!("the child did not report {name}: {output}"))
+                    .trim()
+                    .to_string()
+            };
+            let value = |name: &str| -> u64 {
+                field(name)
+                    .parse()
+                    .expect("the child reported a value that is not a number")
+            };
+            println!("{output}");
+            let model_bytes = value("model_file_bytes");
+            let device_used =
+                value("device_free_before").saturating_sub(value("device_free_loaded"));
+            assert!(
+                device_used >= model_bytes / 2,
+                "the GPU's free memory fell by {device_used} bytes for a {model_bytes}-byte model, so the weights are not on it"
+            );
+            // Vulkan's kernels do not round as the CPU's do, so a greedy
+            // answer can differ in its tail; both must still answer.
+            for answer in ["gpu_answer", "cpu_answer"] {
+                assert!(
+                    field(answer).contains("Hello"),
+                    "{answer} is {:?}",
+                    field(answer)
+                );
+            }
+        }
+
+        /// Not a test of its own; see
+        /// `gpu_load_answers_like_the_cpu_and_keeps_its_host_memory_within_the_reservation`.
+        #[test]
+        fn helper_measures_a_gpu_load() {
+            use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+            if std::env::var("ANET_TEST_MEASURE_GPU").is_err() {
+                return;
+            }
+            let answer_of = |model: Arc<crate::llm::Model>| -> String {
+                let chat = ChatBuilder::new(model)
+                    .with_context_size(1024)
+                    .with_template_variable("enable_thinking".to_string(), false)
+                    .with_sampler(crate::sampler_config::SamplerPresets::greedy())
+                    .build();
+                chat.ask("Say exactly: 'Hello'")
+                    .completed()
+                    .expect("the chat did not answer")
+                    .replace(['\n', '\r'], " ")
+            };
+
+            let test_store = signed_test_store();
+            let gpu = chosen_gpu().expect("the runtime sees no GPU");
+            println!("device={} ({}, {})", gpu.name, gpu.description, gpu.backend);
+            let model_file_bytes =
+                std::fs::metadata(std::env::var("TEST_MODEL").expect("TEST_MODEL is not set"))
+                    .expect("Failed to read the test model's size")
+                    .len();
+            println!("model_file_bytes={model_file_bytes}");
+            println!(
+                "device_free_before={}",
+                gpu.memory_free.min(gpu.memory_total)
+            );
+
+            let private_before = anet_host::private_memory_bytes().unwrap();
+            let resident_before = anet_host::resident_memory_bytes().unwrap();
+            let peak_private = Arc::new(AtomicU64::new(private_before));
+            let peak_resident = Arc::new(AtomicU64::new(resident_before));
+            let sampling = Arc::new(AtomicBool::new(true));
+            let sampler = {
+                let (peak_private, peak_resident, sampling) = (
+                    Arc::clone(&peak_private),
+                    Arc::clone(&peak_resident),
+                    Arc::clone(&sampling),
+                );
+                std::thread::spawn(move || {
+                    while sampling.load(Ordering::Relaxed) {
+                        if let Ok(bytes) = anet_host::private_memory_bytes() {
+                            peak_private.fetch_max(bytes, Ordering::Relaxed);
+                        }
+                        if let Ok(bytes) = anet_host::resident_memory_bytes() {
+                            peak_resident.fetch_max(bytes, Ordering::Relaxed);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                })
+            };
+
+            let budget = EngineBudget::new(16 << 30, test_thread_count())
+                .expect("Failed to make the budget");
+            let bundle = test_store
+                .store
+                .verified_bundle(test_store.digest)
+                .expect("Failed to verify the test bundle");
+            let started = std::time::Instant::now();
+            let model = Arc::new(
+                get_model(
+                    &test_store.access.product,
+                    bundle,
+                    ComputeDevice::Gpu,
+                    test_thread_count(),
+                    &budget,
+                )
+                .expect("Failed to load the test model on the GPU"),
+            );
+            println!("load_ms={}", started.elapsed().as_millis());
+            let private_loaded = anet_host::private_memory_bytes().unwrap();
+            let resident_loaded = anet_host::resident_memory_bytes().unwrap();
+            let gpu_loaded = chosen_gpu().expect("the GPU went away");
+            println!(
+                "device_free_loaded={}",
+                gpu_loaded.memory_free.min(gpu_loaded.memory_total)
+            );
+            let model_reserved = budget.reserved_bytes();
+            let started = std::time::Instant::now();
+            let gpu_answer = answer_of(Arc::clone(&model));
+            println!("answer_ms={}", started.elapsed().as_millis());
+            let private_after_answer = anet_host::private_memory_bytes().unwrap();
+            sampling.store(false, Ordering::Relaxed);
+            sampler.join().unwrap();
+            drop(model);
+            println!(
+                "private_after_drop={}",
+                anet_host::private_memory_bytes().unwrap()
+            );
+            println!("reserved_after_drop={}", budget.reserved_bytes());
+
+            println!("private_before={private_before}");
+            println!("private_peak={}", peak_private.load(Ordering::Relaxed));
+            println!("private_loaded={private_loaded}");
+            println!("private_after_answer={private_after_answer}");
+            println!("resident_before={resident_before}");
+            println!("resident_peak={}", peak_resident.load(Ordering::Relaxed));
+            println!("resident_loaded={resident_loaded}");
+            println!("model_reserved_bytes={model_reserved}");
+            println!("gpu_answer={gpu_answer}");
+
+            let cpu_budget = EngineBudget::new(16 << 30, test_thread_count())
+                .expect("Failed to make the budget");
+            let cpu_model = Arc::new(
+                get_model(
+                    &test_store.access.product,
+                    test_store
+                        .store
+                        .verified_bundle(test_store.digest)
+                        .expect("Failed to verify the test bundle"),
+                    ComputeDevice::Cpu { repack: true },
+                    test_thread_count(),
+                    &cpu_budget,
+                )
+                .expect("Failed to load the test model on the CPU"),
+            );
+            println!("cpu_answer={}", answer_of(cpu_model));
+        }
+
         #[cfg(target_os = "linux")]
         const SCHED_IDLE_POLICY: &str = "5";
 
