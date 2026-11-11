@@ -437,11 +437,13 @@ fn machine() -> String {
 
 /// The signed, imported model and everything that must stay alive with it.
 struct Loaded {
-    _workspace: tempfile::TempDir,
     _fixture: AccessFixture,
     _store: ModelStore,
     model: Arc<Model>,
     budget: Arc<EngineBudget>,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    _workspace: anet_test_support::TempWorkspace,
 }
 
 async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Result<(), String> {
@@ -864,7 +866,7 @@ fn load(file: &Path, threads: u32, budget_bytes: u64, repack: bool) -> Result<Lo
         Err(error) => return Err(failed(format!("load: {}", error_kind(&error)))),
     };
     Ok(Loaded {
-        _workspace: workspace,
+        _workspace: workspace.into(),
         _fixture: fixture,
         _store: store,
         model: Arc::new(model),

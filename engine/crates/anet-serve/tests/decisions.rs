@@ -3,7 +3,6 @@
 //! `ANET_TEST_OPENVINO_DIR` (the unpacked OpenVINO archive) and
 //! `ANET_TEST_SENSOR_MODEL_DIR` (the exported sensor model), as the sensor
 //! tests do.
-#![cfg(unix)]
 
 mod common;
 
@@ -750,6 +749,9 @@ fn nothing_of_a_case_reaches_a_file(site: &DecisionSite, marker_sensor: &str, te
             .extension()
             .is_some_and(|extension| extension == "gguf")
             || file.extension().is_some_and(|extension| extension == "bin")
+            // A lock file holds no data, and Windows refuses to read the
+            // byte range an open log or store keeps locked.
+            || file.extension().is_some_and(|extension| extension == "lock")
         {
             continue;
         }

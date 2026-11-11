@@ -29,13 +29,26 @@ const USERS_SID: &str = "S-1-5-32-545";
 const SHARING_VIOLATION: i32 = 32;
 
 struct Site {
-    workspace: TempDir,
     sources: PathBuf,
     store_root: PathBuf,
     security_log: Arc<SecurityLog>,
     access: anet_test_support::AccessFixture,
     vendor: SignerKeyPair,
     account: String,
+    /// The store's parent when the store lies outside the workspace.
+    store_parent: Option<RemovedOnDrop>,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    workspace: anet_test_support::TempWorkspace,
+}
+
+/// A directory outside the workspace, removed when the site is dropped.
+struct RemovedOnDrop(PathBuf);
+
+impl Drop for RemovedOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 impl Site {
@@ -43,10 +56,29 @@ impl Site {
         Self::in_workspace(tempfile::tempdir().unwrap())
     }
 
+    /// A site whose store alone lies in the directory `variable` names. The
+    /// security log and the access store apply the same checks as the store
+    /// and would refuse the place first, so they stay in an ordinary private
+    /// workspace. The store's parent is created with the store's protected
+    /// DACL, so the check that refuses the place is the one under test, not
+    /// the default DACL of the directory a test volume gave it.
     fn in_directory_named_by(variable: &str) -> Self {
-        let directory = std::env::var(variable)
-            .unwrap_or_else(|_| panic!("{variable} must name the directory this test runs in"));
-        Self::in_workspace(tempfile::tempdir_in(directory).unwrap())
+        let directory =
+            PathBuf::from(std::env::var(variable).unwrap_or_else(|_| {
+                panic!("{variable} must name the directory this test runs in")
+            }));
+        let mut site = Self::new();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let parent = directory.join(format!("anet-{}-{nanos}", std::process::id()));
+        create_store_root(&parent, &site.account).unwrap();
+        let store_root = parent.join("store");
+        create_store_root(&store_root, &site.account).unwrap();
+        site.store_root = store_root;
+        site.store_parent = Some(RemovedOnDrop(parent));
+        site
     }
 
     fn in_workspace(workspace: TempDir) -> Self {
@@ -71,13 +103,14 @@ impl Site {
             anet_trust::SiteKey::from_bytes([9u8; 32]),
         );
         Self {
-            workspace,
+            workspace: workspace.into(),
             sources,
             store_root,
             security_log,
             access,
             vendor: SignerKeyPair::generate().unwrap(),
             account,
+            store_parent: None,
         }
     }
 
@@ -158,15 +191,21 @@ impl Site {
     }
 
     /// The entries a store directory (`inheritance` "OICI") or file
-    /// (`inheritance` "") must carry. SDDL prints SYSTEM and Administrators
-    /// by their aliases and an ordinary account by its SID.
+    /// (`inheritance` "") must carry. SDDL prints SYSTEM, Administrators and
+    /// the service accounts by their aliases and an ordinary account by its
+    /// SID.
     fn expected_entries(&self, inheritance: &str) -> BTreeSet<String> {
         let mut entries = BTreeSet::from([
             format!("(A;{inheritance};FA;;;SY)"),
             format!("(A;{inheritance};FA;;;BA)"),
         ]);
+        let account = match self.account.as_str() {
+            "S-1-5-19" => "LS",
+            "S-1-5-20" => "NS",
+            other => other,
+        };
         if self.account != SYSTEM_SID && self.account != ADMINISTRATORS_SID {
-            entries.insert(format!("(A;{inheritance};FA;;;{})", self.account));
+            entries.insert(format!("(A;{inheritance};FA;;;{account})"));
         }
         entries
     }
@@ -373,6 +412,9 @@ fn bundle_file_replaced_by_a_symbolic_link_is_refused() {
 fn store_under_a_mount_folder_is_refused() {
     let site = Site::in_directory_named_by("ANET_TEST_MOUNT_FOLDER_DIR");
     let result = site.open_store();
+    // The reason goes to the log of a run with --nocapture (WIN-2 names the
+    // mount folder as a reparse point among the ancestors).
+    eprintln!("store under a mount folder: {result:?}");
     assert!(result.is_err(), "a store under a mount folder opened");
 }
 

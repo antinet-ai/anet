@@ -1,7 +1,6 @@
 //! `POST /v1/embeddings` on a signed embedding model (specs/0023, VEN-20
 //! to VEN-25). Needs `TEST_MODEL` (the chat model the fixture imports) and
 //! `ANET_TEST_EMBEDDING_MODEL`, a GGUF embedding model such as bge-small.
-#![cfg(unix)]
 
 mod common;
 

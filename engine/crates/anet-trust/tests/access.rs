@@ -25,11 +25,13 @@ use std::time::Instant;
 const TAG_KEY_INFO: &[u8] = b"access store";
 
 struct Site {
-    workspace: tempfile::TempDir,
     access_directory: PathBuf,
     log_directory: PathBuf,
     log: Arc<SecurityLog>,
     fixture: AccessFixture,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    workspace: anet_test_support::TempWorkspace,
 }
 
 impl Site {
@@ -42,7 +44,7 @@ impl Site {
         let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
         let fixture = AccessFixture::create(&access_directory, Arc::clone(&log), site_key());
         Self {
-            workspace,
+            workspace: workspace.into(),
             access_directory,
             log_directory,
             log,
@@ -117,7 +119,12 @@ impl Site {
     /// log in a new directory, since a log is held open once per process.
     /// The workspace comes back with the result so the directory outlives
     /// the assertions.
-    fn reopen(self) -> (Result<Arc<AccessControl>, AccessError>, tempfile::TempDir) {
+    fn reopen(
+        self,
+    ) -> (
+        Result<Arc<AccessControl>, AccessError>,
+        anet_test_support::TempWorkspace,
+    ) {
         let Site {
             workspace,
             access_directory,

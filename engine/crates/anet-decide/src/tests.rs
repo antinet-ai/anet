@@ -31,7 +31,7 @@ fn openvino_dir() -> PathBuf {
 /// deleted when the process exits, for the site of the shared runtime,
 /// which lives in a static and is never dropped (specs/0017 REV-2).
 enum SiteWorkspace {
-    DeletedWithTheSite(tempfile::TempDir),
+    DeletedWithTheSite(anet_test_support::TempWorkspace),
     DeletedAtExit(PathBuf),
 }
 
@@ -47,19 +47,23 @@ impl SiteWorkspace {
 /// A throwaway store with its own signing key, trust anchor and security
 /// log, into which tests import the bundles they build.
 struct Site {
-    workspace: SiteWorkspace,
     store_root: PathBuf,
     log_directory: PathBuf,
     store: ModelStore,
     access: anet_test_support::AccessFixture,
     signer: SignerKeyPair,
     next_source: AtomicU32,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    workspace: SiteWorkspace,
 }
 
 impl Site {
     fn new() -> Self {
         Self::in_workspace(SiteWorkspace::DeletedWithTheSite(
-            tempfile::tempdir().expect("Failed to create a test workspace"),
+            tempfile::tempdir()
+                .expect("Failed to create a test workspace")
+                .into(),
         ))
     }
 
@@ -1387,7 +1391,9 @@ fn security_log_lines(site: &Site) -> Vec<String> {
         let path = entry.expect("Failed to read a log entry").path();
         // The lock file holds no records, and Windows refuses to read the
         // byte range the open log keeps locked.
-        let is_lock = path.extension().is_some_and(|extension| extension == "lock");
+        let is_lock = path
+            .extension()
+            .is_some_and(|extension| extension == "lock");
         if path.is_file() && !is_lock {
             let text = std::fs::read_to_string(&path).expect("Failed to read a log file");
             lines.extend(text.lines().map(str::to_string));
@@ -1894,7 +1900,11 @@ fn loaded_image_paths() -> Vec<PathBuf> {
     };
     assert_ne!(listed, 0, "{}", std::io::Error::last_os_error());
     let count = needed_bytes as usize / std::mem::size_of::<HMODULE>();
-    assert!(count <= modules.len(), "more than {} modules", modules.len());
+    assert!(
+        count <= modules.len(),
+        "more than {} modules",
+        modules.len()
+    );
     modules.truncate(count);
     modules
         .into_iter()

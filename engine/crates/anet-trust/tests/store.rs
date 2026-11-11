@@ -15,7 +15,6 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 struct Site {
-    workspace: TempDir,
     sources: PathBuf,
     store_root: PathBuf,
     security_log: Arc<SecurityLog>,
@@ -23,6 +22,9 @@ struct Site {
     vendor: SignerKeyPair,
     second_vendor: SignerKeyPair,
     site: SignerKeyPair,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    workspace: anet_test_support::TempWorkspace,
 }
 
 impl Site {
@@ -48,7 +50,7 @@ impl Site {
             SiteKey::from_bytes([9u8; 32]),
         );
         Self {
-            workspace,
+            workspace: workspace.into(),
             sources,
             store_root,
             security_log,

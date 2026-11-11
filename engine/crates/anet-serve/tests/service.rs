@@ -1,7 +1,6 @@
-//! The service over a real Unix socket with a stub engine behind the
-//! trust layer (specs/0015): peers, logins, bounds, rules, queues and the
-//! shape of the answers. The model tests live in `model.rs`.
-#![cfg(unix)]
+//! The service over a real Unix socket or named pipe with a stub engine
+//! behind the trust layer (specs/0015): peers, logins, bounds, rules,
+//! queues and the shape of the answers. The model tests live in `model.rs`.
 
 use anet_explain::chat::{Completion, CompletionStart, TokenStreamAsync};
 use anet_explain::llm::WriteOutput;
@@ -12,8 +11,8 @@ use anet_serve::engine::{
 use anet_serve::{ServeConfig, ServeError, Service};
 use anet_test_support::{AccessFixture, PERSON_PASSWORD, private_directory};
 use anet_trust::{
-    Binding, BundleKind, ModelRole, PeerAccount, SecurityLog, SecurityLogConfig, Session,
-    Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, security_log,
+    Binding, BundleKind, ModelRole, SecurityLog, SecurityLogConfig, Session, Sha256Digest,
+    SignerKeyPair, SiteKey, TrustAnchor, security_log,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -24,7 +23,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::UnixStream;
 
 const MODEL: &str = "assistant";
 
@@ -36,12 +34,14 @@ fn site_key() -> SiteKey {
 /// current account bound to the product program, and whatever `configure`
 /// adds, then released so the service can open them.
 struct Site {
-    _workspace: tempfile::TempDir,
     store_root: PathBuf,
     access_directory: PathBuf,
     log_directory: PathBuf,
     socket_path: PathBuf,
     vendor_keys: SignerKeyPair,
+    /// Last, so it is deleted after what holds its files open: Windows
+    /// cannot delete a directory while a file in it is pinned.
+    _workspace: anet_test_support::TempWorkspace,
 }
 
 impl Site {
@@ -68,7 +68,7 @@ impl Site {
                     &fixture.security_admin,
                     Binding {
                         principal: "vendor-product".to_string(),
-                        account: PeerAccount::Unix { uid: rustix_uid() },
+                        account: anet_test_support::current_peer_account(),
                         executable_sha256: None,
                     },
                 )
@@ -76,12 +76,13 @@ impl Site {
         }
         configure(&fixture);
         drop(fixture);
+        let socket_path = anet_test_support::listener_path(&socket_directory, workspace.path());
         Self {
-            _workspace: workspace,
+            _workspace: workspace.into(),
             store_root,
             access_directory,
             log_directory,
-            socket_path: socket_directory.join("anet.sock"),
+            socket_path,
             vendor_keys: SignerKeyPair::generate().unwrap(),
         }
     }
@@ -129,16 +130,6 @@ impl Site {
     }
 }
 
-fn rustix_uid() -> u32 {
-    // The same call the engine uses for its own account.
-    unsafe { libc_geteuid() }
-}
-
-unsafe extern "C" {
-    #[link_name = "geteuid"]
-    fn libc_geteuid() -> u32;
-}
-
 /// A running service and the log it writes to.
 struct Running {
     log: Arc<SecurityLog>,
@@ -156,13 +147,13 @@ impl Running {
             let _ = shutdown_rx.await;
         }));
         for _ in 0..200 {
-            if site.socket_path.exists() {
+            if anet_test_support::listener_ready(&site.socket_path) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(
-            site.socket_path.exists(),
+            anet_test_support::listener_ready(&site.socket_path),
             "the service did not bind its socket"
         );
         Self {
@@ -192,7 +183,7 @@ struct Client {
 
 impl Client {
     async fn connect(socket_path: &Path) -> Self {
-        let stream = UnixStream::connect(socket_path).await.unwrap();
+        let stream = anet_test_support::connect_local(socket_path).await.unwrap();
         let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         let connection = tokio::spawn(async move {
             let _ = connection.await;
@@ -530,6 +521,62 @@ async fn bound_peer_gets_a_program_session_and_chats() {
             .any(|event| event["fields"]["reason"] == "bound"),
         "{logins:?}"
     );
+    running.stop().await;
+}
+
+/// SRV-5: a binding may pin the executable of the connecting process; the
+/// service hashes it at every connection, so the test binary's own hash is
+/// accepted and any other is refused and recorded.
+#[tokio::test]
+async fn a_pinned_executable_is_checked_at_every_connection() {
+    let own = anet_trust::Sha256Digest::of_bytes(
+        &std::fs::read(std::env::current_exe().unwrap()).unwrap(),
+    );
+    let other = anet_trust::Sha256Digest::of_bytes(b"another program");
+    for (pinned, admitted) in [(own, true), (other, false)] {
+        let site = Site::prepare(true, |fixture| {
+            fixture
+                .control
+                .set_binding(
+                    &fixture.security_admin,
+                    Binding {
+                        principal: "vendor-product".to_string(),
+                        account: anet_test_support::current_peer_account(),
+                        executable_sha256: Some(pinned),
+                    },
+                )
+                .unwrap();
+        });
+        let running = Running::start(&site, StubEngine::new(vec!["ok"])).await;
+        let mut client = running.connect().await;
+        let (status, body) = client.json("GET", "/v1/models", None, None).await;
+        if admitted {
+            assert_eq!(status, 200, "{body}");
+        } else {
+            assert_eq!(status, 401, "{body}");
+            let refusals = site.events_named(&running.log, "login_refused");
+            assert!(
+                refusals
+                    .iter()
+                    .any(|event| event["fields"]["reason"]
+                        == "executable does not match the binding"),
+                "{refusals:?}"
+            );
+        }
+        running.stop().await;
+    }
+}
+
+/// SRV-1 on Windows: the pipe's DACL is protected and grants the engine's
+/// account and authenticated users, and nobody else.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_pipe_admits_the_engine_account_and_authenticated_users_only() {
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["ok"])).await;
+    let sddl = anet_trust::windows_security::dacl_sddl(&site.socket_path).unwrap();
+    let engine = anet_trust::windows_security::current_account_sid().unwrap();
+    assert_eq!(sddl, format!("D:P(A;;FA;;;{engine})(A;;FA;;;AU)"));
     running.stop().await;
 }
 

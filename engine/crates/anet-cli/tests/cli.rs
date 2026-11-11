@@ -1,7 +1,6 @@
 //! `anet` against a running service on the signed test model (specs/0015,
 //! SRV-21): `list`, `status`, `run` with a prompt, and `import` as an
 //! engineer whose password arrives on stdin. Needs `TEST_MODEL`.
-#![cfg(unix)]
 
 use anet_serve::{ServeConfig, Service};
 use anet_test_support::{PERSON_PASSWORD, SIGNED_MODEL_NAME, SignedModelSite};
@@ -31,7 +30,7 @@ async fn list_status_run_and_import_work_over_the_socket() {
         let _ = shutdown_rx.await;
     }));
     for _ in 0..200 {
-        if site.socket_path.exists() {
+        if anet_test_support::listener_ready(&site.socket_path) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

@@ -42,7 +42,11 @@ mod platform {
     pub(super) fn physical_cores() -> Result<u32, CoreCountError> {
         let mut length = 0u32;
         let probed = unsafe {
-            GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut length)
+            GetLogicalProcessorInformationEx(
+                RelationProcessorCore,
+                std::ptr::null_mut(),
+                &mut length,
+            )
         };
         if probed != 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
             return Err(CoreCountError::Unreadable(io::Error::last_os_error()));
@@ -65,8 +69,11 @@ mod platform {
         while offset < length as usize {
             // SAFETY: the system wrote `length` bytes of variable-size
             // records, each starting with its relationship and size.
-            let record =
-                unsafe { &*bytes.add(offset).cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() };
+            let record = unsafe {
+                &*bytes
+                    .add(offset)
+                    .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()
+            };
             if record.Size == 0 {
                 return Err(CoreCountError::Unreadable(io::Error::other(
                     "a processor record of size zero",
