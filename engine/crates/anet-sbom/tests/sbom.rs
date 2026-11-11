@@ -223,7 +223,10 @@ fn dependencies_of<'doc>(document: &'doc Value, bom_ref: &str) -> Vec<&'doc str>
 }
 
 fn lock_checksum(name: &str, version: &str) -> String {
-    let lock = std::fs::read_to_string(engine_dir().join("Cargo.lock")).unwrap();
+    // A Windows checkout may have CRLF line endings.
+    let lock = std::fs::read_to_string(engine_dir().join("Cargo.lock"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let block_start = lock
         .find(&format!("name = \"{name}\"\nversion = \"{version}\""))
         .expect("the crate is in Cargo.lock");
