@@ -3,64 +3,76 @@
 | Field | Value |
 |---|---|
 | Status | Draft |
-| Implements | The rule of specs/0004 that inference never slows the vendor's software, for the compute threads llama.cpp creates on Windows |
-| Affects | `engine/patches/llama-cpp-2` (a threadpool on the context); `anet-explain` (`chat.rs`, `budget.rs`); `anet-explain` tests |
+| Implements | The rule of specs/0004 that inference never slows the vendor's software, for the threads that run language models on Windows |
+| Affects | `anet-serve` (`worker/supervisor.rs`, `worker/cap.rs`, the `worker_started` event); `anet-serve/tests/worker.rs`; `security/threat-model.md`; the deployment guide |
 | Approved by | Not yet |
 
 ## Problem and outcome
 
-A factory PC runs the vendor's software beside the engine. On Linux every compute thread llama.cpp creates for a chat runs in the idle class (specs/0004, CAP-7), so the vendor's software always gets the CPU first. On Windows only the chat worker thread enters background mode (CAP-6); the compute threads llama.cpp creates for each decode run at normal priority, the same as the vendor's software, so a long answer competes with it for the CPU.
+A factory PC runs the vendor's software beside the engine. On Linux every compute thread llama.cpp creates for a chat runs in the idle class (specs/0004, CAP-7), so the vendor's software always gets the CPU first. On Windows only the chat worker thread enters background mode (CAP-6); the compute threads that run each decode, the image encoder's threads and the embedding threads run at normal priority, the same as the vendor's software, so a long answer competes with it for the CPU.
 
-Outcome: on Windows every compute thread llama.cpp creates for a chat runs below normal priority, read back from the operating system during a decode, and answers stay what they were.
+Outcome: on Windows, wherever the site runs the worker engine of specs/0028, every thread of the worker process runs below every normal-priority thread of the vendor's software, read back from the operating system during a decode, and answers stay what they were. Where the site runs the in-process engine, the limit is stated in the deployment guide and the threat model, and the guide points sites that need the guarantee to the worker engine.
 
 ## Intent
 
-Give llama.cpp's compute threads on Windows the lowest priority llama.cpp can set, through llama.cpp's own threadpool, and prove it by reading the threads' priorities during a decode.
+Start the worker process in the idle priority class on Windows, so the operating system places all its threads, whoever creates them, below the vendor's software; and state plainly that the in-process engine cannot give this guarantee without lowering threads it shares with the vendor's product.
 
 ## Context
 
 - Measured on Windows 11 Pro 22631, Intel Core i5-11400H, 2026-11-11 (specs/0004's status log): during `chat::tests::test_context_shift`, sampled every 20 ms, all 9 threads of the test process ran at priority level Normal, base priority 8, including llama.cpp's compute threads.
-- Read from llama.cpp at the pinned `llama-cpp-sys-2` 0.1.154 (`ggml/include/ggml.h`): `struct ggml_threadpool_params` has `enum ggml_sched_priority prio`, whose values are `GGML_SCHED_PRIO_LOW` (-1), `NORMAL`, `MEDIUM`, `HIGH` and `REALTIME`; `ggml_threadpool_params_default(n_threads)` fills the rest. `ggml/include/ggml-cpu.h`: `ggml_threadpool_new(params)` creates a pool. `include/llama.h`: `llama_attach_threadpool(ctx, threadpool, threadpool_batch)` makes a context decode on it.
-- Read from `ggml/src/ggml-cpu/ggml-cpu.c` at the same version: on Windows each pool thread calls `SetThreadPriority(GetCurrentThread(), p)` with `GGML_SCHED_PRIO_LOW` mapped to `THREAD_PRIORITY_BELOW_NORMAL`; a comment there notes that the process priority class is the application's to set. ggml offers nothing lower than below normal on Windows (no `THREAD_PRIORITY_IDLE`).
-- Read from `engine/patches/llama-cpp-2` (the engine's patched copy of 0.1.154): it exposes neither the threadpool nor `llama_attach_threadpool`.
-- specs/0004 CAP-7 already holds on Linux and Android through `SCHED_IDLE` inheritance, so this spec does not change those platforms.
+- Read from the engine (2026-11-12): `anet-explain` builds `llama-cpp-2` with its `openmp` feature, and `llama-cpp-sys-2` 0.1.154's `build.rs` then sets `GGML_OPENMP=ON` on every target but Android. Not read: the Windows build's `CMakeCache.txt`, to confirm MSVC's OpenMP was found there.
+- Read from llama.cpp at the pinned `llama-cpp-sys-2` 0.1.154 (`ggml/src/ggml-cpu/ggml-cpu.c`): with OpenMP, a ggml threadpool creates no threads; the compute threads belong to the OpenMP runtime, which keeps them for the life of the process and shares them with any other code of the process that uses the same runtime, and ggml calls `ggml_thread_apply_priority` on every one of them, including the calling thread, at the start of every decode. On Windows that function maps `GGML_SCHED_PRIO_LOW` to `SetThreadPriority(THREAD_PRIORITY_BELOW_NORMAL)` and offers nothing lower; its comment leaves the process priority class to the application.
+- Read from llama.cpp at the same version (`tools/mtmd/clip.cpp`): the image encoder computes through the CPU backend with no threadpool, so a context's threadpool does not reach its threads.
+- Read from the engine: the context for chat and for embeddings is created in one place, `anet-explain/src/llm.rs`; the chat worker thread enters background mode in `chat.rs` (`enter_idle_class`, CAP-6).
+- Cited, Microsoft Learn, "Scheduling Priorities" (read 2026-11-12): a thread's base priority combines its process's priority class and its own level; every thread is created at `THREAD_PRIORITY_NORMAL`; a normal-level thread has base priority 4 in `IDLE_PRIORITY_CLASS`, 7 at below normal and 8 at normal in `NORMAL_PRIORITY_CLASS`; `CreateProcess` sets a child's class.
+- Cited, Microsoft Learn, `JOBOBJECT_BASIC_LIMIT_INFORMATION` (read 2026-11-12): `JOB_OBJECT_LIMIT_PRIORITY_CLASS` makes every process of the job use one class that processes and threads cannot change, and the calling process must enable `SE_INC_BASE_PRIORITY_NAME` to set it.
+- Cited, the Chromium source (`base/threading/platform_thread_win.cc`): a later `SetThreadPriority` call is checked there for undoing background mode's memory priority, so the interaction between the two is not documented as harmless.
+- specs/0028 starts the worker with Rust's `Command` and places it in a job object after it starts and before it loads anything (WRK-12).
 
 ## Scope
 
-In: Windows compute threads of the chat runtime (`anet-explain`), in process and in the worker process of specs/0028, which runs the same runtime.
+In: the worker process of specs/0028 on Windows, all its threads (OpenMP compute threads, the image encoder's, the embedding threads and the chat worker thread).
 
-Out: OpenVINO's threads (specs/0005 DEC-11 and its Windows read, which is a separate check); the process priority class, which belongs to the vendor's service configuration; macOS, where whether ggml's threads inherit `QOS_CLASS_BACKGROUND` is unmeasured and is TODO.md's own item; a priority lower than below normal, which ggml does not offer.
+Out: the in-process engine on Windows, which keeps its behaviour and gets a stated limit (Design); OpenVINO's threads for decision models (specs/0005 DEC-11); Linux and Android, where CAP-7 and WRK-13 already hold; macOS, where whether ggml's threads inherit `QOS_CLASS_BACKGROUND` is unmeasured and is TODO.md's own item.
 
 ## Requirements
 
 | ID | Requirement |
 |---|---|
-| PRI-1 | WHERE the engine runs on Windows, WHEN a chat context is created, the chat runtime SHALL create a ggml threadpool of the context's thread count with `prio` `GGML_SCHED_PRIO_LOW` and attach it to the context before the first decode, and IF the pool cannot be created or attached, THEN the context SHALL NOT be used for inference. |
-| PRI-2 | WHERE the engine runs on Windows, every thread the attached pool creates SHALL run at `THREAD_PRIORITY_BELOW_NORMAL` or lower while it decodes. |
-| PRI-3 | The pool SHALL live exactly as long as its context, and its threads SHALL end when the context is dropped. |
-| PRI-4 | The answers of the runtime's existing tests SHALL be unchanged by the pool (the greedy sampler gives the same tokens). |
+| PRI-1 | WHERE the platform is Windows, WHEN the service starts a worker, it SHALL create the process in `IDLE_PRIORITY_CLASS`, and IF the class read back from the started process is not `IDLE_PRIORITY_CLASS`, THEN the worker SHALL not be used and the load SHALL be refused naming the class read. |
+| PRI-2 | WHERE the platform is Windows, WHILE a worker decodes, every thread of the worker process SHALL have a base priority of at most 4. |
+| PRI-3 | WHERE the platform is Windows, `worker_started` SHALL record the worker's priority class beside its cap. |
+| PRI-4 | WHERE the platform is Windows, the chat worker thread of the worker SHALL still enter background mode as CAP-6 asks, and SHALL be in it after a decode. |
+| PRI-5 | The answers of the runtime's existing tests SHALL be unchanged through the worker (the greedy sampler gives the same tokens). |
+| PRI-6 | `security/threat-model.md` and the deployment guide SHALL state that on Windows the in-process engine's compute threads run at normal priority, and that a site that needs inference kept below its own software runs the worker engine. |
 
 ## Verification
 
 | ID | How it is shown | Evidence |
 |---|---|---|
-| PRI-1 | A unit test creates a context on Windows and checks the pool is attached; a fault injected into pool creation refuses the context. | Not run. |
-| PRI-2 | A Windows test decodes while it enumerates the process's threads (`CreateToolhelp32Snapshot`, `GetThreadPriority` on each thread it did not create before the decode) and finds every new thread at below normal or lower. | Not run. |
-| PRI-3 | The same test counts the threads after the context is dropped and finds the pool's threads gone. | Not run. |
-| PRI-4 | `test_greedy_sampler_produces_deterministic_output` and every chat test pass on Windows. | Not run. |
+| PRI-1 | A Windows test starts a worker and reads `GetPriorityClass` on its process handle; a unit test feeds the read-back check a normal class and sees the refusal. | Not run. |
+| PRI-2 | A Windows test decodes a long answer through the worker while it enumerates the worker's threads (`CreateToolhelp32Snapshot`, then `OpenThread` and `GetThreadPriority` on each) and finds every level at or below `THREAD_PRIORITY_NORMAL` under the idle class; the count of threads read is printed so the OpenMP threads are seen to be among them. | Not run. |
+| PRI-3 | The same test reads `worker_started` and finds the class. | Not run. |
+| PRI-4 | The same test reads the chat worker thread's memory priority (`GetThreadInformation` with `ThreadMemoryPriority`) before and after the decode and finds it below `MEMORY_PRIORITY_NORMAL` both times, background mode's lowered memory priority; what `GetThreadPriority` reports for a thread in background mode is not documented and is recorded, not asserted. | Not run. |
+| PRI-5 | `both_engines_give_the_same_answer` and the model suites with `ANET_TEST_ENGINE=worker` pass on Windows. | Not run. |
+| PRI-6 | The threat model's diff and the guide's paragraph. | Not run. |
 
 ## Design
 
-- **The patch.** `engine/patches/llama-cpp-2` gains a safe `LlamaThreadpool` (created from `ggml_threadpool_params_default(n_threads)` with `prio` set, freed with `ggml_threadpool_free` on drop) and `LlamaContext::attach_threadpool(&LlamaThreadpool)` over `llama_attach_threadpool`, with the context holding the pool so it cannot be freed first (PRI-3). It is kept as small as the `load_from_file_ptr` patch and offered upstream the same way.
-- **The runtime.** Where the chat worker builds its context (`chat.rs`), on Windows it creates the pool with the context's thread count and attaches it; failure is the same refusal as a failed idle class (CAP-6).
-- **Other platforms.** Unchanged: CAP-7's inheritance already covers Linux and Android.
+- **The worker process.** On Windows the supervisor adds `IDLE_PRIORITY_CLASS` to the worker's creation flags (`CommandExt::creation_flags`), so the class holds from the worker's first instruction, before the job object is applied and before anything loads. After the spawn it reads the class back with `GetPriorityClass` and refuses a worker that is not in it, as WRK-12 refuses a failed cap. Every thread the worker's code, the OpenMP runtime or llama.cpp creates starts at `THREAD_PRIORITY_NORMAL` in that class, base priority 4, under every normal thread of the vendor's software (base 8) and under its below-normal ones (7). No change to `llama-cpp-2` is needed, and nothing is left for a later thread to miss.
+- **ggml's own priority calls.** The worker keeps ggml's default priority (`GGML_SCHED_PRIO_NORMAL`), for which `ggml_thread_apply_priority` leaves each thread's priority as it is, so PRI-4's background mode on the chat worker thread is not touched by a decode.
+- **The in-process engine.** Unchanged, by decision. The only lever inside a shared process is the thread priority of the OpenMP runtime's threads, and those threads may also run the vendor's own parallel code, so lowering them could slow the vendor's software, the opposite of specs/0004's rule. The process class is the vendor's. The engine therefore states the limit (PRI-6) and the deployment guide names the worker engine as the way to get the guarantee on Windows. This is reversible: a later spec can build the engine without OpenMP and with a ggml threadpool per context if a site needs the in-process engine to give the guarantee.
+- **Alternatives not chosen.** A ggml threadpool at `GGML_SCHED_PRIO_LOW` attached to each context (the first draft of this spec): under OpenMP it creates no threads, it lowers threads shared with the vendor's code, it reaches neither the image encoder nor the threads a later llama.cpp version adds, it re-sets the chat worker thread's priority on every decode, and it needs a second patch to `llama-cpp-2`. Building without OpenMP to make the threadpool own its threads: a change to the build of every platform and to Linux's measured behaviour, for a guarantee the worker gives without it.
+- **Linux, Android, macOS.** Unchanged.
 
 ## Risks and open questions
 
-1. **Below normal is the floor ggml gives.** A site that wants idle priority on Windows would need the pool threads' priority set by the engine itself after creation, which ggml does not expose; the reviewer may accept below normal or ask for that.
-2. **Speed.** Below normal threads still get the CPU whenever the vendor's software does not want it; the Windows pass measured nothing slower to expect, but the N100 timing should be read again with the pool.
-3. **The patch grows.** Each patch to `llama-cpp-2` must be carried until upstream has it (TODO.md, "Upstream `load_from_file_ptr`").
+1. **A compromised worker can raise its own class.** `SetPriorityClass` to `HIGH_PRIORITY_CLASS` needs no privilege, so a worker running hostile code could leave the idle class. `JOB_OBJECT_LIMIT_PRIORITY_CLASS` on the worker's existing job would forbid that, but setting it needs `SE_INC_BASE_PRIORITY_NAME` enabled in the service's token, which an ordinary service account does not hold by default (to be checked on the Windows box). The reviewer decides: (a) require the privilege and refuse to start a worker without the job limit, which costs a deployment step on every site; or (b) rely on the creation flag and record the threat as not controlled, beside the existing "a compromised worker reads the engine's files" row. The author proposes (b) now and (a) in the sandbox work that row already points to.
+2. **Speed.** An idle-class worker on a busy machine runs only when no normal thread wants the CPU; that is the intent, but a site whose vendor software keeps every core busy gets slow answers. The deployment guide says so; the N100 timing should be read with the vendor's software loaded.
+3. **Priority boosts.** Windows boosts a thread's dynamic priority after waits and for the foreground window; an idle-class thread can be boosted above 4 for a short time. Not measured; PRI-2 reads base levels only.
+4. **OpenMP on MSVC.** The Context above rests on `GGML_OPENMP=ON`; if MSVC's OpenMP was not found on Windows, ggml's own pool owns the threads instead. The design holds either way, because the class covers every thread of the process; only the alternatives' reasoning changes. Read the Windows `CMakeCache.txt` on the next pass.
 
 ## Status log
 
 - 2026-11-11: Draft written from the Windows read of specs/0004 and the pinned llama.cpp and `llama-cpp-2` sources. Awaiting review; no code changed for it.
+- 2026-11-12: Reviewed by the author against the sources before approval and redrafted. The first draft attached a `GGML_SCHED_PRIO_LOW` threadpool to each chat context; with the engine's OpenMP build the pool creates no threads, the priority lands on threads the vendor's code may share, the image encoder and embedding threads are missed, and the chat worker thread's priority is re-set on every decode. The redraft starts the worker process in the idle class and states the in-process limit. Awaiting review; no code changed for it.
