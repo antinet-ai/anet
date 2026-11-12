@@ -3,6 +3,8 @@
 //! wait for them, noticing its exit, and recording all of it.
 
 use super::cap::{self, AppliedCap};
+#[cfg(windows)]
+use super::priority;
 use super::protocol::{
     PROTOCOL_VERSION, Packet, PacketLimits, ProtocolError, ServiceMessage, WireIdentity,
     WorkerMessage, encode_completion, samples_from_bytes,
@@ -170,6 +172,11 @@ impl Connection {
         if !self.is_alive() {
             return Err(self.gone());
         }
+        #[cfg(windows)]
+        if let Err(reason) = self.require_idle_class() {
+            self.fail(&reason);
+            return Err(self.gone());
+        }
         let packet = Packet::message(request, message, blobs)
             .map_err(|error| ServeError::Engine(error.to_string()))?;
         if let Some(waiting) = waiting {
@@ -302,6 +309,17 @@ impl Connection {
         let mut models = lock(&self.models);
         models.retain(|(_, model)| model.strong_count() > 0);
         models.push((name, model));
+    }
+
+    /// A worker found outside the idle class is a broken worker (specs/0029,
+    /// PRI-7). A worker already reaped has nothing left to read.
+    #[cfg(windows)]
+    fn require_idle_class(&self) -> Result<(), String> {
+        let child = lock(&self.child);
+        match child.as_ref() {
+            Some(worker) => priority::require_idle(worker),
+            None => Ok(()),
+        }
     }
 
     /// A handle of this process as the worker may use it (WRK-5).
@@ -570,6 +588,11 @@ fn read_worker(connection: Arc<Connection>, mut reader: ChannelReader) {
     loop {
         match reader.receive(&WORKER_PACKET_LIMITS) {
             Ok(received) => {
+                #[cfg(windows)]
+                if let Err(reason) = connection.require_idle_class() {
+                    connection.fail(&reason);
+                    return;
+                }
                 if let Err(violation) = connection.dispatch(received.packet) {
                     connection.fail(&format!("the worker broke the protocol: {violation}"));
                     return;
@@ -687,6 +710,7 @@ impl Supervisor {
                 command.env("SystemRoot", system_root);
             }
             command.stdin(Stdio::piped()).stdout(Stdio::piped());
+            priority::configure(&mut command);
         }
         let mut child = command
             .spawn()
@@ -721,6 +745,13 @@ impl Supervisor {
                 return Err(error);
             }
         };
+        // The class was set at creation; reading it back shows the system
+        // honoured it before the worker is told anything (PRI-1).
+        #[cfg(windows)]
+        if let Err(reason) = priority::require_idle(&child) {
+            end_unstarted(&mut child);
+            return Err(ServeError::WorkerStart(reason));
+        }
         let identity = match ProcessIdentity::of_running(child.id()) {
             Ok(identity) => identity,
             Err(error) => {
@@ -758,6 +789,8 @@ impl Supervisor {
             .field("creation_stamp", identity.creation_stamp())
             .field("executable", executable_digest)
             .field("cap", cap_description);
+        #[cfg(windows)]
+        let started = started.field("priority_class", priority::RECORDED_CLASS);
         if let Err(error) = self.log.record(started) {
             connection.fail("the worker's start could not be recorded");
             return Err(error.into());

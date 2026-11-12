@@ -5,6 +5,7 @@
 mod cap;
 pub mod child;
 pub mod lifetime;
+mod priority;
 pub mod protocol;
 mod runtime;
 mod supervisor;

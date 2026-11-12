@@ -1054,3 +1054,201 @@ async fn the_worker_infers_in_the_idle_class() {
     assert_eq!(status, 200, "{body}");
     running.stop().await;
 }
+
+/// The class of `process_id` as the system reports it.
+#[cfg(windows)]
+fn priority_class(process_id: u32) -> u32 {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetPriorityClass, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+    assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+    let class = unsafe { GetPriorityClass(process) };
+    let error = std::io::Error::last_os_error();
+    unsafe { CloseHandle(process) };
+    assert_ne!(class, 0, "{error}");
+    class
+}
+
+/// Every thread of `process_id` with its base priority, from a snapshot.
+#[cfg(windows)]
+fn threads_with_base_priority(process_id: u32) -> Vec<(u32, i32)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    assert_ne!(
+        snapshot,
+        INVALID_HANDLE_VALUE,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap();
+    let mut threads = Vec::new();
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == process_id {
+            threads.push((entry.th32ThreadID, entry.tpBasePri));
+        }
+        more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+    }
+    unsafe { CloseHandle(snapshot) };
+    assert!(!threads.is_empty(), "no thread of {process_id} was listed");
+    threads
+}
+
+/// The memory priority of `thread_id`, or `None` for a thread that ended
+/// after the snapshot that listed it.
+#[cfg(windows)]
+fn memory_priority(thread_id: u32) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER};
+    use windows_sys::Win32::System::Threading::{
+        GetThreadInformation, MEMORY_PRIORITY_INFORMATION, OpenThread,
+        THREAD_QUERY_LIMITED_INFORMATION, ThreadMemoryPriority,
+    };
+    let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread_id) };
+    if thread.is_null() {
+        let error = std::io::Error::last_os_error();
+        assert_eq!(
+            error.raw_os_error(),
+            Some(i32::try_from(ERROR_INVALID_PARAMETER).unwrap()),
+            "{error}"
+        );
+        return None;
+    }
+    let mut information = MEMORY_PRIORITY_INFORMATION { MemoryPriority: 0 };
+    let read = unsafe {
+        GetThreadInformation(
+            thread,
+            ThreadMemoryPriority,
+            (&raw mut information).cast(),
+            u32::try_from(std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>()).unwrap(),
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    unsafe { CloseHandle(thread) };
+    assert_ne!(read, 0, "{error}");
+    Some(information.MemoryPriority)
+}
+
+/// specs/0029 PRI-1 to PRI-4 on Windows: the worker is created in the idle
+/// class and recorded so; while it decodes, every thread it has, the
+/// OpenMP runtime's among them, has a base priority of at most 4, under the
+/// vendor's normal (8) and below-normal (7) threads; and the chat worker
+/// thread, the only one here that enters background mode, still has its
+/// lowered memory priority after the decode.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_worker_and_every_thread_it_has_run_in_the_idle_class() {
+    use windows_sys::Win32::System::Threading::{IDLE_PRIORITY_CLASS, MEMORY_PRIORITY_NORMAL};
+    const IDLE_CLASS_NORMAL_THREAD_BASE: i32 = 4;
+    let site = Site::prepare(|_| {});
+    let running = Running::start(worker_config(&site, LARGE_BUDGET)).await;
+    let mut control = running.connect().await;
+    let (status, body) = control
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let worker = started_worker(&site, &running, 0);
+    assert_eq!(priority_class(worker.process_id()), IDLE_PRIORITY_CLASS);
+    let started = &events_named(&site, &running.log, "worker_started")[0];
+    assert_eq!(started["fields"]["priority_class"], "IDLE_PRIORITY_CLASS");
+
+    let mut asking = running.connect().await;
+    let answer = tokio::spawn(async move {
+        asking
+            .request(
+                "POST",
+                "/v1/chat/completions",
+                Some(chat("Count from one to five hundred in words.", 400)),
+            )
+            .await
+    });
+    wait_for_generation(&mut control).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let during = threads_with_base_priority(worker.process_id());
+    eprintln!("the worker's threads during a decode: {during:?}");
+    for (thread, base) in &during {
+        assert!(
+            *base <= IDLE_CLASS_NORMAL_THREAD_BASE,
+            "thread {thread} of the worker has base priority {base}"
+        );
+    }
+    let in_background_mode: Vec<u32> = during
+        .iter()
+        .filter(|(thread, _)| {
+            memory_priority(*thread).is_some_and(|priority| priority < MEMORY_PRIORITY_NORMAL)
+        })
+        .map(|(thread, _)| *thread)
+        .collect();
+    assert!(
+        !in_background_mode.is_empty(),
+        "no thread of the worker has a lowered memory priority"
+    );
+    let (status, body) = answer.await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    for thread in in_background_mode {
+        let priority = memory_priority(thread)
+            .unwrap_or_else(|| panic!("the chat worker thread {thread} ended with the decode"));
+        assert!(
+            priority < MEMORY_PRIORITY_NORMAL,
+            "thread {thread} left background mode during the decode (memory priority {priority})"
+        );
+    }
+    running.stop().await;
+}
+
+/// specs/0029 PRI-7 on Windows: a worker that moves itself to the high
+/// class, which needs no privilege, is ended when the service reads its
+/// next packet; the load fails as for a broken worker, the exit names the
+/// class, and the service keeps answering with nothing reserved.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_worker_that_raises_its_priority_class_is_ended() {
+    let raiser = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples")
+        .join("priority_raising_worker.exe");
+    assert!(raiser.is_file(), "{} was not built", raiser.display());
+    let site = Site::prepare(|_| {});
+    let mut config = common::config(&site, LARGE_BUDGET);
+    config.worker = Some(WorkerConfig {
+        executable: raiser,
+        cgroup_directory: None,
+    });
+    let running = Running::start(config).await;
+    let mut connection = running.connect().await;
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/models/load",
+            Some(serde_json::json!({ "model": MODEL_NAME })),
+        )
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["type"], "worker_exited");
+    let exited = events_named(&site, &running.log, "worker_exited");
+    assert_eq!(exited.len(), 1, "{exited:?}");
+    assert!(
+        exited[0]["fields"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("HIGH_PRIORITY_CLASS"),
+        "{exited:?}"
+    );
+    let (status, state) = connection.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], 0);
+    running.stop().await;
+}
