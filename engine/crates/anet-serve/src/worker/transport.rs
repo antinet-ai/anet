@@ -146,7 +146,8 @@ mod platform {
                 if level == libc::SOL_SOCKET && kind == libc::SCM_RIGHTS {
                     let payload = unsafe { libc::CMSG_DATA(header) };
                     let header_bytes = payload as usize - header as usize;
-                    let count = (length as usize).saturating_sub(header_bytes) / DESCRIPTOR_BYTES;
+                    let count = control_message_length(length).saturating_sub(header_bytes)
+                        / DESCRIPTOR_BYTES;
                     for index in 0..count {
                         let descriptor = unsafe {
                             std::ptr::read_unaligned(
@@ -245,6 +246,18 @@ mod platform {
                 }
             }
         }
+    }
+
+    // `cmsg_len` is a `size_t` in glibc and bionic and a `socklen_t` in the
+    // other C libraries the `libc` crate describes, such as macOS's.
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "android"))]
+    fn control_message_length(length: libc::size_t) -> usize {
+        length
+    }
+
+    #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "android")))]
+    fn control_message_length(length: libc::socklen_t) -> usize {
+        length as usize
     }
 }
 

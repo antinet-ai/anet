@@ -15,7 +15,6 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tempfile::TempDir;
 
 const KEY_STATE_FILE: &str = "key.state";
 

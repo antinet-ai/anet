@@ -116,10 +116,9 @@ pub(crate) fn check_runtime_images(
                     name: library.name.to_string(),
                     source,
                 })?;
-        // `major` and `minor` are unsigned on Linux and signed on Android.
         let device = metadata.dev();
-        let expected_major = u64::try_from(libc::major(device)).ok();
-        let expected_minor = u64::try_from(libc::minor(device)).ok();
+        let expected_major = device_number_part(libc::major(device));
+        let expected_minor = device_number_part(libc::minor(device));
         let mapped_from_verified_file = images.iter().any(|image| {
             image.path == library.path
                 && image.inode == metadata.ino()
@@ -134,6 +133,18 @@ pub(crate) fn check_runtime_images(
         }
     }
     Ok(())
+}
+
+// `libc::major` and `libc::minor` return an unsigned number on Linux and a
+// signed one on Android; a negative Android value matches no mapping.
+#[cfg(target_os = "linux")]
+fn device_number_part(part: libc::c_uint) -> Option<u64> {
+    Some(u64::from(part))
+}
+
+#[cfg(target_os = "android")]
+fn device_number_part(part: libc::c_int) -> Option<u64> {
+    u64::try_from(part).ok()
 }
 
 // dyld's image list, declared here because the `libc` crate marks these
