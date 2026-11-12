@@ -12,7 +12,6 @@ use anet_trust::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tempfile::TempDir;
 
 struct Site {
     sources: PathBuf,

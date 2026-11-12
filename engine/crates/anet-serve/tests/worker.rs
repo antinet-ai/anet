@@ -929,21 +929,43 @@ async fn the_worker_runs_under_the_cgroup_the_site_named() {
         format!("cgroup {} memory.max {LARGE_BUDGET}", cgroup.display())
     );
 
-    // The cap is lowered under what the worker already holds, as a wrong
-    // estimate would leave it, and the next answer needs more memory.
+    // The cap is lowered under what the worker holds in the middle of an
+    // answer, as a wrong estimate would leave it. Without swap the kernel
+    // cannot reclaim the worker's anonymous memory, so it ends the worker
+    // inside the write to `memory.max` (measured on x86-64 Linux,
+    // 2026-11-12); lowering it between answers raced the next request
+    // against the service's exit handling, and the request then started a
+    // new worker and was answered.
+    let mut asking = running.connect().await;
+    let long_answer = tokio::spawn(async move {
+        asking
+            .request(
+                "POST",
+                "/v1/chat/completions",
+                Some(chat("Count from one to five hundred in words.", 2000)),
+            )
+            .await
+    });
+    wait_for_generation(&mut connection).await;
     std::fs::write(cgroup.join("memory.max"), (8u64 << 20).to_string()).unwrap();
-    let (status, body) = connection
-        .request(
-            "POST",
-            "/v1/chat/completions",
-            Some(chat("Count from one to one hundred in words.", 400)),
-        )
-        .await;
+    let (status, body) = long_answer.await.unwrap();
     assert_eq!(status, 503, "{body}");
     assert_eq!(body["error"]["type"], "worker_exited");
     let (status, _) = connection.request("GET", "/health", None).await;
     assert_eq!(status, 200);
-    assert_eq!(events_named(&site, &running.log, "worker_exited").len(), 1);
+    let (status, state) = connection.request("GET", "/v1/status", None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["reserved_bytes"], 0, "{state}");
+    let exited = events_named(&site, &running.log, "worker_exited");
+    assert_eq!(exited.len(), 1, "{exited:?}");
+    // The kernel's out-of-memory kill is a SIGKILL.
+    assert!(
+        exited[0]["fields"]["status"]
+            .as_str()
+            .unwrap()
+            .contains('9'),
+        "{exited:?}"
+    );
     assert!(!cgroup.exists(), "the worker's cgroup was left behind");
     running.stop().await;
 }
