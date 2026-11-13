@@ -584,6 +584,22 @@
         "rv1126b"
       ],
       "note": "MPP and RGA libraries and headers for RK3576 (no recorded source) and RV1126B (MPP 1.1.0 at c08762ebfadeb4e986d2fed993bc7a54862d3ebe built for this target, librga at 2b32edcb97b601b25683e2941d888c8515da6d55)."
+    },
+    {
+      "name": "test-video",
+      "version": "unknown",
+      "licence": "NOASSERTION",
+      "kind": "media",
+      "origin": "artifact-store",
+      "store_path": "test-video.tar.gz",
+      "sha256": "1e45ee12b76a04a073cd3aef769d5c9e6cfa41fc099c40e79a75a6ca8461a36f",
+      "unpack": "tar",
+      "strip": 0,
+      "destination": ".",
+      "owns": [
+        "data/test-video"
+      ],
+      "note": "A sample clip the scenario benchmark and the tutorials use; the packages exclude it."
     }
   ],
   "links": [
@@ -625,6 +641,11 @@
     {
       "path": "data/SOURCEHANSANSCN-REGULAR.OTF",
       "target": "data/SOURCEHANSANSCN-REGULAR.OTF",
+      "mode": "copy"
+    },
+    {
+      "path": "data/test-video",
+      "target": "data/test-video",
       "mode": "copy"
     }
   ]

@@ -250,6 +250,7 @@ _deps
 
 # Prerequisites
 *.d
+!nginx/conf/conf.d/
 !3rd/srs-6.0-r0/trunk/etc/init.d/
 
 # Compiled Object files
