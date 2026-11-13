@@ -1,10 +1,11 @@
 services:
   anet-vision-rockchip-package:
-    image: ${ANET_VISION_ROCKCHIP_BUILDER_IMAGE:-ghcr.io/antinet-ai/anet_vision-build-env_rockchip@sha256:0810c23042cbe86d3a1c91f848b9849a34d94222f3ad7b7418913a26da19e71b}
+    image: ${ANET_VISION_ROCKCHIP_BUILDER_IMAGE:-ghcr.io/antinet-ai/anet-vision-build-aarch64:latest}
     platform: linux/amd64
     network_mode: host
     volumes:
       - .:/workspace
+      - ../vendor/vision:/vendor/vision
       - ./build_output:/build_output
       - anet-vision-npm-cache:/root/.npm
     working_dir: /workspace
@@ -21,12 +22,13 @@ services:
       ANET_VISION_RKNN_RESOURCE_OVERLAY_DIR: "${ANET_VISION_RKNN_RESOURCE_OVERLAY_DIR:-}"
       ANET_VISION_MODEL_GUARD_BUILD_PROFILE: "${ANET_VISION_MODEL_GUARD_BUILD_PROFILE:-public-runtime}"
       ANET_VISION_MODEL_GUARD_SDK_ROOT: "${ANET_VISION_MODEL_GUARD_SDK_ROOT:-}"
-    entrypoint: ["/workspace/scripts/build_rockchip_package.sh"]
+    entrypoint: ["/bin/bash", "-c"]
     command:
-      - --chip
-      - ${ANET_VISION_TARGET_CHIP:-rk3576}
-      - --models
-      - ${ANET_VISION_PACKAGE_MODELS:-include}
+      - >-
+        /workspace/docker/rockchip-runtime-links.sh &&
+        /workspace/scripts/build_rockchip_package.sh
+        --chip "${ANET_VISION_TARGET_CHIP:-rk3576}"
+        --models "${ANET_VISION_PACKAGE_MODELS:-include}"
 
 volumes:
   anet-vision-npm-cache:

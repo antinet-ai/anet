@@ -24,6 +24,8 @@ RUN apt-get update \
         git \
         libssl-dev \
         libtool \
+        libxcb-shm0 \
+        libxcb1 \
         make \
         nasm \
         ninja-build \

@@ -1,10 +1,11 @@
 services:
   anet-vision-sophon-package:
-    image: ghcr.io/antinet-ai/anet_vision-build-env_sophon:v1
+    image: ${ANET_VISION_BUILD_IMAGE:-ghcr.io/antinet-ai/anet-vision-build-aarch64:latest}
     container_name: anet-vision-sophon-package
     network_mode: host
     volumes:
       - .:/workspace
+      - ../vendor/vision:/vendor/vision
       - ./build_output:/build_output
       - anet-vision-npm-cache:/root/.npm
     working_dir: /workspace
