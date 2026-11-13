@@ -180,7 +180,13 @@ Do these first, in this order, before anything else in this file. Antinet is mod
 - [ ] **Android.** The Android targets are only linted. Nothing has run on a device or emulator. `anet-serve` does not compile for Android (found 2026-11-12): `peer.rs` has no `executable_path` there, since specs/0015; decide whether the service targets Android, and either add the `/proc/<pid>/exe` read for it or state in specs/0015 that it does not.
 - [ ] **Load integrity in the code itself.** The TLA+ model checks the copy, seal, hash and load design, and the Linux tests check the code, but no proof covers the Rust code. Kani proofs were deferred.
 
-- [ ] **Vision tier (specs/0030).** Import first, then in order: 0031 security floor, 0032 recorded results and snapshots, 0033 console and live view through `anet-serve` over TLS, 0034 signed updates, 0035 BM1684X PCIe and OpenVINO. Later: biometric features under a DPIA, a default detector free of AGPL, the reference devices (a BM1688 box and an x86-64 box) and their measured stream counts.
+- [ ] **Vision tier (specs/0030).** The import is in `vision/`. Next, in order: 0031 security floor, 0032 recorded results and snapshots, 0033 console and live view through `anet-serve` over TLS, 0034 signed updates, 0035 BM1684X PCIe and OpenVINO. Later: biometric features under a DPIA, a default detector free of AGPL, the reference devices (a BM1688 box and an x86-64 box) and their measured stream counts.
+  - [ ] **On-device checks.** The Sophon and Rockchip test suites and a first start of each package need a BM1688 box (an SE9-16 or SM9 kit) and an RK3576 board.
+  - [ ] **Artifact store home (specs/0030 R3).** The store items (libsophon, libuuid, mp4v2, pcap, the prebuilt FFmpeg, the model-protection SDK, the preset models, the font) live in a directory on the build machine. Decide their permanent home, reachable from CI, and set `ANET_VISION_ARTIFACTS` there.
+  - [ ] **Build images in the registry.** The by-hand workflows name `ghcr.io/antinet-ai/anet-vision-build-aarch64` and `-x86-64`, built from `vision/docker/`; publish them once the controlled build machine exists.
+  - [ ] **Model-protection source.** Ask for its source under the agreement so 0031 can build it here (specs/0030, Risks 1). Strings inside the closed binaries still carry the names they were built with.
+  - [ ] **Documents.** Screenshots in `vision/docs` show the imported console; product claims, purchase links and hardware offers in the READMEs and quick-start guides describe the imported product's business, not Antinet's. Review them before anyone outside reads them.
+  - [ ] **Node 20 and the H.264 decoder licence** (specs/0030, Risks 7 and 8).
 
 ## Threat model findings (specs/0019, not yet fixed)
 
