@@ -1,0 +1,19 @@
+name: Vision names
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-names:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: No imported product name under vision/ or .github/ (specs/0030 VIS-13)
+        run: python3 -I vision/scripts/check-names vision .github

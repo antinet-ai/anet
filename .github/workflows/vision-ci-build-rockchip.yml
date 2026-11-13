@@ -1,0 +1,178 @@
+# Runs only when started by hand (specs/0030 R7): the build needs the artifact store
+# (ANET_VISION_ARTIFACTS) and the images built from vision/docker, which CI cannot reach yet.
+name: Rockchip Cross Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: vision
+
+jobs:
+  package:
+    name: rockchip-package (${{ matrix.chip }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chip: rk3576
+            models: include
+          - chip: rv1126b
+            models: include
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Validate Rockchip package policy tooling
+        run: |
+          bash -n scripts/build_rknn.sh scripts/build_rockchip_package.sh
+          bash test/test_runtime_paths.sh
+          bash test/test_rk3576_startup_defaults.sh
+          bash test/test_legacy_migration_installer.sh
+          bash test/test_upgrade_start_fallback.sh
+          python3 -m unittest discover -s test -p 'test_package_profile.py'
+          python3 -m unittest discover -s test/agent \
+            -p 'test_rknn_media_sysroot_lock.py'
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build locked Rockchip builder
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.rockchip
+          target: rockchip-builder
+          platforms: linux/amd64
+          load: true
+          tags: anet-vision-build-env-rockchip:ci
+          provenance: false
+          cache-from: type=gha,scope=rockchip-builder-${{ matrix.chip }}
+          cache-to: type=gha,mode=max,scope=rockchip-builder-${{ matrix.chip }}
+
+      - name: Validate shared Compose entry
+        env:
+          ANET_VISION_ROCKCHIP_BUILDER_IMAGE: anet-vision-build-env-rockchip:ci
+          ANET_VISION_TARGET_CHIP: ${{ matrix.chip }}
+          ANET_VISION_PACKAGE_MODELS: ${{ matrix.models }}
+        run: docker compose -f docker-compose.rockchip.yml config --quiet
+
+      - name: Build target package and tests
+        id: build_package
+        env:
+          ANET_VISION_ROCKCHIP_BUILDER_IMAGE: anet-vision-build-env-rockchip:ci
+          ANET_VISION_TARGET_CHIP: ${{ matrix.chip }}
+          ANET_VISION_PACKAGE_MODELS: ${{ matrix.models }}
+        run: docker compose -f docker-compose.rockchip.yml run --rm anet-vision-rockchip-package
+
+      - name: Verify target artifacts
+        id: verify_artifacts
+        env:
+          CHIP: ${{ matrix.chip }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=("build_output/${CHIP}"/anet-vision-*.tar.gz)
+          if (( ${#packages[@]} != 1 )) || [[ ! -f "${packages[0]:-}" || -L "${packages[0]:-}" ]]; then
+            echo "Expected exactly one regular ${CHIP} package artifact." >&2
+            exit 1
+          fi
+          package="${packages[0]}"
+          package_name="${package##*/}"
+          digest="$(sha256sum -- "$package")"
+          digest="${digest%% *}"
+          printf '%s  %s\n' "$digest" "$package_name" | tee "${CHIP}-package.sha256"
+          cmp -s <(printf '%s\n' "$CHIP") "build_output/${CHIP}/TARGET_CHIP"
+          (cd "build_output/${CHIP}" && sha256sum -c SHA256SUMS)
+          for binary in build_rknn/anet-vision-tests build_rknn/anet-vision-rknn-backend-smoke build_rknn/anet-vision-rknn-fastpath-qualify; do
+            binary_info="$(file "$binary")"
+            printf '%s\n' "$binary_info"
+            grep -Fq 'ARM aarch64' <<< "$binary_info"
+          done
+          printf "## %s candidate\n\n- Package: \`%s\`\n- SHA-256: \`%s\`\n" \
+            "$CHIP" "$package_name" "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload target candidate
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.chip }}-candidate-${{ github.sha }}
+          path: |
+            vision/build_output/${{ matrix.chip }}/*.tar.gz
+            vision/build_output/${{ matrix.chip }}/TARGET_CHIP
+            vision/build_output/${{ matrix.chip }}/MEDIA_RUNTIME_PROFILE
+            vision/build_output/${{ matrix.chip }}/SHA256SUMS
+            vision/${{ matrix.chip }}-package.sha256
+            vision/build_rknn/anet-vision-tests
+            vision/build_rknn/anet-vision-rknn-backend-smoke
+            vision/build_rknn/anet-vision-rknn-fastpath-qualify
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish-builder:
+    name: publish-rockchip-builder
+    if: github.event_name == 'workflow_dispatch'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Define immutable and stable tags
+        id: metadata
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/antinet-ai/anet-vision-build-aarch64
+          tags: |
+            type=sha,format=long
+            type=raw,value=v1,enable={{is_default_branch}}
+
+      - name: Publish locked Rockchip builder
+        id: publish
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.rockchip
+          target: rockchip-builder
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+          provenance: false
+          cache-from: type=gha,scope=rockchip-builder-publish
+          cache-to: type=gha,mode=max,scope=rockchip-builder-publish
+
+      - name: Record published digest
+        env:
+          PUBLISHED_DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          printf "## Shared Rockchip builder\n\n- Digest: \`%s\`\n" \
+            "$PUBLISHED_DIGEST" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,250 @@
+# Runs only when started by hand (specs/0030 R7): the build needs the artifact store
+# (ANET_VISION_ARTIFACTS) and the images built from vision/docker, which CI cannot reach yet.
+name: PR Checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: vision
+
+jobs:
+  # ── Change-scope summary and frontend-build trigger ────────────────
+  policy-audit:
+    name: policy-audit
+    runs-on: ubuntu-latest
+    outputs:
+      frontend_changed: ${{ steps.audit.outputs.frontend_changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Identify affected validation
+        id: audit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          changed_paths=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          if grep -Eq '^web/' <<< "$changed_paths"; then
+            echo "frontend_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "frontend_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          risk_notes=()
+          if grep -Eq '^(src/api/|src/network/)' <<< "$changed_paths"; then
+            risk_notes+=("API/network changes: verify affected authentication, invalid-input, error-response, and lifecycle behavior.")
+          fi
+          if grep -Eq '^(src/media/|src/service/media/|web/.*(whep|flv|bigScreen))' <<< "$changed_paths"; then
+            risk_notes+=("Media changes: verify affected ownership, first-frame, switching, overlay, and sustained-playback behavior.")
+          fi
+          if grep -Eq '^(src/infer/|src/nn/|src/flow/)' <<< "$changed_paths"; then
+            risk_notes+=("Inference and flow changes: test the affected backend; use a matching device for hardware-dependent behavior.")
+          fi
+          if grep -Eq '^web/' <<< "$changed_paths"; then
+            risk_notes+=("Frontend changes: run the Docker production build and verify affected UI behavior.")
+          fi
+          if grep -Eq '(^|/)(CMakeLists[.]txt|docker-compose[.]sophon[.]yml)$|^(cmake/|data/resource/|scripts/build)' <<< "$changed_paths"; then
+            risk_notes+=("Build/resource changes: validate affected targets; for packaged deliverables, verify contents, target, and checksums.")
+          fi
+
+          {
+            echo "## PR validation scope"
+            echo
+            echo "Checks below are suggested from changed paths; run the checks relevant to the actual change."
+            if (( ${#risk_notes[@]} > 0 )); then
+              echo
+              echo "### Affected checks"
+              for note in "${risk_notes[@]}"; do
+                echo "- $note"
+              done
+            else
+              echo "No additional path-specific checks identified."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ── Platform-neutral validation tools ─────────────────────────────
+  validation-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vision/tools/scenario-bench/package-lock.json
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Test scenario benchmark tooling
+        working-directory: vision/tools/scenario-bench
+        run: |
+          npm ci
+          npm test
+
+      - name: Test offline accuracy comparison
+        run: python -m unittest discover -s test -p 'test_offline_accuracy_compare.py'
+
+      - name: Test agent-assisted workflow safety boundaries
+        run: python -m unittest discover -s test/agent -p 'test_agent_workflow.py'
+
+      - name: Test measured model-conversion workflow
+        run: python -m unittest discover -s test/agent -p 'test_model_conversion_workflow.py'
+
+      - name: Test task-scoped interactive remote access
+        run: python -m unittest discover -s test/agent -p 'test_remote_access.py'
+
+  # ── Windows remains an orchestration, assessment, and SSH entry ───
+  agent-windows-routing:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Test read-only assessment and Linux routing
+        working-directory: vision/test/agent
+        run: >-
+          python -m unittest
+          test_agent_workflow.AgentWorkflowTest.test_memory_probe_tolerates_windows_missing_sysconf
+          test_agent_workflow.AgentWorkflowTest.test_private_json_write_tolerates_windows_missing_fchmod
+          test_agent_workflow.AgentWorkflowTest.test_unspecified_toolchain_selects_capability_probe_without_version_pin
+          test_agent_workflow.AgentWorkflowTest.test_assessment_asks_only_for_missing_business_input
+          test_agent_workflow.AgentWorkflowTest.test_windows_assessment_routes_to_linux_without_calling_windows_unsupported
+          test_agent_workflow.AgentWorkflowTest.test_remote_linux_assessment_consolidates_missing_authority
+          test_agent_workflow.AgentWorkflowTest.test_windows_doctor_returns_linux_environment_guidance_not_traceback
+          test_agent_workflow.AgentWorkflowTest.test_remote_route_requires_explicit_grants_and_authorization_invalidates_assessment
+          test_remote_access.RemoteAccessTest
+
+  # ── Documentation structure, links, build, and rendered smoke ─────
+  docs:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/antinet-ai/anet-vision-build-x86-64:latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vision/package-lock.json
+
+      - name: Install documentation dependencies
+        run: npm ci
+
+      - name: Verify tutorial documentation
+        run: npm run docs:verify
+
+  # ── C++ format check via clang-format ──────────────────────────────
+  # Only checks files changed in the PR (not the entire codebase)
+  format-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # fetch all history for diff against base
+
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format-18
+          sudo update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/clang-format-18 100
+
+      - name: Check C++ formatting (changed files only)
+        run: |
+          clang-format --version
+          BASE=$(git merge-base HEAD origin/main)
+          echo "merge-base: $BASE"
+          CHANGED=$(git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- \
+            '*.cc' '*.h' | grep -vE '(^|/)(3rd|prebuild|node_modules)/' || true)
+          if [ -z "$CHANGED" ]; then
+            echo "No C++ files changed."
+            exit 0
+          fi
+          echo "Checking $(echo "$CHANGED" | wc -l) changed file(s)..."
+          FAIL=0
+          for f in $CHANGED; do
+            if ! diff <(clang-format "$f") "$f" > /dev/null 2>&1; then
+              echo "  ❌ $f"
+              FAIL=1
+            fi
+          done
+          if [ $FAIL -eq 0 ]; then
+            echo "✅ All changed files are properly formatted."
+          else
+            echo ""
+            echo "Run 'scripts/format_check.sh --fix' locally to auto-fix."
+            exit 1
+          fi
+
+  # ── Vue 3 behavior tests and build (includes i18n via prebuild) ──
+  frontend-build:
+    needs: policy-audit
+    if: needs.policy-audit.outputs.frontend_changed == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/antinet-ai/anet-vision-build-x86-64:latest
+    defaults:
+      run:
+        working-directory: vision/web
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          # Node 22 LTS ships npm 10, matching the build image used for
+          # production frontend builds. Node 24 ships npm 11, whose stricter
+          # lockfile validation rejects the npm 10-generated lockfile and
+          # would test a different dependency resolution than what ships.
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vision/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test frontend behavior
+        run: npm test
+
+      - name: Build frontend
+        run: npm run build
+
+  # ── cppcheck static analysis (changed files only) ───────────────────
+  cppcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck
+
+      - name: Run cppcheck (changed files only)
+        run: |
+          BASE=$(git merge-base HEAD origin/main)
+          bash scripts/static_analysis.sh --cppcheck --profile commit --base-ref "$BASE"
+
+      - name: Test static analysis entrypoint
+        run: python3 -m unittest discover -s test -p 'test_static_analysis.py'
