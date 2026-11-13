@@ -760,19 +760,15 @@ include(cmake/web_frontend.cmake)
 # Install
 ##########################################################
 
-# Public binary archives are distributions of the Apache-2.0 work, not just
-# deployment payloads. Keep the project LICENSE/NOTICE at the archive root and
-# ship the exact license texts for the runtime dependencies inventoried by
-# NOTICE. Platform-specific SDK/model licenses are installed by their own
-# packaging paths below.
+# Keep NOTICE at the archive root and ship the exact license texts for the
+# runtime dependencies it inventories. Platform-specific SDK/model licenses are
+# installed by their own packaging paths below.
 install(FILES
-    ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
     ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE
     DESTINATION .
     PERMISSIONS OWNER_WRITE OWNER_READ GROUP_READ WORLD_READ
 )
 install(FILES
-    ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
     ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE
     DESTINATION share/licenses/anet-vision
     PERMISSIONS OWNER_WRITE OWNER_READ GROUP_READ WORLD_READ

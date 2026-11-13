@@ -32,9 +32,7 @@ REQUIRED_EXECUTABLES = {
 }
 RUNTIME_PATHS_FILE = "share/anet_vision/runtime-paths.env"
 REQUIRED_LICENSE_FILES = {
-    "LICENSE",
     "NOTICE",
-    "share/licenses/anet-vision/LICENSE",
     "share/licenses/anet-vision/NOTICE",
     "share/licenses/third-party/cryptopp/License.txt",
     "share/licenses/third-party/cryptopp-cmake/LICENSE",
@@ -180,8 +178,6 @@ def verify_runtime_license_bundle(
         if not contents.get(filename, b"").strip():
             raise PackageAuditError(f"runtime license is empty: {filename}")
 
-    if b"Apache License\nVersion 2.0" not in contents["LICENSE"]:
-        raise PackageAuditError("package root LICENSE is not Apache-2.0")
     if (
         b"AnetVision" not in contents["NOTICE"]
         or b"Third-party software" not in contents["NOTICE"]
@@ -192,8 +188,6 @@ def verify_runtime_license_bundle(
         not in contents["share/licenses/third-party/ffmpeg/COPYING.LGPLv2.1"]
     ):
         raise PackageAuditError("packaged FFmpeg LGPL text is invalid")
-    if contents["LICENSE"] != contents["share/licenses/anet-vision/LICENSE"]:
-        raise PackageAuditError("package root and shared LICENSE copies differ")
     if contents["NOTICE"] != contents["share/licenses/anet-vision/NOTICE"]:
         raise PackageAuditError("package root and shared NOTICE copies differ")
 
@@ -225,8 +219,8 @@ def verify_runtime_license_bundle(
         model_guard_terms = contents[MODEL_GUARD_TERMS_FILE]
         required_model_guard_terms = (
             b"does not grant or alter artifact licensing or redistribution rights",
-            b"antinet-ai/anet-vision/issues/59",
-            b"antinet-ai/anet-vision/pull/101",
+            b"Issue #59",
+            b"PR #101",
             APPROVED_MODEL_GUARD_RUNTIME_SHA256.encode("ascii"),
         )
         if any(

@@ -67,7 +67,7 @@ export function checkPackage(config, kind, env = {}) {
   for (const [key, fallback] of Object.entries(expected)) assert.equal(String(service.environment[key]), env[key] ?? fallback, key)
 }
 export function readWorkflow(kind) {
-  return yaml(readFileSync(join(root, '.github/workflows', kind === 'rockchip' ? 'ci-build-rockchip.yml' : 'nightly-build-test-sophon.yml'), 'utf8'))
+  return yaml(readFileSync(join(root, '..', '.github/workflows', kind === 'rockchip' ? 'vision-ci-build-rockchip.yml' : 'vision-nightly-build-test-sophon.yml'), 'utf8'))
 }
 export function checkComposeContracts() {
   const mac = join(root, 'docker-compose.x86.macos.yml')

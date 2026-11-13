@@ -65,7 +65,7 @@ jobs:
           required=false
           while IFS= read -r -d '' file; do
             case "$file" in
-              src/*|test/*|cmake/*|3rd/*|prebuild/ffmpeg/x86_64/*|toolchains/*|CMakeLists.txt|scripts/build_cpu_test.sh|tools/test_watchdog_driver.py|.github/workflows/ci-build-and-test.yml)
+              vision/src/*|vision/test/*|vision/cmake/*|vision/3rd/*|vision/prebuild/ffmpeg/x86_64/*|vision/toolchains/*|vision/CMakeLists.txt|vision/scripts/build_cpu_test.sh|vision/tools/test_watchdog_driver.py|vision/third-party.lock|vision/patches/*|.github/workflows/vision-ci-build-and-test.yml)
                 required=true
                 break
                 ;;

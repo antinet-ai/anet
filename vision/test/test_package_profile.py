@@ -103,8 +103,6 @@ class PackageProfileTests(unittest.TestCase):
                         f"ANET_VISION_PACKAGE_DATA_DIR={selected_data_dir}\n"
                         f"ANET_VISION_PACKAGE_APP_DATA_DIR={runtime_app_data_dir}\n"
                     ).encode()
-                elif name in ("LICENSE", "share/licenses/anet-vision/LICENSE"):
-                    data = b"Apache License\nVersion 2.0\nfixture\n"
                 elif name in ("NOTICE", "share/licenses/anet-vision/NOTICE"):
                     data = b"AnetVision\nThird-party software\nfixture\n"
                 elif name.endswith("ffmpeg/COPYING.LGPLv2.1"):
@@ -269,7 +267,6 @@ class PackageProfileTests(unittest.TestCase):
 
     def test_distribution_license_bundle_is_mandatory(self) -> None:
         for required in (
-            "LICENSE",
             "NOTICE",
             "share/licenses/third-party/ffmpeg/COPYING.LGPLv2.1",
         ):

@@ -9,8 +9,8 @@ import textwrap
 import unittest
 
 
-WORKFLOW = (Path(__file__).resolve().parents[1]
-            / ".github/workflows/ci-build-and-test.yml").read_text()
+WORKFLOW = (Path(__file__).resolve().parents[2]
+            / ".github/workflows/vision-ci-build-and-test.yml").read_text()
 
 
 def job(name):
@@ -73,17 +73,20 @@ class X86WorkflowTests(unittest.TestCase):
             self.assertEqual(self.output.read_text(), f"required={str(expected).lower()}\n")
 
     def test_unrelated_changes_do_not_require_compilation(self):
-        for path in ("README.md", "docs/development/ci.md", "scripts/runtime_supervisor.py"):
+        for path in ("README.md", "vision/docs/development/ci.md", "vision/scripts/runtime_supervisor.py",
+                     "engine/Cargo.toml"):
             self.write(path)
         self.commit()
         self.scope(False)
 
     def test_existing_build_inputs_require_compilation(self):
         for path in (
-            "src/top.cc", "src/nested/with space\nand newline.h", "test/test_case.py",
-            "cmake/config.cmake", "3rd/dependency.h", "prebuild/ffmpeg/x86_64/lib/library.so",
-            "toolchains/x86.cmake", "CMakeLists.txt", "scripts/build_cpu_test.sh",
-            "tools/test_watchdog_driver.py", ".github/workflows/ci-build-and-test.yml",
+            "vision/src/top.cc", "vision/src/nested/with space\nand newline.h", "vision/test/test_case.py",
+            "vision/cmake/config.cmake", "vision/3rd/dependency.h",
+            "vision/prebuild/ffmpeg/x86_64/lib/library.so", "vision/toolchains/x86.cmake",
+            "vision/CMakeLists.txt", "vision/scripts/build_cpu_test.sh",
+            "vision/tools/test_watchdog_driver.py", "vision/third-party.lock",
+            "vision/patches/glog.patch", ".github/workflows/vision-ci-build-and-test.yml",
         ):
             with self.subTest(path=path):
                 self.base = self.git("rev-parse", "HEAD")
@@ -92,16 +95,16 @@ class X86WorkflowTests(unittest.TestCase):
                 self.scope(True)
 
     def test_deleted_build_input_requires_compilation(self):
-        self.write("src/removed.cc")
+        self.write("vision/src/removed.cc")
         self.base = self.commit()
-        self.git("rm", "src/removed.cc")
+        self.git("rm", "vision/src/removed.cc")
         self.commit()
         self.scope(True)
 
     def test_rename_out_of_build_scope_still_requires_compilation(self):
-        self.write("src/moved.cc")
+        self.write("vision/src/moved.cc")
         self.base = self.commit()
-        self.git("mv", "src/moved.cc", "README.md")
+        self.git("mv", "vision/src/moved.cc", "README.md")
         self.commit()
         self.scope(True)
 
@@ -109,7 +112,7 @@ class X86WorkflowTests(unittest.TestCase):
         self.write("README.md")
         head = self.commit()
         self.git("checkout", "--detach", self.base)
-        self.write("src/base-only.cc")
+        self.write("vision/src/base-only.cc")
         advanced_base = self.commit()
         self.scope(False, BASE_SHA=advanced_base, HEAD_SHA=head)
 
@@ -141,8 +144,8 @@ class X86WorkflowTests(unittest.TestCase):
 
     def test_workflow_always_reports_the_existing_required_check(self):
         triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
-        self.assertIn("  pull_request:\n    branches: [main]\n", triggers)
-        self.assertIn("  workflow_dispatch:\n", triggers)
+        # Started by hand only until the artifact store is reachable from CI (specs/0030 R7).
+        self.assertEqual(triggers.strip(), "workflow_dispatch:")
         self.assertNotRegex(triggers, r"(?m)^\s+paths(?:-ignore)?:")
         self.assertNotRegex(job("build-and-test"), r"(?m)^    name:")
         self.assertIn("    if: always()\n", job("build-and-test"))
