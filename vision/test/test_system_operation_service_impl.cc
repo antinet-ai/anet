@@ -137,7 +137,7 @@ TEST_CASE("PacketUpgrade accepts anet_vision tar.gz package names", "[system][up
     REQUIRE(result == anet::vision::util::ErrorEnum::Success);
     REQUIRE(md5sum == "52d08574819464a735d4b0a90f26c924");
 
-    result = anet::vision::UpgradeFileNameCheck("anet-vision-v1.1.0-52D08574819464A735D4B0A90F26C924.tar.gz", md5sum);
+    result = anet::vision::UpgradeFileNameCheck("anet-vision-development-v1.1.0-52D08574819464A735D4B0A90F26C924.tar.gz", md5sum);
     REQUIRE(result == anet::vision::util::ErrorEnum::Success);
     REQUIRE(md5sum == "52d08574819464a735d4b0a90f26c924");
 
