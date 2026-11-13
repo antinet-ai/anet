@@ -146,9 +146,7 @@
       "unpack": "tar",
       "destination": "3rd/onnxruntime-linux-x64-1.26.0",
       "strip": 1,
-      "targets": [
-        "x86-64"
-      ]
+      "note": "Fetched for every target: its licence text ships in every package."
     },
     {
       "name": "openssl",
@@ -279,11 +277,7 @@
       "owns": [
         "3rd/libsophon-0.4.11"
       ],
-      "note": "Sophgo's BM1688 edge SDK v1.9 libraries, kernel module and firmware (libsophon_soc_0.4.11_aarch64.tar.gz, SHA-256 209e826dd63d7dede55d551164ebd0a08f950806958e33077ea444dabaf1876a, matches 104 of 125 files). libbmrt.so and libbmcv.so match no public package.",
-      "targets": [
-        "bm1688",
-        "cv186x"
-      ]
+      "note": "Sophgo's BM1688 edge SDK v1.9 libraries, kernel module and firmware (libsophon_soc_0.4.11_aarch64.tar.gz, SHA-256 209e826dd63d7dede55d551164ebd0a08f950806958e33077ea444dabaf1876a, matches 104 of 125 files). libbmrt.so and libbmcv.so match no public package. Fetched for every target: its licence text ships in every package."
     },
     {
       "name": "libuuid-1.0.3",
