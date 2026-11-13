@@ -1,4 +1,4 @@
-ARG BUILD_ENV_IMAGE=ghcr.io/antinet-ai/anet_vision-build-env_x86:v1
+ARG BUILD_ENV_IMAGE=ghcr.io/antinet-ai/anet-vision-build-x86-64:latest
 ARG RUNTIME_BASE_IMAGE=debian:12-slim
 
 FROM ${BUILD_ENV_IMAGE} AS builder

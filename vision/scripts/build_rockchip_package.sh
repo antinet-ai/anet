@@ -59,6 +59,13 @@ esac
 if [ -z "${PROJECT_ROOT_PATH:-}" ]; then
     PROJECT_ROOT_PATH=$(cd "$(dirname "$0")/.." && pwd -P)
 fi
+# The accelerator and media runtimes are pinned in third-party.lock and fetched into
+# vendor/vision; this puts them at the paths the builder lock records (specs/0030 R5).
+runtime_links="${PROJECT_ROOT_PATH}/docker/rockchip-runtime-links.sh"
+if [ -d "${ANET_VISION_VENDOR_ROOT:-/vendor/vision}/rockchip" ] && [ -x "${runtime_links}" ]; then
+    ANET_VISION_SOURCE_ROOT="${PROJECT_ROOT_PATH}" "${runtime_links}"
+fi
+
 builder_lock="${PROJECT_ROOT_PATH}/config/rockchip-build/builder-lock.json"
 image_lock="${ANET_VISION_ROCKCHIP_BUILDER_LOCK:-/opt/anet_vision/rockchip-builder-lock.json}"
 if [ ! -f "${builder_lock}" ]; then

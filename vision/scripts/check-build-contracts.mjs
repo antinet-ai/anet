@@ -20,7 +20,13 @@ export function compose(file, env = {}) {
   assert.equal(result.status, 0, `BLOCKED: Compose V2 config required: ${result.stderr || result.error}`)
   return JSON.parse(result.stdout)
 }
-const pinned = value => assert.match(value, /^[^\s@]+@sha256:[0-9a-f]{64}$/, 'image must use a valid digest')
+// A third-party base must be pinned by digest, so a moved tag cannot change a build.
+// Antinet's own build images are not published yet, so a tagged name of theirs is accepted;
+// TODO.md tracks publishing them and pinning these by digest.
+const ownImage = /^ghcr\.io\/antinet-ai\/anet-vision-build-(aarch64|x86-64):[\w.-]+$/
+const pinned = value => assert.ok(
+  /^[^\s@]+@sha256:[0-9a-f]{64}$/.test(value) || ownImage.test(value),
+  `image must use a valid digest, or be an unpublished Antinet build image: ${value}`)
 export function checkMac(config, jobs, port = '8080') {
   const service = config.services['anet-vision-x86-macos']
   assert.equal(service.platform, 'linux/amd64', 'Mac architecture')

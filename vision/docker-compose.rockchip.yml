@@ -22,13 +22,12 @@ services:
       ANET_VISION_RKNN_RESOURCE_OVERLAY_DIR: "${ANET_VISION_RKNN_RESOURCE_OVERLAY_DIR:-}"
       ANET_VISION_MODEL_GUARD_BUILD_PROFILE: "${ANET_VISION_MODEL_GUARD_BUILD_PROFILE:-public-runtime}"
       ANET_VISION_MODEL_GUARD_SDK_ROOT: "${ANET_VISION_MODEL_GUARD_SDK_ROOT:-}"
-    entrypoint: ["/bin/bash", "-c"]
+    entrypoint: ["/workspace/scripts/build_rockchip_package.sh"]
     command:
-      - >-
-        /workspace/docker/rockchip-runtime-links.sh &&
-        /workspace/scripts/build_rockchip_package.sh
-        --chip "${ANET_VISION_TARGET_CHIP:-rk3576}"
-        --models "${ANET_VISION_PACKAGE_MODELS:-include}"
+      - --chip
+      - ${ANET_VISION_TARGET_CHIP:-rk3576}
+      - --models
+      - ${ANET_VISION_PACKAGE_MODELS:-include}
 
 volumes:
   anet-vision-npm-cache:
