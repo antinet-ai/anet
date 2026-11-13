@@ -1,0 +1,36 @@
+/// @file HttpFileServerCliThread.h
+/// @brief Worker thread for file upload operations.
+#pragma once
+
+#include <functional>
+
+#include "network/http/HttpPost.h"
+#include "network/msg/MsgThread.h"
+#include "service/path/impl/file/HttpFileServerCli.h"
+#include "service/path/impl/file/HttpFileServerCliCom.h"
+
+namespace anet::vision::service {
+
+class CHttpFileServerCliThread : public anet::vision::MsgThread {
+public:
+    explicit CHttpFileServerCliThread(const std::string& name,
+                                      anet::vision::network::http::HttpFileServerCli& fileServerCli,
+                                      anet::vision::network::http::HttpPost& httpPost,
+                                      std::function<void(std::string)> onIpPortChangedCb = nullptr,
+                                      size_t maxCount                                    = 0xffff);
+    ~CHttpFileServerCliThread() override;
+
+private:
+    void HandleMsg(anet::vision::MsgEnvelope& msg) override;
+    void ClearMsg(anet::vision::MsgEnvelope& msg) override;
+
+    /// Upload a queued file, retrying transient failures.
+    /// @return 0 on success, -1 on failure.
+    int RetryUpload(int max_retries, CUploadFileTask& task);
+
+    anet::vision::network::http::HttpFileServerCli& file_server_cli_;
+    anet::vision::network::http::HttpPost& http_post_;
+    std::function<void(std::string)> on_ip_port_changed_cb_;
+};
+
+}  // namespace anet::vision::service

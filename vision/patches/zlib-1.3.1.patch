@@ -1,0 +1,980 @@
+--- a/Makefile
++++ b/Makefile
+@@ -1,5 +1,410 @@
+-all:
+-	-@echo "Please use ./configure first.  Thank you."
+-
+-distclean:
+-	make -f Makefile.in distclean
++# Makefile for zlib
++# Copyright (C) 1995-2024 Jean-loup Gailly, Mark Adler
++# For conditions of distribution and use, see copyright notice in zlib.h
++
++# To compile and test, type:
++#    ./configure; make test
++# Normally configure builds both a static and a shared library.
++# If you want to build just a static library, use: ./configure --static
++
++# To install /usr/local/lib/libz.* and /usr/local/include/zlib.h, type:
++#    make install
++# To install in $HOME instead of /usr/local, use:
++#    make install prefix=$HOME
++
++CC=cc
++
++CFLAGS=-O2 -fomit-frame-pointer -pipe  -D_LARGEFILE64_SOURCE=1 -DHAVE_HIDDEN
++#CFLAGS=-O -DMAX_WBITS=14 -DMAX_MEM_LEVEL=7
++#CFLAGS=-g -DZLIB_DEBUG
++#CFLAGS=-O3 -Wall -Wwrite-strings -Wpointer-arith -Wconversion \
++#           -Wstrict-prototypes -Wmissing-prototypes
++
++SFLAGS=-O2 -fomit-frame-pointer -pipe  -fPIC -D_LARGEFILE64_SOURCE=1 -DHAVE_HIDDEN
++LDFLAGS=
++TEST_LIBS=-L. libz.a
++LDSHARED=cc -shared -Wl,-soname,libz.so.1,--version-script,zlib.map
++CPP=
++
++STATICLIB=libz.a
++SHAREDLIB=libz.so
++SHAREDLIBV=libz.so.1.3.1
++SHAREDLIBM=libz.so.1
++LIBS=$(STATICLIB) $(SHAREDLIBV)
++
++AR=ar
++ARFLAGS=rc
++RANLIB=ranlib
++LDCONFIG=ldconfig
++LDSHAREDLIBC=-lc
++TAR=tar
++SHELL=/bin/sh
++EXE=
++
++prefix =/usr/local
++exec_prefix =${prefix}
++libdir =${exec_prefix}/lib
++sharedlibdir =${libdir}
++includedir =${prefix}/include
++mandir =${prefix}/share/man
++man3dir = ${mandir}/man3
++pkgconfigdir = ${libdir}/pkgconfig
++SRCDIR=
++ZINC=
++ZINCOUT=-I.
++
++OBJZ = adler32.o crc32.o deflate.o infback.o inffast.o inflate.o inftrees.o trees.o zutil.o
++OBJG = compress.o uncompr.o gzclose.o gzlib.o gzread.o gzwrite.o
++OBJC = $(OBJZ) $(OBJG)
++
++PIC_OBJZ = adler32.lo crc32.lo deflate.lo infback.lo inffast.lo inflate.lo inftrees.lo trees.lo zutil.lo
++PIC_OBJG = compress.lo uncompr.lo gzclose.lo gzlib.lo gzread.lo gzwrite.lo
++PIC_OBJC = $(PIC_OBJZ) $(PIC_OBJG)
++
++# to use the asm code: make OBJA=match.o, PIC_OBJA=match.lo
++OBJA =
++PIC_OBJA =
++
++OBJS = $(OBJC) $(OBJA)
++
++PIC_OBJS = $(PIC_OBJC) $(PIC_OBJA)
++
++all: static shared all64
++
++static: example$(EXE) minigzip$(EXE)
++
++shared: examplesh$(EXE) minigzipsh$(EXE)
++
++all64: example64$(EXE) minigzip64$(EXE)
++
++check: test
++
++test: all teststatic testshared test64
++
++teststatic: static
++	@TMPST=tmpst_$$; \
++	if echo hello world | ${QEMU_RUN} ./minigzip | ${QEMU_RUN} ./minigzip -d && ${QEMU_RUN} ./example $$TMPST ; then \
++	  echo '		*** zlib test OK ***'; \
++	else \
++	  echo '		*** zlib test FAILED ***'; false; \
++	fi
++	@rm -f tmpst_$$
++
++testshared: shared
++	@LD_LIBRARY_PATH=`pwd`:$(LD_LIBRARY_PATH) ; export LD_LIBRARY_PATH; \
++	LD_LIBRARYN32_PATH=`pwd`:$(LD_LIBRARYN32_PATH) ; export LD_LIBRARYN32_PATH; \
++	DYLD_LIBRARY_PATH=`pwd`:$(DYLD_LIBRARY_PATH) ; export DYLD_LIBRARY_PATH; \
++	SHLIB_PATH=`pwd`:$(SHLIB_PATH) ; export SHLIB_PATH; \
++	TMPSH=tmpsh_$$; \
++	if echo hello world | ${QEMU_RUN} ./minigzipsh | ${QEMU_RUN} ./minigzipsh -d && ${QEMU_RUN} ./examplesh $$TMPSH; then \
++	  echo '		*** zlib shared test OK ***'; \
++	else \
++	  echo '		*** zlib shared test FAILED ***'; false; \
++	fi
++	@rm -f tmpsh_$$
++
++test64: all64
++	@TMP64=tmp64_$$; \
++	if echo hello world | ${QEMU_RUN} ./minigzip64 | ${QEMU_RUN} ./minigzip64 -d && ${QEMU_RUN} ./example64 $$TMP64; then \
++	  echo '		*** zlib 64-bit test OK ***'; \
++	else \
++	  echo '		*** zlib 64-bit test FAILED ***'; false; \
++	fi
++	@rm -f tmp64_$$
++
++infcover.o: $(SRCDIR)test/infcover.c $(SRCDIR)zlib.h zconf.h
++	$(CC) $(CFLAGS) $(ZINCOUT) -c -o $@ $(SRCDIR)test/infcover.c
++
++infcover: infcover.o libz.a
++	$(CC) $(CFLAGS) -o $@ infcover.o libz.a
++
++cover: infcover
++	rm -f *.gcda
++	${QEMU_RUN} ./infcover
++	gcov inf*.c
++
++libz.a: $(OBJS)
++	$(AR) $(ARFLAGS) $@ $(OBJS)
++	-@ ($(RANLIB) $@ || true) >/dev/null 2>&1
++
++match.o: match.S
++	$(CPP) match.S > _match.s
++	$(CC) -c _match.s
++	mv _match.o match.o
++	rm -f _match.s
++
++match.lo: match.S
++	$(CPP) match.S > _match.s
++	$(CC) -c -fPIC _match.s
++	mv _match.o match.lo
++	rm -f _match.s
++
++example.o: $(SRCDIR)test/example.c $(SRCDIR)zlib.h zconf.h
++	$(CC) $(CFLAGS) $(ZINCOUT) -c -o $@ $(SRCDIR)test/example.c
++
++minigzip.o: $(SRCDIR)test/minigzip.c $(SRCDIR)zlib.h zconf.h
++	$(CC) $(CFLAGS) $(ZINCOUT) -c -o $@ $(SRCDIR)test/minigzip.c
++
++example64.o: $(SRCDIR)test/example.c $(SRCDIR)zlib.h zconf.h
++	$(CC) $(CFLAGS) $(ZINCOUT) -D_FILE_OFFSET_BITS=64 -c -o $@ $(SRCDIR)test/example.c
++
++minigzip64.o: $(SRCDIR)test/minigzip.c $(SRCDIR)zlib.h zconf.h
++	$(CC) $(CFLAGS) $(ZINCOUT) -D_FILE_OFFSET_BITS=64 -c -o $@ $(SRCDIR)test/minigzip.c
++
++
++adler32.o: $(SRCDIR)adler32.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)adler32.c
++
++crc32.o: $(SRCDIR)crc32.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)crc32.c
++
++deflate.o: $(SRCDIR)deflate.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)deflate.c
++
++infback.o: $(SRCDIR)infback.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)infback.c
++
++inffast.o: $(SRCDIR)inffast.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)inffast.c
++
++inflate.o: $(SRCDIR)inflate.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)inflate.c
++
++inftrees.o: $(SRCDIR)inftrees.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)inftrees.c
++
++trees.o: $(SRCDIR)trees.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)trees.c
++
++zutil.o: $(SRCDIR)zutil.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)zutil.c
++
++compress.o: $(SRCDIR)compress.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)compress.c
++
++uncompr.o: $(SRCDIR)uncompr.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)uncompr.c
++
++gzclose.o: $(SRCDIR)gzclose.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)gzclose.c
++
++gzlib.o: $(SRCDIR)gzlib.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)gzlib.c
++
++gzread.o: $(SRCDIR)gzread.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)gzread.c
++
++gzwrite.o: $(SRCDIR)gzwrite.c
++	$(CC) $(CFLAGS) $(ZINC) -c -o $@ $(SRCDIR)gzwrite.c
++
++
++adler32.lo: $(SRCDIR)adler32.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/adler32.o $(SRCDIR)adler32.c
++	-@mv objs/adler32.o $@
++
++crc32.lo: $(SRCDIR)crc32.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/crc32.o $(SRCDIR)crc32.c
++	-@mv objs/crc32.o $@
++
++deflate.lo: $(SRCDIR)deflate.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/deflate.o $(SRCDIR)deflate.c
++	-@mv objs/deflate.o $@
++
++infback.lo: $(SRCDIR)infback.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/infback.o $(SRCDIR)infback.c
++	-@mv objs/infback.o $@
++
++inffast.lo: $(SRCDIR)inffast.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/inffast.o $(SRCDIR)inffast.c
++	-@mv objs/inffast.o $@
++
++inflate.lo: $(SRCDIR)inflate.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/inflate.o $(SRCDIR)inflate.c
++	-@mv objs/inflate.o $@
++
++inftrees.lo: $(SRCDIR)inftrees.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/inftrees.o $(SRCDIR)inftrees.c
++	-@mv objs/inftrees.o $@
++
++trees.lo: $(SRCDIR)trees.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/trees.o $(SRCDIR)trees.c
++	-@mv objs/trees.o $@
++
++zutil.lo: $(SRCDIR)zutil.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/zutil.o $(SRCDIR)zutil.c
++	-@mv objs/zutil.o $@
++
++compress.lo: $(SRCDIR)compress.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/compress.o $(SRCDIR)compress.c
++	-@mv objs/compress.o $@
++
++uncompr.lo: $(SRCDIR)uncompr.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/uncompr.o $(SRCDIR)uncompr.c
++	-@mv objs/uncompr.o $@
++
++gzclose.lo: $(SRCDIR)gzclose.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/gzclose.o $(SRCDIR)gzclose.c
++	-@mv objs/gzclose.o $@
++
++gzlib.lo: $(SRCDIR)gzlib.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/gzlib.o $(SRCDIR)gzlib.c
++	-@mv objs/gzlib.o $@
++
++gzread.lo: $(SRCDIR)gzread.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/gzread.o $(SRCDIR)gzread.c
++	-@mv objs/gzread.o $@
++
++gzwrite.lo: $(SRCDIR)gzwrite.c
++	-@mkdir objs 2>/dev/null || test -d objs
++	$(CC) $(SFLAGS) $(ZINC) -DPIC -c -o objs/gzwrite.o $(SRCDIR)gzwrite.c
++	-@mv objs/gzwrite.o $@
++
++
++placebo $(SHAREDLIBV): $(PIC_OBJS) libz.a
++	$(LDSHARED) $(SFLAGS) -o $@ $(PIC_OBJS) $(LDSHAREDLIBC) $(LDFLAGS)
++	rm -f $(SHAREDLIB) $(SHAREDLIBM)
++	ln -s $@ $(SHAREDLIB)
++	ln -s $@ $(SHAREDLIBM)
++	-@rmdir objs
++
++example$(EXE): example.o $(STATICLIB)
++	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ example.o $(TEST_LIBS)
++
++minigzip$(EXE): minigzip.o $(STATICLIB)
++	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ minigzip.o $(TEST_LIBS)
++
++examplesh$(EXE): example.o $(SHAREDLIBV)
++	$(CC) $(CFLAGS) -o $@ example.o $(LDFLAGS) -L. $(SHAREDLIBV)
++
++minigzipsh$(EXE): minigzip.o $(SHAREDLIBV)
++	$(CC) $(CFLAGS) -o $@ minigzip.o $(LDFLAGS) -L. $(SHAREDLIBV)
++
++example64$(EXE): example64.o $(STATICLIB)
++	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ example64.o $(TEST_LIBS)
++
++minigzip64$(EXE): minigzip64.o $(STATICLIB)
++	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ minigzip64.o $(TEST_LIBS)
++
++install-libs: $(LIBS)
++	-@if [ ! -d $(DESTDIR)$(exec_prefix)  ]; then mkdir -p $(DESTDIR)$(exec_prefix); fi
++	-@if [ ! -d $(DESTDIR)$(libdir)       ]; then mkdir -p $(DESTDIR)$(libdir); fi
++	-@if [ ! -d $(DESTDIR)$(sharedlibdir) ]; then mkdir -p $(DESTDIR)$(sharedlibdir); fi
++	-@if [ ! -d $(DESTDIR)$(man3dir)      ]; then mkdir -p $(DESTDIR)$(man3dir); fi
++	-@if [ ! -d $(DESTDIR)$(pkgconfigdir) ]; then mkdir -p $(DESTDIR)$(pkgconfigdir); fi
++	rm -f $(DESTDIR)$(libdir)/$(STATICLIB)
++	cp $(STATICLIB) $(DESTDIR)$(libdir)
++	chmod 644 $(DESTDIR)$(libdir)/$(STATICLIB)
++	-@($(RANLIB) $(DESTDIR)$(libdir)/libz.a || true) >/dev/null 2>&1
++	-@if test -n "$(SHAREDLIBV)"; then \
++	  rm -f $(DESTDIR)$(sharedlibdir)/$(SHAREDLIBV); \
++	  cp $(SHAREDLIBV) $(DESTDIR)$(sharedlibdir); \
++	  echo "cp $(SHAREDLIBV) $(DESTDIR)$(sharedlibdir)"; \
++	  chmod 755 $(DESTDIR)$(sharedlibdir)/$(SHAREDLIBV); \
++	  echo "chmod 755 $(DESTDIR)$(sharedlibdir)/$(SHAREDLIBV)"; \
++	  rm -f $(DESTDIR)$(sharedlibdir)/$(SHAREDLIB) $(DESTDIR)$(sharedlibdir)/$(SHAREDLIBM); \
++	  ln -s $(SHAREDLIBV) $(DESTDIR)$(sharedlibdir)/$(SHAREDLIB); \
++	  ln -s $(SHAREDLIBV) $(DESTDIR)$(sharedlibdir)/$(SHAREDLIBM); \
++	  ($(LDCONFIG) || true)  >/dev/null 2>&1; \
++	fi
++	rm -f $(DESTDIR)$(man3dir)/zlib.3
++	cp $(SRCDIR)zlib.3 $(DESTDIR)$(man3dir)
++	chmod 644 $(DESTDIR)$(man3dir)/zlib.3
++	rm -f $(DESTDIR)$(pkgconfigdir)/zlib.pc
++	cp zlib.pc $(DESTDIR)$(pkgconfigdir)
++	chmod 644 $(DESTDIR)$(pkgconfigdir)/zlib.pc
++# The ranlib in install is needed on NeXTSTEP which checks file times
++# ldconfig is for Linux
++
++install: install-libs
++	-@if [ ! -d $(DESTDIR)$(includedir)   ]; then mkdir -p $(DESTDIR)$(includedir); fi
++	rm -f $(DESTDIR)$(includedir)/zlib.h $(DESTDIR)$(includedir)/zconf.h
++	cp $(SRCDIR)zlib.h zconf.h $(DESTDIR)$(includedir)
++	chmod 644 $(DESTDIR)$(includedir)/zlib.h $(DESTDIR)$(includedir)/zconf.h
++
++uninstall:
++	cd $(DESTDIR)$(includedir) && rm -f zlib.h zconf.h
++	cd $(DESTDIR)$(libdir) && rm -f libz.a; \
++	if test -n "$(SHAREDLIBV)" -a -f $(SHAREDLIBV); then \
++	  rm -f $(SHAREDLIBV) $(SHAREDLIB) $(SHAREDLIBM); \
++	fi
++	cd $(DESTDIR)$(man3dir) && rm -f zlib.3
++	cd $(DESTDIR)$(pkgconfigdir) && rm -f zlib.pc
++
++docs: zlib.3.pdf
++
++zlib.3.pdf: $(SRCDIR)zlib.3
++	groff -mandoc -f H -T ps $(SRCDIR)zlib.3 | ps2pdf - $@
++
++zconf.h.cmakein: $(SRCDIR)zconf.h.in
++	-@ TEMPFILE=zconfh_$$; \
++	echo "/#define ZCONF_H/ a\\\\\n#cmakedefine Z_PREFIX\\\\\n#cmakedefine Z_HAVE_UNISTD_H\n" >> $$TEMPFILE &&\
++	sed -f $$TEMPFILE $(SRCDIR)zconf.h.in > $@ &&\
++	touch -r $(SRCDIR)zconf.h.in $@ &&\
++	rm $$TEMPFILE
++
++zconf: $(SRCDIR)zconf.h.in
++	cp -p $(SRCDIR)zconf.h.in zconf.h
++
++minizip-test: static
++	cd contrib/minizip && { CC="$(CC)" CFLAGS="$(CFLAGS)" $(MAKE) test ; cd ../.. ; }
++
++minizip-clean:
++	cd contrib/minizip && { $(MAKE) clean ; cd ../.. ; }
++
++mostlyclean: clean
++clean: minizip-clean
++	rm -f *.o *.lo *~ \
++	   example$(EXE) minigzip$(EXE) examplesh$(EXE) minigzipsh$(EXE) \
++	   example64$(EXE) minigzip64$(EXE) \
++	   infcover \
++	   libz.* foo.gz so_locations \
++	   _match.s maketree contrib/infback9/*.o
++	rm -rf objs
++	rm -f *.gcda *.gcno *.gcov
++	rm -f contrib/infback9/*.gcda contrib/infback9/*.gcno contrib/infback9/*.gcov
++
++maintainer-clean: distclean
++distclean: clean zconf zconf.h.cmakein
++	rm -f Makefile zlib.pc configure.log
++	-@rm -f .DS_Store
++	@if [ -f Makefile.in ]; then \
++	printf 'all:\n\t-@echo "Please use ./configure first.  Thank you."\n' > Makefile ; \
++	printf '\ndistclean:\n\tmake -f Makefile.in distclean\n' >> Makefile ; \
++	touch -r $(SRCDIR)Makefile.in Makefile ; fi
++
++tags:
++	etags $(SRCDIR)*.[ch]
++
++adler32.o zutil.o: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h
++gzclose.o gzlib.o gzread.o gzwrite.o: $(SRCDIR)zlib.h zconf.h $(SRCDIR)gzguts.h
++compress.o example.o minigzip.o uncompr.o: $(SRCDIR)zlib.h zconf.h
++crc32.o: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)crc32.h
++deflate.o: $(SRCDIR)deflate.h $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h
++infback.o inflate.o: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)inftrees.h $(SRCDIR)inflate.h $(SRCDIR)inffast.h $(SRCDIR)inffixed.h
++inffast.o: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)inftrees.h $(SRCDIR)inflate.h $(SRCDIR)inffast.h
++inftrees.o: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)inftrees.h
++trees.o: $(SRCDIR)deflate.h $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)trees.h
++
++adler32.lo zutil.lo: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h
++gzclose.lo gzlib.lo gzread.lo gzwrite.lo: $(SRCDIR)zlib.h zconf.h $(SRCDIR)gzguts.h
++compress.lo example.lo minigzip.lo uncompr.lo: $(SRCDIR)zlib.h zconf.h
++crc32.lo: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)crc32.h
++deflate.lo: $(SRCDIR)deflate.h $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h
++infback.lo inflate.lo: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)inftrees.h $(SRCDIR)inflate.h $(SRCDIR)inffast.h $(SRCDIR)inffixed.h
++inffast.lo: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)inftrees.h $(SRCDIR)inflate.h $(SRCDIR)inffast.h
++inftrees.lo: $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)inftrees.h
++trees.lo: $(SRCDIR)deflate.h $(SRCDIR)zutil.h $(SRCDIR)zlib.h zconf.h $(SRCDIR)trees.h
+--- /dev/null
++++ b/zconf.h.included
+@@ -0,0 +1,543 @@
++/* zconf.h -- configuration of the zlib compression library
++ * Copyright (C) 1995-2024 Jean-loup Gailly, Mark Adler
++ * For conditions of distribution and use, see copyright notice in zlib.h
++ */
++
++/* @(#) $Id$ */
++
++#ifndef ZCONF_H
++#define ZCONF_H
++
++/*
++ * If you *really* need a unique prefix for all types and library functions,
++ * compile with -DZ_PREFIX. The "standard" zlib should be compiled without it.
++ * Even better than compiling with -DZ_PREFIX would be to use configure to set
++ * this permanently in zconf.h using "./configure --zprefix".
++ */
++#ifdef Z_PREFIX     /* may be set to #if 1 by ./configure */
++#  define Z_PREFIX_SET
++
++/* all linked symbols and init macros */
++#  define _dist_code            z__dist_code
++#  define _length_code          z__length_code
++#  define _tr_align             z__tr_align
++#  define _tr_flush_bits        z__tr_flush_bits
++#  define _tr_flush_block       z__tr_flush_block
++#  define _tr_init              z__tr_init
++#  define _tr_stored_block      z__tr_stored_block
++#  define _tr_tally             z__tr_tally
++#  define adler32               z_adler32
++#  define adler32_combine       z_adler32_combine
++#  define adler32_combine64     z_adler32_combine64
++#  define adler32_z             z_adler32_z
++#  ifndef Z_SOLO
++#    define compress              z_compress
++#    define compress2             z_compress2
++#    define compressBound         z_compressBound
++#  endif
++#  define crc32                 z_crc32
++#  define crc32_combine         z_crc32_combine
++#  define crc32_combine64       z_crc32_combine64
++#  define crc32_combine_gen     z_crc32_combine_gen
++#  define crc32_combine_gen64   z_crc32_combine_gen64
++#  define crc32_combine_op      z_crc32_combine_op
++#  define crc32_z               z_crc32_z
++#  define deflate               z_deflate
++#  define deflateBound          z_deflateBound
++#  define deflateCopy           z_deflateCopy
++#  define deflateEnd            z_deflateEnd
++#  define deflateGetDictionary  z_deflateGetDictionary
++#  define deflateInit           z_deflateInit
++#  define deflateInit2          z_deflateInit2
++#  define deflateInit2_         z_deflateInit2_
++#  define deflateInit_          z_deflateInit_
++#  define deflateParams         z_deflateParams
++#  define deflatePending        z_deflatePending
++#  define deflatePrime          z_deflatePrime
++#  define deflateReset          z_deflateReset
++#  define deflateResetKeep      z_deflateResetKeep
++#  define deflateSetDictionary  z_deflateSetDictionary
++#  define deflateSetHeader      z_deflateSetHeader
++#  define deflateTune           z_deflateTune
++#  define deflate_copyright     z_deflate_copyright
++#  define get_crc_table         z_get_crc_table
++#  ifndef Z_SOLO
++#    define gz_error              z_gz_error
++#    define gz_intmax             z_gz_intmax
++#    define gz_strwinerror        z_gz_strwinerror
++#    define gzbuffer              z_gzbuffer
++#    define gzclearerr            z_gzclearerr
++#    define gzclose               z_gzclose
++#    define gzclose_r             z_gzclose_r
++#    define gzclose_w             z_gzclose_w
++#    define gzdirect              z_gzdirect
++#    define gzdopen               z_gzdopen
++#    define gzeof                 z_gzeof
++#    define gzerror               z_gzerror
++#    define gzflush               z_gzflush
++#    define gzfread               z_gzfread
++#    define gzfwrite              z_gzfwrite
++#    define gzgetc                z_gzgetc
++#    define gzgetc_               z_gzgetc_
++#    define gzgets                z_gzgets
++#    define gzoffset              z_gzoffset
++#    define gzoffset64            z_gzoffset64
++#    define gzopen                z_gzopen
++#    define gzopen64              z_gzopen64
++#    ifdef _WIN32
++#      define gzopen_w              z_gzopen_w
++#    endif
++#    define gzprintf              z_gzprintf
++#    define gzputc                z_gzputc
++#    define gzputs                z_gzputs
++#    define gzread                z_gzread
++#    define gzrewind              z_gzrewind
++#    define gzseek                z_gzseek
++#    define gzseek64              z_gzseek64
++#    define gzsetparams           z_gzsetparams
++#    define gztell                z_gztell
++#    define gztell64              z_gztell64
++#    define gzungetc              z_gzungetc
++#    define gzvprintf             z_gzvprintf
++#    define gzwrite               z_gzwrite
++#  endif
++#  define inflate               z_inflate
++#  define inflateBack           z_inflateBack
++#  define inflateBackEnd        z_inflateBackEnd
++#  define inflateBackInit       z_inflateBackInit
++#  define inflateBackInit_      z_inflateBackInit_
++#  define inflateCodesUsed      z_inflateCodesUsed
++#  define inflateCopy           z_inflateCopy
++#  define inflateEnd            z_inflateEnd
++#  define inflateGetDictionary  z_inflateGetDictionary
++#  define inflateGetHeader      z_inflateGetHeader
++#  define inflateInit           z_inflateInit
++#  define inflateInit2          z_inflateInit2
++#  define inflateInit2_         z_inflateInit2_
++#  define inflateInit_          z_inflateInit_
++#  define inflateMark           z_inflateMark
++#  define inflatePrime          z_inflatePrime
++#  define inflateReset          z_inflateReset
++#  define inflateReset2         z_inflateReset2
++#  define inflateResetKeep      z_inflateResetKeep
++#  define inflateSetDictionary  z_inflateSetDictionary
++#  define inflateSync           z_inflateSync
++#  define inflateSyncPoint      z_inflateSyncPoint
++#  define inflateUndermine      z_inflateUndermine
++#  define inflateValidate       z_inflateValidate
++#  define inflate_copyright     z_inflate_copyright
++#  define inflate_fast          z_inflate_fast
++#  define inflate_table         z_inflate_table
++#  ifndef Z_SOLO
++#    define uncompress            z_uncompress
++#    define uncompress2           z_uncompress2
++#  endif
++#  define zError                z_zError
++#  ifndef Z_SOLO
++#    define zcalloc               z_zcalloc
++#    define zcfree                z_zcfree
++#  endif
++#  define zlibCompileFlags      z_zlibCompileFlags
++#  define zlibVersion           z_zlibVersion
++
++/* all zlib typedefs in zlib.h and zconf.h */
++#  define Byte                  z_Byte
++#  define Bytef                 z_Bytef
++#  define alloc_func            z_alloc_func
++#  define charf                 z_charf
++#  define free_func             z_free_func
++#  ifndef Z_SOLO
++#    define gzFile                z_gzFile
++#  endif
++#  define gz_header             z_gz_header
++#  define gz_headerp            z_gz_headerp
++#  define in_func               z_in_func
++#  define intf                  z_intf
++#  define out_func              z_out_func
++#  define uInt                  z_uInt
++#  define uIntf                 z_uIntf
++#  define uLong                 z_uLong
++#  define uLongf                z_uLongf
++#  define voidp                 z_voidp
++#  define voidpc                z_voidpc
++#  define voidpf                z_voidpf
++
++/* all zlib structs in zlib.h and zconf.h */
++#  define gz_header_s           z_gz_header_s
++#  define internal_state        z_internal_state
++
++#endif
++
++#if defined(__MSDOS__) && !defined(MSDOS)
++#  define MSDOS
++#endif
++#if (defined(OS_2) || defined(__OS2__)) && !defined(OS2)
++#  define OS2
++#endif
++#if defined(_WINDOWS) && !defined(WINDOWS)
++#  define WINDOWS
++#endif
++#if defined(_WIN32) || defined(_WIN32_WCE) || defined(__WIN32__)
++#  ifndef WIN32
++#    define WIN32
++#  endif
++#endif
++#if (defined(MSDOS) || defined(OS2) || defined(WINDOWS)) && !defined(WIN32)
++#  if !defined(__GNUC__) && !defined(__FLAT__) && !defined(__386__)
++#    ifndef SYS16BIT
++#      define SYS16BIT
++#    endif
++#  endif
++#endif
++
++/*
++ * Compile with -DMAXSEG_64K if the alloc function cannot allocate more
++ * than 64k bytes at a time (needed on systems with 16-bit int).
++ */
++#ifdef SYS16BIT
++#  define MAXSEG_64K
++#endif
++#ifdef MSDOS
++#  define UNALIGNED_OK
++#endif
++
++#ifdef __STDC_VERSION__
++#  ifndef STDC
++#    define STDC
++#  endif
++#  if __STDC_VERSION__ >= 199901L
++#    ifndef STDC99
++#      define STDC99
++#    endif
++#  endif
++#endif
++#if !defined(STDC) && (defined(__STDC__) || defined(__cplusplus))
++#  define STDC
++#endif
++#if !defined(STDC) && (defined(__GNUC__) || defined(__BORLANDC__))
++#  define STDC
++#endif
++#if !defined(STDC) && (defined(MSDOS) || defined(WINDOWS) || defined(WIN32))
++#  define STDC
++#endif
++#if !defined(STDC) && (defined(OS2) || defined(__HOS_AIX__))
++#  define STDC
++#endif
++
++#if defined(__OS400__) && !defined(STDC)    /* iSeries (formerly AS/400). */
++#  define STDC
++#endif
++
++#ifndef STDC
++#  ifndef const /* cannot use !defined(STDC) && !defined(const) on Mac */
++#    define const       /* note: need a more gentle solution here */
++#  endif
++#endif
++
++#if defined(ZLIB_CONST) && !defined(z_const)
++#  define z_const const
++#else
++#  define z_const
++#endif
++
++#ifdef Z_SOLO
++#  ifdef _WIN64
++     typedef unsigned long long z_size_t;
++#  else
++     typedef unsigned long z_size_t;
++#  endif
++#else
++#  define z_longlong long long
++#  if defined(NO_SIZE_T)
++     typedef unsigned NO_SIZE_T z_size_t;
++#  elif defined(STDC)
++#    include <stddef.h>
++     typedef size_t z_size_t;
++#  else
++     typedef unsigned long z_size_t;
++#  endif
++#  undef z_longlong
++#endif
++
++/* Maximum value for memLevel in deflateInit2 */
++#ifndef MAX_MEM_LEVEL
++#  ifdef MAXSEG_64K
++#    define MAX_MEM_LEVEL 8
++#  else
++#    define MAX_MEM_LEVEL 9
++#  endif
++#endif
++
++/* Maximum value for windowBits in deflateInit2 and inflateInit2.
++ * WARNING: reducing MAX_WBITS makes minigzip unable to extract .gz files
++ * created by gzip. (Files created by minigzip can still be extracted by
++ * gzip.)
++ */
++#ifndef MAX_WBITS
++#  define MAX_WBITS   15 /* 32K LZ77 window */
++#endif
++
++/* The memory requirements for deflate are (in bytes):
++            (1 << (windowBits+2)) +  (1 << (memLevel+9))
++ that is: 128K for windowBits=15  +  128K for memLevel = 8  (default values)
++ plus a few kilobytes for small objects. For example, if you want to reduce
++ the default memory requirements from 256K to 128K, compile with
++     make CFLAGS="-O -DMAX_WBITS=14 -DMAX_MEM_LEVEL=7"
++ Of course this will generally degrade compression (there's no free lunch).
++
++   The memory requirements for inflate are (in bytes) 1 << windowBits
++ that is, 32K for windowBits=15 (default value) plus about 7 kilobytes
++ for small objects.
++*/
++
++                        /* Type declarations */
++
++#ifndef OF /* function prototypes */
++#  ifdef STDC
++#    define OF(args)  args
++#  else
++#    define OF(args)  ()
++#  endif
++#endif
++
++/* The following definitions for FAR are needed only for MSDOS mixed
++ * model programming (small or medium model with some far allocations).
++ * This was tested only with MSC; for other MSDOS compilers you may have
++ * to define NO_MEMCPY in zutil.h.  If you don't need the mixed model,
++ * just define FAR to be empty.
++ */
++#ifdef SYS16BIT
++#  if defined(M_I86SM) || defined(M_I86MM)
++     /* MSC small or medium model */
++#    define SMALL_MEDIUM
++#    ifdef _MSC_VER
++#      define FAR _far
++#    else
++#      define FAR far
++#    endif
++#  endif
++#  if (defined(__SMALL__) || defined(__MEDIUM__))
++     /* Turbo C small or medium model */
++#    define SMALL_MEDIUM
++#    ifdef __BORLANDC__
++#      define FAR _far
++#    else
++#      define FAR far
++#    endif
++#  endif
++#endif
++
++#if defined(WINDOWS) || defined(WIN32)
++   /* If building or using zlib as a DLL, define ZLIB_DLL.
++    * This is not mandatory, but it offers a little performance increase.
++    */
++#  ifdef ZLIB_DLL
++#    if defined(WIN32) && (!defined(__BORLANDC__) || (__BORLANDC__ >= 0x500))
++#      ifdef ZLIB_INTERNAL
++#        define ZEXTERN extern __declspec(dllexport)
++#      else
++#        define ZEXTERN extern __declspec(dllimport)
++#      endif
++#    endif
++#  endif  /* ZLIB_DLL */
++   /* If building or using zlib with the WINAPI/WINAPIV calling convention,
++    * define ZLIB_WINAPI.
++    * Caution: the standard ZLIB1.DLL is NOT compiled using ZLIB_WINAPI.
++    */
++#  ifdef ZLIB_WINAPI
++#    ifdef FAR
++#      undef FAR
++#    endif
++#    ifndef WIN32_LEAN_AND_MEAN
++#      define WIN32_LEAN_AND_MEAN
++#    endif
++#    include <windows.h>
++     /* No need for _export, use ZLIB.DEF instead. */
++     /* For complete Windows compatibility, use WINAPI, not __stdcall. */
++#    define ZEXPORT WINAPI
++#    ifdef WIN32
++#      define ZEXPORTVA WINAPIV
++#    else
++#      define ZEXPORTVA FAR CDECL
++#    endif
++#  endif
++#endif
++
++#if defined (__BEOS__)
++#  ifdef ZLIB_DLL
++#    ifdef ZLIB_INTERNAL
++#      define ZEXPORT   __declspec(dllexport)
++#      define ZEXPORTVA __declspec(dllexport)
++#    else
++#      define ZEXPORT   __declspec(dllimport)
++#      define ZEXPORTVA __declspec(dllimport)
++#    endif
++#  endif
++#endif
++
++#ifndef ZEXTERN
++#  define ZEXTERN extern
++#endif
++#ifndef ZEXPORT
++#  define ZEXPORT
++#endif
++#ifndef ZEXPORTVA
++#  define ZEXPORTVA
++#endif
++
++#ifndef FAR
++#  define FAR
++#endif
++
++#if !defined(__MACTYPES__)
++typedef unsigned char  Byte;  /* 8 bits */
++#endif
++typedef unsigned int   uInt;  /* 16 bits or more */
++typedef unsigned long  uLong; /* 32 bits or more */
++
++#ifdef SMALL_MEDIUM
++   /* Borland C/C++ and some old MSC versions ignore FAR inside typedef */
++#  define Bytef Byte FAR
++#else
++   typedef Byte  FAR Bytef;
++#endif
++typedef char  FAR charf;
++typedef int   FAR intf;
++typedef uInt  FAR uIntf;
++typedef uLong FAR uLongf;
++
++#ifdef STDC
++   typedef void const *voidpc;
++   typedef void FAR   *voidpf;
++   typedef void       *voidp;
++#else
++   typedef Byte const *voidpc;
++   typedef Byte FAR   *voidpf;
++   typedef Byte       *voidp;
++#endif
++
++#if !defined(Z_U4) && !defined(Z_SOLO) && defined(STDC)
++#  include <limits.h>
++#  if (UINT_MAX == 0xffffffffUL)
++#    define Z_U4 unsigned
++#  elif (ULONG_MAX == 0xffffffffUL)
++#    define Z_U4 unsigned long
++#  elif (USHRT_MAX == 0xffffffffUL)
++#    define Z_U4 unsigned short
++#  endif
++#endif
++
++#ifdef Z_U4
++   typedef Z_U4 z_crc_t;
++#else
++   typedef unsigned long z_crc_t;
++#endif
++
++#if 1    /* was set to #if 1 by ./configure */
++#  define Z_HAVE_UNISTD_H
++#endif
++
++#if 1    /* was set to #if 1 by ./configure */
++#  define Z_HAVE_STDARG_H
++#endif
++
++#ifdef STDC
++#  ifndef Z_SOLO
++#    include <sys/types.h>      /* for off_t */
++#  endif
++#endif
++
++#if defined(STDC) || defined(Z_HAVE_STDARG_H)
++#  ifndef Z_SOLO
++#    include <stdarg.h>         /* for va_list */
++#  endif
++#endif
++
++#ifdef _WIN32
++#  ifndef Z_SOLO
++#    include <stddef.h>         /* for wchar_t */
++#  endif
++#endif
++
++/* a little trick to accommodate both "#define _LARGEFILE64_SOURCE" and
++ * "#define _LARGEFILE64_SOURCE 1" as requesting 64-bit operations, (even
++ * though the former does not conform to the LFS document), but considering
++ * both "#undef _LARGEFILE64_SOURCE" and "#define _LARGEFILE64_SOURCE 0" as
++ * equivalently requesting no 64-bit operations
++ */
++#if defined(_LARGEFILE64_SOURCE) && -_LARGEFILE64_SOURCE - -1 == 1
++#  undef _LARGEFILE64_SOURCE
++#endif
++
++#ifndef Z_HAVE_UNISTD_H
++#  ifdef __WATCOMC__
++#    define Z_HAVE_UNISTD_H
++#  endif
++#endif
++#ifndef Z_HAVE_UNISTD_H
++#  if defined(_LARGEFILE64_SOURCE) && !defined(_WIN32)
++#    define Z_HAVE_UNISTD_H
++#  endif
++#endif
++#ifndef Z_SOLO
++#  if defined(Z_HAVE_UNISTD_H)
++#    include <unistd.h>         /* for SEEK_*, off_t, and _LFS64_LARGEFILE */
++#    ifdef VMS
++#      include <unixio.h>       /* for off_t */
++#    endif
++#    ifndef z_off_t
++#      define z_off_t off_t
++#    endif
++#  endif
++#endif
++
++#if defined(_LFS64_LARGEFILE) && _LFS64_LARGEFILE-0
++#  define Z_LFS64
++#endif
++
++#if defined(_LARGEFILE64_SOURCE) && defined(Z_LFS64)
++#  define Z_LARGE64
++#endif
++
++#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS-0 == 64 && defined(Z_LFS64)
++#  define Z_WANT64
++#endif
++
++#if !defined(SEEK_SET) && !defined(Z_SOLO)
++#  define SEEK_SET        0       /* Seek from beginning of file.  */
++#  define SEEK_CUR        1       /* Seek from current position.  */
++#  define SEEK_END        2       /* Set file pointer to EOF plus "offset" */
++#endif
++
++#ifndef z_off_t
++#  define z_off_t long
++#endif
++
++#if !defined(_WIN32) && defined(Z_LARGE64)
++#  define z_off64_t off64_t
++#else
++#  if defined(_WIN32) && !defined(__GNUC__)
++#    define z_off64_t __int64
++#  else
++#    define z_off64_t z_off_t
++#  endif
++#endif
++
++/* MVS linker does not support external names larger than 8 bytes */
++#if defined(__MVS__)
++  #pragma map(deflateInit_,"DEIN")
++  #pragma map(deflateInit2_,"DEIN2")
++  #pragma map(deflateEnd,"DEEND")
++  #pragma map(deflateBound,"DEBND")
++  #pragma map(inflateInit_,"ININ")
++  #pragma map(inflateInit2_,"ININ2")
++  #pragma map(inflateEnd,"INEND")
++  #pragma map(inflateSync,"INSY")
++  #pragma map(inflateSetDictionary,"INSEDI")
++  #pragma map(compressBound,"CMBND")
++  #pragma map(inflate_table,"INTABL")
++  #pragma map(inflate_fast,"INFA")
++  #pragma map(inflate_copyright,"INCOPY")
++#endif
++
++#endif /* ZCONF_H */
+--- /dev/null
++++ b/zlib.pc
+@@ -0,0 +1,13 @@
++prefix=/usr/local
++exec_prefix=${prefix}
++libdir=${exec_prefix}/lib
++sharedlibdir=${libdir}
++includedir=${prefix}/include
++
++Name: zlib
++Description: zlib compression library
++Version: 1.3.1
++
++Requires:
++Libs: -L${libdir} -L${sharedlibdir} -lz
++Cflags: -I${includedir}

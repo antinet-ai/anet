@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Fetches every third-party item of vision/third-party.lock into vendor/vision/ (specs/0030).
+
+Each item is downloaded from its upstream, or read from the artifact store named by
+ANET_VISION_ARTIFACTS (a directory or a URL prefix), checked against the SHA-256 in the lock,
+unpacked, and patched. An item whose hash differs is refused. Rust crates named by an item's
+Cargo.lock are fetched from the public crate archive and checked against that lock's checksums.
+Last, the links the build needs are created inside vision/.
+
+Usage: vision/scripts/fetch-third-party [--target <name>]... [--item <name>]...
+       --target limits the run to items needed by that build target (bm1688, cv186x, rk3576,
+       rv1126b, x86-64); --item limits it to named items. Without either, everything is fetched.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import lzma
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import urllib.request
+import zipfile
+from pathlib import Path, PurePosixPath
+
+VISION_ROOT = Path(__file__).resolve().parent.parent
+REPOSITORY_ROOT = VISION_ROOT.parent
+LOCK_PATH = VISION_ROOT / "third-party.lock"
+OUTPUT_ROOT = REPOSITORY_ROOT / "vendor" / "vision"
+DOWNLOAD_CACHE = OUTPUT_ROOT / ".downloads"
+STAMP_DIRECTORY = OUTPUT_ROOT / ".stamps"
+ARTIFACT_STORE_VARIABLE = "ANET_VISION_ARTIFACTS"
+CRATE_ARCHIVE_URL = "https://static.crates.io/crates/{name}/{name}-{version}.crate"
+DOWNLOAD_TIMEOUT_SECONDS = 120
+AR_MAGIC = b"!<arch>\n"
+AR_HEADER_BYTES = 60
+
+
+class FetchError(Exception):
+    pass
+
+
+def sha256_of_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def item_source_url(item: dict) -> str:
+    if item["origin"] == "upstream":
+        return item["url"]
+    if item["origin"] != "artifact-store":
+        raise FetchError(f"{item['name']}: unknown origin {item['origin']!r}")
+    store = os.environ.get(ARTIFACT_STORE_VARIABLE)
+    if not store:
+        raise FetchError(
+            f"{item['name']}: this item comes from the artifact store, and {ARTIFACT_STORE_VARIABLE} is not set"
+        )
+    if re.match(r"^[a-z][a-z0-9+.-]*://", store):
+        return store.rstrip("/") + "/" + item["store_path"]
+    return (Path(store).expanduser().resolve() / item["store_path"]).as_uri()
+
+
+def download(url: str, expected_sha256: str, label: str) -> Path:
+    """Returns the cached file for a hash, downloading it first when it is not cached."""
+    DOWNLOAD_CACHE.mkdir(parents=True, exist_ok=True)
+    cached = DOWNLOAD_CACHE / expected_sha256
+    if cached.is_file():
+        if sha256_of_file(cached) == expected_sha256:
+            return cached
+        cached.unlink()
+    partial = DOWNLOAD_CACHE / (expected_sha256 + ".partial")
+    request = urllib.request.Request(url, headers={"User-Agent": "anet-vision-fetch"})
+    with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response, partial.open("wb") as out:
+        shutil.copyfileobj(response, out, 1 << 20)
+    actual = sha256_of_file(partial)
+    if actual != expected_sha256:
+        partial.unlink()
+        raise FetchError(f"{label}: SHA-256 mismatch for {url}: expected {expected_sha256}, got {actual}")
+    partial.replace(cached)
+    return cached
+
+
+def safe_target(destination: Path, relative: PurePosixPath) -> Path:
+    if relative.is_absolute() or ".." in relative.parts:
+        raise FetchError(f"archive member leaves the destination: {relative}")
+    return destination.joinpath(*relative.parts)
+
+
+def mapped_member(name: str, strip: int, take: str | None, select: list[str] | None) -> PurePosixPath | None:
+    """The member's path inside the destination, or None when the item does not take it."""
+    parts = PurePosixPath(name).parts
+    parts = tuple(part for part in parts if part not in (".", ""))
+    if len(parts) <= strip:
+        return None
+    relative = PurePosixPath(*parts[strip:])
+    if take is not None:
+        prefix = PurePosixPath(take)
+        try:
+            relative = relative.relative_to(prefix)
+        except ValueError:
+            return None
+        if not relative.parts:
+            return None
+    if select is not None and relative.as_posix() not in select:
+        return None
+    return relative
+
+
+def unpack_tar_stream(handle: io.BufferedIOBase, destination: Path, item: dict) -> None:
+    strip, take, select = item.get("strip", 0), item.get("take"), item.get("select")
+    with tarfile.open(fileobj=handle, mode="r:*") as archive:
+        hard_links: list[tuple[Path, PurePosixPath]] = []
+        for member in archive:
+            relative = mapped_member(member.name, strip, take, select)
+            if relative is None:
+                continue
+            target = safe_target(destination, relative)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif member.issym():
+                link = PurePosixPath(member.linkname)
+                if link.is_absolute():
+                    raise FetchError(f"{item['name']}: absolute symbolic link in archive: {member.name}")
+                resolved = os.path.normpath(os.path.join(relative.parent.as_posix(), member.linkname))
+                if resolved.startswith(".."):
+                    raise FetchError(f"{item['name']}: symbolic link leaves the destination: {member.name}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(member.linkname, target)
+            elif member.islnk():
+                linked = mapped_member(member.linkname, strip, take, None)
+                if linked is None:
+                    raise FetchError(f"{item['name']}: hard link to a member outside the item: {member.name}")
+                hard_links.append((target, linked))
+            elif member.isreg():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source = archive.extractfile(member)
+                with target.open("wb") as out:
+                    shutil.copyfileobj(source, out, 1 << 20)
+                target.chmod(stat.S_IMODE(member.mode) & 0o755 | 0o600)
+            else:
+                raise FetchError(f"{item['name']}: unsupported archive member type: {member.name}")
+        for target, linked in hard_links:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(safe_target(destination, linked), target)
+
+
+def unpack_zip(archive_path: Path, destination: Path, item: dict) -> None:
+    strip, take, select = item.get("strip", 0), item.get("take"), item.get("select")
+    with zipfile.ZipFile(archive_path) as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            relative = mapped_member(info.filename, strip, take, select)
+            if relative is None:
+                continue
+            target = safe_target(destination, relative)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as source, target.open("wb") as out:
+                shutil.copyfileobj(source, out, 1 << 20)
+
+
+def debian_package_data(archive_path: Path) -> io.BytesIO:
+    """The data tar of a Debian package, decompressed. A .deb is an ar archive of three members."""
+    with archive_path.open("rb") as handle:
+        if handle.read(len(AR_MAGIC)) != AR_MAGIC:
+            raise FetchError(f"{archive_path.name}: not a Debian package")
+        while True:
+            header = handle.read(AR_HEADER_BYTES)
+            if len(header) < AR_HEADER_BYTES:
+                raise FetchError(f"{archive_path.name}: no data member in the Debian package")
+            member_name = header[:16].decode("ascii").strip().rstrip("/")
+            member_size = int(header[48:58].decode("ascii").strip())
+            if member_name.startswith("data.tar"):
+                data = handle.read(member_size)
+                if member_name.endswith(".xz"):
+                    return io.BytesIO(lzma.decompress(data))
+                if member_name.endswith(".tar"):
+                    return io.BytesIO(data)
+                raise FetchError(f"{archive_path.name}: unsupported data member {member_name}")
+            handle.seek(member_size + (member_size % 2), os.SEEK_CUR)
+
+
+def unpack(item: dict, archive_path: Path, destination: Path) -> None:
+    kind = item["unpack"]
+    if kind == "file":
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(archive_path, destination)
+        destination.chmod(int(item.get("mode", "644"), 8))
+        return
+    destination.mkdir(parents=True, exist_ok=True)
+    if kind == "tar":
+        with archive_path.open("rb") as handle:
+            unpack_tar_stream(handle, destination, item)
+    elif kind == "zip":
+        unpack_zip(archive_path, destination, item)
+    elif kind == "deb":
+        unpack_tar_stream(debian_package_data(archive_path), destination, item)
+    else:
+        raise FetchError(f"{item['name']}: unknown unpack kind {kind!r}")
+
+
+def apply_patch(item: dict, patch_relative: str, directory: Path) -> None:
+    patch_path = VISION_ROOT / patch_relative
+    with patch_path.open("rb") as patch_input:
+        result = subprocess.run(
+            ["patch", "-p1", "--forward", "--batch", "--fuzz=0", "--no-backup-if-mismatch", "-d", str(directory)],
+            stdin=patch_input,
+            capture_output=True,
+            text=True,
+        )
+    if result.returncode != 0:
+        raise FetchError(f"{item['name']}: {patch_relative} does not apply cleanly:\n{result.stdout}{result.stderr}")
+
+
+def cargo_lock_packages(lock_text: str) -> list[dict]:
+    """Registry packages of a Cargo.lock: name, version and checksum of each [[package]] table."""
+    packages = []
+    for block in lock_text.split("[[package]]")[1:]:
+        fields = dict(re.findall(r'^(name|version|source|checksum) = "([^"]*)"$', block, re.MULTILINE))
+        if "source" not in fields:
+            continue
+        if fields["source"] != "registry+https://github.com/rust-lang/crates.io-index":
+            raise FetchError(f"crate {fields.get('name')} comes from an unsupported source {fields['source']}")
+        if "checksum" not in fields:
+            raise FetchError(f"crate {fields.get('name')} has no checksum in Cargo.lock")
+        packages.append(fields)
+    return packages
+
+
+def fetch_crates(item: dict, item_root: Path) -> None:
+    crates = item["crates"]
+    lock_text = (item_root / crates["lock"]).read_text(encoding="utf-8")
+    vendor_directory = item_root / crates["directory"]
+    vendor_directory.mkdir(parents=True, exist_ok=True)
+    for package in cargo_lock_packages(lock_text):
+        label = f"{package['name']}-{package['version']}"
+        url = CRATE_ARCHIVE_URL.format(name=package["name"], version=package["version"])
+        archive_path = download(url, package["checksum"], f"crate {label}")
+        crate_directory = vendor_directory / label
+        with archive_path.open("rb") as handle:
+            unpack_tar_stream(handle, crate_directory, {"name": f"crate {label}", "strip": 1})
+        checksum_file = {"files": {}, "package": package["checksum"]}
+        (crate_directory / ".cargo-checksum.json").write_text(json.dumps(checksum_file), encoding="utf-8")
+
+
+def item_stamp(item: dict) -> str:
+    patch_hashes = {patch: sha256_of_file(VISION_ROOT / patch) for patch in item.get("patches", [])}
+    return json.dumps({"item": item, "patches": patch_hashes}, sort_keys=True)
+
+
+def remove_path(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def fetch_item(item: dict) -> str:
+    destination = OUTPUT_ROOT / item["destination"]
+    stamp_path = STAMP_DIRECTORY / (item["name"] + ".json")
+    stamp = item_stamp(item)
+    if stamp_path.is_file() and stamp_path.read_text(encoding="utf-8") == stamp and destination.exists():
+        return "kept"
+    archive_path = download(item_source_url(item), item["sha256"], item["name"])
+    for owned in item.get("owns", [item["destination"]]):
+        remove_path(OUTPUT_ROOT / owned)
+    unpack(item, archive_path, destination)
+    patch_directory = OUTPUT_ROOT / item.get("patch_directory", item["destination"])
+    for patch in item.get("patches", []):
+        apply_patch(item, patch, patch_directory)
+    if "crates" in item:
+        fetch_crates(item, patch_directory)
+    STAMP_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    stamp_path.write_text(stamp, encoding="utf-8")
+    return "fetched"
+
+
+def make_link(link: dict) -> None:
+    """Points a path inside vision/ at fetched content, or copies it there when the lock says so."""
+    inside_vision = VISION_ROOT / link["path"]
+    fetched = OUTPUT_ROOT / link["target"]
+    if not fetched.exists():
+        return
+    if link["mode"] == "copy":
+        if inside_vision.is_symlink():
+            inside_vision.unlink()
+        inside_vision.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(fetched, inside_vision)
+        return
+    if link["mode"] != "link":
+        raise FetchError(f"{link['path']}: unknown link mode {link['mode']!r}")
+    relative_target = os.path.relpath(fetched, inside_vision.parent)
+    if inside_vision.is_symlink():
+        if os.readlink(inside_vision) == relative_target:
+            return
+        inside_vision.unlink()
+    elif inside_vision.exists():
+        raise FetchError(f"{inside_vision} exists and is not a link made by this script")
+    inside_vision.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(relative_target, inside_vision)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Fetch the third-party items of vision/third-party.lock.")
+    parser.add_argument("--target", action="append", default=[], help="limit to items a build target needs")
+    parser.add_argument("--item", action="append", default=[], help="limit to a named item")
+    arguments = parser.parse_args()
+
+    lock = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
+    known_names = {item["name"] for item in lock["items"]}
+    unknown = [name for name in arguments.item if name not in known_names]
+    if unknown:
+        raise SystemExit(f"fetch-third-party: no such item in the lock: {', '.join(unknown)}")
+
+    failures = []
+    for item in lock["items"]:
+        if arguments.item and item["name"] not in arguments.item:
+            continue
+        if arguments.target and "targets" in item and not set(arguments.target) & set(item["targets"]):
+            continue
+        try:
+            outcome = fetch_item(item)
+        except (FetchError, OSError) as error:
+            failures.append(f"{item['name']}: {error}")
+            print(f"FAILED   {item['name']}: {error}", file=sys.stderr)
+            continue
+        print(f"{outcome:8} {item['name']} {item['version']}")
+    if failures:
+        print(f"fetch-third-party: {len(failures)} item(s) failed", file=sys.stderr)
+        return 1
+    for link in lock["links"]:
+        make_link(link)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

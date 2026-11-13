@@ -1,0 +1,27 @@
+services:
+  anet-vision-sophon-package:
+    image: ghcr.io/antinet-ai/anet_vision-build-env_sophon:v1
+    container_name: anet-vision-sophon-package
+    network_mode: host
+    volumes:
+      - .:/workspace
+      - ./build_output:/build_output
+      - anet-vision-npm-cache:/root/.npm
+    working_dir: /workspace
+    environment:
+      ANET_VISION_MODEL_GUARD_BUILD_PROFILE: "${ANET_VISION_MODEL_GUARD_BUILD_PROFILE:-public-runtime}"
+      ANET_VISION_MODEL_GUARD_SDK_ROOT: "${ANET_VISION_MODEL_GUARD_SDK_ROOT:-}"
+      ANET_VISION_PACKAGE_MODELS: "${ANET_VISION_PACKAGE_MODELS:-include}"
+      NPM_CONFIG_MAXSOCKETS: "${NPM_CONFIG_MAXSOCKETS:-1}"
+      NPM_CONFIG_PROGRESS: "${NPM_CONFIG_PROGRESS:-false}"
+      NPM_CONFIG_FETCH_RETRIES: "${NPM_CONFIG_FETCH_RETRIES:-3}"
+      NPM_CONFIG_FETCH_TIMEOUT: "${NPM_CONFIG_FETCH_TIMEOUT:-120000}"
+      NPM_CONFIG_PREFER_OFFLINE: "${NPM_CONFIG_PREFER_OFFLINE:-true}"
+      NPM_CONFIG_UPDATE_NOTIFIER: "${NPM_CONFIG_UPDATE_NOTIFIER:-false}"
+    entrypoint:
+      - /bin/bash
+      - /workspace/scripts/build_sophon_package.sh
+    command: []
+
+volumes:
+  anet-vision-npm-cache:

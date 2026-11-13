@@ -1,0 +1,11 @@
+# Deprecated compatibility entry. New automation should use
+# docker-compose.rockchip.yml and select the target with ANET_VISION_TARGET_CHIP.
+services:
+  anet-vision-rk3576-package:
+    extends:
+      file: docker-compose.rockchip.yml
+      service: anet-vision-rockchip-package
+    command: ["--chip", "rk3576", "--models", "include"]
+
+volumes:
+  anet-vision-npm-cache:

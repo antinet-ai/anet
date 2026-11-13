@@ -1,0 +1,29 @@
+services:
+  anet-vision-x86:
+    build:
+      context: .
+      dockerfile: Dockerfile.x86
+      args:
+        RESOURCE_DIR: data/resource/visionboxresource_x86
+    image: anet_vision:x86-dev
+    container_name: anet-vision-x86
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${ANET_VISION_X86_WEB_PORT:-8080}:80"  # Override when Windows reserves host port 8080.
+      - "1936:1936"
+      - "1985:1985"
+      - "18088:18088"
+      - "8000:8000/udp"
+    volumes:
+      - anet-vision-x86-data:/data/anet/vision
+      - anet-vision-x86-app-resource:/opt/anet/vision/resource
+      - ./build_output:/build_output
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      net.ipv4.igmp_max_memberships: "20"
+
+volumes:
+  anet-vision-x86-data:
+  anet-vision-x86-app-resource:

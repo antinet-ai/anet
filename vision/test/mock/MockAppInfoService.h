@@ -1,0 +1,39 @@
+#pragma once
+// clang-format off
+#include "catch_amalgamated.hpp"
+#include "catch2/trompeloeil.hpp"
+// clang-format on
+#include "flow/common/AlgDataUnit.h"
+#include "service/system/IAppInfoService.h"
+#include "trompeloeil.hpp"
+#include "util/PathUtil.h"
+
+namespace anet::vision::test {
+
+class MockAppInfoService : public anet::vision::service::IAppInfoService {
+public:
+    MAKE_MOCK0(GetHaveManager, bool(), override);
+    MAKE_MOCK0(GetEngineType, std::string(), override);
+    MAKE_MOCK0(DevId, std::string(), override);
+    MAKE_MOCK0(GetAppRuntime, int64_t(), override);
+    MAKE_MOCK0(GetPicTaskGroupCount, int(), override);
+    MAKE_MOCK0(UserDataPath, std::string(), override);
+    MAKE_MOCK0(GetTaskOverviewDataPath, std::string(), override);
+    MAKE_MOCK1(SetOverviewStructureRecord, void(bool), override);
+    MAKE_MOCK0(GetOverviewStructureRecord, bool(), override);
+    MAKE_MOCK1(SetOverviewStructureFile, void(bool), override);
+    MAKE_MOCK0(GetOverviewStructureFile, bool(), override);
+    MAKE_MOCK0(GetModelDebug, bool(), override);
+    MAKE_MOCK0(GetNumber, size_t(), override);
+    MAKE_MOCK0(LogPath, std::string(), override);
+    MAKE_MOCK0(LogWebPath, std::string(), override);
+    MAKE_MOCK2(SetModelPath, void(const std::string&, const std::string&), override);
+    MAKE_MOCK0(OutputMallocBuf, std::string(), override);
+    MAKE_MOCK0(GetMemoryPoolStatus, std::vector<service::PoolStatusDto>(), override);
+    MAKE_MOCK2(GetPagedLogs, anet::vision::MsgQueryLogsSend(const anet::vision::MsgQueryLogsRecv&, std::error_condition&),
+               override);
+    MAKE_MOCK2(GetSystemOverviewInfo, anet::vision::MsgInfoSend(const anet::vision::MsgInfoRecv&, std::error_condition&),
+               override);
+};
+
+}  // namespace anet::vision::test

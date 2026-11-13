@@ -1,0 +1,329 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -13,6 +13,9 @@
+ 
+ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+   list(APPEND TOKENIZERS_C_LINK_LIBS ${CMAKE_DL_LIBS})
++  if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
++    set(TOKENIZERS_CPP_CARGO_TARGET aarch64-unknown-linux-gnu)
++  endif()
+ elseif (CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+   set(TOKENIZERS_CPP_CARGO_TARGET wasm32-unknown-emscripten)
+ elseif (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+@@ -88,16 +91,16 @@
+ 
+ set(
+   TOKENIZER_CPP_SRCS
+-  src/sentencepiece_tokenizer.cc
+   src/huggingface_tokenizer.cc
+ )
+ add_library(tokenizer_cpp_objs OBJECT ${TOKENIZER_CPP_SRCS})
+-target_include_directories(tokenizer_cpp_objs PRIVATE sentencepiece/src)
+ target_include_directories(tokenizer_cpp_objs PUBLIC ${TOKENIZERS_CPP_INCLUDE})
++# std::make_unique requires C++14
++set_target_properties(tokenizer_cpp_objs PROPERTIES CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON)
+ 
+ # sentencepiece config
+-option(SPM_ENABLE_SHARED "override sentence piece config" OFF)
+-option(SPM_ENABLE_TCMALLOC "" OFF)
++# option(SPM_ENABLE_SHARED "override sentence piece config" OFF)
++# option(SPM_ENABLE_TCMALLOC "" OFF)
+ # provide macro if it does not exist in cmake system
+ # it is OK to skip those since we do not provide these apps in the ios
+ # instead just link to the sentencepiece directly
+@@ -107,11 +110,20 @@
+           XCODE_ATTRIBUTE_${XCODE_PROPERTY} ${XCODE_VALUE})
+   endmacro (set_xcode_property)
+ endif()
+-add_subdirectory(sentencepiece sentencepiece EXCLUDE_FROM_ALL)
++# add_subdirectory(sentencepiece sentencepiece EXCLUDE_FROM_ALL)
+ 
+ add_library(tokenizers_c INTERFACE ${TOKENIZERS_RUST_LIB})
+-target_link_libraries(tokenizers_c INTERFACE ${TOKENIZERS_RUST_LIB} ${TOKENIZERS_C_LINK_LIBS})
++target_link_libraries(tokenizers_c INTERFACE ${TOKENIZERS_RUST_LIB} ${TOKENIZERS_C_LINK_LIBS} pthread)
+ 
+ add_library(tokenizers_cpp STATIC $<TARGET_OBJECTS:tokenizer_cpp_objs>)
+-target_link_libraries(tokenizers_cpp PRIVATE tokenizers_c sentencepiece-static ${TOKENIZERS_CPP_LINK_LIBS})
++target_link_libraries(tokenizers_cpp PUBLIC tokenizers_c)
+ target_include_directories(tokenizers_cpp PUBLIC ${TOKENIZERS_CPP_INCLUDE})
++set_target_properties(tokenizers_cpp PROPERTIES CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON)
++
++
++# message("tokenizers: ${CMAKE_INSTALL_PREFIX}")
++install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libtokenizers_c.a DESTINATION ${CMAKE_INSTALL_PREFIX}/lib)
++install(TARGETS tokenizers_cpp DESTINATION ${CMAKE_INSTALL_PREFIX}/lib)
++install(DIRECTORY ${TOKENIZERS_CPP_INCLUDE}/
++    DESTINATION ${CMAKE_INSTALL_PREFIX}/include
++    FILES_MATCHING PATTERN "*.h")
+--- a/example/example.cc
++++ b/example/example.cc
+@@ -32,23 +32,23 @@
+ 
+ // Sentencepiece tokenizer
+ // - dist/tokenizer.model
+-void SentencePieceTokenizerExample() {
+-  // Read blob from file.
+-  auto blob = LoadBytesFromFile("dist/tokenizer.model");
+-  // Note: all the current factory APIs takes in-memory blob as input.
+-  // This gives some flexibility on how these blobs can be read.
+-  auto tok = Tokenizer::FromBlobSentencePiece(blob);
+-  std::string prompt = "What is the capital of Canada?";
+-  // call Encode to turn prompt into token ids
+-  std::vector<int> ids = tok->Encode(prompt);
+-  // call Decode to turn ids into string
+-  std::string decoded_prompt = tok->Decode(ids);
++// void SentencePieceTokenizerExample() {
++//   // Read blob from file.
++//   auto blob = LoadBytesFromFile("dist/tokenizer.model");
++//   // Note: all the current factory APIs takes in-memory blob as input.
++//   // This gives some flexibility on how these blobs can be read.
++//   auto tok = Tokenizer::FromBlobSentencePiece(blob);
++//   std::string prompt = "What is the capital of Canada?";
++//   // call Encode to turn prompt into token ids
++//   std::vector<int> ids = tok->Encode(prompt);
++//   // call Decode to turn ids into string
++//   std::string decoded_prompt = tok->Decode(ids);
+ 
+-  // print encoded result
+-  std::cout << "SetencePiece tokenizer: " << std::endl;
+-  PrintEncodeResult(ids);
+-  std::cout << "decode=\"" << decoded_prompt << "\"" << std::endl;
+-}
++//   // print encoded result
++//   std::cout << "SetencePiece tokenizer: " << std::endl;
++//   PrintEncodeResult(ids);
++//   std::cout << "decode=\"" << decoded_prompt << "\"" << std::endl;
++// }
+ 
+ // HF tokenizer
+ // - dist/tokenizer.json
+@@ -71,6 +71,6 @@
+ }
+ 
+ int main(int argc, char* argv[]) {
+-  SentencePieceTokenizerExample();
++  // SentencePieceTokenizerExample();
+   HuggingFaceTokenizerExample();
+ }
+--- a/include/tokenizers_c.h
++++ b/include/tokenizers_c.h
+@@ -18,10 +18,10 @@
+ 
+ TokenizerHandle tokenizers_new_from_str(const char* json, size_t len);
+ 
+-TokenizerHandle byte_level_bpe_tokenizers_new_from_str(const char* vocab, size_t vocab_len,
+-                                                       const char* merges, size_t merges_len,
+-                                                       const char* added_tokens,
+-                                                       size_t added_tokens_len);
++// TokenizerHandle byte_level_bpe_tokenizers_new_from_str(const char* vocab, size_t vocab_len,
++//                                                        const char* merges, size_t merges_len,
++//                                                        const char* added_tokens,
++//                                                        size_t added_tokens_len);
+ 
+ void tokenizers_encode(TokenizerHandle handle, const char* data, size_t len, int add_special_token);
+ 
+@@ -32,6 +32,8 @@
+ 
+ void tokenizers_get_encode_ids(TokenizerHandle handle, const uint32_t** id_data, size_t* len);
+ 
++void tokenizers_token_to_id(TokenizerHandle handle, const char* token, size_t len, int32_t* id);
++
+ void tokenizers_free(TokenizerHandle handle);
+ 
+ #ifdef __cplusplus
+--- a/include/tokenizers_cpp.h
++++ b/include/tokenizers_cpp.h
+@@ -36,6 +36,11 @@
+    */
+   virtual std::string Decode(const std::vector<int32_t>& ids) = 0;
+ 
++  /*!
++   * \brief Convert token string to id. Returns -1 if not found or not a single token.
++   */
++  virtual int32_t TokenToId(const std::string& token) = 0;
++
+   //---------------------------------------------------
+   // Factory functions from byte-blobs
+   // These factory function takes in in-memory blobs
+@@ -56,16 +61,16 @@
+    * \param added_tokens The added tokens.
+    * \return The created tokenizer.
+    */
+-  static std::unique_ptr<Tokenizer> FromBlobByteLevelBPE(const std::string& vocab_blob,
+-                                                         const std::string& merges_blob,
+-                                                         const std::string& added_tokens = "");
++  // static std::unique_ptr<Tokenizer> FromBlobByteLevelBPE(const std::string& vocab_blob,
++  //                                                        const std::string& merges_blob,
++  //                                                        const std::string& added_tokens = "");
+   /*!
+    * \brief Create SentencePiece.
+    *
+    * \param model_blob The blob that contains vocabs.
+    * \return The created tokenizer.
+    */
+-  static std::unique_ptr<Tokenizer> FromBlobSentencePiece(const std::string& model_blob);
++  // static std::unique_ptr<Tokenizer> FromBlobSentencePiece(const std::string& model_blob);
+ };
+ 
+ }  // namespace tokenizers
+--- a/rust/src/lib.rs
++++ b/rust/src/lib.rs
+@@ -90,7 +90,17 @@
+     }
+ 
+     pub fn decode(&mut self, ids: Vec<u32>, skip_special_tokens: bool) {
+-        self.decode_str = self.tokenizer.decode(ids, skip_special_tokens).unwrap();
++        self.decode_str = self.tokenizer.decode(&ids, skip_special_tokens).unwrap();
++    }
++
++    /// Returns token id if the token encodes to exactly one id, otherwise None.
++    pub fn token_to_id(&mut self, token: &str) -> Option<u32> {
++        self.encode(token, false);
++        if self.encode_ids.len() == 1 {
++            Some(self.encode_ids[0])
++        } else {
++            None
++        }
+     }
+ }
+ 
+@@ -102,32 +112,32 @@
+     }
+ }
+ 
+-#[no_mangle]
+-extern "C" fn byte_level_bpe_tokenizers_new_from_str(
+-    input_vocab_str: *const u8,
+-    len_vocab: usize,
+-    input_merges_str: *const u8,
+-    len_merges: usize,
+-    input_added_tokens_str: *const u8,
+-    len_added_tokens: usize,
+-) -> *mut TokenizerWrapper {
+-    unsafe {
+-        let vocab =
+-            std::str::from_utf8(std::slice::from_raw_parts(input_vocab_str, len_vocab)).unwrap();
+-        let merges =
+-            std::str::from_utf8(std::slice::from_raw_parts(input_merges_str, len_merges)).unwrap();
+-        let added_tokens = std::str::from_utf8(std::slice::from_raw_parts(
+-            input_added_tokens_str,
+-            len_added_tokens,
+-        ))
+-        .unwrap();
+-        return Box::into_raw(Box::new(TokenizerWrapper::byte_level_bpe_from_str(
+-            vocab,
+-            merges,
+-            added_tokens,
+-        )));
+-    }
+-}
++// #[no_mangle]
++// extern "C" fn byte_level_bpe_tokenizers_new_from_str(
++//     input_vocab_str: *const u8,
++//     len_vocab: usize,
++//     input_merges_str: *const u8,
++//     len_merges: usize,
++//     input_added_tokens_str: *const u8,
++//     len_added_tokens: usize,
++// ) -> *mut TokenizerWrapper {
++//     unsafe {
++//         let vocab =
++//             std::str::from_utf8(std::slice::from_raw_parts(input_vocab_str, len_vocab)).unwrap();
++//         let merges =
++//             std::str::from_utf8(std::slice::from_raw_parts(input_merges_str, len_merges)).unwrap();
++//         let added_tokens = std::str::from_utf8(std::slice::from_raw_parts(
++//             input_added_tokens_str,
++//             len_added_tokens,
++//         ))
++//         .unwrap();
++//         return Box::into_raw(Box::new(TokenizerWrapper::byte_level_bpe_from_str(
++//             vocab,
++//             merges,
++//             added_tokens,
++//         )));
++//     }
++// }
+ 
+ #[no_mangle]
+ extern "C" fn tokenizers_encode(
+@@ -175,7 +185,23 @@
+ ) {
+     unsafe {
+         *out_cstr = (*handle).decode_str.as_mut_ptr();
+-        *out_len = (*handle).decode_str.len();
++        *out_len = (&(*handle).decode_str).len();
++    }
++}
++
++#[no_mangle]
++extern "C" fn tokenizers_token_to_id(
++    handle: *mut TokenizerWrapper,
++    token: *const u8,
++    len: usize,
++    out_id: *mut i32,
++) {
++    unsafe {
++        let s = std::str::from_utf8(std::slice::from_raw_parts(token, len)).unwrap_or_default();
++        match (*handle).token_to_id(s) {
++            Some(id) => *out_id = id as i32,
++            None => *out_id = -1,
++        }
+     }
+ }
+ 
+--- a/src/huggingface_tokenizer.cc
++++ b/src/huggingface_tokenizer.cc
+@@ -6,6 +6,7 @@
+  */
+ #include <tokenizers_c.h>
+ #include <tokenizers_cpp.h>
++#include <memory>
+ 
+ namespace tokenizers {
+ /*!
+@@ -45,6 +46,12 @@
+     return std::string(data, len);
+   }
+ 
++  int32_t TokenToId(const std::string& token) final {
++    int32_t id = -1;
++    tokenizers_token_to_id(handle_, token.data(), token.size(), &id);
++    return id;
++  }
++
+  private:
+   // internal handle
+   TokenizerHandle handle_{nullptr};
+@@ -54,11 +61,11 @@
+   return std::make_unique<HFTokenizer>(tokenizers_new_from_str(json.data(), json.length()));
+ }
+ 
+-std::unique_ptr<Tokenizer> Tokenizer::FromBlobByteLevelBPE(const std::string& vocab,
+-                                                           const std::string& merges,
+-                                                           const std::string& added_tokens) {
+-  return std::make_unique<HFTokenizer>(byte_level_bpe_tokenizers_new_from_str(
+-      vocab.data(), vocab.length(), merges.data(), merges.length(), added_tokens.data(),
+-      added_tokens.length()));
+-}
++// std::unique_ptr<Tokenizer> Tokenizer::FromBlobByteLevelBPE(const std::string& vocab,
++//                                                            const std::string& merges,
++//                                                            const std::string& added_tokens) {
++//   return std::make_unique<HFTokenizer>(byte_level_bpe_tokenizers_new_from_str(
++//       vocab.data(), vocab.length(), merges.data(), merges.length(), added_tokens.data(),
++//       added_tokens.length()));
++// }
+ }  // namespace tokenizers
+--- a/web/README.md
++++ b/web/README.md
+@@ -5,9 +5,9 @@
+ WebTokenizers is a javascript binding library that can be universally deployed.
+ It wraps and binds the [HuggingFace tokenizers library](https://github.com/huggingface/tokenizers)
+ and [sentencepiece](https://github.com/google/sentencepiece) and provides a minimum common interface
+-in havascript.
++in javascript.
+ 
+-## Build from Srouce
++## Build from Source
+ 
+ ```bash
+ source /path/to/emsdk_env.sh

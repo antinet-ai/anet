@@ -1,0 +1,12 @@
+# Optional overlay for docker-compose.x86.yml / docker-compose.x86.windows.yml.
+# Set the SAME SIP port in the platform UI. Choose unused host ports when other
+# GB platforms share the host. Advertise the camera-reachable host IPv4 in the UI.
+services:
+  anet-vision-x86:
+    environment:
+      ANET_VISION_GB28181_MEDIA_PORT: "${ANET_VISION_GB_MEDIA_PORT:-9001}"
+    ports:
+      - "${ANET_VISION_GB_SIP_PORT:-5060}:${ANET_VISION_GB_SIP_PORT:-5060}/tcp"
+      - "${ANET_VISION_GB_SIP_PORT:-5060}:${ANET_VISION_GB_SIP_PORT:-5060}/udp"
+      - "${ANET_VISION_GB_MEDIA_PORT:-9001}:${ANET_VISION_GB_MEDIA_PORT:-9001}/tcp"
+      - "${ANET_VISION_GB_MEDIA_PORT:-9001}:${ANET_VISION_GB_MEDIA_PORT:-9001}/udp"

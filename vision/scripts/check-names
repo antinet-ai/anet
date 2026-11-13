@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Fails when a file name or text file under the given directories contains a forbidden name.
+
+specs/0030 VIS-2: the names are kept only as SHA-256 digests of their lowercase spelling, so this
+check never spells out what it forbids. Every lowercase window of each forbidden length is hashed
+and compared, so a name is found inside a longer identifier too.
+
+Usage: vision/scripts/check-names <directory>...   (from the repository root; defaults to vision .github)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+from pathlib import Path
+
+FORBIDDEN_NAME_DIGESTS = {
+    4: {"a5502324197bbb6cd9f5da7dc217a18cf3ac03b237105be2f1a3f80a1e22fc58"},
+    5: {
+        "98f4270f09c07130b91985c80ab067e3f09d61f24636eb30784634aea6958a69",
+        "933069a8499b9fa31195afe456299148bc1ee1324583ae0924251df590a39af5",
+        "42f4c1b243334ddbddbcc44b0271967461f3a59d2ef37b68006ff54011946092",
+    },
+    6: {
+        "0394f41bd5d4411082db2ca391318ec673866b28aa251ec1bc8194c9a242f02f",
+        "33430ae3a73f5974d083f080bba23c5ecc74db580d7d0bdc9a0fddcb0b597bfc",
+    },
+}
+
+SKIPPED_DIRECTORY_NAMES = {".git", "node_modules", "build", "build_output"}
+
+digest_cache: dict[str, bool] = {}
+
+
+def window_is_forbidden(window: str) -> bool:
+    known = digest_cache.get(window)
+    if known is None:
+        digest = hashlib.sha256(window.encode("utf-8")).hexdigest()
+        known = digest in FORBIDDEN_NAME_DIGESTS[len(window)]
+        digest_cache[window] = known
+    return known
+
+
+def forbidden_windows(text: str) -> set[str]:
+    lowered = text.lower()
+    found: set[str] = set()
+    for length in FORBIDDEN_NAME_DIGESTS:
+        windows = {lowered[index:index + length] for index in range(len(lowered) - length + 1)}
+        found.update(window for window in windows if window_is_forbidden(window))
+    return found
+
+
+def readable_text(path: Path) -> str | None:
+    """The file's text, or None for a binary file (one holding a NUL byte or invalid UTF-8)."""
+    data = path.read_bytes()
+    if b"\x00" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def files_under(root: Path):
+    for path in sorted(root.rglob("*")):
+        if any(part in SKIPPED_DIRECTORY_NAMES for part in path.relative_to(root).parts):
+            continue
+        yield path
+
+
+def main(arguments: list[str]) -> int:
+    roots = [Path(argument) for argument in (arguments or ["vision", ".github"])]
+    hits: list[str] = []
+    for root in roots:
+        if not root.is_dir():
+            raise SystemExit(f"check-names: not a directory: {root}")
+        for path in files_under(root):
+            if forbidden_windows(path.name):
+                hits.append(f"{path}: forbidden name in the file name")
+            if path.is_symlink():
+                if forbidden_windows(str(Path(path.parent, path.readlink()))):
+                    hits.append(f"{path}: forbidden name in the link target")
+                continue
+            if not path.is_file():
+                continue
+            text = readable_text(path)
+            if text is not None and forbidden_windows(text):
+                hits.append(f"{path}: forbidden name in the content")
+    for hit in hits:
+        print(hit)
+    print(f"check-names: {len(hits)} file(s) with a forbidden name")
+    return 1 if hits else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

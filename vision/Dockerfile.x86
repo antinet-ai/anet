@@ -1,0 +1,119 @@
+ARG BUILD_ENV_IMAGE=ghcr.io/antinet-ai/anet_vision-build-env_x86:v1
+ARG RUNTIME_BASE_IMAGE=debian:12-slim
+
+FROM ${BUILD_ENV_IMAGE} AS builder
+
+WORKDIR /src
+COPY . .
+
+# Windows Git may check out symlinks as small text files. Recreate Linux
+# shared-library links inside the build container before linking against them.
+RUN find prebuild 3rd -path '*/lib/*.so*' -type f -size -256c -print | while IFS= read -r link; do \
+        target="$(cat "${link}")"; \
+        case "${target}" in \
+            *.so|*.so.*) \
+                dir="$(dirname "${link}")"; \
+                if [ -e "${dir}/${target}" ]; then \
+                    rm -f "${link}"; \
+                    ln -s "${target}" "${link}"; \
+                fi; \
+                ;; \
+        esac; \
+    done
+
+ARG RESOURCE_DIR=data/resource/visionboxresource_x86
+ARG ANET_VISION_BUILD_JOBS
+RUN if [ -n "${RESOURCE_DIR}" ]; then \
+        bash ./scripts/build_cpu.sh -t -m "${RESOURCE_DIR}"; \
+    else \
+        bash ./scripts/build_cpu.sh -t; \
+    fi
+
+FROM ${RUNTIME_BASE_IMAGE} AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV INSTALLPATH=/opt/anet/vision
+ENV ANET_VISION_PLATFORM_TYPE=x86_64
+
+# Install ca-certificates before switching to HTTPS mirrors.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Use the Aliyun Debian mirror for runtime package installation.
+RUN sed -i 's|http://deb.debian.org/debian|https://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
+    sed -i 's|http://deb.debian.org/debian|https://mirrors.aliyun.com/debian|g' /etc/apt/sources.list
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    nginx \
+    iproute2 \
+    libatomic1 \
+    libbrotli1 \
+    libgcc-s1 \
+    libstdc++6 \
+    net-tools \
+    psmisc \
+    procps \
+    python3-minimal \
+    sysvinit-utils \
+    libx11-6 \
+    libxau6 \
+    libxcb1 \
+    libxdmcp6 \
+    libxext6 \
+    libxrender1 \
+    libxfixes3 \
+    libxi6 \
+    libxrandr2 \
+    libxss1 \
+    libxtst6 \
+    libglib2.0-0 \
+    libglib2.0-bin \
+    zlib1g \
+    libpng16-16 \
+    libjpeg62-turbo \
+    libfreetype6 \
+    libfontconfig1 \
+    libxcb-shm0 \
+    libxcb-shape0 \
+    libxcb-render0 \
+    libxcb-randr0 \
+    libxcb-xfixes0 \
+    libxcb-sync1 \
+    libxcb-xinerama0 \
+    libxcb-xkb1 \
+    libxkbcommon0 \
+    libxkbcommon-x11-0 \
+    libdbus-1-3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Runtime scripts need Python without the optional GNU Readline dependency.
+# Copy only their missing standard-library modules and the matching license notice.
+COPY --from=builder /usr/lib/python3.11/ctypes/ /usr/lib/python3.11/ctypes/
+COPY --from=builder /usr/lib/python3.11/lib-dynload/_ctypes.cpython-311-x86_64-linux-gnu.so /usr/lib/python3.11/lib-dynload/
+COPY --from=builder /usr/lib/python3.11/http/ /usr/lib/python3.11/http/
+COPY --from=builder /usr/lib/python3.11/email/ /usr/lib/python3.11/email/
+COPY --from=builder /usr/lib/python3.11/json/ /usr/lib/python3.11/json/
+COPY --from=builder /usr/lib/python3.11/shlex.py /usr/lib/python3.11/shlex.py
+COPY --from=builder /usr/lib/python3.11/shutil.py /usr/lib/python3.11/shutil.py
+COPY --from=builder /usr/share/doc/libpython3.11-stdlib/copyright /usr/share/doc/libpython3.11-stdlib/copyright
+
+COPY --from=builder /src/build_cpu/install/ /opt/anet/vision/
+COPY --from=builder /src/build_cpu/packages/ /anet-vision-packages/
+COPY scripts/docker-entrypoint.x86.sh /usr/local/bin/anet-vision-x86-entrypoint
+COPY scripts/docker-healthcheck.x86.sh /usr/local/bin/anet-vision-x86-healthcheck
+
+RUN chmod +x /usr/local/bin/anet-vision-x86-entrypoint /usr/local/bin/anet-vision-x86-healthcheck \
+    && mkdir -p /data/anet/vision/log/logs /data/anet/vision/upgrade \
+    && mkdir -p /opt/anet/vision/bin/nginx_conf/logs \
+    && mkdir -p /opt/anet/vision/web/staticfile \
+    && ln -sf /opt/anet/vision/files/Interface/ai-box-interface_v1.0.html \
+        /opt/anet/vision/web/staticfile/httpInterface.html \
+    && ln -sf /opt/anet/vision/files/Interface/mqtt_v1.0.html \
+        /opt/anet/vision/web/staticfile/mqttInterface.html
+
+WORKDIR /opt/anet/vision
+
+EXPOSE 80 1936 1985 18088 8000/udp
+
+ENTRYPOINT ["/usr/local/bin/anet-vision-x86-entrypoint"]

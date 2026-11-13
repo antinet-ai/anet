@@ -1,0 +1,49 @@
+#pragma once
+
+#include "nn/device/sophon/sophon_node.h"
+
+namespace anet::vision::nn {
+
+/**
+ * @brief SophonSequenceNode
+ *
+ * Sequence node for ascend device.
+ *
+ */
+class SophonSequenceNode : public Node {
+public:
+    SophonSequenceNode();
+
+    virtual ~SophonSequenceNode();
+
+    virtual void LoadParam(Op* op) override;
+
+    virtual size_t GetBottomCount() override;
+
+    virtual size_t GetTopCount() override;
+
+    virtual DeviceType GetTopBlobDeviceType() override;
+
+    virtual Status InferTopShapes() override;
+
+    virtual Status Forward(std::vector<std::shared_ptr<Blob>>& bottom_blob,
+                           std::vector<std::shared_ptr<Blob>>& params,
+                           std::vector<std::shared_ptr<Blob>>& top_blobs) override;
+
+private:
+    Status PrepareRect(std::shared_ptr<Blob> host_rect, Size image_size);
+
+private:
+    float scale = 1.0f;
+    bool is_bgr = true;
+
+    int dst_batch    = 0;
+    int dst_depth    = 0;
+    int dst_channels = 3;
+    int dst_width    = 0;
+    int dst_height   = 0;
+
+    std::vector<int32_t> calculated_rects;
+};
+
+}  // namespace anet::vision::nn

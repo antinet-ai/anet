@@ -1,0 +1,30 @@
+{
+  "name": "anet-vision-docs",
+  "private": true,
+  "description": "AnetVision documentation site for the open-source C++ edge AI engine.",
+  "homepage": "https://www.antinet.ai/docs/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/antinet-ai/anet-vision.git"
+  },
+  "bugs": {
+    "url": "https://github.com/antinet-ai/anet-vision/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs && node scripts/copy-static-benchmark-assets.mjs && node scripts/generate-v1.1-benchmark-pages.mjs",
+    "docs:preview": "vitepress preview docs",
+    "mirror:readme:generate": "node scripts/generate-mirror-readme.mjs",
+    "mirror:readme:check": "node scripts/generate-mirror-readme.mjs --check",
+    "benchmarks:v1.1:generate": "node scripts/generate-v1.1-benchmark-pages.mjs",
+    "benchmarks:v1.1:checksums": "node scripts/generate-v1.1-benchmark-pages.mjs --write-source-checksums",
+    "benchmarks:v1.1:verify-vlm-private": "node scripts/verify-v1.1-vlm-private.mjs",
+    "benchmarks:v1.1:validate": "node scripts/validate-public-v1.1-multistream-benchmark.mjs",
+    "docs:verify": "npm run mirror:readme:check && npm run docs:build && npm run benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1",
+    "config:check": "node scripts/check-build-contracts.mjs"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}

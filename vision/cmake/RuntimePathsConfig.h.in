@@ -1,0 +1,8 @@
+#pragma once
+
+namespace anet::vision::runtime {
+
+inline constexpr const char* kDefaultDataDir    = "@ANET_VISION_DEFAULT_DATA_DIR@";
+inline constexpr const char* kDefaultAppDataDir = "@ANET_VISION_DEFAULT_APP_DATA_DIR@";
+
+}  // namespace anet::vision::runtime

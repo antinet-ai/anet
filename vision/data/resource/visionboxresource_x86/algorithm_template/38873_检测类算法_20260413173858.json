@@ -1,0 +1,30 @@
+{
+  "algorithmId": "38873",
+  "algorithmCode": 38873,
+  "algorithmName": "检测类算法",
+  "algorithmCategory": 2,
+  "algorithmUsage": 2,
+  "checkType": 46792,
+  "createTime": 1776073138000,
+  "updateTime": 1776073138000,
+  "confVersionId": "default-38873",
+  "algorithmMetadata": "{\"params\":[{\"key\":\"aiParam.pedestrian.confidence\",\"value\":\"\",\"name\":\"pedestrian置信度\",\"defaultValue\":\"\",\"description\":\"pedestrian置信度，范围：0.0~1.0，限小数点后3位。\",\"type\":\"text\",\"regexpr\":\"\",\"failedTip\":\"请输入0-1的三位小数。\",\"level\":\"2\",\"senior\":1,\"nameI18nKey\":\"resource.param.38873.38873.aiparam_pedestrian_confidence.name\",\"descriptionI18nKey\":\"resource.param.38873.38873.aiparam_pedestrian_confidence.description\",\"failedTipI18nKey\":\"resource.param.38873.38873.aiparam_pedestrian_confidence.failedtip\"}]}",
+  "configVersionList": [
+    {
+      "id": "default-38873",
+      "name": "默认",
+      "algorithmCode": "38873",
+      "algorithmMetadata": "{\"params\":[{\"key\":\"aiParam.pedestrian.confidence\",\"value\":\"\",\"name\":\"pedestrian置信度\",\"defaultValue\":\"\",\"description\":\"pedestrian置信度，范围：0.0~1.0，限小数点后3位。\",\"type\":\"text\",\"regexpr\":\"\",\"failedTip\":\"请输入0-1的三位小数。\",\"level\":\"2\",\"senior\":1,\"nameI18nKey\":\"resource.param.38873.38873.aiparam_pedestrian_confidence.name\",\"descriptionI18nKey\":\"resource.param.38873.38873.aiparam_pedestrian_confidence.description\",\"failedTipI18nKey\":\"resource.param.38873.38873.aiparam_pedestrian_confidence.failedtip\"}]}",
+      "algorithmProcessdata": "[{\"actionId\":\"PA_00001\",\"actionName\":\"目标检测算法\",\"remark\":\"\",\"flowActionId\":\"0fa44adc\",\"preFlowActionId\":\"-1\",\"configObject\":{\"webConfig\":{\"labelList\":[{\"label\":\"0\",\"class_name\":\"face\",\"nameCN\":\"face\",\"threshold\":[0.6600000262260437],\"used\":true,\"position\":\"0fa44adc\",\"atomicCode\":\"1000001\"}],\"labelFilterList\":[],\"metaDataParams\":[{\"key\":\"aiParam.face.confidence\",\"value\":\"\",\"name\":\"face置信度\",\"defaultValue\":\"\",\"description\":\"face置信度，范围：0.0~1.0，限小数点后3位。\",\"type\":\"text\",\"regexpr\":\"\",\"failedTip\":\"请输入0-1的三位小数。\",\"level\":\"2\",\"senior\":1,\"nameI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidence.name\",\"descriptionI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidence.description\",\"failedTipI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidence.failedtip\"},{\"key\":\"aiParam.face.confidenceConfig\",\"value\":\"\",\"name\":\"face置信度偏移\",\"defaultValue\":\"0,0\",\"description\":\"face置信度偏移，默认为严格阈值。可选严格阈值、推荐阈值。\",\"type\":\"confidenceConfig\",\"regexpr\":\"\",\"failedTip\":\"\",\"level\":\"2\",\"senior\":1,\"nameI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidenceconfig.name\",\"descriptionI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidenceconfig.description\"}],\"atomic\":{\"atomicCode\":\"1000001\",\"atomicName\":\"FaceRGBDetection\",\"position\":\"0fa44adc\",\"labelList\":[{\"label\":\"0\",\"class_name\":\"face\",\"nameCN\":\"face\",\"threshold\":[0.6600000262260437],\"used\":true,\"position\":\"0fa44adc\",\"atomicCode\":\"1000001\"}],\"categoriesLabelList\":[]}},\"params\":[{\"key\":\"atomicCode\",\"value\":\"1000001\"}]},\"actionNameI18nKey\":\"resource.action.38873.pa_00001.0fa44adc.actionname\"}]",
+      "atomicList": "[{\"position\":\"0fa44adc\",\"atomicCode\":\"1000001\",\"atomicName\":\"FaceRGBDetection\",\"labelList\":[{\"label\":\"0\",\"class_name\":\"face\",\"nameCN\":\"face\",\"threshold\":[0.6600000262260437],\"used\":true,\"position\":\"0fa44adc\",\"atomicCode\":\"1000001\"}]}]",
+      "algorithmUpdateTime": 1776738386000,
+      "remark": "",
+      "nameI18nKey": "resource.param.38873.38873.0.name"
+    }
+  ],
+  "algorithmProcessdata": "[{\"actionId\":\"PA_00001\",\"actionName\":\"目标检测算法\",\"remark\":\"\",\"flowActionId\":\"0fa44adc\",\"preFlowActionId\":\"-1\",\"configObject\":{\"webConfig\":{\"labelList\":[{\"label\":\"0\",\"class_name\":\"face\",\"nameCN\":\"face\",\"threshold\":[0.6600000262260437],\"used\":true,\"position\":\"0fa44adc\",\"atomicCode\":\"1000001\"}],\"labelFilterList\":[],\"metaDataParams\":[{\"key\":\"aiParam.face.confidence\",\"value\":\"\",\"name\":\"face置信度\",\"defaultValue\":\"\",\"description\":\"face置信度，范围：0.0~1.0，限小数点后3位。\",\"type\":\"text\",\"regexpr\":\"\",\"failedTip\":\"请输入0-1的三位小数。\",\"level\":\"2\",\"senior\":1,\"nameI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidence.name\",\"descriptionI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidence.description\",\"failedTipI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidence.failedtip\"},{\"key\":\"aiParam.face.confidenceConfig\",\"value\":\"\",\"name\":\"face置信度偏移\",\"defaultValue\":\"0,0\",\"description\":\"face置信度偏移，默认为严格阈值。可选严格阈值、推荐阈值。\",\"type\":\"confidenceConfig\",\"regexpr\":\"\",\"failedTip\":\"\",\"level\":\"2\",\"senior\":1,\"nameI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidenceconfig.name\",\"descriptionI18nKey\":\"resource.param.38873.pa_00001.0fa44adc.aiparam_face_confidenceconfig.description\"}],\"atomic\":{\"atomicCode\":\"1000001\",\"atomicName\":\"FaceRGBDetection\",\"position\":\"0fa44adc\",\"labelList\":[{\"label\":\"0\",\"class_name\":\"face\",\"nameCN\":\"face\",\"threshold\":[0.6600000262260437],\"used\":true,\"position\":\"0fa44adc\",\"atomicCode\":\"1000001\"}],\"categoriesLabelList\":[]}},\"params\":[{\"key\":\"atomicCode\",\"value\":\"1000001\"}]},\"actionNameI18nKey\":\"resource.action.38873.pa_00001.0fa44adc.actionname\"}]",
+  "atomicList": "[{\"position\":\"0fa44adc\",\"atomicCode\":\"1000001\",\"atomicName\":\"FaceRGBDetection\",\"labelList\":[{\"label\":\"0\",\"class_name\":\"face\",\"nameCN\":\"face\",\"threshold\":[0.6600000262260437],\"used\":true,\"position\":\"0fa44adc\",\"atomicCode\":\"1000001\"}]}]",
+  "remark": "",
+  "description": "",
+  "algorithmNameI18nKey": "resource.algorithm.38873.algorithmname"
+}

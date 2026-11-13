@@ -1,0 +1,50 @@
+#pragma once
+
+#include "nn/device/sophon/sophon_yolo_nms.h"
+#include "nn/node/node.h"
+
+namespace anet::vision::nn {
+
+/**
+ * @brief YoloDecodeNode is a node for yolo decode.
+ *
+ * It will decode the output of yolo network.
+ * while `YOLO` output is formatted as `(x, y, w, h, obj, c0, c1, ... ,cn)`,
+ * `YoloDecodeNode` output is formatted as `(center_x, center_y, w, h, conf, class_id)`.
+ */
+class SophonYoloDecodeNPUNode : public Node {
+public:
+    SophonYoloDecodeNPUNode();
+
+    virtual ~SophonYoloDecodeNPUNode();
+
+    virtual void LoadParam(Op* op) override;
+
+    virtual Status InferTopShapes() override;
+
+    virtual Status Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
+                           std::vector<std::shared_ptr<Blob>>& top_blobs) override;
+
+    virtual size_t GetBottomCount() override;
+
+    virtual size_t GetTopCount() override;
+
+private:
+    void ResetTopBlob(std::shared_ptr<Blob> top);
+
+    std::vector<YoloBox> NMS(std::vector<YoloBox>& detections, float iou_threshold);
+
+    float Sigmoid(float value);
+
+private:
+    float nms_threshold = 0.35f;
+    float base_conf     = 0.1f;
+
+    int top_col = 6;
+    int top_k   = 1000;
+
+    std::vector<std::vector<std::vector<float>>> anchors{};
+    std::vector<float> stride{};
+};
+
+}  // namespace anet::vision::nn

@@ -1,0 +1,81 @@
+#pragma once
+
+#include <string>
+
+#include "nn/core/macros.h"
+
+namespace anet::vision::nn {
+
+enum StatusCode {
+    ANET_VISION_NN_OK = 0x0,
+
+    // param error
+    ANET_VISION_NN_ERR_PARAM = 0x1000,
+    ANET_VISION_NN_ERR_NULL_PARAM,
+    ANET_VISION_NN_ERR_INVALID_CFG,
+
+    // network error
+    ANET_VISION_NN_ERR_NET = 0x2000,
+    ANET_VISION_NN_ERR_UNSUPPORT_NET,
+    ANET_VISION_NN_ERR_NODE_LOAD_PARAM,
+    ANET_VISION_NN_ERR_NODE_CREATE,
+    ANET_VISION_NN_ERR_NODE_FORWARD,
+
+    // common err
+    ANET_VISION_NN_ERR_INVALID_INPUT = 0x3000,
+    ANET_VISION_NN_ERR_OPEN_FILE,
+    ANET_VISION_NN_ERR_OUT_OF_MEMORY,
+    ANET_VISION_NN_ERR_LOAD_MODEL,
+    ANET_VISION_NN_ERR_BLOB_CONVERTER,
+    ANET_VISION_NN_ERR_TRACKER_CREATION,
+    ANET_VISION_NN_ERR_TRACKER_CFG,
+    ANET_VISION_NN_ERR_NOT_IMPLEMENTED,
+    ANET_VISION_NN_ERR_GRAPH_NOT_INIT,
+
+    // device err
+    ANET_VISION_NN_ERR_DEVICE_NOT_SUPPORT = 0x4000,
+    ANET_VISION_NN_ERR_DEVICE_INVALID_QUEUE,
+    ANET_VISION_NN_ERR_DEVICE_CONTEXT_CREATE,
+
+    // json
+    ANET_VISION_NN_ERR_JSON_PARSE = 0x6000,
+    ANET_VISION_NN_ERR_JSON_INVALID_INPUT,
+    ANET_VISION_NN_ERR_JSON_INVALID_BATCH,
+
+    // sophon
+    ANET_VISION_NN_ERR_SOPHON_MEMCPY_ERR = 0x9000,
+    ANET_VISION_NN_ERR_SOPHON_ALLOC_MEM_FAILED,
+    ANET_VISION_NN_ERR_SOPHON_FREE_MEM_FAILED,
+    ANET_VISION_NN_ERR_SOPHON_HANDLE_FAILED,
+    ANET_VISION_NN_ERR_SOPHON_INFER_ERR,
+    ANET_VISION_NN_ERR_SOPHON_NET_CREATE_FAILED,
+    ANET_VISION_NN_ERR_SOPHON_REQUEST_HANDLE_FAILED,
+    ANET_VISION_NN_ERR_SOPHON_BMIMAGE_CREAT_FAILED,
+    ANET_VISION_NN_ERR_SOPHON_BMIMAGE_DESTROY_FAILED,
+    ANET_VISION_NN_ERR_SOPHON_ATTACH_FAILED,
+    ANET_VISION_NN_ERR_SOPHON_DETACH_FAILED,
+
+};
+
+class PUBLIC Status {
+public:
+    ~Status();
+
+    Status(int c = ANET_VISION_NN_OK, std::string message = "OK");
+
+    Status& operator=(int c);
+
+    bool operator==(int c);
+    bool operator!=(int c);
+
+    operator int();
+    operator bool();
+
+    std::string description();
+
+private:
+    int code            = 0;
+    std::string message = "";
+};
+
+}  // namespace anet::vision::nn

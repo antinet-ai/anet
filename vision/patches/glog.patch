@@ -1,0 +1,200 @@
+--- a/src/glog/logging.h.in
++++ b/src/glog/logging.h.in
+@@ -1398,6 +1398,8 @@
+ GOOGLE_GLOG_DLL_DECL void SetLogDestination(LogSeverity severity,
+                                             const char* base_filename);
+ 
++GOOGLE_GLOG_DLL_DECL void SetLogTitle(LogSeverity severity, const char* title);
++
+ //
+ // Set the basename of the symlink to the latest log file at a given
+ // severity.  If symlink_basename is empty, do not make a symlink.  If
+@@ -1646,6 +1648,8 @@
+ // words, stack traces of other threads won't be shown.
+ GOOGLE_GLOG_DLL_DECL void InstallFailureSignalHandler();
+ 
++GOOGLE_GLOG_DLL_DECL void DumpBackTrace();
++
+ // Installs a function that is used for writing the failure dump.  "data"
+ // is the pointer to the beginning of a message to be written, and "size"
+ // is the size of the message.  You should not expect the data is
+--- a/src/logging.cc
++++ b/src/logging.cc
+@@ -407,6 +407,7 @@
+ 
+   // Configuration options
+   void SetBasename(const char* basename);
++  void SetTitle(const char* title);
+   void SetExtension(const char* ext);
+   void SetSymlinkBasename(const char* symlink_basename);
+ 
+@@ -431,6 +432,7 @@
+   Mutex lock_;
+   bool base_filename_selected_;
+   string base_filename_;
++  string title_;
+   string symlink_basename_;
+   string filename_extension_;     // option users can specify (eg to add port#)
+   FILE* file_;
+@@ -459,6 +461,9 @@
+   // These methods are just forwarded to by their global versions.
+   static void SetLogDestination(LogSeverity severity,
+ 				const char* base_filename);
++  static void SetLogTitle(LogSeverity severity,
++				const char* base_filename);
++        
+   static void SetLogSymlink(LogSeverity severity,
+                             const char* symlink_basename);
+   static void AddLogSink(LogSink *destination);
+@@ -605,6 +610,14 @@
+   log_destination(severity)->fileobject_.SetBasename(base_filename);
+ }
+ 
++inline void LogDestination::SetLogTitle(LogSeverity severity, const char* title) {
++  assert(severity >= 0 && severity < NUM_SEVERITIES);
++  // Prevent any subtle race conditions by wrapping a mutex lock around
++  // all this stuff.
++  MutexLock l(&log_mutex);
++  log_destination(severity)->fileobject_.SetTitle(title);
++}
++
+ inline void LogDestination::SetLogSymlink(LogSeverity severity,
+                                           const char* symlink_basename) {
+   CHECK_GE(severity, 0);
+@@ -865,6 +878,13 @@
+       rollover_attempt_ = kRolloverAttemptFrequency-1;
+     }
+     base_filename_ = basename;
++  }
++}
++
++void LogFileObject::SetTitle(const char* title) {
++  MutexLock l(&lock_);
++  if (title_ != title) {
++    title_ = title;
+   }
+ }
+ 
+@@ -1076,6 +1096,7 @@
+                        << setw(2) << tm_time.tm_sec << '\n'
+                        << "Running on machine: "
+                        << LogDestination::hostname() << '\n'
++                       << "Host Special: " << title_ << '\n'
+                        << "Log line format: [IWEF]mmdd hh:mm:ss.uuuuuu "
+                        << "threadid file:line] msg" << '\n';
+     const string& file_header_string = file_header_stream.str();
+@@ -1262,8 +1283,10 @@
+   //    (log level, GMT month, date, time, thread_id, file basename, line)
+   // We exclude the thread_id for the default thread.
+   if (FLAGS_log_prefix && (line != kNoLogPrefix)) {
+-    stream() << LogSeverityNames[severity][0]
++    stream() << setw(4) << data_->tm_time_.tm_year + 1900
++             << '-'
+              << setw(2) << 1+data_->tm_time_.tm_mon
++             << '-'
+              << setw(2) << data_->tm_time_.tm_mday
+              << ' '
+              << setw(2) << data_->tm_time_.tm_hour  << ':'
+@@ -1271,10 +1294,13 @@
+              << setw(2) << data_->tm_time_.tm_sec   << "."
+              << setw(6) << usecs
+              << ' '
++             << LogSeverityNames[severity]
+              << setfill(' ') << setw(5)
++             << ' '
++             << "Thread-"
+              << static_cast<unsigned int>(GetTID()) << setfill('0')
+              << ' '
+-             << data_->basename_ << ':' << data_->line_ << "] ";
++             << '[' << data_->basename_ << ':' << data_->line_ << "] ";
+   }
+   data_->num_prefix_chars_ = data_->stream_.pcount();
+ 
+@@ -1641,6 +1667,10 @@
+ 
+ void SetLogDestination(LogSeverity severity, const char* base_filename) {
+   LogDestination::SetLogDestination(severity, base_filename);
++}
++
++void SetLogTitle(LogSeverity severity, const char* title) {
++  LogDestination::SetLogTitle(severity, title);
+ }
+ 
+ void SetLogSymlink(LogSeverity severity, const char* symlink_basename) {
+--- a/src/signalhandler.cc
++++ b/src/signalhandler.cc
+@@ -242,6 +242,30 @@
+   formatter.AppendString(symbol);
+   formatter.AppendString("\n");
+   g_failure_writer(buf, formatter.num_bytes_written());
++}
++
++// Dumps information about the stack frame .
++void DumpStackFrameInfoFrame(const char* prefix, void* pc, char *outBuf, int outBugSize) {
++  // Get the symbol name.
++  const char *symbol = "(unknown)";
++  char symbolized[1024];  // Big enough for a sane symbol.
++  // Symbolizes the previous address of pc because pc may be in the
++  // next function.
++  if (Symbolize(reinterpret_cast<char *>(pc) - 1,
++                symbolized, sizeof(symbolized))) {
++    symbol = symbolized;
++  }
++
++  MinimalFormatter formatter(outBuf, outBugSize);
++
++  formatter.AppendString(prefix);
++  formatter.AppendString("@ ");
++  const int width = 2 * sizeof(void*) + 2;  // + 2  for "0x".
++  formatter.AppendHexWithPadding(reinterpret_cast<uintptr_t>(pc), width);
++  formatter.AppendString(" ");
++  formatter.AppendString(symbol);
++  formatter.AppendString("\n");
++  return ;
+ }
+ 
+ // Invoke the default signal handler.
+@@ -394,6 +418,23 @@
+ #endif  // HAVE_SIGACTION
+ }
+ 
++void DumpBackTrace()
++{
++  #ifdef HAVE_STACKTRACE
++  // Get the stack traces.
++  void *stack[32];
++  // +1 to exclude this function.
++  const int depth = GetStackTrace(stack, ARRAYSIZE(stack), 1);
++
++  // Dump the stack traces.
++  for (int i = 0; i < depth; ++i) {
++    char outBuf[1024];
++    DumpStackFrameInfoFrame("    ", stack[i], outBuf,sizeof(outBuf));
++    printf("ZXB: %s \n", outBuf);
++  }
++#endif
++}
++
+ void InstallFailureWriter(void (*writer)(const char* data, int size)) {
+ #if defined(HAVE_SIGACTION) || defined(OS_WINDOWS)
+   g_failure_writer = writer;
+--- a/src/windows/glog/logging.h
++++ b/src/windows/glog/logging.h
+@@ -1406,6 +1406,8 @@
+ GOOGLE_GLOG_DLL_DECL void SetLogDestination(LogSeverity severity,
+                                             const char* base_filename);
+ 
++GOOGLE_GLOG_DLL_DECL void SetLogTitle(LogSeverity severity, const char* title);
++
+ //
+ // Set the basename of the symlink to the latest log file at a given
+ // severity.  If symlink_basename is empty, do not make a symlink.  If
+@@ -1654,6 +1656,8 @@
+ // words, stack traces of other threads won't be shown.
+ GOOGLE_GLOG_DLL_DECL void InstallFailureSignalHandler();
+ 
++GOOGLE_GLOG_DLL_DECL void DumpBackTrace();
++
+ // Installs a function that is used for writing the failure dump.  "data"
+ // is the pointer to the beginning of a message to be written, and "size"
+ // is the size of the message.  You should not expect the data is
