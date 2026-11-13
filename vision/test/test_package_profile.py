@@ -48,7 +48,7 @@ class PackageProfileTests(unittest.TestCase):
     ) -> pathlib.Path:
         if include_model_guard is None:
             include_model_guard = profile == "production-release"
-        root = "anet-vision-V1.5.0"
+        root = "anet-vision-development-V1.5.0"
         directory = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, directory)
         initial = directory / f"{root}.tar.gz"
@@ -560,12 +560,12 @@ class PackageProfileTests(unittest.TestCase):
                 target.addfile(member, io.BytesIO(data) if data is not None else None)
             for name, data in (additions or {}).items():
                 self.assertNotIn(name, {m.name.split("/", 1)[-1] for m, _ in members})
-                member = tarfile.TarInfo("anet-vision-V1.5.0/" + name)
+                member = tarfile.TarInfo("anet-vision-development-V1.5.0/" + name)
                 member.mode, member.size = 0o644, len(data)
                 target.addfile(member, io.BytesIO(data))
         self.assertEqual(seen, set(changes), "mutation must affect every requested member")
         digest = hashlib.md5(rewritten.read_bytes(), usedforsecurity=False).hexdigest()
-        final = package.parent / f"anet-vision-V1.5.0-{digest}.tar.gz"
+        final = package.parent / f"anet-vision-development-V1.5.0-{digest}.tar.gz"
         rewritten.replace(final)
         return final
 
@@ -631,7 +631,7 @@ class PackageProfileTests(unittest.TestCase):
 
     def test_archive_md5_and_controlled_names_are_enforced(self):
         package = self.protected_fixture("bm1688")
-        invalid_name = package.parent / ("anet-vision-V1.5.0-" + "0" * 32 + ".tar.gz")
+        invalid_name = package.parent / ("anet-vision-development-V1.5.0-" + "0" * 32 + ".tar.gz")
         shutil.copy2(package, invalid_name)
         with self.assertRaisesRegex(verifier.PackageAuditError, "MD5"):
             verifier.verify_package(invalid_name, "production-release", "bm1688")
@@ -699,7 +699,7 @@ class PackageProfileTests(unittest.TestCase):
         package = self.protected_fixture("rk3576")
         name = verifier.MODEL_GUARD_RKNN_SDK_MANIFEST_FILE
         with tarfile.open(package) as archive:
-            manifest = json.load(archive.extractfile("anet-vision-V1.5.0/" + name))
+            manifest = json.load(archive.extractfile("anet-vision-development-V1.5.0/" + name))
         equivalent = json.dumps(manifest, indent=4, sort_keys=True).encode()
         verifier.verify_package(self.mutate_package(package, {name: equivalent}),
                                 "production-release", "rk3576")
@@ -731,11 +731,11 @@ class PackageProfileTests(unittest.TestCase):
                 for member, data in members:
                     target.addfile(member, io.BytesIO(data) if data is not None else None)
                 data = b"-----BEGIN PRIVATE KEY-----" if name.endswith("cert") else b"old"
-                member = tarfile.TarInfo("anet-vision-V1.5.0/" + name)
+                member = tarfile.TarInfo("anet-vision-development-V1.5.0/" + name)
                 member.size = len(data)
                 target.addfile(member, io.BytesIO(data))
             digest = hashlib.md5(initial.read_bytes(), usedforsecurity=False).hexdigest()
-            final = initial.parent / f"anet-vision-V1.5.0-{digest}.tar.gz"
+            final = initial.parent / f"anet-vision-development-V1.5.0-{digest}.tar.gz"
             initial.replace(final)
             with self.assertRaisesRegex(verifier.PackageAuditError, "obsolete|private key"):
                 verifier.verify_package(final, "production-release", "bm1688")

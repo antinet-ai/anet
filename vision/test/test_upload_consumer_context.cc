@@ -365,7 +365,7 @@ TEST_CASE("Upload consumers bind purpose before invoking business services", "[u
     SECTION("system upgrade") {
         SystemConsumerMocks mocks;
         const auto upload = StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kUpgrade,
-                                      "anet-vision-V1.0.0-00000000000000000000000000000000.tar.gz", "archive");
+                                      "anet-vision-development-V1.0.0-00000000000000000000000000000000.tar.gz", "archive");
         REQUIRE_CALL(mocks.systemOpSvc, Upgrade(upload.server_path)).RETURN(util::ErrorEnum::Success);
         MessageSystemHandler handler(mocks.configReadSvc, mocks.configWriteSvc, mocks.configNetSvc,
                                      mocks.deviceInfoSvc, mocks.systemOpSvc, mocks.timeSvc);

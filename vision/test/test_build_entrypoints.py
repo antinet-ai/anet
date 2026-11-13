@@ -107,11 +107,11 @@ class BuildEntrypointTests(unittest.TestCase):
                 for name in policy['required_package_paths']:
                     data = (json.dumps({'runtime_profile': policy['media_runtime_profile']}).encode()
                             if name.endswith('.json') else b'policy fixture')
-                    member = tarfile.TarInfo('anet-vision-V1.5.0/' + name)
+                    member = tarfile.TarInfo('anet-vision-development-V1.5.0/' + name)
                     member.size = len(data)
                     target.addfile(member, io.BytesIO(data))
             digest = hashlib.md5(temporary.read_bytes(), usedforsecurity=False).hexdigest()
-            package = temporary.parent / f'anet-vision-V1.5.0-{digest}.tar.gz'
+            package = temporary.parent / f'anet-vision-development-V1.5.0-{digest}.tar.gz'
             temporary.rename(package)
         self.env['ARCHIVE_FIXTURE'] = str(package)
         return package

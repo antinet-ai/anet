@@ -7,7 +7,7 @@ trap 'rm -rf -- "$root"' EXIT
 
 active="$root/active"
 data="$root/data"
-package="$data/upgrade/anet-vision-V1.1.0-package"
+package="$data/upgrade/anet-vision-development-V1.1.0-package"
 mkdir -p "$active/scripts" "$data/upgrade" \
     "$package/bin" "$package/files" "$package/font" "$package/lib" \
     "$package/scripts" "$package/web"
@@ -35,7 +35,7 @@ chmod +x "$active/scripts/stop.sh" "$active/scripts/run_start.sh" \
 archive_body="$root/archive-body"
 printf 'candidate\n' >"$archive_body"
 archive_md5="$(md5sum "$archive_body" | awk '{ print $1 }')"
-archive="$data/upgrade/anet-vision-V1.1.0-${archive_md5}.tar.gz"
+archive="$data/upgrade/anet-vision-development-V1.1.0-${archive_md5}.tar.gz"
 cp "$archive_body" "$archive"
 
 ANET_VISION_INSTALL_DIR="$active" \

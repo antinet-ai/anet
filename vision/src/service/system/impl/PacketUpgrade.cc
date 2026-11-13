@@ -280,11 +280,11 @@ namespace {
 
 }  // namespace
 
-// Filename format: anet-vision-V<major>.<minor>.<patch>-<md5>.tar.gz
+// Filename format: anet-vision-development-V<major>.<minor>.<patch>-<md5>.tar.gz
 util::ErrorEnum UpgradeFileNameCheck(std::string file_name, std::string& md5sum) {
     std::smatch matchResult;
-    // Match: anet-vision-V1.0.0-<32-char-md5>.tar.gz
-    static const std::regex regExp(R"(^anet-vision-[Vv]([0-9]+\.[0-9]+\.[0-9]+)-([0-9a-fA-F]{32})\.tar\.gz$)");
+    // Match: anet-vision-development-V1.0.0-<32-char-md5>.tar.gz
+    static const std::regex regExp(R"(^anet-vision-development-[Vv]([0-9]+\.[0-9]+\.[0-9]+)-([0-9a-fA-F]{32})\.tar\.gz$)");
     if (!regex_match(file_name, matchResult, regExp)) {
         LOG_ERRO("upgrade file name not match: {}", file_name);
         return util::ErrorEnum::UpgradeFileVerifyFailed;

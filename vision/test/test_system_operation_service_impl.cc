@@ -40,7 +40,7 @@ fs::path AddUpgradeChecksumToName(const fs::path& archive, const fs::path& desti
     if (!(stream >> md5) || md5.size() != 32) {
         return {};
     }
-    const auto destination = destination_dir / ("anet-vision-V" + std::string(version) + "-" + md5 + ".tar.gz");
+    const auto destination = destination_dir / ("anet-vision-development-V" + std::string(version) + "-" + md5 + ".tar.gz");
     std::error_code ec;
     fs::rename(archive, destination, ec);
     return ec ? fs::path{} : destination;
@@ -133,7 +133,7 @@ TEST_CASE("SystemOperationServiceImpl: System operations", "[system][service]") 
 TEST_CASE("PacketUpgrade accepts anet_vision tar.gz package names", "[system][upgrade]") {
     std::string md5sum;
 
-    auto result = anet::vision::UpgradeFileNameCheck("anet-vision-V1.1.0-52d08574819464a735d4b0a90f26c924.tar.gz", md5sum);
+    auto result = anet::vision::UpgradeFileNameCheck("anet-vision-development-V1.1.0-52d08574819464a735d4b0a90f26c924.tar.gz", md5sum);
     REQUIRE(result == anet::vision::util::ErrorEnum::Success);
     REQUIRE(md5sum == "52d08574819464a735d4b0a90f26c924");
 
@@ -141,7 +141,7 @@ TEST_CASE("PacketUpgrade accepts anet_vision tar.gz package names", "[system][up
     REQUIRE(result == anet::vision::util::ErrorEnum::Success);
     REQUIRE(md5sum == "52d08574819464a735d4b0a90f26c924");
 
-    result = anet::vision::UpgradeFileNameCheck("anet-vision-V1.1.0-52d08574819464a735d4b0a90f26c924.mpkt", md5sum);
+    result = anet::vision::UpgradeFileNameCheck("anet-vision-development-V1.1.0-52d08574819464a735d4b0a90f26c924.mpkt", md5sum);
     REQUIRE(result == anet::vision::util::ErrorEnum::UpgradeFileVerifyFailed);
 }
 
@@ -159,7 +159,7 @@ TEST_CASE("PacketUpgrade rejects random filename", "[system][upgrade]") {
 
 TEST_CASE("PacketUpgrade rejects missing md5", "[system][upgrade]") {
     std::string md5sum;
-    auto result = anet::vision::UpgradeFileNameCheck("anet-vision-V1.0.0.tar.gz", md5sum);
+    auto result = anet::vision::UpgradeFileNameCheck("anet-vision-development-V1.0.0.tar.gz", md5sum);
     REQUIRE(result != anet::vision::util::ErrorEnum::Success);
 }
 

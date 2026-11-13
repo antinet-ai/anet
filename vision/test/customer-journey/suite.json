@@ -12004,10 +12004,10 @@
       "assertions": [
         {
           "id": "UPG-002.A01",
-          "text": "anet-vision-V<major>.<minor>.<patch>-<md5>.tar.gz规则生效；错包在切换前拒绝；当前应用仍可用。"
+          "text": "anet-vision-development-V<major>.<minor>.<patch>-<md5>.tar.gz规则生效；错包在切换前拒绝；当前应用仍可用。"
         }
       ],
-      "expected": "anet-vision-V<major>.<minor>.<patch>-<md5>.tar.gz规则生效；错包在切换前拒绝；当前应用仍可用。",
+      "expected": "anet-vision-development-V<major>.<minor>.<patch>-<md5>.tar.gz规则生效；错包在切换前拒绝；当前应用仍可用。",
       "cleanup": "按经过验证的恢复方案回滚；恢复任务配置；保留升级前后证据",
       "method": "UI主操作＋API只读核对",
       "executor": "codex-ui-and-evidence",

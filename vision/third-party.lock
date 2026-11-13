@@ -606,27 +606,27 @@
     {
       "path": "data/resource/visionboxresource_bm1688/models",
       "target": "data/resource/visionboxresource_bm1688/models",
-      "mode": "link"
+      "mode": "copy"
     },
     {
       "path": "data/resource/visionboxresource_cv186x/models",
       "target": "data/resource/visionboxresource_cv186x/models",
-      "mode": "link"
+      "mode": "copy"
     },
     {
       "path": "data/resource/visionboxresource_rknn/models",
       "target": "data/resource/visionboxresource_rknn/models",
-      "mode": "link"
+      "mode": "copy"
     },
     {
       "path": "data/resource/visionboxresource_rknn/model-artifacts/rv1126b",
       "target": "data/resource/visionboxresource_rknn/model-artifacts/rv1126b",
-      "mode": "link"
+      "mode": "copy"
     },
     {
       "path": "data/resource/visionboxresource_x86/models",
       "target": "data/resource/visionboxresource_x86/models",
-      "mode": "link"
+      "mode": "copy"
     },
     {
       "path": "data/SOURCEHANSANSCN-REGULAR.OTF",

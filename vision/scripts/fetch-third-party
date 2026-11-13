@@ -292,10 +292,14 @@ def make_link(link: dict) -> None:
     if not fetched.exists():
         return
     if link["mode"] == "copy":
-        if inside_vision.is_symlink():
-            inside_vision.unlink()
+        # CMake installs a linked directory as the link itself, so content a package must
+        # carry (preset models, the font) is copied into vision/ rather than linked.
+        remove_path(inside_vision)
         inside_vision.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(fetched, inside_vision)
+        if fetched.is_dir():
+            shutil.copytree(fetched, inside_vision, symlinks=True)
+        else:
+            shutil.copyfile(fetched, inside_vision)
         return
     if link["mode"] != "link":
         raise FetchError(f"{link['path']}: unknown link mode {link['mode']!r}")

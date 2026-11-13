@@ -120,7 +120,7 @@ def content_sha256(data: bytes) -> str:
 
 def verify_archive_name(path: pathlib.Path) -> None:
     match = re.fullmatch(
-        r"anet-vision-[Vv]\d+\.\d+\.\d+-([0-9a-fA-F]{32})\.tar\.gz", path.name
+        r"anet-vision-development-[Vv]\d+\.\d+\.\d+-([0-9a-fA-F]{32})\.tar\.gz", path.name
     )
     if match is None or match.group(1).lower() != archive_md5(path):
         raise PackageAuditError("archive name must contain its exact MD5 digest")

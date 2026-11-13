@@ -34,7 +34,7 @@ run_active() {
 
 is_compatible_archive_name() {
     printf '%s\n' "$1" |
-        grep -Eq '^anet-vision-[Vv][0-9]+\.[0-9]+\.[0-9]+-[0-9a-fA-F]{32}\.tar\.gz$'
+        grep -Eq '^anet-vision-development-[Vv][0-9]+\.[0-9]+\.[0-9]+-[0-9a-fA-F]{32}\.tar\.gz$'
 }
 
 archive=''
