@@ -133,6 +133,22 @@ These rows hold where the site chose the worker engine (`anet serve --worker`); 
 | A compromised worker raises its own priority class, which needs no privilege below realtime | The service reads the worker's class before every message it sends and on every packet it receives and ends a worker outside the idle class, recording the class; a worker that raises its class while it has nothing to answer runs raised until the next message or packet. The engine's account is given no `SeIncreaseBasePriorityPrivilege`, whose holder could raise any process it can write to realtime | specs/0029 PRI-6 to PRI-8 | Windows (not run) |
 | A compromised worker reads the engine's files | Not stopped: the worker runs under the engine's account, so it can open what that account can. A sandbox is tracked in TODO.md | specs/0028, Risks | Not controlled |
 
+### The vision tier in development (specs/0030)
+
+`vision/` holds `anet-vision`, a C++ video and vision engine imported whole by specs/0030. It is a development component: it does not reach sites, no anet release includes it (VIS-11), and its binary refuses to start without `ANET_VISION_DEVELOPMENT=1` (VIS-10). Specs 0031 to 0034 put it behind the engine's controls; until then it has the gaps below, read from its source. It parses untrusted video, images and model files with large C and C++ libraries.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| An accidental install runs the imported service at a site | The binary exits at once without the development switch, and its packages carry `development` in their names | VIS-10, VIS-11 | Not yet run |
+| Default `admin` account stored as unsalted MD5, sent by the browser as MD5; no roles; requests over MQTT treated as authenticated | Not controlled: replaced by `anet-access` | specs/0031 | Not controlled |
+| HTTP on TCP 8000 and WebSocket on TCP 9000 bound to every interface, nginx as root, snapshots served without login, no TLS | Not controlled: `anet-vision` loses its listeners and is reached only through `anet-serve` | specs/0031, specs/0033 | Not controlled |
+| A changed model file is loaded | Not controlled: only the closed model-protection format is checked, by encryption, not signature; signed bundles replace it | specs/0031 | Not controlled |
+| NTP to a public server by default; MQTT and webhooks when switched on | Not controlled: every outbound connection off by default and logged | specs/0031 | Not controlled |
+| The engine runs as root with no cap and can rewrite the network, reboot the host and drive GPIO outputs | Not controlled: non-root, capped as a worker, host changes in a narrow helper, outputs only on an operator's confirmation | specs/0031, specs/0032 | Not controlled |
+| A vision-language model drops a detection | Not controlled: another model's review becomes advice | specs/0032 | Not controlled |
+| Upgrades checked only by an MD5 in the file name | Not controlled: signed updates | specs/0034 | Not controlled |
+| A changed third-party library or model enters the build | Every item is pinned by SHA-256 in `vision/third-party.lock`, fetched and checked before it is unpacked, and patched only by patches in the repository; Rust crates are checked against `Cargo.lock` | VIS-4 to VIS-6, VIS-15 | macOS (fetch); builds not yet run |
+
 ### The command-line tools (A3, A6)
 
 | Threat | Control | IDs | Shown on |
@@ -162,6 +178,7 @@ Each gap is tracked where the right column says; none is hidden by this document
 | No operating-system cap on the engine by default | The worker engine caps the language models under a delegated cgroup on Linux and a job object on Windows (WRK-12); the in-process engine and the decision models are bounded only by the engine's own refusals | TODO.md, "Operating-system enforcement of the budget" |
 | The worker is opt-in and not sandboxed | A site that does not ask for it keeps the keys and the model runtime in one process; a worker that is compromised can still read the files of the engine's account | TODO.md, "A model worker in its own process" |
 | The in-process engine's compute threads run at normal priority on Windows | They are OpenMP threads the vendor's own code may share, so the engine does not lower them; a site that needs inference kept below its software runs the worker engine (specs/0029) | specs/0029, Design; TODO.md, "Make the worker engine the default" |
+| The vision tier is unhardened | `anet-vision` as imported has none of the engine's controls; it is kept out of releases and refuses to start without the development switch | specs/0030 to specs/0034; TODO.md, "Vision tier" |
 | A hostile host process | In-process guards cannot stop the product they run in | specs/0014, Risks |
 | The production explanation model is not chosen | The control-token refusal and the single BOS are shown on the test model only | TODO.md, "Special-token text in message content" |
 | `AGENTS.md` is not tracked | The project's rules are not in the repository | TODO.md, "Decisions needed" |
