@@ -1,0 +1,1448 @@
+//! The vision worker behind the service (specs/0031). Every test needs a
+//! cgroup directory delegated to the test's account with the memory and cpu
+//! controllers enabled for its children, named by `ANET_TEST_VISION_CGROUP`,
+//! because the service refuses a vision worker it cannot cap (VW-1). The
+//! worker is this test binary run again through a script as
+//! `stub_vision_worker`, speaking the real protocol; the last test runs the
+//! real `anet-vision` installed at `ANET_TEST_VISION_INSTALL`.
+#![cfg(target_os = "linux")]
+
+use anet_serve::vision::VisionConfig;
+use anet_serve::vision::protocol::{
+    MediaDirectory, VisionServiceMessage, VisionWorkerMessage, WireFailure, WireFileAnswer,
+    read_message, write_message,
+};
+use anet_serve::worker::protocol::{ProtocolError, WireIdentity};
+use anet_serve::{ServeConfig, ServeError, Service};
+use anet_test_support::{AccessFixture, PERSON_PASSWORD, private_directory};
+use anet_trust::access::Binding;
+use anet_trust::{
+    BundleKind, SecurityLog, SecurityLogConfig, SignerKeyPair, SiteKey, TrustAnchor, security_log,
+};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use std::io::Write;
+use std::num::NonZeroU32;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const NEEDS_CGROUP: &str = "needs ANET_TEST_VISION_CGROUP";
+const STUB_MODE: &str = "ANET_VISION_STUB_MODE";
+const BODY_MARKER: &str = "BODY-MARKER-4f1a9c";
+const UPLOAD_MARKER: &str = "UPLOAD-MARKER-8b22e0";
+const ANSWER_MARKER: &str = "ANSWER-MARKER-5d1e73";
+const EVENT_MARKER: &str = "EVENT-MARKER-77aa02";
+
+fn site_key() -> SiteKey {
+    SiteKey::from_bytes([9u8; 32])
+}
+
+// ---------------------------------------------------------------- the stub worker
+
+/// The worker side of the protocol, run when the script below starts this
+/// binary with `STUB_MODE` set; otherwise a test that does nothing.
+#[test]
+fn stub_vision_worker() {
+    let Ok(mode) = std::env::var(STUB_MODE) else {
+        return;
+    };
+    let inherited = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
+    let stream = UnixStream::from(inherited);
+    let writer = Arc::new(Mutex::new(stream.try_clone().unwrap()));
+    let mut reader = stream;
+    let hello = read_message::<VisionServiceMessage>(&mut reader).unwrap();
+    assert!(matches!(hello.message, VisionServiceMessage::Hello { .. }));
+    let me = anet_host::ProcessIdentity::current().unwrap();
+    let send = |request: u64, message: &VisionWorkerMessage, part: Option<Vec<u8>>| {
+        write_message(&mut *writer.lock().unwrap(), request, message, part).unwrap();
+    };
+    send(
+        0,
+        &VisionWorkerMessage::Started {
+            version: 1,
+            worker: WireIdentity {
+                process_id: me.process_id(),
+                creation_stamp: me.creation_stamp(),
+            },
+        },
+        None,
+    );
+    if mode == "never-ready" {
+        std::thread::sleep(Duration::from_secs(600));
+        std::process::exit(0);
+    }
+    send(0, &VisionWorkerMessage::Ready {}, None);
+    if mode == "unknown-answer" {
+        send(
+            9999,
+            &VisionWorkerMessage::Answer {
+                status: 200,
+                file: None,
+            },
+            Some(b"{}".to_vec()),
+        );
+    }
+    let mut seen = 0u64;
+    loop {
+        let received = match read_message::<VisionServiceMessage>(&mut reader) {
+            Ok(received) => received,
+            Err(ProtocolError::Closed) => std::process::exit(0),
+            Err(error) => panic!("the stub could not read: {error}"),
+        };
+        seen += 1;
+        let request = received.request;
+        match received.message {
+            VisionServiceMessage::Shutdown {} => std::process::exit(0),
+            VisionServiceMessage::Media { directory, path } => {
+                if path.ends_with("missing.jpg") || directory == MediaDirectory::Web {
+                    send(
+                        request,
+                        &VisionWorkerMessage::Answer {
+                            status: 404,
+                            file: None,
+                        },
+                        Some(b"{}".to_vec()),
+                    );
+                } else {
+                    send(
+                        request,
+                        &VisionWorkerMessage::Answer {
+                            status: 200,
+                            file: Some(WireFileAnswer { name: path.clone() }),
+                        },
+                        Some(format!("media:{}/{path}", directory.name()).into_bytes()),
+                    );
+                }
+            }
+            VisionServiceMessage::Request {
+                ref route,
+                ref method,
+                ref caller,
+                ref body_type,
+                ref content_type,
+                ref upload,
+            } => {
+                if mode == "bad-frame" {
+                    writer.lock().unwrap().write_all(&[0xff; 16]).unwrap();
+                    std::thread::sleep(Duration::from_secs(5));
+                    std::process::exit(0);
+                }
+                let body = received.part.clone().unwrap_or_default();
+                match route.as_str() {
+                    "/gtw/vision/system/debugquit" => std::process::exit(3),
+                    "/gtw/vision/system/threaddebuginfo" => {
+                        let late = Arc::clone(&writer);
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(4));
+                            write_message(
+                                &mut *late.lock().unwrap(),
+                                request,
+                                &VisionWorkerMessage::Answer {
+                                    status: 200,
+                                    file: None,
+                                },
+                                Some(b"{\"late\":true}".to_vec()),
+                            )
+                            .unwrap();
+                        });
+                    }
+                    "/gtw/vision/system/querydebugmode" => send(
+                        request,
+                        &VisionWorkerMessage::Failed {
+                            reason: WireFailure::Busy,
+                        },
+                        None,
+                    ),
+                    "/gtw/vision/algorithm/layout/export" => send(
+                        request,
+                        &VisionWorkerMessage::Answer {
+                            status: 200,
+                            file: Some(WireFileAnswer {
+                                name: "lay\"out\r\n.tar.gz".to_string(),
+                            }),
+                        },
+                        Some(b"file-bytes".to_vec()),
+                    ),
+                    _ => {
+                        if route == "/gtw/vision/event/page" {
+                            let asked: serde_json::Value =
+                                serde_json::from_slice(&body).unwrap_or_default();
+                            for index in 0..asked["push"].as_u64().unwrap_or(0) {
+                                let event = format!(
+                                    "{{\n \"index\": {index},\n \"text\": \"a\\nb\",\n \"marker\": \"{EVENT_MARKER}\"\n}}"
+                                );
+                                send(0, &VisionWorkerMessage::Event {}, Some(event.into_bytes()));
+                            }
+                        }
+                        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+                        let no_new_privileges = status
+                            .lines()
+                            .find_map(|line| line.strip_prefix("NoNewPrivs:"))
+                            .map(|value| value.trim().to_string());
+                        let echo = serde_json::json!({
+                            "marker": ANSWER_MARKER,
+                            "route": route,
+                            "method": method,
+                            "caller": caller,
+                            "body_type": body_type,
+                            "content_type": content_type,
+                            "upload": upload,
+                            "body_bytes": body.len(),
+                            "seen": seen,
+                            "environment": std::env::vars().collect::<std::collections::BTreeMap<_, _>>(),
+                            "directory": std::env::current_dir().unwrap(),
+                            "user": unsafe { libc::getuid() },
+                            "no_new_privileges": no_new_privileges,
+                            "cgroup": std::fs::read_to_string("/proc/self/cgroup").unwrap(),
+                        });
+                        send(
+                            request,
+                            &VisionWorkerMessage::Answer {
+                                status: 200,
+                                file: None,
+                            },
+                            Some(serde_json::to_vec(&echo).unwrap()),
+                        );
+                    }
+                }
+            }
+            VisionServiceMessage::Hello { .. } => panic!("a second hello"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the site
+
+struct Site {
+    store_root: PathBuf,
+    access_directory: PathBuf,
+    log_directory: PathBuf,
+    socket_path: PathBuf,
+    vision: VisionConfig,
+    _workspace: tempfile::TempDir,
+}
+
+fn cgroup_directory() -> PathBuf {
+    PathBuf::from(std::env::var_os("ANET_TEST_VISION_CGROUP").expect(NEEDS_CGROUP))
+}
+
+impl Site {
+    /// A site whose vision worker is the stub in `mode`.
+    fn with_stub(mode: &str, configure: impl FnOnce(&AccessFixture)) -> Self {
+        let workspace = tempfile::tempdir().unwrap();
+        let install = workspace.path().join("install");
+        std::fs::create_dir_all(install.join("bin")).unwrap();
+        std::fs::create_dir_all(install.join("lib")).unwrap();
+        let executable = install.join("bin/anet-vision");
+        let test_binary = std::env::current_exe().unwrap();
+        std::fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\n{STUB_MODE}={mode} exec {} --exact stub_vision_worker --nocapture --test-threads 1\n",
+                test_binary.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self::prepare(workspace, executable, install, configure)
+    }
+
+    fn prepare(
+        workspace: tempfile::TempDir,
+        executable: PathBuf,
+        install: PathBuf,
+        configure: impl FnOnce(&AccessFixture),
+    ) -> Self {
+        let root = workspace.path().to_path_buf();
+        let store_root = root.join("store");
+        let access_directory = root.join("access");
+        let log_directory = root.join("log");
+        let socket_directory = root.join("run");
+        let data_directory = root.join("vision-data");
+        for directory in [
+            &store_root,
+            &access_directory,
+            &log_directory,
+            &socket_directory,
+            &data_directory,
+        ] {
+            private_directory(directory);
+        }
+        let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+        let fixture = AccessFixture::create(&access_directory, log, site_key());
+        fixture
+            .control
+            .set_binding(
+                &fixture.security_admin,
+                Binding {
+                    principal: "vendor-product".to_string(),
+                    account: anet_test_support::current_peer_account(),
+                    executable_sha256: None,
+                },
+            )
+            .unwrap();
+        configure(&fixture);
+        drop(fixture);
+        let socket_path = anet_test_support::listener_path(&socket_directory, &root);
+        Self {
+            vision: VisionConfig {
+                executable,
+                data_directory,
+                install_directory: install,
+                memory_bytes: 2 << 30,
+                cpu_cores: 1.0,
+                cgroup_directory: cgroup_directory(),
+            },
+            store_root,
+            access_directory,
+            log_directory,
+            socket_path,
+            _workspace: workspace,
+        }
+    }
+
+    fn config(&self) -> ServeConfig {
+        ServeConfig {
+            listener_path: self.socket_path.clone(),
+            store_root: self.store_root.clone(),
+            access_directory: self.access_directory.clone(),
+            security_log_directory: self.log_directory.clone(),
+            records_directory: None,
+            site_key: site_key(),
+            vendor_anchors: vec![
+                TrustAnchor::new(
+                    "vendor",
+                    SignerKeyPair::generate().unwrap().public_keys().unwrap(),
+                    [BundleKind::Base],
+                )
+                .unwrap(),
+            ],
+            memory_bytes: 1 << 30,
+            threads: NonZeroU32::new(2).unwrap(),
+            tasks: Vec::new(),
+            worker: None,
+            vision: Some(self.vision.clone()),
+        }
+    }
+
+    fn events_named(&self, log: &SecurityLog, name: &str) -> Vec<serde_json::Value> {
+        let head = log.head().unwrap();
+        let mut exported = Vec::new();
+        security_log::export_records(&self.log_directory, 1, head.seq, &mut exported).unwrap();
+        exported
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice::<serde_json::Value>(line).unwrap())
+            .filter(|record| record["event"] == name)
+            .collect()
+    }
+}
+
+struct Running {
+    log: Arc<SecurityLog>,
+    socket_path: PathBuf,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<Result<(), ServeError>>>,
+}
+
+impl Running {
+    async fn start(site: &Site) -> Self {
+        let service = Service::open(site.config()).unwrap();
+        let log = Arc::clone(&service.state().log);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(service.run(async move {
+            let _ = shutdown_rx.await;
+        }));
+        for _ in 0..200 {
+            if anet_test_support::listener_ready(&site.socket_path) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(anet_test_support::listener_ready(&site.socket_path));
+        Self {
+            log,
+            socket_path: site.socket_path.clone(),
+            shutdown: Some(shutdown_tx),
+            task: Some(task),
+        }
+    }
+
+    async fn client(&self) -> Client {
+        Client::connect(&self.socket_path).await
+    }
+
+    async fn stop(mut self) {
+        let _ = self.shutdown.take().unwrap().send(());
+        self.task.take().unwrap().await.unwrap().unwrap();
+    }
+
+    /// Waits until the worker serves, as a bound program sees it.
+    async fn wait_until_serving(&self, within: Duration) {
+        let deadline = Instant::now() + within;
+        loop {
+            let mut client = self.client().await;
+            let (status, _, _) = client
+                .send("POST", "/v1/vision/api/event/page", None, json_body("{}"))
+                .await;
+            if status == 200 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker did not serve in time ({status})"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+struct Response {
+    status: u16,
+    headers: hyper::HeaderMap,
+    body: Bytes,
+}
+
+impl Response {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&self.body)))
+    }
+
+    fn header(&self, name: &str) -> String {
+        self.headers
+            .get(name)
+            .map(|value| value.to_str().unwrap().to_string())
+            .unwrap_or_default()
+    }
+}
+
+struct Client {
+    sender: http1::SendRequest<Full<Bytes>>,
+    _connection: tokio::task::JoinHandle<()>,
+}
+
+fn json_body(text: &str) -> Option<(&'static str, Bytes)> {
+    Some(("application/json", Bytes::from(text.to_string())))
+}
+
+impl Client {
+    async fn connect(socket_path: &Path) -> Self {
+        let stream = anet_test_support::connect_local(socket_path).await.unwrap();
+        let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+        let connection = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        Self {
+            sender,
+            _connection: connection,
+        }
+    }
+
+    async fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<(&str, Bytes)>,
+    ) -> hyper::Response<hyper::body::Incoming> {
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "anet");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let bytes = match body {
+            Some((content_type, bytes)) => {
+                request = request.header("content-type", content_type);
+                bytes
+            }
+            None => Bytes::new(),
+        };
+        self.sender
+            .send_request(request.body(Full::new(bytes)).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn send_with_headers(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<(&str, Bytes)>,
+    ) -> Response {
+        let response = self.request(method, path, headers, body).await;
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        Response {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<(&str, Bytes)>,
+    ) -> (u16, serde_json::Value, Response) {
+        let bearer = token.map(|token| format!("Bearer {token}"));
+        let headers: Vec<(&str, &str)> = bearer
+            .iter()
+            .map(|value| ("authorization", value.as_str()))
+            .collect();
+        let response = self.send_with_headers(method, path, &headers, body).await;
+        let value = serde_json::from_slice(&response.body).unwrap_or(serde_json::Value::Null);
+        (response.status, value, response)
+    }
+
+    async fn login(&mut self, name: &str) -> String {
+        let body = serde_json::json!({ "name": name, "password": PERSON_PASSWORD }).to_string();
+        let (status, value, _) = self.send("POST", "/v1/login", None, json_body(&body)).await;
+        assert_eq!(status, 200, "{value}");
+        value["token"].as_str().unwrap().to_string()
+    }
+}
+
+/// Reads server-sent events until `count` arrive or the stream ends.
+async fn read_events(
+    response: hyper::Response<hyper::body::Incoming>,
+    count: usize,
+    within: Duration,
+) -> Vec<(String, serde_json::Value)> {
+    let mut body = response.into_body();
+    let mut text = String::new();
+    let mut events = Vec::new();
+    let deadline = tokio::time::Instant::now() + within;
+    while events.len() < count {
+        let frame = match tokio::time::timeout_at(deadline, body.frame()).await {
+            Ok(Some(frame)) => frame.unwrap(),
+            Ok(None) | Err(_) => break,
+        };
+        if let Ok(data) = frame.into_data() {
+            text.push_str(std::str::from_utf8(&data).unwrap());
+        }
+        while let Some(end) = text.find("\n\n") {
+            let block: String = text.drain(..end + 2).collect();
+            let mut name = String::new();
+            let mut data = String::new();
+            for line in block.lines() {
+                if let Some(value) = line.strip_prefix("event: ") {
+                    name = value.to_string();
+                } else if let Some(value) = line.strip_prefix("data: ") {
+                    data.push_str(value);
+                }
+            }
+            if !data.is_empty() {
+                events.push((name, serde_json::from_str(&data).unwrap()));
+            }
+        }
+    }
+    events
+}
+
+fn multipart(boundary: &str, file: &[u8]) -> Bytes {
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"uploadId\"\r\n\r\n\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"pic.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(file);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    Bytes::from(body)
+}
+
+// ---------------------------------------------------------------- the tests
+
+/// VW-8, VW-9: every request is authenticated and authorised before the
+/// worker hears of it, and the worker sees a pseudonym, never a name or a
+/// token. VW-17: no body reaches the service's own records.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn requests_are_authorised_before_the_worker() {
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let observer = client.login("observer").await;
+    let mut engineer_client = running.client().await;
+    let engineer = engineer_client.login("engineer").await;
+
+    let (status, value, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/camera/add",
+            Some(&observer),
+            json_body("{\"secret\":\"p4ss\"}"),
+        )
+        .await;
+    assert_eq!(status, 403, "{value}");
+    let refused = site.events_named(&running.log, "access_refused");
+    assert!(
+        refused
+            .iter()
+            .any(|event| event["fields"]["action"] == "ManageCameras")
+    );
+
+    let (status, echo, _) = engineer_client
+        .send(
+            "POST",
+            "/v1/vision/api/Camera/Add",
+            Some(&engineer),
+            json_body("{\"secret\":\"p4ss\"}"),
+        )
+        .await;
+    assert_eq!(status, 200, "{echo}");
+    assert_eq!(echo["route"], "/gtw/vision/camera/add");
+    assert_eq!(echo["caller"]["kind"], "person");
+    let pseudonym = echo["caller"]["id"].as_str().unwrap();
+    assert!(!pseudonym.is_empty() && !pseudonym.contains("engineer"));
+    let seen_before = echo["seen"].as_u64().unwrap();
+    let packet_text = echo.to_string();
+    assert!(!packet_text.contains(&engineer) && !packet_text.contains(PERSON_PASSWORD));
+    let permitted = site.events_named(&running.log, "access_permitted");
+    assert!(
+        permitted
+            .iter()
+            .any(|event| event["fields"]["action"] == "ManageCameras")
+    );
+
+    // A ViewVision read is permitted and not recorded.
+    let (status, _, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&observer),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let permitted = site.events_named(&running.log, "access_permitted");
+    assert!(
+        !permitted
+            .iter()
+            .any(|event| event["fields"]["action"] == "ViewVision")
+    );
+
+    // A bound program is the product; its kind reaches the worker.
+    let mut program = running.client().await;
+    let (status, echo, _) = program
+        .send(
+            "POST",
+            "/v1/vision/api/task/modifyparam",
+            None,
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 200, "{echo}");
+    assert_eq!(echo["caller"]["kind"], "program");
+
+    // No session, an unknown route, a refused method: the worker hears
+    // nothing of them.
+    let mut stranger = running.client().await;
+    let (status, _, _) = stranger
+        .send(
+            "POST",
+            "/v1/vision/api/camera/add",
+            Some("not-a-token"),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 401);
+    let (status, value, _) = engineer_client
+        .send(
+            "POST",
+            "/v1/vision/api/login/dologin",
+            Some(&engineer),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (404, Some("unknown_route"))
+    );
+    let (status, _, _) = engineer_client
+        .send(
+            "PUT",
+            "/v1/vision/api/camera/add",
+            Some(&engineer),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 405);
+    let (_, echo, _) = engineer_client
+        .send(
+            "POST",
+            "/v1/vision/api/camera/page",
+            Some(&engineer),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(echo["seen"].as_u64().unwrap(), seen_before + 3);
+
+    // VW-17: the body's secret is nowhere in the security log.
+    let head = running.log.head().unwrap();
+    let mut exported = Vec::new();
+    security_log::export_records(&site.log_directory, 1, head.seq, &mut exported).unwrap();
+    assert!(!String::from_utf8_lossy(&exported).contains("p4ss"));
+    running.stop().await;
+}
+
+/// VW-11: bodies pass through unparsed within their bounds, file answers
+/// are attachments that cannot break their header, and the chunk upload
+/// carries its position.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn bodies_and_files_cross_the_boundary_within_their_bounds() {
+    let site = Site::with_stub("normal", |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.vision_max_upload_bytes = 4096;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    let bearer = format!("Bearer {admin}");
+
+    let content_type = "multipart/form-data; boundary=edge42";
+    let response = client
+        .send_with_headers(
+            "POST",
+            "/v1/vision/api/visionhost/ptaskdetectpic",
+            &[("authorization", &bearer)],
+            Some((content_type, multipart("edge42", &[1u8; 1000]))),
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    let echo = response.json();
+    assert_eq!(echo["body_type"], "multipart");
+    assert_eq!(echo["content_type"], content_type);
+    assert_eq!(echo["route"], "/v1/vision/visionhost/ptaskdetectpic");
+    let seen = echo["seen"].as_u64().unwrap();
+
+    let too_large = client
+        .send_with_headers(
+            "POST",
+            "/v1/vision/api/visionhost/ptaskdetectpic",
+            &[("authorization", &bearer)],
+            Some((content_type, multipart("edge42", &[1u8; 5000]))),
+        )
+        .await;
+    assert_eq!(too_large.status, 413);
+    assert!(
+        !site
+            .events_named(&running.log, "request_refused")
+            .is_empty()
+    );
+    for refused_type in ["text/html", "multipart/form-data"] {
+        let response = client
+            .send_with_headers(
+                "POST",
+                "/v1/vision/api/camera/add",
+                &[("authorization", &bearer)],
+                Some((refused_type, Bytes::from_static(b"x"))),
+            )
+            .await;
+        assert_eq!(response.status, 415, "{refused_type}");
+    }
+
+    let file = client
+        .send_with_headers(
+            "POST",
+            "/v1/vision/api/algorithm/layout/export",
+            &[("authorization", &bearer)],
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(file.status, 200);
+    assert_eq!(file.body.as_ref(), b"file-bytes");
+    assert_eq!(file.header("content-type"), "application/octet-stream");
+    assert_eq!(file.header("x-content-type-options"), "nosniff");
+    assert_eq!(
+        file.header("content-disposition"),
+        "attachment; filename=\"layout.tar.gz\""
+    );
+
+    let chunk = client
+        .send_with_headers(
+            "PUT",
+            "/v1/vision/api/management/uploadchunk",
+            &[
+                ("authorization", &bearer),
+                ("x-upload-id", "u-1"),
+                ("x-upload-offset", "0"),
+            ],
+            Some(("application/octet-stream", Bytes::from_static(b"chunk"))),
+        )
+        .await;
+    assert_eq!(chunk.status, 200);
+    let echo = chunk.json();
+    assert_eq!(echo["method"], "put");
+    assert_eq!(
+        echo["upload"],
+        serde_json::json!({"id": "u-1", "offset": "0"})
+    );
+    assert_eq!(echo["body_bytes"], 5);
+    assert_eq!(echo["seen"].as_u64().unwrap(), seen + 2);
+    let missing_position = client
+        .send_with_headers(
+            "PUT",
+            "/v1/vision/api/management/uploadchunk",
+            &[("authorization", &bearer)],
+            Some(("application/octet-stream", Bytes::from_static(b"chunk"))),
+        )
+        .await;
+    assert_eq!(missing_position.status, 400);
+
+    // A full worker answers busy at once (VW-20).
+    let busy = client
+        .send_with_headers(
+            "POST",
+            "/v1/vision/api/system/querydebugmode",
+            &[("authorization", &bearer)],
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(busy.status, 503);
+    assert_eq!(busy.json()["error"]["type"], "vision_worker_busy");
+    running.stop().await;
+}
+
+/// VW-14: media is classed by directory, refused paths never reach the
+/// worker, and the content type comes from the extension.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn media_is_authorised_per_directory() {
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let observer = client.login("observer").await;
+    let mut admin_client = running.client().await;
+    let admin = admin_client.login("configure-admin").await;
+
+    let (status, _, response) = client
+        .send(
+            "GET",
+            "/v1/vision/media/event/20261114/snap.jpg",
+            Some(&observer),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(response.body.as_ref(), b"media:event/20261114/snap.jpg");
+    assert_eq!(response.header("content-type"), "image/jpeg");
+    assert_eq!(response.header("x-content-type-options"), "nosniff");
+
+    let (status, _, _) = client
+        .send(
+            "GET",
+            "/v1/vision/media/weblibPic/facePicture/1.jpg",
+            Some(&observer),
+            None,
+        )
+        .await;
+    assert_eq!(status, 403);
+    let (status, _, _) = admin_client
+        .send(
+            "GET",
+            "/v1/vision/media/weblibPic/facePicture/1.jpg",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (status, _, _) = client
+        .send(
+            "GET",
+            "/v1/vision/media/web/IedLog.tar",
+            Some(&observer),
+            None,
+        )
+        .await;
+    assert_eq!(status, 403);
+
+    for refused in [
+        "/v1/vision/media/event/..%2Fdb%2Fvision.db",
+        "/v1/vision/media/event/../../conf/auth.json",
+        "/v1/vision/media/conf/auth.json",
+        "/v1/vision/media/event",
+    ] {
+        let (status, _, _) = client.send("GET", refused, Some(&observer), None).await;
+        assert!(status == 404, "{refused}: {status}");
+    }
+    let (status, value, _) = client
+        .send(
+            "GET",
+            "/v1/vision/media/event/missing.jpg",
+            Some(&observer),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (404, Some("unknown_media"))
+    );
+    running.stop().await;
+}
+
+/// VW-2, VW-5, VW-13: the worker starts capped, without privileges and
+/// with only its environment; its events reach every stream as one line
+/// each; when it exits the requests and streams in flight fail, the exit is
+/// recorded and it is started again; a stop is recorded.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn the_worker_is_capped_streams_events_and_is_restarted() {
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+
+    let (status, echo, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/system/querydeviceinfo",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 200, "{echo}");
+    let environment = echo["environment"].as_object().unwrap();
+    // The shell of the stub's script adds PWD; everything else is what the
+    // service gave the worker, and the script's mode.
+    // The development switch passes through only when the service has it.
+    let names: std::collections::BTreeSet<&str> = environment
+        .keys()
+        .map(String::as_str)
+        .filter(|name| *name != "PWD")
+        .collect();
+    let mut expected: std::collections::BTreeSet<&str> = [
+        "ANET_VISION_APP_DATA_DIR",
+        "ANET_VISION_DATA_DIR",
+        STUB_MODE,
+        "LD_LIBRARY_PATH",
+    ]
+    .into_iter()
+    .collect();
+    if std::env::var_os("ANET_VISION_DEVELOPMENT").is_some_and(|value| value == "1") {
+        expected.insert("ANET_VISION_DEVELOPMENT");
+        assert_eq!(environment["ANET_VISION_DEVELOPMENT"], "1");
+    }
+    assert_eq!(names, expected);
+    assert_eq!(
+        environment["LD_LIBRARY_PATH"],
+        site.vision
+            .install_directory
+            .join("lib")
+            .display()
+            .to_string()
+    );
+    assert_eq!(
+        echo["directory"],
+        site.vision
+            .install_directory
+            .join("bin")
+            .display()
+            .to_string()
+    );
+    assert_eq!(echo["no_new_privileges"], "1");
+    assert_eq!(echo["user"], unsafe { libc::getuid() });
+    let started = site.events_named(&running.log, "vision_worker_started");
+    assert_eq!(started.len(), 1);
+    let fields = &started[0]["fields"];
+    let process = fields["process"].as_u64().unwrap();
+    let cap = fields["cap"].as_str().unwrap();
+    assert!(
+        cap.contains("memory.max 2147483648") && cap.contains("cpu.max 100000 100000"),
+        "{cap}"
+    );
+    assert_eq!(fields["executable"].as_str().unwrap().len(), 64);
+    let group = site
+        .vision
+        .cgroup_directory
+        .join(format!("anet-vision-{process}"));
+    assert_eq!(
+        std::fs::read_to_string(group.join("memory.max"))
+            .unwrap()
+            .trim(),
+        "2147483648"
+    );
+    assert_eq!(
+        std::fs::read_to_string(group.join("memory.swap.max"))
+            .unwrap()
+            .trim(),
+        "0"
+    );
+    assert_eq!(
+        std::fs::read_to_string(group.join("cpu.max"))
+            .unwrap()
+            .trim(),
+        "100000 100000"
+    );
+    assert!(
+        echo["cgroup"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("anet-vision-{process}"))
+    );
+
+    // Two streams receive the same events, each as one parsed line.
+    // A person's token belongs to the connection it logged in on.
+    let mut first_client = running.client().await;
+    let first_bearer = format!("Bearer {}", first_client.login("observer").await);
+    let first = first_client
+        .request(
+            "GET",
+            "/v1/vision/events",
+            &[("authorization", &first_bearer)],
+            None,
+        )
+        .await;
+    assert_eq!(first.status(), 200);
+    let mut second_client = running.client().await;
+    let second_bearer = format!("Bearer {}", second_client.login("observer").await);
+    let second = second_client
+        .request(
+            "GET",
+            "/v1/vision/events",
+            &[("authorization", &second_bearer)],
+            None,
+        )
+        .await;
+    assert_eq!(second.status(), 200);
+    let (status, _, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body("{\"push\":2}"),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let first_events = read_events(first, 2, Duration::from_secs(10)).await;
+    assert_eq!(first_events.len(), 2);
+    assert_eq!(first_events[1].0, "vision");
+    assert_eq!(
+        first_events[1].1,
+        serde_json::json!({"index": 1, "text": "a\nb", "marker": EVENT_MARKER})
+    );
+
+    // The worker exits: the stream ends with its error, a request is 503,
+    // the exit is recorded, and the worker comes back.
+    let (status, value, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/system/debugquit",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (503, Some("vision_worker_unavailable"))
+    );
+    let second_events = read_events(second, 3, Duration::from_secs(10)).await;
+    let last = second_events.last().unwrap();
+    assert_eq!(last.0, "error");
+    assert_eq!(last.1["error"]["type"], "vision_worker_exited");
+    let exited = site.events_named(&running.log, "vision_worker_exited");
+    assert_eq!(exited.len(), 1);
+    assert!(
+        exited[0]["fields"]["status"]
+            .as_str()
+            .unwrap()
+            .contains('3')
+    );
+    let mut login_client = running.client().await;
+    login_client.login("observer").await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    assert_eq!(
+        site.events_named(&running.log, "vision_worker_started")
+            .len(),
+        2
+    );
+    assert!(
+        !group.exists(),
+        "the exited worker's cgroup was not removed"
+    );
+    let log = Arc::clone(&running.log);
+    running.stop().await;
+    assert_eq!(site.events_named(&log, "vision_worker_stopped").len(), 1);
+}
+
+/// VW-3: a malformed frame or an answer to a request never sent ends the
+/// worker, recorded with the reason.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_worker_that_breaks_the_protocol_is_ended() {
+    for (mode, reason) in [
+        ("bad-frame", "could not be read"),
+        ("unknown-answer", "no request waits for"),
+    ] {
+        let site = Site::with_stub(mode, |_| {});
+        let running = Running::start(&site).await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut client = running.client().await;
+        loop {
+            // The bad-frame worker breaks the protocol at its first request.
+            client
+                .send("POST", "/v1/vision/api/event/page", None, json_body("{}"))
+                .await;
+            let exited = site.events_named(&running.log, "vision_worker_exited");
+            if let Some(event) = exited.first() {
+                let recorded = event["fields"]["reason"].as_str().unwrap();
+                assert!(recorded.contains(reason), "{mode}: {recorded}");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{mode}: the worker was not ended"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        running.stop().await;
+    }
+}
+
+/// VW-20: a request the worker does not answer in time is 504, its late
+/// answer is dropped, and the worker keeps serving.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_request_the_worker_does_not_answer_times_out() {
+    let site = Site::with_stub("normal", |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.vision_request_seconds = 2;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    let started = Instant::now();
+    let (status, value, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/system/threaddebuginfo",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (504, Some("vision_worker_timeout"))
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let (status, _, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        site.events_named(&running.log, "vision_worker_exited")
+            .is_empty()
+    );
+    running.stop().await;
+}
+
+/// VW-4: a worker that never reports readiness is ended after two minutes
+/// and recorded; requests meanwhile are 503.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP; takes two minutes"]
+async fn a_worker_that_never_becomes_ready_is_ended() {
+    let site = Site::with_stub("never-ready", |_| {});
+    let running = Running::start(&site).await;
+    let mut client = running.client().await;
+    let (status, value, _) = client
+        .send("POST", "/v1/vision/api/event/page", None, json_body("{}"))
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (503, Some("vision_worker_unavailable"))
+    );
+    let deadline = Instant::now() + Duration::from_secs(150);
+    loop {
+        let exited = site.events_named(&running.log, "vision_worker_exited");
+        if let Some(event) = exited.first() {
+            assert!(
+                event["fields"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("readiness")
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "the worker was not ended");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    running.stop().await;
+}
+
+/// Sockets a process holds in a listening or bound state, from the kernel's
+/// tables and its descriptors.
+fn listening_sockets(process: u64) -> Vec<String> {
+    let descriptors: std::collections::HashSet<String> =
+        std::fs::read_dir(format!("/proc/{process}/fd"))
+            .unwrap()
+            .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
+            .filter_map(|target| {
+                target
+                    .to_str()
+                    .and_then(|text| text.strip_prefix("socket:["))
+                    .and_then(|text| text.strip_suffix(']'))
+                    .map(str::to_string)
+            })
+            .collect();
+    let mut found = Vec::new();
+    for table in ["tcp", "tcp6", "udp", "udp6"] {
+        let text = std::fs::read_to_string(format!("/proc/{process}/net/{table}")).unwrap();
+        for line in text.lines().skip(1) {
+            let columns: Vec<&str> = line.split_whitespace().collect();
+            // TCP state 0A is LISTEN. A UDP socket with no remote address
+            // takes datagrams from anyone; a connected one is a client.
+            let unconnected = columns[2].trim_start_matches(['0', ':']).is_empty();
+            let listening = if table.starts_with("udp") {
+                unconnected
+            } else {
+                columns[3] == "0A"
+            };
+            if listening && descriptors.contains(columns[9]) {
+                found.push(format!(
+                    "{table} local {} remote {}",
+                    columns[1], columns[2]
+                ));
+            }
+        }
+    }
+    let unix = std::fs::read_to_string(format!("/proc/{process}/net/unix")).unwrap();
+    for line in unix.lines().skip(1) {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        // State 01 with the accepting flag (0x10000) is a listening socket.
+        let flags = u32::from_str_radix(columns[3], 16).unwrap();
+        if flags & 0x10000 != 0 && descriptors.contains(columns[6]) {
+            found.push(format!("unix {}", columns.get(7).unwrap_or(&"")));
+        }
+    }
+    found
+}
+
+/// VW-2, VW-6, VW-10, VW-12, VW-15: the real `anet-vision` starts under the
+/// service, opens no listener and no watchdog, runs as the service's
+/// account without privileges, and refuses what this spec holds back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP and ANET_TEST_VISION_INSTALL"]
+async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
+    let install = PathBuf::from(
+        std::env::var_os("ANET_TEST_VISION_INSTALL").expect("needs ANET_TEST_VISION_INSTALL"),
+    );
+    // SAFETY: set before the service starts any thread that reads it.
+    unsafe { std::env::set_var("ANET_VISION_DEVELOPMENT", "1") };
+    let workspace = tempfile::tempdir().unwrap();
+    let site = Site::prepare(workspace, install.join("bin/anet-vision"), install, |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(120)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+
+    let started = site.events_named(&running.log, "vision_worker_started");
+    let process = started[0]["fields"]["process"].as_u64().unwrap();
+    assert_eq!(listening_sockets(process), Vec::<String>::new());
+    let open_files: Vec<PathBuf> = std::fs::read_dir(format!("/proc/{process}/fd"))
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
+        .collect();
+    assert!(
+        !open_files
+            .iter()
+            .any(|path| path.starts_with("/dev/watchdog"))
+    );
+    let status = std::fs::read_to_string(format!("/proc/{process}/status")).unwrap();
+    assert!(
+        status.lines().any(|line| line == "NoNewPrivs:\t1"),
+        "{status}"
+    );
+    let user = unsafe { libc::getuid() }.to_string();
+    let uid_line = status
+        .lines()
+        .find(|line| line.starts_with("Uid:"))
+        .unwrap();
+    assert!(
+        uid_line.split_whitespace().skip(1).all(|id| id == user),
+        "{uid_line}"
+    );
+
+    let (status, value, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/system/querydeviceinfo",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 200, "{value}");
+    assert!(value.get("resCode").is_some(), "{value}");
+
+    for (route, spec) in [
+        ("network/modifynetcard", "specs/0033"),
+        ("system/modifytime", "specs/0033"),
+        ("system/resetsystem", "specs/0033"),
+        ("camera/gb28181manage", "specs/0035"),
+        ("livestream/requestlivestream", "specs/0035"),
+        ("atomic/model/importmodel", "specs/0032"),
+        ("system/upgrade", "specs/0036"),
+    ] {
+        let (status, value, _) = client
+            .send(
+                "POST",
+                &format!("/v1/vision/api/{route}"),
+                Some(&admin),
+                json_body("{}"),
+            )
+            .await;
+        assert_eq!(status, 200, "{route}: {value}");
+        assert_eq!(value["resCode"], 0, "{route}: {value}");
+        assert!(value.to_string().contains(spec), "{route}: {value}");
+    }
+    let (status, _, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/login/dologin",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 404);
+    let (status, _, _) = client
+        .send(
+            "GET",
+            "/v1/vision/media/event/missing.jpg",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+    assert_eq!(listening_sockets(process), Vec::<String>::new());
+    let log = Arc::clone(&running.log);
+    running.stop().await;
+    assert_eq!(site.events_named(&log, "vision_worker_stopped").len(), 1);
+}
+
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Capture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// VW-17: a subscriber at `trace` captures everything the service logs while
+/// a body, an upload, an answer, a file and an event each carrying a marker
+/// cross it; the capture holds none of them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn vision_traffic_reaches_no_log() {
+    let capture = Capture::default();
+    let writer = capture.clone();
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .init();
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    let bearer = format!("Bearer {admin}");
+    let mut stream_client = running.client().await;
+    let stream_bearer = format!("Bearer {}", stream_client.login("observer").await);
+    let stream = stream_client
+        .request(
+            "GET",
+            "/v1/vision/events",
+            &[("authorization", &stream_bearer)],
+            None,
+        )
+        .await;
+
+    let body = format!("{{\"push\":1,\"note\":\"{BODY_MARKER}\"}}");
+    let (status, echo, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body(&body),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(echo["marker"], ANSWER_MARKER);
+    assert_eq!(
+        read_events(stream, 1, Duration::from_secs(10)).await.len(),
+        1
+    );
+    let upload = client
+        .send_with_headers(
+            "POST",
+            "/v1/vision/api/visionhost/ptaskdetectpic",
+            &[("authorization", &bearer)],
+            Some((
+                "multipart/form-data; boundary=edge42",
+                multipart("edge42", UPLOAD_MARKER.as_bytes()),
+            )),
+        )
+        .await;
+    assert_eq!(upload.status, 200);
+    let file = client
+        .send_with_headers(
+            "POST",
+            "/v1/vision/api/algorithm/layout/export",
+            &[("authorization", &bearer)],
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(file.body.as_ref(), b"file-bytes");
+    running.stop().await;
+
+    let logged = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
+    assert!(
+        !logged.is_empty(),
+        "the capture recorded nothing of the run"
+    );
+    for marker in [
+        BODY_MARKER,
+        UPLOAD_MARKER,
+        ANSWER_MARKER,
+        EVENT_MARKER,
+        "file-bytes",
+    ] {
+        assert!(!logged.contains(marker), "{marker} reached the log");
+    }
+}

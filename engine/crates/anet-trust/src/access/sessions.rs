@@ -238,6 +238,16 @@ pub struct ServeSettings {
     pub max_audio_seconds: u32,
     #[serde(default = "max_media_per_request_default")]
     pub max_media_per_request: u32,
+    #[serde(default = "vision_max_body_bytes_default")]
+    pub vision_max_body_bytes: u64,
+    #[serde(default = "vision_max_upload_bytes_default")]
+    pub vision_max_upload_bytes: u64,
+    #[serde(default = "vision_max_answer_bytes_default")]
+    pub vision_max_answer_bytes: u64,
+    #[serde(default = "vision_max_event_bytes_default")]
+    pub vision_max_event_bytes: u64,
+    #[serde(default = "vision_request_seconds_default")]
+    pub vision_request_seconds: u32,
 }
 
 fn repack_default() -> bool {
@@ -304,12 +314,33 @@ fn max_embedding_inputs_default() -> u32 {
     64
 }
 
+fn vision_max_body_bytes_default() -> u64 {
+    1 << 20
+}
+
+fn vision_max_upload_bytes_default() -> u64 {
+    10 << 20
+}
+
+fn vision_max_answer_bytes_default() -> u64 {
+    64 << 20
+}
+
+fn vision_max_event_bytes_default() -> u64 {
+    64 << 10
+}
+
+fn vision_request_seconds_default() -> u32 {
+    120
+}
+
 impl ServeSettings {
     pub const MAX_REQUEST_BYTES: u64 = 64 << 20;
     pub const MAX_RESPONSE_TOKENS: u32 = 32_768;
     pub const MAX_SCHEMA_DEPTH: u32 = 64;
     pub const MIN_CONTEXT_TOKENS: u32 = 512;
     pub const MAX_CONTEXT_TOKENS: u32 = 262_144;
+    pub const MAX_VISION_REQUEST_SECONDS: u32 = 3600;
 
     pub fn validate(&self) -> Result<(), AccessError> {
         let reason =
@@ -367,6 +398,20 @@ impl ServeSettings {
                 "the media bounds must each be at least one"
             } else if self.max_embedding_inputs == 0 {
                 "an embeddings request must be allowed at least one input"
+            } else if [
+                self.vision_max_body_bytes,
+                self.vision_max_upload_bytes,
+                self.vision_max_answer_bytes,
+                self.vision_max_event_bytes,
+            ]
+            .iter()
+            .any(|&bound| bound == 0 || bound > Self::MAX_REQUEST_BYTES)
+            {
+                "the vision bounds must each be between 1 byte and 64 MiB"
+            } else if self.vision_request_seconds == 0
+                || self.vision_request_seconds > Self::MAX_VISION_REQUEST_SECONDS
+            {
+                "the vision request wait must be between 1 and 3600 seconds"
             } else {
                 return Ok(());
             };
@@ -421,6 +466,11 @@ impl Default for ServeSettings {
             max_image_pixels: max_image_pixels_default(),
             max_audio_seconds: max_audio_seconds_default(),
             max_media_per_request: max_media_per_request_default(),
+            vision_max_body_bytes: vision_max_body_bytes_default(),
+            vision_max_upload_bytes: vision_max_upload_bytes_default(),
+            vision_max_answer_bytes: vision_max_answer_bytes_default(),
+            vision_max_event_bytes: vision_max_event_bytes_default(),
+            vision_request_seconds: vision_request_seconds_default(),
         }
     }
 }
@@ -619,5 +669,47 @@ mod task_device_tests {
             r#"{"threshold":0.5,"model_allowance_bytes":1,"device":"tpu","config":{}}"#,
         );
         assert!(unknown.is_err());
+    }
+}
+
+#[cfg(test)]
+mod vision_bound_tests {
+    use super::ServeSettings;
+
+    #[test]
+    fn vision_bounds_default_and_are_validated() {
+        let mut written = serde_json::to_value(ServeSettings::default()).unwrap();
+        for field in [
+            "vision_max_body_bytes",
+            "vision_max_upload_bytes",
+            "vision_max_answer_bytes",
+            "vision_max_event_bytes",
+            "vision_request_seconds",
+        ] {
+            written.as_object_mut().unwrap().remove(field);
+        }
+        let older: ServeSettings = serde_json::from_value(written).unwrap();
+        assert_eq!(older.vision_max_body_bytes, 1 << 20);
+        assert_eq!(older.vision_max_upload_bytes, 10 << 20);
+        assert_eq!(older.vision_max_answer_bytes, 64 << 20);
+        assert_eq!(older.vision_max_event_bytes, 64 << 10);
+        assert_eq!(older.vision_request_seconds, 120);
+        assert!(older.validate().is_ok());
+
+        let refused: [fn(&mut ServeSettings); 6] = [
+            |settings| settings.vision_max_body_bytes = 0,
+            |settings| settings.vision_max_upload_bytes = ServeSettings::MAX_REQUEST_BYTES + 1,
+            |settings| settings.vision_max_answer_bytes = 0,
+            |settings| settings.vision_max_event_bytes = 0,
+            |settings| settings.vision_request_seconds = 0,
+            |settings| {
+                settings.vision_request_seconds = ServeSettings::MAX_VISION_REQUEST_SECONDS + 1
+            },
+        ];
+        for change in refused {
+            let mut settings = ServeSettings::default();
+            change(&mut settings);
+            assert!(settings.validate().is_err());
+        }
     }
 }

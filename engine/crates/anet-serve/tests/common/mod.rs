@@ -30,6 +30,7 @@ pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         threads: NonZeroU32::new(2).unwrap(),
         tasks: TaskRegistry::new(),
         worker: engine_under_test(),
+        vision: None,
     }
 }
 

@@ -1,0 +1,278 @@
+use crate::worker::protocol::{
+    Packet, PacketLimits, ProtocolError, WireIdentity, read_packet, write_packet,
+};
+use serde::{Deserialize, Serialize};
+
+pub use crate::worker::protocol::MAX_FRAME_PAYLOAD_BYTES;
+
+pub const VISION_PROTOCOL_VERSION: u32 = 1;
+
+pub const UNSOLICITED_REQUEST: u64 = 0;
+
+pub const VISION_PACKET_LIMITS: PacketLimits = PacketLimits {
+    max_bytes: anet_trust::ServeSettings::MAX_REQUEST_BYTES + (1 << 20),
+    max_parts: 2,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireCaller {
+    pub id: String,
+    pub kind: WireCallerKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireCallerKind {
+    Person,
+    Program,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireMethod {
+    Post,
+    Put,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireBodyType {
+    Json,
+    Multipart,
+    OctetStream,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireUpload {
+    pub id: String,
+    pub offset: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MediaDirectory {
+    #[serde(rename = "event")]
+    Event,
+    #[serde(rename = "web")]
+    Web,
+    #[serde(rename = "camera")]
+    Camera,
+    #[serde(rename = "weblogo")]
+    Logo,
+    #[serde(rename = "audioMng")]
+    Audio,
+    #[serde(rename = "weblibPic")]
+    Libraries,
+}
+
+impl MediaDirectory {
+    pub const ALL: [MediaDirectory; 6] = [
+        MediaDirectory::Event,
+        MediaDirectory::Web,
+        MediaDirectory::Camera,
+        MediaDirectory::Logo,
+        MediaDirectory::Audio,
+        MediaDirectory::Libraries,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MediaDirectory::Event => "event",
+            MediaDirectory::Web => "web",
+            MediaDirectory::Camera => "camera",
+            MediaDirectory::Logo => "weblogo",
+            MediaDirectory::Audio => "audioMng",
+            MediaDirectory::Libraries => "weblibPic",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|directory| directory.name() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VisionServiceMessage {
+    Hello {
+        version: u32,
+        service: WireIdentity,
+    },
+    Request {
+        route: String,
+        method: WireMethod,
+        caller: WireCaller,
+        body_type: WireBodyType,
+        content_type: String,
+        upload: Option<WireUpload>,
+    },
+    Media {
+        directory: MediaDirectory,
+        path: String,
+    },
+    Shutdown {},
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireFileAnswer {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VisionWorkerMessage {
+    Started {
+        version: u32,
+        worker: WireIdentity,
+    },
+    Ready {},
+    Answer {
+        status: u16,
+        file: Option<WireFileAnswer>,
+    },
+    Failed {
+        reason: WireFailure,
+    },
+    Event {},
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireFailure {
+    Busy,
+    Malformed,
+}
+
+pub const ANSWER_STATUSES: [u16; 5] = [200, 400, 404, 413, 500];
+
+impl VisionServiceMessage {
+    pub fn packet(&self, request: u64, part: Option<Vec<u8>>) -> Result<Packet, ProtocolError> {
+        Packet::message(request, self, part.into_iter().collect())
+    }
+}
+
+impl VisionWorkerMessage {
+    pub fn packet(&self, request: u64, part: Option<Vec<u8>>) -> Result<Packet, ProtocolError> {
+        Packet::message(request, self, part.into_iter().collect())
+    }
+}
+
+#[derive(Debug)]
+pub struct Received<M> {
+    pub request: u64,
+    pub message: M,
+    pub part: Option<Vec<u8>>,
+}
+
+pub fn read_message<M: for<'a> Deserialize<'a>>(
+    reader: &mut impl std::io::Read,
+) -> Result<Received<M>, ProtocolError> {
+    let packet = read_packet(reader, &VISION_PACKET_LIMITS)?;
+    let message: M = packet.parse()?;
+    let mut blobs = packet.blobs.into_iter();
+    let part = blobs.next();
+    Ok(Received {
+        request: packet.request,
+        message,
+        part,
+    })
+}
+
+pub fn write_message<M: Serialize>(
+    writer: &mut impl std::io::Write,
+    request: u64,
+    message: &M,
+    part: Option<Vec<u8>>,
+) -> Result<(), ProtocolError> {
+    let packet = Packet::message(request, message, part.into_iter().collect())?;
+    write_packet(writer, &packet).map_err(ProtocolError::Io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip<M>(message: &M, part: Option<Vec<u8>>) -> Received<M>
+    where
+        M: Serialize + for<'a> Deserialize<'a>,
+    {
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, 7, message, part).unwrap();
+        read_message(&mut bytes.as_slice()).unwrap()
+    }
+
+    #[test]
+    fn messages_round_trip() {
+        let request = VisionServiceMessage::Request {
+            route: "/gtw/vision/camera/add".to_string(),
+            method: WireMethod::Post,
+            caller: WireCaller {
+                id: "a1b2".to_string(),
+                kind: WireCallerKind::Person,
+            },
+            body_type: WireBodyType::Json,
+            content_type: "application/json".to_string(),
+            upload: None,
+        };
+        let received = round_trip(&request, Some(b"{\"name\":\"gate\"}".to_vec()));
+        assert_eq!(received.request, 7);
+        assert_eq!(received.message, request);
+        assert_eq!(received.part.as_deref(), Some(&b"{\"name\":\"gate\"}"[..]));
+
+        let media = VisionServiceMessage::Media {
+            directory: MediaDirectory::Audio,
+            path: "beep.ogg".to_string(),
+        };
+        assert_eq!(round_trip(&media, None).message, media);
+        let text = serde_json::to_string(&media).unwrap();
+        assert!(text.contains("\"audioMng\""), "{text}");
+
+        let answer = VisionWorkerMessage::Answer {
+            status: 200,
+            file: Some(WireFileAnswer {
+                name: "export.tar.gz".to_string(),
+            }),
+        };
+        let large = vec![7u8; 3 * MAX_FRAME_PAYLOAD_BYTES + 5];
+        let received = round_trip(&answer, Some(large.clone()));
+        assert_eq!(received.message, answer);
+        assert_eq!(received.part, Some(large));
+        assert_eq!(
+            round_trip(&VisionServiceMessage::Shutdown {}, None).message,
+            VisionServiceMessage::Shutdown {}
+        );
+    }
+
+    #[test]
+    fn unknown_fields_and_messages_are_refused() {
+        for unknown_field in [
+            &br#"{"type":"ready","extra":1}"#[..],
+            br#"{"type":"event","extra":1}"#,
+            br#"{"type":"answer","status":200,"file":null,"extra":1}"#,
+        ] {
+            assert!(serde_json::from_slice::<VisionWorkerMessage>(unknown_field).is_err());
+        }
+        assert!(
+            serde_json::from_slice::<VisionServiceMessage>(br#"{"type":"shutdown","x":1}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_slice::<VisionWorkerMessage>(br#"{"type":"ready"}"#).is_ok());
+        let unknown_message = br#"{"type":"listen","port":8000}"#;
+        assert!(serde_json::from_slice::<VisionWorkerMessage>(unknown_message).is_err());
+        let caller_name = br#"{"type":"request","route":"/x","method":"post","caller":{"id":"p","kind":"person","name":"alice"},"body_type":"json","content_type":"","upload":null}"#;
+        assert!(serde_json::from_slice::<VisionServiceMessage>(caller_name).is_err());
+    }
+
+    #[test]
+    fn media_directories_have_their_imported_names() {
+        for directory in MediaDirectory::ALL {
+            assert_eq!(MediaDirectory::from_name(directory.name()), Some(directory));
+        }
+        assert_eq!(MediaDirectory::from_name("db"), None);
+        assert_eq!(MediaDirectory::from_name("conf"), None);
+    }
+}

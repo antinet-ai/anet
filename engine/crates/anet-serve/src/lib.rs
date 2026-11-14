@@ -14,6 +14,7 @@ pub mod peer;
 pub mod scheduler;
 pub mod service;
 pub mod sessions;
+pub mod vision;
 pub mod worker;
 
 pub use config::ServeConfig;

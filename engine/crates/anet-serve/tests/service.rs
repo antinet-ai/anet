@@ -104,6 +104,7 @@ impl Site {
             ],
             records_directory: None,
             worker: None,
+            vision: None,
             memory_bytes: 1 << 30,
             threads: NonZeroU32::new(2).unwrap(),
             tasks: Vec::new(),

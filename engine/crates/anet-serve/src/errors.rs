@@ -112,6 +112,34 @@ pub enum ServeError {
     WorkerLoad(String),
     #[error("The worker process that held the model is gone: {0}")]
     WorkerExited(String),
+    #[error("The vision worker cannot be used as configured: {0}")]
+    VisionConfig(String),
+    #[error("The vision worker could not be started: {0}")]
+    VisionStart(String),
+    #[error("The service was started without a vision worker")]
+    VisionNotConfigured,
+    #[error("The vision worker is not available: {0}")]
+    VisionUnavailable(String),
+    #[error("The vision worker is serving as many requests as it can; try again")]
+    VisionBusy,
+    #[error("The vision worker did not answer within {seconds} seconds")]
+    VisionTimeout { seconds: u32 },
+    #[error("The vision worker's answer exceeds {limit} bytes")]
+    VisionAnswerTooLarge { limit: u64 },
+    #[error("No vision route is named {0:?}")]
+    VisionRouteUnknown(String),
+    #[error("Vision route {route:?} takes {allowed}, not {method}")]
+    VisionMethod {
+        route: String,
+        method: String,
+        allowed: &'static str,
+    },
+    #[error("The request body is over {limit} bytes")]
+    VisionBodyTooLarge { limit: u64 },
+    #[error("The request body type is not accepted here: {0}")]
+    VisionContentType(String),
+    #[error("No vision media is named {0:?}")]
+    VisionMediaUnknown(String),
 }
 
 impl ServeError {
@@ -147,7 +175,14 @@ impl ServeError {
             | ServeError::UnknownTask(_)
             | ServeError::TaskNotReady { .. }
             | ServeError::NoExplanation(_)
-            | ServeError::ExplanationUnknown(_) => 404,
+            | ServeError::ExplanationUnknown(_)
+            | ServeError::VisionRouteUnknown(_)
+            | ServeError::VisionMediaUnknown(_) => 404,
+            ServeError::VisionMethod { .. } => 405,
+            ServeError::VisionBodyTooLarge { .. } => 413,
+            ServeError::VisionContentType(_) => 415,
+            ServeError::VisionAnswerTooLarge { .. } => 502,
+            ServeError::VisionTimeout { .. } => 504,
             ServeError::ModelPinned(_) | ServeError::TaskNotLoaded(_) => 409,
             ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => 429,
             ServeError::Budget(_)
@@ -159,9 +194,14 @@ impl ServeError {
             | ServeError::DecisionModelLoad(LoadDecisionModelError::Worker(
                 WorkerSetupError::DeviceNotAvailable { .. },
             ))
-            | ServeError::WorkerExited(_) => 503,
+            | ServeError::WorkerExited(_)
+            | ServeError::VisionNotConfigured
+            | ServeError::VisionUnavailable(_)
+            | ServeError::VisionBusy => 503,
             ServeError::WorkerConfig(_)
             | ServeError::WorkerStart(_)
+            | ServeError::VisionConfig(_)
+            | ServeError::VisionStart(_)
             | ServeError::WorkerCap { .. }
             | ServeError::WorkerLoad(_)
             | ServeError::Access(_)
@@ -243,6 +283,18 @@ impl ServeError {
             ServeError::WorkerCap { .. } => "worker_cap",
             ServeError::WorkerLoad(_) => "load",
             ServeError::WorkerExited(_) => "worker_exited",
+            ServeError::VisionConfig(_) => "vision_config",
+            ServeError::VisionStart(_) => "vision_worker_start",
+            ServeError::VisionNotConfigured => "vision_not_configured",
+            ServeError::VisionUnavailable(_) => "vision_worker_unavailable",
+            ServeError::VisionBusy => "vision_worker_busy",
+            ServeError::VisionTimeout { .. } => "vision_worker_timeout",
+            ServeError::VisionAnswerTooLarge { .. } => "vision_answer_too_large",
+            ServeError::VisionRouteUnknown(_) => "unknown_route",
+            ServeError::VisionMethod { .. } => "method_not_allowed",
+            ServeError::VisionBodyTooLarge { .. } => "body_too_large",
+            ServeError::VisionContentType(_) => "unsupported_media_type",
+            ServeError::VisionMediaUnknown(_) => "unknown_media",
         }
     }
 }

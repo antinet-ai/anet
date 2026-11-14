@@ -1,0 +1,695 @@
+use super::config::VisionConfig;
+use super::events::EventHub;
+use super::protocol::{
+    ANSWER_STATUSES, Received, UNSOLICITED_REQUEST, VISION_PROTOCOL_VERSION, VisionServiceMessage,
+    VisionWorkerMessage, WireFailure, read_message,
+};
+use crate::errors::ServeError;
+use crate::worker::cap::{self, AppliedCap};
+use crate::worker::protocol::{Packet, ProtocolError, WireIdentity};
+use crate::worker::transport::{ChannelReader, ChannelWriter};
+use anet_host::{ProcessIdentity, ProcessWatch};
+use anet_trust::{AccessControl, SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest};
+use std::collections::{HashMap, HashSet};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
+
+const SOURCE: &str = env!("CARGO_PKG_NAME");
+const STARTED_DEADLINE: Duration = Duration::from_secs(10);
+const READY_DEADLINE: Duration = Duration::from_secs(120);
+const ORDERLY_EXIT_DEADLINE: Duration = Duration::from_secs(30);
+const FIRST_RESTART_DELAY: Duration = Duration::from_secs(1);
+const LONGEST_RESTART_DELAY: Duration = Duration::from_secs(60);
+const SERVICE_THAT_RESETS_THE_DELAY: Duration = Duration::from_secs(600);
+const EXECUTABLE_BYTE_LIMIT: u64 = 1 << 30;
+const GROUP_PREFIX: &str = "anet-vision";
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug)]
+pub(crate) struct Answer {
+    pub status: u16,
+    pub file_name: Option<String>,
+    pub body: Vec<u8>,
+}
+
+type AnswerSender = oneshot::Sender<Result<Answer, ServeError>>;
+
+enum Startup {
+    Started { version: u32, worker: WireIdentity },
+    Ready,
+}
+
+#[derive(Default)]
+struct Waiting {
+    answers: HashMap<u64, AnswerSender>,
+    abandoned: HashSet<u64>,
+}
+
+pub(crate) struct Connection {
+    identity: ProcessIdentity,
+    writer: Mutex<ChannelWriter>,
+    waiting: Mutex<Waiting>,
+    startup: Mutex<Option<mpsc::SyncSender<Startup>>>,
+    next_request: AtomicU64,
+    alive: AtomicBool,
+    ready: AtomicBool,
+    child: Mutex<Option<Child>>,
+    cap: Mutex<Option<AppliedCap>>,
+    log: Arc<SecurityLog>,
+    access: Arc<AccessControl>,
+    events: Arc<EventHub>,
+    shared: Arc<Shared>,
+}
+
+impl Connection {
+    pub(crate) fn process_id(&self) -> u32 {
+        self.identity.process_id()
+    }
+
+    fn is_serving(&self) -> bool {
+        self.alive.load(Ordering::SeqCst) && self.ready.load(Ordering::SeqCst)
+    }
+
+    fn send(
+        &self,
+        request: u64,
+        message: &VisionServiceMessage,
+        part: Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        let packet = message
+            .packet(request, part)
+            .map_err(|error| error.to_string())?;
+        lock(&self.writer)
+            .send(&packet, &[])
+            .map_err(|error| format!("the worker's channel could not be written: {error}"))
+    }
+
+    fn send_unsolicited(&self, message: &VisionServiceMessage) -> Result<(), String> {
+        let packet = Packet::message(UNSOLICITED_REQUEST, message, Vec::new())
+            .map_err(|error| error.to_string())?;
+        lock(&self.writer)
+            .send(&packet, &[])
+            .map_err(|error| format!("the worker's channel could not be written: {error}"))
+    }
+
+    fn abandon(&self, request: u64) {
+        let mut waiting = lock(&self.waiting);
+        if waiting.answers.remove(&request).is_some() {
+            waiting.abandoned.insert(request);
+        }
+    }
+
+    fn dispatch(&self, received: Received<VisionWorkerMessage>) -> Result<(), String> {
+        let Received {
+            request,
+            message,
+            part,
+        } = received;
+        if request == UNSOLICITED_REQUEST {
+            return match message {
+                VisionWorkerMessage::Started { version, worker } => {
+                    self.signal_startup(Startup::Started { version, worker })
+                }
+                VisionWorkerMessage::Ready {} => {
+                    self.signal_startup(Startup::Ready)?;
+                    *lock(&self.startup) = None;
+                    Ok(())
+                }
+                VisionWorkerMessage::Event {} => {
+                    let bytes = part.ok_or("an event carries no body")?;
+                    let bound = self.access.settings().serve.vision_max_event_bytes;
+                    self.events.publish(&bytes, bound)
+                }
+                VisionWorkerMessage::Answer { .. } | VisionWorkerMessage::Failed { .. } => {
+                    Err("an answer to request 0, which the service never sends".to_string())
+                }
+            };
+        }
+        let outcome = match message {
+            VisionWorkerMessage::Answer { status, file } => {
+                if !ANSWER_STATUSES.contains(&status) {
+                    return Err(format!("an answer with status {status}"));
+                }
+                Ok(Answer {
+                    status,
+                    file_name: file.map(|file| file.name),
+                    body: part.ok_or("an answer carries no body")?,
+                })
+            }
+            VisionWorkerMessage::Failed {
+                reason: WireFailure::Busy,
+            } => Err(ServeError::VisionBusy),
+            VisionWorkerMessage::Failed {
+                reason: WireFailure::Malformed,
+            } => Err(ServeError::Engine(
+                "the vision worker could not read the request".to_string(),
+            )),
+            VisionWorkerMessage::Started { .. }
+            | VisionWorkerMessage::Ready {}
+            | VisionWorkerMessage::Event {} => {
+                return Err(format!("a start-up or event message for request {request}"));
+            }
+        };
+        let mut waiting = lock(&self.waiting);
+        match waiting.answers.remove(&request) {
+            Some(sender) => {
+                drop(waiting);
+                let _ = sender.send(outcome);
+                Ok(())
+            }
+            None if waiting.abandoned.remove(&request) => Ok(()),
+            None => Err(format!(
+                "an answer to request {request}, which no request waits for"
+            )),
+        }
+    }
+
+    fn signal_startup(&self, startup: Startup) -> Result<(), String> {
+        let sender = lock(&self.startup).clone();
+        match sender {
+            Some(sender) => sender
+                .try_send(startup)
+                .map_err(|_| "a start-up message nobody waits for".to_string()),
+            None => Err("a start-up message after the worker was ready".to_string()),
+        }
+    }
+
+    pub(crate) fn fail(&self, reason: &str) {
+        if !self.alive.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        *lock(&self.startup) = None;
+        let status = self.end_process(None);
+        let event = SecurityEvent::new(SecurityEventKind::VisionWorkerExited, SOURCE)
+            .field("process", u64::from(self.identity.process_id()))
+            .field("creation_stamp", self.identity.creation_stamp())
+            .field("status", status)
+            .field("reason", reason);
+        if let Err(error) = self.log.record(event) {
+            tracing::error!(%error, "the vision worker's exit could not be recorded");
+        }
+        self.release_waiting(reason);
+        self.events.close_all("vision_worker_exited", reason);
+        self.shared.changed.notify_all();
+    }
+
+    fn shut_down(&self) {
+        if !self.alive.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        *lock(&self.startup) = None;
+        let asked = self.send_unsolicited(&VisionServiceMessage::Shutdown {});
+        if let Err(error) = &asked {
+            tracing::warn!(%error, "the vision worker could not be asked to stop and is ended instead");
+        }
+        let deadline = asked
+            .is_ok()
+            .then(|| Instant::now() + ORDERLY_EXIT_DEADLINE);
+        let status = self.end_process(deadline);
+        let event = SecurityEvent::new(SecurityEventKind::VisionWorkerStopped, SOURCE)
+            .field("process", u64::from(self.identity.process_id()))
+            .field("creation_stamp", self.identity.creation_stamp())
+            .field("status", status);
+        if let Err(error) = self.log.record(event) {
+            tracing::error!(%error, "the vision worker's stop could not be recorded");
+        }
+        self.release_waiting("the service is stopping");
+        self.events
+            .close_all("shutting_down", "the service is stopping");
+        self.shared.changed.notify_all();
+    }
+
+    fn release_waiting(&self, reason: &str) {
+        let answers: Vec<AnswerSender> = {
+            let mut waiting = lock(&self.waiting);
+            waiting.abandoned.clear();
+            waiting.answers.drain().map(|(_, sender)| sender).collect()
+        };
+        for sender in answers {
+            let _ = sender.send(Err(ServeError::VisionUnavailable(reason.to_string())));
+        }
+    }
+
+    fn end_process(&self, orderly_deadline: Option<Instant>) -> String {
+        let Some(mut child) = lock(&self.child).take() else {
+            return "already reaped".to_string();
+        };
+        let exited_in_order = match orderly_deadline {
+            Some(deadline) => match ProcessWatch::new(self.identity) {
+                Ok(mut watch) => watch.wait_until(deadline).unwrap_or(false),
+                Err(_) => true,
+            },
+            None => false,
+        };
+        if !exited_in_order && let Err(error) = child.kill() {
+            tracing::debug!(%error, "the vision worker was already gone when it was ended");
+        }
+        let status = match child.wait() {
+            Ok(status) => status.to_string(),
+            Err(error) => format!("unknown ({error})"),
+        };
+        drop(lock(&self.cap).take());
+        status
+    }
+}
+
+fn read_worker(connection: Arc<Connection>, mut reader: ChannelReader) {
+    loop {
+        match read_message::<VisionWorkerMessage>(&mut reader) {
+            Ok(received) => {
+                if let Err(violation) = connection.dispatch(received) {
+                    connection.fail(&format!("the worker broke the protocol: {violation}"));
+                    return;
+                }
+            }
+            Err(ProtocolError::Closed) => {
+                connection.fail("the worker closed its channel");
+                return;
+            }
+            Err(error) => {
+                connection.fail(&format!("the worker's channel could not be read: {error}"));
+                return;
+            }
+        }
+    }
+}
+
+struct State {
+    current: Option<Arc<Connection>>,
+    stopping: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+pub struct VisionWorker {
+    config: VisionConfig,
+    log: Arc<SecurityLog>,
+    access: Arc<AccessControl>,
+    shared: Arc<Shared>,
+    events: Arc<EventHub>,
+    lifecycle: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl VisionWorker {
+    pub(crate) fn new(
+        config: VisionConfig,
+        log: Arc<SecurityLog>,
+        access: Arc<AccessControl>,
+    ) -> Result<Self, ServeError> {
+        config.check()?;
+        Ok(Self {
+            config,
+            log,
+            access,
+            shared: Arc::new(Shared {
+                state: Mutex::new(State {
+                    current: None,
+                    stopping: false,
+                }),
+                changed: Condvar::new(),
+            }),
+            events: Arc::new(EventHub::default()),
+            lifecycle: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn events(&self) -> &EventHub {
+        &self.events
+    }
+
+    pub(crate) fn start(self: &Arc<Self>) -> Result<(), ServeError> {
+        let mut lifecycle = lock(&self.lifecycle);
+        if lifecycle.is_some() {
+            return Ok(());
+        }
+        let supervisor = Arc::clone(self);
+        let handle = std::thread::Builder::new()
+            .name("anet-serve vision supervisor".to_string())
+            .spawn(move || supervisor.keep_running())
+            .map_err(|error| {
+                ServeError::VisionStart(format!("the supervisor thread could not start: {error}"))
+            })?;
+        *lifecycle = Some(handle);
+        Ok(())
+    }
+
+    pub(crate) fn stop(&self) {
+        let current = {
+            let mut state = lock(&self.shared.state);
+            state.stopping = true;
+            state.current.take()
+        };
+        self.shared.changed.notify_all();
+        if let Some(connection) = current {
+            connection.shut_down();
+        }
+        if let Some(handle) = lock(&self.lifecycle).take()
+            && handle.join().is_err()
+        {
+            tracing::error!("the vision supervisor thread panicked");
+        }
+    }
+
+    pub(crate) fn serving(&self) -> Result<Arc<Connection>, ServeError> {
+        let state = lock(&self.shared.state);
+        match &state.current {
+            Some(connection) if connection.is_serving() => Ok(Arc::clone(connection)),
+            Some(connection) if connection.alive.load(Ordering::SeqCst) => Err(
+                ServeError::VisionUnavailable("the worker is starting".to_string()),
+            ),
+            _ if state.stopping => Err(ServeError::VisionUnavailable(
+                "the service is stopping".to_string(),
+            )),
+            _ => Err(ServeError::VisionUnavailable(
+                "the worker is not running; it is being started again".to_string(),
+            )),
+        }
+    }
+
+    pub(crate) async fn request(
+        &self,
+        message: VisionServiceMessage,
+        part: Option<Vec<u8>>,
+        wait: Duration,
+    ) -> Result<Answer, ServeError> {
+        let connection = self.serving()?;
+        let request = connection.next_request.fetch_add(1, Ordering::SeqCst);
+        let (sender, receiver) = oneshot::channel();
+        lock(&connection.waiting).answers.insert(request, sender);
+        let mut guard = WaitGuard {
+            connection: Arc::clone(&connection),
+            request,
+            answered: false,
+        };
+        let sending = Arc::clone(&connection);
+        let sent = tokio::task::spawn_blocking(move || sending.send(request, &message, part)).await;
+        match sent {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                connection.fail(&reason);
+                guard.answered = true;
+                return Err(ServeError::VisionUnavailable(reason));
+            }
+            Err(error) => {
+                return Err(ServeError::Engine(format!(
+                    "the vision request could not be sent: {error}"
+                )));
+            }
+        }
+        let outcome = tokio::time::timeout(wait, receiver).await;
+        match outcome {
+            Ok(Ok(answer)) => {
+                guard.answered = true;
+                answer
+            }
+            Ok(Err(_)) => {
+                guard.answered = true;
+                Err(ServeError::VisionUnavailable(
+                    "the worker ended before it answered".to_string(),
+                ))
+            }
+            Err(_) => Err(ServeError::VisionTimeout {
+                seconds: u32::try_from(wait.as_secs()).unwrap_or(u32::MAX),
+            }),
+        }
+    }
+
+    fn keep_running(self: Arc<Self>) {
+        let mut delay = FIRST_RESTART_DELAY;
+        loop {
+            if lock(&self.shared.state).stopping {
+                return;
+            }
+            let started_at = Instant::now();
+            match self.start_once() {
+                Ok(connection) => {
+                    let mut state = lock(&self.shared.state);
+                    while connection.alive.load(Ordering::SeqCst) && !state.stopping {
+                        state = self
+                            .shared
+                            .changed
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    if state.stopping {
+                        return;
+                    }
+                    if state
+                        .current
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &connection))
+                    {
+                        state.current = None;
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "the vision worker could not be started");
+                }
+            }
+            if started_at.elapsed() >= SERVICE_THAT_RESETS_THE_DELAY {
+                delay = FIRST_RESTART_DELAY;
+            }
+            let deadline = Instant::now() + delay;
+            let mut state = lock(&self.shared.state);
+            while !state.stopping {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                state = self
+                    .shared
+                    .changed
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            drop(state);
+            delay = (delay * 2).min(LONGEST_RESTART_DELAY);
+        }
+    }
+
+    fn start_once(&self) -> Result<Arc<Connection>, ServeError> {
+        let start_failed = |what: &str, error: &dyn std::fmt::Display| {
+            ServeError::VisionStart(format!("{what}: {error}"))
+        };
+        let executable_digest = std::fs::File::open(&self.config.executable)
+            .and_then(|mut file| Sha256Digest::of_reader(&mut file, EXECUTABLE_BYTE_LIMIT))
+            .map_err(|error| start_failed("the executable could not be read", &error))?
+            .0;
+        let (reader, writer, worker_end) = crate::worker::transport::service_channel()
+            .map_err(|error| start_failed("the channel could not be made", &error))?;
+        let mut command = Command::new(&self.config.executable);
+        command
+            .env_clear()
+            .env("ANET_VISION_DATA_DIR", &self.config.data_directory)
+            .env("ANET_VISION_APP_DATA_DIR", &self.config.install_directory)
+            .env("LD_LIBRARY_PATH", self.config.library_directory())
+            .current_dir(self.config.working_directory()?)
+            .stdin(Stdio::from(worker_end))
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if std::env::var_os("ANET_VISION_DEVELOPMENT").is_some_and(|value| value == "1") {
+            command.env("ANET_VISION_DEVELOPMENT", "1");
+        }
+        forbid_new_privileges(&mut command);
+        let mut child = command
+            .spawn()
+            .map_err(|error| start_failed("the executable could not be run", &error))?;
+        drop(command);
+        let applied_cap = match cap::apply(
+            &child,
+            self.config.memory_bytes,
+            Some(self.config.cpu_cores),
+            Some(&self.config.cgroup_directory),
+            GROUP_PREFIX,
+        ) {
+            Ok(applied_cap) => applied_cap,
+            Err(error) => {
+                end_unstarted(&mut child);
+                return Err(error);
+            }
+        };
+        let identity = match ProcessIdentity::of_running(child.id()) {
+            Ok(identity) => identity,
+            Err(error) => {
+                end_unstarted(&mut child);
+                return Err(start_failed("the worker could not be identified", &error));
+            }
+        };
+        let cap_description = applied_cap.description().to_string();
+        let (startup_tx, startup_rx) = mpsc::sync_channel(2);
+        let connection = Arc::new(Connection {
+            identity,
+            writer: Mutex::new(writer),
+            waiting: Mutex::new(Waiting::default()),
+            startup: Mutex::new(Some(startup_tx)),
+            next_request: AtomicU64::new(UNSOLICITED_REQUEST + 1),
+            alive: AtomicBool::new(true),
+            ready: AtomicBool::new(false),
+            child: Mutex::new(Some(child)),
+            cap: Mutex::new(Some(applied_cap)),
+            log: Arc::clone(&self.log),
+            access: Arc::clone(&self.access),
+            events: Arc::clone(&self.events),
+            shared: Arc::clone(&self.shared),
+        });
+        let reading = Arc::clone(&connection);
+        if let Err(error) = std::thread::Builder::new()
+            .name("anet-serve vision reader".to_string())
+            .spawn(move || read_worker(reading, reader))
+        {
+            connection.fail("the service could not start reading the worker");
+            return Err(start_failed(
+                "the reader thread could not be started",
+                &error,
+            ));
+        }
+        {
+            let mut state = lock(&self.shared.state);
+            if state.stopping {
+                drop(state);
+                connection.shut_down();
+                return Err(ServeError::VisionUnavailable(
+                    "the service is stopping".to_string(),
+                ));
+            }
+            state.current = Some(Arc::clone(&connection));
+        }
+        self.greet(&connection, &startup_rx)?;
+        let started = SecurityEvent::new(SecurityEventKind::VisionWorkerStarted, SOURCE)
+            .field("process", u64::from(identity.process_id()))
+            .field("creation_stamp", identity.creation_stamp())
+            .field("executable", executable_digest)
+            .field("cap", cap_description);
+        if let Err(error) = self.log.record(started) {
+            connection.fail("the worker's start could not be recorded");
+            return Err(error.into());
+        }
+        match startup_rx.recv_timeout(READY_DEADLINE) {
+            Ok(Startup::Ready) => {
+                connection.ready.store(true, Ordering::SeqCst);
+                Ok(connection)
+            }
+            Ok(Startup::Started { .. }) => {
+                connection.fail("the worker greeted twice");
+                Err(gone(&connection))
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                connection.fail("the worker did not report readiness in time");
+                Err(gone(&connection))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(gone(&connection)),
+        }
+    }
+
+    fn greet(
+        &self,
+        connection: &Arc<Connection>,
+        startup: &mpsc::Receiver<Startup>,
+    ) -> Result<(), ServeError> {
+        let service = ProcessIdentity::current().map_err(|error| {
+            ServeError::VisionStart(format!("the service could not identify itself: {error}"))
+        })?;
+        let hello = VisionServiceMessage::Hello {
+            version: VISION_PROTOCOL_VERSION,
+            service: WireIdentity {
+                process_id: service.process_id(),
+                creation_stamp: service.creation_stamp(),
+            },
+        };
+        if let Err(reason) = connection.send_unsolicited(&hello) {
+            connection.fail(&reason);
+            return Err(gone(connection));
+        }
+        let (version, worker) = match startup.recv_timeout(STARTED_DEADLINE) {
+            Ok(Startup::Started { version, worker }) => (version, worker),
+            Ok(Startup::Ready) => {
+                connection.fail("the worker reported readiness before it answered the hello");
+                return Err(gone(connection));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                connection.fail("the worker did not answer the hello in time");
+                return Err(gone(connection));
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(gone(connection)),
+        };
+        if version != VISION_PROTOCOL_VERSION {
+            connection.fail(&ProtocolError::Version { found: version }.to_string());
+            return Err(gone(connection));
+        }
+        let expected = connection.identity;
+        if worker.process_id != expected.process_id()
+            || worker.creation_stamp != expected.creation_stamp()
+        {
+            connection.fail(
+                "the worker reported an identity that is not the process the service started",
+            );
+            return Err(gone(connection));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for VisionWorker {
+    fn drop(&mut self) {
+        let current = lock(&self.shared.state).current.take();
+        if let Some(connection) = current {
+            connection.shut_down();
+        }
+    }
+}
+
+fn gone(connection: &Connection) -> ServeError {
+    ServeError::VisionStart(format!(
+        "the worker (process {}) ended while starting",
+        connection.process_id()
+    ))
+}
+
+struct WaitGuard {
+    connection: Arc<Connection>,
+    request: u64,
+    answered: bool,
+}
+
+impl Drop for WaitGuard {
+    fn drop(&mut self) {
+        if !self.answered {
+            self.connection.abandon(self.request);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn forbid_new_privileges(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn forbid_new_privileges(_command: &mut Command) {}
+
+fn end_unstarted(child: &mut Child) {
+    if let Err(error) = child.kill() {
+        tracing::debug!(%error, "the vision worker was already gone when it was ended");
+    }
+    if let Err(error) = child.wait() {
+        tracing::warn!(%error, "the vision worker could not be reaped");
+    }
+}

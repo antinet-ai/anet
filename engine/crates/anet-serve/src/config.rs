@@ -3,6 +3,7 @@
 //! the engine runs.
 
 use crate::decisions::TaskRegistry;
+use crate::vision::VisionConfig;
 use crate::worker::WorkerConfig;
 use anet_trust::{SiteKey, TrustAnchor};
 use std::num::NonZeroU32;
@@ -33,4 +34,5 @@ pub struct ServeConfig {
     /// The tasks the product registers (VEN-1), which the service never
     /// names itself (VEN-10).
     pub tasks: TaskRegistry,
+    pub vision: Option<VisionConfig>,
 }

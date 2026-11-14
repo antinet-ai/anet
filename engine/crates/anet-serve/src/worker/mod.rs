@@ -2,14 +2,14 @@
 //! behind the boundary of SRV-20 whose models live in a child the service
 //! starts, hands verified files to, supervises and records.
 
-mod cap;
+pub(crate) mod cap;
 pub mod child;
 pub mod lifetime;
 mod priority;
 pub mod protocol;
 mod runtime;
 mod supervisor;
-mod transport;
+pub(crate) mod transport;
 
 pub use runtime::{WorkerEngine, WorkerModel, WorkerRuntime};
 pub use supervisor::WorkerConfig;
