@@ -509,7 +509,7 @@ Json ManagementService::Execute(const std::string& id) {
 Json ManagementService::Handle(const std::string& method, const RequestDispatchContext& context,
                                const std::string& body) {
     std::lock_guard lock(mutex_);
-    Require(context.transport == RequestTransport::kHttp && !context.principal.empty(),
+    Require(context.transport == RequestTransport::kServiceChannel && !context.principal.empty(),
             "AUTHENTICATED_HTTP_REQUIRED");
     Require(context.http_method == (method == "uploadchunk" ? "PUT" : "POST"), "METHOD_NOT_ALLOWED");
     try {

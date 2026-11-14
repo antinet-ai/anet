@@ -11,6 +11,8 @@ pub mod stream;
 pub mod tasks;
 pub mod tools;
 pub mod types;
+#[cfg(unix)]
+pub mod vision;
 
 use crate::decisions::Tasks;
 use crate::engine::{CompletionHandle, Engine, UnloadReason};
@@ -53,6 +55,8 @@ pub struct AppState {
     pub tasks: Arc<Tasks>,
     pub import_directory: PathBuf,
     pub started: Instant,
+    #[cfg(unix)]
+    pub vision: Option<Arc<crate::vision::VisionWorker>>,
     in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
 }
 
@@ -80,8 +84,15 @@ impl AppState {
             tasks,
             import_directory,
             started: Instant::now(),
+            #[cfg(unix)]
+            vision: None,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_vision(self, vision: Option<Arc<crate::vision::VisionWorker>>) -> Self {
+        Self { vision, ..self }
     }
 
     fn settings(&self) -> ServeSettings {
@@ -243,7 +254,7 @@ impl IntoResponse for ApiError {
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/health", get(health))
         .route("/v1/login", post(login))
         .route("/v1/logout", post(logout))
@@ -268,7 +279,16 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/settings",
             get(tasks::read_settings).put(tasks::write_settings),
+        );
+    #[cfg(unix)]
+    let router = router
+        .route(
+            "/v1/vision/api/{*route}",
+            post(vision::api_request).put(vision::api_request),
         )
+        .route("/v1/vision/media/{*path}", get(vision::media))
+        .route("/v1/vision/events", get(vision::events));
+    router
         .layer(DefaultBodyLimit::max(
             ServeSettings::MAX_REQUEST_BYTES as usize,
         ))

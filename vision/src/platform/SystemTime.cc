@@ -9,9 +9,15 @@
 
 #include "util/Exec.h"
 #include "util/Log.h"
+#include "util/RefusedFeatures.h"
 
 namespace anet::vision::platform {
 anet::vision::util::ErrorEnum SetSystemTime(int64_t timestamp_ms) {
+    if (!anet::vision::refused::kHostChangesAllowed) {
+        LOG_ERRO("Setting the system time to {} refused. {}", timestamp_ms,
+                 anet::vision::refused::kHostChanges);
+        return anet::vision::util::ErrorEnum::RefusedUntilLaterSpec;
+    }
 #ifndef ANET_VISION_NN_USE_SOPHON_BACKEND
     LOG_WARN("Setting system time is disabled on x86 platform. Target timestamp: {}", timestamp_ms);
     return anet::vision::util::ErrorEnum::OperationNotSupport;

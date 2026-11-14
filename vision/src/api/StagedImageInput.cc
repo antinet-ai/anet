@@ -75,7 +75,8 @@ util::ErrorEnum ConsumeStagedImages(const RequestDispatchContext& context,
                                     const std::vector<std::string>& upload_ids,
                                     std::vector<std::vector<std::uint8_t>>& images) {
     images.clear();
-    if (context.transport != RequestTransport::kHttp || context.principal.empty() || upload_ids.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty() ||
+        upload_ids.empty()) {
         return util::ErrorEnum::InvalidParam;
     }
 

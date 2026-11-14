@@ -157,23 +157,22 @@ namespace {
         return upload;
     }
 
-    RequestDispatchContext HttpContext(const std::string& principal) {
+    RequestDispatchContext ServiceCallerContext(const std::string& principal) {
         RequestDispatchContext context;
-        context.credential = principal;
-        context.principal  = principal;
-        context.transport  = RequestTransport::kHttp;
+        context.principal = principal;
+        context.transport = RequestTransport::kServiceChannel;
         return context;
     }
 
     RequestDispatchContext MqttContext(const std::string& principal) {
-        auto context      = HttpContext(principal);
+        auto context      = ServiceCallerContext(principal);
         context.transport = RequestTransport::kMqtt;
         return context;
     }
 
     RequestDispatchContext MultipartContext(const std::string& principal, const fs::path& path,
                                             const std::string& name, std::uint64_t size) {
-        auto context                = HttpContext(principal);
+        auto context                = ServiceCallerContext(principal);
         context.multipart_file_path = path.string();
         context.multipart_file_name = name;
         context.multipart_file_size = size;
@@ -197,14 +196,14 @@ TEST_CASE("Upload consumers enforce owner purpose and one-shot model paths", "[u
         Model::MsgUploadRecv request;
         request.uploadId = upload.upload_id;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(upload.server_path));
 
         Model::MsgUploadRecv replay;
         replay.uploadId = upload.upload_id;
         error.clear();
-        (void)handler.Handle(std::move(replay), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(replay), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::NoSuchId);
     }
 
@@ -216,7 +215,7 @@ TEST_CASE("Upload consumers enforce owner purpose and one-shot model paths", "[u
         Model::MsgImportModelRecv request;
         request.uploadId = upload.upload_id;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(upload.server_path));
     }
@@ -229,7 +228,7 @@ TEST_CASE("Upload consumers enforce owner purpose and one-shot model paths", "[u
         Model::MsgUploadRecv request;
         request.filePath = upload.legacy_reference;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(upload.server_path));
     }
@@ -240,7 +239,7 @@ TEST_CASE("Upload consumers enforce owner purpose and one-shot model paths", "[u
         Model::MsgUploadRecv request;
         request.uploadId = upload.upload_id;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("other"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("other"), error);
         CHECK(error == util::ErrorEnum::AuthFailed);
         CHECK(fs::exists(upload.server_path));
         CHECK(staging.Cancel("owner", upload.upload_id) == util::ErrorEnum::Success);
@@ -271,7 +270,7 @@ TEST_CASE("Upload consumers enforce owner purpose and one-shot model paths", "[u
         request.tokenizerUploadId      = tokenizer.upload_id;
         request.characterTableUploadId = character_table.upload_id;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(model.server_path));
         CHECK_FALSE(fs::exists(vocab.server_path));
@@ -294,7 +293,7 @@ TEST_CASE("Upload consumers enforce owner purpose and one-shot model paths", "[u
         decoder.uploadId    = other_upload.upload_id;
         request.bmodelFiles = {encoder, decoder};
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::AuthFailed);
 
         std::string still_registered;
@@ -322,7 +321,7 @@ TEST_CASE("Upload consumers bind purpose before invoking business services", "[u
         Algorithm::MsgUploadRecv request;
         request.uploadId = upload.upload_id;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(upload.server_path));
     }
@@ -339,7 +338,7 @@ TEST_CASE("Upload consumers bind purpose before invoking business services", "[u
         request.uploadId   = upload.upload_id;
         request.faceLibId  = "library";
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(upload.server_path));
     }
@@ -357,7 +356,7 @@ TEST_CASE("Upload consumers bind purpose before invoking business services", "[u
         request.importType = 5;
         request.uploadId   = upload.upload_id;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(upload.server_path));
     }
@@ -372,7 +371,7 @@ TEST_CASE("Upload consumers bind purpose before invoking business services", "[u
         System::MsgUpgradeRecv request;
         request.uploadId = upload.upload_id;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(upload.server_path));
     }
@@ -388,7 +387,7 @@ TEST_CASE("Upload consumers bind purpose before invoking business services", "[u
         request.uploadId      = upload.upload_id;
         request.contentLength = "0";
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::Success);
         CHECK_FALSE(fs::exists(upload.server_path));
     }
@@ -402,7 +401,7 @@ TEST_CASE("Upload consumers bind purpose before invoking business services", "[u
         Algorithm::MsgUploadRecv request;
         request.uploadId = upload.upload_id;
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::InvalidParam);
         CHECK(fs::exists(upload.server_path));
         CHECK(staging.Cancel("owner", upload.upload_id) == util::ErrorEnum::Success);
@@ -424,7 +423,7 @@ TEST_CASE("Staged image input is authenticated purpose-bound and one-shot", "[up
                                  "high-resolution.png", encoded_image);
 
     std::vector<std::vector<std::uint8_t>> images;
-    CHECK(detail::ConsumeStagedImages(HttpContext("other"), {image.upload_id}, images) ==
+    CHECK(detail::ConsumeStagedImages(ServiceCallerContext("other"), {image.upload_id}, images) ==
           util::ErrorEnum::AuthFailed);
     CHECK(images.empty());
 
@@ -432,12 +431,12 @@ TEST_CASE("Staged image input is authenticated purpose-bound and one-shot", "[up
           util::ErrorEnum::InvalidParam);
     CHECK(images.empty());
 
-    REQUIRE(detail::ConsumeStagedImages(HttpContext("owner"), {image.upload_id}, images) ==
+    REQUIRE(detail::ConsumeStagedImages(ServiceCallerContext("owner"), {image.upload_id}, images) ==
             util::ErrorEnum::Success);
     REQUIRE(images.size() == 1);
     CHECK(std::string(images.front().begin(), images.front().end()) == encoded_image);
 
-    CHECK(detail::ConsumeStagedImages(HttpContext("owner"), {image.upload_id}, images) ==
+    CHECK(detail::ConsumeStagedImages(ServiceCallerContext("owner"), {image.upload_id}, images) ==
           util::ErrorEnum::NoSuchId);
     CHECK(images.empty());
 }
@@ -453,7 +452,7 @@ TEST_CASE("Staged image batches are claimed atomically", "[upload-staging][api][
         StageFile(staging, temp.Path(), "other", service::UploadPurpose::kImage, "second.jpg", "second");
 
     std::vector<std::vector<std::uint8_t>> images;
-    CHECK(detail::ConsumeStagedImages(HttpContext("owner"), {first.upload_id, second.upload_id}, images) ==
+    CHECK(detail::ConsumeStagedImages(ServiceCallerContext("owner"), {first.upload_id, second.upload_id}, images) ==
           util::ErrorEnum::AuthFailed);
     CHECK(images.empty());
 
@@ -485,39 +484,40 @@ TEST_CASE("Dual-image HTTP requests consume both owner-bound uploads together",
     request.referenceImage.uploadId = b.upload_id;
     std::error_condition error;
     SECTION("both inputs reach a single detection call and cannot be replayed") {
-        handler.Handle(MsgPTaskDetectPicRecv(request), HttpContext("owner"), error);
+        handler.Handle(MsgPTaskDetectPicRecv(request), ServiceCallerContext("owner"), error);
         REQUIRE(error == util::ErrorEnum::Success);
         REQUIRE(consumer.calls == 1);
         REQUIRE(consumer.received.imageData == bytes);
         REQUIRE(consumer.received.referenceImage.imageData == bytes);
-        handler.Handle(std::move(request), HttpContext("owner"), error);
+        handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         REQUIRE(error == util::ErrorEnum::NoSuchId);
         REQUIRE(consumer.calls == 1);
     }
     SECTION("a conflicting B source rejects before either lease is consumed") {
         request.referenceImage.imageBase64 = "conflicting";
-        handler.Handle(std::move(request), HttpContext("owner"), error);
+        handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         REQUIRE(error == util::ErrorEnum::InvalidParam);
         REQUIRE(consumer.calls == 0);
         std::vector<std::vector<uint8_t>> images;
-        REQUIRE(detail::ConsumeStagedImages(HttpContext("owner"), {a.upload_id, b.upload_id}, images) ==
+        REQUIRE(detail::ConsumeStagedImages(ServiceCallerContext("owner"), {a.upload_id, b.upload_id}, images) ==
                 util::ErrorEnum::Success);
     }
     SECTION("a peer owned by somebody else leaves the primary upload available") {
         const auto foreign =
             StageFile(staging, temp.Path(), "other", service::UploadPurpose::kImage, "c.png", content);
         request.referenceImage.uploadId = foreign.upload_id;
-        handler.Handle(std::move(request), HttpContext("owner"), error);
+        handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         REQUIRE(error == util::ErrorEnum::AuthFailed);
         REQUIRE(consumer.calls == 0);
         std::vector<std::vector<uint8_t>> images;
-        REQUIRE(detail::ConsumeStagedImages(HttpContext("owner"), {a.upload_id, b.upload_id}, images) ==
+        REQUIRE(detail::ConsumeStagedImages(ServiceCallerContext("owner"), {a.upload_id, b.upload_id}, images) ==
                 util::ErrorEnum::Success);
     }
 }
 
-TEST_CASE("File-consuming context handlers reject MQTT path requests", "[upload-staging][api][security]") {
-    const auto context = MqttContext("owner");
+TEST_CASE("File-consuming context handlers reject HTTP and MQTT path requests", "[upload-staging][api][security]") {
+    auto context      = ServiceCallerContext("owner");
+    context.transport = GENERATE(RequestTransport::kHttp, RequestTransport::kMqtt);
 
     SECTION("algorithm") {
         AlgorithmConsumerMocks mocks;
@@ -625,7 +625,7 @@ TEST_CASE("Local video accepts the external channel alias and rejects conflicts"
         CameraConsumerMocks mocks;
         MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc);
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::InvalidParam);
     }
 }
@@ -673,7 +673,7 @@ TEST_CASE("HTTP upload compatibility only claims the current multipart file",
         Algorithm::MsgUploadRecv request;
         request.filePath = request_file.string();
         std::error_condition error;
-        (void)handler.Handle(std::move(request), HttpContext("owner"), error);
+        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::NoSuchId);
     }
 
@@ -722,8 +722,8 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
     test::ScopedServiceOverride<service::IUploadStagingService> registration(staging);
     MessageModelHandler handler(mocks.modelSvc);
 
-    const std::string content = "model-bytes";
-    const auto request_file   = temp.Path() / "model.bmodel";
+    const std::string content = "video-bytes";
+    const auto request_file   = temp.Path() / "clip.mp4";
     std::ofstream(request_file, std::ios::binary | std::ios::trunc) << content;
 
     auto make_request = [&]() {
@@ -735,13 +735,29 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
         request.totalChunks   = "1";
         request.chunkIndex    = "0";
         request.chunkSize     = std::to_string(content.size());
-        request.purpose       = "model-component";
+        request.purpose       = "video";
         return request;
     };
 
+    SECTION("model and upgrade purposes are refused until signed bundles") {
+        for (const char* purpose : {"model-component", "model-archive", "upgrade"}) {
+            INFO(purpose);
+            auto request    = make_request();
+            request.purpose = purpose;
+            std::error_condition error;
+            const auto response = handler.Handle(
+                std::move(request),
+                MultipartContext("owner", request_file, request_file.filename().string(), content.size()), error);
+            CHECK(error == util::ErrorEnum::RefusedUntilLaterSpec);
+            REQUIRE(response.resMsg.size() == 1);
+            CHECK(response.resMsg.front().msgText.find("specs/003") != std::string::npos);
+        }
+        CHECK(fs::directory_iterator(temp.Path() / "sessions") == fs::directory_iterator{});
+    }
+
     SECTION("a JSON request cannot make the service read a local path") {
         std::error_condition error;
-        (void)handler.Handle(make_request(), HttpContext("owner"), error);
+        (void)handler.Handle(make_request(), ServiceCallerContext("owner"), error);
         CHECK(error == util::ErrorEnum::InvalidParam);
     }
 
@@ -783,7 +799,7 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
     SECTION("a failed chunk-zero replay does not cancel the existing aliased session") {
         constexpr auto client_request_id = "existing-zero-chunk-session";
         service::UploadBeginRequest begin_request{
-            "owner", service::UploadPurpose::kModelComponent, "model.bmodel", content.size(), 1, {}};
+            "owner", service::UploadPurpose::kVideo, "clip.mp4", content.size(), 1, {}};
         begin_request.client_request_id = client_request_id;
         service::UploadSessionInfo existing;
         REQUIRE(staging.Begin(begin_request, existing) == util::ErrorEnum::Success);
@@ -796,7 +812,7 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
         replay_request.clientRequestId = client_request_id;
         std::error_condition error;
         (void)handler.Handle(std::move(replay_request),
-                             MultipartContext("owner", rejected_source, "model.bmodel", content.size()),
+                             MultipartContext("owner", rejected_source, "clip.mp4", content.size()),
                              error);
         CHECK(error == util::ErrorEnum::FileOpenFailed);
 
@@ -809,7 +825,7 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
     }
 
     SECTION("an R1 client-generated upload ID aliases all chunks") {
-        const std::string first_content  = "model-";
+        const std::string first_content  = "video-";
         const std::string second_content = "bytes";
         const auto first_path            = temp.Path() / "legacy-first-part";
         const auto second_path           = temp.Path() / "legacy-second-part";
@@ -821,7 +837,7 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
                               std::uint32_t chunk_index) {
             Model::MsgUploadTempRecv request;
             request.filePath      = path.string();
-            request.fileName      = "legacy.bmodel";
+            request.fileName      = "legacy.mp4";
             request.contentLength = std::to_string(chunk_content.size());
             request.totalSize     = std::to_string(first_content.size() + second_content.size());
             request.totalChunks   = "2";
@@ -834,7 +850,7 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
         std::error_condition error;
         auto first = handler.Handle(
             make_chunk(first_path, first_content, 0),
-            MultipartContext("owner", first_path, "legacy.bmodel", first_content.size()), error);
+            MultipartContext("owner", first_path, "legacy.mp4", first_content.size()), error);
         REQUIRE(error == util::ErrorEnum::Success);
         CHECK_FALSE(first.resData.complete);
         REQUIRE_FALSE(first.resData.uploadId.empty());
@@ -843,13 +859,13 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
         error.clear();
         const auto second = handler.Handle(
             make_chunk(second_path, second_content, 1),
-            MultipartContext("owner", second_path, "legacy.bmodel", second_content.size()), error);
+            MultipartContext("owner", second_path, "legacy.mp4", second_content.size()), error);
         REQUIRE(error == util::ErrorEnum::Success);
         CHECK(second.resData.complete);
         CHECK(second.resData.uploadId == first.resData.uploadId);
 
         service::StagedFileLease lease;
-        CHECK(staging.Consume("owner", legacy_upload_id, service::UploadPurpose::kModelComponent, lease) ==
+        CHECK(staging.Consume("owner", legacy_upload_id, service::UploadPurpose::kVideo, lease) ==
               util::ErrorEnum::Success);
         CHECK(lease.Size() == first_content.size() + second_content.size());
     }
@@ -875,8 +891,20 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
         };
 
         verify_inferred_purpose("legacy.MP4", "infer-video", service::UploadPurpose::kVideo);
-        verify_inferred_purpose("legacy.onnx", "infer-component", service::UploadPurpose::kModelComponent);
-        verify_inferred_purpose("legacy.tar.gz", "infer-archive", service::UploadPurpose::kModelArchive);
+        verify_inferred_purpose("legacy.mkv", "infer-video-mkv", service::UploadPurpose::kVideo);
+    }
+
+    SECTION("an empty purpose that infers a model is refused") {
+        for (const char* file_name : {"legacy.onnx", "legacy.tar.gz"}) {
+            INFO(file_name);
+            auto request     = make_request();
+            request.fileName = file_name;
+            request.purpose.clear();
+            std::error_condition error;
+            (void)handler.Handle(std::move(request),
+                                 MultipartContext("owner", request_file, file_name, content.size()), error);
+            CHECK(error == util::ErrorEnum::RefusedUntilLaterSpec);
+        }
     }
 
     SECTION("an empty purpose rejects an unsupported extension") {

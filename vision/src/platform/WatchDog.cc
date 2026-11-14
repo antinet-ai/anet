@@ -13,6 +13,7 @@
 
 #include "platform/PlatformConstants.h"
 #include "util/Log.h"
+#include "util/RefusedFeatures.h"
 #include "util/TimingConstants.h"
 
 namespace anet::vision::platform {
@@ -102,6 +103,10 @@ void WatchDog::run() {
 }
 
 bool WatchDog::Start() {
+    if (!anet::vision::refused::kHostChangesAllowed) {
+        LOG_ERRO("Opening the hardware watchdog refused. {}", anet::vision::refused::kHostChanges);
+        return false;
+    }
     if (!kHardwareWatchdogEnabled) {
         LOG_INFO("{}", "Hardware watchdog disabled for this build");
         return true;

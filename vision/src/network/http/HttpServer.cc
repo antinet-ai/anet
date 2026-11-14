@@ -208,47 +208,6 @@ namespace {
         return ToLower(Trim(value.substr(0, separator))) == "multipart/form-data";
     }
 
-    std::optional<std::string> ParseMultipartBoundary(std::string_view content_type) {
-        const auto first_separator = content_type.find(';');
-        if (ToLower(Trim(content_type.substr(0, first_separator))) != "multipart/form-data" ||
-            first_separator == std::string_view::npos) {
-            return std::nullopt;
-        }
-
-        std::optional<std::string> boundary;
-        std::size_t begin = first_separator + 1;
-        while (begin <= content_type.size()) {
-            auto end = content_type.find(';', begin);
-            if (end == std::string_view::npos) {
-                end = content_type.size();
-            }
-            const auto parameter = Trim(content_type.substr(begin, end - begin));
-            const auto equals    = parameter.find('=');
-            if (equals != std::string_view::npos &&
-                ToLower(Trim(parameter.substr(0, equals))) == "boundary") {
-                if (boundary) {
-                    return std::nullopt;
-                }
-                auto raw = Trim(parameter.substr(equals + 1));
-                if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"') {
-                    raw = raw.substr(1, raw.size() - 2);
-                }
-                if (raw.empty() || raw.size() > 200 || raw.front() == ' ' || raw.back() == ' ' ||
-                    std::any_of(raw.begin(), raw.end(), [](unsigned char c) {
-                        return c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == ';';
-                    })) {
-                    return std::nullopt;
-                }
-                boundary = std::string(raw);
-            }
-            if (end == content_type.size()) {
-                break;
-            }
-            begin = end + 1;
-        }
-        return boundary;
-    }
-
 }  // namespace
 
 HttpServer::~HttpServer() {
@@ -528,7 +487,7 @@ bool HttpServer::ExtractMultipartBody(HttpReqTask* task, struct evhttp_request* 
         LOG_INFO("Content-Length:{}", content_length);
     }
 
-    auto boundary = ParseMultipartBoundary(content_type);
+    auto boundary = anet::vision::network::http::ParseMultipartBoundary(content_type);
     if (!boundary) {
         LOG_WARN("Receive uri:{}, multipart boundary is missing", task->interface);
         return false;

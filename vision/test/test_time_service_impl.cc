@@ -221,27 +221,24 @@ TEST_CASE("TimeServiceImpl: SetTime commits configuration only when the clock up
         ntpCfg.interval = 60;
         timeSvc.SyncNtp(ntpCfg, 75);
 
+        // The clock is a host change, refused until specs/0033 (specs/0031, VW-15), so nothing is committed.
         const auto timestamp = anet::vision::util::GetMilliseconds();
         auto result          = timeSvc.SetTime(timestamp, 75);
-        REQUIRE((result == anet::vision::util::ErrorEnum::Success ||
-                 result == anet::vision::util::ErrorEnum::OperationNotSupport ||
-                 result == anet::vision::util::ErrorEnum::SysErr));
+        REQUIRE(result == anet::vision::util::ErrorEnum::RefusedUntilLaterSpec);
 
         std::vector<anet::vision::service::TimeZoneItem> zones;
         auto status = timeSvc.GetTimeStatus(zones);
-        REQUIRE(status.ntp.enable == (result == anet::vision::util::ErrorEnum::Success ? 0 : 1));
+        REQUIRE(status.ntp.enable == 1);
     }
 
     SECTION("SetTime rolls back timezone ID when the platform rejects the clock update") {
         const auto timestamp = anet::vision::util::GetMilliseconds();
         auto result          = timeSvc.SetTime(timestamp, 81);
-        REQUIRE((result == anet::vision::util::ErrorEnum::Success ||
-                 result == anet::vision::util::ErrorEnum::OperationNotSupport ||
-                 result == anet::vision::util::ErrorEnum::SysErr));
+        REQUIRE(result == anet::vision::util::ErrorEnum::RefusedUntilLaterSpec);
 
         std::vector<anet::vision::service::TimeZoneItem> zones;
         auto status = timeSvc.GetTimeStatus(zones);
-        REQUIRE(status.timeZoneId == (result == anet::vision::util::ErrorEnum::Success ? 81 : 75));
+        REQUIRE(status.timeZoneId == 75);
     }
 }
 
@@ -278,7 +275,10 @@ TEST_CASE("TimeServiceImpl: persistence failure does not split runtime configura
     REQUIRE(persisted.at("ntpServer") == "ntp.aliyun.com");
 }
 
-TEST_CASE("TimeServiceImpl: stopping an NTP receive is prompt", "[time][service][ntp][lifecycle]") {
+TEST_CASE("TimeServiceImpl: NTP synchronisation sends no query while host changes are refused",
+          "[time][service][ntp][lifecycle]") {
+    // NTP only sets the system clock, a host change refused until specs/0033 (specs/0031, VW-15),
+    // so enabling it starts no timer and no query reaches the server.
     TimeServiceTestConfig cfg("/tmp/anet_vision_time_lifecycle_test");
 
     const int server = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -305,7 +305,7 @@ TEST_CASE("TimeServiceImpl: stopping an NTP receive is prompt", "[time][service]
     REQUIRE(timeSvc->SyncNtp(ntpCfg, 75) == anet::vision::util::ErrorEnum::Success);
 
     std::array<uint8_t, 64> request{};
-    REQUIRE(recv(server, request.data(), request.size(), 0) == 48);
+    REQUIRE(recv(server, request.data(), request.size(), 0) < 0);
 
     const auto started = std::chrono::steady_clock::now();
     timeSvc.reset();

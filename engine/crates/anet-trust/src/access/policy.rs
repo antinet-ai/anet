@@ -344,17 +344,29 @@ mod tests {
             ReadModels,
             UnloadModel,
             ManageBindings,
+            ViewVision,
+            ManageCameras,
+            ManageVisionTasks,
+            ManageVisionLibraries,
+            ManageVisionSystem,
         ];
         let task_actions = [Decide, ReadExplanation, ActOnDecision, ChangeThreshold];
         let model_actions = [Chat, Embed];
         let table: Vec<(PrincipalRecord, Vec<Action>)> = vec![
             (
                 person("observer", &[Role::Observer]),
-                vec![ReadExplanation, ReadDecisionRecords, ReadModels],
+                vec![ReadExplanation, ReadDecisionRecords, ReadModels, ViewVision],
             ),
             (
                 person("operator", &[Role::Operator]),
-                vec![ReadExplanation, ActOnDecision, Chat, Embed, ReadModels],
+                vec![
+                    ReadExplanation,
+                    ActOnDecision,
+                    Chat,
+                    Embed,
+                    ReadModels,
+                    ViewVision,
+                ],
             ),
             (
                 person("supervisor", &[Role::Supervisor]),
@@ -366,6 +378,7 @@ mod tests {
                     Chat,
                     Embed,
                     ReadModels,
+                    ViewVision,
                 ],
             ),
             (
@@ -384,6 +397,9 @@ mod tests {
                     Embed,
                     ReadModels,
                     UnloadModel,
+                    ViewVision,
+                    ManageCameras,
+                    ManageVisionTasks,
                 ],
             ),
             (
@@ -401,6 +417,11 @@ mod tests {
                     Embed,
                     ReadModels,
                     UnloadModel,
+                    ViewVision,
+                    ManageCameras,
+                    ManageVisionTasks,
+                    ManageVisionLibraries,
+                    ManageVisionSystem,
                 ],
             ),
             (
@@ -425,6 +446,9 @@ mod tests {
                     Embed,
                     ReadModels,
                     UnloadModel,
+                    ViewVision,
+                    ManageCameras,
+                    ManageVisionTasks,
                 ],
             ),
             (

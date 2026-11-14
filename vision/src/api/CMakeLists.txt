@@ -5,7 +5,6 @@ add_library(anet_vision_api OBJECT
     ApiRouterRoutes.cc
     MessageAlgorithmHandler.cc      MessageAlgorithmHandler.h
     MessageAudioHandler.cc          MessageAudioHandler.h
-    MessageAuthHandler.cc           MessageAuthHandler.h
     MessageBodyLibHandler.cc        MessageBodyLibHandler.h
     MessageCameraHandler.cc         MessageCameraHandler.h
     MessageCameraOnvif.cc

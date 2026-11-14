@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -19,6 +20,8 @@
 #include "service/model/IModelService.h"
 #include "service/path/IUploadStagingService.h"
 #include "util/ErrorCode.h"
+#include "util/Log.h"
+#include "util/RefusedFeatures.h"
 #include "util/VideoInfo.h"
 
 namespace anet::vision {
@@ -43,6 +46,24 @@ namespace {
             return value.size() >= suffix.size() && value.compare(value.size() - suffix.size(), suffix.size(),
                                                                   suffix.data(), suffix.size()) == 0;
         });
+    }
+
+    std::optional<std::string_view> RefusedUploadPurpose(service::UploadPurpose purpose) {
+        switch (purpose) {
+            case service::UploadPurpose::kModelComponent:
+            case service::UploadPurpose::kModelArchive:
+            case service::UploadPurpose::kModelAuthorizationCertificate:
+                return refused::kModelTrust;
+            case service::UploadPurpose::kUpgrade:
+                return refused::kUpgrades;
+            case service::UploadPurpose::kVideo:
+            case service::UploadPurpose::kFaceImport:
+            case service::UploadPurpose::kAudio:
+            case service::UploadPurpose::kAlgorithm:
+            case service::UploadPurpose::kImage:
+                return std::nullopt;
+        }
+        return refused::kModelTrust;
     }
 
     bool InferLegacyUploadPurpose(const std::string& file_name, service::UploadPurpose& purpose) {
@@ -162,7 +183,7 @@ Model::MsgUploadSend MessageModelHandler::Handle(Model::MsgUploadRecv&& data,
                                                  const RequestDispatchContext& context,
                                                  std::error_condition& errc) const {
     Model::MsgUploadSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
     }
@@ -206,7 +227,7 @@ Model::MsgAddSend MessageModelHandler::Handle(Model::MsgAddRecv&& data, std::err
 Model::MsgAddSend MessageModelHandler::Handle(Model::MsgAddRecv&& data, const RequestDispatchContext& context,
                                               std::error_condition& errc) const {
     Model::MsgAddSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
     }
@@ -285,8 +306,9 @@ Model::MsgUploadTempSend MessageModelHandler::Handle(Model::MsgUploadTempRecv&& 
                                                      const RequestDispatchContext& context,
                                                      std::error_condition& errc) const {
     Model::MsgUploadTempSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty() || data.filePath.empty() ||
-        data.fileName.empty() || !detail::IsCurrentMultipartFile(context, data.filePath) ||
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty() ||
+        data.filePath.empty() || data.fileName.empty() ||
+        !detail::IsCurrentMultipartFile(context, data.filePath) ||
         data.fileName != context.multipart_file_name) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
@@ -319,6 +341,17 @@ Model::MsgUploadTempSend MessageModelHandler::Handle(Model::MsgUploadTempRecv&& 
     if ((!data.purpose.empty() && !service::ParseUploadPurpose(data.purpose, purpose)) ||
         (data.purpose.empty() && !InferLegacyUploadPurpose(data.fileName, purpose))) {
         errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    if (const auto refusal = RefusedUploadPurpose(purpose)) {
+        errc = util::ErrorEnum::RefusedUntilLaterSpec;
+        LOG_WARN("Chunked upload of {} refused. {}", service::UploadPurposeName(purpose), *refusal);
+        MsgResBase refused_message;
+        refused_message.msgCode = std::to_string(errc.value());
+        refused_message.messageKey =
+            "api.error." + util::ErrorEnumName(util::ErrorEnum::RefusedUntilLaterSpec);
+        refused_message.msgText = std::string(*refusal);
+        result.resMsg.push_back(std::move(refused_message));
         return result;
     }
 
@@ -388,7 +421,8 @@ Model::MsgCancelUploadSend MessageModelHandler::Handle(Model::MsgCancelUploadRec
                                                        const RequestDispatchContext& context,
                                                        std::error_condition& errc) const {
     Model::MsgCancelUploadSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty() || data.uploadId.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty() ||
+        data.uploadId.empty()) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
     }
@@ -483,7 +517,7 @@ Model::MsgImportModelSend MessageModelHandler::Handle(Model::MsgImportModelRecv&
                                                       const RequestDispatchContext& context,
                                                       std::error_condition& errc) const {
     Model::MsgImportModelSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
     }

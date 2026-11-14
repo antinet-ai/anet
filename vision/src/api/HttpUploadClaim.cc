@@ -7,14 +7,15 @@
 namespace anet::vision::detail {
 
 bool IsCurrentMultipartFile(const RequestDispatchContext& context, const std::string& candidate_path) {
-    return context.transport == RequestTransport::kHttp && !context.principal.empty() &&
+    return context.transport == RequestTransport::kServiceChannel && !context.principal.empty() &&
            !context.multipart_file_path.empty() && !context.multipart_file_name.empty() &&
            context.multipart_file_size > 0 && candidate_path == context.multipart_file_path;
 }
 
 util::ErrorEnum ClaimHttpUpload(const RequestDispatchContext& context, const std::string& candidate_path,
                                 service::UploadPurpose purpose, service::StagedFileLease& lease) {
-    if (context.transport != RequestTransport::kHttp || context.principal.empty() || candidate_path.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty() ||
+        candidate_path.empty()) {
         return util::ErrorEnum::InvalidParam;
     }
 

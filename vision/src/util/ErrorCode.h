@@ -108,6 +108,7 @@ enum class ErrorEnum : uint32_t {
     LackArea,                // Missing area
     DatabaseFailed,          // Database operation failed
     MvDebugModel,            // DEBUG
+    RefusedUntilLaterSpec,   // Switched off until the spec that hardens it (specs/0031)
 
     ActionReady = 0x3000,  // Action flow startup phase: instance initialization
     ActionStart,           // Action flow startup phase: action start

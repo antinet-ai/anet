@@ -4,7 +4,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 
 struct evbuffer;
 
@@ -35,6 +37,8 @@ struct MultipartLimits {
     size_t max_file_bytes{8 * 1024 * 1024};
     size_t max_parts{16};
 };
+
+[[nodiscard]] std::optional<std::string> ParseMultipartBoundary(std::string_view content_type);
 
 /// Stream parser for "single file + few fields" multipart uploads:
 /// - Reads from evbuffer in chunks to avoid evbuffer_pullup(-1) large memory allocation

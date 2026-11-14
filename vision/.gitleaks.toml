@@ -23,14 +23,6 @@ regexes = ['''(?:new_info|offset_info)\.key_points_3d\s*=\s*key_points_3d''']
 
 [[allowlists]]
 targetRules = ["generic-api-key"]
-description = "Factory-default password hash is a one-way comparison marker"
-condition = "AND"
-regexTarget = "match"
-paths = ['''^src/service/network/impl/AuthServiceImpl\.h$''']
-regexes = ['''kDefaultAdminPasswordHash\s*=\s*"[A-F0-9]{32}"''']
-
-[[allowlists]]
-targetRules = ["generic-api-key"]
 description = "Retired discovery flow used the same reviewed factory password hash"
 condition = "AND"
 regexTarget = "match"

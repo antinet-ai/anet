@@ -29,6 +29,7 @@ TEST_CASE("Management native adapter persists versioned schedules and detects lo
         RequestDispatchContext ctx;
         ctx.principal     = "owner";
         ctx.http_method   = "POST";
+        ctx.transport     = RequestTransport::kServiceChannel;
         auto capabilities = service.Handle("capabilities", ctx, "{}");
 #ifdef ANET_VISION_NN_USE_CPU_BACKEND
         REQUIRE(capabilities["chip"] == "x86");
@@ -101,4 +102,13 @@ TEST_CASE("Management ONVIF source IDs survive retry and isolate channel version
     }
     std::error_code error;
     std::filesystem::remove_all(root, error);
+}
+
+TEST_CASE("Management delivers no model until signed bundles", "[management][native][model]") {
+    // Models reach the engine only as signed bundles (specs/0031, VW-12); the refusal comes before any
+    // file or service is touched.
+    auto resources = MakeNativeManagedResources();
+    Json model     = {{"kind", "model"}, {"localId", "model-a"}, {"config", Json::object()}, {"files", Json::array()}};
+    REQUIRE_THROWS_WITH(resources->Apply(model, std::filesystem::temp_directory_path()),
+                        "MODEL_DELIVERY_REFUSED_UNTIL_SPECS_0032");
 }

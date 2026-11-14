@@ -20,6 +20,7 @@
 #include "util/Exec.h"
 #include "util/FileUtil.h"
 #include "util/Log.h"
+#include "util/RefusedFeatures.h"
 
 namespace anet::vision::platform {
 
@@ -72,6 +73,11 @@ bool internal::ApplyNetworkManagerCard(const NetCardInfo& info) {
 #endif
 
 int DoNetCards(const NetCardInfo& main, const NetCardInfo& sub) {
+    if (!anet::vision::refused::kHostChangesAllowed) {
+        LOG_ERRO("Network configuration of {} and {} refused. {}", main.eth_name, sub.eth_name,
+                 anet::vision::refused::kHostChanges);
+        return -1;
+    }
 #ifdef ANET_VISION_NN_USE_RKNN_BACKEND
     // Single-port boards do not have eth1.
     if (if_nametoindex(main.eth_name.c_str()) == 0) {
@@ -150,6 +156,11 @@ int DoNetCards(const NetCardInfo& main, const NetCardInfo& sub) {
 }
 
 void DnsEffect(const std::vector<std::string>& dns_servers) {
+    if (!anet::vision::refused::kHostChangesAllowed) {
+        LOG_ERRO("Setting {} name servers refused. {}", dns_servers.size(),
+                 anet::vision::refused::kHostChanges);
+        return;
+    }
 #ifdef ANET_VISION_NN_USE_RKNN_BACKEND
     std::string dns;
     for (const auto& server : dns_servers) {

@@ -145,6 +145,7 @@ std::string ErrorCategory::message(int code) const {
         CaseStr(LackArea, "缺少区域");
         CaseStr(DatabaseFailed, "数据库操作失败");
         CaseStr(MvDebugModel, "调试模式.......无法响应正常消息");
+        CaseStr(RefusedUntilLaterSpec, "Refused until a later spec hardens this feature");
 
         CaseStr(ActionReady, "动作已初始化未启动");
         CaseStr(ActionStart, "动作已启动");
@@ -349,6 +350,7 @@ std::string ErrorEnumName(ErrorEnum code) {
         CaseName(LackArea);
         CaseName(DatabaseFailed);
         CaseName(MvDebugModel);
+        CaseName(RefusedUntilLaterSpec);
         CaseName(ActionReady);
         CaseName(ActionStart);
         CaseName(ActionStop);

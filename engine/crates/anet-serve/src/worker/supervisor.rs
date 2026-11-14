@@ -737,7 +737,9 @@ impl Supervisor {
         let applied_cap = match cap::apply(
             &child,
             self.budget.memory_bytes(),
+            None,
             self.config.cgroup_directory.as_deref(),
+            "anet-worker",
         ) {
             Ok(applied_cap) => applied_cap,
             Err(error) => {

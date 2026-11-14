@@ -706,7 +706,8 @@ if(BUILD_TESTS)
 
     add_executable(anet-vision-tests ${APP_SRC_NO_MAIN} ${ALL_OBJECTS} ${TEST_SRC})
     add_dependencies(anet-vision-tests third_build)
-    target_compile_definitions(anet-vision-tests PRIVATE CATCH_AMALGAMATED_CUSTOM_MAIN)
+    target_compile_definitions(anet-vision-tests PRIVATE CATCH_AMALGAMATED_CUSTOM_MAIN
+        ANET_VISION_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     # Fault injection is confined to tests; production always calls the real writer.
     target_link_options(anet-vision-tests PRIVATE "-Wl,--wrap=MP4WriteSample")
     target_include_directories(anet-vision-tests PRIVATE

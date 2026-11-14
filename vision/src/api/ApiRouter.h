@@ -10,10 +10,10 @@
 #include <shared_mutex>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "api/MessageAlgorithmHandler.h"
 #include "api/MessageAudioHandler.h"
-#include "api/MessageAuthHandler.h"
 #include "api/MessageBodyLibHandler.h"
 #include "api/MessageCameraHandler.h"
 #include "api/MessageEventHandler.h"
@@ -63,17 +63,16 @@ public:
     bool DispatchRequestResponse(const RequestDispatchContext& context, const std::string& message,
                                  RequestDispatchResponse& response) override;
 
-    // Compatibility helper for callers that already own a transport-specific router.
-    bool DispatchRequest(const std::string& interface, const std::string& credential,
-                         const std::string& message, std::string& response);
     MessageFromType GetMessageFrom() const {
         return from_;
     };
 
+    std::vector<std::string> RegisteredRoutes() const;
+
     MessageHandler& Handler();
 
 private:
-    bool CredentialValid(RequestDispatchContext& context, InterfaceMsgAuthType interface_auth_type);
+    static bool CallerAdmitted(const RequestDispatchContext& context);
 
     void RegisterManagementRoutes();
     void RegisterCoreRoutes();
@@ -95,7 +94,6 @@ private:
     bool ResolveFileDownload(const std::string& json_response, RequestDispatchResponse& response);
 
     std::unique_ptr<MessageHandler> handler_;
-    std::unique_ptr<MessageAuthHandler> auth_handler_;
     std::unique_ptr<MessageNetworkHandler> network_handler_;
     std::unique_ptr<MessageAlgorithmHandler> algorithm_handler_;
     std::unique_ptr<MessageModelHandler> model_handler_;

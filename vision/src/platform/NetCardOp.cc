@@ -16,6 +16,7 @@
 #include "util/FileUtil.h"
 #include "util/FormatString.h"
 #include "util/Log.h"
+#include "util/RefusedFeatures.h"
 
 namespace anet::vision::platform {
 
@@ -25,6 +26,12 @@ NetCardOpResult NetCardEffect(const NetCardInfo& info);
 namespace internal = anet::vision::platform::internal;
 
 NetCardOpResult DoNetCard(const NetCardInfo& info) {
+    if (!anet::vision::refused::kHostChangesAllowed) {
+        LOG_ERRO("Network configuration of {} refused. {}", info.eth_name,
+                 anet::vision::refused::kHostChanges);
+        return {anet::vision::util::ErrorEnum::RefusedUntilLaterSpec,
+                std::string(anet::vision::refused::kHostChanges), ""};
+    }
 #ifdef ANET_VISION_NN_USE_RKNN_BACKEND
     if (!internal::ApplyNetworkManagerCard(info)) {
         return {anet::vision::util::ErrorEnum::Failed, "NetworkManager configuration failed", ""};

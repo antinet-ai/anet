@@ -8,6 +8,7 @@ namespace anet::vision {
 enum class RequestTransport {
     kHttp,
     kMqtt,
+    kServiceChannel,
 };
 
 enum class RequestAdmission {
@@ -49,10 +50,6 @@ public:
     virtual bool SupportsRoute(const std::string& uri) = 0;
 
     /// Perform route and credential admission without invoking a business handler.
-    /// When require_known_route is false, only a valid HTTP session is accepted.
-    /// On success, implementations must replace context.principal with the
-    /// authenticated server-side identity (or leave it empty for anonymous or
-    /// non-HTTP transports). Callers must never trust a pre-populated value.
     virtual RequestAdmission InspectRequest(RequestDispatchContext& context, bool require_known_route) = 0;
 
     /// Dispatch a message. Returns true if authenticated, false otherwise.

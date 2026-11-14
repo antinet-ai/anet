@@ -14,7 +14,8 @@ entity Model;
 action LoadModel, ImportBundle, ReadDecisionRecords, ExportTrainingData,
     PromoteModel, RollBackModel, StartTraining, ShredRecords, ChangeSettings,
     ExportSecurityLog, ManagePrincipals, ManageRoles, ChangePolicy, ReadModels,
-    UnloadModel, ManageBindings appliesTo {
+    UnloadModel, ManageBindings, ViewVision, ManageCameras, ManageVisionTasks,
+    ManageVisionLibraries, ManageVisionSystem appliesTo {
     principal: [Person, Program],
     resource: [Engine],
     context: { time: Long },

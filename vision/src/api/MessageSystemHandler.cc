@@ -559,7 +559,7 @@ System::MsgInstallModelAuthorizationSend MessageSystemHandler::Handle(
     System::MsgInstallModelAuthorizationRecv&& data, const RequestDispatchContext& context,
     std::error_condition& errc) {
     System::MsgInstallModelAuthorizationSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
     }
@@ -583,7 +583,7 @@ System::MsgUpgradeSend MessageSystemHandler::Handle(System::MsgUpgradeRecv&& dat
                                                     const RequestDispatchContext& context,
                                                     std::error_condition& errc) {
     System::MsgUpgradeSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
     }

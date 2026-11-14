@@ -111,6 +111,10 @@ impl Service {
             None => None,
         };
         let tasks = Arc::new(Tasks::new(config.tasks, records));
+        #[cfg(unix)]
+        let vision = open_vision(config.vision, &log, &access)?;
+        #[cfg(not(unix))]
+        open_vision(config.vision, &log, &access)?;
         let state = AppState::new(
             engine,
             Arc::new(ModelQueues::default()),
@@ -122,6 +126,8 @@ impl Service {
             import_directory,
             tasks,
         );
+        #[cfg(unix)]
+        let state = state.with_vision(vision);
         Ok(Self {
             state,
             closed_rx,
@@ -156,6 +162,10 @@ impl Service {
         )?;
         let (stop_closer, closer_stop) = tokio::sync::oneshot::channel();
         let closer = tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_rx, closer_stop));
+        #[cfg(unix)]
+        if let Some(vision) = &state.vision {
+            vision.start()?;
+        }
         let keep_alive = tokio::spawn(keep_alive_loop(state.clone()));
         let app = router(state.clone());
         let served = axum::serve(
@@ -166,6 +176,7 @@ impl Service {
         .await;
         keep_alive.abort();
         let keep_alive_result = wait_for_aborted("keep-alive", keep_alive).await;
+        let vision_result = stop_vision(&state).await;
         // The tasks go first: a pipeline finishes its queued explanations on
         // the engine before the engine's models are unloaded (EXP-2).
         state.tasks.stop();
@@ -182,11 +193,56 @@ impl Service {
             .map_err(ServeError::from);
         served.map_err(ServeError::Listener)?;
         keep_alive_result?;
+        vision_result?;
         stop_result?;
         closer_result?;
         stopped?;
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn open_vision(
+    config: Option<crate::vision::VisionConfig>,
+    log: &Arc<SecurityLog>,
+    access: &Arc<AccessControl>,
+) -> Result<Option<Arc<crate::vision::VisionWorker>>, ServeError> {
+    config
+        .map(|config| {
+            crate::vision::VisionWorker::new(config, Arc::clone(log), Arc::clone(access))
+                .map(Arc::new)
+        })
+        .transpose()
+}
+
+#[cfg(not(unix))]
+fn open_vision(
+    config: Option<crate::vision::VisionConfig>,
+    _log: &Arc<SecurityLog>,
+    _access: &Arc<AccessControl>,
+) -> Result<(), ServeError> {
+    match config {
+        Some(config) => config.check(),
+        None => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+async fn stop_vision(state: &AppState) -> Result<(), ServeError> {
+    let Some(vision) = state.vision.clone() else {
+        return Ok(());
+    };
+    tokio::task::spawn_blocking(move || vision.stop())
+        .await
+        .map_err(|source| ServeError::BackgroundTask {
+            task: "vision worker stop",
+            source,
+        })
+}
+
+#[cfg(not(unix))]
+async fn stop_vision(_state: &AppState) -> Result<(), ServeError> {
+    Ok(())
 }
 
 /// Waits until an aborted task has really stopped, since an abort only

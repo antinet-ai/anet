@@ -22,8 +22,10 @@
 #include "service/system/IDeviceHardware.h"
 #include "service/task/IScheduleService.h"
 #include "util/FileUtil.h"
+#include "util/Log.h"
 #include "util/NnBackendConstants.h"
 #include "util/PathUtil.h"
+#include "util/RefusedFeatures.h"
 #include "util/UuidUtil.h"
 
 namespace anet::vision::service {
@@ -510,6 +512,10 @@ namespace {
         }
 
         void ApplyModel(const Json& resource, const fs::path& blobs) {
+            if (!refused::kUnsignedModelsAllowed) {
+                LOG_WARN("Management model delivery refused. {}", refused::kModelTrust);
+                throw ManagementError("MODEL_DELIVERY_REFUSED_UNTIL_SPECS_0032");
+            }
             const auto& config = resource.at("config");
             auto id            = resource.at("localId").get<std::string>();
             Require(config.at("chip") == NativeChip() && NativeChip() != "unknown", "MODEL_CHIP_MISMATCH");

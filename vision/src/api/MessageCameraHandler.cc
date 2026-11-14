@@ -96,7 +96,7 @@ camera::MsgAddVideoSend MessageCameraHandler::Handle(camera::MsgAddVideoRecv&& d
                                                      const RequestDispatchContext& context,
                                                      std::error_condition& errc) {
     camera::MsgAddVideoSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty() ||
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty() ||
         data.channelCodeConflict) {
         errc = util::ErrorEnum::InvalidParam;
         return result;

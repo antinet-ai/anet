@@ -79,7 +79,7 @@ Algorithm::MsgUploadSend MessageAlgorithmHandler::Handle(Algorithm::MsgUploadRec
                                                          const RequestDispatchContext& context,
                                                          std::error_condition& errc) const {
     Algorithm::MsgUploadSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
     }

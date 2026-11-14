@@ -1,16 +1,22 @@
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "api/ApiRouter.h"
 #include "api/ApiRouterInternal.h"
 #include "catch_amalgamated.hpp"
-#include "mock/MockAuthService.h"
 #include "mock/MockModelAuthorizationService.h"
 #include "mock/MockModelService.h"
 #include "mock/MockScheduleService.h"
 #include "support/ApiRouterTestDependencies.h"
 #include "support/ScopedPathOverride.h"
+#include "support/ServiceChannelRequest.h"
 #include "util/ErrorCode.h"
 #include "util/Exception.h"
 #include "util/MsgBaseTypes.h"  // For MessageFromType
@@ -76,28 +82,25 @@ TEST_CASE("ApiRouter: Basic Routing and Dispatch", "[ApiRouter]") {
     }
 
     SECTION("InterfaceSupport handles supported and unsupported routes") {
-        REQUIRE(router.SupportsRoute("/gtw/vision/visionhost/PTaskCreate") == true);
+        REQUIRE(router.SupportsRoute("/v1/vision/visionhost/PTaskCreate") == true);
+        REQUIRE_FALSE(router.SupportsRoute("/gtw/vision/visionhost/PTaskCreate"));
         REQUIRE(router.SupportsRoute("/gtw/vision/visionhost/ThisRouteDefinitelyDoesNotExist") == false);
     }
 
-    SECTION("HandMessage for unsupported route should return false") {
+    SECTION("An unsupported route is answered as not supported") {
         std::string response;
-        bool ret = router.DispatchRequest("/gtw/vision/visionhost/SomeVirtualUnknownRoute", "", "{\"test\": 123}",
-                                          response);
-        // ApiRouter returns true when it processes the error itself and populates response! Wait, it depends
-        // on its error handling. Let's just require it doesn't crash.
+        REQUIRE_FALSE(anet::vision::test::DispatchFromService(
+            router, "/gtw/vision/visionhost/SomeVirtualUnknownRoute", "{\"test\": 123}", response));
+        REQUIRE(response.find("Interface Not Support") != std::string::npos);
         REQUIRE_FALSE(router.SupportsRoute("/gtw/vision/visionhost/SomeVirtualUnknownRoute"));
     }
 
-    SECTION("HandMessage for valid route parses ok but might fail safely if DI is empty") {
+    SECTION("A request without the caller's pseudonym fails closed") {
         std::string response;
-        // 构建完整的基础协议头 json
-        std::string reqBody = R"({"msgId": "12345", "timestamp": "12345678", "data": {}})";
-
-        ALLOW_CALL(mocks.authSvc, IsValidToken("")).RETURN(false);
-        // This won't crash and must fail closed without a token.
-        bool ret = router.DispatchRequest("/gtw/vision/visionhost/PTaskCreate", "", reqBody, response);
-        REQUIRE_FALSE(ret);
+        const std::string reqBody = R"({"msgId": "12345", "timestamp": "12345678", "data": {}})";
+        const auto context        = anet::vision::test::ServiceChannelContext("/v1/vision/visionhost/PTaskCreate", "");
+        REQUIRE_FALSE(router.DispatchRequest(context, reqBody, response));
+        REQUIRE(response.find("Auth Failed") != std::string::npos);
     }
 
     SECTION("DispatchFileDownload should be able to transform local file payload") {
@@ -105,16 +108,13 @@ TEST_CASE("ApiRouter: Basic Routing and Dispatch", "[ApiRouter]") {
     }
 }
 
-TEST_CASE("ApiRouter: HTTP file responses", "[ApiRouter][file-response]") {
+TEST_CASE("ApiRouter: file responses", "[ApiRouter][file-response]") {
     anet::vision::test::ScopedPathOverride paths("/tmp/anet_vision_api_router_test", "/tmp/anet_vision_api_router_test_app");
     anet::vision::test::ApiRouterTestDependencies mocks;
     ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
 
-    SECTION("HTTP file exports stay on disk for bounded streaming") {
+    SECTION("File exports stay on disk for the channel to send") {
         namespace fs = std::filesystem;
-
-        const std::string valid_token = "stream-export-token";
-        ALLOW_CALL(mocks.authSvc, IsValidToken(valid_token)).RETURN(true);
 
         const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         const fs::path export_path =
@@ -127,10 +127,7 @@ TEST_CASE("ApiRouter: HTTP file responses", "[ApiRouter][file-response]") {
             .SIDE_EFFECT(_4 = "model-name.tar.gz")
             .RETURN(util::ErrorEnum::Success);
 
-        RequestDispatchContext context;
-        context.uri        = "/gtw/vision/atomic/model/exportConfig";
-        context.credential = valid_token;
-        context.transport  = RequestTransport::kHttp;
+        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/atomic/model/exportConfig");
         RequestDispatchResponse response;
         REQUIRE(router.DispatchRequestResponse(
             context, R"({"msgId":"1","modelCode":"model-code","modelName":"model-name"})", response));
@@ -144,43 +141,20 @@ TEST_CASE("ApiRouter: HTTP file responses", "[ApiRouter][file-response]") {
         fs::remove(export_path, cleanup_error);
     }
 
-    SECTION("HTTP model authorization requests stream the raw CMPR file") {
-        namespace fs = std::filesystem;
-
-        const std::string valid_token = "model-authorization-request-token";
-        ALLOW_CALL(mocks.authSvc, IsValidToken(valid_token)).RETURN(true);
-
-        const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        const fs::path request_path = fs::path(anet::vision::path::GetTemporaryDirPath()) /
-                                      ("model-authorization-request-" + suffix + ".cmpr");
-        std::ofstream(request_path, std::ios::binary) << std::string(48, '\x01');
-
-        REQUIRE_CALL(mocks.modelAuthorizationSvc, CreateDeviceRequest(trompeloeil::_, trompeloeil::_))
-            .SIDE_EFFECT(_1 = request_path.string())
-            .SIDE_EFFECT(_2 = "device-request.cmpr")
-            .RETURN(util::ErrorEnum::Success);
-
-        RequestDispatchContext context;
-        context.uri        = "/gtw/vision/System/DownloadModelAuthorizationRequest";
-        context.credential = valid_token;
-        context.transport  = RequestTransport::kHttp;
+    SECTION("Model-protection requests are refused until signed bundles") {
+        FORBID_CALL(mocks.modelAuthorizationSvc, CreateDeviceRequest(trompeloeil::_, trompeloeil::_));
+        const auto context =
+            anet::vision::test::ServiceChannelContext("/gtw/vision/System/DownloadModelAuthorizationRequest");
         RequestDispatchResponse response;
         REQUIRE(router.DispatchRequestResponse(context, R"({"msgId":"1"})", response));
-        CHECK(response.body.empty());
-        CHECK(response.file_path == request_path.string());
-        CHECK(response.file_name == "device-request.cmpr");
-        CHECK(response.delete_file_after_send);
-        CHECK(fs::file_size(request_path) == 48);
-
-        std::error_code cleanup_error;
-        fs::remove(request_path, cleanup_error);
+        CHECK(response.file_path.empty());
+        const auto body = nlohmann::json::parse(response.body);
+        CHECK(body["resCode"] == kServerRspFailed);
+        CHECK(response.body.find("specs/0032") != std::string::npos);
     }
 
-    SECTION("HTTP file exports reject unmanaged paths without leaking them") {
+    SECTION("File exports reject unmanaged paths without leaking them") {
         namespace fs = std::filesystem;
-
-        const std::string valid_token = "rejected-export-token";
-        ALLOW_CALL(mocks.authSvc, IsValidToken(valid_token)).RETURN(true);
 
         const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         const fs::path unmanaged_path =
@@ -193,10 +167,7 @@ TEST_CASE("ApiRouter: HTTP file responses", "[ApiRouter][file-response]") {
             .SIDE_EFFECT(_4 = "model-name.tar.gz")
             .RETURN(util::ErrorEnum::Success);
 
-        RequestDispatchContext context;
-        context.uri        = "/gtw/vision/atomic/model/exportConfig";
-        context.credential = valid_token;
-        context.transport  = RequestTransport::kHttp;
+        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/atomic/model/exportConfig");
         RequestDispatchResponse response;
         REQUIRE(router.DispatchRequestResponse(
             context, R"({"msgId":"1","modelCode":"model-code","modelName":"model-name"})", response));
@@ -213,18 +184,12 @@ TEST_CASE("ApiRouter: HTTP file responses", "[ApiRouter][file-response]") {
         fs::remove(unmanaged_path, cleanup_error);
     }
 
-    SECTION("HTTP file exports preserve non-exportable model policy errors") {
-        const std::string valid_token = "non-exportable-token";
-        ALLOW_CALL(mocks.authSvc, IsValidToken(valid_token)).RETURN(true);
-
+    SECTION("File exports preserve non-exportable model policy errors") {
         REQUIRE_CALL(mocks.modelSvc,
                      ExportModelConfig("preset-model", "preset-name", trompeloeil::_, trompeloeil::_))
             .RETURN(util::ErrorEnum::DefaultCantBeExport);
 
-        RequestDispatchContext context;
-        context.uri        = "/gtw/vision/atomic/model/exportConfig";
-        context.credential = valid_token;
-        context.transport  = RequestTransport::kHttp;
+        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/atomic/model/exportConfig");
         RequestDispatchResponse response;
         REQUIRE(router.DispatchRequestResponse(
             context, R"({"msgId":"1","modelCode":"preset-model","modelName":"preset-name"})", response));
@@ -238,106 +203,145 @@ TEST_CASE("ApiRouter: HTTP file responses", "[ApiRouter][file-response]") {
     }
 }
 
-TEST_CASE("ApiRouter: Authentication Scenarios", "[ApiRouter]") {
+TEST_CASE("ApiRouter: only the service channel with a pseudonym reaches a handler", "[ApiRouter][auth]") {
     anet::vision::test::ApiRouterTestDependencies mocks;
-    ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
-
-    std::string response;
-    std::string validMtk   = "valid_token_123";
-    std::string invalidMtk = "invalid_token";
-
-    ALLOW_CALL(mocks.authSvc, IsValidToken(validMtk)).RETURN(true);
-    ALLOW_CALL(mocks.authSvc, IsValidToken(invalidMtk)).RETURN(false);
-
-    // Mock the scheduleSvc Query method to avoid No Match abort
-    std::vector<anet::vision::MsgScheduleTemplate> dummyRet;
+    std::vector<anet::vision::MsgScheduleTemplate> no_schedules;
     ALLOW_CALL(mocks.scheduleSvc, Query(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_))
-        .RETURN(dummyRet);
+        .RETURN(no_schedules);
+    const std::string body = R"({"msgId": "123", "data": {}})";
+    std::string response;
 
-    SECTION("Valid MTK allows access to AUTH route") {
-        // Create an empty valid JSON request
-        std::string reqBody = R"({"msgId": "123", "data": {}})";
-        // Using an AUTH route
-        bool ret = router.DispatchRequest("/gtw/vision/schedule/Page", validMtk, reqBody, response);
-        // Should pass auth and then fail inside handler because of missing mock implementation
-        // Or succeed if the mock does nothing. But it won't be AuthFailed.
+    SECTION("A service channel request with the caller's pseudonym is admitted") {
+        ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
+        REQUIRE(anet::vision::test::DispatchFromService(router, "/gtw/vision/schedule/Page", body, response));
         REQUIRE(response.find("Auth Failed") == std::string::npos);
     }
 
-    SECTION("Invalid or Expired MTK blocks access to AUTH route") {
-        std::string reqBody = R"({"msgId": "123", "data": {}})";
-        bool ret = router.DispatchRequest("/gtw/vision/schedule/Page", invalidMtk, reqBody, response);
-
-        REQUIRE(ret == false);
-        REQUIRE(response.find("Auth Failed") != std::string::npos);
-
-        // The error code for AuthFailed is usually 401, but the enum value is whatever AuthFailed is.
-        // We can just verify the text.
-    }
-
-    SECTION("Invalid MTK allows access to NOAUTH route") {
-        std::string reqBody = R"({"msgId": "123", "data": {}})";
-        // Using a NOAUTH route like Login
-        ALLOW_CALL(mocks.authSvc, Login("", ""))
-            .RETURN(std::make_pair(std::string{}, util::ErrorEnum::LoginFailed));
-        bool ret = router.DispatchRequest("/gtw/vision/login/DoLogin", invalidMtk, reqBody, response);
-
-        // Should not fail due to auth
-        REQUIRE(response.find("Auth Failed") == std::string::npos);
-    }
-
-    SECTION("Invalid MTK blocks Core and compatibility task routes") {
-        REQUIRE_FALSE(router.DispatchRequest("/v1/vision/visionhost/InterfaceTest", invalidMtk,
-                                             R"({"test":"hello"})", response));
-        REQUIRE(response.find("Auth Failed") != std::string::npos);
-
-        response.clear();
-        REQUIRE_FALSE(router.DispatchRequest("/gtw/vision/visionhost/PTaskCreate", invalidMtk, "{}", response));
+    SECTION("A service channel request without a pseudonym is refused") {
+        ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
+        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/schedule/Page", "");
+        REQUIRE_FALSE(router.DispatchRequest(context, body, response));
         REQUIRE(response.find("Auth Failed") != std::string::npos);
     }
 
-    SECTION("Probe remains anonymous") {
-        REQUIRE(router.DispatchRequest("/v1/vision/visionhost/Probe", invalidMtk, "{}", response));
-        REQUIRE(response.find("Auth Failed") == std::string::npos);
+    SECTION("HTTP and MQTT requests are refused, whichever router receives them") {
+        for (const auto source :
+             {anet::vision::MessageFromType::MessageFromHttp, anet::vision::MessageFromType::MessageFromMqtt}) {
+            ApiRouter router(source);
+            for (const auto transport : {RequestTransport::kHttp, RequestTransport::kMqtt}) {
+                auto context      = anet::vision::test::ServiceChannelContext("/gtw/vision/schedule/Page");
+                context.transport = transport;
+                response.clear();
+                REQUIRE_FALSE(router.DispatchRequest(context, body, response));
+                REQUIRE(response.find("Auth Failed") != std::string::npos);
+            }
+        }
     }
 
-    SECTION("Password modification requires a valid header credential") {
-        REQUIRE_FALSE(router.DispatchRequest(
-            "/gtw/vision/login/ModifyPassword", invalidMtk,
-            R"({"mtk":"valid_token_123","passwdOld":"old","passwdNew":"new"})", response));
-        REQUIRE(response.find("Auth Failed") != std::string::npos);
+    SECTION("Probe is no longer anonymous") {
+        ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
+        auto context      = anet::vision::test::ServiceChannelContext("/v1/vision/visionhost/Probe");
+        context.transport = RequestTransport::kHttp;
+        REQUIRE_FALSE(router.DispatchRequest(context, "{}", response));
+        REQUIRE(anet::vision::test::DispatchFromService(router, "/v1/vision/visionhost/Probe", "{}", response));
     }
 
-    SECTION("Password modification uses the authenticated header credential") {
-        REQUIRE_CALL(mocks.authSvc, ChangePasswd(validMtk, "old", "new")).RETURN(util::ErrorEnum::Success);
-        REQUIRE(router.DispatchRequest(
-            "/gtw/vision/login/ModifyPassword", validMtk,
-            R"({"mtk":"untrusted-body-token","passwdOld":"old","passwdNew":"new"})", response));
+    SECTION("The imported login and the console duplicates are gone") {
+        ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
+        for (const auto* removed : {"/gtw/vision/login/DoLogin", "/gtw/vision/login/ModifyPassword",
+                                    "/gtw/vision/visionhost/PTaskCreate", "/gtw/vision/visionhost/PTaskCancle",
+                                    "/gtw/vision/visionhost/PTaskDetectPic"}) {
+            REQUIRE_FALSE(router.SupportsRoute(removed));
+        }
+        REQUIRE(router.SupportsRoute("/v1/vision/visionhost/PTaskCreate"));
     }
 
-    SECTION("Preflight supports protected non-route HTTP responses") {
-        RequestDispatchContext context;
-        context.uri        = "/logs/anet_vision.log";
-        context.credential = validMtk;
-        context.transport  = RequestTransport::kHttp;
+    SECTION("Preflight of a non-route request needs the service channel too") {
+        ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
+        auto context = anet::vision::test::ServiceChannelContext("/logs/anet_vision.log");
         REQUIRE(router.InspectRequest(context, false) == RequestAdmission::kAllowed);
         REQUIRE(router.InspectRequest(context, true) == RequestAdmission::kRouteNotFound);
 
-        context.credential = invalidMtk;
+        context.transport = RequestTransport::kHttp;
         REQUIRE(router.InspectRequest(context, false) == RequestAdmission::kUnauthorized);
     }
 }
 
-TEST_CASE("ApiRouter: alarm deletion is authenticated and returns per-event results",
+TEST_CASE("ApiRouter: routes held back for a later spec answer with that spec", "[ApiRouter][refused]") {
+    anet::vision::test::ApiRouterTestDependencies mocks;
+    ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
+
+    const std::vector<std::pair<const char*, const char*>> refused{
+        {"/gtw/vision/atomic/Model/Upload", "specs/0032"},
+        {"/gtw/vision/atomic/Model/Add", "specs/0032"},
+        {"/gtw/vision/atomic/Model/ImportModel", "specs/0032"},
+        {"/gtw/vision/System/InstallModelAuthorization", "specs/0032"},
+        {"/gtw/vision/System/DownloadModelAuthorizationRequest", "specs/0032"},
+        {"/gtw/vision/System/Upgrade", "specs/0036"},
+        {"/gtw/vision/System/CheckUpgradeSpace", "specs/0036"},
+        {"/gtw/vision/Camera/Gb28181Manage", "specs/0035"},
+        {"/gtw/vision/LiveStream/RequestLiveStream", "specs/0035"},
+        {"/gtw/vision/LiveStream/StreamKeepAlive", "specs/0035"},
+        {"/gtw/vision/LiveStream/StreamStop", "specs/0035"},
+        {"/gtw/vision/Network/ModifyNetCard", "specs/0033"},
+        {"/gtw/vision/Network/ModifyNetDns", "specs/0033"},
+        {"/gtw/vision/System/NtpDate", "specs/0033"},
+        {"/gtw/vision/System/ModifyTime", "specs/0033"},
+        {"/gtw/vision/System/ResetSystem", "specs/0033"},
+        {"/gtw/vision/System/ModifyDevRestartParam", "specs/0033"},
+        {"/gtw/vision/System/ResetDevRestartParam", "specs/0033"},
+        {"/gtw/vision/System/ModifyRunModeParam", "specs/0033"},
+    };
+    for (const auto& [route, spec] : refused) {
+        INFO(route);
+        REQUIRE(router.SupportsRoute(route));
+        std::string response;
+        REQUIRE(anet::vision::test::DispatchFromService(router, route, R"({"msgId":"1"})", response));
+        const auto body = nlohmann::json::parse(response);
+        CHECK(body["resCode"] == kServerRspFailed);
+        CHECK(response.find(spec) != std::string::npos);
+    }
+}
+
+TEST_CASE("ApiRouter: the service channel router registers exactly the listed routes", "[ApiRouter][routes]") {
+    anet::vision::test::ApiRouterTestDependencies mocks;
+    ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
+
+    std::set<std::string> listed;
+    std::ifstream file(std::string(ANET_VISION_SOURCE_DIR) + "/config/service-channel-routes.txt");
+    REQUIRE(file);
+    for (std::string line; std::getline(file, line);) {
+        if (line.empty() || line.front() == '#') {
+            continue;
+        }
+        const std::string router_path =
+            line.rfind("visionhost/", 0) == 0 ? "/v1/vision/" + line : "/gtw/vision/" + line;
+        REQUIRE(listed.insert(router_path).second);
+    }
+
+    const auto routes = router.RegisteredRoutes();
+    const std::set<std::string> registered(routes.begin(), routes.end());
+    std::vector<std::string> unlisted;
+    std::set_difference(registered.begin(), registered.end(), listed.begin(), listed.end(),
+                        std::back_inserter(unlisted));
+    std::vector<std::string> unregistered;
+    std::set_difference(listed.begin(), listed.end(), registered.begin(), registered.end(),
+                        std::back_inserter(unregistered));
+    INFO("registered but not listed: " << nlohmann::json(unlisted).dump());
+    INFO("listed but not registered: " << nlohmann::json(unregistered).dump());
+    CHECK(unlisted.empty());
+    CHECK(unregistered.empty());
+    CHECK(registered.size() == 187);
+}
+
+TEST_CASE("ApiRouter: alarm deletion needs the caller's pseudonym and returns per-event results",
           "[ApiRouter][alarm-delete]") {
     anet::vision::test::ApiRouterTestDependencies mocks;
     ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
-    ALLOW_CALL(mocks.authSvc, IsValidToken("valid")).RETURN(true);
-    ALLOW_CALL(mocks.authSvc, IsValidToken("invalid")).RETURN(false);
     std::string response;
-    SECTION("The protected route rejects invalid credentials") {
-        REQUIRE_FALSE(
-            router.DispatchRequest("/gtw/vision/event/delete", "invalid", R"({"ids":["a"]})", response));
+    SECTION("The route refuses a request without a pseudonym") {
+        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/event/delete", "");
+        REQUIRE_FALSE(router.DispatchRequest(context, R"({"ids":["a"]})", response));
         CHECK(response.find("Auth Failed") != std::string::npos);
     }
     SECTION("Valid request carries the structured deletion result") {
@@ -345,14 +349,16 @@ TEST_CASE("ApiRouter: alarm deletion is authenticated and returns per-event resu
         result.deletedIds  = {"a"};
         result.failedItems = {{"b", "RECORDING"}};
         REQUIRE_CALL(mocks.alarmRecordSvc, DeleteEvents(std::vector<std::string>{"a", "b"})).RETURN(result);
-        REQUIRE(router.DispatchRequest("/gtw/vision/event/delete", "valid", R"({"ids":["a","b"]})", response));
+        REQUIRE(anet::vision::test::DispatchFromService(router, "/gtw/vision/event/delete", R"({"ids":["a","b"]})",
+                                                        response));
         const auto body = nlohmann::json::parse(response);
         CHECK(body["resCode"] == kServerRspSuccess);
         CHECK(body["resData"]["deletedIds"] == nlohmann::json::array({"a"}));
         CHECK(body["resData"]["failedItems"][0]["reason"] == "RECORDING");
     }
     SECTION("Malformed JSON cannot invoke deletion") {
-        REQUIRE(router.DispatchRequest("/gtw/vision/event/delete", "valid", R"({"ids":[1]})", response));
+        REQUIRE(anet::vision::test::DispatchFromService(router, "/gtw/vision/event/delete", R"({"ids":[1]})",
+                                                        response));
         const auto body = nlohmann::json::parse(response);
         CHECK(body["resCode"] == kServerRspFailed);
     }

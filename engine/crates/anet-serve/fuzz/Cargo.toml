@@ -27,3 +27,10 @@ path = "fuzz_targets/worker_protocol.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vision_protocol"
+path = "fuzz_targets/vision_protocol.rs"
+test = false
+doc = false
+bench = false

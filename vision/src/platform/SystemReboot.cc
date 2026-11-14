@@ -9,6 +9,7 @@
 
 #include "util/Exec.h"
 #include "util/Log.h"
+#include "util/RefusedFeatures.h"
 #include "util/TimingConstants.h"
 
 namespace {
@@ -54,6 +55,10 @@ void RebootManager::JoinPendingLocked() {
 }
 
 void RebootManager::Reboot(const std::string& reason) {
+    if (!anet::vision::refused::kHostChangesAllowed) {
+        LOG_ERRO("Reboot for \"{}\" refused. {}", reason, anet::vision::refused::kHostChanges);
+        return;
+    }
     LOG_INFO("REBOOT:{}", reason);
     sync();
     anet::vision::log::FlushLog();
@@ -67,6 +72,10 @@ void RebootManager::Reboot(const std::string& reason) {
 }
 
 void RebootManager::Reset(const std::string& reason, const std::string& baseDir) {
+    if (!anet::vision::refused::kHostChangesAllowed) {
+        LOG_ERRO("Reset for \"{}\" refused. {}", reason, anet::vision::refused::kHostChanges);
+        return;
+    }
     LOG_INFO("ResetSystem:{}", reason);
     sync();
     anet::vision::log::FlushLog();

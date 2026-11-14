@@ -65,7 +65,7 @@ service::MsgImportFileSend MessageImportFileHandler::Handle(service::MsgImportFi
                                                             const RequestDispatchContext& context,
                                                             std::error_condition& errc) {
     service::MsgImportFileSend result{};
-    if (context.transport != RequestTransport::kHttp || context.principal.empty()) {
+    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
         errc = util::ErrorEnum::InvalidParam;
         return result;
     }

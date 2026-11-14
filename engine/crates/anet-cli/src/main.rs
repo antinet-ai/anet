@@ -6,6 +6,7 @@
 mod client;
 
 use anet_access::terminal;
+use anet_serve::vision::VisionConfig;
 use anet_serve::{ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, SignerPublicKeys, TrustAnchor};
 use client::{Client, ClientError};
@@ -18,6 +19,8 @@ const USAGE: &str = "usage:
   anet serve --store <dir> --access <dir> --log-dir <dir> --site-key-file <file>
              [--records <dir>] [--vendor-keys <public key file>]... [--socket <path>]
              [--memory-mib <n>] [--threads <n>] [--worker <anet-worker file> [--worker-cgroup <dir>]]
+             [--vision <anet-vision file> --vision-data <dir> --vision-install <dir>
+              --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
@@ -27,6 +30,10 @@ const USAGE: &str = "usage:
 `--worker` runs the language models in a worker process started from that
 executable, and `--worker-cgroup` caps it under a cgroup directory the site
 delegated to the engine's account (Linux).
+`--vision` runs the vision tier's worker (Linux) from the installed engine,
+with its data directory, its install directory, a memory cap in bytes, a CPU
+cap in cores and the delegated cgroup directory it is capped under; all six
+are required together.
 `--records` names the decision records stream the product created; without it
 the service serves chat, tools and embeddings but no decision loop. `--think`
 lets a model that supports it think before answering; by default the chat
@@ -117,6 +124,12 @@ struct Options {
     threads: Option<u32>,
     worker: Option<PathBuf>,
     worker_cgroup: Option<PathBuf>,
+    vision: Option<PathBuf>,
+    vision_data: Option<PathBuf>,
+    vision_install: Option<PathBuf>,
+    vision_memory: Option<u64>,
+    vision_cpus: Option<f64>,
+    vision_cgroup: Option<PathBuf>,
 }
 
 impl Options {
@@ -164,6 +177,24 @@ impl Options {
                 "--worker" => options.worker = Some(PathBuf::from(value("--worker")?)),
                 "--worker-cgroup" => {
                     options.worker_cgroup = Some(PathBuf::from(value("--worker-cgroup")?))
+                }
+                "--vision" => options.vision = Some(PathBuf::from(value("--vision")?)),
+                "--vision-data" => {
+                    options.vision_data = Some(PathBuf::from(value("--vision-data")?))
+                }
+                "--vision-install" => {
+                    options.vision_install = Some(PathBuf::from(value("--vision-install")?))
+                }
+                "--vision-memory" => {
+                    options.vision_memory =
+                        Some(parse_number("--vision-memory", &value("--vision-memory")?)?)
+                }
+                "--vision-cpus" => {
+                    options.vision_cpus =
+                        Some(parse_number("--vision-cpus", &value("--vision-cpus")?)?)
+                }
+                "--vision-cgroup" => {
+                    options.vision_cgroup = Some(PathBuf::from(value("--vision-cgroup")?))
                 }
                 other if other.starts_with("--") => {
                     return Err(CliError::Usage(format!("unknown option {other}")));
@@ -279,6 +310,7 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         // (specs/0023, VEN-1, VEN-10).
         tasks: vec![TaskRegistration::of::<anet_sensors::PatternTask>()],
         worker,
+        vision: vision_config(&options)?,
     };
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has
@@ -294,6 +326,36 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         .await?;
     eprintln!("anet: stopped");
     Ok(())
+}
+
+fn vision_config(options: &Options) -> Result<Option<VisionConfig>, CliError> {
+    let Some(executable) = &options.vision else {
+        let named = [
+            ("--vision-data", options.vision_data.is_some()),
+            ("--vision-install", options.vision_install.is_some()),
+            ("--vision-memory", options.vision_memory.is_some()),
+            ("--vision-cpus", options.vision_cpus.is_some()),
+            ("--vision-cgroup", options.vision_cgroup.is_some()),
+        ];
+        if let Some((flag, _)) = named.iter().find(|(_, given)| *given) {
+            return Err(CliError::Usage(format!("{flag} needs --vision")));
+        }
+        return Ok(None);
+    };
+    Ok(Some(VisionConfig {
+        executable: executable.clone(),
+        data_directory: options
+            .required(&options.vision_data, "--vision-data")?
+            .clone(),
+        install_directory: options
+            .required(&options.vision_install, "--vision-install")?
+            .clone(),
+        memory_bytes: *options.required(&options.vision_memory, "--vision-memory")?,
+        cpu_cores: *options.required(&options.vision_cpus, "--vision-cpus")?,
+        cgroup_directory: options
+            .required(&options.vision_cgroup, "--vision-cgroup")?
+            .clone(),
+    }))
 }
 
 /// One thread fewer than the cores, never fewer than one, as the engine's
@@ -500,5 +562,57 @@ async fn ask(
             Err(refused(status, &body))
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(arguments: &[&str]) -> Options {
+        let arguments: Vec<String> = arguments.iter().map(|text| text.to_string()).collect();
+        Options::parse(&arguments).unwrap()
+    }
+
+    #[test]
+    fn vision_flags_are_required_together() {
+        assert!(vision_config(&options(&[])).unwrap().is_none());
+        let all = [
+            "--vision",
+            "/opt/anet/vision/bin/anet-vision",
+            "--vision-data",
+            "/var/lib/anet/vision",
+            "--vision-install",
+            "/opt/anet/vision",
+            "--vision-memory",
+            "2147483648",
+            "--vision-cpus",
+            "1.5",
+            "--vision-cgroup",
+            "/sys/fs/cgroup/anet",
+        ];
+        let config = vision_config(&options(&all)).unwrap().unwrap();
+        assert_eq!(config.memory_bytes, 2 << 30);
+        assert_eq!(config.cpu_cores, 1.5);
+        assert_eq!(
+            config.cgroup_directory,
+            PathBuf::from("/sys/fs/cgroup/anet")
+        );
+        for missing in (2..all.len()).step_by(2) {
+            let mut partial: Vec<&str> = all.to_vec();
+            let flag = partial.remove(missing);
+            partial.remove(missing);
+            let error = vision_config(&options(&partial)).unwrap_err().to_string();
+            assert!(error.contains(&format!("{flag} is required")), "{error}");
+        }
+        let error = vision_config(&options(&["--vision-cpus", "2"]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--vision-cpus needs --vision"), "{error}");
+        let arguments: Vec<String> = ["--vision-memory", "lots"]
+            .iter()
+            .map(|text| text.to_string())
+            .collect();
+        assert!(Options::parse(&arguments).is_err());
     }
 }

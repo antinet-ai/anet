@@ -35,7 +35,7 @@
 #include "service/event/IEventNotifier.h"
 #include "service/event/impl/AlarmPushServiceImpl.h"
 #include "service/event/impl/AlarmRecordServiceImpl.h"
-#include "service/event/impl/EventNotifierImpl.h"
+#include "service/event/impl/ChannelEventNotifierImpl.h"
 #include "service/face/IArticlesReidDaoService.h"
 #include "service/face/IBodyLibService.h"
 #include "service/face/IFaceFeature.h"
@@ -76,14 +76,10 @@
 #include "service/model/impl/ModelServiceImpl.h"
 #include "service/modelguard/IModelAuthorizationService.h"
 #include "service/modelguard/impl/ModelAuthorizationServiceImpl.h"
-#include "service/network/IHttpLifecycle.h"
 #include "service/network/IMqttLifecycle.h"
 #include "service/network/INetworkConfig.h"
-#include "service/network/impl/AuthServiceImpl.h"
 #include "service/network/impl/ClientMessageServiceImpl.h"
-#include "service/network/impl/DeviceDiscoveryServiceImpl.h"
 #include "service/network/impl/HttpClientImpl.h"
-#include "service/network/impl/HttpLifecycleServiceImpl.h"
 #include "service/network/impl/MqttLifecycleServiceImpl.h"
 #include "service/network/impl/NetworkConfigServiceImpl.h"
 #include "service/onboarding/IOnboardingService.h"
@@ -108,7 +104,6 @@
 #include "service/system/impl/SystemServiceImpl.h"
 #include "service/system/impl/TimeServiceImpl.h"
 #include "service/system/impl/TimerRestartServiceImpl.h"
-#include "service/system/impl/WatchDogServiceImpl.h"
 #include "service/task/ITaskChannel.h"
 #include "service/task/ITaskLifecycle.h"
 #include "service/task/ITaskQuery.h"
@@ -130,24 +125,21 @@ void SwDevicePreInit() {
     anet::vision::path::Init();
 }
 
-static void RegisterInfrastructureServices() {
+static void RegisterInfrastructureServices(EventSink event_sink) {
     auto& registry = anet::vision::service::ServiceRegistry::Instance();
 
     registry.Register<anet::vision::service::IFileService>(std::make_unique<anet::vision::service::FileServiceImpl>());
     registry.Register<anet::vision::service::IUploadStagingService>(
         std::make_unique<anet::vision::service::UploadStagingServiceImpl>());
 
-    auto eventNotifier = std::make_unique<anet::vision::service::EventNotifierImpl>();
-    registry.Register<anet::vision::service::IEventNotifier>(std::move(eventNotifier));
+    registry.Register<anet::vision::service::IEventNotifier>(
+        std::make_unique<anet::vision::service::ChannelEventNotifierImpl>(std::move(event_sink)));
 
     registry.Register<anet::vision::service::MemoryPoolServiceImpl>(
         std::make_unique<anet::vision::service::MemoryPoolServiceImpl>());
 
     registry.Register<anet::vision::service::IStorageCleanService>(
         std::make_unique<anet::vision::service::StorageCleanServiceImpl>());
-
-    registry.Register<anet::vision::service::IWatchDogService>(
-        std::make_unique<anet::vision::service::WatchDogServiceImpl>());
 
     registry.Register<anet::vision::service::IDbService>(std::make_unique<anet::vision::service::DbServiceImpl>());
 
@@ -178,19 +170,11 @@ static void RegisterInfrastructureServices() {
     registry.Register<anet::vision::service::ILlmInferService>(
         std::make_unique<anet::vision::service::LlmInferServiceImpl>());
 
-    // Preserve HTTP, MQTT, then network configuration construction order.
-    // Registry shutdown destroys these services in the reverse order.
-    registry.Register<anet::vision::service::IHttpLifecycle>(
-        std::make_unique<anet::vision::service::HttpLifecycleServiceImpl>(
-            []() { return std::make_unique<anet::vision::ApiRouter>(anet::vision::MessageFromType::MessageFromHttp); }));
     registry.Register<anet::vision::service::IMqttLifecycle>(
         std::make_unique<anet::vision::service::MqttLifecycleServiceImpl>(
             []() { return std::make_unique<anet::vision::ApiRouter>(anet::vision::MessageFromType::MessageFromMqtt); }));
     registry.Register<anet::vision::service::INetworkConfig>(
         std::make_unique<anet::vision::service::NetworkConfigServiceImpl>());
-
-    registry.Register<anet::vision::service::IDeviceDiscoveryService>(
-        std::make_unique<anet::vision::service::DeviceDiscoveryServiceImpl>());
 
     registry.Register<anet::vision::service::IHttpClient>(std::make_unique<anet::vision::service::HttpClientImpl>());
     registry.Register<anet::vision::service::IGb28181Management>(
@@ -283,7 +267,6 @@ static void RegisterBusinessServices() {
     registry.Register<anet::vision::service::IAlarmPushService>(
         std::make_unique<anet::vision::service::AlarmPushServiceImpl>());
 
-    registry.Register<anet::vision::service::IAuthService>(std::make_unique<anet::vision::service::AuthServiceImpl>());
     registry.Register<anet::vision::service::IScheduleService>(
         std::make_unique<anet::vision::service::ScheduleServiceImpl>());
     registry.Register<anet::vision::service::IFaceLibService>(
@@ -331,11 +314,7 @@ static void RegisterBusinessServices() {
 
 static void InitializeServices() {
     auto& registry = anet::vision::service::ServiceRegistry::Instance();
-    try {
-        registry.Get<anet::vision::service::IGb28181Management>().Init();
-    } catch (const std::exception&) {
-        LOG_ERRO("{}", "GB28181 management unavailable; restore its configuration and key together");
-    }
+    LOG_WARN("{}", "GB28181 is not started, whatever its stored configuration says, until specs/0035");
     try {
         registry.Get<anet::vision::service::IOnvifService>().Init();
     } catch (const std::exception&) {
@@ -382,33 +361,7 @@ static void InitializeServices() {
 }
 
 static void InitializeExternalComponents() {
-    using namespace constants;
-
-    // Storage space periodic cleanup
     anet::vision::service::ServiceRegistry::Instance().Get<anet::vision::service::IStorageCleanService>().Start();
-
-    // HTTP Server Init
-    const int http_port = anet::vision::util::GetEnvIntOrDefault("ANET_VISION_HTTP_PORT", kDefaultHttpPort);
-    anet::vision::service::ServiceRegistry::Instance().Get<anet::vision::service::IHttpLifecycle>().InitHttpServer(
-        "0.0.0.0", static_cast<uint16_t>(http_port));
-
-    // uWebSockets Server Init
-    const int websocket_port = anet::vision::util::GetEnvIntOrDefault("ANET_VISION_WEBSOCKET_PORT", kDefaultWebSocketPort);
-    anet::vision::service::ServiceRegistry::Instance().Get<anet::vision::service::IEventNotifier>().InitializeWebSocket(
-        "0.0.0.0", websocket_port);
-
-    // Device discovery multicast service (async init with retry).
-    anet::vision::service::ServiceRegistry::Instance().Get<anet::vision::service::IDeviceDiscoveryService>().Start();
-
-#ifndef ANET_VISION_DEV_MODE
-    // Hardware watchdog — feeds /dev/watchdog to prevent system reset on hang.
-    // Disabled in development builds (ANET_VISION_DEV_MODE) to avoid device resets during debugging.
-    if (!anet::vision::service::ServiceRegistry::Instance().Get<anet::vision::service::IWatchDogService>().Start()) {
-        LOG_ERRO("{}", "Hardware watchdog failed to start; watchdog protection is unavailable");
-    }
-#else
-    LOG_WARN("{}", "Watchdog disabled (ANET_VISION_DEV_MODE build)");
-#endif
 }
 
 static void StopExternalComponents() {
@@ -426,27 +379,12 @@ static void StopExternalComponents() {
     // Stop every external caller before ServiceRegistry::ShutdownAll(). Get()
     // returns non-owning references, so registry destruction is only safe after
     // ingress and background producers have joined their worker threads.
-    if (registry.Has<anet::vision::service::IWatchDogService>()) {
-        stop("hardware watchdog", [&registry]() {
-            if (!registry.Get<anet::vision::service::IWatchDogService>().Stop()) {
-                LOG_ERRO("{}", "Hardware watchdog shutdown not confirmed");
-            }
-        });
-    }
-    if (registry.Has<anet::vision::service::IHttpLifecycle>()) {
-        stop("HTTP server",
-             [&registry]() { registry.Get<anet::vision::service::IHttpLifecycle>().StopHttpServer(); });
-    }
     if (registry.Has<anet::vision::service::IMqttLifecycle>()) {
         stop("MQTT client", [&registry]() { registry.Get<anet::vision::service::IMqttLifecycle>().MqttShutdown(); });
     }
     if (registry.Has<anet::vision::service::INetworkConfig>()) {
         stop("network configuration worker",
              [&registry]() { registry.Get<anet::vision::service::INetworkConfig>().StopAsyncApply(); });
-    }
-    if (registry.Has<anet::vision::service::IDeviceDiscoveryService>()) {
-        stop("device discovery",
-             [&registry]() { registry.Get<anet::vision::service::IDeviceDiscoveryService>().Stop(); });
     }
     if (registry.Has<anet::vision::service::ITimerRestartService>()) {
         stop("scheduled restart timer",
@@ -479,7 +417,7 @@ static void StopExternalComponents() {
              [&registry]() { registry.Get<anet::vision::service::IAlarmPushService>().Stop(); });
     }
     if (registry.Has<anet::vision::service::IEventNotifier>()) {
-        stop("WebSocket server",
+        stop("event channel",
              [&registry]() { registry.Get<anet::vision::service::IEventNotifier>().ShutdownWebSocket(); });
     }
     if (registry.Has<anet::vision::service::IStorageCleanService>()) {
@@ -488,17 +426,13 @@ static void StopExternalComponents() {
     }
 }
 
-void SwDeviceInit() {
+void SwDeviceInit(EventSink event_sink) {
     anet::vision::util::ProcessShutdown::ResetForStartup();
-    RegisterInfrastructureServices();
+    RegisterInfrastructureServices(std::move(event_sink));
     RegisterBusinessServices();
     anet::vision::service::ServiceRegistry::Instance().CompleteRegistration();
     InitializeServices();
     InitializeExternalComponents();
-}
-
-void SwDeviceRun() {
-    anet::vision::service::ServiceRegistry::Instance().Get<anet::vision::service::IHttpLifecycle>().RunHttpLoop();
 }
 
 void SwDeviceDestroy() {

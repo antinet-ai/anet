@@ -14,6 +14,7 @@
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/RefusedFeatures.h"
 #include "util/SafeParse.h"
 #include "util/TimingConstants.h"
 
@@ -333,6 +334,10 @@ void NetworkConfigServiceImpl::Init() {
     return;
 #endif
     LoadCfg();
+    if (!refused::kHostChangesAllowed) {
+        LOG_WARN("The stored network configuration is not applied at start. {}", refused::kHostChanges);
+        return;
+    }
     platform::DnsEffect(GetCfgDns());
     int ret_code = 0;
 

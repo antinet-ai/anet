@@ -3,20 +3,20 @@
  * test_api_router_extended.cc - Extended ApiRouter unit tests
  *
  * Covers route registration completeness, case-insensitive lookup,
- * MQTT auth bypass, Handler() accessor, and DispatchJson error paths.
+ * MQTT refusal, Handler() accessor, and DispatchJson error paths.
  */
 #include "api/ApiRouter.h"
-#include "mock/MockAuthService.h"
 #include "mock/MockScheduleService.h"
 #include "support/ApiRouterTestDependencies.h"
+#include "support/ServiceChannelRequest.h"
 #include "util/ErrorCode.h"
 #include "util/MsgBaseTypes.h"
 
 using namespace anet::vision;
+using anet::vision::test::DispatchFromService;
 
 // Compatibility macros for renamed ApiRouter methods
 #define InterfaceSupport SupportsRoute
-#define HandMessage DispatchRequest
 
 TEST_CASE("ApiRouter: Route registration completeness", "[ApiRouter][routes]") {
     test::ApiRouterTestDependencies mocks;
@@ -31,9 +31,9 @@ TEST_CASE("ApiRouter: Route registration completeness", "[ApiRouter][routes]") {
         REQUIRE(router.InterfaceSupport("/v1/vision/visionhost/QueryLogs"));
     }
 
-    SECTION("Auth routes registered") {
-        REQUIRE(router.InterfaceSupport("/gtw/vision/login/DoLogin"));
-        REQUIRE(router.InterfaceSupport("/gtw/vision/login/ModifyPassword"));
+    SECTION("The imported login routes are not registered") {
+        REQUIRE_FALSE(router.InterfaceSupport("/gtw/vision/login/DoLogin"));
+        REQUIRE_FALSE(router.InterfaceSupport("/gtw/vision/login/ModifyPassword"));
     }
 
     SECTION("Schedule routes registered") {
@@ -112,34 +112,31 @@ TEST_CASE("ApiRouter: Case-insensitive routing", "[ApiRouter][routes]") {
     ApiRouter router(MessageFromType::MessageFromHttp);
 
     // All route lookups go through util::ToLower, so mixed case should work
-    REQUIRE(router.InterfaceSupport("/GTW/VISION/LOGIN/DOLOGIN"));
-    REQUIRE(router.InterfaceSupport("/gtw/vision/LOGIN/DoLogin"));
+    REQUIRE(router.InterfaceSupport("/GTW/VISION/CAMERA/ADD"));
+    REQUIRE(router.InterfaceSupport("/gtw/vision/CAMERA/Add"));
     REQUIRE(router.InterfaceSupport("/GTW/VISION/SCHEDULE/PAGE"));
 }
 
-TEST_CASE("ApiRouter: MQTT source bypasses auth check", "[ApiRouter][auth]") {
+TEST_CASE("ApiRouter: MQTT requests are refused", "[ApiRouter][auth]") {
     test::ApiRouterTestDependencies mocks;
     ApiRouter mqttRouter(MessageFromType::MessageFromMqtt);
 
+    FORBID_CALL(mocks.scheduleSvc, Query(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_));
+
+    RequestDispatchContext context;
+    context.uri       = "/gtw/vision/schedule/Page";
+    context.transport = RequestTransport::kMqtt;
     std::string response;
-    std::string invalidMtk = "invalid";
-
-    std::vector<MsgScheduleTemplate> dummyRet;
-    ALLOW_CALL(mocks.scheduleSvc, Query(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_))
-        .RETURN(dummyRet);
-
-    bool ret =
-        mqttRouter.HandMessage("/gtw/vision/schedule/Page", invalidMtk, R"({"msgId":"1","data":{}})", response);
-    REQUIRE(ret == true);
-    REQUIRE(response.find("Auth Failed") == std::string::npos);
+    REQUIRE_FALSE(mqttRouter.DispatchRequest(context, R"({"msgId":"1","data":{}})", response));
+    REQUIRE(response.find("Auth Failed") != std::string::npos);
 }
 
-TEST_CASE("ApiRouter: HandMessage(4-arg) unsupported route", "[ApiRouter]") {
+TEST_CASE("ApiRouter: unsupported route", "[ApiRouter]") {
     test::ApiRouterTestDependencies mocks;
     ApiRouter router(MessageFromType::MessageFromHttp);
 
     std::string response;
-    bool ret = router.HandMessage("/nonexistent/route", "token", "{}", response);
+    bool ret = DispatchFromService(router, "/nonexistent/route", "{}", response);
 
     REQUIRE(ret == false);
     REQUIRE(response.find("Interface Not Support") != std::string::npos);
@@ -163,9 +160,8 @@ TEST_CASE("ApiRouter: DispatchJson with malformed JSON", "[ApiRouter][dispatch]"
     test::ApiRouterTestDependencies mocks;
     ApiRouter router(MessageFromType::MessageFromHttp);
 
-    ALLOW_CALL(mocks.authSvc, IsValidToken("valid-token")).RETURN(true);
     std::string response;
-    bool ret = router.HandMessage("/v1/vision/visionhost/InterfaceTest", "valid-token", "{{not json}}", response);
+    bool ret = DispatchFromService(router, "/v1/vision/visionhost/InterfaceTest", "{{not json}}", response);
 
     REQUIRE(ret == true);
     // Should get an error response (legacy JSON parse error) rather than crash
@@ -176,10 +172,8 @@ TEST_CASE("ApiRouter: InterfaceTest returns success for valid JSON", "[ApiRouter
     test::ApiRouterTestDependencies mocks;
     ApiRouter router(MessageFromType::MessageFromHttp);
 
-    ALLOW_CALL(mocks.authSvc, IsValidToken("valid-token")).RETURN(true);
     std::string response;
-    bool ret =
-        router.HandMessage("/v1/vision/visionhost/InterfaceTest", "valid-token", R"({"test":"hello"})", response);
+    bool ret = DispatchFromService(router, "/v1/vision/visionhost/InterfaceTest", R"({"test":"hello"})", response);
 
     REQUIRE(ret == true);
     REQUIRE(response.find("resCode") != std::string::npos);
@@ -190,10 +184,8 @@ TEST_CASE("ApiRouter: InterfaceTest with error trigger", "[ApiRouter][handler]")
     ApiRouter router(MessageFromType::MessageFromHttp);
 
     // test == "111" triggers ParameterLenError in MessageHandler::Handle
-    ALLOW_CALL(mocks.authSvc, IsValidToken("valid-token")).RETURN(true);
     std::string response;
-    bool ret =
-        router.HandMessage("/v1/vision/visionhost/InterfaceTest", "valid-token", R"({"test":"111"})", response);
+    bool ret = DispatchFromService(router, "/v1/vision/visionhost/InterfaceTest", R"({"test":"111"})", response);
 
     REQUIRE(ret == true);
     // Response should contain failed resCode
@@ -205,7 +197,7 @@ TEST_CASE("ApiRouter: Probe returns empty success", "[ApiRouter][handler]") {
     ApiRouter router(MessageFromType::MessageFromHttp);
 
     std::string response;
-    bool ret = router.HandMessage("/v1/vision/visionhost/Probe", "", "{}", response);
+    bool ret = DispatchFromService(router, "/v1/vision/visionhost/Probe", "{}", response);
 
     REQUIRE(ret == true);
     REQUIRE(response.find("resCode") != std::string::npos);

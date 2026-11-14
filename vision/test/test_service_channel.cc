@@ -1,0 +1,503 @@
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "catch_amalgamated.hpp"
+#include "network/channel/ChannelFrames.h"
+#include "network/channel/ProcessIdentity.h"
+#include "network/channel/ServiceChannel.h"
+#include "nlohmann/json.hpp"
+#include "support/ScopedPathOverride.h"
+#include "support/ServiceChannelRequest.h"
+
+using namespace anet::vision;
+using namespace anet::vision::network::channel;
+using Json = nlohmann::json;
+
+namespace {
+
+constexpr PacketLimits kTestLimits{1ULL << 27, 4};
+constexpr const char* kEchoRoute    = "/gtw/vision/echo";
+constexpr const char* kSlowRoute    = "/gtw/vision/slow";
+constexpr const char* kMissingRoute = "/gtw/vision/missing";
+
+class SocketPair {
+public:
+    SocketPair() {
+        int ends[2];
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) == 0);
+        service_ = ends[0];
+        worker_  = ends[1];
+        timeval timeout{};
+        timeout.tv_sec = 10;
+        REQUIRE(setsockopt(service_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+        REQUIRE(setsockopt(worker_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+    }
+    ~SocketPair() {
+        CloseService();
+        CloseWorker();
+    }
+    SocketPair(const SocketPair&)            = delete;
+    SocketPair& operator=(const SocketPair&) = delete;
+
+    [[nodiscard]] int Service() const {
+        return service_;
+    }
+    [[nodiscard]] int Worker() const {
+        return worker_;
+    }
+    void CloseService() {
+        if (service_ >= 0) {
+            close(service_);
+            service_ = -1;
+        }
+    }
+    void CloseWorker() {
+        if (worker_ >= 0) {
+            close(worker_);
+            worker_ = -1;
+        }
+    }
+
+private:
+    int service_{-1};
+    int worker_{-1};
+};
+
+std::string Frame(std::uint64_t request, std::uint8_t kind, std::string_view payload,
+                  std::uint8_t reserved = 0, std::optional<std::uint32_t> stated_length = std::nullopt) {
+    std::string frame(kFrameHeaderBytes, '\0');
+    for (int index = 0; index < 8; ++index) {
+        frame[index] = static_cast<char>(request >> (8 * index));
+    }
+    frame[8]                   = static_cast<char>(kind);
+    frame[10]                  = static_cast<char>(reserved);
+    const std::uint32_t length = stated_length.value_or(static_cast<std::uint32_t>(payload.size()));
+    for (int index = 0; index < 4; ++index) {
+        frame[12 + index] = static_cast<char>(length >> (8 * index));
+    }
+    frame.append(payload);
+    return frame;
+}
+
+void Send(int fd, std::uint64_t request, const Json& message, std::vector<std::string> parts = {}) {
+    Packet packet;
+    packet.request = request;
+    packet.message = message.dump();
+    packet.parts   = std::move(parts);
+    WriteAll(fd, EncodePacket(packet));
+}
+
+Packet Receive(int fd) {
+    Packet packet;
+    REQUIRE(ReadPacket(fd, kTestLimits, packet) == ReadStatus::kPacket);
+    return packet;
+}
+
+std::map<std::uint64_t, Packet> ReceiveFor(int fd, const std::set<std::uint64_t>& requests) {
+    std::map<std::uint64_t, Packet> received;
+    while (received.size() < requests.size()) {
+        auto packet = Receive(fd);
+        REQUIRE(requests.count(packet.request) == 1);
+        REQUIRE(received.count(packet.request) == 0);
+        const auto request = packet.request;
+        received.emplace(request, std::move(packet));
+    }
+    return received;
+}
+
+Json Request(const std::string& route) {
+    return {{"type", "request"},   {"route", route},
+            {"method", "post"},    {"caller", {{"id", test::kServiceCallerPseudonym}, {"kind", "person"}}},
+            {"body_type", "json"}, {"content_type", "application/json"},
+            {"upload", nullptr}};
+}
+
+Json Hello(std::uint32_t process_id, std::uint64_t creation_stamp) {
+    return {{"type", "hello"},
+            {"version", kProtocolVersion},
+            {"service", {{"process_id", process_id}, {"creation_stamp", creation_stamp}}}};
+}
+
+std::uint64_t OwnCreationStamp() {
+    const auto stamp = ReadCreationStamp(getpid());
+    REQUIRE(stamp.has_value());
+    return *stamp;
+}
+
+class ScriptedDispatcher final : public IRequestDispatcher {
+public:
+    bool SupportsRoute(const std::string& uri) override {
+        return uri == kEchoRoute || uri == kSlowRoute;
+    }
+    RequestAdmission InspectRequest(RequestDispatchContext& /*context*/,
+                                    bool /*require_known_route*/) override {
+        return RequestAdmission::kAllowed;
+    }
+    bool DispatchRequest(const RequestDispatchContext& context, const std::string& body,
+                         std::string& response) override {
+        RequestDispatchResponse full;
+        const bool admitted = DispatchRequestResponse(context, body, full);
+        response            = full.body;
+        return admitted;
+    }
+    bool DispatchRequestResponse(const RequestDispatchContext& context, const std::string& body,
+                                 RequestDispatchResponse& response) override {
+        if (context.uri == kEchoRoute) {
+            response.body = Json{
+                {"principal", context.principal},
+                {"serviceChannel", context.transport == RequestTransport::kServiceChannel},
+                {"method", context.http_method},
+                {"body", body}}.dump();
+            return true;
+        }
+        if (context.uri == kSlowRoute) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            response.body = R"({"resCode":1})";
+            return true;
+        }
+        response.body = R"({"resCode":0})";
+        return false;
+    }
+};
+
+[[noreturn]] void RunWorker(int fd, ChannelSettings settings) {
+    alarm(30);
+    int code = 2;
+    try {
+        auto channel = ServiceChannel::Attach(fd, settings, []() { std::_Exit(3); });
+        channel->ReportReady();
+        code = channel->Serve([]() { return std::make_unique<ScriptedDispatcher>(); }) ? 0 : 1;
+    } catch (const std::exception&) {
+        code = 2;
+    }
+    std::_Exit(code);
+}
+
+class ForkedWorker {
+public:
+    ForkedWorker(SocketPair& pair, ChannelSettings settings) {
+        pid_ = fork();
+        REQUIRE(pid_ >= 0);
+        if (pid_ == 0) {
+            pair.CloseService();
+            RunWorker(pair.Worker(), settings);
+        }
+        pair.CloseWorker();
+    }
+    ~ForkedWorker() {
+        if (pid_ > 0) {
+            kill(pid_, SIGKILL);
+            waitpid(pid_, nullptr, 0);
+        }
+    }
+    ForkedWorker(const ForkedWorker&)            = delete;
+    ForkedWorker& operator=(const ForkedWorker&) = delete;
+
+    [[nodiscard]] pid_t Pid() const {
+        return pid_;
+    }
+
+    int WaitForExit() {
+        int status = 0;
+        REQUIRE(waitpid(pid_, &status, 0) == pid_);
+        pid_ = -1;
+        REQUIRE(WIFEXITED(status));
+        return WEXITSTATUS(status);
+    }
+
+private:
+    pid_t pid_{-1};
+};
+
+void Greet(int service_fd, pid_t worker_pid) {
+    Send(service_fd, 0, Hello(static_cast<std::uint32_t>(getpid()), OwnCreationStamp()));
+    const auto started = Receive(service_fd);
+    REQUIRE(started.request == 0);
+    const auto message = Json::parse(started.message);
+    REQUIRE(message["type"] == "started");
+    REQUIRE(message["version"] == kProtocolVersion);
+    REQUIRE(message["worker"]["process_id"] == static_cast<std::uint32_t>(worker_pid));
+    const auto worker_stamp = ReadCreationStamp(worker_pid);
+    REQUIRE(worker_stamp.has_value());
+    REQUIRE(message["worker"]["creation_stamp"] == *worker_stamp);
+    const auto ready = Receive(service_fd);
+    REQUIRE(ready.request == 0);
+    REQUIRE(Json::parse(ready.message) == Json{{"type", "ready"}});
+}
+
+void ExpectAttachRefused(SocketPair& pair, ChannelSettings settings = {}) {
+    REQUIRE_THROWS_AS(ServiceChannel::Attach(pair.Worker(), settings, []() {}), ChannelError);
+}
+
+}  // namespace
+
+TEST_CASE("Channel frames carry a message and parts of any size", "[service-channel][frames]") {
+    SocketPair pair;
+    Packet sent;
+    sent.request = 42;
+    sent.message = R"({"type":"answer"})";
+    sent.parts   = {std::string(3 * kMaxFramePayloadBytes + 17, 'x'), "", "tail"};
+    std::thread writer([&]() { WriteAll(pair.Service(), EncodePacket(sent)); });
+    Packet received;
+    const auto status = ReadPacket(pair.Worker(), kTestLimits, received);
+    writer.join();
+    REQUIRE(status == ReadStatus::kPacket);
+    REQUIRE(received.request == sent.request);
+    REQUIRE(received.message == sent.message);
+    REQUIRE(received.parts == sent.parts);
+}
+
+TEST_CASE("Channel frames report a channel that closes between packets", "[service-channel][frames]") {
+    SocketPair pair;
+    pair.CloseService();
+    Packet packet;
+    REQUIRE(ReadPacket(pair.Worker(), kTestLimits, packet) == ReadStatus::kClosed);
+}
+
+TEST_CASE("Channel frames refuse malformed and oversized packets", "[service-channel][frames]") {
+    struct Case {
+        const char* name;
+        std::string bytes;
+        PacketLimits limits;
+    };
+    const std::vector<Case> cases{
+        {"unknown kind", Frame(1, 3, "{}"), kTestLimits},
+        {"reserved byte set", Frame(1, 2, "{}", 1), kTestLimits},
+        {"frame above the frame limit", Frame(1, 2, "", 0, kMaxFramePayloadBytes + 1), kTestLimits},
+        {"empty continuing frame", Frame(1, 0, ""), kTestLimits},
+        {"interleaved request", Frame(1, 1, "{}") + Frame(2, 2, "body"), kTestLimits},
+        {"channel ends inside a packet", Frame(1, 1, "{}"), kTestLimits},
+        {"channel ends inside a header", Frame(1, 2, "{}").substr(0, 8), kTestLimits},
+        {"channel ends inside a payload", Frame(1, 2, "{}", 0, 10), kTestLimits},
+        {"packet above the packet limit", Frame(1, 2, std::string(11, 'x')), PacketLimits{10, 4}},
+        {"more parts than allowed", Frame(1, 1, "{}") + Frame(1, 2, "body"), PacketLimits{1024, 1}},
+    };
+    for (const auto& item : cases) {
+        INFO(item.name);
+        SocketPair pair;
+        WriteAll(pair.Service(), item.bytes);
+        REQUIRE(shutdown(pair.Service(), SHUT_WR) == 0);
+        Packet packet;
+        REQUIRE_THROWS_AS(ReadPacket(pair.Worker(), item.limits, packet), FrameError);
+    }
+}
+
+TEST_CASE("The worker refuses a channel whose greeting is missing or wrong", "[service-channel][greeting]") {
+    SocketPair pair;
+    const auto parent       = static_cast<std::uint32_t>(getppid());
+    const auto parent_stamp = ReadCreationStamp(getppid());
+    REQUIRE(parent_stamp.has_value());
+
+    SECTION("no greeting in time") {
+        ChannelSettings settings;
+        settings.greeting_timeout_ms = 50;
+        ExpectAttachRefused(pair, settings);
+    }
+    SECTION("the channel closes before the greeting") {
+        pair.CloseService();
+        ExpectAttachRefused(pair);
+    }
+    SECTION("the first message is not a greeting") {
+        auto hello    = Hello(parent, *parent_stamp);
+        hello["type"] = "started";
+        Send(pair.Service(), 0, hello);
+        ExpectAttachRefused(pair);
+    }
+    SECTION("the greeting has a request number") {
+        Send(pair.Service(), 7, Hello(parent, *parent_stamp));
+        ExpectAttachRefused(pair);
+    }
+    SECTION("the greeting speaks another protocol version") {
+        auto hello       = Hello(parent, *parent_stamp);
+        hello["version"] = kProtocolVersion + 1;
+        Send(pair.Service(), 0, hello);
+        ExpectAttachRefused(pair);
+    }
+    SECTION("the greeting carries a field the protocol does not define") {
+        auto hello          = Hello(parent, *parent_stamp);
+        hello["credential"] = "anything";
+        Send(pair.Service(), 0, hello);
+        ExpectAttachRefused(pair);
+    }
+    SECTION("the greeting names a process that is not the parent") {
+        Send(pair.Service(), 0, Hello(static_cast<std::uint32_t>(getpid()), OwnCreationStamp()));
+        ExpectAttachRefused(pair);
+    }
+    SECTION("the greeting names the parent with another start time") {
+        Send(pair.Service(), 0, Hello(parent, *parent_stamp + 1));
+        ExpectAttachRefused(pair);
+    }
+    SECTION("the greeting is not JSON") {
+        Packet packet;
+        packet.message = "not json";
+        WriteAll(pair.Service(), EncodePacket(packet));
+        ExpectAttachRefused(pair);
+    }
+}
+
+TEST_CASE("A worker greeted by its parent serves requests with the caller's pseudonym",
+          "[service-channel][handshake]") {
+    SocketPair pair;
+    ChannelSettings settings;
+    settings.request_threads = 1;
+    settings.request_queue   = 1;
+    ForkedWorker worker(pair, settings);
+    Greet(pair.Service(), worker.Pid());
+
+    Send(pair.Service(), 1, Request(kEchoRoute), {R"({"a":1})"});
+    const auto echo = Receive(pair.Service());
+    REQUIRE(echo.request == 1);
+    REQUIRE(Json::parse(echo.message) == Json{{"type", "answer"}, {"status", 200}, {"file", nullptr}});
+    REQUIRE(echo.parts.size() == 1);
+    const auto echoed = Json::parse(echo.parts.front());
+    REQUIRE(echoed["principal"] == test::kServiceCallerPseudonym);
+    REQUIRE(echoed["serviceChannel"] == true);
+    REQUIRE(echoed["method"] == "POST");
+    REQUIRE(echoed["body"] == R"({"a":1})");
+
+    Send(pair.Service(), 2, Request(kMissingRoute), {"{}"});
+    const auto missing = Receive(pair.Service());
+    REQUIRE(missing.request == 2);
+    REQUIRE(Json::parse(missing.message)["status"] == 404);
+
+    auto forged          = Request(kEchoRoute);
+    forged["credential"] = "session-token";
+    Send(pair.Service(), 3, forged, {"{}"});
+    const auto malformed = Receive(pair.Service());
+    REQUIRE(malformed.request == 3);
+    REQUIRE(Json::parse(malformed.message) == Json{{"type", "failed"}, {"reason", "malformed"}});
+
+    auto unknown_method      = Request(kEchoRoute);
+    unknown_method["method"] = "delete";
+    Send(pair.Service(), 4, unknown_method, {"{}"});
+    REQUIRE(Json::parse(Receive(pair.Service()).message) ==
+            Json{{"type", "failed"}, {"reason", "malformed"}});
+
+    Send(pair.Service(), 0, Json{{"type", "shutdown"}});
+    REQUIRE(worker.WaitForExit() == 0);
+}
+
+TEST_CASE("A worker serves media only as regular files inside its directories", "[service-channel][media]") {
+    namespace fs = std::filesystem;
+    const fs::path root =
+        fs::temp_directory_path() / ("anet_vision_channel_media_" + std::to_string(getpid()));
+    fs::remove_all(root);
+    const auto data    = root / "data";
+    const auto outside = root / "outside";
+    fs::create_directories(data / "event" / "2026");
+    fs::create_directories(data / "weblibPic" / "facePicture");
+    fs::create_directories(data / "conf");
+    fs::create_directories(outside);
+    std::ofstream(data / "event" / "2026" / "snap.jpg") << "jpeg";
+    std::ofstream(data / "weblibPic" / "facePicture" / "1.jpg") << "face";
+    std::ofstream(data / "conf" / "auth.json") << "secret";
+    std::ofstream(outside / "secret.txt") << "secret";
+    fs::create_symlink(outside / "secret.txt", data / "event" / "link.jpg");
+    fs::create_directory_symlink(outside, data / "event" / "out");
+    test::ScopedPathOverride paths(data.string(), (root / "app").string());
+
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Greet(pair.Service(), worker.Pid());
+    const auto media = [&pair](std::uint64_t request, const std::string& directory, const std::string& path) {
+        Send(pair.Service(), request, Json{{"type", "media"}, {"directory", directory}, {"path", path}});
+        auto answer = Receive(pair.Service());
+        REQUIRE(answer.request == request);
+        return answer;
+    };
+
+    const auto snapshot = media(1, "event", "2026/snap.jpg");
+    REQUIRE(Json::parse(snapshot.message) ==
+            Json{{"type", "answer"}, {"status", 200}, {"file", {{"name", "snap.jpg"}}}});
+    REQUIRE(snapshot.parts == std::vector<std::string>{"jpeg"});
+    REQUIRE(media(2, "weblibPic", "facePicture/1.jpg").parts == std::vector<std::string>{"face"});
+
+    std::uint64_t request = 3;
+    for (const auto& [directory, path] :
+         std::vector<std::pair<std::string, std::string>>{{"event", "link.jpg"},
+                                                          {"event", "out/secret.txt"},
+                                                          {"event", "../conf/auth.json"},
+                                                          {"event", "2026//snap.jpg"},
+                                                          {"event", ""},
+                                                          {"event", "2026"},
+                                                          {"conf", "auth.json"},
+                                                          {"event", "missing.jpg"}}) {
+        const auto refused = media(request++, directory, path);
+        INFO(directory << "/" << path);
+        REQUIRE(Json::parse(refused.message)["status"] == 404);
+        REQUIRE(refused.parts.size() == 1);
+        REQUIRE(refused.parts.front().find("secret") == std::string::npos);
+    }
+
+    Send(pair.Service(), 0, Json{{"type", "shutdown"}});
+    REQUIRE(worker.WaitForExit() == 0);
+    fs::remove_all(root);
+}
+
+TEST_CASE("A worker whose pool is full answers busy at once", "[service-channel][busy]") {
+    SocketPair pair;
+    ChannelSettings settings;
+    settings.request_threads = 1;
+    settings.request_queue   = 1;
+    ForkedWorker worker(pair, settings);
+    Greet(pair.Service(), worker.Pid());
+
+    for (std::uint64_t request : {10, 11, 12}) {
+        Send(pair.Service(), request, Request(kSlowRoute), {"{}"});
+    }
+    const Json busy   = {{"type", "failed"}, {"reason", "busy"}};
+    const Json served = {{"type", "answer"}, {"status", 200}, {"file", nullptr}};
+    const auto first  = Receive(pair.Service());
+    REQUIRE((first.request == 11 || first.request == 12));
+    REQUIRE(Json::parse(first.message) == busy);
+    const std::uint64_t other = first.request == 11 ? 12 : 11;
+    const auto rest           = ReceiveFor(pair.Service(), {10, other});
+    REQUIRE(Json::parse(rest.at(10).message) == served);
+    const auto other_answer = Json::parse(rest.at(other).message);
+    REQUIRE((other_answer == busy || other_answer == served));
+
+    Send(pair.Service(), 0, Json{{"type", "shutdown"}});
+    REQUIRE(worker.WaitForExit() == 0);
+}
+
+TEST_CASE("A worker stops when the service breaks the protocol or closes the channel",
+          "[service-channel][violation]") {
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Greet(pair.Service(), worker.Pid());
+
+    SECTION("a malformed frame") {
+        WriteAll(pair.Service(), Frame(1, 9, "{}"));
+        REQUIRE(worker.WaitForExit() == 1);
+    }
+    SECTION("an unsolicited request") {
+        Send(pair.Service(), 0, Request(kEchoRoute), {"{}"});
+        REQUIRE(worker.WaitForExit() == 1);
+    }
+    SECTION("a message the worker never receives") {
+        Send(pair.Service(), 5, Json{{"type", "answer"}, {"status", 200}, {"file", nullptr}}, {"{}"});
+        REQUIRE(worker.WaitForExit() == 1);
+    }
+    SECTION("the channel closes") {
+        pair.CloseService();
+        REQUIRE(worker.WaitForExit() == 1);
+    }
+}

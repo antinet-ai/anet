@@ -27,7 +27,6 @@
 #include "service/media/IVideoFrameCodec.h"
 #include "service/model/IModelService.h"
 #include "service/modelguard/IModelAuthorizationService.h"
-#include "service/network/IAuthService.h"
 #include "service/network/INetworkConfig.h"
 #include "service/onboarding/IOnboardingService.h"
 #include "service/system/IConfigNetworkService.h"
@@ -45,8 +44,6 @@ namespace anet::vision {
 
 ApiRouter::ApiRouter(MessageFromType from)
     : handler_(std::make_unique<MessageHandler>()),
-      auth_handler_(std::make_unique<MessageAuthHandler>(
-          service::ServiceRegistry::Instance().Get<service::IAuthService>())),
       network_handler_(std::make_unique<MessageNetworkHandler>(
           service::ServiceRegistry::Instance().Get<service::INetworkConfig>())),
       algorithm_handler_(std::make_unique<MessageAlgorithmHandler>(
@@ -150,43 +147,6 @@ void ApiRouter::RegisterCoreRoutes() {
     ROUTE_CORE("/v1/vision/visionhost/", kAuth, QueryTaskInfo);
     ROUTE_CORE("/v1/vision/visionhost/", kAuth, QueryDeviceMemStatus);
     ROUTE_CORE("/v1/vision/visionhost/", kAuth, QueryLogs);
-
-    // ── Core API compatible route (unified /gtw/vision/ prefix for frontend) ────────────
-    url_map_[util::ToLower("/gtw/vision/visionhost/PTaskCreate")] = {
-        kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<MsgPTaskCreateSend, MsgPTaskCreateRecv>(GetMessageFrom(), *handler_,
-                                                                                jsonStr, errc);
-        }};
-    url_map_[util::ToLower("/gtw/vision/visionhost/PTaskCancle")] = {
-        kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<MsgPTaskCancleSend, MsgPTaskCancleRecv>(GetMessageFrom(), *handler_,
-                                                                                jsonStr, errc);
-        }};
-    url_map_[util::ToLower("/gtw/vision/visionhost/PTaskDetectPic")] = {
-        kAuth,
-        {},
-        [this](const RequestDispatchContext& context, const std::string& jsonStr,
-               std::error_condition& errc) {
-            return detail::DispatchJsonWithContext<MsgPTaskDetectPicSend, MsgPTaskDetectPicRecv>(
-                GetMessageFrom(), *handler_, context, jsonStr, errc);
-        }};
-
-    // ── Login (No Auth) ─────────────────────────────────────────────────
-    ROUTE("/gtw/vision/login/", kNoAuth, auth_handler_, Auth, DoLogin);
-    url_map_[util::ToLower("/gtw/vision/login/ModifyPassword")] = {
-        kAuth,
-        {},
-        [this](const RequestDispatchContext& context, const std::string& json_str,
-               std::error_condition& errc) {
-            std::string authenticated_json = json_str.empty() ? "{}" : json_str;
-            auto doc                       = nlohmann::json::parse(authenticated_json, nullptr, false);
-            if (doc.is_object()) {
-                doc["mtk"]         = context.credential;
-                authenticated_json = doc.dump();
-            }
-            return detail::DispatchJson<Auth::MsgModifyPasswordSend, Auth::MsgModifyPasswordRecv>(
-                GetMessageFrom(), *auth_handler_, authenticated_json, errc);
-        }};
 }
 
 void ApiRouter::RegisterNetworkRoutes() {

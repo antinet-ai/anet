@@ -25,6 +25,7 @@
 #include "util/JsonStructUtil.h"
 #include "util/LimitedTypeJson.h"
 #include "util/PathUtil.h"
+#include "util/RefusedFeatures.h"
 #include "util/TimeUtil.h"
 
 namespace anet::vision::service {
@@ -391,6 +392,13 @@ void TimeServiceImpl::StopNtpTimer() {
 }
 
 bool TimeServiceImpl::StartNtpTimer(int interval_min, const std::string& host, int port) {
+    // NTP calibration only sets the system clock, a host change (specs/0031, VW-15). Its resolver
+    // would also keep an unconnected UDP socket bound on every interface (VW-6). The timer is
+    // therefore not started, which is the intended state rather than a failure.
+    if (!refused::kHostChangesAllowed) {
+        LOG_WARN("NTP synchronisation with {} is not started. {}", host, refused::kHostChanges);
+        return true;
+    }
     int interval_sec = interval_min * 60;
     if (interval_sec < kMinSyncIntervalSec) {
         interval_sec = kMinSyncIntervalSec;

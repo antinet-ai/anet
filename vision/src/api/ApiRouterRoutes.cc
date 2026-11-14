@@ -6,20 +6,52 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <map>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 #include "api/ApiRouter.h"
 #include "api/ApiRouterInternal.h"
 #include "nlohmann/json.hpp"
 #include "service/detail/ServiceRegistry.h"
-#include "service/network/IAuthService.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/RefusedFeatures.h"
 
 namespace anet::vision {
 namespace {
 
     namespace fs = std::filesystem;
+
+    std::optional<std::string_view> RefusalFor(const std::string& route) {
+        static const std::map<std::string, std::string_view> kRefused{
+            {"/gtw/vision/atomic/model/upload", refused::kModelTrust},
+            {"/gtw/vision/atomic/model/add", refused::kModelTrust},
+            {"/gtw/vision/atomic/model/importmodel", refused::kModelTrust},
+            {"/gtw/vision/system/installmodelauthorization", refused::kModelTrust},
+            {"/gtw/vision/system/downloadmodelauthorizationrequest", refused::kModelTrust},
+            {"/gtw/vision/system/upgrade", refused::kUpgrades},
+            {"/gtw/vision/system/checkupgradespace", refused::kUpgrades},
+            {"/gtw/vision/camera/gb28181manage", refused::kNetworkFeatures},
+            {"/gtw/vision/livestream/requestlivestream", refused::kNetworkFeatures},
+            {"/gtw/vision/livestream/streamkeepalive", refused::kNetworkFeatures},
+            {"/gtw/vision/livestream/streamstop", refused::kNetworkFeatures},
+            {"/gtw/vision/network/modifynetcard", refused::kHostChanges},
+            {"/gtw/vision/network/modifynetdns", refused::kHostChanges},
+            {"/gtw/vision/system/ntpdate", refused::kHostChanges},
+            {"/gtw/vision/system/modifytime", refused::kHostChanges},
+            {"/gtw/vision/system/resetsystem", refused::kHostChanges},
+            {"/gtw/vision/system/modifydevrestartparam", refused::kHostChanges},
+            {"/gtw/vision/system/resetdevrestartparam", refused::kHostChanges},
+            {"/gtw/vision/system/modifyrunmodeparam", refused::kHostChanges},
+        };
+        const auto it = kRefused.find(route);
+        if (it == kRefused.end()) {
+            return std::nullopt;
+        }
+        return it->second;
+    }
 
     class ScopedFd {
     public:
@@ -344,31 +376,11 @@ bool ApiRouter::SupportsRoute(const std::string& interface) {
 }
 
 RequestAdmission ApiRouter::InspectRequest(RequestDispatchContext& context, bool require_known_route) {
-    // Always discard caller-provided identity before evaluating transport
-    // credentials. Resource ownership and admission quotas may only use the
-    // server-derived principal populated below.
-    context.principal.clear();
-    const auto expected_transport =
-        MessageFromType::MessageFromMqtt == from_ ? RequestTransport::kMqtt : RequestTransport::kHttp;
-    if (context.transport != expected_transport) {
+    if (!CallerAdmitted(context)) {
         return RequestAdmission::kUnauthorized;
     }
-
-    InterfaceMsgAuthType auth_type = InterfaceMsgAuthType::Mtk;
-    if (!require_known_route) {
-        if (RequestTransport::kHttp != context.transport) {
-            return RequestAdmission::kUnauthorized;
-        }
-    } else {
-        auto it = url_map_.find(util::ToLower(context.uri));
-        if (it == url_map_.end()) {
-            return RequestAdmission::kRouteNotFound;
-        }
-        auth_type = it->second.authType;
-    }
-
-    if (!CredentialValid(context, auth_type)) {
-        return RequestAdmission::kUnauthorized;
+    if (require_known_route && url_map_.find(util::ToLower(context.uri)) == url_map_.end()) {
+        return RequestAdmission::kRouteNotFound;
     }
     return RequestAdmission::kAllowed;
 }
@@ -390,7 +402,13 @@ bool ApiRouter::DispatchRequest(const RequestDispatchContext& context, const std
         return false;
     }
 
-    auto it = url_map_.find(util::ToLower(context.uri));
+    const auto route = util::ToLower(context.uri);
+    if (const auto refusal = RefusalFor(route)) {
+        errc     = util::ErrorEnum::RefusedUntilLaterSpec;
+        response = detail::ErroResult(std::string(*refusal).c_str(), errc);
+        return true;
+    }
+    auto it = url_map_.find(route);
     if (it->second.context_func) {
         response = it->second.context_func(authorized_context, message, errc);
     } else {
@@ -404,7 +422,7 @@ bool ApiRouter::DispatchRequestResponse(const RequestDispatchContext& context, c
     if (!DispatchRequest(context, message, response.body)) {
         return false;
     }
-    if (context.transport != RequestTransport::kHttp ||
+    if (context.transport != RequestTransport::kServiceChannel ||
         file_download_routes_.count(util::ToLower(context.uri)) == 0) {
         return true;
     }
@@ -424,36 +442,17 @@ bool ApiRouter::DispatchRequestResponse(const RequestDispatchContext& context, c
     return true;
 }
 
-bool ApiRouter::DispatchRequest(const std::string& interface, const std::string& credential,
-                                const std::string& message, std::string& response) {
-    RequestDispatchContext context;
-    context.uri        = interface;
-    context.credential = credential;
-    context.transport =
-        MessageFromType::MessageFromMqtt == from_ ? RequestTransport::kMqtt : RequestTransport::kHttp;
-    return DispatchRequest(context, message, response);
+bool ApiRouter::CallerAdmitted(const RequestDispatchContext& context) {
+    return context.transport == RequestTransport::kServiceChannel && !context.principal.empty();
 }
 
-bool ApiRouter::CredentialValid(RequestDispatchContext& context, InterfaceMsgAuthType interface_auth_type) {
-    if (InterfaceMsgAuthType::None == interface_auth_type) {
-        return true;
+std::vector<std::string> ApiRouter::RegisteredRoutes() const {
+    std::vector<std::string> routes;
+    routes.reserve(url_map_.size());
+    for (const auto& entry : url_map_) {
+        routes.push_back(entry.first);
     }
-
-    if (InterfaceMsgAuthType::Mtk != interface_auth_type) {
-        return false;
-    }
-
-    if (RequestTransport::kMqtt == context.transport) {
-        return true;
-    }
-
-    // If IAuthService is not registered, we cannot authenticate the request.
-    if (!service::ServiceRegistry::Instance().Has<service::IAuthService>()) {
-        return false;
-    }
-    return service::ServiceRegistry::Instance().Get<service::IAuthService>().ResolvePrincipal(
-               context.credential, context.principal) &&
-           !context.principal.empty();
+    return routes;
 }
 
 MessageHandler& ApiRouter::Handler() {

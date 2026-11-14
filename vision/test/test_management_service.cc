@@ -73,6 +73,7 @@ struct Fixture {
     Fixture() {
         context.principal   = "account-a";
         context.http_method = "POST";
+        context.transport   = RequestTransport::kServiceChannel;
         Restart();
         facts = Call("capabilities");
     }
@@ -116,8 +117,12 @@ TEST_CASE("Management authenticates transports and preserves device incarnation"
     auto before = f.facts["incarnation"];
     f.Restart();
     REQUIRE(f.Call("capabilities")["incarnation"] == before);
-    SECTION("MQTT cannot claim HTTP ownership") {
+    SECTION("MQTT cannot claim the service channel's ownership") {
         f.context.transport = RequestTransport::kMqtt;
+        REQUIRE_THROWS_AS(f.Call("capabilities"), ManagementError);
+    }
+    SECTION("HTTP cannot claim the service channel's ownership") {
+        f.context.transport = RequestTransport::kHttp;
         REQUIRE_THROWS_AS(f.Call("capabilities"), ManagementError);
     }
     SECTION("empty principal") {
@@ -315,8 +320,7 @@ TEST_CASE("Management fences new operations until an interrupted intent is recon
     REQUIRE(f.Call("applyoperation", f.Request("other"))["state"] == "SUCCEEDED");
 }
 
-TEST_CASE("Management API routes reject anonymous HTTP and forged MQTT principals",
-          "[management][ApiRouter]") {
+TEST_CASE("Management API routes serve only the service channel", "[management][ApiRouter]") {
     Fixture f;
     test::ApiRouterTestDependencies dependencies;
     test::ScopedServiceOverride<IManagementService> service_override(*f.service);
@@ -329,24 +333,24 @@ TEST_CASE("Management API routes reject anonymous HTTP and forged MQTT principal
     context.uri         = "/gtw/vision/Management/Capabilities";
     context.http_method = "POST";
     context.principal   = "forged-principal";
-    ALLOW_CALL(dependencies.authSvc, IsValidToken("")).RETURN(false);
     std::string response;
-    REQUIRE_FALSE(router.DispatchRequest(context, "{}", response));
-    REQUIRE(Json::parse(response)["resCode"] == 0);
-
-    context.credential = "trusted-session";
-    ALLOW_CALL(dependencies.authSvc, IsValidToken("trusted-session")).RETURN(true);
-    REQUIRE(router.DispatchRequest(context, "{}", response));
-    REQUIRE(Json::parse(response)["resCode"] == 1);
-    REQUIRE(Json::parse(response)["resData"]["managementProtocol"] == 1);
+    for (const auto transport : {RequestTransport::kHttp, RequestTransport::kMqtt}) {
+        context.transport = transport;
+        REQUIRE_FALSE(router.DispatchRequest(context, "{}", response));
+        REQUIRE(Json::parse(response)["resCode"] == 0);
+    }
 
     ApiRouter mqtt(MessageFromType::MessageFromMqtt);
     context.transport = RequestTransport::kMqtt;
-    context.principal = "forged-principal";
-    REQUIRE(mqtt.DispatchRequest(context, "{}", response));
+    REQUIRE_FALSE(mqtt.DispatchRequest(context, "{}", response));
     REQUIRE(Json::parse(response)["resCode"] == 0);
-}
 
+    context.transport = RequestTransport::kServiceChannel;
+    context.principal = "3f9a1c0d2b7e4a65";
+    REQUIRE(router.DispatchRequest(context, "{}", response));
+    REQUIRE(Json::parse(response)["resCode"] == 1);
+    REQUIRE(Json::parse(response)["resData"]["managementProtocol"] == 1);
+}
 TEST_CASE("Management rejects native drift and propagates missing transitive dependencies", "[management]") {
     Fixture f;
     auto model = f.Request("model", "v1", "model");

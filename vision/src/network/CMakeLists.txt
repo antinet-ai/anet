@@ -1,4 +1,7 @@
 add_library(anet_vision_network OBJECT
+    channel/ChannelFrames.cc      channel/ChannelFrames.h
+    channel/ProcessIdentity.cc    channel/ProcessIdentity.h
+    channel/ServiceChannel.cc     channel/ServiceChannel.h
     # http/
     http/HttpCommon.h
     http/HttpPost.cc              http/HttpPost.h

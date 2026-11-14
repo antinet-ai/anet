@@ -1,5 +1,8 @@
 """Exercise the real reset implementation without ever executing a reboot.
 
+A reset changes the host, so every backend refuses it until specs/0033 (specs/0031, VW-15):
+nothing is cleared and no reboot runs.
+
 Run with Python 3 and a C++17 compiler (CXX may select the compiler).
 Only OS execution, logging and delays are stubbed; reset and filesystem logic
 are compiled from src/platform/SystemReboot.cc for each supported backend.
@@ -61,9 +64,8 @@ int Exec(const std::vector<std::string>& argv, std::string&) {
 }
 }
 int main(int argc, char** argv) {
-    if (argc != 3) return 2;
+    if (argc != 2) return 2;
     const fs::path root = argv[1];
-    const bool device = std::string(argv[2]) == "device";
     fs::create_directories(root / "conf");
     fs::create_directories(root / "model-guard");
     std::ofstream(root / "conf" / "settings.json") << "settings";
@@ -75,10 +77,8 @@ int main(int argc, char** argv) {
     const bool cleared = !fs::exists(root / "conf");
     std::string authorization;
     std::ifstream(root / "model-guard" / "certificate") >> authorization;
-    if (cleared != device || reboot_calls != (device ? 1 : 0) ||
-        authorization != "authorization") {
-        std::cerr << "cleared=" << cleared << " reboot_calls=" << reboot_calls
-                  << " expected_device=" << device << '\n';
+    if (cleared || reboot_calls != 0 || authorization != "authorization") {
+        std::cerr << "cleared=" << cleared << " reboot_calls=" << reboot_calls << '\n';
         return 1;
     }
 }
@@ -101,8 +101,7 @@ int main(int argc, char** argv) {
                                            errors="replace")
                     self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
                     result = subprocess.run(
-                        [str(binary), str(root / (backend + "-data")),
-                         "host" if backend == "CPU" else "device"],
+                        [str(binary), str(root / (backend + "-data"))],
                         capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

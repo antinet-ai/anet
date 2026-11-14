@@ -17,12 +17,13 @@
 #include <system_error>
 #include <thread>
 
+#include "api/ApiRouter.h"
 #include "app/AppConstants.h"
 #include "app/app_init.h"
 #include "mem/DeviceContext.h"
 #include "mem/IDeviceContext.h"
+#include "network/channel/ServiceChannel.h"
 #include "service/detail/ServiceRegistry.h"
-#include "service/network/IHttpLifecycle.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
 #include "util/ProcessShutdown.h"
@@ -69,7 +70,7 @@ namespace {
                         return;
                     }
                     if (signal_number == SIGTERM || signal_number == SIGINT) {
-                        LOG_INFO("Received shutdown signal {}, requesting HTTP loop stop", signal_number);
+                        LOG_INFO("Received shutdown signal {}, stopping the service channel", signal_number);
                         InvokeShutdownCallback(callback);
                         return;
                     }
@@ -133,6 +134,12 @@ namespace {
         apply(M_MMAP_THRESHOLD, "MALLOC_MMAP_THRESHOLD_", 131072);
         apply(M_TOP_PAD, "MALLOC_TOP_PAD_", 0);
     }
+
+    [[noreturn]] void ExitWithService() {
+        anet::vision::util::ProcessShutdown::Request();
+        anet::vision::log::FlushLog();
+        std::_Exit(EXIT_FAILURE);
+    }
 }  // namespace
 
 void LogInit(const std::string& name, const std::string& basedir, const std::string& version) {
@@ -159,7 +166,7 @@ void LogInit(const std::string& name, const std::string& basedir, const std::str
     anet::vision::log::SetPrintLevel(LOG_LEVEL_INFO);
 }
 
-int Application::run(const char* base_dir) {
+int Application::run(int service_channel_fd) {
     // DeviceContext must outlive all services — created before SwDeviceInit,
     // destroyed after SwDeviceDestroy. Declared here (not constructed) so the
     // teardown after the catch still sees it; construction moved inside try so a
@@ -167,6 +174,7 @@ int Application::run(const char* base_dir) {
     // std::terminate.
     std::unique_ptr<anet::vision::mem::DeviceContext> device_ctx;
     std::unique_ptr<ShutdownSignalMonitor> shutdown_signals;
+    std::unique_ptr<anet::vision::network::channel::ServiceChannel> service_channel;
     int exit_code = EXIT_SUCCESS;
 
     try {
@@ -188,22 +196,29 @@ int Application::run(const char* base_dir) {
 
         LOG_INFO("{} Version:{}", anet::vision::util::GetProgramDesc(), anet::vision::util::GetAbbrVersion());
 
+        service_channel = anet::vision::network::channel::ServiceChannel::Attach(
+            service_channel_fd, anet::vision::network::channel::ChannelSettings{}, ExitWithService);
+        auto* channel = service_channel.get();
+        shutdown_signals->Start([channel]() {
+            anet::vision::util::ProcessShutdown::Request();
+            channel->RequestStop();
+        });
+
         // Construct after LogInit so a bm_dev_request failure is logged to a configured glog.
         device_ctx = std::make_unique<anet::vision::mem::DeviceContext>();
 
         // Register DeviceContext via non-owning Set (it outlives ServiceRegistry)
         anet::vision::service::ServiceRegistry::Instance().Set<anet::vision::mem::IDeviceContext>(device_ctx.get());
-        SwDeviceInit();
+        SwDeviceInit([channel](const std::string& json) { channel->SendEvent(json); });
 
-        auto& http_lifecycle =
-            anet::vision::service::ServiceRegistry::Instance().Get<anet::vision::service::IHttpLifecycle>();
-        shutdown_signals->Start([&http_lifecycle]() {
-            anet::vision::util::ProcessShutdown::Request();
-            http_lifecycle.RequestHttpStop();
+        channel->ReportReady();
+        const bool orderly = channel->Serve([]() {
+            return std::make_unique<anet::vision::ApiRouter>(anet::vision::MessageFromType::MessageFromHttp);
         });
-
-        // Blocking — runs the HTTP server event loop until shutdown.
-        SwDeviceRun();
+        if (!orderly && !anet::vision::util::ProcessShutdown::Requested()) {
+            exit_code = EXIT_FAILURE;
+            LOG_ERRO("{}", "The service channel ended without a stop from the service");
+        }
 
     } catch (const std::exception& ex) {
         exit_code = EXIT_FAILURE;
@@ -218,6 +233,7 @@ int Application::run(const char* base_dir) {
     }
 
     SwDeviceDestroy();
+    service_channel.reset();
 
     // Unregister before destruction
     anet::vision::service::ServiceRegistry::Instance().Set<anet::vision::mem::IDeviceContext>(nullptr);

@@ -1,10 +1,14 @@
 #pragma once
 
+#include <functional>
+#include <string>
+
 namespace anet::vision::app {
 
+using EventSink = std::function<void(const std::string& json)>;
+
 void SwDevicePreInit();
-void SwDeviceInit();
-void SwDeviceRun();  // Blocking — runs the HTTP server event loop.
+void SwDeviceInit(EventSink event_sink);
 void SwDeviceDestroy();
 
 }  // namespace anet::vision::app

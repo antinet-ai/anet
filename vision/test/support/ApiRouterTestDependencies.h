@@ -4,7 +4,6 @@
 #include "mock/MockAlgorithmService.h"
 #include "mock/MockArticlesReidDaoService.h"
 #include "mock/MockAudioService.h"
-#include "mock/MockAuthService.h"
 #include "mock/MockBodyLibService.h"
 #include "mock/MockCameraService.h"
 #include "mock/MockConfigNetworkService.h"
@@ -32,7 +31,6 @@ namespace anet::vision::test {
 /// Exact construction dependencies of ApiRouter. This fixture intentionally
 /// has no default behavior and no path side effects.
 struct ApiRouterTestDependencies {
-    MockAuthService authSvc;
     MockNetworkConfig networkSvc;
     MockAlgorithmService algSvc;
     MockCameraService cameraSvc;
@@ -58,7 +56,6 @@ struct ApiRouterTestDependencies {
     MockLinkageService linkageSvc;
     MockOnboardingService onboardingSvc;
 
-    ScopedServiceOverride<service::IAuthService> auth{authSvc};
     ScopedServiceOverride<service::INetworkConfig> network{networkSvc};
     ScopedServiceOverride<service::IAlgorithmQuery> algorithmQuery{algSvc};
     ScopedServiceOverride<service::IAlgorithmCrud> algorithmCrud{algSvc};

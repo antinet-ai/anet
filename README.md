@@ -29,7 +29,7 @@ Antinet is infrastructure for industrial and data-sensitive companies to own the
 | `tools/anet-convert-gguf` | Build-machine tool: Hugging Face checkpoint to GGUF at the engine's llama.cpp commit, with tokenizer and logit parity checks, provenance and signing |
 | `tools/anet-convert-decide` | Build-machine tool: Hugging Face classifiers and encoders to IR or ONNX at f32, with parity checks against PyTorch, provenance and signing |
 | `tools/anet-sensor-export` | Exports the TSPulse scorer to OpenVINO IR |
-| `vision/` | `anet-vision`, the video and vision tier in C++ (camera intake, detection, tracking, the console), imported by specs/0030; a development build until specs/0031 to 0034 harden it. `vision/scripts/fetch-third-party` fetches its pinned third-party code into `vendor/vision/` |
+| `vision/` | `anet-vision`, the video and vision tier in C++ (camera intake, detection, tracking, the console), imported by specs/0030; since specs/0031 it runs only as a capped worker of `anet serve --vision`, reached through `/v1/vision/api/{route}`, `/v1/vision/media/{path}` and `/v1/vision/events` with `anet-access` roles, and it stays a development build until specs/0032 and 0033 harden it. `vision/scripts/fetch-third-party` fetches its pinned third-party code into `vendor/vision/` |
 | `specs/` | One approved spec per change (`specs/README.md`) |
 | `security/`, `SECURITY.md` | Threat model and security bug process |
 | `TODO.md` | Open work, owed checks and decisions |

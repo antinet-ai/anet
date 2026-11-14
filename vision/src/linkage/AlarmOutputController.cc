@@ -16,6 +16,7 @@
 
 #include "util/FileUtil.h"
 #include "util/Log.h"
+#include "util/RefusedFeatures.h"
 
 namespace anet::vision::linkage {
 namespace {
@@ -53,6 +54,11 @@ namespace {
 #endif
 
     std::unique_ptr<AlarmOutputPin> OpenPin(const AlarmOutputChannel& channel) {
+        if (!anet::vision::refused::kHostChangesAllowed) {
+            LOG_ERRO("AlarmOut {}: driving GPIO {} refused. {}", channel.id, channel.gpio,
+                     anet::vision::refused::kHostChanges);
+            return nullptr;
+        }
 #ifdef __linux__
         const auto path = "/sys/class/gpio/gpio" + std::to_string(channel.gpio);
         if (ReadAttribute(path + "/direction") != "out") {

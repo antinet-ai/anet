@@ -244,6 +244,9 @@ pub enum SecurityEventKind {
     WorkerStarted,
     WorkerStopped,
     WorkerExited,
+    VisionWorkerStarted,
+    VisionWorkerStopped,
+    VisionWorkerExited,
 }
 
 impl SecurityEventKind {
@@ -297,6 +300,9 @@ impl SecurityEventKind {
             Self::WorkerStarted => "worker_started",
             Self::WorkerStopped => "worker_stopped",
             Self::WorkerExited => "worker_exited",
+            Self::VisionWorkerStarted => "vision_worker_started",
+            Self::VisionWorkerStopped => "vision_worker_stopped",
+            Self::VisionWorkerExited => "vision_worker_exited",
         }
     }
 
@@ -348,7 +354,10 @@ impl SecurityEventKind {
             | Self::RequestRefused
             | Self::WorkerStarted
             | Self::WorkerStopped
-            | Self::WorkerExited => EventCategory::Serve,
+            | Self::WorkerExited
+            | Self::VisionWorkerStarted
+            | Self::VisionWorkerStopped
+            | Self::VisionWorkerExited => EventCategory::Serve,
         }
     }
 
@@ -387,7 +396,9 @@ impl SecurityEventKind {
             | Self::TaskLoaded
             | Self::TaskUnloaded
             | Self::WorkerStarted
-            | Self::WorkerStopped => EventOutcome::Success,
+            | Self::WorkerStopped
+            | Self::VisionWorkerStarted
+            | Self::VisionWorkerStopped => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
@@ -401,7 +412,8 @@ impl SecurityEventKind {
             Self::BundleVerificationFailed
             | Self::LogStorageWarning
             | Self::PolicyError
-            | Self::WorkerExited => EventOutcome::Failed,
+            | Self::WorkerExited
+            | Self::VisionWorkerExited => EventOutcome::Failed,
         }
     }
 
@@ -457,6 +469,9 @@ impl SecurityEventKind {
             Self::WorkerStarted => "Started the worker process that holds the language models",
             Self::WorkerStopped => "Stopped the worker process in order",
             Self::WorkerExited => "The worker process exited or was ended while in use",
+            Self::VisionWorkerStarted => "Started the vision worker process",
+            Self::VisionWorkerStopped => "Stopped the vision worker process in order",
+            Self::VisionWorkerExited => "The vision worker process exited or was ended",
         }
     }
 }
