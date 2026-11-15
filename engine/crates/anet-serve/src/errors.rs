@@ -118,6 +118,22 @@ pub enum ServeError {
     VisionStart(String),
     #[error("The service was started without a vision worker")]
     VisionNotConfigured,
+    #[error("The service was started without a typed-decision runner (--typed-runner)")]
+    TypedNotConfigured,
+    #[error("The typed-decision bundle is not usable: {0}")]
+    TypedBundle(String),
+    #[error("The typed-decision import was refused: {0}")]
+    TypedImportRefused(String),
+    #[error("Typed-decision model {0:?} is not loaded")]
+    TypedModelNotLoaded(String),
+    #[error("{message}")]
+    TypedRefused { code: String, message: String },
+    #[error("Part of the state would be dropped to fit the context of {0}")]
+    TypedStateTruncated(String),
+    #[error("The state is {0} tokens long; the limit is 65536")]
+    TypedInputTooLong(usize),
+    #[error("The runner of typed-decision model {model:?} failed: {reason}")]
+    TypedRunnerFailed { model: String, reason: String },
     #[error("The vision worker is not available: {0}")]
     VisionUnavailable(String),
     #[error("The vision worker is serving as many requests as it can; try again")]
@@ -197,6 +213,7 @@ impl ServeError {
             | ServeError::Refused(_)
             | ServeError::ModelRole { .. }
             | ServeError::VisionBundleRefused(_)
+            | ServeError::TypedImportRefused(_)
             | ServeError::VisionModelsRefused(_)
             | ServeError::VisionEgressRefused(_) => 400,
             ServeError::UnknownModel(_)
@@ -208,6 +225,10 @@ impl ServeError {
             | ServeError::VisionMediaUnknown(_)
             | ServeError::ConsoleUnknown => 404,
             ServeError::VisionMethod { .. } => 405,
+            ServeError::TypedBundle(_)
+            | ServeError::TypedRefused { .. }
+            | ServeError::TypedStateTruncated(_)
+            | ServeError::TypedInputTooLong(_) => 422,
             ServeError::VisionBodyTooLarge { .. } | ServeError::VisionBundleTooLarge { .. } => 413,
             ServeError::VisionImportNoSpace { .. } => 507,
             ServeError::VisionContentType(_) => 415,
@@ -215,6 +236,7 @@ impl ServeError {
             ServeError::VisionTimeout { .. } => 504,
             ServeError::ModelPinned(_)
             | ServeError::TaskNotLoaded(_)
+            | ServeError::TypedModelNotLoaded(_)
             | ServeError::VisionImportBusy
             | ServeError::VisionModelsStale => 409,
             ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => 429,
@@ -229,6 +251,8 @@ impl ServeError {
             ))
             | ServeError::WorkerExited(_)
             | ServeError::VisionNotConfigured
+            | ServeError::TypedNotConfigured
+            | ServeError::TypedRunnerFailed { .. }
             | ServeError::VisionUnavailable(_)
             | ServeError::VisionStartRefused(_)
             | ServeError::VisionBusy
@@ -325,6 +349,14 @@ impl ServeError {
             ServeError::CrossSiteRequest => "cross_site_request",
             ServeError::VisionStart(_) => "vision_worker_start",
             ServeError::VisionNotConfigured => "vision_not_configured",
+            ServeError::TypedNotConfigured => "typed_not_configured",
+            ServeError::TypedBundle(_) => "typed_bundle",
+            ServeError::TypedImportRefused(_) => "typed_import_refused",
+            ServeError::TypedModelNotLoaded(_) => "model_not_loaded",
+            ServeError::TypedRefused { .. } => "typed_refused",
+            ServeError::TypedStateTruncated(_) => "state_truncated",
+            ServeError::TypedInputTooLong(_) => "input_too_long",
+            ServeError::TypedRunnerFailed { .. } => "typed_runner_failed",
             ServeError::VisionUnavailable(_) => "vision_worker_unavailable",
             ServeError::VisionBusy => "vision_worker_busy",
             ServeError::VisionStreamsFull(_) => "vision_streams_full",

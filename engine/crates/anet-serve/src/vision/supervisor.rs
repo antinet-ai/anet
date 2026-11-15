@@ -1132,7 +1132,13 @@ impl VisionWorker {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(gone(connection)),
         };
         if version != VISION_PROTOCOL_VERSION {
-            connection.fail(&ProtocolError::Version { found: version }.to_string());
+            connection.fail(
+                &ProtocolError::Version {
+                    found: version,
+                    expected: VISION_PROTOCOL_VERSION,
+                }
+                .to_string(),
+            );
             return Err(gone(connection));
         }
         let expected = connection.identity;

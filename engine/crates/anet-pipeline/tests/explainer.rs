@@ -157,14 +157,18 @@ fn explainer() -> ModelExplainer {
     ModelExplainer::new(Arc::clone(&shared_model().1), config()).unwrap()
 }
 
-fn request(summary: &str, is_real: bool, confidence: f64) -> ExplanationRequest {
+fn request(summary: &str, is_fault: bool, confidence: f64) -> ExplanationRequest {
     ExplanationRequest {
         summary: summary.to_string(),
         verdict: Verdict {
             answer: Answer {
-                is_real,
-                urgency: if is_real { "high" } else { "low" }.to_string(),
-                assignee: is_real.then(|| "shift lead".to_string()),
+                label: if is_fault { "fault" } else { "no-fault" }.to_string(),
+                attributes: [(
+                    "severity".to_string(),
+                    if is_fault { "high" } else { "low" }.to_string(),
+                )]
+                .into(),
+                assignee: is_fault.then(|| "shift lead".to_string()),
             },
             confidence,
         },

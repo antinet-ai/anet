@@ -98,8 +98,8 @@ fn decision(time: DateTime<Utc>, transition_index: u64) -> DecisionInput {
         further_models: Vec::new(),
         runtime_digest: digest(2),
         answer: Answer {
-            is_real: true,
-            urgency: "high".to_string(),
+            label: "real".to_string(),
+            attributes: [("urgency".to_string(), "high".to_string())].into(),
             assignee: Some("shift-lead".to_string()),
         },
         confidence: Some(0.93),
@@ -616,4 +616,43 @@ fn optional_scores_and_further_models_round_trip() {
     let read: DecisionInput = serde_json::from_value(older).unwrap();
     assert_eq!((read.confidence, read.threshold), (Some(0.93), Some(0.8)));
     assert!(read.further_models.is_empty());
+}
+
+#[test]
+fn an_answer_outside_its_bounds_is_refused_before_anything_is_written() {
+    let site = Site::new(1, 30);
+    let head_before = site.records().log().head().unwrap();
+    let cases: [(Answer, &str); 4] = [
+        (Answer::labelled(""), "the label must be 1 to 128 bytes"),
+        (
+            Answer::labelled("x".repeat(129)),
+            "the label must be 1 to 128 bytes",
+        ),
+        (
+            Answer {
+                attributes: [(String::new(), "high".to_string())].into(),
+                ..Answer::labelled("real")
+            },
+            "the attribute name",
+        ),
+        (
+            Answer {
+                attributes: (0..17)
+                    .map(|index| (format!("a{index}"), "v".to_string()))
+                    .collect(),
+                ..Answer::labelled("real")
+            },
+            "at most 16 attributes",
+        ),
+    ];
+    for (answer, expected) in cases {
+        let mut input = decision(at(3, 9), 1);
+        input.answer = answer;
+        let error = site.records().record_decision(input).unwrap_err();
+        assert!(
+            matches!(&error, RecordsError::InvalidAnswer(reason) if reason.contains(expected)),
+            "{error}"
+        );
+    }
+    assert_eq!(site.records().log().head().unwrap(), head_before);
 }

@@ -289,11 +289,7 @@ impl Task for ScoredSum {
             (values[3] / 200.0).clamp(0.0, 1.0)
         };
         Ok(Verdict {
-            answer: Answer {
-                is_real: values[0] > 0.0,
-                urgency: if values[0] > 0.0 { "high" } else { "low" }.to_string(),
-                assignee: None,
-            },
+            answer: Answer::labelled(if values[0] > 0.0 { "fault" } else { "no-fault" }),
             confidence: f64::from(confidence),
         })
     }
@@ -361,7 +357,7 @@ impl Explainer for Stand {
         Ok(format!(
             "{}: {} with confidence {:.2} against {:.2}",
             request.summary,
-            if request.verdict.answer.is_real {
+            if request.verdict.answer.label == "fault" {
                 "a real fault"
             } else {
                 "no fault"
@@ -427,7 +423,7 @@ fn decision_record(id: DecisionId) -> anet_records::DecisionRecord {
     all_records(&shared_loop().records)
         .into_iter()
         .find_map(|record| match record {
-            ReadRecord::Decision { record, .. } if record.id == id => Some(record),
+            ReadRecord::Decision { record, .. } if record.id == id => Some(*record),
             _ => None,
         })
         .expect("the decision was recorded")
@@ -479,7 +475,7 @@ fn decisions_are_routed_and_recorded() {
         .decide(&shared_loop().access.product, &case("widget-1", 0.9), at(1))
         .unwrap();
     assert!(matches!(confident.route, Route::Advice));
-    assert!(confident.verdict.answer.is_real);
+    assert_eq!(confident.verdict.answer.label, "fault");
     assert!((confident.verdict.confidence - 0.9).abs() < 1e-6);
     let record = decision_record(confident.id);
     assert_eq!(record.decision.input.task, QUALITY_ROLE);

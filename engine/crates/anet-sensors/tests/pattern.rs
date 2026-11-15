@@ -342,7 +342,7 @@ fn decision_record(id: DecisionId) -> anet_records::DecisionRecord {
         .unwrap()
         .into_iter()
         .find_map(|record| match record {
-            ReadRecord::Decision { record, .. } if record.id == id => Some(record),
+            ReadRecord::Decision { record, .. } if record.id == id => Some(*record),
             _ => None,
         })
         .expect("the decision was recorded")
@@ -425,8 +425,8 @@ fn normal_and_abnormal_windows_are_decided_and_recorded() {
     let calm = confident
         .decide(&shared_site_and_model().site.access.product, &normal, at(1))
         .unwrap();
-    assert!(!calm.verdict.answer.is_real, "{:?}", calm.verdict);
-    assert_eq!(calm.verdict.answer.urgency, "none");
+    assert_eq!(calm.verdict.answer.label, "not-real", "{:?}", calm.verdict);
+    assert_eq!(calm.verdict.answer.attributes["urgency"], "none");
     assert_eq!(calm.verdict.answer.assignee, None);
     assert!(
         calm.verdict.confidence > 0.2 && calm.verdict.confidence <= 1.0,
@@ -452,8 +452,12 @@ fn normal_and_abnormal_windows_are_decided_and_recorded() {
     let alarmed = confident
         .decide(&shared_site_and_model().site.access.product, &burst, at(2))
         .unwrap();
-    assert!(alarmed.verdict.answer.is_real, "{:?}", alarmed.verdict);
-    assert_eq!(alarmed.verdict.answer.urgency, "high");
+    assert_eq!(
+        alarmed.verdict.answer.label, "real",
+        "{:?}",
+        alarmed.verdict
+    );
+    assert_eq!(alarmed.verdict.answer.attributes["urgency"], "high");
     assert!(alarmed.verdict.confidence > 0.8, "{:?}", alarmed.verdict);
     let score = task
         .score(&loaded.model.infer(&window_tensor(&burst)).unwrap())

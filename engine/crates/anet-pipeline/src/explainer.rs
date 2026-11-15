@@ -174,12 +174,21 @@ pub fn explanation_system_prompt(language: &str) -> String {
 /// confidence against the threshold.
 pub fn explanation_user_message(request: &ExplanationRequest) -> String {
     let answer = &request.verdict.answer;
+    let mut answer_parts = vec![answer.label.clone()];
+    answer_parts.extend(
+        answer
+            .attributes
+            .iter()
+            .map(|(name, value)| format!("{name} {value}")),
+    );
+    answer_parts.push(format!(
+        "assignee {}",
+        answer.assignee.as_deref().unwrap_or("none")
+    ));
     format!(
-        "Case: {}\nSystem answer: {}; urgency {}; assignee {}.\nConfidence: {:.2}; the site's threshold is {:.2}.",
+        "Case: {}\nSystem answer: {}.\nConfidence: {:.2}; the site's threshold is {:.2}.",
         request.summary,
-        if answer.is_real { "real" } else { "not real" },
-        answer.urgency,
-        answer.assignee.as_deref().unwrap_or("none"),
+        answer_parts.join("; "),
         request.verdict.confidence,
         request.threshold,
     )

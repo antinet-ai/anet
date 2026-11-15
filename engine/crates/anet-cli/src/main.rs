@@ -23,6 +23,7 @@ const USAGE: &str = "usage:
               --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
               --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86>]
              [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--console <dir>]]
+             [--typed-runner <anet-typed file>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
@@ -31,6 +32,9 @@ const USAGE: &str = "usage:
   anet vision import <signed vision bundle directory> [--as <person>] [--socket <path>]
   anet vision models [activate <bundle digest>...] [--as <person>] [--socket <path>]
   anet vision egress [set <kind>...|interface <name>|interface none] [--as <person>] [--socket <path>]
+  anet typed import <model directory> --name <name> --version <n> [--description <text>]
+             [--as <person>] [--socket <path>]
+  anet typed list|load <name>|unload <name> [--as <person>] [--socket <path>]
 
 `--worker` runs the language models in a worker process started from that
 executable, and `--worker-cgroup` caps it under a cgroup directory the site
@@ -39,6 +43,10 @@ delegated to the engine's account (Linux).
 with its data directory, its install directory, a memory cap in bytes, a CPU
 cap in cores, the delegated cgroup directory it is capped under and the chip
 it is built for; all seven are required together.
+`--typed-runner` runs each loaded typed-decision model in a runner process
+started from that executable. `anet typed import` sends a directory holding one
+.onnx graph, its weight files, tokenizer.json, decision.json and, optionally,
+calibration.json; the service signs it with the site key.
 `--vendor-keys` trusts a vendor's public key for the roles after `=`: role
 names, prefixes such as `vision-*`, or `*` for every role, comma-separated.
 `--records` names the decision records stream the product created; without it
@@ -103,6 +111,7 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         Some((command, rest)) if command == "status" => status(rest).await,
         Some((command, rest)) if command == "import" => import(rest).await,
         Some((command, rest)) if command == "vision" => vision(rest).await,
+        Some((command, rest)) if command == "typed" => typed(rest).await,
         Some((command, _)) => Err(CliError::Usage(format!("unknown command {command}"))),
         None => Err(CliError::Usage("a command is required".to_string())),
     }
@@ -143,6 +152,8 @@ struct Options {
     tls_certificate: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     console: Option<PathBuf>,
+    typed_runner: Option<PathBuf>,
+    description: Option<String>,
 }
 
 impl Options {
@@ -203,6 +214,10 @@ impl Options {
                 }
                 "--tls-key" => options.tls_key = Some(PathBuf::from(value("--tls-key")?)),
                 "--console" => options.console = Some(PathBuf::from(value("--console")?)),
+                "--typed-runner" => {
+                    options.typed_runner = Some(PathBuf::from(value("--typed-runner")?))
+                }
+                "--description" => options.description = Some(value("--description")?),
                 "--vision-data" => {
                     options.vision_data = Some(PathBuf::from(value("--vision-data")?))
                 }
@@ -298,12 +313,15 @@ async fn connect(options: &Options) -> Result<Client, CliError> {
 }
 
 fn refused(status: u16, body: &serde_json::Value) -> CliError {
+    // The typed-decision routes answer `{"error": "<message>", "code": ...}` (specs/0047),
+    // the others `{"error": {"message": ...}}`.
+    let message = body["error"]
+        .as_str()
+        .or_else(|| body["error"]["message"].as_str())
+        .unwrap_or("no message");
     CliError::Refused {
         status,
-        message: body["error"]["message"]
-            .as_str()
-            .unwrap_or("no message")
-            .to_string(),
+        message: message.to_string(),
     }
 }
 
@@ -391,6 +409,7 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         vision: vision_config(&options)?,
         network: network_config(&options)?,
         console: options.console.clone(),
+        typed_runner: options.typed_runner.clone(),
     };
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has
@@ -820,6 +839,121 @@ async fn ask(
         }
         Err(error) => Err(error.into()),
     }
+}
+
+async fn typed(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let positional: Vec<&str> = options.positional.iter().map(String::as_str).collect();
+    match positional.as_slice() {
+        ["import", directory] => typed_import(&options, Path::new(directory)).await,
+        ["list"] => typed_list(&options).await,
+        ["load", name] => typed_load(&options, name, "load").await,
+        ["unload", name] => typed_load(&options, name, "unload").await,
+        _ => Err(CliError::Usage(
+            "anet typed takes `import <model directory>`, `list`, `load <name>` or `unload <name>`"
+                .to_string(),
+        )),
+    }
+}
+
+/// Sends a model directory as the service reads it (specs/0047, TSV-3): a JSON header naming
+/// the model and each file with its size, then every file in that order.
+async fn typed_import(options: &Options, directory: &Path) -> Result<(), CliError> {
+    let name = options.required(&options.name, "--name")?;
+    let version = *options.required(&options.version, "--version")?;
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(directory).map_err(io_error("list", directory))? {
+        let entry = entry.map_err(io_error("list", directory))?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path).map_err(io_error("inspect", &path))?;
+        if !metadata.is_file() {
+            return Err(CliError::Usage(format!(
+                "{} is not a regular file; a model directory holds only its files",
+                path.display()
+            )));
+        }
+        let file_name = entry.file_name().into_string().map_err(|_| {
+            CliError::Usage(format!("{} has a name that is not Unicode", path.display()))
+        })?;
+        entries.push((file_name, path, metadata.len()));
+    }
+    entries.sort();
+    let header = serde_json::json!({
+        "name": name,
+        "version": version,
+        "description": options.description.clone().unwrap_or_default(),
+        "files": entries
+            .iter()
+            .map(|(file_name, _, size)| serde_json::json!({ "name": file_name, "size": size }))
+            .collect::<Vec<_>>(),
+    });
+    let mut body =
+        serde_json::to_vec(&header).map_err(|error| CliError::Usage(error.to_string()))?;
+    let header_length = body.len();
+    for (_, path, size) in &entries {
+        let bytes = std::fs::read(path).map_err(io_error("read", path))?;
+        if bytes.len() as u64 != *size {
+            return Err(CliError::Usage(format!(
+                "{} changed while it was read",
+                path.display()
+            )));
+        }
+        body.extend_from_slice(&bytes);
+    }
+    let mut client = connect(options).await?;
+    eprintln!("anet: sending {} files of {name} v{version}", entries.len());
+    let (status, answer) = client
+        .bytes(
+            "POST",
+            "/v1/typed/import",
+            &[
+                ("content-type", "application/octet-stream".to_string()),
+                ("x-anet-typed-header-bytes", header_length.to_string()),
+            ],
+            body,
+        )
+        .await?;
+    if status != 200 {
+        return Err(refused(status, &answer));
+    }
+    println!(
+        "{} v{} imported as {}",
+        answer["name"].as_str().unwrap_or("?"),
+        answer["version"],
+        answer["digest"].as_str().unwrap_or("?")
+    );
+    Ok(())
+}
+
+async fn typed_list(options: &Options) -> Result<(), CliError> {
+    let mut client = connect(options).await?;
+    let (status, listed) = client.json("GET", "/v1/typed/models", None).await?;
+    if status != 200 {
+        return Err(refused(status, &listed));
+    }
+    let empty = Vec::new();
+    for model in listed["data"].as_array().unwrap_or(&empty) {
+        println!(
+            "{} {:<32} v{:<4} {}",
+            if model["loaded"] == true { "*" } else { " " },
+            model["name"].as_str().unwrap_or("?"),
+            model["version"],
+            model["digest"].as_str().unwrap_or("?"),
+        );
+    }
+    Ok(())
+}
+
+async fn typed_load(options: &Options, name: &str, action: &str) -> Result<(), CliError> {
+    let mut client = connect(options).await?;
+    let (status, answer) = client
+        .json("POST", &format!("/v1/typed/models/{name}/{action}"), None)
+        .await?;
+    if status != 200 {
+        return Err(refused(status, &answer));
+    }
+    println!("{name}: {action} done");
+    Ok(())
 }
 
 #[cfg(test)]

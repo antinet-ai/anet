@@ -40,6 +40,9 @@ pub struct ServeConfig {
     pub network: Option<NetworkConfig>,
     /// The built console served at `/console/` (specs/0042, CON-1).
     pub console: Option<PathBuf>,
+    /// The typed-decision runner executable (specs/0047, TSV-5); without it
+    /// the typed models are listed but cannot be loaded.
+    pub typed_runner: Option<PathBuf>,
 }
 
 /// An address, a PEM certificate chain and its PEM private key.

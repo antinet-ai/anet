@@ -33,6 +33,7 @@ pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         vision: None,
         network: None,
         console: None,
+        typed_runner: None,
     }
 }
 
@@ -183,6 +184,42 @@ impl Connection {
             .unwrap_or_default();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, content_type, body)
+    }
+
+    /// A request with a body of bytes and extra headers; the answer's
+    /// status, headers and JSON body.
+    pub async fn bytes(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+    ) -> (u16, hyper::HeaderMap, serde_json::Value) {
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "anet");
+        if let Some(token) = &self.token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let response = self
+            .sender
+            .send_request(request.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let value = if body.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&body)
+                .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&body)))
+        };
+        (status, headers, value)
     }
 
     pub async fn request(

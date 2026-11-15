@@ -831,7 +831,13 @@ impl Supervisor {
             }
         };
         if version != PROTOCOL_VERSION {
-            connection.fail(&ProtocolError::Version { found: version }.to_string());
+            connection.fail(
+                &ProtocolError::Version {
+                    found: version,
+                    expected: PROTOCOL_VERSION,
+                }
+                .to_string(),
+            );
             return Err(connection.gone());
         }
         let expected = connection.identity;

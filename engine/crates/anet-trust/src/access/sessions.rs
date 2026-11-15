@@ -286,6 +286,14 @@ pub struct ServeSettings {
     pub vision_max_import_bytes: u64,
     #[serde(default = "vision_max_active_bytes_default")]
     pub vision_max_active_bytes: u64,
+    /// The largest typed-decision model an import may send over the
+    /// connection (specs/0047, TSV-3).
+    #[serde(default = "typed_max_import_bytes_default")]
+    pub typed_max_import_bytes: u64,
+    /// The least memory a loaded typed-decision model reserves (TSV-5); 0
+    /// leaves the reservation to the estimate from its files.
+    #[serde(default)]
+    pub typed_model_allowance_bytes: u64,
     /// File answers stream in credited pieces (specs/0038, VSA-6): the
     /// bytes of one piece, the pieces granted at once, the streams across
     /// the service, the largest declared file and the wait between pieces.
@@ -399,6 +407,10 @@ fn vision_max_import_bytes_default() -> u64 {
     256 << 20
 }
 
+fn typed_max_import_bytes_default() -> u64 {
+    4 << 30
+}
+
 fn vision_max_active_bytes_default() -> u64 {
     512 << 20
 }
@@ -445,6 +457,8 @@ impl ServeSettings {
     pub const MAX_VISION_REQUEST_SECONDS: u32 = 3600;
     pub const MAX_VISION_MODELS: usize = 32;
     pub const MAX_VISION_IMPORT_BYTES: u64 = 4 << 30;
+    pub const MAX_TYPED_IMPORT_BYTES: u64 = 16 << 30;
+    pub const MAX_TYPED_MODEL_ALLOWANCE_BYTES: u64 = 64 << 30;
     pub const MAX_VISION_ACTIVE_BYTES: u64 = 64 << 30;
     pub const MIN_VISION_PIECE_BYTES: u64 = 64 << 10;
     pub const MAX_VISION_PIECE_BYTES: u64 = 16 << 20;
@@ -541,6 +555,12 @@ impl ServeSettings {
             || self.vision_max_active_bytes > Self::MAX_VISION_ACTIVE_BYTES
         {
             "the bound on active vision model bytes must be between 1 byte and 64 GiB"
+        } else if self.typed_max_import_bytes == 0
+            || self.typed_max_import_bytes > Self::MAX_TYPED_IMPORT_BYTES
+        {
+            "the typed-decision import bound must be between 1 byte and 16 GiB"
+        } else if self.typed_model_allowance_bytes > Self::MAX_TYPED_MODEL_ALLOWANCE_BYTES {
+            "the typed-decision model allowance must be at most 64 GiB"
         } else if self.vision_piece_bytes < Self::MIN_VISION_PIECE_BYTES
             || self.vision_piece_bytes > Self::MAX_VISION_PIECE_BYTES
         {
@@ -639,6 +659,8 @@ impl Default for ServeSettings {
             vision_models: Vec::new(),
             vision_max_import_bytes: vision_max_import_bytes_default(),
             vision_max_active_bytes: vision_max_active_bytes_default(),
+            typed_max_import_bytes: typed_max_import_bytes_default(),
+            typed_model_allowance_bytes: 0,
             vision_piece_bytes: vision_piece_bytes_default(),
             vision_stream_window: vision_stream_window_default(),
             vision_max_streams: vision_max_streams_default(),

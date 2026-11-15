@@ -32,4 +32,6 @@ pub enum RecordsError {
     Serialize(#[source] serde_json::Error),
     #[error("The random number source failed")]
     Random,
+    #[error("The decision's answer is not valid: {0}")]
+    InvalidAnswer(String),
 }

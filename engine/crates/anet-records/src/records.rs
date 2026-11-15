@@ -4,6 +4,7 @@
 use anet_trust::Sha256Digest;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// What the decision was made on: the task that built the input, the
@@ -17,11 +18,58 @@ pub struct InputReference {
     pub digest: Sha256Digest,
 }
 
+/// What a task answered (specs/0045, DST-8): one label, such as a
+/// classifier's class, and the short attributes a task adds to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Answer {
-    pub is_real: bool,
-    pub urgency: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
     pub assignee: Option<String>,
+}
+
+pub const MAX_LABEL_BYTES: usize = 128;
+pub const MAX_ATTRIBUTES: usize = 16;
+pub const MAX_ATTRIBUTE_NAME_BYTES: usize = 64;
+pub const MAX_ATTRIBUTE_VALUE_BYTES: usize = 256;
+
+impl Answer {
+    pub fn labelled(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            attributes: BTreeMap::new(),
+            assignee: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.label.is_empty() || self.label.len() > MAX_LABEL_BYTES {
+            return Err(format!(
+                "the label must be 1 to {MAX_LABEL_BYTES} bytes, not {}",
+                self.label.len()
+            ));
+        }
+        if self.attributes.len() > MAX_ATTRIBUTES {
+            return Err(format!(
+                "an answer holds at most {MAX_ATTRIBUTES} attributes, not {}",
+                self.attributes.len()
+            ));
+        }
+        for (name, value) in &self.attributes {
+            if name.is_empty() || name.len() > MAX_ATTRIBUTE_NAME_BYTES {
+                return Err(format!(
+                    "the attribute name {name:?} must be 1 to {MAX_ATTRIBUTE_NAME_BYTES} bytes"
+                ));
+            }
+            if value.is_empty() || value.len() > MAX_ATTRIBUTE_VALUE_BYTES {
+                return Err(format!(
+                    "the attribute {name} must hold 1 to {MAX_ATTRIBUTE_VALUE_BYTES} bytes"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A further model that took part in a decision (specs/0034, VDE-3).
@@ -135,9 +183,11 @@ pub struct ExplanationRecord {
 /// One record as read back from the stream.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadRecord {
+    /// Boxed, since a decision's answer makes it much larger than the
+    /// other records.
     Decision {
         seq: u64,
-        record: DecisionRecord,
+        record: Box<DecisionRecord>,
     },
     Action {
         seq: u64,

@@ -119,6 +119,10 @@ impl DecisionRecords {
 
     /// Appends a decision and returns its id (REC-1, REC-7).
     pub fn record_decision(&self, input: DecisionInput) -> Result<DecisionId, RecordsError> {
+        input
+            .answer
+            .validate()
+            .map_err(RecordsError::InvalidAnswer)?;
         let id = DecisionId::of(&input).map_err(RecordsError::Serialize)?;
         let record = DecisionRecord {
             id,
@@ -283,7 +287,10 @@ impl DecisionRecords {
         if event == DECISION_EVENT {
             let record: DecisionRecord = serde_json::from_slice(&body)
                 .map_err(|error| unreadable(format!("the decision body is malformed: {error}")))?;
-            Ok(ReadRecord::Decision { seq, record })
+            Ok(ReadRecord::Decision {
+                seq,
+                record: Box::new(record),
+            })
         } else if event == ACTION_EVENT {
             let record: ActionRecord = serde_json::from_slice(&body)
                 .map_err(|error| unreadable(format!("the action body is malformed: {error}")))?;
