@@ -2,6 +2,8 @@ add_library(anet_vision_util OBJECT
     ArchiveListingValidator.cc ArchiveListingValidator.h
     BoundedProcess.cc    BoundedProcess.h
     CipherUtil.cc        CipherUtil.h
+    Egress.cc            Egress.h
+    SecretBox.cc         SecretBox.h
     DateTimeFormat.cc    DateTimeFormat.h
     DurationLogger.cc    DurationLogger.h
     DurationStat.cc      DurationStat.h

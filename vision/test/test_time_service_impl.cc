@@ -221,7 +221,7 @@ TEST_CASE("TimeServiceImpl: SetTime commits configuration only when the clock up
         ntpCfg.interval = 60;
         timeSvc.SyncNtp(ntpCfg, 75);
 
-        // The clock is a host change, refused until specs/0033 (specs/0031, VW-15), so nothing is committed.
+        // The clock is a host change, refused until specs/0039 (specs/0031, VW-15), so nothing is committed.
         const auto timestamp = anet::vision::util::GetMilliseconds();
         auto result          = timeSvc.SetTime(timestamp, 75);
         REQUIRE(result == anet::vision::util::ErrorEnum::RefusedUntilLaterSpec);
@@ -277,7 +277,7 @@ TEST_CASE("TimeServiceImpl: persistence failure does not split runtime configura
 
 TEST_CASE("TimeServiceImpl: NTP synchronisation sends no query while host changes are refused",
           "[time][service][ntp][lifecycle]") {
-    // NTP only sets the system clock, a host change refused until specs/0033 (specs/0031, VW-15),
+    // NTP only sets the system clock, a host change refused until specs/0039 (specs/0031, VW-15),
     // so enabling it starts no timer and no query reaches the server.
     TimeServiceTestConfig cfg("/tmp/anet_vision_time_lifecycle_test");
 

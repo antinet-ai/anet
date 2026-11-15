@@ -15,6 +15,7 @@
 #include "api/ApiRouterInternal.h"
 #include "nlohmann/json.hpp"
 #include "service/detail/ServiceRegistry.h"
+#include "util/Egress.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
 #include "util/RefusedFeatures.h"
@@ -52,6 +53,22 @@ namespace {
         };
         const auto it = kRefused.find(route);
         if (it == kRefused.end()) {
+            return std::nullopt;
+        }
+        return it->second;
+    }
+
+    /// Routes whose only work is an outbound connection, refused with the
+    /// kind's name while the site has it switched off (specs/0033, VEG-3).
+    std::optional<util::egress::Kind> EgressKindOf(const std::string& route) {
+        static const std::map<std::string, util::egress::Kind> kEgressRoutes{
+            {"/gtw/vision/network/networkqualitycheck", util::egress::Kind::kPing},
+            {"/gtw/vision/network/ipaccessiblecheck", util::egress::Kind::kPing},
+            {"/gtw/vision/audio/testaudiodevice", util::egress::Kind::kAudioDevices},
+            {"/gtw/vision/camera/onvifdiscover", util::egress::Kind::kOnvifDiscovery},
+        };
+        const auto it = kEgressRoutes.find(route);
+        if (it == kEgressRoutes.end()) {
             return std::nullopt;
         }
         return it->second;
@@ -412,6 +429,11 @@ bool ApiRouter::DispatchRequest(const RequestDispatchContext& context, const std
     if (const auto refusal = RefusalFor(route)) {
         errc     = util::ErrorEnum::RefusedUntilLaterSpec;
         response = detail::ErroResult(std::string(*refusal).c_str(), errc);
+        return true;
+    }
+    if (const auto kind = EgressKindOf(route); kind && !util::egress::Allowed(*kind)) {
+        errc     = util::ErrorEnum::RefusedUntilLaterSpec;
+        response = detail::ErroResult(util::egress::Refusal(*kind).c_str(), errc);
         return true;
     }
     auto it = url_map_.find(route);

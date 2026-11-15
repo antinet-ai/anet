@@ -20,11 +20,13 @@
 
 #include "network/http/MultipartStreamParser.h"
 #include "nlohmann/json.hpp"
+#include "util/Egress.h"
 #include "util/FileUtil.h"
 #include "util/HandedModels.h"
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/SecretBox.h"
 #include "util/UuidUtil.h"
 
 namespace anet::vision::network::channel {
@@ -228,6 +230,7 @@ ServiceChannel::ServiceChannel(int fd, ChannelSettings settings, ProcessIdentity
     : fd_(fd), settings_(settings), service_(service), service_descriptor_(service_descriptor) {}
 
 ServiceChannel::~ServiceChannel() {
+    util::egress::SetSink(nullptr);
     stopping_.store(true, std::memory_order_release);
     if (watch_thread_.joinable()) {
         watch_thread_.join();
@@ -261,9 +264,13 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
     const auto hello = Json::parse(packet.message, nullptr, false);
     ProcessIdentity service;
     std::uint64_t piece_bytes = 0;
+    std::set<util::egress::Kind> egress;
+    std::string discovery_interface;
+    std::string secret_key;
     try {
         if (packet.request != kUnsolicitedRequest ||
-            !HasOnlyKeys(hello, {"type", "version", "service", "piece_bytes"}) ||
+            !HasOnlyKeys(hello, {"type", "version", "service", "piece_bytes", "egress", "discovery_interface",
+                                 "secret_key"}) ||
             TextField(hello, "type") != "hello") {
             throw std::invalid_argument("the first message is not a greeting");
         }
@@ -279,6 +286,31 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
         piece_bytes            = NumberField(hello, "piece_bytes");
         if (piece_bytes < kMinPieceBytes || piece_bytes > kMaxPieceBytes) {
             throw std::invalid_argument("the piece size is outside 64 KiB to 16 MiB");
+        }
+        // The site's outbound kinds and the key that seals stored credentials
+        // arrive before any service starts (specs/0033, VEG-3 and VEG-6).
+        const auto& kinds = hello.at("egress");
+        if (!kinds.is_array()) {
+            throw std::invalid_argument("the outbound kinds are not a list");
+        }
+        for (const auto& name : kinds) {
+            const auto kind =
+                name.is_string() ? util::egress::FromName(name.get<std::string>()) : std::nullopt;
+            if (!kind || *kind == util::egress::Kind::kCamera) {
+                throw std::invalid_argument("an outbound kind is unknown");
+            }
+            egress.insert(*kind);
+        }
+        const auto& interface_name = hello.at("discovery_interface");
+        if (!interface_name.is_null()) {
+            discovery_interface = TextField(hello, "discovery_interface");
+        }
+        const auto key_hex = TextField(hello, "secret_key");
+        if (key_hex.size() != 64 || key_hex.find_first_not_of("0123456789abcdef") != std::string::npos) {
+            throw std::invalid_argument("the secrets key is not 32 bytes of hex");
+        }
+        for (std::size_t index = 0; index < key_hex.size(); index += 2) {
+            secret_key.push_back(static_cast<char>(std::stoi(key_hex.substr(index, 2), nullptr, 16)));
         }
     } catch (const std::exception& error) {
         throw ChannelError(std::string("the greeting is not valid: ") + error.what());
@@ -303,6 +335,15 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
     }
     std::unique_ptr<ServiceChannel> channel(new ServiceChannel(fd, settings, service, descriptor));
     channel->piece_bytes_ = piece_bytes;
+    util::egress::Configure(std::move(egress), std::move(discovery_interface));
+    util::secrets::Install(secret_key);
+    std::fill(secret_key.begin(), secret_key.end(), '\0');
+    auto* reporting = channel.get();
+    util::egress::SetSink([reporting](std::string_view kind, const std::string& host, std::uint64_t uses) {
+        reporting->SendMessage(
+            kUnsolicitedRequest,
+            Json{{"type", "egress"}, {"kind", kind}, {"host", host}, {"uses", uses}}.dump());
+    });
     channel->SendMessage(
         kUnsolicitedRequest,
         Json{{"type", "started"},
@@ -429,6 +470,7 @@ void ServiceChannel::WatchService(ServiceExit on_service_exit) {
         if (ready < 0 && errno == EINTR) {
             continue;
         }
+        util::egress::FlushDue();
         if (ready != 0) {
             LOG_WARN("{}", "The service has exited or can no longer be watched, so the worker exits");
             on_service_exit();

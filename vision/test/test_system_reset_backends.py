@@ -1,6 +1,6 @@
 """Exercise the real reset implementation without ever executing a reboot.
 
-A reset changes the host, so every backend refuses it until specs/0033 (specs/0031, VW-15):
+A reset changes the host, so every backend refuses it until specs/0039 (specs/0031, VW-15):
 nothing is cleared and no reboot runs.
 
 Run with Python 3 and a C++17 compiler (CXX may select the compiler).

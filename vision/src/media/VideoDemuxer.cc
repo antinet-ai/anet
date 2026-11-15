@@ -8,6 +8,7 @@
 #include "media/NetworkDemuxStrategy.h"
 #include "media/RtspDemuxStrategy.h"
 #include "media/UsbDemuxStrategy.h"
+#include "util/Egress.h"
 #include "util/Log.h"
 #include "util/ProcessShutdown.h"
 #include "util/RtspUrlUtil.h"
@@ -149,6 +150,10 @@ namespace media {
     util::ErrorEnum VideoDemuxer::OpenStream(bool bRepeat, int pullTimeoutSec, int delayMs) {
         if (StopRequested()) {
             CloseStream();
+            return util::ErrorEnum::DemuxOpenStreamFail;
+        }
+        if (filename_.find("://") != std::string::npos &&
+            !util::egress::Permit(util::egress::Kind::kCamera, util::egress::HostOf(filename_))) {
             return util::ErrorEnum::DemuxOpenStreamFail;
         }
         // Looping playback requires VoD file

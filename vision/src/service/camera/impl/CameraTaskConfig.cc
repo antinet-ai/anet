@@ -19,6 +19,7 @@
 #include "service/task/ITaskQuery.h"
 #include "util/Log.h"
 #include "util/ScoreCalc.h"
+#include "util/SecretBox.h"
 
 namespace anet::vision::service {
 
@@ -253,6 +254,11 @@ util::ErrorEnum CameraServiceImpl::QueryTaskParam(const std::string& cameraId, c
                 return util::ErrorEnum::TaskCreateFailed;
             }
             params = (*it)->task_->GetParams();
+            for (auto& param : params) {
+                if (util::secrets::IsSecretParamKey(param.key.ToRefString())) {
+                    param.value = std::string();
+                }
+            }
             return util::ErrorEnum::Success;
         }
         return util::ErrorEnum::TaskNotExist;

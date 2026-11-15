@@ -11,6 +11,7 @@
 #include "service/media/IVideoFrameCodec.h"
 #include "service/network/IHttpClient.h"
 #include "util/CipherUtil.h"
+#include "util/Egress.h"
 #include "util/Log.h"
 
 static constexpr const char* kTag = "OpenAiVlm ";
@@ -98,6 +99,9 @@ util::ErrorEnum OpenAiVlmClient::Generate(const OpenAiVlmConfig& config,
     }
 
     const auto url = BuildUrl(config);
+    if (!util::egress::Permit(util::egress::Kind::kRemoteModel, util::egress::HostOf(url))) {
+        return util::ErrorEnum::InvalidParam;
+    }
     const long timeout_sec =
         std::max<long>(1L, static_cast<long>((std::max(config.timeout_ms, 1000) + 999) / 1000));
 

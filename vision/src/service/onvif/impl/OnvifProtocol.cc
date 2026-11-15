@@ -13,6 +13,7 @@
 #include <stdexcept>
 
 #include "util/CipherUtil.h"
+#include "util/Egress.h"
 #include "util/VideoInfo.h"
 
 namespace anet::vision::service::onvif {
@@ -299,6 +300,9 @@ std::string Client::Call(const std::string& url, const std::string& ns, const st
                          const std::string& body, bool anonymous) {
     // Bounded SOAP transport; no redirects or environment proxies carrying camera credentials.
     NormalizeEndpoint(url);
+    if (!util::egress::Permit(util::egress::Kind::kCamera, util::egress::HostOf(url))) {
+        throw std::runtime_error(util::egress::Refusal(util::egress::Kind::kCamera));
+    }
     if (UrlPart(Url(url).get(), CURLUPART_HOST) != UrlPart(Url(config_.endpoint).get(), CURLUPART_HOST))
         throw std::runtime_error("invalid_endpoint");
     const auto remaining =

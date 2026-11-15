@@ -623,7 +623,7 @@ pub(super) async fn change_models(
                 .field("before", before_described)
                 .field("after", after.join(",")),
         )?;
-        vision_for_task.models_changed();
+        vision_for_task.restart_with_new_settings();
         vision_models(&state, &vision_for_task, &session_for_task)
     })
     .await

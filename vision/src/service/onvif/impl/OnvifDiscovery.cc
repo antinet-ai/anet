@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "service/onvif/impl/OnvifProtocol.h"
+#include "util/Egress.h"
 #include "util/UuidUtil.h"
 
 namespace anet::vision::service::onvif {
@@ -38,6 +39,12 @@ nlohmann::json Interfaces() {
     return result;
 }
 nlohmann::json Discover(const std::string& address, int timeoutMs) {
+    // Discovery probes only on the interface the site named (specs/0033, VEG-5).
+    const auto allowed_interface = util::egress::DiscoveryInterface();
+    if (allowed_interface.empty() ||
+        !util::egress::Permit(util::egress::Kind::kOnvifDiscovery, allowed_interface)) {
+        throw std::runtime_error(util::egress::Refusal(util::egress::Kind::kOnvifDiscovery));
+    }
     const auto interfaces = Interfaces();
     struct Socket {
         int fd;
@@ -67,7 +74,7 @@ nlohmann::json Discover(const std::string& address, int timeoutMs) {
     inet_pton(AF_INET, "239.255.255.250", &target.sin_addr);
     for (const auto& item : interfaces) {
         const auto ip = item.at("address").get<std::string>();
-        if (!address.empty() && ip != address)
+        if ((!address.empty() && ip != address) || item.at("name").get<std::string>() != allowed_interface)
             continue;
         const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
         if (fd < 0)

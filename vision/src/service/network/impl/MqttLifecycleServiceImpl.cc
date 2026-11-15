@@ -23,6 +23,7 @@
 #include "service/system/IConfigNetworkService.h"
 #include "service/system/IConfigReadService.h"
 #include "service/system/IDeviceHardware.h"
+#include "util/Egress.h"
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/SafeParse.h"
@@ -252,6 +253,9 @@ void MqttLifecycleServiceImpl::Connect(const std::string& sn, const std::string&
     passwd_     = passwd;
 
     StopConnectThread();
+    if (!util::egress::Permit(util::egress::Kind::kMqtt, ip)) {
+        return;
+    }
 
     LOG_INFO("{}", "Now Start Loop Connection.");
     connect_running_.store(true, std::memory_order_release);

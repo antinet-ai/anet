@@ -1,6 +1,7 @@
 // Per-algorithm task unit — config persistence, parameter merge and confidence calculation.
 
 #include "service/camera/impl/CameraTaskUnit.h"
+#include "util/SecretBox.h"
 
 #include <algorithm>
 #include <exception>
@@ -106,7 +107,14 @@ bool CameraTaskUnit::SaveArea() {
 
 bool CameraTaskUnit::SaveParam() {
     auto path = (std::filesystem::path(anet::vision::path::GetCfgPath(conf_file_path_)) / conf_param_file_).string();
-    if (!util::SaveStructToJsonFile(path, conf_param_)) {
+    // A remote model's API key is stored sealed (specs/0033, VEG-7).
+    auto stored = conf_param_;
+    for (auto& param : stored.params) {
+        if (util::secrets::IsSecretParamKey(param.key.ToRefString())) {
+            param.value = util::secrets::SealOrEmpty(param.value.ToRefString());
+        }
+    }
+    if (!util::SaveStructToJsonFile(path, stored)) {
         LOG_WARN("[{}_{}] Failed to save param config to {}", channel_id_, algorithm_code_, path);
         return false;
     }
@@ -180,6 +188,11 @@ void CameraTaskUnit::LoadConfig() {
         (std::filesystem::path(anet::vision::path::GetCfgPath(conf_file_path_)) / conf_param_file_).string();
     CameraTaskUnitParam persisted;
     const bool persistedLoaded = util::LoadStructFromJsonFile(paramPath, persisted);
+    for (auto& param : persisted.params) {
+        if (util::secrets::IsSecretParamKey(param.key.ToRefString())) {
+            param.value = util::secrets::OpenOrEmpty(param.value.ToRefString());
+        }
+    }
 
     std::vector<MsgDynamicKeyValue> effectiveParams;
     std::vector<std::string> effectiveOverrideKeys;
@@ -610,6 +623,13 @@ util::ErrorEnum CameraTaskUnit::SetChannelParams(std::vector<MsgDynamicKeyValue>
 }
 
 size_t CameraTaskUnit::MergeChannelParamsLocked(std::vector<MsgDynamicKeyValue> params) {
+    // A secret written back empty, as reads answer it, keeps its stored value (specs/0033, VEG-8).
+    params.erase(std::remove_if(params.begin(), params.end(),
+                                [](const MsgDynamicKeyValue& param) {
+                                    return util::secrets::IsSecretParamKey(param.key.ToRefString()) &&
+                                           param.value.ToRefString().empty();
+                                }),
+                 params.end());
     size_t paramChangeCount = 0;
 
     conf_param_.channelOverrideKeysPresent = true;

@@ -203,7 +203,10 @@ Json Hello(std::uint32_t process_id, std::uint64_t creation_stamp, std::uint64_t
     return {{"type", "hello"},
             {"version", kProtocolVersion},
             {"service", {{"process_id", process_id}, {"creation_stamp", creation_stamp}}},
-            {"piece_bytes", piece_bytes}};
+            {"piece_bytes", piece_bytes},
+            {"egress", Json::array()},
+            {"discovery_interface", nullptr},
+            {"secret_key", std::string(64, 'a')}};
 }
 
 std::string Sha256Hex(std::string_view bytes) {
@@ -508,6 +511,19 @@ TEST_CASE("The worker refuses a channel whose greeting is missing or wrong", "[s
              std::vector<std::uint64_t>{kPieceBytes - 1, (16ULL << 20) + 1}) {
             SocketPair other;
             Send(other.Service(), 0, Hello(parent, *parent_stamp, piece_bytes));
+            ExpectAttachRefused(other);
+        }
+    }
+    SECTION("the greeting names an unknown outbound kind or a short key") {
+        for (const auto& [field, value] :
+             std::vector<std::pair<std::string, Json>>{{"egress", Json::array({"telnet"})},
+                                                       {"egress", Json::array({"camera"})},
+                                                       {"secret_key", std::string(62, 'a')},
+                                                       {"secret_key", std::string(64, 'G')}}) {
+            SocketPair other;
+            auto hello   = Hello(parent, *parent_stamp);
+            hello[field] = value;
+            Send(other.Service(), 0, hello);
             ExpectAttachRefused(other);
         }
     }

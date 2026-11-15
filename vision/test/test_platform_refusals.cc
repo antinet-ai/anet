@@ -45,9 +45,9 @@ platform::NetCardInfo StaticCard(const char* name) {
 
 }  // namespace
 
-TEST_CASE("Host-changing platform functions are refused until specs/0033", "[platform][refused]") {
+TEST_CASE("Host-changing platform functions are refused until specs/0039", "[platform][refused]") {
     REQUIRE_FALSE(refused::kHostChangesAllowed);
-    REQUIRE(std::string(refused::kHostChanges).find("specs/0033") != std::string::npos);
+    REQUIRE(std::string(refused::kHostChanges).find("specs/0039") != std::string::npos);
 
     SECTION("network cards") {
         const auto result = platform::DoNetCard(StaticCard(platform::kNetworkMainEthName));

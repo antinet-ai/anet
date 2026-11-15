@@ -172,8 +172,9 @@ System::MsgQueryMqttAdapterParamSend MessageSystemHandler::Handle(
     result.resData.authMode = info.authMode;
     result.resData.clientId = info.clientId;
     result.resData.userName = info.userName;
-    result.resData.passwd   = info.passwd;
-    result.resData.status   = info.status;
+    // The broker password is never read back (specs/0033, VEG-8).
+    result.resData.passwd = std::string();
+    result.resData.status = info.status;
     return result;
 }
 
@@ -200,7 +201,10 @@ System::MsgSetMqttAdapterParamSend MessageSystemHandler::Handle(System::MsgSetMq
     param.clientId = data.clientId;
     param.userName = data.userName;
     param.passwd   = data.passwd;
-    errc           = config_network_.SetMqttParam(param);
+    if (param.passwd.empty()) {
+        param.passwd = config_network_.GetMqttParam().passwd;
+    }
+    errc = config_network_.SetMqttParam(param);
     return result;
 }
 

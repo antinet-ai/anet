@@ -1,8 +1,9 @@
 use super::config::VisionConfig;
 use super::events::EventHub;
 use super::protocol::{
-    ANSWER_STATUSES, Received, UNSOLICITED_REQUEST, VISION_PACKET_LIMITS, VISION_PROTOCOL_VERSION,
-    VisionServiceMessage, VisionWorkerMessage, WireAnswerRange, WireFailure, WireModelRefusal,
+    ANSWER_STATUSES, MAX_EGRESS_HOST_BYTES, Received, UNSOLICITED_REQUEST, VISION_PACKET_LIMITS,
+    VISION_PROTOCOL_VERSION, VisionServiceMessage, VisionWorkerMessage, WireAnswerRange,
+    WireFailure, WireModelRefusal,
 };
 use super::stream::StreamState;
 use crate::errors::ServeError;
@@ -35,6 +36,9 @@ const LONGEST_RESTART_DELAY: Duration = Duration::from_secs(60);
 const SERVICE_THAT_RESETS_THE_DELAY: Duration = Duration::from_secs(600);
 const EXECUTABLE_BYTE_LIMIT: u64 = 1 << 30;
 const GROUP_PREFIX: &str = "anet-vision";
+/// The label of the key that seals the worker's stored credentials
+/// (specs/0033, VEG-6).
+const SECRETS_KEY_LABEL: &[u8] = b"anet-vision secrets v1";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -273,6 +277,9 @@ impl Connection {
                     let bound = self.access.settings().serve.vision_max_event_bytes;
                     self.events.publish(&bytes, bound)
                 }
+                VisionWorkerMessage::Egress { kind, host, uses } => {
+                    self.record_egress(&kind, &host, uses)
+                }
                 VisionWorkerMessage::Answer { .. }
                 | VisionWorkerMessage::AnswerStart { .. }
                 | VisionWorkerMessage::AnswerPiece {}
@@ -323,7 +330,8 @@ impl Connection {
             | VisionWorkerMessage::ModelsAccepted {}
             | VisionWorkerMessage::ModelsRefused { .. }
             | VisionWorkerMessage::Ready {}
-            | VisionWorkerMessage::Event {} => {
+            | VisionWorkerMessage::Event {}
+            | VisionWorkerMessage::Egress { .. } => {
                 return Err(format!("a start-up or event message for request {request}"));
             }
         };
@@ -404,6 +412,27 @@ impl Connection {
                 ))
             }
         }
+    }
+
+    /// Records the worker's report of outbound uses (specs/0033, VEG-4). A
+    /// kind the site did not switch on was refused by the worker's gate, so
+    /// its report breaks the protocol.
+    fn record_egress(&self, kind: &str, host: &str, uses: u64) -> Result<(), String> {
+        let allowed = self.access.settings().serve.vision_egress;
+        let known = kind == "camera" || allowed.iter().any(|allowed| allowed.name() == kind);
+        if !known || uses == 0 || host.is_empty() || host.len() > MAX_EGRESS_HOST_BYTES {
+            return Err(format!(
+                "an outbound report of kind {kind:?} the site did not switch on"
+            ));
+        }
+        let event = SecurityEvent::new(SecurityEventKind::VisionEgress, SOURCE)
+            .field("kind", kind)
+            .field("host", host)
+            .field("uses", uses);
+        self.log
+            .record(event)
+            .map(drop)
+            .map_err(|error| format!("an outbound report could not be recorded: {error}"))
     }
 
     fn signal_startup(&self, startup: Startup) -> Result<(), String> {
@@ -730,7 +759,7 @@ impl VisionWorker {
 
     /// Restarts the worker at once on a new active set, whether it was
     /// serving, waiting to restart or kept down (specs/0032, VMT-7).
-    pub(crate) fn models_changed(&self) {
+    pub(crate) fn restart_with_new_settings(&self) {
         let current = {
             let mut state = lock(&self.shared.state);
             state.models_generation += 1;
@@ -911,9 +940,6 @@ impl VisionWorker {
             .stdin(Stdio::from(worker_end))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
-        if std::env::var_os("ANET_VISION_DEVELOPMENT").is_some_and(|value| value == "1") {
-            command.env("ANET_VISION_DEVELOPMENT", "1");
-        }
         forbid_new_privileges(&mut command);
         let mut child = command
             .spawn()
@@ -1022,6 +1048,16 @@ impl VisionWorker {
         let service = ProcessIdentity::current().map_err(|error| {
             ServeError::VisionStart(format!("the service could not identify itself: {error}"))
         })?;
+        let settings = self.access.settings().serve;
+        let key = self
+            .access
+            .site_key()
+            .derive_bytes(SECRETS_KEY_LABEL)
+            .map_err(|error| {
+                ServeError::VisionStart(format!("the secrets key could not be derived: {error}"))
+            })?;
+        let secret_key: zeroize::Zeroizing<String> =
+            zeroize::Zeroizing::new(key.iter().map(|byte| format!("{byte:02x}")).collect());
         let hello = VisionServiceMessage::Hello {
             version: VISION_PROTOCOL_VERSION,
             service: WireIdentity {
@@ -1029,6 +1065,9 @@ impl VisionWorker {
                 creation_stamp: service.creation_stamp(),
             },
             piece_bytes: connection.piece_bytes,
+            egress: settings.vision_egress,
+            discovery_interface: settings.vision_discovery_interface,
+            secret_key: secret_key.to_string(),
         };
         if let Err(reason) = connection.send_unsolicited(&hello) {
             connection.fail(&reason);

@@ -15,6 +15,7 @@
 #include "util/FileUtil.h"
 #include "util/Log.h"
 #include "util/PaginationHelper.h"
+#include "util/SecretBox.h"
 #include "util/dto/ChannelStatusDto.h"
 
 namespace anet::vision::service {
@@ -182,6 +183,10 @@ util::ErrorEnum CameraServiceImpl::Update(MsgCameraInfo& config) {
     const auto source_type  = static_cast<MsgCameraType>(camera->channelType);
     std::string logical_url = camera->url;
     std::string media_url   = camera->channel_url_;
+    // A URL written back as reads answer it keeps the stored password (VEG-8).
+    if (config.url != logical_url && config.url == util::secrets::RedactUrlPassword(logical_url)) {
+        config.url = logical_url;
+    }
     if (source_type != MsgCameraType::MsgCameraTypeLocalVideo) {
         if (!ResolveSourceUrl(source_type, config.url, logical_url, media_url)) {
             LOG_WARN("Invalid GB28181 source: {}", config.url);
@@ -312,7 +317,8 @@ std::vector<MsgCameraInfo> CameraServiceImpl::Query(const std::string& channelNa
             info.channelCode    = info_cfg->channelCode;
             info.channelName    = info_cfg->channelName;
             info.channelType    = static_cast<MsgCameraType>(info_cfg->channelType);
-            info.url            = info_cfg->url;
+            // Reads never return a camera password (specs/0033, VEG-8).
+            info.url = util::secrets::RedactUrlPassword(info_cfg->url);
 
             // Get resolution and online status info
             ServiceRegistry::Instance().Get<ITaskChannel>().GetChannelAttr(info.videoChannelId, info);

@@ -20,7 +20,7 @@ inline constexpr bool kHostChangesAllowed = false;
 inline constexpr std::string_view kHostChanges =
     "Refused: anet-vision runs under the engine's account and changes nothing on the host; "
     "network, time, reboot, reset, restart schedule, run mode, watchdog and alarm outputs come back "
-    "through the privileged helper of specs/0033";
+    "through the privileged helper of specs/0039";
 
 inline constexpr std::string_view kNetworkFeatures =
     "Refused: GB28181 and live view need a network listener, which specs/0035 adds through anet-serve";

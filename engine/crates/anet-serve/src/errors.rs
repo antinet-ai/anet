@@ -124,6 +124,8 @@ pub enum ServeError {
     VisionBusy,
     #[error("The vision worker did not answer within {seconds} seconds")]
     VisionTimeout { seconds: u32 },
+    #[error("{0}")]
+    VisionEgressRefused(String),
     #[error("All {0} vision file streams are in use")]
     VisionStreamsFull(u32),
     #[error("The vision worker's answer exceeds {limit} bytes")]
@@ -188,7 +190,8 @@ impl ServeError {
             | ServeError::Refused(_)
             | ServeError::ModelRole { .. }
             | ServeError::VisionBundleRefused(_)
-            | ServeError::VisionModelsRefused(_) => 400,
+            | ServeError::VisionModelsRefused(_)
+            | ServeError::VisionEgressRefused(_) => 400,
             ServeError::UnknownModel(_)
             | ServeError::UnknownTask(_)
             | ServeError::TaskNotReady { .. }
@@ -327,6 +330,7 @@ impl ServeError {
             ServeError::VisionImportNoSpace { .. } => "insufficient_storage",
             ServeError::VisionModelsRefused(_) => "vision_models_refused",
             ServeError::VisionModelsStale => "vision_models_stale",
+            ServeError::VisionEgressRefused(_) => "vision_egress_refused",
         }
     }
 }

@@ -23,6 +23,7 @@
 #include "mock/MockConfigReadService.h"
 #include "mock/MockDeviceInfoService.h"
 #include "service/network/impl/MqttLifecycleServiceImpl.h"
+#include "support/ScopedEgress.h"
 #include "support/ScopedServiceOverride.h"
 #include "util/IRequestDispatcher.h"
 
@@ -299,6 +300,7 @@ TEST_CASE("MqttLifecycleServiceImpl: Stop interrupts reconnect backoff promptly"
     REQUIRE_CALL(mocks.deviceInfoSvc, GetDevSn()).RETURN("SN-MQTT-STOP-TEST");
 
     MqttLifecycleServiceImpl sut([]() { return std::make_unique<StubDispatcher>(); });
+    anet::vision::test::ScopedEgress egress({anet::vision::util::egress::Kind::kMqtt});
     sut.MqttStart();
     REQUIRE(server.AcceptAndReset(std::chrono::seconds(2)));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));

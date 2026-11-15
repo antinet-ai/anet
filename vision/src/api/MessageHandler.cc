@@ -1,6 +1,7 @@
 // MessageHandler — Message router for dispatching HTTP/MQTT requests to appro...
 
 #include "api/MessageHandler.h"
+#include "util/SecretBox.h"
 
 #include <unistd.h>
 
@@ -258,6 +259,7 @@ MsgQueryTaskOverviewFileSend MessageHandler::Handle(MsgQueryTaskOverviewFileRecv
     LOG_INFO("data.taskId:{}", data.taskId);
     service::ServiceRegistry::Instance().Get<service::ITaskQuery>().GetTaskFrameInfo(
         data.taskId, is_live_stream, retData.index, retData.pts, retData.frameSize, retData.streamUrl);
+    retData.streamUrl = util::secrets::RedactUrlPassword(retData.streamUrl);
 
     if (is_live_stream) {
         retData.type = MsgTaskOverviewFileType::kLive;

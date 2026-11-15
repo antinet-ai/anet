@@ -12,6 +12,7 @@
 #include <set>
 
 #include "SQLiteCpp/SQLiteCpp.h"
+#include "util/SecretBox.h"
 
 namespace anet::vision::service {
 namespace {
@@ -112,7 +113,8 @@ void ManagementService::Open() {
     db_->exec("CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
     SQLite::Statement read(*db_, "SELECT body FROM journal WHERE id=1");
     if (read.executeStep()) {
-        state_ = Json::parse(read.getColumn(0).getString());
+        // Managed resources carry camera passwords, so the journal is stored sealed (specs/0033, VEG-7).
+        state_ = Json::parse(util::secrets::Open(read.getColumn(0).getString()));
         Require(state_.at("schema") == 1, "UNSUPPORTED_STATE_VERSION");
     } else {
         state_ = {{"schema", 1},
@@ -130,7 +132,7 @@ void ManagementService::Open() {
 
 void ManagementService::Save() {
     SQLite::Statement write(*db_, "INSERT OR REPLACE INTO journal(id,body) VALUES(1,?)");
-    write.bind(1, state_.dump());
+    write.bind(1, util::secrets::Seal(state_.dump()));
     write.exec();
 }
 

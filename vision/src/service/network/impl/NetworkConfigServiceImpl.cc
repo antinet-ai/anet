@@ -10,6 +10,7 @@
 #include "service/detail/ServiceRegistry.h"
 #include "service/system/IDeviceHardware.h"
 #include "service/system/ISystemOperationService.h"
+#include "util/Egress.h"
 #include "util/Exec.h"
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
@@ -382,8 +383,8 @@ INetworkConfig::PingQualityResult NetworkConfigServiceImpl::ProbeNetworkQuality(
                                                                                 int packet_size) {
     PingQualityResult result{};
 
-    if (!util::IsHostnameSafe(ip)) {
-        LOG_ERRO("Invalid IP/hostname: {}", ip);
+    if (!util::IsHostnameSafe(ip) || !util::egress::Permit(util::egress::Kind::kPing, ip)) {
+        LOG_ERRO("Refused or invalid IP/hostname: {}", ip);
         return result;
     }
 
@@ -425,8 +426,8 @@ INetworkConfig::PingQualityResult NetworkConfigServiceImpl::ProbeNetworkQuality(
 }
 
 bool NetworkConfigServiceImpl::IsIpAccessible(const std::string& ip) {
-    if (!util::IsHostnameSafe(ip)) {
-        LOG_ERRO("Invalid IP/hostname: {}", ip);
+    if (!util::IsHostnameSafe(ip) || !util::egress::Permit(util::egress::Kind::kPing, ip)) {
+        LOG_ERRO("Refused or invalid IP/hostname: {}", ip);
         return false;
     }
 

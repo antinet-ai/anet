@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "service/detail/ServiceRegistry.h"
+#include "util/Egress.h"
 #include "service/media/impl/AudioServiceImpl.h"
 #include "service/network/IHttpClient.h"
 #include "service/network/INetworkConfig.h"
@@ -277,11 +278,17 @@ static bool IsAudioDeviceResponseSuccessful(const anet::vision::service::HttpRes
 }
 
 bool AudioServiceImpl::HttpSubmit(const std::string& url, const std::string& data) {
+    if (!util::egress::Permit(util::egress::Kind::kAudioDevices, util::egress::HostOf(url))) {
+        return false;
+    }
     auto response = ServiceRegistry::Instance().Get<anet::vision::service::IHttpClient>().Post(url, data);
     return IsAudioDeviceResponseSuccessful(response, data.size());
 }
 
 bool AudioServiceImpl::CheckAudioDeviceAlive(const std::string& ip) {
+    if (!util::egress::Permit(util::egress::Kind::kAudioDevices, ip)) {
+        return false;
+    }
     std::string url = "http://" + ip + "/v1/check_alive";
     auto response   = ServiceRegistry::Instance().Get<anet::vision::service::IHttpClient>().Get(url);
     return IsAudioDeviceResponseSuccessful(response, 0);

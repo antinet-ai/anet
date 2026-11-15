@@ -59,9 +59,21 @@ fn stub_vision_worker() {
         descriptors: Vec::new(),
     };
     let hello = read_message::<VisionServiceMessage>(&mut reader).unwrap();
-    let VisionServiceMessage::Hello { piece_bytes, .. } = hello.message else {
+    let VisionServiceMessage::Hello {
+        piece_bytes,
+        egress,
+        discovery_interface,
+        secret_key,
+        ..
+    } = hello.message
+    else {
         panic!("the first message is not a hello");
     };
+    let hello_seen = serde_json::json!({
+        "egress": egress,
+        "discovery_interface": discovery_interface,
+        "secret_key_hex_bytes": secret_key.len(),
+    });
     let mut streams = StubStreams {
         piece_bytes,
         open: std::collections::HashMap::new(),
@@ -220,6 +232,17 @@ fn stub_vision_worker() {
                         if route == "/gtw/vision/event/page" {
                             let asked: serde_json::Value =
                                 serde_json::from_slice(&body).unwrap_or_default();
+                            if let Some(kind) = asked["egress"].as_str() {
+                                send(
+                                    0,
+                                    &VisionWorkerMessage::Egress {
+                                        kind: kind.to_string(),
+                                        host: "192.0.2.7".to_string(),
+                                        uses: 3,
+                                    },
+                                    None,
+                                );
+                            }
                             for index in 0..asked["push"].as_u64().unwrap_or(0) {
                                 let event = format!(
                                     "{{\n \"index\": {index},\n \"text\": \"a\\nb\",\n \"marker\": \"{EVENT_MARKER}\"\n}}"
@@ -249,6 +272,7 @@ fn stub_vision_worker() {
                             "cgroup": std::fs::read_to_string("/proc/self/cgroup").unwrap(),
                             "models": handed,
                             "cancelled": streams.cancelled,
+                            "hello": hello_seen,
                         });
                         send(
                             request,
@@ -1386,6 +1410,147 @@ async fn hash_body(
     Ok((hex_of(hasher.finish().as_ref()), length, most_resident))
 }
 
+/// VEG-1, VEG-2, VEG-4, VEG-6: the outbound set is read and changed only
+/// through its route by a ConfigureAdmin, recorded, handed to a restarted
+/// worker with the secrets key, and the worker's reports of uses are
+/// recorded; a report of a kind the site did not switch on ends the worker.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn outbound_connections_are_chosen_by_the_site_and_recorded() {
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    let mut engineer_client = running.client().await;
+    let engineer = engineer_client.login("engineer").await;
+
+    let (status, value, _) = client
+        .send("GET", "/v1/vision/egress", Some(&admin), None)
+        .await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(
+        value,
+        serde_json::json!({"egress": [], "discovery_interface": null})
+    );
+    let (status, echo, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(echo["hello"]["egress"], serde_json::json!([]));
+    assert_eq!(echo["hello"]["secret_key_hex_bytes"], 64);
+
+    let wanted = r#"{"egress":["mqtt","onvif_discovery"],"discovery_interface":"eth0"}"#;
+    let (status, _, _) = engineer_client
+        .send(
+            "PUT",
+            "/v1/vision/egress",
+            Some(&engineer),
+            json_body(wanted),
+        )
+        .await;
+    assert_eq!(status, 403);
+    let (status, _, _) = client
+        .send(
+            "PUT",
+            "/v1/vision/egress",
+            Some(&admin),
+            json_body(r#"{"egress":["telnet"],"discovery_interface":null}"#),
+        )
+        .await;
+    assert_eq!(status, 400);
+    let (status, value, _) = client
+        .send("PUT", "/v1/vision/egress", Some(&admin), json_body(wanted))
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let changed = site.events_named(&running.log, "vision_egress_changed");
+    assert_eq!(changed.len(), 1);
+    assert_eq!(
+        changed[0]["fields"]["after"],
+        "[mqtt,onvif_discovery] interface eth0"
+    );
+
+    let mut settings = client
+        .send("GET", "/v1/settings", Some(&admin), None)
+        .await
+        .1;
+    settings["serve"]["vision_egress"] = serde_json::json!([]);
+    let (status, value, _) = client
+        .send(
+            "PUT",
+            "/v1/settings",
+            Some(&admin),
+            json_body(&settings.to_string()),
+        )
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (400, Some("vision_egress_refused"))
+    );
+
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let (status, echo, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body(r#"{"egress":"mqtt"}"#),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        echo["hello"]["egress"],
+        serde_json::json!(["mqtt", "onvif_discovery"])
+    );
+    assert_eq!(echo["hello"]["discovery_interface"], "eth0");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while site.events_named(&running.log, "vision_egress").is_empty() {
+        assert!(Instant::now() < deadline, "the report was not recorded");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let used = &site.events_named(&running.log, "vision_egress")[0]["fields"];
+    assert_eq!(
+        (
+            used["kind"].as_str(),
+            used["host"].as_str(),
+            used["uses"].as_u64()
+        ),
+        (Some("mqtt"), Some("192.0.2.7"), Some(3))
+    );
+    assert!(
+        site.events_named(&running.log, "vision_worker_exited")
+            .is_empty()
+    );
+
+    client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body(r#"{"egress":"webhook"}"#),
+        )
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(event) = site
+            .events_named(&running.log, "vision_worker_exited")
+            .first()
+        {
+            let reason = event["fields"]["reason"].as_str().unwrap();
+            assert!(reason.contains("did not switch on"), "{reason}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the worker was not ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    running.stop().await;
+}
+
 /// VSA-1, VSA-5: a 1 GiB file crosses the service intact, in pieces, with
 /// its length declared, while the service's memory stays near the window.
 #[tokio::test(flavor = "multi_thread")]
@@ -1684,7 +1849,7 @@ async fn the_worker_is_capped_streams_events_and_is_restarted() {
         .map(String::as_str)
         .filter(|name| *name != "PWD")
         .collect();
-    let mut expected: std::collections::BTreeSet<&str> = [
+    let expected: std::collections::BTreeSet<&str> = [
         "ANET_VISION_APP_DATA_DIR",
         "ANET_VISION_DATA_DIR",
         STUB_MODE,
@@ -1692,10 +1857,6 @@ async fn the_worker_is_capped_streams_events_and_is_restarted() {
     ]
     .into_iter()
     .collect();
-    if std::env::var_os("ANET_VISION_DEVELOPMENT").is_some_and(|value| value == "1") {
-        expected.insert("ANET_VISION_DEVELOPMENT");
-        assert_eq!(environment["ANET_VISION_DEVELOPMENT"], "1");
-    }
     assert_eq!(names, expected);
     assert_eq!(
         environment["LD_LIBRARY_PATH"],
@@ -2010,8 +2171,6 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
     let install = PathBuf::from(
         std::env::var_os("ANET_TEST_VISION_INSTALL").expect("needs ANET_TEST_VISION_INSTALL"),
     );
-    // SAFETY: set before the service starts any thread that reads it.
-    unsafe { std::env::set_var("ANET_VISION_DEVELOPMENT", "1") };
     let workspace = tempfile::tempdir().unwrap();
     let site = Site::prepare(workspace, install.join("bin/anet-vision"), install, |_| {});
     let running = Running::start(&site).await;
@@ -2058,9 +2217,9 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
     assert!(value.get("resCode").is_some(), "{value}");
 
     for (route, spec) in [
-        ("network/modifynetcard", "specs/0033"),
-        ("system/modifytime", "specs/0033"),
-        ("system/resetsystem", "specs/0033"),
+        ("network/modifynetcard", "specs/0039"),
+        ("system/modifytime", "specs/0039"),
+        ("system/resetsystem", "specs/0039"),
         ("camera/gb28181manage", "specs/0035"),
         ("livestream/requestlivestream", "specs/0035"),
         ("atomic/model/importmodel", "signed bundles"),
@@ -2102,6 +2261,39 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
     let log = Arc::clone(&running.log);
     running.stop().await;
     assert_eq!(site.events_named(&log, "vision_worker_stopped").len(), 1);
+
+    // VEG-6: the key that seals the worker's credentials is in no file it
+    // wrote or was installed with, in either form.
+    let key = site_key().derive_bytes(b"anet-vision secrets v1").unwrap();
+    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut pending = vec![
+        site.vision.data_directory.clone(),
+        site.vision.install_directory.clone(),
+    ];
+    let mut files = 0;
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                files += 1;
+                assert!(
+                    !bytes
+                        .windows(key.len())
+                        .any(|window| window == key.as_slice())
+                        && !bytes
+                            .windows(hex.len())
+                            .any(|window| window == hex.as_bytes()),
+                    "{} holds the secrets key",
+                    entry.path().display()
+                );
+            }
+        }
+    }
+    assert!(files > 0);
 }
 
 #[derive(Clone, Default)]
@@ -2648,8 +2840,6 @@ async fn the_real_worker_loads_only_the_bundles_it_is_handed() {
     let presets = PathBuf::from(
         std::env::var_os("ANET_TEST_VISION_PRESETS").expect("needs ANET_TEST_VISION_PRESETS"),
     );
-    // SAFETY: set before the service starts any thread that reads it.
-    unsafe { std::env::set_var("ANET_VISION_DEVELOPMENT", "1") };
     assert!(
         !install.join("resource/models").exists(),
         "the package installs no model"

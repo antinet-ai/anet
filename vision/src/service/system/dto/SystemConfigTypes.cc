@@ -7,6 +7,7 @@
 
 #include "util/JsonFieldOpt.h"
 #include "util/LimitedTypeJson.h"
+#include "util/SecretBox.h"
 
 // Auto-generated JSON serialization
 namespace anet::vision {
@@ -75,6 +76,7 @@ void from_json(const nlohmann::json& j, MqttUnitParam& v) {
     JSON_OPT(j, v, clientId);
     JSON_OPT(j, v, userName);
     JSON_OPT(j, v, passwd);
+    v.passwd = util::secrets::OpenOrEmpty(v.passwd);
 }
 
 void to_json(nlohmann::json& j, const MqttUnitParam& v) {
@@ -84,7 +86,7 @@ void to_json(nlohmann::json& j, const MqttUnitParam& v) {
     j["authMode"] = v.authMode;
     j["clientId"] = v.clientId;
     j["userName"] = v.userName;
-    j["passwd"]   = v.passwd;
+    j["passwd"]   = util::secrets::SealOrEmpty(v.passwd);
 }
 
 void from_json(const nlohmann::json& j, MqttHttpParam& v) {

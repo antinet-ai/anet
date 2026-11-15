@@ -2,7 +2,6 @@
 
 #include <curl/curl.h>
 #include <fcntl.h>
-#include <openssl/rand.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -13,17 +12,12 @@
 #include "util/CipherUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/SecretBox.h"
 #include "util/UuidUtil.h"
 
 namespace anet::vision::service {
 namespace {
     using Json = nlohmann::json;
-    std::string Random(size_t size) {
-        std::string value(size, '\0');
-        if (RAND_bytes(reinterpret_cast<unsigned char*>(value.data()), value.size()) != 1)
-            throw std::runtime_error("crypto_error");
-        return value;
-    }
     void AtomicWrite(const std::string& path, const std::string& data) {
         const auto temp = path + "." + util::GenerateUUID();
         const int fd    = open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -89,18 +83,6 @@ void OnvifServiceImpl::Init() {
     directory_ = path::GetCfgPath("onvif");
     std::filesystem::create_directories(directory_);
     chmod(directory_.c_str(), 0700);
-    const auto key_path = directory_ + "/key";
-    if (std::filesystem::exists(key_path)) {
-        std::ifstream file(key_path, std::ios::binary);
-        key_.assign(std::istreambuf_iterator<char>(file), {});
-        if (key_.size() != 32)
-            throw std::runtime_error("ONVIF credential key is invalid");
-    } else {
-        if (std::filesystem::exists(directory_ + "/sources.json"))
-            throw std::runtime_error("ONVIF credential key is missing; restore configuration backup");
-        key_ = Random(32);
-        AtomicWrite(key_path, key_);
-    }
     const auto sources = directory_ + "/sources.json";
     if (!std::filesystem::exists(sources)) {
         ready_ = true;
@@ -124,11 +106,8 @@ void OnvifServiceImpl::Init() {
         c.uuid                    = j.value("uuid", "");
         c.rtspUsername            = j.value("rtspUsername", "");
         c.separateRtspCredentials = j.value("separateRtspCredentials", false);
-        const auto nonce          = util::DecBase64(j.at("nonce"));
-        const auto secrets        = util::DecAesGcmNoPadding(util::DecBase64(j.at("secrets")), key_, nonce);
-        if (secrets.empty())
-            throw std::runtime_error("ONVIF credential decryption failed");
-        const auto credentials = Json::parse(secrets);
+        // Sealed under the key the service derives from the site key (specs/0033, VEG-7).
+        const auto credentials = Json::parse(util::secrets::Open(j.at("secrets").get<std::string>()));
         c.password             = credentials.at("password");
         c.rtspPassword         = credentials.value("rtspPassword", "");
         loaded.emplace(item.key(), std::move(entry));
@@ -172,16 +151,12 @@ Json OnvifServiceImpl::Probe(const Json& request) {
     return onvif::Client(config).Probe();
 }
 void OnvifServiceImpl::Persist(const std::map<std::string, Entry>& entries) const {
-    if (key_.size() != 32)
-        throw std::runtime_error("storage_error");
     Json root = Json::object();
     for (const auto& item : entries) {
         const auto& c      = item.second.config;
         auto j             = PublicConfig(c);
-        const auto nonce   = Random(12);
         const Json secrets = {{"password", c.password}, {"rtspPassword", c.rtspPassword}};
-        j["nonce"]         = util::EncBase64(nonce);
-        j["secrets"]       = util::EncBase64(util::EncAesGcmNoPadding(secrets.dump(), key_, nonce));
+        j["secrets"]       = util::secrets::Seal(secrets.dump());
         root[item.first]   = std::move(j);
     }
     AtomicWrite(directory_ + "/sources.json", root.dump(2));

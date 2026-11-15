@@ -31,6 +31,7 @@
 #include "network/http/HttpRequestHandler.h"
 #include "service/path/impl/FileServiceImpl.h"
 #include "service/path/impl/file/HttpFileServerCliThread.h"
+#include "support/ScopedEgress.h"
 #include "support/ScopedPathOverride.h"
 #include "util/FileUtil.h"
 #include "util/PathUtil.h"
@@ -621,6 +622,7 @@ TEST_CASE("FileServiceImpl: resource budget permits HTTP images beyond the legac
         [&]() { served.store(server.ServeOnce(kBodySize, 'I'), std::memory_order_release); });
     FileServiceImpl sut;
     std::vector<std::uint8_t> data;
+    anet::vision::test::ScopedEgress egress({anet::vision::util::egress::Kind::kImageDownload});
     const bool downloaded = sut.DownloadFile(url, data);
     server_thread.join();
 

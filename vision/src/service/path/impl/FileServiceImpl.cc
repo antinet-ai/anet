@@ -1,6 +1,7 @@
 // FileServiceImpl — Concrete IFileService implementation. Manages the file-upload
 
 #include "service/path/impl/FileServiceImpl.h"
+#include "util/Egress.h"
 
 #include <fmt/format.h>
 #include <sys/sysinfo.h>
@@ -316,7 +317,10 @@ void FileServiceImpl::UploadFile(const std::string& taskId, const FileUploadCall
                                  void* userData, const std::string& ext, const std::string& localPath,
                                  const std::string& bucket, const std::string& remoteUrl) {
     std::string managed_path;
-    if (!IsSupportedUploadMetadata(taskId, ext, bucket, remoteUrl) ||
+    const auto upload_host = remoteUrl.find("://") == std::string::npos ? std::string("file-server")
+                                                                        : util::egress::HostOf(remoteUrl);
+    if (!util::egress::Permit(util::egress::Kind::kFileServer, upload_host) ||
+        !IsSupportedUploadMetadata(taskId, ext, bucket, remoteUrl) ||
         !ResolveManagedPlatformUpload(localPath, ext, managed_path)) {
         LOG_WARN("{} rejected invalid platform upload request", kTag);
         if (callback) {
@@ -345,6 +349,9 @@ bool FileServiceImpl::DownloadFile(const std::string& url, std::vector<uint8_t>&
     data.clear();
     if (url.empty() || url.size() > 2048 || ContainsControlCharacter(url) || !IsAbsoluteHttpUrl(url)) {
         LOG_WARN("{} rejected invalid download URL", kTag);
+        return false;
+    }
+    if (!util::egress::Permit(util::egress::Kind::kImageDownload, util::egress::HostOf(url))) {
         return false;
     }
     const auto memory_budget = ImageDownloadBudgetBytes();

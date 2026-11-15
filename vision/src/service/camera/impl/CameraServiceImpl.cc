@@ -4,6 +4,8 @@
 // Task configuration operations are in CameraTaskConfig.cc.
 
 #include "service/camera/impl/CameraServiceImpl.h"
+#include "util/SecretBox.h"
+#include "util/Egress.h"
 
 #include <arpa/inet.h>
 #include <curl/curl.h>
@@ -805,6 +807,9 @@ void CameraServiceImpl::ProbeCameraOnlineStatusNow(const CameraEntityPtr& camera
         channel_id     = camera->videoChannelId;
         type           = static_cast<MsgCameraType>(camera->channelType);
     }
+    if (!util::egress::Permit(util::egress::Kind::kCamera, util::egress::HostOf(source))) {
+        return;
+    }
     std::string reason;
     bool connected          = false;
     uint64_t onvif_revision = 0;
@@ -1036,8 +1041,9 @@ void from_json(const nlohmann::json& j, CameraEntity& v) {
         j.at("channelCode").get_to(v.channelCode);
     if (j.contains("channelType") && !j["channelType"].is_null())
         j.at("channelType").get_to(v.channelType);
+    // Stream URLs carry camera passwords, so they are stored sealed (specs/0033, VEG-7).
     if (j.contains("url") && !j["url"].is_null())
-        j.at("url").get_to(v.url);
+        v.url = util::secrets::OpenOrEmpty(j.at("url").get<std::string>());
     if (j.contains("channelName") && !j["channelName"].is_null())
         j.at("channelName").get_to(v.channelName);
 }
@@ -1054,7 +1060,7 @@ void to_json(nlohmann::json& j, const CameraEntity& v) {
     j["videoChannelId"] = v.videoChannelId;
     j["channelCode"]    = v.channelCode;
     j["channelType"]    = v.channelType;
-    j["url"]            = v.url;
+    j["url"]            = util::secrets::SealOrEmpty(v.url);
     j["channelName"]    = v.channelName;
 }
 

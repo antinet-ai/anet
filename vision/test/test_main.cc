@@ -6,6 +6,7 @@
 #include "catch_amalgamated.hpp"
 #include "service/detail/ServiceRegistry.h"
 #include "util/PathUtil.h"
+#include "util/SecretBox.h"
 
 namespace {
 
@@ -36,6 +37,8 @@ int main(int argc, char* argv[]) {
     std::error_code cleanup_error;
     std::filesystem::remove_all(process_root, cleanup_error);
     anet::vision::path::OverrideRootPathForTest(initial_data_root, initial_app_root);
+    // The service hands the worker this key in the hello (specs/0033, VEG-6).
+    anet::vision::util::secrets::Install(std::string(32, 'k'));
 
     const auto initial_cwd = std::filesystem::current_path();
 

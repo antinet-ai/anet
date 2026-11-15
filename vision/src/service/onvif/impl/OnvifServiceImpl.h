@@ -38,7 +38,6 @@ private:
     std::mutex writer_mtx_;
     std::map<std::string, Entry> entries_;
     std::string directory_;
-    std::string key_;
     bool ready_{false};  // Set once during startup, before request threads exist.
     std::atomic<int> active_requests_{0};
 };

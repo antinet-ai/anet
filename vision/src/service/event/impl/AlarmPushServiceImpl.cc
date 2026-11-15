@@ -16,6 +16,7 @@
 #include "service/system/IConfigReadService.h"
 #include "util/CipherUtil.h"
 #include "util/DateTimeFormat.h"
+#include "util/Egress.h"
 #include "util/FormatString.h"
 #include "util/HttpUrlUtil.h"
 #include "util/JsonStructUtil.h"
@@ -246,6 +247,9 @@ void AlarmPushServiceImpl::AppendHeader(anet::vision::network::http::HttpRequest
 
 template <typename IN, typename OUT>
 bool AlarmPushServiceImpl::Submit(std::string url, IN& rgtIn, OUT& rgtOut, int timeout_sec) {
+    if (!util::egress::Permit(util::egress::Kind::kWebhook, util::egress::HostOf(url))) {
+        return false;
+    }
     anet::vision::network::http::HttpStringHandler http_handler{};
     anet::vision::network::http::HttpRequest http_req(url, &http_handler);
 

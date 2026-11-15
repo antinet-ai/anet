@@ -12,6 +12,7 @@
 
 #include "service/media/impl/AudioServiceImpl.h"
 #include "service/network/IHttpClient.h"
+#include "support/ScopedEgress.h"
 #include "support/ScopedPathOverride.h"
 #include "support/ScopedServiceOverride.h"
 
@@ -70,6 +71,9 @@ TEST_CASE("AudioServiceImpl: speaker health check uses GET", "[AudioService][Htt
     anet::vision::test::ScopedServiceOverride<IHttpClient> http_client_guard(http_client);
     AudioServiceImpl sut;
 
+    REQUIRE_FALSE(sut.CheckAudioDeviceAlive("192.0.2.10"));
+    REQUIRE(http_client.getCount == 0);
+    anet::vision::test::ScopedEgress egress({anet::vision::util::egress::Kind::kAudioDevices});
     REQUIRE(sut.CheckAudioDeviceAlive("192.0.2.10"));
     REQUIRE(http_client.getCount == 1);
     REQUIRE(http_client.postCount == 0);
