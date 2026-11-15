@@ -2,6 +2,22 @@
 
 Open work and decisions found while checking the cloned components against the Antinet architecture (2026-11-01).
 
+## MVP (decided 2026-11-16)
+
+The MVP is a service anyone can set up to run language, decision and ML models, plus SDKs that vendors embed in their applications. Do these in this order. Everything else in this file is paused until they are done.
+
+- [ ] **1. Generic decision task.** Any signed ONNX or IR classifier, encoder or scorer runs on the stock `anet serve` from a task description, without Rust code. Today the command registers only the sensor-pattern task.
+- [ ] **2. Decision model import.** An import command and route for decision bundles, taking the file over the connection; the language-model import moves to the same shape, which closes the import-path finding under "Threat model findings".
+- [ ] **3. Decision records setup.** A command that creates the decision records stream and hands the initial key to the auditor (specs/0023 follow-up).
+- [ ] **4. OpenAI Responses API and token counting.** `POST /v1/responses` and token counting on the chat routes.
+- [ ] **5. Service packaging.** A systemd unit, a Windows service and the dedicated account, with the caps of specs/0004.
+- [ ] **6. Signed engine releases and updates.** The engine half of specs/0036; the vision half stays paused.
+- [ ] **7. Python SDK.** The socket or pipe transport and login, LangChain chat and embedding classes, and the decision loop.
+- [ ] **8. Node and C# SDKs.** The same surface as the Python SDK.
+- [ ] **Release gates.** The licence decision, the security contact, the open findings under "Threat model findings", and the Windows pass with an x86 Linux run.
+
+Paused: the vision tier (the rest of specs/0042, 0043, 0044, 0037, 0039 and the vision half of 0036), the training loop, Laya, alarm and sensor intake, mutual TLS between machines, language models on the NPU, worker sandboxing and decision models in the worker.
+
 ## First priorities (decided 2026-11-05)
 
 Do these first, in this order, before anything else in this file. Antinet is model-agnostic infrastructure, so they come before customer features such as alarms and sensor patterns.
