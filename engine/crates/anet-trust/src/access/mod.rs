@@ -576,6 +576,15 @@ impl AccessControl {
         self.end_session_in(&mut state, target, reason)
     }
 
+    /// Whether a session is still open, ending and recording it when its
+    /// time ran out or its principal is no longer usable (ACC-13). The
+    /// service checks browser sessions with it (specs/0042, CON-2).
+    pub fn check_session(&self, session: &Session) -> Result<(), AccessError> {
+        let now = self.clock.now();
+        let mut state = self.lock_state();
+        self.live_session(&mut state, session, now)
+    }
+
     /// Checks the session is open and its principal is still usable,
     /// ending it when not (ACC-13).
     fn live_session(

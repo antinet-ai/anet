@@ -128,6 +128,10 @@ pub enum ServeError {
     VisionEgressRefused(String),
     #[error("The network listener cannot be opened: {0}")]
     NetworkConfig(String),
+    #[error("No such console file")]
+    ConsoleUnknown,
+    #[error("A request made with the session cookie must carry x-anet-request: 1")]
+    CrossSiteRequest,
     #[error("All {0} vision file streams are in use")]
     VisionStreamsFull(u32),
     #[error("The vision worker's answer exceeds {limit} bytes")]
@@ -181,7 +185,8 @@ impl ServeError {
         match self {
             ServeError::Access(AccessError::Refused { .. })
             | ServeError::Pipeline(PipelineError::Access(AccessError::Refused { .. }))
-            | ServeError::Records(RecordsError::Access(AccessError::Refused { .. })) => 403,
+            | ServeError::Records(RecordsError::Access(AccessError::Refused { .. }))
+            | ServeError::CrossSiteRequest => 403,
             ServeError::Access(AccessError::Settings { .. }) => 400,
             ServeError::Access(
                 AccessError::LoginRefused | AccessError::SessionEnded | AccessError::UnboundPeer(_),
@@ -200,7 +205,8 @@ impl ServeError {
             | ServeError::NoExplanation(_)
             | ServeError::ExplanationUnknown(_)
             | ServeError::VisionRouteUnknown(_)
-            | ServeError::VisionMediaUnknown(_) => 404,
+            | ServeError::VisionMediaUnknown(_)
+            | ServeError::ConsoleUnknown => 404,
             ServeError::VisionMethod { .. } => 405,
             ServeError::VisionBodyTooLarge { .. } | ServeError::VisionBundleTooLarge { .. } => 413,
             ServeError::VisionImportNoSpace { .. } => 507,
@@ -315,6 +321,8 @@ impl ServeError {
             ServeError::WorkerExited(_) => "worker_exited",
             ServeError::VisionConfig(_) => "vision_config",
             ServeError::NetworkConfig(_) => "network_config",
+            ServeError::ConsoleUnknown => "unknown_console_file",
+            ServeError::CrossSiteRequest => "cross_site_request",
             ServeError::VisionStart(_) => "vision_worker_start",
             ServeError::VisionNotConfigured => "vision_not_configured",
             ServeError::VisionUnavailable(_) => "vision_worker_unavailable",
