@@ -2,13 +2,16 @@
 
 #include <event2/buffer.h>
 #include <fcntl.h>
+#include <openssl/evp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <initializer_list>
 #include <set>
@@ -31,6 +34,9 @@ namespace {
 
     constexpr std::uint64_t kUnsolicitedRequest = 0;
     constexpr PacketLimits kGreetingLimits{64 * 1024, 1};
+    constexpr std::uint64_t kMinPieceBytes  = 64ULL << 10;
+    constexpr std::uint64_t kMaxPieceBytes  = 16ULL << 20;
+    constexpr std::uint64_t kMaxCreditGrant = 64;
 
     class ScopedFd {
     public:
@@ -44,6 +50,11 @@ namespace {
         ScopedFd& operator=(const ScopedFd&) = delete;
         [[nodiscard]] int Get() const noexcept {
             return fd_;
+        }
+        int Release() noexcept {
+            const int fd = fd_;
+            fd_          = -1;
+            return fd;
         }
         void Reset(int fd) noexcept {
             if (fd_ >= 0) {
@@ -119,6 +130,75 @@ namespace {
         }
     }
 
+    /// A running SHA-256 of a stream's bytes (specs/0038, VSA-1).
+    class StreamHash {
+    public:
+        StreamHash() : context_(EVP_MD_CTX_new()) {
+            if (context_ == nullptr || EVP_DigestInit_ex(context_, EVP_sha256(), nullptr) != 1) {
+                throw std::runtime_error("a SHA-256 context could not be made");
+            }
+        }
+        ~StreamHash() {
+            EVP_MD_CTX_free(context_);
+        }
+        StreamHash(const StreamHash&)            = delete;
+        StreamHash& operator=(const StreamHash&) = delete;
+
+        void Update(const std::string& bytes) {
+            if (EVP_DigestUpdate(context_, bytes.data(), bytes.size()) != 1) {
+                throw std::runtime_error("a stream's bytes could not be hashed");
+            }
+        }
+        std::string FinishHex() {
+            std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+            unsigned int length = 0;
+            if (EVP_DigestFinal_ex(context_, digest.data(), &length) != 1) {
+                throw std::runtime_error("a stream's digest could not be finished");
+            }
+            return HexOf(digest.data(), length);
+        }
+
+    private:
+        static std::string HexOf(const unsigned char* bytes, std::size_t count);
+        EVP_MD_CTX* context_;
+    };
+
+    std::string StreamHash::HexOf(const unsigned char* bytes, std::size_t count) {
+        static constexpr char kDigits[] = "0123456789abcdef";
+        std::string text;
+        text.reserve(count * 2);
+        for (std::size_t index = 0; index < count; ++index) {
+            text.push_back(kDigits[bytes[index] >> 4]);
+            text.push_back(kDigits[bytes[index] & 0x0f]);
+        }
+        return text;
+    }
+
+    std::optional<ByteRange> RangeField(const Json& message) {
+        const auto it = message.find("range");
+        if (it == message.end() || it->is_null()) {
+            return std::nullopt;
+        }
+        ByteRange range;
+        const auto kind = TextField(*it, "kind");
+        if (kind == "bytes" && HasOnlyKeys(*it, {"kind", "first", "last"})) {
+            range.first     = NumberField(*it, "first");
+            const auto last = it->find("last");
+            if (last != it->end() && !last->is_null()) {
+                range.last = NumberField(*it, "last");
+                if (*range.last < range.first) {
+                    throw std::invalid_argument("the range ends before it starts");
+                }
+            }
+        } else if (kind == "suffix" && HasOnlyKeys(*it, {"kind", "length"})) {
+            range.suffix = true;
+            range.length = NumberField(*it, "length");
+        } else {
+            throw std::invalid_argument("the range is not a byte range");
+        }
+        return range;
+    }
+
     const std::set<std::string>& MediaDirectories() {
         static const std::set<std::string> kDirectories{"event",   "web",      "camera",
                                                         "weblogo", "audioMng", "weblibPic"};
@@ -140,6 +220,7 @@ struct ServiceChannel::Job {
     std::string body;
     std::string directory;
     std::string path;
+    std::optional<ByteRange> range;
 };
 
 ServiceChannel::ServiceChannel(int fd, ChannelSettings settings, ProcessIdentity service,
@@ -179,8 +260,10 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
     }
     const auto hello = Json::parse(packet.message, nullptr, false);
     ProcessIdentity service;
+    std::uint64_t piece_bytes = 0;
     try {
-        if (packet.request != kUnsolicitedRequest || !HasOnlyKeys(hello, {"type", "version", "service"}) ||
+        if (packet.request != kUnsolicitedRequest ||
+            !HasOnlyKeys(hello, {"type", "version", "service", "piece_bytes"}) ||
             TextField(hello, "type") != "hello") {
             throw std::invalid_argument("the first message is not a greeting");
         }
@@ -193,6 +276,10 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
         }
         service.process_id     = static_cast<std::uint32_t>(NumberField(identity, "process_id"));
         service.creation_stamp = NumberField(identity, "creation_stamp");
+        piece_bytes            = NumberField(hello, "piece_bytes");
+        if (piece_bytes < kMinPieceBytes || piece_bytes > kMaxPieceBytes) {
+            throw std::invalid_argument("the piece size is outside 64 KiB to 16 MiB");
+        }
     } catch (const std::exception& error) {
         throw ChannelError(std::string("the greeting is not valid: ") + error.what());
     }
@@ -215,6 +302,7 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
         throw ChannelError("this worker cannot read its own start time");
     }
     std::unique_ptr<ServiceChannel> channel(new ServiceChannel(fd, settings, service, descriptor));
+    channel->piece_bytes_ = piece_bytes;
     channel->SendMessage(
         kUnsolicitedRequest,
         Json{{"type", "started"},
@@ -350,10 +438,9 @@ void ServiceChannel::WatchService(ServiceExit on_service_exit) {
 }
 
 void ServiceChannel::Write(const Packet& packet) {
-    const auto encoded = EncodePacket(packet);
     std::lock_guard<std::mutex> lock(write_mutex_);
     try {
-        WriteAll(fd_, encoded);
+        WritePacket(fd_, packet);
     } catch (const FrameError& error) {
         LOG_ERRO("The channel to the service failed: {}", error.what());
         RequestStop();
@@ -374,7 +461,7 @@ void ServiceChannel::SendFailed(std::uint64_t request, const char* reason) {
 }
 
 void ServiceChannel::SendAnswer(std::uint64_t request, int status, const std::string& json) {
-    SendMessage(request, Json{{"type", "answer"}, {"status", status}, {"file", nullptr}}.dump(), {json});
+    SendMessage(request, Json{{"type", "answer"}, {"status", status}}.dump(), {json});
 }
 
 void ServiceChannel::ReportReady() {
@@ -388,6 +475,34 @@ void ServiceChannel::SendEvent(const std::string& json) {
 void ServiceChannel::RequestStop() {
     stopping_.store(true, std::memory_order_release);
     shutdown(fd_, SHUT_RD);
+    { std::lock_guard<std::mutex> lock(streams_mutex_); }
+    streams_changed_.notify_all();
+}
+
+void ServiceChannel::ReceiveStreamControl(std::uint64_t request, const std::string& type,
+                                          const Json& message) {
+    std::uint64_t pieces = 0;
+    if (type == "credit") {
+        if (!HasOnlyKeys(message, {"type", "pieces"})) {
+            throw std::invalid_argument("the credit has unknown fields");
+        }
+        pieces = NumberField(message, "pieces");
+        if (pieces == 0 || pieces > kMaxCreditGrant) {
+            throw std::invalid_argument("the credit grants no pieces or more than a window");
+        }
+    } else if (!HasOnlyKeys(message, {"type"})) {
+        throw std::invalid_argument("the cancel has unknown fields");
+    }
+    std::lock_guard<std::mutex> lock(streams_mutex_);
+    const auto stream = streams_.find(request);
+    // Credit or a cancel that crosses the stream's end on the channel is
+    // expected and changes nothing.
+    if (stream == streams_.end()) {
+        return;
+    }
+    stream->second.credit += pieces;
+    stream->second.cancelled = stream->second.cancelled || type == "cancel";
+    streams_changed_.notify_all();
 }
 
 bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
@@ -429,6 +544,16 @@ bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
             orderly = true;
             break;
         }
+        if ((type == "credit" || type == "cancel") && packet.request != kUnsolicitedRequest &&
+            packet.parts.empty()) {
+            try {
+                ReceiveStreamControl(packet.request, type, message);
+            } catch (const std::exception& error) {
+                LOG_ERRO("The service sent a stream message that cannot be read: {}", error.what());
+                break;
+            }
+            continue;
+        }
         if ((type != "request" && type != "media") || packet.request == kUnsolicitedRequest) {
             LOG_ERRO("The service sent an unexpected {} message", type);
             break;
@@ -465,12 +590,13 @@ bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
                 }
                 job->body = std::move(packet.parts.front());
             } else {
-                if (!HasOnlyKeys(message, {"type", "directory", "path"}) || !packet.parts.empty()) {
+                if (!HasOnlyKeys(message, {"type", "directory", "path", "range"}) || !packet.parts.empty()) {
                     throw std::invalid_argument("the media request has unknown fields or a body");
                 }
                 job->media     = true;
                 job->directory = TextField(message, "directory");
                 job->path      = TextField(message, "path");
+                job->range     = RangeField(message);
             }
         } catch (const std::exception& error) {
             LOG_ERRO("The service sent a request that cannot be read: {}", error.what());
@@ -501,6 +627,10 @@ bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
     for (auto& worker : workers) {
         worker.join();
     }
+    stopping_.store(true, std::memory_order_release);
+    std::unique_lock<std::mutex> lock(streams_mutex_);
+    streams_changed_.notify_all();
+    streams_changed_.wait(lock, [this]() { return running_streams_ == 0; });
     return orderly;
 }
 
@@ -603,15 +733,16 @@ void ServiceChannel::HandleRequest(IRequestDispatcher& dispatcher, Job& job) {
         SendAnswer(job.request, 200, response.body);
         return;
     }
-    const ScopedFd file(open(response.file_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
-    if (file.Get() < 0) {
+    const int file          = open(response.file_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    const auto delete_after = response.delete_file_after_send ? response.file_path : std::string();
+    if (file < 0) {
         SendAnswer(job.request, 500, ErrorBody("INTERNAL_ERROR", "The answer's file cannot be opened"));
-    } else {
-        SendFile(job.request, file.Get(), response.file_name);
+        if (!delete_after.empty()) {
+            util::RemovePath(delete_after);
+        }
+        return;
     }
-    if (response.delete_file_after_send) {
-        util::RemovePath(response.file_path);
-    }
+    SendFile(job.request, file, response.file_name, std::nullopt, delete_after);
 }
 
 void ServiceChannel::HandleMedia(Job& job) {
@@ -638,43 +769,134 @@ void ServiceChannel::HandleMedia(Job& job) {
         SendAnswer(job.request, 404, ErrorBody("NOT_FOUND", "No such media"));
         return;
     }
-    const ScopedFd file(
-        openat(directory.Get(), components.back().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    ScopedFd file(openat(directory.Get(), components.back().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     struct stat status {};
     if (file.Get() < 0 || fstat(file.Get(), &status) != 0 || !S_ISREG(status.st_mode)) {
         SendAnswer(job.request, 404, ErrorBody("NOT_FOUND", "No such media"));
         return;
     }
-    SendFile(job.request, file.Get(), components.back());
+    SendFile(job.request, file.Release(), components.back(), job.range, std::string());
 }
 
-void ServiceChannel::SendFile(std::uint64_t request, int fd, const std::string& name) {
+// Takes the descriptor and, when named, the temporary file to delete once the
+// stream ends or is cancelled (specs/0038, VSA-7). A stream runs on its own
+// thread so a slow caller never holds one of the request threads.
+void ServiceChannel::SendFile(std::uint64_t request, int fd, const std::string& name,
+                              const std::optional<ByteRange>& range, const std::string& delete_after) {
+    const auto release = [fd, &delete_after]() {
+        close(fd);
+        if (!delete_after.empty()) {
+            util::RemovePath(delete_after);
+        }
+    };
     struct stat status {};
     if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)) {
+        release();
         SendAnswer(request, 500, ErrorBody("INTERNAL_ERROR", "The answer's file is not a regular file"));
         return;
     }
-    const auto size = static_cast<std::uint64_t>(status.st_size);
-    if (size > settings_.max_answer_file_bytes) {
-        SendAnswer(request, 413, ErrorBody("FILE_TOO_LARGE", "The file is larger than an answer may carry"));
-        return;
-    }
-    std::string bytes(static_cast<std::size_t>(size), '\0');
-    std::size_t filled = 0;
-    while (filled < bytes.size()) {
-        const auto count =
-            pread(fd, bytes.data() + filled, bytes.size() - filled, static_cast<off_t>(filled));
-        if (count < 0 && errno == EINTR) {
-            continue;
+    const auto total     = static_cast<std::uint64_t>(status.st_size);
+    std::uint64_t offset = 0;
+    std::uint64_t length = total;
+    Json sent_range      = nullptr;
+    if (range && total > 0) {
+        if (range->suffix ? range->length == 0 : range->first >= total) {
+            offset = total;
+            length = 0;
+        } else if (range->suffix) {
+            length = std::min(range->length, total);
+            offset = total - length;
+        } else {
+            offset = range->first;
+            length = std::min(range->last.value_or(total - 1), total - 1) - offset + 1;
         }
-        if (count <= 0) {
-            SendAnswer(request, 500, ErrorBody("INTERNAL_ERROR", "The answer's file could not be read"));
+        sent_range = Json{{"offset", offset}, {"total", total}};
+    }
+    {
+        std::lock_guard<std::mutex> lock(streams_mutex_);
+        if (running_streams_ >= settings_.max_streams || streams_.count(request) != 0) {
+            release();
+            SendFailed(request, "busy");
             return;
         }
-        filled += static_cast<std::size_t>(count);
+        streams_.emplace(request, Stream{});
+        ++running_streams_;
     }
-    SendMessage(request, Json{{"type", "answer"}, {"status", 200}, {"file", {{"name", name}}}}.dump(),
-                {std::move(bytes)});
+    SendMessage(
+        request,
+        Json{{"type", "answer_start"}, {"name", name}, {"size", length}, {"range", sent_range}}.dump());
+    std::thread([this, request, fd, offset, length, delete_after]() {
+        try {
+            StreamFile(request, fd, offset, length);
+        } catch (const std::exception& error) {
+            LOG_ERRO("A streamed file failed: {}", error.what());
+            SendMessage(request, Json{{"type", "answer_end"}, {"sha256", nullptr}}.dump());
+        }
+        close(fd);
+        if (!delete_after.empty()) {
+            util::RemovePath(delete_after);
+        }
+        std::lock_guard<std::mutex> lock(streams_mutex_);
+        streams_.erase(request);
+        --running_streams_;
+        streams_changed_.notify_all();
+    }).detach();
+}
+
+void ServiceChannel::StreamFile(std::uint64_t request, int fd, std::uint64_t offset, std::uint64_t length) {
+    StreamHash hash;
+    Packet packet;
+    packet.request = request;
+    packet.message = Json{{"type", "answer_piece"}}.dump();
+    packet.parts.resize(1);
+    auto& piece        = packet.parts.front();
+    std::uint64_t sent = 0;
+    bool complete      = true;
+    while (complete && sent < length) {
+        {
+            std::unique_lock<std::mutex> lock(streams_mutex_);
+            auto& stream       = streams_.at(request);
+            const bool granted = streams_changed_.wait_for(
+                lock, std::chrono::milliseconds(settings_.stream_credit_wait_ms), [&]() {
+                    return stopping_.load(std::memory_order_acquire) || stream.cancelled || stream.credit > 0;
+                });
+            if (!granted || stopping_.load(std::memory_order_acquire) || stream.cancelled) {
+                complete = false;
+                break;
+            }
+            --stream.credit;
+        }
+        piece.resize(static_cast<std::size_t>(std::min(piece_bytes_, length - sent)));
+        std::size_t filled = 0;
+        while (complete && filled < piece.size()) {
+            const auto count = pread(fd, piece.data() + filled, piece.size() - filled,
+                                     static_cast<off_t>(offset + sent + filled));
+            if (count < 0 && errno == EINTR) {
+                continue;
+            }
+            if (count <= 0) {
+                LOG_ERRO("A streamed file could not be read: {}",
+                         count < 0 ? std::strerror(errno) : "it ended early");
+                complete = false;
+            } else {
+                filled += static_cast<std::size_t>(count);
+            }
+        }
+        if (!complete) {
+            break;
+        }
+        hash.Update(piece);
+        Write(packet);
+        sent += piece.size();
+    }
+    if (stopping_.load(std::memory_order_acquire)) {
+        return;
+    }
+    Json digest = nullptr;
+    if (complete) {
+        digest = hash.FinishHex();
+    }
+    SendMessage(request, Json{{"type", "answer_end"}, {"sha256", digest}}.dump());
 }
 
 }  // namespace anet::vision::network::channel

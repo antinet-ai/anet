@@ -100,6 +100,7 @@ pub enum VisionServiceMessage {
     Hello {
         version: u32,
         service: WireIdentity,
+        piece_bytes: u64,
     },
     Request {
         route: String,
@@ -112,7 +113,14 @@ pub enum VisionServiceMessage {
     Media {
         directory: MediaDirectory,
         path: String,
+        range: Option<WireRange>,
     },
+    /// More pieces the worker may send on the stream of this request
+    /// (specs/0038, VSA-2).
+    Credit {
+        pieces: u32,
+    },
+    Cancel {},
     /// One active vision bundle, followed by its two files (specs/0032,
     /// VMT-8).
     Model {
@@ -131,10 +139,21 @@ pub enum VisionServiceMessage {
     Shutdown {},
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One byte range of a media request (specs/0038, VSA-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WireRange {
+    Bytes { first: u64, last: Option<u64> },
+    Suffix { length: u64 },
+}
+
+/// Where a ranged answer sits in its file. `offset` equal to `total`
+/// means the range was past the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WireFileAnswer {
-    pub name: String,
+pub struct WireAnswerRange {
+    pub offset: u64,
+    pub total: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,7 +171,19 @@ pub enum VisionWorkerMessage {
     Ready {},
     Answer {
         status: u16,
-        file: Option<WireFileAnswer>,
+    },
+    /// A file answer of `size` bytes follows as pieces under credit, then
+    /// `AnswerEnd` (specs/0038, VSA-1).
+    AnswerStart {
+        name: String,
+        size: u64,
+        range: Option<WireAnswerRange>,
+    },
+    AnswerPiece {},
+    /// The SHA-256 of the bytes sent, or none when the worker stopped the
+    /// stream: cancelled, its credit wait ran out, or the file failed.
+    AnswerEnd {
+        sha256: Option<String>,
     },
     Failed {
         reason: WireFailure,
@@ -253,21 +284,39 @@ mod tests {
         let media = VisionServiceMessage::Media {
             directory: MediaDirectory::Audio,
             path: "beep.ogg".to_string(),
+            range: Some(WireRange::Bytes {
+                first: 5,
+                last: None,
+            }),
         };
         assert_eq!(round_trip(&media, None).message, media);
         let text = serde_json::to_string(&media).unwrap();
         assert!(text.contains("\"audioMng\""), "{text}");
 
-        let answer = VisionWorkerMessage::Answer {
-            status: 200,
-            file: Some(WireFileAnswer {
-                name: "export.tar.gz".to_string(),
-            }),
-        };
+        let piece = VisionWorkerMessage::AnswerPiece {};
         let large = vec![7u8; 3 * MAX_FRAME_PAYLOAD_BYTES + 5];
-        let received = round_trip(&answer, Some(large.clone()));
-        assert_eq!(received.message, answer);
+        let received = round_trip(&piece, Some(large.clone()));
+        assert_eq!(received.message, piece);
         assert_eq!(received.part, Some(large));
+        for stream in [
+            VisionWorkerMessage::AnswerStart {
+                name: "clip.mp4".to_string(),
+                size: 10,
+                range: Some(WireAnswerRange {
+                    offset: 5,
+                    total: 15,
+                }),
+            },
+            VisionWorkerMessage::AnswerEnd { sha256: None },
+        ] {
+            assert_eq!(round_trip(&stream, None).message, stream);
+        }
+        for control in [
+            VisionServiceMessage::Credit { pieces: 4 },
+            VisionServiceMessage::Cancel {},
+        ] {
+            assert_eq!(round_trip(&control, None).message, control);
+        }
         assert_eq!(
             round_trip(&VisionServiceMessage::Shutdown {}, None).message,
             VisionServiceMessage::Shutdown {}
@@ -301,7 +350,10 @@ mod tests {
         for unknown_field in [
             &br#"{"type":"ready","extra":1}"#[..],
             br#"{"type":"event","extra":1}"#,
-            br#"{"type":"answer","status":200,"file":null,"extra":1}"#,
+            br#"{"type":"answer","status":200,"file":null}"#,
+            br#"{"type":"answer_piece","x":1}"#,
+            br#"{"type":"answer_end","sha256":null,"x":1}"#,
+            br#"{"type":"answer_start","name":"a","size":1,"range":{"offset":0,"total":1,"x":1}}"#,
             br#"{"type":"models_accepted","extra":1}"#,
             br#"{"type":"models_refused","refusals":[{"digest":"a","reason":"b","path":"/x"}]}"#,
             br#"{"type":"started","version":1,"worker":{"process_id":1,"creation_stamp":2},"chip":"x86","extra":1}"#,
@@ -312,6 +364,8 @@ mod tests {
             &br#"{"type":"shutdown","x":1}"#[..],
             br#"{"type":"models_end","x":1}"#,
             br#"{"type":"model_file","name":"config.json","bytes":1,"path":"/etc/passwd"}"#,
+            br#"{"type":"cancel","x":1}"#,
+            br#"{"type":"media","directory":"event","path":"a","range":{"kind":"bytes","first":1,"last":null,"more":1}}"#,
         ] {
             assert!(serde_json::from_slice::<VisionServiceMessage>(unknown_field).is_err());
         }

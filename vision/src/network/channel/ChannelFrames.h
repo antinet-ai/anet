@@ -69,4 +69,7 @@ enum class ReadStatus {
 
 void WriteAll(int fd, std::string_view bytes);
 
+/// Writes a packet frame by frame, never holding an encoded copy of it.
+void WritePacket(int fd, const Packet& packet);
+
 }  // namespace anet::vision::network::channel

@@ -2,8 +2,9 @@ use super::config::VisionConfig;
 use super::events::EventHub;
 use super::protocol::{
     ANSWER_STATUSES, Received, UNSOLICITED_REQUEST, VISION_PACKET_LIMITS, VISION_PROTOCOL_VERSION,
-    VisionServiceMessage, VisionWorkerMessage, WireFailure, WireModelRefusal,
+    VisionServiceMessage, VisionWorkerMessage, WireAnswerRange, WireFailure, WireModelRefusal,
 };
+use super::stream::StreamState;
 use crate::errors::ServeError;
 use crate::worker::cap::{self, AppliedCap};
 use crate::worker::protocol::{Packet, ProtocolError, WireIdentity};
@@ -16,9 +17,10 @@ use anet_trust::{
     AccessControl, ModelStore, SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest,
     VerifiedBundle, VisionChip,
 };
+use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -38,11 +40,78 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Debug)]
-pub(crate) struct Answer {
-    pub status: u16,
-    pub file_name: Option<String>,
-    pub body: Vec<u8>,
+pub(crate) enum Answer {
+    Json { status: u16, body: Vec<u8> },
+    File(FileAnswer),
+}
+
+/// A file answer whose pieces arrive under credit (specs/0038). Dropped
+/// before its last piece was taken, it cancels the stream (VSA-4).
+pub(crate) struct FileAnswer {
+    pub name: String,
+    pub size: u64,
+    pub range: Option<WireAnswerRange>,
+    request: u64,
+    connection: Arc<Connection>,
+    pieces: tokio::sync::mpsc::Receiver<Bytes>,
+    finished: bool,
+}
+
+impl FileAnswer {
+    /// Moves the pieces to the caller's body, granting one more piece for
+    /// each the body takes. A worker or a caller that makes no progress
+    /// within `idle` ends the stream (VSA-8, VSA-4); a failed stream ends
+    /// the body with an error, short of its length (VSA-5).
+    pub(crate) async fn forward(
+        mut self,
+        window: u32,
+        idle: Duration,
+        body: tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
+    ) {
+        self.connection.grant(self.request, window);
+        let mut sent = 0u64;
+        loop {
+            let failure = match tokio::time::timeout(idle, self.pieces.recv()).await {
+                Ok(Some(piece)) => {
+                    sent += piece.len() as u64;
+                    match tokio::time::timeout(idle, body.send(Ok(piece))).await {
+                        Ok(Ok(())) => {
+                            if sent < self.size {
+                                self.connection.grant(self.request, 1);
+                            }
+                            continue;
+                        }
+                        Ok(Err(_)) | Err(_) => return,
+                    }
+                }
+                Ok(None) if sent == self.size => {
+                    self.finished = true;
+                    return;
+                }
+                Ok(None) => "the vision worker's file stream failed",
+                Err(_) => "the vision worker's file stream stalled",
+            };
+            let _ = body.send(Err(std::io::Error::other(failure))).await;
+            return;
+        }
+    }
+}
+
+impl Drop for FileAnswer {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.connection.cancel_stream(self.request);
+        }
+    }
+}
+
+/// One of the streams the service allows at once (specs/0038, VSA-6).
+pub(crate) struct StreamPermit(Arc<AtomicU32>);
+
+impl Drop for StreamPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 type AnswerSender = oneshot::Sender<Result<Answer, ServeError>>;
@@ -67,6 +136,8 @@ pub(crate) struct Connection {
     identity: ProcessIdentity,
     writer: Mutex<ChannelWriter>,
     waiting: Mutex<Waiting>,
+    streams: Mutex<HashMap<u64, StreamState>>,
+    piece_bytes: u64,
     startup: Mutex<Option<mpsc::SyncSender<Startup>>>,
     next_request: AtomicU64,
     alive: AtomicBool,
@@ -122,6 +193,41 @@ impl Connection {
             .map_err(|error| format!("the worker's channel could not be written: {error}"))
     }
 
+    /// Sends a message the caller does not wait on: off the async threads
+    /// when there are any, since a write may wait on the channel's lock.
+    fn send_control(self: &Arc<Self>, request: u64, message: VisionServiceMessage) {
+        let connection = Arc::clone(self);
+        let send = move || {
+            if let Err(reason) = connection.send(request, &message, None) {
+                connection.fail(&reason);
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(send)),
+            Err(_) => send(),
+        }
+    }
+
+    fn grant(self: &Arc<Self>, request: u64, pieces: u32) {
+        let streaming = lock(&self.streams)
+            .get_mut(&request)
+            .map(|state| state.grant(pieces))
+            .is_some();
+        if streaming {
+            self.send_control(request, VisionServiceMessage::Credit { pieces });
+        }
+    }
+
+    fn cancel_stream(self: &Arc<Self>, request: u64) {
+        let streaming = lock(&self.streams)
+            .get_mut(&request)
+            .map(StreamState::cancel)
+            .is_some();
+        if streaming {
+            self.send_control(request, VisionServiceMessage::Cancel {});
+        }
+    }
+
     fn abandon(&self, request: u64) {
         let mut waiting = lock(&self.waiting);
         if waiting.answers.remove(&request).is_some() {
@@ -129,7 +235,7 @@ impl Connection {
         }
     }
 
-    fn dispatch(&self, received: Received<VisionWorkerMessage>) -> Result<(), String> {
+    fn dispatch(self: &Arc<Self>, received: Received<VisionWorkerMessage>) -> Result<(), String> {
         let Received {
             request,
             message,
@@ -167,21 +273,43 @@ impl Connection {
                     let bound = self.access.settings().serve.vision_max_event_bytes;
                     self.events.publish(&bytes, bound)
                 }
-                VisionWorkerMessage::Answer { .. } | VisionWorkerMessage::Failed { .. } => {
+                VisionWorkerMessage::Answer { .. }
+                | VisionWorkerMessage::AnswerStart { .. }
+                | VisionWorkerMessage::AnswerPiece {}
+                | VisionWorkerMessage::AnswerEnd { .. }
+                | VisionWorkerMessage::Failed { .. } => {
                     Err("an answer to request 0, which the service never sends".to_string())
                 }
             };
         }
         let outcome = match message {
-            VisionWorkerMessage::Answer { status, file } => {
+            VisionWorkerMessage::Answer { status } => {
                 if !ANSWER_STATUSES.contains(&status) {
                     return Err(format!("an answer with status {status}"));
                 }
-                Ok(Answer {
+                Ok(Answer::Json {
                     status,
-                    file_name: file.map(|file| file.name),
                     body: part.ok_or("an answer carries no body")?,
                 })
+            }
+            VisionWorkerMessage::AnswerStart { name, size, range } => {
+                return self.start_stream(request, name, size, range, part);
+            }
+            VisionWorkerMessage::AnswerPiece {} => {
+                let piece = part.ok_or("a piece carries no bytes")?;
+                return lock(&self.streams)
+                    .get_mut(&request)
+                    .ok_or_else(|| format!("a piece for request {request}, which streams nothing"))?
+                    .piece(piece, self.piece_bytes);
+            }
+            VisionWorkerMessage::AnswerEnd { sha256 } => {
+                if part.is_some() {
+                    return Err("the end of a stream carries a body".to_string());
+                }
+                let state = lock(&self.streams).remove(&request).ok_or_else(|| {
+                    format!("the end of request {request}, which streams nothing")
+                })?;
+                return state.end(sha256.as_deref());
             }
             VisionWorkerMessage::Failed {
                 reason: WireFailure::Busy,
@@ -210,6 +338,71 @@ impl Connection {
             None => Err(format!(
                 "an answer to request {request}, which no request waits for"
             )),
+        }
+    }
+
+    fn start_stream(
+        self: &Arc<Self>,
+        request: u64,
+        name: String,
+        size: u64,
+        range: Option<WireAnswerRange>,
+        part: Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        if part.is_some() {
+            return Err("the start of a stream carries a body".to_string());
+        }
+        if let Some(range) = range {
+            let past_the_end = range.offset == range.total;
+            if range.offset > range.total
+                || size > range.total - range.offset
+                || (past_the_end && size != 0)
+            {
+                return Err(format!(
+                    "a range of {size} bytes at {} of {}",
+                    range.offset, range.total
+                ));
+            }
+        }
+        let window = self.access.settings().serve.vision_stream_window;
+        let (queue, pieces) = tokio::sync::mpsc::channel(window as usize);
+        {
+            let mut streams = lock(&self.streams);
+            if streams.contains_key(&request) {
+                return Err(format!("a second stream for request {request}"));
+            }
+            streams.insert(request, StreamState::new(size, queue));
+        }
+        let answer = FileAnswer {
+            name,
+            size,
+            range,
+            request,
+            connection: Arc::clone(self),
+            pieces,
+            finished: false,
+        };
+        let mut waiting = lock(&self.waiting);
+        match waiting.answers.remove(&request) {
+            Some(sender) => {
+                drop(waiting);
+                // A caller that left in the meantime drops the answer, which
+                // cancels the stream.
+                let _ = sender.send(Ok(Answer::File(answer)));
+                Ok(())
+            }
+            None if waiting.abandoned.remove(&request) => {
+                drop(waiting);
+                drop(answer);
+                Ok(())
+            }
+            None => {
+                drop(waiting);
+                lock(&self.streams).remove(&request);
+                Err(format!(
+                    "a stream for request {request}, which no request waits for"
+                ))
+            }
         }
     }
 
@@ -269,6 +462,8 @@ impl Connection {
     }
 
     fn release_waiting(&self, reason: &str) {
+        // Dropping each stream's queue ends its body short of its length.
+        lock(&self.streams).clear();
         let answers: Vec<AnswerSender> = {
             let mut waiting = lock(&self.waiting);
             waiting.abandoned.clear();
@@ -361,6 +556,7 @@ pub struct VisionWorker {
     access: Arc<AccessControl>,
     shared: Arc<Shared>,
     events: Arc<EventHub>,
+    streams_open: Arc<AtomicU32>,
     lifecycle: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// One vision bundle import at a time (specs/0032, VMT-5).
     pub(crate) import_lock: tokio::sync::Mutex<()>,
@@ -392,6 +588,7 @@ impl VisionWorker {
                 changed: Condvar::new(),
             }),
             events: Arc::new(EventHub::default()),
+            streams_open: Arc::new(AtomicU32::new(0)),
             lifecycle: Mutex::new(None),
             import_lock: tokio::sync::Mutex::new(()),
             models_lock: tokio::sync::Mutex::new(()),
@@ -400,6 +597,17 @@ impl VisionWorker {
 
     pub(crate) fn events(&self) -> &EventHub {
         &self.events
+    }
+
+    pub(crate) fn stream_permit(&self) -> Result<StreamPermit, ServeError> {
+        let most = self.access.settings().serve.vision_max_streams;
+        let open = self.streams_open.fetch_add(1, Ordering::SeqCst);
+        // Dropped on refusal, the permit gives its place back.
+        let permit = StreamPermit(Arc::clone(&self.streams_open));
+        if open >= most {
+            return Err(ServeError::VisionStreamsFull(most));
+        }
+        Ok(permit)
     }
 
     pub(crate) fn chip(&self) -> VisionChip {
@@ -737,6 +945,8 @@ impl VisionWorker {
             identity,
             writer: Mutex::new(writer),
             waiting: Mutex::new(Waiting::default()),
+            streams: Mutex::new(HashMap::new()),
+            piece_bytes: self.access.settings().serve.vision_piece_bytes,
             startup: Mutex::new(Some(startup_tx)),
             next_request: AtomicU64::new(UNSOLICITED_REQUEST + 1),
             alive: AtomicBool::new(true),
@@ -818,6 +1028,7 @@ impl VisionWorker {
                 process_id: service.process_id(),
                 creation_stamp: service.creation_stamp(),
             },
+            piece_bytes: connection.piece_bytes,
         };
         if let Err(reason) = connection.send_unsolicited(&hello) {
             connection.fail(&reason);

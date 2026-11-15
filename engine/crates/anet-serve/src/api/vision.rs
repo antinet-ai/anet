@@ -2,10 +2,11 @@ use super::{ApiError, AppState};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use crate::vision::protocol::{
-    VisionServiceMessage, WireBodyType, WireCaller, WireCallerKind, WireMethod, WireUpload,
+    VisionServiceMessage, WireBodyType, WireCaller, WireCallerKind, WireMethod, WireRange,
+    WireUpload,
 };
 use crate::vision::routes::{self, CHUNK_UPLOAD_ROUTE, VisionRoute};
-use crate::vision::supervisor::{Answer, VisionWorker};
+use crate::vision::supervisor::{Answer, FileAnswer, StreamPermit, VisionWorker};
 use anet_trust::{Action, PrincipalKind, Resource, ServeSettings, Session};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, State};
@@ -155,13 +156,111 @@ async fn read_body(body: Body, limit: u64) -> Result<Vec<u8>, ServeError> {
         .map_err(|_| ServeError::VisionBodyTooLarge { limit })
 }
 
-fn check_answer_size(answer: &Answer, settings: &ServeSettings) -> Result<(), ServeError> {
-    if answer.body.len() as u64 > settings.vision_max_answer_bytes {
+fn json_answer(
+    status: u16,
+    body: Vec<u8>,
+    settings: &ServeSettings,
+) -> Result<Response, ServeError> {
+    if body.len() as u64 > settings.vision_max_answer_bytes {
         return Err(ServeError::VisionAnswerTooLarge {
             limit: settings.vision_max_answer_bytes,
         });
     }
-    Ok(())
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = (status, body).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    Ok(response)
+}
+
+/// One byte range from a `Range` header (specs/0038, VSA-10). Several
+/// ranges or a malformed header give none, and the whole file is sent, as
+/// RFC 9110 section 14.2 allows.
+fn requested_range(headers: &HeaderMap) -> Option<WireRange> {
+    let value = headers.get(header::RANGE)?.to_str().ok()?.trim();
+    let (unit, spec) = value.split_once('=')?;
+    if !unit.trim().eq_ignore_ascii_case("bytes") || spec.contains(',') {
+        return None;
+    }
+    let number = |text: &str| -> Option<u64> {
+        let text = text.trim();
+        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    };
+    let (first, last) = spec.split_once('-')?;
+    match (first.trim().is_empty(), last.trim().is_empty()) {
+        (true, false) => Some(WireRange::Suffix {
+            length: number(last)?,
+        }),
+        (false, true) => Some(WireRange::Bytes {
+            first: number(first)?,
+            last: None,
+        }),
+        (false, false) => {
+            let (first, last) = (number(first)?, number(last)?);
+            (last >= first).then_some(WireRange::Bytes {
+                first,
+                last: Some(last),
+            })
+        }
+        (true, true) => None,
+    }
+}
+
+/// A file answer as a body that streams under credit (specs/0038, VSA-5):
+/// `Content-Length` is the declared size, and a stream that fails ends the
+/// body short of it.
+fn file_response(
+    file: FileAnswer,
+    permit: StreamPermit,
+    content_type: &'static str,
+    settings: &ServeSettings,
+) -> Result<Response, ServeError> {
+    if file.size > settings.vision_max_file_bytes {
+        return Err(ServeError::VisionAnswerTooLarge {
+            limit: settings.vision_max_file_bytes,
+        });
+    }
+    let (status, content_range) = match file.range {
+        None => (StatusCode::OK, None),
+        Some(range) if range.offset == range.total => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            Some(format!("bytes */{}", range.total)),
+        ),
+        Some(range) => (
+            StatusCode::PARTIAL_CONTENT,
+            Some(format!(
+                "bytes {}-{}/{}",
+                range.offset,
+                range.offset + file.size - 1,
+                range.total
+            )),
+        ),
+    };
+    let size = file.size;
+    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    let window = settings.vision_stream_window;
+    let idle = Duration::from_secs(u64::from(settings.vision_stream_idle_seconds));
+    tokio::spawn(async move {
+        let _permit = permit;
+        file.forward(window, idle, sender).await;
+    });
+    let mut response = Response::new(Body::from_stream(ReceiverStream::new(receiver)));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some(content_range) = content_range
+        && let Ok(value) = HeaderValue::from_str(&content_range)
+    {
+        headers.insert(header::CONTENT_RANGE, value);
+    }
+    Ok(response)
 }
 
 fn attachment_name(name: &str) -> String {
@@ -176,10 +275,6 @@ fn attachment_name(name: &str) -> String {
     } else {
         safe
     }
-}
-
-fn status_of(answer: &Answer) -> StatusCode {
-    StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 pub(super) async fn api_request(
@@ -236,29 +331,18 @@ pub(super) async fn api_request(
         .request(message, Some(body), request_wait(&settings))
         .await
         .map_err(|error| state.settle(&connection, error))?;
-    check_answer_size(&answer, &settings)?;
-    let status = status_of(&answer);
-    let mut response = match &answer.file_name {
-        Some(name) => {
-            let disposition = format!("attachment; filename=\"{}\"", attachment_name(name));
-            let mut response = (status, answer.body).into_response();
-            let headers = response.headers_mut();
-            headers.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            );
-            headers.insert(
+    let mut response = match answer {
+        Answer::Json { status, body } => json_answer(status, body, &settings)?,
+        Answer::File(file) => {
+            let disposition = format!("attachment; filename=\"{}\"", attachment_name(&file.name));
+            // A route that turns out to answer with a file takes its stream
+            // only now; refusing it cancels what the worker started.
+            let permit = vision.stream_permit()?;
+            let mut response = file_response(file, permit, "application/octet-stream", &settings)?;
+            response.headers_mut().insert(
                 header::CONTENT_DISPOSITION,
                 HeaderValue::from_str(&disposition)
                     .unwrap_or(HeaderValue::from_static("attachment")),
-            );
-            response
-        }
-        None => {
-            let mut response = (status, answer.body).into_response();
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
             );
             response
         }
@@ -282,32 +366,32 @@ pub(super) async fn media(
     let session = state.vision_session(&connection, &headers, routes::media_action(directory))?;
     let settings = state.settings();
     let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    let permit = vision.stream_permit()?;
     let answer = vision
         .request(
             VisionServiceMessage::Media {
                 directory,
                 path: below,
+                range: requested_range(&headers),
             },
             None,
             request_wait(&settings),
         )
         .await
         .map_err(|error| state.settle(&connection, error))?;
-    if answer.status == StatusCode::NOT_FOUND.as_u16() {
-        return Err(ServeError::VisionMediaUnknown(path).into());
-    }
-    if answer.status != StatusCode::OK.as_u16() || answer.file_name.is_none() {
-        return Err(ServeError::Engine(format!(
-            "the vision worker answered a media request with status {}",
-            answer.status
-        ))
-        .into());
-    }
-    check_answer_size(&answer, &settings)?;
+    let file = match answer {
+        Answer::File(file) => file,
+        Answer::Json { status: 404, .. } => return Err(ServeError::VisionMediaUnknown(path).into()),
+        Answer::Json { status, .. } => {
+            return Err(ServeError::Engine(format!(
+                "the vision worker answered a media request with status {status}"
+            ))
+            .into());
+        }
+    };
     let content_type = routes::media_content_type(&path);
-    let mut response = (StatusCode::OK, answer.body).into_response();
+    let mut response = file_response(file, permit, content_type, &settings)?;
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, NO_SNIFF);
     if content_type == "application/octet-stream" {
         headers.insert(
@@ -451,6 +535,39 @@ mod tests {
             );
         }
         assert!(chunk_upload(&headers(&[("x-upload-id", "a")])).is_err());
+    }
+
+    #[test]
+    fn single_byte_ranges_are_read_and_others_ignored() {
+        let range = |value: &str| requested_range(&headers(&[("range", value)]));
+        assert_eq!(
+            range("bytes=0-499"),
+            Some(WireRange::Bytes {
+                first: 0,
+                last: Some(499)
+            })
+        );
+        assert_eq!(
+            range("bytes=9500-"),
+            Some(WireRange::Bytes {
+                first: 9500,
+                last: None
+            })
+        );
+        assert_eq!(range("Bytes=-500"), Some(WireRange::Suffix { length: 500 }));
+        for whole in [
+            "bytes=0-1,5-6",
+            "bytes=5-1",
+            "bytes=-",
+            "bytes=a-b",
+            "bytes=+1-2",
+            "items=0-1",
+            "bytes=99999999999999999999999-",
+            "bytes 0-1",
+        ] {
+            assert_eq!(range(whole), None, "{whole}");
+        }
+        assert_eq!(requested_range(&HeaderMap::new()), None);
     }
 
     #[test]

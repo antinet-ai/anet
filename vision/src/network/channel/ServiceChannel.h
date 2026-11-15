@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -14,6 +16,7 @@
 
 #include "network/channel/ChannelFrames.h"
 #include "network/channel/ProcessIdentity.h"
+#include "nlohmann/json.hpp"
 #include "util/HandedModels.h"
 #include "util/IRequestDispatcher.h"
 
@@ -32,7 +35,17 @@ struct ChannelSettings {
     std::size_t request_threads{4};
     std::size_t request_queue{32};
     std::uint64_t max_packet_bytes{(64ULL << 20) + (1ULL << 20)};
-    std::uint64_t max_answer_file_bytes{64ULL << 20};
+    std::size_t max_streams{256};
+    int stream_credit_wait_ms{300'000};
+};
+
+/// One byte range of a media request (specs/0038, VSA-10): `first` to
+/// `last` inclusive when `suffix` is false, else the last `length` bytes.
+struct ByteRange {
+    bool suffix{false};
+    std::uint64_t first{0};
+    std::optional<std::uint64_t> last;
+    std::uint64_t length{0};
 };
 
 class ServiceChannel {
@@ -65,6 +78,10 @@ public:
 
 private:
     struct Job;
+    struct Stream {
+        std::uint64_t credit{0};
+        bool cancelled{false};
+    };
 
     ServiceChannel(int fd, ChannelSettings settings, ProcessIdentity service, int service_descriptor);
 
@@ -78,7 +95,10 @@ private:
     void Handle(IRequestDispatcher& dispatcher, Job& job);
     void HandleRequest(IRequestDispatcher& dispatcher, Job& job);
     void HandleMedia(Job& job);
-    void SendFile(std::uint64_t request, int fd, const std::string& name);
+    void SendFile(std::uint64_t request, int fd, const std::string& name,
+                  const std::optional<ByteRange>& range, const std::string& delete_after);
+    void StreamFile(std::uint64_t request, int fd, std::uint64_t offset, std::uint64_t length);
+    void ReceiveStreamControl(std::uint64_t request, const std::string& type, const nlohmann::json& message);
 
     int fd_;
     ChannelSettings settings_;
@@ -92,6 +112,11 @@ private:
     std::deque<std::unique_ptr<Job>> jobs_;
     bool jobs_closed_{false};
     std::vector<util::HandedModel> models_;
+    std::uint64_t piece_bytes_{0};
+    std::mutex streams_mutex_;
+    std::condition_variable streams_changed_;
+    std::map<std::uint64_t, Stream> streams_;
+    std::size_t running_streams_{0};
 };
 
 }  // namespace anet::vision::network::channel

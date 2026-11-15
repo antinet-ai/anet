@@ -1,8 +1,10 @@
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -10,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -21,6 +24,7 @@
 #include <vector>
 
 #include "catch_amalgamated.hpp"
+#include "cryptopp/sha.h"
 #include "network/channel/ChannelFrames.h"
 #include "network/channel/ProcessIdentity.h"
 #include "network/channel/ServiceChannel.h"
@@ -41,6 +45,8 @@ constexpr const char* kEchoRoute    = "/gtw/vision/echo";
 constexpr const char* kSlowRoute    = "/gtw/vision/slow";
 constexpr const char* kMissingRoute = "/gtw/vision/missing";
 constexpr const char* kModelsRoute  = "/gtw/vision/handed-models";
+constexpr const char* kExportRoute  = "/gtw/vision/export";
+constexpr std::uint64_t kPieceBytes = 64 * 1024;
 
 class SocketPair {
 public:
@@ -193,10 +199,29 @@ Json Request(const std::string& route) {
             {"upload", nullptr}};
 }
 
-Json Hello(std::uint32_t process_id, std::uint64_t creation_stamp) {
+Json Hello(std::uint32_t process_id, std::uint64_t creation_stamp, std::uint64_t piece_bytes = kPieceBytes) {
     return {{"type", "hello"},
             {"version", kProtocolVersion},
-            {"service", {{"process_id", process_id}, {"creation_stamp", creation_stamp}}}};
+            {"service", {{"process_id", process_id}, {"creation_stamp", creation_stamp}}},
+            {"piece_bytes", piece_bytes}};
+}
+
+std::string Sha256Hex(std::string_view bytes) {
+    CryptoPP::SHA256 hash;
+    std::array<CryptoPP::byte, CryptoPP::SHA256::DIGESTSIZE> digest{};
+    hash.CalculateDigest(digest.data(), reinterpret_cast<const CryptoPP::byte*>(bytes.data()), bytes.size());
+    std::string text;
+    for (const auto byte : digest) {
+        constexpr char kDigits[] = "0123456789abcdef";
+        text.push_back(kDigits[byte >> 4]);
+        text.push_back(kDigits[byte & 0x0f]);
+    }
+    return text;
+}
+
+std::string ExportPath() {
+    return (std::filesystem::temp_directory_path() / ("anet_vision_export_" + std::to_string(getpid())))
+        .string();
 }
 
 std::uint64_t OwnCreationStamp() {
@@ -208,7 +233,7 @@ std::uint64_t OwnCreationStamp() {
 class ScriptedDispatcher final : public IRequestDispatcher {
 public:
     bool SupportsRoute(const std::string& uri) override {
-        return uri == kEchoRoute || uri == kSlowRoute || uri == kModelsRoute;
+        return uri == kEchoRoute || uri == kSlowRoute || uri == kModelsRoute || uri == kExportRoute;
     }
     RequestAdmission InspectRequest(RequestDispatchContext& /*context*/,
                                     bool /*require_known_route*/) override {
@@ -241,6 +266,13 @@ public:
                                   {"config", util::ReadHandedConfig(model)}});
             }
             response.body = models.dump();
+            return true;
+        }
+        if (context.uri == kExportRoute) {
+            std::ofstream(ExportPath()) << std::string(10 * kPieceBytes, 'e');
+            response.file_path              = ExportPath();
+            response.file_name              = "export.bin";
+            response.delete_file_after_send = true;
             return true;
         }
         if (context.uri == kSlowRoute) {
@@ -303,8 +335,8 @@ private:
     pid_t pid_{-1};
 };
 
-Json Started(int service_fd, pid_t worker_pid) {
-    Send(service_fd, 0, Hello(static_cast<std::uint32_t>(getpid()), OwnCreationStamp()));
+Json Started(int service_fd, pid_t worker_pid, std::uint64_t piece_bytes = kPieceBytes) {
+    Send(service_fd, 0, Hello(static_cast<std::uint32_t>(getpid()), OwnCreationStamp(), piece_bytes));
     const auto started = Receive(service_fd);
     REQUIRE(started.request == 0);
     const auto message = Json::parse(started.message);
@@ -318,13 +350,69 @@ Json Started(int service_fd, pid_t worker_pid) {
     return message;
 }
 
-void Greet(int service_fd, pid_t worker_pid, const std::vector<util::HandedModel>& models = {}) {
-    Started(service_fd, worker_pid);
+void Greet(int service_fd, pid_t worker_pid, const std::vector<util::HandedModel>& models = {},
+           std::uint64_t piece_bytes = kPieceBytes) {
+    Started(service_fd, worker_pid, piece_bytes);
     HandOver(service_fd, models);
     REQUIRE(Json::parse(Receive(service_fd).message) == Json{{"type", "models_accepted"}});
     const auto ready = Receive(service_fd);
     REQUIRE(ready.request == 0);
     REQUIRE(Json::parse(ready.message) == Json{{"type", "ready"}});
+}
+
+struct StreamedFile {
+    Json start;
+    std::string bytes;
+    std::size_t pieces{0};
+    Json end;
+};
+
+/// Takes a file answer as the service does: four pieces of credit after the
+/// start, one more for each piece taken. `on_piece` sees each piece's
+/// number and may stop granting by returning false.
+StreamedFile ReceiveFile(
+    int fd, std::uint64_t request,
+    const std::function<bool(std::size_t)>& on_piece = [](std::size_t) { return true; }) {
+    StreamedFile file;
+    auto start = Receive(fd);
+    REQUIRE(start.request == request);
+    file.start = Json::parse(start.message);
+    REQUIRE(file.start["type"] == "answer_start");
+    Send(fd, request, Json{{"type", "credit"}, {"pieces", 4}});
+    while (true) {
+        auto packet = Receive(fd);
+        REQUIRE(packet.request == request);
+        const auto message = Json::parse(packet.message);
+        if (message["type"] == "answer_end") {
+            file.end = message;
+            return file;
+        }
+        REQUIRE(message == Json{{"type", "answer_piece"}});
+        REQUIRE(packet.parts.size() == 1);
+        REQUIRE(packet.parts.front().size() <= kPieceBytes);
+        file.bytes += packet.parts.front();
+        ++file.pieces;
+        if (on_piece(file.pieces)) {
+            Send(fd, request, Json{{"type", "credit"}, {"pieces", 1}});
+        }
+    }
+}
+
+bool Readable(int fd, int timeout_ms) {
+    pollfd waiting{fd, POLLIN, 0};
+    return poll(&waiting, 1, timeout_ms) > 0;
+}
+
+std::uint64_t ResidentBytes(pid_t pid) {
+    std::ifstream status("/proc/" + std::to_string(pid) + "/status");
+    std::string line;
+    while (std::getline(status, line)) {
+        if (line.rfind("VmRSS:", 0) == 0) {
+            return std::stoull(line.substr(6)) * 1024;
+        }
+    }
+    FAIL("no VmRSS line");
+    return 0;
 }
 
 void ExpectAttachRefused(SocketPair& pair, ChannelSettings settings = {}) {
@@ -415,6 +503,14 @@ TEST_CASE("The worker refuses a channel whose greeting is missing or wrong", "[s
         Send(pair.Service(), 0, hello);
         ExpectAttachRefused(pair);
     }
+    SECTION("the greeting asks for pieces outside 64 KiB to 16 MiB") {
+        for (const std::uint64_t piece_bytes :
+             std::vector<std::uint64_t>{kPieceBytes - 1, (16ULL << 20) + 1}) {
+            SocketPair other;
+            Send(other.Service(), 0, Hello(parent, *parent_stamp, piece_bytes));
+            ExpectAttachRefused(other);
+        }
+    }
     SECTION("the greeting carries a field the protocol does not define") {
         auto hello          = Hello(parent, *parent_stamp);
         hello["credential"] = "anything";
@@ -449,7 +545,7 @@ TEST_CASE("A worker greeted by its parent serves requests with the caller's pseu
     Send(pair.Service(), 1, Request(kEchoRoute), {R"({"a":1})"});
     const auto echo = Receive(pair.Service());
     REQUIRE(echo.request == 1);
-    REQUIRE(Json::parse(echo.message) == Json{{"type", "answer"}, {"status", 200}, {"file", nullptr}});
+    REQUIRE(Json::parse(echo.message) == Json{{"type", "answer"}, {"status", 200}});
     REQUIRE(echo.parts.size() == 1);
     const auto echoed = Json::parse(echo.parts.front());
     REQUIRE(echoed["principal"] == test::kServiceCallerPseudonym);
@@ -501,18 +597,25 @@ TEST_CASE("A worker serves media only as regular files inside its directories", 
     SocketPair pair;
     ForkedWorker worker(pair, ChannelSettings{});
     Greet(pair.Service(), worker.Pid());
-    const auto media = [&pair](std::uint64_t request, const std::string& directory, const std::string& path) {
+    const auto ask = [&pair](std::uint64_t request, const std::string& directory, const std::string& path) {
         Send(pair.Service(), request, Json{{"type", "media"}, {"directory", directory}, {"path", path}});
+    };
+    const auto media = [&pair, &ask](std::uint64_t request, const std::string& directory,
+                                     const std::string& path) {
+        ask(request, directory, path);
         auto answer = Receive(pair.Service());
         REQUIRE(answer.request == request);
         return answer;
     };
 
-    const auto snapshot = media(1, "event", "2026/snap.jpg");
-    REQUIRE(Json::parse(snapshot.message) ==
-            Json{{"type", "answer"}, {"status", 200}, {"file", {{"name", "snap.jpg"}}}});
-    REQUIRE(snapshot.parts == std::vector<std::string>{"jpeg"});
-    REQUIRE(media(2, "weblibPic", "facePicture/1.jpg").parts == std::vector<std::string>{"face"});
+    ask(1, "event", "2026/snap.jpg");
+    const auto snapshot = ReceiveFile(pair.Service(), 1);
+    REQUIRE(snapshot.start ==
+            Json{{"type", "answer_start"}, {"name", "snap.jpg"}, {"size", 4}, {"range", nullptr}});
+    REQUIRE(snapshot.bytes == "jpeg");
+    REQUIRE(snapshot.end == Json{{"type", "answer_end"}, {"sha256", Sha256Hex("jpeg")}});
+    ask(2, "weblibPic", "facePicture/1.jpg");
+    REQUIRE(ReceiveFile(pair.Service(), 2).bytes == "face");
 
     std::uint64_t request = 3;
     for (const auto& [directory, path] :
@@ -536,6 +639,172 @@ TEST_CASE("A worker serves media only as regular files inside its directories", 
     fs::remove_all(root);
 }
 
+TEST_CASE("A file answer streams as declared pieces under credit, from a range when asked",
+          "[service-channel][stream]") {
+    namespace fs = std::filesystem;
+    const fs::path root =
+        fs::temp_directory_path() / ("anet_vision_channel_stream_" + std::to_string(getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "data" / "event");
+    std::string contents(kPieceBytes * 7 / 2, '\0');
+    for (std::size_t index = 0; index < contents.size(); ++index) {
+        contents[index] = static_cast<char>(index % 251);
+    }
+    std::ofstream(root / "data" / "event" / "clip.mp4", std::ios::binary) << contents;
+    test::ScopedPathOverride paths((root / "data").string(), (root / "app").string());
+
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Greet(pair.Service(), worker.Pid());
+    const auto media = [&pair](std::uint64_t request, const Json& range) {
+        Send(pair.Service(), request,
+             Json{{"type", "media"}, {"directory", "event"}, {"path", "clip.mp4"}, {"range", range}});
+    };
+
+    media(1, nullptr);
+    auto start = Receive(pair.Service());
+    REQUIRE(
+        Json::parse(start.message) ==
+        Json{{"type", "answer_start"}, {"name", "clip.mp4"}, {"size", contents.size()}, {"range", nullptr}});
+    REQUIRE_FALSE(Readable(pair.Service(), 300));
+    Send(pair.Service(), 1, Json{{"type", "credit"}, {"pieces", 1}});
+    auto first = Receive(pair.Service());
+    REQUIRE(first.parts.front() == contents.substr(0, kPieceBytes));
+    REQUIRE_FALSE(Readable(pair.Service(), 300));
+    Send(pair.Service(), 1, Json{{"type", "credit"}, {"pieces", 8}});
+    std::string rest;
+    std::size_t pieces = 1;
+    while (true) {
+        auto packet = Receive(pair.Service());
+        if (Json::parse(packet.message)["type"] == "answer_end") {
+            REQUIRE(Json::parse(packet.message)["sha256"] == Sha256Hex(contents));
+            break;
+        }
+        rest += packet.parts.front();
+        ++pieces;
+    }
+    REQUIRE(pieces == 4);
+    REQUIRE(contents.substr(0, kPieceBytes) + rest == contents);
+
+    const auto total = contents.size();
+    for (const auto& [range, offset, length] : std::vector<std::tuple<Json, std::size_t, std::size_t>>{
+             {Json{{"kind", "bytes"}, {"first", 100}, {"last", 199}}, 100, 100},
+             {Json{{"kind", "bytes"}, {"first", total - 5}, {"last", nullptr}}, total - 5, 5},
+             {Json{{"kind", "bytes"}, {"first", 70000}, {"last", total * 2}}, 70000, total - 70000},
+             {Json{{"kind", "suffix"}, {"length", 10}}, total - 10, 10},
+             {Json{{"kind", "suffix"}, {"length", total * 2}}, 0, total},
+             {Json{{"kind", "bytes"}, {"first", total}, {"last", nullptr}}, total, 0},
+             {Json{{"kind", "suffix"}, {"length", 0}}, total, 0}}) {
+        INFO(range.dump());
+        media(2, range);
+        const auto file = ReceiveFile(pair.Service(), 2);
+        REQUIRE(file.start["size"] == length);
+        REQUIRE(file.start["range"] == Json{{"offset", offset}, {"total", total}});
+        REQUIRE(file.bytes == contents.substr(offset, length));
+        REQUIRE(file.end["sha256"] == Sha256Hex(contents.substr(offset, length)));
+    }
+
+    media(3, Json{{"kind", "bytes"}, {"first", 9}, {"last", 1}});
+    REQUIRE(Json::parse(Receive(pair.Service()).message) ==
+            Json{{"type", "failed"}, {"reason", "malformed"}});
+
+    Send(pair.Service(), 0, Json{{"type", "shutdown"}});
+    REQUIRE(worker.WaitForExit() == 0);
+    fs::remove_all(root);
+}
+
+TEST_CASE("A cancelled stream stops within a piece and its temporary export is deleted",
+          "[service-channel][stream]") {
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Greet(pair.Service(), worker.Pid());
+    const auto export_gone = []() {
+        for (int attempt = 0; attempt < 100 && std::filesystem::exists(ExportPath()); ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return !std::filesystem::exists(ExportPath());
+    };
+
+    Send(pair.Service(), 1, Request(kExportRoute), {"{}"});
+    const auto whole = ReceiveFile(pair.Service(), 1);
+    REQUIRE(whole.start["name"] == "export.bin");
+    REQUIRE(whole.bytes == std::string(10 * kPieceBytes, 'e'));
+    REQUIRE(export_gone());
+
+    Send(pair.Service(), 2, Request(kExportRoute), {"{}"});
+    const auto cancelled = ReceiveFile(pair.Service(), 2, [&pair](std::size_t piece) {
+        if (piece == 2) {
+            Send(pair.Service(), 2, Json{{"type", "cancel"}});
+        }
+        return piece < 2;
+    });
+    REQUIRE(cancelled.end == Json{{"type", "answer_end"}, {"sha256", nullptr}});
+    REQUIRE(cancelled.pieces <= 5);
+    REQUIRE(export_gone());
+
+    // Credit and a cancel for a stream that has ended change nothing.
+    Send(pair.Service(), 2, Json{{"type", "credit"}, {"pieces", 1}});
+    Send(pair.Service(), 2, Json{{"type", "cancel"}});
+    Send(pair.Service(), 3, Request(kEchoRoute), {"{}"});
+    REQUIRE(Receive(pair.Service()).request == 3);
+
+    Send(pair.Service(), 4, Json{{"type", "credit"}, {"pieces", 65}});
+    REQUIRE(worker.WaitForExit() == 1);
+}
+
+TEST_CASE("A worker holds at most a piece of a large file in memory", "[service-channel][stream]") {
+    namespace fs                        = std::filesystem;
+    constexpr std::uint64_t kLargePiece = 1 << 20;
+    constexpr std::uint64_t kSize       = 1ULL << 30;
+    const fs::path root =
+        fs::temp_directory_path() / ("anet_vision_channel_large_" + std::to_string(getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "data" / "event");
+    { std::ofstream(root / "data" / "event" / "large.bin"); }
+    fs::resize_file(root / "data" / "event" / "large.bin", kSize);
+    test::ScopedPathOverride paths((root / "data").string(), (root / "app").string());
+
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Greet(pair.Service(), worker.Pid(), {}, kLargePiece);
+    // One small file first, so the stream thread's own start-up is part of
+    // the idle level.
+    std::ofstream(root / "data" / "event" / "small.bin") << std::string(kLargePiece, 's');
+    Send(pair.Service(), 1, Json{{"type", "media"}, {"directory", "event"}, {"path", "small.bin"}});
+    std::size_t pieces = 0;
+    Receive(pair.Service());
+    Send(pair.Service(), 1, Json{{"type", "credit"}, {"pieces", 4}});
+    while (Json::parse(Receive(pair.Service()).message)["type"] != "answer_end") {
+    }
+    const auto idle = ResidentBytes(worker.Pid());
+
+    Send(pair.Service(), 2, Json{{"type", "media"}, {"directory", "event"}, {"path", "large.bin"}});
+    REQUIRE(Json::parse(Receive(pair.Service()).message)["size"] == kSize);
+    Send(pair.Service(), 2, Json{{"type", "credit"}, {"pieces", 4}});
+    std::uint64_t most  = idle;
+    std::uint64_t bytes = 0;
+    while (true) {
+        Packet packet;
+        REQUIRE(ReadPacket(pair.Service(), PacketLimits{2 << 20, 2}, packet) == ReadStatus::kPacket);
+        if (Json::parse(packet.message)["type"] == "answer_end") {
+            REQUIRE(Json::parse(packet.message)["sha256"].is_string());
+            break;
+        }
+        bytes += packet.parts.front().size();
+        if (++pieces % 64 == 0) {
+            most = std::max(most, ResidentBytes(worker.Pid()));
+        }
+        Send(pair.Service(), 2, Json{{"type", "credit"}, {"pieces", 1}});
+    }
+    REQUIRE(bytes == kSize);
+    INFO("idle " << idle << ", most " << most);
+    REQUIRE(most - idle < 2 * kLargePiece);
+
+    Send(pair.Service(), 0, Json{{"type", "shutdown"}});
+    REQUIRE(worker.WaitForExit() == 0);
+    fs::remove_all(root);
+}
+
 TEST_CASE("A worker whose pool is full answers busy at once", "[service-channel][busy]") {
     SocketPair pair;
     ChannelSettings settings;
@@ -548,7 +817,7 @@ TEST_CASE("A worker whose pool is full answers busy at once", "[service-channel]
         Send(pair.Service(), request, Request(kSlowRoute), {"{}"});
     }
     const Json busy   = {{"type", "failed"}, {"reason", "busy"}};
-    const Json served = {{"type", "answer"}, {"status", 200}, {"file", nullptr}};
+    const Json served = {{"type", "answer"}, {"status", 200}};
     const auto first  = Receive(pair.Service());
     REQUIRE((first.request == 11 || first.request == 12));
     REQUIRE(Json::parse(first.message) == busy);
@@ -577,7 +846,7 @@ TEST_CASE("A worker stops when the service breaks the protocol or closes the cha
         REQUIRE(worker.WaitForExit() == 1);
     }
     SECTION("a message the worker never receives") {
-        Send(pair.Service(), 5, Json{{"type", "answer"}, {"status", 200}, {"file", nullptr}}, {"{}"});
+        Send(pair.Service(), 5, Json{{"type", "answer"}, {"status", 200}}, {"{}"});
         REQUIRE(worker.WaitForExit() == 1);
     }
     SECTION("the channel closes") {

@@ -186,28 +186,42 @@ ReadStatus ReadPacket(int fd, const PacketLimits& limits, Packet& packet) {
     }
 }
 
+namespace {
+
+    /// Hands each frame of a packet to `emit` in order, built in one
+    /// buffer, so a writer never holds a second copy of a large part.
+    template <typename Emit>
+    void ForEachFrame(const Packet& packet, Emit&& emit) {
+        std::vector<std::string_view> parts;
+        parts.reserve(1 + packet.parts.size());
+        parts.emplace_back(packet.message);
+        for (const auto& part : packet.parts) {
+            parts.emplace_back(part);
+        }
+        std::string frame;
+        for (std::size_t index = 0; index < parts.size(); ++index) {
+            const auto ending = index + 1 == parts.size() ? FrameKind::kEndsPacket : FrameKind::kEndsPart;
+            auto remaining    = parts[index];
+            do {
+                const auto chunk = remaining.substr(0, kMaxFramePayloadBytes);
+                remaining.remove_prefix(chunk.size());
+                frame.clear();
+                AppendFrame(frame, packet.request, remaining.empty() ? ending : FrameKind::kContinues, chunk);
+                emit(std::string_view(frame));
+            } while (!remaining.empty());
+        }
+    }
+
+}  // namespace
+
 std::string EncodePacket(const Packet& packet) {
     std::string encoded;
-    std::vector<std::string_view> parts;
-    parts.reserve(1 + packet.parts.size());
-    parts.emplace_back(packet.message);
-    for (const auto& part : packet.parts) {
-        parts.emplace_back(part);
-    }
-    for (std::size_t index = 0; index < parts.size(); ++index) {
-        const auto ending = index + 1 == parts.size() ? FrameKind::kEndsPacket : FrameKind::kEndsPart;
-        auto remaining    = parts[index];
-        if (remaining.empty()) {
-            AppendFrame(encoded, packet.request, ending, {});
-            continue;
-        }
-        while (!remaining.empty()) {
-            const auto chunk = remaining.substr(0, kMaxFramePayloadBytes);
-            remaining.remove_prefix(chunk.size());
-            AppendFrame(encoded, packet.request, remaining.empty() ? ending : FrameKind::kContinues, chunk);
-        }
-    }
+    ForEachFrame(packet, [&encoded](std::string_view frame) { encoded.append(frame); });
     return encoded;
+}
+
+void WritePacket(int fd, const Packet& packet) {
+    ForEachFrame(packet, [fd](std::string_view frame) { WriteAll(fd, frame); });
 }
 
 void WriteAll(int fd, std::string_view bytes) {
