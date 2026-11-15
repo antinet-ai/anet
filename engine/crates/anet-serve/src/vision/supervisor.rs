@@ -1,4 +1,5 @@
 use super::config::VisionConfig;
+use super::decisions::DecisionSource;
 use super::events::EventHub;
 use super::protocol::{
     ANSWER_STATUSES, MAX_EGRESS_HOST_BYTES, Received, UNSOLICITED_REQUEST, VISION_PACKET_LIMITS,
@@ -11,6 +12,7 @@ use crate::worker::cap::{self, AppliedCap};
 use crate::worker::protocol::{Packet, ProtocolError, WireIdentity};
 use crate::worker::transport::{ChannelReader, ChannelWriter};
 use anet_host::{ProcessIdentity, ProcessWatch};
+use anet_records::DecisionRecords;
 use anet_trust::vision::{
     VISION_CONFIG_FILE, VisionBundleFiles, check_vision_bundle, check_vision_config,
 };
@@ -151,6 +153,7 @@ pub(crate) struct Connection {
     log: Arc<SecurityLog>,
     access: Arc<AccessControl>,
     events: Arc<EventHub>,
+    decisions: DecisionSource,
     shared: Arc<Shared>,
 }
 
@@ -275,7 +278,12 @@ impl Connection {
                 VisionWorkerMessage::Event {} => {
                     let bytes = part.ok_or("an event carries no body")?;
                     let bound = self.access.settings().serve.vision_max_event_bytes;
-                    self.events.publish(&bytes, bound)
+                    let Some(mut event) = EventHub::parse(&bytes, bound)? else {
+                        return Ok(());
+                    };
+                    self.decisions
+                        .record_alarm(&bytes, &mut event, self.access.clock().now())?;
+                    self.events.publish_value(&event)
                 }
                 VisionWorkerMessage::Egress { kind, host, uses } => {
                     self.record_egress(&kind, &host, uses)
@@ -585,6 +593,7 @@ pub struct VisionWorker {
     access: Arc<AccessControl>,
     shared: Arc<Shared>,
     events: Arc<EventHub>,
+    records: Arc<DecisionRecords>,
     streams_open: Arc<AtomicU32>,
     lifecycle: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// One vision bundle import at a time (specs/0032, VMT-5).
@@ -600,9 +609,18 @@ impl VisionWorker {
         store: Arc<ModelStore>,
         log: Arc<SecurityLog>,
         access: Arc<AccessControl>,
+        records: Option<Arc<DecisionRecords>>,
     ) -> Result<Self, ServeError> {
         config.check()?;
+        // Every alarm is recorded as a decision (specs/0034, VDE-6).
+        let records = records.ok_or_else(|| {
+            ServeError::VisionConfig(
+                "the vision worker needs a records directory, since every alarm is recorded"
+                    .to_string(),
+            )
+        })?;
         Ok(Self {
+            records,
             config,
             store,
             log,
@@ -637,6 +655,10 @@ impl VisionWorker {
             return Err(ServeError::VisionStreamsFull(most));
         }
         Ok(permit)
+    }
+
+    pub(crate) fn records(&self) -> &Arc<DecisionRecords> {
+        &self.records
     }
 
     pub(crate) fn chip(&self) -> VisionChip {
@@ -982,6 +1004,14 @@ impl VisionWorker {
             log: Arc::clone(&self.log),
             access: Arc::clone(&self.access),
             events: Arc::clone(&self.events),
+            decisions: DecisionSource {
+                records: Arc::clone(&self.records),
+                handed: models
+                    .iter()
+                    .map(|model| (model.bundle.digest(), model.bundle.version()))
+                    .collect(),
+                runtime_digest: executable_digest,
+            },
             shared: Arc::clone(&self.shared),
         });
         let reading = Arc::clone(&connection);

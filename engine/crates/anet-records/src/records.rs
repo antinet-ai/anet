@@ -24,16 +24,28 @@ pub struct Answer {
     pub assignee: Option<String>,
 }
 
+/// A further model that took part in a decision (specs/0034, VDE-3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelReference {
+    pub digest: Sha256Digest,
+    pub version: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DecisionInput {
     pub time: DateTime<Utc>,
     pub input: InputReference,
     pub model_digest: Sha256Digest,
     pub model_version: u64,
+    /// The other models of a workflow, after the one above (VDE-5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub further_models: Vec<ModelReference>,
     pub runtime_digest: Sha256Digest,
     pub answer: Answer,
-    pub confidence: f64,
-    pub threshold: f64,
+    /// None when the model gives no score, such as a yes or no answer.
+    pub confidence: Option<f64>,
+    /// None when no single threshold decided the case (VDE-5).
+    pub threshold: Option<f64>,
     pub sent_to_person: bool,
 }
 

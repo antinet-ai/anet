@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <set>
 #include <unordered_set>
 
 #include "flow/alarm/AlarmBatch.h"
@@ -21,6 +22,7 @@
 #include "service/event/LayaReviewStore.h"
 #include "service/infra/ILinkageService.h"
 #include "service/system/IConfigReadService.h"
+#include "util/HandedModels.h"
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
@@ -50,7 +52,7 @@ bool TaskAlarm::ShouldFilterAreaAlarm(const chrono::steady_clock::time_point& no
 }
 
 // Target-level filtering remains independent inside a batch.
-bool TaskAlarm::ShouldFilterTargetAlarm(const AlgDataPtr& algData, const DataAlarmUnit& alarmUnit,
+bool TaskAlarm::ShouldFilterTargetAlarm(const AlgDataPtr& algData, DataAlarmUnit& alarmUnit,
                                         const chrono::steady_clock::time_point& now, AlarmIdData& idData,
                                         MsgRecAlarm& recAlarmData, TaskAlarmSuppression* stagedSuppression) {
     if (!service::VisualRunsActive(alarm::VisualRuns(alarmUnit)))
@@ -93,14 +95,12 @@ bool TaskAlarm::ShouldFilterTargetAlarm(const AlgDataPtr& algData, const DataAla
         ObserveLayaShadow(alarmUnit, algData->chanDataDec.frame);
     }
 
-    // LLM review (trigger-type events only)
+    // A second model's review is advice kept on the alarm; it never removes
+    // an alarm, which only the operator dismisses (specs/0034, VDE-2).
     if (!IsTypedAlarmProvider() && m_param.enableLlmReview && !alarmUnit.bLlmPrejudged &&
         alarmUnit.reportType == OnEventsReportType::Trigger) {
-        if (!LlmReviewAlarm(alarmUnit, algData->chanDataDec.frame)) {
-            LOG_INFO("{}[{}] trackId:{} Alarm Filter By LLM Review", kTag, task_id, alarmUnit.trackId);
-            recAlarmData.filterLlmReview = true;
-            recordFilter();
-            return true;
+        if (auto advice = LlmReviewAlarm(alarmUnit, algData->chanDataDec.frame)) {
+            alarmUnit.vlmResults.push_back(std::move(*advice));
         }
     }
 
@@ -272,7 +272,28 @@ void TaskAlarm::FillEventProperty(CMsgOnEventsReq& eventData, AlgDataPtr& algDat
 // ---------------------------------------------------------------------------
 // DispatchAlarmEvent — push via WebSocket / HTTP / linkage
 // ---------------------------------------------------------------------------
+nlohmann::json TaskAlarm::AlarmDecision(const CMsgOnEventsReq& eventData) const {
+    nlohmann::json models = nlohmann::json::array();
+    std::set<std::string> named;
+    const auto handed = util::HandedModels::Current();
+    if (action_alg && handed) {
+        for (const auto& node : action_alg->workFlow) {
+            if (node.atomicCode.empty() || !named.insert(node.atomicCode).second)
+                continue;
+            if (const auto* model = handed->Find(node.atomicCode))
+                models.push_back(
+                    {{"code", node.atomicCode}, {"digest", model->digest}, {"version", model->version}});
+        }
+    }
+    nlohmann::json confidence = nullptr;
+    for (const auto& target : eventData.targets)
+        if (confidence.is_null() || target.confidence > confidence.get<float>())
+            confidence = target.confidence;
+    return {{"models", std::move(models)}, {"confidence", std::move(confidence)}};
+}
+
 void TaskAlarm::DispatchAlarmEvent(CMsgOnEventsReq& eventData) {
+    eventData.decision = AlarmDecision(eventData);
     if (service::ServiceRegistry::Instance().Get<service::IConfigReadService>().IsNetworkModel()) {
         // Network model: direct push
         if (!((OnEventsPropertyType::CountNumber == m_propertyType) ||
@@ -414,8 +435,8 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
         alarm::AlarmBatchIndices acceptedIndices;
         acceptedIndices.reserve(batch.size());
         for (const auto index : batch) {
-            const auto& alarmUnit = alarmData->alarms[index];
-            auto recAlarmData     = makeRecAlarmData(alarmUnit);
+            auto& alarmUnit   = alarmData->alarms[index];
+            auto recAlarmData = makeRecAlarmData(alarmUnit);
             auto& idData          = targetState(alarmUnit.trackId);
             if (!ShouldFilterTargetAlarm(algData, alarmUnit, now, idData, recAlarmData,
                                          hasVisualRuns ? &stagedSuppression : nullptr)) {
@@ -452,11 +473,6 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
         const bool layaEnabled = !IsTypedAlarmProvider() && GetAlgId() == "15" && !alarmUnit.bLlmPrejudged &&
                                  alarmUnit.reportType == OnEventsReportType::Trigger &&
                                  m_param.layaReviewMode != "disabled";
-        if (layaEnabled && m_param.layaReviewMode == "review" &&
-            !ReviewLayaEvent(eventData, alarmUnit, algData->chanDataDec.frame, true)) {
-            LayaReviewStore::Instance().Publication(eventData.messageId, "filtered");
-            continue;
-        }
 
         // A retained target can replace the original representative after review.
         eventData.recordId               = alarmUnit.strTrackId;
@@ -563,7 +579,8 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
 
         if (!hasVisualRuns)
             dispatch();
-        if (layaEnabled && m_param.layaReviewMode == "observe") {
+        // Both modes observe: a review never withholds an alarm (VDE-2).
+        if (layaEnabled) {
             ReviewLayaEvent(eventData, alarmUnit, algData->chanDataDec.frame, false, eventStored);
         }
     }

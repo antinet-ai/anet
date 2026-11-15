@@ -292,6 +292,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/vision/media/{*path}", get(vision::media))
         .route("/v1/vision/events", get(vision::events))
+        .route("/v1/vision/decisions/{id}/actions", post(vision::act))
         .route(
             "/v1/vision/bundles",
             post(vision_models::import_bundle).layer(DefaultBodyLimit::disable()),

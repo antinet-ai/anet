@@ -12,6 +12,7 @@
 
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -102,12 +103,15 @@ private:
     // Extracted helpers for FillAlarmData (DEBT-C08)
     bool ShouldFilterAreaAlarm(const std::chrono::steady_clock::time_point& now, const AreaIdData& areaData,
                                MsgRecAlarm& recAlarmData);
-    bool ShouldFilterTargetAlarm(const AlgDataPtr& algData, const DataAlarmUnit& alarmUnit,
+    bool ShouldFilterTargetAlarm(const AlgDataPtr& algData, DataAlarmUnit& alarmUnit,
                                  const std::chrono::steady_clock::time_point& now, AlarmIdData& idData,
                                  MsgRecAlarm& recAlarmData,
                                  TaskAlarmSuppression* stagedSuppression = nullptr);
     CMsgOnEventsReq BuildBaseEventData(const AlgDataPtr& algData, const DataAlarmUnit& alarmUnit);
     void AttachAlarmMedia(CMsgOnEventsReq& eventData, const AlgDataPtr& algData, DataAlarmUnit& alarmUnit);
+    /// The models of this algorithm's workflow and the alarm's confidence,
+    /// so the service records the alarm as a decision (specs/0034, VDE-1).
+    nlohmann::json AlarmDecision(const CMsgOnEventsReq& eventData) const;
     void FillEventProperty(CMsgOnEventsReq& eventData, AlgDataPtr& algData, DataAlarmUnit& alarmUnit,
                            AlarmIdData& idData);
     void DispatchAlarmEvent(CMsgOnEventsReq& eventData);
@@ -149,7 +153,9 @@ private:
     bool InitLlmReviewer();
     std::string BuildLlmReviewPrompt(const DataAlarmUnit& alarmUnit);
     LlmReviewResult ParseLlmReviewResult(const std::string& text);
-    bool LlmReviewAlarm(const DataAlarmUnit& alarmUnit, const VideoFramePtr& frame);
+    /// A second model's yes or no on the alarm, kept as advice (specs/0034,
+    /// VDE-2); none when the review could not run.
+    std::optional<VlmResult> LlmReviewAlarm(const DataAlarmUnit& alarmUnit, const VideoFramePtr& frame);
     bool ReviewLayaEvent(const CMsgOnEventsReq& event, const DataAlarmUnit& alarmUnit,
                          const VideoFramePtr& frame, bool review, bool stored = true);
     void ObserveLayaShadow(const DataAlarmUnit& alarmUnit, const VideoFramePtr& frame);

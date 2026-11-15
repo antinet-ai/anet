@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The first part of the "recorded results" item of specs/0031 Scope: every alarm the vision worker raises becomes a decision record in `anet-records` with the models that produced it and the operator's action; reviews by a second model become advice and never remove an alarm. AGENTS.md section 3 (log every decision with input, model version, confidence, answer and the operator's action; the operator always decides), section 4 (never hide or delete an alarm automatically) |
 | Affects | `anet-records` (`records.rs`: optional confidence and threshold, further models); `anet-pipeline` (sets them); `anet-serve` (`vision/supervisor.rs` and `vision/events.rs`: recording each alarm; `api/vision.rs`: `POST /v1/vision/decisions/{id}/actions`; `service.rs`: records required with `--vision`); `vision/src` (`util/dto/ClientMsgEvent`: the `decision` field; `flow/alarm/TaskAlarmEventBuilder.cc`, `TaskAlarmLlmReview.cc`, `TaskAlarmVisual.cc`: reviews as advice); tests; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-15 |
@@ -51,14 +51,14 @@ Out, each recorded in TODO.md: snapshots and clips stored encrypted through `ane
 
 | ID | Check | Evidence |
 |---|---|---|
-| VDE-1 | Catch2: an alarm event's JSON holds the workflow's handed models and the largest confidence. | Not yet run. |
-| VDE-2 | Catch2: a negative vision-language review, a visual review that would drop targets, and the Laya `review` mode each leave the alarm and its targets, with the verdict kept. | Not yet run. |
-| VDE-3 | Linux: a stub alarm event is recorded and read back through `GET /v1/records` with its fields; an unknown model digest ends the worker. | Not yet run. |
-| VDE-4 | Linux: the streamed event carries the decision id. | Not yet run. |
-| VDE-5 | Unit tests: the pipeline's records read back; a record without confidence or threshold round-trips. | Not yet run. |
-| VDE-6 | Linux: a vision service without records does not open. | Not yet run. |
-| VDE-7 | Linux: an Operator confirms, an Observer is refused, the action reads back with a pseudonym. | Not yet run. |
-| VDE-8 | The threat model's diff. | Not yet run. |
+| VDE-1 | Catch2: an alarm event's JSON holds the workflow's handed models and the largest confidence. | Run 2026-11-15 in the native arm64 container: Catch2 `An alarm names its workflow's handed models and its confidence`: a workflow of codes 7982161, (none), 9275710, 7982161 gives the two handed models once each, in order, with digest and version, and the largest target confidence 0.95. |
+| VDE-2 | Catch2: a negative vision-language review, a visual review that would drop targets, and the Laya `review` mode each leave the alarm and its targets, with the verdict kept. | Run 2026-11-15: Catch2 `Generic Laya alarm review preserves every target...` now also checks `advice_retain` beside `alarm_filter_applied` false, and the alarm, visual-flow and VLM suites (56 cases) pass. The vision-language review now returns its verdict as a `vlmResults` entry instead of a filter; the Laya `review` mode runs after publication as `observe` does. No test drives a rejecting vision-language review end to end, since it needs a model; the code path that dropped the alarm is removed. |
+| VDE-3 | Linux: a stub alarm event is recorded and read back through `GET /v1/records` with its fields; an unknown model digest ends the worker. | Run 2026-11-15 in Linux, `alarms_are_recorded_as_decisions_and_acted_on`: an alarm naming the active bundle is read back through `GET /v1/records` with task `vision:15`, reference `cam-1/m-1`, the bundle's digest and version 4, confidence 0.9, no threshold, sent to a person and urgency `helmet`; an alarm naming a digest the worker was not handed ends it with `was not handed` recorded. |
+| VDE-4 | Linux: the streamed event carries the decision id. | Run 2026-11-15 in Linux: the event read from `GET /v1/vision/events` carries `decision.id` and the model list. |
+| VDE-5 | Unit tests: the pipeline's records read back; a record without confidence or threshold round-trips. | Run 2026-11-15: `anet-records` `optional_scores_and_further_models_round_trip` and the 10 existing records tests pass; the pipeline writes its confidence and threshold as before (its record assertion now compares `Some(0.8)`); clippy clean on `anet-pipeline`. |
+| VDE-6 | Linux: a vision service without records does not open. | Run 2026-11-15 in Linux, `a_vision_service_needs_records`: the service refuses to open, naming the records directory. |
+| VDE-7 | Linux: an Operator confirms, an Observer is refused, the action reads back with a pseudonym. | Run 2026-11-15 in Linux: an Observer's confirm is 403, an Operator's dismiss with a comment is 204 and reads back as an action with a 64-character pseudonym in place of the name. |
+| VDE-8 | The threat model's diff. | Done 2026-11-15: the threat model's review row now states the control. |
 
 ## Design
 
@@ -84,3 +84,4 @@ Out, each recorded in TODO.md: snapshots and clips stored encrypted through `ane
 ## Status log
 
 - 2026-11-15: Drafted and approved by Ibrahim Rayamah by delegation ("I give you permission to write, approve, implement, move on to next"). The old "recorded results" item is split: this spec, specs/0040 (evidence storage, mosaic, reconnects) and specs/0041 (models of several files), so each lands complete.
+- 2026-11-15: Implemented. Checks run: macOS `cargo test -p anet-records` and `-p anet-serve --lib`, clippy with `-D warnings` on `anet-records`, `anet-pipeline` and `anet-serve` on macOS and Linux; Linux arm64 all 18 tests of `tests/vision.rs` but the two-minute never-ready test, with the rebuilt RV1126B worker; Catch2 full suite before the fix of one duplicated merge, then the alarm suites (56 cases) after it. The pipeline's own integration tests, which need OpenVINO, were not run here.

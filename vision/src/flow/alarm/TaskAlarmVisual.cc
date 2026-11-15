@@ -169,7 +169,8 @@ bool TaskAlarm::ReviewVisualAlarmEvent(const CMsgOnEventsReq& event, DataAlarmUn
         }
         if (result.audit.lease)
             unit.visualAuditLeases.push_back(result.audit.lease);
-        keep.push_back(result.Retain());
+        // The reviewer's verdict is advice; the target stays (specs/0034, VDE-2).
+        keep.push_back(true);
         const auto decision = result.response.value("decision", nlohmann::json::object());
         unit.visualJudgments.push_back({{"provider", "laya_v"},
                                         {"mode", decision.value("mode", "review")},
@@ -177,7 +178,8 @@ bool TaskAlarm::ReviewVisualAlarmEvent(const CMsgOnEventsReq& event, DataAlarmUn
                                         {"event_id", event.messageId},
                                         {"channel_id", event.videoChannelId},
                                         {"business_qualified", decision.value("business_qualified", false)},
-                                        {"alarm_filter_applied", !result.Retain()},
+                                        {"alarm_filter_applied", false},
+                                        {"advice_retain", result.Retain()},
                                         {"target_aggregation", "any"},
                                         {"flow_action_id", candidate.flowActionId},
                                         {"area_id", candidate.areaId},

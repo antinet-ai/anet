@@ -115,11 +115,11 @@ impl Service {
             )?)),
             None => None,
         };
-        let tasks = Arc::new(Tasks::new(config.tasks, records));
         #[cfg(unix)]
-        let vision = open_vision(config.vision, &store, &log, &access)?;
+        let vision = open_vision(config.vision, &store, &log, &access, records.clone())?;
         #[cfg(not(unix))]
         open_vision(config.vision, &store, &log, &access)?;
+        let tasks = Arc::new(Tasks::new(config.tasks, records));
         let state = AppState::new(
             engine,
             Arc::new(ModelQueues::default()),
@@ -212,6 +212,7 @@ fn open_vision(
     store: &Arc<ModelStore>,
     log: &Arc<SecurityLog>,
     access: &Arc<AccessControl>,
+    records: Option<Arc<DecisionRecords>>,
 ) -> Result<Option<Arc<crate::vision::VisionWorker>>, ServeError> {
     config
         .map(|config| {
@@ -220,6 +221,7 @@ fn open_vision(
                 Arc::clone(store),
                 Arc::clone(log),
                 Arc::clone(access),
+                records.clone(),
             )
             .map(Arc::new)
         })

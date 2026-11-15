@@ -168,6 +168,8 @@ void to_json(nlohmann::json& j, const CMsgOnEventsReq& r) {
         j["targets"] = r.targets;
     if (r.bHaveProperty)
         j["property"] = r.property;
+    if (!r.decision.is_null())
+        j["decision"] = r.decision;
 }
 
 void from_json(const nlohmann::json& j, CMsgOnEventsReq& r) {

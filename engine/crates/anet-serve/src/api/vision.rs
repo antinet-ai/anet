@@ -7,6 +7,7 @@ use crate::vision::protocol::{
 };
 use crate::vision::routes::{self, CHUNK_UPLOAD_ROUTE, VisionRoute};
 use crate::vision::supervisor::{Answer, FileAnswer, StreamPermit, VisionWorker};
+use anet_records::ActionInput;
 use anet_trust::{Action, PrincipalKind, Resource, ServeSettings, Session};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, State};
@@ -23,6 +24,8 @@ const UPLOAD_OFFSET_HEADER: &str = "x-upload-offset";
 const MAX_UPLOAD_ID_BYTES: usize = 128;
 const MAX_UPLOAD_OFFSET_DIGITS: usize = 12;
 const MAX_CONTENT_TYPE_BYTES: usize = 256;
+/// The task resource vision decisions are acted on as.
+const VISION_TASK: &str = "vision";
 const NO_SNIFF: HeaderValue = HeaderValue::from_static("nosniff");
 
 impl AppState {
@@ -400,6 +403,41 @@ pub(super) async fn media(
         );
     }
     Ok(response)
+}
+
+/// An operator's action on a vision decision (specs/0034, VDE-7).
+pub(super) async fn act(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<StatusCode, ApiError> {
+    let vision = Arc::clone(state.vision()?);
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let id = state.refuse_recorded(&session, super::tasks::decision_id(&id))?;
+    let request: super::tasks::ActionRequest =
+        state.refuse_recorded(&session, super::parse_body(&body, &settings))?;
+    let (action, comment) =
+        state.refuse_recorded(&session, super::tasks::bound_action(request, &settings))?;
+    state
+        .access
+        .authorize(&session, Action::ActOnDecision, Resource::Task(VISION_TASK))
+        .map_err(|error| state.settle(&connection, error.into()))?;
+    let records = Arc::clone(vision.records());
+    let input = ActionInput {
+        decision: id,
+        time: state.access.clock().now(),
+        operator: session.principal().to_string(),
+        action,
+        comment,
+    };
+    tokio::task::spawn_blocking(move || records.record_action(input))
+        .await
+        .map_err(|error| ServeError::Engine(format!("the action task failed: {error}")))?
+        .map_err(|error| state.settle(&connection, error.into()))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn events(

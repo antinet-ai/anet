@@ -1,5 +1,7 @@
 // clang-format off
 #include "catch_amalgamated.hpp"
+#include "util/HandedModels.h"
+#include "support/HandedModelFixture.h"
 #include "catch2/trompeloeil.hpp"
 // clang-format on
 
@@ -194,6 +196,44 @@ TEST_CASE("Video VLM answers survive alarm merge, storage and event serializatio
     CHECK(nlohmann::json::parse(stored)["vlmResults"] == expected);
     const auto reloaded = nlohmann::json(event).get<anet::vision::CMsgOnEventsReq>();
     CHECK(nlohmann::json(reloaded.property.vlmResults) == expected);
+}
+
+TEST_CASE("An alarm names its workflow's handed models and its confidence", "[alarm][decision]") {
+    std::vector<anet::vision::util::HandedModel> handed;
+    for (const auto* code : {"7982161", "9275710"}) {
+        auto model           = anet::vision::test::MakeHandedModel(code, anet::vision::test::HandedConfig(code));
+        model.algorithm_code = code;
+        handed.push_back(std::move(model));
+    }
+    anet::vision::util::HandedModels::Install(std::make_shared<const anet::vision::util::HandedModels>(std::move(handed)));
+    TaskAlarmDependencies mocks;
+    CapturingEventNotifier notifier;
+    anet::vision::test::ScopedServiceOverride<anet::vision::service::IEventNotifier> registration(notifier);
+    REQUIRE_CALL(mocks.cameraSvc, GetChannelName("channel")).RETURN("Camera");
+    REQUIRE_CALL(mocks.configReadSvc, IsNetworkModel()).RETURN(true);
+    REQUIRE_CALL(mocks.alarmRecordSvc, Insert(trompeloeil::_)).RETURN(true);
+    anet::vision::ActionNode action;
+    anet::vision::TaskAlarm alarm("channel", "task", action);
+    auto algorithm           = std::make_shared<anet::vision::ActionAlg>();
+    algorithm->algorithmCode = "15";
+    for (const auto* code : {"7982161", "", "9275710", "7982161"}) {
+        anet::vision::ActionNode node;
+        node.atomicCode = code;
+        algorithm->workFlow.push_back(node);
+    }
+    alarm.SetActionAlg(algorithm);
+    auto frame                                                       = MakeTaskAlarmFrame();
+    frame->taskDataAlarm.alarmData->alarms[1].targets[0].confidence = 0.95F;
+    alarm.HandFrame(frame);
+    anet::vision::util::HandedModels::Install(
+        std::make_shared<const anet::vision::util::HandedModels>(std::vector<anet::vision::util::HandedModel>{}));
+    REQUIRE(notifier.httpEvents.size() == 1);
+    const auto decision = nlohmann::json(notifier.httpEvents.front())["decision"];
+    REQUIRE(decision["models"].size() == 2);
+    CHECK(decision["models"][0] ==
+          nlohmann::json{{"code", "7982161"}, {"digest", std::string(64, '1')}, {"version", 3}});
+    CHECK(decision["models"][1]["code"] == "9275710");
+    CHECK(decision["confidence"].get<float>() == 0.95F);
 }
 
 TEST_CASE("Stopped visual runs cannot publish queued alarm units", "[visual-flow][alarm]") {
@@ -565,6 +605,7 @@ TEST_CASE("Generic Laya alarm review preserves every target and binds decisions 
         CHECK(record["event_id"] == event.messageId);
         CHECK(record["entrypoint"] == "alarm_review");
         CHECK(record["alarm_filter_applied"] == false);
+        CHECK(record.contains("advice_retain"));
         CHECK(record["audit"]["alarm_record"] == (storeSuccess ? "stored" : "failed"));
         CHECK(record["roi"]["reason"] == "invalid_source_frame");
         REQUIRE(record["result"]["status"] == "completed");

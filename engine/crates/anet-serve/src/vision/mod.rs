@@ -1,4 +1,6 @@
 pub mod config;
+#[cfg(unix)]
+mod decisions;
 pub mod events;
 pub mod protocol;
 mod route_table;

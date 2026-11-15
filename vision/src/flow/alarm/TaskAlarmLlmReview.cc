@@ -105,21 +105,22 @@ TaskAlarm::LlmReviewResult TaskAlarm::ParseLlmReviewResult(const std::string& te
     }
 }
 
-bool TaskAlarm::LlmReviewAlarm(const DataAlarmUnit& alarmUnit, const VideoFramePtr& frame) {
+std::optional<VlmResult> TaskAlarm::LlmReviewAlarm(const DataAlarmUnit& alarmUnit,
+                                                   const VideoFramePtr& frame) {
     if (!frame || !frame->Active()) {
-        LOG_WARN("{}[{}] LLM Review: frame is null, skip review (allow alarm)", kTag, task_id);
-        return true;
+        LOG_WARN("{}[{}] LLM Review: frame is null, no review", kTag, task_id);
+        return std::nullopt;
     }
     if (!InitLlmReviewer()) {
-        LOG_WARN("{}[{}] LLM Review: Init failed, skip review (allow alarm)", kTag, task_id);
-        return true;
+        LOG_WARN("{}[{}] LLM Review: Init failed, no review", kTag, task_id);
+        return std::nullopt;
     }
 
     auto roi      = PrepareAlarmReviewRoi(frame, alarmUnit.box);
     auto bgrFrame = roi.frame;
     if (!VideoFrameValid(bgrFrame)) {
-        LOG_WARN("{}[{}] LLM Review: ROI preparation failed, skip (allow alarm)", kTag, task_id);
-        return true;
+        LOG_WARN("{}[{}] LLM Review: ROI preparation failed, no review", kTag, task_id);
+        return std::nullopt;
     }
 
     std::string prompt = BuildLlmReviewPrompt(alarmUnit);
@@ -127,20 +128,27 @@ bool TaskAlarm::LlmReviewAlarm(const DataAlarmUnit& alarmUnit, const VideoFrameP
     std::vector<VideoFramePtr> images = {bgrFrame};
     std::vector<std::string> prompts  = {prompt};
     std::vector<Qwen3VLResult> results;
-    auto ret =
-        m_param.llmOpenAiConfig.Enabled()
-            ? OpenAiVlmClient::Generate(m_param.llmOpenAiConfig, images, prompts, kLlmReviewGenParam, results)
-            : service::ServiceRegistry::Instance().Get<service::ILlmInferService>().Generate(
-                  images, prompts, kLlmReviewGenParam, results);
+    const bool remote = m_param.llmOpenAiConfig.Enabled();
+    auto ret          = remote ? OpenAiVlmClient::Generate(m_param.llmOpenAiConfig, images, prompts,
+                                                           kLlmReviewGenParam, results)
+                               : service::ServiceRegistry::Instance().Get<service::ILlmInferService>().Generate(
+                            images, prompts, kLlmReviewGenParam, results);
     if (ret != util::ErrorEnum::Success || results.empty()) {
-        LOG_WARN("{}[{}] LLM Review: Generate failed, error:{}, skip (allow alarm)", kTag, task_id,
+        LOG_WARN("{}[{}] LLM Review: Generate failed, error:{}, no review", kTag, task_id,
                  static_cast<int>(ret));
-        return true;
+        return std::nullopt;
     }
-    auto reviewResult = ParseLlmReviewResult(results[0].text);
-    LOG_INFO("{}[{}] LLM Review: is_valid={} (determines whether to report)", kTag, task_id,
-             reviewResult.is_valid);
-    return reviewResult.is_valid;
+    const auto reviewResult = ParseLlmReviewResult(results[0].text);
+    VlmResult advice;
+    advice.targetId  = alarmUnit.strTrackId;
+    advice.modelCode = remote ? m_param.llmOpenAiConfig.model : m_param.llmAtomicCode;
+    advice.question  = prompt;
+    advice.answer    = results[0].text;
+    advice.decision  = !reviewResult.parseSuccess ? "review_unclear"
+                       : reviewResult.is_valid    ? "review_confirmed"
+                                                  : "review_rejected";
+    LOG_INFO("{}[{}] LLM Review: {} (advice only)", kTag, task_id, advice.decision);
+    return advice;
 }
 // ===================== LLM review related methods end =====================
 

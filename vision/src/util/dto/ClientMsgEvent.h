@@ -242,6 +242,7 @@ struct CMsgOnEventsReq : public MsgRecvHead {
     CMsgOnEventsProperty property;            // Property
     std::vector<CMsgOnEventsTarget> targets;  // Detection targets that triggered this event
     std::string category;                     // Category
+    nlohmann::json decision;                  // Models and confidence the service records (specs/0034)
 };
 
 // Conditional: CC(bHaveProperty, property)
