@@ -46,6 +46,8 @@ Do these first, in this order, before anything else in this file. Antinet is mod
   git -C vendor/openvino submodule update --init --recursive --depth 1
   ```
 
+- [ ] **The context shift measures the wrong messages (specs/0050 finding).** When a conversation is longer than the context, `context_shift` in `anet-explain/src/chat.rs` drops turns while re-rendering `self.extra.messages`, which it has not changed yet, instead of the shortened list. Its size never falls, so it drops every turn it may, not just enough to fit half the context. Fix in its own spec, with a test that a long conversation keeps its newest turns that fit.
+
 ## Model store and signing
 
 - [ ] **Windows model store (specs/0002, approved).** Ran 2026-11-11 (see the Windows pass under "Not yet verified"): the three crates pass; the `--ignored` run and the LocalSystem and virtual-account runs are still owed. Before: the code and its Windows tests are written and compile, lint and link for Windows from this Mac, but none has run. On a real x86 Windows box with the Vulkan SDK and NASM: run `cargo test -p anet-trust -p anet-sign -p anet-explain` with `TEST_MODEL` set, then `--ignored` after setting the `ANET_TEST_*` directories the ignored tests name, then repeat as LocalSystem and as a virtual service account.
