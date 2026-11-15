@@ -1666,6 +1666,13 @@ impl Worker<'_, ChatWorker> {
             }
         }
 
+        // Every sampled token was decoded into the context, so the record
+        // of the context is the prompt it read plus these, never a render of
+        // the answer, which may tokenize differently (specs/0051, PFX-2).
+        for chunk in tokens_written_until_now {
+            self.extra.context.chunks.append(chunk);
+        }
+
         // we're done!
         debug!(response_bytes = full_response.len(), "Sending out");
         respond(WriteOutput::Done(full_response));
@@ -1725,8 +1732,6 @@ impl Worker<'_, ChatWorker> {
 
         self.add_assistant_message(response);
 
-        self.extra.context.chunks = self.render_as_chunks()?;
-
         Ok(self)
     }
 
@@ -1785,7 +1790,6 @@ impl Worker<'_, ChatWorker> {
         let response = resp_receiver.recv()?;
         drop(inference_lock_token);
         self.add_assistant_message(response);
-        self.extra.context.chunks = self.render_as_chunks()?;
         Ok(())
     }
 

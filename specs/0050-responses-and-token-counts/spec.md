@@ -137,3 +137,4 @@ Out:
   Findings recorded in TODO.md for their own spec:
   - Prefix reuse is lost when one prompt is a prefix of the other.
   - The context shift measures the wrong messages.
+- 2026-11-16: The prefix-reuse finding is fixed by specs/0051. A repeated request now reports `cached_tokens` as its input tokens less one, and `tests/model.rs` asserts that.

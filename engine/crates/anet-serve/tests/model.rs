@@ -998,8 +998,7 @@ async fn responses_and_counts_on_the_test_model() {
 
     // A second question that shares the first one's opening reads that
     // opening from the cache, and the count between the two runs leaves the
-    // context alone, so the reuse is still there. A request that repeats
-    // the first exactly reuses nothing today: the reuse finding in TODO.md.
+    // context alone, so the reuse is still there.
     let follow_up = request("Describe a boiler feed pump in three short sentences.");
     let (status, follow_up_count) =
         post(socket, "/v1/responses/input_tokens", follow_up.clone()).await;
@@ -1198,5 +1197,92 @@ async fn the_official_sdks_read_the_answers() {
     println!("{stdout}");
     assert!(output.status.success(), "{stdout}\n{stderr}");
     assert!(stdout.contains("all SDK checks passed"), "{stdout}");
+    running.stop().await;
+}
+
+/// specs/0051 PFX-2 to PFX-5 on the test model: a repeated request reads
+/// one token anew, a conversation grown by its answer and a new question
+/// keeps most of its prompt, and what it keeps is right: the grown request
+/// answers the same on the reused context as on a freshly loaded model.
+#[tokio::test]
+async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let socket = &site.socket_path;
+    let question = "Name one kind of valve. Answer with one word.";
+    let first = serde_json::json!({
+        "model": MODEL_NAME,
+        "instructions": "You are a helpful assistant.",
+        "input": question,
+        "max_output_tokens": 48,
+        "temperature": 0,
+        "chat_template_kwargs": { "enable_thinking": false }
+    });
+
+    let (status, body) = post(socket, "/v1/responses", first.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "completed", "{body}");
+    let answer = body["output"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (first_input, _) = responses_input_tokens(&body);
+
+    let (status, repeated) = post(socket, "/v1/responses", first.clone()).await;
+    assert_eq!(status, 200, "{repeated}");
+    let (input, cached) = responses_input_tokens(&repeated);
+    assert_eq!(input, first_input);
+    assert_eq!(
+        cached,
+        input - 1,
+        "a repeated request read more than one token: {repeated}"
+    );
+    assert_eq!(repeated["output"][0]["content"][0]["text"], answer.as_str());
+    println!("repeated request: {cached} of {input} input tokens cached");
+
+    let mut grown = first;
+    grown["input"] = serde_json::json!([
+        { "role": "user", "content": question },
+        { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": answer, "annotations": [] }] },
+        { "role": "user", "content": "Name one more. Answer with one word." }
+    ]);
+    grown["max_output_tokens"] = serde_json::json!(8);
+    grown["keep_alive"] = serde_json::json!(0);
+    let (status, reused) = post(socket, "/v1/responses", grown.clone()).await;
+    assert_eq!(status, 200, "{reused}");
+    let (input, cached) = responses_input_tokens(&reused);
+    assert!(input > first_input, "{reused}");
+    assert!(
+        cached * 4 >= first_input * 3,
+        "the grown conversation kept {cached} of the {first_input} tokens it shares: {reused}"
+    );
+    assert!(cached < input, "{reused}");
+    println!("grown conversation: {cached} of {input} input tokens cached");
+
+    // `keep_alive` 0 unloads the model once it is idle, so the same request
+    // then reads its whole prompt on a fresh context, and must answer the
+    // same.
+    let mut unloaded = Vec::new();
+    for _ in 0..250 {
+        unloaded = site.events_named(&running.log, "model_unloaded");
+        if !unloaded.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        unloaded.len(),
+        1,
+        "the model was not unloaded: {unloaded:?}"
+    );
+    grown.as_object_mut().unwrap().remove("keep_alive");
+    let (status, fresh) = post(socket, "/v1/responses", grown).await;
+    assert_eq!(status, 200, "{fresh}");
+    let (_, fresh_cached) = responses_input_tokens(&fresh);
+    assert_eq!(fresh_cached, 0, "the model was not reloaded: {fresh}");
+    assert_eq!(
+        reused["output"][0]["content"][0]["text"], fresh["output"][0]["content"][0]["text"],
+        "the reused context answered differently from a fresh one"
+    );
     running.stop().await;
 }

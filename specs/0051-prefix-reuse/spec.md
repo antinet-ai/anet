@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The prefix-reuse finding of specs/0050 in TODO.md: the chat worker reads again a prompt it already holds. specs/0015 promised a loaded model that "reuses the prefix" of a conversation, and AGENTS.md section 2 caps the engine's CPU use, so prefill the engine does not need is waste on the floor machine. |
 | Affects | `anet-explain` (`tokenizer.rs`: `find_chunks_prefix_difference`; `chat.rs`: what the worker records of its context after an answer); `anet-serve` (`tests/model.rs`); `specs/0050` (status log); `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-16 ("Fix reuse first") |
@@ -62,10 +62,10 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| PFX-1 | Unit tests: a new chunk that extends the old, and a new chunk that is a prefix of the old. Every existing comparison test passes unchanged. | Not yet run. |
-| PFX-2 | A real-model test reads the worker's statistics after an answer: `context_used` equals the record's token count. | Not yet run. |
-| PFX-3, PFX-4 | Real-model tests on the Responses route: a repeated request reports `cached_tokens` equal to its input tokens less one. A conversation extended by its answer and a new question reports at least the shared part as cached. Its answer equals the answer of the same request on a freshly loaded model, which reads everything. | Not yet run. |
-| PFX-5 | The equality of PFX-3 and PFX-4 with a fresh model's answer at temperature 0. A unit test where the old and new chunks differ inside the tail returns the first differing position. | Not yet run. |
+| PFX-1 | Unit tests: a new chunk that extends the old, and a new chunk that is a prefix of the old. Every existing comparison test passes unchanged. | Run 2026-11-16: `anet-explain` tokenizer tests, 16 passed. The new `a_chunk_that_extends_the_old_one_shares_the_old_tokens` and `a_chunk_that_is_a_prefix_of_the_old_one_is_shared_whole` pass, and every existing comparison test passes unchanged. |
+| PFX-2 | A real-model test reads the worker's statistics after an answer: `context_used` equals the record's token count. | Run 2026-11-16: no route exposes the worker's record, so this is shown through its consequence. `tests/model.rs` `the_prefix_is_reused_for_repeated_and_grown_conversations` keeps exactly the input tokens less one on a repeated request, which holds only when the record's length equals the context position. The existing statistics test in `anet-explain` (`context_used` equals prompt plus decoded tokens) passes in the workspace run. |
+| PFX-3, PFX-4 | Real-model tests on the Responses route: a repeated request reports `cached_tokens` equal to its input tokens less one. A conversation extended by its answer and a new question reports at least the shared part as cached. Its answer equals the answer of the same request on a freshly loaded model, which reads everything. | Run 2026-11-16, test model, in process and with `ANET_TEST_ENGINE=worker`, both measured the same:<br>- `tests/model.rs` `the_prefix_is_reused_for_repeated_and_grown_conversations`: the repeated request kept 33 of 34 tokens (0 before), with the same answer.<br>- The conversation grown by its answer and a new question kept 30 of 56 (0 before), at least three quarters of the first prompt's 34 tokens. It stops where this model's template renders the earlier answer without the empty thinking block its prompt carried. |
+| PFX-5 | The equality of PFX-3 and PFX-4 with a fresh model's answer at temperature 0. A unit test where the old and new chunks differ inside the tail returns the first differing position. | Run 2026-11-16: the test answers the grown request on the reused context, waits for `keep_alive` 0 to unload the model, and answers it again on a fresh load (0 cached). The two answers are equal at temperature 0. `a_difference_inside_the_old_answer_stops_the_shared_part_there` returns the first differing position. |
 
 ## Design
 
@@ -83,3 +83,7 @@ Out:
 ## Status log
 
 - 2026-11-16: Drafted and approved by Ibrahim Rayamah ("Fix reuse first"), after the finding was traced to the comparison and to the worker's record of its context.
+- 2026-11-16: Implemented on macOS arm64 as the evidence rows record.
+  - Checks: `cargo test --workspace --no-fail-fast` with every test setting, 596 passed, 0 failed, 4 ignored. The worker-process run of the model and media suites, 17 passed. Clippy with `-D warnings` on `anet-explain` and `anet-serve`, and `cargo fmt --check`.
+  - The prefix test of specs/0015 (`loads_lazily_answers_and_reuses_the_prefix`) failed once on its timing while four model tests ran at once, and passed when run alone, as before this change.
+  - PFX-2 is shown through PFX-3, since the record is private to the worker. llama.cpp's server, read for this spec, keeps each slot's decoded tokens and reuses their common prefix with the new prompt (`get_common_prefix`), the design followed here.
