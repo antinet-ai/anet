@@ -1093,6 +1093,9 @@ impl AccessControl {
     /// Sets a binding, replacing any binding of the same account (SRV-5).
     pub fn set_binding(&self, admin: &Session, binding: Binding) -> Result<(), AccessError> {
         self.authorize(admin, Action::ManageBindings, Resource::Engine)?;
+        if matches!(binding.account, PeerAccount::Network { .. }) {
+            return Err(AccessError::NetworkBinding);
+        }
         let mut state = self.lock_state();
         match state.principals.get(&binding.principal) {
             None => return Err(AccessError::UnknownPrincipal(binding.principal.clone())),

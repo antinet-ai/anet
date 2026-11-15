@@ -106,6 +106,7 @@ impl Site {
             records_directory: None,
             worker: None,
             vision: None,
+            network: None,
             memory_bytes: 1 << 30,
             threads: NonZeroU32::new(2).unwrap(),
             tasks: Vec::new(),
@@ -185,7 +186,13 @@ struct Client {
 
 impl Client {
     async fn connect(socket_path: &Path) -> Self {
-        let stream = anet_test_support::connect_local(socket_path).await.unwrap();
+        Self::over(anet_test_support::connect_local(socket_path).await.unwrap()).await
+    }
+
+    async fn over<S>(stream: S) -> Self
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
         let (sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
         let connection = tokio::spawn(async move {
             let _ = connection.await;
@@ -1497,4 +1504,210 @@ async fn new_routes_need_a_session_and_name_what_is_missing() {
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"]["type"], "model_role");
     running.stop().await;
+}
+
+// ---------------------------------------------------------------- the network listener
+
+const TLS_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls");
+
+fn tls_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(Path::new(TLS_FIXTURES).join(name)).unwrap()
+}
+
+fn network_config(key: &str) -> anet_serve::NetworkConfig {
+    anet_serve::NetworkConfig {
+        address: "127.0.0.1:0".parse().unwrap(),
+        certificate_chain: tls_fixture("server.pem"),
+        key: zeroize::Zeroizing::new(tls_fixture(key)),
+    }
+}
+
+/// Starts a service with the network listener and answers its address,
+/// read from the event it records (NET-5).
+async fn start_networked(site: &Site) -> (Running, std::net::SocketAddr) {
+    let mut config = site.config();
+    config.network = Some(network_config("server.key"));
+    let engine = StubEngine::new(vec!["ok"]);
+    let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
+    let log = Arc::clone(&service.state().log);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(service.run(async move {
+        let _ = shutdown_rx.await;
+    }));
+    let running = Running {
+        log,
+        shutdown: Some(shutdown_tx),
+        task: Some(task),
+        socket_path: site.socket_path.clone(),
+    };
+    for _ in 0..200 {
+        if let Some(event) = site
+            .events_named(&running.log, "network_listener_started")
+            .first()
+        {
+            let address = event["fields"]["address"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            return (running, address);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the network listener did not open");
+}
+
+async fn tls_connect(
+    address: std::net::SocketAddr,
+    versions: &[&'static tokio_rustls::rustls::SupportedProtocolVersion],
+) -> std::io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(&tls_fixture("ca.pem")).unwrap())
+        .unwrap();
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(address).await?;
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+}
+
+/// NET-2, NET-3, NET-5: over TLS 1.3 only persons act, with the token
+/// bound to its TLS connection; TLS 1.2 is refused and recorded; the
+/// listener's opening is recorded with its certificate.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_network_listener_serves_persons_over_tls_1_3_only() {
+    let site = Site::prepare(true, |_| {});
+    let (running, address) = start_networked(&site).await;
+    let opened = site.events_named(&running.log, "network_listener_started");
+    assert_eq!(
+        opened[0]["fields"]["certificate"].as_str().unwrap().len(),
+        64
+    );
+
+    let tls12 = tls_connect(address, &[&tokio_rustls::rustls::version::TLS12]).await;
+    assert!(tls12.is_err(), "a TLS 1.2 client was accepted");
+
+    let mut first = Client::over(
+        tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, body) = first.json("GET", "/v1/models", None, None).await;
+    assert_eq!(
+        status, 401,
+        "a network peer acted as the bound program: {body}"
+    );
+    let token = first.login("operator", PERSON_PASSWORD).await;
+    let (status, body) = first.json("GET", "/v1/models", Some(&token), None).await;
+    assert_eq!(status, 200, "{body}");
+    let mut second = Client::over(
+        tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, _) = second.json("GET", "/v1/models", Some(&token), None).await;
+    assert_eq!(status, 401);
+
+    // The local socket still serves the bound program.
+    let mut local = running.connect().await;
+    let (status, _) = local.json("GET", "/v1/models", None, None).await;
+    assert_eq!(status, 200);
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let refused = site.events_named(&running.log, "peer_refused");
+    assert!(
+        refused.iter().any(|event| event["fields"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("127.0.0.1")),
+        "{refused:?}"
+    );
+    running.stop().await;
+}
+
+/// NET-4: connections over the bound are closed, and a peer that never
+/// finishes its handshake is dropped after ten seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_network_listener_bounds_its_connections() {
+    use tokio::io::AsyncReadExt;
+    let site = Site::prepare(false, |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.max_network_connections = 1;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let (running, address) = start_networked(&site).await;
+    let mut silent = tokio::net::TcpStream::connect(address).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+            .await
+            .is_err(),
+        "a connection over the bound was served"
+    );
+    let started = std::time::Instant::now();
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(15), silent.read(&mut byte))
+        .await
+        .expect("the silent peer was not dropped");
+    assert!(matches!(read, Ok(0) | Err(_)));
+    assert!(started.elapsed() >= Duration::from_secs(9));
+    tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+        .await
+        .expect("the place was not given back");
+    running.stop().await;
+}
+
+/// NET-2: a key that does not match the certificate stops the start.
+#[test]
+fn a_mismatched_key_stops_the_start() {
+    let site = Site::prepare(false, |_| {});
+    let mut config = site.config();
+    config.network = Some(network_config("other.key"));
+    let Err(error) = Service::open(config) else {
+        panic!("the service opened with a mismatched key");
+    };
+    assert!(error.to_string().contains("network listener"), "{error}");
+}
+
+/// NET-3: no binding may name a network peer.
+#[test]
+fn no_binding_names_a_network_peer() {
+    let workspace = tempfile::tempdir().unwrap();
+    let access = workspace.path().join("access");
+    let log_directory = workspace.path().join("log");
+    for directory in [&access, &log_directory] {
+        private_directory(directory);
+    }
+    let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+    let fixture = AccessFixture::create(&access, log, site_key());
+    let refused = fixture.control.set_binding(
+        &fixture.security_admin,
+        Binding {
+            principal: "vendor-product".to_string(),
+            account: anet_trust::PeerAccount::Network {
+                address: "192.0.2.1:5000".to_string(),
+            },
+            executable_sha256: None,
+        },
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(anet_trust::errors::AccessError::NetworkBinding)
+        ),
+        "{refused:?}"
+    );
 }

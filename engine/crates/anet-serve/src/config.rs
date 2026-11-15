@@ -35,4 +35,14 @@ pub struct ServeConfig {
     /// names itself (VEN-10).
     pub tasks: TaskRegistry,
     pub vision: Option<VisionConfig>,
+    /// The network listener over TLS, off unless the site configures it
+    /// (specs/0035, NET-1).
+    pub network: Option<NetworkConfig>,
+}
+
+/// An address, a PEM certificate chain and its PEM private key.
+pub struct NetworkConfig {
+    pub address: std::net::SocketAddr,
+    pub certificate_chain: Vec<u8>,
+    pub key: zeroize::Zeroizing<Vec<u8>>,
 }

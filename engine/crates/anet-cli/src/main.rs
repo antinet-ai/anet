@@ -7,7 +7,7 @@ mod client;
 
 use anet_access::terminal;
 use anet_serve::vision::VisionConfig;
-use anet_serve::{ServeConfig, Service, TaskRegistration, WorkerConfig};
+use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use client::{Client, ClientError};
 use std::io::{BufRead, Write};
@@ -22,6 +22,7 @@ const USAGE: &str = "usage:
              [--vision <anet-vision file> --vision-data <dir> --vision-install <dir>
               --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
               --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86>]
+             [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
@@ -138,6 +139,9 @@ struct Options {
     vision_cpus: Option<f64>,
     vision_cgroup: Option<PathBuf>,
     vision_chip: Option<anet_trust::VisionChip>,
+    listen: Option<std::net::SocketAddr>,
+    tls_certificate: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
 }
 
 impl Options {
@@ -187,6 +191,16 @@ impl Options {
                     options.worker_cgroup = Some(PathBuf::from(value("--worker-cgroup")?))
                 }
                 "--vision" => options.vision = Some(PathBuf::from(value("--vision")?)),
+                "--listen" => {
+                    let text = value("--listen")?;
+                    options.listen = Some(text.parse().map_err(|_| {
+                        CliError::Usage(format!("--listen takes an ip:port, not {text}"))
+                    })?)
+                }
+                "--tls-certificate" => {
+                    options.tls_certificate = Some(PathBuf::from(value("--tls-certificate")?))
+                }
+                "--tls-key" => options.tls_key = Some(PathBuf::from(value("--tls-key")?)),
                 "--vision-data" => {
                     options.vision_data = Some(PathBuf::from(value("--vision-data")?))
                 }
@@ -291,6 +305,32 @@ fn refused(status: u16, body: &serde_json::Value) -> CliError {
     }
 }
 
+/// The network listener, all three options or none (specs/0035, NET-1).
+/// The key file passes the site key file's owner and mode check.
+fn network_config(options: &Options) -> Result<Option<NetworkConfig>, CliError> {
+    match (&options.listen, &options.tls_certificate, &options.tls_key) {
+        (None, None, None) => Ok(None),
+        (Some(address), Some(certificate), Some(key)) => {
+            anet_trust::store::ensure_private_path(key).map_err(|error| {
+                CliError::Usage(format!(
+                    "{} must belong to this account and be readable by it alone: {error}",
+                    key.display()
+                ))
+            })?;
+            Ok(Some(NetworkConfig {
+                address: *address,
+                certificate_chain: std::fs::read(certificate)
+                    .map_err(io_error("read", certificate))?,
+                key: zeroize::Zeroizing::new(std::fs::read(key).map_err(io_error("read", key))?),
+            }))
+        }
+        _ => Err(CliError::Usage(
+            "--listen, --tls-certificate and --tls-key are given together or not at all"
+                .to_string(),
+        )),
+    }
+}
+
 async fn serve(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     tracing_subscriber::fmt()
@@ -347,6 +387,7 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         tasks: vec![TaskRegistration::of::<anet_sensors::PatternTask>()],
         worker,
         vision: vision_config(&options)?,
+        network: network_config(&options)?,
     };
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has
@@ -785,6 +826,40 @@ mod tests {
     fn options(arguments: &[&str]) -> Options {
         let arguments: Vec<String> = arguments.iter().map(|text| text.to_string()).collect();
         Options::parse(&arguments).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_network_listener_takes_all_three_options_and_a_private_key() {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(network_config(&options(&[])).unwrap().is_none());
+        let workspace = tempfile::tempdir().unwrap();
+        let certificate = workspace.path().join("server.pem");
+        let key = workspace.path().join("server.key");
+        std::fs::write(&certificate, b"chain").unwrap();
+        std::fs::write(&key, b"key").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (certificate, key) = (certificate.to_str().unwrap(), key.to_str().unwrap());
+        let all = [
+            "--listen",
+            "127.0.0.1:8443",
+            "--tls-certificate",
+            certificate,
+            "--tls-key",
+            key,
+        ];
+        let config = network_config(&options(&all)).unwrap().unwrap();
+        assert_eq!(config.address.port(), 8443);
+        for missing in 0..3 {
+            let mut partial = all.to_vec();
+            partial.drain(missing * 2..missing * 2 + 2);
+            assert!(network_config(&options(&partial)).is_err(), "{partial:?}");
+        }
+        std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(network_config(&options(&all)).is_err());
+        let not_an_address = ["--listen", "localhost:8443"];
+        let arguments: Vec<String> = not_an_address.iter().map(|text| text.to_string()).collect();
+        assert!(Options::parse(&arguments).is_err());
     }
 
     #[test]

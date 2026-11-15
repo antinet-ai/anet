@@ -152,6 +152,8 @@ pub enum AccessError {
     InUse(PathBuf),
     #[error("No binding maps the connecting account {0} to a principal")]
     UnboundPeer(String),
+    #[error("a network peer has no operating-system identity, so no binding may name it")]
+    NetworkBinding,
     #[error("No binding exists for account {0}")]
     UnknownBinding(String),
     #[error("A site signing key already exists; it is created once")]

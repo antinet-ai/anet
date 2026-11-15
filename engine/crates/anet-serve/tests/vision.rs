@@ -679,6 +679,7 @@ impl Site {
             tasks: Vec::new(),
             worker: None,
             vision: Some(self.vision.clone()),
+            network: None,
         }
     }
 

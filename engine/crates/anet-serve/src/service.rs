@@ -8,7 +8,7 @@ use crate::config::ServeConfig;
 use crate::decisions::Tasks;
 use crate::engine::{Engine, InProcessEngine, UnloadReason};
 use crate::errors::ServeError;
-use crate::listener::PeerListener;
+use crate::listener::{PeerListener, TlsListener};
 use crate::peer::ConnectionInfo;
 use crate::scheduler::ModelQueues;
 use crate::sessions::ConnectionSessions;
@@ -17,7 +17,7 @@ use anet_explain::EngineBudget;
 use anet_records::DecisionRecords;
 use anet_trust::{
     AccessConfig, AccessControl, BundleKind, ModelRole, ModelStore, RolePatterns, SecurityEvent,
-    SecurityEventKind, SecurityLog, SecurityLogConfig, TrustAnchor, TrustAnchors,
+    SecurityEventKind, SecurityLog, SecurityLogConfig, Sha256Digest, TrustAnchor, TrustAnchors,
 };
 use aws_lc_rs::rand::SecureRandom;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,11 @@ pub struct Service {
     closed_rx: mpsc::UnboundedReceiver<u64>,
     listener_path: PathBuf,
     memory_bytes: u64,
+    network: Option<(
+        std::net::SocketAddr,
+        tokio_rustls::TlsAcceptor,
+        Sha256Digest,
+    )>,
 }
 
 /// What `Service::open_with` hands to the engine's constructor.
@@ -120,6 +125,19 @@ impl Service {
         #[cfg(not(unix))]
         open_vision(config.vision, &store, &log, &access)?;
         let tasks = Arc::new(Tasks::new(config.tasks, records));
+        // The network listener's identity is checked before anything listens
+        // (specs/0035, NET-2).
+        let network = match config.network {
+            Some(network) => {
+                let acceptor =
+                    crate::listener::tls_acceptor(&network.certificate_chain, &network.key)
+                        .map_err(ServeError::NetworkConfig)?;
+                let leaf = leaf_certificate_digest(&network.certificate_chain)
+                    .map_err(ServeError::NetworkConfig)?;
+                Some((network.address, acceptor, leaf))
+            }
+            None => None,
+        };
         let state = AppState::new(
             engine,
             Arc::new(ModelQueues::default()),
@@ -138,6 +156,7 @@ impl Service {
             closed_rx,
             listener_path: config.listener_path,
             memory_bytes: config.memory_bytes,
+            network,
         })
     }
 
@@ -155,6 +174,7 @@ impl Service {
             closed_rx,
             listener_path,
             memory_bytes,
+            network,
         } = self;
         let listener = bind(&listener_path, &state)?;
         let settings = state.access.settings().serve;
@@ -173,12 +193,62 @@ impl Service {
         }
         let keep_alive = tokio::spawn(keep_alive_loop(state.clone()));
         let app = router(state.clone());
+        // Both listeners stop on the same signal.
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let stopping = tokio::spawn(async move {
+            shutdown.await;
+            let _ = stop_tx.send(true);
+        });
+        let stopped_on = |mut receiver: tokio::sync::watch::Receiver<bool>| async move {
+            let _ = receiver.wait_for(|stop| *stop).await;
+        };
+        let network_served = match network {
+            Some((address, acceptor, certificate)) => {
+                let tcp = tokio::net::TcpListener::bind(address)
+                    .await
+                    .map_err(ServeError::Listener)?;
+                let tls = TlsListener::new(
+                    tcp,
+                    acceptor,
+                    settings.max_network_connections as usize,
+                    Arc::clone(&state.log),
+                    Arc::clone(&state.sessions),
+                )
+                .map_err(ServeError::Listener)?;
+                state.log.record(
+                    SecurityEvent::new(SecurityEventKind::NetworkListenerStarted, SOURCE)
+                        .display_field("address", tls.address())
+                        .field("certificate", certificate),
+                )?;
+                let network_app = app.clone();
+                Some(tokio::spawn(
+                    axum::serve(
+                        tls,
+                        network_app.into_make_service_with_connect_info::<ConnectionInfo>(),
+                    )
+                    .with_graceful_shutdown(stopped_on(stop_rx.clone()))
+                    .into_future(),
+                ))
+            }
+            None => None,
+        };
         let served = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<ConnectionInfo>(),
         )
-        .with_graceful_shutdown(shutdown)
+        .with_graceful_shutdown(stopped_on(stop_rx))
         .await;
+        stopping.abort();
+        let network_result = match network_served {
+            Some(task) => task
+                .await
+                .map_err(|source| ServeError::BackgroundTask {
+                    task: "network listener",
+                    source,
+                })
+                .and_then(|served| served.map_err(ServeError::Listener)),
+            None => Ok(()),
+        };
         keep_alive.abort();
         let keep_alive_result = wait_for_aborted("keep-alive", keep_alive).await;
         let vision_result = stop_vision(&state).await;
@@ -197,6 +267,7 @@ impl Service {
             .record(SecurityEvent::new(SecurityEventKind::ServeStopped, SOURCE))
             .map_err(ServeError::from);
         served.map_err(ServeError::Listener)?;
+        network_result?;
         keep_alive_result?;
         vision_result?;
         stop_result?;
@@ -204,6 +275,18 @@ impl Service {
         stopped?;
         Ok(())
     }
+}
+
+/// The SHA-256 of the first certificate of a PEM chain, as recorded when the
+/// listener opens (NET-5).
+fn leaf_certificate_digest(chain: &[u8]) -> Result<Sha256Digest, String> {
+    use tokio_rustls::rustls::pki_types::CertificateDer;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    let leaf = CertificateDer::pem_slice_iter(chain)
+        .next()
+        .ok_or("the certificate file holds no certificate")?
+        .map_err(|error| format!("the certificate chain is not PEM: {error}"))?;
+    Ok(Sha256Digest::of_bytes(&leaf))
 }
 
 #[cfg(unix)]
