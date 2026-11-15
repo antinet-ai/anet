@@ -286,10 +286,13 @@ nlohmann::json TaskAlarm::AlarmDecision(const CMsgOnEventsReq& eventData) const 
         }
     }
     nlohmann::json confidence = nullptr;
+    nlohmann::json threshold  = nullptr;
     for (const auto& target : eventData.targets)
-        if (confidence.is_null() || target.confidence > confidence.get<float>())
+        if (confidence.is_null() || target.confidence > confidence.get<float>()) {
             confidence = target.confidence;
-    return {{"models", std::move(models)}, {"confidence", std::move(confidence)}};
+            threshold  = target.threshold ? nlohmann::json(*target.threshold) : nlohmann::json(nullptr);
+        }
+    return {{"models", std::move(models)}, {"confidence", std::move(confidence)}, {"threshold", std::move(threshold)}};
 }
 
 void TaskAlarm::DispatchAlarmEvent(CMsgOnEventsReq& eventData) {

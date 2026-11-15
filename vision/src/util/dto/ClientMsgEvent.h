@@ -84,6 +84,7 @@ struct CMsgAiAttr {
 struct CMsgOnEventsTarget {
     std::string label;
     float confidence{0.0F};
+    std::optional<float> threshold;  // The threshold it passed (specs/0040)
     std::string trackId;
     MsgRectReal box;
     std::optional<util::Quad> oriented_corners;

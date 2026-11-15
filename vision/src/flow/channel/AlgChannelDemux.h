@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <chrono>
+
 #include <atomic>
 #include <list>
 #include <memory>
@@ -82,9 +85,18 @@ public:
     void AddViewerPacketQueue(std::shared_ptr<AsyncQueue<VideoPacketPtr>> asyncPacketQueue);
     void RemoveViewerPacketQueue(std::shared_ptr<AsyncQueue<VideoPacketPtr>> asyncPacketQueue);
 
+    /// The wait before the next attempt to open a stream that failed
+    /// `failures` times in a row (specs/0040, VEV-5).
+    static std::chrono::milliseconds ReconnectDelay(int failures) {
+        constexpr int kLongestShift = 6;
+        const auto delay = std::chrono::milliseconds(1000) * (1 << std::min(failures, kLongestShift));
+        return std::min(delay, std::chrono::milliseconds(60000));
+    }
+
 protected:
     // Thread entry point override.
     void run() override;
+
 
 private:
     bool OpenStream();

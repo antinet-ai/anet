@@ -64,6 +64,7 @@ inline CMsgOnEventsTarget MakeOnEventsTarget(const AiDetectRstEl& target) {
     CMsgOnEventsTarget result;
     result.label            = target.confidence.label;
     result.confidence       = target.confidence.confidence;
+    result.threshold        = target.confidence.threshold;
     result.trackId          = target.trackIdInfo;
     result.box.x            = target.box.x;
     result.box.y            = target.box.y;

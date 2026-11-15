@@ -41,6 +41,9 @@ const GROUP_PREFIX: &str = "anet-vision";
 /// The label of the key that seals the worker's stored credentials
 /// (specs/0033, VEG-6).
 const SECRETS_KEY_LABEL: &[u8] = b"anet-vision secrets v1";
+/// The label of the key that seals alarm pictures and clips (specs/0040,
+/// VEV-1).
+const MEDIA_KEY_LABEL: &[u8] = b"anet-vision media v1";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1086,6 +1089,15 @@ impl VisionWorker {
             })?;
         let secret_key: zeroize::Zeroizing<String> =
             zeroize::Zeroizing::new(key.iter().map(|byte| format!("{byte:02x}")).collect());
+        let media = self
+            .access
+            .site_key()
+            .derive_bytes(MEDIA_KEY_LABEL)
+            .map_err(|error| {
+                ServeError::VisionStart(format!("the media key could not be derived: {error}"))
+            })?;
+        let media_key: zeroize::Zeroizing<String> =
+            zeroize::Zeroizing::new(media.iter().map(|byte| format!("{byte:02x}")).collect());
         let hello = VisionServiceMessage::Hello {
             version: VISION_PROTOCOL_VERSION,
             service: WireIdentity {
@@ -1096,6 +1108,8 @@ impl VisionWorker {
             egress: settings.vision_egress,
             discovery_interface: settings.vision_discovery_interface,
             secret_key: secret_key.to_string(),
+            media_key: media_key.to_string(),
+            retention_days: settings.records_retention_days,
         };
         if let Err(reason) = connection.send_unsolicited(&hello) {
             connection.fail(&reason);

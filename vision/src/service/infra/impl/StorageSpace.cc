@@ -5,6 +5,7 @@
 #include <SQLiteCpp/Exception.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 
 #include "service/detail/ServiceRegistry.h"
@@ -16,6 +17,7 @@
 #include "util/Log.h"
 #include "util/PathUtil.h"
 #include "util/SafeParse.h"
+#include "util/SealedMedia.h"
 
 namespace fs = std::filesystem;
 
@@ -27,6 +29,7 @@ namespace {
     constexpr size_t kAvailableSpaceMargin      = 10 * 1024 * 1024;  // 10MB
     constexpr size_t kLogIntervalCycles         = 360;               // Log every ~30 minutes
     constexpr size_t kIdleCleanupIntervalCycles = 100;               // Run every ~10 minutes
+    constexpr size_t kRetentionPageSize         = 500;
 }  // namespace
 
 StorageSpace::StorageSpace(const std::string& record_base_path, StorageSpaceParam config)
@@ -159,11 +162,16 @@ void StorageSpace::DelSpaceLmtStgy(size_t del_size) {
         return;
     }
 
+    DeleteAlarms(event_rsts.behaviorList);
+}
+
+// Deletes alarms with their files, each under its media lease.
+void StorageSpace::DeleteAlarms(const std::vector<service::AlarmEventRecord>& items) {
     // Delete database records
     std::vector<std::string> idGroup;
     std::vector<service::AlarmEventRecord> selected;
     std::vector<std::unique_ptr<service::AlarmMediaLease>> leases;
-    for (const auto& item : event_rsts.behaviorList) {
+    for (const auto& item : items) {
         auto lease = service::AlarmMediaLease::TryDelete(item.id);
         if (!lease)
             continue;
@@ -198,6 +206,41 @@ void StorageSpace::DelSpaceLmtStgy(size_t del_size) {
     }
 }
 
+// Alarms older than the site's records retention go with their media
+// (specs/0040, VEV-4), oldest first, a page at a time.
+void StorageSpace::DeleteExpiredAlarms() {
+    const auto days = util::media::RetentionDays();
+    if (days == 0) {
+        return;
+    }
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+    const auto cutoff_ms = now_ms - static_cast<int64_t>(days) * 24 * 60 * 60 * 1000;
+    while (true) {
+        service::AlarmQueryCondition query{};
+        query.timeBegin         = 1;
+        query.timeEnd           = cutoff_ms;
+        query.pageNum           = 1;
+        query.pageSize          = kRetentionPageSize;
+        query.bExportTotalCount = false;
+        auto found =
+            service::ServiceRegistry::Instance().Get<service::IAlarmRecordService>().QueryAlarmRecords(query,
+                                                                                                       1);
+        std::vector<service::AlarmEventRecord> expired;
+        for (const auto& item : found.behaviorList) {
+            if (item.timestamp < cutoff_ms)
+                expired.push_back(item);
+        }
+        if (expired.empty())
+            return;
+        LOG_INFO("Deleting {} alarms older than {} days", expired.size(), days);
+        DeleteAlarms(expired);
+        if (expired.size() < kRetentionPageSize)
+            return;
+    }
+}
+
 void StorageSpace::DoClean() {
     // Log every 30 minutes
     if (0 == index_ % kLogIntervalCycles) {
@@ -220,6 +263,11 @@ void StorageSpace::DoClean() {
 
     // Run approximately every 10 minutes
     if (0 == index_ % kIdleCleanupIntervalCycles) {
+        try {
+            DeleteExpiredAlarms();
+        } catch (const SQLite::Exception& error) {
+            LOG_WARN("Retention cleanup deferred until next cycle: {}", error.what());
+        }
         IdleOperationFunction();
     }
 

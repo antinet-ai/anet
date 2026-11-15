@@ -4,6 +4,7 @@ add_library(anet_vision_util OBJECT
     CipherUtil.cc        CipherUtil.h
     Egress.cc            Egress.h
     SecretBox.cc         SecretBox.h
+    SealedMedia.cc       SealedMedia.h
     DateTimeFormat.cc    DateTimeFormat.h
     DurationLogger.cc    DurationLogger.h
     DurationStat.cc      DurationStat.h

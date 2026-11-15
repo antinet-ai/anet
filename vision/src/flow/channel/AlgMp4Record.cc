@@ -1,6 +1,7 @@
 // AlgMp4Record — MP4 recording task lifecycle, upload and JSON metadata.
 
 #include "flow/channel/AlgMp4Record.h"
+#include "util/SealedMedia.h"
 
 #include <filesystem>
 
@@ -102,11 +103,11 @@ AlgMp4Record::~AlgMp4Record() {
             return;
         }
         if (record_frames_ > 0) {
-            std::error_code err;
-            fs::rename(file_name_, mp4_name_, err);
-            if (err) {
-                LOG_ERRO("[MP4 TASK] {} {} finalize recording failed: {}; preserve {}", task_id_, event_name_,
-                         err.message(), file_name_);
+            // The clip is sealed when it ends and its plain file removed
+            // (specs/0040, VEV-2).
+            if (!util::media::SealFile(file_name_, mp4_name_)) {
+                LOG_ERRO("[MP4 TASK] {} {} sealing the recording failed; preserve {}", task_id_, event_name_,
+                         file_name_);
                 return;
             }
             std::string bucket = "gaf_commodity_video";

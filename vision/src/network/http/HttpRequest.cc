@@ -9,12 +9,14 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <utility>
 
 #include "curl/curl.h"
 #include "util/Log.h"
+#include "util/SealedMedia.h"
 
 namespace anet::vision::network::http {
 
@@ -26,6 +28,9 @@ struct HttpRequest::MimePart {
     int fd{-1};
     std::uint64_t size{0};
     std::uint64_t position{0};
+    /// Set when the file is sealed alarm media, which uploads as content
+    /// (specs/0040, VEV-3).
+    std::unique_ptr<util::media::Reader> sealed;
 
     ~MimePart() {
         if (fd >= 0) {
@@ -135,6 +140,14 @@ bool HttpRequest::AddMimeFile(const std::string& name, const std::string& path, 
     part->content_type = content_type;
     part->fd           = fd;
     part->size         = static_cast<std::uint64_t>(status.st_size);
+    if (util::media::IsSealed(fd)) {
+        try {
+            part->sealed = std::make_unique<util::media::Reader>(fd);
+            part->size   = part->sealed->Size();
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
     mime_parts_.push_back(std::move(part));
     return true;
 }
@@ -371,9 +384,20 @@ long HttpRequest::Submit(HttpRequestMethod method) {
             const auto requested =
                 static_cast<size_t>(std::min<std::uint64_t>(remaining, static_cast<std::uint64_t>(capacity)));
             ssize_t read_count = 0;
-            do {
-                read_count = pread(part->fd, buffer, requested, static_cast<off_t>(part->position));
-            } while (read_count < 0 && errno == EINTR);
+            if (part->sealed) {
+                try {
+                    std::string content;
+                    part->sealed->Read(part->position, requested, content);
+                    std::memcpy(buffer, content.data(), content.size());
+                    read_count = static_cast<ssize_t>(content.size());
+                } catch (const std::exception&) {
+                    return CURL_READFUNC_ABORT;
+                }
+            } else {
+                do {
+                    read_count = pread(part->fd, buffer, requested, static_cast<off_t>(part->position));
+                } while (read_count < 0 && errno == EINTR);
+            }
             if (read_count < 0) {
                 return CURL_READFUNC_ABORT;
             }

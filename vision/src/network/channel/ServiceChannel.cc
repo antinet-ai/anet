@@ -26,6 +26,7 @@
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/SealedMedia.h"
 #include "util/SecretBox.h"
 #include "util/UuidUtil.h"
 
@@ -99,6 +100,19 @@ namespace {
             throw std::invalid_argument(std::string("the field ") + key + " is missing or not a number");
         }
         return it->get<std::uint64_t>();
+    }
+
+    /// A 32-byte key sent as 64 lowercase hex characters.
+    std::string KeyField(const Json& object, const char* key) {
+        const auto hex = TextField(object, key);
+        if (hex.size() != 64 || hex.find_first_not_of("0123456789abcdef") != std::string::npos) {
+            throw std::invalid_argument(std::string("the ") + key + " is not 32 bytes of hex");
+        }
+        std::string bytes;
+        for (std::size_t index = 0; index < hex.size(); index += 2) {
+            bytes.push_back(static_cast<char>(std::stoi(hex.substr(index, 2), nullptr, 16)));
+        }
+        return bytes;
     }
 
     std::string ErrorBody(const char* code, const std::string& text) {
@@ -267,10 +281,12 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
     std::set<util::egress::Kind> egress;
     std::string discovery_interface;
     std::string secret_key;
+    std::string media_key;
+    std::uint64_t retention_days = 0;
     try {
         if (packet.request != kUnsolicitedRequest ||
             !HasOnlyKeys(hello, {"type", "version", "service", "piece_bytes", "egress", "discovery_interface",
-                                 "secret_key"}) ||
+                                 "secret_key", "media_key", "retention_days"}) ||
             TextField(hello, "type") != "hello") {
             throw std::invalid_argument("the first message is not a greeting");
         }
@@ -305,12 +321,11 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
         if (!interface_name.is_null()) {
             discovery_interface = TextField(hello, "discovery_interface");
         }
-        const auto key_hex = TextField(hello, "secret_key");
-        if (key_hex.size() != 64 || key_hex.find_first_not_of("0123456789abcdef") != std::string::npos) {
-            throw std::invalid_argument("the secrets key is not 32 bytes of hex");
-        }
-        for (std::size_t index = 0; index < key_hex.size(); index += 2) {
-            secret_key.push_back(static_cast<char>(std::stoi(key_hex.substr(index, 2), nullptr, 16)));
+        secret_key     = KeyField(hello, "secret_key");
+        media_key      = KeyField(hello, "media_key");
+        retention_days = NumberField(hello, "retention_days");
+        if (retention_days == 0) {
+            throw std::invalid_argument("the retention is no days");
         }
     } catch (const std::exception& error) {
         throw ChannelError(std::string("the greeting is not valid: ") + error.what());
@@ -337,7 +352,10 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
     channel->piece_bytes_ = piece_bytes;
     util::egress::Configure(std::move(egress), std::move(discovery_interface));
     util::secrets::Install(secret_key);
+    util::media::InstallKey(media_key);
+    util::media::SetRetentionDays(retention_days);
     std::fill(secret_key.begin(), secret_key.end(), '\0');
+    std::fill(media_key.begin(), media_key.end(), '\0');
     auto* reporting = channel.get();
     util::egress::SetSink([reporting](std::string_view kind, const std::string& host, std::uint64_t uses) {
         reporting->SendMessage(
@@ -838,7 +856,20 @@ void ServiceChannel::SendFile(std::uint64_t request, int fd, const std::string& 
         SendAnswer(request, 500, ErrorBody("INTERNAL_ERROR", "The answer's file is not a regular file"));
         return;
     }
-    const auto total     = static_cast<std::uint64_t>(status.st_size);
+    // Alarm pictures and clips are sealed at rest; they stream as content
+    // (specs/0040, VEV-3).
+    std::shared_ptr<util::media::Reader> sealed;
+    if (util::media::IsSealed(fd)) {
+        try {
+            sealed = std::make_shared<util::media::Reader>(fd);
+        } catch (const std::exception& error) {
+            release();
+            LOG_ERRO("A sealed media file cannot be read: {}", error.what());
+            SendAnswer(request, 500, ErrorBody("INTERNAL_ERROR", "The answer's file cannot be opened"));
+            return;
+        }
+    }
+    const auto total     = sealed ? sealed->Size() : static_cast<std::uint64_t>(status.st_size);
     std::uint64_t offset = 0;
     std::uint64_t length = total;
     Json sent_range      = nullptr;
@@ -868,9 +899,9 @@ void ServiceChannel::SendFile(std::uint64_t request, int fd, const std::string& 
     SendMessage(
         request,
         Json{{"type", "answer_start"}, {"name", name}, {"size", length}, {"range", sent_range}}.dump());
-    std::thread([this, request, fd, offset, length, delete_after]() {
+    std::thread([this, request, fd, offset, length, delete_after, sealed]() {
         try {
-            StreamFile(request, fd, offset, length);
+            StreamFile(request, fd, offset, length, sealed.get());
         } catch (const std::exception& error) {
             LOG_ERRO("A streamed file failed: {}", error.what());
             SendMessage(request, Json{{"type", "answer_end"}, {"sha256", nullptr}}.dump());
@@ -886,7 +917,8 @@ void ServiceChannel::SendFile(std::uint64_t request, int fd, const std::string& 
     }).detach();
 }
 
-void ServiceChannel::StreamFile(std::uint64_t request, int fd, std::uint64_t offset, std::uint64_t length) {
+void ServiceChannel::StreamFile(std::uint64_t request, int fd, std::uint64_t offset, std::uint64_t length,
+                                util::media::Reader* sealed) {
     StreamHash hash;
     Packet packet;
     packet.request = request;
@@ -910,7 +942,16 @@ void ServiceChannel::StreamFile(std::uint64_t request, int fd, std::uint64_t off
             --stream.credit;
         }
         piece.resize(static_cast<std::size_t>(std::min(piece_bytes_, length - sent)));
-        std::size_t filled = 0;
+        if (sealed != nullptr) {
+            try {
+                sealed->Read(offset + sent, piece.size(), piece);
+            } catch (const std::exception& error) {
+                LOG_ERRO("A sealed media file could not be read: {}", error.what());
+                complete = false;
+                break;
+            }
+        }
+        std::size_t filled = sealed != nullptr ? piece.size() : 0;
         while (complete && filled < piece.size()) {
             const auto count = pread(fd, piece.data() + filled, piece.size() - filled,
                                      static_cast<off_t>(offset + sent + filled));

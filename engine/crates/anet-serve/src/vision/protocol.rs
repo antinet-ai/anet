@@ -107,6 +107,10 @@ pub enum VisionServiceMessage {
         egress: Vec<anet_trust::VisionEgress>,
         discovery_interface: Option<String>,
         secret_key: String,
+        /// The key that seals alarm pictures and clips, as hex, and how long
+        /// they are kept (specs/0040, VEV-1).
+        media_key: String,
+        retention_days: u32,
     },
     Request {
         route: String,

@@ -1,6 +1,7 @@
 // TaskFaceAlarm.cc — Face alarm action implementation.
 
 #include "flow/alarm/TaskFaceAlarm.h"
+#include "util/SealedMedia.h"
 
 #include <chrono>
 #include <filesystem>
@@ -279,8 +280,9 @@ void TaskFaceAlarm::UploadImage(const std::string& messageId, std::vector<uint8_
                                 const std::string& /*url*/, const std::string& sign) {
     std::string filePath = anet::vision::path::GetRecordJsonPath();
     std::string fileName = (std::filesystem::path(filePath) / (messageId + "_" + sign + ".jpg")).string();
-    auto ret             = util::WriteFile(fileName, reinterpret_cast<const std::uint8_t*>(data.data()),
-                                           static_cast<int>(data.size()));
+    // Face pictures are sealed at rest (specs/0040, VEV-2).
+    auto ret = util::media::WriteSealedFile(
+        fileName, std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
     if (false == ret) {
         LOG_WARN("write image file Failed {}", fileName);
         return;

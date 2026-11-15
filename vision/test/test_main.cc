@@ -6,6 +6,7 @@
 #include "catch_amalgamated.hpp"
 #include "service/detail/ServiceRegistry.h"
 #include "util/PathUtil.h"
+#include "util/SealedMedia.h"
 #include "util/SecretBox.h"
 
 namespace {
@@ -39,6 +40,7 @@ int main(int argc, char* argv[]) {
     anet::vision::path::OverrideRootPathForTest(initial_data_root, initial_app_root);
     // The service hands the worker this key in the hello (specs/0033, VEG-6).
     anet::vision::util::secrets::Install(std::string(32, 'k'));
+    anet::vision::util::media::InstallKey(std::string(32, 'm'));
 
     const auto initial_cwd = std::filesystem::current_path();
 

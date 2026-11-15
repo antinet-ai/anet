@@ -5,9 +5,14 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <vector>
 
 #include "util/DateTimeFormat.h"
 #include "util/ErrorCode.h"
+
+namespace anet::vision::service {
+struct AlarmEventRecord;
+}  // namespace anet::vision::service
 
 namespace anet::vision {
 struct StorageSpaceParam {
@@ -27,6 +32,8 @@ private:
     void ClearEmptyDocument(const std::string& camera_path, const util::DateTime& dateTime,
                             bool force = false);
     void DelSpaceLmtStgy(size_t del_size);
+    void DeleteExpiredAlarms();
+    void DeleteAlarms(const std::vector<service::AlarmEventRecord>& items);
     void IdleOperationFunction();
 
     std::shared_mutex mtx_;

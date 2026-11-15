@@ -29,6 +29,7 @@ extern "C" {
 #include "service/event/impl/AlarmRecordServiceImpl.h"
 #include "support/ScopedPathOverride.h"
 #include "support/ScopedServiceOverride.h"
+#include "util/SealedMedia.h"
 #include "util/FileUtil.h"
 #include "util/JsonStructUtil.h"
 #include "util/UuidUtil.h"
@@ -174,10 +175,18 @@ struct Environment {
         return fs::path(anet::vision::path::GetEventPath(1700000000000)) / (id + suffix);
     }
 };
+/// The plain content of a finished clip, which is sealed at rest
+/// (specs/0040), in a file beside it that MP4v2 can open.
+fs::path Unsealed(const fs::path& file) {
+    const auto plain = fs::path(file.string() + ".plain.mp4");
+    std::ofstream(plain, std::ios::binary | std::ios::trunc)
+        << anet::vision::util::media::ReadSealedFile(file.string(), 1ULL << 30);
+    return plain;
+}
 struct Reader {
     MP4FileHandle handle;
     MP4TrackId track;
-    explicit Reader(const fs::path& file) : handle(MP4Read(file.c_str())) {
+    explicit Reader(const fs::path& file) : handle(MP4Read(Unsealed(file).c_str())) {
         REQUIRE(handle != MP4_INVALID_FILE_HANDLE);
         REQUIRE(MP4GetNumberOfTracks(handle, MP4_VIDEO_TRACK_TYPE) == 1);
         track = MP4FindTrackId(handle, 0, MP4_VIDEO_TRACK_TYPE);

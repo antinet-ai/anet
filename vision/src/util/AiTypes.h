@@ -100,6 +100,9 @@ struct AiConfidence {
     float confidence{0.0};
     AiAnnotationSource source{AiAnnotationSource::Unknown};
     std::string measurementId;  // Shared by copied classification results, not by unrelated target boxes.
+    /// The threshold this result passed to be kept, when one decided it
+    /// (specs/0040, VEV-6).
+    std::optional<float> threshold;
 };
 
 inline std::optional<AiTargetAnnotation> MeasuredAnnotation(const AiConfidence& result) {

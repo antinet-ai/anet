@@ -127,7 +127,9 @@ void from_json(const nlohmann::json& j, CMsgOnEventsProperty& p) {
 void to_json(nlohmann::json& j, const CMsgOnEventsTarget& v) {
     j["label"]      = v.label;
     j["confidence"] = v.confidence;
-    j["box"]        = v.box;
+    if (v.threshold)
+        j["threshold"] = *v.threshold;
+    j["box"] = v.box;
     util::WriteOrientedCorners(j, v.oriented_corners);
     if (!v.trackId.empty())
         j["trackId"] = v.trackId;
@@ -137,6 +139,8 @@ void from_json(const nlohmann::json& j, CMsgOnEventsTarget& v) {
     v.sourceTargetId.clear();
     JSON_OPT(j, v, label);
     JSON_OPT(j, v, confidence);
+    if (const auto it = j.find("threshold"); it != j.end() && it->is_number())
+        v.threshold = it->get<float>();
     JSON_OPT(j, v, trackId);
     JSON_OPT(j, v, box);
     v.oriented_corners = util::ReadOrientedCorners(j);

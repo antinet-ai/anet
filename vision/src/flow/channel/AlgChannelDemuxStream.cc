@@ -208,10 +208,17 @@ void AlgChannelDemux::run() {
         if (!streamOpened) {
             streamOpened = OpenStream();
             if (!streamOpened) {
-                // Keep the retry rate but observe shutdown promptly.
-                for (int wait = 0; wait < 20 && is_running_.load() && !util::ProcessShutdown::Requested();
-                     ++wait)
+                // A camera that does not open is retried after 1 s, doubling to
+                // 60 s; a new URL retries at once (specs/0040, VEV-5).
+                const auto delay = ReconnectDelay(open_failed_count_);
+                const auto until = std::chrono::steady_clock::now() + delay;
+                while (std::chrono::steady_clock::now() < until && is_running_.load() &&
+                       !util::ProcessShutdown::Requested() && !is_url_changed_)
                     std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                if (is_url_changed_) {
+                    open_failed_count_ = 0;
+                    continue;
+                }
                 if (0 == open_failed_count_ % 600) {
                     LOG_INFO("{}:{} OpenStream:{} Failed, Status:{} FailedCount:{}", kTag, channel_id_, url_,
                              StatusString(status_.status), open_failed_count_);

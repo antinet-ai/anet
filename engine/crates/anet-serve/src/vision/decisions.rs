@@ -12,6 +12,8 @@ use std::collections::HashMap;
 struct WireDecision {
     models: Vec<WireModel>,
     confidence: Option<f64>,
+    /// The threshold the most confident target passed (specs/0040, VEV-6).
+    threshold: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -53,11 +55,12 @@ impl DecisionSource {
         };
         let wire: WireDecision = serde_json::from_value(wire)
             .map_err(|error| format!("an alarm's decision is malformed: {error}"))?;
-        if wire
-            .confidence
-            .is_some_and(|confidence| !(0.0..=1.0).contains(&confidence))
+        if [wire.confidence, wire.threshold]
+            .into_iter()
+            .flatten()
+            .any(|value| !(0.0..=1.0).contains(&value))
         {
-            return Err("an alarm's confidence is outside 0 to 1".to_string());
+            return Err("an alarm's confidence or threshold is outside 0 to 1".to_string());
         }
         let mut models = Vec::with_capacity(wire.models.len());
         for model in &wire.models {
@@ -100,7 +103,7 @@ impl DecisionSource {
                 assignee: None,
             },
             confidence: wire.confidence,
-            threshold: None,
+            threshold: wire.threshold,
             sent_to_person: true,
         };
         let named: Vec<serde_json::Value> = wire

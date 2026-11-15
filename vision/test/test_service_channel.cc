@@ -33,6 +33,7 @@
 #include "support/ScopedPathOverride.h"
 #include "support/ServiceChannelRequest.h"
 #include "util/HandedModels.h"
+#include "util/SealedMedia.h"
 
 using namespace anet::vision;
 using namespace anet::vision::network::channel;
@@ -209,7 +210,17 @@ Json Hello(std::uint32_t process_id, std::uint64_t creation_stamp, std::uint64_t
             {"piece_bytes", piece_bytes},
             {"egress", Json::array()},
             {"discovery_interface", nullptr},
-            {"secret_key", std::string(64, 'a')}};
+            {"secret_key", std::string(64, 'a')},
+            // The hex of the media key test_main installs, so a forked worker
+            // opens what the test sealed.
+            {"media_key",
+             [] {
+                 std::string hex;
+                 for (int index = 0; index < 32; ++index)
+                     hex += "6d";
+                 return hex;
+             }()},
+            {"retention_days", 30}};
 }
 
 std::string Sha256Hex(std::string_view bytes) {
@@ -726,6 +737,40 @@ TEST_CASE("A file answer streams as declared pieces under credit, from a range w
     media(3, Json{{"kind", "bytes"}, {"first", 9}, {"last", 1}});
     REQUIRE(Json::parse(Receive(pair.Service()).message) ==
             Json{{"type", "failed"}, {"reason", "malformed"}});
+
+    Send(pair.Service(), 0, Json{{"type", "shutdown"}});
+    REQUIRE(worker.WaitForExit() == 0);
+    fs::remove_all(root);
+}
+
+TEST_CASE("Sealed alarm media streams as its content, whole and by range",
+          "[service-channel][stream][sealed]") {
+    namespace fs = std::filesystem;
+    const fs::path root =
+        fs::temp_directory_path() / ("anet_vision_channel_sealed_" + std::to_string(getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "data" / "event");
+    std::string contents(200000, '\0');
+    for (std::size_t index = 0; index < contents.size(); ++index) {
+        contents[index] = static_cast<char>(index % 253);
+    }
+    REQUIRE(util::media::WriteSealedFile((root / "data" / "event" / "clip.mp4").string(), contents));
+    test::ScopedPathOverride paths((root / "data").string(), (root / "app").string());
+
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Greet(pair.Service(), worker.Pid());
+    Send(pair.Service(), 1, Json{{"type", "media"}, {"directory", "event"}, {"path", "clip.mp4"}});
+    const auto whole = ReceiveFile(pair.Service(), 1);
+    REQUIRE(whole.start["size"] == contents.size());
+    REQUIRE(whole.bytes == contents);
+    Send(pair.Service(), 2,
+         Json{{"type", "media"},
+              {"directory", "event"},
+              {"path", "clip.mp4"},
+              {"range", {{"kind", "bytes"}, {"first", 65530}, {"last", 131080}}}});
+    const auto range = ReceiveFile(pair.Service(), 2);
+    REQUIRE(range.bytes == contents.substr(65530, 131080 - 65530 + 1));
 
     Send(pair.Service(), 0, Json{{"type", "shutdown"}});
     REQUIRE(worker.WaitForExit() == 0);

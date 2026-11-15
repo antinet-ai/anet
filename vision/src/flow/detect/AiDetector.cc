@@ -389,7 +389,8 @@ AlgDataPtr AiDetector::ConfidenceFilter(AlgDataPtr data_ptr, const std::string& 
                 for (auto& target : data_ptr->chanDataDetect.detRet->targets) {
                     if ((target.confidence.label == confidenceEl.label) &&
                         (target.confidence.confidence >= confidenceEl.confidence)) {
-                        AiDetectRstEl validTarget = target;
+                        AiDetectRstEl validTarget        = target;
+                        validTarget.confidence.threshold = confidenceEl.confidence;
                         algData->chanDataDetect.detRet->targets.push_back(validTarget);
                     }
                 }

@@ -38,6 +38,7 @@ DataAlarmUnit AreaAlarm::BuildAlarmUnit(const TrackIdData& idData, const MsgTask
         CMsgOnEventsTarget subTarget;
         subTarget.label      = subEl.confidence.label;
         subTarget.confidence = subEl.confidence.confidence;
+        subTarget.threshold  = subEl.confidence.threshold;
         subTarget.box.x      = subEl.box.x;
         subTarget.box.y      = subEl.box.y;
         subTarget.box.width  = subEl.box.width;

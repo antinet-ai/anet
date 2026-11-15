@@ -2,6 +2,7 @@
 
 #include "service/event/impl/AlarmPushServiceImpl.h"
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <exception>
@@ -22,6 +23,7 @@
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/SealedMedia.h"
 #include "util/StringUtil.h"
 #include "util/TimeUtil.h"
 #include "util/UuidUtil.h"
@@ -284,7 +286,24 @@ std::string AlarmPushServiceImpl::ReadFileBase64(std::string file_name, size_t f
         return "";
     }
 
-    auto content = anet::vision::util::ReadFile(file_name);
+    // Alarm pictures are sealed at rest (specs/0040, VEV-3); library
+    // pictures are not.
+    std::string content;
+    const int fd      = open(file_name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    const bool sealed = fd >= 0 && anet::vision::util::media::IsSealed(fd);
+    if (fd >= 0) {
+        close(fd);
+    }
+    if (sealed) {
+        try {
+            content = anet::vision::util::media::ReadSealedFile(file_name, file_max_size);
+        } catch (const std::exception& error) {
+            LOG_WARN("A sealed picture could not be read: {}", error.what());
+            return "";
+        }
+    } else {
+        content = anet::vision::util::ReadFile(file_name);
+    }
     if (content.size() < file_min_size) {
         return "";
     }

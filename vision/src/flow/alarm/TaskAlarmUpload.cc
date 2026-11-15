@@ -17,6 +17,7 @@
 #include "util/Log.h"
 #include "util/NToL.h"
 #include "util/PathUtil.h"
+#include "util/SealedMedia.h"
 
 static constexpr const char* kTag = "TaskAlarm ";
 namespace anet::vision {
@@ -103,8 +104,9 @@ std::string TaskAlarm::GetJpgFileName(CMsgOnEventsReq& msg, const std::string& s
 void TaskAlarm::UploadImage(CMsgOnEventsReq& msg, std::vector<uint8_t>& data, const std::string& url,
                             const std::string& sign) {
     std::string fileName = GetJpgFileName(msg, sign);
-    auto ret             = util::WriteFile(fileName, reinterpret_cast<const std::uint8_t*>(data.data()),
-                                           static_cast<int>(data.size()));
+    // Alarm pictures are sealed at rest (specs/0040, VEV-2).
+    auto ret = util::media::WriteSealedFile(
+        fileName, std::string_view(reinterpret_cast<const char*>(data.data()), data.size()));
     if (false == ret) {
         LOG_WARN("write image file Failed {}", fileName);
         return;

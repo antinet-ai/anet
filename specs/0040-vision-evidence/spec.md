@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The rest of the "recorded results" item of specs/0031 Scope, split from specs/0034: alarm pictures and clips stored encrypted and kept only for the site's retention period; camera reconnects with a growing delay; the threshold each target passed carried into its decision record. AGENTS.md section 2 (encrypt stored records), section 3 (log the decision's confidence and threshold), section 7 (keep only what is needed, delete on a schedule) |
 | Affects | `anet-serve` (`vision/protocol.rs` and `vision/supervisor.rs`: the media key and the retention days in the hello; `vision/decisions.rs`: the threshold); `vision/src` (`util/SealedMedia`: sealed evidence files; the picture, face picture and clip writers; the media route, the webhook and upload readers; `service/infra/impl/StorageSpace.cc`: deletion by age; `flow/channel/AlgChannelDemuxStream.cc`: reconnect delay; `flow/detect/AiDetector.cc`, `flow/alarm/AreaAlarmTargetAlarm.cc`, `util/dto/ClientMsgEvent`: the threshold); tests; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-15 |
@@ -49,13 +49,13 @@ In: sealing alarm pictures, face pictures and clips; the three readers; deletion
 
 | ID | Check | Evidence |
 |---|---|---|
-| VEV-1 | Linux: the stub sees both values in the hello; the real-worker key check of specs/0033 extends to the media key. | Not yet run. |
-| VEV-2 | Catch2: a sealed file holds no plaintext, reads back whole and by any range, and a changed, moved or truncated chunk fails; a picture written by `UploadImage` is sealed. | Not yet run. |
-| VEV-3 | Catch2: the channel streams a sealed file and ranges of it as plaintext; the webhook reader and an upload part read plaintext. | Not yet run. |
-| VEV-4 | Catch2: alarms older than the retention days are deleted with their files and newer ones kept. | Not yet run. |
-| VEV-5 | Catch2 or code read: the delay sequence and its reset. | Not yet run. |
-| VEV-6 | Catch2: a detected target carries its threshold into the event and the decision; Linux: the record holds it. | Not yet run. |
-| VEV-7 | The threat model's diff. | Not yet run. |
+| VEV-1 | Linux: the stub sees both values in the hello; the real-worker key check of specs/0033 extends to the media key. | Run 2026-11-15 in Linux: `outbound_connections_are_chosen_by_the_site_and_recorded` sees a 64-character media key distinct from the secrets key and 30 retention days in the hello; after the real worker runs, neither derived key is in any file of its data or install directory. |
+| VEV-2 | Catch2: a sealed file holds no plaintext, reads back whole and by any range, and a changed, moved or truncated chunk fails; a picture written by `UploadImage` is sealed. | Run 2026-11-15: Catch2 `Sealed media holds no plaintext and reads back whole and by any range` for 0, 1, 65,536 and 196,625 bytes; a changed byte, two swapped chunks, a dropped last chunk and a plain file all fail; a clip sealed when it ends leaves no plain file. The MP4 recorder suite (20 cases) reads its finished clips through the sealed reader. |
+| VEV-3 | Catch2: the channel streams a sealed file and ranges of it as plaintext; the webhook reader and an upload part read plaintext. | Run 2026-11-15: Catch2 `Sealed alarm media streams as its content, whole and by range`: 200,000 bytes and a range across a chunk boundary stream as plaintext through the channel. The webhook reader and upload parts call the same reader; they were built, not run, since both are outbound kinds no test switches on against a server. |
+| VEV-4 | Catch2: alarms older than the retention days are deleted with their files and newer ones kept. | Run 2026-11-15: Catch2 `Alarms older than the retention are deleted with their media, newer ones kept`: with 30 days, a 31-day-old alarm and its sealed picture are deleted through the alarm service and a 1-day-old one is kept; the existing locked-delete test still passes. |
+| VEV-5 | Catch2 or code read: the delay sequence and its reset. | Run 2026-11-15: Catch2 `A stream that fails to open is retried after a doubling delay`: 1 s, 2 s, 32 s, then 60 s; the wait ends at once on a URL change, which resets the count (code read). |
+| VEV-6 | Catch2: a detected target carries its threshold into the event and the decision; Linux: the record holds it. | Run 2026-11-15 in Linux: `alarms_are_recorded_as_decisions_and_acted_on` records the alarm's threshold 0.5; `AiDetector` keeps the label threshold each target passed and the event carries it (code read and built; the alarm suites pass). |
+| VEV-7 | The threat model's diff. | Done 2026-11-15: the threat model gains the evidence row. |
 
 ## Design
 
@@ -76,3 +76,4 @@ In: sealing alarm pictures, face pictures and clips; the three readers; deletion
 ## Status log
 
 - 2026-11-15: Drafted and approved by Ibrahim Rayamah by delegation ("I give you permission to write, approve, implement, move on to next").
+- 2026-11-15: Implemented. Checks run: macOS clippy on `anet-serve`; Linux arm64 clippy and all 19 tests of `tests/vision.rs` but the never-ready test, with the rebuilt RV1126B worker; Catch2: the new sealed media, retention and reconnect cases, the channel, MP4, alarm and cleaner suites after formatting, and the full suite before the MP4 tests learned to open sealed clips (then the same 8 known failures plus those 11, now passing). Not run: the webhook and upload readers against a live server.

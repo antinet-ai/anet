@@ -19,6 +19,7 @@
 #include "nlohmann/json.hpp"
 #include "util/HandedModels.h"
 #include "util/IRequestDispatcher.h"
+#include "util/SealedMedia.h"
 
 namespace anet::vision::network::channel {
 
@@ -97,7 +98,8 @@ private:
     void HandleMedia(Job& job);
     void SendFile(std::uint64_t request, int fd, const std::string& name,
                   const std::optional<ByteRange>& range, const std::string& delete_after);
-    void StreamFile(std::uint64_t request, int fd, std::uint64_t offset, std::uint64_t length);
+    void StreamFile(std::uint64_t request, int fd, std::uint64_t offset, std::uint64_t length,
+                    util::media::Reader* sealed);
     void ReceiveStreamControl(std::uint64_t request, const std::string& type, const nlohmann::json& message);
 
     int fd_;

@@ -8,14 +8,17 @@
  */
 #include <SQLiteCpp/SQLiteCpp.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 
 #include "db/TaskEventDao.h"
 #include "mock/MockAlarmRecordService.h"
 #include "service/infra/impl/StorageCleanServiceImpl.h"
 #include "support/ScopedPathOverride.h"
 #include "support/ScopedServiceOverride.h"
+#include "util/SealedMedia.h"
 #include "util/UuidUtil.h"
 
 using namespace anet::vision::service;
@@ -104,4 +107,49 @@ TEST_CASE("Storage cleanup defers a locked delete and removes files only after r
     REQUIRE_NOTHROW(cleanup.DoClean());
     REQUIRE(database.execAndGet("SELECT COUNT(*) FROM t_commonEvent").getInt() == 0);
     REQUIRE_FALSE(fs::exists(image));
+}
+
+TEST_CASE("Alarms older than the retention are deleted with their media, newer ones kept",
+          "[StorageCleanService][retention]") {
+    namespace fs = std::filesystem;
+    struct Directory {
+        fs::path path = fs::temp_directory_path() / ("storage-retention-" + anet::vision::util::GenerateUUID());
+        Directory() {
+            fs::create_directories(path);
+        }
+        ~Directory() {
+            std::error_code error;
+            fs::remove_all(path, error);
+            anet::vision::util::media::SetRetentionDays(0);
+        }
+    } directory;
+    anet::vision::test::ScopedPathOverride paths(directory.path.string(), directory.path.string());
+    anet::vision::util::media::SetRetentionDays(30);
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+    const int64_t day_ms = 24LL * 60 * 60 * 1000;
+
+    AlarmQueryResult result;
+    std::map<std::string, fs::path> pictures;
+    for (const auto& [id, age_days] : std::vector<std::pair<std::string, int64_t>>{{"old", 31}, {"new", 1}}) {
+        AlarmEventRecord event;
+        event.id         = id;
+        event.timestamp  = now_ms - age_days * day_ms;
+        event.extraFiles = "[\"_full.jpg\"]";
+        result.behaviorList.push_back(event);
+        const fs::path eventPath = anet::vision::path::GetEventPath(event.timestamp, true);
+        pictures[id]             = eventPath / (id + "_full.jpg");
+        REQUIRE(anet::vision::util::media::WriteSealedFile(pictures[id].string(), "picture"));
+    }
+    anet::vision::test::MockAlarmRecordService alarms;
+    anet::vision::test::ScopedServiceOverride<IAlarmRecordService> registration(alarms);
+    REQUIRE_CALL(alarms, QueryAlarmRecords(trompeloeil::_, 1))
+        .WITH(_1.timeEnd >= now_ms - 30 * day_ms && _1.timeEnd <= now_ms - 30 * day_ms + 60000 && _1.timeBegin > 0)
+        .RETURN(result);
+    REQUIRE_CALL(alarms, RemoveItems(std::vector<std::string>{"old"}));
+    anet::vision::StorageSpace cleanup(directory.path.string(), {0});
+    REQUIRE_NOTHROW(cleanup.DoClean());
+    CHECK_FALSE(fs::exists(pictures["old"]));
+    CHECK(fs::exists(pictures["new"]));
 }
