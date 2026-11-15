@@ -159,6 +159,9 @@ void HandOver(int service_fd, const std::vector<util::HandedModel>& models) {
         Send(service_fd, 0, ModelMessage(model));
         SendWithDescriptors(service_fd, 0, ModelFileMessage(model.config), {model.config.fd});
         SendWithDescriptors(service_fd, 0, ModelFileMessage(model.model), {model.model.fd});
+        for (const auto& other : model.others) {
+            SendWithDescriptors(service_fd, 0, ModelFileMessage(other), {other.fd});
+        }
     }
     Send(service_fd, 0, Json{{"type", "models_end"}});
 }
@@ -927,14 +930,20 @@ TEST_CASE("A worker refuses models this build cannot use and does not start", "[
         expect_refused(one(test::MakeHandedModel("7982161", test::HandedConfig("7982161", "BM0000"))),
                        "chip_type");
     }
-    SECTION("two networks") {
-        expect_refused(one(test::MakeHandedModel("7982161", test::HandedConfig("7982161", chip, R"({},{})"))),
-                       "exactly one network");
+    SECTION("no network") {
+        expect_refused(one(test::MakeHandedModel("7982161", test::HandedConfig("7982161", chip, ""))),
+                       "lists no network");
     }
-    SECTION("a file named in the config") {
+    SECTION("a file named in the config that was not handed") {
         expect_refused(one(test::MakeHandedModel(
                            "7982161", test::HandedConfig("7982161", chip, R"({"file_name":"x"})"))),
-                       "names a file");
+                       "was not handed");
+    }
+    SECTION("a file handed twice") {
+        auto model = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+        model.others.push_back(util::HandedFile{"vocab.txt", test::SealedMemoryFile("a"), 1});
+        model.others.push_back(util::HandedFile{"vocab.txt", test::SealedMemoryFile("b"), 1});
+        expect_refused(one(model), "handed twice");
     }
     SECTION("a model file of another format") {
         auto model       = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
@@ -996,11 +1005,15 @@ TEST_CASE("A worker ends on a handover that breaks the protocol", "[service-chan
         Send(pair.Service(), 0, ModelFileMessage(model.config));
         CHECK(worker.WaitForExit() == 2);
     }
-    SECTION("a third model file") {
+    SECTION("more files than a model may hold") {
         Send(pair.Service(), 0, ModelMessage(model));
         SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.config), {model.config.fd});
         SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.model), {model.model.fd});
-        SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.model), {model.model.fd});
+        for (std::size_t index = 0; index < util::kMaxModelDataFiles; ++index) {
+            util::HandedFile other{"part" + std::to_string(index) + ".bin", model.model.fd,
+                                   model.model.bytes};
+            SendWithDescriptors(pair.Service(), 0, ModelFileMessage(other), {model.model.fd});
+        }
         CHECK(worker.WaitForExit() == 2);
     }
     SECTION("a descriptor on the model message") {

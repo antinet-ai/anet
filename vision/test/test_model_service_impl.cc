@@ -119,9 +119,7 @@ TEST_CASE("ModelServiceImpl: only the handed models exist", "[model-service][han
 TEST_CASE("CheckHandedModel refuses what this build cannot use", "[handed-models]") {
     const auto refused = [](util::HandedModel model) {
         const auto reason = util::CheckHandedModel(model);
-        for (auto* file : {&model.config, &model.model}) {
-            close(file->fd);
-        }
+        util::CloseHandedFiles(model);
         return reason;
     };
     const auto ok = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
@@ -135,14 +133,16 @@ TEST_CASE("CheckHandedModel refuses what this build cannot use", "[handed-models
     CHECK_THAT(refused(wrong_code), Catch::Matchers::ContainsSubstring("algorithm_code"));
     auto wrong_chip = test::MakeHandedModel("7982161", test::HandedConfig("7982161", "BM0000"));
     CHECK_THAT(refused(wrong_chip), Catch::Matchers::ContainsSubstring("chip_type"));
-    auto two_networks = test::MakeHandedModel(
-        "7982161",
-        test::HandedConfig("7982161", std::string(util::kModelChipLabel), R"({"name":"a"},{"name":"b"})"));
-    CHECK_THAT(refused(two_networks), Catch::Matchers::ContainsSubstring("exactly one network"));
+    auto no_network = test::MakeHandedModel(
+        "7982161", test::HandedConfig("7982161", std::string(util::kModelChipLabel), ""));
+    CHECK_THAT(refused(no_network), Catch::Matchers::ContainsSubstring("lists no network"));
     auto named_file = test::MakeHandedModel(
         "7982161",
         test::HandedConfig("7982161", std::string(util::kModelChipLabel), R"({"file_name":"other"})"));
-    CHECK_THAT(refused(named_file), Catch::Matchers::ContainsSubstring("names a file"));
+    CHECK_THAT(refused(named_file), Catch::Matchers::ContainsSubstring("was not handed"));
+    auto path_name = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+    path_name.others.push_back(util::HandedFile{"../vocab.txt", test::SealedMemoryFile("v"), 1});
+    CHECK_THAT(refused(path_name), Catch::Matchers::ContainsSubstring("plain data file name"));
     auto wrong_extension       = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
     wrong_extension.model.name = "model.bin";
     CHECK_THAT(refused(wrong_extension), Catch::Matchers::ContainsSubstring("model file"));
@@ -169,4 +169,40 @@ TEST_CASE("CheckHandedModel refuses what this build cannot use", "[handed-models
     for (auto* file : {&ok.config, &ok.model}) {
         close(file->fd);
     }
+}
+
+TEST_CASE("A model's other files are found by name only among the files handed with it",
+          "[model-service][handed-models][multi-file]") {
+    const auto chip = std::string(util::kModelChipLabel);
+    auto ocr        = test::MakeHandedModel(
+        "7982161",
+        test::HandedConfig(
+            "7982161", chip,
+            R"({"file_name":"","params":{"character_table_file":"table.txt"}},{"file_name":"head.)" +
+                std::string(util::kModelFileExt).substr(1) + R"("})"));
+    ocr.others.push_back(
+        util::HandedFile{"head" + std::string(util::kModelFileExt), test::SealedMemoryFile("h"), 1});
+    ocr.others.push_back(util::HandedFile{"table.txt", test::SealedMemoryFile("abc"), 3});
+    REQUIRE(util::CheckHandedModel(ocr).empty());
+    auto other = test::MakeHandedModel("9275710", test::HandedConfig("9275710"));
+    other.others.push_back(util::HandedFile{"vocab.txt", test::SealedMemoryFile("v"), 1});
+    REQUIRE(util::CheckHandedModel(other).empty());
+    const auto ocr_model   = ocr.model.Path();
+    const auto ocr_table   = ocr.others[1].Path();
+    const auto other_model = other.model.Path();
+    const auto other_vocab = other.others[0].Path();
+    ScopedHandedModels handed({std::move(ocr), std::move(other)});
+
+    CHECK(util::HandedModels::SiblingPath(ocr_model, "table.txt") == ocr_table);
+    CHECK(util::HandedModels::SiblingPath(other_model, "vocab.txt") == other_vocab);
+    CHECK(util::HandedModels::SiblingPath(ocr_model, "vocab.txt").empty());
+    CHECK(util::HandedModels::SiblingPath(other_model, "table.txt").empty());
+    CHECK(util::HandedModels::SiblingPath("/etc/passwd", "table.txt").empty());
+
+    ModelServiceImpl service;
+    std::string cfg, model, table;
+    REQUIRE(service.GetModelCfg("7982161", cfg, model, table));
+    CHECK(model == ocr_model);
+    CHECK(table == ocr_table);
+    CHECK_FALSE(service.GetModelCfg("9275710", cfg, model, table));
 }

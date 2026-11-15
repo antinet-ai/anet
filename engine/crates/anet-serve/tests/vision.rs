@@ -1440,6 +1440,74 @@ async fn hash_body(
     Ok((hex_of(hasher.finish().as_ref()), length, most_resident))
 }
 
+/// VMF-1, VMF-4: a bundle of several data files is imported, activated and
+/// handed over file by file, each a sealed copy of the signed bytes.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_model_of_several_files_is_handed_over_whole() {
+    let site = Site::with_stub("normal", |_| {});
+    let sources = tempfile::tempdir().unwrap();
+    let directory = sources.path().join("vlm");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("config.json"),
+        r#"{"algorithm_code":"3612265","chip_type":"RV1126B","models":[{"name":"encoder","file_name":"vision.rknn"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(directory.join("vision.rknn"), b"encoder").unwrap();
+    std::fs::write(directory.join("model.rkllm"), b"language model").unwrap();
+    std::fs::write(directory.join("tokenizer.json"), b"{}").unwrap();
+    std::fs::write(
+        directory.join("change-report.md"),
+        b"Version 1. Tests: 10 of 10 passed.",
+    )
+    .unwrap();
+    anet_trust::sign::sign_bundle_directory(
+        &directory,
+        &anet_trust::sign::BundleSpec {
+            role: anet_trust::ModelRole::new("vision-3612265-rv1126b").unwrap(),
+            kind: BundleKind::Base,
+            version: 1,
+            base_bundle: None,
+            entry: "config.json".to_string(),
+        },
+        &site.vendor,
+    )
+    .unwrap();
+    let digest = bundle_digest(&directory);
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    let (body, envelope) = import_body(&directory);
+    let (status, value) = client.import(&admin, body, envelope).await;
+    assert_eq!(status, 200, "{value}");
+    let (status, value) = client.activate(&admin, &[], &[&digest]).await;
+    assert_eq!(status, 200, "{value}");
+    let handed = running.handed_models(Duration::from_secs(20)).await;
+    assert_eq!(handed.len(), 1);
+    let files = handed[0]["files"].as_array().unwrap();
+    let names: Vec<&str> = files
+        .iter()
+        .map(|file| file["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[..2], ["config.json", "vision.rknn"]);
+    let mut others = names[2..].to_vec();
+    others.sort_unstable();
+    assert_eq!(others, ["model.rkllm", "tokenizer.json"]);
+    for file in files {
+        assert_eq!(file["sealed"], true, "{file}");
+        let source = std::fs::read(directory.join(file["name"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            file["sha256"],
+            anet_trust::Sha256Digest::of_bytes(&source)
+                .to_string()
+                .as_str()
+        );
+    }
+    running.stop().await;
+}
+
 /// VDE-6: a vision service without a records directory does not open.
 #[test]
 #[ignore = "needs ANET_TEST_VISION_CGROUP"]

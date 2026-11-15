@@ -343,7 +343,7 @@ async fn import_steps(
             .map_err(|error| ImportRefusal::before_store(error, known(&checked)))?;
         tokio::task::block_in_place(|| file.sync_all()).map_err(ServeError::io("sync", &path))?;
         let content_refused = if listed.name == VISION_CONFIG_FILE {
-            check_vision_config(&files.role, &kept)
+            check_vision_config(&files, &kept)
                 .err()
                 .map(|error| error.to_string())
         } else if listed.name == VISION_CHANGE_REPORT_FILE && std::str::from_utf8(&kept).is_err() {
@@ -530,16 +530,14 @@ fn check_active_set(
         let config = bundle
             .read_file(VISION_CONFIG_FILE)
             .map_err(|error| refused(error.to_string()))?;
-        check_vision_config(&files.role, &config).map_err(|error| refused(error.to_string()))?;
+        check_vision_config(&files, &config).map_err(|error| refused(error.to_string()))?;
         let role = files.role.to_model_role().to_string();
         if checked.iter().any(|(_, other, _)| *other == role) {
             return Err(refused(format!(
                 "another bundle in the set has the role {role}"
             )));
         }
-        active_bytes = active_bytes
-            .saturating_add(files.model_bytes)
-            .saturating_add(files.config_bytes);
+        active_bytes = active_bytes.saturating_add(files.handed_bytes());
         checked.push((*digest, role, bundle.version()));
     }
     if active_bytes > settings.vision_max_active_bytes {

@@ -404,14 +404,21 @@ void ServiceChannel::ReceiveModels() {
                     throw std::invalid_argument(
                         "a model file has unknown fields or not exactly one descriptor");
                 }
-                if (models.empty() || models.back().model.fd >= 0) {
+                if (models.empty()) {
                     throw std::invalid_argument("a model file arrived for no model");
                 }
+                // config.json, the model file, then the model's other files
+                // (specs/0041, VMF-4).
                 auto& model = models.back();
-                auto& file  = model.config.fd < 0 ? model.config : model.model;
-                file.name   = TextField(message, "name");
-                file.bytes  = NumberField(message, "bytes");
-                file.fd     = packet.descriptors.front().Release();
+                if (model.model.fd >= 0 && model.others.size() + 1 >= util::kMaxModelDataFiles) {
+                    throw std::invalid_argument("more files arrived for a model than it may hold");
+                }
+                auto& file = model.config.fd < 0  ? model.config
+                             : model.model.fd < 0 ? model.model
+                                                  : model.others.emplace_back();
+                file.name  = TextField(message, "name");
+                file.bytes = NumberField(message, "bytes");
+                file.fd    = packet.descriptors.front().Release();
             } else if (type == "models_end") {
                 if (!HasOnlyKeys(message, {"type"}) || !packet.descriptors.empty()) {
                     throw std::invalid_argument("the end of the models has unknown fields or a descriptor");
@@ -425,11 +432,7 @@ void ServiceChannel::ReceiveModels() {
             }
         } catch (const std::exception& error) {
             for (auto& model : models) {
-                for (auto* file : {&model.config, &model.model}) {
-                    if (file->fd >= 0) {
-                        close(file->fd);
-                    }
-                }
+                util::CloseHandedFiles(model);
             }
             throw ChannelError(std::string("the model handover is not valid: ") + error.what());
         }
@@ -453,9 +456,7 @@ void ServiceChannel::ReceiveModels() {
     if (!refusals.empty()) {
         SendMessage(kUnsolicitedRequest, Json{{"type", "models_refused"}, {"refusals", refusals}}.dump());
         for (auto& model : models) {
-            for (auto* file : {&model.config, &model.model}) {
-                close(file->fd);
-            }
+            util::CloseHandedFiles(model);
         }
         throw ChannelError("the service handed over models this build refuses");
     }

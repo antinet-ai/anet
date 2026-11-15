@@ -7,6 +7,7 @@
 
 #include "service/detail/ServiceRegistry.h"
 #include "service/model/IModelPathMapping.h"
+#include "util/HandedModels.h"
 #include "util/Keys.h"
 #include "util/Log.h"
 #include "util/SafeParse.h"
@@ -69,10 +70,11 @@ bool PDinoDetector::ActionInit() {
         return false;
     }
 
-    std::string modelDir  = modelPath.substr(0, modelPath.find_last_of("/\\"));
-    std::string vocabPath = modelDir + "/vocab.txt";
+    // The vocabulary is a file handed with the model (specs/0041, VMF-5).
+    const std::string vocabPath = util::HandedModels::SiblingPath(modelPath, "vocab.txt");
     if (vocabPath.empty()) {
-        LOG_WARN("Warn: vocab file not found for Dino: {}", GetAtomicCode());
+        LOG_WARN("vocab.txt was not handed with Dino model {}", GetAtomicCode());
+        return false;
     }
 
     inst_    = std::make_shared<DinoDetectorUnify>(GetAtomicCode(), cfgPath, modelPath, vocabPath);

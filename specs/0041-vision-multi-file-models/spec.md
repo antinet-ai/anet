@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The specs/0032 follow-up "models of more than one file", moved here from specs/0034 (TODO.md, Vision tier): a vision bundle may hold several signed files, handed over as sealed copies, and every file a model reads beside its weights is found only in its own handed set. AGENTS.md section 2 (verify every model file before loading it, refuse anything unsigned) |
 | Affects | `anet-trust` (`vision.rs`: the bundle shape and the config check); `anet-sign` (`vision`: every plain file of the model directory); `anet-serve` (`vision/supervisor.rs`: the handover); `vision/src` (`util/HandedModels`, `network/channel/ServiceChannel.cc`, `service/model/impl`, `nn/core/graph.cc`, `infer/RkllmVlmBackend.cc`, `service/ai/impl/LlmInferServiceImpl.cc`, the Dino detectors and encoder); tests; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-15 |
@@ -45,12 +45,12 @@ In: the bundle shape, the config check, signing, the handover, the worker's chec
 
 | ID | Check | Evidence |
 |---|---|---|
-| VMF-1 | `anet-trust` unit tests for each accepted and refused shape. | Not yet run. |
-| VMF-2 | `anet-trust` unit tests: a named network file and table present and missing. | Not yet run. |
-| VMF-3 | `anet-sign` signs a directory of three data files and refuses one with a subdirectory. | Not yet run. |
-| VMF-4 | Catch2: a model of four files is taken and its files read back; a 17th file, a repeated name and a path name are refused. Linux: a bundle of three data files reaches the stub with every file sealed. | Not yet run. |
-| VMF-5 | Catch2: each lookup finds its handed sibling and fails, naming it, when it is absent; the OCR table resolves through the four-argument call. | Not yet run. |
-| VMF-6 | The threat model's diff. | Not yet run. |
+| VMF-1 | `anet-trust` unit tests for each accepted and refused shape. | Run 2026-11-15: `anet-trust` `the_shape_is_one_model_its_config_and_a_change_report` accepts a bundle of `model.rknn`, `vision.rknn` and `tokenizer.json` with `model.rknn` as primary and counts all handed bytes, and refuses two `.rknn` files without `model.rknn`, a path, a hidden name, 17 data files and a bundle whose only model is of another chip. |
+| VMF-2 | `anet-trust` unit tests: a named network file and table present and missing. | Run 2026-11-15: `the_config_must_agree_with_the_role_and_name_only_its_files` accepts two named networks and a named character table, and refuses a network file or table outside the bundle (a `../etc/passwd` table included). |
+| VMF-3 | `anet-sign` signs a directory of three data files and refuses one with a subdirectory. | Run 2026-11-15: `anet-sign` `a_vision_model_directory_of_several_files_becomes_one_bundle` signs `model.rknn`, `vision.rknn` and `tokenizer.json`; the refusal test refuses a subdirectory, a name with a space, a wrong code and a network naming a missing file, leaving no output. |
+| VMF-4 | Catch2: a model of four files is taken and its files read back; a 17th file, a repeated name and a path name are refused. Linux: a bundle of three data files reaches the stub with every file sealed. | Run 2026-11-15: Catch2 `A worker refuses models this build cannot use` (a file handed twice, a path name) and `A worker ends on a handover that breaks the protocol` (the 17th data file); in Linux `a_model_of_several_files_is_handed_over_whole` imports and activates a bundle of four files, and the stub receives `config.json`, the primary `vision.rknn` and the other two, each sealed and equal to the signed bytes. |
+| VMF-5 | Catch2: each lookup finds its handed sibling and fails, naming it, when it is absent; the OCR table resolves through the four-argument call. | Run 2026-11-15: Catch2 `A model's other files are found by name only among the files handed with it`: each model finds its own sibling, never another model's or a path outside the set, and the four-argument `GetModelCfg` answers the handed character table. The RKLLM, tokenizer, native-asset, Dino and multi-network lookups call the same function; they were built for RV1126B, but none ran a real model of several files, since none is at hand. |
+| VMF-6 | The threat model's diff. | Done 2026-11-15: the model row of the threat model names specs/0041, and the gap row no longer lists multi-file models. |
 
 ## Design
 
@@ -67,3 +67,4 @@ In: the bundle shape, the config check, signing, the handover, the worker's chec
 ## Status log
 
 - 2026-11-15: Drafted and approved by Ibrahim Rayamah by delegation ("I give you permission to write, approve, implement, move on to next"), split out of the old 0034 item so each part lands complete.
+- 2026-11-15: Implemented. Checks run: macOS `cargo test -p anet-trust`, `-p anet-sign` and clippy with `-D warnings` on `anet-trust`, `anet-sign` and `anet-serve`; Linux arm64 clippy on the same and all 19 tests of `tests/vision.rs` but the never-ready test, with the rebuilt RV1126B worker; Catch2 full suite 1,526 cases with the same 8 known failures. Not run: a real vision-language, OCR or Dino model of several files, none being at hand; recorded in TODO.md with the on-device checks.

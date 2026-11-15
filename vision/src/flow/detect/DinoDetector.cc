@@ -16,6 +16,7 @@
 #include "service/model/IModelPathMapping.h"
 #include "service/system/IHardwareQuery.h"
 #include "util/GeometricPos.h"
+#include "util/HandedModels.h"
 #include "util/Keys.h"
 #include "util/Log.h"
 #include "util/SafeParse.h"
@@ -134,9 +135,12 @@ bool DinoDetector::DinoSdkInit() {
         return false;
     }
 
-    // Get vocab path (same directory as model)
-    std::string modelDir  = modelPath.substr(0, modelPath.find_last_of("/\\"));
-    std::string vocabPath = modelDir + "/vocab.txt";
+    // The vocabulary is a file handed with the model (specs/0041, VMF-5).
+    const std::string vocabPath = util::HandedModels::SiblingPath(modelPath, "vocab.txt");
+    if (vocabPath.empty()) {
+        LOG_WARN("{}vocab.txt was not handed with model {}", kTag, alg_code_);
+        return false;
+    }
 
     LOG_INFO("{}cfgPath:{}, modelPath:{}, vocabPath:{}", kTag, cfgPath, modelPath, vocabPath);
 

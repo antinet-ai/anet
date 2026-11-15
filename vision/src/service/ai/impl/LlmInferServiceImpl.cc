@@ -1,6 +1,7 @@
 // LlmInferServiceImpl — LLM inference service implementation — wraps the Qwen3VL model
 
 #include "service/ai/impl/LlmInferServiceImpl.h"
+#include "util/HandedModels.h"
 
 #include <fstream>
 
@@ -45,8 +46,12 @@ bool LlmInferServiceImpl::EnsureInit(const std::string& atomic_code) {
         return false;
     }
 
-    std::string model_dir      = model_path.substr(0, model_path.find_last_of("/\\"));
-    std::string tokenizer_path = model_dir + "/tokenizer.json";
+    // The tokenizer is a file handed with the model (specs/0041, VMF-5).
+    const std::string tokenizer_path = util::HandedModels::SiblingPath(model_path, "tokenizer.json");
+    if (tokenizer_path.empty()) {
+        LOG_WARN("{}EnsureInit: tokenizer.json was not handed with model {}", kTag, atomic_code);
+        return false;
+    }
 
     LOG_INFO("{}EnsureInit: atomicCode:{} cfgPath:{} modelPath:{} tokenizerPath:{}", kTag, atomic_code,
              cfg_path, model_path, tokenizer_path);
@@ -63,8 +68,9 @@ bool LlmInferServiceImpl::EnsureInit(const std::string& atomic_code) {
         std::ifstream config(cfg_path);
         const auto info = nlohmann::json::parse(config);
         if (info.value("model_type", "") == "laya_v") {
-            std::ifstream manifest(model_dir + "/native-assets.json", std::ios::binary);
-            if (!manifest)
+            const auto assets = util::HandedModels::SiblingPath(model_path, "native-assets.json");
+            std::ifstream manifest(assets, std::ios::binary);
+            if (assets.empty() || !manifest)
                 return false;
             const std::string bytes((std::istreambuf_iterator<char>(manifest)), {});
             native_identity_ = visual::Sha256(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());

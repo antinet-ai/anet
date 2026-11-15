@@ -4,6 +4,7 @@
 // clang-format on
 
 #include <algorithm>
+#include <fstream>
 #include <nlohmann/json.hpp>
 
 #include "service/model/impl/ModelConfigParser.h"
@@ -164,11 +165,28 @@ bool ModelServiceImpl::GetModelCfg(const std::string& algCode, std::string& cfgP
     return ModelPathMapper::GetModelCfg(algCode, cfgPath, modelPath);
 }
 
-bool ModelServiceImpl::GetModelCfg(const std::string& algCode, std::string& /*cfgPath*/,
-                                   std::string& /*modelPath*/, std::string& /*wordDictPath*/) {
-    LOG_WARN("Model {} needs a word dictionary; multi-file vision models are refused until their spec",
-             algCode);
-    return false;
+bool ModelServiceImpl::GetModelCfg(const std::string& algCode, std::string& cfgPath, std::string& modelPath,
+                                   std::string& wordDictPath) {
+    if (!ModelPathMapper::GetModelCfg(algCode, cfgPath, modelPath)) {
+        return false;
+    }
+    // The OCR character table is named by the config and handed with the
+    // model (specs/0041, VMF-5).
+    std::string table;
+    try {
+        std::ifstream stream(cfgPath);
+        const auto config = nlohmann::json::parse(stream);
+        table = config.at("models").at(0).at("params").at("character_table_file").get<std::string>();
+    } catch (const std::exception& error) {
+        LOG_WARN("Model {} names no character table: {}", algCode, error.what());
+        return false;
+    }
+    wordDictPath = util::HandedModels::SiblingPath(modelPath, table);
+    if (wordDictPath.empty()) {
+        LOG_WARN("Model {} names the character table {}, which was not handed with it", algCode, table);
+        return false;
+    }
+    return true;
 }
 
 }  // namespace anet::vision::service

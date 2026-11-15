@@ -16,6 +16,7 @@
 #include <set>
 
 #include "nn/core/blob_store.h"
+#include "util/HandedModels.h"
 #include "nn/node/copy_node.h"
 #include "nn/node/identity_node.h"
 #include "nn/node/input_node.h"
@@ -850,7 +851,10 @@ Status Graph::LoadWeight(const std::string& model_path) {
         return net_ptr->LoadWeight(model_data.get(), static_cast<size_t>(model_size));
     }
 
-    if (!fs::is_directory(base_path)) {
+    // A handed model is one sealed file; its other networks are files handed
+    // with it, found by name and never on disk (specs/0041, VMF-5).
+    const bool handed = fs::is_regular_file(base_path);
+    if (!handed && !fs::is_directory(base_path)) {
         return Status(ANET_VISION_NN_ERR_LOAD_MODEL,
                       std::string(backend_name) + " backend expects a model directory with per-net files");
     }
@@ -862,15 +866,28 @@ Status Graph::LoadWeight(const std::string& model_path) {
     }
 
     std::vector<fs::path> model_files;
-    for (const auto& entry : fs::directory_iterator(base_path)) {
-        if (entry.is_regular_file() && entry.path().extension() == model_extension)
-            model_files.push_back(entry.path());
+    if (!handed) {
+        for (const auto& entry : fs::directory_iterator(base_path)) {
+            if (entry.is_regular_file() && entry.path().extension() == model_extension)
+                model_files.push_back(entry.path());
+        }
+        std::sort(model_files.begin(), model_files.end());
     }
-    std::sort(model_files.begin(), model_files.end());
 
     for (int i = 0; i < net_node_num; i++) {
         fs::path part_path;
-        if (!model_infos_.at(i).filename.empty()) {
+        if (handed) {
+            const auto& name = model_infos_.at(i).filename;
+            const auto found =
+                name.empty() ? (i == 0 ? base_path.string() : std::string())
+                             : util::HandedModels::SiblingPath(base_path.string(), name);
+            if (found.empty()) {
+                return Status(ANET_VISION_NN_ERR_LOAD_MODEL,
+                              "net_" + std::to_string(i) + " names " + (name.empty() ? "no file" : name) +
+                                  ", which was not handed with the model");
+            }
+            part_path = found;
+        } else if (!model_infos_.at(i).filename.empty()) {
             part_path = base_path / model_infos_.at(i).filename;
         } else if (static_cast<size_t>(i) < model_files.size()) {
             part_path = model_files.at(i);

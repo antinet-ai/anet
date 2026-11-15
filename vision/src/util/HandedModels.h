@@ -16,6 +16,9 @@ inline constexpr std::string_view kModelChipLabel   = ANET_VISION_MODEL_CHIP_LAB
 inline constexpr std::size_t kMaxHandedModels       = 32;
 inline constexpr std::string_view kModelConfigFile  = "config.json";
 inline constexpr std::uint64_t kMaxModelConfigBytes = 1ULL << 20;
+/// The most data files of one model: the model file and the others
+/// (specs/0041, VMF-1).
+inline constexpr std::size_t kMaxModelDataFiles = 16;
 
 /// One file of a handed model: the sealed copy the service verified, which
 /// this process reads only through its own descriptor.
@@ -35,11 +38,16 @@ struct HandedModel {
     std::string algorithm_code;
     HandedFile config;
     HandedFile model;
+    /// The other files the model reads beside its weights (specs/0041).
+    std::vector<HandedFile> others;
 };
 
 /// Why a handed model cannot be used by this build, or an empty string when
 /// it can. Fills in the model's algorithm code from its role.
 [[nodiscard]] std::string CheckHandedModel(HandedModel& model);
+
+/// Closes every descriptor of a model that will not be installed.
+void CloseHandedFiles(HandedModel& model);
 
 /// The whole `config.json` of a handed model, read through its descriptor.
 [[nodiscard]] std::string ReadHandedConfig(const HandedModel& model);
@@ -58,6 +66,12 @@ public:
     [[nodiscard]] static std::shared_ptr<const HandedModels> Current();
 
     [[nodiscard]] const HandedModel* Find(const std::string& algorithm_code) const;
+
+    /// The path of the file named `name` handed with the model that
+    /// `handed_path` is a file of, or an empty string when that model holds
+    /// no such file (specs/0041, VMF-5). Nothing outside a model's own set
+    /// is ever answered.
+    [[nodiscard]] static std::string SiblingPath(const std::string& handed_path, const std::string& name);
     [[nodiscard]] const std::vector<HandedModel>& All() const {
         return models_;
     }

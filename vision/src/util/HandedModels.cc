@@ -88,14 +88,34 @@ namespace {
                    std::string(kModelChipLabel);
         }
         const auto networks = document.find("models");
-        if (networks == document.end() || !networks->is_array() || networks->size() != 1) {
-            return "config.json must list exactly one network";
+        if (networks == document.end() || !networks->is_array() || networks->empty()) {
+            return "config.json lists no network";
         }
-        const auto& network  = networks->front();
-        const auto file_name = network.is_object() ? network.find("file_name") : network.end();
-        if (!network.is_object() || (file_name != network.end() &&
-                                     !(file_name->is_string() && file_name->get<std::string>().empty()))) {
-            return "config.json's network names a file; the bundle's one model file is used instead";
+        const auto holds = [&model](const std::string& name) {
+            if (name.empty() || name == model.model.name) {
+                return true;
+            }
+            for (const auto& other : model.others) {
+                if (other.name == name) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (const auto& network : *networks) {
+            if (!network.is_object()) {
+                return "config.json lists a network that is not an object";
+            }
+            const auto params = network.find("params");
+            for (const auto* named :
+                 {network.contains("file_name") ? &network.at("file_name") : nullptr,
+                  params != network.end() && params->is_object() && params->contains("character_table_file")
+                      ? &params->at("character_table_file")
+                      : nullptr}) {
+                if (named != nullptr && (!named->is_string() || !holds(named->get<std::string>()))) {
+                    return "config.json names " + named->dump() + ", which was not handed with the model";
+                }
+            }
         }
         return {};
     }
@@ -139,7 +159,22 @@ std::string CheckHandedModel(HandedModel& model) {
     if (model.config.bytes > kMaxModelConfigBytes) {
         return "config.json is larger than 1 MiB";
     }
-    for (const auto* file : {&model.config, &model.model}) {
+    if (model.others.size() + 1 > kMaxModelDataFiles) {
+        return "more than 16 data files were handed with the model";
+    }
+    std::vector<const HandedFile*> files{&model.config, &model.model};
+    for (const auto& other : model.others) {
+        if (!IsPlainFileName(other.name) || other.name == kModelConfigFile) {
+            return "the handed file " + other.name + " does not have a plain data file name";
+        }
+        for (const auto* earlier : files) {
+            if (earlier->name == other.name) {
+                return "the file " + other.name + " was handed twice";
+            }
+        }
+        files.push_back(&other);
+    }
+    for (const auto* file : files) {
         auto reason = CheckSealedFile(*file);
         if (!reason.empty()) {
             return reason;
@@ -169,11 +204,7 @@ HandedModels::HandedModels(std::vector<HandedModel> models) : models_(std::move(
 
 HandedModels::~HandedModels() {
     for (auto& model : models_) {
-        for (auto* file : {&model.config, &model.model}) {
-            if (file->fd >= 0) {
-                close(file->fd);
-            }
-        }
+        CloseHandedFiles(model);
     }
 }
 
@@ -185,6 +216,47 @@ void HandedModels::Install(std::shared_ptr<const HandedModels> models) {
 std::shared_ptr<const HandedModels> HandedModels::Current() {
     std::lock_guard<std::mutex> lock(InstalledMutex());
     return Installed();
+}
+
+std::string HandedModels::SiblingPath(const std::string& handed_path, const std::string& name) {
+    const auto handed = Current();
+    if (!handed) {
+        return {};
+    }
+    for (const auto& model : handed->All()) {
+        bool member = model.config.Path() == handed_path || model.model.Path() == handed_path;
+        for (const auto& other : model.others) {
+            member = member || other.Path() == handed_path;
+        }
+        if (!member) {
+            continue;
+        }
+        if (model.model.name == name) {
+            return model.model.Path();
+        }
+        for (const auto& other : model.others) {
+            if (other.name == name) {
+                return other.Path();
+            }
+        }
+        return {};
+    }
+    return {};
+}
+
+void CloseHandedFiles(HandedModel& model) {
+    for (auto* file : {&model.config, &model.model}) {
+        if (file->fd >= 0) {
+            close(file->fd);
+            file->fd = -1;
+        }
+    }
+    for (auto& other : model.others) {
+        if (other.fd >= 0) {
+            close(other.fd);
+            other.fd = -1;
+        }
+    }
 }
 
 const HandedModel* HandedModels::Find(const std::string& algorithm_code) const {

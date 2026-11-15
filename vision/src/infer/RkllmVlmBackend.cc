@@ -1,4 +1,5 @@
 #include "infer/RkllmVlmBackend.h"
+#include "util/HandedModels.h"
 
 #include <algorithm>
 #include <chrono>
@@ -364,14 +365,12 @@ util::ErrorEnum RkllmVlmBackend::Init() {
     if (impl_) {
         return util::ErrorEnum::Created;
     }
-    const std::filesystem::path configured_path(model_path_);
-    const auto model_dir =
-        std::filesystem::is_directory(configured_path) ? configured_path : configured_path.parent_path();
-    const auto llm_path =
-        configured_path.extension() == ".rkllm" ? configured_path : model_dir / "model.rkllm";
-    const auto vision_path = model_dir / "vision.rknn";
-    if (!std::filesystem::is_regular_file(llm_path) || !std::filesystem::is_regular_file(vision_path)) {
-        LOG_ERRO("RKLLM model files missing. llm:{} vision:{}", llm_path.string(), vision_path.string());
+    // The language model and the vision encoder are files handed with this
+    // model, found by name (specs/0041, VMF-5).
+    const std::filesystem::path llm_path    = util::HandedModels::SiblingPath(model_path_, "model.rkllm");
+    const std::filesystem::path vision_path = util::HandedModels::SiblingPath(model_path_, "vision.rknn");
+    if (llm_path.empty() || vision_path.empty()) {
+        LOG_ERRO("{}", "The RKLLM model needs model.rkllm and vision.rknn handed with it");
         return util::ErrorEnum::FileNotExist;
     }
     // ModelPathMapper may select vision.rknn after the visual encoder is added to the
