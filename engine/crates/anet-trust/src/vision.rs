@@ -130,13 +130,34 @@ impl VisionRole {
     }
 }
 
-/// The files of a vision bundle, named by what they are.
+/// The most data files one vision bundle holds (specs/0041, VMF-1).
+pub const MAX_VISION_DATA_FILES: usize = 16;
+const MAX_VISION_FILE_NAME_BYTES: usize = 128;
+
+/// The files of a vision bundle, named by what they are: the primary
+/// model file, which the backends load, and the other data files a model
+/// reads beside it, in manifest order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisionBundleFiles {
     pub role: VisionRole,
     pub model_file: String,
     pub model_bytes: u64,
     pub config_bytes: u64,
+    pub other_files: Vec<(String, u64)>,
+}
+
+impl VisionBundleFiles {
+    /// The bytes the worker holds for this model.
+    pub fn handed_bytes(&self) -> u64 {
+        self.other_files.iter().fold(
+            self.model_bytes.saturating_add(self.config_bytes),
+            |sum, (_, size)| sum.saturating_add(*size),
+        )
+    }
+
+    fn holds(&self, name: &str) -> bool {
+        name == self.model_file || self.other_files.iter().any(|(other, _)| other == name)
+    }
 }
 
 /// Checks a manifest against the vision bundle shape. The bytes of
@@ -170,9 +191,7 @@ fn check_vision_shape(
     entry: &str,
     files: &[FileEntry],
 ) -> Result<VisionBundleFiles, VisionBundleError> {
-    let vision_role =
-        VisionRole::of(role).ok_or_else(|| VisionBundleError::Role(role.to_string()))??;
-    let role = vision_role;
+    let role = VisionRole::of(role).ok_or_else(|| VisionBundleError::Role(role.to_string()))??;
     if kind != BundleKind::Base {
         return Err(VisionBundleError::Shape(
             "a vision model is a base bundle".to_string(),
@@ -183,69 +202,111 @@ fn check_vision_shape(
             "its entry must be {VISION_CONFIG_FILE}"
         )));
     }
+    let listed: Vec<(&str, u64)> = files
+        .iter()
+        .map(|file| (file.name.as_str(), file.size))
+        .collect();
+    check_vision_files(role, &listed, true)
+}
+
+fn is_data_file_name(name: &str) -> bool {
+    (1..=MAX_VISION_FILE_NAME_BYTES).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        && !name.starts_with('.')
+}
+
+/// Sorts a vision model's files into the bundle's parts (VMF-1).
+/// `report_required` is false only for a model directory not yet signed,
+/// whose change report is given apart.
+pub fn check_vision_files(
+    role: VisionRole,
+    files: &[(&str, u64)],
+    report_required: bool,
+) -> Result<VisionBundleFiles, VisionBundleError> {
+    let shape = |reason: String| Err(VisionBundleError::Shape(reason));
     let mut config_bytes = None;
     let mut report_present = false;
-    let mut model = None;
-    for file in files {
-        match file.name.as_str() {
+    let mut data: Vec<(String, u64)> = Vec::new();
+    for &(name, size) in files {
+        match name {
             VISION_CONFIG_FILE => {
-                if file.size > MAX_VISION_CONFIG_BYTES {
-                    return Err(VisionBundleError::Shape(format!(
+                if size > MAX_VISION_CONFIG_BYTES {
+                    return shape(format!(
                         "{VISION_CONFIG_FILE} is larger than {MAX_VISION_CONFIG_BYTES} bytes"
-                    )));
-                }
-                config_bytes = Some(file.size);
-            }
-            VISION_CHANGE_REPORT_FILE | VISION_PROVENANCE_FILE => {
-                if file.size > MAX_VISION_REPORT_BYTES {
-                    return Err(VisionBundleError::Shape(format!(
-                        "{} is larger than {MAX_VISION_REPORT_BYTES} bytes",
-                        file.name
-                    )));
-                }
-                report_present |= file.name == VISION_CHANGE_REPORT_FILE;
-            }
-            other if other.ends_with(role.chip.model_extension()) => {
-                if model.is_some() {
-                    return Err(VisionBundleError::Shape(
-                        "a vision model has exactly one model file".to_string(),
                     ));
                 }
-                model = Some((other.to_string(), file.size));
+                config_bytes = Some(size);
             }
+            VISION_CHANGE_REPORT_FILE | VISION_PROVENANCE_FILE => {
+                if size > MAX_VISION_REPORT_BYTES {
+                    return shape(format!(
+                        "{name} is larger than {MAX_VISION_REPORT_BYTES} bytes"
+                    ));
+                }
+                report_present |= name == VISION_CHANGE_REPORT_FILE;
+            }
+            other if is_data_file_name(other) => data.push((other.to_string(), size)),
             other => {
-                return Err(VisionBundleError::Shape(format!(
-                    "{other} is not a file a vision bundle for {} may hold",
-                    role.chip
-                )));
+                return shape(format!(
+                    "{other:?} is not a plain file name of letters, digits, '.', '-' or '_'"
+                ));
             }
         }
     }
-    let config_bytes = config_bytes
-        .ok_or_else(|| VisionBundleError::Shape(format!("{VISION_CONFIG_FILE} is missing")))?;
-    if !report_present {
-        return Err(VisionBundleError::Shape(format!(
-            "{VISION_CHANGE_REPORT_FILE} is missing"
-        )));
+    let config_bytes = match config_bytes {
+        Some(bytes) => bytes,
+        None => return shape(format!("{VISION_CONFIG_FILE} is missing")),
+    };
+    if report_required && !report_present {
+        return shape(format!("{VISION_CHANGE_REPORT_FILE} is missing"));
     }
-    let (model_file, model_bytes) = model.ok_or_else(|| {
-        VisionBundleError::Shape(format!(
-            "no {} model file is listed",
-            role.chip.model_extension()
-        ))
-    })?;
+    if data.len() > MAX_VISION_DATA_FILES {
+        return shape(format!(
+            "it holds {} data files, more than {MAX_VISION_DATA_FILES}",
+            data.len()
+        ));
+    }
+    let extension = role.chip.model_extension();
+    let models: Vec<usize> = data
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, _))| name.ends_with(extension))
+        .map(|(index, _)| index)
+        .collect();
+    let primary_name = format!("model{extension}");
+    let primary = match models.as_slice() {
+        [] => return shape(format!("no {extension} model file is listed")),
+        [only] => *only,
+        _ => match data.iter().position(|(name, _)| *name == primary_name) {
+            Some(index) => index,
+            None => {
+                return shape(format!(
+                    "it holds several {extension} files, so the primary one must be named {primary_name}"
+                ));
+            }
+        },
+    };
+    let (model_file, model_bytes) = data.remove(primary);
     Ok(VisionBundleFiles {
         role,
         model_file,
         model_bytes,
         config_bytes,
+        other_files: data,
     })
 }
 
-/// Checks that a model's `config.json` agrees with its role: the same
-/// algorithm code and chip, one network, and no file named inside it, so
-/// the worker never resolves a second file by a name from the config.
-pub fn check_vision_config(role: &VisionRole, config: &[u8]) -> Result<(), VisionBundleError> {
+/// Checks that a model's `config.json` agrees with its role and its files:
+/// the same algorithm code and chip, at least one network, and every file
+/// a network names among the bundle's data files (VMF-2), so the worker
+/// never resolves a file outside the signed set.
+pub fn check_vision_config(
+    files: &VisionBundleFiles,
+    config: &[u8],
+) -> Result<(), VisionBundleError> {
+    let role = &files.role;
     let config_error = |reason: String| Err(VisionBundleError::Config(reason));
     let document: Value = match serde_json::from_slice(config) {
         Ok(document) => document,
@@ -271,22 +332,28 @@ pub fn check_vision_config(role: &VisionRole, config: &[u8]) -> Result<(), Visio
         }
     }
     let networks = match document.get("models").and_then(Value::as_array) {
-        Some(networks) if networks.len() == 1 => networks,
-        Some(networks) => {
-            return config_error(format!(
-                "it lists {} networks; a vision bundle holds one",
-                networks.len()
-            ));
-        }
-        None => return config_error("it lists no networks".to_string()),
+        Some(networks) if !networks.is_empty() => networks,
+        _ => return config_error("it lists no networks".to_string()),
     };
-    match networks[0].get("file_name") {
-        None => Ok(()),
-        Some(Value::String(name)) if name.is_empty() => Ok(()),
-        Some(other) => config_error(format!(
-            "its network names the file {other}; the bundle's one model file is used instead"
-        )),
+    for network in networks {
+        let named = [
+            network.get("file_name"),
+            network
+                .get("params")
+                .and_then(|params| params.get("character_table_file")),
+        ];
+        for value in named.into_iter().flatten() {
+            match value {
+                Value::String(name) if name.is_empty() || files.holds(name) => {}
+                other => {
+                    return config_error(format!(
+                        "a network names {other}, which is not a data file of the bundle"
+                    ));
+                }
+            }
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -361,6 +428,20 @@ mod tests {
             check_vision_manifest(&manifest("vision-7982161-rv1126b", with_provenance)).is_ok()
         );
 
+        let mut several = standard_files();
+        several.push(entry("vision.rknn", 5));
+        several.push(entry("tokenizer.json", 7));
+        let files = check_vision_manifest(&manifest("vision-7982161-rv1126b", several)).unwrap();
+        assert_eq!(files.model_file, "model.rknn");
+        assert_eq!(
+            files.other_files,
+            vec![
+                ("vision.rknn".to_string(), 5),
+                ("tokenizer.json".to_string(), 7)
+            ]
+        );
+        assert_eq!(files.handed_bytes(), 2_139_966 + 1470 + 12);
+
         type Change = Box<dyn Fn(&mut Manifest)>;
         let refused: Vec<(&str, Change)> = vec![
             ("an adapter", Box::new(|m| m.kind = BundleKind::Adapter)),
@@ -381,16 +462,31 @@ mod tests {
                 Box::new(|m| m.files.retain(|f| f.name != "model.rknn")),
             ),
             (
-                "two models",
-                Box::new(|m| m.files.push(entry("second.rknn", 1))),
+                "two models, neither named model.rknn",
+                Box::new(|m| {
+                    m.files[1].name = "first.rknn".to_string();
+                    m.files.push(entry("second.rknn", 1));
+                }),
             ),
             (
-                "a model of another chip",
-                Box::new(|m| m.files.push(entry("model.nn", 1))),
+                "a path as a name",
+                Box::new(|m| m.files.push(entry("a/b.json", 1))),
             ),
             (
-                "a stray file",
-                Box::new(|m| m.files.push(entry("tokenizer.json", 1))),
+                "a hidden name",
+                Box::new(|m| m.files.push(entry(".env", 1))),
+            ),
+            (
+                "more data files than allowed",
+                Box::new(|m| {
+                    for index in 0..MAX_VISION_DATA_FILES {
+                        m.files.push(entry(&format!("part{index}.bin"), 1));
+                    }
+                }),
+            ),
+            (
+                "only a model of another chip",
+                Box::new(|m| m.files[1].name = "model.nn".to_string()),
             ),
             (
                 "an oversized report",
@@ -416,33 +512,49 @@ mod tests {
     }
 
     #[test]
-    fn the_config_must_agree_with_the_role() {
+    fn the_config_must_agree_with_the_role_and_name_only_its_files() {
         let role = VisionRole::new("7982161", VisionChip::Rv1126b).unwrap();
+        let files = check_vision_files(
+            role,
+            &[
+                (VISION_CONFIG_FILE, 10),
+                ("model.rknn", 10),
+                ("head.rknn", 10),
+                ("table.txt", 10),
+            ],
+            false,
+        )
+        .unwrap();
         let config = |code: &str, chip: &str, networks: &str| {
             format!(r#"{{"algorithm_code":"{code}","chip_type":"{chip}","models":[{networks}]}}"#)
         };
+        for accepted in [
+            r#"{"name":"helmet","file_name":""}"#,
+            r#"{"name":"a"}"#,
+            r#"{"file_name":"model.rknn"},{"file_name":"head.rknn","params":{"character_table_file":"table.txt"}}"#,
+        ] {
+            assert!(
+                check_vision_config(&files, config("7982161", "RV1126B", accepted).as_bytes())
+                    .is_ok(),
+                "{accepted}"
+            );
+        }
         let network = r#"{"name":"helmet","file_name":""}"#;
-        assert!(
-            check_vision_config(&role, config("7982161", "RV1126B", network).as_bytes()).is_ok()
-        );
-        assert!(
-            check_vision_config(
-                &role,
-                config("7982161", "RV1126B", r#"{"name":"a"}"#).as_bytes()
-            )
-            .is_ok()
-        );
         for (what, refused) in [
             ("another code", config("9275710", "RV1126B", network)),
             ("another chip", config("7982161", "RK3576", network)),
-            (
-                "two networks",
-                config("7982161", "RV1126B", &format!("{network},{network}")),
-            ),
             ("no network", config("7982161", "RV1126B", "")),
             (
-                "a named file",
-                config("7982161", "RV1126B", r#"{"file_name":"model.rknn"}"#),
+                "a file outside the bundle",
+                config("7982161", "RV1126B", r#"{"file_name":"other.rknn"}"#),
+            ),
+            (
+                "a table outside the bundle",
+                config(
+                    "7982161",
+                    "RV1126B",
+                    r#"{"params":{"character_table_file":"../etc/passwd"}}"#,
+                ),
             ),
             ("not JSON", "{".to_string()),
             (
@@ -451,7 +563,7 @@ mod tests {
             ),
         ] {
             assert!(
-                check_vision_config(&role, refused.as_bytes()).is_err(),
+                check_vision_config(&files, refused.as_bytes()).is_err(),
                 "{what} was accepted"
             );
         }

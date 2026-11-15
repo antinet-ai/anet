@@ -170,32 +170,36 @@ fn sign_vision_model(model_directory: &Path, options: &[String]) -> Result<(), C
         .find(|chip| chip.config_chip_type() == chip_type)
         .ok_or_else(|| VisionBundleError::Chip(chip_type.to_string()))?;
     let role = VisionRole::new(field("algorithm_code")?, chip)?;
-    check_vision_config(&role, &config)?;
 
-    let mut model_file = None;
+    // Every file of the directory is a file of the bundle (specs/0041,
+    // VMF-3); anything that is not a plain file is refused.
+    let mut listed: Vec<(String, u64)> = Vec::new();
     for entry in fs::read_dir(model_directory).map_err(io_error("list", model_directory))? {
         let entry = entry.map_err(io_error("list", model_directory))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == VISION_CONFIG_FILE {
-            continue;
-        }
-        if !name.ends_with(chip.model_extension()) || model_file.is_some() {
+        let kind = entry
+            .file_type()
+            .map_err(io_error("inspect", &entry.path()))?;
+        if !kind.is_file() {
             return Err(VisionBundleError::Shape(format!(
-                "{} holds {name}; a vision model directory holds {VISION_CONFIG_FILE} and one {} file",
-                model_directory.display(),
-                chip.model_extension()
+                "{} holds {name}, which is not a plain file",
+                model_directory.display()
             ))
             .into());
         }
-        model_file = Some(name);
+        let size = entry
+            .metadata()
+            .map_err(io_error("inspect", &entry.path()))?
+            .len();
+        listed.push((name, size));
     }
-    let model_file = model_file.ok_or_else(|| {
-        VisionBundleError::Shape(format!(
-            "{} holds no {} model file",
-            model_directory.display(),
-            chip.model_extension()
-        ))
-    })?;
+    listed.sort();
+    let names: Vec<(&str, u64)> = listed
+        .iter()
+        .map(|(name, size)| (name.as_str(), *size))
+        .collect();
+    let files = anet_trust::vision::check_vision_files(role.clone(), &names, false)?;
+    check_vision_config(&files, &config)?;
 
     fs::create_dir(&options.out).map_err(io_error("create", &options.out))?;
     let made = (|| -> Result<Sha256Digest, CliError> {
@@ -205,7 +209,11 @@ fn sign_vision_model(model_directory: &Path, options: &[String]) -> Result<(), C
             Ok(())
         };
         copy(&config_path, VISION_CONFIG_FILE)?;
-        copy(&model_directory.join(&model_file), &model_file)?;
+        for (name, _) in &listed {
+            if name != VISION_CONFIG_FILE {
+                copy(&model_directory.join(name), name)?;
+            }
+        }
         copy(&options.change_report, VISION_CHANGE_REPORT_FILE)?;
         if let Some(provenance) = &options.provenance {
             copy(provenance, VISION_PROVENANCE_FILE)?;
@@ -602,15 +610,46 @@ mod tests {
     }
 
     #[test]
+    fn a_vision_model_directory_of_several_files_becomes_one_bundle() {
+        let workspace = tempfile::tempdir().unwrap();
+        let model = vision_model_directory(workspace.path(), Some("tokenizer.json"));
+        fs::write(model.join("vision.rknn"), b"encoder").unwrap();
+        fs::write(
+            model.join("config.json"),
+            br#"{"algorithm_code":"7982161","chip_type":"RV1126B","models":[{"file_name":"model.rknn"},{"file_name":"vision.rknn"}]}"#,
+        )
+        .unwrap();
+        let out = workspace.path().join("bundle");
+        sign_vision(workspace.path(), &model, &out).unwrap();
+        let envelope = fs::read(out.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
+        let manifest = anet_trust::envelope::unverified_manifest(&envelope).unwrap();
+        let files = anet_trust::vision::check_vision_manifest(&manifest).unwrap();
+        assert_eq!(files.model_file, "model.rknn");
+        let mut others: Vec<&str> = files
+            .other_files
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        others.sort_unstable();
+        assert_eq!(others, ["tokenizer.json", "vision.rknn"]);
+    }
+
+    #[test]
     fn a_vision_model_directory_of_another_shape_is_refused_and_leaves_nothing() {
         let workspace = tempfile::tempdir().unwrap();
-        let model = vision_model_directory(workspace.path(), Some("config.default.json"));
+        let model = vision_model_directory(workspace.path(), None);
         let out = workspace.path().join("bundle");
+        fs::create_dir(model.join("heads")).unwrap();
         let error = sign_vision(workspace.path(), &model, &out).unwrap_err();
-        assert!(error.to_string().contains("config.default.json"), "{error}");
+        assert!(error.to_string().contains("heads"), "{error}");
         assert!(!out.exists());
+        fs::remove_dir(model.join("heads")).unwrap();
 
-        fs::remove_file(model.join("config.default.json")).unwrap();
+        fs::write(model.join("a name"), b"stray").unwrap();
+        assert!(sign_vision(workspace.path(), &model, &out).is_err());
+        assert!(!out.exists());
+        fs::remove_file(model.join("a name")).unwrap();
+
         fs::write(
             model.join("config.json"),
             br#"{"algorithm_code":"79a","chip_type":"RV1126B","models":[{}]}"#,
@@ -621,7 +660,7 @@ mod tests {
 
         fs::write(
             model.join("config.json"),
-            br#"{"algorithm_code":"7982161","chip_type":"RV1126B","models":[{"file_name":"model.rknn"}]}"#,
+            br#"{"algorithm_code":"7982161","chip_type":"RV1126B","models":[{"file_name":"missing.rknn"}]}"#,
         )
         .unwrap();
         assert!(sign_vision(workspace.path(), &model, &out).is_err());

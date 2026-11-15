@@ -895,7 +895,7 @@ impl VisionWorker {
                 let config = bundle
                     .read_file(VISION_CONFIG_FILE)
                     .map_err(|error| error.to_string())?;
-                check_vision_config(&files.role, &config).map_err(|error| error.to_string())?;
+                check_vision_config(&files, &config).map_err(|error| error.to_string())?;
                 if models.iter().any(|model| model.files.role == files.role) {
                     return Err(format!(
                         "another active bundle has the role {}",
@@ -908,9 +908,7 @@ impl VisionWorker {
                 Ok(model) => model,
                 Err(reason) => return Err(self.refuse_start(Some(*digest), &reason)),
             };
-            active_bytes = active_bytes
-                .saturating_add(model.files.model_bytes)
-                .saturating_add(model.files.config_bytes);
+            active_bytes = active_bytes.saturating_add(model.files.handed_bytes());
             models.push(model);
         }
         if active_bytes > settings.vision_max_active_bytes {
@@ -1161,10 +1159,21 @@ impl VisionWorker {
                     version: model.bundle.version(),
                     signer: model.bundle.signer().to_string(),
                 })?;
-                for (name, bytes) in [
+                // config.json, the primary model file, then the other data
+                // files in manifest order (specs/0041, VMF-4).
+                let files = [
                     (VISION_CONFIG_FILE, model.files.config_bytes),
                     (model.files.model_file.as_str(), model.files.model_bytes),
-                ] {
+                ]
+                .into_iter()
+                .chain(
+                    model
+                        .files
+                        .other_files
+                        .iter()
+                        .map(|(name, bytes)| (name.as_str(), *bytes)),
+                );
+                for (name, bytes) in files {
                     let file = sealed_copy(&model.bundle, name)?;
                     connection.send_file(
                         &VisionServiceMessage::ModelFile {
