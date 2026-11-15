@@ -1,3 +1,4 @@
+use anet_trust::TypedRuntimeEntry;
 use anet_trust::errors::{DigestError, KeyError, SignError, VisionBundleError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{BundleKind, ModelRole, Sha256Digest, SignerKeyPair};
@@ -13,6 +14,8 @@ const USAGE: &str = "usage:
                    --kind <base|adapter> --version <number> --entry <file name> [--base <bundle digest>]
   anet-sign runtime <unpacked OpenVINO archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64> [--devices cpu,gpu,npu]
                     --out <new bundle directory> --key <signing-key.json> --version <number>
+  anet-sign typed-runtime <unpacked ONNX Runtime archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64>
+                          --out <new bundle directory> --key <signing-key.json> --version <number>
   anet-sign vision <model directory with config.json and one model file> --key <signing-key.json> --version <number>
                    --change-report <file> [--provenance <file>] --out <new bundle directory>";
 
@@ -66,6 +69,9 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         [command, archive, options @ ..] if command == "runtime" => {
             package_runtime(Path::new(archive), options)
         }
+        [command, archive, options @ ..] if command == "typed-runtime" => {
+            package_typed_runtime(Path::new(archive), options)
+        }
         [command, model_directory, options @ ..] if command == "vision" => {
             sign_vision_model(Path::new(model_directory), options)
         }
@@ -100,6 +106,89 @@ fn sign_bundle(bundle_directory: &Path, options: &[String]) -> Result<(), CliErr
     let signer = SignerKeyPair::from_secret_json(&secret_json)?;
     let digest = sign_bundle_directory(bundle_directory, &options.spec, &signer)?;
     println!("{digest}");
+    Ok(())
+}
+
+/// The ONNX Runtime library a platform's loader opens, as Microsoft's archive names it under
+/// `lib/` (specs/0048, TRF-2).
+fn typed_runtime_library(platform: anet_decide::Platform, version: &str) -> String {
+    match platform {
+        anet_decide::Platform::LinuxX86_64 | anet_decide::Platform::LinuxAarch64 => {
+            format!("libonnxruntime.so.{version}")
+        }
+        anet_decide::Platform::MacosAarch64 => format!("libonnxruntime.{version}.dylib"),
+        anet_decide::Platform::WindowsX86_64 => "onnxruntime.dll".to_string(),
+    }
+}
+
+/// Packages an official ONNX Runtime archive into a typed-decision runtime bundle and signs it
+/// (specs/0048, TRF-2): the one library the platform loads, copied as a regular file, and the
+/// entry naming it.
+fn package_typed_runtime(archive: &Path, options: &[String]) -> Result<(), CliError> {
+    if options.iter().any(|option| option == "--devices") {
+        return Err(CliError::Usage(
+            "the typed-decision runtime runs on the CPU and takes no --devices".to_string(),
+        ));
+    }
+    let options = RuntimeOptions::parse(options)?;
+    let version_path = archive.join("VERSION_NUMBER");
+    let version = fs::read_to_string(&version_path)
+        .map_err(io_error("read", &version_path))?
+        .trim()
+        .to_string();
+    let library = typed_runtime_library(options.platform, &version);
+    let source = archive.join("lib").join(&library);
+    let metadata = fs::symlink_metadata(&source).map_err(io_error("inspect", &source))?;
+    if !metadata.is_file() {
+        return Err(CliError::Usage(format!(
+            "{} is not a regular file; the bundle takes the library itself, never a link",
+            source.display()
+        )));
+    }
+    let entry = TypedRuntimeEntry {
+        format_version: anet_trust::typed::TYPED_RUNTIME_FORMAT_VERSION,
+        platform: options.platform.name().to_string(),
+        version,
+        library: library.clone(),
+    };
+    let entry_bytes = serde_json::to_vec_pretty(&entry)
+        .map_err(|error| CliError::Usage(format!("the entry could not be written: {error}")))?;
+    TypedRuntimeEntry::parse(&entry_bytes)
+        .map_err(|error| CliError::Usage(format!("{}: {error}", version_path.display())))?;
+    let secret_json = fs::read(&options.key_path).map_err(io_error("read", &options.key_path))?;
+    let signer = SignerKeyPair::from_secret_json(&secret_json)?;
+    fs::create_dir(&options.out).map_err(io_error("create", &options.out))?;
+    let packaged = (|| {
+        fs::copy(&source, options.out.join(&library)).map_err(io_error("copy", &source))?;
+        let entry_path = options
+            .out
+            .join(anet_trust::typed::TYPED_RUNTIME_ENTRY_FILE);
+        fs::write(&entry_path, &entry_bytes).map_err(io_error("write", &entry_path))?;
+        Ok::<_, CliError>(sign_bundle_directory(
+            &options.out,
+            &BundleSpec {
+                role: ModelRole::typed_decision_runtime(),
+                kind: BundleKind::Base,
+                version: options.version,
+                base_bundle: None,
+                entry: anet_trust::typed::TYPED_RUNTIME_ENTRY_FILE.to_string(),
+            },
+            &signer,
+        )?)
+    })();
+    let digest = match packaged {
+        Ok(digest) => digest,
+        Err(error) => {
+            // The directory was made by this run, so nothing of the user's is lost; the
+            // packaging error is what gets reported.
+            let _ = fs::remove_dir_all(&options.out);
+            return Err(error);
+        }
+    };
+    println!(
+        "{digest} ONNX Runtime {} for {}",
+        entry.version, options.platform
+    );
     Ok(())
 }
 
@@ -751,6 +840,97 @@ mod tests {
 
         let repeated = BundleOptions::parse(&strings(&["--version", "1", "--version", "2"]));
         assert!(matches!(repeated, Err(CliError::Usage(message)) if message.contains("twice")));
+    }
+
+    /// specs/0048, TRF-2: a synthetic archive of each platform's layout is packaged and signed as
+    /// a typed-decision runtime bundle that lists the entry and the library; a link, a missing
+    /// library and a malformed version are refused and leave no directory.
+    #[test]
+    fn typed_runtime_packages_each_layout_and_refuses_bad_archives() {
+        use anet_trust::envelope::unverified_manifest;
+        let workspace = tempfile::tempdir().unwrap();
+        let key_directory = workspace.path().join("keys");
+        run(&strings(&["keygen", key_directory.to_str().unwrap()])).unwrap();
+        let key = key_directory.join(SIGNING_KEY_FILE);
+        let package = |archive: &Path, platform: &str, out: &Path| {
+            run(&strings(&[
+                "typed-runtime",
+                archive.to_str().unwrap(),
+                "--platform",
+                platform,
+                "--out",
+                out.to_str().unwrap(),
+                "--key",
+                key.to_str().unwrap(),
+                "--version",
+                "1",
+            ]))
+        };
+        for platform in anet_decide::Platform::ALL {
+            let archive = workspace.path().join(format!("archive-{platform}"));
+            fs::create_dir_all(archive.join("lib")).unwrap();
+            fs::write(archive.join("VERSION_NUMBER"), "1.28.0\n").unwrap();
+            let library = typed_runtime_library(platform, "1.28.0");
+            fs::write(archive.join("lib").join(&library), b"library bytes").unwrap();
+            let out = workspace.path().join(format!("bundle-{platform}"));
+            package(&archive, platform.name(), &out).unwrap();
+            let envelope = fs::read(out.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
+            let manifest = unverified_manifest(&envelope).unwrap();
+            assert_eq!(manifest.role, ModelRole::typed_decision_runtime());
+            let mut names: Vec<String> = manifest
+                .files
+                .iter()
+                .map(|file| file.name.clone())
+                .collect();
+            names.sort();
+            let mut expected = vec![library.clone(), "typed-runtime.json".to_string()];
+            expected.sort();
+            assert_eq!(names, expected);
+            let entry: TypedRuntimeEntry =
+                serde_json::from_slice(&fs::read(out.join("typed-runtime.json")).unwrap()).unwrap();
+            assert_eq!(entry.platform, platform.name());
+            assert_eq!(entry.version, "1.28.0");
+        }
+        #[cfg(unix)]
+        {
+            let archive = workspace.path().join("archive-link");
+            fs::create_dir_all(archive.join("lib")).unwrap();
+            fs::write(archive.join("VERSION_NUMBER"), "1.28.0").unwrap();
+            fs::write(archive.join("lib/real.so"), b"x").unwrap();
+            std::os::unix::fs::symlink("real.so", archive.join("lib/libonnxruntime.so.1.28.0"))
+                .unwrap();
+            let out = workspace.path().join("bundle-link");
+            let error = package(&archive, "linux-x86_64", &out)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("never a link"), "{error}");
+            assert!(!out.exists());
+        }
+        let archive = workspace.path().join("archive-missing");
+        fs::create_dir_all(archive.join("lib")).unwrap();
+        fs::write(archive.join("VERSION_NUMBER"), "1.28.0").unwrap();
+        assert!(
+            package(
+                &archive,
+                "linux-x86_64",
+                &workspace.path().join("bundle-missing")
+            )
+            .is_err()
+        );
+        let archive = workspace.path().join("archive-version");
+        fs::create_dir_all(archive.join("lib")).unwrap();
+        fs::write(archive.join("VERSION_NUMBER"), "nightly").unwrap();
+        fs::write(archive.join("lib/libonnxruntime.so.nightly"), b"x").unwrap();
+        let out = workspace.path().join("bundle-version");
+        let error = package(&archive, "linux-x86_64", &out)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not an ONNX Runtime release"), "{error}");
+        assert!(!out.exists());
+        let error = run(&strings(&["typed-runtime", "x", "--devices", "gpu"]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no --devices"), "{error}");
     }
 
     /// specs/0007, PKG-5: a synthetic archive with the host's layout is

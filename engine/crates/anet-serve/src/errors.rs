@@ -134,6 +134,18 @@ pub enum ServeError {
     TypedInputTooLong(usize),
     #[error("The runner of typed-decision model {model:?} failed: {reason}")]
     TypedRunnerFailed { model: String, reason: String },
+    #[error(
+        "The store holds no typed-decision runtime bundle for this platform; import the signed ONNX Runtime bundle first"
+    )]
+    TypedRuntimeMissing,
+    #[error(
+        "The runner of typed-decision model {model:?} held {peak_bytes} bytes, more than the {reserved_bytes} its model reserved, and was stopped"
+    )]
+    TypedRunnerOverBudget {
+        model: String,
+        peak_bytes: u64,
+        reserved_bytes: u64,
+    },
     #[error("The vision worker is not available: {0}")]
     VisionUnavailable(String),
     #[error("The vision worker is serving as many requests as it can; try again")]
@@ -253,6 +265,8 @@ impl ServeError {
             | ServeError::VisionNotConfigured
             | ServeError::TypedNotConfigured
             | ServeError::TypedRunnerFailed { .. }
+            | ServeError::TypedRuntimeMissing
+            | ServeError::TypedRunnerOverBudget { .. }
             | ServeError::VisionUnavailable(_)
             | ServeError::VisionStartRefused(_)
             | ServeError::VisionBusy
@@ -357,6 +371,8 @@ impl ServeError {
             ServeError::TypedStateTruncated(_) => "state_truncated",
             ServeError::TypedInputTooLong(_) => "input_too_long",
             ServeError::TypedRunnerFailed { .. } => "typed_runner_failed",
+            ServeError::TypedRuntimeMissing => "typed_runtime_missing",
+            ServeError::TypedRunnerOverBudget { .. } => "typed_runner_over_budget",
             ServeError::VisionUnavailable(_) => "vision_worker_unavailable",
             ServeError::VisionBusy => "vision_worker_busy",
             ServeError::VisionStreamsFull(_) => "vision_streams_full",

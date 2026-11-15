@@ -7,10 +7,12 @@ pub(crate) mod runner;
 use crate::errors::ServeError;
 use anet_host::{EngineBudget, MemoryReservation};
 use anet_records::{Answer, DecisionId, DecisionInput, DecisionRecords, InputReference};
-use anet_trust::typed::TYPED_ENTRY_FILE;
+use anet_trust::platform::Platform;
+use anet_trust::typed::{TYPED_ENTRY_FILE, TYPED_RUNTIME_ENTRY_FILE};
 use anet_trust::{
     AccessControl, Action, ModelRole, ModelStore, Resource, SecurityEvent, SecurityEventKind,
-    SecurityLog, Session, Sha256Digest, TypedModelEntry, check_typed_bundle,
+    SecurityLog, Session, Sha256Digest, TypedModelEntry, TypedRuntimeEntry, VerifiedBundle,
+    check_typed_bundle, check_typed_runtime_bundle,
 };
 use anet_typed_decision::{
     Calibration, CalibrationFile, Criteria, Question, Questions, answers_from_raw,
@@ -19,14 +21,20 @@ use runner::{RunnerProcess, RunnerReply};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const SOURCE: &str = env!("CARGO_PKG_NAME");
 /// The task name of a typed model in access rules and records (TSV-7, TSV-9).
 pub const TYPED_TASK_PREFIX: &str = "typed:";
-/// What a runner process holds beyond its files: ONNX Runtime, the tokenizer and the buffers of
-/// one request (TSV-5).
-const RUNNER_OVERHEAD_BYTES: u64 = 256 << 20;
+/// A runner's reservation is its graph and weight bytes times this, plus the overhead below
+/// (specs/0048, TRF-7). Measured on Largha and Laya multilingual: a peak of about 2.9 times the
+/// files plus 717 MiB, since ONNX Runtime holds the 16-bit weights, their 32-bit casts and the
+/// transposed copies at once while it folds the graph; the factor and the overhead keep at least
+/// 15% above both.
+const RUNNER_FILE_FACTOR: u64 = 4;
+/// What a runner holds beyond its weights: ONNX Runtime, the tokenizer and one request's buffers.
+const RUNNER_OVERHEAD_BYTES: u64 = 768 << 20;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -44,6 +52,10 @@ pub struct TypedListing {
     pub digest: Sha256Digest,
     pub description: String,
     pub loaded: bool,
+    /// For a loaded model, the memory it reserved and the most its runner has reported holding
+    /// (specs/0048, TRF-6 and TRF-7).
+    pub reserved_bytes: Option<u64>,
+    pub peak_bytes: Option<u64>,
 }
 
 /// A loaded model: its bundle's identity, its calibration and its runner.
@@ -55,6 +67,11 @@ pub struct LoadedTypedModel {
     calibration: Calibration,
     memory_bytes: u64,
     threads: u32,
+    /// The ONNX Runtime bundle the runner loads, recorded as every decision's runtime
+    /// (specs/0048, TRF-5); a restart verifies this same bundle again.
+    runtime_digest: Sha256Digest,
+    /// The most memory any of its runners has reported holding.
+    peak_bytes: AtomicU64,
     /// `None` after the runner failed; the next decision starts it again (TSV-8).
     runner: Mutex<Option<RunnerProcess>>,
     _reservation: MemoryReservation,
@@ -154,14 +171,19 @@ impl TypedModels {
         let mut listing: Vec<TypedListing> = self
             .catalogue(session)?
             .into_values()
-            .map(|found| TypedListing {
-                loaded: loaded
+            .map(|found| {
+                let running = loaded
                     .get(&found.entry.name)
-                    .is_some_and(|model| model.digest == found.digest),
-                name: found.entry.name,
-                version: found.version,
-                digest: found.digest,
-                description: found.entry.description,
+                    .filter(|model| model.digest == found.digest);
+                TypedListing {
+                    loaded: running.is_some(),
+                    reserved_bytes: running.map(|model| model.memory_bytes),
+                    peak_bytes: running.map(|model| model.peak_bytes.load(Ordering::Relaxed)),
+                    name: found.entry.name,
+                    version: found.version,
+                    digest: found.digest,
+                    description: found.entry.description,
+                }
             })
             .collect();
         listing.sort_by(|a, b| a.name.cmp(&b.name));
@@ -170,6 +192,41 @@ impl TypedModels {
 
     fn runner_executable(&self) -> Result<&(PathBuf, Sha256Digest), ServeError> {
         self.runner.as_ref().ok_or(ServeError::TypedNotConfigured)
+    }
+
+    /// The highest-version ONNX Runtime bundle built for this machine (specs/0048, TRF-4).
+    fn runtime_digest(&self, session: &Session) -> Result<Sha256Digest, ServeError> {
+        let host = Platform::host().ok_or(ServeError::TypedRuntimeMissing)?;
+        let mut best: Option<(u64, Sha256Digest)> = None;
+        for summary in self.store.list(session)? {
+            if !summary.role.is_typed_decision_runtime() {
+                continue;
+            }
+            let bytes = self
+                .store
+                .read_verified_file(summary.digest, TYPED_RUNTIME_ENTRY_FILE)?;
+            let entry = TypedRuntimeEntry::parse(&bytes).map_err(|error| {
+                ServeError::TypedBundle(format!("runtime bundle {}: {error}", summary.digest))
+            })?;
+            if entry.platform != host.name() {
+                continue;
+            }
+            if best.is_none_or(|(version, _)| summary.version > version) {
+                best = Some((summary.version, summary.digest));
+            }
+        }
+        best.map(|(_, digest)| digest)
+            .ok_or(ServeError::TypedRuntimeMissing)
+    }
+
+    fn verified_runtime(
+        &self,
+        digest: Sha256Digest,
+    ) -> Result<(VerifiedBundle, TypedRuntimeEntry), ServeError> {
+        let bundle = self.store.verified_bundle(digest)?;
+        let entry = check_typed_runtime_bundle(&bundle)
+            .map_err(|error| ServeError::TypedBundle(error.to_string()))?;
+        Ok((bundle, entry))
     }
 
     /// Reserves the model's memory, verifies its bundle and starts its runner (TSV-5).
@@ -206,8 +263,7 @@ impl TypedModels {
             .sum();
         let settings = self.access.settings().serve;
         let memory_bytes = file_bytes
-            .saturating_mul(3)
-            .div_ceil(2)
+            .saturating_mul(RUNNER_FILE_FACTOR)
             .saturating_add(RUNNER_OVERHEAD_BYTES)
             .max(settings.typed_model_allowance_bytes);
         let reservation = self
@@ -217,7 +273,20 @@ impl TypedModels {
         let threads = anet_decide::cpu_thread_limit(&self.budget)
             .map_err(ServeError::DecisionModelLoad)?
             .get();
-        let runner = RunnerProcess::start(executable, bundle, &entry, memory_bytes, threads)?;
+        let runtime_digest = self.runtime_digest(session)?;
+        let (runtime, runtime_entry) = self.verified_runtime(runtime_digest)?;
+        let (runner, peak_bytes) = RunnerProcess::start(
+            executable,
+            bundle,
+            &entry,
+            runtime,
+            &runtime_entry,
+            memory_bytes,
+            threads,
+        )?;
+        // A runner over budget at load is ended with its process when it is dropped here.
+        check_peak(&self.log, name, peak_bytes, memory_bytes)?;
+        let (_, executable_digest) = self.runner_executable()?;
         let model = Arc::new(LoadedTypedModel {
             name: name.to_string(),
             digest: found.digest,
@@ -226,6 +295,8 @@ impl TypedModels {
             calibration,
             memory_bytes,
             threads,
+            runtime_digest,
+            peak_bytes: AtomicU64::new(peak_bytes),
             runner: Mutex::new(Some(runner)),
             _reservation: reservation,
         });
@@ -236,6 +307,10 @@ impl TypedModels {
                 .field("bundle", found.digest)
                 .field("version", found.version)
                 .field("reserved_bytes", memory_bytes)
+                .field("peak_bytes", peak_bytes)
+                .field("runtime", runtime_digest)
+                .field("runtime_version", runtime_entry.version.as_str())
+                .field("runner", *executable_digest)
                 .field("principal", self.access.pseudonym(session.principal())?),
         )?;
         lock(&self.loaded).insert(name.to_string(), Arc::clone(&model));
@@ -285,17 +360,44 @@ impl TypedModels {
             let bundle = self.store.verified_bundle(model.digest)?;
             check_typed_bundle(&bundle)
                 .map_err(|error| ServeError::TypedBundle(error.to_string()))?;
-            *runner = Some(RunnerProcess::start(
+            let (runtime, runtime_entry) = self.verified_runtime(model.runtime_digest)?;
+            let (started, peak_bytes) = RunnerProcess::start(
                 executable,
                 bundle,
                 &model.entry,
+                runtime,
+                &runtime_entry,
                 model.memory_bytes,
                 model.threads,
-            )?);
+            )?;
+            model.peak_bytes.fetch_max(peak_bytes, Ordering::Relaxed);
+            check_peak(&self.log, &model.name, peak_bytes, model.memory_bytes)?;
+            *runner = Some(started);
         }
         let process = runner.as_mut().expect("started above");
         match process.decide(state, engine_questions) {
-            Ok(reply) => Ok(reply),
+            Ok(RunnerReply::Decided {
+                raw,
+                peak_resident_bytes,
+            }) => {
+                model
+                    .peak_bytes
+                    .fetch_max(peak_resident_bytes, Ordering::Relaxed);
+                if let Err(error) = check_peak(
+                    &self.log,
+                    &model.name,
+                    peak_resident_bytes,
+                    model.memory_bytes,
+                ) {
+                    *runner = None;
+                    return Err(error);
+                }
+                Ok(RunnerReply::Decided {
+                    raw,
+                    peak_resident_bytes,
+                })
+            }
+            Ok(refused @ RunnerReply::Refused { .. }) => Ok(refused),
             Err(error) => {
                 *runner = None;
                 Err(ServeError::TypedRunnerFailed {
@@ -333,7 +435,7 @@ impl TypedModels {
                 }
             })?;
         let raw = match self.ask(model, state, engine_questions)? {
-            RunnerReply::Decided(raw) => raw,
+            RunnerReply::Decided { raw, .. } => raw,
             RunnerReply::Refused { code, message } => {
                 return Err(ServeError::TypedRefused { code, message });
             }
@@ -352,7 +454,6 @@ impl TypedModels {
                 reason: error.to_string(),
             }
         })?;
-        let (_, runtime_digest) = self.runner_executable()?;
         let now = self.access.clock().now();
         let mut decisions = Vec::with_capacity(answers.len());
         for ((question_id, question), answer) in questions.iter().zip(&answers) {
@@ -369,7 +470,7 @@ impl TypedModels {
                 model_digest: model.digest,
                 model_version: model.version,
                 further_models: Vec::new(),
-                runtime_digest: *runtime_digest,
+                runtime_digest: model.runtime_digest,
                 answer: Answer::labelled(label),
                 confidence: Some(confidence),
                 threshold: None,
@@ -389,6 +490,30 @@ impl TypedModels {
     pub fn stop(&self) {
         lock(&self.loaded).clear();
     }
+}
+
+/// Holds a runner to its model's reservation (specs/0048, TRF-6): a peak over it is recorded and
+/// refused, and the caller drops the runner.
+fn check_peak(
+    log: &SecurityLog,
+    model: &str,
+    peak_bytes: u64,
+    reserved_bytes: u64,
+) -> Result<(), ServeError> {
+    if peak_bytes <= reserved_bytes {
+        return Ok(());
+    }
+    log.record(
+        SecurityEvent::new(SecurityEventKind::TypedRunnerOverBudget, SOURCE)
+            .field("model", model)
+            .field("peak_bytes", peak_bytes)
+            .field("reserved_bytes", reserved_bytes),
+    )?;
+    Err(ServeError::TypedRunnerOverBudget {
+        model: model.to_string(),
+        peak_bytes,
+        reserved_bytes,
+    })
 }
 
 /// The label and confidence a typed answer is recorded with (TSV-9): the chosen option, the most
@@ -512,5 +637,21 @@ mod tests {
         assert!((confidence - 0.7).abs() < 1e-9);
         let (label, _) = recorded_answer(noul, &answer_for(noul, vec![0.5, 0.5])).unwrap();
         assert_eq!(label, "true");
+    }
+
+    #[test]
+    fn a_runner_over_its_reservation_is_recorded_and_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let log_directory = directory.path().join("log");
+        anet_test_support::private_directory(&log_directory);
+        let (log, _) =
+            SecurityLog::create(anet_trust::SecurityLogConfig::new(&log_directory)).unwrap();
+        let before = log.head().unwrap().seq;
+        check_peak(&log, "largha:v1", 100, 100).unwrap();
+        assert_eq!(log.head().unwrap().seq, before);
+        let error = check_peak(&log, "largha:v1", 101, 100).unwrap_err();
+        assert_eq!(error.status(), 503);
+        assert_eq!(error.code(), "typed_runner_over_budget");
+        assert_eq!(log.head().unwrap().seq, before + 1);
     }
 }

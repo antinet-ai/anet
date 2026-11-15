@@ -5,6 +5,7 @@ pub mod envelope;
 pub mod errors;
 pub mod keys;
 pub mod manifest;
+pub mod platform;
 pub mod security_log;
 pub mod sign;
 pub mod store;
@@ -28,7 +29,10 @@ pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
 };
 pub use store::{BundleSummary, CheckedManifest, ModelStore, PROJECTOR_FILE_NAME};
-pub use typed::{TypedBundleError, TypedModelEntry, check_typed_bundle, check_typed_manifest};
+pub use typed::{
+    TypedBundleError, TypedModelEntry, TypedRuntimeEntry, check_typed_bundle, check_typed_manifest,
+    check_typed_runtime_bundle,
+};
 pub use vision::{VisionBundleFiles, VisionChip, VisionRole};
 
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";

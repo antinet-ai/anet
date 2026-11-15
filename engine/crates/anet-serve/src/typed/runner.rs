@@ -7,7 +7,7 @@ use crate::errors::ServeError;
 use crate::worker::cap::{self, AppliedCap};
 use crate::worker::protocol::{Packet, ProtocolError, WireFile};
 use crate::worker::transport::{ChannelReader, ChannelWriter, SentDescriptor};
-use anet_trust::{Sha256Digest, TypedModelEntry, VerifiedBundle};
+use anet_trust::{Sha256Digest, TypedModelEntry, TypedRuntimeEntry, VerifiedBundle};
 use anet_typed_decision::RawDecision;
 use anet_typed_protocol::{FromRunner, RUNNER_PACKET_LIMITS, RUNNER_PROTOCOL_VERSION, ToRunner};
 use std::path::Path;
@@ -18,12 +18,13 @@ const EXECUTABLE_BYTE_LIMIT: u64 = 1 << 30;
 
 /// What a runner said about a decision it was asked for.
 pub(crate) enum RunnerReply {
-    Decided(RawDecision),
-    /// The request is at fault: the runner's code and message.
-    Refused {
-        code: String,
-        message: String,
+    /// The scores, and the runner's peak memory after computing them (TRF-6).
+    Decided {
+        raw: RawDecision,
+        peak_resident_bytes: u64,
     },
+    /// The request is at fault: the runner's code and message.
+    Refused { code: String, message: String },
 }
 
 /// The SHA-256 of the runner executable, recorded as the runtime of every typed decision.
@@ -48,8 +49,17 @@ pub(crate) struct RunnerProcess {
     writer: ChannelWriter,
     next_request: u64,
     _cap: AppliedCap,
-    /// Keeps the sealed copies (Linux) or pinned handles (Windows) the runner reads.
+    /// Keep the sealed copies (Linux) or pinned handles (Windows) the runner reads: the model's
+    /// files and the ONNX Runtime library (specs/0048, TRF-4).
     bundle: VerifiedBundle,
+    runtime: VerifiedBundle,
+}
+
+/// Which of the two bundles a handed file comes from.
+#[derive(Clone, Copy)]
+enum HandedBundle {
+    Model,
+    Runtime,
 }
 
 fn start_failed(what: &str, error: impl std::fmt::Display) -> ServeError {
@@ -66,14 +76,17 @@ fn end(child: &mut Child) {
 }
 
 impl RunnerProcess {
-    /// Starts the runner, greets it, hands over the bundle's files and loads the model.
+    /// Starts the runner, greets it, hands over the runtime library and the model's files, and
+    /// loads the model; answers the runner and its peak memory after the load.
     pub(crate) fn start(
         executable: &Path,
         bundle: VerifiedBundle,
         entry: &TypedModelEntry,
+        runtime: VerifiedBundle,
+        runtime_entry: &TypedRuntimeEntry,
         memory_bytes: u64,
         threads: u32,
-    ) -> Result<Self, ServeError> {
+    ) -> Result<(Self, u64), ServeError> {
         let mut command = Command::new(executable);
         command
             .arg("runner")
@@ -124,9 +137,10 @@ impl RunnerProcess {
             next_request: 1,
             _cap: applied_cap,
             bundle,
+            runtime,
         };
-        match runner.set_up(entry, threads) {
-            Ok(()) => Ok(runner),
+        match runner.set_up(entry, runtime_entry, threads) {
+            Ok(peak_resident_bytes) => Ok((runner, peak_resident_bytes)),
             Err(error) => {
                 end(&mut runner.child);
                 Err(error)
@@ -134,7 +148,12 @@ impl RunnerProcess {
         }
     }
 
-    fn set_up(&mut self, entry: &TypedModelEntry, threads: u32) -> Result<(), ServeError> {
+    fn set_up(
+        &mut self,
+        entry: &TypedModelEntry,
+        runtime_entry: &TypedRuntimeEntry,
+        threads: u32,
+    ) -> Result<u64, ServeError> {
         match self.ask(
             &ToRunner::Hello {
                 version: RUNNER_PROTOCOL_VERSION,
@@ -152,11 +171,13 @@ impl RunnerProcess {
             entry.decision.as_str(),
         ];
         names.extend(entry.weights.iter().map(String::as_str));
+        self.hand_over(HandedBundle::Runtime, &runtime_entry.library)?;
         for name in names {
-            self.hand_over(name)?;
+            self.hand_over(HandedBundle::Model, name)?;
         }
         match self.ask(
             &ToRunner::Load {
+                runtime: runtime_entry.library.clone(),
                 graph: entry.graph.clone(),
                 tokenizer: entry.tokenizer.clone(),
                 decision: entry.decision.clone(),
@@ -164,7 +185,10 @@ impl RunnerProcess {
             },
             &[],
         )? {
-            FromRunner::Loaded { .. } => Ok(()),
+            FromRunner::Loaded {
+                peak_resident_bytes,
+                ..
+            } => Ok(peak_resident_bytes),
             FromRunner::Failed { message } => Err(ServeError::WorkerLoad(message)),
             other => Err(unexpected("the load", &other)),
         }
@@ -173,16 +197,16 @@ impl RunnerProcess {
     /// Sends one file in a packet of its own: on Linux with its sealed copy's descriptor, so the
     /// runner reads the bytes that were hashed and names no file of the store.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn hand_over(&mut self, name: &str) -> Result<(), ServeError> {
+    fn hand_over(&mut self, which: HandedBundle, name: &str) -> Result<(), ServeError> {
         use std::os::fd::AsFd;
-        if !self.bundle.is_sealed_in_memory() {
+        let bundle = self.bundle_of(which);
+        if !bundle.is_sealed_in_memory() {
             return Err(ServeError::WorkerLoad(
                 "the bundle's files are not sealed copies, so they cannot be handed to the runner"
                     .to_string(),
             ));
         }
-        let file = self
-            .bundle
+        let file = bundle
             .file_handle(name)
             .ok_or_else(|| missing_file(name))?
             .try_clone()
@@ -199,9 +223,9 @@ impl RunnerProcess {
     /// On Windows the runner gets a duplicate of the pinned handle, so the file stays pinned for
     /// it, and the stored path its loader opens.
     #[cfg(windows)]
-    fn hand_over(&mut self, name: &str) -> Result<(), ServeError> {
-        let (Some(file), Some(path)) = (self.bundle.file_handle(name), self.bundle.file_path(name))
-        else {
+    fn hand_over(&mut self, which: HandedBundle, name: &str) -> Result<(), ServeError> {
+        let bundle = self.bundle_of(which);
+        let (Some(file), Some(path)) = (bundle.file_handle(name), bundle.file_path(name)) else {
             return Err(missing_file(name));
         };
         let path = path
@@ -224,9 +248,9 @@ impl RunnerProcess {
 
     /// Elsewhere the store gives no guard (specs/0002), so the runner gets the verified path.
     #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
-    fn hand_over(&mut self, name: &str) -> Result<(), ServeError> {
+    fn hand_over(&mut self, which: HandedBundle, name: &str) -> Result<(), ServeError> {
         let path = self
-            .bundle
+            .bundle_of(which)
             .file_path(name)
             .ok_or_else(|| missing_file(name))?;
         let path = path
@@ -243,6 +267,13 @@ impl RunnerProcess {
             file: WireFile::Path { path },
         };
         self.send(&message, &[])
+    }
+
+    fn bundle_of(&self, which: HandedBundle) -> &VerifiedBundle {
+        match which {
+            HandedBundle::Model => &self.bundle,
+            HandedBundle::Runtime => &self.runtime,
+        }
     }
 
     #[cfg(windows)]
@@ -325,7 +356,13 @@ impl RunnerProcess {
             },
             &[],
         )? {
-            FromRunner::Decided { raw } => Ok(RunnerReply::Decided(raw)),
+            FromRunner::Decided {
+                raw,
+                peak_resident_bytes,
+            } => Ok(RunnerReply::Decided {
+                raw,
+                peak_resident_bytes,
+            }),
             FromRunner::Refused { code, message } => Ok(RunnerReply::Refused { code, message }),
             FromRunner::Failed { message } => Err(ServeError::WorkerExited(message)),
             other => Err(unexpected("a decision", &other)),

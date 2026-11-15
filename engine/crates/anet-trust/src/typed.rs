@@ -244,6 +244,129 @@ pub fn check_typed_bundle(
     Ok(entry)
 }
 
+/// The ONNX Runtime library a typed-decision runner loads, as a signed bundle (specs/0048, TRF-1).
+pub const TYPED_RUNTIME_ENTRY_FILE: &str = "typed-runtime.json";
+pub const TYPED_RUNTIME_FORMAT_VERSION: u32 = 1;
+pub const MAX_TYPED_RUNTIME_ENTRY_BYTES: u64 = 4 << 10;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypedRuntimeEntry {
+    pub format_version: u32,
+    /// The platform the library is built for, as `Platform::name` gives it.
+    pub platform: String,
+    /// The ONNX Runtime release, `1.<minor>.<patch>`.
+    pub version: String,
+    /// The library file, the bundle's only other file.
+    pub library: String,
+}
+
+impl ModelRole {
+    pub const TYPED_DECISION_RUNTIME: &'static str = "typed-decision-runtime";
+
+    pub fn typed_decision_runtime() -> Self {
+        ModelRole::new(Self::TYPED_DECISION_RUNTIME)
+            .expect("typed-decision-runtime is a well-formed role")
+    }
+
+    pub fn is_typed_decision_runtime(&self) -> bool {
+        self.as_str() == Self::TYPED_DECISION_RUNTIME
+    }
+}
+
+fn is_release_version(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3
+        && parts[0] == "1"
+        && parts[1..].iter().all(|part| {
+            !part.is_empty() && part.len() <= 4 && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+impl TypedRuntimeEntry {
+    pub fn parse(bytes: &[u8]) -> Result<Self, TypedBundleError> {
+        let length = bytes.len() as u64;
+        if length > MAX_TYPED_RUNTIME_ENTRY_BYTES {
+            return Err(TypedBundleError::Malformed(format!(
+                "{TYPED_RUNTIME_ENTRY_FILE} holds {length} bytes; at most {MAX_TYPED_RUNTIME_ENTRY_BYTES} are read"
+            )));
+        }
+        let entry: TypedRuntimeEntry = serde_json::from_slice(bytes)
+            .map_err(|error| TypedBundleError::Malformed(error.to_string()))?;
+        if entry.format_version != TYPED_RUNTIME_FORMAT_VERSION {
+            return Err(invalid(
+                "format_version",
+                format!(
+                    "version {} is not supported; this engine reads {TYPED_RUNTIME_FORMAT_VERSION}",
+                    entry.format_version
+                ),
+            ));
+        }
+        if crate::platform::Platform::parse(&entry.platform).is_none() {
+            return Err(invalid(
+                "platform",
+                format!("{:?} is not a platform the engine runs on", entry.platform),
+            ));
+        }
+        if !is_release_version(&entry.version) {
+            return Err(invalid(
+                "version",
+                format!(
+                    "{:?} is not an ONNX Runtime release such as 1.28.0",
+                    entry.version
+                ),
+            ));
+        }
+        let plain = !entry.library.is_empty()
+            && !entry.library.contains(['/', '\\', '\0', ':'])
+            && !entry.library.starts_with('.')
+            && entry.library != TYPED_RUNTIME_ENTRY_FILE;
+        if !plain {
+            return Err(invalid(
+                "library",
+                format!("{:?} is not a plain file name", entry.library),
+            ));
+        }
+        Ok(entry)
+    }
+
+    /// The bundle lists exactly the entry and the library.
+    pub fn check_files(&self, listed: &[FileEntry]) -> Result<(), TypedBundleError> {
+        let mut names: Vec<&str> = listed.iter().map(|file| file.name.as_str()).collect();
+        names.sort_unstable();
+        let mut expected = vec![TYPED_RUNTIME_ENTRY_FILE, self.library.as_str()];
+        expected.sort_unstable();
+        if names != expected {
+            return Err(invalid(
+                "files",
+                format!("the bundle lists {names:?}; a runtime bundle holds exactly {expected:?}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Checks a verified runtime bundle (TRF-1).
+pub fn check_typed_runtime_bundle(
+    bundle: &crate::VerifiedBundle,
+) -> Result<TypedRuntimeEntry, TypedBundleError> {
+    if !bundle.role().is_typed_decision_runtime() {
+        return Err(TypedBundleError::Role(bundle.role().to_string()));
+    }
+    if bundle.kind() != BundleKind::Base {
+        return Err(TypedBundleError::Kind);
+    }
+    if bundle.entry_name() != TYPED_RUNTIME_ENTRY_FILE {
+        return Err(TypedBundleError::Entry(bundle.entry_name().to_string()));
+    }
+    let bytes = bundle
+        .read_file(TYPED_RUNTIME_ENTRY_FILE)
+        .map_err(|error| TypedBundleError::Malformed(error.to_string()))?;
+    let entry = TypedRuntimeEntry::parse(&bytes)?;
+    entry.check_files(bundle.files())?;
+    Ok(entry)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +498,75 @@ mod tests {
             &"x".repeat(129),
         ] {
             assert!(check_typed_model_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    fn runtime_json() -> serde_json::Value {
+        json!({
+            "format_version": 1,
+            "platform": "macos-aarch64",
+            "version": "1.28.0",
+            "library": "libonnxruntime.1.28.0.dylib",
+        })
+    }
+
+    fn parsed_runtime(value: serde_json::Value) -> Result<TypedRuntimeEntry, TypedBundleError> {
+        TypedRuntimeEntry::parse(&serde_json::to_vec(&value).unwrap())
+    }
+
+    #[test]
+    fn a_runtime_entry_names_its_one_library() {
+        let entry = parsed_runtime(runtime_json()).unwrap();
+        entry
+            .check_files(&listed(&[
+                TYPED_RUNTIME_ENTRY_FILE,
+                "libonnxruntime.1.28.0.dylib",
+            ]))
+            .unwrap();
+        let extra = listed(&[
+            TYPED_RUNTIME_ENTRY_FILE,
+            "libonnxruntime.1.28.0.dylib",
+            "other.so",
+        ]);
+        assert!(matches!(
+            entry.check_files(&extra),
+            Err(TypedBundleError::Invalid { field: "files", .. })
+        ));
+        let missing = listed(&[TYPED_RUNTIME_ENTRY_FILE]);
+        assert!(matches!(
+            entry.check_files(&missing),
+            Err(TypedBundleError::Invalid { field: "files", .. })
+        ));
+    }
+
+    #[test]
+    fn bad_runtime_entries_are_refused_by_name() {
+        let mut unknown = runtime_json();
+        unknown["providers"] = json!(["cuda"]);
+        assert!(
+            matches!(parsed_runtime(unknown), Err(TypedBundleError::Malformed(reason)) if reason.contains("providers"))
+        );
+        let mut missing = runtime_json();
+        missing.as_object_mut().unwrap().remove("library");
+        assert!(
+            matches!(parsed_runtime(missing), Err(TypedBundleError::Malformed(reason)) if reason.contains("library"))
+        );
+        let cases: [(&str, serde_json::Value, &str); 7] = [
+            ("format_version", json!(2), "format_version"),
+            ("platform", json!("freebsd-x86_64"), "platform"),
+            ("version", json!("2.0.0"), "version"),
+            ("version", json!("1.28"), "version"),
+            ("version", json!("1.28.0-rc1"), "version"),
+            ("library", json!("../libonnxruntime.so"), "library"),
+            ("library", json!(TYPED_RUNTIME_ENTRY_FILE), "library"),
+        ];
+        for (key, value, field) in cases {
+            let mut changed = runtime_json();
+            changed[key] = value;
+            assert!(
+                matches!(parsed_runtime(changed.clone()), Err(TypedBundleError::Invalid { field: found, .. }) if found == field),
+                "{changed}"
+            );
         }
     }
 }
