@@ -1286,3 +1286,143 @@ async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
     );
     running.stop().await;
 }
+
+/// A site whose context is the smallest the settings allow, 512 tokens.
+fn small_context_site() -> Site {
+    Site::prepare(|fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.context_tokens = 512;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    })
+}
+
+/// An inspection log of about 480 tokens, with no control token in it.
+fn long_log() -> String {
+    (0..40)
+        .map(|index| format!("Pump P-{index} was inspected and found in good order. "))
+        .collect()
+}
+
+fn text_turn(role: &str, text: &str) -> serde_json::Value {
+    if role == "assistant" {
+        serde_json::json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": text, "annotations": [] }] })
+    } else {
+        serde_json::json!({ "role": role, "content": text })
+    }
+}
+
+/// specs/0052 SFT-1 on the test model: a conversation longer than the
+/// context drops only the turn it must. The run reads exactly the
+/// conversation without that one turn, so every later turn was kept.
+#[tokio::test]
+async fn the_context_shift_drops_only_what_it_must() {
+    let site = small_context_site();
+    let running = Running::start(&site, 16 << 30).await;
+    let socket = &site.socket_path;
+    let log = long_log();
+    let turns = |with_log: bool| {
+        let mut items = vec![text_turn("user", "Hi."), text_turn("assistant", "Hello.")];
+        if with_log {
+            items.push(text_turn("user", "Read the inspection log."));
+            items.push(text_turn("assistant", &log));
+        }
+        items.extend([
+            text_turn("user", "Which pump is first?"),
+            text_turn("assistant", "P-0."),
+            text_turn("user", "And the last?"),
+            text_turn("assistant", "P-39."),
+            text_turn("user", "How many are there?"),
+            text_turn("assistant", "Forty."),
+            text_turn("user", "Thank you. Reply with OK."),
+        ]);
+        serde_json::json!({
+            "model": MODEL_NAME,
+            "instructions": "You are a helpful assistant.",
+            "input": items,
+            "max_output_tokens": 8,
+            "temperature": 0,
+            "chat_template_kwargs": { "enable_thinking": false }
+        })
+    };
+
+    let (status, full) = post(socket, "/v1/responses/input_tokens", turns(true)).await;
+    assert_eq!(status, 200, "{full}");
+    assert!(full["input_tokens"].as_u64().unwrap() > 512, "{full}");
+    let (status, without_log) = post(socket, "/v1/responses/input_tokens", turns(false)).await;
+    assert_eq!(status, 200, "{without_log}");
+    assert!(
+        without_log["input_tokens"].as_u64().unwrap() <= 256,
+        "{without_log}"
+    );
+
+    let (status, body) = post(socket, "/v1/responses", turns(true)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["usage"]["input_tokens"], without_log["input_tokens"],
+        "the shift did not keep every turn after the one it dropped: {body}"
+    );
+    println!(
+        "shift: {} tokens read of {} sent",
+        body["usage"]["input_tokens"], full["input_tokens"]
+    );
+    running.stop().await;
+}
+
+/// specs/0052 SFT-2, SFT-3 on the test model: a conversation that cannot
+/// fit even after the shift is refused 400 naming both lengths, and the
+/// model goes on serving.
+#[tokio::test]
+async fn a_conversation_too_long_for_the_context_is_refused() {
+    let site = small_context_site();
+    let running = Running::start(&site, 16 << 30).await;
+    let socket = &site.socket_path;
+    let log = long_log();
+    let request = |items: serde_json::Value| {
+        serde_json::json!({
+            "model": MODEL_NAME,
+            "input": items,
+            "max_output_tokens": 8,
+            "temperature": 0,
+            "chat_template_kwargs": { "enable_thinking": false }
+        })
+    };
+    let one_question = serde_json::json!([text_turn("user", &format!("{log}{log}Summarise."))]);
+    let two_turns = serde_json::json!([
+        text_turn("user", &format!("{log}Summarise.")),
+        text_turn("assistant", "All pumps are in good order."),
+        text_turn("user", &format!("{log}Again.")),
+    ]);
+    for items in [one_question, two_turns] {
+        let (status, body) = post(socket, "/v1/responses", request(items)).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["code"], "conversation_too_long", "{body}");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("context of 512"), "{message}");
+    }
+    let (status, body) = post(
+        socket,
+        "/v1/chat/completions",
+        chat(
+            serde_json::json!([{ "role": "user", "content": &format!("{log}{log}Summarise.") }]),
+            8,
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["type"], "conversation_too_long", "{body}");
+
+    let (status, body) = post(
+        socket,
+        "/v1/responses",
+        request(serde_json::json!("Say OK.")),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the model stopped serving after a refusal: {body}"
+    );
+    running.stop().await;
+}

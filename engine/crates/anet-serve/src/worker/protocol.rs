@@ -20,8 +20,10 @@ pub use anet_worker_channel::framing::{
     ProtocolError, WireFile, WireIdentity, read_packet, write_packet,
 };
 
-/// Version 2 adds the count and the reused prefix (specs/0050, RSP-10).
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Version 2 adds the count and the reused prefix (specs/0050, RSP-10);
+/// version 3 the refusal of a conversation too long for the context
+/// (specs/0052, SFT-4).
+pub const PROTOCOL_VERSION: u32 = 3;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -76,6 +78,7 @@ pub enum WireRefusal {
     AudioNotSupported,
     AudioSampleRate { found: u32, required: u32 },
     MediaMarkerInContent,
+    ConversationTooLong { tokens: u64, context: u32 },
 }
 
 impl From<Refusal> for WireRefusal {
@@ -93,6 +96,9 @@ impl From<Refusal> for WireRefusal {
                 Self::AudioSampleRate { found, required }
             }
             Refusal::MediaMarkerInContent => Self::MediaMarkerInContent,
+            Refusal::ConversationTooLong { tokens, context } => {
+                Self::ConversationTooLong { tokens, context }
+            }
         }
     }
 }
@@ -112,6 +118,9 @@ impl From<WireRefusal> for Refusal {
                 Self::AudioSampleRate { found, required }
             }
             WireRefusal::MediaMarkerInContent => Self::MediaMarkerInContent,
+            WireRefusal::ConversationTooLong { tokens, context } => {
+                Self::ConversationTooLong { tokens, context }
+            }
         }
     }
 }

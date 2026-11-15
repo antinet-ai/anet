@@ -317,6 +317,7 @@ impl ServeError {
             }
             ServeError::Refused(Refusal::AudioSampleRate { .. }) => "audio_sample_rate",
             ServeError::Refused(Refusal::MediaMarkerInContent) => "media_marker_in_content",
+            ServeError::Refused(Refusal::ConversationTooLong { .. }) => "conversation_too_long",
             ServeError::UnknownModel(_) => "unknown_model",
             ServeError::QueueFull(_) => "queue_full",
             ServeError::TooManyInFlight(_) => "too_many_in_flight",
