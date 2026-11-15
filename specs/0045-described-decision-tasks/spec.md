@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | MVP item 1 in TODO.md: any signed classifier runs on the stock `anet serve` without Rust code. AGENTS.md section 3 (log every decision, explain it, document what each model is for and what it cannot do) and section 1 (fuzz anything read from outside). |
 | Affects | New crate `anet-task-description` (the task description, the case parser, the tokenizer and the output reading); `anet-records` (`Answer`); `anet-pipeline` (the explainer's case text); `anet-serve` (`decisions.rs`: described tasks beside registered ones; the decision answer); `anet-sensors` and `anet-serve/src/vision/decisions.rs` (their answers in the new shape); `tools/anet-convert-decide` (writes `task.json`); `engine/Cargo.toml`, `engine/deny.toml`; fuzz targets; `security/threat-model.md`; `TODO.md` |
-| Approved by | Not yet approved |
+| Approved by | Ibrahim Rayamah, 2026-11-16 ("approved, begin implementation"), with the open questions answered as drafted |
 
 ## Problem and outcome
 
@@ -92,14 +92,15 @@ Out, each named in TODO.md: image decoding and resizing in the engine (an image 
 
 ## Risks and open questions
 
-For the reviewer to decide:
+Answered by the reviewer on 2026-11-16, each as drafted:
 
-1. **Threshold source.** Drafted: the site must set the threshold, as for every task today. The alternative is a vendor's recommended threshold in `task.json`, used until the site sets one, which makes the first run easier but lets a vendor's value decide cases no one at the site chose.
-2. **A raw inference route.** Drafted as out: every answer goes through the decision loop, so it is logged and a person can overrule it. A route like the protocol's `/v2/models/{name}/infer` would return raw outputs without a record. Decide whether the MVP needs one.
-3. **Image preprocessing.** Drafted as a later spec. If the MVP must take a JPEG directly, it moves into this one.
+1. **Threshold source.** Decided: the site must set the threshold, as for every task today. The alternative is a vendor's recommended threshold in `task.json`, used until the site sets one, which makes the first run easier but lets a vendor's value decide cases no one at the site chose.
+2. **A raw inference route.** Decided out: every answer goes through the decision loop, so it is logged and a person can overrule it. A route like the protocol's `/v2/models/{name}/infer` would return raw outputs without a record. Decide whether the MVP needs one.
+3. **Image preprocessing.** Decided as a later spec. If the MVP must take a JPEG directly, it moves into this one.
 
 Unverified: whether `fancy-regex` handles every pre-tokenizer pattern the record set's tokenizers use; DST-6's id comparison shows it.
 
 ## Status log
 
 - 2026-11-16: Drafted as MVP item 1, after the user set the MVP on 2026-11-16. Awaiting review.
+- 2026-11-16: Approved by Ibrahim Rayamah ("approved, begin implementation"); the three open questions stand as drafted: the site sets the threshold, no raw inference route, image preprocessing in a later spec.
