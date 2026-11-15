@@ -46,9 +46,12 @@ Do these first, in this order, before anything else in this file. Antinet is mod
   git -C vendor/openvino submodule update --init --recursive --depth 1
   ```
 
-- [ ] **The context shift measures the wrong messages (specs/0050 finding).** When a conversation is longer than the context, `context_shift` in `anet-explain/src/chat.rs` drops turns while re-rendering `self.extra.messages`, which it has not changed yet, instead of the shortened list. Its size never falls, so it drops every turn it may, not just enough to fit half the context. Fix in its own spec, with a test that a long conversation keeps its newest turns that fit.
+- [x] **The context shift measures the wrong messages (specs/0050 finding).** Fixed 2026-11-16 by specs/0052: the shift measures the conversation it shortens and stops once it fits half the context. On the test model at a 512-token context it read 100 of the 627 tokens sent, dropping only the one long turn. A conversation that cannot fit is refused 400 `conversation_too_long`, naming both lengths, instead of failing inside the engine.
+- [ ] **The context filling while a model answers (specs/0052 follow-up).** When the answer itself fills the context and the shift has nothing it may drop, the generation fails and the answer ends as a failed one does. Decide whether it should end as capped (`length`) with what it wrote, and make the in-process engine report the failure as the worker process does.
 
 - [x] **Prefix reuse misses the common case (specs/0050 finding).** Fixed 2026-11-16 by specs/0051: the comparison shares the shorter token list whole, and the worker records the tokens it decoded instead of a render of the answer. On the test model a repeated 34-token request now reads 1 token and a conversation grown by a turn keeps 30 of 56 (both 0 before).
+
+- [ ] **A prefix test that times instead of counting (found 2026-11-16).** `loads_lazily_answers_and_reuses_the_prefix` in `anet-serve/tests/model.rs` asserts the second request is faster than the first. It failed in the workspace runs of specs/0051 and specs/0052 while 17 model tests loaded models at once, and passed alone each time. Since specs/0050 and specs/0051 the reuse is measurable, so assert the reused tokens on the Responses route instead of wall time.
 
 ## Model store and signing
 

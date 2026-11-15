@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The context-shift finding of specs/0050 in TODO.md, and a clear refusal for a conversation that cannot fit the model's context. AGENTS.md "Critical Constraints" (explicit errors, no silent failure) |
 | Affects | `anet-explain` (`chat.rs`: `context_shift`; `errors.rs`: the `ConversationTooLong` refusal); `anet-serve` (`errors.rs`: its code; `worker/protocol.rs`: the refusal on the wire, protocol version 3; tests); `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-16 ("Fix context shift") |
@@ -61,10 +61,10 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| SFT-1 | Real-model test with the site context at 512 tokens: a conversation over 512 whose first droppable turn holds most of its length is answered. The run's input tokens equal the count of the same conversation without that one turn, so every later turn was kept. | Not yet run. |
-| SFT-2, SFT-3 | Real-model tests at 512: a single question of more than 512 tokens, and two turns longer than 512, are refused 400 with `conversation_too_long` and both numbers in the message. The model then answers a short request, so the refusal left it serving. Run in process and with `ANET_TEST_ENGINE=worker`. | Not yet run. |
-| SFT-4 | The protocol test's refused versions include 2. The worker suite runs the refusal over the channel. | Not yet run. |
-| SFT-5 | TODO's diff. | Not yet run. |
+| SFT-1 | Real-model test with the site context at 512 tokens: a conversation over 512 whose first droppable turn holds most of its length is answered. The run's input tokens equal the count of the same conversation without that one turn, so every later turn was kept. | Run 2026-11-16, test model, site context 512: `tests/model.rs` `the_context_shift_drops_only_what_it_must`. The 627-token conversation is answered, and the run read 100 tokens, exactly the count of the same conversation without its one long turn. With the old measure put back for a check, the same test fails, so it guards the defect. |
+| SFT-2, SFT-3 | Real-model tests at 512: a single question of more than 512 tokens, and two turns longer than 512, are refused 400 with `conversation_too_long` and both numbers in the message. The model then answers a short request, so the refusal left it serving. Run in process and with `ANET_TEST_ENGINE=worker`. | Run 2026-11-16, in process and with `ANET_TEST_ENGINE=worker`: `a_conversation_too_long_for_the_context_is_refused`. A single question of about 970 tokens, and two turns longer than 512, are refused 400 with `conversation_too_long` and a message naming the context of 512, on the Responses route. The chat-completions route refuses the same way. A short request is then answered 200. |
+| SFT-4 | The protocol test's refused versions include 2. The worker suite runs the refusal over the channel. | Run 2026-11-16: `tests/worker.rs` refuses versions 1, 2 and 4 at the handshake. The refusal crossed the worker channel in the worker-mode run. |
+| SFT-5 | TODO's diff. | Run 2026-11-16: TODO.md marks the finding fixed and adds the follow-up named under Scope. |
 
 ## Design
 
@@ -83,3 +83,6 @@ Out:
 ## Status log
 
 - 2026-11-16: Drafted and approved by Ibrahim Rayamah ("Fix context shift"), after the finding was traced to the measure, the early-failure cases and the missing final check.
+- 2026-11-16: Implemented on macOS arm64 as the evidence rows record.
+  - Checks: `cargo test --workspace --no-fail-fast` with every test setting, 597 passed and 1 failed. The failure was `loads_lazily_answers_and_reuses_the_prefix`, on its wall-time check while 17 model tests loaded at once; it passed alone twice and is recorded in TODO.md. The worker-mode run of the model, media and worker suites, 29 passed. Clippy with `-D warnings` on `anet-explain` and `anet-serve`, and `cargo fmt --check`.
+  - Implementation decisions: the early-failure cases of the old shift (`ShiftError::Message`) became the same refusal. An index that cannot be missing, the user message after the turns to drop, is an explicit `ShiftError::Turns` rather than a substitute value. The refusal's token count is a `u64`, so no count is clamped.

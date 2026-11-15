@@ -175,6 +175,10 @@ pub enum Refusal {
         "A message spells the media marker, which only the engine may write for a medium, so the conversation was refused"
     )]
     MediaMarkerInContent,
+    #[error(
+        "The conversation takes {tokens} tokens, more than the model's context of {context} even after dropping the earlier turns it may drop; shorten or summarise it"
+    )]
+    ConversationTooLong { tokens: u64, context: u32 },
 }
 
 /// The kind of a medium, for refusals (specs/0026).
@@ -415,8 +419,15 @@ pub enum ShiftError {
     )]
     MediaInHistory,
 
-    #[error("Missing expected message {0}")]
-    Message(String),
+    /// The conversation cannot fit the context (specs/0052, SFT-2); carried
+    /// as a source so `Refusal::found_in` finds it.
+    #[error("{0}")]
+    Refused(#[from] Refusal),
+
+    /// A turn the shift found when it measured the conversation is missing
+    /// when it drops; the conversation is left as it was.
+    #[error("The context shift lost track of the conversation's turns: {0}")]
+    Turns(&'static str),
 
     #[error("Could not tokenize template render {0}")]
     StringToToken(#[from] llama_cpp_2::StringToTokenError),

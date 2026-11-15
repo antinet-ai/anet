@@ -1483,77 +1483,72 @@ impl Worker<'_, ChatWorker> {
         Ok(kept_tokens)
     }
 
+    /// Drops the oldest turns the shift may drop, measuring the shortened
+    /// conversation, until it takes at most half the context (specs/0052,
+    /// SFT-1). It keeps the system message, the first exchange and the last
+    /// two user messages with what follows them. A conversation still longer
+    /// than the context is refused (SFT-2).
     fn context_shift(&mut self) -> Result<(), ShiftError> {
         if !self.extra.media.is_empty() {
             return Err(ShiftError::MediaInHistory);
         }
         info!("Context shift happens!");
-        let target_token_size = (self.ctx.n_ctx() / 2) as usize;
+        let context_tokens = self.ctx.n_ctx();
+        let target_token_size = (context_tokens / 2) as usize;
         let mut messages = self.extra.messages.clone();
-
-        // Find indices to preserve
-        let system_end = if matches!(messages[0].role(), Role::System) {
-            1
-        } else {
-            0
+        let too_long = |tokens: usize| {
+            ShiftError::Refused(Refusal::ConversationTooLong {
+                tokens: tokens as u64,
+                context: context_tokens,
+            })
         };
-        let first_user_message_index =
-            self.find_next_user_message(&messages, system_end)
-                .ok_or(ShiftError::Message(
-                    "No first user message in chat history".into(),
-                ))?;
-        let first_deletable_index = self
-            .find_next_user_message(&messages, first_user_message_index + 1)
-            .ok_or(ShiftError::Message("No deletable messages".into()))?; // Assuming assistant after user
-        let mut last_deletable_index = self
-            .find_start_of_last_n_user_messages(&messages, 2)
-            .ok_or(ShiftError::Message(
-                "Less than two user messages in chat history.".into(),
-            ))?
-            - 1;
 
-        // Two is the smallest number of messages we can delete as we need to preserve the message structure.
-        // There might be a better start guess here.
+        let system_end = match messages.first() {
+            Some(first) if matches!(first.role(), Role::System) => 1,
+            _ => 0,
+        };
+        let droppable = self
+            .find_next_user_message(&messages, system_end)
+            .and_then(|first_user| {
+                let first_deletable = self.find_next_user_message(&messages, first_user + 1)?;
+                let last_deletable = self
+                    .find_start_of_last_n_user_messages(&messages, 2)?
+                    .checked_sub(1)?;
+                Some((first_deletable, last_deletable))
+            });
+        let Some((first_deletable_index, mut last_deletable_index)) = droppable else {
+            // Nothing may be dropped, so the conversation stays as long as it
+            // is, which is longer than the context.
+            return Err(too_long(self.render_messages(&messages)?.n_tokens()));
+        };
+
+        // Two is the smallest number of messages we can delete as we need to
+        // preserve the message structure; the count doubles each step.
         let mut messages_to_delete = 2;
-
-        // Delete messages until context is small enough or only essential messages are left.
-        // Double the number of messages to delete each iteration. This is a simple and kind of stupid solution, as it might overshoot by a lot.
-        // Plenty of optimization options here.
-
-        loop {
-            // No non-essential messages left to delete or the new context has reached desired size.
-            if first_deletable_index > last_deletable_index {
-                break;
-            }
-
-            let chunks = self.render_as_chunks()?;
-            if chunks.n_tokens() <= target_token_size {
-                break;
-            }
-
+        let mut tokens = self.render_messages(&messages)?.n_tokens();
+        while first_deletable_index <= last_deletable_index && tokens > target_token_size {
             let target_delete_index = min(
                 first_deletable_index + messages_to_delete - 1,
                 last_deletable_index,
             );
-
-            // Find the first user message after target delete index and choose the message before.
-            // This is to ensure that resulting chat history still follows the user then assistant format
-            let delete_index = min(
-                self.find_next_user_message(&messages, target_delete_index + 1)
-                    .ok_or(ShiftError::Message(
-                        "Could find user message supposed to be there".into(),
-                    ))?
-                    - 1,
-                last_deletable_index,
-            ); // should never fail
+            // The message before the next user message, so the history keeps
+            // its user-then-assistant shape.
+            // A user message always follows: the last two are never dropped.
+            let next_user = self
+                .find_next_user_message(&messages, target_delete_index + 1)
+                .ok_or(ShiftError::Turns("no user message after the turns to drop"))?;
+            let delete_index = min(next_user - 1, last_deletable_index);
             messages.drain(first_deletable_index..=delete_index);
             messages_to_delete *= 2;
-
-            let messages_deleted = delete_index - first_deletable_index + 1;
-
-            last_deletable_index -= messages_deleted;
+            // The first droppable index is at least one past the first user
+            // message, so this never goes below it.
+            last_deletable_index -= delete_index - first_deletable_index + 1;
+            tokens = self.render_messages(&messages)?.n_tokens();
         }
 
+        if tokens > context_tokens as usize {
+            return Err(too_long(tokens));
+        }
         self.extra.messages = messages;
         Ok(())
     }
@@ -1794,10 +1789,16 @@ impl Worker<'_, ChatWorker> {
     }
 
     fn render_as_chunks(&mut self) -> Result<TokenizerChunks, RenderError> {
+        self.render_messages(&self.extra.messages)
+    }
+
+    /// `messages` rendered as the worker would read them, with its template,
+    /// template variables and media.
+    fn render_messages(&self, messages: &[Message]) -> Result<TokenizerChunks, RenderError> {
         let template_context = ChatTemplateContext::new(self.extra.template_variables.clone());
         self.tokenizer.tokenize_conversation(
             &self.extra.chat_template,
-            &self.extra.messages,
+            messages,
             &template_context,
             &self.extra.media,
         )
