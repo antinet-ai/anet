@@ -64,6 +64,8 @@ fn stub_vision_worker() {
         egress,
         discovery_interface,
         secret_key,
+        media_key,
+        retention_days,
         ..
     } = hello.message
     else {
@@ -73,6 +75,8 @@ fn stub_vision_worker() {
         "egress": egress,
         "discovery_interface": discovery_interface,
         "secret_key_hex_bytes": secret_key.len(),
+        "media_key_differs": media_key.len() == 64 && media_key != secret_key,
+        "retention_days": retention_days,
     });
     let mut streams = StubStreams {
         piece_bytes,
@@ -241,7 +245,8 @@ fn stub_vision_worker() {
                                     "targets": [{"label": "no-helmet", "confidence": 0.9}],
                                     "decision": {
                                         "models": [{"code": "7982161", "digest": digest, "version": asked["alarm_version"]}],
-                                        "confidence": 0.9
+                                        "confidence": 0.9,
+                                        "threshold": 0.5
                                     }
                                 });
                                 send(
@@ -1597,7 +1602,7 @@ async fn alarms_are_recorded_as_decisions_and_acted_on() {
     assert_eq!(recorded["model_digest"], digest.as_str());
     assert_eq!(recorded["model_version"], 4);
     assert_eq!(recorded["confidence"], 0.9);
-    assert_eq!(recorded["threshold"], serde_json::Value::Null);
+    assert_eq!(recorded["threshold"], 0.5);
     assert_eq!(recorded["sent_to_person"], true);
     assert_eq!(recorded["answer"]["urgency"], "helmet");
 
@@ -1697,6 +1702,8 @@ async fn outbound_connections_are_chosen_by_the_site_and_recorded() {
     assert_eq!(status, 200);
     assert_eq!(echo["hello"]["egress"], serde_json::json!([]));
     assert_eq!(echo["hello"]["secret_key_hex_bytes"], 64);
+    assert_eq!(echo["hello"]["media_key_differs"], true);
+    assert_eq!(echo["hello"]["retention_days"], 30);
 
     let wanted = r#"{"egress":["mqtt","onvif_discovery"],"discovery_interface":"eth0"}"#;
     let (status, _, _) = engineer_client
@@ -2515,10 +2522,16 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
     running.stop().await;
     assert_eq!(site.events_named(&log, "vision_worker_stopped").len(), 1);
 
-    // VEG-6: the key that seals the worker's credentials is in no file it
-    // wrote or was installed with, in either form.
-    let key = site_key().derive_bytes(b"anet-vision secrets v1").unwrap();
-    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    // VEG-6, VEV-1: the keys that seal the worker's credentials and media
+    // are in no file it wrote or was installed with, in either form.
+    let keys: Vec<(Vec<u8>, String)> = [&b"anet-vision secrets v1"[..], b"anet-vision media v1"]
+        .into_iter()
+        .map(|label| {
+            let key = site_key().derive_bytes(label).unwrap();
+            let hex = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            (key.to_vec(), hex)
+        })
+        .collect();
     let mut pending = vec![
         site.vision.data_directory.clone(),
         site.vision.install_directory.clone(),
@@ -2533,16 +2546,18 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
             } else if kind.is_file() {
                 let bytes = std::fs::read(entry.path()).unwrap();
                 files += 1;
-                assert!(
-                    !bytes
-                        .windows(key.len())
-                        .any(|window| window == key.as_slice())
-                        && !bytes
-                            .windows(hex.len())
-                            .any(|window| window == hex.as_bytes()),
-                    "{} holds the secrets key",
-                    entry.path().display()
-                );
+                for (key, hex) in &keys {
+                    assert!(
+                        !bytes
+                            .windows(key.len())
+                            .any(|window| window == key.as_slice())
+                            && !bytes
+                                .windows(hex.len())
+                                .any(|window| window == hex.as_bytes()),
+                        "{} holds a key",
+                        entry.path().display()
+                    );
+                }
             }
         }
     }
