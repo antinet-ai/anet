@@ -375,6 +375,10 @@ pub fn find_chunks_prefix_difference(old: &TokenizerChunks, new: &TokenizerChunk
         if let Some(token_prefix_index) = longest_common_prefix_index {
             return new_start + token_prefix_index;
         }
+        // One list is a prefix of the other, as when a request repeats the
+        // previous one or adds a turn to it: the shorter list is shared
+        // whole (specs/0051, PFX-1).
+        return new_start + new_tokens.len().min(old_tokens.len());
     }
 
     new_start
@@ -736,6 +740,44 @@ mod tests {
 
         assert_eq!(prefix_index, 0); // No common prefix
         assert_eq!(new.tail(prefix_index).n_tokens(), 0); // Nothing to reload
+    }
+
+    #[test]
+    fn a_chunk_that_extends_the_old_one_shares_the_old_tokens() {
+        // A conversation that grew by a turn: one text chunk each, the old
+        // tokens a prefix of the new (specs/0051, PFX-1).
+        let old = create_chunks(vec![create_text_chunk(vec![1, 2, 3, 4])]);
+        let new = create_chunks(vec![create_text_chunk(vec![1, 2, 3, 4, 5, 6])]);
+
+        let prefix_index = find_chunks_prefix_difference(&old, &new);
+
+        assert_eq!(prefix_index, 4);
+        assert_eq!(new.tail(prefix_index).n_tokens(), 2);
+    }
+
+    #[test]
+    fn a_chunk_that_is_a_prefix_of_the_old_one_is_shared_whole() {
+        // A repeated request: the new prompt ends where the old answer began.
+        let old = create_chunks(vec![create_text_chunk(vec![1, 2, 3, 4, 5, 6])]);
+        let new = create_chunks(vec![create_text_chunk(vec![1, 2, 3])]);
+
+        let prefix_index = find_chunks_prefix_difference(&old, &new);
+
+        assert_eq!(prefix_index, 3);
+        assert_eq!(new.tail(prefix_index).n_tokens(), 0);
+    }
+
+    #[test]
+    fn a_difference_inside_the_old_answer_stops_the_shared_part_there() {
+        // The answer the context holds differs from the new render's copy
+        // of it at its third token (specs/0051, PFX-5).
+        let old = create_chunks(vec![create_text_chunk(vec![1, 2, 3, 10, 11, 12])]);
+        let new = create_chunks(vec![create_text_chunk(vec![1, 2, 3, 10, 11, 99, 7, 8])]);
+
+        let prefix_index = find_chunks_prefix_difference(&old, &new);
+
+        assert_eq!(prefix_index, 5);
+        assert_eq!(new.tail(prefix_index).n_tokens(), 3);
     }
 
     #[test]
