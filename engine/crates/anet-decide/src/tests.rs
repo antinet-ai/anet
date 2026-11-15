@@ -90,6 +90,7 @@ impl Site {
                 .public_keys()
                 .expect("Failed to read the test public keys"),
             [BundleKind::Base],
+            anet_trust::RolePatterns::every_role(),
         )
         .expect("Failed to build the test trust anchor");
         let anchors = TrustAnchors::new(vec![anchor]).expect("Failed to build the test anchors");

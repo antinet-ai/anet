@@ -247,6 +247,9 @@ pub enum SecurityEventKind {
     VisionWorkerStarted,
     VisionWorkerStopped,
     VisionWorkerExited,
+    VisionWorkerStartRefused,
+    VisionBundleImportRefused,
+    VisionModelsChanged,
 }
 
 impl SecurityEventKind {
@@ -303,6 +306,9 @@ impl SecurityEventKind {
             Self::VisionWorkerStarted => "vision_worker_started",
             Self::VisionWorkerStopped => "vision_worker_stopped",
             Self::VisionWorkerExited => "vision_worker_exited",
+            Self::VisionWorkerStartRefused => "vision_worker_start_refused",
+            Self::VisionBundleImportRefused => "vision_bundle_import_refused",
+            Self::VisionModelsChanged => "vision_models_changed",
         }
     }
 
@@ -357,7 +363,10 @@ impl SecurityEventKind {
             | Self::WorkerExited
             | Self::VisionWorkerStarted
             | Self::VisionWorkerStopped
-            | Self::VisionWorkerExited => EventCategory::Serve,
+            | Self::VisionWorkerExited
+            | Self::VisionWorkerStartRefused => EventCategory::Serve,
+            Self::VisionBundleImportRefused => EventCategory::Store,
+            Self::VisionModelsChanged => EventCategory::Model,
         }
     }
 
@@ -398,7 +407,8 @@ impl SecurityEventKind {
             | Self::WorkerStarted
             | Self::WorkerStopped
             | Self::VisionWorkerStarted
-            | Self::VisionWorkerStopped => EventOutcome::Success,
+            | Self::VisionWorkerStopped
+            | Self::VisionModelsChanged => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
@@ -408,7 +418,9 @@ impl SecurityEventKind {
             | Self::LoginRefused
             | Self::AccessRefused
             | Self::PeerRefused
-            | Self::RequestRefused => EventOutcome::Refused,
+            | Self::RequestRefused
+            | Self::VisionWorkerStartRefused
+            | Self::VisionBundleImportRefused => EventOutcome::Refused,
             Self::BundleVerificationFailed
             | Self::LogStorageWarning
             | Self::PolicyError
@@ -472,6 +484,11 @@ impl SecurityEventKind {
             Self::VisionWorkerStarted => "Started the vision worker process",
             Self::VisionWorkerStopped => "Stopped the vision worker process in order",
             Self::VisionWorkerExited => "The vision worker process exited or was ended",
+            Self::VisionWorkerStartRefused => {
+                "Refused to start the vision worker with the active vision models"
+            }
+            Self::VisionBundleImportRefused => "Refused to import a vision model bundle",
+            Self::VisionModelsChanged => "Changed the active vision models",
         }
     }
 }

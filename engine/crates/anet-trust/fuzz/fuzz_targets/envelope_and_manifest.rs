@@ -11,7 +11,7 @@ static ANCHORS: LazyLock<TrustAnchors> = LazyLock::new(|| {
     let anchor = TrustAnchor::new(
         "fuzz-vendor",
         signer.public_keys().expect("public key export failed"),
-        [BundleKind::Base, BundleKind::Adapter],
+        [BundleKind::Base, BundleKind::Adapter], anet_trust::RolePatterns::every_role()
     )
     .expect("anchor construction failed");
     TrustAnchors::new(vec![anchor]).expect("anchor set construction failed")

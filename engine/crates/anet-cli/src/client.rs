@@ -128,6 +128,39 @@ impl Client {
         Ok((status, value))
     }
 
+    /// A request with a body of the caller's own type and headers, such as
+    /// a vision bundle (specs/0032, VMT-5).
+    pub async fn bytes(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+    ) -> Result<(u16, serde_json::Value), ClientError> {
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "anet");
+        if let Some(token) = &self.token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let response = self
+            .sender
+            .send_request(request.body(Full::new(Bytes::from(body)))?)
+            .await?;
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, value))
+    }
+
     /// Streams a chat completion, handing each piece of text to `emit`,
     /// and returns the whole answer.
     pub async fn stream_chat(

@@ -40,6 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "vendor",
         vendor_keys,
         [BundleKind::Base],
+        anet_trust::RolePatterns::every_role(),
     )?])?;
     let security_log = SecurityLog::open(SecurityLogConfig::new(security_log_directory))?;
 

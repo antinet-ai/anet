@@ -9,6 +9,10 @@ pub struct VisionConfig {
     pub memory_bytes: u64,
     pub cpu_cores: f64,
     pub cgroup_directory: PathBuf,
+    /// The chip the installed `anet-vision` is built for; only vision
+    /// bundles for it are imported, activated or handed over (specs/0032,
+    /// VMT-4).
+    pub chip: anet_trust::VisionChip,
 }
 
 enum Expected {
@@ -141,6 +145,7 @@ mod tests {
             memory_bytes: 1 << 30,
             cpu_cores: 1.0,
             cgroup_directory: root.join("cgroup"),
+            chip: anet_trust::VisionChip::Rv1126b,
         }
     }
 
@@ -200,6 +205,7 @@ mod tests {
             memory_bytes: 1 << 30,
             cpu_cores: 1.0,
             cgroup_directory: "/sys/fs/cgroup/anet".into(),
+            chip: anet_trust::VisionChip::X86,
         };
         let error = config.check().unwrap_err().to_string();
         assert!(error.contains("Linux only"), "{error}");

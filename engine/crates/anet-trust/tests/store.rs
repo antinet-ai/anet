@@ -6,8 +6,8 @@ use anet_test_support::AccessFixture;
 use anet_trust::errors::{AccessError, StoreError, VerifyError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
-    BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, SecurityLog, SecurityLogConfig,
-    Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, TrustAnchors,
+    BundleKind, ENVELOPE_FILE_NAME, ModelRole, ModelStore, RolePatterns, SecurityLog,
+    SecurityLogConfig, Sha256Digest, SignerKeyPair, SiteKey, TrustAnchor, TrustAnchors,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,18 +66,21 @@ impl Site {
                 "vendor",
                 self.vendor.public_keys().unwrap(),
                 [BundleKind::Base],
+                anet_trust::RolePatterns::every_role(),
             )
             .unwrap(),
             TrustAnchor::new(
                 "second-vendor",
                 self.second_vendor.public_keys().unwrap(),
                 [BundleKind::Base],
+                RolePatterns::parse("explanation,embedding").unwrap(),
             )
             .unwrap(),
             TrustAnchor::new(
                 "site",
                 self.site.public_keys().unwrap(),
                 [BundleKind::Adapter],
+                anet_trust::RolePatterns::every_role(),
             )
             .unwrap(),
         ])
@@ -470,6 +473,101 @@ fn site_key_cannot_sign_a_base_model() {
             ..
         })
     ));
+}
+
+fn vision_spec(version: u64) -> BundleSpec {
+    BundleSpec {
+        role: ModelRole::new("vision-7982161-rv1126b").unwrap(),
+        kind: BundleKind::Base,
+        version,
+        base_bundle: None,
+        entry: "config.json".to_string(),
+    }
+}
+
+fn logged_events(site: &Site, name: &str) -> Vec<serde_json::Value> {
+    let head = site.security_log.head().unwrap();
+    let mut exported = Vec::new();
+    anet_trust::security_log::export_records(
+        &site.workspace.path().join("security-log"),
+        1,
+        head.seq,
+        &mut exported,
+    )
+    .unwrap();
+    exported
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice::<serde_json::Value>(line).unwrap())
+        .filter(|record| record["event"] == name)
+        .collect()
+}
+
+#[test]
+fn a_signer_may_sign_only_the_roles_its_anchor_names() {
+    let site = Site::new();
+    let store = site.store();
+    let (source, _) = site.bundle("vision", b"{}", vision_spec(1), &site.second_vendor);
+
+    let result = store.import(&site.access.engineer, &source);
+    assert!(
+        matches!(&result, Err(StoreError::SignerRoleNotAllowed { signer, role })
+            if signer == "second-vendor" && role.as_str() == "vision-7982161-rv1126b"),
+        "{result:?}"
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .starts_with("role_not_allowed")
+    );
+    let refusals = logged_events(&site, "bundle_import_refused");
+    let refusal = refusals.last().unwrap();
+    assert!(
+        refusal["fields"]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("role_not_allowed")
+    );
+    assert_eq!(refusal["fields"]["principal"].as_str().unwrap().len(), 64);
+
+    let (allowed, _) = site.bundle("explanation", b"weights", base_spec(1), &site.second_vendor);
+    store.import(&site.access.engineer, &allowed).unwrap();
+    let imported = logged_events(&site, "bundle_imported");
+    assert_eq!(
+        imported.last().unwrap()["fields"]["principal"],
+        refusal["fields"]["principal"],
+        "the import names who imported"
+    );
+}
+
+#[test]
+fn a_bundle_whose_signer_lost_the_role_is_refused_on_open() {
+    let site = Site::new();
+    let (source, digest) = site.bundle("vision", b"{}", vision_spec(1), &site.vendor);
+    site.store().import(&site.access.engineer, &source).unwrap();
+
+    let narrowed = ModelStore::new(
+        &site.store_root,
+        TrustAnchors::new(vec![
+            TrustAnchor::new(
+                "vendor",
+                site.vendor.public_keys().unwrap(),
+                [BundleKind::Base],
+                RolePatterns::parse("explanation").unwrap(),
+            )
+            .unwrap(),
+        ])
+        .unwrap(),
+        Arc::clone(&site.security_log),
+        Arc::clone(&site.access.control),
+    )
+    .unwrap();
+    let result = narrowed.verified_bundle(digest);
+    assert!(
+        matches!(result, Err(StoreError::SignerRoleNotAllowed { .. })),
+        "{result:?}"
+    );
 }
 
 #[test]

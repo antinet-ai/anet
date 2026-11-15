@@ -13,6 +13,8 @@ pub mod tools;
 pub mod types;
 #[cfg(unix)]
 pub mod vision;
+#[cfg(unix)]
+mod vision_models;
 
 use crate::decisions::Tasks;
 use crate::engine::{CompletionHandle, Engine, UnloadReason};
@@ -287,7 +289,15 @@ pub fn router(state: AppState) -> Router {
             post(vision::api_request).put(vision::api_request),
         )
         .route("/v1/vision/media/{*path}", get(vision::media))
-        .route("/v1/vision/events", get(vision::events));
+        .route("/v1/vision/events", get(vision::events))
+        .route(
+            "/v1/vision/bundles",
+            post(vision_models::import_bundle).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/vision/models",
+            get(vision_models::list_models).put(vision_models::change_models),
+        );
     router
         .layer(DefaultBodyLimit::max(
             ServeSettings::MAX_REQUEST_BYTES as usize,

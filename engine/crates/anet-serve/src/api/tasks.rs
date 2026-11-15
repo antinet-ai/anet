@@ -387,6 +387,8 @@ pub async fn write_settings(
     let current = state.settings();
     let session = state.authenticate(&connection, &headers)?;
     let settings: Settings = parse_body(&body, &current)?;
+    #[cfg(unix)]
+    super::vision_models::refuse_active_set_change(&current, &settings.serve)?;
     state
         .access
         .set_settings(&session, settings)

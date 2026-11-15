@@ -1,15 +1,21 @@
 use super::config::VisionConfig;
 use super::events::EventHub;
 use super::protocol::{
-    ANSWER_STATUSES, Received, UNSOLICITED_REQUEST, VISION_PROTOCOL_VERSION, VisionServiceMessage,
-    VisionWorkerMessage, WireFailure, read_message,
+    ANSWER_STATUSES, Received, UNSOLICITED_REQUEST, VISION_PACKET_LIMITS, VISION_PROTOCOL_VERSION,
+    VisionServiceMessage, VisionWorkerMessage, WireFailure, WireModelRefusal,
 };
 use crate::errors::ServeError;
 use crate::worker::cap::{self, AppliedCap};
 use crate::worker::protocol::{Packet, ProtocolError, WireIdentity};
 use crate::worker::transport::{ChannelReader, ChannelWriter};
 use anet_host::{ProcessIdentity, ProcessWatch};
-use anet_trust::{AccessControl, SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest};
+use anet_trust::vision::{
+    VISION_CONFIG_FILE, VisionBundleFiles, check_vision_bundle, check_vision_config,
+};
+use anet_trust::{
+    AccessControl, ModelStore, SecurityEvent, SecurityEventKind, SecurityLog, Sha256Digest,
+    VerifiedBundle, VisionChip,
+};
 use std::collections::{HashMap, HashSet};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +26,7 @@ use tokio::sync::oneshot;
 const SOURCE: &str = env!("CARGO_PKG_NAME");
 const STARTED_DEADLINE: Duration = Duration::from_secs(10);
 const READY_DEADLINE: Duration = Duration::from_secs(120);
+const MODELS_DEADLINE: Duration = Duration::from_secs(30);
 const ORDERLY_EXIT_DEADLINE: Duration = Duration::from_secs(30);
 const FIRST_RESTART_DELAY: Duration = Duration::from_secs(1);
 const LONGEST_RESTART_DELAY: Duration = Duration::from_secs(60);
@@ -41,7 +48,12 @@ pub(crate) struct Answer {
 type AnswerSender = oneshot::Sender<Result<Answer, ServeError>>;
 
 enum Startup {
-    Started { version: u32, worker: WireIdentity },
+    Started {
+        version: u32,
+        worker: WireIdentity,
+        chip: String,
+    },
+    Models(Result<(), Vec<WireModelRefusal>>),
     Ready,
 }
 
@@ -90,6 +102,18 @@ impl Connection {
             .map_err(|error| format!("the worker's channel could not be written: {error}"))
     }
 
+    fn send_file(
+        &self,
+        message: &VisionServiceMessage,
+        file: std::os::fd::BorrowedFd<'_>,
+    ) -> Result<(), String> {
+        let packet = Packet::message(UNSOLICITED_REQUEST, message, Vec::new())
+            .map_err(|error| error.to_string())?;
+        lock(&self.writer)
+            .send(&packet, &[file])
+            .map_err(|error| format!("the worker's channel could not be written: {error}"))
+    }
+
     fn send_unsolicited(&self, message: &VisionServiceMessage) -> Result<(), String> {
         let packet = Packet::message(UNSOLICITED_REQUEST, message, Vec::new())
             .map_err(|error| error.to_string())?;
@@ -113,8 +137,25 @@ impl Connection {
         } = received;
         if request == UNSOLICITED_REQUEST {
             return match message {
-                VisionWorkerMessage::Started { version, worker } => {
-                    self.signal_startup(Startup::Started { version, worker })
+                VisionWorkerMessage::Started {
+                    version,
+                    worker,
+                    chip,
+                } => self.signal_startup(Startup::Started {
+                    version,
+                    worker,
+                    chip,
+                }),
+                VisionWorkerMessage::ModelsAccepted {} => {
+                    self.signal_startup(Startup::Models(Ok(())))
+                }
+                VisionWorkerMessage::ModelsRefused { refusals } => {
+                    if refusals.is_empty()
+                        || refusals.len() > anet_trust::ServeSettings::MAX_VISION_MODELS
+                    {
+                        return Err(format!("a refusal of {} models", refusals.len()));
+                    }
+                    self.signal_startup(Startup::Models(Err(refusals)))
                 }
                 VisionWorkerMessage::Ready {} => {
                     self.signal_startup(Startup::Ready)?;
@@ -151,6 +192,8 @@ impl Connection {
                 "the vision worker could not read the request".to_string(),
             )),
             VisionWorkerMessage::Started { .. }
+            | VisionWorkerMessage::ModelsAccepted {}
+            | VisionWorkerMessage::ModelsRefused { .. }
             | VisionWorkerMessage::Ready {}
             | VisionWorkerMessage::Event {} => {
                 return Err(format!("a start-up or event message for request {request}"));
@@ -261,7 +304,21 @@ impl Connection {
 
 fn read_worker(connection: Arc<Connection>, mut reader: ChannelReader) {
     loop {
-        match read_message::<VisionWorkerMessage>(&mut reader) {
+        let received = reader.receive(&VISION_PACKET_LIMITS).and_then(|received| {
+            if !received.descriptors.is_empty() {
+                return Err(ProtocolError::Parts(
+                    "the worker sent a descriptor, which it never may".to_string(),
+                ));
+            }
+            let packet = received.packet;
+            let message: VisionWorkerMessage = packet.parse()?;
+            Ok(Received {
+                request: packet.request,
+                message,
+                part: packet.blobs.into_iter().next(),
+            })
+        });
+        match received {
             Ok(received) => {
                 if let Err(violation) = connection.dispatch(received) {
                     connection.fail(&format!("the worker broke the protocol: {violation}"));
@@ -283,6 +340,13 @@ fn read_worker(connection: Arc<Connection>, mut reader: ChannelReader) {
 struct State {
     current: Option<Arc<Connection>>,
     stopping: bool,
+    /// Why the worker is kept down: an active bundle that does not verify
+    /// or that the worker refused (specs/0032, VMT-8). Cleared when the
+    /// active set changes.
+    refused: Option<String>,
+    /// Raised by every change of the active set, so the supervisor starts
+    /// the worker again at once instead of after its restart delay.
+    models_generation: u64,
 }
 
 struct Shared {
@@ -292,38 +356,54 @@ struct Shared {
 
 pub struct VisionWorker {
     config: VisionConfig,
+    store: Arc<ModelStore>,
     log: Arc<SecurityLog>,
     access: Arc<AccessControl>,
     shared: Arc<Shared>,
     events: Arc<EventHub>,
     lifecycle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// One vision bundle import at a time (specs/0032, VMT-5).
+    pub(crate) import_lock: tokio::sync::Mutex<()>,
+    /// Held from reading the active set to saving its change, so two
+    /// changes cannot overwrite each other unseen (VMT-7).
+    pub(crate) models_lock: tokio::sync::Mutex<()>,
 }
 
 impl VisionWorker {
     pub(crate) fn new(
         config: VisionConfig,
+        store: Arc<ModelStore>,
         log: Arc<SecurityLog>,
         access: Arc<AccessControl>,
     ) -> Result<Self, ServeError> {
         config.check()?;
         Ok(Self {
             config,
+            store,
             log,
             access,
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     current: None,
                     stopping: false,
+                    refused: None,
+                    models_generation: 0,
                 }),
                 changed: Condvar::new(),
             }),
             events: Arc::new(EventHub::default()),
             lifecycle: Mutex::new(None),
+            import_lock: tokio::sync::Mutex::new(()),
+            models_lock: tokio::sync::Mutex::new(()),
         })
     }
 
     pub(crate) fn events(&self) -> &EventHub {
         &self.events
+    }
+
+    pub(crate) fn chip(&self) -> VisionChip {
+        self.config.chip
     }
 
     pub(crate) fn start(self: &Arc<Self>) -> Result<(), ServeError> {
@@ -369,6 +449,10 @@ impl VisionWorker {
             _ if state.stopping => Err(ServeError::VisionUnavailable(
                 "the service is stopping".to_string(),
             )),
+            _ if state.refused.is_some() => Err(ServeError::VisionUnavailable(format!(
+                "the worker is not started until the active vision models change: {}",
+                state.refused.as_deref().unwrap_or_default()
+            ))),
             _ => Err(ServeError::VisionUnavailable(
                 "the worker is not running; it is being started again".to_string(),
             )),
@@ -423,12 +507,51 @@ impl VisionWorker {
         }
     }
 
+    /// The worker's state as the model routes report it, which they do
+    /// whatever that state is (specs/0032, VMT-7).
+    pub(crate) fn state_description(&self) -> String {
+        let state = lock(&self.shared.state);
+        match (&state.current, &state.refused) {
+            (_, Some(reason)) => format!("refused: {reason}"),
+            (Some(connection), None) if connection.is_serving() => "serving".to_string(),
+            (Some(_), None) => "starting".to_string(),
+            (None, None) if state.stopping => "stopping".to_string(),
+            (None, None) => "restarting".to_string(),
+        }
+    }
+
+    /// Restarts the worker at once on a new active set, whether it was
+    /// serving, waiting to restart or kept down (specs/0032, VMT-7).
+    pub(crate) fn models_changed(&self) {
+        let current = {
+            let mut state = lock(&self.shared.state);
+            state.models_generation += 1;
+            state.refused = None;
+            state.current.take()
+        };
+        self.shared.changed.notify_all();
+        if let Some(connection) = current {
+            connection.shut_down();
+        }
+    }
+
     fn keep_running(self: Arc<Self>) {
         let mut delay = FIRST_RESTART_DELAY;
         loop {
-            if lock(&self.shared.state).stopping {
-                return;
-            }
+            let generation = {
+                let mut state = lock(&self.shared.state);
+                while state.refused.is_some() && !state.stopping {
+                    state = self
+                        .shared
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                if state.stopping {
+                    return;
+                }
+                state.models_generation
+            };
             let started_at = Instant::now();
             match self.start_once() {
                 Ok(connection) => {
@@ -451,6 +574,13 @@ impl VisionWorker {
                         state.current = None;
                     }
                 }
+                Err(ServeError::VisionStartRefused(reason)) => {
+                    let mut state = lock(&self.shared.state);
+                    if state.models_generation == generation {
+                        state.refused = Some(reason);
+                    }
+                    continue;
+                }
                 Err(error) => {
                     tracing::error!(%error, "the vision worker could not be started");
                 }
@@ -460,7 +590,7 @@ impl VisionWorker {
             }
             let deadline = Instant::now() + delay;
             let mut state = lock(&self.shared.state);
-            while !state.stopping {
+            while !state.stopping && state.models_generation == generation {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     break;
@@ -472,15 +602,91 @@ impl VisionWorker {
                     .unwrap_or_else(PoisonError::into_inner)
                     .0;
             }
+            if state.models_generation != generation {
+                delay = FIRST_RESTART_DELAY;
+                continue;
+            }
             drop(state);
             delay = (delay * 2).min(LONGEST_RESTART_DELAY);
         }
+    }
+
+    /// Every active bundle verified afresh and checked against the vision
+    /// bundle shape and this machine's chip (specs/0032, VMT-8). A bundle
+    /// that fails keeps the worker down, recorded, rather than starting it
+    /// without that model.
+    fn active_models(&self) -> Result<Vec<ActiveModel>, ServeError> {
+        let settings = self.access.settings().serve;
+        let mut models: Vec<ActiveModel> = Vec::with_capacity(settings.vision_models.len());
+        let mut active_bytes: u64 = 0;
+        for digest in &settings.vision_models {
+            let checked = (|| -> Result<ActiveModel, String> {
+                let bundle = self
+                    .store
+                    .verified_bundle(*digest)
+                    .map_err(|error| error.to_string())?;
+                let files = check_vision_bundle(&bundle).map_err(|error| error.to_string())?;
+                if files.role.chip() != self.config.chip {
+                    return Err(format!(
+                        "it is built for {}, this machine's vision worker for {}",
+                        files.role.chip(),
+                        self.config.chip
+                    ));
+                }
+                let config = bundle
+                    .read_file(VISION_CONFIG_FILE)
+                    .map_err(|error| error.to_string())?;
+                check_vision_config(&files.role, &config).map_err(|error| error.to_string())?;
+                if models.iter().any(|model| model.files.role == files.role) {
+                    return Err(format!(
+                        "another active bundle has the role {}",
+                        files.role.to_model_role()
+                    ));
+                }
+                Ok(ActiveModel { bundle, files })
+            })();
+            let model = match checked {
+                Ok(model) => model,
+                Err(reason) => return Err(self.refuse_start(Some(*digest), &reason)),
+            };
+            active_bytes = active_bytes
+                .saturating_add(model.files.model_bytes)
+                .saturating_add(model.files.config_bytes);
+            models.push(model);
+        }
+        if active_bytes > settings.vision_max_active_bytes {
+            return Err(self.refuse_start(
+                None,
+                &format!(
+                    "the active vision models hold {active_bytes} bytes, above the bound of {}",
+                    settings.vision_max_active_bytes
+                ),
+            ));
+        }
+        Ok(models)
+    }
+
+    fn refuse_start(&self, bundle: Option<Sha256Digest>, reason: &str) -> ServeError {
+        let mut event = SecurityEvent::new(SecurityEventKind::VisionWorkerStartRefused, SOURCE)
+            .field("reason", reason);
+        if let Some(bundle) = bundle {
+            event = event.field("bundle", bundle);
+        }
+        if let Err(error) = self.log.record(event) {
+            tracing::error!(%error, "the refused vision worker start could not be recorded");
+        }
+        let reason = match bundle {
+            Some(bundle) => format!("bundle {bundle}: {reason}"),
+            None => reason.to_string(),
+        };
+        ServeError::VisionStartRefused(reason)
     }
 
     fn start_once(&self) -> Result<Arc<Connection>, ServeError> {
         let start_failed = |what: &str, error: &dyn std::fmt::Display| {
             ServeError::VisionStart(format!("{what}: {error}"))
         };
+        let models = self.active_models()?;
         let executable_digest = std::fs::File::open(&self.config.executable)
             .and_then(|mut file| Sha256Digest::of_reader(&mut file, EXECUTABLE_BYTE_LIMIT))
             .map_err(|error| start_failed("the executable could not be read", &error))?
@@ -565,11 +771,18 @@ impl VisionWorker {
             state.current = Some(Arc::clone(&connection));
         }
         self.greet(&connection, &startup_rx)?;
+        self.hand_over(&connection, &startup_rx, &models)?;
+        let handed: Vec<String> = models
+            .iter()
+            .map(|model| model.bundle.digest().to_string())
+            .collect();
+        drop(models);
         let started = SecurityEvent::new(SecurityEventKind::VisionWorkerStarted, SOURCE)
             .field("process", u64::from(identity.process_id()))
             .field("creation_stamp", identity.creation_stamp())
             .field("executable", executable_digest)
-            .field("cap", cap_description);
+            .field("cap", cap_description)
+            .field("models", handed.join(","));
         if let Err(error) = self.log.record(started) {
             connection.fail("the worker's start could not be recorded");
             return Err(error.into());
@@ -579,8 +792,8 @@ impl VisionWorker {
                 connection.ready.store(true, Ordering::SeqCst);
                 Ok(connection)
             }
-            Ok(Startup::Started { .. }) => {
-                connection.fail("the worker greeted twice");
+            Ok(Startup::Started { .. } | Startup::Models(_)) => {
+                connection.fail("the worker repeated a start-up message");
                 Err(gone(&connection))
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -610,10 +823,14 @@ impl VisionWorker {
             connection.fail(&reason);
             return Err(gone(connection));
         }
-        let (version, worker) = match startup.recv_timeout(STARTED_DEADLINE) {
-            Ok(Startup::Started { version, worker }) => (version, worker),
-            Ok(Startup::Ready) => {
-                connection.fail("the worker reported readiness before it answered the hello");
+        let (version, worker, chip) = match startup.recv_timeout(STARTED_DEADLINE) {
+            Ok(Startup::Started {
+                version,
+                worker,
+                chip,
+            }) => (version, worker, chip),
+            Ok(Startup::Ready | Startup::Models(_)) => {
+                connection.fail("the worker sent another message before it answered the hello");
                 return Err(gone(connection));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -635,8 +852,116 @@ impl VisionWorker {
             );
             return Err(gone(connection));
         }
+        if VisionChip::from_name(&chip) != Some(self.config.chip) {
+            let reason = format!(
+                "the worker is built for {chip:?}, and --vision-chip names {}",
+                self.config.chip
+            );
+            connection.fail(&reason);
+            return Err(self.refuse_start(None, &reason));
+        }
         Ok(())
     }
+
+    /// Each active bundle's `config.json` and model file as the sealed
+    /// copies the store verified, one descriptor per packet (specs/0032,
+    /// VMT-8). The worker reads exactly the bytes that were hashed and can
+    /// name no file of the store.
+    fn hand_over(
+        &self,
+        connection: &Arc<Connection>,
+        startup: &mpsc::Receiver<Startup>,
+        models: &[ActiveModel],
+    ) -> Result<(), ServeError> {
+        let sent = (|| -> Result<(), String> {
+            for model in models {
+                connection.send_unsolicited(&VisionServiceMessage::Model {
+                    role: model.files.role.to_model_role().to_string(),
+                    digest: model.bundle.digest().to_string(),
+                    version: model.bundle.version(),
+                    signer: model.bundle.signer().to_string(),
+                })?;
+                for (name, bytes) in [
+                    (VISION_CONFIG_FILE, model.files.config_bytes),
+                    (model.files.model_file.as_str(), model.files.model_bytes),
+                ] {
+                    let file = sealed_copy(&model.bundle, name)?;
+                    connection.send_file(
+                        &VisionServiceMessage::ModelFile {
+                            name: name.to_string(),
+                            bytes,
+                        },
+                        file,
+                    )?;
+                }
+            }
+            connection.send_unsolicited(&VisionServiceMessage::ModelsEnd {})
+        })();
+        if let Err(reason) = sent {
+            connection.fail(&reason);
+            return Err(gone(connection));
+        }
+        match startup.recv_timeout(MODELS_DEADLINE) {
+            Ok(Startup::Models(Ok(()))) => Ok(()),
+            Ok(Startup::Models(Err(refusals))) => {
+                let reason = refusals
+                    .iter()
+                    .map(|refusal| format!("bundle {}: {}", refusal.digest, refusal.reason))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let reason = format!("the worker refused the active models: {reason}");
+                connection.fail(&reason);
+                Err(self.refuse_start(None, &reason))
+            }
+            Ok(Startup::Started { .. } | Startup::Ready) => {
+                connection.fail("the worker did not answer the models it was handed");
+                Err(gone(connection))
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                connection.fail("the worker did not answer the models in time");
+                Err(gone(connection))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(gone(connection)),
+        }
+    }
+}
+
+/// The sealed in-memory copy a listed file was verified into, which is the
+/// only form the worker takes a model in.
+#[cfg(target_os = "linux")]
+fn sealed_copy<'bundle>(
+    bundle: &'bundle VerifiedBundle,
+    name: &str,
+) -> Result<std::os::fd::BorrowedFd<'bundle>, String> {
+    use std::os::fd::AsFd;
+    if !bundle.is_sealed_in_memory() {
+        return Err(format!(
+            "bundle {} was not verified into sealed copies",
+            bundle.digest()
+        ));
+    }
+    bundle
+        .file_handle(name)
+        .map(AsFd::as_fd)
+        .ok_or_else(|| format!("bundle {} holds no {name}", bundle.digest()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sealed_copy<'bundle>(
+    bundle: &'bundle VerifiedBundle,
+    _name: &str,
+) -> Result<std::os::fd::BorrowedFd<'bundle>, String> {
+    Err(format!(
+        "bundle {} cannot be handed over: the vision worker takes sealed copies, on Linux only",
+        bundle.digest()
+    ))
+}
+
+/// An active bundle held for the handover; its sealed copies stay open
+/// until the worker has taken its own descriptors.
+struct ActiveModel {
+    bundle: VerifiedBundle,
+    files: VisionBundleFiles,
 }
 
 impl Drop for VisionWorker {

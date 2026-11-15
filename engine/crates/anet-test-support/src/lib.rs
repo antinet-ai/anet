@@ -273,6 +273,7 @@ impl SignedModelSite {
             "vendor",
             vendor_keys.public_keys().expect("public keys"),
             [BundleKind::Base],
+            anet_trust::RolePatterns::every_role(),
         )
         .expect("the vendor anchor");
         let store = ModelStore::new(
@@ -335,6 +336,7 @@ impl SignedModelSite {
             "vendor",
             self.vendor_keys.public_keys().expect("public keys"),
             [anet_trust::BundleKind::Base],
+            anet_trust::RolePatterns::every_role(),
         )
         .expect("the vendor anchor")
     }

@@ -113,6 +113,21 @@ pub enum VisionServiceMessage {
         directory: MediaDirectory,
         path: String,
     },
+    /// One active vision bundle, followed by its two files (specs/0032,
+    /// VMT-8).
+    Model {
+        role: String,
+        digest: String,
+        version: u64,
+        signer: String,
+    },
+    /// One file of the model announced last, carrying its sealed copy as
+    /// the packet's one descriptor: `config.json` first, then the model.
+    ModelFile {
+        name: String,
+        bytes: u64,
+    },
+    ModelsEnd {},
     Shutdown {},
 }
 
@@ -128,6 +143,11 @@ pub enum VisionWorkerMessage {
     Started {
         version: u32,
         worker: WireIdentity,
+        chip: String,
+    },
+    ModelsAccepted {},
+    ModelsRefused {
+        refusals: Vec<WireModelRefusal>,
     },
     Ready {},
     Answer {
@@ -138,6 +158,13 @@ pub enum VisionWorkerMessage {
         reason: WireFailure,
     },
     Event {},
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireModelRefusal {
+    pub digest: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +272,28 @@ mod tests {
             round_trip(&VisionServiceMessage::Shutdown {}, None).message,
             VisionServiceMessage::Shutdown {}
         );
+        for handover in [
+            VisionServiceMessage::Model {
+                role: "vision-7982161-rv1126b".to_string(),
+                digest: "ab".repeat(32),
+                version: 3,
+                signer: "vendor".to_string(),
+            },
+            VisionServiceMessage::ModelFile {
+                name: "config.json".to_string(),
+                bytes: 1470,
+            },
+            VisionServiceMessage::ModelsEnd {},
+        ] {
+            assert_eq!(round_trip(&handover, None).message, handover);
+        }
+        let refused = VisionWorkerMessage::ModelsRefused {
+            refusals: vec![WireModelRefusal {
+                digest: "cd".repeat(32),
+                reason: "chip_type is RK3576, the build is RV1126B".to_string(),
+            }],
+        };
+        assert_eq!(round_trip(&refused, None).message, refused);
     }
 
     #[test]
@@ -253,13 +302,19 @@ mod tests {
             &br#"{"type":"ready","extra":1}"#[..],
             br#"{"type":"event","extra":1}"#,
             br#"{"type":"answer","status":200,"file":null,"extra":1}"#,
+            br#"{"type":"models_accepted","extra":1}"#,
+            br#"{"type":"models_refused","refusals":[{"digest":"a","reason":"b","path":"/x"}]}"#,
+            br#"{"type":"started","version":1,"worker":{"process_id":1,"creation_stamp":2},"chip":"x86","extra":1}"#,
         ] {
             assert!(serde_json::from_slice::<VisionWorkerMessage>(unknown_field).is_err());
         }
-        assert!(
-            serde_json::from_slice::<VisionServiceMessage>(br#"{"type":"shutdown","x":1}"#)
-                .is_err()
-        );
+        for unknown_field in [
+            &br#"{"type":"shutdown","x":1}"#[..],
+            br#"{"type":"models_end","x":1}"#,
+            br#"{"type":"model_file","name":"config.json","bytes":1,"path":"/etc/passwd"}"#,
+        ] {
+            assert!(serde_json::from_slice::<VisionServiceMessage>(unknown_field).is_err());
+        }
         assert!(serde_json::from_slice::<VisionWorkerMessage>(br#"{"type":"ready"}"#).is_ok());
         let unknown_message = br#"{"type":"listen","port":8000}"#;
         assert!(serde_json::from_slice::<VisionWorkerMessage>(unknown_message).is_err());

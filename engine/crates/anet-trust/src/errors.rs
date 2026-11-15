@@ -58,6 +58,8 @@ pub enum KeyError {
     EmptySignerName,
     #[error("Signer {0} is not allowed to sign any bundle kind")]
     SignerMaySignNothing(String),
+    #[error("Invalid role patterns: {0}")]
+    InvalidRolePatterns(String),
     #[error("At least one trusted signer is required")]
     NoTrustAnchors,
     #[error("Signer name {0} is used twice")]
@@ -181,6 +183,8 @@ pub enum AccessError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum VerifyError {
+    #[error("The envelope's manifest is not valid: {0}")]
+    UnverifiedManifest(String),
     #[error("Envelope is {bytes} bytes, above the {limit} byte limit")]
     EnvelopeTooLarge { bytes: u64, limit: u64 },
     #[error("Envelope is not a valid DSSE JSON envelope: {0}")]
@@ -320,6 +324,8 @@ pub enum StoreError {
     MultipleLinks { path: PathBuf, links: u32 },
     #[error("Signer {signer} is not allowed to sign {kind:?} bundles")]
     SignerNotAllowed { signer: String, kind: BundleKind },
+    #[error("role_not_allowed: signer {signer} is not allowed to sign {role} bundles")]
+    SignerRoleNotAllowed { signer: String, role: ModelRole },
     #[error("Bundle {0} is already in the store")]
     AlreadyImported(Sha256Digest),
     #[error(
@@ -484,4 +490,21 @@ pub enum SecurityLogError {
     Broken { reason: String },
     #[error("A permit for {action} does not allow reading the security log")]
     NotPermitted { action: crate::access::Action },
+}
+
+/// Why a bundle is not a vision model bundle (specs/0032, VMT-2).
+#[derive(Debug, thiserror::Error)]
+pub enum VisionBundleError {
+    #[error("{0} is not a vision role; a vision role is vision-<algorithm code>-<chip>")]
+    Role(String),
+    #[error("{0:?} is not an algorithm code of 1 to 16 digits")]
+    AlgorithmCode(String),
+    #[error(
+        "{0:?} is not a chip a vision bundle may be built for: bm1688, cv186x, rk3576, rv1126b or x86"
+    )]
+    Chip(String),
+    #[error("the vision bundle's files are not of the vision bundle shape: {0}")]
+    Shape(String),
+    #[error("the vision bundle's config.json does not agree with its role: {0}")]
+    Config(String),
 }

@@ -113,6 +113,14 @@ pub struct BundleSummary {
     pub bytes: u64,
 }
 
+/// A verified envelope's manifest, as `check_envelope_bytes` returns it.
+#[derive(Debug, Clone)]
+pub struct CheckedManifest {
+    pub digest: Sha256Digest,
+    pub signer: String,
+    pub manifest: Manifest,
+}
+
 struct CheckedEnvelope<'store> {
     signer: &'store TrustAnchor,
     manifest: Manifest,
@@ -162,10 +170,12 @@ impl ModelStore {
     ) -> Result<Sha256Digest, StoreError> {
         self.access
             .authorize(session, Action::ImportBundle, Resource::Engine)?;
+        let importer = self.access.pseudonym(session.principal())?;
         match self.copy_into_store(source_directory) {
             Ok(imported) => {
                 let event =
                     SecurityEvent::new(SecurityEventKind::BundleImported, SECURITY_EVENT_SOURCE)
+                        .field("principal", importer)
                         .field("bundle", imported.digest)
                         .field("role", imported.manifest.role.as_str())
                         .display_field("kind", format_args!("{:?}", imported.manifest.kind))
@@ -180,6 +190,7 @@ impl ModelStore {
                     SecurityEventKind::BundleImportRefused,
                     SECURITY_EVENT_SOURCE,
                 )
+                .field("principal", importer)
                 .display_field("source", source_directory.display())
                 .display_field("error", &error);
                 Err(record_failure(&self.security_log, event, error))
@@ -328,6 +339,67 @@ impl ModelStore {
         Ok(checked)
     }
 
+    /// An envelope checked against the anchors, the signer's kinds and
+    /// roles, with no bundle file at hand, so an import over a connection
+    /// refuses an unsigned bundle before it accepts a file byte
+    /// (specs/0032, VMT-5).
+    pub fn check_envelope_bytes(&self, envelope: &[u8]) -> Result<CheckedManifest, StoreError> {
+        if envelope.len() as u64 > MAX_ENVELOPE_BYTES {
+            return Err(VerifyError::EnvelopeTooLarge {
+                bytes: envelope.len() as u64,
+                limit: MAX_ENVELOPE_BYTES,
+            }
+            .into());
+        }
+        let checked = self.check_envelope(envelope)?;
+        Ok(CheckedManifest {
+            digest: checked.digest,
+            signer: checked.signer.name().to_string(),
+            manifest: checked.manifest,
+        })
+    }
+
+    pub fn contains(&self, digest: Sha256Digest) -> Result<bool, StoreError> {
+        match self.existing_bundle_directory(digest) {
+            Ok(_) => Ok(true),
+            Err(StoreError::BundleNotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// One listed file of a stored bundle, read whole after its envelope is
+    /// verified and checked against its signed size and digest, without
+    /// hashing the bundle's other files: for small files such as a change
+    /// report that a listing shows (specs/0032, VMT-7).
+    pub fn read_verified_file(
+        &self,
+        digest: Sha256Digest,
+        name: &str,
+    ) -> Result<Vec<u8>, StoreError> {
+        let directory = self.existing_bundle_directory(digest)?;
+        let checked = self.check_envelope(&read_envelope(&directory.join(ENVELOPE_FILE_NAME))?)?;
+        if checked.digest != digest {
+            return Err(StoreError::BundleDigestMismatch {
+                expected: digest,
+                found: checked.digest,
+            });
+        }
+        let expected = checked
+            .manifest
+            .files
+            .iter()
+            .find(|file| file.name == name)
+            .ok_or_else(|| StoreError::FileNotListed(name.to_string()))?;
+        let path = directory.join(name);
+        regular_file_metadata(&path)?;
+        let mut file = fs::File::open(&path).map_err(io_error("open", &path))?;
+        let mut bytes = Vec::new();
+        let (found, byte_count) = copy_and_hash(&mut file, &mut bytes, expected.size + 1)
+            .map_err(io_error("read", &path))?;
+        check_file_contents(expected, found, byte_count)?;
+        Ok(bytes)
+    }
+
     fn verify_stored_bundle(&self, digest: Sha256Digest) -> Result<VerifiedBundle, StoreError> {
         let directory = self.existing_bundle_directory(digest)?;
         let envelope_bytes = read_envelope(&directory.join(ENVELOPE_FILE_NAME))?;
@@ -366,6 +438,12 @@ impl ModelStore {
             return Err(StoreError::SignerNotAllowed {
                 signer: verified.signer.name().to_string(),
                 kind: manifest.kind,
+            });
+        }
+        if !verified.signer.may_sign_role(&manifest.role) {
+            return Err(StoreError::SignerRoleNotAllowed {
+                signer: verified.signer.name().to_string(),
+                role: manifest.role,
             });
         }
         Ok(CheckedEnvelope {

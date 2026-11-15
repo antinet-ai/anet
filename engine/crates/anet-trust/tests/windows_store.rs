@@ -120,6 +120,7 @@ impl Site {
                 "vendor",
                 self.vendor.public_keys().unwrap(),
                 [BundleKind::Base],
+                anet_trust::RolePatterns::every_role(),
             )
             .unwrap(),
         ])

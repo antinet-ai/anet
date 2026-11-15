@@ -16,8 +16,8 @@ use crate::worker::WorkerEngine;
 use anet_explain::EngineBudget;
 use anet_records::DecisionRecords;
 use anet_trust::{
-    AccessConfig, AccessControl, BundleKind, ModelStore, SecurityEvent, SecurityEventKind,
-    SecurityLog, SecurityLogConfig, TrustAnchor, TrustAnchors,
+    AccessConfig, AccessControl, BundleKind, ModelRole, ModelStore, RolePatterns, SecurityEvent,
+    SecurityEventKind, SecurityLog, SecurityLogConfig, TrustAnchor, TrustAnchors,
 };
 use aws_lc_rs::rand::SecureRandom;
 use std::path::{Path, PathBuf};
@@ -83,7 +83,12 @@ impl Service {
         ))?;
         let mut anchors = config.vendor_anchors;
         if let Some(site_keys) = access.site_signing_public_keys() {
-            anchors.push(TrustAnchor::new("site", site_keys, [BundleKind::Base])?);
+            anchors.push(TrustAnchor::new(
+                "site",
+                site_keys,
+                [BundleKind::Base],
+                RolePatterns::exactly([ModelRole::explanation(), ModelRole::embedding()])?,
+            )?);
         }
         let store = Arc::new(ModelStore::new(
             &config.store_root,
@@ -112,9 +117,9 @@ impl Service {
         };
         let tasks = Arc::new(Tasks::new(config.tasks, records));
         #[cfg(unix)]
-        let vision = open_vision(config.vision, &log, &access)?;
+        let vision = open_vision(config.vision, &store, &log, &access)?;
         #[cfg(not(unix))]
-        open_vision(config.vision, &log, &access)?;
+        open_vision(config.vision, &store, &log, &access)?;
         let state = AppState::new(
             engine,
             Arc::new(ModelQueues::default()),
@@ -204,13 +209,19 @@ impl Service {
 #[cfg(unix)]
 fn open_vision(
     config: Option<crate::vision::VisionConfig>,
+    store: &Arc<ModelStore>,
     log: &Arc<SecurityLog>,
     access: &Arc<AccessControl>,
 ) -> Result<Option<Arc<crate::vision::VisionWorker>>, ServeError> {
     config
         .map(|config| {
-            crate::vision::VisionWorker::new(config, Arc::clone(log), Arc::clone(access))
-                .map(Arc::new)
+            crate::vision::VisionWorker::new(
+                config,
+                Arc::clone(store),
+                Arc::clone(log),
+                Arc::clone(access),
+            )
+            .map(Arc::new)
         })
         .transpose()
 }
@@ -218,6 +229,7 @@ fn open_vision(
 #[cfg(not(unix))]
 fn open_vision(
     config: Option<crate::vision::VisionConfig>,
+    _store: &Arc<ModelStore>,
     _log: &Arc<SecurityLog>,
     _access: &Arc<AccessControl>,
 ) -> Result<(), ServeError> {

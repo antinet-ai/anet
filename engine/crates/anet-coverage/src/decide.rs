@@ -305,6 +305,7 @@ impl Site {
                 .public_keys()
                 .map_err(|error| failed("signer", error.to_string()))?,
             [BundleKind::Base],
+            anet_trust::RolePatterns::every_role(),
         )
         .map_err(|error| failed("anchor", error.to_string()))?;
         let store = ModelStore::new(
