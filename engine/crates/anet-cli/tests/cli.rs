@@ -26,6 +26,7 @@ async fn list_status_run_and_import_work_over_the_socket() {
         vision: None,
         network: None,
         console: None,
+        typed_runner: None,
     })
     .unwrap();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();

@@ -3,6 +3,7 @@
 //! itself, so they answer whatever state the vision worker is in, and a
 //! site whose active bundle broke can always see it and roll back.
 
+use super::body::{BodyReader, create_staged_file};
 use super::{ApiError, AppState, parse_body};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
@@ -25,7 +26,6 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio_stream::StreamExt;
 
 const SOURCE: &str = env!("CARGO_PKG_NAME");
 pub(crate) const ENVELOPE_BYTES_HEADER: &str = "x-anet-envelope-bytes";
@@ -107,72 +107,6 @@ fn known(checked: &CheckedManifest) -> RefusedBundle {
     }
 }
 
-/// The request body read in exact amounts, with a bounded wait for each
-/// piece so a client that stops sending cannot hold the import.
-struct BodyReader {
-    stream: axum::body::BodyDataStream,
-    pending: Bytes,
-    wait: Duration,
-}
-
-impl BodyReader {
-    async fn next_piece(&mut self) -> Result<Option<Bytes>, ServeError> {
-        if !self.pending.is_empty() {
-            return Ok(Some(std::mem::take(&mut self.pending)));
-        }
-        loop {
-            match tokio::time::timeout(self.wait, self.stream.next()).await {
-                Err(_) => {
-                    return Err(ServeError::VisionBundleRefused(format!(
-                        "no part of the body arrived within {} seconds",
-                        self.wait.as_secs()
-                    )));
-                }
-                Ok(None) => return Ok(None),
-                Ok(Some(Err(error))) => {
-                    return Err(ServeError::VisionBundleRefused(format!(
-                        "the body could not be read: {error}"
-                    )));
-                }
-                Ok(Some(Ok(piece))) if piece.is_empty() => continue,
-                Ok(Some(Ok(piece))) => return Ok(Some(piece)),
-            }
-        }
-    }
-
-    async fn read_exact(
-        &mut self,
-        count: u64,
-        what: &str,
-        mut sink: impl FnMut(&[u8]) -> Result<(), ServeError>,
-    ) -> Result<(), ServeError> {
-        let mut remaining = count;
-        while remaining > 0 {
-            let mut piece = self.next_piece().await?.ok_or_else(|| {
-                ServeError::VisionBundleRefused(format!(
-                    "the body ended {remaining} bytes before the end of {what}"
-                ))
-            })?;
-            let take = usize::try_from(remaining)
-                .unwrap_or(usize::MAX)
-                .min(piece.len());
-            sink(&piece[..take])?;
-            self.pending = piece.split_off(take);
-            remaining -= take as u64;
-        }
-        Ok(())
-    }
-
-    async fn expect_end(&mut self) -> Result<(), ServeError> {
-        match self.next_piece().await? {
-            None => Ok(()),
-            Some(_) => Err(ServeError::VisionBundleRefused(
-                "the body is longer than the files the manifest lists".to_string(),
-            )),
-        }
-    }
-}
-
 fn envelope_length(headers: &HeaderMap) -> Result<u64, ServeError> {
     let length = headers
         .get(ENVELOPE_BYTES_HEADER)
@@ -233,17 +167,6 @@ fn free_bytes(directory: &Path) -> Result<u64, ServeError> {
     Ok(widen(status.f_bavail).saturating_mul(widen(status.f_frsize)))
 }
 
-fn create_staged_file(path: &Path) -> Result<std::fs::File, ServeError> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    options.open(path).map_err(ServeError::io("create", path))
-}
-
 async fn import_steps(
     state: &AppState,
     vision: &VisionWorker,
@@ -255,6 +178,7 @@ async fn import_steps(
 ) -> Result<ImportedBundle, Box<ImportRefusal>> {
     let envelope_bytes = envelope_length(headers)?;
     let mut reader = BodyReader {
+        refuse: ServeError::VisionBundleRefused,
         stream: body.into_data_stream(),
         pending: Bytes::new(),
         wait: Duration::from_secs(u64::from(settings.vision_request_seconds)),

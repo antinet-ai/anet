@@ -1,5 +1,0 @@
-__pycache__/
-.venv/
-uv.lock
-runs/
-data/*.jsonl

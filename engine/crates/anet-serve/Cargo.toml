@@ -20,6 +20,13 @@ anet-host = { path = "../anet-host" }
 anet-pipeline = { path = "../anet-pipeline" }
 anet-records = { path = "../anet-records" }
 anet-trust = { path = "../anet-trust" }
+anet-worker-channel = { path = "../anet-worker-channel" }
+# The typed-decision contract, question logic and runner protocol (specs/0047); the
+# contract's HTTP client stays out (TSV-14).
+anet-typed-api = { path = "../../../typed/crates/anet-typed-api", default-features = false }
+anet-typed-decision = { path = "../../../typed/crates/anet-typed-decision" }
+anet-typed-protocol = { path = "../../../typed/crates/anet-typed-protocol" }
+indexmap = { version = "2.14.2", features = ["serde"] }
 aws-lc-rs = "1.19.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 chrono = "0.4.39"

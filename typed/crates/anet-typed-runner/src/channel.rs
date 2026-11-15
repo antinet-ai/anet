@@ -1,0 +1,424 @@
+//! The runner as a worker of the anet service (specs/0047, TSV-6): its standard input is one end
+//! of the service's private channel, it opens no listener and no connection, and it loads the
+//! model from the verified files the service hands over.
+//!
+//! On Linux the files arrive as the service's sealed copies (descriptors). ONNX Runtime opens a
+//! graph by path and finds the graph's weight files next to it, so the runner links each copy into
+//! a private directory under its bundle name; every path there resolves to a descriptor this
+//! process holds. On Windows the service duplicates its pinned handles into the runner and names
+//! the stored paths, and elsewhere it names the verified paths, as for its language-model worker.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anet_typed_decision::{RawDecision, RawQuestion};
+use anet_typed_protocol::{
+    FromRunner, INVALID_REQUEST, RUNNER_PACKET_LIMITS, RUNNER_PROTOCOL_VERSION, TOO_MANY_OPTIONS,
+    ToRunner,
+};
+use anet_worker_channel::framing::{Packet, ProtocolError, WireFile};
+use anet_worker_channel::transport::{ChannelReader, ChannelWriter, ReceivedDescriptor};
+
+use crate::engine::Engine;
+use crate::server::{DeviceRequest, RunnerConfig, load, ordinal_unsupported, warm_up};
+use crate::{Error, QuestionOutput};
+
+/// The most files one bundle may hand over: a graph, its weights, a tokenizer and two configs.
+const MAX_FILES: usize = 64;
+
+fn channel_error(error: impl std::fmt::Display) -> Error {
+    Error::Model(format!("the service channel failed: {error}"))
+}
+
+struct Channel {
+    reader: ChannelReader,
+    writer: ChannelWriter,
+}
+
+impl Channel {
+    fn receive(&mut self) -> Result<Option<(u64, ToRunner, Vec<ReceivedDescriptor>)>, Error> {
+        match self.reader.receive(&RUNNER_PACKET_LIMITS) {
+            Ok(received) => {
+                let message = received.packet.parse::<ToRunner>().map_err(channel_error)?;
+                Ok(Some((
+                    received.packet.request,
+                    message,
+                    received.descriptors,
+                )))
+            }
+            Err(ProtocolError::Closed) => Ok(None),
+            Err(error) => Err(channel_error(error)),
+        }
+    }
+
+    fn send(&mut self, request: u64, message: &FromRunner) -> Result<(), Error> {
+        let packet = Packet::message(request, message, Vec::new()).map_err(channel_error)?;
+        self.writer.send(&packet, &[]).map_err(channel_error)
+    }
+}
+
+/// A handed-over file and what keeps it valid while the model may read it.
+struct HeldFile {
+    path: PathBuf,
+    /// The descriptor (Linux) or handle (Windows) behind `path`.
+    _hold: Option<Held>,
+}
+
+#[cfg(unix)]
+type Held = ReceivedDescriptor;
+#[cfg(windows)]
+type Held = std::os::windows::io::OwnedHandle;
+
+/// The private directory of links to the sealed copies, removed when the runner ends.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct LinkDirectory {
+    path: PathBuf,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl LinkDirectory {
+    fn create() -> Result<Self, Error> {
+        use std::os::unix::fs::DirBuilderExt;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| Error::Model(e.to_string()))?
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("anet-typed-runner-{}-{unique}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|e| Error::Model(format!("creating {}: {e}", path.display())))?;
+        Ok(Self { path })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Drop for LinkDirectory {
+    fn drop(&mut self) {
+        // The links point at descriptors that close with the process; the directory is only
+        // the names, and a runner that cannot remove it leaves an empty private directory.
+        if let Err(error) = std::fs::remove_dir_all(&self.path) {
+            eprintln!(
+                "anet-typed runner: could not remove {}: {error}",
+                self.path.display()
+            );
+        }
+    }
+}
+
+/// A file name the runner accepts: one plain component, as the bundle lists it.
+fn check_name(name: &str) -> Result<(), String> {
+    let plain = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+        && Path::new(name).components().count() == 1;
+    if plain {
+        Ok(())
+    } else {
+        Err(format!("{name:?} is not a plain file name"))
+    }
+}
+
+struct Files {
+    held: HashMap<String, HeldFile>,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    links: Option<LinkDirectory>,
+}
+
+impl Files {
+    fn new() -> Self {
+        Self {
+            held: HashMap::new(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            links: None,
+        }
+    }
+
+    fn take(
+        &mut self,
+        name: String,
+        file: WireFile,
+        descriptors: Vec<ReceivedDescriptor>,
+    ) -> Result<(), String> {
+        check_name(&name)?;
+        if self.held.contains_key(&name) {
+            return Err(format!("{name:?} was handed over twice"));
+        }
+        if self.held.len() >= MAX_FILES {
+            return Err(format!("a model holds at most {MAX_FILES} files"));
+        }
+        let held = self.hold(&name, file, descriptors)?;
+        self.held.insert(name, held);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn hold(
+        &mut self,
+        name: &str,
+        file: WireFile,
+        descriptors: Vec<ReceivedDescriptor>,
+    ) -> Result<HeldFile, String> {
+        use std::os::fd::AsRawFd;
+        let WireFile::Descriptor { index: 0 } = file else {
+            return Err(format!(
+                "{name:?} must arrive as the packet's one descriptor"
+            ));
+        };
+        let mut descriptors = descriptors.into_iter();
+        let (Some(descriptor), None) = (descriptors.next(), descriptors.next()) else {
+            return Err(format!(
+                "{name:?} did not arrive with exactly one descriptor"
+            ));
+        };
+        if self.links.is_none() {
+            self.links = Some(LinkDirectory::create().map_err(|e| e.to_string())?);
+        }
+        let directory = &self.links.as_ref().expect("created above").path;
+        let path = directory.join(name);
+        let target = format!("/proc/self/fd/{}", descriptor.as_raw_fd());
+        std::os::unix::fs::symlink(&target, &path)
+            .map_err(|e| format!("linking {}: {e}", path.display()))?;
+        Ok(HeldFile {
+            path,
+            _hold: Some(descriptor),
+        })
+    }
+
+    #[cfg(windows)]
+    fn hold(
+        &mut self,
+        name: &str,
+        file: WireFile,
+        descriptors: Vec<ReceivedDescriptor>,
+    ) -> Result<HeldFile, String> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+        drop(descriptors);
+        let WireFile::Handle { value, path } = file else {
+            return Err(format!("{name:?} must arrive as a duplicated handle"));
+        };
+        // SAFETY: the service duplicated this handle into this process for this file and does
+        // not use the value itself; owning it here closes it when the runner ends.
+        let handle = unsafe { OwnedHandle::from_raw_handle(value as usize as RawHandle) };
+        Ok(HeldFile {
+            path: PathBuf::from(path),
+            _hold: Some(handle),
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    fn hold(
+        &mut self,
+        name: &str,
+        file: WireFile,
+        descriptors: Vec<ReceivedDescriptor>,
+    ) -> Result<HeldFile, String> {
+        if !descriptors.is_empty() {
+            return Err(format!(
+                "{name:?} arrived with descriptors this platform does not use"
+            ));
+        }
+        let WireFile::Path { path } = file else {
+            return Err(format!("{name:?} must arrive as its verified path"));
+        };
+        Ok(HeldFile {
+            path: PathBuf::from(path),
+            _hold: None,
+        })
+    }
+
+    fn path(&self, name: &str) -> Result<PathBuf, String> {
+        self.held
+            .get(name)
+            .map(|file| file.path.clone())
+            .ok_or_else(|| format!("{name:?} was not handed over"))
+    }
+
+    /// ONNX Runtime reads a graph's weight files from the graph's own directory, so every file
+    /// must sit in one directory.
+    fn check_one_directory(&self) -> Result<(), String> {
+        let mut parents = self.held.values().map(|file| file.path.parent());
+        let first = parents.next().flatten();
+        if parents.all(|parent| parent == first) {
+            Ok(())
+        } else {
+            Err("the handed-over files are not in one directory".to_string())
+        }
+    }
+}
+
+fn raw_of(output: crate::Output) -> RawDecision {
+    RawDecision {
+        questions: output
+            .questions
+            .into_iter()
+            .map(|QuestionOutput { logits, act_logits }| RawQuestion { logits, act_logits })
+            .collect(),
+        input_tokens: output.input_tokens,
+        state_tokens: output.state_tokens,
+        state_truncated: output.state_truncated,
+    }
+}
+
+fn decide(
+    model: &dyn Engine,
+    state: &serde_json::Value,
+    questions: &serde_json::Value,
+) -> FromRunner {
+    if let Some(question) = ordinal_unsupported(model, questions) {
+        return FromRunner::Refused {
+            code: INVALID_REQUEST.to_string(),
+            message: format!(
+                "question {question:?}: this model has no ordinal head; ask it without \"ordinal\""
+            ),
+        };
+    }
+    match model.run_images(state, questions, &[]) {
+        Ok(output) => FromRunner::Decided {
+            raw: raw_of(output),
+        },
+        Err(Error::Decision(anet_typed_decision::Error::TooManyOptions {
+            question,
+            options,
+            head_max_len,
+        })) => FromRunner::Refused {
+            code: TOO_MANY_OPTIONS.to_string(),
+            message: format!(
+                "question {question:?}: {options} options exceed the model's option budget (head_max_len={head_max_len})"
+            ),
+        },
+        Err(Error::Decision(error)) => FromRunner::Refused {
+            code: INVALID_REQUEST.to_string(),
+            message: error.to_string(),
+        },
+        Err(error) => FromRunner::Failed {
+            message: error.to_string(),
+        },
+    }
+}
+
+/// Serves the service until it closes the channel.
+pub fn run_channel() -> Result<(), Error> {
+    let (reader, writer) =
+        anet_worker_channel::transport::inherited_channel().map_err(channel_error)?;
+    let mut channel = Channel { reader, writer };
+    match channel.receive()? {
+        Some((request, ToRunner::Hello { version }, descriptors)) if descriptors.is_empty() => {
+            if version != RUNNER_PROTOCOL_VERSION {
+                let message = format!(
+                    "the service speaks runner protocol {version}; this runner speaks {RUNNER_PROTOCOL_VERSION}"
+                );
+                channel.send(
+                    request,
+                    &FromRunner::Failed {
+                        message: message.clone(),
+                    },
+                )?;
+                return Err(Error::Model(message));
+            }
+            channel.send(
+                request,
+                &FromRunner::Hello {
+                    version: RUNNER_PROTOCOL_VERSION,
+                },
+            )?;
+        }
+        Some(_) => return Err(Error::Model("the service did not greet first".into())),
+        None => return Ok(()),
+    }
+    let mut files = Files::new();
+    let mut model: Option<Box<dyn Engine>> = None;
+    while let Some((request, message, descriptors)) = channel.receive()? {
+        let reply = match message {
+            ToRunner::Hello { .. } => FromRunner::Failed {
+                message: "the service greeted twice".into(),
+            },
+            ToRunner::File { name, file } => match files.take(name, file, descriptors) {
+                Ok(()) => continue,
+                Err(message) => FromRunner::Failed { message },
+            },
+            ToRunner::Load { .. } if model.is_some() => FromRunner::Failed {
+                message: "the model is already loaded".into(),
+            },
+            ToRunner::Load {
+                graph,
+                tokenizer,
+                decision,
+                threads,
+            } => match load_from(&files, &graph, &tokenizer, &decision, threads) {
+                Ok((loaded, reply)) => {
+                    model = Some(loaded);
+                    reply
+                }
+                Err(message) => FromRunner::Failed { message },
+            },
+            ToRunner::Decide { state, questions } => match &model {
+                Some(model) => decide(model.as_ref(), &state, &questions),
+                None => FromRunner::Failed {
+                    message: "no model is loaded".into(),
+                },
+            },
+        };
+        let failed = matches!(reply, FromRunner::Failed { .. });
+        channel.send(request, &reply)?;
+        if failed && model.is_none() {
+            return Err(Error::Model("the runner could not set up its model".into()));
+        }
+    }
+    Ok(())
+}
+
+fn load_from(
+    files: &Files,
+    graph: &str,
+    tokenizer: &str,
+    decision: &str,
+    threads: u32,
+) -> Result<(Box<dyn Engine>, FromRunner), String> {
+    files.check_one_directory()?;
+    let threads = usize::try_from(threads)
+        .ok()
+        .filter(|threads| *threads > 0)
+        .ok_or_else(|| format!("{threads} is not a thread count"))?;
+    let config = RunnerConfig {
+        graph_fp32: Some(files.path(graph)?),
+        graph_fp16: None,
+        vision_graph: None,
+        tokenizer: Some(files.path(tokenizer)?),
+        gguf: None,
+        mmproj: None,
+        llama_dir: None,
+        decision: files.path(decision)?,
+        arch: None,
+        weights: Vec::new(),
+        device: DeviceRequest::Cpu,
+        threads: Some(threads),
+    };
+    let (model, loaded) = load(&config).map_err(|e| e.to_string())?;
+    warm_up(model.as_ref()).map_err(|e| format!("the warm-up failed: {e}"))?;
+    Ok((
+        model,
+        FromRunner::Loaded {
+            device: loaded.device,
+            precision: loaded.precision,
+            engine: loaded.engine.to_string(),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_file_names_are_taken() {
+        for good in ["model.onnx", "sha256-abc", "tokenizer.json"] {
+            assert!(check_name(good).is_ok(), "{good}");
+        }
+        for bad in ["", ".", "..", "a/b", "../x", "a\\b", "x\0y", "/etc/passwd"] {
+            assert!(check_name(bad).is_err(), "{bad:?}");
+        }
+    }
+}

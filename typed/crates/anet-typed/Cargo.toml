@@ -1,5 +1,6 @@
 [package]
 name = "anet-typed"
+publish = false
 description = "Run open decision models locally"
 version.workspace = true
 edition.workspace = true

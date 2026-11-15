@@ -1,5 +1,6 @@
 [package]
 name = "anet-typed-lang"
+publish = false
 description = "Language and script detection that routes requests between Laya checkpoints"
 version.workspace = true
 edition.workspace = true

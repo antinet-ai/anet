@@ -108,6 +108,7 @@ impl Site {
             vision: None,
             network: None,
             console: None,
+            typed_runner: None,
             memory_bytes: 1 << 30,
             threads: NonZeroU32::new(2).unwrap(),
             tasks: Vec::new(),

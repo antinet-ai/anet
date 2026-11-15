@@ -1,5 +1,6 @@
 [package]
 name = "anet-typed-registry"
+publish = false
 description = "Model names, manifests, the local blob store and registry pulls"
 version.workspace = true
 edition.workspace = true

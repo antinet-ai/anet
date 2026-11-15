@@ -14,6 +14,10 @@ use serde::Deserialize;
 
 /// The model role the task needs and the task's own name.
 pub const TASK_NAME: &str = "sensor-pattern";
+/// The labels and the attribute of the task's answer (specs/0045, DST-8).
+pub const REAL_LABEL: &str = "real";
+pub const NOT_REAL_LABEL: &str = "not-real";
+pub const URGENCY_ATTRIBUTE: &str = "urgency";
 pub const INPUT_NAME: &str = "window";
 pub const FORECAST_ERROR_OUTPUT: &str = "forecast_error";
 pub const TIME_ERROR_OUTPUT: &str = "time_error";
@@ -195,16 +199,16 @@ impl Task for PatternTask {
 
     fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError> {
         let score = self.score(outputs)?;
-        let is_real = score.combined_ratio > 1.0;
+        let label = if score.combined_ratio > 1.0 {
+            REAL_LABEL
+        } else {
+            NOT_REAL_LABEL
+        };
+        let urgency = self.config.bands.urgency_for(score.combined_ratio);
         Ok(Verdict {
             answer: Answer {
-                is_real,
-                urgency: self
-                    .config
-                    .bands
-                    .urgency_for(score.combined_ratio)
-                    .as_str()
-                    .to_string(),
+                label: label.to_string(),
+                attributes: [(URGENCY_ATTRIBUTE.to_string(), urgency.as_str().to_string())].into(),
                 assignee: None,
             },
             confidence: confidence_for(score.combined_ratio),
@@ -361,32 +365,32 @@ mod tests {
         let task = task(all_modes());
 
         let below = task.interpret(&outputs(0.0, 13.5, 2.7)).unwrap();
-        assert!(!below.answer.is_real);
-        assert_eq!(below.answer.urgency, "none");
+        assert_eq!(below.answer.label, NOT_REAL_LABEL);
+        assert_eq!(below.answer.attributes[URGENCY_ATTRIBUTE], "none");
         assert_eq!(below.answer.assignee, None);
         // Combined ratio 0.5: |0.5 − 1| / 1.5.
         assert!(close(below.confidence, 1.0 / 3.0), "{}", below.confidence);
 
         let at_floor = task.interpret(&outputs(0.0, 27.0, 0.0)).unwrap();
-        assert!(!at_floor.answer.is_real);
+        assert_eq!(at_floor.answer.label, NOT_REAL_LABEL);
         assert_eq!(at_floor.confidence, 0.0);
 
         // Forecast error 3√2 × 10 gives a ratio of 10: high, confidence 9/11.
         let above = task
             .interpret(&outputs(30.0 * std::f64::consts::SQRT_2 as f32, 0.0, 0.0))
             .unwrap();
-        assert!(above.answer.is_real);
-        assert_eq!(above.answer.urgency, "high");
+        assert_eq!(above.answer.label, REAL_LABEL);
+        assert_eq!(above.answer.attributes[URGENCY_ATTRIBUTE], "high");
         assert!(close(above.confidence, 9.0 / 11.0), "{}", above.confidence);
 
         // Time error 40.5 gives a ratio of 1.5: low.
         let low = task.interpret(&outputs(0.0, 40.5, 0.0)).unwrap();
-        assert!(low.answer.is_real);
-        assert_eq!(low.answer.urgency, "low");
+        assert_eq!(low.answer.label, REAL_LABEL);
+        assert_eq!(low.answer.attributes[URGENCY_ATTRIBUTE], "low");
 
         // Every error zero: certain normal.
         let silent = task.interpret(&outputs(0.0, 0.0, 0.0)).unwrap();
-        assert!(!silent.answer.is_real);
+        assert_eq!(silent.answer.label, NOT_REAL_LABEL);
         assert_eq!(silent.confidence, 1.0);
     }
 
@@ -400,7 +404,7 @@ mod tests {
         assert_eq!(score.frequency_ratio, None);
         assert!(close(score.combined_ratio, 2.0));
         let verdict = time_only.interpret(&outputs(1000.0, 54.0, 1000.0)).unwrap();
-        assert_eq!(verdict.answer.urgency, "medium");
+        assert_eq!(verdict.answer.attributes[URGENCY_ATTRIBUTE], "medium");
 
         // A disabled mode's output may be absent.
         let only_time_output = vec![output(TIME_ERROR_OUTPUT, 54.0)];

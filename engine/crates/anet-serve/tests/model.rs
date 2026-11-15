@@ -34,6 +34,7 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         vision: None,
         network: None,
         console: None,
+        typed_runner: None,
     }
 }
 

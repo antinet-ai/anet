@@ -115,6 +115,10 @@ enum Command {
     /// Internal: serve one loaded model for the daemon.
     #[command(hide = true)]
     Runner {
+        /// Serve the anet service over the private channel on standard input, loading the
+        /// files it hands over (specs/0047); takes no other argument.
+        #[arg(long, conflicts_with_all = ["graph_fp32", "graph_fp16", "vision_graph", "tokenizer", "gguf", "mmproj", "llama_dir", "decision", "arch", "weights", "threads"])]
+        channel: bool,
         #[arg(long)]
         graph_fp32: Option<PathBuf>,
         #[arg(long)]
@@ -133,8 +137,8 @@ enum Command {
         /// llama.cpp's libraries, for a GGUF model
         #[arg(long)]
         llama_dir: Option<PathBuf>,
-        #[arg(long)]
-        decision: PathBuf,
+        #[arg(long, required_unless_present = "channel")]
+        decision: Option<PathBuf>,
         /// The arch layer, for the MLX engine
         #[arg(long)]
         arch: Option<PathBuf>,
@@ -225,7 +229,12 @@ fn main() -> Result<()> {
         return Ok(());
     };
     match command {
+        Command::Runner { channel: true, .. } => {
+            logging("info,ort=warn", None)?;
+            anet_typed_runner::channel::run_channel()?;
+        }
         Command::Runner {
+            channel: false,
             graph_fp32,
             graph_fp16,
             vision_graph,
@@ -240,6 +249,7 @@ fn main() -> Result<()> {
             threads,
         } => {
             logging("info,ort=warn", None)?;
+            let decision = decision.context("the runner needs --decision")?;
             rt.block_on(anet_typed_runner::server::run(
                 anet_typed_runner::server::RunnerConfig {
                     graph_fp32,

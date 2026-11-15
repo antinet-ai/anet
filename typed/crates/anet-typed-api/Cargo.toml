@@ -1,5 +1,6 @@
 [package]
 name = "anet-typed-api"
+publish = false
 description = "anet-typed's HTTP contract: request/response types, boundary validation and the async client"
 version.workspace = true
 edition.workspace = true
@@ -15,10 +16,15 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
-# The HTTP client (`client`) is native only: the contract types also build for wasm32 (crates/anet-typed-web).
+# The HTTP client (`client`) is native only: the contract types also build for wasm32.
+# It is a feature so the anet service links the contract without an HTTP client (specs/0047, TSV-14).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-futures-util.workspace = true
-reqwest.workspace = true
+futures-util = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+
+[features]
+default = ["client"]
+client = ["dep:futures-util", "dep:reqwest"]
 
 [dev-dependencies]
 tokio.workspace = true

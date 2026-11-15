@@ -41,6 +41,170 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-typed"
+version = "0.18.0"
+dependencies = [
+ "anet-typed-api",
+ "anet-typed-decision",
+ "anet-typed-runner",
+ "anet-typed-server",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "dirs",
+ "futures-util",
+ "indexmap",
+ "indicatif",
+ "reqwest",
+ "rmcp",
+ "rustyline",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "anet-typed-api"
+version = "0.18.0"
+dependencies = [
+ "anet-typed-decision",
+ "chrono",
+ "futures-util",
+ "indexmap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "anet-typed-decision"
+version = "0.18.0"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "anet-typed-lang"
+version = "0.18.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "anet-typed-mlx"
+version = "0.18.0"
+dependencies = [
+ "anet-typed-mlx-sys",
+ "thiserror",
+]
+
+[[package]]
+name = "anet-typed-mlx-sys"
+version = "0.18.0"
+dependencies = [
+ "bindgen",
+ "sha2",
+]
+
+[[package]]
+name = "anet-typed-protocol"
+version = "0.18.0"
+dependencies = [
+ "anet-typed-decision",
+ "anet-worker-channel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "anet-typed-registry"
+version = "0.18.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "dirs",
+ "futures-util",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
+]
+
+[[package]]
+name = "anet-typed-runner"
+version = "0.18.0"
+dependencies = [
+ "anet-typed-decision",
+ "anet-typed-mlx",
+ "anet-typed-protocol",
+ "anet-worker-channel",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "libloading 0.9.0",
+ "ndarray",
+ "ort",
+ "png",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokenizers",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "anet-typed-server"
+version = "0.18.0"
+dependencies = [
+ "anet-typed-api",
+ "anet-typed-decision",
+ "anet-typed-lang",
+ "anet-typed-registry",
+ "axum",
+ "chrono",
+ "futures-util",
+ "hex",
+ "indexmap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "anet-worker-channel"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -949,11 +1113,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1715,161 +1877,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "anet-typed"
-version = "0.18.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "dirs",
- "futures-util",
- "indexmap",
- "indicatif",
- "anet-typed-api",
- "anet-typed-decision",
- "anet-typed-runner",
- "anet-typed-server",
- "reqwest",
- "rmcp",
- "rustyline",
- "schemars",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "anet-typed-api"
-version = "0.18.0"
-dependencies = [
- "chrono",
- "futures-util",
- "indexmap",
- "anet-typed-decision",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "anet-typed-decision"
-version = "0.18.0"
-dependencies = [
- "indexmap",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "anet-typed-lang"
-version = "0.18.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "anet-typed-mlx"
-version = "0.18.0"
-dependencies = [
- "anet-typed-mlx-sys",
- "thiserror",
-]
-
-[[package]]
-name = "anet-typed-mlx-sys"
-version = "0.18.0"
-dependencies = [
- "bindgen",
- "sha2",
-]
-
-[[package]]
-name = "anet-typed-registry"
-version = "0.18.0"
-dependencies = [
- "axum",
- "chrono",
- "dirs",
- "futures-util",
- "hex",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "tower-http 0.7.1",
- "tracing",
-]
-
-[[package]]
-name = "anet-typed-runner"
-version = "0.18.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "libloading 0.9.0",
- "ndarray",
- "anet-typed-decision",
- "anet-typed-mlx",
- "ort",
- "png",
- "serde",
- "serde_json",
- "thiserror",
- "tokenizers",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "anet-typed-server"
-version = "0.18.0"
-dependencies = [
- "axum",
- "chrono",
- "futures-util",
- "hex",
- "indexmap",
- "anet-typed-api",
- "anet-typed-decision",
- "anet-typed-lang",
- "anet-typed-registry",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "anet-typed-web"
-version = "0.18.0"
-dependencies = [
- "indexmap",
- "anet-typed-api",
- "anet-typed-decision",
- "serde",
- "serde_json",
- "tokenizers",
- "wasm-bindgen",
 ]
 
 [[package]]

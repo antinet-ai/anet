@@ -1,0 +1,15 @@
+[package]
+name = "anet-typed-protocol"
+publish = false
+description = "What the anet service and a typed-decision runner say over their private channel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anet-typed-decision.workspace = true
+anet-worker-channel = { path = "../../../engine/crates/anet-worker-channel" }
+serde.workspace = true
+serde_json.workspace = true

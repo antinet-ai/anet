@@ -1,5 +1,6 @@
 [package]
 name = "anet-typed-mlx"
+publish = false
 description = "A small safe wrapper over mlx-c: arrays, the ops anet-typed's models use, and one MLX thread per runner"
 version.workspace = true
 edition.workspace = true

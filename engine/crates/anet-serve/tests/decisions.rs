@@ -491,8 +491,8 @@ async fn decisions_are_recorded_and_explained(
     assert_eq!(status, 200, "{calm}");
     assert_eq!(calm["task"], TASK_NAME);
     assert_eq!(calm["route"], "to_person", "{calm}");
-    assert_eq!(calm["answer"]["is_real"], false);
-    assert_eq!(calm["answer"]["urgency"], "none");
+    assert_eq!(calm["answer"]["label"], "not-real");
+    assert_eq!(calm["answer"]["attributes"]["urgency"], "none");
     assert_eq!(calm["threshold"], THRESHOLD);
     assert_eq!(calm["model"]["digest"], model_digest);
     assert!(calm["runtime_digest"].is_string());
@@ -503,8 +503,8 @@ async fn decisions_are_recorded_and_explained(
     let (status, burst) = decide(&mut product, case(marker_sensor, 2, &signals.burst)).await;
     assert_eq!(status, 200, "{burst}");
     assert_eq!(burst["route"], "advice", "{burst}");
-    assert_eq!(burst["answer"]["is_real"], true);
-    assert_eq!(burst["answer"]["urgency"], "high");
+    assert_eq!(burst["answer"]["label"], "real");
+    assert_eq!(burst["answer"]["attributes"]["urgency"], "high");
     assert!(burst["confidence"].as_f64().unwrap() > 0.8, "{burst}");
     let burst_id = burst["id"].as_str().unwrap().to_string();
 
@@ -607,8 +607,8 @@ async fn decisions_are_recorded_and_explained(
         summary: task.summarise(&window),
         verdict: Verdict {
             answer: Answer {
-                is_real: false,
-                urgency: "none".to_string(),
+                label: "not-real".to_string(),
+                attributes: [("urgency".to_string(), "none".to_string())].into(),
                 assignee: None,
             },
             confidence: calm["confidence"].as_f64().unwrap(),

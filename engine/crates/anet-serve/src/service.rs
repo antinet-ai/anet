@@ -92,7 +92,11 @@ impl Service {
                 "site",
                 site_keys,
                 [BundleKind::Base],
-                RolePatterns::exactly([ModelRole::explanation(), ModelRole::embedding()])?,
+                RolePatterns::exactly([
+                    ModelRole::explanation(),
+                    ModelRole::embedding(),
+                    ModelRole::typed_decision(),
+                ])?,
             )?);
         }
         let store = Arc::new(ModelStore::new(
@@ -138,6 +142,20 @@ impl Service {
             }
             None => None,
         };
+        let typed_runner = match config.typed_runner {
+            Some(executable) => {
+                let digest = crate::typed::runner::executable_digest(&executable)?;
+                Some((executable, digest))
+            }
+            None => None,
+        };
+        let typed = Arc::new(crate::typed::TypedModels::new(
+            typed_runner,
+            Arc::clone(&store),
+            Arc::clone(&access),
+            Arc::clone(&log),
+            Arc::clone(&budget),
+        ));
         let state = AppState::new(
             engine,
             Arc::new(ModelQueues::default()),
@@ -149,6 +167,7 @@ impl Service {
             import_directory,
             tasks,
         );
+        let state = state.with_typed(typed);
         #[cfg(unix)]
         let state = state.with_vision(vision);
         let state = state.with_console(config.console);
@@ -256,6 +275,7 @@ impl Service {
         // The tasks go first: a pipeline finishes its queued explanations on
         // the engine before the engine's models are unloaded (EXP-2).
         state.tasks.stop();
+        state.typed.stop();
         let stop_result = stop_models(&state);
         let _ = stop_closer.send(());
         let closer_result = closer.await.map_err(|source| ServeError::BackgroundTask {

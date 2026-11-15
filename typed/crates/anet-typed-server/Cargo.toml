@@ -1,5 +1,6 @@
 [package]
 name = "anet-typed-server"
+publish = false
 description = "The anet-typed daemon: HTTP API, model resolution and the runner scheduler"
 version.workspace = true
 edition.workspace = true

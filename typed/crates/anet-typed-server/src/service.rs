@@ -186,7 +186,7 @@ impl AnetTyped {
         if state_tokens > anet_typed_api::MAX_STATE_TOKENS {
             return Err(Error::InputTooLong(state_tokens));
         }
-        let answers = answers_from(&model, &questions, &raw, state_tokens)?;
+        let answers = answers_from(&model, &questions, &raw)?;
         let eval_duration = eval_started.elapsed();
         Ok(DecideOutput {
             requested: name.to_string(),
@@ -504,45 +504,15 @@ fn check_limits(questions: &Questions) -> Result<(), Error> {
     Ok(())
 }
 
-/// Calibrated answers from the runner's raw logits. `state_tokens` is the runner's count, which
-/// an input-conditioned calibration reads.
+/// Calibrated answers from the runner's raw logits, through the logic the anet service shares
+/// (specs/0047).
 fn answers_from(
     model: &Loadable,
     questions: &Questions,
     raw: &Value,
-    state_tokens: usize,
 ) -> Result<Vec<Answer>, Error> {
-    let rows = raw["questions"]
-        .as_array()
-        .ok_or_else(|| Error::Runner("malformed runner response".into()))?;
-    if rows.len() != questions.len() {
-        return Err(Error::Runner(format!(
-            "runner answered {} of {} questions",
-            rows.len(),
-            questions.len()
-        )));
-    }
-    questions
-        .values()
-        .zip(rows)
-        .map(|(q, row)| {
-            let logits: Vec<f32> = serde_json::from_value(row["logits"].clone())
-                .map_err(|e| Error::Runner(format!("malformed logits: {e}")))?;
-            if logits.len() != q.num_options() {
-                return Err(Error::Runner(format!(
-                    "runner returned {} logits for {} options",
-                    logits.len(),
-                    q.num_options()
-                )));
-            }
-            let act: Option<Vec<f32>> = serde_json::from_value(row["act_logits"].clone()).ok();
-            Ok(Answer::new(
-                q,
-                &model.calibration,
-                &logits,
-                act.as_deref(),
-                state_tokens,
-            ))
-        })
-        .collect()
+    let raw: anet_typed_decision::RawDecision = serde_json::from_value(raw.clone())
+        .map_err(|e| Error::Runner(format!("malformed runner response: {e}")))?;
+    anet_typed_decision::answers_from_raw(questions, &model.calibration, &raw)
+        .map_err(|e| Error::Runner(e.to_string()))
 }

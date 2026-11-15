@@ -463,7 +463,7 @@ fn ort_runtime_dir() -> Result<PathBuf, String> {
 /// Run one small request before announcing readiness. The first run on a device pays one-off
 /// costs (CUDA/cuDNN handles, kernel selection, arena growth) that would otherwise land on the
 /// caller's first request.
-fn warm_up(model: &dyn Engine) -> Result<(), Error> {
+pub(crate) fn warm_up(model: &dyn Engine) -> Result<(), Error> {
     let questions = serde_json::json!({
         "warm_up": {"type": "choice", "instructions": "Pick one.", "criteria": {"a": "first", "b": "second", "c": "third"}},
         "check": {"type": "noul", "instructions": "Is this a warm-up?"},
@@ -658,7 +658,7 @@ async fn decide(State(s): State<Arc<AppState>>, Json(req): Json<DecideRequest>) 
 }
 
 /// The first question asked with `"ordinal": true` of a model without an ordinal head.
-fn ordinal_unsupported(model: &dyn Engine, questions: &Value) -> Option<String> {
+pub(crate) fn ordinal_unsupported(model: &dyn Engine, questions: &Value) -> Option<String> {
     if model.ordinal() {
         return None;
     }

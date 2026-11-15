@@ -34,6 +34,7 @@ pub mod pyjson;
 pub mod pyrepr;
 pub mod question;
 pub mod qwen3guard;
+pub mod raw;
 pub mod snap;
 pub mod strands;
 pub mod von;
@@ -43,6 +44,7 @@ pub use answer::Answer;
 pub use calibration::{Calibration, CalibrationFile, TemperatureMap};
 pub use layout::{Encoded, LayaLayout, SpecialTokens, TokenEncoder, serialize_state};
 pub use question::{Criteria, QType, Question, Questions, parse_questions};
+pub use raw::{RawDecision, RawError, RawQuestion, answers_from_raw};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

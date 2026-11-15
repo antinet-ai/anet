@@ -1,5 +1,6 @@
 [package]
 name = "anet-typed-decision"
+publish = false
 description = "Engine-agnostic decision logic: question schema, sequence layouts, calibration and answers"
 version.workspace = true
 edition.workspace = true

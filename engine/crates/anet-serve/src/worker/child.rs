@@ -129,7 +129,11 @@ fn serve() -> Result<(), WorkerError> {
         return Err(WorkerError::Unexpected("a message before the hello"));
     };
     if version != PROTOCOL_VERSION {
-        return Err(ProtocolError::Version { found: version }.into());
+        return Err(ProtocolError::Version {
+            found: version,
+            expected: PROTOCOL_VERSION,
+        }
+        .into());
     }
     let mut service_watch = ProcessWatch::new(ProcessIdentity::new(
         service.process_id,

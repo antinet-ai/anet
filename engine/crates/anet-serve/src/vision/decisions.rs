@@ -97,11 +97,7 @@ impl DecisionSource {
             model_version: first.version,
             further_models: models[1..].to_vec(),
             runtime_digest: self.runtime_digest,
-            answer: Answer {
-                is_real: true,
-                urgency: category.to_string(),
-                assignee: None,
-            },
+            answer: Answer::labelled(category),
             confidence: wire.confidence,
             threshold: wire.threshold,
             sent_to_person: true,

@@ -4,6 +4,7 @@
 //! rendering happen in `anet-typed-decision`, so engines stay small and interchangeable.
 
 pub mod arbiter;
+pub mod channel;
 pub mod clef;
 pub mod clm;
 pub mod d1_omni;

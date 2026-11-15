@@ -14,6 +14,7 @@ pub mod peer;
 pub mod scheduler;
 pub mod service;
 pub mod sessions;
+pub mod typed;
 pub mod vision;
 pub mod worker;
 

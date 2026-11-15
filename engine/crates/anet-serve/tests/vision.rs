@@ -681,6 +681,7 @@ impl Site {
             vision: Some(self.vision.clone()),
             network: None,
             console: None,
+            typed_runner: None,
         }
     }
 
@@ -1606,7 +1607,7 @@ async fn alarms_are_recorded_as_decisions_and_acted_on() {
     assert_eq!(recorded["confidence"], 0.9);
     assert_eq!(recorded["threshold"], 0.5);
     assert_eq!(recorded["sent_to_person"], true);
-    assert_eq!(recorded["answer"]["urgency"], "helmet");
+    assert_eq!(recorded["answer"]["label"], "helmet");
 
     let path = format!("/v1/vision/decisions/{id}/actions");
     let mut observer_client = running.client().await;

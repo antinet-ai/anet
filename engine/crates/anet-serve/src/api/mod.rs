@@ -3,6 +3,7 @@
 //! checked under the rules and answered in the OpenAI chat-completions
 //! shape or, on `/v1/messages`, the Anthropic Messages shape.
 
+mod body;
 pub mod bounds;
 mod console;
 pub mod embeddings;
@@ -11,6 +12,7 @@ pub mod records;
 pub mod stream;
 pub mod tasks;
 pub mod tools;
+pub mod typed;
 pub mod types;
 #[cfg(unix)]
 pub mod vision;
@@ -64,6 +66,8 @@ pub struct AppState {
     pub vision: Option<Arc<crate::vision::VisionWorker>>,
     /// The built console's directory (specs/0042, CON-1).
     pub console: Option<PathBuf>,
+    /// The typed-decision models (specs/0047).
+    pub typed: Arc<crate::typed::TypedModels>,
     in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
 }
 
@@ -80,6 +84,13 @@ impl AppState {
         import_directory: PathBuf,
         tasks: Arc<Tasks>,
     ) -> Self {
+        let typed = Arc::new(crate::typed::TypedModels::new(
+            None,
+            Arc::clone(&store),
+            Arc::clone(&access),
+            Arc::clone(&log),
+            Arc::clone(&budget),
+        ));
         Self {
             engine,
             queues,
@@ -94,12 +105,17 @@ impl AppState {
             #[cfg(unix)]
             vision: None,
             console: None,
+            typed,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub(crate) fn with_console(self, console: Option<PathBuf>) -> Self {
         Self { console, ..self }
+    }
+
+    pub(crate) fn with_typed(self, typed: Arc<crate::typed::TypedModels>) -> Self {
+        Self { typed, ..self }
     }
 
     #[cfg(unix)]
@@ -321,6 +337,17 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/tasks/{task}/decisions/{id}/actions", post(tasks::act))
         .route("/v1/records", get(records::read_records))
+        .route("/v1/systemone", post(typed::system_one))
+        .route("/v1/decisions", post(typed::system_one))
+        .route("/v1/typed/decide", post(typed::native_decide))
+        .route("/v1/typed/models", get(typed::list))
+        .route("/v1/typed/models/{name}/load", post(typed::load))
+        .route("/v1/typed/models/{name}/unload", post(typed::unload))
+        .route("/v1/typed/decisions/{id}/actions", post(typed::act))
+        .route(
+            "/v1/typed/import",
+            post(typed::import).layer(DefaultBodyLimit::disable()),
+        )
         .route(
             "/v1/settings",
             get(tasks::read_settings).put(tasks::write_settings),

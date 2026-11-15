@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# The desktop app (Tauri) is its own workspace: its webview dependencies stay out of the engine's builds.
-exclude = ["desktop"]
 
 [workspace.package]
 version = "0.18.0"
@@ -17,6 +15,7 @@ anet-typed-decision = { path = "crates/anet-typed-decision" }
 anet-typed-lang = { path = "crates/anet-typed-lang" }
 anet-typed-mlx = { path = "crates/anet-typed-mlx" }
 anet-typed-mlx-sys = { path = "crates/anet-typed-mlx-sys" }
+anet-typed-protocol = { path = "crates/anet-typed-protocol" }
 anet-typed-registry = { path = "crates/anet-typed-registry" }
 anet-typed-runner = { path = "crates/anet-typed-runner" }
 anet-typed-server = { path = "crates/anet-typed-server" }

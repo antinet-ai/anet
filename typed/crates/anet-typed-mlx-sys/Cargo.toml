@@ -1,5 +1,6 @@
 [package]
 name = "anet-typed-mlx-sys"
+publish = false
 description = "Raw bindings to Apple's mlx-c, with MLX built from pinned sources and linked statically"
 version.workspace = true
 edition.workspace = true
