@@ -11,7 +11,7 @@ use anet_explain::chat::{
     ChatBuilder, ChatHandleAsync, Completion, CompletionRequest, MediaItem, Message,
 };
 use anet_explain::embed::{Embedding, EmbeddingHandle};
-use anet_explain::errors::{EmbedError, LoadModelError};
+use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model};
 use anet_explain::memory::LoadEstimate;
 use anet_explain::sampler_config::SamplerConfig;
@@ -204,6 +204,16 @@ pub trait Engine: Send + Sync {
         conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError>;
+    /// The number of tokens a loaded explanation model would read for the
+    /// conversation `complete` would get, without generating and without
+    /// changing the model's context (specs/0050, RSP-8). Blocking.
+    fn count(
+        &self,
+        session: &Session,
+        name: &str,
+        conversation: Conversation,
+        options: CompletionOptions,
+    ) -> Result<u32, ServeError>;
     /// The unit vectors of `inputs` on a loaded embedding model, one input
     /// per decode (VEN-24). Blocking.
     fn embed(
@@ -235,6 +245,10 @@ pub enum EmbedFailure {
 
 pub trait ChatModel: Send + Sync + 'static {
     fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError>;
+
+    /// The tokens the model would read for `request`, as `complete` would
+    /// render it (specs/0050, RSP-8). Blocking.
+    fn count(&self, request: CompletionRequest) -> Result<usize, ServeError>;
 
     /// Makes a loaded model servable again where its runtime can lose it
     /// (specs/0028, WRK-10). Blocking, like a load.
@@ -349,6 +363,31 @@ impl ChatModel for ChatHandleAsync {
             failure: None,
         })
     }
+
+    fn count(&self, request: CompletionRequest) -> Result<usize, ServeError> {
+        ChatHandleAsync::count(self, request)
+            .blocking_recv()
+            .map_err(|_| ServeError::Engine("the model's worker is gone".to_string()))?
+            .map_err(|error| match error {
+                RequestError::Refused(refusal) => ServeError::Refused(refusal),
+                RequestError::Failed(text) => ServeError::Engine(text),
+            })
+    }
+}
+
+/// The request a runtime gets for a bounded conversation, for a completion
+/// and for a count alike, so both read the same prompt.
+fn completion_request(conversation: Conversation, options: CompletionOptions) -> CompletionRequest {
+    CompletionRequest {
+        system_prompt: conversation.system_prompt,
+        history: conversation.history,
+        user_message: conversation.user_message,
+        media: conversation.media,
+        sampler_config: options.sampler,
+        max_response_tokens: Some(options.max_tokens),
+        template_variables: options.template_variables,
+        fresh_context: options.fresh_context,
+    }
 }
 
 impl EmbeddingModel for EmbeddingHandle {
@@ -436,6 +475,31 @@ impl ManagedEngine<InProcessRuntime> {
 }
 
 impl<R: ModelRuntime> ManagedEngine<R> {
+    /// The chat model loaded under `name`, held in use until the guard is
+    /// dropped; an embedding model under that name is the wrong role.
+    fn chat_model(
+        &self,
+        name: &str,
+        keep_alive_seconds: Option<i64>,
+    ) -> Result<(Arc<R::Chat>, InFlightGuard), ServeError> {
+        let mut loaded = self.lock_loaded();
+        let model = loaded
+            .get_mut(name)
+            .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
+        let chat = match &model.runtime_model {
+            RuntimeModel::Chat(chat) => Arc::clone(chat),
+            RuntimeModel::Embedding(_) => {
+                return Err(ServeError::ModelRole {
+                    model: name.to_string(),
+                    role: model.info.role.to_string(),
+                    wanted: ModelRole::EXPLANATION,
+                });
+            }
+        };
+        let in_flight = model.take_in_flight(keep_alive_seconds);
+        Ok((chat, in_flight))
+    }
+
     pub fn with_runtime(
         store: Arc<ModelStore>,
         access: Arc<AccessControl>,
@@ -707,32 +771,8 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
-        let mut loaded = self.lock_loaded();
-        let model = loaded
-            .get_mut(name)
-            .ok_or_else(|| ServeError::Engine(format!("model {name:?} is not loaded")))?;
-        let chat = match &model.runtime_model {
-            RuntimeModel::Chat(chat) => Arc::clone(chat),
-            RuntimeModel::Embedding(_) => {
-                return Err(ServeError::ModelRole {
-                    model: name.to_string(),
-                    role: model.info.role.to_string(),
-                    wanted: ModelRole::EXPLANATION,
-                });
-            }
-        };
-        let in_flight = model.take_in_flight(options.keep_alive_seconds);
-        drop(loaded);
-        let running = chat.complete(CompletionRequest {
-            system_prompt: conversation.system_prompt,
-            history: conversation.history,
-            user_message: conversation.user_message,
-            media: conversation.media,
-            sampler_config: options.sampler,
-            max_response_tokens: Some(options.max_tokens),
-            template_variables: options.template_variables,
-            fresh_context: options.fresh_context,
-        })?;
+        let (chat, in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
+        let running = chat.complete(completion_request(conversation, options))?;
         let handle = CompletionHandle::new(
             running.completion,
             running.stop,
@@ -742,6 +782,21 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             Some(failure) => handle.with_failure_source(failure),
             None => handle,
         })
+    }
+
+    fn count(
+        &self,
+        _session: &Session,
+        name: &str,
+        conversation: Conversation,
+        options: CompletionOptions,
+    ) -> Result<u32, ServeError> {
+        // The model stays in use while it counts, so it is not unloaded
+        // underneath the count.
+        let (chat, _in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
+        let tokens = chat.count(completion_request(conversation, options))?;
+        u32::try_from(tokens)
+            .map_err(|_| ServeError::Engine(format!("a count of {tokens} tokens overflows")))
     }
 
     fn embed(

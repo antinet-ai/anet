@@ -341,6 +341,11 @@ impl StubEngine {
     }
 }
 
+/// What the stub reports for every prompt: its length, and how much of it
+/// came from the cache.
+const STUB_PROMPT_TOKENS: u32 = 7;
+const STUB_CACHED_TOKENS: u32 = 3;
+
 impl Engine for StubEngine {
     fn models(&self, _session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
         Ok(vec![self.info()])
@@ -385,7 +390,10 @@ impl Engine for StubEngine {
         let tokens: Vec<&'static str> = self.tokens.clone();
         let delay = self.token_delay;
         std::thread::spawn(move || {
-            let _ = started_tx.send(Ok(CompletionStart { prompt_tokens: 7 }));
+            let _ = started_tx.send(Ok(CompletionStart {
+                prompt_tokens: STUB_PROMPT_TOKENS,
+                cached_tokens: STUB_CACHED_TOKENS,
+            }));
             let mut answer = String::new();
             for token in tokens {
                 if stop_flag.load(Ordering::SeqCst) {
@@ -410,6 +418,17 @@ impl Engine for StubEngine {
             Box::new(move || stopped.store(true, Ordering::SeqCst)),
             Box::new(|| {}),
         ))
+    }
+
+    fn count(
+        &self,
+        _session: &Session,
+        _name: &str,
+        conversation: Conversation,
+        options: CompletionOptions,
+    ) -> Result<u32, ServeError> {
+        self.calls.lock().unwrap().push((conversation, options));
+        Ok(STUB_PROMPT_TOKENS)
     }
 
     fn embed(
@@ -776,6 +795,320 @@ async fn messages_answer_in_the_anthropic_format() {
     assert_eq!(last_delta["delta"]["stop_reason"], "stop_sequence");
     assert_eq!(last_delta["delta"]["stop_sequence"], "END");
     assert_eq!(last_delta["usage"]["output_tokens"], 4);
+    running.stop().await;
+}
+
+/// The events of a server-sent stream as (name, data) pairs, checking that
+/// each names its own type.
+fn stream_events(bytes: &Bytes) -> Vec<(String, serde_json::Value)> {
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(!text.contains("[DONE]"), "{text}");
+    text.split("\n\n")
+        .filter(|frame| frame.contains("data:"))
+        .map(|frame| {
+            let name = frame
+                .lines()
+                .find_map(|line| line.strip_prefix("event: "))
+                .unwrap_or_else(|| panic!("no event name in {frame:?}"))
+                .to_string();
+            let data: serde_json::Value = serde_json::from_str(
+                frame
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(data["type"], name.as_str(), "{frame}");
+            (name, data)
+        })
+        .collect()
+}
+
+/// Every field OpenAI's `Response` schema requires, present even when null.
+fn assert_response_fields(response: &serde_json::Value) {
+    for field in [
+        "id",
+        "object",
+        "created_at",
+        "error",
+        "incomplete_details",
+        "instructions",
+        "model",
+        "tools",
+        "output",
+        "parallel_tool_calls",
+        "metadata",
+        "tool_choice",
+        "temperature",
+        "top_p",
+        "access_programs",
+    ] {
+        assert!(
+            response.get(field).is_some(),
+            "{field} is missing from {response}"
+        );
+    }
+    assert_eq!(response["object"], "response");
+    assert_eq!(response["store"], false);
+}
+
+/// specs/0050 RSP-1, RSP-2, RSP-4, RSP-5, RSP-6: the Responses route
+/// reaches the engine with the conversation of the equivalent chat request
+/// and answers in OpenAI's shape, whole or as numbered events.
+#[tokio::test]
+async fn responses_answer_in_the_openai_shape() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["Hello", ",", " wor", "ld"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+    let request = serde_json::json!({
+        "model": MODEL,
+        "instructions": "be brief",
+        "input": [
+            { "role": "developer", "content": "answer in English" },
+            { "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }
+        ],
+        "max_output_tokens": 16,
+        "temperature": 0.5,
+        "metadata": { "ticket": "A-1" }
+    });
+
+    let (status, _, bytes) = client
+        .send("POST", "/v1/responses", None, Some(request.clone()))
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 200, "{body}");
+    assert_response_fields(&body);
+    let id = body["id"].as_str().unwrap();
+    assert!(id.starts_with("resp_") && id.len() == 29, "{id}");
+    assert_eq!(body["status"], "completed");
+    assert!(body["completed_at"].as_i64().unwrap() >= body["created_at"].as_i64().unwrap());
+    assert_eq!(body["model"], MODEL);
+    assert_eq!(body["instructions"], "be brief");
+    assert_eq!(body["max_output_tokens"], 16);
+    assert_eq!(body["temperature"], 0.5);
+    assert_eq!(body["top_p"], serde_json::Value::Null);
+    assert_eq!(body["metadata"]["ticket"], "A-1");
+    assert_eq!(body["tools"], serde_json::json!([]));
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["text"]["format"]["type"], "text");
+    let item = &body["output"][0];
+    assert_eq!(item["type"], "message");
+    assert!(item["id"].as_str().unwrap().starts_with("msg_"));
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["role"], "assistant");
+    assert_eq!(item["content"][0]["type"], "output_text");
+    assert_eq!(item["content"][0]["text"], "Hello, world");
+    assert_eq!(item["content"][0]["annotations"], serde_json::json!([]));
+    assert_eq!(item["content"][0]["logprobs"], serde_json::json!([]));
+    let usage = &body["usage"];
+    assert_eq!(usage["input_tokens"], STUB_PROMPT_TOKENS);
+    assert_eq!(
+        usage["input_tokens_details"]["cached_tokens"],
+        STUB_CACHED_TOKENS
+    );
+    assert_eq!(
+        usage["input_tokens_details"]["cache_write_tokens"],
+        STUB_PROMPT_TOKENS - STUB_CACHED_TOKENS
+    );
+    assert_eq!(usage["output_tokens"], 4);
+    assert_eq!(usage["output_tokens_details"]["reasoning_tokens"], 0);
+    assert_eq!(usage["total_tokens"], STUB_PROMPT_TOKENS + 4);
+    {
+        let calls = engine.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0.system_prompt.as_deref(),
+            Some("be brief\n\nanswer in English")
+        );
+        assert_eq!(calls[0].0.user_message, "hi");
+        assert_eq!(calls[0].1.max_tokens.get(), 16);
+    }
+
+    let mut capped = request.clone();
+    capped["max_output_tokens"] = serde_json::json!(2);
+    let (status, _, bytes) = client
+        .send("POST", "/v1/responses", None, Some(capped))
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "incomplete");
+    assert_eq!(body["incomplete_details"]["reason"], "max_output_tokens");
+    assert_eq!(body["completed_at"], serde_json::Value::Null);
+    assert_eq!(body["output"][0]["status"], "incomplete");
+
+    let mut streamed = request;
+    streamed["stream"] = serde_json::Value::Bool(true);
+    let (status, content_type, bytes) = client
+        .send("POST", "/v1/responses", None, Some(streamed))
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    let events = stream_events(&bytes);
+    for (index, (_, data)) in events.iter().enumerate() {
+        assert_eq!(data["sequence_number"], index as u64, "{data}");
+    }
+    let mut names: Vec<&str> = Vec::new();
+    let mut deltas = String::new();
+    for (name, data) in &events {
+        if name == "response.output_text.delta" {
+            assert_eq!(data["logprobs"], serde_json::json!([]));
+            deltas.push_str(data["delta"].as_str().unwrap());
+        }
+        if names.last() != Some(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    assert_eq!(
+        names,
+        [
+            "response.created",
+            "response.in_progress",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
+            "response.completed",
+        ]
+    );
+    assert_eq!(deltas, "Hello, world");
+    let created = &events[0].1["response"];
+    assert_response_fields(created);
+    assert_eq!(created["status"], "in_progress");
+    assert_eq!(created["usage"], serde_json::Value::Null);
+    let completed = &events.last().unwrap().1["response"];
+    assert_response_fields(completed);
+    assert_eq!(completed["id"], created["id"]);
+    assert_eq!(completed["output"][0]["content"][0]["text"], "Hello, world");
+    assert_eq!(completed["usage"]["input_tokens"], STUB_PROMPT_TOKENS);
+    running.stop().await;
+}
+
+/// specs/0050 RSP-8: both count routes answer the engine's count of the
+/// translated request, without generating.
+#[tokio::test]
+async fn token_counts_answer_on_both_routes() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["never"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+
+    let (status, _, bytes) = client
+        .send(
+            "POST",
+            "/v1/responses/input_tokens",
+            None,
+            Some(serde_json::json!({ "model": MODEL, "instructions": "be brief", "input": "hi" })),
+        )
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        serde_json::json!({ "object": "response.input_tokens", "input_tokens": STUB_PROMPT_TOKENS })
+    );
+
+    let mut counted = messages_body("hello");
+    counted.as_object_mut().unwrap().remove("max_tokens");
+    let (status, _, bytes) = client
+        .send("POST", "/v1/messages/count_tokens", None, Some(counted))
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        serde_json::json!({ "input_tokens": STUB_PROMPT_TOKENS })
+    );
+
+    {
+        let calls = engine.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0.system_prompt.as_deref(), Some("be brief"));
+        assert_eq!(calls[0].0.user_message, "hi");
+        assert_eq!(calls[1].0.system_prompt.as_deref(), Some("be brief"));
+        assert_eq!(calls[1].0.user_message, "hello");
+    }
+
+    let (status, _, bytes) = client
+        .send(
+            "POST",
+            "/v1/messages/count_tokens",
+            None,
+            Some(serde_json::json!({ "model": MODEL, "messages": [{ "role": "robot", "content": "x" }] })),
+        )
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    running.stop().await;
+}
+
+/// specs/0050 RSP-3, RSP-7: refusals on the Responses routes take OpenAI's
+/// error shape, name the request's own field, and nothing reaches the
+/// engine.
+#[tokio::test]
+async fn responses_errors_use_the_openai_shape() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["never"]);
+    let running = Running::start(&site, engine.clone()).await;
+    let mut client = running.connect().await;
+
+    for (request, param) in [
+        (
+            serde_json::json!({ "model": MODEL, "input": "hi", "previous_response_id": "resp_1" }),
+            "previous_response_id",
+        ),
+        (
+            serde_json::json!({ "model": MODEL, "input": "hi", "store": true }),
+            "store",
+        ),
+        (
+            serde_json::json!({ "model": MODEL, "input": "hi", "max_output_tokens": 0 }),
+            "max_output_tokens",
+        ),
+        (
+            serde_json::json!({ "model": MODEL, "input": [{ "role": "user", "content": [{ "type": "input_audio", "input_audio": { "data": "", "format": "wav" } }] }] }),
+            "input",
+        ),
+    ] {
+        for route in ["/v1/responses", "/v1/responses/input_tokens"] {
+            let (status, _, bytes) = client
+                .send("POST", route, None, Some(request.clone()))
+                .await;
+            let body = json_of(&bytes);
+            assert_eq!(status, 400, "{route} {body}");
+            let error = &body["error"];
+            assert_eq!(error["type"], "invalid_request_error", "{body}");
+            assert_eq!(error["param"], param, "{body}");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+            assert!(error["code"].is_string(), "{body}");
+        }
+    }
+    assert!(engine.calls.lock().unwrap().is_empty());
+
+    let mut stranger = running.connect().await;
+    let (status, _, bytes) = stranger
+        .send(
+            "POST",
+            "/v1/responses",
+            Some("not-a-token"),
+            Some(serde_json::json!({ "model": MODEL, "input": "hi" })),
+        )
+        .await;
+    let body = json_of(&bytes);
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"]["type"], "authentication_error");
+    assert_eq!(body["error"]["param"], serde_json::Value::Null);
     running.stop().await;
 }
 

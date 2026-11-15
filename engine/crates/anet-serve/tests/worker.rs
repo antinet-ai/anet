@@ -833,12 +833,18 @@ fn a_worker_nobody_greets_exits_at_its_deadline() {
 fn a_greeted_worker_answers_and_exits_with_its_channel() {
     let this_process = ProcessIdentity::current().unwrap();
 
-    let mut other_version = HandDrivenWorker::start();
-    other_version.hello(PROTOCOL_VERSION + 1, this_process);
-    assert_eq!(
-        other_version.exit_code_within(Duration::from_secs(5)),
-        Some(1)
-    );
+    // Version 1, before the count of specs/0050 (RSP-10), is refused like
+    // any version but this one.
+    assert_eq!(PROTOCOL_VERSION, 2);
+    for version in [1, PROTOCOL_VERSION + 1] {
+        let mut other_version = HandDrivenWorker::start();
+        other_version.hello(version, this_process);
+        assert_eq!(
+            other_version.exit_code_within(Duration::from_secs(5)),
+            Some(1),
+            "version {version}"
+        );
+    }
 
     let mut stale_service = HandDrivenWorker::start();
     let wrong_stamp =

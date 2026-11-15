@@ -284,3 +284,66 @@ async fn images_reach_the_projector_and_are_bounded() {
     .await;
     assert_eq!(kind, "media_not_supported");
 }
+
+/// specs/0050 RSP-2, RSP-12 with an image: a Responses request with an
+/// `input_image` is answered on the vision model, its count equals the
+/// run's input tokens, and the image's positions are part of both.
+#[tokio::test]
+async fn responses_count_images_as_the_run_reads_them() {
+    let site = site_with_vision_model();
+    let running = Running::start(config(&site, 16 << 30)).await;
+    let mut client = running.connect().await;
+    let request = |with_image: bool| {
+        let mut content = vec![
+            serde_json::json!({ "type": "input_text", "text": "What colours are in this image?" }),
+        ];
+        if with_image {
+            content.insert(
+                0,
+                serde_json::json!({ "type": "input_image", "image_url": data_url(&png_bytes(32)), "detail": "auto" }),
+            );
+        }
+        serde_json::json!({
+            "model": VISION_MODEL,
+            "input": [{ "role": "user", "content": content }],
+            "max_output_tokens": 8,
+            "temperature": 0
+        })
+    };
+
+    let (status, counted) = client
+        .request("POST", "/v1/responses/input_tokens", Some(request(true)))
+        .await;
+    assert_eq!(status, 200, "{counted}");
+    let (status, body) = client
+        .request("POST", "/v1/responses", Some(request(true)))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let text = body["output"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(!text.trim().is_empty(), "{body}");
+    assert_eq!(
+        counted["input_tokens"], body["usage"]["input_tokens"],
+        "{body}"
+    );
+
+    let (status, text_only) = client
+        .request("POST", "/v1/responses/input_tokens", Some(request(false)))
+        .await;
+    assert_eq!(status, 200, "{text_only}");
+    assert!(
+        counted["input_tokens"].as_u64().unwrap() > text_only["input_tokens"].as_u64().unwrap(),
+        "the image added no tokens to the count"
+    );
+
+    // The text-only model refuses the image in the count as in the run.
+    let mut on_text_model = request(true);
+    on_text_model["model"] = serde_json::json!(TEXT_MODEL);
+    for route in ["/v1/responses/input_tokens", "/v1/responses"] {
+        let (status, body) = client
+            .request("POST", route, Some(on_text_model.clone()))
+            .await;
+        assert_eq!(status, 400, "{route} {body}");
+        assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
+    }
+    running.stop().await;
+}

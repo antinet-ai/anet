@@ -283,6 +283,20 @@ impl Worker {
                     let completion = decode_completion(*wire, received.packet.blobs)?;
                     worker.complete(request, &name, completion, admitted)?;
                 }
+                ServiceMessage::Count {
+                    name,
+                    request: wire,
+                } => {
+                    let Some(admitted) = self.lifetime.admit() else {
+                        return Ok(());
+                    };
+                    let counted = decode_completion(*wire, received.packet.blobs)?;
+                    spawn("anet-worker count", move || {
+                        let reply = worker.count(&name, counted);
+                        worker.reply(request, &reply, Vec::new());
+                        drop(admitted);
+                    })?;
+                }
                 ServiceMessage::Embed { name, input } => {
                     let Some(admitted) = self.lifetime.admit() else {
                         return Ok(());
@@ -447,6 +461,7 @@ impl Worker {
             request,
             &WorkerMessage::Started {
                 prompt_tokens: started.prompt_tokens,
+                cached_tokens: started.cached_tokens,
             },
             Vec::new(),
         );
@@ -463,6 +478,40 @@ impl Worker {
             },
         };
         self.reply(request, &ended, Vec::new());
+    }
+
+    /// The count of a request on a loaded chat model, as its reply.
+    fn count(&self, name: &str, request: CompletionRequest) -> WorkerMessage {
+        let chat = match lock(&self.models).get(name) {
+            Some(LoadedModel::Chat(chat)) => chat.clone(),
+            _ => {
+                return WorkerMessage::CountFailed {
+                    refusal: None,
+                    error: format!("model {name:?} is not loaded as a chat model in the worker"),
+                };
+            }
+        };
+        match chat.count(request).blocking_recv() {
+            Ok(Ok(tokens)) => match u32::try_from(tokens) {
+                Ok(input_tokens) => WorkerMessage::Counted { input_tokens },
+                Err(_) => WorkerMessage::CountFailed {
+                    refusal: None,
+                    error: format!("a count of {tokens} tokens overflows"),
+                },
+            },
+            Ok(Err(RequestError::Refused(refusal))) => WorkerMessage::CountFailed {
+                refusal: Some(refusal.into()),
+                error: refusal.to_string(),
+            },
+            Ok(Err(RequestError::Failed(error))) => WorkerMessage::CountFailed {
+                refusal: None,
+                error,
+            },
+            Err(_) => WorkerMessage::CountFailed {
+                refusal: None,
+                error: "the model's worker is gone".to_string(),
+            },
+        }
     }
 
     fn embed(&self, name: &str, input: &str) -> (WorkerMessage, Vec<Vec<u8>>) {

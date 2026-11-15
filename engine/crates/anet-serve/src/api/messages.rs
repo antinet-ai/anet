@@ -6,7 +6,7 @@
 use super::stream::{Generation, ToolOutcome, collect_tool_answer, random_id};
 use super::tools::ToolPlan;
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
-use super::{AppState, failed_status, parse_body, start_chat};
+use super::{AppState, count_chat, failed_status, parse_body, start_chat};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use axum::Json;
@@ -385,9 +385,15 @@ fn translate_assistant(index: usize, content: Value) -> Result<ApiMessage, Serve
 /// The chat-completions request a Messages request stands for (MSG-1,
 /// MSG-2, VEN-12); the chat path's bounds then apply to it unchanged.
 pub fn translate(request: MessagesRequest) -> Result<ChatCompletionRequest, ServeError> {
-    let max_tokens = request
-        .max_tokens
-        .ok_or_else(|| bound("max_tokens", "max_tokens is required"))?;
+    if request.max_tokens.is_none() {
+        return Err(bound("max_tokens", "max_tokens is required"));
+    }
+    translate_conversation(request)
+}
+
+/// The translation of a Messages request whose `max_tokens` may be absent,
+/// as on the count route, which has none (specs/0050, RSP-8).
+fn translate_conversation(request: MessagesRequest) -> Result<ChatCompletionRequest, ServeError> {
     let tools = translate_tools(request.tools)?;
     let (tool_choice, parallel_tool_calls) = translate_tool_choice(request.tool_choice)?;
     let mut messages = Vec::with_capacity(request.messages.len() + 1);
@@ -411,7 +417,7 @@ pub fn translate(request: MessagesRequest) -> Result<ChatCompletionRequest, Serv
     Ok(ChatCompletionRequest {
         model: request.model,
         messages,
-        max_tokens: Some(max_tokens),
+        max_tokens: request.max_tokens,
         temperature: request.temperature,
         top_p: request.top_p,
         top_k: request.top_k,
@@ -493,6 +499,23 @@ pub async fn messages(
         (None, true) => Ok(streamed(started.generation, started.model, id)),
         (None, false) => Ok(collected(started.generation, started.model, id).await?),
     }
+}
+
+/// `POST /v1/messages/count_tokens`: the tokens the model would read for a
+/// Messages request, exactly as a run of it reports them (specs/0050,
+/// RSP-8, RSP-12).
+pub async fn count_tokens(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, MessagesError> {
+    let settings = state.settings();
+    let session = state.authenticate(&connection, &headers)?;
+    let request: MessagesRequest = state.refuse_recorded(&session, parse_body(&body, &settings))?;
+    let request = state.refuse_recorded(&session, translate_conversation(request))?;
+    let input_tokens = count_chat(&state, &connection, &session, request).await?;
+    Ok(Json(json!({ "input_tokens": input_tokens })).into_response())
 }
 
 async fn collected(
