@@ -14,6 +14,8 @@ pub mod types;
 #[cfg(unix)]
 pub mod vision;
 #[cfg(unix)]
+mod vision_egress;
+#[cfg(unix)]
 mod vision_models;
 
 use crate::decisions::Tasks;
@@ -297,6 +299,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/vision/models",
             get(vision_models::list_models).put(vision_models::change_models),
+        )
+        .route(
+            "/v1/vision/egress",
+            get(vision_egress::read_egress).put(vision_egress::change_egress),
         );
     router
         .layer(DefaultBodyLimit::max(

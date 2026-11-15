@@ -164,6 +164,36 @@ impl TaskDevice {
     }
 }
 
+/// A kind of outbound connection the vision worker opens only when the
+/// site switches it on (specs/0033, VEG-1). Cameras need no switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionEgress {
+    Mqtt,
+    Webhook,
+    RemoteModel,
+    FileServer,
+    ImageDownload,
+    AudioDevices,
+    Ping,
+    OnvifDiscovery,
+}
+
+impl VisionEgress {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mqtt => "mqtt",
+            Self::Webhook => "webhook",
+            Self::RemoteModel => "remote_model",
+            Self::FileServer => "file_server",
+            Self::ImageDownload => "image_download",
+            Self::AudioDevices => "audio_devices",
+            Self::Ping => "ping",
+            Self::OnvifDiscovery => "onvif_discovery",
+        }
+    }
+}
+
 /// The device the service loads language models on (specs/0015, SRV-16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -269,6 +299,12 @@ pub struct ServeSettings {
     pub vision_max_file_bytes: u64,
     #[serde(default = "vision_stream_idle_seconds_default")]
     pub vision_stream_idle_seconds: u32,
+    /// The outbound connection kinds the site switched on, and the one
+    /// interface ONVIF discovery may probe on (specs/0033, VEG-1).
+    #[serde(default)]
+    pub vision_egress: Vec<VisionEgress>,
+    #[serde(default)]
+    pub vision_discovery_interface: Option<String>,
 }
 
 fn repack_default() -> bool {
@@ -381,6 +417,15 @@ fn vision_max_file_bytes_default() -> u64 {
 
 fn vision_stream_idle_seconds_default() -> u32 {
     30
+}
+
+/// A Linux network interface name: at most 15 bytes (IFNAMSIZ less its
+/// terminator) of a conservative alphabet.
+fn is_interface_name(name: &str) -> bool {
+    (1..=15).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
 impl ServeSettings {
@@ -506,6 +551,19 @@ impl ServeSettings {
             || self.vision_stream_idle_seconds > Self::MAX_VISION_REQUEST_SECONDS
         {
             "the vision stream idle bound must be between 1 and 3600 seconds"
+        } else if self
+            .vision_egress
+            .iter()
+            .enumerate()
+            .any(|(index, kind)| self.vision_egress[..index].contains(kind))
+        {
+            "an outbound connection kind must not be switched on twice"
+        } else if self
+            .vision_discovery_interface
+            .as_deref()
+            .is_some_and(|name| !is_interface_name(name))
+        {
+            "the discovery interface must be 1 to 15 letters, digits, '.', '-' or '_'"
         } else {
             return Ok(());
         };
@@ -573,6 +631,8 @@ impl Default for ServeSettings {
             vision_max_streams: vision_max_streams_default(),
             vision_max_file_bytes: vision_max_file_bytes_default(),
             vision_stream_idle_seconds: vision_stream_idle_seconds_default(),
+            vision_egress: Vec::new(),
+            vision_discovery_interface: None,
         }
     }
 }
@@ -795,6 +855,8 @@ mod vision_bound_tests {
             "vision_max_streams",
             "vision_max_file_bytes",
             "vision_stream_idle_seconds",
+            "vision_egress",
+            "vision_discovery_interface",
         ] {
             written.as_object_mut().unwrap().remove(field);
         }
@@ -812,9 +874,11 @@ mod vision_bound_tests {
         assert_eq!(older.vision_max_streams, 16);
         assert_eq!(older.vision_max_file_bytes, 4 << 30);
         assert_eq!(older.vision_stream_idle_seconds, 30);
+        assert!(older.vision_egress.is_empty());
+        assert_eq!(older.vision_discovery_interface, None);
         assert!(older.validate().is_ok());
 
-        let refused: [fn(&mut ServeSettings); 19] = [
+        let refused: [fn(&mut ServeSettings); 22] = [
             |settings| settings.vision_max_body_bytes = 0,
             |settings| settings.vision_max_upload_bytes = ServeSettings::MAX_REQUEST_BYTES + 1,
             |settings| settings.vision_max_answer_bytes = 0,
@@ -847,7 +911,15 @@ mod vision_bound_tests {
             |settings| {
                 settings.vision_stream_idle_seconds = ServeSettings::MAX_VISION_REQUEST_SECONDS + 1
             },
+            |settings| {
+                settings.vision_egress = vec![super::VisionEgress::Ping, super::VisionEgress::Ping]
+            },
+            |settings| settings.vision_discovery_interface = Some("eth0;rm".to_string()),
+            |settings| settings.vision_discovery_interface = Some("a".repeat(16)),
         ];
+        let mut unknown = serde_json::to_value(ServeSettings::default()).unwrap();
+        unknown["vision_egress"] = serde_json::json!(["telnet"]);
+        assert!(serde_json::from_value::<ServeSettings>(unknown).is_err());
         for change in refused {
             let mut settings = ServeSettings::default();
             change(&mut settings);

@@ -389,6 +389,8 @@ pub async fn write_settings(
     let settings: Settings = parse_body(&body, &current)?;
     #[cfg(unix)]
     super::vision_models::refuse_active_set_change(&current, &settings.serve)?;
+    #[cfg(unix)]
+    super::vision_egress::refuse_egress_change(&current, &settings.serve)?;
     state
         .access
         .set_settings(&session, settings)

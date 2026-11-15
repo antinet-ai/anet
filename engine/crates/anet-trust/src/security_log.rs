@@ -250,6 +250,10 @@ pub enum SecurityEventKind {
     VisionWorkerStartRefused,
     VisionBundleImportRefused,
     VisionModelsChanged,
+    /// The vision worker's outbound connection kinds changed (specs/0033).
+    VisionEgressChanged,
+    /// Uses of one outbound connection kind to one host (specs/0033).
+    VisionEgress,
 }
 
 impl SecurityEventKind {
@@ -309,6 +313,8 @@ impl SecurityEventKind {
             Self::VisionWorkerStartRefused => "vision_worker_start_refused",
             Self::VisionBundleImportRefused => "vision_bundle_import_refused",
             Self::VisionModelsChanged => "vision_models_changed",
+            Self::VisionEgressChanged => "vision_egress_changed",
+            Self::VisionEgress => "vision_egress",
         }
     }
 
@@ -364,7 +370,9 @@ impl SecurityEventKind {
             | Self::VisionWorkerStarted
             | Self::VisionWorkerStopped
             | Self::VisionWorkerExited
-            | Self::VisionWorkerStartRefused => EventCategory::Serve,
+            | Self::VisionWorkerStartRefused
+            | Self::VisionEgressChanged
+            | Self::VisionEgress => EventCategory::Serve,
             Self::VisionBundleImportRefused => EventCategory::Store,
             Self::VisionModelsChanged => EventCategory::Model,
         }
@@ -408,7 +416,9 @@ impl SecurityEventKind {
             | Self::WorkerStopped
             | Self::VisionWorkerStarted
             | Self::VisionWorkerStopped
-            | Self::VisionModelsChanged => EventOutcome::Success,
+            | Self::VisionModelsChanged
+            | Self::VisionEgressChanged
+            | Self::VisionEgress => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
@@ -489,6 +499,10 @@ impl SecurityEventKind {
             }
             Self::VisionBundleImportRefused => "Refused to import a vision model bundle",
             Self::VisionModelsChanged => "Changed the active vision models",
+            Self::VisionEgressChanged => {
+                "Changed the outbound connections the vision worker may open"
+            }
+            Self::VisionEgress => "The vision worker opened outbound connections",
         }
     }
 }

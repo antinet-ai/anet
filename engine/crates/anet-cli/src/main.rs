@@ -29,6 +29,7 @@ const USAGE: &str = "usage:
              [--as <person>] [--socket <path>]
   anet vision import <signed vision bundle directory> [--as <person>] [--socket <path>]
   anet vision models [activate <bundle digest>...] [--as <person>] [--socket <path>]
+  anet vision egress [set <kind>...|interface <name>|interface none] [--as <person>] [--socket <path>]
 
 `--worker` runs the language models in a worker process started from that
 executable, and `--worker-cgroup` caps it under a cgroup directory the site
@@ -471,8 +472,16 @@ async fn vision(arguments: &[String]) -> Result<(), CliError> {
         ["import", directory] => vision_import(&options, Path::new(directory)).await,
         ["models"] => vision_models(&options, None).await,
         ["models", "activate", digests @ ..] => vision_models(&options, Some(digests)).await,
+        ["egress"] => vision_egress(&options, EgressChange::None).await,
+        ["egress", "set", kinds @ ..] => vision_egress(&options, EgressChange::Kinds(kinds)).await,
+        ["egress", "interface", "none"] => {
+            vision_egress(&options, EgressChange::Interface(None)).await
+        }
+        ["egress", "interface", name] => {
+            vision_egress(&options, EgressChange::Interface(Some(name))).await
+        }
         _ => Err(CliError::Usage(
-            "anet vision takes `import <bundle directory>`, `models` or `models activate <digest>...`"
+            "anet vision takes `import <bundle directory>`, `models`, `models activate <digest>...`, `egress`, `egress set <kind>...` or `egress interface <name>|none`"
                 .to_string(),
         )),
     }
@@ -572,6 +581,62 @@ async fn vision_models(options: &Options, activate: Option<&[&str]>) -> Result<(
             println!("      {line}");
         }
     }
+    Ok(())
+}
+
+enum EgressChange<'a> {
+    None,
+    Kinds(&'a [&'a str]),
+    Interface(Option<&'a str>),
+}
+
+/// Reads or changes the outbound connections the vision worker may open
+/// (specs/0033, VEG-2). `set` with no kinds switches every kind off.
+async fn vision_egress(options: &Options, change: EgressChange<'_>) -> Result<(), CliError> {
+    let mut client = connect(options).await?;
+    let (status, mut current) = client.json("GET", "/v1/vision/egress", None).await?;
+    if status != 200 {
+        return Err(refused(status, &current));
+    }
+    let wanted = match change {
+        EgressChange::None => None,
+        EgressChange::Kinds(kinds) => Some(serde_json::json!({
+            "egress": kinds,
+            "discovery_interface": current["discovery_interface"],
+        })),
+        EgressChange::Interface(name) => Some(serde_json::json!({
+            "egress": current["egress"],
+            "discovery_interface": name,
+        })),
+    };
+    if let Some(wanted) = wanted {
+        let (status, changed) = client
+            .json("PUT", "/v1/vision/egress", Some(wanted))
+            .await?;
+        if status != 200 {
+            return Err(refused(status, &changed));
+        }
+        current = changed;
+    }
+    let empty = Vec::new();
+    let kinds: Vec<&str> = current["egress"]
+        .as_array()
+        .unwrap_or(&empty)
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    println!(
+        "outbound connections switched on: {}",
+        if kinds.is_empty() {
+            "none (cameras only)".to_string()
+        } else {
+            kinds.join(", ")
+        }
+    );
+    println!(
+        "discovery interface: {}",
+        current["discovery_interface"].as_str().unwrap_or("none")
+    );
     Ok(())
 }
 

@@ -101,6 +101,12 @@ pub enum VisionServiceMessage {
         version: u32,
         service: WireIdentity,
         piece_bytes: u64,
+        /// The outbound kinds the site switched on and the discovery
+        /// interface (specs/0033, VEG-3), and the key that seals stored
+        /// credentials, as hex (VEG-6).
+        egress: Vec<anet_trust::VisionEgress>,
+        discovery_interface: Option<String>,
+        secret_key: String,
     },
     Request {
         route: String,
@@ -189,6 +195,13 @@ pub enum VisionWorkerMessage {
         reason: WireFailure,
     },
     Event {},
+    /// Uses of one outbound kind to one host since the last report
+    /// (specs/0033, VEG-4).
+    Egress {
+        kind: String,
+        host: String,
+        uses: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +217,9 @@ pub enum WireFailure {
     Busy,
     Malformed,
 }
+
+/// The kinds an `Egress` report may name: cameras and the site's kinds.
+pub const MAX_EGRESS_HOST_BYTES: usize = 255;
 
 pub const ANSWER_STATUSES: [u16; 5] = [200, 400, 404, 413, 500];
 
