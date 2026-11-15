@@ -124,6 +124,8 @@ pub enum ServeError {
     VisionBusy,
     #[error("The vision worker did not answer within {seconds} seconds")]
     VisionTimeout { seconds: u32 },
+    #[error("All {0} vision file streams are in use")]
+    VisionStreamsFull(u32),
     #[error("The vision worker's answer exceeds {limit} bytes")]
     VisionAnswerTooLarge { limit: u64 },
     #[error("No vision route is named {0:?}")]
@@ -218,7 +220,8 @@ impl ServeError {
             | ServeError::VisionNotConfigured
             | ServeError::VisionUnavailable(_)
             | ServeError::VisionStartRefused(_)
-            | ServeError::VisionBusy => 503,
+            | ServeError::VisionBusy
+            | ServeError::VisionStreamsFull(_) => 503,
             ServeError::WorkerConfig(_)
             | ServeError::WorkerStart(_)
             | ServeError::VisionConfig(_)
@@ -309,6 +312,7 @@ impl ServeError {
             ServeError::VisionNotConfigured => "vision_not_configured",
             ServeError::VisionUnavailable(_) => "vision_worker_unavailable",
             ServeError::VisionBusy => "vision_worker_busy",
+            ServeError::VisionStreamsFull(_) => "vision_streams_full",
             ServeError::VisionTimeout { .. } => "vision_worker_timeout",
             ServeError::VisionAnswerTooLarge { .. } => "vision_answer_too_large",
             ServeError::VisionRouteUnknown(_) => "unknown_route",

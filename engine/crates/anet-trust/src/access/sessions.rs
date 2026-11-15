@@ -256,6 +256,19 @@ pub struct ServeSettings {
     pub vision_max_import_bytes: u64,
     #[serde(default = "vision_max_active_bytes_default")]
     pub vision_max_active_bytes: u64,
+    /// File answers stream in credited pieces (specs/0038, VSA-6): the
+    /// bytes of one piece, the pieces granted at once, the streams across
+    /// the service, the largest declared file and the wait between pieces.
+    #[serde(default = "vision_piece_bytes_default")]
+    pub vision_piece_bytes: u64,
+    #[serde(default = "vision_stream_window_default")]
+    pub vision_stream_window: u32,
+    #[serde(default = "vision_max_streams_default")]
+    pub vision_max_streams: u32,
+    #[serde(default = "vision_max_file_bytes_default")]
+    pub vision_max_file_bytes: u64,
+    #[serde(default = "vision_stream_idle_seconds_default")]
+    pub vision_stream_idle_seconds: u32,
 }
 
 fn repack_default() -> bool {
@@ -350,6 +363,26 @@ fn vision_max_active_bytes_default() -> u64 {
     512 << 20
 }
 
+fn vision_piece_bytes_default() -> u64 {
+    1 << 20
+}
+
+fn vision_stream_window_default() -> u32 {
+    4
+}
+
+fn vision_max_streams_default() -> u32 {
+    16
+}
+
+fn vision_max_file_bytes_default() -> u64 {
+    4 << 30
+}
+
+fn vision_stream_idle_seconds_default() -> u32 {
+    30
+}
+
 impl ServeSettings {
     pub const MAX_REQUEST_BYTES: u64 = 64 << 20;
     pub const MAX_RESPONSE_TOKENS: u32 = 32_768;
@@ -360,97 +393,122 @@ impl ServeSettings {
     pub const MAX_VISION_MODELS: usize = 32;
     pub const MAX_VISION_IMPORT_BYTES: u64 = 4 << 30;
     pub const MAX_VISION_ACTIVE_BYTES: u64 = 64 << 30;
+    pub const MIN_VISION_PIECE_BYTES: u64 = 64 << 10;
+    pub const MAX_VISION_PIECE_BYTES: u64 = 16 << 20;
+    pub const MAX_VISION_STREAM_WINDOW: u32 = 64;
+    pub const MAX_VISION_STREAMS: u32 = 256;
+    pub const MAX_VISION_FILE_BYTES: u64 = 64 << 30;
 
     pub fn validate(&self) -> Result<(), AccessError> {
-        let reason =
-            if self.max_request_bytes == 0 || self.max_request_bytes > Self::MAX_REQUEST_BYTES {
-                "the request size limit must be between 1 byte and 64 MiB"
-            } else if self.max_messages == 0 {
-                "a request must be allowed at least one message"
-            } else if self.max_response_tokens == 0
-                || self.max_response_tokens > Self::MAX_RESPONSE_TOKENS
-            {
-                "the response token limit must be between 1 and 32768"
-            } else if self.max_schema_depth == 0 || self.max_schema_depth > Self::MAX_SCHEMA_DEPTH {
-                "the schema depth limit must be between 1 and 64"
-            } else if self.max_schema_bytes == 0 || self.max_schema_bytes > self.max_request_bytes {
-                "the schema size limit must be between 1 byte and the request size limit"
-            } else if self.max_requests_per_session == 0 {
-                "a session must be allowed at least one request in flight"
-            } else if self.max_loaded_models == 0 {
-                "at least one model must be allowed to load"
-            } else if self.max_queue == 0 {
-                "the queue must hold at least one request"
-            } else if self.context_tokens < Self::MIN_CONTEXT_TOKENS
-                || self.context_tokens > Self::MAX_CONTEXT_TOKENS
-            {
-                "the context size must be between 512 and 262144 tokens"
-            } else if self
-                .explanation_model
-                .as_deref()
-                .is_some_and(|name| name.is_empty())
-            {
-                "the explanation model name must not be empty"
-            } else if self.explanation_language.trim().is_empty() {
-                "the explanation language must not be empty"
-            } else if self.explanation_context_tokens < Self::MIN_CONTEXT_TOKENS
-                || self.explanation_context_tokens > Self::MAX_CONTEXT_TOKENS
-            {
-                "the explanation context size must be between 512 and 262144 tokens"
-            } else if self.max_explanation_tokens == 0
-                || self.max_explanation_tokens >= self.explanation_context_tokens
-            {
-                "the explanation cap must be at least 1 and below the explanation context size"
-            } else if self.max_retained_explanations == 0 {
-                "at least one explanation must be retained"
-            } else if self.max_records_per_read == 0 {
-                "a records read must be allowed at least one record"
-            } else if self.max_tools == 0 {
-                "a request must be allowed at least one tool"
-            } else if self.max_tool_calls == 0 {
-                "an answer must be allowed at least one tool call"
-            } else if self.max_image_bytes == 0
-                || self.max_image_pixels == 0
-                || self.max_audio_seconds == 0
-                || self.max_media_per_request == 0
-            {
-                "the media bounds must each be at least one"
-            } else if self.max_embedding_inputs == 0 {
-                "an embeddings request must be allowed at least one input"
-            } else if [
-                self.vision_max_body_bytes,
-                self.vision_max_upload_bytes,
-                self.vision_max_answer_bytes,
-                self.vision_max_event_bytes,
-            ]
+        let reason = if self.max_request_bytes == 0
+            || self.max_request_bytes > Self::MAX_REQUEST_BYTES
+        {
+            "the request size limit must be between 1 byte and 64 MiB"
+        } else if self.max_messages == 0 {
+            "a request must be allowed at least one message"
+        } else if self.max_response_tokens == 0
+            || self.max_response_tokens > Self::MAX_RESPONSE_TOKENS
+        {
+            "the response token limit must be between 1 and 32768"
+        } else if self.max_schema_depth == 0 || self.max_schema_depth > Self::MAX_SCHEMA_DEPTH {
+            "the schema depth limit must be between 1 and 64"
+        } else if self.max_schema_bytes == 0 || self.max_schema_bytes > self.max_request_bytes {
+            "the schema size limit must be between 1 byte and the request size limit"
+        } else if self.max_requests_per_session == 0 {
+            "a session must be allowed at least one request in flight"
+        } else if self.max_loaded_models == 0 {
+            "at least one model must be allowed to load"
+        } else if self.max_queue == 0 {
+            "the queue must hold at least one request"
+        } else if self.context_tokens < Self::MIN_CONTEXT_TOKENS
+            || self.context_tokens > Self::MAX_CONTEXT_TOKENS
+        {
+            "the context size must be between 512 and 262144 tokens"
+        } else if self
+            .explanation_model
+            .as_deref()
+            .is_some_and(|name| name.is_empty())
+        {
+            "the explanation model name must not be empty"
+        } else if self.explanation_language.trim().is_empty() {
+            "the explanation language must not be empty"
+        } else if self.explanation_context_tokens < Self::MIN_CONTEXT_TOKENS
+            || self.explanation_context_tokens > Self::MAX_CONTEXT_TOKENS
+        {
+            "the explanation context size must be between 512 and 262144 tokens"
+        } else if self.max_explanation_tokens == 0
+            || self.max_explanation_tokens >= self.explanation_context_tokens
+        {
+            "the explanation cap must be at least 1 and below the explanation context size"
+        } else if self.max_retained_explanations == 0 {
+            "at least one explanation must be retained"
+        } else if self.max_records_per_read == 0 {
+            "a records read must be allowed at least one record"
+        } else if self.max_tools == 0 {
+            "a request must be allowed at least one tool"
+        } else if self.max_tool_calls == 0 {
+            "an answer must be allowed at least one tool call"
+        } else if self.max_image_bytes == 0
+            || self.max_image_pixels == 0
+            || self.max_audio_seconds == 0
+            || self.max_media_per_request == 0
+        {
+            "the media bounds must each be at least one"
+        } else if self.max_embedding_inputs == 0 {
+            "an embeddings request must be allowed at least one input"
+        } else if [
+            self.vision_max_body_bytes,
+            self.vision_max_upload_bytes,
+            self.vision_max_answer_bytes,
+            self.vision_max_event_bytes,
+        ]
+        .iter()
+        .any(|&bound| bound == 0 || bound > Self::MAX_REQUEST_BYTES)
+        {
+            "the vision bounds must each be between 1 byte and 64 MiB"
+        } else if self.vision_request_seconds == 0
+            || self.vision_request_seconds > Self::MAX_VISION_REQUEST_SECONDS
+        {
+            "the vision request wait must be between 1 and 3600 seconds"
+        } else if self.vision_models.len() > Self::MAX_VISION_MODELS {
+            "at most 32 vision models may be active"
+        } else if self
+            .vision_models
             .iter()
-            .any(|&bound| bound == 0 || bound > Self::MAX_REQUEST_BYTES)
-            {
-                "the vision bounds must each be between 1 byte and 64 MiB"
-            } else if self.vision_request_seconds == 0
-                || self.vision_request_seconds > Self::MAX_VISION_REQUEST_SECONDS
-            {
-                "the vision request wait must be between 1 and 3600 seconds"
-            } else if self.vision_models.len() > Self::MAX_VISION_MODELS {
-                "at most 32 vision models may be active"
-            } else if self
-                .vision_models
-                .iter()
-                .enumerate()
-                .any(|(index, digest)| self.vision_models[..index].contains(digest))
-            {
-                "a vision model must not be active twice"
-            } else if self.vision_max_import_bytes == 0
-                || self.vision_max_import_bytes > Self::MAX_VISION_IMPORT_BYTES
-            {
-                "the vision import bound must be between 1 byte and 4 GiB"
-            } else if self.vision_max_active_bytes == 0
-                || self.vision_max_active_bytes > Self::MAX_VISION_ACTIVE_BYTES
-            {
-                "the bound on active vision model bytes must be between 1 byte and 64 GiB"
-            } else {
-                return Ok(());
-            };
+            .enumerate()
+            .any(|(index, digest)| self.vision_models[..index].contains(digest))
+        {
+            "a vision model must not be active twice"
+        } else if self.vision_max_import_bytes == 0
+            || self.vision_max_import_bytes > Self::MAX_VISION_IMPORT_BYTES
+        {
+            "the vision import bound must be between 1 byte and 4 GiB"
+        } else if self.vision_max_active_bytes == 0
+            || self.vision_max_active_bytes > Self::MAX_VISION_ACTIVE_BYTES
+        {
+            "the bound on active vision model bytes must be between 1 byte and 64 GiB"
+        } else if self.vision_piece_bytes < Self::MIN_VISION_PIECE_BYTES
+            || self.vision_piece_bytes > Self::MAX_VISION_PIECE_BYTES
+        {
+            "the vision piece size must be between 64 KiB and 16 MiB"
+        } else if self.vision_stream_window == 0
+            || self.vision_stream_window > Self::MAX_VISION_STREAM_WINDOW
+        {
+            "the vision stream window must be between 1 and 64 pieces"
+        } else if self.vision_max_streams == 0 || self.vision_max_streams > Self::MAX_VISION_STREAMS
+        {
+            "the vision streams at once must be between 1 and 256"
+        } else if self.vision_max_file_bytes == 0
+            || self.vision_max_file_bytes > Self::MAX_VISION_FILE_BYTES
+        {
+            "the largest vision file must be between 1 byte and 64 GiB"
+        } else if self.vision_stream_idle_seconds == 0
+            || self.vision_stream_idle_seconds > Self::MAX_VISION_REQUEST_SECONDS
+        {
+            "the vision stream idle bound must be between 1 and 3600 seconds"
+        } else {
+            return Ok(());
+        };
         Err(AccessError::Settings { reason })
     }
 }
@@ -510,6 +568,11 @@ impl Default for ServeSettings {
             vision_models: Vec::new(),
             vision_max_import_bytes: vision_max_import_bytes_default(),
             vision_max_active_bytes: vision_max_active_bytes_default(),
+            vision_piece_bytes: vision_piece_bytes_default(),
+            vision_stream_window: vision_stream_window_default(),
+            vision_max_streams: vision_max_streams_default(),
+            vision_max_file_bytes: vision_max_file_bytes_default(),
+            vision_stream_idle_seconds: vision_stream_idle_seconds_default(),
         }
     }
 }
@@ -727,6 +790,11 @@ mod vision_bound_tests {
             "vision_models",
             "vision_max_import_bytes",
             "vision_max_active_bytes",
+            "vision_piece_bytes",
+            "vision_stream_window",
+            "vision_max_streams",
+            "vision_max_file_bytes",
+            "vision_stream_idle_seconds",
         ] {
             written.as_object_mut().unwrap().remove(field);
         }
@@ -739,9 +807,14 @@ mod vision_bound_tests {
         assert!(older.vision_models.is_empty());
         assert_eq!(older.vision_max_import_bytes, 256 << 20);
         assert_eq!(older.vision_max_active_bytes, 512 << 20);
+        assert_eq!(older.vision_piece_bytes, 1 << 20);
+        assert_eq!(older.vision_stream_window, 4);
+        assert_eq!(older.vision_max_streams, 16);
+        assert_eq!(older.vision_max_file_bytes, 4 << 30);
+        assert_eq!(older.vision_stream_idle_seconds, 30);
         assert!(older.validate().is_ok());
 
-        let refused: [fn(&mut ServeSettings); 11] = [
+        let refused: [fn(&mut ServeSettings); 19] = [
             |settings| settings.vision_max_body_bytes = 0,
             |settings| settings.vision_max_upload_bytes = ServeSettings::MAX_REQUEST_BYTES + 1,
             |settings| settings.vision_max_answer_bytes = 0,
@@ -764,6 +837,16 @@ mod vision_bound_tests {
                 settings.vision_max_import_bytes = ServeSettings::MAX_VISION_IMPORT_BYTES + 1
             },
             |settings| settings.vision_max_active_bytes = 0,
+            |settings| settings.vision_piece_bytes = ServeSettings::MIN_VISION_PIECE_BYTES - 1,
+            |settings| settings.vision_piece_bytes = ServeSettings::MAX_VISION_PIECE_BYTES + 1,
+            |settings| settings.vision_stream_window = 0,
+            |settings| settings.vision_stream_window = ServeSettings::MAX_VISION_STREAM_WINDOW + 1,
+            |settings| settings.vision_max_streams = 0,
+            |settings| settings.vision_max_file_bytes = ServeSettings::MAX_VISION_FILE_BYTES + 1,
+            |settings| settings.vision_stream_idle_seconds = 0,
+            |settings| {
+                settings.vision_stream_idle_seconds = ServeSettings::MAX_VISION_REQUEST_SECONDS + 1
+            },
         ];
         for change in refused {
             let mut settings = ServeSettings::default();

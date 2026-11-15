@@ -9,8 +9,8 @@
 
 use anet_serve::vision::VisionConfig;
 use anet_serve::vision::protocol::{
-    MediaDirectory, VisionServiceMessage, VisionWorkerMessage, WireFailure, WireFileAnswer,
-    WireModelRefusal, read_message, write_message,
+    MediaDirectory, VisionServiceMessage, VisionWorkerMessage, WireAnswerRange, WireFailure,
+    WireModelRefusal, WireRange, read_message, write_message,
 };
 use anet_serve::worker::protocol::{ProtocolError, WireIdentity};
 use anet_serve::{ServeConfig, ServeError, Service};
@@ -59,7 +59,14 @@ fn stub_vision_worker() {
         descriptors: Vec::new(),
     };
     let hello = read_message::<VisionServiceMessage>(&mut reader).unwrap();
-    assert!(matches!(hello.message, VisionServiceMessage::Hello { .. }));
+    let VisionServiceMessage::Hello { piece_bytes, .. } = hello.message else {
+        panic!("the first message is not a hello");
+    };
+    let mut streams = StubStreams {
+        piece_bytes,
+        open: std::collections::HashMap::new(),
+        cancelled: Vec::new(),
+    };
     let me = anet_host::ProcessIdentity::current().unwrap();
     let send = |request: u64, message: &VisionWorkerMessage, part: Option<Vec<u8>>| {
         write_message(&mut *writer.lock().unwrap(), request, message, part).unwrap();
@@ -106,10 +113,7 @@ fn stub_vision_worker() {
     if mode == "unknown-answer" {
         send(
             9999,
-            &VisionWorkerMessage::Answer {
-                status: 200,
-                file: None,
-            },
+            &VisionWorkerMessage::Answer { status: 200 },
             Some(b"{}".to_vec()),
         );
     }
@@ -120,28 +124,52 @@ fn stub_vision_worker() {
             Err(ProtocolError::Closed) => std::process::exit(0),
             Err(error) => panic!("the stub could not read: {error}"),
         };
-        seen += 1;
+        if !matches!(
+            received.message,
+            VisionServiceMessage::Credit { .. } | VisionServiceMessage::Cancel {}
+        ) {
+            seen += 1;
+        }
         let request = received.request;
         match received.message {
             VisionServiceMessage::Shutdown {} => std::process::exit(0),
-            VisionServiceMessage::Media { directory, path } => {
+            VisionServiceMessage::Media {
+                directory,
+                path,
+                range,
+            } => {
                 if path.ends_with("missing.jpg") || directory == MediaDirectory::Web {
                     send(
                         request,
-                        &VisionWorkerMessage::Answer {
-                            status: 404,
-                            file: None,
-                        },
+                        &VisionWorkerMessage::Answer { status: 404 },
                         Some(b"{}".to_vec()),
                     );
                 } else {
+                    let content = match path
+                        .strip_prefix("big-")
+                        .and_then(|rest| rest.strip_suffix(".bin"))
+                    {
+                        Some(bytes) => StubContent::Pattern(bytes.parse().unwrap()),
+                        None => StubContent::Bytes(
+                            format!("media:{}/{path}", directory.name()).into_bytes(),
+                        ),
+                    };
+                    streams.start(&send, request, &path, content, range);
+                }
+            }
+            VisionServiceMessage::Credit { pieces } => {
+                if let Some(stream) = streams.open.get_mut(&request) {
+                    stream.credit += u64::from(pieces);
+                }
+                streams.pump(&send, request);
+            }
+            VisionServiceMessage::Cancel {} => {
+                streams.cancelled.push(request);
+                if streams.open.remove(&request).is_some() {
                     send(
                         request,
-                        &VisionWorkerMessage::Answer {
-                            status: 200,
-                            file: Some(WireFileAnswer { name: path.clone() }),
-                        },
-                        Some(format!("media:{}/{path}", directory.name()).into_bytes()),
+                        &VisionWorkerMessage::AnswerEnd { sha256: None },
+                        None,
                     );
                 }
             }
@@ -168,10 +196,7 @@ fn stub_vision_worker() {
                             write_message(
                                 &mut *late.lock().unwrap(),
                                 request,
-                                &VisionWorkerMessage::Answer {
-                                    status: 200,
-                                    file: None,
-                                },
+                                &VisionWorkerMessage::Answer { status: 200 },
                                 Some(b"{\"late\":true}".to_vec()),
                             )
                             .unwrap();
@@ -184,15 +209,12 @@ fn stub_vision_worker() {
                         },
                         None,
                     ),
-                    "/gtw/vision/algorithm/layout/export" => send(
+                    "/gtw/vision/algorithm/layout/export" => streams.start(
+                        &send,
                         request,
-                        &VisionWorkerMessage::Answer {
-                            status: 200,
-                            file: Some(WireFileAnswer {
-                                name: "lay\"out\r\n.tar.gz".to_string(),
-                            }),
-                        },
-                        Some(b"file-bytes".to_vec()),
+                        "lay\"out\r\n.tar.gz",
+                        StubContent::Bytes(b"file-bytes".to_vec()),
+                        None,
                     ),
                     _ => {
                         if route == "/gtw/vision/event/page" {
@@ -226,13 +248,11 @@ fn stub_vision_worker() {
                             "no_new_privileges": no_new_privileges,
                             "cgroup": std::fs::read_to_string("/proc/self/cgroup").unwrap(),
                             "models": handed,
+                            "cancelled": streams.cancelled,
                         });
                         send(
                             request,
-                            &VisionWorkerMessage::Answer {
-                                status: 200,
-                                file: None,
-                            },
+                            &VisionWorkerMessage::Answer { status: 200 },
                             Some(serde_json::to_vec(&echo).unwrap()),
                         );
                     }
@@ -241,6 +261,141 @@ fn stub_vision_worker() {
             VisionServiceMessage::Hello { .. } => panic!("a second hello"),
             other => panic!("a handover message after the handover: {other:?}"),
         }
+    }
+}
+
+/// A stub file's bytes: given, or `(position % 251)` for a size named in
+/// the path (`big-<bytes>.bin`).
+enum StubContent {
+    Bytes(Vec<u8>),
+    Pattern(u64),
+}
+
+impl StubContent {
+    fn total(&self) -> u64 {
+        match self {
+            StubContent::Bytes(bytes) => bytes.len() as u64,
+            StubContent::Pattern(total) => *total,
+        }
+    }
+
+    fn slice(&self, at: u64, length: u64) -> Vec<u8> {
+        match self {
+            StubContent::Bytes(bytes) => bytes[at as usize..(at + length) as usize].to_vec(),
+            StubContent::Pattern(_) => (at..at + length)
+                .map(|position| (position % 251) as u8)
+                .collect(),
+        }
+    }
+}
+
+struct StubStream {
+    name: String,
+    content: StubContent,
+    offset: u64,
+    length: u64,
+    sent: u64,
+    credit: u64,
+    hasher: aws_lc_rs::digest::Context,
+}
+
+/// File answers as the worker streams them (specs/0038). A file's name
+/// picks a misbehaviour: `stall.bin` never sends, `eager.bin` sends before
+/// credit, `bad-digest.bin` ends with another digest, `short.bin` declares
+/// a byte more than it sends.
+struct StubStreams {
+    piece_bytes: u64,
+    open: std::collections::HashMap<u64, StubStream>,
+    cancelled: Vec<u64>,
+}
+
+type StubSend<'a> = dyn Fn(u64, &VisionWorkerMessage, Option<Vec<u8>>) + 'a;
+
+impl StubStreams {
+    fn start(
+        &mut self,
+        send: &StubSend<'_>,
+        request: u64,
+        name: &str,
+        content: StubContent,
+        range: Option<WireRange>,
+    ) {
+        let total = content.total();
+        let (offset, length) = match range {
+            _ if total == 0 => (0, 0),
+            None => (0, total),
+            Some(WireRange::Suffix { length: 0 }) => (total, 0),
+            Some(WireRange::Suffix { length }) => (total - length.min(total), length.min(total)),
+            Some(WireRange::Bytes { first, .. }) if first >= total => (total, 0),
+            Some(WireRange::Bytes { first, last }) => {
+                (first, last.unwrap_or(total - 1).min(total - 1) - first + 1)
+            }
+        };
+        let answer_range = range
+            .filter(|_| total > 0)
+            .map(|_| WireAnswerRange { offset, total });
+        let declared = length + u64::from(name == "short.bin");
+        send(
+            request,
+            &VisionWorkerMessage::AnswerStart {
+                name: name.to_string(),
+                size: declared,
+                range: answer_range,
+            },
+            None,
+        );
+        self.open.insert(
+            request,
+            StubStream {
+                name: name.to_string(),
+                content,
+                offset,
+                length,
+                sent: 0,
+                credit: u64::from(name == "eager.bin"),
+                hasher: aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256),
+            },
+        );
+        self.pump(send, request);
+    }
+
+    fn pump(&mut self, send: &StubSend<'_>, request: u64) {
+        let Some(stream) = self.open.get_mut(&request) else {
+            return;
+        };
+        if stream.name == "stall.bin" {
+            return;
+        }
+        while stream.credit > 0 && stream.sent < stream.length {
+            let size = self.piece_bytes.min(stream.length - stream.sent);
+            let piece = stream.content.slice(stream.offset + stream.sent, size);
+            stream.hasher.update(&piece);
+            send(request, &VisionWorkerMessage::AnswerPiece {}, Some(piece));
+            stream.sent += size;
+            stream.credit -= 1;
+        }
+        if stream.sent < stream.length {
+            return;
+        }
+        let stream = self.open.remove(&request).unwrap();
+        let digest = if stream.name == "bad-digest.bin" {
+            "00".repeat(32)
+        } else {
+            stream
+                .hasher
+                .finish()
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        send(
+            request,
+            &VisionWorkerMessage::AnswerEnd {
+                sha256: Some(digest),
+            },
+            None,
+        );
     }
 }
 
@@ -1178,6 +1333,324 @@ async fn media_is_authorised_per_directory() {
         (404, Some("unknown_media"))
     );
     running.stop().await;
+}
+
+fn pattern_digest(offset: u64, length: u64) -> String {
+    let mut hasher = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    let mut position = offset;
+    while position < offset + length {
+        let end = (position + (1 << 20)).min(offset + length);
+        let piece: Vec<u8> = (position..end).map(|at| (at % 251) as u8).collect();
+        hasher.update(&piece);
+        position = end;
+    }
+    hex_of(hasher.finish().as_ref())
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn resident_bytes() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let kilobytes: u64 = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .and_then(|value| value.trim().strip_suffix("kB"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    kilobytes * 1024
+}
+
+/// Reads a body to its end, hashing it and noting the most resident memory
+/// seen; an error is a body that ended short of its length.
+async fn hash_body(
+    response: hyper::Response<hyper::body::Incoming>,
+) -> Result<(String, u64, u64), String> {
+    let mut body = response.into_body();
+    let mut hasher = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    let mut length = 0u64;
+    let mut most_resident = resident_bytes();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|error| error.to_string())?;
+        if let Some(data) = frame.data_ref() {
+            hasher.update(data);
+            length += data.len() as u64;
+            if length % (16 << 20) < data.len() as u64 {
+                most_resident = most_resident.max(resident_bytes());
+            }
+        }
+    }
+    Ok((hex_of(hasher.finish().as_ref()), length, most_resident))
+}
+
+/// VSA-1, VSA-5: a 1 GiB file crosses the service intact, in pieces, with
+/// its length declared, while the service's memory stays near the window.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_large_file_streams_intact_in_bounded_memory() {
+    const SIZE: u64 = 1 << 30;
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let bearer = format!("Bearer {}", client.login("observer").await);
+    let before = resident_bytes();
+    let response = client
+        .request(
+            "GET",
+            &format!("/v1/vision/media/event/big-{SIZE}.bin"),
+            &[("authorization", &bearer)],
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["content-length"],
+        SIZE.to_string().as_str()
+    );
+    assert_eq!(response.headers()["accept-ranges"], "bytes");
+    let (digest, length, most_resident) = hash_body(response).await.unwrap();
+    assert_eq!(length, SIZE);
+    assert_eq!(digest, pattern_digest(0, SIZE));
+    let growth = most_resident.saturating_sub(before);
+    eprintln!("resident growth while streaming 1 GiB: {growth} bytes");
+    assert!(growth < 32 << 20, "the service grew by {growth} bytes");
+    running.stop().await;
+}
+
+/// VSA-10: single ranges give 206 with their bytes, a range past the end
+/// 416, and several ranges or a malformed header the whole file.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn byte_ranges_are_answered_from_their_offset() {
+    const SIZE: u64 = 3_000_000;
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let bearer = format!("Bearer {}", client.login("observer").await);
+    let path = format!("/v1/vision/media/event/big-{SIZE}.bin");
+    for (range, offset, length) in [
+        ("bytes=0-99", 0, 100),
+        ("bytes=1500000-2600000", 1_500_000, 1_100_001),
+        ("bytes=-100", SIZE - 100, 100),
+        ("bytes=2999990-", SIZE - 10, 10),
+        ("bytes=0-", 0, SIZE),
+        ("bytes=1048576-", 1 << 20, SIZE - (1 << 20)),
+        ("bytes=2000000-9999999", 2_000_000, 1_000_000),
+    ] {
+        let response = client
+            .request(
+                "GET",
+                &path,
+                &[("authorization", &bearer), ("range", range)],
+                None,
+            )
+            .await;
+        assert_eq!(response.status(), 206, "{range}");
+        assert_eq!(
+            response.headers()["content-range"],
+            format!("bytes {offset}-{}/{SIZE}", offset + length - 1).as_str(),
+            "{range}"
+        );
+        assert_eq!(
+            response.headers()["content-length"],
+            length.to_string().as_str()
+        );
+        let (digest, received, _) = hash_body(response).await.unwrap();
+        assert_eq!(
+            (received, digest),
+            (length, pattern_digest(offset, length)),
+            "{range}"
+        );
+    }
+    for past_the_end in ["bytes=3000000-", "bytes=-0"] {
+        let response = client
+            .send_with_headers(
+                "GET",
+                &path,
+                &[("authorization", &bearer), ("range", past_the_end)],
+                None,
+            )
+            .await;
+        assert_eq!(response.status, 416, "{past_the_end}");
+        assert_eq!(response.header("content-range"), format!("bytes */{SIZE}"));
+        assert!(response.body.is_empty());
+    }
+    for whole in ["bytes=0-1,5-6", "bytes=9-1", "pages=1-2"] {
+        let response = client
+            .request(
+                "GET",
+                &path,
+                &[("authorization", &bearer), ("range", whole)],
+                None,
+            )
+            .await;
+        assert_eq!(response.status(), 200, "{whole}");
+        assert!(response.headers().get("content-range").is_none());
+        let (digest, received, _) = hash_body(response).await.unwrap();
+        assert_eq!(
+            (received, digest),
+            (SIZE, pattern_digest(0, SIZE)),
+            "{whole}"
+        );
+    }
+    running.stop().await;
+}
+
+/// VSA-3, VSA-4, VSA-6, VSA-8: a caller that does not read holds only its
+/// own stream while requests and events go on; streams beyond the most at
+/// once are 503; a caller that leaves and a worker that stalls each cancel
+/// their stream, and the worker keeps serving.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn streams_are_bounded_and_end_alone() {
+    let site = Site::with_stub("normal", |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.vision_max_streams = 2;
+        settings.serve.vision_stream_idle_seconds = 5;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let big = "/v1/vision/media/event/big-104857600.bin";
+    // Logins come first: the held streams below must not wait past the idle
+    // bound before the bound on streams is checked. A person keeps at most
+    // two sessions, so the callers are different people.
+    let mut clients = Vec::new();
+    for person in ["observer", "operator"] {
+        let mut client = running.client().await;
+        let bearer = format!("Bearer {}", client.login(person).await);
+        clients.push((client, bearer));
+    }
+    let mut client = running.client().await;
+    let observer = client.login("engineer").await;
+    let mut events_client = running.client().await;
+    let events_bearer = format!("Bearer {}", events_client.login("engineer").await);
+    let mut admin_client = running.client().await;
+    let admin = admin_client.login("configure-admin").await;
+    let events = events_client
+        .request(
+            "GET",
+            "/v1/vision/events",
+            &[("authorization", &events_bearer)],
+            None,
+        )
+        .await;
+
+    let mut held = Vec::new();
+    for (mut held_client, bearer) in clients {
+        let response = held_client
+            .request("GET", big, &[("authorization", &bearer)], None)
+            .await;
+        assert_eq!(response.status(), 200);
+        held.push((held_client, response));
+    }
+    let (status, value, _) = client.send("GET", big, Some(&observer), None).await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (503, Some("vision_streams_full"))
+    );
+    let (status, _, _) = admin_client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body("{\"push\":1}"),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        read_events(events, 1, Duration::from_secs(10)).await.len(),
+        1
+    );
+
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let started = Instant::now();
+    let response = client
+        .request(
+            "GET",
+            "/v1/vision/media/event/stall.bin",
+            &[("authorization", &format!("Bearer {observer}"))],
+            None,
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    assert!(
+        hash_body(response).await.is_err(),
+        "a stalled stream ended whole"
+    );
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let (status, echo, _) = admin_client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(echo["cancelled"].as_array().unwrap().len(), 3, "{echo}");
+    assert!(
+        site.events_named(&running.log, "vision_worker_exited")
+            .is_empty()
+    );
+    running.stop().await;
+}
+
+/// VSA-2: a worker that streams beyond its credit, past or short of its
+/// size, or with another digest is ended with the reason recorded.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_worker_that_streams_falsely_is_ended() {
+    for (file, reason) in [
+        ("eager.bin", "without credit"),
+        ("bad-digest.bin", "digest does not match"),
+        ("short.bin", "ended at"),
+    ] {
+        let site = Site::with_stub("normal", |_| {});
+        let running = Running::start(&site).await;
+        running.wait_until_serving(Duration::from_secs(20)).await;
+        let mut client = running.client().await;
+        let bearer = format!("Bearer {}", client.login("observer").await);
+        let response = client
+            .request(
+                "GET",
+                &format!("/v1/vision/media/event/{file}"),
+                &[("authorization", &bearer)],
+                None,
+            )
+            .await;
+        if response.status() == 200 {
+            assert!(hash_body(response).await.is_err(), "{file} ended whole");
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(event) = site
+                .events_named(&running.log, "vision_worker_exited")
+                .first()
+            {
+                let recorded = event["fields"]["reason"].as_str().unwrap();
+                assert!(recorded.contains(reason), "{file}: {recorded}");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{file}: the worker was not ended"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        running.stop().await;
+    }
 }
 
 /// VW-2, VW-5, VW-13: the worker starts capped, without privileges and
@@ -2313,7 +2786,8 @@ async fn the_real_worker_loads_only_the_bundles_it_is_handed() {
         "{open_files:?}"
     );
     running.stop().await;
+    // The plant made `resource/models` too; the install tree is left as found.
     for directory in planted {
-        std::fs::remove_dir_all(directory).unwrap();
+        std::fs::remove_dir_all(directory.parent().unwrap()).unwrap();
     }
 }
