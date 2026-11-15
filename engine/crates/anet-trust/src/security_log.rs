@@ -209,6 +209,8 @@ pub enum SecurityEventKind {
     OperatorActionRecorded,
     ExplanationRecorded,
     RecordsShredded,
+    /// The decision records stream was created (specs/0049, SET-7).
+    RecordsCreated,
     LogCreated,
     LogOpened,
     LogRotated,
@@ -277,6 +279,7 @@ impl SecurityEventKind {
             Self::OperatorActionRecorded => "operator_action_recorded",
             Self::ExplanationRecorded => "explanation_recorded",
             Self::RecordsShredded => "records_shredded",
+            Self::RecordsCreated => "records_created",
             Self::LogCreated => "log_created",
             Self::LogOpened => "log_opened",
             Self::LogRotated => "log_rotated",
@@ -343,7 +346,8 @@ impl SecurityEventKind {
             Self::DecisionRecorded
             | Self::OperatorActionRecorded
             | Self::ExplanationRecorded
-            | Self::RecordsShredded => EventCategory::Decision,
+            | Self::RecordsShredded
+            | Self::RecordsCreated => EventCategory::Decision,
             Self::LogCreated | Self::LogOpened | Self::LogRotated | Self::LogStorageWarning => {
                 EventCategory::Log
             }
@@ -397,6 +401,7 @@ impl SecurityEventKind {
             | Self::OperatorActionRecorded
             | Self::ExplanationRecorded
             | Self::RecordsShredded
+            | Self::RecordsCreated
             | Self::LogCreated
             | Self::LogOpened
             | Self::LogRotated
@@ -465,6 +470,7 @@ impl SecurityEventKind {
             Self::OperatorActionRecorded => "Recorded an operator's action on a decision",
             Self::ExplanationRecorded => "Recorded the explanation written for a decision",
             Self::RecordsShredded => "Removed the key of a day of records past retention",
+            Self::RecordsCreated => "Created the decision records stream",
             Self::LogCreated => "Created the security log",
             Self::LogOpened => "Opened the security log",
             Self::LogRotated => "Started a new security log record file",

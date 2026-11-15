@@ -83,6 +83,7 @@ name = "anet-cli"
 version = "0.1.0"
 dependencies = [
  "anet-access",
+ "anet-records",
  "anet-sensors",
  "anet-serve",
  "anet-test-support",

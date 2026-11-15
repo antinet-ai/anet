@@ -880,6 +880,12 @@ fn path_exists(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
+/// Creates one folder that the engine's account alone can use, for a tool
+/// that lays out a site (specs/0049). The folder above it must exist.
+pub fn create_private_folder(path: &Path) -> Result<(), StoreError> {
+    create_private_directory(path)
+}
+
 fn create_private_directory_if_missing(path: &Path) -> Result<(), StoreError> {
     if path_exists(path)? {
         return Ok(());
@@ -899,7 +905,7 @@ fn create_private_directory(path: &Path) -> Result<(), StoreError> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+pub fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     set_private_file_mode(&mut options);
@@ -925,7 +931,7 @@ fn create_private_directory(path: &Path) -> Result<(), StoreError> {
 }
 
 #[cfg(windows)]
-pub(crate) fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
+pub fn create_private_file(path: &Path) -> Result<fs::File, StoreError> {
     let engine_sid = engine_account_sid()?;
     crate::windows_security::create_new_file_for_accounts(
         path,
@@ -1062,7 +1068,7 @@ fn check_private_owner_and_mode(
 /// they carry the sticky bit, which stops other accounts renaming entries
 /// they do not own.
 #[cfg(unix)]
-pub(crate) fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
+pub fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt;
     let engine_account = engine_account();
     for ancestor in root.ancestors().skip(1) {
@@ -1116,7 +1122,7 @@ pub(crate) fn ensure_private_root(path: &Path, _metadata: &fs::Metadata) -> Resu
 /// persistent ACLs cannot keep anyone out, so the store must sit on a local
 /// drive letter on NTFS or ReFS (specs/0002, WIN-1).
 #[cfg(windows)]
-pub(crate) fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
+pub fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
     use crate::windows_security::{open_for_inspection, volume_keeps_acls};
     use std::path::{Component, Prefix};
 
@@ -1168,7 +1174,7 @@ fn ensure_private(_path: &Path, _metadata: &fs::Metadata) -> Result<(), StoreErr
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn ensure_ancestors_protected(_root: &Path) -> Result<(), StoreError> {
+pub fn ensure_ancestors_protected(_root: &Path) -> Result<(), StoreError> {
     Err(StoreError::AccessChecksUnsupported {
         platform: std::env::consts::OS,
     })

@@ -76,6 +76,8 @@ pub enum KeyError {
     Signing { algorithm: &'static str },
     #[error("Could not derive a key from the site key")]
     Derivation,
+    #[error("The random number source failed")]
+    Random,
 }
 
 #[derive(Debug, thiserror::Error)]
