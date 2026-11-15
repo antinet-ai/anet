@@ -493,7 +493,7 @@ fn decisions_are_routed_and_recorded() {
         the_loop.model.runtime_digest()
     );
     assert_eq!(record.decision.answer, confident.verdict.answer);
-    assert_eq!(record.decision.threshold, 0.8);
+    assert_eq!(record.decision.threshold, Some(0.8));
     assert!(!record.decision.sent_to_person);
     assert_eq!(record.decision.time, at(1));
     assert_eq!(explanation_record(&the_loop.records, confident.id), None);

@@ -316,10 +316,11 @@ impl<T: Task> Pipeline<T> {
             },
             model_digest: self.model.digest(),
             model_version: self.model.version(),
+            further_models: Vec::new(),
             runtime_digest: self.model.runtime_digest(),
             answer: verdict.answer.clone(),
-            confidence: verdict.confidence,
-            threshold: self.threshold,
+            confidence: Some(verdict.confidence),
+            threshold: Some(self.threshold),
             sent_to_person: to_person,
         })?;
         let route = if to_person {

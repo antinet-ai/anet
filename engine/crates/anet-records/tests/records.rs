@@ -95,14 +95,15 @@ fn decision(time: DateTime<Utc>, transition_index: u64) -> DecisionInput {
         },
         model_digest: digest(1),
         model_version: 3,
+        further_models: Vec::new(),
         runtime_digest: digest(2),
         answer: Answer {
             is_real: true,
             urgency: "high".to_string(),
             assignee: Some("shift-lead".to_string()),
         },
-        confidence: 0.93,
-        threshold: 0.8,
+        confidence: Some(0.93),
+        threshold: Some(0.8),
         sent_to_person: false,
     }
 }
@@ -591,4 +592,28 @@ fn reading_and_shredding_need_their_permits() {
         .shred_day(&site.access.product, day, at(3, 12))
         .unwrap();
     assert!(site.records().readable_days().is_empty());
+}
+
+/// VDE-5: a decision with further models and without a score or threshold
+/// round-trips, and the shape written before them still reads.
+#[test]
+fn optional_scores_and_further_models_round_trip() {
+    let mut vision = decision(Utc::now(), 7);
+    vision.further_models = vec![anet_records::ModelReference {
+        digest: digest(9),
+        version: 2,
+    }];
+    vision.confidence = None;
+    vision.threshold = None;
+    let text = serde_json::to_string(&vision).unwrap();
+    assert_eq!(
+        serde_json::from_str::<DecisionInput>(&text).unwrap(),
+        vision
+    );
+
+    let older = serde_json::to_value(decision(Utc::now(), 8)).unwrap();
+    assert!(older.get("further_models").is_none());
+    let read: DecisionInput = serde_json::from_value(older).unwrap();
+    assert_eq!((read.confidence, read.threshold), (Some(0.93), Some(0.8)));
+    assert!(read.further_models.is_empty());
 }

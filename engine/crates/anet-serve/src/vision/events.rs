@@ -52,18 +52,26 @@ impl EventHub {
         Some(EventStream { receiver, end })
     }
 
-    pub(crate) fn publish(&self, bytes: &[u8], bound: u64) -> Result<(), String> {
+    /// An event the worker sent, parsed; none when it is over its bound and
+    /// dropped. Text that is not JSON breaks the protocol.
+    pub(crate) fn parse(bytes: &[u8], bound: u64) -> Result<Option<serde_json::Value>, String> {
         if bytes.len() as u64 > bound {
             tracing::warn!(
                 bytes = bytes.len(),
                 bound,
                 "a vision event over its bound was dropped"
             );
-            return Ok(());
+            return Ok(None);
         }
-        let value: serde_json::Value = serde_json::from_slice(bytes)
-            .map_err(|error| format!("an event that is not JSON: {error}"))?;
-        let text: Arc<str> = serde_json::to_string(&value)
+        serde_json::from_slice(bytes)
+            .map(Some)
+            .map_err(|error| format!("an event that is not JSON: {error}"))
+    }
+
+    /// Writes an event the service has parsed, and possibly amended, to
+    /// every stream.
+    pub(crate) fn publish_value(&self, value: &serde_json::Value) -> Result<(), String> {
+        let text: Arc<str> = serde_json::to_string(value)
             .map_err(|error| format!("an event that cannot be written again: {error}"))?
             .into();
         lock(&self.subscribers).retain(|subscriber| {
@@ -107,14 +115,20 @@ impl EventHub {
 mod tests {
     use super::*;
 
+    fn publish(hub: &EventHub, bytes: &[u8], bound: u64) -> Result<(), String> {
+        match EventHub::parse(bytes, bound)? {
+            Some(value) => hub.publish_value(&value),
+            None => Ok(()),
+        }
+    }
+
     #[test]
     fn a_stream_that_falls_behind_is_ended_alone() {
         let hub = EventHub::default();
         let mut reading = hub.subscribe().unwrap();
         let stalled = hub.subscribe().unwrap();
         for index in 0..STREAM_QUEUE + 1 {
-            hub.publish(format!("{{\"index\":{index}}}").as_bytes(), 1 << 16)
-                .unwrap();
+            publish(&hub, format!("{{\"index\":{index}}}").as_bytes(), 1 << 16).unwrap();
             assert_eq!(
                 reading.receiver.try_recv().unwrap().as_ref(),
                 format!("{{\"index\":{index}}}")
@@ -129,16 +143,15 @@ mod tests {
     fn events_are_written_again_as_one_line() {
         let hub = EventHub::default();
         let mut stream = hub.subscribe().unwrap();
-        hub.publish(b"{\n\"a\": \"x\\ny\",\r\n\"b\": [1,\n2]}", 1 << 16)
-            .unwrap();
+        publish(&hub, b"{\n\"a\": \"x\\ny\",\r\n\"b\": [1,\n2]}", 1 << 16).unwrap();
         let text = stream.receiver.try_recv().unwrap();
         assert!(!text.contains('\n') && !text.contains('\r'), "{text}");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
             serde_json::json!({"a": "x\ny", "b": [1, 2]})
         );
-        assert!(hub.publish(b"not json", 1 << 16).is_err());
-        hub.publish(&[b' '; 100], 10).unwrap();
+        assert!(publish(&hub, b"not json", 1 << 16).is_err());
+        publish(&hub, &[b' '; 100], 10).unwrap();
         assert!(stream.receiver.try_recv().is_err());
     }
 

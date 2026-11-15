@@ -232,6 +232,24 @@ fn stub_vision_worker() {
                         if route == "/gtw/vision/event/page" {
                             let asked: serde_json::Value =
                                 serde_json::from_slice(&body).unwrap_or_default();
+                            if let Some(digest) = asked["alarm_digest"].as_str() {
+                                let alarm = serde_json::json!({
+                                    "messageId": "m-1",
+                                    "videoChannelId": "cam-1",
+                                    "algorithmCode": "15",
+                                    "category": "helmet",
+                                    "targets": [{"label": "no-helmet", "confidence": 0.9}],
+                                    "decision": {
+                                        "models": [{"code": "7982161", "digest": digest, "version": asked["alarm_version"]}],
+                                        "confidence": 0.9
+                                    }
+                                });
+                                send(
+                                    0,
+                                    &VisionWorkerMessage::Event {},
+                                    Some(alarm.to_string().into_bytes()),
+                                );
+                            }
                             if let Some(kind) = asked["egress"].as_str() {
                                 send(
                                     0,
@@ -534,6 +552,7 @@ struct Site {
     store_root: PathBuf,
     access_directory: PathBuf,
     log_directory: PathBuf,
+    records_directory: PathBuf,
     socket_path: PathBuf,
     vision: VisionConfig,
     vendor: SignerKeyPair,
@@ -578,12 +597,14 @@ impl Site {
         let log_directory = root.join("log");
         let socket_directory = root.join("run");
         let data_directory = root.join("vision-data");
+        let records_directory = root.join("records");
         for directory in [
             &store_root,
             &access_directory,
             &log_directory,
             &socket_directory,
             &data_directory,
+            &records_directory,
         ] {
             private_directory(directory);
         }
@@ -601,6 +622,14 @@ impl Site {
             )
             .unwrap();
         configure(&fixture);
+        // Every alarm is recorded, so a vision site has records (specs/0034).
+        anet_records::DecisionRecords::create(
+            &records_directory,
+            site_key(),
+            30,
+            Arc::clone(&fixture.control),
+        )
+        .unwrap();
         drop(fixture);
         let socket_path = anet_test_support::listener_path(&socket_directory, &root);
         Self {
@@ -616,6 +645,7 @@ impl Site {
             store_root,
             access_directory,
             log_directory,
+            records_directory,
             socket_path,
             vendor: SignerKeyPair::generate().unwrap(),
             _workspace: workspace,
@@ -628,7 +658,7 @@ impl Site {
             store_root: self.store_root.clone(),
             access_directory: self.access_directory.clone(),
             security_log_directory: self.log_directory.clone(),
-            records_directory: None,
+            records_directory: Some(self.records_directory.clone()),
             site_key: site_key(),
             vendor_anchors: vec![
                 TrustAnchor::new(
@@ -1408,6 +1438,161 @@ async fn hash_body(
         }
     }
     Ok((hex_of(hasher.finish().as_ref()), length, most_resident))
+}
+
+/// VDE-6: a vision service without a records directory does not open.
+#[test]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+fn a_vision_service_needs_records() {
+    let site = Site::with_stub("normal", |_| {});
+    let mut config = site.config();
+    config.records_directory = None;
+    let Err(error) = Service::open(config) else {
+        panic!("a vision service opened without records");
+    };
+    assert!(error.to_string().contains("records directory"), "{error}");
+}
+
+/// VDE-3, VDE-4, VDE-7: an alarm naming a handed model is recorded as a
+/// decision, streamed with its id and acted on by an operator; one naming a
+/// model the worker was not handed ends the worker.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn alarms_are_recorded_as_decisions_and_acted_on() {
+    let site = Site::with_stub("normal", |_| {});
+    let sources = tempfile::tempdir().unwrap();
+    let bundle = vision_bundle(
+        sources.path(),
+        "helmet",
+        &site.vendor,
+        "7982161",
+        RV1126B,
+        4,
+        b"weights",
+    );
+    let digest = bundle_digest(&bundle);
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut admin_client = running.client().await;
+    let admin = admin_client.login("configure-admin").await;
+    let (body, envelope) = import_body(&bundle);
+    let (status, value) = admin_client.import(&admin, body, envelope).await;
+    assert_eq!(status, 200, "{value}");
+    let (status, value) = admin_client.activate(&admin, &[], &[&digest]).await;
+    assert_eq!(status, 200, "{value}");
+    running.wait_until_serving(Duration::from_secs(20)).await;
+
+    let mut events_client = running.client().await;
+    let events_bearer = format!("Bearer {}", events_client.login("observer").await);
+    let events = events_client
+        .request(
+            "GET",
+            "/v1/vision/events",
+            &[("authorization", &events_bearer)],
+            None,
+        )
+        .await;
+    let alarm = serde_json::json!({"alarm_digest": digest, "alarm_version": 4}).to_string();
+    let (status, _, _) = admin_client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body(&alarm),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let streamed = read_events(events, 1, Duration::from_secs(10)).await;
+    assert_eq!(streamed.len(), 1);
+    let decision = &streamed[0].1["decision"];
+    let id = decision["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{decision}"))
+        .to_string();
+    assert_eq!(decision["models"][0]["digest"], digest.as_str());
+
+    let mut reader = running.client().await;
+    let supervisor = reader.login("supervisor").await;
+    let (status, records, _) = reader
+        .send("GET", "/v1/records", Some(&supervisor), None)
+        .await;
+    assert_eq!(status, 200, "{records}");
+    let recorded = records["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == id.as_str())
+        .unwrap_or_else(|| panic!("{records}"))
+        .clone();
+    assert_eq!(recorded["input"]["task"], "vision:15");
+    assert_eq!(recorded["input"]["reference"], "cam-1/m-1");
+    assert_eq!(recorded["model_digest"], digest.as_str());
+    assert_eq!(recorded["model_version"], 4);
+    assert_eq!(recorded["confidence"], 0.9);
+    assert_eq!(recorded["threshold"], serde_json::Value::Null);
+    assert_eq!(recorded["sent_to_person"], true);
+    assert_eq!(recorded["answer"]["urgency"], "helmet");
+
+    let path = format!("/v1/vision/decisions/{id}/actions");
+    let mut observer_client = running.client().await;
+    let observer = observer_client.login("observer").await;
+    let (status, _, _) = observer_client
+        .send(
+            "POST",
+            &path,
+            Some(&observer),
+            json_body(r#"{"action":"confirm"}"#),
+        )
+        .await;
+    assert_eq!(status, 403);
+    let mut operator_client = running.client().await;
+    let operator = operator_client.login("operator").await;
+    let (status, value, _) = operator_client
+        .send(
+            "POST",
+            &path,
+            Some(&operator),
+            json_body(r#"{"action":"dismiss","comment":"a shadow"}"#),
+        )
+        .await;
+    assert_eq!(status, 204, "{value}");
+    let (_, records, _) = reader
+        .send("GET", "/v1/records", Some(&supervisor), None)
+        .await;
+    let action = records["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["decision"] == id.as_str() && record["action"] == "dismiss")
+        .unwrap_or_else(|| panic!("{records}"))
+        .clone();
+    assert_eq!(action["operator"].as_str().unwrap().len(), 64);
+    assert!(!action.to_string().contains("operator\":\"operator"));
+
+    let unknown =
+        serde_json::json!({"alarm_digest": "ab".repeat(32), "alarm_version": 4}).to_string();
+    admin_client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body(&unknown),
+        )
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(event) = site
+            .events_named(&running.log, "vision_worker_exited")
+            .first()
+        {
+            let reason = event["fields"]["reason"].as_str().unwrap();
+            assert!(reason.contains("was not handed"), "{reason}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the worker was not ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    running.stop().await;
 }
 
 /// VEG-1, VEG-2, VEG-4, VEG-6: the outbound set is read and changed only

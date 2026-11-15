@@ -111,7 +111,7 @@ fn loaded_object(task: &LoadedTask) -> LoadedTaskObject {
     }
 }
 
-fn decision_id(text: &str) -> Result<DecisionId, ServeError> {
+pub(super) fn decision_id(text: &str) -> Result<DecisionId, ServeError> {
     text.parse::<Sha256Digest>()
         .map(DecisionId)
         .map_err(|_| bound("id", "a decision id is 64 hexadecimal characters"))
@@ -319,7 +319,7 @@ pub async fn act(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn bound_action(
+pub(super) fn bound_action(
     request: ActionRequest,
     settings: &anet_trust::ServeSettings,
 ) -> Result<(OperatorAction, Option<String>), ServeError> {
