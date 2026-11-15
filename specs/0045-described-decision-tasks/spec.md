@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Superseded by specs/0046 |
 | Implements | MVP item 1 in TODO.md: any signed classifier runs on the stock `anet serve` without Rust code. AGENTS.md section 3 (log every decision, explain it, document what each model is for and what it cannot do) and section 1 (fuzz anything read from outside). |
 | Affects | New crate `anet-task-description` (the task description, the case parser, the tokenizer and the output reading); `anet-records` (`Answer`); `anet-pipeline` (the explainer's case text); `anet-serve` (`decisions.rs`: described tasks beside registered ones; the decision answer); `anet-sensors` and `anet-serve/src/vision/decisions.rs` (their answers in the new shape); `tools/anet-convert-decide` (writes `task.json`); `engine/Cargo.toml`, `engine/deny.toml`; fuzz targets; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-16 ("approved, begin implementation"), with the open questions answered as drafted |
@@ -104,3 +104,4 @@ Unverified: whether `fancy-regex` handles every pre-tokenizer pattern the record
 
 - 2026-11-16: Drafted as MVP item 1, after the user set the MVP on 2026-11-16. Awaiting review.
 - 2026-11-16: Approved by Ibrahim Rayamah ("approved, begin implementation"); the three open questions stand as drafted: the site sets the threshold, no raw inference route, image preprocessing in a later spec.
+- 2026-11-16: Superseded by specs/0046 at Ibrahim Rayamah's decision ("Replace 0045 with it"): decision models that answer typed questions with options named in each request cover more than classifiers with fixed labels. The work done under this spec (the label answer, label scores, the described-task crate) is kept in a local Git stash and was not committed.
