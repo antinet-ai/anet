@@ -1,6 +1,6 @@
 use crate::digest::{Sha256Digest, encode_hex};
 use crate::errors::KeyError;
-use crate::manifest::BundleKind;
+use crate::manifest::{BundleKind, ModelRole};
 use aws_lc_rs::signature::{
     ED25519, ED25519_PUBLIC_KEY_LEN, Ed25519KeyPair, KeyPair, ML_DSA_65, ML_DSA_65_SIGNING,
     ParsedPublicKey, PqdsaKeyPair,
@@ -217,14 +217,111 @@ fn decode_key_field(text: &str, field: &'static str) -> Result<Vec<u8>, KeyError
         .map_err(|_| KeyError::InvalidBase64 { field })
 }
 
-/// A signer the engine trusts, and the bundle kinds it may sign. The
-/// embedding product builds these from keys compiled into its own signed
-/// binary, so nothing written on site can add a trusted signer.
+/// The roles a signer may sign (specs/0032, VMT-1): exact role names,
+/// prefixes written `prefix-*`, or `*` for every role, which must be stated
+/// on its own so that no anchor trusts every role by omission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolePatterns(RolePatternSet);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RolePatternSet {
+    Every,
+    Listed {
+        exact: BTreeSet<ModelRole>,
+        prefixes: BTreeSet<String>,
+    },
+}
+
+impl RolePatterns {
+    pub fn every_role() -> Self {
+        Self(RolePatternSet::Every)
+    }
+
+    /// Exactly these roles, as the site anchor carries its two.
+    pub fn exactly(roles: impl IntoIterator<Item = ModelRole>) -> Result<Self, KeyError> {
+        let exact: BTreeSet<ModelRole> = roles.into_iter().collect();
+        if exact.is_empty() {
+            return Err(KeyError::InvalidRolePatterns(
+                "at least one role is needed".to_string(),
+            ));
+        }
+        Ok(Self(RolePatternSet::Listed {
+            exact,
+            prefixes: BTreeSet::new(),
+        }))
+    }
+
+    /// Parses a comma-separated list such as `vision-*,explanation`.
+    pub fn parse(text: &str) -> Result<Self, KeyError> {
+        let invalid = |reason: String| Err(KeyError::InvalidRolePatterns(reason));
+        if text == "*" {
+            return Ok(Self::every_role());
+        }
+        let mut exact = BTreeSet::new();
+        let mut prefixes = BTreeSet::new();
+        for pattern in text.split(',') {
+            if pattern == "*" {
+                return invalid("`*` must be the only pattern".to_string());
+            }
+            if let Some(prefix) = pattern.strip_suffix("-*") {
+                if ModelRole::new(prefix).is_err() {
+                    return invalid(format!("{pattern:?} is not a role prefix followed by -*"));
+                }
+                prefixes.insert(format!("{prefix}-"));
+            } else {
+                match ModelRole::new(pattern) {
+                    Ok(role) => {
+                        exact.insert(role);
+                    }
+                    Err(_) => {
+                        return invalid(format!(
+                            "{pattern:?} is neither a role, a prefix ending in -* nor *"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(Self(RolePatternSet::Listed { exact, prefixes }))
+    }
+
+    pub fn allows(&self, role: &ModelRole) -> bool {
+        match &self.0 {
+            RolePatternSet::Every => true,
+            RolePatternSet::Listed { exact, prefixes } => {
+                exact.contains(role)
+                    || prefixes
+                        .iter()
+                        .any(|prefix| role.as_str().starts_with(prefix.as_str()))
+            }
+        }
+    }
+}
+
+impl fmt::Display for RolePatterns {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            RolePatternSet::Every => formatter.write_str("*"),
+            RolePatternSet::Listed { exact, prefixes } => {
+                let patterns: Vec<String> = exact
+                    .iter()
+                    .map(ToString::to_string)
+                    .chain(prefixes.iter().map(|prefix| format!("{prefix}*")))
+                    .collect();
+                formatter.write_str(&patterns.join(","))
+            }
+        }
+    }
+}
+
+/// A signer the engine trusts, and the bundle kinds and roles it may sign.
+/// The embedding product builds these from keys compiled into its own
+/// signed binary, so nothing written on site can add a trusted signer.
 #[derive(Debug)]
 pub struct TrustAnchor {
     name: String,
     keys: SignerPublicKeys,
     may_sign: BTreeSet<BundleKind>,
+    roles: RolePatterns,
 }
 
 impl TrustAnchor {
@@ -232,6 +329,7 @@ impl TrustAnchor {
         name: impl Into<String>,
         keys: SignerPublicKeys,
         may_sign: impl IntoIterator<Item = BundleKind>,
+        roles: RolePatterns,
     ) -> Result<Self, KeyError> {
         let name = name.into();
         if name.trim().is_empty() {
@@ -245,6 +343,7 @@ impl TrustAnchor {
             name,
             keys,
             may_sign,
+            roles,
         })
     }
 
@@ -258,6 +357,14 @@ impl TrustAnchor {
 
     pub fn may_sign(&self, kind: BundleKind) -> bool {
         self.may_sign.contains(&kind)
+    }
+
+    pub fn may_sign_role(&self, role: &ModelRole) -> bool {
+        self.roles.allows(role)
+    }
+
+    pub fn roles(&self) -> &RolePatterns {
+        &self.roles
     }
 }
 
@@ -435,12 +542,14 @@ mod tests {
             "vendor",
             key_pair.public_keys().unwrap(),
             [BundleKind::Base],
+            RolePatterns::every_role(),
         )
         .unwrap();
         let second = TrustAnchor::new(
             "vendor-copy",
             key_pair.public_keys().unwrap(),
             [BundleKind::Base],
+            RolePatterns::every_role(),
         )
         .unwrap();
         assert!(matches!(
@@ -452,7 +561,48 @@ mod tests {
     #[test]
     fn signer_must_be_allowed_some_kind() {
         let key_pair = SignerKeyPair::generate().unwrap();
-        let result = TrustAnchor::new("vendor", key_pair.public_keys().unwrap(), []);
+        let result = TrustAnchor::new(
+            "vendor",
+            key_pair.public_keys().unwrap(),
+            [],
+            RolePatterns::every_role(),
+        );
         assert!(matches!(result, Err(KeyError::SignerMaySignNothing(_))));
+    }
+
+    #[test]
+    fn role_patterns_allow_only_what_they_name() {
+        let role = |name: &str| ModelRole::new(name).unwrap();
+        let vision = RolePatterns::parse("vision-*,explanation").unwrap();
+        assert!(vision.allows(&role("vision-6047042-bm1688")));
+        assert!(vision.allows(&role("explanation")));
+        assert!(!vision.allows(&role("embedding")));
+        assert!(!vision.allows(&role("vision")));
+        assert!(!vision.allows(&role("visionary")));
+        assert_eq!(vision.to_string(), "explanation,vision-*");
+        let every = RolePatterns::parse("*").unwrap();
+        assert!(every.allows(&role("inference-runtime")));
+        let site =
+            RolePatterns::exactly([ModelRole::explanation(), ModelRole::embedding()]).unwrap();
+        assert!(site.allows(&role("embedding")));
+        assert!(!site.allows(&role("vision-1-x86")));
+        for malformed in [
+            "",
+            "*,vision-*",
+            "vision-",
+            "Vision-*",
+            "-*",
+            "vision--*",
+            "a,,b",
+        ] {
+            assert!(
+                matches!(
+                    RolePatterns::parse(malformed),
+                    Err(KeyError::InvalidRolePatterns(_))
+                ),
+                "{malformed:?} was accepted"
+            );
+        }
+        assert!(RolePatterns::exactly([]).is_err());
     }
 }

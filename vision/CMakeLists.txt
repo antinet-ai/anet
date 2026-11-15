@@ -146,6 +146,21 @@ if(ANET_VISION_TARGET_CHIP)
     endif()
 endif()
 
+# The chip a build runs models for, which the service checks every vision
+# model bundle against (specs/0032, VMT-4). The CPU build runs x86 models.
+if(ANET_VISION_TARGET_CHIP_NORMALIZED MATCHES "^(bm1688|cv186x|rk3576|rv1126b)$")
+    set(ANET_VISION_MODEL_CHIP "${ANET_VISION_TARGET_CHIP_NORMALIZED}")
+elseif(ANET_VISION_NN_USE_CPU_BACKEND)
+    set(ANET_VISION_MODEL_CHIP "x86")
+else()
+    message(FATAL_ERROR
+        "ANET_VISION_TARGET_CHIP must name bm1688, cv186x, rk3576 or rv1126b unless the CPU backend is built")
+endif()
+string(TOUPPER "${ANET_VISION_MODEL_CHIP}" ANET_VISION_MODEL_CHIP_LABEL)
+add_compile_definitions(
+    ANET_VISION_MODEL_CHIP="${ANET_VISION_MODEL_CHIP}"
+    ANET_VISION_MODEL_CHIP_LABEL="${ANET_VISION_MODEL_CHIP_LABEL}")
+
 include(cmake/AnetVisionRuntimePaths.cmake)
 anet_vision_configure_runtime_paths(
     "${ANET_VISION_TARGET_CHIP_NORMALIZED}"
@@ -917,27 +932,11 @@ if(DEFINED RESOURCE_DIR AND IS_DIRECTORY "${RESOURCE_DIR}")
             PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE PATTERN "*.pyo" EXCLUDE
         )
     endif()
-    if(ANET_VISION_PACKAGE_MODELS STREQUAL "include" AND
-       DEFINED RESOURCE_MODELS_DIR AND IS_DIRECTORY "${RESOURCE_MODELS_DIR}")
-        message(STATUS "Resource model directory: ${RESOURCE_MODELS_DIR}")
-        install(DIRECTORY ${RESOURCE_MODELS_DIR}/
-            DESTINATION resource/models
-            FILE_PERMISSIONS OWNER_WRITE OWNER_READ GROUP_WRITE GROUP_READ
-            PATTERN ".git" EXCLUDE
-            PATTERN "model.nn" PERMISSIONS OWNER_WRITE OWNER_READ GROUP_READ WORLD_READ
-            PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE PATTERN "*.pyo" EXCLUDE
-        )
-    elseif(ANET_VISION_PACKAGE_MODELS STREQUAL "include" AND IS_DIRECTORY "${RESOURCE_DIR}/models")
-        install(DIRECTORY ${RESOURCE_DIR}/models/
-            DESTINATION resource/models
-            FILE_PERMISSIONS OWNER_WRITE OWNER_READ GROUP_WRITE GROUP_READ
-            PATTERN ".git" EXCLUDE
-            PATTERN "model.nn" PERMISSIONS OWNER_WRITE OWNER_READ GROUP_READ WORLD_READ
-            PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE PATTERN "*.pyo" EXCLUDE
-        )
-    endif()
+    # The package holds no model: each preset ships as a bundle signed with
+    # `anet-sign vision`, and the worker loads only the bundles the service
+    # hands over (specs/0032, VMT-13).
 else()
-    message(STATUS "No resource directory specified — package will not contain models")
+    message(STATUS "No resource directory specified")
 endif()
 
 if(ANET_VISION_NN_USE_RKNN_BACKEND)

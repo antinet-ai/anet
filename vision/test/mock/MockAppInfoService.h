@@ -23,11 +23,9 @@ public:
     MAKE_MOCK0(GetOverviewStructureRecord, bool(), override);
     MAKE_MOCK1(SetOverviewStructureFile, void(bool), override);
     MAKE_MOCK0(GetOverviewStructureFile, bool(), override);
-    MAKE_MOCK0(GetModelDebug, bool(), override);
     MAKE_MOCK0(GetNumber, size_t(), override);
     MAKE_MOCK0(LogPath, std::string(), override);
     MAKE_MOCK0(LogWebPath, std::string(), override);
-    MAKE_MOCK2(SetModelPath, void(const std::string&, const std::string&), override);
     MAKE_MOCK0(OutputMallocBuf, std::string(), override);
     MAKE_MOCK0(GetMemoryPoolStatus, std::vector<service::PoolStatusDto>(), override);
     MAKE_MOCK2(GetPagedLogs, anet::vision::MsgQueryLogsSend(const anet::vision::MsgQueryLogsRecv&, std::error_condition&),
@@ -37,3 +35,4 @@ public:
 };
 
 }  // namespace anet::vision::test
+

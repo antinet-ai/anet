@@ -1,17 +1,15 @@
+#include <sys/stat.h>
+
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 
 #include "catch_amalgamated.hpp"
-#include "mock/MockAlgorithmService.h"
-#include "mock/MockAppInfoService.h"
-#include "mock/MockCameraService.h"
 #include "service/model/impl/ModelServiceImpl.h"
-#include "support/MockDefaults.h"
+#include "support/HandedModelFixture.h"
 #include "support/ScopedPathOverride.h"
-#include "support/ScopedServiceOverride.h"
-#include "util/FileUtil.h"
-#include "util/NnBackendConstants.h"
+#include "util/HandedModels.h"
 #include "util/PathUtil.h"
 
 using namespace anet::vision::service;
@@ -19,328 +17,156 @@ using namespace anet::vision;
 
 namespace {
 
-struct ModelServiceDependencies {
-    anet::vision::test::MockAlgorithmService algSvc;
-    anet::vision::test::MockCameraService cameraSvc;
-    anet::vision::test::MockAppInfoService appInfoSvc;
-    anet::vision::test::NamedExpectations expectations;
-    anet::vision::test::ScopedServiceOverride<IAlgorithmQuery> algorithmQuery{algSvc};
-    anet::vision::test::ScopedServiceOverride<ICameraTaskConfig> cameraTaskConfig{cameraSvc};
-    anet::vision::test::ScopedServiceOverride<IAppInfoService> appInfo{appInfoSvc};
-
-    ModelServiceDependencies() {
-        expectations.push_back(NAMED_ALLOW_CALL(appInfoSvc, GetModelDebug()).RETURN(false));
+/// Installs a handed set for one test and puts an empty one back after it.
+struct ScopedHandedModels {
+    explicit ScopedHandedModels(std::vector<util::HandedModel> models) {
+        util::HandedModels::Install(std::make_shared<const util::HandedModels>(std::move(models)));
     }
+    ~ScopedHandedModels() {
+        util::HandedModels::Install(
+            std::make_shared<const util::HandedModels>(std::vector<util::HandedModel>{}));
+    }
+    ScopedHandedModels(const ScopedHandedModels&)            = delete;
+    ScopedHandedModels& operator=(const ScopedHandedModels&) = delete;
 };
+
+void PlantModelDirectory(const std::filesystem::path& models, const std::string& code) {
+    const auto directory = models / ("prod_PLANTED_" + code + "_planted_V1.0.0");
+    std::filesystem::create_directories(directory);
+    std::ofstream(directory / "config.json") << test::HandedConfig(code);
+    std::ofstream(directory / (std::string("model") + util::kModelFileExt)) << "planted weights";
+}
 
 }  // namespace
 
-// Helper: create a minimal model directory with config.json on disk
-static std::string CreateTestModelOnDisk(const std::string& modelsDir, const std::string& modelCode,
-                                         const std::string& modelName,
-                                         const std::string& dirPrefix = anet::vision::util::kPlatformDirPrefix,
-                                         const std::string& chipType  = "") {
-    std::string dirName  = std::string(dirPrefix) + modelCode + "_" + modelName + "_V1.0.0";
-    std::string modelDir = (std::filesystem::path(modelsDir) / dirName).string();
-    std::filesystem::create_directories(modelDir);
+TEST_CASE("ModelServiceImpl: only the handed models exist", "[model-service][handed-models]") {
+    const std::string root = "/tmp/anet_vision_test_" +
+                             std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    anet::vision::test::ScopedPathOverride path_override(root + "/udata", root + "/adata");
 
-    std::string configJson = R"({
-        "algorithm_code": ")" +
-                             modelCode + R"(",
-        "chip_type": ")" + chipType +
-                             R"(",
-        "model_type": "yolov8_det",
-        "version": "1.0",
-        "models": [{"name": ")" +
-                             modelName + R"(", "inputs": [], "outputs": []}],
-        "labels": [
-            {"id": "0", "name": "person", "threshold": [0.8, 0.5]},
-            {"id": "1", "name": "car", "threshold": [0.7, 0.4]}
-        ]
-    })";
+    std::vector<util::HandedModel> models;
+    models.push_back(test::MakeHandedModel("9275710", test::HandedConfig("9275710")));
+    models.push_back(test::MakeHandedModel("7982161", test::HandedConfig("7982161")));
+    for (auto& model : models) {
+        REQUIRE(util::CheckHandedModel(model).empty());
+    }
+    ScopedHandedModels handed(std::move(models));
 
-    std::ofstream ofs(modelDir + "/config.json");
-    ofs << configJson;
-    ofs.close();
-    return modelDir;
+    PlantModelDirectory(std::filesystem::path(root) / "udata" / "resource" / "models", "1111111");
+    PlantModelDirectory(std::filesystem::path(anet::vision::path::GetResourcePath()) / "models", "2222222");
+
+    ModelServiceImpl service;
+    service.Init();
+
+    SECTION("The catalogue lists the handed models with their bundles and nothing planted") {
+        int total = 0;
+        std::vector<Model::MsgModel> rows;
+        service.QueryModels("", "", 1, 10, total, rows);
+        REQUIRE(total == 2);
+        REQUIRE(rows.size() == 2);
+        CHECK(rows[0].modelCode == "7982161");
+        CHECK(rows[1].modelCode == "9275710");
+        for (const auto& row : rows) {
+            CHECK(row.bundleDigest.size() == 64);
+            CHECK(row.bundleVersion == 3);
+            CHECK(row.bundleSigner == "vendor");
+            CHECK_FALSE(row.isExportable);
+        }
+        const auto atomic = service.QueryAtomicModels("", "", "");
+        REQUIRE(atomic.size() == 2);
+        CHECK(atomic[0].bundleSigner == "vendor");
+        size_t info_total = 0;
+        CHECK(service.QueryModelInfo("", "", 1, 10, info_total).size() == 2);
+        CHECK(info_total == 2);
+        CHECK_FALSE(service.ModelValid("1111111"));
+        CHECK_FALSE(service.ModelValid("2222222"));
+        CHECK(service.ModelValid("9275710"));
+    }
+
+    SECTION("A model resolves to the descriptors it was handed, never to a directory") {
+        std::string config;
+        std::string model;
+        REQUIRE(service.GetModelCfg("9275710", config, model));
+        CHECK(config.rfind("/proc/self/fd/", 0) == 0);
+        CHECK(model.rfind("/proc/self/fd/", 0) == 0);
+        struct stat status {};
+        REQUIRE(stat(model.c_str(), &status) == 0);
+        CHECK(S_ISREG(status.st_mode));
+        CHECK_FALSE(service.GetModelCfg("1111111", config, model));
+        CHECK_FALSE(service.GetModelCfg("2222222", config, model));
+        std::string words;
+        CHECK_FALSE(service.GetModelCfg("9275710", config, model, words));
+    }
+
+    SECTION("The configuration read back is the signed one, with its bundle") {
+        Model::MsgGetConfigSend::ResData config;
+        REQUIRE(service.GetModelConfig("7982161", config) == util::ErrorEnum::Success);
+        CHECK(config.configJson == test::HandedConfig("7982161"));
+        CHECK(config.defaultConfigJson == config.configJson);
+        CHECK_FALSE(config.isExportable);
+        CHECK(config.bundleVersion == 3);
+        CHECK(service.GetModelConfig("1111111", config) == util::ErrorEnum::FileNotExist);
+    }
+
+    SECTION("A list naming a directory is refused") {
+        CHECK_THROWS(service.QueryAtomicModels("", "", root + "/udata/resource/models"));
+    }
+
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
 }
 
-TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
-    // 设置测试专用的隔离目录
-    std::string testBaseDir =
-        "/tmp/anet_vision_test_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
-
-    // Redirect path roots to test directory
-    // Separate user (data) and preset (app) roots so preset-path checks are testable.
-    anet::vision::test::ScopedPathOverride path_override(testBaseDir + "/udata", testBaseDir + "/adata");
-    ModelServiceDependencies mocks;
-    // GetModelPath()         -> udata/resource/models  (user models: exportable/deletable)
-    // GetPresetModelPath()   -> adata/resource/models  (preset models: protected)
-    // GetModelTemplatePath() -> adata/resource/model_template
-    auto testModelsDir      = anet::vision::path::GetModelPath();
-    auto testPresetDir      = anet::vision::path::GetPresetModelPath();
-    auto testTemplatePath   = anet::vision::path::GetModelTemplatePath();
-    auto testComponentsPath = anet::vision::path::GetModelComponentsJsonPath();
-    ModelServiceImpl sut;
-
-    SECTION("路径获取测试") {
-        REQUIRE(sut.GetModelPath() == testModelsDir);
-        REQUIRE(sut.GetModelTemplatePath() == testTemplatePath);
-        REQUIRE(sut.GetModelComponentsJsonPath() == testComponentsPath);
+TEST_CASE("CheckHandedModel refuses what this build cannot use", "[handed-models]") {
+    const auto refused = [](util::HandedModel model) {
+        const auto reason = util::CheckHandedModel(model);
+        for (auto* file : {&model.config, &model.model}) {
+            close(file->fd);
+        }
+        return reason;
+    };
+    const auto ok = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+    {
+        auto copy = ok;
+        CHECK(util::CheckHandedModel(copy).empty());
+        CHECK(copy.algorithm_code == "7982161");
     }
 
-    SECTION("ModelValid 检查无效模型应返回 false") {
-        REQUIRE(sut.ModelValid("invalid_model") == false);
-
-        std::string name;
-        REQUIRE(sut.ModelValid("invalid_model", name) == false);
-        REQUIRE(name == "invalid_model");  // 如果没找到，name 会被赋值为 code
+    auto wrong_code = test::MakeHandedModel("7982161", test::HandedConfig("9275710"));
+    CHECK_THAT(refused(wrong_code), Catch::Matchers::ContainsSubstring("algorithm_code"));
+    auto wrong_chip = test::MakeHandedModel("7982161", test::HandedConfig("7982161", "BM0000"));
+    CHECK_THAT(refused(wrong_chip), Catch::Matchers::ContainsSubstring("chip_type"));
+    auto two_networks = test::MakeHandedModel(
+        "7982161",
+        test::HandedConfig("7982161", std::string(util::kModelChipLabel), R"({"name":"a"},{"name":"b"})"));
+    CHECK_THAT(refused(two_networks), Catch::Matchers::ContainsSubstring("exactly one network"));
+    auto named_file = test::MakeHandedModel(
+        "7982161",
+        test::HandedConfig("7982161", std::string(util::kModelChipLabel), R"({"file_name":"other"})"));
+    CHECK_THAT(refused(named_file), Catch::Matchers::ContainsSubstring("names a file"));
+    auto wrong_extension       = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+    wrong_extension.model.name = "model.bin";
+    CHECK_THAT(refused(wrong_extension), Catch::Matchers::ContainsSubstring("model file"));
+    auto wrong_size = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+    wrong_size.model.bytes += 1;
+    CHECK_THAT(refused(wrong_size), Catch::Matchers::ContainsSubstring("bytes"));
+    auto other_chip_role = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+    other_chip_role.role = "vision-7982161-elsewhere";
+    CHECK_THAT(refused(other_chip_role), Catch::Matchers::ContainsSubstring("this build is for"));
+    auto letters = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+    letters.role = "vision-79a-" + std::string(util::kModelChip);
+    CHECK_THAT(refused(letters), Catch::Matchers::ContainsSubstring("algorithm code"));
+    auto unsealed = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+    close(unsealed.model.fd);
+    unsealed.model.fd = test::SealedMemoryFile("weights", false);
+    CHECK_THAT(refused(unsealed), Catch::Matchers::ContainsSubstring("not sealed"));
+    auto ordinary = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+    close(ordinary.model.fd);
+    const auto path = std::filesystem::temp_directory_path() / "anet-vision-ordinary-model";
+    std::ofstream(path) << "weights";
+    ordinary.model.fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    CHECK_THAT(refused(ordinary), Catch::Matchers::ContainsSubstring("sealable"));
+    std::filesystem::remove(path);
+    for (auto* file : {&ok.config, &ok.model}) {
+        close(file->fd);
     }
-
-    SECTION("legacy model import rejects an archive with no listed entries") {
-        const auto archive_path = std::filesystem::path(anet::vision::path::GetUploadPath()) / "empty.zip";
-        std::string end_of_central_directory(22, '\0');
-        end_of_central_directory[0] = 'P';
-        end_of_central_directory[1] = 'K';
-        end_of_central_directory[2] = '\x05';
-        end_of_central_directory[3] = '\x06';
-        std::ofstream archive(archive_path, std::ios::binary);
-        archive.write(end_of_central_directory.data(),
-                      static_cast<std::streamsize>(end_of_central_directory.size()));
-        archive.close();
-
-        REQUIRE(sut.ModelAdd(archive_path.string()) == anet::vision::util::ErrorEnum::UnZipFileFailed);
-        REQUIRE(std::filesystem::exists(archive_path));
-    }
-
-    SECTION("preset model config stays editable and retains its factory snapshot") {
-        CreateTestModelOnDisk(testPresetDir, "preset_cfg_001", "PresetModel");
-        sut.Init();
-
-        std::string config_json;
-        std::string default_config_json;
-        bool is_exportable{true};
-        REQUIRE(sut.GetModelConfig("preset_cfg_001", config_json, is_exportable, default_config_json) ==
-                anet::vision::util::ErrorEnum::Success);
-        REQUIRE_FALSE(is_exportable);
-        REQUIRE(config_json.find("PresetModel") != std::string::npos);
-        REQUIRE(default_config_json == config_json);
-
-        ALLOW_CALL(mocks.algSvc, GetAlgorithmsByModelId("preset_cfg_001")).RETURN(std::vector<std::string>{});
-        std::string edited_config   = config_json;
-        const size_t model_name_pos = edited_config.find("PresetModel");
-        REQUIRE(model_name_pos != std::string::npos);
-        edited_config.replace(model_name_pos, std::string("PresetModel").size(), "EditedPreset");
-        REQUIRE(sut.SaveModelConfig("preset_cfg_001", edited_config) == anet::vision::util::ErrorEnum::Success);
-
-        sut.Init();
-        is_exportable       = true;
-        default_config_json = "sentinel";
-        REQUIRE(sut.GetModelConfig("preset_cfg_001", config_json, is_exportable, default_config_json) ==
-                anet::vision::util::ErrorEnum::Success);
-        REQUIRE_FALSE(is_exportable);
-        REQUIRE(config_json.find("EditedPreset") != std::string::npos);
-        REQUIRE(default_config_json.find("PresetModel") != std::string::npos);
-        REQUIRE(default_config_json.find("EditedPreset") == std::string::npos);
-
-        int total = 0;
-        std::vector<anet::vision::Model::MsgModel> rows;
-        sut.QueryModels("", "preset_cfg_001", 1, 10, total, rows);
-        REQUIRE(total == 1);
-        REQUIRE(rows.size() == 1);
-        REQUIRE_FALSE(rows[0].isExportable);
-        REQUIRE(sut.DeleteModel("preset_cfg_001") == anet::vision::util::ErrorEnum::DefaultCantBeDelete);
-    }
-
-    SECTION("磁盘模型查询测试") {
-        // 在磁盘上创建测试模型目录
-        const std::string userModelDir = CreateTestModelOnDisk(testModelsDir, "test_model_001", "TestModel");
-
-        // 测试有效性校验
-        REQUIRE(sut.ModelValid("test_model_001") == true);
-
-        std::string foundName;
-        REQUIRE(sut.ModelValid("test_model_001", foundName) == true);
-        REQUIRE(foundName == "TestModel");
-
-        // 测试信息获取
-        auto info = sut.GetModelInfo("test_model_001");
-        REQUIRE(info.id == "test_model_001");
-        REQUIRE(info.name == "TestModel");
-        REQUIRE(info.labels.size() == 2);
-        REQUIRE(info.labels[0].code == "person");
-        REQUIRE(info.labels[0].confidenceHigh == Catch::Approx(0.8f));
-        REQUIRE(info.labels[0].confidence == Catch::Approx(0.5f));
-
-        // 测试分页查询
-        size_t total = 0;
-        auto results = sut.QueryModelInfo("", "test_model_001", 1, 10, total);
-        REQUIRE(total == 1);
-        REQUIRE(results.size() == 1);
-        REQUIRE(results[0].id == "test_model_001");
-
-        SECTION("DeleteModel 非法参数与预置模型") {
-            REQUIRE(sut.DeleteModel("") == anet::vision::util::ErrorEnum::InvalidParam);
-
-            // 预置（内置）模型不可删除 —— 在预置目录造一个
-            const std::string presetModelDir =
-                CreateTestModelOnDisk(testPresetDir, "preset_del_001", "PresetDelModel");
-            REQUIRE(sut.DeleteModel("preset_del_001") == anet::vision::util::ErrorEnum::DefaultCantBeDelete);
-            REQUIRE(std::filesystem::is_regular_file(std::filesystem::path(presetModelDir) / "config.json"));
-
-            // 可以删除我们创建的用户模型 test_model_001
-            ALLOW_CALL(mocks.algSvc, GetAlgorithmsByModelId("test_model_001"))
-                .RETURN(std::vector<std::string>{});
-            ALLOW_CALL(mocks.cameraSvc, NotifyAlgorithmsChanged(trompeloeil::_, false));
-            REQUIRE(sut.DeleteModel("test_model_001") == anet::vision::util::ErrorEnum::Success);
-            REQUIRE_FALSE(std::filesystem::exists(userModelDir));
-            REQUIRE(std::filesystem::is_regular_file(std::filesystem::path(presetModelDir) / "config.json"));
-
-            // 清理预置目录，避免残留污染后续 QueryModels 等 SECTION
-            std::filesystem::remove_all(testPresetDir);
-        }
-
-        SECTION("UpdateModel 流程") {
-            // UpdateModel 允许修改（含预置模型，config 改动可逆），这里验证用户模型可改
-            ALLOW_CALL(mocks.algSvc, GetAlgorithmsByModelId("test_model_001"))
-                .RETURN(std::vector<std::string>{});
-            ALLOW_CALL(mocks.cameraSvc, NotifyAlgorithmsChanged(trompeloeil::_, true));
-            REQUIRE(sut.UpdateModel("test_model_001", "NewTestName", 8, "New Desc") ==
-                    anet::vision::util::ErrorEnum::Success);
-
-            // 验证修改
-            auto info = sut.GetModelInfo("test_model_001");
-            REQUIRE(info.name == "NewTestName");
-        }
-
-        SECTION("GetModelConfig / SaveModelConfig 流程") {
-            std::string cfgJson;
-            std::string defaultCfgJson;
-            bool isExportable{false};
-            REQUIRE(sut.GetModelConfig("test_model_001", cfgJson, isExportable, defaultCfgJson) ==
-                    anet::vision::util::ErrorEnum::Success);
-            REQUIRE(cfgJson.find("TestModel") != std::string::npos);
-            REQUIRE(isExportable);
-            REQUIRE(defaultCfgJson.empty());
-
-            ALLOW_CALL(mocks.algSvc, GetAlgorithmsByModelId("test_model_001"))
-                .RETURN(std::vector<std::string>{});
-            ALLOW_CALL(mocks.cameraSvc, NotifyAlgorithmsChanged(trompeloeil::_, true));
-            // 修改并保存
-            std::string newJson = cfgJson;
-            // 简单替换 TestModel 为 SavedModel
-            size_t pos = newJson.find("TestModel");
-            if (pos != std::string::npos) {
-                newJson.replace(pos, 9, "SavedModel");
-            }
-            REQUIRE(sut.SaveModelConfig("test_model_001", newJson) == anet::vision::util::ErrorEnum::Success);
-
-            std::string updatedJson;
-            isExportable   = false;
-            defaultCfgJson = "sentinel";
-            REQUIRE(sut.GetModelConfig("test_model_001", updatedJson, isExportable, defaultCfgJson) ==
-                    anet::vision::util::ErrorEnum::Success);
-            REQUIRE(updatedJson.find("SavedModel") != std::string::npos);
-            REQUIRE(isExportable);
-            REQUIRE(defaultCfgJson.empty());
-        }
-
-        SECTION("QueryModels 流程") {
-            int total = 0;
-            std::vector<anet::vision::Model::MsgModel> rows;
-            sut.QueryModels("", "", 1, 10, total, rows);
-            REQUIRE(total == 1);
-            REQUIRE(rows.size() == 1);
-            REQUIRE(rows[0].modelCode == "test_model_001");
-            REQUIRE(rows[0].modelName == "TestModel");
-            REQUIRE(rows[0].isExportable);
-        }
-
-        SECTION("QueryAtomicModels 流程") {
-            auto atomicRows = sut.QueryAtomicModels("", "", "");
-            REQUIRE(atomicRows.size() == 1);
-            REQUIRE(atomicRows[0].atomicCode == "test_model_001");
-            REQUIRE(atomicRows[0].atomicName == "TestModel");
-            REQUIRE(atomicRows[0].labelList.size() == 2);
-        }
-
-        SECTION("GetModelPathMapping 可以正确返回映射路径") {
-            sut.SetModelPathMapping("test_model_001", testModelsDir + "/some_path");
-            REQUIRE(sut.GetModelPathMapping("test_model_001") == testModelsDir + "/some_path");
-
-            // 无效映射返回空字符串
-            REQUIRE(sut.GetModelPathMapping("invalid_code") == "");
-        }
-
-        SECTION("OCR 模型包路径必须使用配置绑定的字符表") {
-            const auto modelDir =
-                std::filesystem::path(testModelsDir) /
-                (std::string(anet::vision::util::kPlatformDirPrefix) + "test_model_001_TestModel_V1.0.0");
-            const auto modelFile = modelDir / ("model" + std::string(anet::vision::util::kModelFileExt));
-            const auto dictFile  = modelDir / "character_table.txt";
-            std::ofstream(modelFile).close();
-            {
-                std::ofstream config(modelDir / "config.json");
-                config
-                    << R"({"algorithm_code":"test_model_001","model_type":"ocr","models":[{"name":"TestModel","params":{"character_table_file":"character_table.txt"}}]})";
-            }
-            {
-                std::ofstream dict(dictFile);
-                dict << "\nA\n";
-            }
-            sut.SetModelPathMapping("test_model_001", modelDir.string());
-
-            std::string configPath;
-            std::string resolvedModelPath;
-            std::string dictionaryPath;
-            REQUIRE(sut.GetModelCfg("test_model_001", configPath, resolvedModelPath, dictionaryPath));
-            REQUIRE(configPath == (modelDir / "config.json").string());
-            REQUIRE(resolvedModelPath == modelFile.string());
-            REQUIRE(dictionaryPath == dictFile.string());
-
-            std::filesystem::remove(dictFile);
-            REQUIRE_FALSE(sut.GetModelCfg("test_model_001", configPath, resolvedModelPath, dictionaryPath));
-
-            std::ofstream(dictFile).close();
-            std::ofstream(modelDir / "duplicate.txt").close();
-            REQUIRE(sut.GetModelCfg("test_model_001", configPath, resolvedModelPath, dictionaryPath));
-
-            {
-                std::ofstream config(modelDir / "config.json");
-                config
-                    << R"({"algorithm_code":"test_model_001","model_type":"ocr","models":[{"name":"TestModel","params":{"character_table_file":"../duplicate.txt"}}]})";
-            }
-            REQUIRE_FALSE(sut.GetModelCfg("test_model_001", configPath, resolvedModelPath, dictionaryPath));
-        }
-
-        SECTION("OCR 模型包缺少配置时路径解析失败") {
-            const auto missingConfigDir = std::filesystem::path(testModelsDir) / "missing_config";
-            std::filesystem::create_directories(missingConfigDir);
-            std::ofstream(missingConfigDir / ("model" + std::string(anet::vision::util::kModelFileExt))).close();
-            std::ofstream(missingConfigDir / "dictionary.txt").close();
-            sut.SetModelPathMapping("missing_config", missingConfigDir.string());
-
-            std::string configPath;
-            std::string resolvedModelPath;
-            std::string dictionaryPath;
-            REQUIRE_FALSE(sut.GetModelCfg("missing_config", configPath, resolvedModelPath, dictionaryPath));
-        }
-    }
-
-    SECTION("CV186X 芯片目录可被芯片无关地发现") {
-        // prod_CV186X_<code>_... 目录(芯片型号不同于 prod_BM1688_)也必须能被发现并加载
-        CreateTestModelOnDisk(testModelsDir, "7002001", "Cv186xModel", "prod_CV186X_", "CV186X");
-
-        REQUIRE(sut.ModelValid("7002001") == true);
-
-        std::string foundName;
-        REQUIRE(sut.ModelValid("7002001", foundName) == true);
-        REQUIRE(foundName == "Cv186xModel");
-
-        auto info = sut.GetModelInfo("7002001");
-        REQUIRE(info.id == "7002001");
-        REQUIRE(info.name == "Cv186xModel");
-    }
-
-    std::filesystem::remove_all(testBaseDir);
 }

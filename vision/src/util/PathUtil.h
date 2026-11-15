@@ -154,21 +154,6 @@ std::string GetTemporaryDirPath();
 
 // ── Model / algorithm paths (formerly IPathModel) ────────────────────────────
 
-/// Primary user model storage directory.
-std::string GetModelPath();
-
-/// Preset (built-in, device-bound) model storage directory. Models here ship
-/// with the product and are encrypted — they must not be deleted or exported
-/// to other machines, but their configuration remains editable. Counterpart to
-/// GetModelPath(); GetModelSearchPaths() returns both.
-std::string GetPresetModelPath();
-
-/// All directories to search for model files (user + preset).
-std::vector<std::string> GetModelSearchPaths();
-
-/// Model template directory (pre-installed default models).
-std::string GetModelTemplatePath();
-
 /// Temporary directory for atomic model uploads.
 std::string GetModelUploadTmpDir();
 

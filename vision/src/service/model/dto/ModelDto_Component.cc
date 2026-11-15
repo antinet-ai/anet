@@ -52,13 +52,19 @@ void from_json(const nlohmann::json& j, MsgAtomicModel& v) {
     JSON_OPT(j, v, atomicName);
     JSON_OPT(j, v, label);
     JSON_OPT(j, v, labelList);
+    JSON_OPT(j, v, bundleDigest);
+    JSON_OPT(j, v, bundleVersion);
+    JSON_OPT(j, v, bundleSigner);
 }
 
 void to_json(nlohmann::json& j, const MsgAtomicModel& v) {
-    j["atomicCode"] = v.atomicCode;
-    j["atomicName"] = v.atomicName;
-    j["label"]      = v.label;
-    j["labelList"]  = v.labelList;
+    j["atomicCode"]    = v.atomicCode;
+    j["atomicName"]    = v.atomicName;
+    j["label"]         = v.label;
+    j["labelList"]     = v.labelList;
+    j["bundleDigest"]  = v.bundleDigest;
+    j["bundleVersion"] = v.bundleVersion;
+    j["bundleSigner"]  = v.bundleSigner;
 }
 
 void from_json(const nlohmann::json& j, MsgListSend::ResData& v) {

@@ -10,7 +10,7 @@
 use anet_serve::vision::VisionConfig;
 use anet_serve::vision::protocol::{
     MediaDirectory, VisionServiceMessage, VisionWorkerMessage, WireFailure, WireFileAnswer,
-    read_message, write_message,
+    WireModelRefusal, read_message, write_message,
 };
 use anet_serve::worker::protocol::{ProtocolError, WireIdentity};
 use anet_serve::{ServeConfig, ServeError, Service};
@@ -54,7 +54,10 @@ fn stub_vision_worker() {
     let inherited = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
     let stream = UnixStream::from(inherited);
     let writer = Arc::new(Mutex::new(stream.try_clone().unwrap()));
-    let mut reader = stream;
+    let mut reader = DescriptorReader {
+        stream,
+        descriptors: Vec::new(),
+    };
     let hello = read_message::<VisionServiceMessage>(&mut reader).unwrap();
     assert!(matches!(hello.message, VisionServiceMessage::Hello { .. }));
     let me = anet_host::ProcessIdentity::current().unwrap();
@@ -69,9 +72,32 @@ fn stub_vision_worker() {
                 process_id: me.process_id(),
                 creation_stamp: me.creation_stamp(),
             },
+            chip: if mode == "wrong-chip" {
+                "rk3576"
+            } else {
+                "rv1126b"
+            }
+            .to_string(),
         },
         None,
     );
+    let handed = receive_models(&mut reader);
+    if mode == "refuse-models" && !handed.is_empty() {
+        let digest = handed[0]["digest"].as_str().unwrap().to_string();
+        send(
+            0,
+            &VisionWorkerMessage::ModelsRefused {
+                refusals: vec![WireModelRefusal {
+                    digest,
+                    reason: "refused by the stub".to_string(),
+                }],
+            },
+            None,
+        );
+        std::thread::sleep(Duration::from_secs(600));
+        std::process::exit(0);
+    }
+    send(0, &VisionWorkerMessage::ModelsAccepted {}, None);
     if mode == "never-ready" {
         std::thread::sleep(Duration::from_secs(600));
         std::process::exit(0);
@@ -199,6 +225,7 @@ fn stub_vision_worker() {
                             "user": unsafe { libc::getuid() },
                             "no_new_privileges": no_new_privileges,
                             "cgroup": std::fs::read_to_string("/proc/self/cgroup").unwrap(),
+                            "models": handed,
                         });
                         send(
                             request,
@@ -212,6 +239,112 @@ fn stub_vision_worker() {
                 }
             }
             VisionServiceMessage::Hello { .. } => panic!("a second hello"),
+            other => panic!("a handover message after the handover: {other:?}"),
+        }
+    }
+}
+
+/// The stub's reader, which takes the descriptors that arrive with the
+/// bytes as the real worker does.
+struct DescriptorReader {
+    stream: UnixStream,
+    descriptors: Vec<std::os::fd::OwnedFd>,
+}
+
+impl std::io::Read for DescriptorReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        #[repr(C, align(8))]
+        struct Control([u8; 64]);
+        let mut control = Control([0; 64]);
+        let mut data = libc::iovec {
+            iov_base: buffer.as_mut_ptr().cast(),
+            iov_len: buffer.len(),
+        };
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_iov = &mut data;
+        message.msg_iovlen = 1;
+        message.msg_control = control.0.as_mut_ptr().cast();
+        message.msg_controllen = control.0.len();
+        let received = unsafe {
+            libc::recvmsg(
+                self.stream.as_raw_fd(),
+                &mut message,
+                libc::MSG_CMSG_CLOEXEC,
+            )
+        };
+        if received < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut header = unsafe { libc::CMSG_FIRSTHDR(&message) };
+        while !header.is_null() {
+            let (level, kind, length) = unsafe {
+                (
+                    (*header).cmsg_level,
+                    (*header).cmsg_type,
+                    (*header).cmsg_len,
+                )
+            };
+            if level == libc::SOL_SOCKET && kind == libc::SCM_RIGHTS {
+                let payload = unsafe { libc::CMSG_DATA(header) };
+                let count = (length - (payload as usize - header as usize)) / 4;
+                for index in 0..count {
+                    let descriptor = unsafe {
+                        std::ptr::read_unaligned(payload.add(index * 4).cast::<libc::c_int>())
+                    };
+                    self.descriptors
+                        .push(unsafe { std::os::fd::OwnedFd::from_raw_fd(descriptor) });
+                }
+            }
+            header = unsafe { libc::CMSG_NXTHDR(&message, header) };
+        }
+        Ok(received as usize)
+    }
+}
+
+/// The handover as the stub saw it: each model's announcement and, per
+/// file, its size, whether every seal is set and a digest of its bytes.
+fn receive_models(reader: &mut DescriptorReader) -> Vec<serde_json::Value> {
+    use std::os::fd::AsRawFd;
+    let mut models: Vec<serde_json::Value> = Vec::new();
+    loop {
+        let received = read_message::<VisionServiceMessage>(reader).unwrap();
+        let descriptors = std::mem::take(&mut reader.descriptors);
+        match received.message {
+            VisionServiceMessage::Model {
+                role,
+                digest,
+                version,
+                signer,
+            } => {
+                assert!(descriptors.is_empty());
+                models.push(serde_json::json!({
+                    "role": role, "digest": digest, "version": version,
+                    "signer": signer, "files": [],
+                }));
+            }
+            VisionServiceMessage::ModelFile { name, bytes } => {
+                assert_eq!(descriptors.len(), 1, "one descriptor per model file");
+                let descriptor = descriptors[0].as_raw_fd();
+                let seals = unsafe { libc::fcntl(descriptor, libc::F_GET_SEALS) };
+                let all = libc::F_SEAL_SEAL
+                    | libc::F_SEAL_SHRINK
+                    | libc::F_SEAL_GROW
+                    | libc::F_SEAL_WRITE;
+                let contents = std::fs::read(format!("/proc/self/fd/{descriptor}")).unwrap();
+                models.last_mut().unwrap()["files"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({
+                        "name": name,
+                        "bytes": bytes,
+                        "size": contents.len(),
+                        "sealed": seals >= 0 && seals & all == all,
+                        "sha256": anet_trust::Sha256Digest::of_bytes(&contents).to_string(),
+                    }));
+            }
+            VisionServiceMessage::ModelsEnd {} => return models,
+            other => panic!("{other:?} before the end of the models"),
         }
     }
 }
@@ -224,6 +357,7 @@ struct Site {
     log_directory: PathBuf,
     socket_path: PathBuf,
     vision: VisionConfig,
+    vendor: SignerKeyPair,
     _workspace: tempfile::TempDir,
 }
 
@@ -298,11 +432,13 @@ impl Site {
                 memory_bytes: 2 << 30,
                 cpu_cores: 1.0,
                 cgroup_directory: cgroup_directory(),
+                chip: anet_trust::VisionChip::Rv1126b,
             },
             store_root,
             access_directory,
             log_directory,
             socket_path,
+            vendor: SignerKeyPair::generate().unwrap(),
             _workspace: workspace,
         }
     }
@@ -318,8 +454,9 @@ impl Site {
             vendor_anchors: vec![
                 TrustAnchor::new(
                     "vendor",
-                    SignerKeyPair::generate().unwrap().public_keys().unwrap(),
+                    self.vendor.public_keys().unwrap(),
                     [BundleKind::Base],
+                    anet_trust::RolePatterns::parse("vision-*,explanation").unwrap(),
                 )
                 .unwrap(),
             ],
@@ -560,6 +697,149 @@ fn multipart(boundary: &str, file: &[u8]) -> Bytes {
     body.extend_from_slice(file);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     Bytes::from(body)
+}
+
+/// A chip as a role, a `config.json` and a model file name it.
+type Chip<'name> = (&'name str, &'name str, &'name str);
+
+const RV1126B: Chip<'static> = ("rv1126b", "RV1126B", ".rknn");
+
+/// A signed vision model bundle in a new directory under `root`.
+fn vision_bundle(
+    root: &Path,
+    name: &str,
+    signer: &SignerKeyPair,
+    code: &str,
+    (chip, chip_label, extension): Chip<'_>,
+    version: u64,
+    weights: &[u8],
+) -> PathBuf {
+    let directory = root.join(name);
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("config.json"),
+        serde_json::json!({
+            "algorithm_code": code,
+            "chip_type": chip_label,
+            "models": [{"name": "helmet", "file_name": ""}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(directory.join(format!("model{extension}")), weights).unwrap();
+    std::fs::write(
+        directory.join("change-report.md"),
+        format!("Version {version}: {name}. Tests: 40 of 40 passed on the vendor's set."),
+    )
+    .unwrap();
+    anet_trust::sign::sign_bundle_directory(
+        &directory,
+        &anet_trust::sign::BundleSpec {
+            role: anet_trust::ModelRole::new(format!("vision-{code}-{chip}")).unwrap(),
+            kind: BundleKind::Base,
+            version,
+            base_bundle: None,
+            entry: "config.json".to_string(),
+        },
+        signer,
+    )
+    .unwrap();
+    directory
+}
+
+/// A bundle as the import route reads it: the envelope, then each file in
+/// its manifest's order. Returns the body and the envelope's length.
+fn import_body(directory: &Path) -> (Vec<u8>, usize) {
+    let envelope = std::fs::read(directory.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
+    let manifest = anet_trust::envelope::unverified_manifest(&envelope).unwrap();
+    let mut body = envelope.clone();
+    for file in &manifest.files {
+        body.extend_from_slice(&std::fs::read(directory.join(&file.name)).unwrap());
+    }
+    (body, envelope.len())
+}
+
+fn bundle_digest(directory: &Path) -> String {
+    let envelope = std::fs::read(directory.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
+    let manifest = anet_trust::envelope::unverified_manifest(&envelope).unwrap();
+    anet_trust::Sha256Digest::of_bytes(&manifest.to_json().unwrap()).to_string()
+}
+
+impl Client {
+    async fn import(
+        &mut self,
+        token: &str,
+        body: Vec<u8>,
+        envelope_bytes: usize,
+    ) -> (u16, serde_json::Value) {
+        let bearer = format!("Bearer {token}");
+        let length = envelope_bytes.to_string();
+        let response = self
+            .send_with_headers(
+                "POST",
+                "/v1/vision/bundles",
+                &[
+                    ("authorization", &bearer),
+                    ("x-anet-envelope-bytes", &length),
+                ],
+                Some(("application/octet-stream", Bytes::from(body))),
+            )
+            .await;
+        let value = serde_json::from_slice(&response.body).unwrap_or(serde_json::Value::Null);
+        (response.status, value)
+    }
+
+    async fn activate(
+        &mut self,
+        token: &str,
+        current: &[&str],
+        active: &[&str],
+    ) -> (u16, serde_json::Value) {
+        let body = serde_json::json!({ "current": current, "active": active }).to_string();
+        let (status, value, _) = self
+            .send("PUT", "/v1/vision/models", Some(token), json_body(&body))
+            .await;
+        (status, value)
+    }
+}
+
+impl Running {
+    /// The models the stub worker reports it was handed, once it serves.
+    async fn handed_models(&self, within: Duration) -> Vec<serde_json::Value> {
+        self.wait_until_serving(within).await;
+        let mut client = self.client().await;
+        let admin = client.login("configure-admin").await;
+        let (status, echo, _) = client
+            .send(
+                "POST",
+                "/v1/vision/api/event/page",
+                Some(&admin),
+                json_body("{}"),
+            )
+            .await;
+        assert_eq!(status, 200, "{echo}");
+        echo["models"].as_array().unwrap().clone()
+    }
+
+    async fn wait_for_worker_state(&self, prefix: &str, within: Duration) -> serde_json::Value {
+        let deadline = Instant::now() + within;
+        loop {
+            let mut client = self.client().await;
+            let observer = client.login("observer").await;
+            let (status, listed, _) = client
+                .send("GET", "/v1/vision/models", Some(&observer), None)
+                .await;
+            assert_eq!(status, 200, "{listed}");
+            if listed["worker"].as_str().unwrap().starts_with(prefix) {
+                return listed;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker never reached {prefix}: {listed}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the tests
@@ -1310,7 +1590,9 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
         ("system/resetsystem", "specs/0033"),
         ("camera/gb28181manage", "specs/0035"),
         ("livestream/requestlivestream", "specs/0035"),
-        ("atomic/model/importmodel", "specs/0032"),
+        ("atomic/model/importmodel", "signed bundles"),
+        ("atomic/model/saveconfig", "signed bundles"),
+        ("atomic/model/delete", "signed bundles"),
         ("system/upgrade", "specs/0036"),
     ] {
         let (status, value, _) = client
@@ -1444,5 +1726,594 @@ async fn vision_traffic_reaches_no_log() {
         "file-bytes",
     ] {
         assert!(!logged.contains(marker), "{marker} reached the log");
+    }
+}
+
+/// VMT-1, VMT-4 to VMT-8, VMT-14: a vision bundle reaches the worker only
+/// imported over the connection with its signature checked first, made
+/// active by a person, verified again at the start and handed over as
+/// sealed copies; a change is recorded and restarts the worker; a stored
+/// file changed afterwards keeps the worker down and the site rolls back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn vision_bundles_are_imported_activated_handed_over_and_rolled_back() {
+    let mut site_signer = None;
+    let site = Site::with_stub("normal", |fixture| {
+        fixture
+            .control
+            .create_site_signing_key(&fixture.security_admin)
+            .unwrap();
+        site_signer = Some(
+            fixture
+                .control
+                .site_signing_key_pair(&fixture.engineer)
+                .unwrap(),
+        );
+    });
+    let sources = tempfile::tempdir().unwrap();
+    let make = |name: &str, signer: &SignerKeyPair, chip: Chip<'_>, version: u64| {
+        vision_bundle(
+            sources.path(),
+            name,
+            signer,
+            "7982161",
+            chip,
+            version,
+            format!("weights of {name}").as_bytes(),
+        )
+    };
+    let rv1126b = RV1126B;
+    let first = make("first", &site.vendor, rv1126b, 1);
+    let second = make("second", &site.vendor, rv1126b, 2);
+    let other_chip = make("other-chip", &site.vendor, ("rk3576", "RK3576", ".rknn"), 3);
+    let site_signed = make("site-signed", site_signer.as_ref().unwrap(), rv1126b, 4);
+    let stranger = make("stranger", &SignerKeyPair::generate().unwrap(), rv1126b, 5);
+    let explanation = sources.path().join("explanation");
+    std::fs::create_dir(&explanation).unwrap();
+    std::fs::write(explanation.join("model.gguf"), b"weights").unwrap();
+    anet_trust::sign::sign_bundle_directory(
+        &explanation,
+        &anet_trust::sign::BundleSpec {
+            role: anet_trust::ModelRole::explanation(),
+            kind: BundleKind::Base,
+            version: 1,
+            base_bundle: None,
+            entry: "model.gguf".to_string(),
+        },
+        &site.vendor,
+    )
+    .unwrap();
+    let first_digest = bundle_digest(&first);
+    let second_digest = bundle_digest(&second);
+
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut admin_client = running.client().await;
+    let admin = admin_client.login("configure-admin").await;
+    let mut operator_client = running.client().await;
+    let operator = operator_client.login("operator").await;
+
+    let (body, envelope) = import_body(&first);
+    let (status, value) = operator_client.import(&operator, body, envelope).await;
+    assert_eq!(status, 403, "{value}");
+
+    // An unknown signer is refused from the envelope alone, before any file
+    // byte is read.
+    let envelope_only = std::fs::read(stranger.join(anet_trust::ENVELOPE_FILE_NAME)).unwrap();
+    let length = envelope_only.len();
+    let (status, value) = admin_client.import(&admin, envelope_only, length).await;
+    assert_eq!(status, 400, "{value}");
+    assert_eq!(value["error"]["type"], "vision_bundle_refused");
+    assert!(!value.to_string().contains("ended"), "{value}");
+
+    let (body, envelope) = import_body(&first);
+    let (status, value) = admin_client.import(&admin, body.clone(), 2 << 20).await;
+    assert_eq!(status, 400, "an oversized envelope: {value}");
+    let (status, value) = admin_client
+        .import(&admin, body[..body.len() - 5].to_vec(), envelope)
+        .await;
+    assert_eq!(status, 400, "a short body: {value}");
+    assert!(value.to_string().contains("ended"), "{value}");
+    let mut longer = body.clone();
+    longer.extend_from_slice(b"more");
+    let (status, value) = admin_client.import(&admin, longer, envelope).await;
+    assert_eq!(status, 400, "a long body: {value}");
+    assert!(value.to_string().contains("longer"), "{value}");
+    for (source, expected) in [
+        (&other_chip, "rk3576"),
+        (&explanation, "not a vision role"),
+        (&site_signed, "role_not_allowed"),
+    ] {
+        let (body, envelope) = import_body(source);
+        let (status, value) = admin_client.import(&admin, body, envelope).await;
+        assert_eq!(status, 400, "{value}");
+        assert!(value.to_string().contains(expected), "{expected}: {value}");
+    }
+
+    let (status, value) = admin_client.import(&admin, body.clone(), envelope).await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["digest"], first_digest.as_str());
+    assert_eq!(value["role"], "vision-7982161-rv1126b");
+    assert_eq!(value["already_imported"], false);
+    let imported = site.events_named(&running.log, "bundle_imported");
+    assert_eq!(
+        imported.last().unwrap()["fields"]["principal"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    let (status, value) = admin_client.import(&admin, body, envelope).await;
+    assert_eq!(
+        (status, &value["already_imported"]),
+        (200, &serde_json::json!(true))
+    );
+
+    // The import bound is a setting.
+    let (status, mut settings, _) = admin_client
+        .send("GET", "/v1/settings", Some(&admin), None)
+        .await;
+    assert_eq!(status, 200);
+    settings["serve"]["vision_max_import_bytes"] = serde_json::json!(100);
+    let (status, value, _) = admin_client
+        .send(
+            "PUT",
+            "/v1/settings",
+            Some(&admin),
+            json_body(&settings.to_string()),
+        )
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let (body, envelope) = import_body(&second);
+    let (status, value) = admin_client.import(&admin, body.clone(), envelope).await;
+    assert_eq!(status, 413, "{value}");
+    settings["serve"]["vision_max_import_bytes"] = serde_json::json!(256 << 20);
+    let (status, _, _) = admin_client
+        .send(
+            "PUT",
+            "/v1/settings",
+            Some(&admin),
+            json_body(&settings.to_string()),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (status, value) = admin_client.import(&admin, body, envelope).await;
+    assert_eq!(status, 200, "{value}");
+
+    let refusals = site.events_named(&running.log, "vision_bundle_import_refused");
+    assert!(refusals.len() >= 7, "{refusals:?}");
+    assert!(
+        refusals
+            .iter()
+            .all(|event| { event["fields"]["principal"].as_str().map(str::len) == Some(64) })
+    );
+    assert!(
+        refusals
+            .iter()
+            .any(|event| event["fields"]["role"] == "vision-7982161-rk3576")
+    );
+    let imports = site.store_root.join("imports");
+    assert_eq!(
+        std::fs::read_dir(&imports).unwrap().count(),
+        0,
+        "a staging directory was left"
+    );
+
+    // The list answers what is imported; nothing is active yet.
+    let mut observer_client = running.client().await;
+    let observer = observer_client.login("observer").await;
+    let (status, listed, _) = observer_client
+        .send("GET", "/v1/vision/models", Some(&observer), None)
+        .await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["chip"], "rv1126b");
+    assert_eq!(listed["models"].as_array().unwrap().len(), 2);
+    assert!(listed["active"].as_array().unwrap().is_empty());
+    assert!(
+        listed["models"][0]["change_report"]
+            .as_str()
+            .unwrap()
+            .contains("Tests: 40 of 40")
+    );
+    assert!(
+        running
+            .handed_models(Duration::from_secs(20))
+            .await
+            .is_empty()
+    );
+
+    let mut engineer_client = running.client().await;
+    let engineer = engineer_client.login("engineer").await;
+    let (status, value) = engineer_client
+        .activate(&engineer, &[], &[&first_digest])
+        .await;
+    assert_eq!(status, 403, "{value}");
+
+    let (status, value) = admin_client.activate(&admin, &[], &[&first_digest]).await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["active"], serde_json::json!([first_digest]));
+    let changed = site.events_named(&running.log, "vision_models_changed");
+    let fields = &changed.last().unwrap()["fields"];
+    assert_eq!(fields["principal"].as_str().unwrap().len(), 64);
+    assert_eq!(fields["before"], "");
+    assert_eq!(
+        fields["after"],
+        format!("{first_digest} vision-7982161-rv1126b v1").as_str()
+    );
+    let handed = running.handed_models(Duration::from_secs(20)).await;
+    assert_eq!(handed.len(), 1);
+    assert_eq!(handed[0]["digest"], first_digest.as_str());
+    assert_eq!(handed[0]["version"], 1);
+    let files = handed[0]["files"].as_array().unwrap();
+    let names: Vec<&str> = files
+        .iter()
+        .map(|file| file["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["config.json", "model.rknn"]);
+    for file in files {
+        assert_eq!(file["sealed"], true, "{file}");
+        assert_eq!(file["size"], file["bytes"], "{file}");
+        let source = std::fs::read(first.join(file["name"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            file["sha256"],
+            anet_trust::Sha256Digest::of_bytes(&source)
+                .to_string()
+                .as_str()
+        );
+    }
+    let started = site.events_named(&running.log, "vision_worker_started");
+    assert_eq!(
+        started.last().unwrap()["fields"]["models"],
+        first_digest.as_str()
+    );
+
+    let (status, value) = admin_client.activate(&admin, &[], &[&second_digest]).await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (409, Some("vision_models_stale"))
+    );
+    for refused in [
+        vec![first_digest.as_str(), second_digest.as_str()],
+        vec![&"ab".repeat(32)],
+    ] {
+        let (status, value) = admin_client
+            .activate(&admin, &[&first_digest], &refused)
+            .await;
+        assert_eq!(status, 400, "{refused:?}: {value}");
+    }
+    let many: Vec<String> = (0..33u8)
+        .map(|index| anet_trust::Sha256Digest::of_bytes(&[index]).to_string())
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (status, value) = admin_client.activate(&admin, &[&first_digest], &many).await;
+    assert_eq!(status, 400, "{value}");
+    let (status, mut settings, _) = admin_client
+        .send("GET", "/v1/settings", Some(&admin), None)
+        .await;
+    assert_eq!(status, 200);
+    settings["serve"]["vision_models"] = serde_json::json!([second_digest]);
+    let (status, value, _) = admin_client
+        .send(
+            "PUT",
+            "/v1/settings",
+            Some(&admin),
+            json_body(&settings.to_string()),
+        )
+        .await;
+    assert_eq!(status, 400, "{value}");
+    assert_eq!(value["error"]["type"], "vision_models_refused");
+
+    // Forward to the second version and back, one request each.
+    let (status, value) = admin_client
+        .activate(&admin, &[&first_digest], &[&second_digest])
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let handed = running.handed_models(Duration::from_secs(20)).await;
+    assert_eq!(handed[0]["digest"], second_digest.as_str());
+    let (status, value) = admin_client
+        .activate(&admin, &[&second_digest], &[&first_digest])
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let handed = running.handed_models(Duration::from_secs(20)).await;
+    assert_eq!(handed[0]["digest"], first_digest.as_str());
+    let changed = site.events_named(&running.log, "vision_models_changed");
+    assert_eq!(
+        changed.last().unwrap()["fields"]["before"],
+        format!("{second_digest} vision-7982161-rv1126b v2").as_str()
+    );
+
+    // A stored file changed by one byte keeps the worker down at its next
+    // start; the list still answers, and a rollback starts it again.
+    let stored = site
+        .store_root
+        .join("bundles")
+        .join(&first_digest)
+        .join("model.rknn");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stored, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut bytes = std::fs::read(&stored).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(&stored, bytes).unwrap();
+    let (status, _, _) = admin_client
+        .send(
+            "POST",
+            "/v1/vision/api/system/debugquit",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 503);
+    let listed = running
+        .wait_for_worker_state("refused", Duration::from_secs(20))
+        .await;
+    assert!(
+        listed["worker"].as_str().unwrap().contains(&first_digest),
+        "{listed}"
+    );
+    let refused = site.events_named(&running.log, "vision_worker_start_refused");
+    assert_eq!(
+        refused.last().unwrap()["fields"]["bundle"],
+        first_digest.as_str()
+    );
+    let (status, value, _) = admin_client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (503, Some("vision_worker_unavailable"))
+    );
+    let starts = site
+        .events_named(&running.log, "vision_worker_started")
+        .len();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        site.events_named(&running.log, "vision_worker_started")
+            .len(),
+        starts,
+        "a refused worker was started again without a change"
+    );
+    let (status, value) = admin_client
+        .activate(&admin, &[&first_digest], &[&second_digest])
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let handed = running.handed_models(Duration::from_secs(20)).await;
+    assert_eq!(handed[0]["digest"], second_digest.as_str());
+    running.stop().await;
+}
+
+/// VMT-4, VMT-8: a worker built for another chip, or one that refuses the
+/// models it was handed, is ended and kept down, recorded, until the active
+/// set changes.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_refused_start_keeps_the_worker_down_until_the_set_changes() {
+    let site = Site::with_stub("wrong-chip", |_| {});
+    let running = Running::start(&site).await;
+    let listed = running
+        .wait_for_worker_state("refused", Duration::from_secs(20))
+        .await;
+    assert!(
+        listed["worker"].as_str().unwrap().contains("rk3576"),
+        "{listed}"
+    );
+    let refused = site.events_named(&running.log, "vision_worker_start_refused");
+    assert_eq!(refused.len(), 1);
+    assert!(
+        site.events_named(&running.log, "vision_worker_started")
+            .is_empty()
+    );
+    running.stop().await;
+
+    let site = Site::with_stub("refuse-models", |_| {});
+    let sources = tempfile::tempdir().unwrap();
+    let bundle = vision_bundle(
+        sources.path(),
+        "helmet",
+        &site.vendor,
+        "7982161",
+        RV1126B,
+        1,
+        b"weights",
+    );
+    let digest = bundle_digest(&bundle);
+    let running = Running::start(&site).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    let (body, envelope) = import_body(&bundle);
+    let (status, value) = client.import(&admin, body, envelope).await;
+    assert_eq!(status, 200, "{value}");
+    let (status, value) = client.activate(&admin, &[], &[&digest]).await;
+    assert_eq!(status, 200, "{value}");
+    let listed = running
+        .wait_for_worker_state("refused", Duration::from_secs(20))
+        .await;
+    assert!(
+        listed["worker"]
+            .as_str()
+            .unwrap()
+            .contains("refused by the stub"),
+        "{listed}"
+    );
+    let refused = site.events_named(&running.log, "vision_worker_start_refused");
+    assert!(
+        refused.last().unwrap()["fields"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains(&digest)
+    );
+    let starts = site
+        .events_named(&running.log, "vision_worker_started")
+        .len();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        site.events_named(&running.log, "vision_worker_started")
+            .len(),
+        starts
+    );
+    let (status, value) = client.activate(&admin, &[&digest], &[]).await;
+    assert_eq!(status, 200, "{value}");
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    running.stop().await;
+}
+
+/// VMT-10, VMT-11, VMT-13: the real RV1126B worker loads only the presets
+/// it is handed as signed bundles, lists them with their bundle, and never
+/// reads a model directory, even one planted where it used to look. Needs
+/// `ANET_TEST_VISION_PRESETS`, a directory of the build's preset model
+/// directories.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP, ANET_TEST_VISION_INSTALL and ANET_TEST_VISION_PRESETS"]
+async fn the_real_worker_loads_only_the_bundles_it_is_handed() {
+    let install = PathBuf::from(
+        std::env::var_os("ANET_TEST_VISION_INSTALL").expect("needs ANET_TEST_VISION_INSTALL"),
+    );
+    let presets = PathBuf::from(
+        std::env::var_os("ANET_TEST_VISION_PRESETS").expect("needs ANET_TEST_VISION_PRESETS"),
+    );
+    // SAFETY: set before the service starts any thread that reads it.
+    unsafe { std::env::set_var("ANET_VISION_DEVELOPMENT", "1") };
+    assert!(
+        !install.join("resource/models").exists(),
+        "the package installs no model"
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let site = Site::prepare(
+        workspace,
+        install.join("bin/anet-vision"),
+        install.clone(),
+        |_| {},
+    );
+
+    let planted_name = "prod_RV1126B_1111111_planted_V1.0.0";
+    let plant = |root: &Path| {
+        let directory = root.join("resource/models").join(planted_name);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("config.json"),
+            r#"{"algorithm_code":"1111111","chip_type":"RV1126B","models":[{"name":"planted"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(directory.join("model.rknn"), b"planted weights").unwrap();
+        directory
+    };
+    let planted = [plant(&site.vision.data_directory), plant(&install)];
+
+    let sources = tempfile::tempdir().unwrap();
+    let mut bundles = Vec::new();
+    for entry in std::fs::read_dir(&presets).unwrap() {
+        let preset = entry.unwrap().path();
+        let name = preset.file_name().unwrap().to_string_lossy().into_owned();
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(preset.join("config.json")).unwrap()).unwrap();
+        let code = config["algorithm_code"].as_str().unwrap().to_string();
+        let directory = sources.path().join(&name);
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::copy(preset.join("config.json"), directory.join("config.json")).unwrap();
+        std::fs::copy(preset.join("model.rknn"), directory.join("model.rknn")).unwrap();
+        std::fs::write(
+            directory.join("change-report.md"),
+            format!("{name}: the preset as built."),
+        )
+        .unwrap();
+        anet_trust::sign::sign_bundle_directory(
+            &directory,
+            &anet_trust::sign::BundleSpec {
+                role: anet_trust::ModelRole::new(format!("vision-{code}-rv1126b")).unwrap(),
+                kind: BundleKind::Base,
+                version: 1,
+                base_bundle: None,
+                entry: "config.json".to_string(),
+            },
+            &site.vendor,
+        )
+        .unwrap();
+        bundles.push((code, bundle_digest(&directory), directory));
+    }
+    assert_eq!(bundles.len(), 2);
+
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(120)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    for (_, _, directory) in &bundles {
+        let (body, envelope) = import_body(directory);
+        let (status, value) = client.import(&admin, body, envelope).await;
+        assert_eq!(status, 200, "{value}");
+    }
+    let digests: Vec<&str> = bundles
+        .iter()
+        .map(|(_, digest, _)| digest.as_str())
+        .collect();
+    let (status, value) = client.activate(&admin, &[], &digests).await;
+    assert_eq!(status, 200, "{value}");
+    running
+        .wait_for_worker_state("serving", Duration::from_secs(120))
+        .await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+
+    let (status, page, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/atomic/model/page",
+            Some(&admin),
+            json_body(r#"{"pageNum":1,"pageSize":50}"#),
+        )
+        .await;
+    assert_eq!(status, 200, "{page}");
+    let rows = page["resData"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{page}");
+    for (code, digest, _) in &bundles {
+        let row = rows
+            .iter()
+            .find(|row| row["bundleDigest"] == digest.as_str())
+            .unwrap_or_else(|| panic!("{code} is not listed: {page}"));
+        assert_eq!(row["bundleVersion"], 1, "{row}");
+        assert_eq!(row["bundleSigner"], "vendor", "{row}");
+    }
+    assert!(!page.to_string().contains("1111111"), "{page}");
+
+    let (status, value, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/atomic/model/list",
+            Some(&admin),
+            json_body(r#"{"filePath":"/etc"}"#),
+        )
+        .await;
+    assert_eq!(status, 200, "{value}");
+    assert_ne!(value["resCode"], 1, "a filePath was scanned: {value}");
+
+    let started = site.events_named(&running.log, "vision_worker_started");
+    let process = started.last().unwrap()["fields"]["process"]
+        .as_u64()
+        .unwrap();
+    let open_files: Vec<String> = std::fs::read_dir(format!("/proc/{process}/fd"))
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
+        .map(|path| path.display().to_string())
+        .collect();
+    assert!(
+        !open_files
+            .iter()
+            .any(|path| path.contains("resource/models") || path.contains("/store/")),
+        "{open_files:?}"
+    );
+    assert!(
+        open_files
+            .iter()
+            .filter(|path| path.starts_with("/memfd:"))
+            .count()
+            >= 4,
+        "{open_files:?}"
+    );
+    running.stop().await;
+    for directory in planted {
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

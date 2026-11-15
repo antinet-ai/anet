@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod security_log;
 pub mod sign;
 pub mod store;
+pub mod vision;
 #[cfg(any(windows, test))]
 mod windows_acl;
 #[cfg(windows)]
@@ -20,12 +21,13 @@ pub use access::{
 };
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;
-pub use keys::{SignerKeyPair, SignerPublicKeys, SiteKey, TrustAnchor, TrustAnchors};
+pub use keys::{RolePatterns, SignerKeyPair, SignerPublicKeys, SiteKey, TrustAnchor, TrustAnchors};
 pub use manifest::{BundleKind, FileEntry, Manifest, ModelRole};
 pub use security_log::{
     InitialKey, SecurityEvent, SecurityEventKind, SecurityLog, SecurityLogConfig,
 };
-pub use store::{BundleSummary, ModelStore, PROJECTOR_FILE_NAME};
+pub use store::{BundleSummary, CheckedManifest, ModelStore, PROJECTOR_FILE_NAME};
+pub use vision::{VisionBundleFiles, VisionChip, VisionRole};
 
 pub const ENVELOPE_FILE_NAME: &str = "bundle.dsse.json";
 

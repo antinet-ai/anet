@@ -22,7 +22,9 @@ struct ModelInfo {
     std::string name;
     std::string version;
     int64_t timestamp{0};
-    std::string path;
+    std::string bundleDigest;
+    std::uint64_t bundleVersion{0};
+    std::string bundleSigner;
     std::vector<ModelLabel> labels;
     friend void to_json(nlohmann::json& j, const ModelInfo& v);
     friend void from_json(const nlohmann::json& j, ModelInfo& v);

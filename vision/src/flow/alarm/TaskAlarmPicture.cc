@@ -49,8 +49,7 @@ namespace {
                         if (inserted)
                             model->second =
                                 registry.Get<service::IModelQuery>().GetModelInfo(annotation.atomic_code);
-                        label = alarm::ResolveAlarmTargetLabel(annotation, model->second, presetRoot_,
-                                                               translations_);
+                        label = alarm::ResolveAlarmTargetLabel(annotation, model->second, translations_);
                     }
                 } catch (const std::exception&) {
                     // Optional display metadata must never prevent the alarm picture from being saved.
@@ -65,15 +64,13 @@ namespace {
         void LoadResources() {
             if (loaded_)
                 return;
-            loaded_     = true;
-            presetRoot_ = anet::vision::path::GetPresetModelPath();
+            loaded_ = true;
             std::ifstream resource(std::filesystem::path(anet::vision::path::GetResourcePath()) / "i18n" /
                                    "resource.zh-CN.json");
             if (resource)
                 translations_ = nlohmann::json::parse(resource, nullptr, false);
         }
         bool loaded_{false};
-        std::string presetRoot_;
         nlohmann::json translations_;
         std::unordered_map<std::string, ModelInfo> models_;
     };

@@ -69,44 +69,17 @@ TEST_CASE("ModelHandler: ListModels", "[model-handler]") {
     REQUIRE(!errc);
 }
 
-TEST_CASE("ModelHandler: DeleteModel", "[model-handler]") {
-    ModelHandlerMocks mocks;
-    auto handler = MakeHandler(mocks);
-
-    REQUIRE_CALL(mocks.modelSvc, DeleteModel("model-1")).RETURN(anet::vision::util::ErrorEnum::Success);
-
-    Model::MsgDeleteRecv data{};
-    data.modelCode = "model-1";
-    std::error_condition errc;
-    auto ret = handler.Handle(std::move(data), errc);
-    REQUIRE(!errc);
-}
-
 TEST_CASE("ModelHandler: GetModelConfig", "[model-handler]") {
     ModelHandlerMocks mocks;
     auto handler = MakeHandler(mocks);
 
-    REQUIRE_CALL(mocks.modelSvc, GetModelConfig("model-1", _, _, _))
-        .SIDE_EFFECT(_2 = "{\"key\":\"value\"}")
-        .SIDE_EFFECT(_3 = true)
+    REQUIRE_CALL(mocks.modelSvc, GetModelConfig("model-1", _))
+        .SIDE_EFFECT(_2.configJson = "{\"key\":\"value\"}")
+        .SIDE_EFFECT(_2.bundleDigest = std::string(64, 'a'))
         .RETURN(anet::vision::util::ErrorEnum::Success);
 
     Model::MsgGetConfigRecv data{};
     data.modelCode = "model-1";
-    std::error_condition errc;
-    auto ret = handler.Handle(std::move(data), errc);
-    REQUIRE(!errc);
-}
-
-TEST_CASE("ModelHandler: SaveModelConfig", "[model-handler]") {
-    ModelHandlerMocks mocks;
-    auto handler = MakeHandler(mocks);
-
-    REQUIRE_CALL(mocks.modelSvc, SaveModelConfig("model-1", _)).RETURN(anet::vision::util::ErrorEnum::Success);
-
-    Model::MsgSaveConfigRecv data{};
-    data.modelCode  = "model-1";
-    data.configJson = "{\"key\":\"new_value\"}";
     std::error_condition errc;
     auto ret = handler.Handle(std::move(data), errc);
     REQUIRE(!errc);

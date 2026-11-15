@@ -15,9 +15,7 @@
 #include "service/camera/ICameraTaskConfig.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/management/ManagedDeviceChip.h"
-#include "service/management/ManagedModelConfig.h"
 #include "service/management/ManagementService.h"
-#include "service/model/IModelService.h"
 #include "service/onvif/IOnvifService.h"
 #include "service/system/IDeviceHardware.h"
 #include "service/task/IScheduleService.h"
@@ -55,13 +53,6 @@ namespace {
         int result = ::fsync(fd);
         ::close(fd);
         Require(result == 0, "STORAGE_FAILED");
-    }
-
-    fs::path ModelDirectory(const std::string& id) {
-        Require(id.size() == 7 && id.find_first_not_of("0123456789") == std::string::npos,
-                "INVALID_LOCAL_ID");
-        return fs::path(Service<IModelService>().GetModelPath()) /
-               (std::string(util::kNewDirPrefix) + id + "_managed" + id + "_V1.0.0");
     }
 
     std::string Reference(const Json& resource, const std::string& kind, bool required = true) {
@@ -228,16 +219,13 @@ namespace {
             return {{"sn", Service<IDeviceHardware>().GetDevSn()},
                     {"chip", NativeChip()},
                     {"runtimes", {NativeRuntime()}},
-                    {"resourceKinds", {"model", "scene", "channel", "schedule", "task"}},
-                    {"nativeFeatures", {"model-configuration-v1"}}};
+                    {"resourceKinds", {"scene", "channel", "schedule", "task"}},
+                    {"nativeFeatures", Json::array()}};
         }
 
         bool Exists(const std::string& kind, const std::string& id) override {
             if (kind == "model") {
-                std::string config, defaults;
-                bool exportable = false;
-                return Service<IModelService>().GetModelConfig(id, config, exportable, defaults) ==
-                       util::ErrorEnum::Success;
+                RefuseModelDelivery();
             }
             if (kind == "scene") {
                 size_t count = 0;
@@ -259,7 +247,7 @@ namespace {
             const auto kind = resource.at("kind").get<std::string>();
             const auto id   = resource.at("localId").get<std::string>();
             if (kind == "model") {
-                ApplyModel(resource, blobs);
+                RefuseModelDelivery();
             } else if (kind == "channel") {
                 auto config = Channel(resource);
                 if (config.channelType == MsgCameraType::MsgCameraTypeOnvif) {
@@ -352,29 +340,7 @@ namespace {
                 return {{"state", "MISSING"}, {"runtimeState", "unknown"}};
             }
             if (kind == "model") {
-                ready = Service<IModelService>().ModelValid(id);
-                std::string config, model;
-                ready = ready && Service<IModelService>().GetModelCfg(id, config, model) &&
-                        (fs::is_regular_file(model) || fs::is_directory(model));
-                const auto directory = ModelDirectory(id);
-                std::ifstream marker(directory / ".management-ready");
-                std::string receipt;
-                std::getline(marker, receipt);
-                ready = ready && receipt == resource.at("hash").get<std::string>();
-                std::string content, defaults;
-                bool exportable = false;
-                if (ready && Service<IModelService>().GetModelConfig(id, content, exportable, defaults) ==
-                                 util::ErrorEnum::Success) {
-                    snapshot = {{"config", Json::parse(content)}, {"files", Json::object()}};
-                    for (const auto& file : fs::directory_iterator(directory)) {
-                        if (file.is_regular_file() && file.path().filename() != ".management-ready") {
-                            snapshot["files"][file.path().filename().string()] = {
-                                {"size", file.file_size()},
-                                {"modified", file.last_write_time().time_since_epoch().count()}};
-                        }
-                    }
-                } else
-                    ready = false;
+                RefuseModelDelivery();
             } else if (kind == "scene") {
                 algorithm::LayoutDetailResult actual;
                 auto expected = Layout(resource["config"], id, resource["versionId"], resource["name"]);
@@ -437,10 +403,7 @@ namespace {
                 CleanupFiles(resource);
                 return;
             }
-            if (kind == "model") {
-                Require(Service<IAlgorithmQuery>().GetAlgorithmsByModelId(id).empty(), "RESOURCE_IN_USE");
-                Check(Service<IModelService>().DeleteModel(id));
-            } else if (kind == "scene") {
+            if (kind == "scene") {
                 Require(!Service<ICameraTaskConfig>().IsAlgorithmInUse(id), "RESOURCE_IN_USE");
                 Check(Service<IAlgorithmCrud>().Delete(id));
             } else if (kind == "schedule") {
@@ -490,12 +453,7 @@ namespace {
         void CleanupFiles(const Json& resource) {
             const auto kind = resource.at("kind").get<std::string>();
             const auto id   = resource.at("localId").get<std::string>();
-            if (kind == "model") {
-                auto directory = ModelDirectory(id);
-                fs::remove_all(directory);
-                if (fs::exists(directory.parent_path()))
-                    SyncNativePath(directory.parent_path());
-            } else if (kind == "channel") {
+            if (kind == "channel") {
                 Require(Service<ICameraDeviceCrud>().FlushConfiguration(), "STORAGE_FAILED");
                 Require(id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string::npos,
                         "INVALID_LOCAL_ID");
@@ -511,89 +469,9 @@ namespace {
             }
         }
 
-        void ApplyModel(const Json& resource, const fs::path& blobs) {
-            if (!refused::kUnsignedModelsAllowed) {
-                LOG_WARN("Management model delivery refused. {}", refused::kModelTrust);
-                throw ManagementError("MODEL_DELIVERY_REFUSED_UNTIL_SPECS_0032");
-            }
-            const auto& config = resource.at("config");
-            auto id            = resource.at("localId").get<std::string>();
-            Require(config.at("chip") == NativeChip() && NativeChip() != "unknown", "MODEL_CHIP_MISMATCH");
-            Require(config.at("runtime") == NativeRuntime(), "MODEL_RUNTIME_MISMATCH");
-            auto options = config.value("config", Json::object());
-            Require(options.is_object(), "INVALID_MODEL_OPTIONS");
-            for (auto it = options.begin(); it != options.end(); ++it) {
-                Require(it.key() == "normalizationMode" || it.key() == "colorChannel" ||
-                            it.key() == "artifactRoles",
-                        "UNSUPPORTED_MODEL_OPTION");
-            }
-            if (Inspect(resource).value("state", "") == "READY")
-                return;
-            anet::vision::Model::MsgAddRecv request;
-            request.modelType = config.at("modelType").get<std::string>();
-            Require(path::IsSafePathComponent(request.modelType, 64), "INVALID_MODEL_TYPE");
-            request.description       = resource.at("name").get<std::string>();
-            request.normalizationMode = options.value("normalizationMode", std::string{});
-            request.colorChannel      = options.value("colorChannel", std::string{});
-            auto roles                = options.value("artifactRoles", Json::object());
-            Require(roles.is_object(), "INVALID_ARTIFACT_ROLES");
-            auto staging = fs::path(path::GetUploadTmpPath()) / ("management-" + util::GenerateUUID());
-            fs::create_directories(staging);
-            try {
-                std::set<std::string> assigned;
-                for (const auto& file : resource.at("files")) {
-                    const auto name = file.at("name").get<std::string>();
-                    const auto hash = file.at("hash").get<std::string>();
-                    const auto role = roles.value(name, std::string("model"));
-                    Require(assigned.insert(role).second, "DUPLICATE_ARTIFACT_ROLE");
-                    const auto ext = fs::path(name).extension().string();
-                    Require(ext == ".onnx" || ext == ".bmodel" || ext == ".rknn" || ext == ".rkllm" ||
-                                ext == ".txt" || ext == ".json",
-                            "UNSUPPORTED_MODEL_FILE");
-                    if (role != "vocab" && role != "tokenizer" && role != "characters") {
-                        Require((NativeRuntime() == "onnx" && ext == ".onnx") ||
-                                    (NativeRuntime() == "bmrt" && ext == ".bmodel") ||
-                                    (NativeRuntime() == "rknn" && (ext == ".rknn" || ext == ".rkllm")),
-                                "MODEL_BINARY_RUNTIME_MISMATCH");
-                    }
-                    auto dest = staging / (hash + ext);
-                    fs::copy_file(blobs / hash, dest, fs::copy_options::overwrite_existing);
-                    if (role == "vocab")
-                        request.vocabFilePath = dest.string();
-                    else if (role == "tokenizer")
-                        request.tokenizerFilePath = dest.string();
-                    else if (role == "characters")
-                        request.characterTableFilePath = dest.string();
-                    else {
-                        anet::vision::Model::BmodelFileInfo info;
-                        info.role     = role;
-                        info.filePath = dest.string();
-                        request.bmodelFiles.push_back(info);
-                    }
-                }
-                Check(Service<IModelService>().AddManagedModel(id, request));
-                if (config.contains("nativeConfig")) {
-                    std::string current, defaults;
-                    bool exportable = false;
-                    Check(Service<IModelService>().GetModelConfig(id, current, exportable, defaults));
-                    const auto merged = MergeManagedModelConfig(Json::parse(current), config["nativeConfig"]);
-                    Check(Service<IModelService>().SaveModelConfig(id, merged.dump()));
-                }
-                const auto directory = ModelDirectory(id);
-                for (const auto& file : fs::recursive_directory_iterator(directory)) {
-                    if (file.is_regular_file())
-                        SyncNativePath(file.path());
-                }
-                SyncNativePath(directory);
-                SyncNativePath(directory.parent_path());
-                Require(util::WriteFileAtomically((directory / ".management-ready").string(),
-                                                  resource.at("hash").get<std::string>()),
-                        "STORAGE_FAILED");
-            } catch (...) {
-                fs::remove_all(staging);
-                throw;
-            }
-            fs::remove_all(staging);
+        [[noreturn]] static void RefuseModelDelivery() {
+            LOG_WARN("Management model delivery refused. {}", refused::kModelBundles);
+            throw ManagementError("MODEL_DELIVERY_REFUSED_SIGNED_BUNDLES_ONLY");
         }
     };
 }  // namespace

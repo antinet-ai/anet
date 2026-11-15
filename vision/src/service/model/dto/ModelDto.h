@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -50,9 +51,10 @@ namespace Model {
         std::string inputDim{"1"};
         int outputCount{1};
         std::string outputDim{"5"};
-        // False for preset (encrypted, device-bound) models. The console uses
-        // this to gate export/delete controls; preset configuration remains editable.
-        bool isExportable{true};
+        bool isExportable{false};
+        std::string bundleDigest;
+        std::uint64_t bundleVersion{0};
+        std::string bundleSigner;
         friend void to_json(nlohmann::json& j, const MsgModel& v);
         friend void from_json(const nlohmann::json& j, MsgModel& v);
     };
@@ -211,8 +213,11 @@ namespace Model {
     struct MsgGetConfigSend : public MsgSendHead {
         struct ResData {
             std::string configJson;
-            bool isExportable{true};        // false for preset (encrypted, device-bound) models
-            std::string defaultConfigJson;  // factory snapshot for "restore defaults"; empty if absent
+            bool isExportable{false};
+            std::string defaultConfigJson;
+            std::string bundleDigest;
+            std::uint64_t bundleVersion{0};
+            std::string bundleSigner;
             friend void to_json(nlohmann::json& j, const ResData& v);
             friend void from_json(const nlohmann::json& j, ResData& v);
         } resData;
@@ -315,6 +320,9 @@ namespace Model {
         std::string atomicName;
         std::string label;
         std::vector<MsgAtomicModelLabel> labelList;
+        std::string bundleDigest;
+        std::uint64_t bundleVersion{0};
+        std::string bundleSigner;
         friend void to_json(nlohmann::json& j, const MsgAtomicModel& v);
         friend void from_json(const nlohmann::json& j, MsgAtomicModel& v);
     };

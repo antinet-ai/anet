@@ -18,6 +18,7 @@
 #include "network/http/MultipartStreamParser.h"
 #include "nlohmann/json.hpp"
 #include "util/FileUtil.h"
+#include "util/HandedModels.h"
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
@@ -219,12 +220,118 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
         Json{{"type", "started"},
              {"version", kProtocolVersion},
              {"worker",
-              {{"process_id", static_cast<std::uint32_t>(getpid())}, {"creation_stamp", *own_stamp}}}}
+              {{"process_id", static_cast<std::uint32_t>(getpid())}, {"creation_stamp", *own_stamp}}},
+             {"chip", std::string(util::kModelChip)}}
             .dump());
     auto* watched          = channel.get();
     channel->watch_thread_ = std::thread(
         [watched, exit_callback = std::move(on_service_exit)]() { watched->WatchService(exit_callback); });
+    channel->ReceiveModels();
     return channel;
+}
+
+std::vector<util::HandedModel> ServiceChannel::TakeModels() {
+    return std::move(models_);
+}
+
+void ServiceChannel::ReceiveModels() {
+    const PacketLimits limits{64 * 1024, 1};
+    std::vector<util::HandedModel> models;
+    while (true) {
+        Packet packet;
+        try {
+            if (ReadPacket(fd_, limits, packet) == ReadStatus::kClosed) {
+                throw ChannelError("the channel closed before the models were handed over");
+            }
+        } catch (const FrameError& error) {
+            throw ChannelError(std::string("the models could not be read: ") + error.what());
+        }
+        const auto message = Json::parse(packet.message, nullptr, false);
+        std::string type;
+        try {
+            if (packet.request != kUnsolicitedRequest || !packet.parts.empty()) {
+                throw std::invalid_argument("a model message carries a request number or a body");
+            }
+            type = TextField(message, "type");
+            if (type == "model") {
+                if (!HasOnlyKeys(message, {"type", "role", "digest", "version", "signer"}) ||
+                    !packet.descriptors.empty()) {
+                    throw std::invalid_argument("a model message has unknown fields or a descriptor");
+                }
+                if (models.size() >= util::kMaxHandedModels) {
+                    throw std::invalid_argument("more models arrived than a worker takes");
+                }
+                if (!models.empty() && models.back().model.fd < 0) {
+                    throw std::invalid_argument("a model arrived before the last one's files");
+                }
+                util::HandedModel model;
+                model.role    = TextField(message, "role");
+                model.digest  = TextField(message, "digest");
+                model.version = NumberField(message, "version");
+                model.signer  = TextField(message, "signer");
+                models.push_back(std::move(model));
+            } else if (type == "model_file") {
+                if (!HasOnlyKeys(message, {"type", "name", "bytes"}) || packet.descriptors.size() != 1) {
+                    throw std::invalid_argument(
+                        "a model file has unknown fields or not exactly one descriptor");
+                }
+                if (models.empty() || models.back().model.fd >= 0) {
+                    throw std::invalid_argument("a model file arrived for no model");
+                }
+                auto& model = models.back();
+                auto& file  = model.config.fd < 0 ? model.config : model.model;
+                file.name   = TextField(message, "name");
+                file.bytes  = NumberField(message, "bytes");
+                file.fd     = packet.descriptors.front().Release();
+            } else if (type == "models_end") {
+                if (!HasOnlyKeys(message, {"type"}) || !packet.descriptors.empty()) {
+                    throw std::invalid_argument("the end of the models has unknown fields or a descriptor");
+                }
+                if (!models.empty() && models.back().model.fd < 0) {
+                    throw std::invalid_argument("the models ended before the last one's files");
+                }
+                break;
+            } else {
+                throw std::invalid_argument("a " + type + " message arrived before the models ended");
+            }
+        } catch (const std::exception& error) {
+            for (auto& model : models) {
+                for (auto* file : {&model.config, &model.model}) {
+                    if (file->fd >= 0) {
+                        close(file->fd);
+                    }
+                }
+            }
+            throw ChannelError(std::string("the model handover is not valid: ") + error.what());
+        }
+    }
+
+    // A handed model this build cannot use stops the start: the service keeps
+    // the worker down rather than run it without that model (VMT-8, VMT-9).
+    Json refusals = Json::array();
+    for (auto& model : models) {
+        auto reason = util::CheckHandedModel(model);
+        for (const auto& other : models) {
+            if (reason.empty() && &other != &model && !other.algorithm_code.empty() &&
+                other.algorithm_code == model.algorithm_code) {
+                reason = "another handed model has the algorithm code " + model.algorithm_code;
+            }
+        }
+        if (!reason.empty()) {
+            refusals.push_back(Json{{"digest", model.digest}, {"reason", reason}});
+        }
+    }
+    if (!refusals.empty()) {
+        SendMessage(kUnsolicitedRequest, Json{{"type", "models_refused"}, {"refusals", refusals}}.dump());
+        for (auto& model : models) {
+            for (auto* file : {&model.config, &model.model}) {
+                close(file->fd);
+            }
+        }
+        throw ChannelError("the service handed over models this build refuses");
+    }
+    SendMessage(kUnsolicitedRequest, Json{{"type", "models_accepted"}}.dump());
+    models_ = std::move(models);
 }
 
 void ServiceChannel::WatchService(ServiceExit on_service_exit) {
@@ -305,6 +412,10 @@ bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
             }
         } catch (const FrameError& error) {
             LOG_ERRO("The service's channel broke: {}", error.what());
+            break;
+        }
+        if (!packet.descriptors.empty()) {
+            LOG_ERRO("{}", "The service sent a descriptor with a request, which no request carries");
             break;
         }
         const auto message = Json::parse(packet.message, nullptr, false);

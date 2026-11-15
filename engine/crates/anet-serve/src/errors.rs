@@ -140,6 +140,20 @@ pub enum ServeError {
     VisionContentType(String),
     #[error("No vision media is named {0:?}")]
     VisionMediaUnknown(String),
+    #[error("The vision worker is kept down: {0}")]
+    VisionStartRefused(String),
+    #[error("The vision bundle is refused: {0}")]
+    VisionBundleRefused(String),
+    #[error("The vision bundle is over {limit} bytes")]
+    VisionBundleTooLarge { limit: u64 },
+    #[error("Another vision bundle is being imported; try again when it is done")]
+    VisionImportBusy,
+    #[error("The model store has {available} bytes free, and the bundle needs {needed}")]
+    VisionImportNoSpace { needed: u64, available: u64 },
+    #[error("The active vision models are refused: {0}")]
+    VisionModelsRefused(String),
+    #[error("The active vision models changed since they were read; read them again")]
+    VisionModelsStale,
 }
 
 impl ServeError {
@@ -170,7 +184,9 @@ impl ServeError {
             ServeError::Bound { .. }
             | ServeError::Malformed(_)
             | ServeError::Refused(_)
-            | ServeError::ModelRole { .. } => 400,
+            | ServeError::ModelRole { .. }
+            | ServeError::VisionBundleRefused(_)
+            | ServeError::VisionModelsRefused(_) => 400,
             ServeError::UnknownModel(_)
             | ServeError::UnknownTask(_)
             | ServeError::TaskNotReady { .. }
@@ -179,11 +195,15 @@ impl ServeError {
             | ServeError::VisionRouteUnknown(_)
             | ServeError::VisionMediaUnknown(_) => 404,
             ServeError::VisionMethod { .. } => 405,
-            ServeError::VisionBodyTooLarge { .. } => 413,
+            ServeError::VisionBodyTooLarge { .. } | ServeError::VisionBundleTooLarge { .. } => 413,
+            ServeError::VisionImportNoSpace { .. } => 507,
             ServeError::VisionContentType(_) => 415,
             ServeError::VisionAnswerTooLarge { .. } => 502,
             ServeError::VisionTimeout { .. } => 504,
-            ServeError::ModelPinned(_) | ServeError::TaskNotLoaded(_) => 409,
+            ServeError::ModelPinned(_)
+            | ServeError::TaskNotLoaded(_)
+            | ServeError::VisionImportBusy
+            | ServeError::VisionModelsStale => 409,
             ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => 429,
             ServeError::Budget(_)
             | ServeError::NoIdleModel
@@ -197,6 +217,7 @@ impl ServeError {
             | ServeError::WorkerExited(_)
             | ServeError::VisionNotConfigured
             | ServeError::VisionUnavailable(_)
+            | ServeError::VisionStartRefused(_)
             | ServeError::VisionBusy => 503,
             ServeError::WorkerConfig(_)
             | ServeError::WorkerStart(_)
@@ -295,6 +316,13 @@ impl ServeError {
             ServeError::VisionBodyTooLarge { .. } => "body_too_large",
             ServeError::VisionContentType(_) => "unsupported_media_type",
             ServeError::VisionMediaUnknown(_) => "unknown_media",
+            ServeError::VisionStartRefused(_) => "vision_worker_unavailable",
+            ServeError::VisionBundleRefused(_) => "vision_bundle_refused",
+            ServeError::VisionBundleTooLarge { .. } => "body_too_large",
+            ServeError::VisionImportBusy => "vision_import_in_progress",
+            ServeError::VisionImportNoSpace { .. } => "insufficient_storage",
+            ServeError::VisionModelsRefused(_) => "vision_models_refused",
+            ServeError::VisionModelsStale => "vision_models_stale",
         }
     }
 }

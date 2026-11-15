@@ -210,11 +210,9 @@ TEST_CASE("Sophon alarm annotation helper renders Chinese labels and sizes into 
     AnnotationDeviceFixture fixture(font);
     // No model weights are needed: use explicit test metadata and the same exact
     // resource keys as the preset catalog, then exercise production translation.
-    const auto preset_root = directory / "models";
-    REQUIRE(std::filesystem::create_directories(preset_root / "2001003"));
     anet::vision::ModelInfo model;
     model.id                          = "2001003";
-    model.path                        = (preset_root / model.id).string();
+    model.bundleDigest                = std::string(64, 'a');
     model.labels                      = {{"fire", "fire", "0"}, {"smog", "smog", "1"}};
     const nlohmann::json translations = {{"resource.label.2001003.fire.2001003.0.fire.namecn", "火焰"},
                                          {"resource.label.2001003.smog.2001003.1.smog.namecn", "烟雾"}};
@@ -225,7 +223,7 @@ TEST_CASE("Sophon alarm annotation helper renders Chinese labels and sizes into 
         annotation.score       = score;
         annotation.source      = anet::vision::AiAnnotationSource::Detection;
         return anet::vision::alarm::FormatAlarmTargetLabel(
-            anet::vision::alarm::ResolveAlarmTargetLabel(annotation, model, preset_root.string(), translations),
+            anet::vision::alarm::ResolveAlarmTargetLabel(annotation, model, translations),
             annotation.score);
     };
     const std::vector<anet::vision::alarm::AlarmImageTargetText> targets = {

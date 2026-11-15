@@ -1,33 +1,14 @@
-// ModelPathMapper — manages model algorithm code ↔ directory path mappings.
-// Thread-safe. Extracted from ModelServiceImpl to reduce class size.
 #pragma once
 
-#include <map>
-#include <shared_mutex>
 #include <string>
 
 namespace anet::vision::service {
 
+/// Resolves algorithm codes through the handed models only (specs/0032,
+/// VMT-10): never a directory, never a path built from another.
 class ModelPathMapper {
 public:
-    ModelPathMapper() = default;
-
-    ModelPathMapper(const ModelPathMapper&)            = delete;
-    ModelPathMapper& operator=(const ModelPathMapper&) = delete;
-
-    void Set(const std::string& algCode, const std::string& modelPath);
-    std::string Get(const std::string& algCode);
-
-    /// Resolve model config path and model file path for a given algorithm code.
-    bool GetModelCfg(const std::string& algCode, std::string& cfgPath, std::string& modelPath);
-
-    /// Overload that also resolves a word dictionary file (.txt).
-    bool GetModelCfg(const std::string& algCode, std::string& cfgPath, std::string& modelPath,
-                     std::string& wordDictPath);
-
-private:
-    std::shared_mutex mtx_;
-    std::map<std::string, std::string> map_;
+    static bool GetModelCfg(const std::string& algCode, std::string& cfgPath, std::string& modelPath);
 };
 
 }  // namespace anet::vision::service

@@ -22,7 +22,6 @@
 #include "util/ErrorCode.h"
 #include "util/Log.h"
 #include "util/RefusedFeatures.h"
-#include "util/VideoInfo.h"
 
 namespace anet::vision {
 namespace {
@@ -52,8 +51,9 @@ namespace {
         switch (purpose) {
             case service::UploadPurpose::kModelComponent:
             case service::UploadPurpose::kModelArchive:
+                return refused::kModelBundles;
             case service::UploadPurpose::kModelAuthorizationCertificate:
-                return refused::kModelTrust;
+                return refused::kModelProtectionProvisioning;
             case service::UploadPurpose::kUpgrade:
                 return refused::kUpgrades;
             case service::UploadPurpose::kVideo:
@@ -63,7 +63,7 @@ namespace {
             case service::UploadPurpose::kImage:
                 return std::nullopt;
         }
-        return refused::kModelTrust;
+        return refused::kModelBundles;
     }
 
     bool InferLegacyUploadPurpose(const std::string& file_name, service::UploadPurpose& purpose) {
@@ -162,7 +162,6 @@ namespace {
 MessageModelHandler::MessageModelHandler(service::IModelService& model_service)
     : model_service_(model_service) {}
 
-// Query model list (paginated)
 Model::MsgPageSend MessageModelHandler::Handle(Model::MsgPageRecv&& data, std::error_condition& errc) const {
     Model::MsgPageSend retData{};
     model_service_.QueryModels(data.modelName, data.modelCode, data.pageNum, data.pageSize,
@@ -171,134 +170,16 @@ Model::MsgPageSend MessageModelHandler::Handle(Model::MsgPageRecv&& data, std::e
     return retData;
 }
 
-// Upload model (legacy)
-Model::MsgUploadSend MessageModelHandler::Handle(Model::MsgUploadRecv&& data,
-                                                 std::error_condition& errc) const {
-    Model::MsgUploadSend retData{};
-    errc = model_service_.ModelAdd(data.filePath);
-    return retData;
-}
-
-Model::MsgUploadSend MessageModelHandler::Handle(Model::MsgUploadRecv&& data,
-                                                 const RequestDispatchContext& context,
-                                                 std::error_condition& errc) const {
-    Model::MsgUploadSend result{};
-    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
-
-    service::StagedFileLease lease;
-    if (!data.uploadId.empty()) {
-        errc = service::ServiceRegistry::Instance().Get<service::IUploadStagingService>().Consume(
-            context.principal, data.uploadId, service::UploadPurpose::kModelArchive, lease);
-    } else {
-        errc = detail::ClaimHttpUpload(context, data.filePath, service::UploadPurpose::kModelArchive, lease);
-    }
-    if (errc) {
-        return result;
-    }
-    if (!lease.Revalidate()) {
-        errc = util::ErrorEnum::FileAnalysisFailed;
-        return result;
-    }
-    data.filePath = lease.Path();
-    return Handle(std::move(data), errc);
-}
-
-// Query atomic model list
 Model::MsgListSend MessageModelHandler::Handle(Model::MsgListRecv&& data, std::error_condition& errc) const {
     Model::MsgListSend retData{};
+    if (!data.filePath.empty()) {
+        LOG_WARN("{}", "A model list naming a directory is refused; models come only from signed bundles");
+        errc = util::ErrorEnum::InvalidParam;
+        return retData;
+    }
     retData.resData.list = model_service_.QueryAtomicModels(data.modelName, data.modelType, data.filePath);
     errc                 = util::ErrorEnum::Success;
     return retData;
-}
-
-// Add atomic model
-Model::MsgAddSend MessageModelHandler::Handle(Model::MsgAddRecv&& data, std::error_condition& errc) const {
-    Model::MsgAddSend retData{};
-    errc =
-        model_service_.AddAtomicModel(data.modelCode, data.modelName, data.modelType, data.description,
-                                      data.bmodelFiles, data.vocabFilePath, data.tokenizerFilePath,
-                                      data.characterTableFilePath, data.normalizationMode, data.colorChannel);
-    return retData;
-}
-
-Model::MsgAddSend MessageModelHandler::Handle(Model::MsgAddRecv&& data, const RequestDispatchContext& context,
-                                              std::error_condition& errc) const {
-    Model::MsgAddSend result{};
-    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
-
-    if (data.bmodelFiles.empty()) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
-
-    enum class ReferenceKind { kUnset, kUploadId, kLegacyPath };
-    ReferenceKind reference_kind = ReferenceKind::kUnset;
-    std::vector<std::string> references;
-    std::vector<std::string*> claimed_paths;
-    references.reserve(data.bmodelFiles.size() + 3);
-    claimed_paths.reserve(data.bmodelFiles.size() + 3);
-
-    auto add_reference = [&](const std::string& upload_id, std::string& file_path, bool required) {
-        if (!upload_id.empty() && !file_path.empty()) {
-            return false;
-        }
-        if (upload_id.empty() && file_path.empty()) {
-            return !required;
-        }
-        const auto kind = upload_id.empty() ? ReferenceKind::kLegacyPath : ReferenceKind::kUploadId;
-        if (reference_kind != ReferenceKind::kUnset && reference_kind != kind) {
-            return false;
-        }
-        reference_kind = kind;
-        references.push_back(upload_id.empty() ? file_path : upload_id);
-        claimed_paths.push_back(&file_path);
-        return true;
-    };
-
-    for (auto& file : data.bmodelFiles) {
-        if (!add_reference(file.uploadId, file.filePath, true)) {
-            errc = util::ErrorEnum::InvalidParam;
-            return result;
-        }
-    }
-    if (!add_reference(data.vocabUploadId, data.vocabFilePath, false) ||
-        !add_reference(data.tokenizerUploadId, data.tokenizerFilePath, false) ||
-        !add_reference(data.characterTableUploadId, data.characterTableFilePath, false)) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
-
-    std::vector<service::StagedFileLease> leases;
-    auto& staging = service::ServiceRegistry::Instance().Get<service::IUploadStagingService>();
-    if (reference_kind == ReferenceKind::kUploadId) {
-        errc = staging.ConsumeMany(context.principal, references, service::UploadPurpose::kModelComponent,
-                                   leases);
-    } else {
-        errc = staging.ConsumeLegacyPaths(context.principal, references,
-                                          service::UploadPurpose::kModelComponent, leases);
-    }
-    if (errc) {
-        return result;
-    }
-    if (leases.size() != claimed_paths.size()) {
-        errc = util::ErrorEnum::FileOpenFailed;
-        return result;
-    }
-    if (std::any_of(leases.begin(), leases.end(),
-                    [](const service::StagedFileLease& lease) { return !lease.Revalidate(); })) {
-        errc = util::ErrorEnum::FileAnalysisFailed;
-        return result;
-    }
-    for (std::size_t i = 0; i < leases.size(); ++i) {
-        *claimed_paths[i] = leases[i].Path();
-    }
-    return Handle(std::move(data), errc);
 }
 
 // Upload temp file
@@ -454,20 +335,10 @@ Model::MsgUploadCapabilitiesSend MessageModelHandler::Handle(Model::MsgUploadCap
     return result;
 }
 
-// Get model config
 Model::MsgGetConfigSend MessageModelHandler::Handle(Model::MsgGetConfigRecv&& data,
                                                     std::error_condition& errc) const {
     Model::MsgGetConfigSend retData{};
-    errc = model_service_.GetModelConfig(data.modelCode, retData.resData.configJson,
-                                         retData.resData.isExportable, retData.resData.defaultConfigJson);
-    return retData;
-}
-
-// Save model config
-Model::MsgSaveConfigSend MessageModelHandler::Handle(Model::MsgSaveConfigRecv&& data,
-                                                     std::error_condition& errc) const {
-    Model::MsgSaveConfigSend retData{};
-    errc = model_service_.SaveModelConfig(data.modelCode, data.configJson);
+    errc = model_service_.GetModelConfig(data.modelCode, retData.resData);
     return retData;
 }
 
@@ -480,63 +351,4 @@ Model::MsgGetModelComponentsSend MessageModelHandler::Handle(Model::MsgGetModelC
     return retData;
 }
 
-// Delete model
-Model::MsgDeleteSend MessageModelHandler::Handle(Model::MsgDeleteRecv&& data,
-                                                 std::error_condition& errc) const {
-    Model::MsgDeleteSend retData{};
-    errc = model_service_.DeleteModel(data.modelCode);
-    return retData;
-}
-
-// Update model
-Model::MsgUpdateSend MessageModelHandler::Handle(Model::MsgUpdateRecv&& data,
-                                                 std::error_condition& errc) const {
-    Model::MsgUpdateSend retData{};
-    errc = model_service_.UpdateModel(data.modelCode, data.modelName, data.maxBatch, data.description);
-    return retData;
-}
-
-// Export model config
-Model::MsgExportConfigSend MessageModelHandler::Handle(Model::MsgExportConfigRecv&& data,
-                                                       std::error_condition& errc) const {
-    Model::MsgExportConfigSend retData{};
-    errc =
-        model_service_.ExportModelConfig(data.modelCode, data.modelName, retData.filePath, retData.fileName);
-    return retData;
-}
-
-// Import model from tar.gz archive
-Model::MsgImportModelSend MessageModelHandler::Handle(Model::MsgImportModelRecv&& data,
-                                                      std::error_condition& errc) const {
-    Model::MsgImportModelSend retData{};
-    errc = model_service_.ImportModel(data.filePath);
-    return retData;
-}
-
-Model::MsgImportModelSend MessageModelHandler::Handle(Model::MsgImportModelRecv&& data,
-                                                      const RequestDispatchContext& context,
-                                                      std::error_condition& errc) const {
-    Model::MsgImportModelSend result{};
-    if (context.transport != RequestTransport::kServiceChannel || context.principal.empty()) {
-        errc = util::ErrorEnum::InvalidParam;
-        return result;
-    }
-
-    service::StagedFileLease lease;
-    if (!data.uploadId.empty()) {
-        errc = service::ServiceRegistry::Instance().Get<service::IUploadStagingService>().Consume(
-            context.principal, data.uploadId, service::UploadPurpose::kModelArchive, lease);
-    } else {
-        errc = detail::ClaimHttpUpload(context, data.filePath, service::UploadPurpose::kModelArchive, lease);
-    }
-    if (errc) {
-        return result;
-    }
-    if (!lease.Revalidate()) {
-        errc = util::ErrorEnum::FileAnalysisFailed;
-        return result;
-    }
-    data.filePath = lease.Path();
-    return Handle(std::move(data), errc);
-}
 }  // namespace anet::vision

@@ -32,14 +32,23 @@ void from_json(const nlohmann::json& j, ModelInfo& v) {
         j.at("timestamp").get_to(v.timestamp);
     if (j.contains("labels") && !j["labels"].is_null())
         j.at("labels").get_to(v.labels);
+    if (j.contains("bundleDigest") && !j["bundleDigest"].is_null())
+        j.at("bundleDigest").get_to(v.bundleDigest);
+    if (j.contains("bundleVersion") && !j["bundleVersion"].is_null())
+        j.at("bundleVersion").get_to(v.bundleVersion);
+    if (j.contains("bundleSigner") && !j["bundleSigner"].is_null())
+        j.at("bundleSigner").get_to(v.bundleSigner);
 }
 
 void to_json(nlohmann::json& j, const ModelInfo& v) {
-    j["id"]        = v.id;
-    j["name"]      = v.name;
-    j["version"]   = v.version;
-    j["timestamp"] = v.timestamp;
-    j["labels"]    = v.labels;
+    j["id"]            = v.id;
+    j["name"]          = v.name;
+    j["version"]       = v.version;
+    j["timestamp"]     = v.timestamp;
+    j["labels"]        = v.labels;
+    j["bundleDigest"]  = v.bundleDigest;
+    j["bundleVersion"] = v.bundleVersion;
+    j["bundleSigner"]  = v.bundleSigner;
 }
 
 }  // namespace anet::vision

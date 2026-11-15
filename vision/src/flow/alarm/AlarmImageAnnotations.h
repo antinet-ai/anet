@@ -21,7 +21,7 @@ namespace alarm {
 
     // Display-only translation. Runtime class identifiers are never modified.
     std::string ResolveAlarmTargetLabel(const AiTargetAnnotation& annotation, const ModelInfo& model,
-                                        const std::string& presetRoot, const nlohmann::json& translations);
+                                        const nlohmann::json& translations);
     std::string FormatAlarmTargetLabel(const std::string& label, std::optional<float> score);
 
     struct AlarmImageTargetText {

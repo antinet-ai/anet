@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
-#include <regex>
 #include <string>
 #include <vector>
 
@@ -23,15 +22,15 @@ namespace fs = std::filesystem;
 // Public API
 // ─────────────────────────────────────────────────────────────
 
-ParsedModelConfig ModelConfigParser::Parse(const std::string& config_path) {
+ParsedModelConfig ModelConfigParser::Parse(const std::string& config_text, const std::string& source) {
     ParsedModelConfig result;
 
-    nlohmann::json doc;
-    anet::vision::util::ErrorEnum ret = anet::vision::util::JsonFileUtil::ReadJsonFile(config_path, doc);
-    if (ret != anet::vision::util::ErrorEnum::Success) {
-        LOG_WARN("Failed to read config.json: {}, error: {}", config_path, static_cast<int>(ret));
+    const auto doc = nlohmann::json::parse(config_text, nullptr, false);
+    if (!doc.is_object()) {
+        LOG_WARN("config.json of {} is not a JSON object", source);
         return result;
     }
+    const auto& config_path = source;
 
     // Parse algorithm_code (string or int)
     if (doc.contains("algorithm_code") && doc["algorithm_code"].is_string()) {
@@ -79,28 +78,6 @@ ParsedModelConfig ModelConfigParser::Parse(const std::string& config_path) {
 
     result.valid = true;
     return result;
-}
-
-std::string ModelConfigParser::ParseVersionFromDirName(const std::string& dir_name,
-                                                       const std::string& fallback_version) {
-    // New format: ..._V1.0.3
-    std::regex new_pattern("_V(\\d+)\\.0\\.(\\d+)$");
-    std::smatch new_matches;
-    if (std::regex_search(dir_name, new_matches, new_pattern) && new_matches.size() > 2) {
-        return "V" + new_matches[1].str() + ".0." + new_matches[2].str();
-    }
-
-    // Legacy format: ..._v1003
-    std::regex old_pattern("_v(\\d+)$");
-    std::smatch old_matches;
-    if (std::regex_search(dir_name, old_matches, old_pattern) && old_matches.size() > 1) {
-        int old_version = std::stoi(old_matches[1].str());
-        int major       = (old_version - 1) / 1000 + 1;
-        int minor       = (old_version - 1) % 1000;
-        return "V" + std::to_string(major) + ".0." + std::to_string(minor);
-    }
-
-    return fallback_version.empty() ? "V1.0.0" : fallback_version;
 }
 
 std::string ModelConfigParser::JoinShape(const std::vector<int>& shape) {

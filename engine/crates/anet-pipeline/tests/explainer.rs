@@ -80,8 +80,13 @@ fn sign_test_model() -> SignedModel {
         access_log,
         anet_trust::SiteKey::from_bytes([9u8; 32]),
     );
-    let anchor =
-        TrustAnchor::new("vendor", signer.public_keys().unwrap(), [BundleKind::Base]).unwrap();
+    let anchor = TrustAnchor::new(
+        "vendor",
+        signer.public_keys().unwrap(),
+        [BundleKind::Base],
+        anet_trust::RolePatterns::every_role(),
+    )
+    .unwrap();
     let store = ModelStore::new(
         &store_root,
         TrustAnchors::new(vec![anchor]).unwrap(),

@@ -129,10 +129,10 @@ namespace {
 }  // namespace
 
 std::string ResolveAlarmTargetLabel(const AiTargetAnnotation& annotation, const ModelInfo& model,
-                                    const std::string& presetRoot, const nlohmann::json& translations) {
+                                    const nlohmann::json& translations) {
     const auto& raw = annotation.label;
-    if (annotation.atomic_code.empty() || model.id != annotation.atomic_code ||
-        !anet::vision::path::IsWithinRoot(presetRoot, model.path) || !translations.is_object())
+    if (annotation.atomic_code.empty() || model.id != annotation.atomic_code || model.bundleDigest.empty() ||
+        !translations.is_object())
         return raw;
     const auto token = ResourceToken(raw);
     if (token.empty())

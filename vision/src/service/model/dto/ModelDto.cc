@@ -351,6 +351,9 @@ void from_json(const nlohmann::json& j, MsgModel& v) {
     JSON_OPT(j, v, outputCount);
     JSON_OPT(j, v, outputDim);
     JSON_OPT(j, v, isExportable);
+    JSON_OPT(j, v, bundleDigest);
+    JSON_OPT(j, v, bundleVersion);
+    JSON_OPT(j, v, bundleSigner);
 }
 
 void to_json(nlohmann::json& j, const MsgModel& v) {
@@ -373,6 +376,9 @@ void to_json(nlohmann::json& j, const MsgModel& v) {
     j["outputCount"]    = v.outputCount;
     j["outputDim"]      = v.outputDim;
     j["isExportable"]   = v.isExportable;
+    j["bundleDigest"]   = v.bundleDigest;
+    j["bundleVersion"]  = v.bundleVersion;
+    j["bundleSigner"]   = v.bundleSigner;
 }
 
 void from_json(const nlohmann::json& j, MsgPageSend::ResData& v) {
@@ -415,12 +421,18 @@ void from_json(const nlohmann::json& j, MsgGetConfigSend::ResData& v) {
     JSON_OPT(j, v, configJson);
     JSON_OPT(j, v, isExportable);
     JSON_OPT(j, v, defaultConfigJson);
+    JSON_OPT(j, v, bundleDigest);
+    JSON_OPT(j, v, bundleVersion);
+    JSON_OPT(j, v, bundleSigner);
 }
 
 void to_json(nlohmann::json& j, const MsgGetConfigSend::ResData& v) {
     j["configJson"]        = v.configJson;
     j["isExportable"]      = v.isExportable;
     j["defaultConfigJson"] = v.defaultConfigJson;
+    j["bundleDigest"]      = v.bundleDigest;
+    j["bundleVersion"]     = v.bundleVersion;
+    j["bundleSigner"]      = v.bundleSigner;
 }
 
 }  // namespace anet::vision::Model

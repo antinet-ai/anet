@@ -113,35 +113,7 @@ TEST_CASE("ApiRouter: file responses", "[ApiRouter][file-response]") {
     anet::vision::test::ApiRouterTestDependencies mocks;
     ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
 
-    SECTION("File exports stay on disk for the channel to send") {
-        namespace fs = std::filesystem;
-
-        const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        const fs::path export_path =
-            fs::path(anet::vision::path::GetTemporaryDirPath()) / ("router-export-" + suffix + ".tar.gz");
-        std::ofstream(export_path, std::ios::binary) << "streamed-export";
-
-        REQUIRE_CALL(mocks.modelSvc,
-                     ExportModelConfig("model-code", "model-name", trompeloeil::_, trompeloeil::_))
-            .SIDE_EFFECT(_3 = export_path.string())
-            .SIDE_EFFECT(_4 = "model-name.tar.gz")
-            .RETURN(util::ErrorEnum::Success);
-
-        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/atomic/model/exportConfig");
-        RequestDispatchResponse response;
-        REQUIRE(router.DispatchRequestResponse(
-            context, R"({"msgId":"1","modelCode":"model-code","modelName":"model-name"})", response));
-        CHECK(response.body.empty());
-        CHECK(response.file_path == export_path.string());
-        CHECK(response.file_name == "model-name.tar.gz");
-        CHECK(response.delete_file_after_send);
-        CHECK(fs::exists(export_path));
-
-        std::error_code cleanup_error;
-        fs::remove(export_path, cleanup_error);
-    }
-
-    SECTION("Model-protection requests are refused until signed bundles") {
+    SECTION("Model-protection requests are refused and point at the on-device tool") {
         FORBID_CALL(mocks.modelAuthorizationSvc, CreateDeviceRequest(trompeloeil::_, trompeloeil::_));
         const auto context =
             anet::vision::test::ServiceChannelContext("/gtw/vision/System/DownloadModelAuthorizationRequest");
@@ -150,56 +122,17 @@ TEST_CASE("ApiRouter: file responses", "[ApiRouter][file-response]") {
         CHECK(response.file_path.empty());
         const auto body = nlohmann::json::parse(response.body);
         CHECK(body["resCode"] == kServerRspFailed);
-        CHECK(response.body.find("specs/0032") != std::string::npos);
+        CHECK(response.body.find("anet-vision-model-provision") != std::string::npos);
     }
 
-    SECTION("File exports reject unmanaged paths without leaking them") {
-        namespace fs = std::filesystem;
-
-        const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        const fs::path unmanaged_path =
-            fs::temp_directory_path() / ("router-unmanaged-export-" + suffix + ".tar.gz");
-        std::ofstream(unmanaged_path, std::ios::binary) << "must-not-leak";
-
-        REQUIRE_CALL(mocks.modelSvc,
-                     ExportModelConfig("model-code", "model-name", trompeloeil::_, trompeloeil::_))
-            .SIDE_EFFECT(_3 = unmanaged_path.string())
-            .SIDE_EFFECT(_4 = "model-name.tar.gz")
-            .RETURN(util::ErrorEnum::Success);
-
-        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/atomic/model/exportConfig");
+    SECTION("A model list naming a directory is refused before the model service is asked") {
+        FORBID_CALL(mocks.modelSvc, QueryAtomicModels(trompeloeil::_, trompeloeil::_, trompeloeil::_));
+        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/atomic/Model/List");
         RequestDispatchResponse response;
         REQUIRE(router.DispatchRequestResponse(
-            context, R"({"msgId":"1","modelCode":"model-code","modelName":"model-name"})", response));
-        CHECK(response.file_path.empty());
-        CHECK_FALSE(response.delete_file_after_send);
-        CHECK(response.body.find(unmanaged_path.string()) == std::string::npos);
-
+            context, R"({"msgId":"1","filePath":"/data/anet/vision/resource/models"})", response));
         const auto body = nlohmann::json::parse(response.body);
         CHECK(body["resCode"] == kServerRspFailed);
-        REQUIRE(body["resMsg"].size() == 1);
-        CHECK(body["resMsg"][0]["messageKey"] == "api.error.FileOpenFailed");
-
-        std::error_code cleanup_error;
-        fs::remove(unmanaged_path, cleanup_error);
-    }
-
-    SECTION("File exports preserve non-exportable model policy errors") {
-        REQUIRE_CALL(mocks.modelSvc,
-                     ExportModelConfig("preset-model", "preset-name", trompeloeil::_, trompeloeil::_))
-            .RETURN(util::ErrorEnum::DefaultCantBeExport);
-
-        const auto context = anet::vision::test::ServiceChannelContext("/gtw/vision/atomic/model/exportConfig");
-        RequestDispatchResponse response;
-        REQUIRE(router.DispatchRequestResponse(
-            context, R"({"msgId":"1","modelCode":"preset-model","modelName":"preset-name"})", response));
-        CHECK(response.file_path.empty());
-        CHECK_FALSE(response.delete_file_after_send);
-
-        const auto body = nlohmann::json::parse(response.body);
-        CHECK(body["resCode"] == kServerRspFailed);
-        REQUIRE(body["resMsg"].size() == 1);
-        CHECK(body["resMsg"][0]["messageKey"] == "api.error.DefaultCantBeExport");
     }
 }
 
@@ -272,11 +205,15 @@ TEST_CASE("ApiRouter: routes held back for a later spec answer with that spec", 
     ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
 
     const std::vector<std::pair<const char*, const char*>> refused{
-        {"/gtw/vision/atomic/Model/Upload", "specs/0032"},
-        {"/gtw/vision/atomic/Model/Add", "specs/0032"},
-        {"/gtw/vision/atomic/Model/ImportModel", "specs/0032"},
-        {"/gtw/vision/System/InstallModelAuthorization", "specs/0032"},
-        {"/gtw/vision/System/DownloadModelAuthorizationRequest", "specs/0032"},
+        {"/gtw/vision/atomic/Model/Upload", "only as signed bundles"},
+        {"/gtw/vision/atomic/Model/Add", "only as signed bundles"},
+        {"/gtw/vision/atomic/Model/ImportModel", "only as signed bundles"},
+        {"/gtw/vision/atomic/Model/SaveConfig", "only as signed bundles"},
+        {"/gtw/vision/atomic/Model/Update", "only as signed bundles"},
+        {"/gtw/vision/atomic/Model/Delete", "only as signed bundles"},
+        {"/gtw/vision/atomic/model/exportConfig", "only as signed bundles"},
+        {"/gtw/vision/System/InstallModelAuthorization", "anet-vision-model-provision"},
+        {"/gtw/vision/System/DownloadModelAuthorizationRequest", "anet-vision-model-provision"},
         {"/gtw/vision/System/Upgrade", "specs/0036"},
         {"/gtw/vision/System/CheckUpgradeSpace", "specs/0036"},
         {"/gtw/vision/Camera/Gb28181Manage", "specs/0035"},

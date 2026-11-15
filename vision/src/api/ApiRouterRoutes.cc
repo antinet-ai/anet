@@ -26,11 +26,15 @@ namespace {
 
     std::optional<std::string_view> RefusalFor(const std::string& route) {
         static const std::map<std::string, std::string_view> kRefused{
-            {"/gtw/vision/atomic/model/upload", refused::kModelTrust},
-            {"/gtw/vision/atomic/model/add", refused::kModelTrust},
-            {"/gtw/vision/atomic/model/importmodel", refused::kModelTrust},
-            {"/gtw/vision/system/installmodelauthorization", refused::kModelTrust},
-            {"/gtw/vision/system/downloadmodelauthorizationrequest", refused::kModelTrust},
+            {"/gtw/vision/atomic/model/upload", refused::kModelBundles},
+            {"/gtw/vision/atomic/model/add", refused::kModelBundles},
+            {"/gtw/vision/atomic/model/importmodel", refused::kModelBundles},
+            {"/gtw/vision/atomic/model/saveconfig", refused::kModelBundles},
+            {"/gtw/vision/atomic/model/update", refused::kModelBundles},
+            {"/gtw/vision/atomic/model/delete", refused::kModelBundles},
+            {"/gtw/vision/atomic/model/exportconfig", refused::kModelBundles},
+            {"/gtw/vision/system/installmodelauthorization", refused::kModelProtectionProvisioning},
+            {"/gtw/vision/system/downloadmodelauthorizationrequest", refused::kModelProtectionProvisioning},
             {"/gtw/vision/system/upgrade", refused::kUpgrades},
             {"/gtw/vision/system/checkupgradespace", refused::kUpgrades},
             {"/gtw/vision/camera/gb28181manage", refused::kNetworkFeatures},
@@ -125,10 +129,19 @@ namespace {
 
 void ApiRouter::RegisterModelRoutes() {
     // ── Model Management ──────────────────────────────────────────────────────
+    // Routes that would change a model stay registered so the service's route
+    // table still matches; RefusalFor answers them before any handler runs.
+    const auto refused_route = [this](const char* path) {
+        url_map_[util::ToLower(path)] = {
+            kAuth, [](const std::string& /*jsonStr*/, std::error_condition& errc) {
+                errc = util::ErrorEnum::RefusedUntilLaterSpec;
+                return detail::ErroResult(std::string(refused::kModelBundles).c_str(), errc);
+            }};
+    };
     ROUTE("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, Page);
-    ROUTE_CONTEXT("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, Upload);
+    refused_route("/gtw/vision/atomic/Model/Upload");
     ROUTE("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, List);
-    ROUTE_CONTEXT("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, Add);
+    refused_route("/gtw/vision/atomic/Model/Add");
     url_map_[util::ToLower("/gtw/vision/atomic/Model/UploadTemp")] = {
         kAuth,
         {},
@@ -147,19 +160,12 @@ void ApiRouter::RegisterModelRoutes() {
         }};
     ROUTE("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, UploadCapabilities);
     ROUTE("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, GetConfig);
-    ROUTE("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, SaveConfig);
+    refused_route("/gtw/vision/atomic/Model/SaveConfig");
     ROUTE("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, GetModelComponents);
-    ROUTE("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, Delete);
-    ROUTE("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, Update);
-    ROUTE_CONTEXT("/gtw/vision/atomic/Model/", kAuth, model_handler_, Model, ImportModel);
-
-    // Export model config (special handling: return zip file content for download)
-    url_map_[util::ToLower("/gtw/vision/atomic/model/exportConfig")] = {
-        kAuth, [this](const std::string& jsonStr, std::error_condition& errc) {
-            return detail::DispatchJson<Model::MsgExportConfigSend, Model::MsgExportConfigRecv>(
-                GetMessageFrom(), *model_handler_, jsonStr, errc);
-        }};
-    file_download_routes_.insert(util::ToLower("/gtw/vision/atomic/model/exportConfig"));
+    refused_route("/gtw/vision/atomic/Model/Delete");
+    refused_route("/gtw/vision/atomic/Model/Update");
+    refused_route("/gtw/vision/atomic/Model/ImportModel");
+    refused_route("/gtw/vision/atomic/model/exportConfig");
 }
 
 void ApiRouter::RegisterScheduleRoutes() {

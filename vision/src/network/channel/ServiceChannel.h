@@ -14,6 +14,7 @@
 
 #include "network/channel/ChannelFrames.h"
 #include "network/channel/ProcessIdentity.h"
+#include "util/HandedModels.h"
 #include "util/IRequestDispatcher.h"
 
 namespace anet::vision::network::channel {
@@ -50,6 +51,10 @@ public:
         return service_;
     }
 
+    /// The models the service handed over and this worker accepted, taken
+    /// once to be installed before any service starts (specs/0032, VMT-9).
+    std::vector<util::HandedModel> TakeModels();
+
     void ReportReady();
 
     void SendEvent(const std::string& json);
@@ -64,6 +69,7 @@ private:
     ServiceChannel(int fd, ChannelSettings settings, ProcessIdentity service, int service_descriptor);
 
     void WatchService(ServiceExit on_service_exit);
+    void ReceiveModels();
     void Write(const Packet& packet);
     void SendMessage(std::uint64_t request, const std::string& message, std::vector<std::string> parts = {});
     void SendFailed(std::uint64_t request, const char* reason);
@@ -85,6 +91,7 @@ private:
     std::condition_variable jobs_ready_;
     std::deque<std::unique_ptr<Job>> jobs_;
     bool jobs_closed_{false};
+    std::vector<util::HandedModel> models_;
 };
 
 }  // namespace anet::vision::network::channel

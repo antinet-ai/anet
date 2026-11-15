@@ -104,11 +104,18 @@ TEST_CASE("Management ONVIF source IDs survive retry and isolate channel version
     std::filesystem::remove_all(root, error);
 }
 
-TEST_CASE("Management delivers no model until signed bundles", "[management][native][model]") {
-    // Models reach the engine only as signed bundles (specs/0031, VW-12); the refusal comes before any
-    // file or service is touched.
+TEST_CASE("Management delivers, inspects and removes no model", "[management][native][model]") {
     auto resources = MakeNativeManagedResources();
-    Json model     = {{"kind", "model"}, {"localId", "model-a"}, {"config", Json::object()}, {"files", Json::array()}};
+    Json model     = {{"kind", "model"}, {"localId", "1234567"}, {"config", Json::object()}, {"files", Json::array()}};
     REQUIRE_THROWS_WITH(resources->Apply(model, std::filesystem::temp_directory_path()),
-                        "MODEL_DELIVERY_REFUSED_UNTIL_SPECS_0032");
+                        "MODEL_DELIVERY_REFUSED_SIGNED_BUNDLES_ONLY");
+    REQUIRE_THROWS_WITH(resources->Inspect(model), "MODEL_DELIVERY_REFUSED_SIGNED_BUNDLES_ONLY");
+    REQUIRE_THROWS_WITH(resources->Remove(model), "MODEL_DELIVERY_REFUSED_SIGNED_BUNDLES_ONLY");
+    test::MockDeviceInfoService hardware;
+    ALLOW_CALL(hardware, GetDevSn()).RETURN("native-test-device");
+    test::ScopedServiceOverride<IDeviceHardware> hw(hardware);
+    const auto facts = resources->DeviceFacts();
+    for (const auto& kind : facts.at("resourceKinds")) {
+        CHECK(kind != "model");
+    }
 }

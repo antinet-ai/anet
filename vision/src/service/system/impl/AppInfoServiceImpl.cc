@@ -9,7 +9,6 @@
 
 #include "mem/MemoryPoolMng.h"
 #include "service/detail/ServiceRegistry.h"
-#include "service/model/IModelPathMapping.h"
 #include "service/system/IHardwareQuery.h"
 #include "service/task/ITaskQuery.h"
 #include "util/DateTimeFormat.h"
@@ -144,10 +143,6 @@ bool AppInfoServiceImpl::GetOverviewStructureFile() {
     return overview_structure_file_;
 }
 
-bool AppInfoServiceImpl::GetModelDebug() {
-    return false;
-}
-
 size_t AppInfoServiceImpl::GetNumber() {
     return number_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -159,12 +154,6 @@ std::string AppInfoServiceImpl::LogPath() {
 
 std::string AppInfoServiceImpl::LogWebPath() {
     return "/logs/";
-}
-
-// ── ModelPathUtil ──
-
-void AppInfoServiceImpl::SetModelPath(const std::string& algCode, const std::string& modelPath) {
-    ServiceRegistry::Instance().Get<IModelPathMapping>().SetModelPathMapping(algCode, modelPath);
 }
 
 // ── MemoryPoolMng ──

@@ -1,7 +1,7 @@
 //! Sessions and their limits (ACC-13, ACC-14).
 
 use super::roles::PrincipalKind;
-use crate::digest::{decode_hex, encode_hex};
+use crate::digest::{Sha256Digest, decode_hex, encode_hex};
 use crate::errors::AccessError;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use chrono::{DateTime, Duration, Utc};
@@ -248,6 +248,14 @@ pub struct ServeSettings {
     pub vision_max_event_bytes: u64,
     #[serde(default = "vision_request_seconds_default")]
     pub vision_request_seconds: u32,
+    /// The vision bundles the worker is handed, one per role, chosen by a
+    /// person through `PUT /v1/vision/models` (specs/0032, VMT-7).
+    #[serde(default)]
+    pub vision_models: Vec<Sha256Digest>,
+    #[serde(default = "vision_max_import_bytes_default")]
+    pub vision_max_import_bytes: u64,
+    #[serde(default = "vision_max_active_bytes_default")]
+    pub vision_max_active_bytes: u64,
 }
 
 fn repack_default() -> bool {
@@ -334,6 +342,14 @@ fn vision_request_seconds_default() -> u32 {
     120
 }
 
+fn vision_max_import_bytes_default() -> u64 {
+    256 << 20
+}
+
+fn vision_max_active_bytes_default() -> u64 {
+    512 << 20
+}
+
 impl ServeSettings {
     pub const MAX_REQUEST_BYTES: u64 = 64 << 20;
     pub const MAX_RESPONSE_TOKENS: u32 = 32_768;
@@ -341,6 +357,9 @@ impl ServeSettings {
     pub const MIN_CONTEXT_TOKENS: u32 = 512;
     pub const MAX_CONTEXT_TOKENS: u32 = 262_144;
     pub const MAX_VISION_REQUEST_SECONDS: u32 = 3600;
+    pub const MAX_VISION_MODELS: usize = 32;
+    pub const MAX_VISION_IMPORT_BYTES: u64 = 4 << 30;
+    pub const MAX_VISION_ACTIVE_BYTES: u64 = 64 << 30;
 
     pub fn validate(&self) -> Result<(), AccessError> {
         let reason =
@@ -412,6 +431,23 @@ impl ServeSettings {
                 || self.vision_request_seconds > Self::MAX_VISION_REQUEST_SECONDS
             {
                 "the vision request wait must be between 1 and 3600 seconds"
+            } else if self.vision_models.len() > Self::MAX_VISION_MODELS {
+                "at most 32 vision models may be active"
+            } else if self
+                .vision_models
+                .iter()
+                .enumerate()
+                .any(|(index, digest)| self.vision_models[..index].contains(digest))
+            {
+                "a vision model must not be active twice"
+            } else if self.vision_max_import_bytes == 0
+                || self.vision_max_import_bytes > Self::MAX_VISION_IMPORT_BYTES
+            {
+                "the vision import bound must be between 1 byte and 4 GiB"
+            } else if self.vision_max_active_bytes == 0
+                || self.vision_max_active_bytes > Self::MAX_VISION_ACTIVE_BYTES
+            {
+                "the bound on active vision model bytes must be between 1 byte and 64 GiB"
             } else {
                 return Ok(());
             };
@@ -471,6 +507,9 @@ impl Default for ServeSettings {
             vision_max_answer_bytes: vision_max_answer_bytes_default(),
             vision_max_event_bytes: vision_max_event_bytes_default(),
             vision_request_seconds: vision_request_seconds_default(),
+            vision_models: Vec::new(),
+            vision_max_import_bytes: vision_max_import_bytes_default(),
+            vision_max_active_bytes: vision_max_active_bytes_default(),
         }
     }
 }
@@ -685,6 +724,9 @@ mod vision_bound_tests {
             "vision_max_answer_bytes",
             "vision_max_event_bytes",
             "vision_request_seconds",
+            "vision_models",
+            "vision_max_import_bytes",
+            "vision_max_active_bytes",
         ] {
             written.as_object_mut().unwrap().remove(field);
         }
@@ -694,9 +736,12 @@ mod vision_bound_tests {
         assert_eq!(older.vision_max_answer_bytes, 64 << 20);
         assert_eq!(older.vision_max_event_bytes, 64 << 10);
         assert_eq!(older.vision_request_seconds, 120);
+        assert!(older.vision_models.is_empty());
+        assert_eq!(older.vision_max_import_bytes, 256 << 20);
+        assert_eq!(older.vision_max_active_bytes, 512 << 20);
         assert!(older.validate().is_ok());
 
-        let refused: [fn(&mut ServeSettings); 6] = [
+        let refused: [fn(&mut ServeSettings); 11] = [
             |settings| settings.vision_max_body_bytes = 0,
             |settings| settings.vision_max_upload_bytes = ServeSettings::MAX_REQUEST_BYTES + 1,
             |settings| settings.vision_max_answer_bytes = 0,
@@ -705,6 +750,20 @@ mod vision_bound_tests {
             |settings| {
                 settings.vision_request_seconds = ServeSettings::MAX_VISION_REQUEST_SECONDS + 1
             },
+            |settings| {
+                settings.vision_models = (0..=ServeSettings::MAX_VISION_MODELS)
+                    .map(|index| crate::Sha256Digest::of_bytes(&index.to_le_bytes()))
+                    .collect()
+            },
+            |settings| {
+                let digest = crate::Sha256Digest::of_bytes(b"model");
+                settings.vision_models = vec![digest, digest];
+            },
+            |settings| settings.vision_max_import_bytes = 0,
+            |settings| {
+                settings.vision_max_import_bytes = ServeSettings::MAX_VISION_IMPORT_BYTES + 1
+            },
+            |settings| settings.vision_max_active_bytes = 0,
         ];
         for change in refused {
             let mut settings = ServeSettings::default();

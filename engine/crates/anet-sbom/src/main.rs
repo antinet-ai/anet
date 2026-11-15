@@ -269,6 +269,7 @@ fn read_anchors(path: &Path) -> Result<TrustAnchors, CliError> {
         VENDOR_SIGNER_NAME,
         keys,
         [BundleKind::Base, BundleKind::Adapter],
+        anet_trust::RolePatterns::every_role(),
     )?;
     Ok(TrustAnchors::new(vec![anchor])?)
 }

@@ -23,6 +23,7 @@
 #include "mem/DeviceContext.h"
 #include "mem/IDeviceContext.h"
 #include "network/channel/ServiceChannel.h"
+#include "util/HandedModels.h"
 #include "service/detail/ServiceRegistry.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
@@ -199,6 +200,8 @@ int Application::run(int service_channel_fd) {
         service_channel = anet::vision::network::channel::ServiceChannel::Attach(
             service_channel_fd, anet::vision::network::channel::ChannelSettings{}, ExitWithService);
         auto* channel = service_channel.get();
+        anet::vision::util::HandedModels::Install(
+            std::make_shared<const anet::vision::util::HandedModels>(channel->TakeModels()));
         shutdown_signals->Start([channel]() {
             anet::vision::util::ProcessShutdown::Request();
             channel->RequestStop();

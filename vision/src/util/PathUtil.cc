@@ -54,23 +54,11 @@ namespace {
     std::string CameraPath() {
         return g_dataPath + "/camera";
     }
-    std::string UserResourcePath() {
-        return g_dataPath + "/resource";
-    }
     std::string ResourcePath() {
         return g_appDataPath + "/resource";
     }
     std::string LayoutPath() {
         return ResourcePath() + "/layout";
-    }
-    std::string ModelPath() {
-        return UserResourcePath() + "/models";
-    }
-    std::string PresetModelPath() {
-        return ResourcePath() + "/models";
-    }
-    std::string ModelTemplatePath() {
-        return ResourcePath() + "/model_template";
     }
     std::string AlgorithmPath() {
         return ResourcePath() + "/algorithm";
@@ -525,32 +513,6 @@ std::string GetTemporaryDirPath() {
 }
 
 // ── Model / algorithm paths ───────────────────────────────────────────────────
-
-std::string GetModelPath() {
-    auto p = ModelPath();
-    EnsureDir(p);
-    return p;
-}
-
-std::string GetPresetModelPath() {
-    auto p = PresetModelPath();
-    EnsureDir(p);
-    return p;
-}
-
-std::vector<std::string> GetModelSearchPaths() {
-    auto mp = ModelPath();
-    auto pp = PresetModelPath();
-    EnsureDir(mp);
-    EnsureDir(pp);
-    return {mp, pp};
-}
-
-std::string GetModelTemplatePath() {
-    auto p = ModelTemplatePath();
-    EnsureDir(p);
-    return p;
-}
 
 std::string GetModelUploadTmpDir() {
     auto p = ModelUploadTmpDir();

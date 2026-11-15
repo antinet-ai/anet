@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -24,8 +25,10 @@
 #include "network/channel/ProcessIdentity.h"
 #include "network/channel/ServiceChannel.h"
 #include "nlohmann/json.hpp"
+#include "support/HandedModelFixture.h"
 #include "support/ScopedPathOverride.h"
 #include "support/ServiceChannelRequest.h"
+#include "util/HandedModels.h"
 
 using namespace anet::vision;
 using namespace anet::vision::network::channel;
@@ -37,6 +40,7 @@ constexpr PacketLimits kTestLimits{1ULL << 27, 4};
 constexpr const char* kEchoRoute    = "/gtw/vision/echo";
 constexpr const char* kSlowRoute    = "/gtw/vision/slow";
 constexpr const char* kMissingRoute = "/gtw/vision/missing";
+constexpr const char* kModelsRoute  = "/gtw/vision/handed-models";
 
 class SocketPair {
 public:
@@ -105,6 +109,65 @@ void Send(int fd, std::uint64_t request, const Json& message, std::vector<std::s
     WriteAll(fd, EncodePacket(packet));
 }
 
+/// Sends a packet with descriptors attached to its first byte, as the
+/// service hands over a model's sealed copies.
+void SendWithDescriptors(int fd, std::uint64_t request, const Json& message,
+                         const std::vector<int>& descriptors) {
+    Packet packet;
+    packet.request     = request;
+    packet.message     = message.dump();
+    const auto encoded = EncodePacket(packet);
+    const auto payload = sizeof(int) * descriptors.size();
+    std::vector<char> control(CMSG_SPACE(payload));
+    iovec data{const_cast<char*>(encoded.data()), encoded.size()};
+    msghdr header{};
+    header.msg_iov             = &data;
+    header.msg_iovlen          = 1;
+    header.msg_control         = control.data();
+    header.msg_controllen      = control.size();
+    auto* control_header       = CMSG_FIRSTHDR(&header);
+    control_header->cmsg_level = SOL_SOCKET;
+    control_header->cmsg_type  = SCM_RIGHTS;
+    control_header->cmsg_len   = CMSG_LEN(payload);
+    std::memcpy(CMSG_DATA(control_header), descriptors.data(), payload);
+    const auto sent = sendmsg(fd, &header, 0);
+    REQUIRE(sent >= 0);
+    WriteAll(fd, std::string_view(encoded).substr(static_cast<std::size_t>(sent)));
+}
+
+Json ModelMessage(const util::HandedModel& model) {
+    return {{"type", "model"},
+            {"role", model.role},
+            {"digest", model.digest},
+            {"version", model.version},
+            {"signer", model.signer}};
+}
+
+Json ModelFileMessage(const util::HandedFile& file) {
+    return {{"type", "model_file"}, {"name", file.name}, {"bytes", file.bytes}};
+}
+
+/// Hands over each model as the service does, then ends the handover.
+void HandOver(int service_fd, const std::vector<util::HandedModel>& models) {
+    for (const auto& model : models) {
+        Send(service_fd, 0, ModelMessage(model));
+        SendWithDescriptors(service_fd, 0, ModelFileMessage(model.config), {model.config.fd});
+        SendWithDescriptors(service_fd, 0, ModelFileMessage(model.model), {model.model.fd});
+    }
+    Send(service_fd, 0, Json{{"type", "models_end"}});
+}
+
+void CloseHanded(std::vector<util::HandedModel>& models) {
+    for (auto& model : models) {
+        for (auto* file : {&model.config, &model.model}) {
+            if (file->fd >= 0) {
+                close(file->fd);
+                file->fd = -1;
+            }
+        }
+    }
+}
+
 Packet Receive(int fd) {
     Packet packet;
     REQUIRE(ReadPacket(fd, kTestLimits, packet) == ReadStatus::kPacket);
@@ -145,7 +208,7 @@ std::uint64_t OwnCreationStamp() {
 class ScriptedDispatcher final : public IRequestDispatcher {
 public:
     bool SupportsRoute(const std::string& uri) override {
-        return uri == kEchoRoute || uri == kSlowRoute;
+        return uri == kEchoRoute || uri == kSlowRoute || uri == kModelsRoute;
     }
     RequestAdmission InspectRequest(RequestDispatchContext& /*context*/,
                                     bool /*require_known_route*/) override {
@@ -168,6 +231,18 @@ public:
                 {"body", body}}.dump();
             return true;
         }
+        if (context.uri == kModelsRoute) {
+            Json models = Json::array();
+            for (const auto& model : util::HandedModels::Current()->All()) {
+                models.push_back({{"code", model.algorithm_code},
+                                  {"digest", model.digest},
+                                  {"config_path", model.config.Path()},
+                                  {"model_path", model.model.Path()},
+                                  {"config", util::ReadHandedConfig(model)}});
+            }
+            response.body = models.dump();
+            return true;
+        }
         if (context.uri == kSlowRoute) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1500));
             response.body = R"({"resCode":1})";
@@ -183,6 +258,7 @@ public:
     int code = 2;
     try {
         auto channel = ServiceChannel::Attach(fd, settings, []() { std::_Exit(3); });
+        util::HandedModels::Install(std::make_shared<const util::HandedModels>(channel->TakeModels()));
         channel->ReportReady();
         code = channel->Serve([]() { return std::make_unique<ScriptedDispatcher>(); }) ? 0 : 1;
     } catch (const std::exception&) {
@@ -227,7 +303,7 @@ private:
     pid_t pid_{-1};
 };
 
-void Greet(int service_fd, pid_t worker_pid) {
+Json Started(int service_fd, pid_t worker_pid) {
     Send(service_fd, 0, Hello(static_cast<std::uint32_t>(getpid()), OwnCreationStamp()));
     const auto started = Receive(service_fd);
     REQUIRE(started.request == 0);
@@ -238,6 +314,14 @@ void Greet(int service_fd, pid_t worker_pid) {
     const auto worker_stamp = ReadCreationStamp(worker_pid);
     REQUIRE(worker_stamp.has_value());
     REQUIRE(message["worker"]["creation_stamp"] == *worker_stamp);
+    REQUIRE(message["chip"] == std::string(util::kModelChip));
+    return message;
+}
+
+void Greet(int service_fd, pid_t worker_pid, const std::vector<util::HandedModel>& models = {}) {
+    Started(service_fd, worker_pid);
+    HandOver(service_fd, models);
+    REQUIRE(Json::parse(Receive(service_fd).message) == Json{{"type", "models_accepted"}});
     const auto ready = Receive(service_fd);
     REQUIRE(ready.request == 0);
     REQUIRE(Json::parse(ready.message) == Json{{"type", "ready"}});
@@ -500,4 +584,168 @@ TEST_CASE("A worker stops when the service breaks the protocol or closes the cha
         pair.CloseService();
         REQUIRE(worker.WaitForExit() == 1);
     }
+}
+
+TEST_CASE("A worker takes its models only as sealed descriptors and loads them through them",
+          "[service-channel][handover]") {
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    std::vector<util::HandedModel> models;
+    models.push_back(test::MakeHandedModel("9275710", test::HandedConfig("9275710")));
+    models.push_back(test::MakeHandedModel("7982161", test::HandedConfig("7982161")));
+    Greet(pair.Service(), worker.Pid(), models);
+
+    Send(pair.Service(), 1, Request(kModelsRoute), {"{}"});
+    const auto answer = Receive(pair.Service());
+    REQUIRE(Json::parse(answer.message)["status"] == 200);
+    const auto handed = Json::parse(answer.parts.front());
+    REQUIRE(handed.size() == 2);
+    CHECK(handed[0]["code"] == "9275710");
+    CHECK(handed[1]["code"] == "7982161");
+    for (const auto& model : handed) {
+        CHECK(model["config_path"].get<std::string>().rfind("/proc/self/fd/", 0) == 0);
+        CHECK(model["model_path"].get<std::string>().rfind("/proc/self/fd/", 0) == 0);
+    }
+    CHECK(handed[1]["config"] == test::HandedConfig("7982161"));
+
+    Send(pair.Service(), 0, Json{{"type", "shutdown"}});
+    REQUIRE(worker.WaitForExit() == 0);
+    CloseHanded(models);
+}
+
+TEST_CASE("A worker refuses models this build cannot use and does not start", "[service-channel][handover]") {
+    const auto expect_refused = [](std::vector<util::HandedModel> models, const std::string& reason) {
+        SocketPair pair;
+        ForkedWorker worker(pair, ChannelSettings{});
+        Started(pair.Service(), worker.Pid());
+        HandOver(pair.Service(), models);
+        const auto refused = Json::parse(Receive(pair.Service()).message);
+        REQUIRE(refused["type"] == "models_refused");
+        REQUIRE(refused["refusals"].size() == 1);
+        CHECK_THAT(refused["refusals"][0]["reason"].get<std::string>(),
+                   Catch::Matchers::ContainsSubstring(reason));
+        CHECK(worker.WaitForExit() == 2);
+        CloseHanded(models);
+    };
+    const auto one = [](util::HandedModel model) {
+        std::vector<util::HandedModel> models;
+        models.push_back(model);
+        return models;
+    };
+    const auto chip = std::string(util::kModelChipLabel);
+
+    SECTION("another algorithm code") {
+        expect_refused(one(test::MakeHandedModel("7982161", test::HandedConfig("9275710"))),
+                       "algorithm_code");
+    }
+    SECTION("another chip") {
+        expect_refused(one(test::MakeHandedModel("7982161", test::HandedConfig("7982161", "BM0000"))),
+                       "chip_type");
+    }
+    SECTION("two networks") {
+        expect_refused(one(test::MakeHandedModel("7982161", test::HandedConfig("7982161", chip, R"({},{})"))),
+                       "exactly one network");
+    }
+    SECTION("a file named in the config") {
+        expect_refused(one(test::MakeHandedModel(
+                           "7982161", test::HandedConfig("7982161", chip, R"({"file_name":"x"})"))),
+                       "names a file");
+    }
+    SECTION("a model file of another format") {
+        auto model       = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+        model.model.name = "model.bin";
+        expect_refused(one(model), "model file");
+    }
+    SECTION("a size other than the descriptor's") {
+        auto model = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+        model.model.bytes += 1;
+        expect_refused(one(model), "bytes");
+    }
+    SECTION("a descriptor that is not sealed") {
+        auto model = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+        close(model.model.fd);
+        model.model.fd = test::SealedMemoryFile("weights", false);
+        expect_refused(one(model), "not sealed");
+    }
+    SECTION("two models with one code") {
+        std::vector<util::HandedModel> models;
+        models.push_back(test::MakeHandedModel("7982161", test::HandedConfig("7982161")));
+        auto second   = test::MakeHandedModel("7982161", test::HandedConfig("7982161"));
+        second.digest = std::string(64, 'f');
+        models.push_back(second);
+        SocketPair pair;
+        ForkedWorker worker(pair, ChannelSettings{});
+        Started(pair.Service(), worker.Pid());
+        HandOver(pair.Service(), models);
+        const auto refused = Json::parse(Receive(pair.Service()).message);
+        REQUIRE(refused["type"] == "models_refused");
+        REQUIRE(refused["refusals"].size() == 1);
+        CHECK(refused["refusals"][0]["digest"] == std::string(64, 'f'));
+        CHECK_THAT(refused["refusals"][0]["reason"].get<std::string>(),
+                   Catch::Matchers::ContainsSubstring("another handed model"));
+        CHECK(worker.WaitForExit() == 2);
+        CloseHanded(models);
+    }
+}
+
+TEST_CASE("A worker ends on a handover that breaks the protocol", "[service-channel][handover]") {
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Started(pair.Service(), worker.Pid());
+    std::vector<util::HandedModel> models;
+    models.push_back(test::MakeHandedModel("7982161", test::HandedConfig("7982161")));
+    const auto& model = models.front();
+
+    SECTION("a request before the models end") {
+        SendWithDescriptors(pair.Service(), 1, Request(kEchoRoute), {model.config.fd});
+        CHECK(worker.WaitForExit() == 2);
+    }
+    SECTION("two descriptors on one model file") {
+        Send(pair.Service(), 0, ModelMessage(model));
+        SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.config),
+                            {model.config.fd, model.model.fd});
+        CHECK(worker.WaitForExit() == 2);
+    }
+    SECTION("a model file without a descriptor") {
+        Send(pair.Service(), 0, ModelMessage(model));
+        Send(pair.Service(), 0, ModelFileMessage(model.config));
+        CHECK(worker.WaitForExit() == 2);
+    }
+    SECTION("a third model file") {
+        Send(pair.Service(), 0, ModelMessage(model));
+        SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.config), {model.config.fd});
+        SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.model), {model.model.fd});
+        SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.model), {model.model.fd});
+        CHECK(worker.WaitForExit() == 2);
+    }
+    SECTION("a descriptor on the model message") {
+        SendWithDescriptors(pair.Service(), 0, ModelMessage(model), {model.config.fd});
+        CHECK(worker.WaitForExit() == 2);
+    }
+    SECTION("a model message with an unknown field") {
+        auto message    = ModelMessage(model);
+        message["path"] = "/data/anet/vision/resource/models";
+        Send(pair.Service(), 0, message);
+        CHECK(worker.WaitForExit() == 2);
+    }
+    SECTION("more models than a worker takes") {
+        for (std::size_t index = 0; index < util::kMaxHandedModels; ++index) {
+            Send(pair.Service(), 0, ModelMessage(model));
+            SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.config), {model.config.fd});
+            SendWithDescriptors(pair.Service(), 0, ModelFileMessage(model.model), {model.model.fd});
+        }
+        Send(pair.Service(), 0, ModelMessage(model));
+        CHECK(worker.WaitForExit() == 2);
+    }
+    CloseHanded(models);
+}
+
+TEST_CASE("A serving worker ends when a request carries a descriptor", "[service-channel][handover]") {
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Greet(pair.Service(), worker.Pid());
+    const int stray = test::SealedMemoryFile("stray");
+    SendWithDescriptors(pair.Service(), 1, Request(kEchoRoute), {stray});
+    close(stray);
+    CHECK(worker.WaitForExit() == 1);
 }

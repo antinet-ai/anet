@@ -31,13 +31,9 @@ public:
     bool GetOverviewStructureRecord() override;
     void SetOverviewStructureFile(bool value) override;
     bool GetOverviewStructureFile() override;
-    bool GetModelDebug() override;
     size_t GetNumber() override;
     std::string LogPath() override;
     std::string LogWebPath() override;
-
-    // ── ModelPathUtil ──
-    void SetModelPath(const std::string& algCode, const std::string& modelPath) override;
 
     // ── MemoryPoolMng ──
     std::string OutputMallocBuf() override;

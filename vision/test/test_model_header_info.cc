@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "catch_amalgamated.hpp"
-#include "infer/BmodelTool.h"
 #include "nn/utils/model_header_info.h"
 
 namespace fs = std::filesystem;
@@ -104,51 +103,4 @@ TEST_CASE("plain nn header allows segments larger than 512MB", "[model_header]")
     REQUIRE(parse_result.header.model_sizes[0] == large_segment_size);
     REQUIRE(anet::vision::nn::ValidatePlainNnFileSize(
         parse_result.header, static_cast<uint64_t>(anet::vision::nn::kPlainNnHeaderSize) + large_segment_size));
-}
-
-TEST_CASE("BmodelTool ConvertToNn writes plain header and concatenated payloads", "[model_header]") {
-    fs::path dir          = MakeTempDir("anet_vision_model_header");
-    fs::path first_model  = dir / "first.bmodel";
-    fs::path second_model = dir / "second.bmodel";
-    fs::path output_model = dir / "model.nn";
-
-    WriteBinaryFile(first_model, "abc");
-    WriteBinaryFile(second_model, "defgh");
-
-    std::string error =
-        anet::vision::BmodelTool::ConvertToNn({first_model.string(), second_model.string()}, output_model.string());
-    REQUIRE(error.empty());
-
-    std::vector<char> data = ReadBinaryFile(output_model);
-    REQUIRE(data.size() == anet::vision::nn::kPlainNnHeaderSize + 8);
-
-    std::array<char, anet::vision::nn::kPlainNnHeaderSize> encoded{};
-    std::copy(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(encoded.size()), encoded.begin());
-
-    auto parse_result = anet::vision::nn::ParsePlainNnHeader(encoded);
-    REQUIRE(parse_result);
-    REQUIRE(parse_result.header.model_count == 2);
-    REQUIRE(parse_result.header.model_sizes[0] == 3);
-    REQUIRE(parse_result.header.model_sizes[1] == 5);
-
-    std::string payload(data.begin() + static_cast<std::ptrdiff_t>(anet::vision::nn::kPlainNnHeaderSize),
-                        data.end());
-    REQUIRE(payload == "abcdefgh");
-
-    fs::remove_all(dir);
-}
-
-TEST_CASE("BmodelTool ConvertToNn refuses output that aliases an input", "[model_header]") {
-    fs::path dir   = MakeTempDir("anet_vision_model_header_alias");
-    fs::path model = dir / "model.nn";
-
-    WriteBinaryFile(model, "abc");
-
-    std::string error = anet::vision::BmodelTool::ConvertToNn({model.string()}, model.string());
-    REQUIRE_FALSE(error.empty());
-
-    std::vector<char> data = ReadBinaryFile(model);
-    REQUIRE(std::string(data.begin(), data.end()) == "abc");
-
-    fs::remove_all(dir);
 }

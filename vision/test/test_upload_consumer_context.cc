@@ -181,131 +181,6 @@ namespace {
 
 }  // namespace
 
-TEST_CASE("Upload consumers enforce owner purpose and one-shot model paths", "[upload-staging][api]") {
-    ModelConsumerMocks mocks;
-    TempDirectory temp;
-    service::UploadStagingServiceImpl staging(MakeConfig(temp.Path() / "sessions"));
-    test::ScopedServiceOverride<service::IUploadStagingService> registration(staging);
-    MessageModelHandler handler(mocks.modelSvc);
-
-    SECTION("a matching owner can consume an archive only once") {
-        const auto upload = StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kModelArchive,
-                                      "model.zip", "archive");
-        REQUIRE_CALL(mocks.modelSvc, ModelAdd(upload.server_path)).RETURN(util::ErrorEnum::Success);
-
-        Model::MsgUploadRecv request;
-        request.uploadId = upload.upload_id;
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
-        CHECK(error == util::ErrorEnum::Success);
-        CHECK_FALSE(fs::exists(upload.server_path));
-
-        Model::MsgUploadRecv replay;
-        replay.uploadId = upload.upload_id;
-        error.clear();
-        (void)handler.Handle(std::move(replay), ServiceCallerContext("owner"), error);
-        CHECK(error == util::ErrorEnum::NoSuchId);
-    }
-
-    SECTION("model import consumes a formal archive ID") {
-        const auto upload = StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kModelArchive,
-                                      "import.zip", "archive");
-        REQUIRE_CALL(mocks.modelSvc, ImportModel(upload.server_path)).RETURN(util::ErrorEnum::Success);
-
-        Model::MsgImportModelRecv request;
-        request.uploadId = upload.upload_id;
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
-        CHECK(error == util::ErrorEnum::Success);
-        CHECK_FALSE(fs::exists(upload.server_path));
-    }
-
-    SECTION("R1 accepts only the registered opaque compatibility reference") {
-        const auto upload = StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kModelArchive,
-                                      "legacy.zip", "archive");
-        REQUIRE_CALL(mocks.modelSvc, ModelAdd(upload.server_path)).RETURN(util::ErrorEnum::Success);
-
-        Model::MsgUploadRecv request;
-        request.filePath = upload.legacy_reference;
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
-        CHECK(error == util::ErrorEnum::Success);
-        CHECK_FALSE(fs::exists(upload.server_path));
-    }
-
-    SECTION("a different principal cannot consume a formal ID") {
-        const auto upload = StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kModelArchive,
-                                      "private.zip", "archive");
-        Model::MsgUploadRecv request;
-        request.uploadId = upload.upload_id;
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), ServiceCallerContext("other"), error);
-        CHECK(error == util::ErrorEnum::AuthFailed);
-        CHECK(fs::exists(upload.server_path));
-        CHECK(staging.Cancel("owner", upload.upload_id) == util::ErrorEnum::Success);
-    }
-
-    SECTION("all atomic model components are claimed together by formal IDs") {
-        const auto model = StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kModelComponent,
-                                     "model.bmodel", "model");
-        const auto vocab = StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kModelComponent,
-                                     "vocab.txt", "vocab");
-        const auto tokenizer =
-            StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kModelComponent,
-                      "tokenizer.json", "tokenizer");
-        const auto character_table =
-            StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kModelComponent,
-                      "characters.txt", "characters");
-        REQUIRE_CALL(mocks.modelSvc, AddAtomicModel(_, _, _, _, _, vocab.server_path, tokenizer.server_path,
-                                                    character_table.server_path, _, _))
-            .WITH(_5.size() == 1 && _5.front().filePath == model.server_path)
-            .RETURN(util::ErrorEnum::Success);
-
-        Model::MsgAddRecv request;
-        Model::BmodelFileInfo file;
-        file.role     = "main";
-        file.uploadId = model.upload_id;
-        request.bmodelFiles.push_back(file);
-        request.vocabUploadId          = vocab.upload_id;
-        request.tokenizerUploadId      = tokenizer.upload_id;
-        request.characterTableUploadId = character_table.upload_id;
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
-        CHECK(error == util::ErrorEnum::Success);
-        CHECK_FALSE(fs::exists(model.server_path));
-        CHECK_FALSE(fs::exists(vocab.server_path));
-        CHECK_FALSE(fs::exists(tokenizer.server_path));
-        CHECK_FALSE(fs::exists(character_table.server_path));
-    }
-
-    SECTION("batch component consumption is atomic across owners") {
-        const auto owner_upload = StageFile(staging, temp.Path(), "owner",
-                                            service::UploadPurpose::kModelComponent, "owner.bmodel", "a");
-        const auto other_upload = StageFile(staging, temp.Path(), "other",
-                                            service::UploadPurpose::kModelComponent, "other.bmodel", "b");
-
-        Model::MsgAddRecv request;
-        Model::BmodelFileInfo encoder;
-        encoder.role     = "encoder";
-        encoder.uploadId = owner_upload.upload_id;
-        Model::BmodelFileInfo decoder;
-        decoder.role        = "decoder";
-        decoder.uploadId    = other_upload.upload_id;
-        request.bmodelFiles = {encoder, decoder};
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), ServiceCallerContext("owner"), error);
-        CHECK(error == util::ErrorEnum::AuthFailed);
-
-        std::string still_registered;
-        CHECK(staging.GetLegacyPath("owner", owner_upload.upload_id, service::UploadPurpose::kModelComponent,
-                                    still_registered) == util::ErrorEnum::Success);
-        CHECK(staging.GetLegacyPath("other", other_upload.upload_id, service::UploadPurpose::kModelComponent,
-                                    still_registered) == util::ErrorEnum::Success);
-        CHECK(staging.Cancel("owner", owner_upload.upload_id) == util::ErrorEnum::Success);
-        CHECK(staging.Cancel("other", other_upload.upload_id) == util::ErrorEnum::Success);
-    }
-}
-
 TEST_CASE("Upload consumers bind purpose before invoking business services", "[upload-staging][api]") {
     TempDirectory temp;
     service::UploadStagingServiceImpl staging(MakeConfig(temp.Path() / "sessions"));
@@ -530,39 +405,6 @@ TEST_CASE("File-consuming context handlers reject HTTP and MQTT path requests", 
         CHECK(error == util::ErrorEnum::InvalidParam);
     }
 
-    SECTION("model archive") {
-        ModelConsumerMocks mocks;
-        MessageModelHandler handler(mocks.modelSvc);
-        Model::MsgUploadRecv request;
-        request.filePath = "/tmp/model.zip";
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), context, error);
-        CHECK(error == util::ErrorEnum::InvalidParam);
-    }
-
-    SECTION("model import") {
-        ModelConsumerMocks mocks;
-        MessageModelHandler handler(mocks.modelSvc);
-        Model::MsgImportModelRecv request;
-        request.filePath = "/tmp/model.zip";
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), context, error);
-        CHECK(error == util::ErrorEnum::InvalidParam);
-    }
-
-    SECTION("model components") {
-        ModelConsumerMocks mocks;
-        MessageModelHandler handler(mocks.modelSvc);
-        Model::MsgAddRecv request;
-        Model::BmodelFileInfo file;
-        file.role     = "main";
-        file.filePath = "/tmp/model.bmodel";
-        request.bmodelFiles.push_back(file);
-        std::error_condition error;
-        (void)handler.Handle(std::move(request), context, error);
-        CHECK(error == util::ErrorEnum::InvalidParam);
-    }
-
     SECTION("upload temp") {
         ModelConsumerMocks mocks;
         MessageModelHandler handler(mocks.modelSvc);
@@ -739,7 +581,7 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
         return request;
     };
 
-    SECTION("model and upgrade purposes are refused until signed bundles") {
+    SECTION("model purposes are refused for signed bundles and upgrades until signed updates") {
         for (const char* purpose : {"model-component", "model-archive", "upgrade"}) {
             INFO(purpose);
             auto request    = make_request();
@@ -750,7 +592,9 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
                 MultipartContext("owner", request_file, request_file.filename().string(), content.size()), error);
             CHECK(error == util::ErrorEnum::RefusedUntilLaterSpec);
             REQUIRE(response.resMsg.size() == 1);
-            CHECK(response.resMsg.front().msgText.find("specs/003") != std::string::npos);
+            const std::string expected =
+                std::string(purpose) == "upgrade" ? "specs/0036" : "only as signed bundles";
+            CHECK(response.resMsg.front().msgText.find(expected) != std::string::npos);
         }
         CHECK(fs::directory_iterator(temp.Path() / "sessions") == fs::directory_iterator{});
     }

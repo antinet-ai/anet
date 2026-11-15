@@ -1,5 +1,6 @@
 #include "network/channel/ChannelFrames.h"
 
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -20,10 +21,43 @@ namespace {
         kEndBeforeAnyByte,
     };
 
-    Fill ReadExactOrEnd(int fd, char* buffer, std::size_t size) {
+    /// Reads with recvmsg so descriptors sent with the bytes are taken, never
+    /// left open in the kernel's queue; control data cut short means more
+    /// descriptors arrived than a read may carry, which ends the channel.
+    ssize_t ReceiveSome(int fd, char* buffer, std::size_t size, std::vector<OwnedDescriptor>& descriptors) {
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * kMaxDescriptorsPerRead)];
+        iovec data{buffer, size};
+        msghdr message{};
+        message.msg_iov        = &data;
+        message.msg_iovlen     = 1;
+        message.msg_control    = control;
+        message.msg_controllen = sizeof(control);
+        const auto count       = recvmsg(fd, &message, MSG_CMSG_CLOEXEC);
+        if (count < 0) {
+            return count;
+        }
+        for (cmsghdr* header = CMSG_FIRSTHDR(&message); header != nullptr;
+             header          = CMSG_NXTHDR(&message, header)) {
+            if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) {
+                continue;
+            }
+            const auto payload = header->cmsg_len - CMSG_LEN(0);
+            for (std::size_t index = 0; index < payload / sizeof(int); ++index) {
+                int received = -1;
+                std::memcpy(&received, CMSG_DATA(header) + index * sizeof(int), sizeof(int));
+                descriptors.emplace_back(received);
+            }
+        }
+        if ((message.msg_flags & MSG_CTRUNC) != 0) {
+            throw FrameError("more descriptors arrived than one read may carry");
+        }
+        return count;
+    }
+
+    Fill ReadExactOrEnd(int fd, char* buffer, std::size_t size, std::vector<OwnedDescriptor>& descriptors) {
         std::size_t filled = 0;
         while (filled < size) {
-            const auto count = read(fd, buffer + filled, size - filled);
+            const auto count = ReceiveSome(fd, buffer + filled, size - filled, descriptors);
             if (count == 0) {
                 if (filled == 0) {
                     return Fill::kEndBeforeAnyByte;
@@ -73,6 +107,22 @@ namespace {
 
 }  // namespace
 
+OwnedDescriptor::~OwnedDescriptor() {
+    if (fd_ >= 0) {
+        close(fd_);
+    }
+}
+
+OwnedDescriptor& OwnedDescriptor::operator=(OwnedDescriptor&& other) noexcept {
+    if (this != &other) {
+        if (fd_ >= 0) {
+            close(fd_);
+        }
+        fd_ = other.Release();
+    }
+    return *this;
+}
+
 ReadStatus ReadPacket(int fd, const PacketLimits& limits, Packet& packet) {
     packet                    = Packet{};
     bool started              = false;
@@ -81,7 +131,7 @@ ReadStatus ReadPacket(int fd, const PacketLimits& limits, Packet& packet) {
     std::string current;
     while (true) {
         unsigned char header[kFrameHeaderBytes];
-        if (ReadExactOrEnd(fd, reinterpret_cast<char*>(header), kFrameHeaderBytes) ==
+        if (ReadExactOrEnd(fd, reinterpret_cast<char*>(header), kFrameHeaderBytes, packet.descriptors) ==
             Fill::kEndBeforeAnyByte) {
             if (!started) {
                 return ReadStatus::kClosed;
@@ -115,7 +165,8 @@ ReadStatus ReadPacket(int fd, const PacketLimits& limits, Packet& packet) {
         }
         const auto start = current.size();
         current.resize(start + length);
-        if (length > 0 && ReadExactOrEnd(fd, current.data() + start, length) == Fill::kEndBeforeAnyByte) {
+        if (length > 0 && ReadExactOrEnd(fd, current.data() + start, length, packet.descriptors) ==
+                              Fill::kEndBeforeAnyByte) {
             throw FrameError("the channel ended inside a frame");
         }
         if (kind == static_cast<std::uint8_t>(FrameKind::kContinues)) {

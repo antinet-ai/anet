@@ -46,9 +46,6 @@ public:
     /// Get the user data directory path.
     virtual std::string UserDataPath() = 0;
 
-    /// Check whether model debug mode is enabled.
-    virtual bool GetModelDebug() = 0;
-
     /// Get a configuration number value.
     virtual size_t GetNumber() = 0;
 
@@ -57,13 +54,6 @@ public:
 
     /// Get the web-accessible log directory path.
     virtual std::string LogWebPath() = 0;
-
-    // ── Model Path Utility ──
-
-    /// Register a model path mapping for an algorithm code.
-    /// @param algCode   Algorithm code identifier.
-    /// @param modelPath Absolute path to the model directory.
-    virtual void SetModelPath(const std::string& algCode, const std::string& modelPath) = 0;
 
     // ── System Overviews and Logging ──
 

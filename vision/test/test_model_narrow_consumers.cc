@@ -52,12 +52,3 @@ TEST_CASE("AlgorithmValidator uses only model query registration", "[model-query
         REQUIRE(packet.modelInfo.bActive);
     }
 }
-
-TEST_CASE("AppInfoService delegates model paths through the narrow interface", "[model-path]") {
-    anet::vision::test::MockModelService mock;
-    anet::vision::test::ScopedServiceOverride<IModelPathMapping> registration(mock);
-    REQUIRE_FALSE(ServiceRegistry::Instance().Has<IModelService>());
-    AppInfoServiceImpl app;
-    REQUIRE_CALL(mock, SetModelPathMapping("algorithm", "/models/custom"));
-    app.SetModelPath("algorithm", "/models/custom");
-}

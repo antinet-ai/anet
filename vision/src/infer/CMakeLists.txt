@@ -12,7 +12,6 @@ add_library(anet_vision_infer OBJECT
     AiRecognizerInterface.cc        AiRecognizerInterface.h
     AiRecognizerUnify.cc            AiRecognizerUnify.h
     AiTrackerUnify.cc               AiTrackerUnify.h
-    BmodelTool.cc                   BmodelTool.h
     DinoDetectorUnify.cc            DinoDetectorUnify.h
     InferPoolTypes.h
     Qwen3VLUnify.cc                 Qwen3VLUnify.h
@@ -26,7 +25,7 @@ target_include_directories(anet_vision_infer PRIVATE
 
 target_link_libraries(anet_vision_infer PRIVATE anet_vision_common)
 
-# Backend link dependencies used by AiComponment.cc and BmodelTool.cc
+# Backend link dependencies used by AiComponment.cc
 if(ANET_VISION_NN_USE_SOPHON_BACKEND)
     target_link_libraries(anet_vision_infer PRIVATE bmlib bmcv)
 endif()

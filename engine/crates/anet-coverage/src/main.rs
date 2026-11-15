@@ -832,6 +832,7 @@ fn load(file: &Path, threads: u32, budget_bytes: u64, repack: bool) -> Result<Lo
             .public_keys()
             .map_err(|error| failed(error.to_string()))?,
         [BundleKind::Base],
+        anet_trust::RolePatterns::every_role(),
     )
     .map_err(|error| failed(error.to_string()))?;
     let store = ModelStore::new(

@@ -154,6 +154,16 @@ fn check_signatures(
     Ok(())
 }
 
+/// The manifest an envelope carries, parsed without checking any
+/// signature. Only a sender may use it, to send a bundle's files in the
+/// order its manifest lists them; whoever receives the bundle verifies the
+/// envelope before it trusts a byte of it (specs/0032, VMT-5).
+pub fn unverified_manifest(envelope_bytes: &[u8]) -> Result<crate::Manifest, VerifyError> {
+    let parsed = parse_envelope(envelope_bytes, crate::manifest::MANIFEST_PAYLOAD_TYPE)?;
+    crate::Manifest::from_json(&parsed.payload)
+        .map_err(|error| VerifyError::UnverifiedManifest(error.to_string()))
+}
+
 pub fn verify_envelope<'anchors>(
     envelope_bytes: &[u8],
     expected_payload_type: &'static str,
@@ -206,8 +216,13 @@ mod tests {
         let anchors = key_pairs
             .iter()
             .map(|(name, key_pair)| {
-                TrustAnchor::new(*name, key_pair.public_keys().unwrap(), [BundleKind::Base])
-                    .unwrap()
+                TrustAnchor::new(
+                    *name,
+                    key_pair.public_keys().unwrap(),
+                    [BundleKind::Base],
+                    crate::keys::RolePatterns::every_role(),
+                )
+                .unwrap()
             })
             .collect();
         TrustAnchors::new(anchors).unwrap()

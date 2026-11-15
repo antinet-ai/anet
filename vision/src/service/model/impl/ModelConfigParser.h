@@ -43,16 +43,10 @@ class ModelConfigParser {
 public:
     ModelConfigParser() = delete;
 
-    // Read config.json from `config_path` and parse common fields.
-    // Returns a ParsedModelConfig with `valid == false` if the file cannot be read
-    // or algorithm_code is missing.
-    static ParsedModelConfig Parse(const std::string& config_path);
-
-    // Parse version string from the model directory name.
-    // Supports new format "..._V1.0.3" and legacy "_v1003".
-    // Falls back to `fallback_version` if no pattern matches.
-    static std::string ParseVersionFromDirName(const std::string& dir_name,
-                                               const std::string& fallback_version);
+    // Parse the common fields of a config.json's text; `source` names it in
+    // logs. Returns a ParsedModelConfig with `valid == false` if the text is
+    // not a JSON object or algorithm_code is missing.
+    static ParsedModelConfig Parse(const std::string& config_text, const std::string& source);
 
     // Join a shape vector (e.g., {1, 3, 640, 640}) into a comma-separated string.
     static std::string JoinShape(const std::vector<int>& shape);

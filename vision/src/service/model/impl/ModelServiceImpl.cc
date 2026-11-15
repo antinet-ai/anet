@@ -3,435 +3,155 @@
 #include "service/model/impl/ModelServiceImpl.h"
 // clang-format on
 
-#include <sys/stat.h>
-
 #include <algorithm>
-#include <array>
-#include <cctype>
-#include <filesystem>
-#include <fstream>
 #include <nlohmann/json.hpp>
-#include <regex>
-#include <sstream>
-#include <string_view>
-#include <unordered_set>
 
 #include "service/model/impl/ModelConfigParser.h"
-#include "util/ArchiveListingValidator.h"
+#include "service/model/impl/ModelPathMapper.h"
 #include "util/ErrorCode.h"
-#include "util/Exception.h"
-#include "util/Exec.h"
+#include "util/HandedModels.h"
 #include "util/JsonFileUtil.h"
-#include "util/JsonStructUtil.h"
-#include "util/LimitedTypeJson.h"
-#include "util/NnBackendConstants.h"
+#include "util/Log.h"
 #include "util/PathUtil.h"
-#include "util/ResourceBudget.h"
-#include "util/StringUtil.h"
-#include "util/TimeUtil.h"
 
 namespace anet::vision::service {
 
 namespace {
 
-    constexpr size_t kMaxLegacyModelArchiveEntries = 10000;
-
-    bool InspectZipMemberPaths(const std::string& archive_path, const std::string& extraction_root,
-                               anet::vision::util::ArchiveListingInspection& inspection) {
-        if (!anet::vision::util::InspectArchiveListingFile(archive_path,
-                                                    anet::vision::util::ArchiveListingFormat::kZipVerbose,
-                                                    kMaxLegacyModelArchiveEntries, inspection) ||
-            inspection.total_bytes == 0) {
-            return false;
+    anet::vision::ModelInfo HandedModelInfo(const util::HandedModel& model,
+                                            const detail::ParsedModelConfig& cfg) {
+        anet::vision::ModelInfo info;
+        info.id      = cfg.algorithm_code;
+        info.name    = cfg.model_name;
+        info.version = cfg.version;
+        for (const auto& parsed : cfg.labels) {
+            anet::vision::ModelLabel label;
+            label.code      = parsed.class_name;
+            label.labelName = parsed.class_name;
+            label.label     = parsed.id;
+            if (parsed.thresholds.size() >= 2) {
+                label.confidenceHigh = parsed.thresholds[0];
+                label.confidence     = parsed.thresholds[1];
+            } else if (parsed.thresholds.size() == 1) {
+                label.confidenceHigh = parsed.thresholds[0];
+                label.confidence     = parsed.thresholds[0];
+            }
+            info.labels.push_back(label);
         }
-        const auto budget = anet::vision::util::InspectStorageResourceBudget(extraction_root);
-        if (!budget.valid) {
-            throw anet::vision::util::ErrorMessage(anet::vision::util::ErrorEnum::SysErr,
-                                            "Cannot inspect legacy model extraction storage");
-        }
-        if (inspection.total_bytes > budget.usable_bytes) {
-            throw anet::vision::util::ResourceLimitError(
-                "Insufficient safe disk space to extract the model archive", "archive-extraction",
-                "model-archive", inspection.total_bytes, budget.usable_bytes, budget.reserve_bytes);
-        }
-        return true;
-    }
-
-    bool ValidateExtractedModelTree(const std::string& root,
-                                    const anet::vision::util::ArchiveListingInspection& inspection) {
-        return anet::vision::path::ValidateDirectoryTreeWithinRoot(
-            root, kMaxLegacyModelArchiveEntries, inspection.largest_file_bytes, inspection.total_bytes);
-    }
-
-    bool IsZipFile(const std::string& path) {
-        std::ifstream stream(path, std::ios::binary);
-        std::array<unsigned char, 4> header{};
-        if (!stream.read(reinterpret_cast<char*>(header.data()), header.size())) {
-            return false;
-        }
-        return header[0] == 'P' && header[1] == 'K' &&
-               ((header[2] == 3 && header[3] == 4) || (header[2] == 5 && header[3] == 6) ||
-                (header[2] == 7 && header[3] == 8));
+        info.bundleDigest  = model.digest;
+        info.bundleVersion = model.version;
+        info.bundleSigner  = model.signer;
+        return info;
     }
 
 }  // namespace
 
-struct ModelServiceImpl::ModelJsonOutputInfo {
-    std::string label;
-    std::string class_name;
-    std::vector<float> threshold;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(ModelJsonOutputInfo, label, class_name, threshold)
-};
-struct ModelServiceImpl::ModelJsonInstruction {
-    std::string output_node;
-    std::vector<int> shape;
-    std::vector<ModelJsonOutputInfo> output_info;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(ModelJsonInstruction, output_node, shape, output_info)
-};
-
-struct ModelServiceImpl::ModelJsonConfig {
-    std::vector<ModelJsonInstruction> instruction;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(ModelJsonConfig, instruction)
-};
-
-struct ModelServiceImpl::ModelLabel {
-    std::string name_cn;
-    std::string class_name;
-    std::string label;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(ModelLabel, name_cn, class_name, label)
-};
-
-struct ModelServiceImpl::ModelJsonInfo {
-    std::string type;
-    std::string chip_type;
-    std::string algorithm_code;
-    std::string version;
-    std::string name;
-    std::vector<ModelLabel> labels;
-    ModelJsonConfig config;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(ModelJsonInfo, type, chip_type, algorithm_code, version,
-                                                config)
-};
-
-struct ModelServiceImpl::ModelLabelInfo {
-    std::string code;
-    std::string name;
-    std::string label;
-    std::string model_type;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(ModelLabelInfo, code, name, label, model_type)
-};
-
-// ──────────────────────────────────────────────
-// Path retrieval
-// ──────────────────────────────────────────────
-
-std::string ModelServiceImpl::GetModelPath() {
-    return anet::vision::path::GetModelPath();
-}
-
-std::string ModelServiceImpl::GetModelTemplatePath() {
-    return anet::vision::path::GetModelTemplatePath();
+void ModelServiceImpl::Init() {
+    const auto handed = util::HandedModels::Current();
+    for (const auto& model : handed->All()) {
+        LOG_INFO("Vision model {} from bundle {} version {} signed by {}", model.algorithm_code, model.digest,
+                 model.version, model.signer);
+    }
+    LOG_INFO("{} vision models were handed over by the service", handed->All().size());
 }
 
 std::string ModelServiceImpl::GetModelComponentsJsonPath() {
     return anet::vision::path::GetModelComponentsJsonPath();
 }
 
-std::vector<std::string> ModelServiceImpl::GetModelSearchPaths() {
-    return anet::vision::path::GetModelSearchPaths();
+std::vector<anet::vision::Model::MsgModelComponent> ModelServiceImpl::GetModelComponents() {
+    const std::string components_file_path = GetModelComponentsJsonPath();
+    std::vector<anet::vision::Model::MsgModelComponent> result;
+
+    nlohmann::json doc;
+    anet::vision::util::ErrorEnum ret =
+        ::anet::vision::util::JsonFileUtil::ReadJsonArray(components_file_path, doc);
+    if (ret != anet::vision::util::ErrorEnum::Success) {
+        LOG_WARN("Failed to read modelComponents JSON file: {}, using empty list", components_file_path);
+        return result;
+    }
+
+    for (const auto& component : doc) {
+        anet::vision::Model::MsgModelComponent msgComponent;
+        if (component.contains("id") && component["id"].is_string())
+            msgComponent.id = component["id"].get<std::string>();
+        if (component.contains("componentName") && component["componentName"].is_string())
+            msgComponent.componentName = component["componentName"].get<std::string>();
+        if (component.contains("componentType") && component["componentType"].is_string())
+            msgComponent.componentType = component["componentType"].get<std::string>();
+        if (component.contains("inputParamConfig") && component["inputParamConfig"].is_string())
+            msgComponent.inputParamConfig = component["inputParamConfig"].get<std::string>();
+        result.push_back(msgComponent);
+    }
+    return result;
 }
 
-void ModelServiceImpl::Init() {
-    import_exporter_.SetHelpers(
-        [this]() { return GetModelPath(); }, [this]() { return GetModelTemplatePath(); },
-        [this](const std::string& code) { return FindModelDir(code); },
-        [this]() { return GenerateUniqueModelCode(); },
-        [this](const nlohmann::json& doc) { ValidateModelOutputFormat(doc); },
-        [this](const std::string& code, const std::string& path) { SetModelPathMapping(code, path); });
-
-    // Scan models directory to build path mappings at startup
-    namespace fs                  = std::filesystem;
-    const std::string preset_root = anet::vision::path::GetPresetModelPath();
-    for (const auto& modelsDir : GetModelSearchPaths()) {
-        const bool is_preset_dir = anet::vision::path::IsWithinRoot(preset_root, modelsDir);
-        std::error_code ec;
-        for (const auto& dirEntry : fs::directory_iterator(modelsDir, ec)) {
-            if (!dirEntry.is_directory())
-                continue;
-            const fs::path cfg_path = dirEntry.path() / "config.json";
-            auto cfg                = detail::ModelConfigParser::Parse(cfg_path.string());
-            if (cfg.valid && !cfg.algorithm_code.empty() && GetModelPathMapping(cfg.algorithm_code).empty()) {
-                SetModelPathMapping(cfg.algorithm_code, dirEntry.path().string());
-            }
-            // Preset models: snapshot the factory config so "restore defaults" can revert user edits.
-            if (is_preset_dir) {
-                const fs::path default_cfg = dirEntry.path() / "config.default.json";
-                std::error_code cp_ec;
-                if (!fs::exists(default_cfg, cp_ec)) {
-                    fs::copy_file(cfg_path, default_cfg, fs::copy_options::skip_existing, cp_ec);
-                }
-            }
-        }
-        if (ec) {
-            LOG_WARN("Failed to scan models directory: {}", modelsDir);
-        }
+anet::vision::util::ErrorEnum ModelServiceImpl::GetModelConfig(const std::string& modelCode,
+                                                               Model::MsgGetConfigSend::ResData& config) {
+    const auto handed = util::HandedModels::Current();
+    const auto* model = handed->Find(modelCode);
+    if (model == nullptr) {
+        LOG_WARN("No active vision bundle has the algorithm code {}", modelCode);
+        return anet::vision::util::ErrorEnum::FileNotExist;
     }
-    LOG_INFO("{}", "ModelServiceImpl Init (disk-based, no model.json)");
-}
-
-std::string ModelServiceImpl::UpzipModelFile(std::string filePath) {
-    namespace fs           = std::filesystem;
-    const auto upload_root = anet::vision::path::GetUploadPath();
-    std::string managed_archive;
-    if (!anet::vision::path::ResolveExistingPathWithinRoot(
-            upload_root, filePath, anet::vision::path::PathEntryType::kRegularFile, managed_archive)) {
-        LOG_WARN("{}", "Reject unmanaged or unsafe legacy model archive");
-        return {};
-    }
-    std::error_code archive_ec;
-    const auto archive_size = fs::file_size(managed_archive, archive_ec);
-    anet::vision::util::ArchiveListingInspection inspection;
-    if (archive_ec || archive_size == 0 || !IsZipFile(managed_archive) ||
-        !InspectZipMemberPaths(managed_archive, upload_root, inspection)) {
-        LOG_WARN("{}", "Reject invalid legacy model archive");
-        return {};
-    }
-
-    std::string upload_path;
-    if (!anet::vision::path::ResolvePathWithinRoot(upload_root, anet::vision::util::RemoveExtension(managed_archive),
-                                            upload_path)) {
-        return {};
-    }
-    std::error_code ec;
-    const auto status = fs::symlink_status(upload_path, ec);
-    if ((!ec && fs::exists(status)) || fs::is_symlink(status)) {
-        LOG_WARN("Legacy model extraction destination already exists: {}", upload_path);
-        return {};
-    }
-
-    std::vector<std::string> argv{"unzip", "-q", "-d", upload_path, managed_archive};
-    std::string out_str;
-    auto ret = anet::vision::util::Exec(argv, out_str);
-    if (ret != 0) {
-        LOG_WARN("unzip legacy model into {} failed: {}", upload_path, out_str);
-        fs::remove_all(upload_path, ec);
-        return "";
-    }
-    if (!ValidateExtractedModelTree(upload_path, inspection)) {
-        LOG_WARN("Legacy model archive extracted unsafe entries into {}", upload_path);
-        fs::remove_all(upload_path, ec);
-        return "";
-    }
-    LOG_INFO("Unpacked managed legacy model archive into {}", upload_path);
-    return upload_path;
-}
-
-anet::vision::util::ErrorEnum ModelServiceImpl::CheckModelValid(std::string un_zip_file, ModelJsonInfo& cfgInfo) {
-    auto file_name = anet::vision::util::GetFileName(un_zip_file);
-    LOG_INFO("{} Get:{}", un_zip_file, file_name);
-    auto keys = anet::vision::util::Split(file_name, "_");
-    if (keys.size() != 5) {
-        LOG_WARN("path:{}{} split To {}, It's Not a Right Model", un_zip_file, file_name, keys.size());
-        return anet::vision::util::ErrorEnum::ModelFileName;
-    }
-    auto plat_form         = keys.at(1);
-    auto id                = keys.at(2);
-    auto name              = keys.at(3);
-    auto version           = keys.at(4);
-    cfgInfo.name           = name;
-    cfgInfo.algorithm_code = id;
-
-    LOG_INFO("{} -> {}/{}/{}/{}", file_name, plat_form, id, name, version);
-
-    std::string filter;
-    auto files = anet::vision::util::GetAllFileName(un_zip_file, filter);
-    if (files.empty()) {
-        LOG_WARN("{} No Model File", un_zip_file);
-        return anet::vision::util::ErrorEnum::ModelFileLack;
-    }
-
-    bool found_model  = false;
-    bool found_json   = false;
-    bool decoded_json = false;
-
-    for (const auto& file : files) {
-        if (file.find(anet::vision::util::kModelFileExt) != std::string::npos ||
-            file.find(".onnx") != std::string::npos || file.find(".rknn") != std::string::npos) {
-            found_model = true;
-        }
-        if (file.find(".json") != std::string::npos) {
-            found_json     = true;
-            auto json_file = (std::filesystem::path(un_zip_file) / file).string();
-            auto content   = anet::vision::util::ReadFile(json_file);
-            if (anet::vision::util::DecodeJson(content, cfgInfo)) {
-                decoded_json = true;
-            }
-        }
-
-        if (file.find(".label") != std::string::npos) {
-            auto json_file = (std::filesystem::path(un_zip_file) / file).string();
-            auto content   = anet::vision::util::ReadFile(json_file);
-            ModelLabelInfo labelInfo;
-            if (anet::vision::util::DecodeJson(content, labelInfo)) {
-                cfgInfo.name = labelInfo.name;
-                (void)anet::vision::util::DecodeJson(labelInfo.label, cfgInfo.labels);  // best-effort
-                LOG_INFO("cfgInfo.labelInfos:{}", labelInfo.label);
-            }
-        }
-    }
-
-    if ((found_model == false) || (found_json == false)) {
-        return anet::vision::util::ErrorEnum::ModelFileLack;
-    }
-    if (decoded_json == false) {
-        return anet::vision::util::ErrorEnum::ModelFileAnalysis;
-    }
-    // config.json "chip_type" is the source of truth; validate it against the chip
-    // set supported by the compiled backend. The folder-name token is a label, not a gate.
-    if (!anet::vision::util::IsSupportedChip(cfgInfo.chip_type)) {
-        LOG_WARN("{} Unsupported ChipType:{}", un_zip_file, cfgInfo.chip_type);
-        return anet::vision::util::ErrorEnum::ModelFilePlatform;
-    }
-    cfgInfo.version = version;
-
+    config.configJson        = util::ReadHandedConfig(*model);
+    config.defaultConfigJson = config.configJson;
+    config.isExportable      = false;
+    config.bundleDigest      = model->digest;
+    config.bundleVersion     = model->version;
+    config.bundleSigner      = model->signer;
     return anet::vision::util::ErrorEnum::Success;
 }
-
-anet::vision::util::ErrorEnum ModelServiceImpl::ModelAdd(const std::string& filePath) {
-    auto un_zip_file = UpzipModelFile(filePath);
-    if (un_zip_file.empty()) {
-        LOG_INFO("Unzip {} Failed", filePath);
-        return anet::vision::util::ErrorEnum::UnZipFileFailed;
-    }
-    ModelJsonInfo modelInfo;
-    auto ret = CheckModelValid(un_zip_file, modelInfo);
-    if (anet::vision::util::ErrorEnum::Success != ret) {
-        return ret;
-    }
-
-    // Move the unzipped model to the models directory
-    const auto destination_name = anet::vision::util::GetFileName(un_zip_file);
-    std::string model_path;
-    if (!anet::vision::path::IsSafePathComponent(destination_name, 200) ||
-        !anet::vision::path::ResolvePathWithinRoot(
-            GetModelPath(), (std::filesystem::path(GetModelPath()) / destination_name).string(),
-            model_path)) {
-        LOG_WARN("Reject unsafe legacy model destination: {}", destination_name);
-        return anet::vision::util::ErrorEnum::InvalidParam;
-    }
-    std::error_code destination_ec;
-    const auto destination_status = std::filesystem::symlink_status(model_path, destination_ec);
-    if (!destination_ec && std::filesystem::exists(destination_status)) {
-        LOG_WARN("Refusing to merge legacy model into existing destination: {}", model_path);
-        return anet::vision::util::ErrorEnum::ExistedName;
-    }
-    auto temp = anet::vision::util::FileMove(un_zip_file, GetModelPath());
-    if (!temp) {
-        LOG_WARN("Move {} to file {} Failed", un_zip_file, GetModelPath());
-        return anet::vision::util::ErrorEnum::FileMoveFailed;
-    }
-    SetModelPathMapping(modelInfo.algorithm_code, model_path);
-
-    LOG_INFO("ModelAdd {} -> {} Success", filePath, model_path);
-    return anet::vision::util::ErrorEnum::Success;
-}
-
-// ── Disk-based helper: convert ParsedModelConfig to anet::vision::ModelInfo ──
-
-namespace {
-    anet::vision::ModelInfo ParsedConfigToModelInfo(const detail::ParsedModelConfig& cfg,
-                                             const std::string& model_dir) {
-        anet::vision::ModelInfo info;
-        info.id      = cfg.algorithm_code;
-        info.name    = cfg.model_name;
-        info.version = detail::ModelConfigParser::ParseVersionFromDirName(
-            std::filesystem::path(model_dir).filename().string(), cfg.version);
-        info.path = model_dir;
-
-        for (const auto& pl : cfg.labels) {
-            anet::vision::ModelLabel label;
-            label.code      = pl.class_name;
-            label.labelName = pl.class_name;
-            label.label     = pl.id;
-            if (pl.thresholds.size() >= 2) {
-                label.confidenceHigh = pl.thresholds[0];
-                label.confidence     = pl.thresholds[1];
-            } else if (pl.thresholds.size() >= 1) {
-                label.confidenceHigh = pl.thresholds[0];
-                label.confidence     = pl.thresholds[0];
-            }
-            info.labels.push_back(label);
-        }
-        return info;
-    }
-}  // namespace
 
 anet::vision::ModelInfo ModelServiceImpl::GetModelInfo(const std::string& modelCode) {
-    std::string model_dir = FindModelDir(modelCode);
-    if (model_dir.empty()) {
+    const auto handed = util::HandedModels::Current();
+    const auto* model = handed->Find(modelCode);
+    if (model == nullptr) {
         return {};
     }
-    auto cfg = detail::ModelConfigParser::Parse((std::filesystem::path(model_dir) / "config.json").string());
+    const auto cfg = detail::ModelConfigParser::Parse(util::ReadHandedConfig(*model), model->digest);
     if (!cfg.valid) {
         return {};
     }
-    return ParsedConfigToModelInfo(cfg, model_dir);
+    return HandedModelInfo(*model, cfg);
 }
 
 std::vector<anet::vision::ModelInfo> ModelServiceImpl::QueryModelInfo(const std::string& modelName,
-                                                               const std::string& modelCode, int page_num,
-                                                               int page_size, size_t& total) {
-    namespace fs = std::filesystem;
+                                                                      const std::string& modelCode,
+                                                                      int page_num, int page_size,
+                                                                      size_t& total) {
     std::vector<anet::vision::ModelInfo> all_models;
-    std::error_code ec;
-    std::unordered_set<std::string> seenModelCodes;
-
-    for (const auto& modelsDir : GetModelSearchPaths()) {
-        ec.clear();
-        for (const auto& dirEntry : fs::directory_iterator(modelsDir, ec)) {
-            if (!dirEntry.is_directory())
-                continue;
-            auto cfg = detail::ModelConfigParser::Parse((dirEntry.path() / "config.json").string());
-            if (!cfg.valid || cfg.algorithm_code.empty() || seenModelCodes.count(cfg.algorithm_code))
-                continue;
-            seenModelCodes.insert(cfg.algorithm_code);
-            auto info = ParsedConfigToModelInfo(cfg, dirEntry.path().string());
-            // Apply filters
-            if (!modelName.empty() && info.name.find(modelName) == std::string::npos)
-                continue;
-            if (!modelCode.empty() && info.id.find(modelCode) == std::string::npos)
-                continue;
-            all_models.push_back(std::move(info));
-        }
-        if (ec) {
-            LOG_WARN("Failed to iterate models directory: {}", modelsDir);
-        }
+    const auto handed = util::HandedModels::Current();
+    for (const auto& model : handed->All()) {
+        const auto cfg = detail::ModelConfigParser::Parse(util::ReadHandedConfig(model), model.digest);
+        if (!cfg.valid)
+            continue;
+        auto info = HandedModelInfo(model, cfg);
+        if (!modelName.empty() && info.name.find(modelName) == std::string::npos)
+            continue;
+        if (!modelCode.empty() && info.id.find(modelCode) == std::string::npos)
+            continue;
+        all_models.push_back(std::move(info));
     }
 
     total = all_models.size();
     if (page_num <= 0 || page_size <= 0)
         return {};
-
-    size_t start_idx = static_cast<size_t>((page_num - 1) * page_size);
+    const size_t start_idx = static_cast<size_t>(page_num - 1) * static_cast<size_t>(page_size);
     if (start_idx >= all_models.size())
         return {};
-
-    size_t end_idx = std::min(start_idx + static_cast<size_t>(page_size), all_models.size());
-    return {all_models.begin() + start_idx, all_models.begin() + end_idx};
+    const size_t end_idx = std::min(start_idx + static_cast<size_t>(page_size), all_models.size());
+    return {all_models.begin() + static_cast<std::ptrdiff_t>(start_idx),
+            all_models.begin() + static_cast<std::ptrdiff_t>(end_idx)};
 }
 
 bool ModelServiceImpl::ModelValid(const std::string& modelCode, std::string& modelName) {
-    std::string model_dir = FindModelDir(modelCode);
-    if (model_dir.empty()) {
+    const auto info = GetModelInfo(modelCode);
+    if (info.id.empty()) {
         modelName = modelCode;
         return false;
     }
-    auto cfg = detail::ModelConfigParser::Parse((std::filesystem::path(model_dir) / "config.json").string());
-    if (!cfg.valid) {
-        modelName = modelCode;
-        return false;
-    }
-    modelName = cfg.model_name;
+    modelName = info.name;
     return true;
 }
 
@@ -440,36 +160,15 @@ bool ModelServiceImpl::ModelValid(const std::string& modelCode) {
     return ModelValid(modelCode, modelName);
 }
 
-// ──────────────────────────────────────────────
-// Private helpers
-// ──────────────────────────────────────────────
-
-std::string ModelServiceImpl::FindModelDir(const std::string& modelCode) {
-    namespace fs = std::filesystem;
-    std::string result;
-
-    // Chip-agnostic: folder is prod_<TOKEN>_<CODE>_<NAME>_<VERSION> where TOKEN may be
-    // BM1688, CV186X, SOPHGO, ... Locate by algorithm code (matched literally after the
-    // token, so codes containing underscores are handled correctly).
-    std::regex pattern("^prod_[A-Z0-9]+_" + modelCode + "_");
-
-    for (const auto& modelsDir : GetModelSearchPaths()) {
-        std::error_code ec;
-        for (const auto& dirEntry : fs::directory_iterator(modelsDir, ec)) {
-            if (!dirEntry.is_directory())
-                continue;
-            std::string dir_name = dirEntry.path().filename().string();
-            if (std::regex_search(dir_name, pattern)) {
-                result = dirEntry.path().string();
-                break;
-            }
-        }
-        if (!result.empty())
-            break;
-    }
-    return result;
+bool ModelServiceImpl::GetModelCfg(const std::string& algCode, std::string& cfgPath, std::string& modelPath) {
+    return ModelPathMapper::GetModelCfg(algCode, cfgPath, modelPath);
 }
 
-// Crud operations — moved to ModelServiceCrud.cc
+bool ModelServiceImpl::GetModelCfg(const std::string& algCode, std::string& /*cfgPath*/,
+                                   std::string& /*modelPath*/, std::string& /*wordDictPath*/) {
+    LOG_WARN("Model {} needs a word dictionary; multi-file vision models are refused until their spec",
+             algCode);
+    return false;
+}
 
 }  // namespace anet::vision::service

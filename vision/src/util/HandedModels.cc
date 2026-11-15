@@ -1,0 +1,199 @@
+#include "util/HandedModels.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+#include <mutex>
+
+#include "nlohmann/json.hpp"
+#include "util/NnBackendConstants.h"
+
+namespace anet::vision::util {
+namespace {
+
+    constexpr std::string_view kRolePrefix = "vision-";
+    constexpr std::size_t kMaxCodeDigits   = 16;
+
+    std::mutex& InstalledMutex() {
+        static std::mutex mutex;
+        return mutex;
+    }
+
+    std::shared_ptr<const HandedModels>& Installed() {
+        static std::shared_ptr<const HandedModels> installed =
+            std::make_shared<const HandedModels>(std::vector<HandedModel>{});
+        return installed;
+    }
+
+    bool EndsWith(std::string_view text, std::string_view ending) {
+        return text.size() >= ending.size() && text.substr(text.size() - ending.size()) == ending;
+    }
+
+    bool IsPlainFileName(std::string_view name) {
+        if (name.empty() || name.front() == '.' || name.size() > 128) {
+            return false;
+        }
+        for (const unsigned char character : name) {
+            const bool allowed = (character >= 'a' && character <= 'z') ||
+                                 (character >= 'A' && character <= 'Z') ||
+                                 (character >= '0' && character <= '9') || character == '.' ||
+                                 character == '_' || character == '-';
+            if (!allowed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// A descriptor the service sealed against every change, of the size it
+    /// announced, so the bytes read here are the bytes it verified.
+    std::string CheckSealedFile(const HandedFile& file) {
+        constexpr int kAllSeals = F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE;
+        const int seals         = fcntl(file.fd, F_GET_SEALS);
+        if (seals < 0) {
+            return file.name + " is not a sealable in-memory file: " + std::strerror(errno);
+        }
+        if ((seals & kAllSeals) != kAllSeals) {
+            return file.name + " is not sealed against every change";
+        }
+        struct stat status {};
+        if (fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode)) {
+            return file.name + " is not a regular file";
+        }
+        if (static_cast<std::uint64_t>(status.st_size) != file.bytes) {
+            return file.name + " holds " + std::to_string(status.st_size) + " bytes, and the service sent " +
+                   std::to_string(file.bytes);
+        }
+        return {};
+    }
+
+    std::string CheckConfig(const HandedModel& model) {
+        const auto document = nlohmann::json::parse(ReadHandedConfig(model), nullptr, false);
+        if (!document.is_object()) {
+            return "config.json is not a JSON object";
+        }
+        const auto text = [&document](const char* field) -> std::string {
+            const auto it = document.find(field);
+            return it != document.end() && it->is_string() ? it->get<std::string>() : std::string{};
+        };
+        if (text("algorithm_code") != model.algorithm_code) {
+            return "config.json names algorithm_code " + text("algorithm_code") + ", and the role names " +
+                   model.algorithm_code;
+        }
+        if (text("chip_type") != kModelChipLabel) {
+            return "config.json names chip_type " + text("chip_type") + ", and this build is for " +
+                   std::string(kModelChipLabel);
+        }
+        const auto networks = document.find("models");
+        if (networks == document.end() || !networks->is_array() || networks->size() != 1) {
+            return "config.json must list exactly one network";
+        }
+        const auto& network  = networks->front();
+        const auto file_name = network.is_object() ? network.find("file_name") : network.end();
+        if (!network.is_object() || (file_name != network.end() &&
+                                     !(file_name->is_string() && file_name->get<std::string>().empty()))) {
+            return "config.json's network names a file; the bundle's one model file is used instead";
+        }
+        return {};
+    }
+
+}  // namespace
+
+std::string HandedFile::Path() const {
+    return "/proc/self/fd/" + std::to_string(fd);
+}
+
+std::string CheckHandedModel(HandedModel& model) {
+    if (model.role.rfind(kRolePrefix, 0) != 0) {
+        return "the role " + model.role + " is not a vision role";
+    }
+    const auto rest      = std::string_view(model.role).substr(kRolePrefix.size());
+    const auto separator = rest.rfind('-');
+    if (separator == std::string_view::npos) {
+        return "the role " + model.role + " names no chip";
+    }
+    const auto code = rest.substr(0, separator);
+    const auto chip = rest.substr(separator + 1);
+    bool digits     = !code.empty() && code.size() <= kMaxCodeDigits;
+    for (const char character : code) {
+        digits = digits && character >= '0' && character <= '9';
+    }
+    if (!digits) {
+        return "the role " + model.role + " names no algorithm code of 1 to 16 digits";
+    }
+    if (chip != kModelChip) {
+        return "the role " + model.role + " is for " + std::string(chip) + ", and this build is for " +
+               std::string(kModelChip);
+    }
+    model.algorithm_code = std::string(code);
+    if (model.config.name != kModelConfigFile) {
+        return "the first file is " + model.config.name + ", not config.json";
+    }
+    if (!IsPlainFileName(model.model.name) || !EndsWith(model.model.name, kModelFileExt)) {
+        return "the model file " + model.model.name + " is not a plain " + std::string(kModelFileExt) +
+               " file name";
+    }
+    if (model.config.bytes > kMaxModelConfigBytes) {
+        return "config.json is larger than 1 MiB";
+    }
+    for (const auto* file : {&model.config, &model.model}) {
+        auto reason = CheckSealedFile(*file);
+        if (!reason.empty()) {
+            return reason;
+        }
+    }
+    return CheckConfig(model);
+}
+
+std::string ReadHandedConfig(const HandedModel& model) {
+    std::string bytes(static_cast<std::size_t>(model.config.bytes), '\0');
+    std::size_t filled = 0;
+    while (filled < bytes.size()) {
+        const auto count =
+            pread(model.config.fd, bytes.data() + filled, bytes.size() - filled, static_cast<off_t>(filled));
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            throw std::runtime_error("config.json of bundle " + model.digest + " could not be read");
+        }
+        filled += static_cast<std::size_t>(count);
+    }
+    return bytes;
+}
+
+HandedModels::HandedModels(std::vector<HandedModel> models) : models_(std::move(models)) {}
+
+HandedModels::~HandedModels() {
+    for (auto& model : models_) {
+        for (auto* file : {&model.config, &model.model}) {
+            if (file->fd >= 0) {
+                close(file->fd);
+            }
+        }
+    }
+}
+
+void HandedModels::Install(std::shared_ptr<const HandedModels> models) {
+    std::lock_guard<std::mutex> lock(InstalledMutex());
+    Installed() = std::move(models);
+}
+
+std::shared_ptr<const HandedModels> HandedModels::Current() {
+    std::lock_guard<std::mutex> lock(InstalledMutex());
+    return Installed();
+}
+
+const HandedModel* HandedModels::Find(const std::string& algorithm_code) const {
+    for (const auto& model : models_) {
+        if (model.algorithm_code == algorithm_code) {
+            return &model;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace anet::vision::util

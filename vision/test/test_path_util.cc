@@ -92,18 +92,6 @@ TEST_CASE("PathUtil: GetUploadTmpPath creates an owner-only directory", "[path-u
             std::filesystem::perms::none);
 }
 
-TEST_CASE("PathUtil: GetModelPath returns non-empty", "[path-util]") {
-    TestPathFixture fix;
-    auto model = GetModelPath();
-    REQUIRE(!model.empty());
-}
-
-TEST_CASE("PathUtil: GetModelSearchPaths returns at least one entry", "[path-util]") {
-    TestPathFixture fix;
-    auto paths = GetModelSearchPaths();
-    REQUIRE(!paths.empty());
-}
-
 TEST_CASE("PathUtil: GetResourcePath returns non-empty", "[path-util]") {
     TestPathFixture fix;
     auto res = GetResourcePath();

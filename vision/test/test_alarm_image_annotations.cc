@@ -134,37 +134,32 @@ namespace {
     };
 }  // namespace
 
-TEST_CASE("Alarm class translation requires exact preset source and model label identity",
+TEST_CASE("Alarm class translation requires a signed bundle and model label identity",
           "[alarm][annotations][translation]") {
     AiTargetAnnotation annotation{"fire", "2001003", 0.923F, AiAnnotationSource::Detection};
     ModelInfo model;
-    model.id   = "2001003";
-    model.path = "/tmp/anet-vision-annotation-presets/2001003";
+    model.id           = "2001003";
+    model.bundleDigest = std::string(64, 'a');
     model.labels.push_back({"fire", "fire", "0"});
     const nlohmann::json translations = {{"resource.label.2001003.fire.2001003.0.fire.namecn", "火焰"}};
-    const std::string root            = "/tmp/anet-vision-annotation-presets";
-    CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, root, translations) == "火焰");
-    SECTION("A user override with the same code and class keeps its raw name") {
-        model.path = "/tmp/anet-vision-annotation-users/2001003";
-        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, root, translations) == "fire");
-    }
-    SECTION("A directory sharing only the prefix is not a preset") {
-        model.path = root + "-other/2001003";
-        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, root, translations) == "fire");
+    CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "火焰");
+    SECTION("A model that came from no bundle keeps its raw name") {
+        model.bundleDigest.clear();
+        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "fire");
     }
     SECTION("The runtime model identity and the exact class ID must both match") {
         model.id = "other";
-        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, root, translations) == "fire");
+        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "fire");
         model.id              = annotation.atomic_code;
         model.labels[0].label = "1";
-        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, root, translations) == "fire");
+        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "fire");
     }
     SECTION("Missing metadata and unknown classes never receive guessed translations") {
-        CHECK(alarm::ResolveAlarmTargetLabel(annotation, {}, root, translations) == "fire");
+        CHECK(alarm::ResolveAlarmTargetLabel(annotation, {}, translations) == "fire");
         annotation.label = "category1";
-        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, root, translations) == "category1");
+        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "category1");
         annotation.label = "客户中文类别";
-        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, root, translations) == "客户中文类别");
+        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "客户中文类别");
     }
 }
 

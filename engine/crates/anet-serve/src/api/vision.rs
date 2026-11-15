@@ -25,11 +25,11 @@ const MAX_CONTENT_TYPE_BYTES: usize = 256;
 const NO_SNIFF: HeaderValue = HeaderValue::from_static("nosniff");
 
 impl AppState {
-    fn vision(&self) -> Result<&Arc<VisionWorker>, ServeError> {
+    pub(super) fn vision(&self) -> Result<&Arc<VisionWorker>, ServeError> {
         self.vision.as_ref().ok_or(ServeError::VisionNotConfigured)
     }
 
-    fn vision_session(
+    pub(super) fn vision_session(
         &self,
         connection: &ConnectionInfo,
         headers: &HeaderMap,

@@ -12,6 +12,7 @@ add_library(anet_vision_util OBJECT
     FileUtil.cc          FileUtil.h
     FpsCalc.cc           FpsCalc.h
     FpsCtrl.cc           FpsCtrl.h
+    HandedModels.cc      HandedModels.h
     GeometricPos.cc      GeometricPos.h
     HttpUrlUtil.cc       HttpUrlUtil.h
     JsonFileUtil.cc      JsonFileUtil.h
