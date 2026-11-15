@@ -13,6 +13,18 @@ use tokio::sync::{mpsc, oneshot};
 const SOURCE: &str = env!("CARGO_PKG_NAME");
 const TOKEN_BYTES: usize = 32;
 
+/// A person's session from a browser on the network listener (specs/0042,
+/// CON-2): it outlives the connection that logged in, since browsers spread
+/// requests over several, and is accepted only from the address that did.
+struct BrowserSession {
+    session: Session,
+    address: std::net::IpAddr,
+}
+
+/// The browser sessions held at once, beyond which ended ones are pruned
+/// before a new one is kept.
+const MOST_BROWSER_SESSIONS: usize = 1024;
+
 #[derive(Default)]
 struct ConnectionState {
     program: Option<Session>,
@@ -23,6 +35,7 @@ pub struct ConnectionSessions {
     access: Arc<AccessControl>,
     log: Arc<SecurityLog>,
     connections: Mutex<HashMap<u64, ConnectionState>>,
+    browsers: Mutex<HashMap<String, BrowserSession>>,
     closed_tx: mpsc::UnboundedSender<u64>,
 }
 
@@ -39,6 +52,7 @@ impl ConnectionSessions {
                 access,
                 log,
                 connections: Mutex::new(HashMap::new()),
+                browsers: Mutex::new(HashMap::new()),
                 closed_tx,
             }),
             closed_rx,
@@ -127,6 +141,9 @@ impl ConnectionSessions {
         connection: &ConnectionInfo,
         bearer: Option<&str>,
     ) -> Result<Session, ServeError> {
+        if let (Some(address), Some(token)) = (network_address(connection), bearer) {
+            return self.browser_session(connection, address, token);
+        }
         if let Some(token) = bearer {
             return self.person_session(connection, token);
         }
@@ -231,6 +248,88 @@ impl ConnectionSessions {
         }
     }
 
+    /// A person's login from the network listener: a browser session, not
+    /// tied to the connection (CON-2).
+    pub fn login_browser(
+        &self,
+        connection: &ConnectionInfo,
+        name: &str,
+        password: &Password,
+    ) -> Result<String, ServeError> {
+        let address = network_address(connection).ok_or(ServeError::Unauthenticated(
+            "a browser session is opened only on the network listener",
+        ))?;
+        let session = self.access.login_person(name, password)?;
+        let token = new_token()?;
+        let mut browsers = self.browsers_lock();
+        if browsers.len() >= MOST_BROWSER_SESSIONS {
+            browsers.retain(|_, held| self.access.check_session(&held.session).is_ok());
+        }
+        if browsers.len() >= MOST_BROWSER_SESSIONS {
+            drop(browsers);
+            self.access.logout(&session)?;
+            return Err(ServeError::TooManyInFlight(MOST_BROWSER_SESSIONS as u32));
+        }
+        browsers.insert(token.clone(), BrowserSession { session, address });
+        Ok(token)
+    }
+
+    pub fn logout_browser(
+        &self,
+        connection: &ConnectionInfo,
+        token: &str,
+    ) -> Result<(), ServeError> {
+        let address = network_address(connection).ok_or(ServeError::Unauthenticated(
+            "a browser session is ended only on the network listener",
+        ))?;
+        let session = self.browser_session(connection, address, token)?;
+        self.browsers_lock()
+            .retain(|held, _| !constant_time_equal(held, token));
+        match self.access.logout(&session) {
+            Ok(()) | Err(anet_trust::errors::AccessError::SessionEnded) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn browsers_lock(&self) -> MutexGuard<'_, HashMap<String, BrowserSession>> {
+        self.browsers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn browser_session(
+        &self,
+        connection: &ConnectionInfo,
+        address: std::net::IpAddr,
+        token: &str,
+    ) -> Result<Session, ServeError> {
+        let held = self.browsers_lock().iter().find_map(|(held, browser)| {
+            constant_time_equal(held, token).then(|| (browser.session.clone(), browser.address))
+        });
+        let Some((session, logged_in_from)) = held else {
+            return Err(ServeError::Unauthenticated("unknown token"));
+        };
+        if logged_in_from != address {
+            self.log.record(
+                SecurityEvent::new(SecurityEventKind::LoginRefused, SOURCE)
+                    .field("kind", "person")
+                    .field("reason", "token moved")
+                    .field(
+                        "peer",
+                        self.access
+                            .pseudonym(&connection.peer.account.to_string())?,
+                    ),
+            )?;
+            return Err(ServeError::Unauthenticated(
+                "the token was issued to another address",
+            ));
+        }
+        if self.access.check_session(&session).is_err() {
+            self.browsers_lock()
+                .retain(|held, _| !constant_time_equal(held, token));
+            return Err(ServeError::Unauthenticated("the session has ended"));
+        }
+        Ok(session)
+    }
+
     /// Forgets a cached program session the access layer has ended, so the
     /// next request logs the peer in again.
     pub fn forget_program_session(&self, connection: &ConnectionInfo) {
@@ -238,6 +337,26 @@ impl ConnectionSessions {
             state.program = None;
         }
     }
+}
+
+/// The remote address of a network connection, or none for the local
+/// socket or pipe.
+pub fn network_address(connection: &ConnectionInfo) -> Option<std::net::IpAddr> {
+    match &connection.peer.account {
+        anet_trust::PeerAccount::Network { address } => address
+            .parse::<std::net::SocketAddr>()
+            .ok()
+            .map(|socket| socket.ip()),
+        _ => None,
+    }
+}
+
+fn new_token() -> Result<String, ServeError> {
+    let mut token_bytes = [0u8; TOKEN_BYTES];
+    SystemRandom::new()
+        .fill(&mut token_bytes)
+        .map_err(|_| ServeError::Engine("the random source failed".to_string()))?;
+    Ok(anet_trust::digest::encode_hex(&token_bytes))
 }
 
 fn constant_time_equal(a: &str, b: &str) -> bool {

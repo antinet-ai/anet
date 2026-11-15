@@ -356,6 +356,68 @@ pub(super) async fn api_request(
     Ok(response)
 }
 
+// The console shows media by its data paths (specs/0042, CON-4); each
+// alias answers as the media route.
+pub(super) async fn media_event(
+    state: State<AppState>,
+    connection: ConnectInfo<ConnectionInfo>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    media(state, connection, Path(format!("event/{path}")), headers).await
+}
+
+pub(super) async fn media_web(
+    state: State<AppState>,
+    connection: ConnectInfo<ConnectionInfo>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    media(state, connection, Path(format!("web/{path}")), headers).await
+}
+
+pub(super) async fn media_camera(
+    state: State<AppState>,
+    connection: ConnectInfo<ConnectionInfo>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    media(state, connection, Path(format!("camera/{path}")), headers).await
+}
+
+pub(super) async fn media_logo(
+    state: State<AppState>,
+    connection: ConnectInfo<ConnectionInfo>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    media(state, connection, Path(format!("weblogo/{path}")), headers).await
+}
+
+pub(super) async fn media_audio(
+    state: State<AppState>,
+    connection: ConnectInfo<ConnectionInfo>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    media(state, connection, Path(format!("audioMng/{path}")), headers).await
+}
+
+pub(super) async fn media_libraries(
+    state: State<AppState>,
+    connection: ConnectInfo<ConnectionInfo>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    media(
+        state,
+        connection,
+        Path(format!("weblibPic/{path}")),
+        headers,
+    )
+    .await
+}
+
 pub(super) async fn media(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,

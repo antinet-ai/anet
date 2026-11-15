@@ -22,7 +22,7 @@ const USAGE: &str = "usage:
              [--vision <anet-vision file> --vision-data <dir> --vision-install <dir>
               --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
               --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86>]
-             [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key>]
+             [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--console <dir>]]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
@@ -142,6 +142,7 @@ struct Options {
     listen: Option<std::net::SocketAddr>,
     tls_certificate: Option<PathBuf>,
     tls_key: Option<PathBuf>,
+    console: Option<PathBuf>,
 }
 
 impl Options {
@@ -201,6 +202,7 @@ impl Options {
                     options.tls_certificate = Some(PathBuf::from(value("--tls-certificate")?))
                 }
                 "--tls-key" => options.tls_key = Some(PathBuf::from(value("--tls-key")?)),
+                "--console" => options.console = Some(PathBuf::from(value("--console")?)),
                 "--vision-data" => {
                     options.vision_data = Some(PathBuf::from(value("--vision-data")?))
                 }
@@ -388,6 +390,7 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         worker,
         vision: vision_config(&options)?,
         network: network_config(&options)?,
+        console: options.console.clone(),
     };
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has

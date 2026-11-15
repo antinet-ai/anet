@@ -680,6 +680,7 @@ impl Site {
             worker: None,
             vision: Some(self.vision.clone()),
             network: None,
+            console: None,
         }
     }
 

@@ -151,6 +151,7 @@ impl Service {
         );
         #[cfg(unix)]
         let state = state.with_vision(vision);
+        let state = state.with_console(config.console);
         Ok(Self {
             state,
             closed_rx,

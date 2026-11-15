@@ -38,6 +38,8 @@ pub struct ServeConfig {
     /// The network listener over TLS, off unless the site configures it
     /// (specs/0035, NET-1).
     pub network: Option<NetworkConfig>,
+    /// The built console served at `/console/` (specs/0042, CON-1).
+    pub console: Option<PathBuf>,
 }
 
 /// An address, a PEM certificate chain and its PEM private key.

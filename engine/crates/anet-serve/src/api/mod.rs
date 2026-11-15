@@ -4,6 +4,7 @@
 //! shape or, on `/v1/messages`, the Anthropic Messages shape.
 
 pub mod bounds;
+mod console;
 pub mod embeddings;
 pub mod messages;
 pub mod records;
@@ -32,7 +33,7 @@ use anet_trust::{
     SecurityEventKind, SecurityLog, ServeSettings, Session, SessionId,
 };
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -61,6 +62,8 @@ pub struct AppState {
     pub started: Instant,
     #[cfg(unix)]
     pub vision: Option<Arc<crate::vision::VisionWorker>>,
+    /// The built console's directory (specs/0042, CON-1).
+    pub console: Option<PathBuf>,
     in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
 }
 
@@ -90,8 +93,13 @@ impl AppState {
             started: Instant::now(),
             #[cfg(unix)]
             vision: None,
+            console: None,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn with_console(self, console: Option<PathBuf>) -> Self {
+        Self { console, ..self }
     }
 
     #[cfg(unix)]
@@ -111,8 +119,8 @@ impl AppState {
         connection: &ConnectionInfo,
         headers: &HeaderMap,
     ) -> Result<Session, ServeError> {
-        let bearer = bearer_token(headers)?;
-        self.sessions.authenticate(connection, bearer.as_deref())
+        let token = session_token(connection, headers)?;
+        self.sessions.authenticate(connection, token.as_deref())
     }
 
     fn settle(&self, connection: &ConnectionInfo, error: ServeError) -> ServeError {
@@ -185,6 +193,36 @@ impl Drop for InFlightSlot {
 /// The session token a request presents, from `Authorization: Bearer` or a
 /// non-empty `x-api-key` (specs/0020 MSG-6). An empty `x-api-key` presents
 /// nothing, so a bound program can use a client that insists on a key.
+/// The browser session's cookie (specs/0042, CON-2).
+pub(crate) const SESSION_COOKIE: &str = "anet_session";
+
+/// The token a request presents: its header, or on the network listener the
+/// browser session's cookie (CON-2).
+fn session_token(
+    connection: &ConnectionInfo,
+    headers: &HeaderMap,
+) -> Result<Option<String>, ServeError> {
+    if let Some(token) = bearer_token(headers)? {
+        return Ok(Some(token));
+    }
+    if crate::sessions::network_address(connection).is_none() {
+        return Ok(None);
+    }
+    Ok(session_cookie(headers))
+}
+
+pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|text| text.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SESSION_COOKIE)
+        .map(|(_, value)| value.to_string())
+        .filter(|value| !value.is_empty())
+}
+
 fn bearer_token(headers: &HeaderMap) -> Result<Option<String>, ServeError> {
     let bearer = match headers.get(header::AUTHORIZATION) {
         None => None,
@@ -262,6 +300,9 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/v1/login", post(login))
         .route("/v1/logout", post(logout))
+        .route("/v1/password", post(console::change_password))
+        .route("/console/", get(console::index))
+        .route("/console/{*path}", get(console::file))
         .route("/v1/models", get(models))
         .route("/v1/models/load", post(load_model))
         .route("/v1/models/unload", post(unload_model))
@@ -291,6 +332,12 @@ pub fn router(state: AppState) -> Router {
             post(vision::api_request).put(vision::api_request),
         )
         .route("/v1/vision/media/{*path}", get(vision::media))
+        .route("/event/{*path}", get(vision::media_event))
+        .route("/web/{*path}", get(vision::media_web))
+        .route("/camera/{*path}", get(vision::media_camera))
+        .route("/weblogo/{*path}", get(vision::media_logo))
+        .route("/audioMng/{*path}", get(vision::media_audio))
+        .route("/weblibPic/{*path}", get(vision::media_libraries))
         .route("/v1/vision/events", get(vision::events))
         .route("/v1/vision/decisions/{id}/actions", post(vision::act))
         .route(
@@ -306,6 +353,10 @@ pub fn router(state: AppState) -> Router {
             get(vision_egress::read_egress).put(vision_egress::change_egress),
         );
     router
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            console::refuse_cross_site,
+        ))
         .layer(DefaultBodyLimit::max(
             ServeSettings::MAX_REQUEST_BYTES as usize,
         ))
@@ -333,27 +384,52 @@ async fn login(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     body: Bytes,
-) -> Result<Json<LoginResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let settings = state.settings();
     let request: LoginRequest = parse_body(&body, &settings)?;
     let password = Zeroizing::new(request.password);
-    let token = state.sessions.login_person(
-        &connection,
-        &request.name,
-        &anet_trust::Password::new(password.as_str()),
-    )?;
-    Ok(Json(LoginResponse { token }))
+    let password = anet_trust::Password::new(password.as_str());
+    if crate::sessions::network_address(&connection).is_some() {
+        // A browser session, also set as a cookie scripts cannot read (CON-2).
+        let token = state
+            .sessions
+            .login_browser(&connection, &request.name, &password)?;
+        let cookie = format!("{SESSION_COOKIE}={token}; HttpOnly; Secure; SameSite=Strict; Path=/");
+        let mut response = Json(LoginResponse { token }).into_response();
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&cookie).map_err(|_| {
+                ServeError::Engine("the session cookie is not a header".to_string())
+            })?,
+        );
+        return Ok(response);
+    }
+    let token = state
+        .sessions
+        .login_person(&connection, &request.name, &password)?;
+    Ok(Json(LoginResponse { token }).into_response())
 }
 
 async fn logout(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     headers: HeaderMap,
-) -> Result<StatusCode, ApiError> {
-    let token =
-        bearer_token(&headers)?.ok_or(ServeError::Unauthenticated("a bearer token is required"))?;
+) -> Result<Response, ApiError> {
+    let token = session_token(&connection, &headers)?
+        .ok_or(ServeError::Unauthenticated("a bearer token is required"))?;
+    if crate::sessions::network_address(&connection).is_some() {
+        state.sessions.logout_browser(&connection, &token)?;
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            HeaderValue::from_static(
+                "anet_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0",
+            ),
+        );
+        return Ok(response);
+    }
     state.sessions.logout_person(&connection, &token)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 fn model_object(info: crate::engine::ModelInfo) -> ModelObject {

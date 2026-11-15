@@ -107,6 +107,7 @@ impl Site {
             worker: None,
             vision: None,
             network: None,
+            console: None,
             memory_bytes: 1 << 30,
             threads: NonZeroU32::new(2).unwrap(),
             tasks: Vec::new(),
@@ -1609,6 +1610,8 @@ async fn the_network_listener_serves_persons_over_tls_1_3_only() {
     let token = first.login("operator", PERSON_PASSWORD).await;
     let (status, body) = first.json("GET", "/v1/models", Some(&token), None).await;
     assert_eq!(status, 200, "{body}");
+    // A browser session holds across connections from the same address
+    // (specs/0042, CON-2), and never on the local socket.
     let mut second = Client::over(
         tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
             .await
@@ -1616,10 +1619,12 @@ async fn the_network_listener_serves_persons_over_tls_1_3_only() {
     )
     .await;
     let (status, _) = second.json("GET", "/v1/models", Some(&token), None).await;
+    assert_eq!(status, 200);
+    let mut local = running.connect().await;
+    let (status, _) = local.json("GET", "/v1/models", Some(&token), None).await;
     assert_eq!(status, 401);
 
     // The local socket still serves the bound program.
-    let mut local = running.connect().await;
     let (status, _) = local.json("GET", "/v1/models", None, None).await;
     assert_eq!(status, 200);
 
@@ -1710,4 +1715,164 @@ fn no_binding_names_a_network_peer() {
         ),
         "{refused:?}"
     );
+}
+
+/// CON-1, CON-2, CON-3, CON-5: the console's files with their headers; the
+/// browser session's cookie, accepted alone and cleared at logout; a cookie
+/// request that changes something needs the request header; a person
+/// changes their own password.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_console_and_its_browser_session() {
+    let site = Site::prepare(false, |_| {});
+    let console = tempfile::tempdir().unwrap();
+    std::fs::create_dir(console.path().join("assets")).unwrap();
+    std::fs::write(console.path().join("index.html"), b"<html>console</html>").unwrap();
+    std::fs::write(console.path().join("assets/app.js"), b"run()").unwrap();
+    let mut config = site.config();
+    config.network = Some(network_config("server.key"));
+    config.console = Some(console.path().to_path_buf());
+    let engine = StubEngine::new(vec!["ok"]);
+    let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
+    let log = Arc::clone(&service.state().log);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(service.run(async move {
+        let _ = shutdown_rx.await;
+    }));
+    let running = Running {
+        log,
+        shutdown: Some(shutdown_tx),
+        task: Some(task),
+        socket_path: site.socket_path.clone(),
+    };
+    let mut address = None;
+    for _ in 0..200 {
+        if let Some(event) = site
+            .events_named(&running.log, "network_listener_started")
+            .first()
+        {
+            address = Some(
+                event["fields"]["address"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap(),
+            );
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let address: std::net::SocketAddr = address.expect("the network listener did not open");
+    const TLS13: &[&tokio_rustls::rustls::SupportedProtocolVersion] =
+        &[&tokio_rustls::rustls::version::TLS13];
+    let tls = || tls_connect(address, TLS13);
+    let mut browser = Client::over(tls().await.unwrap()).await;
+
+    let (status, content_type, body) = browser.send("GET", "/console/", None, None).await;
+    assert_eq!(
+        (status, content_type.as_str(), body.as_ref()),
+        (
+            200,
+            "text/html; charset=utf-8",
+            &b"<html>console</html>"[..]
+        )
+    );
+    let (status, content_type, _) = browser
+        .send("GET", "/console/assets/app.js", None, None)
+        .await;
+    assert_eq!(
+        (status, content_type.as_str()),
+        (200, "text/javascript; charset=utf-8")
+    );
+    for refused in [
+        "/console/../index.html",
+        "/console/assets",
+        "/console/missing.js",
+    ] {
+        let (status, _, _) = browser.send("GET", refused, None, None).await;
+        assert_eq!(status, 404, "{refused}");
+    }
+
+    // The login sets the cookie; the cookie alone then authenticates.
+    let login = serde_json::json!({ "name": "operator", "password": PERSON_PASSWORD });
+    let mut request = hyper::Request::builder()
+        .method("POST")
+        .uri("/v1/login")
+        .header("host", "anet")
+        .header("content-type", "application/json");
+    request = request.header("x-anet-request", "1");
+    let response = browser
+        .sender
+        .send_request(
+            request
+                .body(Full::new(Bytes::from(login.to_string())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    for attribute in [
+        "anet_session=",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Strict",
+        "Path=/",
+    ] {
+        assert!(cookie.contains(attribute), "{cookie}");
+    }
+    let pair = cookie.split(';').next().unwrap().to_string();
+    let _ = response.into_body().collect().await.unwrap();
+    let mut other = Client::over(tls().await.unwrap()).await;
+    let (status, _, _) = other
+        .send_with_headers("GET", "/v1/models", &[("cookie", &pair)], None)
+        .await;
+    assert_eq!(status, 200);
+
+    // A change by cookie needs the request header (CON-3).
+    let change = serde_json::json!({ "current_password": PERSON_PASSWORD, "new_password": "a new passphrase 5 for the console" });
+    let (status, _, _) = other
+        .send_with_headers(
+            "POST",
+            "/v1/password",
+            &[("cookie", &pair)],
+            Some(change.clone()),
+        )
+        .await;
+    assert_eq!(status, 403);
+    assert!(
+        site.events_named(&running.log, "request_refused")
+            .iter()
+            .any(|event| event["fields"]["reason"] == "cross_site_request")
+    );
+    let (status, _, body) = other
+        .send_with_headers(
+            "POST",
+            "/v1/password",
+            &[("cookie", &pair), ("x-anet-request", "1")],
+            Some(change),
+        )
+        .await;
+    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
+
+    // Logout clears the cookie and ends the session.
+    let (status, _, _) = other
+        .send_with_headers(
+            "POST",
+            "/v1/logout",
+            &[("cookie", &pair), ("x-anet-request", "1")],
+            None,
+        )
+        .await;
+    assert_eq!(status, 204);
+    let (status, _, _) = browser
+        .send_with_headers("GET", "/v1/models", &[("cookie", &pair)], None)
+        .await;
+    assert_eq!(status, 401);
+    let mut again = Client::over(tls().await.unwrap()).await;
+    again
+        .login("operator", "a new passphrase 5 for the console")
+        .await;
+    running.stop().await;
 }
