@@ -1,0 +1,17 @@
+[package]
+name = "anet-typed-mlx"
+description = "A small safe wrapper over mlx-c: arrays, the ops anet-typed's models use, and one MLX thread per runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Build and link MLX (see anet-typed-mlx-sys). Without it the crate is empty.
+build = ["anet-typed-mlx-sys/build"]
+
+[dependencies]
+anet-typed-mlx-sys.workspace = true
+thiserror.workspace = true

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | MVP item 1 in TODO.md, decided again on 2026-11-16: decision models that answer typed questions, run the way Ollama runs language models. The first of the typed-decision specs, which brings a complete Rust runtime for them into the repository under Antinet's names, unchanged in behaviour, so later specs put it behind `anet serve`. Supersedes specs/0045. AGENTS.md section 1 (evidence), section 2 (nothing unhardened reaches a site) |
 | Affects | New top-level `typed/` (the Rust workspace, the build-time Python tools, the training scripts, the desktop app, the website, the documents, the static registry, the results and the scripts); new `typed/scripts/check-names`; `security/threat-model.md`; `TODO.md`; `README.md`; `specs/0045-described-decision-tasks/spec.md` (status) |
 | Approved by | Ibrahim Rayamah, 2026-11-16, by delegation ("Replace 0045 with it", then "Just do it. Just do what I tell you to do.") |
@@ -74,16 +74,16 @@ Out, each its own spec in TODO.md: `anet-typed` behind `anet serve` as a worker 
 
 | ID | Check | Evidence |
 |---|---|---|
-| TYP-1 | Directory listing of the import commit; `git log --follow` on a file under `typed/` shows no history before it. | Not yet run. |
-| TYP-2 | `typed/scripts/check-names typed` reports zero hits; it hashes every lowercase window of every file name and text file. A probe file with the name planted is found. | Not yet run. |
-| TYP-3 | A script maps every file of the imported revision through the rename and lists any that is missing under `typed/`; the list must be exactly the exceptions of TYP-3. | Not yet run. |
-| TYP-4 | The replaced images listed with their sizes; the rendered cards looked at. | Not yet run. |
-| TYP-5 | Every `sha256-*` manifest under `typed/registry` hashes to its file name; the site's own check script passes. | Not yet run. |
-| TYP-6 | The two test logs compared, names mapped. | Not yet run. |
-| TYP-7 | `git ls-files typed` holds no file over 2 MB other than test fixtures, and no `.onnx`, `.gguf`, `.safetensors`, `.so`, `.dylib` or `.dll`. | Not yet run. |
-| TYP-8 | Unit test of the switch; `anet-typed serve` started without it exits with the error. | Not yet run. |
-| TYP-9 | The engine workspace's members and release packaging name nothing under `typed/`. | Not yet run. |
-| TYP-10 | The threat model's and TODO's diffs. | Not yet run. |
+| TYP-1 | Directory listing of the import commit; `git log --follow` on a file under `typed/` shows no history before it. | Run 2026-11-16: the import lands as one commit with 1,225 files under `typed/` in the layout listed, its own `Cargo.toml` and `Cargo.lock`, and no history before it (the clone's `.git` was not copied). |
+| TYP-2 | `typed/scripts/check-names typed` reports zero hits; it hashes every lowercase window of every file name and text file. A probe file with the name planted is found. | Run 2026-11-16, macOS arm64: `typed/scripts/check-names typed` reports 0 files; a probe file holding the name inside a longer identifier is reported and the check exits 1. |
+| TYP-3 | A script maps every file of the imported revision through the rename and lists any that is missing under `typed/`; the list must be exactly the exceptions of TYP-3. | Run 2026-11-16: mapping every file of the imported revision through the rename leaves exactly nine missing, the licence file and the eight demo recording files of TYP-3; the only new files are `crates/anet-typed/src/development.rs` and `scripts/check-names`. The two demo sections were removed from `site/src/pages/home.tsx`; the playback script in `site/public/static/app.js` stays as imported and finds no element. |
+| TYP-4 | The replaced images listed with their sizes; the rendered cards looked at. | Run 2026-11-16: from the logo kit, `site/public/favicon.svg`, `site/bench-public/favicon.svg`, `site/public/static/logo.svg`, `logo-white.svg`, `logo-512.png` (512), `social-preview.png` (1280 by 640), `desktop/app-icon.svg` and every desktop icon at its original size (30 to 512 pixels, `icon.ico` with seven sizes, `icon.icns` from a ten-image set); the tray icons drawn again by a rewritten `desktop/scripts/tray-icons.swift` (54 by 44). The mark drawn in code was replaced too: `site/src/components/Logo.tsx`, `desktop/ui/src/main.ts` and `site/scripts/og-lib.mjs`. `site/scripts/og-images.mjs` rendered `og.png`, `og-bench.png` and the five `og/*.png` cards again with the new mark and name, looked at. |
+| TYP-5 | Every `sha256-*` manifest under `typed/registry` hashes to its file name; the site's own check script passes. | Run 2026-11-16: the 134 manifests stored by digest were renamed to their new SHA-256 and the old digests replaced in 43 files; every digest-named manifest hashes to its name and each of the 126 tags has a copy by its digest (the two manifest rules of `site/scripts/check.mjs`, run directly, since a full site build reaches the network). One replacement was reverted: the sample digest in the `tables_shorten_a_name_pinned_by_digest` test of `crates/anet-typed/src/commands.rs` is test input whose expected output holds its old 12-character prefix, not a reference to a manifest. |
+| TYP-6 | The two test logs compared, names mapped. | Run 2026-11-16, macOS arm64, rustc of the same toolchain, separate target directories: the imported revision passes 320 tests with 0 failed and 0 ignored; `typed/` passes 321 with 0 failed and 0 ignored, the same 320 names mapped by TYP-2 plus `development::tests::only_the_exact_switch_lets_it_run`. `cargo check --workspace --all-targets --locked` gives no warnings. |
+| TYP-7 | `git ls-files typed` holds no file over 2 MB other than test fixtures, and no `.onnx`, `.gguf`, `.safetensors`, `.so`, `.dylib` or `.dll`. | Run 2026-11-16: no `.onnx`, `.gguf`, `.safetensors`, `.bin`, `.so`, `.dylib` or `.dll` under `typed/`, and no file over 2 MB; `typed/.gitignore` is the imported one. |
+| TYP-8 | Unit test of the switch; `anet-typed serve` started without it exits with the error. | Run 2026-11-16: the unit test above; the built binary without the switch refuses `serve`, `update --check` and `list` (which would start the daemon) with the error naming specs/0046 and exit 1; with `ANET_TYPED_DEVELOPMENT=1` it serves, answers `/api/version` and `/v1/models`, and shuts down on a signal. The MCP server over standard input and output needs no switch and its test starts no daemon; over HTTP it is refused. |
+| TYP-9 | The engine workspace's members and release packaging name nothing under `typed/`. | Run 2026-11-16: `engine/Cargo.toml` and `anet-sbom` name nothing under `typed/`. |
+| TYP-10 | The threat model's and TODO's diffs. | Run 2026-11-16: `security/threat-model.md` gains the section "The typed-decision runtime (specs/0046)" and a gap row; TODO.md's MVP list carries items 2 to 4 for the follow-up specs. |
 
 ## Design
 
@@ -107,3 +107,4 @@ Out, each its own spec in TODO.md: `anet-typed` behind `anet serve` as a worker 
 ## Status log
 
 - 2026-11-16: Drafted and approved by Ibrahim Rayamah by delegation ("Replace 0045 with it", "Just do it. Just do what I tell you to do."). Specs/0045 is superseded by it; its classifier work is kept in a local Git stash.
+- 2026-11-16: Implemented on macOS arm64 as the evidence rows record. The desktop app, the website build and the Python tools were renamed but not built (Risks 1).

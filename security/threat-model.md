@@ -167,6 +167,17 @@ What a compromised worker can still do under the engine's account: read and writ
 | A second model hides an alarm, or an alarm leaves no account of which model raised it and what the operator did | Reviews by a vision-language model, the visual reviewer and the Laya reviewer only advise: their verdicts stay on the alarm and no review removes an alarm or a target. Every alarm the worker pushes is recorded in `anet-records` with the SHA-256 of the event as received (reviews included), the bundles of its workflow checked against the set handed to the worker, its confidence and the worker's executable digest; operators confirm, dismiss or reassign it by its decision id under their pseudonym; a vision service does not open without records. A compromised worker can still report false alarms, but only against models it was handed | VDE-1 to VDE-7 | Linux arm64 |
 | A changed third-party library or model enters the build | Every item is pinned by SHA-256 in `vision/third-party.lock`, fetched and checked before it is unpacked, and patched only by patches in the repository; Rust crates are checked against `Cargo.lock` | VIS-4 to VIS-6, VIS-15 | macOS (fetch); builds not yet run |
 
+### The typed-decision runtime (specs/0046)
+
+`typed/` holds `anet-typed`, a Rust runtime for decision models that answer typed questions, imported whole by specs/0046. It is a development component that does not reach sites: it is not in the engine's workspace or its releases (TYP-9), and the daemon, its automatic start, the MCP server over HTTP and the self-update refuse to run without `ANET_TYPED_DEVELOPMENT=1` (TYP-8).
+
+As imported, it pulls models by name from a registry and from Hugging Face, listens on `127.0.0.1:11435` without authentication unless a key is set, has no roles and no decision records, updates itself by downloading and running an install script, downloads ONNX Runtime at build time, and loads llama.cpp libraries staged from release archives. The follow-up specs in TODO.md put it behind `anet serve` with the service's login, roles, limits and records, replace pulls with signed bundles, and take its runtimes from the signed runtime packages.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| The imported runtime is started on a site and pulls models or serves without authentication | Every entry point that listens or reaches the network refuses without the development switch; nothing under `typed/` is built into a release | TYP-8, TYP-9 | macOS |
+| A changed crate enters the build | `typed/Cargo.lock` pins every crate by checksum and the build runs with `--locked` | TYP-6 | macOS |
+
 ### The command-line tools (A3, A6)
 
 | Threat | Control | IDs | Shown on |
@@ -196,6 +207,7 @@ Each gap is tracked where the right column says; none is hidden by this document
 | The worker is opt-in and not sandboxed | A site that does not ask for it keeps the keys and the model runtime in one process; a worker that is compromised can still read the files of the engine's account | TODO.md, "A model worker in its own process" |
 | The in-process engine's compute threads run at normal priority on Windows | They are OpenMP threads the vendor's own code may share, so the engine does not lower them; a site that needs inference kept below its software runs the worker engine (specs/0029) | specs/0029, Design; TODO.md, "Make the worker engine the default" |
 | The vision tier is not yet fit for a site | `anet-vision` sits behind `anet-serve` (specs/0031), loads only signed, site-chosen models (specs/0032) and opens only the outbound connections a site switched on with its credentials sealed (specs/0033), but it runs under the engine's account with its gate in its own address space, host changes are refused, and it is kept out of releases until signed updates | specs/0035, specs/0036, specs/0039; TODO.md, "Vision tier" |
+| The typed-decision runtime is not yet fit for a site | `anet-typed` (specs/0046) pulls models over the network, serves without authentication by default, keeps no decision records and downloads its inference runtime at build time; it is held back by the development switch and kept out of releases | TODO.md, "MVP" |
 | The model-protection guard's descriptor path | Whether the closed guard opens a `/proc/self/fd` path is unverified, and its Sophon certificate path differs from the engine's | TODO.md, "Vision tier" |
 | A hostile host process | In-process guards cannot stop the product they run in | specs/0014, Risks |
 | The production explanation model is not chosen | The control-token refusal and the single BOS are shown on the test model only | TODO.md, "Special-token text in message content" |

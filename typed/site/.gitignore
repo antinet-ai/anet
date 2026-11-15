@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+dist/
+# generated from docs/ and content/ by scripts/gen-content.mjs
+src/generated/
+.dist-tmp/
+dist-bench/
+.dist-bench-tmp/
+# anet-typed Bench social cards, made per edition by scripts/og-bench.mjs at deploy time
+bench-public/static/og/

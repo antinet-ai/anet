@@ -1,0 +1,25 @@
+# anet-typed daemon. scripts/install.sh writes this unit to /etc/systemd/system/anet-typed.service with
+# ExecStart pointing at the installed binary; CI checks that its copy matches this file.
+# Change settings with a drop-in (sudo systemctl edit anet-typed), for example:
+#   [Service]
+#   Environment="ANET_TYPED_HOST=0.0.0.0:11435"
+#   Environment="ANET_TYPED_KEEP_ALIVE=30m"
+#   Environment="ANET_TYPED_LOG=debug"
+#   Environment="ANET_TYPED_LOG_DIR=/var/log/anet-typed"
+#   LogsDirectory=anet-typed
+[Unit]
+Description=anet-typed Service
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/anet-typed serve
+User=anet-typed
+Group=anet-typed
+Restart=always
+RestartSec=3
+Environment="HOME=/usr/share/anet-typed"
+Environment="ANET_TYPED_HOST=127.0.0.1:11435"
+Environment="ANET_TYPED_MODELS=/usr/share/anet-typed/.anet-typed/models"
+
+[Install]
+WantedBy=default.target

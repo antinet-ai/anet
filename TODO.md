@@ -6,17 +6,19 @@ Open work and decisions found while checking the cloned components against the A
 
 The MVP is a service anyone can set up to run language, decision and ML models, plus SDKs that vendors embed in their applications. Do these in this order. Everything else in this file is paused until they are done.
 
-- [ ] **1. Generic decision task.** Any signed ONNX or IR classifier, encoder or scorer runs on the stock `anet serve` from a task description, without Rust code. Today the command registers only the sensor-pattern task.
-- [ ] **2. Decision model import.** An import command and route for decision bundles, taking the file over the connection; the language-model import moves to the same shape, which closes the import-path finding under "Threat model findings".
-- [ ] **3. Decision records setup.** A command that creates the decision records stream and hands the initial key to the auditor (specs/0023 follow-up).
-- [ ] **4. OpenAI Responses API and token counting.** `POST /v1/responses` and token counting on the chat routes.
-- [ ] **5. Service packaging.** A systemd unit, a Windows service and the dedicated account, with the caps of specs/0004.
-- [ ] **6. Signed engine releases and updates.** The engine half of specs/0036; the vision half stays paused.
-- [ ] **7. Python SDK.** The socket or pipe transport and login, LangChain chat and embedding classes, and the decision loop.
-- [ ] **8. Node and C# SDKs.** The same surface as the Python SDK.
+- [x] **1. Typed decisions: import (specs/0046).** `anet-typed` under `typed/`: decision models that answer typed questions (yes or no, a choice among options named in the request, a score) with calibrated probabilities. A development build behind `ANET_TYPED_DEVELOPMENT=1`, kept out of releases.
+- [ ] **2. Typed decisions behind the service.** `anet-typed`'s runner as a worker of `anet serve`, its typed-decision routes on the service with the service's login, roles, limits and records, every answer recorded as a decision; its own daemon, MCP server and listeners removed from what ships.
+- [ ] **3. Signed typed-decision models.** Models arrive as signed bundles through import instead of pulls; the registry client, the self-update and the install scripts leave the shipped build; the import route takes the file over the connection, which closes the import-path finding under "Threat model findings".
+- [ ] **4. Typed-decision runtimes and the floor.** ONNX Runtime and llama.cpp from the signed runtime packages instead of build-time downloads; graphs whose weights sit in separate files admitted from verified bundles; the default models for the 8 GB floor (Laya multilingual or smaller) with their memory allowance.
+- [ ] **5. Decision records setup.** A command that creates the decision records stream and hands the initial key to the auditor (specs/0023 follow-up).
+- [ ] **6. OpenAI Responses API and token counting.** `POST /v1/responses` and token counting on the chat routes.
+- [ ] **7. Service packaging.** A systemd unit, a Windows service and the dedicated account, with the caps of specs/0004.
+- [ ] **8. Signed engine releases and updates.** The engine half of specs/0036; the vision half stays paused.
+- [ ] **9. Python SDK.** The socket or pipe transport and login, LangChain chat and embedding classes, typed decisions and the decision loop.
+- [ ] **10. Node and C# SDKs.** The same surface as the Python SDK.
 - [ ] **Release gates.** The licence decision, the security contact, the open findings under "Threat model findings", and the Windows pass with an x86 Linux run.
 
-Paused: the vision tier (the rest of specs/0042, 0043, 0044, 0037, 0039 and the vision half of 0036), the training loop, Laya, alarm and sensor intake, mutual TLS between machines, language models on the NPU, worker sandboxing and decision models in the worker.
+Paused: the vision tier (the rest of specs/0042, 0043, 0044, 0037, 0039 and the vision half of 0036), classifiers with fixed labels described by their bundle (specs/0045, superseded; its work is in a local Git stash), the typed-decision desktop app and website (imported, not built, until a product decision on them), the training loop, alarm and sensor intake, mutual TLS between machines, language models on the NPU, worker sandboxing and decision models in the worker.
 
 ## First priorities (decided 2026-11-05)
 
