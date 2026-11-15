@@ -156,6 +156,9 @@ pub struct CompletionRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompletionStart {
     pub prompt_tokens: u32,
+    /// The prompt's tokens kept from the worker's context of the previous
+    /// request; the rest were read anew (specs/0050, RSP-5).
+    pub cached_tokens: u32,
 }
 
 /// A completion in progress: `started` resolves when the prompt has been
@@ -700,6 +703,22 @@ impl ChatHandleAsync {
         }
     }
 
+    /// The number of tokens the model would read for `request`, rendered as
+    /// `complete` renders it, leaving the worker's history and context as
+    /// they are (specs/0050, RSP-8). The sampler and the response cap are
+    /// not read. The receiver yields the count, or the refusal or failure.
+    pub fn count(
+        &self,
+        request: CompletionRequest,
+    ) -> tokio::sync::oneshot::Receiver<Result<usize, RequestError>> {
+        let (output_tx, output_rx) = tokio::sync::oneshot::channel();
+        self.guard.send(ChatMsg::Count {
+            request: Box::new(request),
+            output_tx,
+        });
+        output_rx
+    }
+
     // internal helper function for async setters
     async fn set_and_wait_async<F>(&self, make_msg: F) -> Option<()>
     where
@@ -1115,6 +1134,10 @@ enum ChatMsg {
         message: String,
         output_tx: tokio::sync::mpsc::Sender<Result<Vec<Option<i32>>, RequestError>>,
     },
+    Count {
+        request: Box<CompletionRequest>,
+        output_tx: tokio::sync::oneshot::Sender<Result<usize, RequestError>>,
+    },
 }
 
 impl std::fmt::Debug for ChatMsg {
@@ -1173,6 +1196,12 @@ impl std::fmt::Debug for ChatMsg {
             ChatMsg::Tokenize { message, .. } => f
                 .debug_struct("Tokenize")
                 .field("message_bytes", &message.len())
+                .finish(),
+            ChatMsg::Count { request, .. } => f
+                .debug_struct("Count")
+                .field("history_messages", &request.history.len())
+                .field("user_message_bytes", &request.user_message.len())
+                .field("media", &request.media.len())
                 .finish(),
         }
     }
@@ -1304,6 +1333,13 @@ fn process_worker_msg(
                 .map_err(|error| RequestError::from_error(&error));
             let _ = output_tx.blocking_send(result);
         }
+        ChatMsg::Count { request, output_tx } => {
+            let result = worker_state
+                .count(*request)
+                .map_err(|error| RequestError::from_error(&error));
+            // The caller may have stopped waiting.
+            let _ = output_tx.send(result);
+        }
     };
 
     Ok(())
@@ -1396,10 +1432,13 @@ impl Worker<'_, ChatWorker> {
     /// and perform the LLM 'reading' to make the LLM's context match the rendered tokens exactly.
     /// Because this invokes the model, this is potentially an expensive method to call.
     #[tracing::instrument(level = "debug", skip_all)]
+    /// Reads the rendered conversation into the context, keeping the longest
+    /// unchanged prefix, and returns how many of its tokens were kept rather
+    /// than read anew (specs/0050, RSP-5).
     fn sync_context_with_render(
         &mut self,
         inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
-    ) -> Result<(), ContextSyncError> {
+    ) -> Result<u32, ContextSyncError> {
         let mut chunks = self.render_as_chunks()?;
         if chunks.n_tokens() > self.ctx.n_ctx() as usize {
             self.context_shift()?;
@@ -1418,6 +1457,7 @@ impl Worker<'_, ChatWorker> {
         // it updates self.n_past to indicate num of tokens in context
         let old_n_past = self.n_past;
         self.remove_all_tokens_from_index_from_ctx(prefix_index)?;
+        let mut kept_tokens = self.n_past.max(0) as u32;
 
         // Use n_past as the actual preserved prefix — may be 0 if a full reset was
         // required (e.g. hybrid/recurrent models that don't support partial seq_rm).
@@ -1433,13 +1473,14 @@ impl Worker<'_, ChatWorker> {
             // so we must remove the last token from the KV cache before we
             // can re-decode it.
             self.remove_all_tokens_from_index_from_ctx(self.n_past as usize - 1)?;
+            kept_tokens = self.n_past.max(0) as u32;
             let refresh_tokens = chunks.tail(self.n_past as usize);
             self.read_chunks(refresh_tokens, inference_lock_token)?;
         }
 
         self.extra.context.chunks = chunks;
 
-        Ok(())
+        Ok(kept_tokens)
     }
 
     fn context_shift(&mut self) -> Result<(), ShiftError> {
@@ -1711,18 +1752,8 @@ impl Worker<'_, ChatWorker> {
         self.extra.max_response_tokens = request.max_response_tokens;
         let previous_messages = std::mem::take(&mut self.extra.messages);
         let previous_media = std::mem::replace(&mut self.extra.media, request.media);
-        self.extra.messages = request
-            .system_prompt
-            .map(Message::new_system)
-            .into_iter()
-            .chain(
-                request
-                    .history
-                    .into_iter()
-                    .filter(|message| *message.role() != Role::System),
-            )
-            .collect();
-        self.add_user_message(request.user_message);
+        self.extra.messages =
+            request_messages(request.system_prompt, request.history, request.user_message);
         if request.fresh_context {
             self.reset_context();
             self.extra.context = ChatContext::new();
@@ -1730,16 +1761,20 @@ impl Worker<'_, ChatWorker> {
 
         let _gil_guard = GLOBAL_INFERENCE_LOCK.lock();
         let inference_lock_token = _gil_guard.unwrap();
-        if let Err(error) = self.sync_context_with_render(&inference_lock_token) {
-            if Refusal::found_in(&error).is_some() {
-                self.extra.messages = previous_messages;
-                self.extra.media = previous_media;
+        let cached_tokens = match self.sync_context_with_render(&inference_lock_token) {
+            Ok(kept_tokens) => kept_tokens,
+            Err(error) => {
+                if Refusal::found_in(&error).is_some() {
+                    self.extra.messages = previous_messages;
+                    self.extra.media = previous_media;
+                }
+                let _ = started_tx.send(Err(RequestError::from_error(&error)));
+                return Err(WrappedResponseError::from(error).into());
             }
-            let _ = started_tx.send(Err(RequestError::from_error(&error)));
-            return Err(WrappedResponseError::from(error).into());
-        }
+        };
         let _ = started_tx.send(Ok(CompletionStart {
             prompt_tokens: self.n_past.max(0) as u32,
+            cached_tokens,
         }));
         let (wrapped_respond, resp_receiver) = wrap_respond(respond);
         self.generate_response_until_done(
@@ -1921,6 +1956,24 @@ impl Worker<'_, ChatWorker> {
         }
     }
 
+    /// The length of `request` as `complete` would render it, with the
+    /// request's template variables or else the worker's, and without
+    /// changing the worker's messages, media or context.
+    fn count(&self, request: CompletionRequest) -> Result<usize, RenderError> {
+        let messages =
+            request_messages(request.system_prompt, request.history, request.user_message);
+        let variables = request
+            .template_variables
+            .unwrap_or_else(|| self.extra.template_variables.clone());
+        let chunks = self.tokenizer.tokenize_conversation(
+            &self.extra.chat_template,
+            &messages,
+            &ChatTemplateContext::new(variables),
+            &request.media,
+        )?;
+        Ok(chunks.n_tokens())
+    }
+
     pub fn tokenize_message(&mut self, message: String) -> Result<Vec<Option<i32>>, RenderError> {
         let mut messages = self.extra.messages.clone();
         messages.push(Message::new_user(message));
@@ -1959,6 +2012,25 @@ fn generated_token_bytes(
             ),
         other => other,
     }
+}
+
+/// The messages a completion or a count reads: the request's system prompt,
+/// its history without system messages, then its user message.
+fn request_messages(
+    system_prompt: Option<String>,
+    history: Vec<Message>,
+    user_message: String,
+) -> Vec<Message> {
+    system_prompt
+        .map(Message::new_system)
+        .into_iter()
+        .chain(
+            history
+                .into_iter()
+                .filter(|message| *message.role() != Role::System),
+        )
+        .chain(std::iter::once(Message::new_user(user_message)))
+        .collect()
 }
 
 /// wraps a response function in a closure that saves a copy of the response

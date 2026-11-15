@@ -20,7 +20,8 @@ pub use anet_worker_channel::framing::{
     ProtocolError, WireFile, WireIdentity, read_packet, write_packet,
 };
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Version 2 adds the count and the reused prefix (specs/0050, RSP-10).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -151,6 +152,12 @@ pub enum ServiceMessage {
         name: String,
         request: Box<WireCompletion>,
     },
+    /// Counts the tokens of a completion request without running it
+    /// (specs/0050, RSP-8); the media follow as for `Complete`.
+    Count {
+        name: String,
+        request: Box<WireCompletion>,
+    },
     /// Ends the completion that carries the same request number.
     Stop,
     Embed {
@@ -181,6 +188,15 @@ pub enum WorkerMessage {
     Unloaded,
     Started {
         prompt_tokens: u32,
+        /// The prompt's tokens kept from the context (specs/0050, RSP-5).
+        cached_tokens: u32,
+    },
+    Counted {
+        input_tokens: u32,
+    },
+    CountFailed {
+        refusal: Option<WireRefusal>,
+        error: String,
     },
     StartFailed {
         refusal: Option<WireRefusal>,

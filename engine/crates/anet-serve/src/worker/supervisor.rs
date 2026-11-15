@@ -7,7 +7,7 @@ use super::cap::{self, AppliedCap};
 use super::priority;
 use super::protocol::{
     PROTOCOL_VERSION, Packet, PacketLimits, ProtocolError, ServiceMessage, WireIdentity,
-    WorkerMessage, encode_completion, samples_from_bytes,
+    WireRefusal, WorkerMessage, encode_completion, samples_from_bytes,
 };
 use super::transport::{ChannelReader, ChannelWriter, SentDescriptor};
 use crate::engine::{EmbedFailure, RunningCompletion};
@@ -112,7 +112,13 @@ enum Pending {
     Load(mpsc::SyncSender<Result<LoadedReply, LoadRefusal>>),
     Unload(mpsc::SyncSender<()>),
     Embed(mpsc::SyncSender<Result<Embedding, EmbedReply>>),
+    Count(mpsc::SyncSender<Result<u32, CountReply>>),
     Completion(Box<CompletionRoute>),
+}
+
+struct CountReply {
+    refusal: Option<WireRefusal>,
+    error: String,
 }
 
 struct EmbedReply {
@@ -280,6 +286,39 @@ impl Connection {
         let _ = self.send(request, &ServiceMessage::Stop, Vec::new(), &[], None);
     }
 
+    /// The worker's count of a completion request (specs/0050, RSP-8).
+    pub(crate) fn count(
+        self: &Arc<Self>,
+        name: &str,
+        request: CompletionRequest,
+    ) -> Result<usize, ServeError> {
+        let (wire, blobs) = encode_completion(request);
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.send(
+            self.next_request(),
+            &ServiceMessage::Count {
+                name: name.to_string(),
+                request: Box::new(wire),
+            },
+            blobs,
+            &[],
+            Some(Pending::Count(reply_tx)),
+        )?;
+        match reply_rx.recv() {
+            Ok(Ok(tokens)) => usize::try_from(tokens)
+                .map_err(|_| ServeError::Engine(format!("a count of {tokens} tokens overflows"))),
+            Ok(Err(CountReply {
+                refusal: Some(refusal),
+                ..
+            })) => Err(ServeError::Refused(refusal.into())),
+            Ok(Err(CountReply {
+                refusal: None,
+                error,
+            })) => Err(ServeError::Engine(error)),
+            Err(_) => Err(self.gone()),
+        }
+    }
+
     pub(crate) fn embed(
         self: &Arc<Self>,
         name: &str,
@@ -403,13 +442,26 @@ impl Connection {
                     }
                     _ => return Err(unexpected("an unload result")),
                 },
-                WorkerMessage::Started { prompt_tokens } => match pending.get_mut(&request) {
+                WorkerMessage::Started {
+                    prompt_tokens,
+                    cached_tokens,
+                } => match pending.get_mut(&request) {
                     Some(Pending::Completion(route)) => {
+                        if cached_tokens > prompt_tokens {
+                            return Err(format!(
+                                "the worker kept {cached_tokens} tokens of a {prompt_tokens}-token prompt"
+                            ));
+                        }
                         let started = route
                             .started
                             .take()
                             .ok_or_else(|| unexpected("a second start"))?;
-                        abandoned = started.send(Ok(CompletionStart { prompt_tokens })).is_err();
+                        abandoned = started
+                            .send(Ok(CompletionStart {
+                                prompt_tokens,
+                                cached_tokens,
+                            }))
+                            .is_err();
                     }
                     _ => return Err(unexpected("a completion start")),
                 },
@@ -469,6 +521,19 @@ impl Connection {
                         let _ = reply.send(Ok(Embedding { vector, tokens }));
                     }
                     _ => return Err(unexpected("an embedding")),
+                },
+                WorkerMessage::Counted { input_tokens } => match pending.remove(&request) {
+                    Some(Pending::Count(reply)) => {
+                        // The counter waits without a deadline.
+                        let _ = reply.send(Ok(input_tokens));
+                    }
+                    _ => return Err(unexpected("a count")),
+                },
+                WorkerMessage::CountFailed { refusal, error } => match pending.remove(&request) {
+                    Some(Pending::Count(reply)) => {
+                        let _ = reply.send(Err(CountReply { refusal, error }));
+                    }
+                    _ => return Err(unexpected("a count refusal")),
                 },
                 WorkerMessage::EmbedFailed { input_fault, error } => match pending.remove(&request)
                 {

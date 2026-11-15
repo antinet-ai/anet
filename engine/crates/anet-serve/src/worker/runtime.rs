@@ -292,6 +292,10 @@ impl ChatModel for WorkerModel {
         self.connection()?.complete(&self.parameters.name, request)
     }
 
+    fn count(&self, request: CompletionRequest) -> Result<usize, ServeError> {
+        self.connection()?.count(&self.parameters.name, request)
+    }
+
     fn ensure_ready(&self) -> Result<(), ServeError> {
         self.connection().map(|_| ())
     }

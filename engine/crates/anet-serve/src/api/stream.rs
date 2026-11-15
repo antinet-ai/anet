@@ -26,6 +26,7 @@ pub struct Generation {
     stops: StopMatcher,
     max_tokens: NonZeroU32,
     prompt_tokens: u32,
+    cached_tokens: u32,
     completion_tokens: u32,
     finished: Option<&'static str>,
     stopped_by: Option<String>,
@@ -57,6 +58,7 @@ impl Generation {
             stops: StopMatcher::new(stops),
             max_tokens,
             prompt_tokens: started.prompt_tokens,
+            cached_tokens: started.cached_tokens,
             completion_tokens: 0,
             finished: None,
             stopped_by: None,
@@ -123,6 +125,12 @@ impl Generation {
     /// The stop string that ended the answer, if one did (specs/0020).
     pub fn stopped_by(&self) -> Option<&str> {
         self.stopped_by.as_deref()
+    }
+
+    /// The prompt's tokens the runtime kept from its context rather than
+    /// read anew (specs/0050, RSP-5); at most `prompt_tokens`.
+    pub fn cached_tokens(&self) -> u32 {
+        self.cached_tokens
     }
 
     pub fn usage(&self) -> Usage {

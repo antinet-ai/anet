@@ -9,6 +9,7 @@ mod console;
 pub mod embeddings;
 pub mod messages;
 pub mod records;
+pub mod responses;
 pub mod stream;
 pub mod tasks;
 pub mod tools;
@@ -326,6 +327,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/messages", post(messages::messages))
+        .route("/v1/messages/count_tokens", post(messages::count_tokens))
+        .route("/v1/responses", post(responses::create))
+        .route("/v1/responses/input_tokens", post(responses::input_tokens))
         .route("/v1/embeddings", post(embeddings::embeddings))
         .route("/v1/tasks", get(tasks::list_tasks))
         .route("/v1/tasks/{task}/load", post(tasks::load_task))
@@ -718,28 +722,59 @@ pub struct StartedChat {
     _slot: InFlightSlot,
 }
 
-/// The one path from a chat request to a started generation, for every
-/// route that chats (specs/0020 MSG-1).
+/// A bounded chat request that holds its in-flight slot, its permit, its
+/// loaded model and its turn in the model's queue: everything a generation
+/// or a count needs before the engine reads the prompt.
+struct PreparedChat {
+    bounded: bounds::BoundedRequest,
+    turn: crate::scheduler::Turn,
+    slot: InFlightSlot,
+}
+
+/// The one path from a chat request to the engine, for every route that
+/// chats or counts (specs/0020 MSG-1, specs/0050 RSP-1 and RSP-8).
+async fn prepare_chat(
+    state: &AppState,
+    connection: &ConnectionInfo,
+    session: &Session,
+    request: ChatCompletionRequest,
+) -> Result<PreparedChat, ServeError> {
+    let settings = state.settings();
+    let bounded = state.refuse_recorded(session, bounds::bound_request(request, &settings))?;
+    let slot = state.take_slot(session, settings.max_requests_per_session)?;
+    // The rules decide before any engine work (SRV-8), whatever engine
+    // stands behind the trait.
+    state
+        .access
+        .authorize(session, Action::Chat, Resource::Model(&bounded.model))
+        .map_err(|error| state.settle(connection, error.into()))?;
+    load_blocking(state, session, &bounded.model)
+        .await
+        .map_err(|error| state.settle(connection, error))?;
+    let turn = state
+        .queues
+        .turn(&bounded.model, settings.max_queue)
+        .await?;
+    Ok(PreparedChat {
+        bounded,
+        turn,
+        slot,
+    })
+}
+
+/// A chat request's generation, started once its prompt is in the context.
 async fn start_chat(
     state: &AppState,
     connection: &ConnectionInfo,
     session: &Session,
     request: ChatCompletionRequest,
 ) -> Result<StartedChat, ServeError> {
-    let settings = state.settings();
-    let bounded = state.refuse_recorded(session, bounds::bound_request(request, &settings))?;
-    let slot = state.take_slot(session, settings.max_requests_per_session)?;
+    let PreparedChat {
+        bounded,
+        turn,
+        slot,
+    } = prepare_chat(state, connection, session, request).await?;
     let model = bounded.model.clone();
-    // The rules decide before any engine work (SRV-8), whatever engine
-    // stands behind the trait.
-    state
-        .access
-        .authorize(session, Action::Chat, Resource::Model(&model))
-        .map_err(|error| state.settle(connection, error.into()))?;
-    load_blocking(state, session, &model)
-        .await
-        .map_err(|error| state.settle(connection, error))?;
-    let turn = state.queues.turn(&model, settings.max_queue).await?;
     let max_tokens = bounded.options.max_tokens;
     let handle: CompletionHandle = state
         .engine
@@ -753,4 +788,32 @@ async fn start_chat(
         tool_plan: bounded.tool_plan,
         _slot: slot,
     })
+}
+
+/// The number of tokens the model would read for a chat request, counted
+/// by the engine without generating (specs/0050, RSP-8). The slot and the
+/// queue turn are held until the count is back, so a count never runs
+/// beside a generation on the same model.
+async fn count_chat(
+    state: &AppState,
+    connection: &ConnectionInfo,
+    session: &Session,
+    request: ChatCompletionRequest,
+) -> Result<u32, ServeError> {
+    let PreparedChat {
+        bounded,
+        turn: _turn,
+        slot: _slot,
+    } = prepare_chat(state, connection, session, request).await?;
+    let engine = Arc::clone(&state.engine);
+    let session_for_task = session.clone();
+    let model = bounded.model;
+    let conversation = bounded.conversation;
+    let options = bounded.options;
+    let counted = tokio::task::spawn_blocking(move || {
+        engine.count(&session_for_task, &model, conversation, options)
+    })
+    .await
+    .map_err(|error| ServeError::Engine(format!("the count task failed: {error}")))?;
+    counted.map_err(|error| state.settle(connection, error))
 }
