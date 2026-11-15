@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "The anet command line: serve, run, list, status and import over the local service"
+description = "The anet command line: setup, serve, run, list, status and import over the local service"
 
 [[bin]]
 name = "anet"
@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anet-access = { path = "../anet-access" }
+anet-records = { path = "../anet-records" }
 anet-sensors = { path = "../anet-sensors" }
 anet-serve = { path = "../anet-serve" }
 anet-trust = { path = "../anet-trust" }

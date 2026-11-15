@@ -23,14 +23,35 @@ const PSEUDONYM_INFO: &[u8] = b"operator pseudonym";
 
 /// The 32-byte secret the vendor's product gives the engine at start, from
 /// which the records' and the access layer's keys are derived (specs/0009
-/// REC-3 and REC-8, specs/0014 ACC-6 and ACC-21). It lives in memory only
-/// and is never written by the engine.
+/// REC-3 and REC-8, specs/0014 ACC-6 and ACC-21). It lives in memory only;
+/// the one time it is written is when `anet setup` creates a site's key
+/// file (specs/0049).
 #[derive(Clone)]
 pub struct SiteKey(Zeroizing<[u8; SITE_KEY_BYTES]>);
 
 impl SiteKey {
     pub fn from_bytes(bytes: [u8; SITE_KEY_BYTES]) -> Self {
         Self(Zeroizing::new(bytes))
+    }
+
+    /// A new site key from the operating system's random source.
+    pub fn generate() -> Result<Self, KeyError> {
+        let mut bytes = Zeroizing::new([0u8; SITE_KEY_BYTES]);
+        aws_lc_rs::rand::fill(bytes.as_mut()).map_err(|_| KeyError::Random)?;
+        Ok(Self(bytes))
+    }
+
+    /// The key as the 64 lowercase hex characters of a site key file. The
+    /// text is built in one buffer of its final size, so no copy of the
+    /// key is left behind in memory that is not wiped.
+    pub fn to_hex(&self) -> Zeroizing<String> {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut text = Zeroizing::new(String::with_capacity(SITE_KEY_BYTES * 2));
+        for byte in self.0.iter() {
+            text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+            text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        }
+        text
     }
 
     fn pseudo_random_key(&self) -> hkdf::Prk {
@@ -507,6 +528,21 @@ impl fmt::Debug for SignerKeyPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_generated_site_key_is_new_each_time_and_written_as_lowercase_hex() {
+        let first = SiteKey::generate().unwrap();
+        let second = SiteKey::generate().unwrap();
+        assert_ne!(*first.to_hex(), *second.to_hex());
+        let mut bytes = [0u8; SITE_KEY_BYTES];
+        bytes[0] = 0xab;
+        bytes[SITE_KEY_BYTES - 1] = 0x0f;
+        let text = SiteKey::from_bytes(bytes).to_hex();
+        assert_eq!(text.len(), SITE_KEY_BYTES * 2);
+        assert!(text.starts_with("ab00"));
+        assert!(text.ends_with("000f"));
+        assert_eq!(*text, encode_hex(&bytes));
+    }
 
     #[test]
     fn secret_and_public_key_files_round_trip() {

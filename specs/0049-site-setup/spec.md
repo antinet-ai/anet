@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | MVP item 5 in TODO.md: a command that creates the decision records stream and hands its initial key to the auditor (the specs/0023 follow-up), done the way a self-serve runtime makes setup simple: one command creates the whole site in one place, and `anet serve` then needs no folder options. AGENTS.md section 1 (evidence of who did what), section 2 (no default passwords; tamper-evident logs that can be exported and checked), section 3 (every decision logged) |
 | Affects | `anet-cli` (`anet setup`; `anet serve` without folder options; the site home); `anet-access` (`site_key.rs`: writing a new site key file); `anet-trust` (`SiteKey::generate`; creating a private directory from outside the crate; the `records_created` event); `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-15, by delegation ("start MVP item 5 and finish it, ensure you learn the commands from ollama and how they make everything simple") |
@@ -71,15 +71,15 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| SET-1 | Integration test: `anet setup --home <new folder> --admin <name>` with the password on stdin. The folder then opens as each store does: the security log, the site key, the access store (the one principal, a SecurityAdmin, can log in), the site signing key (present), the model store and the records stream. | Not yet run. |
-| SET-2 | Unit test of the home's resolution: option over variable over the account's folder. | Not yet run. |
-| SET-3 | Integration test: setup into a folder holding a file is refused, and the file is all that is left. Unit check of the created folders' and key file's modes on Unix. | Not yet run. |
-| SET-4 | Integration test: two different passwords are refused, and the home is not created. | Not yet run. |
-| SET-5 | Integration test: standard output holds exactly the two labelled keys. An export of each log made with `anet-audit export` passes `anet-audit verify` with its printed key. No file under the home holds either key. | Not yet run. |
-| SET-6 | Integration test: a password the access rules refuse fails setup after the security log was created, and the home is gone. | Not yet run. |
-| SET-7 | The integration test reads the `records_created` event and its fields from the security log export. | Not yet run. |
-| SET-8 | Integration test: `anet serve --home <the set-up folder> --socket <path>` starts, writes the decision records stream's `log_opened`, and answers `anet status`. Unit tests: serving a missing home is refused with the message, and a partial set of folder options asks for the missing ones. | Not yet run. |
-| SET-9 | The threat model's and TODO's diffs. | Not yet run. |
+| SET-1 | Integration test: `anet setup --home <new folder> --admin <name>` with the password on stdin. The folder then opens as each store does: the security log, the site key, the access store (the one principal, a SecurityAdmin, can log in), the site signing key (present), the model store and the records stream. | Run 2026-11-15, macOS arm64: `anet-cli/tests/setup.rs` `setup_creates_a_whole_site_and_hands_over_both_keys_once` runs the built `anet setup --home <new folder> --admin site-admin` with the password twice on stdin. The test then opens the security log, reads the site key file, opens the access store, logs in the one principal (a SecurityAdmin), finds the site signing key, finds the model store folder empty and opens the decision records. Run by hand with `ANET_HOME`, the same layout appears, the next command printed is `anet serve`, and a second setup into it is refused. |
+| SET-2 | Unit test of the home's resolution: option over variable over the account's folder. | Run 2026-11-15: `home::tests::the_option_wins_over_the_variable_which_wins_over_the_account_folder`. It checks the option over the variable over `<account home>/.anet`. With no home at all, or an empty one, the command refuses and names `--home` and `ANET_HOME`. An empty `ANET_HOME` is refused rather than ignored. |
+| SET-3 | Integration test: setup into a folder holding a file is refused, and the file is all that is left. Unit check of the created folders' and key file's modes on Unix. | Run 2026-11-15: `anet-cli/tests/setup.rs` `setup_refuses_a_home_with_files_and_mismatched_passwords`: a home holding a file is refused with nothing printed, and the file is all that is left. The main setup test reads mode 0700 on the home and on all four folders, and 0600 on `site.key`. `site_key::tests::a_created_site_key_file_is_private_reads_back_and_is_never_overwritten` shows the file passes `read_site_key` and is never written over. A new home's folders above it pass the ancestor check before anything is created. |
+| SET-4 | Integration test: two different passwords are refused, and the home is not created. | Run 2026-11-15: in the same test, two different passwords are refused and the home is never created. |
+| SET-5 | Integration test: standard output holds exactly the two labelled keys. An export of each log made with `anet-audit export` passes `anet-audit verify` with its printed key. No file under the home holds either key. | Run 2026-11-15: in the main setup test, standard output holds exactly two lines, `security log <id>: <key>` and `decision records <id>: <key>`, and each id matches its key. Each log, exported with `export_records` as `anet-audit export` does, passes `verify` with its printed key and its head. No file under the home contains either key. |
+| SET-6 | Integration test: a password the access rules refuse fails setup after the security log was created, and the home is gone. | Run 2026-11-15: `anet-cli/tests/setup.rs` `a_setup_that_fails_part_way_removes_everything_it_made`: the password `short`, refused by the access rules after the security log and the site key file exist, fails setup with "Setup failed and removed what it had created". The new home is gone, and an existing empty home is left empty. Each path is noted only after this run created it, so a folder another process made in the meantime is never removed. |
+| SET-7 | The integration test reads the `records_created` event and its fields from the security log export. | Run 2026-11-15: the main setup test finds `records_created` in the verified security log export, with the records log's id, `retention_days` and the SecurityAdmin's pseudonym as `principal`. |
+| SET-8 | Integration test: `anet serve --home <the set-up folder> --socket <path>` starts, writes the decision records stream's `log_opened`, and answers `anet status`. Unit tests: serving a missing home is refused with the message, and a partial set of folder options asks for the missing ones. | Run 2026-11-15: `anet-cli/tests/setup.rs` `serve_runs_the_site_in_the_home_with_its_decision_records` runs the built `anet serve --home <the set-up folder> --socket <path>`. It listens, and `anet status --as site-admin` answers. It stops cleanly on SIGINT. The security log then holds `serve_started` and `login_succeeded`, the records log holds `log_opened`, and both verify with the printed keys. Serving a missing home is refused with "run `anet setup` first". `tests::serve_takes_the_home_or_every_required_folder` shows the home layout, a partial set of folder options asking for `--log-dir`, `--home` refused beside `--records`, and the explicit form with no records as before. |
+| SET-9 | The threat model's and TODO's diffs. | Run 2026-11-15: `security/threat-model.md` gains the site home as an asset, setup among the command-line tools, and three threats with their controls. TODO.md marks item 5 done with its follow-ups and adds the Windows check under "Not yet verified". |
 
 ## Design
 
@@ -114,3 +114,15 @@ Out:
 ## Status log
 
 - 2026-11-15: Drafted and approved by Ibrahim Rayamah by delegation ("start MVP item 5 and finish it, ensure you learn the commands from ollama and how they make everything simple"), after Ollama's command line, defaults and installer were read from source.
+- 2026-11-15: Implemented on macOS arm64 as the evidence rows record. Checks:
+  - `cargo test --workspace --no-fail-fast` with every test setting: 581 passed, 0 failed, 3 ignored. This run is required because `anet-cli` gained the `anet-records` dependency.
+  - After the review fixes below, the touched suites of `anet-cli`, `anet-access` and `anet-trust`: 85 passed.
+  - Clippy with `-D warnings` on `anet-trust`, `anet-access` and `anet-cli`, `cargo fmt --check` and `cargo deny check` pass.
+  - The Windows clippy pass from this Mac covers `anet-trust` and `anet-access`. `anet-cli` and the Windows runs are owed in TODO.md under "Not yet verified".
+
+  Decisions in implementation:
+  - The site key's hex is built in one wiped buffer (`SiteKey::to_hex`) instead of the shared encoder, which leaves a copy of each byte in freed memory.
+  - The key-file writer removes a file it created but could not finish.
+  - A second review moved each clean-up note to after the path is created, so a race can never remove another process's folder.
+  - The doc comment on `SiteKey` no longer says the engine never writes the key.
+  - `anet status` works for a SecurityAdmin, since every principal may read the status.

@@ -4,20 +4,24 @@
 //! person at the keyboard exactly as to a program.
 
 mod client;
+mod home;
+mod setup;
 
 use anet_access::terminal;
 use anet_serve::vision::VisionConfig;
 use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
 use client::{Client, ClientError};
+use home::SiteHome;
 use std::io::{BufRead, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  anet serve --store <dir> --access <dir> --log-dir <dir> --site-key-file <file>
-             [--records <dir>] [--vendor-keys <public key file>=<roles>]... [--socket <path>]
+  anet setup [--home <dir>] [--admin <name>]
+  anet serve [--home <dir> | --store <dir> --access <dir> --log-dir <dir> --site-key-file <file> [--records <dir>]]
+             [--vendor-keys <public key file>=<roles>]... [--socket <path>]
              [--memory-mib <n>] [--threads <n>] [--worker <anet-worker file> [--worker-cgroup <dir>]]
              [--vision <anet-vision file> --vision-data <dir> --vision-install <dir>
               --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
@@ -36,6 +40,13 @@ const USAGE: &str = "usage:
              [--as <person>] [--socket <path>]
   anet typed list|load <name>|unload <name> [--as <person>] [--socket <path>]
 
+`setup` creates a site in its home folder: the security log, the site key,
+the access store with its first SecurityAdmin (the password is typed twice),
+the site signing key, the model store and the decision records. It prints the
+initial keys of the security log and of the decision records once, for the
+site's auditor. The home is --home, else $ANET_HOME, else .anet in this
+account's home folder. `serve` without folder options serves the site in the
+home, decision records included; with them, it takes the four required ones.
 `--worker` runs the language models in a worker process started from that
 executable, and `--worker-cgroup` caps it under a cgroup directory the site
 delegated to the engine's account (Linux).
@@ -49,8 +60,9 @@ started from that executable. `anet typed import` sends a directory holding one
 calibration.json; the service signs it with the site key.
 `--vendor-keys` trusts a vendor's public key for the roles after `=`: role
 names, prefixes such as `vision-*`, or `*` for every role, comma-separated.
-`--records` names the decision records stream the product created; without it
-the service serves chat, tools and embeddings but no decision loop. `--think`
+`--records` names the decision records stream when the folders are given one
+by one; without it the service serves chat, tools and embeddings but no
+decision loop. `--think`
 lets a model that supports it think before answering; by default the chat
 template is asked not to. The socket defaults to $ANET_SOCKET, then /var/run/anet/anet.sock (Unix) or
 \\\\.\\pipe\\anet (Windows). Without --as, a command runs as the program the
@@ -80,6 +92,39 @@ enum CliError {
     },
     #[error("The service answered {status}: {message}")]
     Refused { status: u16, message: String },
+    #[error(transparent)]
+    Home(#[from] home::HomeError),
+    #[error(transparent)]
+    Store(#[from] anet_trust::errors::StoreError),
+    #[error(transparent)]
+    Access(#[from] anet_trust::errors::AccessError),
+    #[error(transparent)]
+    SecurityLog(#[from] anet_trust::errors::SecurityLogError),
+    #[error(transparent)]
+    Records(#[from] anet_records::RecordsError),
+    #[error("{0} already holds files; a site is set up in an empty or new folder")]
+    SiteExists(PathBuf),
+    #[error("No site is set up at {0}; run `anet setup` first, with the same --home or ANET_HOME")]
+    NoSite(PathBuf),
+    #[error("{}", setup_failure_message(source, left_behind))]
+    SetupFailed {
+        source: Box<CliError>,
+        left_behind: Vec<(PathBuf, std::io::Error)>,
+    },
+}
+
+fn setup_failure_message(source: &CliError, left_behind: &[(PathBuf, std::io::Error)]) -> String {
+    if left_behind.is_empty() {
+        return format!("Setup failed and removed what it had created: {source}");
+    }
+    let paths: Vec<String> = left_behind
+        .iter()
+        .map(|(path, error)| format!("{} ({error})", path.display()))
+        .collect();
+    format!(
+        "Setup failed ({source}), and these could not be removed and must be removed by hand: {}",
+        paths.join(", ")
+    )
 }
 
 fn main() -> ExitCode {
@@ -105,6 +150,7 @@ fn main() -> ExitCode {
 
 async fn run(arguments: &[String]) -> Result<(), CliError> {
     match arguments.split_first() {
+        Some((command, rest)) if command == "setup" => setup::setup(rest),
         Some((command, rest)) if command == "serve" => serve(rest).await,
         Some((command, rest)) if command == "run" => chat(rest).await,
         Some((command, rest)) if command == "list" => list(rest).await,
@@ -154,6 +200,8 @@ struct Options {
     console: Option<PathBuf>,
     typed_runner: Option<PathBuf>,
     description: Option<String>,
+    home: Option<PathBuf>,
+    admin: Option<String>,
 }
 
 impl Options {
@@ -218,6 +266,8 @@ impl Options {
                     options.typed_runner = Some(PathBuf::from(value("--typed-runner")?))
                 }
                 "--description" => options.description = Some(value("--description")?),
+                "--home" => options.home = Some(PathBuf::from(value("--home")?)),
+                "--admin" => options.admin = Some(value("--admin")?),
                 "--vision-data" => {
                     options.vision_data = Some(PathBuf::from(value("--vision-data")?))
                 }
@@ -293,6 +343,68 @@ fn parse_number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, CliEr
         .map_err(|_| CliError::Usage(format!("{name} must be a number, not {text:?}")))
 }
 
+/// Where the service finds the site: the home's layout when no folder option
+/// is given, the folders one by one otherwise (specs/0049, SET-8).
+#[derive(Debug, PartialEq, Eq)]
+struct SiteFolders {
+    store: PathBuf,
+    access: PathBuf,
+    security_log: PathBuf,
+    site_key_file: PathBuf,
+    records: Option<PathBuf>,
+}
+
+impl SiteFolders {
+    fn from_options(options: &Options) -> Result<Self, CliError> {
+        let folder_given = [
+            ("--store", options.store.is_some()),
+            ("--access", options.access.is_some()),
+            ("--log-dir", options.log_dir.is_some()),
+            ("--site-key-file", options.site_key_file.is_some()),
+            ("--records", options.records.is_some()),
+        ]
+        .into_iter()
+        .find(|(_, given)| *given);
+        if let Some((flag, _)) = folder_given {
+            if options.home.is_some() {
+                return Err(CliError::Usage(format!(
+                    "--home and {flag} cannot be given together; the home holds every folder"
+                )));
+            }
+            return Ok(Self {
+                store: options.required(&options.store, "--store")?.clone(),
+                access: options.required(&options.access, "--access")?.clone(),
+                security_log: options.required(&options.log_dir, "--log-dir")?.clone(),
+                site_key_file: options
+                    .required(&options.site_key_file, "--site-key-file")?
+                    .clone(),
+                records: options.records.clone(),
+            });
+        }
+        let home = SiteHome::find(options.home.as_deref())?;
+        match std::fs::symlink_metadata(home.root()) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CliError::NoSite(home.root().to_path_buf()));
+            }
+            Err(source) => {
+                return Err(CliError::Io {
+                    action: "inspect",
+                    path: home.root().to_path_buf(),
+                    source,
+                });
+            }
+        }
+        Ok(Self {
+            store: home.models(),
+            access: home.access(),
+            security_log: home.security_log(),
+            site_key_file: home.site_key_file(),
+            records: Some(home.records()),
+        })
+    }
+}
+
 fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> CliError {
     let path = path.to_path_buf();
     move |source| CliError::Io {
@@ -353,13 +465,12 @@ fn network_config(options: &Options) -> Result<Option<NetworkConfig>, CliError> 
 
 async fn serve(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
+    let folders = SiteFolders::from_options(&options)?;
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_writer(std::io::stderr)
         .init();
-    let site_key = anet_access::site_key::read_site_key(
-        options.required(&options.site_key_file, "--site-key-file")?,
-    )?;
+    let site_key = anet_access::site_key::read_site_key(&folders.site_key_file)?;
     let mut vendor_anchors = Vec::with_capacity(options.vendor_keys.len());
     for (path, roles) in &options.vendor_keys {
         let keys =
@@ -394,10 +505,10 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
     };
     let config = ServeConfig {
         listener_path: options.socket(),
-        store_root: options.required(&options.store, "--store")?.clone(),
-        access_directory: options.required(&options.access, "--access")?.clone(),
-        security_log_directory: options.required(&options.log_dir, "--log-dir")?.clone(),
-        records_directory: options.records.clone(),
+        store_root: folders.store,
+        access_directory: folders.access,
+        security_log_directory: folders.security_log,
+        records_directory: folders.records,
         site_key,
         vendor_anchors,
         memory_bytes: options.memory_mib.unwrap_or(2048) << 20,
@@ -963,6 +1074,57 @@ mod tests {
     fn options(arguments: &[&str]) -> Options {
         let arguments: Vec<String> = arguments.iter().map(|text| text.to_string()).collect();
         Options::parse(&arguments).unwrap()
+    }
+
+    #[test]
+    fn serve_takes_the_home_or_every_required_folder() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = workspace.path().join("site");
+        let home_text = home.to_str().unwrap();
+
+        match SiteFolders::from_options(&options(&["--home", home_text])) {
+            Err(error @ CliError::NoSite(_)) => {
+                assert!(error.to_string().contains("anet setup"), "{error}")
+            }
+            other => panic!("a missing home was not refused: {other:?}"),
+        }
+
+        std::fs::create_dir(&home).unwrap();
+        let folders = SiteFolders::from_options(&options(&["--home", home_text])).unwrap();
+        assert_eq!(
+            folders,
+            SiteFolders {
+                store: home.join("models"),
+                access: home.join("access"),
+                security_log: home.join("log"),
+                site_key_file: home.join("site.key"),
+                records: Some(home.join("records")),
+            }
+        );
+
+        let partial = SiteFolders::from_options(&options(&["--store", "s", "--access", "a"]));
+        assert!(
+            matches!(&partial, Err(CliError::Usage(message)) if message == "--log-dir is required"),
+            "{partial:?}"
+        );
+        let mixed = SiteFolders::from_options(&options(&["--home", home_text, "--records", "r"]));
+        assert!(
+            matches!(&mixed, Err(CliError::Usage(message)) if message.contains("--home and --records")),
+            "{mixed:?}"
+        );
+        let explicit = SiteFolders::from_options(&options(&[
+            "--store",
+            "s",
+            "--access",
+            "a",
+            "--log-dir",
+            "l",
+            "--site-key-file",
+            "k",
+        ]))
+        .unwrap();
+        assert_eq!(explicit.records, None);
+        assert_eq!(explicit.store, PathBuf::from("s"));
     }
 
     #[cfg(unix)]
