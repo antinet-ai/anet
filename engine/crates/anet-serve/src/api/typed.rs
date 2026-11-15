@@ -62,6 +62,12 @@ impl From<ServeError> for TypedApiError {
             ServeError::TypedRunnerFailed { .. } => {
                 ErrorBody::new(ErrorCode::InferenceFailed, message)
             }
+            ServeError::TypedRunnerOverBudget { .. } => {
+                ErrorBody::new(ErrorCode::Other("RUNNER_OVER_BUDGET".to_string()), message)
+            }
+            ServeError::TypedRuntimeMissing => {
+                ErrorBody::new(ErrorCode::Other("RUNTIME_MISSING".to_string()), message)
+            }
             ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => {
                 ErrorBody::new(ErrorCode::QueueFull, message)
             }
@@ -271,6 +277,10 @@ pub struct TypedModelObject {
     digest: String,
     description: String,
     loaded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reserved_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -306,6 +316,8 @@ pub(super) async fn list(
                 digest: model.digest.to_string(),
                 description: model.description,
                 loaded: model.loaded,
+                reserved_bytes: model.reserved_bytes,
+                peak_bytes: model.peak_bytes,
             })
             .collect(),
     }))
@@ -573,6 +585,31 @@ pub(super) async fn import(
     let header: ImportHeader = serde_json::from_slice(&header_bytes)
         .map_err(|error| refused(format!("the import header is not valid: {error}")))?;
     let entry = entry_for(&header, settings.typed_max_import_bytes)?;
+    // The store counts versions per role, and every typed model has the role `typed-decision`,
+    // so a new import's version must be above every typed model's, whatever its name.
+    let store = Arc::clone(&state.store);
+    let session_for_listing = session.clone();
+    let highest = tokio::task::spawn_blocking(move || {
+        store.list(&session_for_listing).map(|bundles| {
+            bundles
+                .iter()
+                .filter(|bundle| bundle.role.is_typed_decision())
+                .map(|bundle| bundle.version)
+                .max()
+        })
+    })
+    .await
+    .map_err(|error| ServeError::Engine(format!("the listing task failed: {error}")))?
+    .map_err(ServeError::from)?;
+    if let Some(highest) = highest
+        && header.version <= highest
+    {
+        return Err(refused(format!(
+            "version {} is not above {highest}, the highest typed-decision version in the store; versions count across every typed model",
+            header.version
+        ))
+        .into());
+    }
     let staging = crate::service::private_subdirectory(&state.import_directory)?;
     let outcome = async {
         for file in &header.files {

@@ -22,3 +22,30 @@ is its own Cargo workspace (specs/0046); the anet service runs its models throug
 ```sh
 cargo test --workspace --locked
 ```
+
+## The runner the anet service starts
+
+The service's runner holds no ONNX Runtime and downloads nothing at build time; it loads the signed
+`typed-decision-runtime` bundle the service hands it (specs/0048):
+
+```sh
+cargo build --release -p anet-typed --no-default-features --features runtime-from-bundle
+```
+
+The default build (`downloaded-runtime`) links ONNX Runtime in, for the development daemon only.
+
+## Models on the floor
+
+Measured through the service on an Apple M4 with three threads and ONNX Runtime 1.28.0
+(`specs/0048-typed-runtime-and-floor/results/apple-m4.jsonl`):
+
+| Model | Weights | Peak memory | Five questions, median |
+|---|---|---|---|
+| Largha v1 (mmBERT-small, 144M) | 264 MiB | 1,481 MiB | 112 ms |
+| Laya multilingual (mmBERT-base, 322M) | 614 MiB | 2,500 MiB | 155 ms |
+
+The service reserves four times a model's graph and weight bytes plus 768 MiB. **Largha is the
+default on the 8 GB floor**, where the engine has about 2 GB: its reservation of about 1.8 GB leaves
+no room for a resident explanation model beside it. Laya multilingual needs about 3.2 GB and suits a
+16 GB machine. Folding these graphs once on the build machine, rather than at every load, should
+roughly halve the peak (TODO.md).

@@ -236,10 +236,14 @@ impl Files {
             .ok_or_else(|| format!("{name:?} was not handed over"))
     }
 
-    /// ONNX Runtime reads a graph's weight files from the graph's own directory, so every file
-    /// must sit in one directory.
-    fn check_one_directory(&self) -> Result<(), String> {
-        let mut parents = self.held.values().map(|file| file.path.parent());
+    /// ONNX Runtime reads a graph's weight files from the graph's own directory, so every file of
+    /// the model must sit in one directory; the runtime library comes from its own bundle.
+    fn check_one_directory(&self, runtime: &str) -> Result<(), String> {
+        let mut parents = self
+            .held
+            .iter()
+            .filter(|(name, _)| name.as_str() != runtime)
+            .map(|(_, file)| file.path.parent());
         let first = parents.next().flatten();
         if parents.all(|parent| parent == first) {
             Ok(())
@@ -262,6 +266,65 @@ fn raw_of(output: crate::Output) -> RawDecision {
     }
 }
 
+/// The most resident memory this process has held, from the kernel (TRF-6).
+#[cfg(unix)]
+fn peak_resident_bytes() -> Result<u64, String> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `getrusage` writes the whole structure for RUSAGE_SELF.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return Err(format!(
+            "the peak memory could not be read: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: initialised by the successful call above.
+    let maximum = unsafe { usage.assume_init() }.ru_maxrss;
+    let maximum = u64::try_from(maximum).map_err(|_| "the peak memory is negative".to_string())?;
+    // Linux counts kibibytes, macOS bytes.
+    if cfg!(target_os = "macos") {
+        Ok(maximum)
+    } else {
+        Ok(maximum.saturating_mul(1024))
+    }
+}
+
+#[cfg(windows)]
+fn peak_resident_bytes() -> Result<u64, String> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: an all-zero PROCESS_MEMORY_COUNTERS is a valid value of the plain C structure.
+    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: the counters structure is sized as the call states.
+    if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) } == 0 {
+        return Err(format!(
+            "the peak memory could not be read: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(counters.PeakWorkingSetSize as u64)
+}
+
+/// Loads ONNX Runtime from the handed library before any model (TRF-3).
+#[cfg(feature = "runtime-from-bundle")]
+fn load_runtime(path: &Path) -> Result<(), String> {
+    let committed = ort::init_from(path)
+        .map_err(|error| format!("ONNX Runtime could not be loaded: {error}"))?
+        .commit();
+    if committed {
+        Ok(())
+    } else {
+        Err("ONNX Runtime was already set up before the handed library was loaded".to_string())
+    }
+}
+
+#[cfg(not(feature = "runtime-from-bundle"))]
+fn load_runtime(_path: &Path) -> Result<(), String> {
+    Err("this runner links its own ONNX Runtime; the anet service starts the runner built with runtime-from-bundle".to_string())
+}
+
 fn decide(
     model: &dyn Engine,
     state: &serde_json::Value,
@@ -276,8 +339,12 @@ fn decide(
         };
     }
     match model.run_images(state, questions, &[]) {
-        Ok(output) => FromRunner::Decided {
-            raw: raw_of(output),
+        Ok(output) => match peak_resident_bytes() {
+            Ok(peak_resident_bytes) => FromRunner::Decided {
+                raw: raw_of(output),
+                peak_resident_bytes,
+            },
+            Err(message) => FromRunner::Failed { message },
         },
         Err(Error::Decision(anet_typed_decision::Error::TooManyOptions {
             question,
@@ -343,11 +410,12 @@ pub fn run_channel() -> Result<(), Error> {
                 message: "the model is already loaded".into(),
             },
             ToRunner::Load {
+                runtime,
                 graph,
                 tokenizer,
                 decision,
                 threads,
-            } => match load_from(&files, &graph, &tokenizer, &decision, threads) {
+            } => match load_from(&files, &runtime, &graph, &tokenizer, &decision, threads) {
                 Ok((loaded, reply)) => {
                     model = Some(loaded);
                     reply
@@ -372,12 +440,13 @@ pub fn run_channel() -> Result<(), Error> {
 
 fn load_from(
     files: &Files,
+    runtime: &str,
     graph: &str,
     tokenizer: &str,
     decision: &str,
     threads: u32,
 ) -> Result<(Box<dyn Engine>, FromRunner), String> {
-    files.check_one_directory()?;
+    files.check_one_directory(runtime)?;
     let threads = usize::try_from(threads)
         .ok()
         .filter(|threads| *threads > 0)
@@ -396,6 +465,7 @@ fn load_from(
         device: DeviceRequest::Cpu,
         threads: Some(threads),
     };
+    load_runtime(&files.path(runtime)?)?;
     let (model, loaded) = load(&config).map_err(|e| e.to_string())?;
     warm_up(model.as_ref()).map_err(|e| format!("the warm-up failed: {e}"))?;
     Ok((
@@ -404,6 +474,7 @@ fn load_from(
             device: loaded.device,
             precision: loaded.precision,
             engine: loaded.engine.to_string(),
+            peak_resident_bytes: peak_resident_bytes()?,
         },
     ))
 }
@@ -420,5 +491,18 @@ mod tests {
         for bad in ["", ".", "..", "a/b", "../x", "a\\b", "x\0y", "/etc/passwd"] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_peak_memory_is_read() {
+        let peak = peak_resident_bytes().unwrap();
+        assert!(peak > 1 << 20, "{peak}");
+    }
+
+    #[cfg(not(feature = "runtime-from-bundle"))]
+    #[test]
+    fn a_linked_runner_refuses_a_handed_runtime() {
+        let error = load_runtime(Path::new("libonnxruntime.so.1.28.0")).unwrap_err();
+        assert!(error.contains("runtime-from-bundle"), "{error}");
     }
 }

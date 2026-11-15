@@ -17,7 +17,7 @@ anet-typed-mlx = { path = "crates/anet-typed-mlx" }
 anet-typed-mlx-sys = { path = "crates/anet-typed-mlx-sys" }
 anet-typed-protocol = { path = "crates/anet-typed-protocol" }
 anet-typed-registry = { path = "crates/anet-typed-registry" }
-anet-typed-runner = { path = "crates/anet-typed-runner" }
+anet-typed-runner = { path = "crates/anet-typed-runner", default-features = false }
 anet-typed-server = { path = "crates/anet-typed-server" }
 
 anyhow = "1.0.104"

@@ -256,6 +256,9 @@ pub enum SecurityEventKind {
     VisionEgress,
     /// The network listener opened (specs/0035, NET-5).
     NetworkListenerStarted,
+    /// A typed-decision runner held more memory than its model reserved and
+    /// was stopped (specs/0048, TRF-6).
+    TypedRunnerOverBudget,
 }
 
 impl SecurityEventKind {
@@ -318,6 +321,7 @@ impl SecurityEventKind {
             Self::VisionEgressChanged => "vision_egress_changed",
             Self::VisionEgress => "vision_egress",
             Self::NetworkListenerStarted => "network_listener_started",
+            Self::TypedRunnerOverBudget => "typed_runner_over_budget",
         }
     }
 
@@ -332,6 +336,7 @@ impl SecurityEventKind {
             | Self::ModelLoaded
             | Self::RuntimeLoadRefused
             | Self::RuntimeLoaded
+            | Self::TypedRunnerOverBudget
             | Self::ModelUnloaded
             | Self::TaskLoaded
             | Self::TaskUnloaded => EventCategory::Model,
@@ -427,6 +432,7 @@ impl SecurityEventKind {
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
+            | Self::TypedRunnerOverBudget
             | Self::RuntimeLoadRefused
             | Self::AccessStoreOpenRefused
             | Self::PrincipalLocked
@@ -509,6 +515,9 @@ impl SecurityEventKind {
             }
             Self::VisionEgress => "The vision worker opened outbound connections",
             Self::NetworkListenerStarted => "Opened the network listener over TLS",
+            Self::TypedRunnerOverBudget => {
+                "Stopped a typed-decision runner that held more memory than its model reserved"
+            }
         }
     }
 }

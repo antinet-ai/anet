@@ -13,7 +13,11 @@ name = "anet-typed"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["downloaded-runtime"]
+# ONNX Runtime linked in, for the development daemon.
+downloaded-runtime = ["anet-typed-runner/downloaded-runtime"]
+# The runner the anet service starts: ONNX Runtime from the signed runtime bundle (specs/0048).
+runtime-from-bundle = ["anet-typed-runner/runtime-from-bundle"]
 cuda = ["anet-typed-runner/cuda"]
 # The GPU pack's runner (anet-typed-cuda-runner): ONNX Runtime loaded from the pack at run time.
 cuda-dynamic = ["anet-typed-runner/cuda-dynamic"]

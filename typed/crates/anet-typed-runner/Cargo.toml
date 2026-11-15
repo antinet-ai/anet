@@ -9,7 +9,12 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = []
+default = ["downloaded-runtime"]
+# ONNX Runtime downloaded at build time and linked in: the development daemon's runner.
+downloaded-runtime = ["ort/download-binaries", "ort/copy-dylibs", "ort/tls-rustls"]
+# No ONNX Runtime in the binary and no download at build time: the runner the anet service starts
+# loads the signed runtime bundle it is handed (specs/0048, TRF-3).
+runtime-from-bundle = ["ort/load-dynamic"]
 # pyke publishes one CUDA build per platform: CUDA 13 + TensorRT + NV TensorRT RTX providers on
 # Linux, the same plus DirectML on Windows. Asking for these features selects it. Only the CUDA
 # provider is registered at runtime.
@@ -37,7 +42,7 @@ tracing.workspace = true
 libloading.workspace = true
 ndarray.workspace = true
 png.workspace = true
-ort = { workspace = true, features = ["download-binaries", "copy-dylibs", "tls-rustls"] }
+ort.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -45,3 +50,10 @@ tokenizers.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+
+# The runner's peak resident memory, reported to the service (specs/0048, TRF-6).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }

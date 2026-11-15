@@ -3,6 +3,11 @@
 //! An engine turns a (state, questions) request into raw option logits. Calibration and answer
 //! rendering happen in `anet-typed-decision`, so engines stay small and interchangeable.
 
+#[cfg(all(feature = "downloaded-runtime", feature = "runtime-from-bundle"))]
+compile_error!(
+    "the downloaded-runtime and runtime-from-bundle builds exclude each other; build the service's runner with --no-default-features --features runtime-from-bundle"
+);
+
 pub mod arbiter;
 pub mod channel;
 pub mod clef;

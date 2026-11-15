@@ -7,7 +7,8 @@ use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const RUNNER_PROTOCOL_VERSION: u32 = 1;
+/// Version 2 (specs/0048) names the runtime in the load and reports the peak memory.
+pub const RUNNER_PROTOCOL_VERSION: u32 = 2;
 
 /// The most one packet may hold either way: a request body is bounded by the service first, and
 /// a reply carries scores for at most 256 questions of at most 255 options.
@@ -31,9 +32,11 @@ pub enum ToRunner {
         name: String,
         file: WireFile,
     },
-    /// Load the model from the files handed over: the graph, its tokenizer and its decision
-    /// configuration, on the CPU with this many threads.
+    /// Load ONNX Runtime from the handed runtime library, then the model from the files handed
+    /// over: the graph, its tokenizer and its decision configuration, on the CPU with this many
+    /// threads.
     Load {
+        runtime: String,
         graph: String,
         tokenizer: String,
         decision: String,
@@ -52,13 +55,16 @@ pub enum FromRunner {
     Hello {
         version: u32,
     },
+    /// `peak_resident_bytes` is the most memory the runner has held so far (specs/0048, TRF-6).
     Loaded {
         device: String,
         precision: String,
         engine: String,
+        peak_resident_bytes: u64,
     },
     Decided {
         raw: RawDecision,
+        peak_resident_bytes: u64,
     },
     /// The request cannot be answered by this model (`TOO_MANY_OPTIONS`, `INVALID_REQUEST`).
     Refused {
@@ -85,6 +91,7 @@ mod tests {
                 file: WireFile::Descriptor { index: 0 },
             },
             ToRunner::Load {
+                runtime: "libonnxruntime.so.1.28.0".into(),
                 graph: "model.onnx".into(),
                 tokenizer: "tokenizer.json".into(),
                 decision: "decision.json".into(),
@@ -101,7 +108,7 @@ mod tests {
         }
         for unknown in [
             json!({"type": "hello", "version": 1, "extra": true}),
-            json!({"type": "load", "graph": "g", "tokenizer": "t", "decision": "d", "threads": 1, "device": "gpu"}),
+            json!({"type": "load", "runtime": "r", "graph": "g", "tokenizer": "t", "decision": "d", "threads": 1, "device": "gpu"}),
             json!({"type": "shutdown"}),
         ] {
             assert!(serde_json::from_value::<ToRunner>(unknown).is_err());

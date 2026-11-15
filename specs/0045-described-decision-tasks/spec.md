@@ -5,7 +5,7 @@
 | Status | Superseded by specs/0046 |
 | Implements | MVP item 1 in TODO.md: any signed classifier runs on the stock `anet serve` without Rust code. AGENTS.md section 3 (log every decision, explain it, document what each model is for and what it cannot do) and section 1 (fuzz anything read from outside). |
 | Affects | New crate `anet-task-description` (the task description, the case parser, the tokenizer and the output reading); `anet-records` (`Answer`); `anet-pipeline` (the explainer's case text); `anet-serve` (`decisions.rs`: described tasks beside registered ones; the decision answer); `anet-sensors` and `anet-serve/src/vision/decisions.rs` (their answers in the new shape); `tools/anet-convert-decide` (writes `task.json`); `engine/Cargo.toml`, `engine/deny.toml`; fuzz targets; `security/threat-model.md`; `TODO.md` |
-| Approved by | Ibrahim Rayamah, 2026-11-16 ("approved, begin implementation"), with the open questions answered as drafted |
+| Approved by | Ibrahim Rayamah, 2026-11-15 ("approved, begin implementation"), with the open questions answered as drafted |
 
 ## Problem and outcome
 
@@ -19,7 +19,7 @@ Let a signed bundle describe its own task, so the service runs any classifier it
 
 ## Context
 
-Each fact says where it comes from. All were checked on 2026-11-16.
+Each fact says where it comes from. All were checked on 2026-11-15.
 
 - Read from our code: a task is a `JsonTask` with a constant `NAME`, registered at build time in a `TaskRegistry` (`anet-serve/src/decisions.rs`); `anet serve` registers only `anet_sensors::PatternTask` (`anet-cli/src/main.rs`). A task's model is the highest-version bundle whose role equals the task's name (VEN-3).
 - Read from our code: the pipeline's `Task` builds `NamedTensor`s from a case, reads a `Verdict` (answer and confidence) from the outputs, summarises the case for the explainer, and declares the static shapes the model compiles to (FMT-12). The decision runtime takes `F32`, `I32` and `I64` tensors only (`anet-decide/src/tensor.rs`).
@@ -28,7 +28,7 @@ Each fact says where it comes from. All were checked on 2026-11-16.
 - Read from our code: `tools/anet-convert-decide` already converts text, image and audio classifiers at f32 with static shapes, checks parity against PyTorch, writes `shapes.json`, and signs. It reads the checkpoint's tokenizer and `id2label` to do so.
 - Read from our code: the checkpoints of DistilBERT SST-2 and ViT-tiny from the specs/0027 record set are on this machine under `models/convert`, so this spec needs no new downloads.
 - Cited (KServe Open Inference Protocol, the request format KServe, Triton and OpenVINO Model Server share): a tensor is `{"name", "shape", "datatype", "parameters", "data"}` with `data` flat in row-major order, and the datatypes are `BOOL`, `UINT8` to `UINT64`, `INT8` to `INT64`, `FP16`, `FP32`, `FP64` and `BYTES`.
-- Cited (crates.io, 2026-11-16): `tokenizers` 0.23.2 is the latest stable release, Apache-2.0. Its default features pull `onig`, a C regex library, and `esaxx-rs` with C++. Read from its source: with `default-features = false` and the `fancy-regex` feature, it uses the pure-Rust `fancy-regex`, which is already in our lock at 0.17. Its 1.0 line is at release candidate 4.
+- Cited (crates.io, 2026-11-15): `tokenizers` 0.23.2 is the latest stable release, Apache-2.0. Its default features pull `onig`, a C regex library, and `esaxx-rs` with C++. Read from its source: with `default-features = false` and the `fancy-regex` feature, it uses the pure-Rust `fancy-regex`, which is already in our lock at 0.17. Its 1.0 line is at release candidate 4.
 - Decided: nothing in the field holds decision records yet. No release has been built (signed releases are MVP item 6), so the record format can change without a migration.
 
 ## Scope
@@ -92,7 +92,7 @@ Out, each named in TODO.md: image decoding and resizing in the engine (an image 
 
 ## Risks and open questions
 
-Answered by the reviewer on 2026-11-16, each as drafted:
+Answered by the reviewer on 2026-11-15, each as drafted:
 
 1. **Threshold source.** Decided: the site must set the threshold, as for every task today. The alternative is a vendor's recommended threshold in `task.json`, used until the site sets one, which makes the first run easier but lets a vendor's value decide cases no one at the site chose.
 2. **A raw inference route.** Decided out: every answer goes through the decision loop, so it is logged and a person can overrule it. A route like the protocol's `/v2/models/{name}/infer` would return raw outputs without a record. Decide whether the MVP needs one.
@@ -102,6 +102,6 @@ Unverified: whether `fancy-regex` handles every pre-tokenizer pattern the record
 
 ## Status log
 
-- 2026-11-16: Drafted as MVP item 1, after the user set the MVP on 2026-11-16. Awaiting review.
-- 2026-11-16: Approved by Ibrahim Rayamah ("approved, begin implementation"); the three open questions stand as drafted: the site sets the threshold, no raw inference route, image preprocessing in a later spec.
-- 2026-11-16: Superseded by specs/0046 at Ibrahim Rayamah's decision ("Replace 0045 with it"): decision models that answer typed questions with options named in each request cover more than classifiers with fixed labels. The work done under this spec (the label answer, label scores, the described-task crate) is kept in a local Git stash and was not committed.
+- 2026-11-15: Drafted as MVP item 1, after the user set the MVP on 2026-11-15. Awaiting review.
+- 2026-11-15: Approved by Ibrahim Rayamah ("approved, begin implementation"); the three open questions stand as drafted: the site sets the threshold, no raw inference route, image preprocessing in a later spec.
+- 2026-11-15: Superseded by specs/0046 at Ibrahim Rayamah's decision ("Replace 0045 with it"): decision models that answer typed questions with options named in each request cover more than classifiers with fixed labels. The work done under this spec (the label answer, label scores, the described-task crate) is kept in a local Git stash and was not committed.

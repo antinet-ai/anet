@@ -1,13 +1,19 @@
-//! Tests for specs/0047 on a real typed-decision model. `ANET_TEST_TYPED_RUNNER` names the
-//! `anet-typed` executable and `ANET_TEST_TYPED_MODEL` a model directory as `anet typed import`
-//! sends it: one `.onnx` graph, its weight files, `tokenizer.json`, `decision.json` and
-//! `calibration.json`. `TEST_MODEL` is the site's explanation model, as in the other suites.
+//! Tests for specs/0047 and specs/0048 on a real typed-decision model. `ANET_TEST_TYPED_RUNNER`
+//! names the `anet-typed` executable built with `runtime-from-bundle`, `ANET_TEST_TYPED_RUNTIME`
+//! an unpacked official ONNX Runtime archive for this machine, and `ANET_TEST_TYPED_MODEL` a model
+//! directory as `anet typed import` sends it: one `.onnx` graph, its weight files,
+//! `tokenizer.json`, `decision.json` and `calibration.json`. `TEST_MODEL` is the site's
+//! explanation model, as in the other suites.
 
 mod common;
 
 use anet_records::DecisionRecords;
 use anet_test_support::SignedModelSite as Site;
-use common::{Connection, Running, config, events_named, site_directory};
+use anet_trust::platform::Platform;
+use anet_trust::sign::BundleSpec;
+use anet_trust::typed::TYPED_RUNTIME_ENTRY_FILE;
+use anet_trust::{BundleKind, ModelRole, Sha256Digest, TypedRuntimeEntry};
+use common::{Connection, Running, config, events_named, import_bundle, site_directory};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,6 +51,86 @@ fn import_body(directory: &Path, name: &str, version: u64) -> (Vec<u8>, usize) {
     (body, header_length)
 }
 
+/// Packages the unpacked archive's library for this machine as `anet-sign typed-runtime` does and
+/// imports it signed with the site's vendor keys (specs/0048).
+fn import_runtime(site: &Site) -> Sha256Digest {
+    let archive = directory_from(
+        "ANET_TEST_TYPED_RUNTIME",
+        "an unpacked ONNX Runtime archive",
+    );
+    let version = std::fs::read_to_string(archive.join("VERSION_NUMBER"))
+        .unwrap()
+        .trim()
+        .to_string();
+    let platform = Platform::host().expect("a supported host");
+    let library = match platform {
+        Platform::MacosAarch64 => format!("libonnxruntime.{version}.dylib"),
+        Platform::WindowsX86_64 => "onnxruntime.dll".to_string(),
+        Platform::LinuxX86_64 | Platform::LinuxAarch64 => format!("libonnxruntime.so.{version}"),
+    };
+    let source = site_directory(site, "runtime-source");
+    std::fs::copy(archive.join("lib").join(&library), source.join(&library)).unwrap();
+    let entry = TypedRuntimeEntry {
+        format_version: 1,
+        platform: platform.name().to_string(),
+        version,
+        library,
+    };
+    std::fs::write(
+        source.join(TYPED_RUNTIME_ENTRY_FILE),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+    import_bundle(
+        site,
+        &source,
+        &BundleSpec {
+            role: ModelRole::typed_decision_runtime(),
+            kind: BundleKind::Base,
+            version: 1,
+            base_bundle: None,
+            entry: TYPED_RUNTIME_ENTRY_FILE.to_string(),
+        },
+    )
+}
+
+/// A site with its records stream, and the typed runtime when asked.
+fn typed_site(with_runtime: bool) -> (Site, PathBuf, Option<Sha256Digest>) {
+    let site = Site::prepare(|_| {});
+    let records_directory = site_directory(&site, "records");
+    {
+        let opened = site.open();
+        DecisionRecords::create(
+            &records_directory,
+            Site::site_key(),
+            30,
+            Arc::clone(&opened.access),
+        )
+        .unwrap();
+    }
+    let runtime = with_runtime.then(|| import_runtime(&site));
+    (site, records_directory, runtime)
+}
+
+async fn import_model(
+    engineer: &mut Connection,
+    directory: &Path,
+    name: &str,
+    version: u64,
+) -> String {
+    let (import, header_length) = import_body(directory, name, version);
+    let (status, _, imported) = engineer
+        .bytes(
+            "POST",
+            "/v1/typed/import",
+            &[("x-anet-typed-header-bytes", header_length.to_string())],
+            import,
+        )
+        .await;
+    assert_eq!(status, 200, "{imported}");
+    imported["digest"].as_str().unwrap().to_string()
+}
+
 fn questions() -> serde_json::Value {
     json!({
         "intent": {
@@ -70,18 +156,8 @@ async fn person(running: &Running, name: &str) -> Connection {
 async fn a_typed_model_is_imported_loaded_decided_recorded_and_acted_on() {
     let runner = directory_from("ANET_TEST_TYPED_RUNNER", "the anet-typed executable");
     let model = directory_from("ANET_TEST_TYPED_MODEL", "a typed-decision model directory");
-    let site = Site::prepare(|_| {});
-    let records_directory = site_directory(&site, "records");
-    {
-        let opened = site.open();
-        DecisionRecords::create(
-            &records_directory,
-            Site::site_key(),
-            30,
-            Arc::clone(&opened.access),
-        )
-        .unwrap();
-    }
+    let (site, records_directory, runtime) = typed_site(true);
+    let runtime = runtime.unwrap().to_string();
     let mut config = config(&site, 16 << 30);
     config.records_directory = Some(records_directory);
     config.typed_runner = Some(runner);
@@ -126,6 +202,23 @@ async fn a_typed_model_is_imported_loaded_decided_recorded_and_acted_on() {
     assert_eq!(imported["name"], MODEL_NAME);
     let digest = imported["digest"].as_str().unwrap().to_string();
 
+    // A second typed model must take a higher version: versions count per role.
+    let (again, again_length) = import_body(&model, "largha:copy", 1);
+    let mut refused_engineer = person(&running, "engineer").await;
+    let (status, _, body) = refused_engineer
+        .bytes(
+            "POST",
+            "/v1/typed/import",
+            &[("x-anet-typed-header-bytes", again_length.to_string())],
+            again,
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("not above 1"),
+        "{body}"
+    );
+
     // TSV-4 and TSV-8: listed, and not yet loaded.
     let (status, listed) = engineer.request("GET", "/v1/typed/models", None).await;
     assert_eq!(status, 200, "{listed}");
@@ -146,13 +239,26 @@ async fn a_typed_model_is_imported_loaded_decided_recorded_and_acted_on() {
     let (status, body) = engineer.request("POST", &load_path, None).await;
     assert_eq!(status, 200, "{body}");
     let loaded = events_named(&site, &running.log, "model_loaded");
+    let loaded_event = loaded
+        .iter()
+        .find(|event| {
+            event["fields"]["role"] == "typed-decision"
+                && event["fields"]["bundle"] == digest.as_str()
+        })
+        .unwrap_or_else(|| panic!("{loaded:?}"));
+    // TRF-5: the load names the runtime bundle and the runner.
+    assert_eq!(loaded_event["fields"]["runtime"], runtime.as_str());
+    assert_eq!(loaded_event["fields"]["runtime_version"], "1.28.0");
     assert!(
-        loaded
-            .iter()
-            .any(|event| event["fields"]["role"] == "typed-decision"
-                && event["fields"]["bundle"] == digest.as_str()),
-        "{loaded:?}"
+        loaded_event["fields"]["runner"].as_str().is_some(),
+        "{loaded_event}"
     );
+    // TRF-6: the listing shows the reservation and a peak under it.
+    let (status, listed) = engineer.request("GET", "/v1/typed/models", None).await;
+    assert_eq!(status, 200, "{listed}");
+    let reserved = listed["data"][0]["reserved_bytes"].as_u64().unwrap();
+    let peak = listed["data"][0]["peak_bytes"].as_u64().unwrap();
+    assert!(peak > 0 && peak <= reserved, "{listed}");
 
     // TSV-7: the wire-compatible answer, with the decision ids in the header.
     let (status, headers, answer) = product
@@ -253,6 +359,7 @@ async fn a_typed_model_is_imported_loaded_decided_recorded_and_acted_on() {
     assert_eq!(recorded["input"]["task"], format!("typed:{MODEL_NAME}"));
     assert_eq!(recorded["answer"]["label"], intent["choice"]);
     assert_eq!(recorded["model_digest"], digest.as_str());
+    assert_eq!(recorded["runtime_digest"], runtime.as_str());
     assert_eq!(recorded["sent_to_person"], false);
     let typed_records = records
         .iter()
@@ -310,5 +417,155 @@ async fn a_typed_model_is_imported_loaded_decided_recorded_and_acted_on() {
             .any(|event| event["fields"]["role"] == "typed-decision"),
         "{unloaded:?}"
     );
+    running.stop().await;
+}
+
+/// TRF-4: without a runtime bundle for this machine, a typed model is not loaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_typed_model_without_a_runtime_bundle_is_refused() {
+    let runner = directory_from("ANET_TEST_TYPED_RUNNER", "the anet-typed executable");
+    let model = directory_from("ANET_TEST_TYPED_MODEL", "a typed-decision model directory");
+    let (site, records_directory, _) = typed_site(false);
+    let mut config = config(&site, 16 << 30);
+    config.records_directory = Some(records_directory);
+    config.typed_runner = Some(runner);
+    let running = Running::start(config).await;
+    let mut engineer = person(&running, "engineer").await;
+    import_model(&mut engineer, &model, MODEL_NAME, 1).await;
+    let (status, body) = engineer
+        .request("POST", &format!("/v1/typed/models/{MODEL_NAME}/load"), None)
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("runtime"),
+        "{body}"
+    );
+    running.stop().await;
+}
+
+fn five_questions() -> serde_json::Value {
+    json!({
+        "intent": {
+            "type": "choice",
+            "instructions": "What does the customer want?",
+            "criteria": {"refund": "Wants money back", "invoice": "Needs an invoice", "cancel": "Wants to cancel", "other": "Anything else"}
+        },
+        "urgent": {"type": "noul", "instructions": "Is this urgent?"},
+        "frustration": {"type": "score", "instructions": "How frustrated is the customer?", "criteria": ["calm", "annoyed", "angry", "furious"]},
+        "refund_requested": {"type": "noul", "instructions": "Does the customer ask for a refund?"},
+        "churn_risk": {"type": "noul", "instructions": "Is the customer likely to leave?"}
+    })
+}
+
+/// The reservation and the peak the listing shows for one loaded model.
+async fn reserved_and_peak(engineer: &mut Connection, name: &str) -> (u64, u64) {
+    let (status, listed) = engineer.request("GET", "/v1/typed/models", None).await;
+    assert_eq!(status, 200, "{listed}");
+    let model = listed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["name"] == name)
+        .unwrap_or_else(|| panic!("{name} is not listed: {listed}"));
+    (
+        model["reserved_bytes"].as_u64().unwrap(),
+        model["peak_bytes"].as_u64().unwrap(),
+    )
+}
+
+/// Sets the typed settings through the route, as the configure admin.
+async fn set_typed_settings(admin: &mut Connection, allowance: u64) {
+    let (status, mut settings) = admin.request("GET", "/v1/settings", None).await;
+    assert_eq!(status, 200, "{settings}");
+    settings["serve"]["typed_model_allowance_bytes"] = json!(allowance);
+    let (status, body) = admin.request("PUT", "/v1/settings", Some(settings)).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// TRF-7: each model named in `ANET_TEST_TYPED_MEASURE` (`<name>=<directory>` pairs, comma
+/// separated) is loaded with three threads under an allowance large enough to load it, decided on
+/// a short and a long state, then timed over ten five-question decisions; one JSON line per model
+/// is appended to the file named by `ANET_TEST_TYPED_RESULTS`. Run by hand for the floor's figures.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measures the models named in ANET_TEST_TYPED_MEASURE; run by hand"]
+async fn measure_typed_models_on_the_cpu() {
+    let runner = directory_from("ANET_TEST_TYPED_RUNNER", "the anet-typed executable");
+    let models = std::env::var("ANET_TEST_TYPED_MEASURE").expect("Set ANET_TEST_TYPED_MEASURE");
+    let results = directory_from("ANET_TEST_TYPED_RESULTS", "the results file to append to");
+    let (site, records_directory, runtime) = typed_site(true);
+    let runtime = runtime.unwrap().to_string();
+    let mut config = config(&site, 16 << 30);
+    config.records_directory = Some(records_directory);
+    config.typed_runner = Some(runner);
+    config.threads = std::num::NonZeroU32::new(3).unwrap();
+    let running = Running::start(config).await;
+    let mut engineer = person(&running, "engineer").await;
+    let mut admin = person(&running, "configure-admin").await;
+    let mut product = running.connect().await;
+    let short = "Third time this year you've double-charged me. Refund it today or I'm cancelling.";
+    let long = format!(
+        "{short} {}",
+        "I have been a customer for six years and every quarter something goes wrong with the invoices, the support tickets go unanswered for days, and the account manager changes without notice. ".repeat(24)
+    );
+    let mut imported = Vec::new();
+    for (index, pair) in models.split(',').enumerate() {
+        let (name, directory) = pair.split_once('=').expect("<name>=<directory>");
+        let digest =
+            import_model(&mut engineer, Path::new(directory), name, index as u64 + 1).await;
+        imported.push((name.to_string(), digest));
+    }
+    set_typed_settings(&mut admin, 8 << 30).await;
+    for (name, digest) in &imported {
+        let started = std::time::Instant::now();
+        let (status, body) = engineer
+            .request("POST", &format!("/v1/typed/models/{name}/load"), None)
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let load_ms = started.elapsed().as_millis();
+        let (_, peak_after_load) = reserved_and_peak(&mut engineer, name).await;
+        for state in [short.to_string(), long.clone()] {
+            let request = json!({ "model": name, "state": state, "questions": five_questions() });
+            let (status, body) = product
+                .request("POST", "/v1/typed/decide", Some(request))
+                .await;
+            assert_eq!(status, 200, "{body}");
+        }
+        let (_, peak_after_long) = reserved_and_peak(&mut engineer, name).await;
+        let mut timings = Vec::new();
+        for _ in 0..10 {
+            let request = json!({ "model": name, "state": short, "questions": five_questions() });
+            let started = std::time::Instant::now();
+            let (status, body) = product
+                .request("POST", "/v1/typed/decide", Some(request))
+                .await;
+            assert_eq!(status, 200, "{body}");
+            timings.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        timings.sort_by(f64::total_cmp);
+        let median_ms = (timings[4] + timings[5]) / 2.0;
+        let line = json!({
+            "model": name,
+            "bundle": digest,
+            "runtime": runtime,
+            "onnx_runtime": "1.28.0",
+            "machine": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            "threads": 3,
+            "load_ms": load_ms,
+            "peak_bytes_after_load": peak_after_load,
+            "peak_bytes_after_long_state": peak_after_long,
+            "median_ms_five_questions_short_state": median_ms,
+            "timings_ms": timings,
+        });
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&results)
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+        let (status, body) = engineer
+            .request("POST", &format!("/v1/typed/models/{name}/unload"), None)
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
     running.stop().await;
 }
