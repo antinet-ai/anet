@@ -305,6 +305,10 @@ pub struct ServeSettings {
     pub vision_egress: Vec<VisionEgress>,
     #[serde(default)]
     pub vision_discovery_interface: Option<String>,
+    /// The connections the network listener holds at once (specs/0035,
+    /// NET-4).
+    #[serde(default = "max_network_connections_default")]
+    pub max_network_connections: u32,
 }
 
 fn repack_default() -> bool {
@@ -419,6 +423,10 @@ fn vision_stream_idle_seconds_default() -> u32 {
     30
 }
 
+fn max_network_connections_default() -> u32 {
+    64
+}
+
 /// A Linux network interface name: at most 15 bytes (IFNAMSIZ less its
 /// terminator) of a conservative alphabet.
 fn is_interface_name(name: &str) -> bool {
@@ -443,6 +451,7 @@ impl ServeSettings {
     pub const MAX_VISION_STREAM_WINDOW: u32 = 64;
     pub const MAX_VISION_STREAMS: u32 = 256;
     pub const MAX_VISION_FILE_BYTES: u64 = 64 << 30;
+    pub const MAX_NETWORK_CONNECTIONS: u32 = 1024;
 
     pub fn validate(&self) -> Result<(), AccessError> {
         let reason = if self.max_request_bytes == 0
@@ -564,6 +573,10 @@ impl ServeSettings {
             .is_some_and(|name| !is_interface_name(name))
         {
             "the discovery interface must be 1 to 15 letters, digits, '.', '-' or '_'"
+        } else if self.max_network_connections == 0
+            || self.max_network_connections > Self::MAX_NETWORK_CONNECTIONS
+        {
+            "the network connections at once must be between 1 and 1024"
         } else {
             return Ok(());
         };
@@ -633,6 +646,7 @@ impl Default for ServeSettings {
             vision_stream_idle_seconds: vision_stream_idle_seconds_default(),
             vision_egress: Vec::new(),
             vision_discovery_interface: None,
+            max_network_connections: max_network_connections_default(),
         }
     }
 }

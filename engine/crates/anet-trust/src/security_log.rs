@@ -254,6 +254,8 @@ pub enum SecurityEventKind {
     VisionEgressChanged,
     /// Uses of one outbound connection kind to one host (specs/0033).
     VisionEgress,
+    /// The network listener opened (specs/0035, NET-5).
+    NetworkListenerStarted,
 }
 
 impl SecurityEventKind {
@@ -315,6 +317,7 @@ impl SecurityEventKind {
             Self::VisionModelsChanged => "vision_models_changed",
             Self::VisionEgressChanged => "vision_egress_changed",
             Self::VisionEgress => "vision_egress",
+            Self::NetworkListenerStarted => "network_listener_started",
         }
     }
 
@@ -372,7 +375,8 @@ impl SecurityEventKind {
             | Self::VisionWorkerExited
             | Self::VisionWorkerStartRefused
             | Self::VisionEgressChanged
-            | Self::VisionEgress => EventCategory::Serve,
+            | Self::VisionEgress
+            | Self::NetworkListenerStarted => EventCategory::Serve,
             Self::VisionBundleImportRefused => EventCategory::Store,
             Self::VisionModelsChanged => EventCategory::Model,
         }
@@ -418,7 +422,8 @@ impl SecurityEventKind {
             | Self::VisionWorkerStopped
             | Self::VisionModelsChanged
             | Self::VisionEgressChanged
-            | Self::VisionEgress => EventOutcome::Success,
+            | Self::VisionEgress
+            | Self::NetworkListenerStarted => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
@@ -503,6 +508,7 @@ impl SecurityEventKind {
                 "Changed the outbound connections the vision worker may open"
             }
             Self::VisionEgress => "The vision worker opened outbound connections",
+            Self::NetworkListenerStarted => "Opened the network listener over TLS",
         }
     }
 }

@@ -15,8 +15,19 @@ const BINDINGS_FORMAT_VERSION: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "os", rename_all = "lowercase")]
 pub enum PeerAccount {
-    Unix { uid: u32 },
-    Windows { sid: String },
+    Unix {
+        uid: u32,
+    },
+    Windows {
+        sid: String,
+    },
+    /// A peer on the network listener (specs/0035, NET-3): its remote
+    /// address and no operating-system identity, so no binding names it and
+    /// it is never written or read as one.
+    #[serde(skip)]
+    Network {
+        address: String,
+    },
 }
 
 impl fmt::Display for PeerAccount {
@@ -24,6 +35,7 @@ impl fmt::Display for PeerAccount {
         match self {
             PeerAccount::Unix { uid } => write!(formatter, "unix uid {uid}"),
             PeerAccount::Windows { sid } => write!(formatter, "windows sid {sid}"),
+            PeerAccount::Network { address } => write!(formatter, "network {address}"),
         }
     }
 }

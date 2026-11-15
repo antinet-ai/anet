@@ -126,6 +126,8 @@ pub enum ServeError {
     VisionTimeout { seconds: u32 },
     #[error("{0}")]
     VisionEgressRefused(String),
+    #[error("The network listener cannot be opened: {0}")]
+    NetworkConfig(String),
     #[error("All {0} vision file streams are in use")]
     VisionStreamsFull(u32),
     #[error("The vision worker's answer exceeds {limit} bytes")]
@@ -228,6 +230,7 @@ impl ServeError {
             ServeError::WorkerConfig(_)
             | ServeError::WorkerStart(_)
             | ServeError::VisionConfig(_)
+            | ServeError::NetworkConfig(_)
             | ServeError::VisionStart(_)
             | ServeError::WorkerCap { .. }
             | ServeError::WorkerLoad(_)
@@ -311,6 +314,7 @@ impl ServeError {
             ServeError::WorkerLoad(_) => "load",
             ServeError::WorkerExited(_) => "worker_exited",
             ServeError::VisionConfig(_) => "vision_config",
+            ServeError::NetworkConfig(_) => "network_config",
             ServeError::VisionStart(_) => "vision_worker_start",
             ServeError::VisionNotConfigured => "vision_not_configured",
             ServeError::VisionUnavailable(_) => "vision_worker_unavailable",

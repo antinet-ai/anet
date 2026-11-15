@@ -36,6 +36,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 
 [dev-dependencies]
 anet-test-support = { path = "../anet-test-support" }
+tempfile = "3.23.0"
 
 [lints]
 workspace = true

@@ -32,6 +32,7 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         tasks: Vec::new(),
         worker: common::engine_under_test(),
         vision: None,
+        network: None,
     }
 }
 

@@ -22,6 +22,9 @@ pub struct TrackedStream<S> {
     inner: S,
     connection_id: u64,
     sessions: Arc<ConnectionSessions>,
+    /// A network connection's place under the listener's bound, given back
+    /// when the connection closes (specs/0035, NET-4).
+    _slot: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl<S> Drop for TrackedStream<S> {
@@ -103,6 +106,7 @@ impl Accepting {
                 inner: stream,
                 connection_id: id,
                 sessions: Arc::clone(&self.sessions),
+                _slot: None,
             },
             ConnectionInfo { id, peer },
         )
@@ -286,4 +290,147 @@ impl Connected<IncomingStream<'_, PeerListener>> for ConnectionInfo {
     fn connect_info(stream: IncomingStream<'_, PeerListener>) -> Self {
         stream.remote_addr().clone()
     }
+}
+
+/// How long a network peer has to finish its TLS handshake (NET-4).
+const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
+
+type TlsConnection = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+
+/// The network listener (specs/0035): TLS 1.3 over TCP, at most a bounded
+/// number of connections, each handshake done off the accept path so a
+/// slow peer holds only its own place.
+pub struct TlsListener {
+    ready: tokio::sync::mpsc::Receiver<(TrackedStream<TlsConnection>, ConnectionInfo)>,
+    address: std::net::SocketAddr,
+    acceptor: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TlsListener {
+    fn drop(&mut self) {
+        self.acceptor.abort();
+    }
+}
+
+impl TlsListener {
+    pub fn new(
+        tcp: tokio::net::TcpListener,
+        tls: tokio_rustls::TlsAcceptor,
+        most_connections: usize,
+        log: Arc<SecurityLog>,
+        sessions: Arc<ConnectionSessions>,
+    ) -> std::io::Result<Self> {
+        let address = tcp.local_addr()?;
+        let accepting = Arc::new(Accepting {
+            log,
+            sessions,
+            // Network connections are numbered apart from the local ones,
+            // from the top half, so the two never share an id.
+            next_connection_id: AtomicU64::new(1 << 63),
+        });
+        let slots = Arc::new(tokio::sync::Semaphore::new(most_connections));
+        let (sender, ready) = tokio::sync::mpsc::channel(most_connections.max(1));
+        let acceptor = tokio::spawn(async move {
+            loop {
+                let (stream, remote) = match tcp.accept().await {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        accept_backoff(error).await;
+                        continue;
+                    }
+                };
+                // A connection over the bound is closed at once.
+                let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let tls = tls.clone();
+                let accepting = Arc::clone(&accepting);
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    let handshake =
+                        tokio::time::timeout(HANDSHAKE_DEADLINE, tls.accept(stream)).await;
+                    let peer = anet_trust::PeerIdentity {
+                        account: anet_trust::PeerAccount::Network {
+                            address: remote.to_string(),
+                        },
+                        pid: None,
+                    };
+                    match handshake {
+                        Ok(Ok(connection)) => {
+                            let (mut tracked, info) = accepting.track(connection, peer);
+                            tracked._slot = Some(slot);
+                            let _ = sender.send((tracked, info)).await;
+                        }
+                        Ok(Err(error)) => accepting.refuse(&format_args!("{remote}: {error}")),
+                        Err(_) => accepting.refuse(&format_args!(
+                            "{remote}: the TLS handshake did not finish in time"
+                        )),
+                    }
+                });
+            }
+        });
+        Ok(Self {
+            ready,
+            address,
+            acceptor,
+        })
+    }
+
+    pub fn address(&self) -> std::net::SocketAddr {
+        self.address
+    }
+}
+
+impl Listener for TlsListener {
+    type Io = TrackedStream<TlsConnection>;
+    type Addr = ConnectionInfo;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.ready.recv().await {
+            Some(accepted) => accepted,
+            // The acceptor only ends when the listener is dropped.
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Err(std::io::Error::other(
+            "a TLS listener's address is read with address()",
+        ))
+    }
+}
+
+impl Connected<IncomingStream<'_, TlsListener>> for ConnectionInfo {
+    fn connect_info(stream: IncomingStream<'_, TlsListener>) -> Self {
+        stream.remote_addr().clone()
+    }
+}
+
+/// The TLS 1.3 server configuration of a certificate chain and its key, both
+/// PEM files (NET-2).
+pub fn tls_acceptor(
+    certificate_chain: &[u8],
+    key: &[u8],
+) -> Result<tokio_rustls::TlsAcceptor, String> {
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(certificate_chain)
+        .collect::<Result<_, _>>()
+        .map_err(|error| format!("the certificate chain is not PEM: {error}"))?;
+    if chain.is_empty() {
+        return Err("the certificate file holds no certificate".to_string());
+    }
+    let key = PrivateKeyDer::from_pem_slice(key)
+        .map_err(|error| format!("the key file holds no private key: {error}"))?;
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
+        .map_err(|error| format!("TLS 1.3 is not available: {error}"))?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .map_err(|error| {
+            format!("the certificate and key do not form a server identity: {error}")
+        })?;
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
 }

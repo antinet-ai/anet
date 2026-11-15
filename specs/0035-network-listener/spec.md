@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The base of the specs/0031 Scope item "the console, live view and GB28181 through `anet-serve` over TLS": a network listener for the service, off by default, TLS 1.3 only, for persons who log in. The console (specs/0042), live view (specs/0043) and GB28181 with the discovery responder (specs/0044) follow on it. AGENTS.md section 2 (authenticate every caller, encrypt traffic between components, open only the ports needed and only when the site switches them on, log security events) |
 | Affects | `anet-serve` (`listener.rs`: a TLS listener; `service.rs` and `config.rs`: serving on both listeners; `sessions.rs`: no program session over the network); `anet-trust` (`access/bindings.rs`: a network peer account that no binding names; `security_log.rs`: an event kind); `anet-cli` (`serve --listen`, `--tls-certificate`, `--tls-key`); `engine/Cargo.toml` and `deny.toml` (rustls through `tokio-rustls` only, wrapped by `anet-serve`); tests; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-15 |
@@ -46,13 +46,13 @@ In: the listener, its certificate and key, the session rule for network peers, t
 
 | ID | Check | Evidence |
 |---|---|---|
-| NET-1 | CLI tests: each partial set of options refused; a key file readable by others refused. | Not yet run. |
-| NET-2 | Service test: a TLS 1.2 client is refused, a TLS 1.3 client connects; a mismatched key fails the start. | Not yet run. |
-| NET-3 | Service test over TLS: a request without a token is 401, a person logs in and acts, the token is refused on another TLS connection; a binding naming a network account is refused. | Not yet run. |
-| NET-4 | Service test: the connection over the bound is closed; a client that never finishes its handshake is dropped. | Not yet run. |
-| NET-5 | The two events read back. | Not yet run. |
-| NET-6 | `cargo deny check`; `cargo tree` shows the two crates under `anet-serve` only. | Not yet run. |
-| NET-7 | The threat model's diff. | Not yet run. |
+| NET-1 | CLI tests: each partial set of options refused; a key file readable by others refused. | Run 2026-11-15: `anet-cli` `the_network_listener_takes_all_three_options_and_a_private_key`: each of the three options left out is refused, a key file readable by others is refused, and `--listen` takes only an ip:port. |
+| NET-2 | Service test: a TLS 1.2 client is refused, a TLS 1.3 client connects; a mismatched key fails the start. | Run 2026-11-15 on macOS, `the_network_listener_serves_persons_over_tls_1_3_only`: a TLS 1.2 client fails its handshake and a TLS 1.3 client is served; `a_mismatched_key_stops_the_start`: a key that is not the certificate's stops `Service::open` with a network listener error. |
+| NET-3 | Service test over TLS: a request without a token is 401, a person logs in and acts, the token is refused on another TLS connection; a binding naming a network account is refused. | Run 2026-11-15: over TLS a request without a token is 401 although the test account is bound to a program on the socket, which still serves it; an operator logs in and acts; the token is 401 on a second TLS connection; `no_binding_names_a_network_peer`: a binding naming a network account is refused. |
+| NET-4 | Service test: the connection over the bound is closed; a client that never finishes its handshake is dropped. | Run 2026-11-15, `the_network_listener_bounds_its_connections`: with the bound at 1, a peer that sends nothing holds the place, a second TLS client is refused, the silent peer is dropped after 10 seconds or more, and its place is given back. |
+| NET-5 | The two events read back. | Run 2026-11-15: `network_listener_started` carries the address and the 64-character digest of the leaf certificate; the refused TLS 1.2 handshake is recorded as `peer_refused` naming 127.0.0.1. |
+| NET-6 | `cargo deny check`; `cargo tree` shows the two crates under `anet-serve` only. | Run 2026-11-15: `cargo deny check` passes (advisories, bans, licences, sources) with rustls wrapped by `tokio-rustls` and that by `anet-serve`; `cargo tree -i` shows both only under `anet-serve`; the service's dependency test passes in the service suite (23 tests). |
+| NET-7 | The threat model's diff. | Done 2026-11-15: the threat model lists the listener as a way in and states its controls. |
 
 ## Design
 
@@ -71,3 +71,4 @@ In: the listener, its certificate and key, the session rule for network peers, t
 ## Status log
 
 - 2026-11-15: Drafted and approved by Ibrahim Rayamah by delegation ("I give you permission to write, approve, implement, move on to next"). The old 0035 item is split so each part lands complete: this listener, the console (specs/0042), live view (specs/0043), GB28181 and the discovery responder (specs/0044).
+- 2026-11-15: Implemented. Found while checking: `cargo deny` reported RUSTSEC-2026-0486 on `rustix` 1.1.4 (unsound xattr functions), unrelated to this spec; fixed directly by updating to 1.1.6, as AGENTS.md asks for security issues. Checks run: macOS the whole service suite (23) and the CLI tests, clippy with `-D warnings` on `anet-serve`, `anet-trust` and `anet-cli` on macOS and Linux arm64, `cargo deny check`, and the fuzz workspace's build. The listener on Linux and Windows is the same code over Tokio's TCP and was not run there.

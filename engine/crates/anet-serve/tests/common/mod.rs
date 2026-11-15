@@ -31,6 +31,7 @@ pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         tasks: TaskRegistry::new(),
         worker: engine_under_test(),
         vision: None,
+        network: None,
     }
 }
 
