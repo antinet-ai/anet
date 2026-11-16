@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | A simpler build for C and C++ products on Linux than specs/0060 gives |
 | Affects | `anet-client-c` (a build script that sets the library's soname); `anet-cli/src/service/linux.rs` (install and uninstall); `anet-cli/tests/linux-service/run.sh`; `README.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-16, by delegation ("if making it simpler won't cause any issues, then this command should definitely be made simpler") |
@@ -67,10 +67,10 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| SBC-1 | `run.sh`: `readelf -d` on the installed library shows `SONAME libanet_client.so`. | Not yet run. |
-| SBC-2 | `run.sh`: the three links point into `/opt/anet/current`; as the vendor account, `g++ /home/vendor/client.cpp -lanet_client` builds a program that logs in and reads the status; after the update to release 2 and the rollback to release 1, it still runs. | Not yet run. |
-| SBC-3 | `run.sh`: with a plain file at `/usr/local/include/anet_client.h`, install refuses naming it and leaves no service. Unit test of the link check. | Not yet run. |
-| SBC-4 | `run.sh`: after uninstall, none of the four links exists. | Not yet run. |
+| SBC-1 | `run.sh`: `readelf -d` on the installed library shows `SONAME libanet_client.so`. | Run 2026-11-16 in the Debian 12 systemd container on releases 1 and 2 built by `release.sh` (source commit c70acac of the e2e copy): `readelf -d` on the installed library shows `Library soname: [libanet_client.so]`, and `ldconfig -p` lists it. |
+| SBC-2 | `run.sh`: the three links point into `/opt/anet/current`; as the vendor account, `g++ /home/vendor/client.cpp -lanet_client` builds a program that logs in and reads the status; after the update to release 2 and the rollback to release 1, it still runs. | Run 2026-11-16 in the Debian 12 systemd container on releases 1 and 2 built by `release.sh` (source commit c70acac of the e2e copy): the four links point into `/opt/anet/current`; as the account `vendor`, `g++ -Wall -Wextra -Werror client.cpp -lanet_client -o client` built the program with no path or standard given (GCC 12), and it logged the administrator in and read the status on release 1, again after the update to release 2, and again after the rollback to release 1. |
+| SBC-3 | `run.sh`: with a plain file at `/usr/local/include/anet_client.h`, install refuses naming it and leaves no service. Unit test of the link check. | Run 2026-11-16 in the Debian 12 systemd container on releases 1 and 2 built by `release.sh` (source commit c70acac of the e2e copy): with a plain file at `/usr/local/include/anet_client.h`, `anet service install` refused, naming the path; no unit, no `/opt/anet` and no account `anet` were made, and the file was untouched. Unit test `install_takes_only_free_paths_and_its_own_links` (a free path and an own link are taken; a foreign link and a plain file are not) passes in the Linux build image, where clippy on `anet-cli` and `anet-client-c` with `-D warnings` is clean. |
+| SBC-4 | `run.sh`: after uninstall, none of the four links exists. | Run 2026-11-16 in the Debian 12 systemd container on releases 1 and 2 built by `release.sh` (source commit c70acac of the e2e copy): after `anet service uninstall`, none of the four links exists. The run ended with ALL CHECKS PASSED. |
 
 ## Design
 
@@ -94,3 +94,4 @@ The soname comes from a build script in `anet-client-c` that passes `-Wl,-soname
 ## Status log
 
 - 2026-11-16: Written after the instruction to make the build command simpler if that causes no issue. Approved by Ibrahim Rayamah by delegation, as the header records.
+- 2026-11-16: Implemented as the evidence rows record. Install now also refuses a foreign file at `/usr/local/bin/anet`, which it used to replace.

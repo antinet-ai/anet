@@ -56,10 +56,10 @@ From an unpacked signed release, on Linux with systemd:
 sudo ./anet service install
 ```
 
-It creates the account `anet`, sets up the site in `/var/lib/anet` (asking for the first administrator's name and password, and printing the two keys for the auditor), and starts the capped, sandboxed service. A program reaches it once its account is in the group `anet` and bound with `anet-access`. `sudo anet update <release folder>` installs a newer release and returns to the old one if it does not start; `sudo anet update rollback` goes back one release. The release also carries the C library and its headers (`libanet_client.so`, `anet_client.h`, `anet_client.hpp`); a C or C++ product builds against `/opt/anet/current`, which follows updates and rollbacks:
+It creates the account `anet`, sets up the site in `/var/lib/anet` (asking for the first administrator's name and password, and printing the two keys for the auditor), and starts the capped, sandboxed service. A program reaches it once its account is in the group `anet` and bound with `anet-access`. `sudo anet update <release folder>` installs a newer release and returns to the old one if it does not start; `sudo anet update rollback` goes back one release. The release also carries the C library and its headers, and install links them into `/usr/local` through the current release, so a C or C++ product on that machine builds with:
 
 ```bash
-g++ -std=c++17 -I/opt/anet/current app.cpp -L/opt/anet/current -lanet_client -Wl,-rpath,/opt/anet/current
+g++ app.cpp -lanet_client
 ```
 
 From Python:

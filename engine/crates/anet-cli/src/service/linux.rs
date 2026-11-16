@@ -1,5 +1,7 @@
-//! The service on Linux with systemd (specs/0053, SVC-1 to SVC-8) and the
-//! release switch under it (specs/0054, REL-6 to REL-8).
+//! The service on Linux with systemd (specs/0053, SVC-1 to SVC-8), the
+//! release switch under it (specs/0054, REL-6 to REL-8), and the links that
+//! put the command, the C library and its headers where Linux looks
+//! (specs/0061).
 
 use super::unit::{PREFIX, SITE_HOME, SOCKET, UNIT_NAME, unit_text};
 use super::{ACCOUNT, Budget, ServiceError, io_error, run_command, wait_for_health};
@@ -10,7 +12,15 @@ use std::path::{Path, PathBuf};
 
 pub const LOG_COMMAND: &str = "journalctl -u anet";
 const UNIT_PATH: &str = "/etc/systemd/system/anet.service";
-const COMMAND_LINK: &str = "/usr/local/bin/anet";
+/// Where install links files of the current release, so `anet`, `g++
+/// app.cpp -lanet_client` and the loader find them with no path given
+/// (specs/0061, SBC-2): each link and the release file it points at.
+const INSTALL_LINKS: [(&str, &str); 4] = [
+    ("/usr/local/bin/anet", "anet"),
+    ("/usr/local/lib/libanet_client.so", "libanet_client.so"),
+    ("/usr/local/include/anet_client.h", "anet_client.h"),
+    ("/usr/local/include/anet_client.hpp", "anet_client.hpp"),
+];
 const NO_LOGIN_SHELL: &str = "/usr/sbin/nologin";
 
 pub fn prefix() -> Result<PathBuf, ServiceError> {
@@ -47,10 +57,18 @@ pub async fn install(budget: Budget, admin: Option<&str>) -> Result<(), ServiceE
     if require_installed().is_ok() {
         return Err(ServiceError::AlreadyInstalled);
     }
+    for (link, _) in INSTALL_LINKS {
+        if !link_is_free_or_ours(Path::new(link), &prefix()?)? {
+            return Err(ServiceError::LinkTaken(PathBuf::from(link)));
+        }
+    }
     let account = ensure_account()?;
     install_release(&release, &prefix()?)?;
     point_at(release.number)?;
-    link_command()?;
+    for (link, file) in INSTALL_LINKS {
+        link_from_current(Path::new(link), file)?;
+    }
+    run_command("ldconfig", &[])?;
     if !Path::new(SITE_HOME).exists() {
         set_up_site(&account, admin)?;
     } else {
@@ -76,12 +94,15 @@ pub fn uninstall() -> Result<(), ServiceError> {
     run_command("systemctl", &["disable", "--now", UNIT_NAME])?;
     std::fs::remove_file(UNIT_PATH).map_err(io_error("remove", Path::new(UNIT_PATH)))?;
     run_command("systemctl", &["daemon-reload"])?;
-    let link = Path::new(COMMAND_LINK);
-    if let Ok(target) = std::fs::read_link(link)
-        && target.starts_with(PREFIX)
-    {
-        std::fs::remove_file(link).map_err(io_error("remove", link))?;
+    for (link, _) in INSTALL_LINKS {
+        let link = Path::new(link);
+        if let Ok(target) = std::fs::read_link(link)
+            && target.starts_with(PREFIX)
+        {
+            std::fs::remove_file(link).map_err(io_error("remove", link))?;
+        }
     }
+    run_command("ldconfig", &[])?;
     std::fs::remove_dir_all(PREFIX).map_err(io_error("remove", Path::new(PREFIX)))?;
     eprintln!(
         "anet: the service is removed. The site's data stays in {SITE_HOME}, owned by the account {ACCOUNT}."
@@ -132,17 +153,43 @@ pub async fn restart() -> Result<(), ServiceError> {
     wait_for_health(&socket(), LOG_COMMAND).await
 }
 
-fn link_command() -> Result<(), ServiceError> {
-    let link = Path::new(COMMAND_LINK);
-    let staged = Path::new("/usr/local/bin/.anet.next");
-    match std::fs::remove_file(staged) {
+/// Whether install may take `link`: nothing is there, or a link into
+/// `prefix` that an earlier install made (SBC-3).
+fn link_is_free_or_ours(link: &Path, prefix: &Path) -> Result<bool, ServiceError> {
+    match std::fs::symlink_metadata(link) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(source) => Err(io_error("inspect", link)(source)),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let target = std::fs::read_link(link).map_err(io_error("read", link))?;
+            Ok(target.starts_with(prefix))
+        }
+        Ok(_) => Ok(false),
+    }
+}
+
+/// Links `link` to `file` of the current release, replacing the old link in
+/// one rename so the path never goes missing (SBC-2).
+fn link_from_current(link: &Path, file: &str) -> Result<(), ServiceError> {
+    let folder = link
+        .parent()
+        .ok_or_else(|| ServiceError::LinkTaken(link.to_path_buf()))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(folder)
+        .map_err(io_error("create", folder))?;
+    let name = link
+        .file_name()
+        .ok_or_else(|| ServiceError::LinkTaken(link.to_path_buf()))?;
+    let staged = folder.join(format!(".{}.next", name.to_string_lossy()));
+    match std::fs::remove_file(&staged) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_error("remove", staged)(source)),
+        Err(source) => return Err(io_error("remove", &staged)(source)),
     }
-    std::os::unix::fs::symlink(prefix()?.join("current/anet"), staged)
-        .map_err(io_error("create", staged))?;
-    std::fs::rename(staged, link).map_err(io_error("replace", link))
+    std::os::unix::fs::symlink(prefix()?.join("current").join(file), &staged)
+        .map_err(io_error("create", &staged))?;
+    std::fs::rename(&staged, link).map_err(io_error("replace", link))
 }
 
 /// The account the service runs as: its uid and gid.
@@ -277,4 +324,27 @@ fn write_unit(budget: Budget) -> Result<(), ServiceError> {
         .and_then(|()| std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o644)))
         .map_err(io_error("write", staged))?;
     std::fs::rename(staged, path).map_err(io_error("replace", path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_takes_only_free_paths_and_its_own_links() {
+        let root = tempfile::tempdir().unwrap();
+        let prefix = root.path().join("opt-anet");
+        std::fs::create_dir(&prefix).unwrap();
+        let free = root.path().join("free");
+        assert!(link_is_free_or_ours(&free, &prefix).unwrap());
+        let ours = root.path().join("ours");
+        std::os::unix::fs::symlink(prefix.join("current/anet"), &ours).unwrap();
+        assert!(link_is_free_or_ours(&ours, &prefix).unwrap());
+        let foreign_link = root.path().join("foreign-link");
+        std::os::unix::fs::symlink("/usr/bin/true", &foreign_link).unwrap();
+        assert!(!link_is_free_or_ours(&foreign_link, &prefix).unwrap());
+        let plain = root.path().join("plain");
+        std::fs::write(&plain, b"someone else's header").unwrap();
+        assert!(!link_is_free_or_ours(&plain, &prefix).unwrap());
+    }
 }

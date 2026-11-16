@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The service and release checks of specs/0053, specs/0054 and specs/0060, run as root
+# The service and release checks of specs/0053, 0054, 0060 and 0061, run as root
 # inside the container the Dockerfile beside this file describes, booted
 # with systemd and given three signed releases at /releases/1, /releases/2
 # (both from engine/scripts/release.sh) and /releases/3 (release 2 with an
@@ -29,6 +29,15 @@ if /tmp/loose/anet service install 2>/tmp/refused; then fail "SVC-1 loose binary
 grep -q "does not run from a signed release folder" /tmp/refused || fail "SVC-1 loose reason: $(cat /tmp/refused)"
 pass "SVC-1 non-root and unsigned installs are refused"
 
+# SBC-3: a file that is not anet's own link stops the install before it changes anything.
+mkdir -p /usr/local/include && printf '/* someone else */\n' >/usr/local/include/anet_client.h
+if printf 'x\nx\n' | /releases/1/anet service install --admin "$ADMIN" 2>/tmp/refused; then fail "SBC-3 install took a foreign file"; fi
+grep -q "/usr/local/include/anet_client.h exists and is not anet's link" /tmp/refused || fail "SBC-3 reason: $(cat /tmp/refused)"
+[ ! -e /etc/systemd/system/anet.service ] && [ ! -e /opt/anet ] && ! getent passwd anet >/dev/null || fail "SBC-3 the refused install changed the machine"
+grep -q "someone else" /usr/local/include/anet_client.h || fail "SBC-3 the foreign file was touched"
+rm /usr/local/include/anet_client.h
+pass "SBC-3 a foreign file at an install link is refused by name, and nothing was changed"
+
 # SVC-2, SVC-3, SVC-7: one command installs, sets up and starts.
 printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | /releases/1/anet service install --admin "$ADMIN" --memory-mib 1024 --threads 2 >/tmp/keys
 [ "$(wc -l </tmp/keys)" -eq 2 ] || fail "SVC-3 printed $(wc -l </tmp/keys) key lines"
@@ -49,6 +58,12 @@ for file in libanet_client.so anet_client.h anet_client.hpp; do
     [ -f "/opt/anet/current/$file" ] || fail "RLC-3 $file is not reached through /opt/anet/current"
 done
 grep -q '"name": *"anet-client-c"' /opt/anet/releases/1/sbom.cdx.json || fail "RLC-1 the SBOM does not list anet-client-c"
+for link in /usr/local/bin/anet /usr/local/lib/libanet_client.so /usr/local/include/anet_client.h /usr/local/include/anet_client.hpp; do
+    case "$(readlink "$link")" in /opt/anet/current/*) ;; *) fail "SBC-2 $link points at $(readlink "$link")" ;; esac
+done
+readelf -d /opt/anet/current/libanet_client.so | grep -q 'Library soname: \[libanet_client.so\]' || fail "SBC-1 soname: $(readelf -d /opt/anet/current/libanet_client.so | grep -i soname)"
+ldconfig -p | grep -q 'libanet_client.so ' || fail "SBC-2 the loader cache does not hold the library"
+pass "SBC-1 the library names itself libanet_client.so; SBC-2 the command, library and headers are linked into /usr/local through /opt/anet/current and the loader knows the library"
 pass "RLC-1, RLC-3 the C library and its headers are in the release at 0644, reached through /opt/anet/current, and in the SBOM"
 
 # SVC-4: the unit as written, and a restart after SIGKILL.
@@ -98,10 +113,10 @@ pass "SVC-7 the service answers a member of anet; SVC-9 an outsider is stopped b
 # and reaches the service through the library.
 cp /client.cpp /home/vendor/client.cpp
 chown vendor /home/vendor/client.cpp
-su vendor -s /bin/sh -c "g++ -std=c++17 -Wall -Wextra -Werror -I/opt/anet/current /home/vendor/client.cpp -L/opt/anet/current -lanet_client -Wl,-rpath,/opt/anet/current -o /home/vendor/client" || fail "RLC-4 the vendor program does not build"
-su vendor -s /bin/sh -c "/home/vendor/client '$ADMIN' '$PASSWORD'" >/tmp/client-status || fail "RLC-4 the vendor program: $(cat /tmp/client-status)"
-grep -q '"uptime_seconds"' /tmp/client-status || fail "RLC-4 the status the program read: $(cat /tmp/client-status)"
-pass "RLC-4 a program built against /opt/anet/current logs the administrator in and reads the status through libanet_client"
+su vendor -s /bin/sh -c "cd /home/vendor && g++ -Wall -Wextra -Werror client.cpp -lanet_client -o client" || fail "SBC-2 the vendor program does not build with the short command"
+client_runs() { su vendor -s /bin/sh -c "/home/vendor/client '$ADMIN' '$PASSWORD'" >/tmp/client-status && grep -q '"uptime_seconds"' /tmp/client-status; }
+client_runs || fail "RLC-4 the vendor program: $(cat /tmp/client-status)"
+pass "RLC-4, SBC-2 g++ client.cpp -lanet_client builds a program that logs the administrator in and reads the status through libanet_client"
 
 # SVC-15: the memory of the idle service's control group.
 peak="$(cat /sys/fs/cgroup/system.slice/anet.service/memory.peak)"
@@ -117,6 +132,7 @@ anet update /releases/2
 [ "$(current)" = 2 ] || fail "REL-6 current is $(current)"
 [ "$(started_release)" = 2 ] || fail "REL-6 serve_started records $(started_release)"
 status_as vendor >/dev/null || fail "REL-6 release 2 does not answer"
+client_runs || fail "SBC-2 the vendor program after the update: $(cat /tmp/client-status)"
 pass "REL-6 update to release 2; it answers and records release 2"
 
 # REL-5: an update is checked by the installed engine, never by the new one.
@@ -137,6 +153,7 @@ anet update rollback
 status_as vendor >/dev/null || fail "REL-8 release 1 does not answer"
 if anet update /releases/1 2>/tmp/refused; then fail "REL-5 release 1 installed again"; fi
 grep -q "older than release 3" /tmp/refused || fail "REL-5 reason: $(cat /tmp/refused)"
+client_runs || fail "SBC-2 the vendor program after the rollback: $(cat /tmp/client-status)"
 pass "REL-8 rollback to release 1; REL-5 release 1 is still refused as an update"
 
 # SVC-11: a stop is clean.
@@ -147,7 +164,10 @@ pass "SVC-11 systemctl stop removes the socket and records serve_stopped last"
 
 # SVC-8: uninstall keeps the site, whose log still verifies.
 anet service uninstall
-[ ! -e /etc/systemd/system/anet.service ] && [ ! -e /opt/anet ] && [ ! -e /usr/local/bin/anet ] || fail "SVC-8 left files"
+[ ! -e /etc/systemd/system/anet.service ] && [ ! -e /opt/anet ] || fail "SVC-8 left files"
+for link in /usr/local/bin/anet /usr/local/lib/libanet_client.so /usr/local/include/anet_client.h /usr/local/include/anet_client.hpp; do
+    [ ! -e "$link" ] && [ ! -L "$link" ] || fail "SBC-4 $link was left"
+done
 [ -d /var/lib/anet/log ] || fail "SVC-8 removed the site"
 cp /releases/1/anet-audit /tmp/anet-audit
 chmod 755 /tmp/anet-audit
@@ -161,5 +181,6 @@ stored="$(printf '%s\n' "$refusal" | sed -n 's/.*only \([0-9]*\) of them are sto
 [ -n "$stored" ] || fail "SVC-8 the log's record count"
 runuser -u anet -- /tmp/anet-audit export /var/lib/anet/log --from 1 --to "$stored" --out /tmp/export.jsonl
 /tmp/anet-audit verify /tmp/export.jsonl --key-file /tmp/log-key >/dev/null || fail "SVC-8 the log does not verify"
+pass "SBC-4 uninstall removes the four links"
 pass "SVC-8 uninstall removes the program and keeps a site whose security log verifies ($(wc -l </tmp/export.jsonl) records)"
 echo "ALL CHECKS PASSED"
