@@ -320,3 +320,32 @@ async fn embeddings_load_within_the_estimate() {
     );
     running.stop().await;
 }
+
+/// specs/0055 PY-1 to PY-3, PY-7, PY-9, PY-12: the Python SDK's chat,
+/// LangChain and embedding tests against this site's two models. Ignored
+/// because it runs `uv`, which fetches the locked packages on its first
+/// run; run it with `--ignored`.
+#[tokio::test]
+#[ignore]
+async fn the_python_sdk_chats_and_embeds() {
+    let site = site_with_embedding_model();
+    let running = Running::start(config(&site, 16 << 30)).await;
+    let environment = [
+        (
+            "ANET_TEST_MODEL_NAME",
+            anet_test_support::SIGNED_MODEL_NAME.to_string(),
+        ),
+        (
+            "ANET_TEST_EMBEDDING_MODEL_NAME",
+            EMBEDDING_MODEL.to_string(),
+        ),
+        ("ANET_TEST_PERSON", "engineer".to_string()),
+        (
+            "ANET_TEST_PASSWORD",
+            anet_test_support::PERSON_PASSWORD.to_string(),
+        ),
+    ];
+    common::run_python_sdk(&running.socket_path, "chat", &environment).await;
+    common::run_python_sdk(&running.socket_path, "embeddings", &environment).await;
+    running.stop().await;
+}

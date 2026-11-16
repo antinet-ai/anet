@@ -569,3 +569,36 @@ async fn measure_typed_models_on_the_cpu() {
     }
     running.stop().await;
 }
+
+/// specs/0055 PY-5, PY-6, PY-8, PY-12: the Python SDK loads a typed model,
+/// asks three questions, has an Operator confirm one answer and unloads
+/// it. Ignored because it runs `uv`, which fetches the locked packages on
+/// its first run; run it with `--ignored`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn the_python_sdk_decides_typed() {
+    let runner = directory_from("ANET_TEST_TYPED_RUNNER", "the anet-typed executable");
+    let model = directory_from("ANET_TEST_TYPED_MODEL", "a typed-decision model directory");
+    let (site, records_directory, _) = typed_site(true);
+    let mut config = config(&site, 16 << 30);
+    config.records_directory = Some(records_directory);
+    config.typed_runner = Some(runner);
+    let running = Running::start(config).await;
+    let mut engineer = person(&running, "engineer").await;
+    import_model(&mut engineer, &model, MODEL_NAME, 1).await;
+    common::run_python_sdk(
+        &running.socket_path,
+        "typed",
+        &[
+            ("ANET_TEST_TYPED_MODEL_NAME", MODEL_NAME.to_string()),
+            ("ANET_TEST_OPERATOR", "operator".to_string()),
+            (
+                "ANET_TEST_PASSWORD",
+                anet_test_support::PERSON_PASSWORD.to_string(),
+            ),
+        ],
+    )
+    .await;
+    drop(engineer);
+    running.stop().await;
+}
