@@ -81,6 +81,7 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         max_response_tokens: Some(NonZeroU32::new(12).unwrap()),
         template_variables: None,
         fresh_context: false,
+        owner: "test".to_string(),
     });
     completion.started.await.unwrap().unwrap();
     let complete_answer = completion.stream.completed().await.unwrap();

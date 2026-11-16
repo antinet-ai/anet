@@ -4,6 +4,7 @@
 //! writes the load record. The worker gets the verified files and loads
 //! them (WRK-4, WRK-5).
 
+use super::protocol::WireEngineSettings;
 use super::protocol::{ServiceMessage, WireDevice, WireFile, WireProjector};
 use super::supervisor::{Connection, ReleasedWithWorker, Supervisor, WorkerConfig};
 use super::transport::SentDescriptor;
@@ -65,6 +66,7 @@ struct LoadParameters {
     embedding: bool,
     device: ComputeDevice,
     context_tokens: u32,
+    engine: WireEngineSettings,
 }
 
 /// What the service holds for a model while a worker has it loaded.
@@ -103,6 +105,7 @@ impl ModelRuntime for WorkerRuntime {
                 embedding,
                 device: compute_device(settings),
                 context_tokens: settings.context_tokens,
+                engine: WireEngineSettings::of(settings),
             },
             store: Arc::clone(&self.store),
             budget: Arc::clone(&self.budget),
@@ -157,7 +160,12 @@ impl WorkerModel {
         let context_use = if parameters.embedding {
             ContextUse::Embedding
         } else {
-            ContextUse::Chat
+            ContextUse::Chat {
+                sequences: parameters
+                    .engine
+                    .sequences
+                    .saturating_add(parameters.engine.cached_prefixes),
+            }
         };
         let planned = load_reservation(
             &bundle,
@@ -230,6 +238,7 @@ impl WorkerModel {
                 ComputeDevice::Gpu => WireDevice::Gpu,
             },
             context_tokens: parameters.context_tokens,
+            engine: parameters.engine,
             bundle: bundle.digest(),
             version: bundle.version(),
             entry: handed.entry,

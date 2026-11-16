@@ -10,10 +10,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use anet_engine::RequestId;
 use tracing::error;
 
-pub use anet_engine::RequestClass;
+pub use anet_engine::{RequestClass, RequestId};
 
 use crate::chat::{Completion, CompletionRequest, TokenStreamAsync};
 use crate::engine_thread::EngineThread;
@@ -45,7 +44,6 @@ pub(crate) enum Command {
         id: RequestId,
         request: Box<CompletionRequest>,
         class: RequestClass,
-        owner: String,
         started_tx:
             tokio::sync::oneshot::Sender<Result<crate::chat::CompletionStart, RequestError>>,
         output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
@@ -55,6 +53,7 @@ pub(crate) enum Command {
         reply: tokio::sync::oneshot::Sender<Result<usize, RequestError>>,
     },
     Cancel(RequestId),
+    CancelEvery,
     ForgetOwner(String),
     Shutdown,
 }
@@ -106,15 +105,10 @@ impl ModelEngine {
         })
     }
 
-    /// Starts a completion for `owner`, the principal the request was
-    /// authorised for. Only that principal's cached prefixes are reused
-    /// for it (PCH-2).
-    pub fn complete(
-        &self,
-        request: CompletionRequest,
-        class: RequestClass,
-        owner: &str,
-    ) -> EngineCompletion {
+    /// Starts a completion. Only the cached prefixes of the request's
+    /// owner are reused for it (PCH-2), and none where it asks for a fresh
+    /// context.
+    pub fn complete(&self, request: CompletionRequest, class: RequestClass) -> EngineCompletion {
         let id = RequestId(self.shared.next_request.fetch_add(1, Ordering::SeqCst));
         let (started_tx, started) = tokio::sync::oneshot::channel();
         let (output_tx, output_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -124,7 +118,6 @@ impl ModelEngine {
             id,
             request: Box::new(request),
             class,
-            owner: owner.to_string(),
             started_tx,
             output_tx,
         });
@@ -140,6 +133,11 @@ impl ModelEngine {
     /// Ends a request within one step and frees its sequence (SCH-11).
     pub fn cancel(&self, request: RequestId) {
         let _ = self.shared.commands.send(Command::Cancel(request));
+    }
+
+    /// Ends every request the engine has, as when its model is unloaded.
+    pub fn cancel_every_request(&self) {
+        let _ = self.shared.commands.send(Command::CancelEvery);
     }
 
     /// Drops every cached prefix of `owner` (PCH-8).

@@ -722,12 +722,12 @@ pub struct StartedChat {
     _slot: InFlightSlot,
 }
 
-/// A bounded chat request that holds its in-flight slot, its permit, its
-/// loaded model and its turn in the model's queue: everything a generation
-/// or a count needs before the engine reads the prompt.
+/// A bounded chat request that holds its in-flight slot, its permit and
+/// its loaded model: everything a generation or a count needs before the
+/// engine reads the prompt. The model's engine orders the requests and
+/// refuses one more than may wait (specs/0063, SCH-6 and SCH-8).
 struct PreparedChat {
     bounded: bounds::BoundedRequest,
-    turn: crate::scheduler::Turn,
     slot: InFlightSlot,
 }
 
@@ -751,15 +751,7 @@ async fn prepare_chat(
     load_blocking(state, session, &bounded.model)
         .await
         .map_err(|error| state.settle(connection, error))?;
-    let turn = state
-        .queues
-        .turn(&bounded.model, settings.max_queue)
-        .await?;
-    Ok(PreparedChat {
-        bounded,
-        turn,
-        slot,
-    })
+    Ok(PreparedChat { bounded, slot })
 }
 
 /// A chat request's generation, started once its prompt is in the context.
@@ -769,19 +761,14 @@ async fn start_chat(
     session: &Session,
     request: ChatCompletionRequest,
 ) -> Result<StartedChat, ServeError> {
-    let PreparedChat {
-        bounded,
-        turn,
-        slot,
-    } = prepare_chat(state, connection, session, request).await?;
+    let PreparedChat { bounded, slot } = prepare_chat(state, connection, session, request).await?;
     let model = bounded.model.clone();
     let max_tokens = bounded.options.max_tokens;
     let handle: CompletionHandle = state
         .engine
         .complete(session, &model, bounded.conversation, bounded.options)
         .map_err(|error| state.settle(connection, error))?;
-    let generation =
-        stream::Generation::start(handle, &model, turn, bounded.stop, max_tokens).await?;
+    let generation = stream::Generation::start(handle, &model, bounded.stop, max_tokens).await?;
     Ok(StartedChat {
         generation,
         model,
@@ -792,9 +779,8 @@ async fn start_chat(
 }
 
 /// The number of tokens the model would read for a chat request, counted
-/// by the engine without generating (specs/0050, RSP-8). The slot and the
-/// queue turn are held until the count is back, so a count never runs
-/// beside a generation on the same model.
+/// by the engine without generating (specs/0050, RSP-8). The slot is held
+/// until the count is back.
 async fn count_chat(
     state: &AppState,
     connection: &ConnectionInfo,
@@ -803,7 +789,6 @@ async fn count_chat(
 ) -> Result<u32, ServeError> {
     let PreparedChat {
         bounded,
-        turn: _turn,
         slot: _slot,
     } = prepare_chat(state, connection, session, request).await?;
     let engine = Arc::clone(&state.engine);

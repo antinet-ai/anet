@@ -1,5 +1,7 @@
-//! One generation at a time per model, with a bounded FIFO queue behind it
-//! (specs/0015, SRV-18).
+//! One request at a time per model, with a bounded FIFO queue behind it
+//! (specs/0015, SRV-18), for the models an engine thread does not serve:
+//! embedding, decision and typed models. A language model's requests are
+//! ordered by its engine (specs/0063).
 
 use crate::errors::ServeError;
 use std::collections::HashMap;

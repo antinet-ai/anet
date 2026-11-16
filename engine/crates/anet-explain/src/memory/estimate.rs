@@ -441,17 +441,46 @@ pub struct LoadEstimate {
     pub context: ContextMemory,
 }
 
+/// The memory of a context whose `sequences` sequences share one cache of
+/// `n_ctx` cells (specs/0063, PCH-6): the cache and the compute buffer are
+/// those of one sequence, and only the recurrent state and the output
+/// buffer exist once per sequence.
+pub fn shared_context_memory(
+    shape: &ModelShape,
+    n_ctx: u32,
+    n_ubatch: u32,
+    sequences: std::num::NonZeroU32,
+) -> Result<ContextMemory, MemoryError> {
+    let one_sequence = context_memory(shape, n_ctx, n_ubatch, 1, RUNTIME_SWA_FULL)?;
+    let sequences = u64::from(sequences.get());
+    Ok(ContextMemory {
+        kv: one_sequence.kv,
+        recurrent: one_sequence
+            .recurrent
+            .checked_mul(sequences)
+            .ok_or(MemoryError::SizeOverflow)?,
+        compute: one_sequence.compute,
+        output: one_sequence
+            .output
+            .checked_mul(sequences)
+            .ok_or(MemoryError::SizeOverflow)?,
+    })
+}
+
 impl LoadEstimate {
+    /// The estimate for a model loaded with a context of `n_ctx` cells
+    /// shared by `sequences` sequences.
     pub fn for_header(
         header: &GgufHeader,
         cpu: &RepackCpu,
         repack_enabled: bool,
         n_ctx: u32,
+        sequences: std::num::NonZeroU32,
     ) -> Result<LoadEstimate, MemoryError> {
         let shape = ModelShape::from_header(header)?;
         Ok(LoadEstimate {
             model: model_memory(header, cpu, repack_enabled)?,
-            context: context_memory(&shape, n_ctx, runtime_ubatch(n_ctx), 1, RUNTIME_SWA_FULL)?,
+            context: shared_context_memory(&shape, n_ctx, runtime_ubatch(n_ctx), sequences)?,
         })
     }
 
@@ -459,9 +488,16 @@ impl LoadEstimate {
         path: &std::path::Path,
         repack_enabled: bool,
         n_ctx: u32,
+        sequences: std::num::NonZeroU32,
     ) -> Result<LoadEstimate, MemoryError> {
         let header = anet_gguf::read(path)?;
-        LoadEstimate::for_header(&header, &RepackCpu::of_build(), repack_enabled, n_ctx)
+        LoadEstimate::for_header(
+            &header,
+            &RepackCpu::of_build(),
+            repack_enabled,
+            n_ctx,
+            sequences,
+        )
     }
 
     pub fn reservation(&self) -> u64 {

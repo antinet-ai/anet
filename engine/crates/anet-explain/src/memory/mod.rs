@@ -5,8 +5,8 @@ pub mod estimate;
 pub mod shape;
 
 pub use estimate::{
-    context_memory, matmul_rank, model_memory, runtime_ubatch, with_margin, ContextMemory,
-    LoadEstimate, ModelMemory, RepackCpu, MARGIN_PERCENT, RUNTIME_SWA_FULL,
+    context_memory, matmul_rank, model_memory, runtime_ubatch, shared_context_memory, with_margin,
+    ContextMemory, LoadEstimate, ModelMemory, RepackCpu, MARGIN_PERCENT, RUNTIME_SWA_FULL,
 };
 pub use shape::ModelShape;
 
@@ -126,19 +126,7 @@ pub(crate) fn plan_shared_context(
     placement: Placement,
     shape: &ModelShape,
 ) -> Result<(ContextPlan, ContextMemory), MemoryError> {
-    let (plan, one_sequence) = plan_context(n_ctx, n_ubatch, placement, shape)?;
-    let sequences = u64::from(sequence_count.get());
-    let memory = ContextMemory {
-        kv: one_sequence.kv,
-        recurrent: one_sequence
-            .recurrent
-            .checked_mul(sequences)
-            .ok_or(MemoryError::SizeOverflow)?,
-        compute: one_sequence.compute,
-        output: one_sequence
-            .output
-            .checked_mul(sequences)
-            .ok_or(MemoryError::SizeOverflow)?,
-    };
+    let (plan, _) = plan_context(n_ctx, n_ubatch, placement, shape)?;
+    let memory = shared_context_memory(shape, n_ctx, n_ubatch, sequence_count)?;
     Ok((plan, memory))
 }

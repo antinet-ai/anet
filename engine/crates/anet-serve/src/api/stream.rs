@@ -10,7 +10,6 @@ use super::types::{
 };
 use crate::engine::CompletionHandle;
 use crate::errors::ServeError;
-use crate::scheduler::Turn;
 use anet_explain::errors::RequestError;
 use aws_lc_rs::rand::SecureRandom;
 use axum::Json;
@@ -22,7 +21,6 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 pub struct Generation {
     handle: CompletionHandle,
-    _turn: Turn,
     stops: StopMatcher,
     max_tokens: NonZeroU32,
     prompt_tokens: u32,
@@ -38,7 +36,6 @@ impl Generation {
     pub async fn start(
         mut handle: CompletionHandle,
         model_name: &str,
-        turn: Turn,
         stops: Vec<String>,
         max_tokens: NonZeroU32,
     ) -> Result<Self, ServeError> {
@@ -56,7 +53,6 @@ impl Generation {
             })?;
         Ok(Self {
             handle,
-            _turn: turn,
             stops: StopMatcher::new(stops),
             max_tokens,
             prompt_tokens: started.prompt_tokens,
@@ -90,11 +86,9 @@ impl Generation {
                     }
                 }
                 None => {
-                    self.finished = Some(if self.completion_tokens >= self.max_tokens.get() {
-                        "length"
-                    } else {
-                        "stop"
-                    });
+                    let out_of_room = self.completion_tokens >= self.max_tokens.get()
+                        || self.handle.completion.stream.ended_at_context_limit();
+                    self.finished = Some(if out_of_room { "length" } else { "stop" });
                     let rest = self.stops.flush();
                     if !rest.is_empty() {
                         return Some(rest);

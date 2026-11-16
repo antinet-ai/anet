@@ -833,11 +833,11 @@ fn a_worker_nobody_greets_exits_at_its_deadline() {
 fn a_greeted_worker_answers_and_exits_with_its_channel() {
     let this_process = ProcessIdentity::current().unwrap();
 
-    // Versions 1 and 2, before the count of specs/0050 (RSP-10) and the
-    // refusal of specs/0052 (SFT-4), are refused like any version but this
-    // one.
-    assert_eq!(PROTOCOL_VERSION, 3);
-    for version in [1, 2, PROTOCOL_VERSION + 1] {
+    // Versions 1 to 3, before the count of specs/0050 (RSP-10), the
+    // refusal of specs/0052 (SFT-4) and the engine settings and request
+    // owner of specs/0063, are refused like any version but this one.
+    assert_eq!(PROTOCOL_VERSION, 4);
+    for version in [1, 2, 3, PROTOCOL_VERSION + 1] {
         let mut other_version = HandDrivenWorker::start();
         other_version.hello(version, this_process);
         assert_eq!(

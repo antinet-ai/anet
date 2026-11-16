@@ -62,7 +62,11 @@ impl Scheduler {
                 context_cells: self.settings.context_cells,
             });
         }
-        if self.waiting.len() >= self.settings.max_waiting as usize {
+        // A request that a free sequence is ready for does not wait, so
+        // it is not counted against the queue (SCH-8).
+        let free_sequences =
+            (self.settings.sequence_count as usize).saturating_sub(self.running.len());
+        if self.waiting.len() >= self.settings.max_waiting as usize + free_sequences {
             return Err(SubmitError::QueueFull {
                 waiting: self.settings.max_waiting,
             });

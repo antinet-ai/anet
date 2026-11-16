@@ -34,6 +34,9 @@ pub(crate) struct ActiveRequest {
     /// The principal whose request this is; its cached prefixes are found
     /// by this principal alone (PCH-2).
     pub(crate) owner: String,
+    /// False for a request that asked for a fresh context, which starts
+    /// from no cached prefix (specs/0023, VEN-8).
+    pub(crate) reads_from_cache: bool,
     /// The prompt positions its sequence held when it first took one.
     cached_positions: Option<u32>,
     prompt: TokenizerChunks,
@@ -52,6 +55,7 @@ pub(crate) struct ActiveRequest {
 impl ActiveRequest {
     pub(crate) fn new(
         owner: String,
+        reads_from_cache: bool,
         prompt: TokenizerChunks,
         token_selector: TokenSelector,
         started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>,
@@ -59,6 +63,7 @@ impl ActiveRequest {
     ) -> Self {
         Self {
             owner,
+            reads_from_cache,
             cached_positions: None,
             prompt,
             decoded_answer: Vec::new(),

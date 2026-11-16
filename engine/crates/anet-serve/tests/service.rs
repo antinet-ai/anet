@@ -307,6 +307,9 @@ struct StubEngine {
     token_delay: Duration,
     calls: Mutex<Vec<(Conversation, CompletionOptions)>>,
     loaded: Mutex<bool>,
+    /// Whether the model's engine refuses every request because as many
+    /// as may wait already do (specs/0063, SCH-8).
+    queue_is_full: bool,
 }
 
 impl StubEngine {
@@ -316,6 +319,7 @@ impl StubEngine {
             token_delay: Duration::ZERO,
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
+            queue_is_full: false,
         })
     }
 
@@ -325,6 +329,17 @@ impl StubEngine {
             token_delay,
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
+            queue_is_full: false,
+        })
+    }
+
+    fn with_a_full_queue() -> Arc<Self> {
+        Arc::new(Self {
+            tokens: Vec::new(),
+            token_delay: Duration::ZERO,
+            calls: Mutex::new(Vec::new()),
+            loaded: Mutex::new(false),
+            queue_is_full: true,
         })
     }
 
@@ -391,7 +406,14 @@ impl Engine for StubEngine {
         let stop_flag = Arc::clone(&stopped);
         let tokens: Vec<&'static str> = self.tokens.clone();
         let delay = self.token_delay;
+        let queue_is_full = self.queue_is_full;
         std::thread::spawn(move || {
+            if queue_is_full {
+                let _ = started_tx.send(Err(anet_explain::errors::RequestError::QueueFull {
+                    waiting: 1,
+                }));
+                return;
+            }
             let _ = started_tx.send(Ok(CompletionStart {
                 prompt_tokens: STUB_PROMPT_TOKENS,
                 cached_tokens: STUB_CACHED_TOKENS,
@@ -1308,39 +1330,21 @@ async fn unknown_fields_are_ignored_banned_fields_never_reach_the_engine_and_sto
     running.stop().await;
 }
 
+/// A language model's engine orders its requests and refuses one more
+/// than may wait (specs/0063, SCH-8); the service answers that refusal as
+/// 429 `queue_full`. The queue itself is tested on the engine.
 #[tokio::test]
-async fn requests_are_queued_per_model_and_a_full_queue_is_429() {
-    let site = Site::prepare(true, |fixture| {
-        let mut settings = fixture.control.settings();
-        settings.serve.max_queue = 1;
-        settings.serve.max_requests_per_session = 8;
-        fixture
-            .control
-            .set_settings(&fixture.configure_admin, settings)
-            .unwrap();
-    });
-    let engine = StubEngine::slow(vec!["a", "b", "c"], Duration::from_millis(150));
-    let running = Running::start(&site, engine.clone()).await;
-    let mut clients = Vec::new();
-    for _ in 0..3 {
-        clients.push(running.connect().await);
-    }
-    let mut tasks = Vec::new();
-    for mut client in clients {
-        tasks.push(tokio::spawn(async move {
-            client
-                .json("POST", "/v1/chat/completions", None, Some(chat_body("go")))
-                .await
-                .0
-        }));
-        tokio::time::sleep(Duration::from_millis(40)).await;
-    }
-    let mut statuses = Vec::new();
-    for task in tasks {
-        statuses.push(task.await.unwrap());
-    }
-    statuses.sort_unstable();
-    assert_eq!(statuses, vec![200, 200, 429], "{statuses:?}");
+async fn a_full_queue_of_the_models_engine_is_429() {
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::with_a_full_queue()).await;
+    let mut client = running.connect().await;
+
+    let (status, body) = client
+        .json("POST", "/v1/chat/completions", None, Some(chat_body("go")))
+        .await;
+
+    assert_eq!(status, 429, "{body}");
+    assert_eq!(body["error"]["type"], "queue_full", "{body}");
     running.stop().await;
 }
 

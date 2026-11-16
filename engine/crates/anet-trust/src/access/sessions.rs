@@ -317,6 +317,48 @@ pub struct ServeSettings {
     /// NET-4).
     #[serde(default = "max_network_connections_default")]
     pub max_network_connections: u32,
+    /// How many requests a language model computes in the same steps
+    /// (specs/0063, SCH-3). It is 1 until a measurement on the site's
+    /// hardware shows shared steps are faster (MEA-1).
+    #[serde(default = "sequences_per_model_default")]
+    pub sequences_per_model: u32,
+    /// How many finished prompts and answers a language model keeps for
+    /// later requests of the same principal to start from (PCH-1); 0
+    /// keeps none.
+    #[serde(default = "cached_prefixes_per_model_default")]
+    pub cached_prefixes_per_model: u32,
+    /// Seconds after which a waiting request goes before every later
+    /// arrival (SCH-7).
+    #[serde(default = "waiting_limit_seconds_default")]
+    pub waiting_limit_seconds: u32,
+    /// The context cells kept free for a request's answer when it is
+    /// admitted, where its own token limit is not smaller (SCH-9).
+    #[serde(default = "output_reserve_tokens_default")]
+    pub output_reserve_tokens: u32,
+    /// The most prompt tokens one step reads before the engine has timed
+    /// the model's own steps (SCH-5).
+    #[serde(default = "prompt_chunk_tokens_default")]
+    pub prompt_chunk_tokens: u32,
+}
+
+fn sequences_per_model_default() -> u32 {
+    1
+}
+
+fn cached_prefixes_per_model_default() -> u32 {
+    4
+}
+
+fn waiting_limit_seconds_default() -> u32 {
+    30
+}
+
+fn output_reserve_tokens_default() -> u32 {
+    512
+}
+
+fn prompt_chunk_tokens_default() -> u32 {
+    256
 }
 
 fn repack_default() -> bool {
@@ -466,6 +508,8 @@ impl ServeSettings {
     pub const MAX_VISION_STREAMS: u32 = 256;
     pub const MAX_VISION_FILE_BYTES: u64 = 64 << 30;
     pub const MAX_NETWORK_CONNECTIONS: u32 = 1024;
+    pub const MAX_SEQUENCES_PER_MODEL: u32 = 64;
+    pub const MIN_PROMPT_CHUNK_TOKENS: u32 = 16;
 
     pub fn validate(&self) -> Result<(), AccessError> {
         let reason = if self.max_request_bytes == 0
@@ -597,6 +641,18 @@ impl ServeSettings {
             || self.max_network_connections > Self::MAX_NETWORK_CONNECTIONS
         {
             "the network connections at once must be between 1 and 1024"
+        } else if self.sequences_per_model == 0
+            || self.sequences_per_model > Self::MAX_SEQUENCES_PER_MODEL
+        {
+            "the requests a model computes at once must be between 1 and 64"
+        } else if self.cached_prefixes_per_model > Self::MAX_SEQUENCES_PER_MODEL {
+            "the cached prefixes of a model must be at most 64"
+        } else if self.waiting_limit_seconds == 0 {
+            "the waiting limit must be at least 1 second"
+        } else if self.output_reserve_tokens == 0 {
+            "the output reserve must be at least 1 token"
+        } else if self.prompt_chunk_tokens < Self::MIN_PROMPT_CHUNK_TOKENS {
+            "the prompt chunk must be at least 16 tokens"
         } else {
             return Ok(());
         };
@@ -669,6 +725,11 @@ impl Default for ServeSettings {
             vision_egress: Vec::new(),
             vision_discovery_interface: None,
             max_network_connections: max_network_connections_default(),
+            sequences_per_model: sequences_per_model_default(),
+            cached_prefixes_per_model: cached_prefixes_per_model_default(),
+            waiting_limit_seconds: waiting_limit_seconds_default(),
+            output_reserve_tokens: output_reserve_tokens_default(),
+            prompt_chunk_tokens: prompt_chunk_tokens_default(),
         }
     }
 }

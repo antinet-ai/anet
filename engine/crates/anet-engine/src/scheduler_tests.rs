@@ -327,8 +327,11 @@ fn submissions_that_cannot_be_served_are_refused() {
         scheduler.submit(standard(0, 10, 4), Duration::ZERO),
         Err(SubmitError::DuplicateRequest(RequestId(0)))
     );
+    scheduler
+        .submit(standard(1, 10, 4), Duration::ZERO)
+        .expect("one request may wait behind the one the free sequence is for");
     assert_eq!(
-        scheduler.submit(standard(1, 10, 4), Duration::ZERO),
+        scheduler.submit(standard(2, 10, 4), Duration::ZERO),
         Err(SubmitError::QueueFull { waiting: 1 })
     );
 }
