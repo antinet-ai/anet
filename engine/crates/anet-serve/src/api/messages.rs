@@ -418,6 +418,7 @@ fn translate_conversation(request: MessagesRequest) -> Result<ChatCompletionRequ
         model: request.model,
         messages,
         max_tokens: request.max_tokens,
+        max_completion_tokens: None,
         temperature: request.temperature,
         top_p: request.top_p,
         top_k: request.top_k,

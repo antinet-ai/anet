@@ -11,6 +11,9 @@ pub struct ChatCompletionRequest {
     pub model: Option<String>,
     pub messages: Vec<ApiMessage>,
     pub max_tokens: Option<u32>,
+    /// The current OpenAI name of `max_tokens`, which the official .NET
+    /// client sends instead of it (specs/0058, MCT-1).
+    pub max_completion_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub top_k: Option<u32>,

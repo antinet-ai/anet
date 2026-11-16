@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | A finding of specs/0057: the chat route drops the response bound the official .NET OpenAI library sends. Extends specs/0015 SRV-10 and SRV-11 |
 | Affects | `anet-serve` (`api/types.rs`, `api/bounds.rs`, and the two places that build a chat request from another API: `api/messages.rs`, `api/responses/translate.rs`) |
 | Approved by | Ibrahim Rayamah, 2026-11-16 ("Approve 0058") |
@@ -49,9 +49,9 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| MCT-1 | Unit tests in `bounds.rs`: `max_completion_tokens` alone sets the bound; 0, and `max_response_tokens + 1`, are refused naming it. | Not yet run. |
-| MCT-2 | Unit tests in `bounds.rs`: two different values are refused naming `max_completion_tokens`; two equal values are accepted. | Not yet run. |
-| MCT-3 | `the_dotnet_sdk_chats_and_embeds` passes. | Not yet run. |
+| MCT-1 | Unit tests in `bounds.rs`: `max_completion_tokens` alone sets the bound; 0, and `max_response_tokens + 1`, are refused naming it. | Run 2026-11-16: unit `the_bound_is_read_under_either_name` (`max_completion_tokens` alone sets the bound to 12; 0 and `max_response_tokens + 1` are refused naming it). `every_bound_names_its_field` still names `max_tokens` for the old field. The rest of `cargo test -p anet-serve` with the test settings passes: 60 unit, `decisions` 1, `embeddings` 3, `model` 17, `service` 27, `typed` 2 and `worker` 10. `media` (2) could not run, because its vision model is no longer on this Mac. Clippy with `-D warnings` is clean. |
+| MCT-2 | Unit tests in `bounds.rs`: two different values are refused naming `max_completion_tokens`; two equal values are accepted. | Run 2026-11-16: the same test (12 and 13 refused naming `max_completion_tokens`; 12 and 12 accepted). |
+| MCT-3 | `the_dotnet_sdk_chats_and_embeds` passes. | Run 2026-11-16 on macOS arm64: `the_dotnet_sdk_chats_and_embeds` passes; the 12-token request through Microsoft.Extensions.AI took 7.3 s and stayed within 12, where it took 43 s before the fix. |
 
 ## Design
 
@@ -70,3 +70,4 @@ Out:
 
 - 2026-11-16: Drafted after specs/0057's chat test measured a 43 s answer to a 12-token request. Ibrahim Rayamah chose to fix it now ("Spec 0058 now").
 - 2026-11-16: Approved by Ibrahim Rayamah ("Approve 0058").
+- 2026-11-16: Implemented as the evidence rows record.
