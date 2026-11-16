@@ -132,6 +132,9 @@ pub enum InitWorkerError {
     #[error("The worker thread could not be started: {0}")]
     Spawn(#[source] std::io::Error),
 
+    #[error("Could not look up the thinking markers in the vocabulary: {0}")]
+    ThinkingMarkers(String),
+
     #[error(
         "The model's pooling is {0:?}, which gives no sequence embedding, so it is not an embedding model"
     )]
@@ -220,6 +223,11 @@ pub enum RequestError {
 
     #[error("{0}")]
     Failed(String),
+
+    /// The model already has as many requests waiting as it may
+    /// (specs/0063, SCH-8).
+    #[error("{waiting} requests already wait for this model")]
+    QueueFull { waiting: u32 },
 }
 
 impl RequestError {
@@ -357,6 +365,25 @@ pub enum GenerationFailure {
     AnswerEndedInsideThinking,
 }
 
+impl GenerationFailure {
+    /// The failure in `error` or anywhere in its chain of sources.
+    pub fn found_in(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let mut current = Some(error);
+        while let Some(error) = current {
+            if let Some(failure) = error.downcast_ref::<GenerationFailure>() {
+                return Some(*failure);
+            }
+            if let Some(TokenSelectionError::Failure(failure)) =
+                error.downcast_ref::<TokenSelectionError>()
+            {
+                return Some(*failure);
+            }
+            current = error.source();
+        }
+        None
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum TokenSelectionError {
     #[error(transparent)]
@@ -399,6 +426,47 @@ pub enum SharedStepError {
 
     #[error("The inference lock was poisoned by a panic in another step")]
     LockPoisoned,
+
+    #[error("The projector could not evaluate a media chunk: {0}")]
+    Media(#[from] llama_cpp_2::mtmd::MtmdEvalError),
+
+    #[error("A media chunk reached a model that has no projector")]
+    MediaWithoutProjector,
+
+    #[error("The scheduler planned prompt position {index}, which the request does not have or which lies inside a media chunk")]
+    PromptIndexOutOfRange { index: u32 },
+}
+
+/// Why the engine thread did not take a request (specs/0063).
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum EngineRequestError {
+    #[error(transparent)]
+    Render(#[from] RenderError),
+
+    #[error(transparent)]
+    Shift(#[from] ShiftError),
+
+    #[error(transparent)]
+    Sampler(#[from] SamplerError),
+
+    #[error(transparent)]
+    Refused(Refusal),
+
+    #[error("{waiting} requests already wait for this model")]
+    QueueFull { waiting: u32 },
+
+    #[error("The scheduler refused the request: {0}")]
+    Scheduler(String),
+}
+
+impl EngineRequestError {
+    pub(crate) fn into_request_error(self) -> RequestError {
+        match self {
+            Self::QueueFull { waiting } => RequestError::QueueFull { waiting },
+            Self::Refused(refusal) => RequestError::Refused(refusal),
+            other => RequestError::from_error(&other),
+        }
+    }
 }
 
 /// Why the next token of an answer could not be chosen or decoded.

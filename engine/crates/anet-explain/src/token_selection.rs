@@ -14,7 +14,24 @@ use crate::tokenizer::is_control_token;
 
 const THINKING_OPEN_TEXT: &str = "<think>";
 const THINKING_CLOSE_TEXT: &str = "</think>";
-const LAST_DECODED_ROW: i32 = -1;
+
+/// Which logits a token is chosen from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogitsAt {
+    /// The last position of the last decode, where it produced one row.
+    LastDecoded,
+    /// The batch index of one of several rows of the last decode.
+    Row(i32),
+}
+
+impl LogitsAt {
+    fn sampler_index(self) -> i32 {
+        match self {
+            Self::LastDecoded => -1,
+            Self::Row(row) => row,
+        }
+    }
+}
 
 /// Whether the grammar is asked about the chain's choice first, or masks
 /// the whole vocabulary before the chain on every token.
@@ -152,17 +169,18 @@ impl TokenSelector {
     pub(crate) fn select(
         &mut self,
         ctx: &LlamaContext,
+        logits_at: LogitsAt,
     ) -> Result<SelectedToken, TokenSelectionError> {
         match self {
             Self::Unconstrained { chain, counts } => {
-                let token = chain.sample(ctx, LAST_DECODED_ROW);
+                let token = chain.sample(ctx, logits_at.sampler_index());
                 counts.kept_tokens += 1;
                 Ok(SelectedToken {
                     token,
                     withheld: false,
                 })
             }
-            Self::Constrained(selector) => selector.select(ctx),
+            Self::Constrained(selector) => selector.select(ctx, logits_at),
         }
     }
 }
@@ -177,10 +195,14 @@ pub(crate) struct ConstrainedSelector {
 }
 
 impl ConstrainedSelector {
-    fn select(&mut self, ctx: &LlamaContext) -> Result<SelectedToken, TokenSelectionError> {
+    fn select(
+        &mut self,
+        ctx: &LlamaContext,
+        logits_at: LogitsAt,
+    ) -> Result<SelectedToken, TokenSelectionError> {
         match self.gate {
             ThinkingGate::Open(markers) => {
-                let token = self.chain.sample(ctx, LAST_DECODED_ROW);
+                let token = self.chain.sample(ctx, logits_at.sampler_index());
                 if token == markers.close {
                     self.gate = ThinkingGate::Closed;
                 }
@@ -191,7 +213,7 @@ impl ConstrainedSelector {
                 })
             }
             ThinkingGate::MayOpen(markers) => {
-                let chain_choice = self.chain_choice(ctx)?;
+                let chain_choice = self.chain_choice(ctx, logits_at)?;
                 if chain_choice == markers.open {
                     self.chain.accept(chain_choice);
                     self.gate = ThinkingGate::Open(markers);
@@ -202,22 +224,29 @@ impl ConstrainedSelector {
                     });
                 }
                 self.gate = ThinkingGate::Closed;
-                self.select_under_grammar(ctx, Some(chain_choice))
+                self.select_under_grammar(ctx, logits_at, Some(chain_choice))
             }
-            ThinkingGate::Closed => self.select_under_grammar(ctx, None),
+            ThinkingGate::Closed => self.select_under_grammar(ctx, logits_at, None),
         }
     }
 
-    fn refill_candidates(&mut self, ctx: &LlamaContext) {
+    fn refill_candidates(&mut self, ctx: &LlamaContext, logits_at: LogitsAt) {
         self.candidates.data.clear();
-        self.candidates.data.extend(ctx.candidates());
+        match logits_at {
+            LogitsAt::LastDecoded => self.candidates.data.extend(ctx.candidates()),
+            LogitsAt::Row(row) => self.candidates.data.extend(ctx.candidates_ith(row)),
+        }
         self.candidates.selected = None;
         self.candidates.sorted = false;
     }
 
     /// The chain's choice over the full logits, without advancing the chain.
-    fn chain_choice(&mut self, ctx: &LlamaContext) -> Result<LlamaToken, TokenSelectionError> {
-        self.refill_candidates(ctx);
+    fn chain_choice(
+        &mut self,
+        ctx: &LlamaContext,
+        logits_at: LogitsAt,
+    ) -> Result<LlamaToken, TokenSelectionError> {
+        self.refill_candidates(ctx, logits_at);
         self.chain.apply(&mut self.candidates);
         self.candidates
             .selected_token()
@@ -227,21 +256,22 @@ impl ConstrainedSelector {
     fn select_under_grammar(
         &mut self,
         ctx: &LlamaContext,
+        logits_at: LogitsAt,
         chain_choice_already_made: Option<LlamaToken>,
     ) -> Result<SelectedToken, TokenSelectionError> {
         let token = match self.order {
             GrammarOrder::CheckFirst => {
                 let chain_choice = match chain_choice_already_made {
                     Some(token) => token,
-                    None => self.chain_choice(ctx)?,
+                    None => self.chain_choice(ctx, logits_at)?,
                 };
                 if self.grammar_accepts(chain_choice) {
                     chain_choice
                 } else {
-                    self.masked_choice(ctx)?
+                    self.masked_choice(ctx, logits_at)?
                 }
             }
-            GrammarOrder::MaskFirst => self.masked_choice(ctx)?,
+            GrammarOrder::MaskFirst => self.masked_choice(ctx, logits_at)?,
         };
 
         self.grammar.accept(token);
@@ -265,8 +295,12 @@ impl ConstrainedSelector {
     }
 
     /// The chain's choice among the tokens the grammar accepts.
-    fn masked_choice(&mut self, ctx: &LlamaContext) -> Result<LlamaToken, TokenSelectionError> {
-        self.refill_candidates(ctx);
+    fn masked_choice(
+        &mut self,
+        ctx: &LlamaContext,
+        logits_at: LogitsAt,
+    ) -> Result<LlamaToken, TokenSelectionError> {
+        self.refill_candidates(ctx, logits_at);
         self.grammar.apply(&mut self.candidates);
         self.counts.full_vocabulary_masks += 1;
         let grammar_accepts_nothing = self

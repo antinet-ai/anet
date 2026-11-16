@@ -1,6 +1,9 @@
 pub mod budget;
 pub mod chat;
+mod context_shift;
 pub mod embed;
+pub mod engine_loop;
+mod engine_request;
 pub mod errors;
 pub mod llm;
 pub mod memory;

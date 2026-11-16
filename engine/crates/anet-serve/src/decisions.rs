@@ -687,7 +687,13 @@ impl Explainer for EngineExplainer {
             .map_err(failed)?;
         let mut generation = self
             .runtime
-            .block_on(Generation::start(handle, turn, Vec::new(), self.cap))
+            .block_on(Generation::start(
+                handle,
+                &self.model,
+                turn,
+                Vec::new(),
+                self.cap,
+            ))
             .map_err(failed)?;
         let prompt_tokens = generation.usage().prompt_tokens;
         let cap = self.cap.get();

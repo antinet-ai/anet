@@ -199,6 +199,7 @@ name = "anet-explain"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "anet-engine",
  "anet-gguf",
  "anet-host",
  "anet-test-support",

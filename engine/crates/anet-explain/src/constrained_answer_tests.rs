@@ -118,7 +118,9 @@ fn generate(worker: &mut Worker<'_, ChatWorker>, token_selector: TokenSelector) 
     for output in output_rx.try_iter() {
         match output {
             WriteOutput::Token(_) => token_outputs += 1,
-            WriteOutput::Done(full_response) => text = full_response,
+            WriteOutput::Done(full_response) | WriteOutput::DoneAtContextLimit(full_response) => {
+                text = full_response;
+            }
             WriteOutput::Failed(generation_failure) => failure = Some(generation_failure),
             WriteOutput::Refused(refusal) => panic!("{refusal}"),
         }

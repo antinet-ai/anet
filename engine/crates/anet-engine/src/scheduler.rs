@@ -106,12 +106,15 @@ pub struct StepPlan {
     pub entries: Vec<PlannedEntry>,
 }
 
-/// What became of a planned `DecodeNext`.
+/// What became of a planned entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecodeOutcome {
-    /// A token was chosen and decoded into the sequence.
+pub enum EntryOutcome {
+    /// Prompt tokens were read. The runtime may read fewer than planned,
+    /// or more where a piece of the prompt cannot be divided.
+    PromptRead { tokens: u32 },
+    /// The request's next token was decoded into its sequence.
     Decoded,
-    /// The chosen token ended the answer, so nothing was decoded.
+    /// The request's answer ended, so nothing was decoded.
     Finished,
 }
 
@@ -256,17 +259,23 @@ impl Scheduler {
         (!nothing_to_do).then_some(plan)
     }
 
-    /// Records a step the runtime ran from `plan`. `decode_outcomes` names
-    /// what became of every `DecodeNext` entry. Returns the requests that
-    /// ended in this step.
+    /// Records a step the runtime ran from `plan`. `outcomes` names what
+    /// became of each entry; an entry without an outcome was not run and is
+    /// planned again. Returns the requests that ended in this step.
     pub fn record_step(
         &mut self,
         plan: &StepPlan,
         seconds: f64,
-        decode_outcomes: &[(RequestId, DecodeOutcome)],
+        outcomes: &[(RequestId, EntryOutcome)],
     ) -> Vec<EndedRequest> {
+        let outcome_of = |request: RequestId| {
+            outcomes
+                .iter()
+                .find(|(outcome_request, _)| *outcome_request == request)
+                .map(|(_, outcome)| *outcome)
+        };
         if let [only_entry] = plan.entries.as_slice()
-            && let PlannedWork::ReadPrompt { tokens, .. } = only_entry.work
+            && let Some(EntryOutcome::PromptRead { tokens }) = outcome_of(only_entry.request)
         {
             self.chunk_sizer
                 .record(only_entry.first_position, tokens, seconds);
@@ -282,32 +291,26 @@ impl Scheduler {
                 continue;
             };
             step_was_exact |= running.request.class == RequestClass::Exact;
-            match entry.work {
-                PlannedWork::ReadPrompt { tokens, .. } => running.prompt_tokens_read += tokens,
-                PlannedWork::DecodeNext => {
-                    let outcome = decode_outcomes
-                        .iter()
-                        .find(|(request, _)| *request == entry.request)
-                        .map(|(_, outcome)| *outcome);
-                    match outcome {
-                        Some(DecodeOutcome::Decoded) => {
-                            running.decoded_tokens += 1;
-                            if running.decoded_tokens == running.request.output_limit {
-                                ended.push(EndedRequest {
-                                    request: entry.request,
-                                    reason: EndReason::OutputLimit,
-                                });
-                            }
-                        }
-                        Some(DecodeOutcome::Finished) => ended.push(EndedRequest {
+            match outcome_of(entry.request) {
+                Some(EntryOutcome::PromptRead { tokens }) => {
+                    let remaining =
+                        running.request.uncached_prompt_tokens - running.prompt_tokens_read;
+                    running.prompt_tokens_read += tokens.min(remaining);
+                }
+                Some(EntryOutcome::Decoded) => {
+                    running.decoded_tokens += 1;
+                    if running.decoded_tokens == running.request.output_limit {
+                        ended.push(EndedRequest {
                             request: entry.request,
-                            reason: EndReason::Finished,
-                        }),
-                        // An entry the runtime did not run changes nothing;
-                        // it is planned again.
-                        None => {}
+                            reason: EndReason::OutputLimit,
+                        });
                     }
                 }
+                Some(EntryOutcome::Finished) => ended.push(EndedRequest {
+                    request: entry.request,
+                    reason: EndReason::Finished,
+                }),
+                None => {}
             }
         }
         if !plan.entries.is_empty() {

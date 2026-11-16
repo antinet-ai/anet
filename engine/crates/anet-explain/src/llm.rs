@@ -904,6 +904,9 @@ impl ContextKind {
 pub enum WriteOutput {
     Token(String),
     Done(String),
+    /// The answer so far, ended because no context cell was left for its
+    /// next token (specs/0063, SCH-10).
+    DoneAtContextLimit(String),
     Refused(crate::errors::Refusal),
     Failed(crate::errors::GenerationFailure),
 }

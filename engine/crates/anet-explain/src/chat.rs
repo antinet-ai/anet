@@ -25,6 +25,7 @@
 //! ```
 //!
 
+use crate::context_shift::shifted_messages;
 use crate::errors::{
     ChatWorkerError, ContextSyncError, DecodingError, GenerateResponseError, GenerationFailure,
     InitWorkerError, NextTokenError, Refusal, RenderError, RequestError, SayError,
@@ -36,7 +37,7 @@ use crate::llm::{Worker, WorkerGuard, WriteOutput};
 use crate::sampler_config::SamplerConfig;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::token_selection::{
-    SelectedToken, SelectionCounts, ThinkingGate, ThinkingMarkers, TokenSelector,
+    LogitsAt, SelectedToken, SelectionCounts, ThinkingGate, ThinkingMarkers, TokenSelector,
 };
 use crate::tokenizer::{
     find_chunks_prefix_difference, is_control_token, Prompt, Promptable, TokenizerChunk,
@@ -48,7 +49,6 @@ const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
 pub use crate::tokenizer::{MediaItem, MediaKind, ProjectorCapabilities};
 use llama_cpp_2::token::LlamaToken;
 use serde::{Deserialize, Serialize};
-use std::cmp::min;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, MutexGuard};
 use tracing::{debug, error, info, trace, trace_span, warn};
@@ -966,6 +966,7 @@ pub struct TokenStream {
     completed_response: Option<String>,
     refused: Option<Refusal>,
     failed: Option<GenerationFailure>,
+    ended_at_context_limit: bool,
 }
 
 impl TokenStream {
@@ -975,6 +976,7 @@ impl TokenStream {
             completed_response: None,
             refused: None,
             failed: None,
+            ended_at_context_limit: false,
         }
     }
 
@@ -989,6 +991,11 @@ impl TokenStream {
                 llm::WriteOutput::Token(token) => return Some(token),
                 llm::WriteOutput::Done(completed_response) => {
                     self.completed_response = Some(completed_response);
+                    return None;
+                }
+                llm::WriteOutput::DoneAtContextLimit(completed_response) => {
+                    self.completed_response = Some(completed_response);
+                    self.ended_at_context_limit = true;
                     return None;
                 }
                 llm::WriteOutput::Refused(refusal) => {
@@ -1007,6 +1014,12 @@ impl TokenStream {
     /// Why the answer ended before it finished, once the stream has ended.
     pub fn failure(&self) -> Option<GenerationFailure> {
         self.failed
+    }
+
+    /// Whether the answer ended because the context had no cell left for
+    /// its next token, once the stream has ended.
+    pub fn ended_at_context_limit(&self) -> bool {
+        self.ended_at_context_limit
     }
 
     /// Blocks until the  entire response is completed. Does not consume the response, so this
@@ -1040,6 +1053,7 @@ pub struct TokenStreamAsync {
     completed_response: Option<String>,
     refused: Option<Refusal>,
     failed: Option<GenerationFailure>,
+    ended_at_context_limit: bool,
 }
 
 impl TokenStreamAsync {
@@ -1049,6 +1063,7 @@ impl TokenStreamAsync {
             completed_response: None,
             refused: None,
             failed: None,
+            ended_at_context_limit: false,
         }
     }
 
@@ -1063,6 +1078,11 @@ impl TokenStreamAsync {
                 llm::WriteOutput::Token(token) => return Some(token),
                 llm::WriteOutput::Done(completed_response) => {
                     self.completed_response = Some(completed_response);
+                    return None;
+                }
+                llm::WriteOutput::DoneAtContextLimit(completed_response) => {
+                    self.completed_response = Some(completed_response);
+                    self.ended_at_context_limit = true;
                     return None;
                 }
                 llm::WriteOutput::Refused(refusal) => {
@@ -1081,6 +1101,12 @@ impl TokenStreamAsync {
     /// Why the answer ended before it finished, once the stream has ended.
     pub fn failure(&self) -> Option<GenerationFailure> {
         self.failed
+    }
+
+    /// Whether the answer ended because the context had no cell left for
+    /// its next token, once the stream has ended.
+    pub fn ended_at_context_limit(&self) -> bool {
+        self.ended_at_context_limit
     }
 
     /// Waits for the entire response to be completed. Does not consume the response, so this
@@ -1515,96 +1541,15 @@ impl Worker<'_, ChatWorker> {
         Ok(kept_tokens)
     }
 
-    /// Drops the oldest turns the shift may drop, measuring the shortened
-    /// conversation, until it takes at most half the context (specs/0052,
-    /// SFT-1). It keeps the system message, the first exchange and the last
-    /// two user messages with what follows them. A conversation still longer
-    /// than the context is refused (SFT-2).
     fn context_shift(&mut self) -> Result<(), ShiftError> {
-        if !self.extra.media.is_empty() {
-            return Err(ShiftError::MediaInHistory);
-        }
         info!("Context shift happens!");
-        let context_tokens = self.ctx.n_ctx();
-        let target_token_size = (context_tokens / 2) as usize;
-        let mut messages = self.extra.messages.clone();
-        let too_long = |tokens: usize| {
-            ShiftError::Refused(Refusal::ConversationTooLong {
-                tokens: tokens as u64,
-                context: context_tokens,
-            })
-        };
-
-        let system_end = match messages.first() {
-            Some(first) if matches!(first.role(), Role::System) => 1,
-            _ => 0,
-        };
-        let droppable = self
-            .find_next_user_message(&messages, system_end)
-            .and_then(|first_user| {
-                let first_deletable = self.find_next_user_message(&messages, first_user + 1)?;
-                let last_deletable = self
-                    .find_start_of_last_n_user_messages(&messages, 2)?
-                    .checked_sub(1)?;
-                Some((first_deletable, last_deletable))
-            });
-        let Some((first_deletable_index, mut last_deletable_index)) = droppable else {
-            // Nothing may be dropped, so the conversation stays as long as it
-            // is, which is longer than the context.
-            return Err(too_long(self.render_messages(&messages)?.n_tokens()));
-        };
-
-        // Two is the smallest number of messages we can delete as we need to
-        // preserve the message structure; the count doubles each step.
-        let mut messages_to_delete = 2;
-        let mut tokens = self.render_messages(&messages)?.n_tokens();
-        while first_deletable_index <= last_deletable_index && tokens > target_token_size {
-            let target_delete_index = min(
-                first_deletable_index + messages_to_delete - 1,
-                last_deletable_index,
-            );
-            // The message before the next user message, so the history keeps
-            // its user-then-assistant shape.
-            // A user message always follows: the last two are never dropped.
-            let next_user = self
-                .find_next_user_message(&messages, target_delete_index + 1)
-                .ok_or(ShiftError::Turns("no user message after the turns to drop"))?;
-            let delete_index = min(next_user - 1, last_deletable_index);
-            messages.drain(first_deletable_index..=delete_index);
-            messages_to_delete *= 2;
-            // The first droppable index is at least one past the first user
-            // message, so this never goes below it.
-            last_deletable_index -= delete_index - first_deletable_index + 1;
-            tokens = self.render_messages(&messages)?.n_tokens();
-        }
-
-        if tokens > context_tokens as usize {
-            return Err(too_long(tokens));
-        }
-        self.extra.messages = messages;
+        self.extra.messages = shifted_messages(
+            &self.extra.messages,
+            self.ctx.n_ctx(),
+            !self.extra.media.is_empty(),
+            |messages| Ok(self.render_messages(messages)?.n_tokens()),
+        )?;
         Ok(())
-    }
-
-    fn find_next_user_message(&self, messages: &[Message], start_index: usize) -> Option<usize> {
-        messages[start_index..]
-            .iter()
-            .position(|msg| msg.role() == &Role::User)
-            .map(|pos| pos + start_index)
-    }
-
-    fn find_start_of_last_n_user_messages(&self, messages: &[Message], n: usize) -> Option<usize> {
-        let user_indices: Vec<usize> = messages
-            .iter()
-            .enumerate()
-            .filter(|(_, msg)| msg.role() == &Role::User)
-            .map(|(idx, _)| idx)
-            .collect();
-
-        if user_indices.len() >= n {
-            Some(user_indices[user_indices.len() - n])
-        } else {
-            None
-        }
     }
 
     // ---------- IMPORTANT ----------
@@ -1772,7 +1717,7 @@ impl Worker<'_, ChatWorker> {
         &mut self,
         token_selector: &mut TokenSelector,
     ) -> Result<SelectedToken, NextTokenError> {
-        let selected = token_selector.select(&self.ctx)?;
+        let selected = token_selector.select(&self.ctx, LogitsAt::LastDecoded)?;
         let new_token = selected.token;
 
         // batch of one
@@ -2098,7 +2043,7 @@ impl Worker<'_, ChatWorker> {
 /// joins, never holds it (specs/0018 CTL-7). The attribute is checked here
 /// because llama-cpp-2 0.1.154 reports the empty piece llama.cpp gives for
 /// it with `special` off as an error.
-fn generated_token_bytes(
+pub(crate) fn generated_token_bytes(
     model: &llama_cpp_2::model::LlamaModel,
     token: LlamaToken,
 ) -> Result<Vec<u8>, llama_cpp_2::TokenToStringError> {
@@ -2119,7 +2064,7 @@ fn generated_token_bytes(
 
 /// The messages a completion or a count reads: the request's system prompt,
 /// its history without system messages, then its user message.
-fn request_messages(
+pub(crate) fn request_messages(
     system_prompt: Option<String>,
     history: Vec<Message>,
     user_message: String,
@@ -2305,7 +2250,7 @@ mod tests {
                     should_stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
-            llm::WriteOutput::Done(resp) => {
+            llm::WriteOutput::Done(resp) | llm::WriteOutput::DoneAtContextLimit(resp) => {
                 sender.send(resp).unwrap();
             }
             llm::WriteOutput::Refused(refusal) => panic!("{refusal}"),

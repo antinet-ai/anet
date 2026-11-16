@@ -65,7 +65,8 @@ impl Simulation {
         let plan = self.scheduler.plan_step(self.now)?;
         let mut outcomes = Vec::new();
         for entry in &plan.entries {
-            if entry.work != PlannedWork::DecodeNext {
+            if let PlannedWork::ReadPrompt { tokens, .. } = entry.work {
+                outcomes.push((entry.request, EntryOutcome::PromptRead { tokens }));
                 continue;
             }
             let decoded = self.decoded.entry(entry.request).or_insert(0);
@@ -75,10 +76,10 @@ impl Simulation {
                 .copied()
                 .unwrap_or(u32::MAX);
             if *decoded >= answer_length {
-                outcomes.push((entry.request, DecodeOutcome::Finished));
+                outcomes.push((entry.request, EntryOutcome::Finished));
             } else {
                 *decoded += 1;
-                outcomes.push((entry.request, DecodeOutcome::Decoded));
+                outcomes.push((entry.request, EntryOutcome::Decoded));
             }
         }
         self.ended.extend(plan.ended.iter().copied());
