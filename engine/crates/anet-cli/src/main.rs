@@ -3,7 +3,6 @@
 //! client of the socket or pipe, so the service's rules apply to the
 //! person at the keyboard exactly as to a program.
 
-mod client;
 mod home;
 mod release;
 #[cfg(any(target_os = "linux", windows))]
@@ -11,10 +10,10 @@ mod service;
 mod setup;
 
 use anet_access::terminal;
+use anet_client::{AnetError, ChatRequest, Client, ConnectOptions, Message};
 use anet_serve::vision::VisionConfig;
 use anet_serve::{NetworkConfig, ServeConfig, Service, TaskRegistration, WorkerConfig};
 use anet_trust::{BundleKind, RolePatterns, SignerPublicKeys, TrustAnchor};
-use client::{Client, ClientError};
 use home::SiteHome;
 use std::io::{BufRead, Write};
 use std::num::NonZeroU32;
@@ -92,7 +91,7 @@ enum CliError {
     #[error("{0}\n\n{USAGE}")]
     Usage(String),
     #[error(transparent)]
-    Client(#[from] ClientError),
+    Client(#[from] AnetError),
     #[error(transparent)]
     Serve(#[from] anet_serve::ServeError),
     #[error(transparent)]
@@ -108,8 +107,6 @@ enum CliError {
         #[source]
         source: std::io::Error,
     },
-    #[error("The service answered {status}: {message}")]
-    Refused { status: u16, message: String },
     #[error(transparent)]
     Home(#[from] home::HomeError),
     #[error(transparent)]
@@ -352,7 +349,7 @@ impl Options {
         if let Some(socket) = std::env::var_os("ANET_SOCKET") {
             return PathBuf::from(socket);
         }
-        PathBuf::from(client::DEFAULT_SOCKET)
+        PathBuf::from(anet_client::DEFAULT_SOCKET)
     }
 
     fn required<'a, T>(&self, value: &'a Option<T>, name: &str) -> Result<&'a T, CliError> {
@@ -458,25 +455,16 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
 
 /// A connected client, logged in as a person when `--as` was given.
 async fn connect(options: &Options) -> Result<Client, CliError> {
-    let mut client = Client::connect(&options.socket()).await?;
+    let mut client = Client::connect(&ConnectOptions {
+        socket: Some(options.socket()),
+        ..ConnectOptions::default()
+    })
+    .await?;
     if let Some(person) = &options.person {
         let password = terminal::read_password(&format!("Password of {person}"))?;
-        client.login(person, &password).await?;
+        client.login(person, password.as_str()).await?;
     }
     Ok(client)
-}
-
-fn refused(status: u16, body: &serde_json::Value) -> CliError {
-    // The typed-decision routes answer `{"error": "<message>", "code": ...}` (specs/0047),
-    // the others `{"error": {"message": ...}}`.
-    let message = body["error"]
-        .as_str()
-        .or_else(|| body["error"]["message"].as_str())
-        .unwrap_or("no message");
-    CliError::Refused {
-        status,
-        message: message.to_string(),
-    }
 }
 
 /// The network listener, all three options or none (specs/0035, NET-1).
@@ -759,10 +747,7 @@ fn default_threads() -> Result<NonZeroU32, CliError> {
 async fn list(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let mut client = connect(&options).await?;
-    let (status, body) = client.json("GET", "/v1/models", None).await?;
-    if status != 200 {
-        return Err(refused(status, &body));
-    }
+    let body = client.request_json("GET", "/v1/models", None).await?;
     let empty = Vec::new();
     let models = body["data"].as_array().unwrap_or(&empty);
     if models.is_empty() {
@@ -789,10 +774,7 @@ async fn list(arguments: &[String]) -> Result<(), CliError> {
 async fn status(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
     let mut client = connect(&options).await?;
-    let (status, body) = client.json("GET", "/v1/status", None).await?;
-    if status != 200 {
-        return Err(refused(status, &body));
-    }
+    let body = client.request_json("GET", "/v1/status", None).await?;
     println!("uptime: {} s", body["uptime_seconds"]);
     println!(
         "budget: {} MB reserved of {} MB, {} threads",
@@ -861,20 +843,18 @@ async fn vision_import(options: &Options, directory: &Path) -> Result<(), CliErr
         body.extend_from_slice(&bytes);
     }
     let mut client = connect(options).await?;
-    let (status, answer) = client
-        .bytes(
+    let envelope_bytes = envelope.len().to_string();
+    let answer = client
+        .request_bytes(
             "POST",
             "/v1/vision/bundles",
             &[
-                ("content-type", "application/octet-stream".to_string()),
-                ("x-anet-envelope-bytes", envelope.len().to_string()),
+                ("content-type", "application/octet-stream"),
+                ("x-anet-envelope-bytes", &envelope_bytes),
             ],
             body,
         )
         .await?;
-    if status != 200 {
-        return Err(refused(status, &answer));
-    }
     let outcome = if answer["already_imported"] == true {
         "was already imported"
     } else {
@@ -892,22 +872,18 @@ async fn vision_import(options: &Options, directory: &Path) -> Result<(), CliErr
 
 async fn vision_models(options: &Options, activate: Option<&[&str]>) -> Result<(), CliError> {
     let mut client = connect(options).await?;
-    let (status, mut listed) = client.json("GET", "/v1/vision/models", None).await?;
-    if status != 200 {
-        return Err(refused(status, &listed));
-    }
+    let mut listed = client
+        .request_json("GET", "/v1/vision/models", None)
+        .await?;
     if let Some(digests) = activate {
         let current = listed["active"].clone();
-        let (status, changed) = client
-            .json(
+        let changed = client
+            .request_json(
                 "PUT",
                 "/v1/vision/models",
-                Some(serde_json::json!({ "current": current, "active": digests })),
+                Some(&serde_json::json!({ "current": current, "active": digests })),
             )
             .await?;
-        if status != 200 {
-            return Err(refused(status, &changed));
-        }
         listed = changed;
     }
     println!(
@@ -942,10 +918,9 @@ enum EgressChange<'a> {
 /// (specs/0033, VEG-2). `set` with no kinds switches every kind off.
 async fn vision_egress(options: &Options, change: EgressChange<'_>) -> Result<(), CliError> {
     let mut client = connect(options).await?;
-    let (status, mut current) = client.json("GET", "/v1/vision/egress", None).await?;
-    if status != 200 {
-        return Err(refused(status, &current));
-    }
+    let mut current = client
+        .request_json("GET", "/v1/vision/egress", None)
+        .await?;
     let wanted = match change {
         EgressChange::None => None,
         EgressChange::Kinds(kinds) => Some(serde_json::json!({
@@ -958,12 +933,9 @@ async fn vision_egress(options: &Options, change: EgressChange<'_>) -> Result<()
         })),
     };
     if let Some(wanted) = wanted {
-        let (status, changed) = client
-            .json("PUT", "/v1/vision/egress", Some(wanted))
+        let changed = client
+            .request_json("PUT", "/v1/vision/egress", Some(&wanted))
             .await?;
-        if status != 200 {
-            return Err(refused(status, &changed));
-        }
         current = changed;
     }
     let empty = Vec::new();
@@ -1015,11 +987,11 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         "anet: signing and importing {} as {name} v{version} ({role})",
         path.display()
     );
-    let (status, body) = client
-        .json(
+    let body = client
+        .request_json(
             "POST",
             "/v1/models/import",
-            Some(serde_json::json!({
+            Some(&serde_json::json!({
                 "path": path.to_string_lossy(),
                 "name": name,
                 "version": version,
@@ -1028,9 +1000,6 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
             })),
         )
         .await?;
-    if status != 200 {
-        return Err(refused(status, &body));
-    }
     println!(
         "imported {name} v{version} as {}",
         body["digest"].as_str().unwrap_or("?")
@@ -1047,9 +1016,9 @@ async fn chat(arguments: &[String]) -> Result<(), CliError> {
         .ok_or_else(|| CliError::Usage("the model name is required".to_string()))?;
     let one_shot = options.positional.get(1).cloned();
     let mut client = connect(&options).await?;
-    let mut messages: Vec<serde_json::Value> = Vec::new();
+    let mut messages: Vec<Message> = Vec::new();
     if let Some(system) = &options.system {
-        messages.push(serde_json::json!({ "role": "system", "content": system }));
+        messages.push(Message::system(system.as_str()));
     }
     match one_shot {
         Some(prompt) => {
@@ -1086,44 +1055,55 @@ async fn chat(arguments: &[String]) -> Result<(), CliError> {
 }
 
 /// One turn: the user's message goes into the history, the answer streams
-/// to the terminal and joins the history afterwards.
+/// to the terminal and joins the history afterwards. A turn that fails
+/// leaves the history as it was.
 async fn ask(
     client: &mut Client,
     model: &str,
-    messages: &mut Vec<serde_json::Value>,
+    messages: &mut Vec<Message>,
     prompt: &str,
     options: &Options,
 ) -> Result<(), CliError> {
-    messages.push(serde_json::json!({ "role": "user", "content": prompt }));
-    let mut body = serde_json::json!({
-        "model": model,
-        "messages": messages,
-        "stream": true,
-        "chat_template_kwargs": { "enable_thinking": options.think },
-    });
-    if let Some(max_tokens) = options.max_tokens {
-        body["max_tokens"] = serde_json::json!(max_tokens);
-    }
-    let mut stdout = std::io::stdout();
-    let answer = client
-        .stream_chat(body, |text| {
-            let _ = stdout
-                .write_all(text.as_bytes())
-                .and_then(|()| stdout.flush());
-        })
-        .await;
+    messages.push(Message::user(prompt));
+    let mut request = ChatRequest::new(model, messages.clone());
+    request.max_tokens = options.max_tokens;
+    request.chat_template_kwargs = Some([("enable_thinking".to_string(), options.think)].into());
+    let answer = stream_to_terminal(client, &request).await;
     println!();
     match answer {
         Ok(answer) => {
-            messages.push(serde_json::json!({ "role": "assistant", "content": answer }));
+            messages.push(Message::assistant(answer));
             Ok(())
         }
-        Err(ClientError::Refused { status, body }) => {
+        Err(error) => {
             messages.pop();
-            Err(refused(status, &body))
+            Err(error)
         }
-        Err(error) => Err(error.into()),
     }
+}
+
+/// Writes each piece of the streamed answer as it arrives and returns the
+/// whole answer.
+async fn stream_to_terminal(
+    client: &mut Client,
+    request: &ChatRequest,
+) -> Result<String, CliError> {
+    let mut stream = client.chat_stream(request).await?;
+    let mut stdout = std::io::stdout();
+    let mut answer = String::new();
+    while let Some(chunk) = stream.next().await {
+        for choice in chunk?.choices {
+            if let Some(text) = choice.delta.content {
+                // A terminal that stopped taking output must not end the
+                // turn; the answer is still kept in the history.
+                let _ = stdout
+                    .write_all(text.as_bytes())
+                    .and_then(|()| stdout.flush());
+                answer.push_str(&text);
+            }
+        }
+    }
+    Ok(answer)
 }
 
 async fn typed(arguments: &[String]) -> Result<(), CliError> {
@@ -1187,20 +1167,18 @@ async fn typed_import(options: &Options, directory: &Path) -> Result<(), CliErro
     }
     let mut client = connect(options).await?;
     eprintln!("anet: sending {} files of {name} v{version}", entries.len());
-    let (status, answer) = client
-        .bytes(
+    let header_length_text = header_length.to_string();
+    let answer = client
+        .request_bytes(
             "POST",
             "/v1/typed/import",
             &[
-                ("content-type", "application/octet-stream".to_string()),
-                ("x-anet-typed-header-bytes", header_length.to_string()),
+                ("content-type", "application/octet-stream"),
+                ("x-anet-typed-header-bytes", &header_length_text),
             ],
             body,
         )
         .await?;
-    if status != 200 {
-        return Err(refused(status, &answer));
-    }
     println!(
         "{} v{} imported as {}",
         answer["name"].as_str().unwrap_or("?"),
@@ -1212,10 +1190,7 @@ async fn typed_import(options: &Options, directory: &Path) -> Result<(), CliErro
 
 async fn typed_list(options: &Options) -> Result<(), CliError> {
     let mut client = connect(options).await?;
-    let (status, listed) = client.json("GET", "/v1/typed/models", None).await?;
-    if status != 200 {
-        return Err(refused(status, &listed));
-    }
+    let listed = client.request_json("GET", "/v1/typed/models", None).await?;
     let empty = Vec::new();
     for model in listed["data"].as_array().unwrap_or(&empty) {
         println!(
@@ -1231,12 +1206,9 @@ async fn typed_list(options: &Options) -> Result<(), CliError> {
 
 async fn typed_load(options: &Options, name: &str, action: &str) -> Result<(), CliError> {
     let mut client = connect(options).await?;
-    let (status, answer) = client
-        .json("POST", &format!("/v1/typed/models/{name}/{action}"), None)
+    client
+        .request_json("POST", &format!("/v1/typed/models/{name}/{action}"), None)
         .await?;
-    if status != 200 {
-        return Err(refused(status, &answer));
-    }
     println!("{name}: {action} done");
     Ok(())
 }

@@ -54,6 +54,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [dev-dependencies]
+anet-client = { path = "../anet-client" }
 anet-test-support = { path = "../anet-test-support" }
 anet-sensors = { path = "../anet-sensors" }
 http-body-util = "0.1.3"

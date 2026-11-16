@@ -10,16 +10,20 @@ pub enum Sdk {
     Python,
     Node,
     DotNet,
+    Cpp,
 }
 
 impl Sdk {
-    pub const ALL: [Sdk; 3] = [Sdk::Python, Sdk::Node, Sdk::DotNet];
+    /// The SDKs whose suites run as programs of their own; the Rust SDK's
+    /// tests are Rust tests in these suites.
+    pub const ALL: [Sdk; 4] = [Sdk::Python, Sdk::Node, Sdk::DotNet, Sdk::Cpp];
 
     pub fn name(self) -> &'static str {
         match self {
             Sdk::Python => "python",
             Sdk::Node => "node",
             Sdk::DotNet => "dotnet",
+            Sdk::Cpp => "cpp",
         }
     }
 
@@ -36,7 +40,16 @@ impl Sdk {
             Sdk::Python => format!("tests/{area}"),
             Sdk::Node => format!("test/{area}/*.test.ts"),
             Sdk::DotNet => format!("Category={area}"),
+            Sdk::Cpp => format!("test/{area}.cpp"),
         };
+        // The C library is built into a target directory of its own, so
+        // this build never waits on the lock of the suite that runs it.
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest = engine.join("Cargo.toml").display().to_string();
+        let target = engine.join("target/cpp-sdk").display().to_string();
+        let library = format!("{target}/debug");
+        let rpath = format!("-Wl,-rpath,{library}");
+        let program = format!("{library}/anet-cpp-{area}");
         let commands: Vec<Vec<&str>> = match self {
             Sdk::Python => vec![vec![
                 "uv",
@@ -63,6 +76,34 @@ impl Sdk {
                 "--output",
                 "detailed",
             ]],
+            Sdk::Cpp => vec![
+                vec![
+                    "cargo",
+                    "build",
+                    "--manifest-path",
+                    &manifest,
+                    "-p",
+                    "anet-client-c",
+                    "--target-dir",
+                    &target,
+                ],
+                vec![
+                    "c++",
+                    "-std=c++17",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-pthread",
+                    &tests,
+                    "-L",
+                    &library,
+                    "-lanet_client",
+                    &rpath,
+                    "-o",
+                    &program,
+                ],
+                vec![&program],
+            ],
         };
         commands
             .into_iter()
