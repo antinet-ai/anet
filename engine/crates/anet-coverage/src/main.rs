@@ -8,12 +8,14 @@
 mod build_facts;
 mod decide;
 mod speed;
+mod speed_engine;
 mod speed_shared;
 mod speed_table;
 
 use anet_explain::EngineBudget;
 use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest, Message};
 use anet_explain::errors::{LoadModelError, Refusal, RequestError};
+use anet_explain::grammar_engine::GrammarSource;
 use anet_explain::llm::{ComputeDevice, Model, get_model};
 use anet_explain::memory::RepackCpu;
 use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
@@ -909,13 +911,10 @@ fn quantisation_from_name(file: &str) -> Option<String> {
         })
 }
 
-fn greedy(grammar: Option<String>) -> SamplerConfig {
+fn greedy(grammar: Option<GrammarSource>) -> SamplerConfig {
     let mut sampler = SamplerConfig::new();
-    if let Some(grammar) = grammar {
-        sampler = sampler.shift(ShiftStep::Grammar {
-            root: "root".to_string(),
-            grammar,
-        });
+    if let Some(source) = grammar {
+        sampler = sampler.shift(ShiftStep::Grammar { source });
     }
     sampler.sample(SampleStep::Greedy)
 }
@@ -1118,17 +1117,7 @@ async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
         "required": ["answer", "confidence"],
         "additionalProperties": false
     });
-    let grammar = match anet_grammar::json::json_schema_to_grammar(schema.clone(), "root") {
-        Ok(grammar) => grammar.gbnf_string,
-        Err(error) => {
-            record.checks.push(Check {
-                name: "schema answer validates".to_string(),
-                passed: false,
-                detail: error_kind(&error),
-            });
-            return;
-        }
-    };
+    let grammar = GrammarSource::JsonSchema(schema.clone());
     let mut completion = chat.complete(CompletionRequest {
         system_prompt: system_prompt.map(|_| "You answer with JSON only.".to_string()),
         history: Vec::new(),

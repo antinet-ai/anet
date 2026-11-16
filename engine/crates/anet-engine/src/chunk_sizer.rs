@@ -1,7 +1,7 @@
 //! How many prompt tokens one step may read (specs/0063, SCH-5): a fixed
 //! limit until enough of the model's own steps have been timed, then the
-//! number of tokens that takes about as long at the current depth as the
-//! first timed chunk took.
+//! number of tokens that takes about as long at the current depth as a
+//! chunk of the starting limit takes in an empty context.
 
 const TIMED_STEPS_BEFORE_FITTING: usize = 8;
 const SMALLEST_CHUNK: u32 = 16;
@@ -17,7 +17,6 @@ struct TimedChunk {
 pub struct PromptChunkSizer {
     starting_limit: u32,
     largest_chunk: u32,
-    target_seconds: Option<f64>,
     timed_chunks: Vec<TimedChunk>,
 }
 
@@ -26,7 +25,6 @@ impl PromptChunkSizer {
         Self {
             starting_limit: starting_limit.max(1),
             largest_chunk: largest_chunk.max(1),
-            target_seconds: None,
             timed_chunks: Vec::new(),
         }
     }
@@ -37,27 +35,30 @@ impl PromptChunkSizer {
         if tokens == 0 || seconds <= 0.0 {
             return;
         }
-        self.target_seconds.get_or_insert(seconds);
         self.timed_chunks.push(TimedChunk {
             depth: f64::from(first_position) + f64::from(tokens) / 2.0,
             seconds_per_token: seconds / f64::from(tokens),
         });
     }
 
-    /// The most prompt tokens a step starting at `depth` may read.
+    /// The most prompt tokens a step starting at `depth` may read. The
+    /// time aimed at is that of a starting-limit chunk in an empty context
+    /// on the fitted line, not the time of any one step: a step that read
+    /// a short prompt says nothing about how long a full chunk takes.
     pub fn limit_at(&self, depth: u32) -> u32 {
-        let Some(target_seconds) = self.target_seconds else {
-            return self.starting_limit.min(self.largest_chunk);
-        };
+        let starting_limit = self.starting_limit.min(self.largest_chunk);
         if self.timed_chunks.len() < TIMED_STEPS_BEFORE_FITTING {
-            return self.starting_limit.min(self.largest_chunk);
+            return starting_limit;
         }
-        let Some(seconds_per_token) = self.fitted_seconds_per_token(f64::from(depth)) else {
-            return self.starting_limit.min(self.largest_chunk);
+        let (Some(cost_in_an_empty_context), Some(cost_here)) = (
+            self.fitted_seconds_per_token(0.0),
+            self.fitted_seconds_per_token(f64::from(depth)),
+        ) else {
+            return starting_limit;
         };
-        let tokens = (target_seconds / seconds_per_token).floor();
+        let tokens = (f64::from(starting_limit) * cost_in_an_empty_context / cost_here).floor();
         let smallest = f64::from(SMALLEST_CHUNK.min(self.largest_chunk));
-        tokens.clamp(smallest, f64::from(self.largest_chunk)) as u32
+        tokens.clamp(smallest, f64::from(starting_limit)) as u32
     }
 
     /// The cost of one token at `depth`, from the least-squares line
@@ -133,6 +134,17 @@ mod tests {
     }
 
     #[test]
+    fn a_short_first_step_does_not_shrink_later_chunks() {
+        let mut sizer = PromptChunkSizer::new(256, 4096);
+        sizer.record(0, 12, 12.0 * 0.002);
+        for step in 0u32..8 {
+            sizer.record(12 + step * 256, 256, 256.0 * 0.002);
+        }
+        assert_eq!(sizer.limit_at(0), 256);
+        assert_eq!(sizer.limit_at(3000), 256);
+    }
+
+    #[test]
     fn the_limit_stays_within_its_bounds() {
         let mut capped = PromptChunkSizer::new(256, 100);
         assert_eq!(capped.limit_at(0), 100);
@@ -141,11 +153,12 @@ mod tests {
         }
         assert_eq!(capped.limit_at(0), 100);
 
-        let mut slow = PromptChunkSizer::new(256, 512);
-        slow.record(0, 256, 0.001);
-        for step in 1u32..8 {
-            slow.record(step * 256, 256, 1000.0);
+        let mut steep = PromptChunkSizer::new(256, 4096);
+        for step in 0u32..8 {
+            let depth = f64::from(step * 256) + 128.0;
+            steep.record(step * 256, 256, 256.0 * (0.000_01 + 0.001 * depth));
         }
-        assert_eq!(slow.limit_at(2048), SMALLEST_CHUNK);
+        assert_eq!(steep.limit_at(4000), SMALLEST_CHUNK);
+        assert_eq!(steep.limit_at(0), 256);
     }
 }

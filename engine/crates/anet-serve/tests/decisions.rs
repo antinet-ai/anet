@@ -35,7 +35,7 @@ fn matches_grammar(text: &str) -> bool {
             .chars()
             .all(|c| !c.is_control() && !matches!(c, '*' | '#' | '`' | '<' | '>' | '|'))
         && text.ends_with(['.', '!', '?'])
-        && EXPLANATION_GRAMMAR.starts_with("root ::= sentence")
+        && EXPLANATION_GRAMMAR.starts_with("start: SENTENCE")
 }
 
 async fn decide(client: &mut Connection, body: serde_json::Value) -> (u16, serde_json::Value) {

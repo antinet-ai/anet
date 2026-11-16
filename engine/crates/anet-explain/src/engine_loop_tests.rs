@@ -203,7 +203,7 @@ fn a_conversation_longer_than_the_context_is_refused() {
 /// A request whose grammar never lets the answer end, so it always runs
 /// to its token limit whatever the model would have written.
 fn request_that_runs_to_its_limit(max_tokens: u32) -> CompletionRequest {
-    let endless_words = "root ::= word root\nword ::= [a-z]+ \" \"";
+    let endless_words = "start: /([a-z]+ ){400,}/";
     CompletionRequest {
         sampler_config: SamplerPresets::grammar(endless_words.to_string())
             .sample(SampleStep::Greedy),

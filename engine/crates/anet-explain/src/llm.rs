@@ -1,5 +1,8 @@
 use crate::budget::{EngineBudget, MemoryReservation};
-use crate::errors::{InitWorkerError, LoadModelError, MemoryError, ProjectorError, ReadError};
+use crate::errors::{
+    GrammarEngineError, InitWorkerError, LoadModelError, MemoryError, ProjectorError, ReadError,
+};
+use crate::grammar_engine::GrammarEngine;
 use crate::memory;
 use crate::tokenizer::{ProjectorCapabilities, Tokenizer, TokenizerChunk, TokenizerChunks};
 use anet_trust::errors::SecurityLogError;
@@ -94,6 +97,10 @@ pub struct Model {
     pub(crate) budget: Arc<EngineBudget>,
     shape: memory::ModelShape,
     model_memory: memory::ModelMemory,
+    /// The model's vocabulary as the grammar engine reads it and the
+    /// grammars compiled against it, made at the first request with a
+    /// grammar (specs/0063, GRD-8).
+    grammar_engine: std::sync::OnceLock<Result<GrammarEngine, String>>,
     reserved_bytes: u64,
     // Dropped after the model, so the bytes go back once they are free
     // (specs/0004, CAP-3).
@@ -223,6 +230,16 @@ impl Model {
                 .to_string(),
             projector: self.projector().cloned(),
         }
+    }
+
+    /// The model's grammar engine, set up on first use.
+    pub(crate) fn grammar_engine(&self) -> Result<&GrammarEngine, GrammarEngineError> {
+        self.grammar_engine
+            .get_or_init(|| {
+                GrammarEngine::for_model(&self.language_model).map_err(|error| error.to_string())
+            })
+            .as_ref()
+            .map_err(|message| GrammarEngineError::Vocabulary(message.clone()))
     }
 
     /// What the header says about the model's caches (specs/0022).
@@ -762,6 +779,7 @@ pub fn load_files(
         budget: Arc::clone(budget),
         shape,
         model_memory,
+        grammar_engine: std::sync::OnceLock::new(),
         reserved_bytes,
         _memory: memory,
         #[cfg(windows)]
@@ -924,6 +942,9 @@ pub(crate) struct Worker<'a, S> {
     pub(crate) big_batch: LlamaBatch<'a>,
     pub(crate) small_batch: LlamaBatch<'a>,
     pub(crate) tokenizer: Tokenizer<'a>,
+    /// The loaded model, for what its context does not hold: its
+    /// grammars.
+    pub(crate) model: &'a Model,
 
     pub(crate) extra: S,
     // Returned to the budget when the worker ends (specs/0004, CAP-4).
@@ -1053,6 +1074,7 @@ impl<'a, T> Worker<'a, T> {
             small_batch,
             extra,
             tokenizer,
+            model,
             _memory: memory,
         };
         Ok(state)

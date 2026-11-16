@@ -14,7 +14,6 @@ path = "src/main.rs"
 anet-decide = { path = "../anet-decide" }
 anet-explain = { path = "../anet-explain" }
 anet-gguf = { path = "../anet-gguf" }
-anet-grammar = { path = "../anet-grammar" }
 anet-host = { path = "../anet-host" }
 anet-onnx = { path = "../anet-onnx" }
 anet-test-support = { path = "../anet-test-support" }

@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anet_engine::{
@@ -36,13 +38,19 @@ pub(crate) struct EngineThread<'model> {
     chat_template: ChatTemplate,
     thinking_markers: Option<ThinkingMarkers>,
     started_at: Instant,
+    /// The model again, to hand to a thread that compiles a grammar, and
+    /// the engine's own queue, where that thread puts the request back.
+    shared_model: Arc<Model>,
+    commands: Sender<Command>,
 }
 
 impl<'model> EngineThread<'model> {
     pub(crate) fn new(
-        model: &'model Model,
+        shared_model: &'model Arc<Model>,
         settings: &EngineSettings,
+        commands: Sender<Command>,
     ) -> Result<Self, InitWorkerError> {
+        let model: &'model Model = shared_model;
         let chat_template = select_template(&model.language_model)?;
         // A model whose memory cannot be cut at a position (recurrent
         // layers) gets no parking sequences, so nothing is cached for it
@@ -80,6 +88,8 @@ impl<'model> EngineThread<'model> {
             chat_template,
             thinking_markers,
             started_at: Instant::now(),
+            shared_model: Arc::clone(shared_model),
+            commands,
         })
     }
 
@@ -89,9 +99,37 @@ impl<'model> EngineThread<'model> {
                 id,
                 request,
                 class,
+                grammar_is_ready,
                 started_tx,
                 output_tx,
             } => {
+                let command = Command::Complete {
+                    id,
+                    request,
+                    class,
+                    grammar_is_ready: true,
+                    started_tx,
+                    output_tx,
+                };
+                let command = if grammar_is_ready {
+                    command
+                } else {
+                    match self.compile_grammar_elsewhere(command) {
+                        Some(command_to_handle_here) => command_to_handle_here,
+                        None => return,
+                    }
+                };
+                let Command::Complete {
+                    id,
+                    request,
+                    class,
+                    started_tx,
+                    output_tx,
+                    ..
+                } = command
+                else {
+                    return;
+                };
                 let owner = request.owner.clone();
                 let reads_from_cache = !request.fresh_context;
                 match self.accept(id, *request, class) {
@@ -140,6 +178,58 @@ impl<'model> EngineThread<'model> {
         }
     }
 
+    /// Hands a request whose grammar is not compiled yet to a thread that
+    /// compiles it and puts the request back in the engine's queue, so
+    /// the other requests keep their steps meanwhile (GRD-8). Returns the
+    /// command when there is nothing to compile, or no thread for it.
+    fn compile_grammar_elsewhere(&self, command: Command) -> Option<Command> {
+        let Command::Complete { request, .. } = &command else {
+            return Some(command);
+        };
+        let Ok(Some(source)) = request.sampler_config.grammar_source() else {
+            return Some(command);
+        };
+        let already_compiled = self
+            .shared_model
+            .grammar_engine()
+            .and_then(|grammars| grammars.is_compiled(source));
+        if !matches!(already_compiled, Ok(false)) {
+            return Some(command);
+        }
+        let source = source.clone();
+        let model = Arc::clone(&self.shared_model);
+        let commands = self.commands.clone();
+        // The thread and the engine share one slot for the command: the
+        // thread takes it when it starts, and the engine takes it back if
+        // the thread could not be started.
+        let handed_over = Arc::new(std::sync::Mutex::new(Some(command)));
+        let for_the_thread = Arc::clone(&handed_over);
+        let spawned = std::thread::Builder::new()
+            .name("anet-engine grammar".to_string())
+            .spawn(move || {
+                let command = for_the_thread
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                // A grammar that does not compile is reported by the
+                // engine thread when it builds the request's selector.
+                let _ = model
+                    .grammar_engine()
+                    .and_then(|grammars| grammars.constraint(&source));
+                if let Some(command) = command {
+                    // The engine may have shut down meanwhile.
+                    let _ = commands.send(command);
+                }
+            });
+        match spawned {
+            Ok(_) => None,
+            Err(_) => handed_over
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        }
+    }
+
     /// Renders a request, builds its token selector and gives it to the
     /// scheduler.
     fn accept(
@@ -172,7 +262,7 @@ impl<'model> EngineThread<'model> {
         );
         let token_selector = request
             .sampler_config
-            .to_token_selector(language_model, thinking_gate)?;
+            .to_token_selector(self.context.model(), thinking_gate)?;
         let cells_after_prompt = self.context.context_cells().saturating_sub(prompt_tokens);
         let output_limit = request
             .max_response_tokens

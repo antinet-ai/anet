@@ -1573,7 +1573,7 @@ impl Worker<'_, ChatWorker> {
     {
         // Token generation loop
         let thinking_gate = self.thinking_gate_of_next_answer()?;
-        let token_selector = sampler_config.to_token_selector(self.ctx.model, thinking_gate)?;
+        let token_selector = sampler_config.to_token_selector(self.model, thinking_gate)?;
         self.generate_with_token_selector(token_selector, respond, inference_lock_token)?;
         Ok(self)
     }

@@ -3,6 +3,8 @@ use llama_cpp_2::sampling::LlamaSampler;
 use serde::{Deserialize, Serialize};
 
 use crate::errors::SamplerError;
+use crate::grammar_engine::{GrammarSource, TokenConstraint};
+use crate::llm::Model;
 use crate::token_selection::{GrammarOrder, ThinkingGate, TokenSelector};
 
 /// Some simple presets, that can be useful for basic sampling.
@@ -51,17 +53,25 @@ impl SamplerPresets {
             .sample(SampleStep::Dist)
     }
 
+    /// Any JSON object.
     pub fn json() -> SamplerConfig {
         SamplerConfig::default().shift(ShiftStep::Grammar {
-            root: "root".into(),
-            grammar: JSON_GRAMMAR.into(),
+            source: GrammarSource::any_json_object(),
         })
     }
 
+    /// An answer that validates against `schema`.
+    pub fn json_schema(schema: serde_json::Value) -> SamplerConfig {
+        SamplerConfig::default().shift(ShiftStep::Grammar {
+            source: GrammarSource::JsonSchema(schema),
+        })
+    }
+
+    /// An answer that follows `grammar`, written in llguidance's grammar
+    /// format with the rule `start`.
     pub fn grammar(grammar: String) -> SamplerConfig {
         SamplerConfig::default().shift(ShiftStep::Grammar {
-            root: "root".into(),
-            grammar,
+            source: GrammarSource::Lark(grammar),
         })
     }
 }
@@ -140,37 +150,52 @@ impl SamplerConfig {
     /// chain's choice in the order `grammar_order` gives.
     pub(crate) fn to_token_selector(
         &self,
-        model: &LlamaModel,
+        model: &Model,
         thinking_gate: ThinkingGate,
     ) -> Result<TokenSelector, SamplerError> {
         self.to_token_selector_in_order(model, thinking_gate, self.grammar_order())
     }
 
+    /// The grammar of the configuration, where it has one.
+    pub(crate) fn grammar_source(&self) -> Result<Option<&GrammarSource>, SamplerError> {
+        let mut sources = self.steps.iter().filter_map(|step| match step {
+            ShiftStep::Grammar { source } => Some(source),
+            _ => None,
+        });
+        let first = sources.next();
+        let further = sources.count();
+        if further > 0 {
+            return Err(SamplerError::SeveralGrammars { count: further + 1 });
+        }
+        Ok(first)
+    }
+
     pub(crate) fn to_token_selector_in_order(
         &self,
-        model: &LlamaModel,
+        model: &Model,
         thinking_gate: ThinkingGate,
         grammar_order: GrammarOrder,
     ) -> Result<TokenSelector, SamplerError> {
+        let constraint: Option<Box<dyn TokenConstraint>> = match self.grammar_source()? {
+            Some(source) => Some(Box::new(model.grammar_engine()?.constraint(source)?)),
+            None => None,
+        };
+        let chain = self.sampling_chain(&model.language_model)?;
+        Ok(match constraint {
+            Some(constraint) => {
+                TokenSelector::constrained(chain, constraint, grammar_order, thinking_gate)
+            }
+            None => TokenSelector::unconstrained(chain),
+        })
+    }
+
+    /// The chain of every step but the grammar, ending in the step that
+    /// selects a token.
+    pub(crate) fn sampling_chain(&self, model: &LlamaModel) -> Result<LlamaSampler, SamplerError> {
         let sample_step = self
             .sample_step
             .clone()
             .ok_or(SamplerError::MissingSampleStep)?;
-
-        let grammar_steps: Vec<&ShiftStep> = self
-            .steps
-            .iter()
-            .filter(|step| matches!(step, ShiftStep::Grammar { .. }))
-            .collect();
-        if grammar_steps.len() > 1 {
-            return Err(SamplerError::SeveralGrammars {
-                count: grammar_steps.len(),
-            });
-        }
-        let grammar = grammar_steps
-            .first()
-            .map(|step| self.build_step(model, (*step).clone()))
-            .transpose()?;
 
         let mut shift_steps = self
             .steps
@@ -189,14 +214,7 @@ impl SamplerConfig {
         };
 
         shift_steps.push(final_sampler);
-        let chain = LlamaSampler::chain(shift_steps, true);
-
-        Ok(match grammar {
-            Some(grammar) => {
-                TokenSelector::constrained(chain, grammar, grammar_order, thinking_gate)
-            }
-            None => TokenSelector::unconstrained(chain),
-        })
+        Ok(LlamaSampler::chain(shift_steps, true))
     }
 
     fn build_step(
@@ -225,9 +243,7 @@ impl SamplerConfig {
             ShiftStep::MinP { min_keep, min_p } => {
                 Ok(LlamaSampler::min_p(min_p, min_keep as usize))
             }
-            ShiftStep::Grammar { grammar, root } => {
-                Ok(LlamaSampler::grammar(model, &grammar, &root)?)
-            }
+            ShiftStep::Grammar { .. } => Err(SamplerError::GrammarInChain),
             ShiftStep::DRY {
                 multiplier,
                 base,
@@ -271,33 +287,6 @@ impl Default for SamplerConfig {
     }
 }
 
-const JSON_GRAMMAR: &str = r#"# this default gbnf grammar forces valid json output
-root   ::= object
-value  ::= object | array | string | number | ("true" | "false" | "null") ws
-
-object ::=
-"{" ws (
-            string ":" ws value
-    ("," ws string ":" ws value)*
-)? "}" ws
-
-array  ::=
-"[" ws (
-            value
-    ("," ws value)*
-)? "]" ws
-
-string ::=
-"\"" (
-    [^"\\\x7F\x00-\x1F] |
-    "\\" (["\\bfnrt] | "u" [0-9a-fA-F]{4}) # escapes
-)* "\"" ws
-
-number ::= ("-"? ([0-9] | [1-9] [0-9]{0,15})) ("." [0-9]+)? ([eE] [-+]? [0-9] [1-9]{0,15})? ws
-
-# Optional space: by convention, applied in this grammar after literal chars when allowed
-ws ::= | " " | "\n" [ \t]{0,20}"#;
-
 /// ----- Sampler Methods -----
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -324,9 +313,10 @@ pub enum ShiftStep {
         typ_p: f32,
         min_keep: u32,
     },
+    /// What the answer must follow. It is not a step of the chain: the
+    /// selector asks it about the chain's choice (specs/0063, GRD-1).
     Grammar {
-        root: String,
-        grammar: String,
+        source: GrammarSource,
     },
     #[serde(rename = "dry")]
     DRY {
@@ -418,8 +408,7 @@ mod tests {
             })
             .shift(ShiftStep::Temperature { temperature: 0.8 })
             .prepend(ShiftStep::Grammar {
-                root: "superroot".into(),
-                grammar: "...".into(),
+                source: GrammarSource::Lark("start: /[a-z]+/".to_string()),
             });
 
         assert_eq!(config.steps.len(), 4);

@@ -349,6 +349,23 @@ pub enum GenerateResponseError {
     TokenSelection(#[from] TokenSelectionError),
 }
 
+/// Why a grammar could not be made ready for a model (specs/0063, GRD-7
+/// to GRD-9).
+#[derive(Debug, thiserror::Error)]
+pub enum GrammarEngineError {
+    #[error("Could not read a token of the vocabulary: {0}")]
+    TokenBytes(#[from] llama_cpp_2::TokenToStringError),
+
+    #[error("Could not read the model's vocabulary for grammars: {0}")]
+    Vocabulary(String),
+
+    #[error("Could not set up the grammar engine: {0}")]
+    Factory(String),
+
+    #[error("The grammar could not be compiled: {0}")]
+    Compile(String),
+}
+
 /// Why an answer that had started could not be finished, for a cause the
 /// caller can act on. The worker and its model stay up (specs/0063, GRD-4
 /// and GRD-13).
@@ -391,6 +408,9 @@ pub enum TokenSelectionError {
 
     #[error("The sampling chain selected no token")]
     ChainSelectedNothing,
+
+    #[error("The grammar could not be applied: {0}")]
+    Grammar(String),
 
     #[error("Could not look up the thinking markers in the vocabulary: {0}")]
     ThinkingMarkers(#[from] llama_cpp_2::StringToTokenError),
@@ -501,7 +521,7 @@ impl TokenSelectionError {
     pub(crate) fn failure(&self) -> Option<GenerationFailure> {
         match self {
             Self::Failure(failure) => Some(*failure),
-            Self::ChainSelectedNothing | Self::ThinkingMarkers(_) => None,
+            Self::ChainSelectedNothing | Self::ThinkingMarkers(_) | Self::Grammar(_) => None,
         }
     }
 }
@@ -511,8 +531,11 @@ pub enum SamplerError {
     #[error("Sample step is missing in the sampler! Maybe you did forget to add .sample() call?")]
     MissingSampleStep,
 
-    #[error("Could not initialize grammar: {0}")]
-    GrammarError(#[from] llama_cpp_2::GrammarError),
+    #[error(transparent)]
+    Grammar(#[from] GrammarEngineError),
+
+    #[error("A grammar was given to the sampling chain as a step; it constrains the chain's choice instead")]
+    GrammarInChain,
 
     #[error("The sampler has {count} grammar steps; a request has at most one grammar")]
     SeveralGrammars { count: usize },

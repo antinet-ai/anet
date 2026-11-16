@@ -7,6 +7,7 @@ pub mod engine_loop;
 mod engine_request;
 mod engine_thread;
 pub mod errors;
+pub mod grammar_engine;
 pub mod llm;
 pub mod memory;
 pub mod sampler_config;
