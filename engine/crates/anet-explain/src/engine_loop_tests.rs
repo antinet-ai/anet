@@ -27,6 +27,7 @@ fn settings(context_cells: u32, sequence_count: u32) -> EngineSettings {
         waiting_limit: Duration::from_secs(30),
         output_reserve_cells: 16,
         starting_prompt_chunk: 256,
+        max_draft_tokens: 0,
     }
 }
 
@@ -438,3 +439,6 @@ fn a_forgotten_principal_has_nothing_cached() {
     let after = answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
     assert_eq!(after.start.cached_tokens, 0);
 }
+
+#[path = "engine_draft_tests.rs"]
+mod draft_tests;

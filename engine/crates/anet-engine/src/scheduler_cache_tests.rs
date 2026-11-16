@@ -73,3 +73,79 @@ fn an_ended_request_hands_back_its_sequence_with_everything_it_holds() {
         vec![(RequestId(0), 0, 13, Departure::Ended)]
     );
 }
+
+fn drafting_settings(context_cells: u32) -> crate::scheduler_types::SchedulerSettings {
+    crate::scheduler_types::SchedulerSettings {
+        max_draft_tokens: 8,
+        ..settings(2, context_cells)
+    }
+}
+
+/// The draft budget of the only decoding entry of the next plan, after the
+/// outcome given for the last one.
+fn next_draft_budget(simulation: &mut Simulation, last: Option<EntryOutcome>) -> Option<u32> {
+    let plan = simulation
+        .scheduler
+        .plan_step(simulation.now, &mut simulation.keeper)?;
+    let entry = plan.entries[0];
+    let outcome = match entry.work {
+        PlannedWork::ReadPrompt { tokens } => EntryOutcome::PromptRead { tokens },
+        PlannedWork::DecodeNext { .. } => last.unwrap_or(EntryOutcome::Decoded { tokens: 1 }),
+    };
+    simulation.ended.extend(simulation.scheduler.record_step(
+        &plan,
+        0.01,
+        &[(entry.request, outcome)],
+        &mut simulation.keeper,
+    ));
+    match entry.work {
+        PlannedWork::DecodeNext { draft_budget } => Some(draft_budget),
+        PlannedWork::ReadPrompt { .. } => None,
+    }
+}
+
+#[test]
+fn drafts_never_carry_an_answer_past_its_token_limit() {
+    let mut simulation = Simulation::new(drafting_settings(4096));
+    simulation.submit(standard(0, 10, 5));
+    assert_eq!(next_draft_budget(&mut simulation, None), None);
+
+    let accepted_two = Some(EntryOutcome::Decoded { tokens: 3 });
+    assert_eq!(next_draft_budget(&mut simulation, accepted_two), Some(4));
+    let accepted_one = Some(EntryOutcome::Decoded { tokens: 2 });
+    assert_eq!(next_draft_budget(&mut simulation, accepted_one), Some(1));
+
+    assert_eq!(simulation.end_reason(0), Some(EndReason::OutputLimit));
+    assert_eq!(
+        simulation.keeper.departed,
+        vec![(RequestId(0), 0, 15, Departure::Ended)]
+    );
+}
+
+#[test]
+fn drafts_take_only_cells_no_request_has_a_claim_on() {
+    let mut roomy = Simulation::new(drafting_settings(4096));
+    roomy.submit(standard(0, 10, 100));
+    next_draft_budget(&mut roomy, None);
+    assert_eq!(next_draft_budget(&mut roomy, None), Some(8));
+
+    // 10 prompt cells and 16 reserved for the answer leave 4 of 30 free:
+    // one for the next token, three for drafts.
+    let mut tight = Simulation::new(drafting_settings(30));
+    tight.submit(standard(0, 10, 100));
+    next_draft_budget(&mut tight, None);
+    assert_eq!(next_draft_budget(&mut tight, None), Some(3));
+}
+
+#[test]
+fn a_reproducible_request_is_never_given_a_draft_budget() {
+    let mut simulation = Simulation::new(drafting_settings(4096));
+    simulation.submit(crate::scheduler_types::NewRequest {
+        id: RequestId(0),
+        class: RequestClass::Exact,
+        prompt_tokens: 10,
+        output_limit: 100,
+    });
+    next_draft_budget(&mut simulation, None);
+    assert_eq!(next_draft_budget(&mut simulation, None), Some(0));
+}

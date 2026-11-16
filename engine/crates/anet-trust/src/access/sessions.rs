@@ -339,6 +339,16 @@ pub struct ServeSettings {
     /// the model's own steps (SCH-5).
     #[serde(default = "prompt_chunk_tokens_default")]
     pub prompt_chunk_tokens: u32,
+    /// The most tokens the engine drafts from a request's own context and
+    /// verifies beside its next token (specs/0063, SPD-1); 0 switches
+    /// drafting off. The engine drafts fewer, or none, where its own
+    /// measurements say drafting does not pay (SPD-3).
+    #[serde(default = "draft_tokens_default")]
+    pub draft_tokens: u32,
+}
+
+fn draft_tokens_default() -> u32 {
+    8
 }
 
 fn sequences_per_model_default() -> u32 {
@@ -510,6 +520,7 @@ impl ServeSettings {
     pub const MAX_NETWORK_CONNECTIONS: u32 = 1024;
     pub const MAX_SEQUENCES_PER_MODEL: u32 = 64;
     pub const MIN_PROMPT_CHUNK_TOKENS: u32 = 16;
+    pub const MAX_DRAFT_TOKENS: u32 = 32;
 
     pub fn validate(&self) -> Result<(), AccessError> {
         let reason = if self.max_request_bytes == 0
@@ -653,6 +664,8 @@ impl ServeSettings {
             "the output reserve must be at least 1 token"
         } else if self.prompt_chunk_tokens < Self::MIN_PROMPT_CHUNK_TOKENS {
             "the prompt chunk must be at least 16 tokens"
+        } else if self.draft_tokens > Self::MAX_DRAFT_TOKENS {
+            "the drafted tokens must be at most 32"
         } else {
             return Ok(());
         };
@@ -730,6 +743,7 @@ impl Default for ServeSettings {
             waiting_limit_seconds: waiting_limit_seconds_default(),
             output_reserve_tokens: output_reserve_tokens_default(),
             prompt_chunk_tokens: prompt_chunk_tokens_default(),
+            draft_tokens: draft_tokens_default(),
         }
     }
 }

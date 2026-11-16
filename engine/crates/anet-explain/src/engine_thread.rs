@@ -8,26 +8,27 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anet_engine::{
-    EndReason, EntryOutcome, NewRequest, PlannedWork, PrefixCache, RequestClass, RequestId,
-    Scheduler, SchedulerSettings, StepPlan, SubmitError,
+    DraftTuner, NewRequest, PrefixCache, RequestClass, RequestId, Scheduler, SchedulerSettings,
+    SubmitError,
 };
-use tracing::{debug, error, info};
+use tracing::error;
 
 use crate::chat::{request_messages, CompletionRequest, Message};
 use crate::context_shift::shifted_messages;
 use crate::engine_keeper::EngineKeeper;
-use crate::engine_loop::{Command, EngineSettings};
-use crate::engine_request::{ActiveRequest, PositionKey, PromptPiece};
-use crate::errors::{
-    EngineRequestError, GenerationFailure, InitWorkerError, Refusal, SharedStepError,
-};
+use crate::engine_loop::{Command, EngineSettings, EngineStats};
+use crate::engine_request::{ActiveRequest, PositionKey};
+use crate::errors::{EngineRequestError, InitWorkerError, Refusal, SharedStepError};
 use crate::llm::Model;
-use crate::shared_steps::{LogitsRow, SharedStepContext, StepEntry};
+use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
 use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
 
 const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
+
+#[path = "engine_steps.rs"]
+mod steps;
 
 pub(crate) struct EngineThread<'model> {
     context: SharedStepContext<'model>,
@@ -42,6 +43,8 @@ pub(crate) struct EngineThread<'model> {
     /// the engine's own queue, where that thread puts the request back.
     shared_model: Arc<Model>,
     commands: Sender<Command>,
+    draft_tuner: DraftTuner,
+    stats: EngineStats,
 }
 
 impl<'model> EngineThread<'model> {
@@ -73,6 +76,7 @@ impl<'model> EngineThread<'model> {
             waiting_limit: settings.waiting_limit,
             output_reserve_cells: settings.output_reserve_cells,
             starting_prompt_chunk: settings.starting_prompt_chunk,
+            max_draft_tokens: settings.max_draft_tokens,
         });
         let thinking_markers = ThinkingMarkers::of(&model.language_model)
             .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;
@@ -90,6 +94,8 @@ impl<'model> EngineThread<'model> {
             started_at: Instant::now(),
             shared_model: Arc::clone(shared_model),
             commands,
+            draft_tuner: DraftTuner::new(),
+            stats: EngineStats::default(),
         })
     }
 
@@ -133,13 +139,14 @@ impl<'model> EngineThread<'model> {
                 let owner = request.owner.clone();
                 let reads_from_cache = !request.fresh_context;
                 match self.accept(id, *request, class) {
-                    Ok((prompt, token_selector)) => {
+                    Ok((prompt, answer_token_limit, token_selector)) => {
                         self.active.insert(
                             id,
                             ActiveRequest::new(
                                 owner,
                                 reads_from_cache,
                                 prompt,
+                                answer_token_limit,
                                 token_selector,
                                 started_tx,
                                 output_tx,
@@ -158,6 +165,10 @@ impl<'model> EngineThread<'model> {
                     .map(|prompt| prompt.n_tokens())
                     .map_err(EngineRequestError::into_request_error);
                 let _ = reply.send(counted);
+            }
+            Command::Stats(reply) => {
+                // The asker may have stopped waiting.
+                let _ = reply.send(self.stats);
             }
             Command::Cancel(id) => self.drop_request(id),
             Command::CancelEvery => {
@@ -237,7 +248,8 @@ impl<'model> EngineThread<'model> {
         id: RequestId,
         request: CompletionRequest,
         class: RequestClass,
-    ) -> Result<(TokenizerChunks, crate::token_selection::TokenSelector), EngineRequestError> {
+    ) -> Result<(TokenizerChunks, u32, crate::token_selection::TokenSelector), EngineRequestError>
+    {
         let prompt = self.render(&request, true)?;
         let prompt_tokens = prompt.n_tokens() as u32;
         let thinking_disabled = request
@@ -287,7 +299,7 @@ impl<'model> EngineThread<'model> {
                 }
                 other => EngineRequestError::Scheduler(other.to_string()),
             })?;
-        Ok((prompt, token_selector))
+        Ok((prompt, output_limit, token_selector))
     }
 
     /// The request's conversation as the model reads it. A completion
@@ -356,209 +368,6 @@ impl<'model> EngineThread<'model> {
             prefix_cache: &mut self.prefix_cache,
             active: &mut self.active,
             first_error,
-        }
-    }
-
-    /// Plans and runs one step. Returns whether there was anything to do.
-    pub(crate) fn step(&mut self) -> bool {
-        let now = self.started_at.elapsed();
-        let mut keeper_error = None;
-        let plan = {
-            let mut keeper = EngineKeeper {
-                context: &mut self.context,
-                prefix_cache: &mut self.prefix_cache,
-                active: &mut self.active,
-                first_error: &mut keeper_error,
-            };
-            self.scheduler.plan_step(now, &mut keeper)
-        };
-        if let Some(error) = keeper_error {
-            self.fail_every_request(&error);
-            return true;
-        }
-        let Some(plan) = plan else {
-            return false;
-        };
-        if let Err(error) = self.run_plan(&plan) {
-            self.fail_every_request(&error);
-        }
-        true
-    }
-
-    fn run_plan(&mut self, plan: &StepPlan) -> Result<(), SharedStepError> {
-        for suspended in &plan.suspended {
-            info!(
-                request = suspended.0,
-                "Suspended the request to free context cells"
-            );
-        }
-        for ended in &plan.ended {
-            if let Some(request) = self.active.remove(&ended.request) {
-                request.finish(ended.reason == EndReason::ContextFull);
-            }
-        }
-
-        let mut outcomes = Vec::with_capacity(plan.entries.len());
-        let mut batched: Vec<(RequestId, u32, u32, Vec<i32>, bool)> = Vec::new();
-        for entry in &plan.entries {
-            let Some(request) = self.active.get_mut(&entry.request) else {
-                continue;
-            };
-            match entry.work {
-                PlannedWork::ReadPrompt { tokens } => {
-                    match request.piece_at(entry.first_position, tokens) {
-                        Some(PromptPiece::Media(media)) => {
-                            let position_after = self.context.read_media(
-                                entry.sequence,
-                                entry.first_position,
-                                &media,
-                            )?;
-                            outcomes.push((
-                                entry.request,
-                                EntryOutcome::PromptRead {
-                                    tokens: position_after - entry.first_position,
-                                },
-                            ));
-                        }
-                        Some(PromptPiece::Tokens(piece_tokens)) => {
-                            let read = piece_tokens.len() as u32;
-                            let reaches_the_end =
-                                entry.first_position + read == request.positions_to_read();
-                            outcomes
-                                .push((entry.request, EntryOutcome::PromptRead { tokens: read }));
-                            batched.push((
-                                entry.request,
-                                entry.sequence,
-                                entry.first_position,
-                                piece_tokens,
-                                reaches_the_end,
-                            ));
-                        }
-                        None => {
-                            return Err(SharedStepError::PromptIndexOutOfRange {
-                                index: entry.first_position,
-                            });
-                        }
-                    }
-                }
-                PlannedWork::DecodeNext => {
-                    let Some(chosen) = request.chosen_token.take() else {
-                        continue;
-                    };
-                    request.record_decoded(chosen.token.0);
-                    outcomes.push((entry.request, EntryOutcome::Decoded));
-                    batched.push((
-                        entry.request,
-                        entry.sequence,
-                        entry.first_position,
-                        vec![chosen.token.0],
-                        true,
-                    ));
-                }
-            }
-        }
-
-        let step_entries: Vec<StepEntry<'_>> = batched
-            .iter()
-            .map(
-                |(_, sequence, first_position, tokens, wants_logits)| StepEntry {
-                    sequence: *sequence,
-                    first_position: *first_position,
-                    tokens,
-                    wants_logits: *wants_logits,
-                },
-            )
-            .collect();
-        let step_started_at = Instant::now();
-        let rows = if step_entries.is_empty() {
-            Vec::new()
-        } else {
-            self.context.run_step(&step_entries)?
-        };
-        let step_seconds = step_started_at.elapsed().as_secs_f64();
-        debug!(
-            entries = step_entries.len(),
-            seconds = step_seconds,
-            "Step done"
-        );
-
-        // The logits of this step are used before anything else touches
-        // the context: a request that ends here may be parked by the
-        // scheduler's record below, which changes cells, not logits.
-        let mut keeper_error = None;
-        let ended = {
-            let mut keeper = EngineKeeper {
-                context: &mut self.context,
-                prefix_cache: &mut self.prefix_cache,
-                active: &mut self.active,
-                first_error: &mut keeper_error,
-            };
-            self.scheduler
-                .record_step(plan, step_seconds, &outcomes, &mut keeper)
-        };
-        if let Some(error) = keeper_error {
-            return Err(error);
-        }
-        for ended_request in &ended {
-            if let Some(request) = self.active.remove(&ended_request.request) {
-                request.finish(false);
-            }
-        }
-        for ((id, ..), row) in batched.iter().zip(rows) {
-            if let Some(row) = row {
-                self.choose_next_token(*id, row);
-            }
-        }
-        Ok(())
-    }
-
-    /// Chooses a request's next token from its logits of the step that
-    /// just ran, before another step overwrites them, and sends its text.
-    fn choose_next_token(&mut self, id: RequestId, row: LogitsRow) {
-        let Some(request) = self.active.get_mut(&id) else {
-            return;
-        };
-        request.report_started();
-        if request.chosen_token.is_some() {
-            // A resumed request already chose this token before it was
-            // suspended.
-            return;
-        }
-        let selected = match self.context.select_token(&mut request.token_selector, row) {
-            Ok(selected) => selected,
-            Err(error) => {
-                self.fail_request(id, &error);
-                return;
-            }
-        };
-        let language_model = &self.context.model().language_model;
-        if language_model.is_eog_token(selected.token) {
-            if selected.withheld {
-                self.fail_request(id, &GenerationFailure::AnswerEndedInsideThinking);
-                return;
-            }
-            let mut keeper_error = None;
-            {
-                let mut keeper = EngineKeeper {
-                    context: &mut self.context,
-                    prefix_cache: &mut self.prefix_cache,
-                    active: &mut self.active,
-                    first_error: &mut keeper_error,
-                };
-                self.scheduler.end_request(id, &mut keeper);
-            }
-            if let Some(request) = self.active.remove(&id) {
-                request.finish(false);
-            }
-            if let Some(error) = keeper_error {
-                self.fail_every_request(&error);
-            }
-            return;
-        }
-        match request.emit(language_model, selected) {
-            Ok(true) => request.chosen_token = Some(selected),
-            Ok(false) => self.drop_request(id),
-            Err(error) => self.fail_request(id, &error),
         }
     }
 }

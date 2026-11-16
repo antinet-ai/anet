@@ -27,6 +27,9 @@ pub struct SchedulerSettings {
     /// own token limit is not smaller (SCH-9).
     pub output_reserve_cells: u32,
     pub starting_prompt_chunk: u32,
+    /// The most tokens that may be drafted beside a request's next token
+    /// in one step (SPD-1); 0 switches drafting off.
+    pub max_draft_tokens: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -89,8 +92,9 @@ pub enum SubmitError {
 pub enum PlannedWork {
     /// Read `tokens` prompt positions from the entry's first position on.
     ReadPrompt { tokens: u32 },
-    /// Decode the token the runtime chose from the request's last logits.
-    DecodeNext,
+    /// Decode the token the runtime chose from the request's last logits,
+    /// and with it at most `draft_budget` drafted tokens to verify.
+    DecodeNext { draft_budget: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,8 +135,9 @@ pub enum EntryOutcome {
     /// Prompt positions were read. The runtime may read fewer than
     /// planned, or more where a piece of the prompt cannot be divided.
     PromptRead { tokens: u32 },
-    /// The request's next token was decoded into its sequence.
-    Decoded,
+    /// The request's next token and the drafted tokens the model agreed
+    /// with were decoded into its sequence: `tokens` in all, at least 1.
+    Decoded { tokens: u32 },
     /// The request's answer ended, so nothing was decoded.
     Finished,
 }

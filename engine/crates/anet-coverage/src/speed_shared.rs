@@ -7,7 +7,7 @@
 use crate::CoverageError;
 use crate::speed::{RUNS_PER_FIGURE, Summary, site_error, summary};
 use anet_explain::llm::Model;
-use anet_explain::shared_steps::{SharedStepContext, StepEntry};
+use anet_explain::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use std::time::Instant;
@@ -121,7 +121,7 @@ fn shared_run(
             sequence,
             first_position: 0,
             tokens,
-            wants_logits: true,
+            logits: LogitsWanted::AfterLastToken,
         })
         .collect();
     let mut rows = context.run_step(&prompt_entries)?;
@@ -145,7 +145,7 @@ fn shared_run(
                 sequence,
                 first_position: positions[sequence as usize],
                 tokens: token,
-                wants_logits: true,
+                logits: LogitsWanted::AfterLastToken,
             })
             .collect();
         rows = context.run_step(&entries)?;

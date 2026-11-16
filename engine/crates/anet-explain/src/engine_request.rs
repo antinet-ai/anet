@@ -11,6 +11,9 @@ use crate::llm::WriteOutput;
 use crate::token_selection::{SelectedToken, TokenSelector};
 use crate::tokenizer::{MediaChunk, TokenizerChunk, TokenizerChunks};
 
+/// What a position of a medium holds in a request's token history.
+const NO_TOKEN: i32 = i32::MIN;
+
 /// The next part of a request's prompt to read.
 pub(crate) enum PromptPiece {
     Tokens(Vec<i32>),
@@ -43,6 +46,12 @@ pub(crate) struct ActiveRequest {
     /// The answer's tokens already decoded into the sequence. A suspended
     /// request reads them again after its prompt.
     decoded_answer: Vec<i32>,
+    /// Every position of the prompt and the decoded answer as a token,
+    /// which drafts are looked up in (SPD-1). A position of a medium holds
+    /// a value no token has, so nothing is drafted across it.
+    history: Vec<i32>,
+    /// How many more tokens the answer may have.
+    pub(crate) answer_tokens_left: u32,
     pub(crate) token_selector: TokenSelector,
     /// The token chosen from the last logits and not decoded yet.
     pub(crate) chosen_token: Option<SelectedToken>,
@@ -57,15 +66,29 @@ impl ActiveRequest {
         owner: String,
         reads_from_cache: bool,
         prompt: TokenizerChunks,
+        answer_token_limit: u32,
         token_selector: TokenSelector,
         started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>,
         output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     ) -> Self {
+        let mut history = Vec::with_capacity(prompt.n_tokens());
+        for chunk in prompt.iter() {
+            match chunk {
+                TokenizerChunk::Text(tokens, _) => {
+                    history.extend(tokens.iter().map(|token| token.0));
+                }
+                TokenizerChunk::Media(media, _) => {
+                    history.extend(std::iter::repeat_n(NO_TOKEN, media.n_positions()));
+                }
+            }
+        }
         Self {
             owner,
             reads_from_cache,
             cached_positions: None,
             prompt,
+            history,
+            answer_tokens_left: answer_token_limit,
             decoded_answer: Vec::new(),
             token_selector,
             chosen_token: None,
@@ -154,6 +177,18 @@ impl ActiveRequest {
 
     pub(crate) fn record_decoded(&mut self, token: i32) {
         self.decoded_answer.push(token);
+        self.history.push(token);
+        self.answer_tokens_left = self.answer_tokens_left.saturating_sub(1);
+    }
+
+    /// At most `most_tokens` tokens that followed the longest earlier
+    /// occurrence of the answer's last tokens in the request's own
+    /// context (SPD-1).
+    pub(crate) fn draft(&self, most_tokens: u32) -> Vec<i32> {
+        anet_engine::propose_draft(&self.history, most_tokens as usize)
+            .into_iter()
+            .take_while(|token| *token != NO_TOKEN)
+            .collect()
     }
 
     /// Tells the caller the prompt is read, once.
