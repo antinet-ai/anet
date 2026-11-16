@@ -111,6 +111,12 @@ impl<'model> SharedStepContext<'model> {
         self.ctx.n_ctx()
     }
 
+    /// The most tokens the runtime computes at once; a larger step is
+    /// computed in pieces of this size.
+    pub fn micro_batch_tokens(&self) -> u32 {
+        self.ctx.n_ubatch()
+    }
+
     pub fn vocabulary_size(&self) -> i32 {
         self.model.language_model.n_vocab()
     }

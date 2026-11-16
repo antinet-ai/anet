@@ -27,6 +27,10 @@ pub struct SchedulerSettings {
     /// own token limit is not smaller (SCH-9).
     pub output_reserve_cells: u32,
     pub starting_prompt_chunk: u32,
+    /// The most prompt tokens one step reads for a request that is alone
+    /// in the model, where no other request's next token waits on it: the
+    /// size the runtime computes in at once.
+    pub lone_prompt_chunk: u32,
     /// The most tokens that may be drafted beside a request's next token
     /// in one step (SPD-1); 0 switches drafting off.
     pub max_draft_tokens: u32,

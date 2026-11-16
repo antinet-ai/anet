@@ -346,7 +346,7 @@ impl Scheduler {
             return;
         };
         if !exact.is_decoding() {
-            let budget = self.chunk_sizer.limit_at(exact.next_position());
+            let budget = self.prompt_budget_at(exact.next_position());
             plan.entries.push(exact.read_prompt_entry(budget));
             return;
         }
@@ -391,7 +391,7 @@ impl Scheduler {
         let Some(first_reader) = still_running.iter().find(|running| !running.is_decoding()) else {
             return;
         };
-        let mut prompt_budget = self.chunk_sizer.limit_at(first_reader.next_position());
+        let mut prompt_budget = self.prompt_budget_at(first_reader.next_position());
         for running in still_running
             .iter()
             .filter(|running| !running.is_decoding())
@@ -405,6 +405,17 @@ impl Scheduler {
             }
             plan.entries.push(entry);
         }
+    }
+
+    /// The prompt tokens one step may read from `depth` on. Chunks are
+    /// kept short so that other requests' tokens are not held back
+    /// (SCH-4, SCH-5); a request alone in the model holds nobody back and
+    /// reads at the size the runtime computes in.
+    fn prompt_budget_at(&self, depth: u32) -> u32 {
+        if self.running.len() == 1 {
+            return self.settings.lone_prompt_chunk.max(1);
+        }
+        self.chunk_sizer.limit_at(depth)
     }
 
     fn standard_by_admission(&self) -> Vec<Running> {

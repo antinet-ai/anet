@@ -76,6 +76,7 @@ impl<'model> EngineThread<'model> {
             waiting_limit: settings.waiting_limit,
             output_reserve_cells: settings.output_reserve_cells,
             starting_prompt_chunk: settings.starting_prompt_chunk,
+            lone_prompt_chunk: context.micro_batch_tokens(),
             max_draft_tokens: settings.max_draft_tokens,
         });
         let thinking_markers = ThinkingMarkers::of(&model.language_model)
