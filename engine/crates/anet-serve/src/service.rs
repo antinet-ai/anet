@@ -33,6 +33,8 @@ pub struct Service {
     state: AppState,
     closed_rx: mpsc::UnboundedReceiver<u64>,
     listener_path: PathBuf,
+    socket_group: Option<u32>,
+    release: Option<crate::config::RunningRelease>,
     memory_bytes: u64,
     network: Option<(
         std::net::SocketAddr,
@@ -80,6 +82,10 @@ impl Service {
         config: ServeConfig,
         make_engine: impl FnOnce(EngineParts) -> Result<Arc<dyn Engine>, ServeError>,
     ) -> Result<Self, ServeError> {
+        let socket_group = match &config.socket_group {
+            Some(name) => Some(socket_group_id(name)?),
+            None => None,
+        };
         let log = SecurityLog::open(SecurityLogConfig::new(&config.security_log_directory))?;
         let access = AccessControl::open(AccessConfig::new(
             &config.access_directory,
@@ -175,6 +181,8 @@ impl Service {
             state,
             closed_rx,
             listener_path: config.listener_path,
+            socket_group,
+            release: config.release,
             memory_bytes: config.memory_bytes,
             network,
         })
@@ -189,22 +197,40 @@ impl Service {
         self,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> Result<(), ServeError> {
+        self.run_with_ready(shutdown, || {}).await
+    }
+
+    /// `run`, calling `ready` once the socket or pipe is bound and
+    /// `serve_started` is recorded, so a service manager is told the
+    /// service can be reached only when it can (specs/0053, SVC-12).
+    pub async fn run_with_ready(
+        self,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+        ready: impl FnOnce(),
+    ) -> Result<(), ServeError> {
         let Self {
             state,
             closed_rx,
             listener_path,
+            socket_group,
+            release,
             memory_bytes,
             network,
         } = self;
-        let listener = bind(&listener_path, &state)?;
+        let listener = bind(&listener_path, socket_group, &state)?;
         let settings = state.access.settings().serve;
-        state.log.record(
-            SecurityEvent::new(SecurityEventKind::ServeStarted, SOURCE)
-                .display_field("listener", listener_path.display())
-                .display_field("device", format_args!("{:?}", settings.device))
-                .field("memory_bytes", memory_bytes)
-                .field("threads", u64::from(state.budget.threads().get())),
-        )?;
+        let started = SecurityEvent::new(SecurityEventKind::ServeStarted, SOURCE)
+            .display_field("listener", listener_path.display())
+            .display_field("device", format_args!("{:?}", settings.device))
+            .field("memory_bytes", memory_bytes)
+            .field("threads", u64::from(state.budget.threads().get()));
+        let started = match release {
+            Some(release) => started
+                .field("release", release.number)
+                .display_field("release_digest", release.digest),
+            None => started.field("release", "development"),
+        };
+        state.log.record(started)?;
         let (stop_closer, closer_stop) = tokio::sync::oneshot::channel();
         let closer = tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_rx, closer_stop));
         #[cfg(unix)]
@@ -252,6 +278,7 @@ impl Service {
             }
             None => None,
         };
+        ready();
         let served = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<ConnectionInfo>(),
@@ -398,25 +425,20 @@ async fn keep_alive_loop(state: AppState) {
 }
 
 #[cfg(unix)]
-fn bind(path: &Path, state: &AppState) -> Result<PeerListener, ServeError> {
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+fn bind(
+    path: &Path,
+    socket_group: Option<u32>,
+    state: &AppState,
+) -> Result<PeerListener, ServeError> {
+    use std::os::unix::fs::PermissionsExt;
     let directory = path.parent().ok_or_else(|| {
         ServeError::Listener(std::io::Error::other("the socket path has no parent"))
     })?;
-    anet_trust::store::open_private_directory(directory)?;
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_socket() => {
-            std::fs::remove_file(path).map_err(ServeError::io("remove", path))?;
-        }
-        Ok(_) => {
-            return Err(ServeError::Listener(std::io::Error::other(format!(
-                "{} exists and is not a socket",
-                path.display()
-            ))));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => return Err(ServeError::io("inspect", path)(source)),
-    }
+    match socket_group {
+        Some(group) => anet_trust::store::open_socket_directory_for_group(directory, group)?,
+        None => anet_trust::store::open_private_directory(directory)?,
+    };
+    remove_stale_socket(path)?;
     let listener = tokio::net::UnixListener::bind(path).map_err(|error| {
         ServeError::Listener(std::io::Error::new(
             error.kind(),
@@ -426,7 +448,15 @@ fn bind(path: &Path, state: &AppState) -> Result<PeerListener, ServeError> {
             ),
         ))
     })?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    let mode = match socket_group {
+        Some(group) => {
+            std::os::unix::fs::chown(path, None, Some(group))
+                .map_err(ServeError::io("give its group to", path))?;
+            0o660
+        }
+        None => 0o600,
+    };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .map_err(ServeError::io("protect", path))?;
     Ok(PeerListener::new(
         listener,
@@ -435,8 +465,120 @@ fn bind(path: &Path, state: &AppState) -> Result<PeerListener, ServeError> {
     ))
 }
 
+/// A socket left by a service that stopped without removing it is removed;
+/// one that still accepts connections belongs to a running service, which
+/// is never taken over (specs/0053, SVC-10).
+#[cfg(unix)]
+fn remove_stale_socket(path: &Path) -> Result<(), ServeError> {
+    use std::os::unix::fs::FileTypeExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => {
+            match std::os::unix::net::UnixStream::connect(path) {
+                Ok(_) => Err(ServeError::Listener(std::io::Error::new(
+                    std::io::ErrorKind::AddrInUse,
+                    format!(
+                        "another service is listening on {}; stop it or give this one another --socket",
+                        path.display()
+                    ),
+                ))),
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(path).map_err(ServeError::io("remove", path))
+                }
+                Err(source) => Err(ServeError::io("check whether a service listens on", path)(
+                    source,
+                )),
+            }
+        }
+        Ok(_) => Err(ServeError::Listener(std::io::Error::other(format!(
+            "{} exists and is not a socket",
+            path.display()
+        )))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(ServeError::io("inspect", path)(source)),
+    }
+}
+
+/// The group named for the socket, which this account must belong to so
+/// the socket can be given to it (specs/0053, SVC-9).
+#[cfg(unix)]
+fn socket_group_id(name: &str) -> Result<u32, ServeError> {
+    let refused = |reason: String| {
+        ServeError::Listener(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the socket group {name:?} {reason}"),
+        ))
+    };
+    let c_name = std::ffi::CString::new(name).map_err(|_| refused("holds a NUL byte".into()))?;
+    let mut buffer: Vec<libc::c_char> = vec![0; 4096];
+    let group_id = loop {
+        // SAFETY: `group` and `buffer` outlive the call, the buffer's length
+        // is passed with it, and `found` is only read after a zero return.
+        let mut group: libc::group = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::group = std::ptr::null_mut();
+        let code = unsafe {
+            libc::getgrnam_r(
+                c_name.as_ptr(),
+                &mut group,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        match code {
+            0 if found.is_null() => return Err(refused("does not exist".into())),
+            0 => break group.gr_gid,
+            libc::ERANGE if buffer.len() < 1 << 20 => buffer.resize(buffer.len() * 2, 0),
+            code => {
+                return Err(refused(format!(
+                    "could not be looked up: {}",
+                    std::io::Error::from_raw_os_error(code)
+                )));
+            }
+        }
+    };
+    if !account_in_group(group_id)? {
+        return Err(refused(
+            "does not include this account, so the socket cannot be given to it".into(),
+        ));
+    }
+    Ok(group_id)
+}
+
+#[cfg(unix)]
+fn account_in_group(group_id: u32) -> Result<bool, ServeError> {
+    // SAFETY: getegid has no preconditions.
+    if unsafe { libc::getegid() } == group_id {
+        return Ok(true);
+    }
+    // SAFETY: a zero count asks only for the number of groups.
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    if count < 0 {
+        return Err(ServeError::Listener(std::io::Error::last_os_error()));
+    }
+    let mut groups: Vec<libc::gid_t> = vec![0; count as usize];
+    // SAFETY: the buffer holds `count` entries, which is passed with it.
+    let filled = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+    if filled < 0 {
+        return Err(ServeError::Listener(std::io::Error::last_os_error()));
+    }
+    groups.truncate(filled as usize);
+    Ok(groups.contains(&group_id))
+}
+
 #[cfg(windows)]
-fn bind(path: &Path, state: &AppState) -> Result<PeerListener, ServeError> {
+fn socket_group_id(_name: &str) -> Result<u32, ServeError> {
+    Err(ServeError::Listener(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "a socket group exists on Unix only; on Windows the pipe admits authenticated users, whom their binding then names",
+    )))
+}
+
+#[cfg(windows)]
+fn bind(
+    path: &Path,
+    _socket_group: Option<u32>,
+    state: &AppState,
+) -> Result<PeerListener, ServeError> {
     // The engine's account and every authenticated local user may open the
     // pipe; who they are is decided by the login that follows (SRV-4, SRV-6).
     let engine_sid =

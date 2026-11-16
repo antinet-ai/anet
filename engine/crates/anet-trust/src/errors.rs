@@ -263,6 +263,15 @@ pub enum StoreError {
         engine_account: u32,
     },
     #[error(
+        "{path} (group id {group}, mode {mode:o}) is the socket's directory; it must belong to the engine's account, give others nothing, and give the socket's group (id {socket_group}) search permission and nothing more, as mode 0710 does"
+    )]
+    SocketDirectoryNotShared {
+        path: PathBuf,
+        group: u32,
+        mode: u32,
+        socket_group: u32,
+    },
+    #[error(
         "{path} (owner user id {owner}, mode {mode:o}) above the model store could let another account replace the store; every directory above it must belong to root or the engine's account and must not be writable by group or others unless the sticky bit is set"
     )]
     UnprotectedAncestor {

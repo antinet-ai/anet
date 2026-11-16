@@ -21,10 +21,12 @@ Antinet is infrastructure for industrial and data-sensitive companies to own the
 | `anet-records` | Encrypted, pseudonymised decision records |
 | `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, tasks, decisions and records; its `anet-worker` binary holds the language models in a separate process when a site asks for it (specs/0028) |
 | `anet-sign`, `anet-sbom`, `anet-audit`, `anet-access` | Tools for signing, the SBOM, the security log and access |
-| `anet-cli` | The `anet` command |
+| `anet-cli` | The `anet` command: site setup, the service, its install as a capped operating-system service and its signed updates (specs/0053, specs/0054) |
 | `anet-test-support` | Shared test fixtures |
 | `anet-coverage` | Runs model files through the runtimes and records whether their guarantees hold (specs/0021, 0024); not released |
 | `anet-convert` | Quantizes, tokenizes and evaluates GGUF files on the engine's own llama.cpp for the conversion tools (specs/0027); not released |
+| `engine/scripts/release.sh` | Builds and signs an engine release on the build machine (specs/0054) |
+| `sdk/python` | `anet`, the Python SDK: the OpenAI SDK and LangChain over the service's socket or pipe, the decision loop and typed decisions (specs/0055) |
 | `engine/patches/llama-cpp-2` | Patched `llama-cpp-2`, until upstream releases the fix |
 | `tools/anet-convert-gguf` | Build-machine tool: Hugging Face checkpoint to GGUF at the engine's llama.cpp commit, with tokenizer and logit parity checks, provenance and signing |
 | `tools/anet-convert-decide` | Build-machine tool: Hugging Face classifiers and encoders to IR or ONNX at f32, with parity checks against PyTorch, provenance and signing |
@@ -40,6 +42,24 @@ Antinet is infrastructure for industrial and data-sensitive companies to own the
 ```bash
 cd engine
 cargo build
+```
+
+## Install at a site
+
+From an unpacked signed release, on Linux with systemd:
+
+```bash
+sudo ./anet service install
+```
+
+It creates the account `anet`, sets up the site in `/var/lib/anet` (asking for the first administrator's name and password, and printing the two keys for the auditor), and starts the capped, sandboxed service. A program reaches it once its account is in the group `anet` and bound with `anet-access`. `sudo anet update <release folder>` installs a newer release and returns to the old one if it does not start; `sudo anet update rollback` goes back one release.
+
+From Python:
+
+```python
+import anet
+client = anet.connect()
+reply = client.openai().chat.completions.create(model="qwen3", messages=[{"role": "user", "content": "Hello"}])
 ```
 
 ## Commit messages

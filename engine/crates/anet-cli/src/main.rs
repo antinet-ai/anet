@@ -5,6 +5,9 @@
 
 mod client;
 mod home;
+mod release;
+#[cfg(any(target_os = "linux", windows))]
+mod service;
 mod setup;
 
 use anet_access::terminal;
@@ -20,8 +23,13 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage:
   anet setup [--home <dir>] [--admin <name>]
+  anet service install [--admin <name>] [--memory-mib <n>] [--threads <n>]
+  anet service uninstall
+  anet update <release folder>
+  anet update rollback
+  anet version
   anet serve [--home <dir> | --store <dir> --access <dir> --log-dir <dir> --site-key-file <file> [--records <dir>]]
-             [--vendor-keys <public key file>=<roles>]... [--socket <path>]
+             [--vendor-keys <public key file>=<roles>]... [--socket <path>] [--socket-group <group>]
              [--memory-mib <n>] [--threads <n>] [--worker <anet-worker file> [--worker-cgroup <dir>]]
              [--vision <anet-vision file> --vision-data <dir> --vision-install <dir>
               --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
@@ -40,6 +48,13 @@ const USAGE: &str = "usage:
              [--as <person>] [--socket <path>]
   anet typed list|load <name>|unload <name> [--as <person>] [--socket <path>]
 
+`service install`, run as root (Administrator on Windows) from an unpacked
+signed release, installs that release, creates the account anet, sets up the
+site in /var/lib/anet (%ProgramData%\\anet) and starts the capped service;
+`service uninstall` removes the service and keeps the site. `update` installs
+a newer signed release and returns to the old one if the new one does not
+start; `update rollback` goes back one release. `--socket-group` lets the
+members of one group open the socket (Unix).
 `setup` creates a site in its home folder: the security log, the site key,
 the access store with its first SecurityAdmin (the password is typed twice),
 the site signing key, the model store and the decision records. It prints the
@@ -69,6 +84,9 @@ template is asked not to. The socket defaults to $ANET_SOCKET, then /var/run/ane
 service has bound this account to; with --as, the person's password is read
 from the terminal and the session lasts for the command.";
 
+/// The engine's memory budget when none is given (specs/0004).
+const DEFAULT_MEMORY_MIB: u64 = 2048;
+
 #[derive(Debug, thiserror::Error)]
 enum CliError {
     #[error("{0}\n\n{USAGE}")]
@@ -94,6 +112,11 @@ enum CliError {
     Refused { status: u16, message: String },
     #[error(transparent)]
     Home(#[from] home::HomeError),
+    #[error(transparent)]
+    Release(#[from] release::ReleaseError),
+    #[cfg(any(target_os = "linux", windows))]
+    #[error(transparent)]
+    Service(#[from] service::ServiceError),
     #[error(transparent)]
     Store(#[from] anet_trust::errors::StoreError),
     #[error(transparent)]
@@ -129,6 +152,18 @@ fn setup_failure_message(source: &CliError, left_behind: &[(PathBuf, std::io::Er
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if arguments.first().map(String::as_str) == Some("serve")
+        && arguments.iter().any(|argument| argument == "--service")
+    {
+        return match service::windows::run_as_service(arguments) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("anet: could not start under the service manager: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -151,6 +186,9 @@ fn main() -> ExitCode {
 async fn run(arguments: &[String]) -> Result<(), CliError> {
     match arguments.split_first() {
         Some((command, rest)) if command == "setup" => setup::setup(rest),
+        Some((command, rest)) if command == "service" => service_command(rest).await,
+        Some((command, rest)) if command == "update" => update_command(rest).await,
+        Some((command, rest)) if command == "version" && rest.is_empty() => version(),
         Some((command, rest)) if command == "serve" => serve(rest).await,
         Some((command, rest)) if command == "run" => chat(rest).await,
         Some((command, rest)) if command == "list" => list(rest).await,
@@ -202,6 +240,8 @@ struct Options {
     description: Option<String>,
     home: Option<PathBuf>,
     admin: Option<String>,
+    socket_group: Option<String>,
+    service: bool,
 }
 
 impl Options {
@@ -268,6 +308,8 @@ impl Options {
                 "--description" => options.description = Some(value("--description")?),
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
+                "--socket-group" => options.socket_group = Some(value("--socket-group")?),
+                "--service" => options.service = true,
                 "--vision-data" => {
                     options.vision_data = Some(PathBuf::from(value("--vision-data")?))
                 }
@@ -464,10 +506,47 @@ fn network_config(options: &Options) -> Result<Option<NetworkConfig>, CliError> 
 }
 
 async fn serve(arguments: &[String]) -> Result<(), CliError> {
+    let shutdown = stop_signal()?;
+    serve_until(arguments, shutdown, ready_for_service_manager).await
+}
+
+/// `anet serve` until `shutdown` resolves, calling `ready` once it can be
+/// reached (specs/0053, SVC-11, SVC-12).
+async fn serve_until(
+    arguments: &[String],
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ready: impl FnOnce(),
+) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
+    #[cfg(not(windows))]
+    if options.service {
+        return Err(CliError::Usage(
+            "--service runs anet under the Windows service manager and exists on Windows only"
+                .to_string(),
+        ));
+    }
     let folders = SiteFolders::from_options(&options)?;
+    #[cfg(windows)]
+    if options.service {
+        let memory_mib = options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB);
+        let threads = match options.threads {
+            Some(threads) => threads,
+            None => default_threads()?.get(),
+        };
+        service::windows::cap_this_process(
+            (memory_mib + service::MEMORY_ALLOWANCE_MIB) << 20,
+            threads,
+        )
+        .map_err(io_error("cap", Path::new("this service's job object")))?;
+    }
+    let release = release::running_release()?.map(|release| anet_serve::RunningRelease {
+        number: release.number,
+        digest: release.digest,
+    });
+    // Colour codes only for a person's terminal, never in a service's journal.
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(std::io::stderr)
         .init();
     let site_key = anet_access::site_key::read_site_key(&folders.site_key_file)?;
@@ -511,7 +590,7 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         records_directory: folders.records,
         site_key,
         vendor_anchors,
-        memory_bytes: options.memory_mib.unwrap_or(2048) << 20,
+        memory_bytes: options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB) << 20,
         threads,
         // The product's assembly names the application tasks it serves
         // (specs/0023, VEN-1, VEN-10).
@@ -521,20 +600,115 @@ async fn serve(arguments: &[String]) -> Result<(), CliError> {
         network: network_config(&options)?,
         console: options.console.clone(),
         typed_runner: options.typed_runner.clone(),
+        socket_group: options.socket_group.clone(),
+        release,
     };
     // Without a vendor key the site signing key is the only anchor, which
     // `Service::open` adds from the access store; a site with neither has
     // nothing it could ever load, and the trust anchors say so.
     let service = Service::open(config)?;
     eprintln!("anet: serving on {}", options.socket().display());
-    service
-        .run(async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                tracing::error!(%error, "could not listen for Ctrl-C");
-            }
-        })
-        .await?;
+    service.run_with_ready(shutdown, ready).await?;
     eprintln!("anet: stopped");
+    Ok(())
+}
+
+/// The first of Ctrl-C and SIGTERM, which a service manager sends to stop
+/// the service (SVC-11).
+fn stop_signal() -> Result<impl std::future::Future<Output = ()> + Send + 'static, CliError> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(io_error("listen for", Path::new("SIGTERM")))?;
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            interrupted = tokio::signal::ctrl_c() => {
+                if let Err(error) = interrupted {
+                    tracing::error!(%error, "could not listen for Ctrl-C");
+                }
+            }
+            _ = terminate.recv() => {}
+        }
+        #[cfg(not(unix))]
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::error!(%error, "could not listen for Ctrl-C");
+        }
+    })
+}
+
+fn ready_for_service_manager() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = service::notify::ready() {
+        tracing::error!(%error, "could not tell systemd the service is ready");
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+async fn service_command(_arguments: &[String]) -> Result<(), CliError> {
+    Err(no_service_here())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+async fn update_command(_arguments: &[String]) -> Result<(), CliError> {
+    Err(no_service_here())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn no_service_here() -> CliError {
+    CliError::Usage(format!(
+        "anet service and anet update exist on Linux and Windows; on {} run `anet serve` by hand",
+        std::env::consts::OS
+    ))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+async fn service_command(arguments: &[String]) -> Result<(), CliError> {
+    match arguments.split_first() {
+        Some((command, rest)) if command == "install" => {
+            let options = Options::parse(rest)?;
+            let threads = match options.threads {
+                Some(threads) => threads,
+                None => default_threads()?.get(),
+            };
+            let budget = service::Budget {
+                memory_mib: options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB),
+                threads,
+            };
+            Ok(service::install(budget, options.admin.as_deref()).await?)
+        }
+        Some((command, rest)) if command == "uninstall" && rest.is_empty() => {
+            Ok(service::uninstall()?)
+        }
+        _ => Err(CliError::Usage(
+            "anet service takes install or uninstall".to_string(),
+        )),
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+async fn update_command(arguments: &[String]) -> Result<(), CliError> {
+    match arguments {
+        [command] if command == "rollback" => Ok(service::rollback().await?),
+        [folder] if !folder.starts_with("--") => Ok(service::update(Path::new(folder)).await?),
+        _ => Err(CliError::Usage(
+            "anet update takes a release folder, or rollback".to_string(),
+        )),
+    }
+}
+
+/// The package version, the release this runs from and the release key
+/// it trusts (specs/0054, REL-10).
+fn version() -> Result<(), CliError> {
+    println!("anet {}", env!("CARGO_PKG_VERSION"));
+    match release::running_release() {
+        Ok(Some(running)) => println!("release {} ({})", running.number, running.digest),
+        Ok(None) | Err(release::ReleaseError::DevelopmentBuild) => println!("release development"),
+        Err(error) => return Err(error.into()),
+    }
+    match release::release_key_ids()? {
+        Some((ed25519, ml_dsa_65)) => println!("release key {ed25519} {ml_dsa_65}"),
+        None => println!("release key none (development build)"),
+    }
     Ok(())
 }
 

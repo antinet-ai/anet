@@ -2,7 +2,7 @@
 
 This is the threat model AGENTS.md section 1 asks for (specs/0019). It names what an attacker would want from Antinet, every way in, who could try, and for each threat the control that stops it with the requirement IDs that show it holds. Where nothing stops a threat yet, it says so and names the TODO.md entry or spec that tracks it. A spec that adds or changes an asset, an entry point, a trust boundary or a security control updates this file before it is marked Implemented (specs/README.md, step 5), and each release records the commit of this file.
 
-Last reviewed: 2026-11-06, against specs/0001 to specs/0023.
+Last reviewed: 2026-11-16, against specs/0001 to specs/0055.
 
 ## How to read the platform column
 
@@ -24,6 +24,8 @@ Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on
 | Prompts, answers, tool definitions and results, embedding inputs and vectors, cases and explanation texts | In memory only; never logged (SRV-24, LOGH-1, LOGH-2, CTL-5, VEN-5, VEN-27) | Operators' questions, a site's process knowledge and its plant data are confidential. |
 | Alarm and sensor data | In memory today (specs/0008, specs/0013) | They describe the plant. |
 | The release SBOM and its envelope | Produced per release (specs/0006) | Customers rely on it to know what they run. |
+| Antinet's release signing key | `signing-key.json` made by `anet-sign keygen` on the controlled build machine; its public half is compiled into every `anet` (specs/0054, REL-1) | Whoever holds it can sign an engine every installed site accepts as its next release. |
+| Installed engine releases | `/opt/anet/releases/<number>` and `%ProgramFiles%\anet\releases\<number>`, root- or Administrators-owned, with `release-state.json`, the highest release ever installed (specs/0054, REL-4, REL-5) | The service runs the files there; the record stops an older, vulnerable engine from coming back as an update. |
 
 ## Ways in
 
@@ -40,12 +42,17 @@ Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on
 12. **The typed-decision routes and import** (specs/0047): `POST /v1/systemone`, `POST /v1/decisions` and `POST /v1/typed/decide` with a state and typed questions checked by the imported validator; `GET /v1/typed/models`, `POST /v1/typed/models/{name}/load` and `/unload`; `POST /v1/typed/decisions/{id}/actions`; and `POST /v1/typed/import`, whose body is a JSON header and the model's files, written to a private staging directory, bounded by `typed_max_import_bytes` and signed with the site key. No path a caller names is read.
 14. **The typed-decision runtime bundle** (specs/0048): ONNX Runtime's library, packaged by `anet-sign typed-runtime` from Microsoft's release archive at a pinned version and digest, signed as role `typed-decision-runtime`, checked (one library, a known platform, a release version) on every load, sealed by the store and loaded by the runner through `ort::init_from` on the handed file only.
 13. **The typed-decision runner's channel** (specs/0047): packets an `anet-typed` runner writes to the service over an inherited socket pair (Unix) or its standard pipes (Windows), framed by `anet-worker-channel` and parsed into a closed set of replies that refuse unknown fields; the scores are checked against the questions before they are calibrated.
+15. **Engine release folders** (specs/0054): `bundle.dsse.json` and the files beside it, read by `anet service install`, `anet update` and every `anet serve` that starts from an installed release; the envelope and manifest go through the fuzzed parser, and every file is hashed as it is copied or read.
+16. **The service manager** (specs/0053): systemd's SIGTERM and `$NOTIFY_SOCKET`, and the Windows service manager's Stop and Preshutdown controls; `anet service install`, `uninstall` and `anet update` run as root or an administrator.
+17. **The Python SDK** (specs/0055), a client of way in 3: it holds a person's token in its transport, sends it on the one connection that logged in, and strips every other credential, so a key a library adds never leaves the process.
 7. **The process environment**: `ANET_SOCKET` for the client, and the tracing configuration of an embedding product (specs/0016).
 
 ## Trust boundaries
 
 - **The vendor's build machine and the site.** Bundles and the SBOM are signed on the build machine and verified on site against anchors that restrict which bundle kinds each key may sign (WIN-7 to WIN-10, SRV-23).
 - **The vendor's product and the engine.** They share one process. The engine's guards check every call, but they cannot stop a hostile host (specs/0014, Risks); the only process boundary is the local service.
+- **The installed release and the next one.** A new engine is trusted only because the release already installed verifies it with the key compiled into it (REL-1, REL-6); a release folder never brings its own key, and the files that run are the copies that were hashed (REL-4).
+- **The service and the rest of the machine.** Under the service (specs/0053) the engine runs as the unprivileged account `anet` (`NT SERVICE\anet` on Windows), with no capabilities, no new privileges, no IP network, a read-only system and caps on its whole control group; only members of the group `anet` can open its socket.
 - **The service and its worker.** Where a site runs the worker engine (specs/0028), the language-model runtime is a child process of the service that holds no key and opens no file of the engine's state. The service trusts the worker only for its answers: every frame is bounded and checked, and what the worker reports about a load is recorded and decides nothing. The worker runs under the engine's account, so this is a boundary between address spaces, not between accounts.
 - **The service and the vision worker.** `anet-vision` (specs/0031) is a child that holds no key and no session and knows callers only by pseudonym. The service decides who may ask for what from its own route table and trusts the worker only for its answers and events, each bounded and checked. The worker runs under the engine's account with `no_new_privs` inside a memory and CPU cap, so this too is a boundary between address spaces, not between accounts.
 - **The service and a typed-decision runner.** Each loaded typed model runs in an `anet-typed` runner (specs/0047) started with no arguments but `runner --channel`, an empty environment and the channel as its standard input; it opens no listener and no connection and reads only the verified files the service hands it (sealed copies on Linux, pinned handles on Windows, verified paths elsewhere). The service checks every request, the session and its roles before the runner is asked, calibrates and records the answers itself, and trusts the runner only for its scores; a runner that fails or exits costs one answer and is started again from a fresh verification.
@@ -203,6 +210,23 @@ As imported, it pulls models by name from a registry and from Hugging Face, list
 | An initial key left on the machine, or a log no one can verify | `anet setup` prints both initial keys once, after every store is closed, and writes neither to a file; a failed setup removes everything it created, so no key is shown for a log that does not exist | SET-5, SET-6 | macOS |
 | A records stream made without a trace | Creating the stream is recorded in the security log as `records_created` with its log id, retention and the SecurityAdmin's pseudonym | SET-7 | macOS |
 
+### Engine releases and the service (A3, A4, A7)
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| Tampering: a forged or changed engine release | Both signatures from the release key compiled into the installed engine; this platform's role, kind `base` and exactly the release's files; every file hashed as it is copied, and only the copies run | REL-1, REL-3, REL-4 | macOS (unit), Linux arm64 (container) |
+| A release that brings its own key | Only the installed engine's executable may run `anet update`, and it checks with its own anchor | REL-6 | Linux arm64 (container) |
+| Rollback to an older, vulnerable engine | The highest release ever installed is recorded; lower numbers, and a reused number with other contents, are refused; a deliberate `anet update rollback` moves only among releases this machine verified before | REL-5, REL-8 | macOS (unit), Linux arm64 (container) |
+| An update that does not start leaves the site without its engine | The update restarts the service and waits for `/health`, and returns to the previous release when it does not answer | REL-7 | Linux arm64 (container) |
+| An engine compromise becomes a machine compromise | A system account with no login, no capabilities, `NoNewPrivileges`, a strict read-only system, private devices and temporary files, namespaces and realtime refused; `systemd-analyze security` 0.8 | SVC-2, SVC-5 | Linux arm64 (container) |
+| Data leaves the machine through the engine | A private network namespace with only loopback, `AF_UNIX` alone and every IP address denied | SVC-5 | Linux arm64 (container) |
+| Any local account reaches the service's parser | The socket is 0660 in a 0710 folder of the group `anet`; others are stopped by the file system before the engine sees them | SVC-9 | macOS, Linux arm64 (container) |
+| A second service takes over a live socket | A socket that still answers is never removed; the second start is refused | SVC-10 | macOS |
+| The engine starves the vendor's software | `MemoryMax` (budget plus 512 MiB), no swap, `CPUQuota` one core above the threads and `CPUWeight=idle` on the whole control group; a job object with the same caps on Windows | SVC-6, SVC-14 | Linux arm64 (container); Windows compiled only |
+| A stop or an uninstall loses the record | SIGTERM and the Windows stop run the clean shutdown that records `serve_stopped`; uninstall never removes the site home | SVC-8, SVC-11 | macOS, Linux arm64 (container) |
+| A person's token reaches another connection or service through a client library | The SDK's transport holds the token, sends it only on its one pinned connection and strips the credentials other libraries add | PY-2 | macOS |
+
+
 ## Gaps
 
 Each gap is tracked where the right column says; none is hidden by this document.
@@ -213,14 +237,14 @@ Each gap is tracked where the right column says; none is hidden by this document
 | The guarded loads and the service have not run on Linux | Specs 0014 to 0020 are shown on macOS only | TODO.md, "Linux run of the guarded model loads" |
 | The site data key is not sealed in a TPM | A product that stores it beside the records voids their encryption | TODO.md, "Where the site data key lives" |
 | No signed checkpoint or external witness of the log head | Truncating the log's tail is detected only against a head the customer kept | TODO.md, security log entry |
-| No CI, no controlled build machine, no release process | Reviews, dependency audits, secret scanning and release signing are not automated or enforced | AGENTS.md section 1; TODO.md, release SBOM goals |
+| No CI, no controlled build machine and no release key yet | `engine/scripts/release.sh` builds and signs a release (specs/0054), but reviews, dependency audits and secret scanning are not automated, and until the release key is made on the build machine every build is a development build that installs nothing | AGENTS.md section 1; TODO.md, MVP release gates |
 | No vulnerability matching against the SBOM | The 24-hour duty depends on someone noticing an advisory | TODO.md, "Vulnerability matching"; SECURITY.md |
 | Fuzzing covers envelopes, manifests, GGUF headers, the ONNX guard and the IR and ONNX readers | `runtime.json`, access store files, the log parser and the service's request types are not fuzzed; the reader fuzz runs see crashes, hangs and leaks only, since no sanitizer sees inside the prebuilt runtime | TODO.md, threat model findings |
 | `POST /v1/models/import` reads a path the caller chooses | A person allowed `ImportBundle` makes the engine read any file its account can read and sign it as a site model | TODO.md, threat model findings |
 | Vendor public key files are read without a protection check | A writable key file lets another account add a trusted signer | TODO.md, threat model findings |
 | No mutual TLS | The service is local only; a program on another machine cannot use it safely yet | TODO.md, "Mutual TLS between machines" |
 | No site identity provider, second factor or dual approval | Passwords are the only factor for people | TODO.md, access control goals |
-| No operating-system cap on the engine by default | The worker engine caps the language models under a delegated cgroup on Linux and a job object on Windows (WRK-12); the in-process engine and the decision models are bounded only by the engine's own refusals | TODO.md, "Operating-system enforcement of the budget" |
+| No operating-system cap on an engine run by hand | Under the service the whole control group is capped (SVC-6, SVC-14); `anet serve` started by hand is capped only by its own budget, and the worker engine by its delegated cgroup or job object (WRK-12) | TODO.md, "Make the worker engine the default" |
 | The worker is opt-in and not sandboxed | A site that does not ask for it keeps the keys and the model runtime in one process; a worker that is compromised can still read the files of the engine's account | TODO.md, "A model worker in its own process" |
 | The in-process engine's compute threads run at normal priority on Windows | They are OpenMP threads the vendor's own code may share, so the engine does not lower them; a site that needs inference kept below its software runs the worker engine (specs/0029) | specs/0029, Design; TODO.md, "Make the worker engine the default" |
 | The vision tier is not yet fit for a site | `anet-vision` sits behind `anet-serve` (specs/0031), loads only signed, site-chosen models (specs/0032) and opens only the outbound connections a site switched on with its credentials sealed (specs/0033), but it runs under the engine's account with its gate in its own address space, host changes are refused, and it is kept out of releases until signed updates | specs/0035, specs/0036, specs/0039; TODO.md, "Vision tier" |
@@ -228,4 +252,6 @@ Each gap is tracked where the right column says; none is hidden by this document
 | The model-protection guard's descriptor path | Whether the closed guard opens a `/proc/self/fd` path is unverified, and its Sophon certificate path differs from the engine's | TODO.md, "Vision tier" |
 | A hostile host process | In-process guards cannot stop the product they run in | specs/0014, Risks |
 | The production explanation model is not chosen | The control-token refusal and the single BOS are shown on the test model only | TODO.md, "Special-token text in message content" |
+| No way to withdraw a bad release | A release known to be bad stays installable until a higher one exists; an offline site has no clock to expire it | specs/0054, Scope; TODO.md |
+| The Windows service has not run | Its account, the hand-over of the site's access lists, the job object and the peer lookup of other accounts' processes are compiled only | TODO.md, "Windows pass over every spec" |
 | `AGENTS.md` is not tracked | The project's rules are not in the repository | TODO.md, "Decisions needed" |

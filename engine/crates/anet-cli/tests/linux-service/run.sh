@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# The service and release checks of specs/0053 and specs/0054, run as root
+# inside the container the Dockerfile beside this file describes, booted
+# with systemd and given three signed releases at /releases/1, /releases/2
+# (both from engine/scripts/release.sh) and /releases/3 (release 2 with an
+# anet that exits at once). Every check prints its requirement and stops the
+# run when it fails.
+set -euo pipefail
+
+PASSWORD="factory floor seven lamps"
+ADMIN="site-admin"
+fail() { echo "FAIL $*" >&2; exit 1; }
+pass() { echo "PASS $*"; }
+journal() { journalctl -u anet --no-pager -o cat "$@"; }
+main_pid() { systemctl show anet -p MainPID --value; }
+current() { basename "$(readlink /opt/anet/current)"; }
+status_as() { su "$1" -s /bin/sh -c "printf '%s\n' '$PASSWORD' | anet status --as $ADMIN --socket /run/anet/anet.sock"; }
+
+for number in 1 2 3; do [ -f "/releases/$number/bundle.dsse.json" ] || fail "release $number is missing"; done
+useradd --create-home --shell /bin/sh vendor
+useradd --create-home --shell /bin/sh outsider
+
+# SVC-1: refused as another account, and from outside a signed release.
+if su vendor -s /bin/sh -c "/releases/1/anet service install" 2>/tmp/refused; then fail "SVC-1 non-root install ran"; fi
+grep -q "must run as root" /tmp/refused || fail "SVC-1 non-root reason: $(cat /tmp/refused)"
+mkdir -p /tmp/loose && cp /releases/1/anet /tmp/loose/anet
+if /tmp/loose/anet service install 2>/tmp/refused; then fail "SVC-1 loose binary installed"; fi
+grep -q "does not run from a signed release folder" /tmp/refused || fail "SVC-1 loose reason: $(cat /tmp/refused)"
+pass "SVC-1 non-root and unsigned installs are refused"
+
+# SVC-2, SVC-3, SVC-7: one command installs, sets up and starts.
+printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" | /releases/1/anet service install --admin "$ADMIN" --memory-mib 1024 --threads 2 >/tmp/keys
+[ "$(wc -l </tmp/keys)" -eq 2 ] || fail "SVC-3 printed $(wc -l </tmp/keys) key lines"
+IFS=: read -r _ _ uid gid _ home shell < <(getent passwd anet)
+[ "$uid" -lt 1000 ] && [ "$home" = /var/lib/anet ] && [ "$shell" = /usr/sbin/nologin ] || fail "SVC-2 account $uid $home $shell"
+pass "SVC-2 system account anet (uid $uid) with home /var/lib/anet and no login"
+[ "$(stat -c '%U %a' /var/lib/anet)" = "anet 700" ] || fail "SVC-3 home $(stat -c '%U %a' /var/lib/anet)"
+for entry in log access models records site.key; do
+    [ "$(stat -c %U /var/lib/anet/$entry)" = anet ] || fail "SVC-3 $entry owner"
+done
+pass "SVC-3 the site is set up in /var/lib/anet, owned by anet, and both keys were printed"
+[ "$(current)" = 1 ] || fail "REL-4 current is $(current)"
+[ "$(stat -c '%U %a' /opt/anet/releases/1/anet)" = "root 755" ] || fail "REL-4 modes"
+[ "$(stat -c '%U %a' /opt/anet/releases/1/sbom.cdx.json)" = "root 644" ] || fail "REL-4 modes"
+pass "REL-4 release 1 is installed root-owned with its modes"
+
+# SVC-4: the unit as written, and a restart after SIGKILL.
+show() { systemctl show anet -p "$1" --value; }
+[ "$(show User)" = anet ] && [ "$(show Group)" = anet ] && [ "$(show Type)" = notify ] && [ "$(show Restart)" = on-failure ] || fail "SVC-4 unit"
+[ "$(stat -c '%U %G %a' /run/anet)" = "anet anet 710" ] || fail "SVC-4 runtime directory $(stat -c '%U %G %a' /run/anet)"
+[ "$(stat -c '%U %G %a' /run/anet/anet.sock)" = "anet anet 660" ] || fail "SVC-9 socket $(stat -c '%U %G %a' /run/anet/anet.sock)"
+pass "SVC-4 user, group, type, restart and directories; SVC-9 socket anet:anet 0660 in a 0710 folder"
+killed="$(main_pid)"
+kill -KILL "$killed"
+for _ in $(seq 1 50); do
+    pid="$(main_pid)"
+    if [ "$pid" != 0 ] && [ "$pid" != "$killed" ] && [ -S /run/anet/anet.sock ]; then break; fi
+    sleep 0.1
+done
+[ "$(main_pid)" != "$killed" ] && [ "$(main_pid)" != 0 ] || fail "SVC-4 not restarted within 5 s"
+pass "SVC-4 restarted within 5 s after SIGKILL"
+
+# SVC-5: the sandbox, scored by systemd, and no network but loopback.
+score="$(systemd-analyze security anet.service --no-pager | sed -n 's/.*Overall exposure level for anet.service: \([0-9.]*\).*/\1/p')"
+awk -v score="$score" 'BEGIN { exit !(score <= 2.0) }' || fail "SVC-5 exposure $score"
+# A new network namespace may hold the kernel's tunnel fallback devices,
+# always down and without addresses; only loopback may be up or addressed.
+interfaces="$(nsenter -t "$(main_pid)" -n ip -o link show up | awk -F': ' '{print $2}' | tr '\n' ' ')"
+addressed="$(nsenter -t "$(main_pid)" -n ip -o address | awk '{print $2}' | sort -u | tr '\n' ' ')"
+[ "$interfaces" = "lo " ] && [ "$addressed" = "lo " ] || fail "SVC-5 interfaces up: $interfaces; addressed: $addressed"
+[ "$(show RestrictAddressFamilies)" = AF_UNIX ] || fail "SVC-5 address families $(show RestrictAddressFamilies)"
+pass "SVC-5 exposure $score, only loopback up or addressed in the service's network namespace, AF_UNIX only"
+
+# SVC-6: the caps from the install's budget.
+[ "$(show MemoryMax)" = "$(( (1024 + 512) * 1024 * 1024 ))" ] || fail "SVC-6 MemoryMax $(show MemoryMax)"
+[ "$(show MemorySwapMax)" = 0 ] || fail "SVC-6 MemorySwapMax"
+[ "$(show CPUQuotaPerSecUSec)" = 3s ] || fail "SVC-6 CPUQuota $(show CPUQuotaPerSecUSec)"
+[ "$(show CPUWeight)" = idle ] || fail "SVC-6 CPUWeight $(show CPUWeight)"
+grep -q -- "--memory-mib 1024 --threads 2" /etc/systemd/system/anet.service || fail "SVC-6 budget"
+pass "SVC-6 MemoryMax 1536M, no swap, CPUQuota 300 % for 2 threads, CPUWeight idle"
+
+# SVC-7 and SVC-9: a member of the group reaches the service; others cannot.
+usermod -aG anet vendor
+status_as vendor >/tmp/status || fail "SVC-7 status as a member: $(cat /tmp/status)"
+grep -q "uptime:" /tmp/status || fail "SVC-7 status output"
+if status_as outsider >/tmp/status 2>&1; then fail "SVC-9 an outsider reached the socket"; fi
+grep -q "Permission denied" /tmp/status || fail "SVC-9 outsider reason: $(cat /tmp/status)"
+pass "SVC-7 the service answers a member of anet; SVC-9 an outsider is stopped by the file system"
+
+# SVC-15: the memory of the idle service's control group.
+peak="$(cat /sys/fs/cgroup/system.slice/anet.service/memory.peak)"
+echo "MEASURE SVC-15 memory.peak of the idle service: $(( peak / 1024 / 1024 )) MiB"
+
+# REL-9: the service records the release it runs.
+started_release() { journal | grep 'event="serve_started"' | tail -1 | grep -o '"release": Number([0-9]*)' | grep -o '[0-9]*'; }
+[ "$(started_release)" = 1 ] || fail "REL-9 release in serve_started: $(journal | grep serve_started | tail -1)"
+pass "REL-9 serve_started records release 1"
+
+# REL-6: update to release 2.
+anet update /releases/2
+[ "$(current)" = 2 ] || fail "REL-6 current is $(current)"
+[ "$(started_release)" = 2 ] || fail "REL-6 serve_started records $(started_release)"
+status_as vendor >/dev/null || fail "REL-6 release 2 does not answer"
+pass "REL-6 update to release 2; it answers and records release 2"
+
+# REL-5: an update is checked by the installed engine, never by the new one.
+if /releases/1/anet update /releases/2 2>/tmp/refused; then fail "REL-6 a stranger engine updated"; fi
+grep -q "must be run by the installed engine" /tmp/refused || fail "REL-6 reason: $(cat /tmp/refused)"
+pass "REL-6 only the installed engine may update"
+
+# REL-7: release 3 does not start, and the update undoes itself.
+if anet update /releases/3 2>/tmp/refused; then fail "REL-7 release 3 was kept"; fi
+grep -q "Release 3 did not start" /tmp/refused && grep -q "returned to release 2" /tmp/refused || fail "REL-7 reason: $(cat /tmp/refused)"
+[ "$(current)" = 2 ] || fail "REL-7 current is $(current)"
+status_as vendor >/dev/null || fail "REL-7 release 2 does not answer after the revert"
+pass "REL-7 release 3 failed to start and the service runs release 2 again"
+
+# REL-8: rollback to the release below, which stays refused as an update.
+anet update rollback
+[ "$(current)" = 1 ] || fail "REL-8 current is $(current)"
+status_as vendor >/dev/null || fail "REL-8 release 1 does not answer"
+if anet update /releases/1 2>/tmp/refused; then fail "REL-5 release 1 installed again"; fi
+grep -q "older than release 3" /tmp/refused || fail "REL-5 reason: $(cat /tmp/refused)"
+pass "REL-8 rollback to release 1; REL-5 release 1 is still refused as an update"
+
+# SVC-11: a stop is clean.
+systemctl stop anet
+[ ! -e /run/anet/anet.sock ] || fail "SVC-11 socket left"
+journal | grep ' event="' | tail -1 | grep -q 'event="serve_stopped"' || fail "SVC-11 last event $(journal | grep ' event="' | tail -1)"
+pass "SVC-11 systemctl stop removes the socket and records serve_stopped last"
+
+# SVC-8: uninstall keeps the site, whose log still verifies.
+anet service uninstall
+[ ! -e /etc/systemd/system/anet.service ] && [ ! -e /opt/anet ] && [ ! -e /usr/local/bin/anet ] || fail "SVC-8 left files"
+[ -d /var/lib/anet/log ] || fail "SVC-8 removed the site"
+cp /releases/1/anet-audit /tmp/anet-audit
+chmod 755 /tmp/anet-audit
+sed -n '1s/^[^:]*: //p' /tmp/keys >/tmp/log-key
+chmod 644 /tmp/log-key
+# Asked for more than it holds, the log names how many records it stores.
+if refusal="$(runuser -u anet -- /tmp/anet-audit export /var/lib/anet/log --from 1 --to 1000000000 --out /tmp/export.jsonl 2>&1)"; then
+    fail "SVC-8 an export beyond the log's records was accepted"
+fi
+stored="$(printf '%s\n' "$refusal" | sed -n 's/.*only \([0-9]*\) of them are stored.*/\1/p')"
+[ -n "$stored" ] || fail "SVC-8 the log's record count"
+runuser -u anet -- /tmp/anet-audit export /var/lib/anet/log --from 1 --to "$stored" --out /tmp/export.jsonl
+/tmp/anet-audit verify /tmp/export.jsonl --key-file /tmp/log-key >/dev/null || fail "SVC-8 the log does not verify"
+pass "SVC-8 uninstall removes the program and keeps a site whose security log verifies ($(wc -l </tmp/export.jsonl) records)"
+echo "ALL CHECKS PASSED"
