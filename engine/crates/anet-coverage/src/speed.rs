@@ -24,7 +24,6 @@ pub(crate) const PROMPT_DEPTHS: [u32; 3] = [0, 512, 2048];
 /// Room the chat template and the instruction take beside the filler.
 const CONTEXT_MARGIN: u32 = 96;
 pub(crate) const RECORD_SUFFIX: &str = ".speed.json";
-const FLASH_ATTENTION_SETTING: &str = "llama.cpp default";
 const FILLER_SENTENCE: &str = "The harbour light turned slowly over the grey water that night. ";
 const PLAIN_INSTRUCTION: &str =
     "Write a very long story about a lighthouse keeper. Keep writing and do not stop.";
@@ -220,7 +219,7 @@ fn measure(
         threads: options.threads,
         repack: options.repack,
         build_instruction_sets: format!("{:?}", RepackCpu::of_build()),
-        flash_attention: FLASH_ATTENTION_SETTING.to_string(),
+        flash_attention: model.loaded_facts().flash_attention,
         engine_commit: engine_commit.to_string(),
         llama_binding_version: llama_binding_version.to_string(),
         context_tokens,

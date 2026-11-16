@@ -49,6 +49,39 @@ pub(crate) enum Placement {
     Gpu { device_index: usize },
 }
 
+/// Whether a context uses llama.cpp's flash attention (specs/0063, KVM-2).
+/// It is switched on for the CPU, where the benchmark at the pinned
+/// llama.cpp measured it faster. For a GPU no run of ours has compared the
+/// two, so llama.cpp keeps choosing by what the device's backend supports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlashAttention {
+    On,
+    ChosenByRuntime,
+}
+
+impl FlashAttention {
+    pub(crate) fn for_placement(placement: Placement) -> Self {
+        match placement {
+            Placement::Cpu => Self::On,
+            Placement::Gpu { .. } => Self::ChosenByRuntime,
+        }
+    }
+
+    pub(crate) fn policy(self) -> llama_cpp_sys_2::llama_flash_attn_type {
+        match self {
+            Self::On => llama_cpp_sys_2::LLAMA_FLASH_ATTN_TYPE_ENABLED,
+            Self::ChosenByRuntime => llama_cpp_sys_2::LLAMA_FLASH_ATTN_TYPE_AUTO,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::ChosenByRuntime => "chosen by the runtime",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Model {
     pub(crate) language_model: LlamaModel,
@@ -185,6 +218,9 @@ impl Model {
     pub fn loaded_facts(&self) -> LoadedFacts {
         LoadedFacts {
             device: format!("{:?}", self.placement),
+            flash_attention: FlashAttention::for_placement(self.placement)
+                .as_str()
+                .to_string(),
             projector: self.projector().cloned(),
         }
     }
@@ -442,12 +478,11 @@ pub fn load_reservation(
             memory::runtime_ubatch(context_tokens),
             sequences,
         )?,
-        ContextUse::Embedding => memory::context_memory(
+        ContextUse::Embedding => memory::shared_context_memory(
             &plan.shape,
             context_tokens,
             context_tokens,
-            1,
-            memory::RUNTIME_SWA_FULL,
+            crate::embed::EMBEDDING_SEQUENCES,
         )?,
     };
     Ok(LoadReservation {
@@ -501,6 +536,9 @@ fn plan_model(files: &dyn ModelFiles, device: ComputeDevice) -> Result<ModelPlan
 pub struct LoadedFacts {
     /// The placement as the record states it.
     pub device: String,
+    /// The flash attention setting of the model's contexts (specs/0063,
+    /// KVM-2), as the record states it.
+    pub flash_attention: String,
     pub projector: Option<ProjectorInfo>,
 }
 
@@ -541,7 +579,8 @@ impl LoadRecord {
             .display_field("kind", format_args!("{:?}", self.kind))
             .field("version", self.version)
             .field("signer", self.signer.as_str())
-            .field("device", facts.device.as_str());
+            .field("device", facts.device.as_str())
+            .field("flash_attention", facts.flash_attention.as_str());
         if let Some(projector) = &facts.projector {
             event = event
                 .field("projector", projector.digest)
@@ -948,8 +987,14 @@ impl<'a, T> Worker<'a, T> {
             ContextKind::Chat => memory::runtime_ubatch(n_ctx),
             ContextKind::Embedding => n_ctx,
         };
+        // An embedding context reads several inputs in one decode, one
+        // sequence each (specs/0063, KVM-1); a chat worker's has one.
+        let sequences = match kind {
+            ContextKind::Chat => std::num::NonZeroU32::MIN,
+            ContextKind::Embedding => crate::embed::EMBEDDING_SEQUENCES,
+        };
         let (ctx_plan, context_memory) =
-            memory::plan_context(n_ctx, n_ubatch, model.placement, &model.shape)?;
+            memory::plan_shared_context(n_ctx, n_ubatch, sequences, model.placement, &model.shape)?;
         let memory = model
             .budget
             .reserve(context_memory.reservation(), kind.reservation_name())?;
@@ -974,6 +1019,11 @@ impl<'a, T> Worker<'a, T> {
                 .with_n_threads(model.n_threads)
                 .with_n_threads_batch(model.n_threads)
                 .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
+                .with_n_seq_max(sequences.get())
+                .with_kv_unified(sequences.get() > 1)
+                .with_flash_attention_policy(
+                    FlashAttention::for_placement(model.placement).policy(),
+                )
                 .with_embeddings(matches!(kind, ContextKind::Embedding))
                 .with_pooling_type(match kind {
                     ContextKind::Chat => LlamaPoolingType::None,

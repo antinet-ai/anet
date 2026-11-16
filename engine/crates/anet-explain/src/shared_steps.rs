@@ -12,7 +12,7 @@ use llama_cpp_2::token::LlamaToken;
 
 use crate::budget::MemoryReservation;
 use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
-use crate::llm::{Model, Placement, GLOBAL_INFERENCE_LOCK, LLAMA_BACKEND};
+use crate::llm::{FlashAttention, Model, Placement, GLOBAL_INFERENCE_LOCK, LLAMA_BACKEND};
 use crate::memory;
 use crate::token_selection::{LogitsAt, SelectedToken, TokenSelector};
 use crate::tokenizer::MediaChunk;
@@ -77,6 +77,7 @@ impl<'model> SharedStepContext<'model> {
             .with_n_ubatch(plan.n_ubatch)
             .with_n_seq_max(sequence_count.get())
             .with_kv_unified(true)
+            .with_flash_attention_policy(FlashAttention::for_placement(model.placement).policy())
             .with_n_threads(model.n_threads)
             .with_n_threads_batch(model.n_threads)
             .with_op_offload(matches!(model.placement, Placement::Gpu { .. }));

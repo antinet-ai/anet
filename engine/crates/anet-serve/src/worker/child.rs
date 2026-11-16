@@ -301,12 +301,12 @@ impl Worker {
                         drop(admitted);
                     })?;
                 }
-                ServiceMessage::Embed { name, input } => {
+                ServiceMessage::Embed { name, inputs } => {
                     let Some(admitted) = self.lifetime.admit() else {
                         return Ok(());
                     };
                     spawn("anet-worker embed", move || {
-                        let (reply, vector) = worker.embed(&name, &input);
+                        let (reply, vector) = worker.embed(&name, &inputs);
                         worker.reply(request, &reply, vector);
                         drop(admitted);
                     })?;
@@ -382,6 +382,7 @@ impl Worker {
         Ok(WorkerMessage::Loaded {
             reserved_bytes,
             device: facts.device,
+            flash_attention: facts.flash_attention,
             projector: facts.projector.map(|projector| WireProjectorFacts {
                 projector_type: projector.projector_type,
                 tensor_bytes: projector.tensor_bytes,
@@ -541,13 +542,13 @@ impl Worker {
         }
     }
 
-    fn embed(&self, name: &str, input: &str) -> (WorkerMessage, Vec<Vec<u8>>) {
+    fn embed(&self, name: &str, inputs: &[String]) -> (WorkerMessage, Vec<Vec<u8>>) {
         let handle = match lock(&self.models).get(name) {
             Some(LoadedModel::Embedding(handle)) => Arc::clone(handle),
             _ => {
                 return (
                     WorkerMessage::EmbedFailed {
-                        input_fault: false,
+                        faulty_input: None,
                         error: format!(
                             "model {name:?} is not loaded as an embedding model in the worker"
                         ),
@@ -556,23 +557,33 @@ impl Worker {
                 );
             }
         };
-        match handle.embed(input) {
-            Ok(embedding) => (
-                WorkerMessage::Embedded {
-                    tokens: embedding.tokens,
-                },
-                vec![samples_to_bytes(&embedding.vector)],
-            ),
-            Err(error) => (
-                WorkerMessage::EmbedFailed {
-                    input_fault: matches!(
-                        error,
-                        EmbedError::TooLong { .. } | EmbedError::Tokenize(_)
-                    ),
-                    error: error.to_string(),
-                },
-                Vec::new(),
-            ),
+        match handle.embed_many(inputs) {
+            Ok(embeddings) => {
+                let mut vectors = Vec::new();
+                let mut tokens = Vec::with_capacity(embeddings.len());
+                for embedding in &embeddings {
+                    tokens.push(embedding.tokens);
+                    vectors.extend_from_slice(&samples_to_bytes(&embedding.vector));
+                }
+                (WorkerMessage::Embedded { tokens }, vec![vectors])
+            }
+            Err(failure) => {
+                let input_is_at_fault = matches!(
+                    failure.error,
+                    EmbedError::TooLong { .. } | EmbedError::Tokenize(_)
+                );
+                let faulty_input = match u32::try_from(failure.index) {
+                    Ok(index) if input_is_at_fault => Some(index),
+                    _ => None,
+                };
+                (
+                    WorkerMessage::EmbedFailed {
+                        faulty_input,
+                        error: failure.error.to_string(),
+                    },
+                    Vec::new(),
+                )
+            }
         }
     }
 }

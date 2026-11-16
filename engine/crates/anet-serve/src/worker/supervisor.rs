@@ -85,6 +85,7 @@ pub(crate) trait ReleasedWithWorker: Send + Sync {
 pub(crate) struct LoadedReply {
     pub reserved_bytes: u64,
     pub device: String,
+    pub flash_attention: String,
     pub projector: Option<super::protocol::WireProjectorFacts>,
 }
 
@@ -111,7 +112,7 @@ enum Pending {
     Ready(mpsc::SyncSender<(u32, WireIdentity)>),
     Load(mpsc::SyncSender<Result<LoadedReply, LoadRefusal>>),
     Unload(mpsc::SyncSender<()>),
-    Embed(mpsc::SyncSender<Result<Embedding, EmbedReply>>),
+    Embed(mpsc::SyncSender<Result<Vec<Embedding>, EmbedReply>>),
     Count(mpsc::SyncSender<Result<u32, CountReply>>),
     Completion(Box<CompletionRoute>),
 }
@@ -122,7 +123,7 @@ struct CountReply {
 }
 
 struct EmbedReply {
-    input_fault: bool,
+    faulty_input: Option<u32>,
     error: String,
 }
 
@@ -319,17 +320,17 @@ impl Connection {
         }
     }
 
-    pub(crate) fn embed(
+    pub(crate) fn embed_many(
         self: &Arc<Self>,
         name: &str,
-        input: &str,
-    ) -> Result<Embedding, EmbedFailure> {
+        inputs: &[String],
+    ) -> Result<Vec<Embedding>, EmbedFailure> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.send(
             self.next_request(),
             &ServiceMessage::Embed {
                 name: name.to_string(),
-                input: input.to_string(),
+                inputs: inputs.to_vec(),
             },
             Vec::new(),
             &[],
@@ -337,8 +338,14 @@ impl Connection {
         )
         .map_err(EmbedFailure::Engine)?;
         match reply_rx.recv() {
-            Ok(Ok(embedding)) => Ok(embedding),
-            Ok(Err(reply)) if reply.input_fault => Err(EmbedFailure::Input(reply.error)),
+            Ok(Ok(embeddings)) => Ok(embeddings),
+            Ok(Err(EmbedReply {
+                faulty_input: Some(index),
+                error,
+            })) => Err(EmbedFailure::Input {
+                index: index as usize,
+                reason: error,
+            }),
             Ok(Err(reply)) => Err(EmbedFailure::Engine(ServeError::Engine(reply.error))),
             Err(_) => Err(EmbedFailure::Engine(self.gone())),
         }
@@ -415,6 +422,7 @@ impl Connection {
                 WorkerMessage::Loaded {
                     reserved_bytes,
                     device,
+                    flash_attention,
                     projector,
                 } => match pending.remove(&request) {
                     Some(Pending::Load(reply)) => {
@@ -423,6 +431,7 @@ impl Connection {
                         let _ = reply.send(Ok(LoadedReply {
                             reserved_bytes,
                             device,
+                            flash_attention,
                             projector,
                         }));
                     }
@@ -520,15 +529,33 @@ impl Connection {
                 WorkerMessage::Embedded { tokens } => match pending.remove(&request) {
                     Some(Pending::Embed(reply)) => {
                         let [vector_bytes] = packet.blobs.as_slice() else {
-                            return Err("an embedding came without exactly one vector".to_string());
+                            return Err(
+                                "embeddings came without exactly one part of vectors".to_string()
+                            );
                         };
-                        let vector =
+                        let values =
                             samples_from_bytes(vector_bytes).map_err(|error| error.to_string())?;
-                        if vector.is_empty() {
-                            return Err("an embedding came with an empty vector".to_string());
+                        if tokens.is_empty() || values.is_empty() {
+                            return Err("embeddings came empty".to_string());
                         }
+                        if values.len() % tokens.len() != 0 {
+                            return Err(format!(
+                                "{} values do not divide into {} vectors of one length",
+                                values.len(),
+                                tokens.len()
+                            ));
+                        }
+                        let dimensions = values.len() / tokens.len();
+                        let embeddings = values
+                            .chunks_exact(dimensions)
+                            .zip(tokens)
+                            .map(|(vector, tokens)| Embedding {
+                                vector: vector.to_vec(),
+                                tokens,
+                            })
+                            .collect();
                         // The embedder waits without a deadline.
-                        let _ = reply.send(Ok(Embedding { vector, tokens }));
+                        let _ = reply.send(Ok(embeddings));
                     }
                     _ => return Err(unexpected("an embedding")),
                 },
@@ -545,10 +572,15 @@ impl Connection {
                     }
                     _ => return Err(unexpected("a count refusal")),
                 },
-                WorkerMessage::EmbedFailed { input_fault, error } => match pending.remove(&request)
-                {
+                WorkerMessage::EmbedFailed {
+                    faulty_input,
+                    error,
+                } => match pending.remove(&request) {
                     Some(Pending::Embed(reply)) => {
-                        let _ = reply.send(Err(EmbedReply { input_fault, error }));
+                        let _ = reply.send(Err(EmbedReply {
+                            faulty_input,
+                            error,
+                        }));
                     }
                     _ => return Err(unexpected("an embedding failure")),
                 },
