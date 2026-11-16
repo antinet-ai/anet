@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The follow-up of specs/0059: vendors get the C library and its headers from the signed engine release, not by building from source. Replaces specs/0054 REL-2 with RLC-1 |
 | Affects | `anet-cli/src/release` (the file list and the install modes); `engine/scripts/release.sh`; `anet-cli/tests/linux-service` (the end-to-end check and its image); `specs/0054` (REL-2 marked withdrawn); `TODO.md`; `README.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-16, by delegation ("ship the c library in the signed release, no one is building from source for now") |
@@ -60,10 +60,10 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| RLC-1 | Unit tests in `release/tests.rs`: the Linux and Windows file lists; a release missing the library, or holding a stray file, is refused. | Not yet run. |
-| RLC-2 | A Linux release built by `release.sh` in the build image holds the files, and `check_release` accepts it during install. | Not yet run. |
-| RLC-3 | `run.sh`: the modes and owner of the library and headers under `/opt/anet/releases/1`, and the files reached through `/opt/anet/current`. | Not yet run. |
-| RLC-4 | `run.sh`: as the vendor account, `g++` builds `client.cpp` against `/opt/anet/current`, and the program logs the administrator in and reads the status. | Not yet run. |
+| RLC-1 | Unit tests in `release/tests.rs`: the Linux and Windows file lists; a release missing the library, or holding a stray file, is refused. | Run 2026-11-16 on macOS arm64: `a_release_lists_its_platforms_files` (Linux 10 files with `libanet_client.so` and both headers; Windows 11 with `anet_client.dll` and `anet_client.dll.lib`; macOS `libanet_client.dylib`) and `a_release_with_a_file_too_many_or_too_few_is_refused` (a release missing the library is refused, as is a stray file); all 9 release tests pass. The SBOM of the Linux release lists `anet-client-c` (checked by `run.sh`). |
+| RLC-2 | A Linux release built by `release.sh` in the build image holds the files, and `check_release` accepts it during install. | Run 2026-11-16: `release.sh` built and signed releases 1 and 2 for linux-aarch64 in the build image from a clean committed copy (commit 104a932); each holds the five executables, the SBOM pair, `libanet_client.so` (2.5 MB) and both headers, and `anet service install` and `anet update` accepted them. |
+| RLC-3 | `run.sh`: the modes and owner of the library and headers under `/opt/anet/releases/1`, and the files reached through `/opt/anet/current`. | Run 2026-11-16 in the Debian 12 systemd container: `run.sh` found the library and both headers root-owned at 0644 under `/opt/anet/releases/1` and reached them through `/opt/anet/current`; update, revert and rollback switched them with the engine (REL-6 to REL-8 pass). |
+| RLC-4 | `run.sh`: as the vendor account, `g++` builds `client.cpp` against `/opt/anet/current`, and the program logs the administrator in and reads the status. | Run 2026-11-16 in the same container: as the account `vendor` in the group `anet`, `g++ -std=c++17 -Wall -Wextra -Werror -I/opt/anet/current client.cpp -L/opt/anet/current -lanet_client -Wl,-rpath,/opt/anet/current` built the program, which logged the administrator in and read the status through the library. The run ended with ALL CHECKS PASSED. |
 
 ## Design
 
@@ -80,3 +80,4 @@ The release folder stays flat, as REL-3 requires: the library and the headers si
 ## Status log
 
 - 2026-11-16: Written after the instruction to ship the library in the signed release. Approved by Ibrahim Rayamah by delegation, as the header records.
+- 2026-11-16: Implemented as the evidence rows record. Owed: the Windows release, with the DLL and its import library built and linked by MSVC.

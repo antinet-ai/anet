@@ -94,10 +94,15 @@ fn a_release_lists_its_platforms_files() {
     let linux = release_files(Platform::LinuxX86_64);
     assert!(linux.contains("anet") && linux.contains("anet-typed"));
     assert!(linux.contains("sbom.cdx.json.dsse.json"));
-    assert_eq!(linux.len(), 7);
+    assert!(linux.contains("libanet_client.so"));
+    assert!(linux.contains("anet_client.h") && linux.contains("anet_client.hpp"));
+    assert_eq!(linux.len(), 10);
     let windows = release_files(Platform::WindowsX86_64);
     assert!(windows.contains("anet.exe") && windows.contains("anet-audit.exe"));
     assert!(windows.contains("sbom.cdx.json"));
+    assert!(windows.contains("anet_client.dll") && windows.contains("anet_client.dll.lib"));
+    assert_eq!(windows.len(), 11);
+    assert!(release_files(Platform::MacosAarch64).contains("libanet_client.dylib"));
     assert_eq!(role(Platform::LinuxAarch64), "engine-linux-aarch64");
 }
 
@@ -106,7 +111,7 @@ fn a_signed_release_passes_and_its_files_match() {
     let release = signed(3);
     let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
     assert_eq!(checked.number, 3);
-    assert_eq!(checked.files.len(), 7);
+    assert_eq!(checked.files.len(), release_files(PLATFORM).len());
     verify_files_in_place(&checked).unwrap();
 }
 
@@ -166,6 +171,17 @@ fn a_release_with_a_file_too_many_or_too_few_is_refused() {
     ));
     assert!(reason.contains("exactly"), "{reason}");
 
+    let mut without_library: Vec<String> = release_files(PLATFORM).into_iter().collect();
+    without_library.retain(|name| name != "libanet_client.so");
+    let listed_without_library =
+        signed_with(&without_library, "engine-linux-x86-64", BundleKind::Base, 1);
+    let reason = refusal(check_release(
+        &listed_without_library.folder,
+        &anchors_of(&listed_without_library.keys),
+        PLATFORM,
+    ));
+    assert!(reason.contains("exactly"), "{reason}");
+
     let release = signed(1);
     std::fs::write(release.folder.join("stray"), b"stray").unwrap();
     let reason = refusal(check_release(
@@ -218,6 +234,9 @@ fn an_install_copies_the_files_with_their_modes() {
     assert_eq!(mode("anet"), 0o755);
     assert_eq!(mode("anet-typed"), 0o755);
     assert_eq!(mode("sbom.cdx.json"), 0o644);
+    assert_eq!(mode("libanet_client.so"), 0o644);
+    assert_eq!(mode("anet_client.h"), 0o644);
+    assert_eq!(mode("anet_client.hpp"), 0o644);
     assert_eq!(mode(ENVELOPE_FILE_NAME), 0o644);
     assert_eq!(
         std::fs::read(installed.join(ENVELOPE_FILE_NAME)).unwrap(),
