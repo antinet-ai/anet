@@ -236,10 +236,10 @@ pub struct RunningCompletion {
     pub failure: Option<FailureSource>,
 }
 
-/// Why one input could not be embedded: the input itself (VEN-23), or the
-/// engine.
+/// Why the inputs of a call could not be embedded: one input itself
+/// (VEN-23), named by its place in the call, or the engine.
 pub enum EmbedFailure {
-    Input(String),
+    Input { index: usize, reason: String },
     Engine(ServeError),
 }
 
@@ -258,7 +258,9 @@ pub trait ChatModel: Send + Sync + 'static {
 }
 
 pub trait EmbeddingModel: Send + Sync + 'static {
-    fn embed(&self, input: &str) -> Result<Embedding, EmbedFailure>;
+    /// The embeddings of `inputs` in their order, computed several per
+    /// step (specs/0063, KVM-1).
+    fn embed_many(&self, inputs: &[String]) -> Result<Vec<Embedding>, EmbedFailure>;
 
     /// As `ChatModel::ensure_ready`.
     fn ensure_ready(&self) -> Result<(), ServeError> {
@@ -412,11 +414,12 @@ fn completion_request(
 }
 
 impl EmbeddingModel for EmbeddingHandle {
-    fn embed(&self, input: &str) -> Result<Embedding, EmbedFailure> {
-        EmbeddingHandle::embed(self, input).map_err(|error| match error {
-            EmbedError::TooLong { .. } | EmbedError::Tokenize(_) => {
-                EmbedFailure::Input(error.to_string())
-            }
+    fn embed_many(&self, inputs: &[String]) -> Result<Vec<Embedding>, EmbedFailure> {
+        EmbeddingHandle::embed_many(self, inputs).map_err(|failure| match failure.error {
+            EmbedError::TooLong { .. } | EmbedError::Tokenize(_) => EmbedFailure::Input {
+                index: failure.index,
+                reason: failure.error.to_string(),
+            },
             other => EmbedFailure::Engine(ServeError::Embed(other)),
         })
     }
@@ -583,7 +586,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         // computes at once and one for every prefix it keeps (specs/0063);
         // an embedding model's has one.
         let sequences = if summary.role.is_embedding() {
-            NonZeroU32::MIN
+            anet_explain::embed::EMBEDDING_SEQUENCES
         } else {
             NonZeroU32::new(settings.sequences_per_model + settings.cached_prefixes_per_model)
                 .unwrap_or(NonZeroU32::MIN)
@@ -863,18 +866,18 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         };
         let _in_flight = model.take_in_flight(None);
         drop(loaded);
-        let mut vectors = Vec::with_capacity(inputs.len());
+        let embeddings = embedding_model
+            .embed_many(inputs)
+            .map_err(|failure| match failure {
+                EmbedFailure::Input { index, reason } => ServeError::Bound {
+                    field: "input",
+                    reason: format!("input {index}: {reason}"),
+                },
+                EmbedFailure::Engine(error) => error,
+            })?;
+        let mut vectors = Vec::with_capacity(embeddings.len());
         let mut prompt_tokens: u32 = 0;
-        for (index, input) in inputs.iter().enumerate() {
-            let embedding = embedding_model
-                .embed(input)
-                .map_err(|failure| match failure {
-                    EmbedFailure::Input(reason) => ServeError::Bound {
-                        field: "input",
-                        reason: format!("input {index}: {reason}"),
-                    },
-                    EmbedFailure::Engine(error) => error,
-                })?;
+        for embedding in embeddings {
             prompt_tokens = prompt_tokens.saturating_add(embedding.tokens);
             vectors.push(embedding.vector);
         }

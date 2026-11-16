@@ -24,7 +24,6 @@ pub(crate) const PROMPT_DEPTHS: [u32; 3] = [0, 512, 2048];
 /// Room the chat template and the instruction take beside the filler.
 const CONTEXT_MARGIN: u32 = 96;
 pub(crate) const RECORD_SUFFIX: &str = ".speed.json";
-const FLASH_ATTENTION_SETTING: &str = "the runtime default";
 const FILLER_SENTENCE: &str = "The harbour light turned slowly over the grey water that night. ";
 const PLAIN_INSTRUCTION: &str =
     "Write a very long story about a lighthouse keeper. Keep writing and do not stop.";
@@ -82,7 +81,7 @@ pub(crate) struct SpeedRecord {
     pub(crate) build_instruction_sets: String,
     pub(crate) flash_attention: String,
     pub(crate) engine_commit: String,
-    pub(crate) lm_binding_version: String,
+    pub(crate) llama_binding_version: String,
     pub(crate) context_tokens: u32,
     pub(crate) vocabulary_size: i32,
     pub(crate) prompt_reading: Vec<PromptReadingFigure>,
@@ -109,11 +108,11 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
         return Err(CoverageError::Usage("no .gguf file was found".to_string()));
     }
     let engine_commit = crate::build_facts::engine_commit()?;
-    let lm_binding_version = crate::build_facts::lm_binding_version()?;
+    let llama_binding_version = crate::build_facts::llama_binding_version()?;
     let mut every_model_measured = true;
     for file in files {
         eprintln!("anet-coverage speed: {}", file.display());
-        match measure(&file, &options, &engine_commit, &lm_binding_version) {
+        match measure(&file, &options, &engine_commit, &llama_binding_version) {
             Ok(record) => {
                 let stem = file
                     .file_stem()
@@ -184,7 +183,7 @@ fn measure(
     file: &Path,
     options: &Options,
     engine_commit: &str,
-    lm_binding_version: &str,
+    llama_binding_version: &str,
 ) -> Result<SpeedRecord, CoverageError> {
     let loaded =
         load(file, options.threads, WIDE_BUDGET, options.repack).map_err(
@@ -220,9 +219,9 @@ fn measure(
         threads: options.threads,
         repack: options.repack,
         build_instruction_sets: format!("{:?}", RepackCpu::of_build()),
-        flash_attention: FLASH_ATTENTION_SETTING.to_string(),
+        flash_attention: model.loaded_facts().flash_attention,
         engine_commit: engine_commit.to_string(),
-        lm_binding_version: lm_binding_version.to_string(),
+        llama_binding_version: llama_binding_version.to_string(),
         context_tokens,
         vocabulary_size: model.vocabulary_size(),
         prompt_reading: Vec::new(),

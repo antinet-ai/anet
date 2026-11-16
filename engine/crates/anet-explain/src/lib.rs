@@ -76,7 +76,11 @@ pub mod test_utils {
     /// Signs the test model with a throwaway key and imports it into a
     /// throwaway store. Importing copies the whole model file.
     pub fn signed_test_store() -> TestStore {
-        let path = std::path::PathBuf::from(test_model_path());
+        signed_store_of(std::path::Path::new(&test_model_path()))
+    }
+
+    /// `signed_test_store` for any GGUF file.
+    pub fn signed_store_of(path: &std::path::Path) -> TestStore {
         let model_directory = path
             .canonicalize()
             .unwrap_or_else(|e| panic!("Test model {} is not readable: {e}", path.display()));
@@ -113,7 +117,7 @@ pub mod test_utils {
         let (security_log, _initial_key) =
             SecurityLog::create(SecurityLogConfig::new(&log_directory))
                 .expect("Failed to create the test security log");
-        std::fs::hard_link(&path, source.join("model.gguf"))
+        std::fs::hard_link(path, source.join("model.gguf"))
             .expect("Failed to link the test model into the test bundle");
 
         let signer = SignerKeyPair::generate().expect("Failed to generate a test signing key");
@@ -208,6 +212,35 @@ pub mod test_utils {
         std::mem::forget(test_store);
         Arc::new(model)
     });
+
+    /// The embedding model named by `ANET_TEST_EMBEDDING_MODEL`, loaded once
+    /// per test binary through the same verified path.
+    static TEST_EMBEDDING_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+        let path = std::env::var_os("ANET_TEST_EMBEDDING_MODEL")
+            .expect("Set ANET_TEST_EMBEDDING_MODEL to an embedding model's GGUF file");
+        let test_store = signed_store_of(std::path::Path::new(&path));
+        let bundle = test_store
+            .store
+            .verified_bundle(test_store.digest)
+            .expect("Failed to verify the imported embedding bundle");
+        let model = get_model(
+            &test_store.access.product,
+            bundle,
+            ComputeDevice::Cpu { repack: true },
+            test_thread_count(),
+            &test_budget(),
+        )
+        .unwrap_or_else(|e| panic!("Failed to load the test embedding model: {e:?}"));
+        #[cfg(not(windows))]
+        drop(test_store);
+        #[cfg(windows)]
+        std::mem::forget(test_store);
+        Arc::new(model)
+    });
+
+    pub fn load_test_embedding_model() -> Arc<Model> {
+        Arc::clone(&TEST_EMBEDDING_MODEL)
+    }
 
     /// Load the test model on the CPU, using every core
     pub fn load_test_model() -> Arc<Model> {

@@ -212,7 +212,7 @@ pub enum ServiceMessage {
     Stop,
     Embed {
         name: String,
-        input: String,
+        inputs: Vec<String>,
     },
     Shutdown,
 }
@@ -228,6 +228,7 @@ pub enum WorkerMessage {
         /// What the model and its context hold of the worker's budget.
         reserved_bytes: u64,
         device: String,
+        flash_attention: String,
         projector: Option<WireProjectorFacts>,
     },
     LoadFailed {
@@ -272,12 +273,15 @@ pub enum WorkerMessage {
         error: String,
     },
     /// The unit vector is the packet's one binary part.
+    /// The tokens of each input in order; the one binary part holds their
+    /// vectors one after another, all of the same length.
     Embedded {
-        tokens: u32,
+        tokens: Vec<u32>,
     },
     EmbedFailed {
-        /// The input itself is at fault, not the engine (VEN-23).
-        input_fault: bool,
+        /// The place of the input that is itself at fault (VEN-23); none
+        /// when the engine is.
+        faulty_input: Option<u32>,
         error: String,
     },
 }

@@ -277,6 +277,7 @@ impl WorkerModel {
         Ok((
             LoadedFacts {
                 device: reply.device,
+                flash_attention: reply.flash_attention,
                 projector,
             },
             reply.reserved_bytes,
@@ -311,10 +312,10 @@ impl ChatModel for WorkerModel {
 }
 
 impl EmbeddingModel for WorkerModel {
-    fn embed(&self, input: &str) -> Result<Embedding, EmbedFailure> {
+    fn embed_many(&self, inputs: &[String]) -> Result<Vec<Embedding>, EmbedFailure> {
         self.connection()
             .map_err(EmbedFailure::Engine)?
-            .embed(&self.parameters.name, input)
+            .embed_many(&self.parameters.name, inputs)
     }
 
     fn ensure_ready(&self) -> Result<(), ServeError> {

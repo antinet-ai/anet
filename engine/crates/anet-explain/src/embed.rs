@@ -1,14 +1,31 @@
 //! Embeddings on a language model (specs/0023, VEN-24): a worker thread
 //! owns a context created with embeddings on and the model's own pooling,
-//! embeds one input per decode from a cleared memory, and returns the
-//! sequence embedding divided by its Euclidean norm, as lm-server does.
+//! embeds several inputs per decode from a cleared memory, one sequence
+//! each (specs/0063, KVM-1), and returns each sequence embedding divided by
+//! its Euclidean norm, as lm-server does.
 
 use crate::errors::{EmbedError, InitWorkerError};
 use crate::llm::{ContextKind, Model, Worker, GLOBAL_INFERENCE_LOCK};
 use anet_lm::context::params::LmPoolingType;
+use anet_lm::token::LmToken;
+use std::num::NonZeroU32;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+
+/// The most inputs one decode embeds together. Each takes a sequence of
+/// the context; all of them share its tokens.
+pub const EMBEDDING_SEQUENCES: NonZeroU32 = NonZeroU32::new(8).expect("non-zero");
+
+/// The input of a call that could not be embedded, and why. The inputs
+/// before it were fine; none of the call's vectors is returned.
+#[derive(Debug, thiserror::Error)]
+#[error("input {index}: {error}")]
+pub struct EmbedManyError {
+    pub index: usize,
+    #[source]
+    pub error: EmbedError,
+}
 
 /// One input's unit vector and the tokens it took.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,8 +35,8 @@ pub struct Embedding {
 }
 
 struct EmbedJob {
-    text: String,
-    reply: mpsc::Sender<Result<Embedding, EmbedError>>,
+    texts: Vec<String>,
+    reply: mpsc::Sender<Result<Vec<Embedding>, EmbedManyError>>,
 }
 
 /// What the worker reports once its context exists.
@@ -29,8 +46,8 @@ struct WorkerFacts {
     context_tokens: u32,
 }
 
-/// The handle to an embedding worker; `embed` blocks for one input at a
-/// time, in the order the calls arrive.
+/// The handle to an embedding worker; a call blocks until its inputs are
+/// embedded, in the order the calls arrive.
 pub struct EmbeddingHandle {
     jobs: Option<mpsc::Sender<EmbedJob>>,
     worker: Option<JoinHandle<()>>,
@@ -71,7 +88,7 @@ impl EmbeddingHandle {
                 for job in jobs_rx {
                     // The caller may have stopped waiting; the next job
                     // still runs.
-                    let _ = job.reply.send(worker.embed(&job.text));
+                    let _ = job.reply.send(worker.embed_many(&job.texts));
                 }
             })
             .map_err(InitWorkerError::Spawn)?;
@@ -96,16 +113,29 @@ impl EmbeddingHandle {
     }
 
     pub fn embed(&self, text: &str) -> Result<Embedding, EmbedError> {
+        let mut embeddings = self
+            .embed_many(&[text.to_string()])
+            .map_err(|failure| failure.error)?;
+        embeddings.pop().ok_or(EmbedError::WorkerGone)
+    }
+
+    /// The unit vectors of `texts`, in their order, computed several per
+    /// decode.
+    pub fn embed_many(&self, texts: &[String]) -> Result<Vec<Embedding>, EmbedManyError> {
+        let worker_gone = || EmbedManyError {
+            index: 0,
+            error: EmbedError::WorkerGone,
+        };
         let (reply, outcome) = mpsc::channel();
         self.jobs
             .as_ref()
-            .ok_or(EmbedError::WorkerGone)?
+            .ok_or_else(worker_gone)?
             .send(EmbedJob {
-                text: text.to_string(),
+                texts: texts.to_vec(),
                 reply,
             })
-            .map_err(|_| EmbedError::WorkerGone)?;
-        outcome.recv().map_err(|_| EmbedError::WorkerGone)?
+            .map_err(|_| worker_gone())?;
+        outcome.recv().map_err(|_| worker_gone())?
     }
 }
 
@@ -156,7 +186,7 @@ impl<'a> EmbeddingWorker<'a> {
         }
     }
 
-    fn embed(&mut self, text: &str) -> Result<Embedding, EmbedError> {
+    fn tokens_of(&self, text: &str) -> Result<Vec<LmToken>, EmbedError> {
         // Special parsing off: no text can produce a control token, and the
         // vocabulary's own leading and trailing tokens are still added.
         let tokens = self
@@ -175,8 +205,49 @@ impl<'a> EmbeddingWorker<'a> {
                 limit,
             });
         }
-        let token_count = u32::try_from(tokens.len())
-            .map_err(|_| EmbedError::Tokenize("too many tokens".to_string()))?;
+        Ok(tokens)
+    }
+
+    /// Every input is tokenized and checked first, so a bad input fails
+    /// the call before anything is computed. The inputs are then decoded
+    /// in groups of as many as have a sequence and fit the context
+    /// together.
+    fn embed_many(&mut self, texts: &[String]) -> Result<Vec<Embedding>, EmbedManyError> {
+        let mut tokenized = Vec::with_capacity(texts.len());
+        for (index, text) in texts.iter().enumerate() {
+            tokenized.push(
+                self.tokens_of(text)
+                    .map_err(|error| EmbedManyError { index, error })?,
+            );
+        }
+        let context_tokens = self.worker.ctx.n_ctx() as usize;
+        let mut embeddings = Vec::with_capacity(tokenized.len());
+        let mut group_start = 0;
+        while group_start < tokenized.len() {
+            let mut group_end = group_start;
+            let mut group_tokens = 0;
+            while group_end < tokenized.len()
+                && group_end - group_start < EMBEDDING_SEQUENCES.get() as usize
+                && group_tokens + tokenized[group_end].len() <= context_tokens
+            {
+                group_tokens += tokenized[group_end].len();
+                group_end += 1;
+            }
+            let group = self
+                .embed_group(&tokenized[group_start..group_end])
+                .map_err(|error| EmbedManyError {
+                    index: group_start,
+                    error,
+                })?;
+            embeddings.extend(group);
+            group_start = group_end;
+        }
+        Ok(embeddings)
+    }
+
+    /// One decode for the inputs of `group`, the i-th in sequence i. The
+    /// inference lock is held for this one step.
+    fn embed_group(&mut self, group: &[Vec<LmToken>]) -> Result<Vec<Embedding>, EmbedError> {
         let _inference_lock = GLOBAL_INFERENCE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -187,27 +258,35 @@ impl<'a> EmbeddingWorker<'a> {
         }
         self.worker.n_past = 0;
         self.worker.big_batch.clear();
-        for (position, token) in (0i32..).zip(tokens.iter()) {
-            self.worker.big_batch.add(*token, position, &[0], true)?;
+        for (sequence, tokens) in (0i32..).zip(group) {
+            for (position, token) in (0i32..).zip(tokens.iter()) {
+                self.worker
+                    .big_batch
+                    .add(*token, position, &[sequence], true)?;
+            }
         }
         self.worker.ctx.decode(&mut self.worker.big_batch)?;
-        let raw = self.worker.ctx.embeddings_seq_ith(0)?;
-        let norm = raw
-            .iter()
-            .map(|value| f64::from(*value) * f64::from(*value))
-            .sum::<f64>()
-            .sqrt();
-        if norm == 0.0 || !norm.is_finite() {
-            return Err(EmbedError::ZeroVector);
+        let mut embeddings = Vec::with_capacity(group.len());
+        for (sequence, tokens) in (0i32..).zip(group) {
+            let raw = self.worker.ctx.embeddings_seq_ith(sequence)?;
+            let norm = raw
+                .iter()
+                .map(|value| f64::from(*value) * f64::from(*value))
+                .sum::<f64>()
+                .sqrt();
+            if norm == 0.0 || !norm.is_finite() {
+                return Err(EmbedError::ZeroVector);
+            }
+            embeddings.push(Embedding {
+                vector: raw
+                    .iter()
+                    .map(|value| (f64::from(*value) / norm) as f32)
+                    .collect(),
+                tokens: u32::try_from(tokens.len())
+                    .map_err(|_| EmbedError::Tokenize("too many tokens".to_string()))?,
+            });
         }
-        let vector = raw
-            .iter()
-            .map(|value| (f64::from(*value) / norm) as f32)
-            .collect();
-        Ok(Embedding {
-            vector,
-            tokens: token_count,
-        })
+        Ok(embeddings)
     }
 }
 
@@ -224,6 +303,101 @@ mod tests {
         let refused = EmbeddingHandle::start(model, 512).expect_err("a chat model was accepted");
         assert!(
             matches!(refused, InitWorkerError::NotAnEmbeddingModel(_)),
+            "{refused}"
+        );
+    }
+
+    fn cosine(left: &Embedding, right: &Embedding) -> f32 {
+        left.vector
+            .iter()
+            .zip(&right.vector)
+            .map(|(left_value, right_value)| left_value * right_value)
+            .sum()
+    }
+
+    /// specs/0063, KVM-1: 32 inputs embedded in one call give the vectors
+    /// of 32 single calls, in less time. The vectors are not bit-equal:
+    /// The runtime's kernels round differently for a batch of eight
+    /// sequences than for one, which moved the cosine to 0.99988 at worst
+    /// when this was measured. Needs `ANET_TEST_EMBEDDING_MODEL`.
+    #[test]
+    fn inputs_embedded_together_match_inputs_embedded_alone_and_take_less_time() {
+        let handle = EmbeddingHandle::start(test_utils::load_test_embedding_model(), 512)
+            .expect("the embedding worker starts");
+        let inputs: Vec<String> = (0..32)
+            .map(|index| {
+                format!(
+                    "Pump P-{index} was inspected on day {} and found in good order.",
+                    index * 3
+                )
+            })
+            .collect();
+
+        let alone_started_at = std::time::Instant::now();
+        let alone: Vec<Embedding> = inputs
+            .iter()
+            .map(|input| handle.embed(input).expect("the input is embedded"))
+            .collect();
+        let alone_seconds = alone_started_at.elapsed().as_secs_f64();
+        let together_started_at = std::time::Instant::now();
+        let together = handle.embed_many(&inputs).expect("the inputs are embedded");
+        let together_seconds = together_started_at.elapsed().as_secs_f64();
+
+        assert_eq!(together.len(), alone.len());
+        for (index, (one, of_many)) in alone.iter().zip(&together).enumerate() {
+            assert_eq!(one.tokens, of_many.tokens, "input {index}");
+            let similarity = cosine(one, of_many);
+            assert!(similarity >= 0.9995, "input {index}: cosine {similarity}");
+        }
+        assert!(
+            together_seconds < alone_seconds,
+            "together {together_seconds:.3} s, alone {alone_seconds:.3} s"
+        );
+    }
+
+    /// An input's vector does not depend on what it is embedded beside:
+    /// with seven copies of itself or with seven unrelated long inputs it
+    /// is the same vector, so no sequence reads another's tokens.
+    #[test]
+    fn an_inputs_vector_does_not_depend_on_its_companions() {
+        let handle = EmbeddingHandle::start(test_utils::load_test_embedding_model(), 512)
+            .expect("the embedding worker starts");
+        let subject = "Pump P-7 was inspected on day 21 and found in good order.".to_string();
+        let unrelated = "Unrelated text about medieval poetry, gardens, rivers and the long history of bread making in mountain villages. ".repeat(3);
+        let beside_copies = vec![subject.clone(); EMBEDDING_SEQUENCES.get() as usize];
+        let mut beside_unrelated = vec![unrelated; EMBEDDING_SEQUENCES.get() as usize];
+        beside_unrelated[0] = subject;
+
+        let with_copies = handle.embed_many(&beside_copies).expect("embedded");
+        let with_unrelated = handle.embed_many(&beside_unrelated).expect("embedded");
+
+        let largest_difference = with_copies[0]
+            .vector
+            .iter()
+            .zip(&with_unrelated[0].vector)
+            .map(|(left, right)| (left - right).abs())
+            .fold(0f32, f32::max);
+        assert!(largest_difference <= 1e-5, "{largest_difference}");
+    }
+
+    /// A bad input fails the whole call and is named by its place.
+    #[test]
+    fn a_bad_input_among_many_is_named_by_its_index() {
+        let handle = EmbeddingHandle::start(test_utils::load_test_embedding_model(), 512)
+            .expect("the embedding worker starts");
+        let inputs = vec![
+            "A fine input.".to_string(),
+            "word ".repeat(2000),
+            "Another fine input.".to_string(),
+        ];
+
+        let refused = handle
+            .embed_many(&inputs)
+            .expect_err("the long input is refused");
+
+        assert_eq!(refused.index, 1);
+        assert!(
+            matches!(refused.error, EmbedError::TooLong { .. }),
             "{refused}"
         );
     }
