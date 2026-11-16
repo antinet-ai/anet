@@ -24,7 +24,7 @@ const RELEASE_ROLES: &str = "engine-*";
 const MAX_ENVELOPE_BYTES: u64 = 1 << 20;
 
 /// The executables every release carries, without the Windows suffix
-/// (REL-2).
+/// (specs/0060 RLC-1, which replaced REL-2).
 pub const EXECUTABLES: [&str; 5] = [
     "anet",
     "anet-worker",
@@ -33,6 +33,8 @@ pub const EXECUTABLES: [&str; 5] = [
     "anet-audit",
 ];
 const SBOM_FILES: [&str; 2] = ["sbom.cdx.json", "sbom.cdx.json.dsse.json"];
+/// The C interface's headers, from `sdk/cpp/include` (specs/0060, RLC-1).
+pub const HEADERS: [&str; 2] = ["anet_client.h", "anet_client.hpp"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseError {
@@ -147,11 +149,24 @@ pub fn file_name(executable: &str, platform: Platform) -> String {
     }
 }
 
+/// The C library of the Rust SDK as cargo names it on each platform; on
+/// Windows its import library comes with it, which MSVC links against
+/// (specs/0060, RLC-1).
+pub fn library_files(platform: Platform) -> &'static [&'static str] {
+    match platform {
+        Platform::LinuxX86_64 | Platform::LinuxAarch64 => &["libanet_client.so"],
+        Platform::MacosAarch64 => &["libanet_client.dylib"],
+        Platform::WindowsX86_64 => &["anet_client.dll", "anet_client.dll.lib"],
+    }
+}
+
 pub fn release_files(platform: Platform) -> BTreeSet<String> {
     EXECUTABLES
         .iter()
         .map(|executable| file_name(executable, platform))
         .chain(SBOM_FILES.iter().map(|name| name.to_string()))
+        .chain(HEADERS.iter().map(|name| name.to_string()))
+        .chain(library_files(platform).iter().map(|name| name.to_string()))
         .collect()
 }
 

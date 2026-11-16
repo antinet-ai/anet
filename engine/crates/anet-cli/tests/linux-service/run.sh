@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The service and release checks of specs/0053 and specs/0054, run as root
+# The service and release checks of specs/0053, specs/0054 and specs/0060, run as root
 # inside the container the Dockerfile beside this file describes, booted
 # with systemd and given three signed releases at /releases/1, /releases/2
 # (both from engine/scripts/release.sh) and /releases/3 (release 2 with an
-# anet that exits at once). Every check prints its requirement and stops the
-# run when it fails.
+# anet that exits at once), and the vendor program client.cpp at
+# /client.cpp. Every check prints its requirement and stops the run when it
+# fails.
 set -euo pipefail
 
 PASSWORD="factory floor seven lamps"
@@ -43,6 +44,12 @@ pass "SVC-3 the site is set up in /var/lib/anet, owned by anet, and both keys we
 [ "$(stat -c '%U %a' /opt/anet/releases/1/anet)" = "root 755" ] || fail "REL-4 modes"
 [ "$(stat -c '%U %a' /opt/anet/releases/1/sbom.cdx.json)" = "root 644" ] || fail "REL-4 modes"
 pass "REL-4 release 1 is installed root-owned with its modes"
+for file in libanet_client.so anet_client.h anet_client.hpp; do
+    [ "$(stat -c '%U %a' /opt/anet/releases/1/$file)" = "root 644" ] || fail "RLC-3 $file $(stat -c '%U %a' /opt/anet/releases/1/$file)"
+    [ -f "/opt/anet/current/$file" ] || fail "RLC-3 $file is not reached through /opt/anet/current"
+done
+grep -q '"name": *"anet-client-c"' /opt/anet/releases/1/sbom.cdx.json || fail "RLC-1 the SBOM does not list anet-client-c"
+pass "RLC-1, RLC-3 the C library and its headers are in the release at 0644, reached through /opt/anet/current, and in the SBOM"
 
 # SVC-4: the unit as written, and a restart after SIGKILL.
 show() { systemctl show anet -p "$1" --value; }
@@ -86,6 +93,15 @@ grep -q "uptime:" /tmp/status || fail "SVC-7 status output"
 if status_as outsider >/tmp/status 2>&1; then fail "SVC-9 an outsider reached the socket"; fi
 grep -q "Permission denied" /tmp/status || fail "SVC-9 outsider reason: $(cat /tmp/status)"
 pass "SVC-7 the service answers a member of anet; SVC-9 an outsider is stopped by the file system"
+
+# RLC-4: a vendor account builds its program against the installed release
+# and reaches the service through the library.
+cp /client.cpp /home/vendor/client.cpp
+chown vendor /home/vendor/client.cpp
+su vendor -s /bin/sh -c "g++ -std=c++17 -Wall -Wextra -Werror -I/opt/anet/current /home/vendor/client.cpp -L/opt/anet/current -lanet_client -Wl,-rpath,/opt/anet/current -o /home/vendor/client" || fail "RLC-4 the vendor program does not build"
+su vendor -s /bin/sh -c "/home/vendor/client '$ADMIN' '$PASSWORD'" >/tmp/client-status || fail "RLC-4 the vendor program: $(cat /tmp/client-status)"
+grep -q '"uptime_seconds"' /tmp/client-status || fail "RLC-4 the status the program read: $(cat /tmp/client-status)"
+pass "RLC-4 a program built against /opt/anet/current logs the administrator in and reads the status through libanet_client"
 
 # SVC-15: the memory of the idle service's control group.
 peak="$(cat /sys/fs/cgroup/system.slice/anet.service/memory.peak)"
