@@ -7,7 +7,7 @@ mod scheduler;
 
 pub use chunk_sizer::PromptChunkSizer;
 pub use scheduler::{
-    DecodeOutcome, EndReason, EndedRequest, NewRequest, PlannedEntry, PlannedWork, RequestClass,
+    EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedEntry, PlannedWork, RequestClass,
     RequestId, Scheduler, SchedulerSettings, StepPlan, SubmitError,
 };
 

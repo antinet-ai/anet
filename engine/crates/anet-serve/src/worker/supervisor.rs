@@ -465,15 +465,20 @@ impl Connection {
                     }
                     _ => return Err(unexpected("a completion start")),
                 },
-                WorkerMessage::StartFailed { refusal, error } => match pending.remove(&request) {
+                WorkerMessage::StartFailed {
+                    refusal,
+                    queue_full_waiting,
+                    error,
+                } => match pending.remove(&request) {
                     Some(Pending::Completion(mut route)) => {
                         let started = route
                             .started
                             .take()
                             .ok_or_else(|| unexpected("a start refusal after the start"))?;
-                        let failure = match refusal {
-                            Some(refusal) => RequestError::Refused(refusal.into()),
-                            None => RequestError::Failed(error),
+                        let failure = match (refusal, queue_full_waiting) {
+                            (Some(refusal), _) => RequestError::Refused(refusal.into()),
+                            (None, Some(waiting)) => RequestError::QueueFull { waiting },
+                            (None, None) => RequestError::Failed(error),
                         };
                         // The client may have left before the prompt was
                         // read.

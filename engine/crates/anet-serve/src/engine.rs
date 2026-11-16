@@ -371,6 +371,9 @@ impl ChatModel for ChatHandleAsync {
             .map_err(|error| match error {
                 RequestError::Refused(refusal) => ServeError::Refused(refusal),
                 RequestError::Failed(text) => ServeError::Engine(text),
+                queue_full @ RequestError::QueueFull { .. } => {
+                    ServeError::Engine(queue_full.to_string())
+                }
             })
     }
 }

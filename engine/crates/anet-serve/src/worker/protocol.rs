@@ -209,6 +209,10 @@ pub enum WorkerMessage {
     },
     StartFailed {
         refusal: Option<WireRefusal>,
+        /// How many requests already waited, when that is why the request
+        /// was not taken (specs/0063, SCH-8).
+        #[serde(default)]
+        queue_full_waiting: Option<u32>,
         error: String,
     },
     Token {

@@ -1,0 +1,164 @@
+//! One request while the engine thread serves it (specs/0063, SCH-3): its
+//! prompt, the answer so far, its token selector and where its output goes.
+
+use std::sync::Arc;
+
+use anet_lm::model::LmModel;
+
+use crate::chat::{generated_token_bytes, CompletionStart};
+use crate::errors::{GenerationFailure, RequestError};
+use crate::llm::WriteOutput;
+use crate::token_selection::{SelectedToken, TokenSelector};
+use crate::tokenizer::{MediaChunk, TokenizerChunk, TokenizerChunks};
+
+/// The next part of a request's prompt to read.
+pub(crate) enum PromptPiece {
+    Tokens(Vec<i32>),
+    /// A media chunk, which is read whole.
+    Media(Arc<MediaChunk>),
+}
+
+pub(crate) struct ActiveRequest {
+    prompt: TokenizerChunks,
+    /// The answer's tokens already decoded into the sequence. A suspended
+    /// request reads them again after its prompt.
+    decoded_answer: Vec<i32>,
+    pub(crate) token_selector: TokenSelector,
+    /// The token chosen from the last logits and not decoded yet.
+    pub(crate) chosen_token: Option<SelectedToken>,
+    started_tx: Option<tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>>,
+    output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
+    text_decoder: encoding_rs::Decoder,
+    response: String,
+}
+
+impl ActiveRequest {
+    pub(crate) fn new(
+        prompt: TokenizerChunks,
+        token_selector: TokenSelector,
+        started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>,
+        output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
+    ) -> Self {
+        Self {
+            prompt,
+            decoded_answer: Vec::new(),
+            token_selector,
+            chosen_token: None,
+            started_tx: Some(started_tx),
+            output_tx,
+            text_decoder: encoding_rs::UTF_8.new_decoder(),
+            response: String::new(),
+        }
+    }
+
+    pub(crate) fn prompt_positions(&self) -> u32 {
+        self.prompt.n_tokens() as u32
+    }
+
+    /// The positions the request holds once everything is read: its prompt
+    /// and the answer decoded so far.
+    pub(crate) fn positions_to_read(&self) -> u32 {
+        self.prompt_positions() + self.decoded_answer.len() as u32
+    }
+
+    /// The piece that starts at position `index` of the prompt followed by
+    /// the decoded answer, at most `budget` tokens of it where it is text.
+    /// `None` when `index` is past the end or inside a media chunk.
+    pub(crate) fn piece_at(&self, index: u32, budget: u32) -> Option<PromptPiece> {
+        let index = index as usize;
+        let budget = budget.max(1) as usize;
+        let mut chunk_start = 0usize;
+        for chunk in self.prompt.iter() {
+            let chunk_positions = chunk.n_tokens();
+            if index < chunk_start + chunk_positions {
+                return match chunk {
+                    TokenizerChunk::Text(tokens, _) => {
+                        let first = index - chunk_start;
+                        let last = tokens.len().min(first + budget);
+                        Some(PromptPiece::Tokens(
+                            tokens[first..last].iter().map(|token| token.0).collect(),
+                        ))
+                    }
+                    TokenizerChunk::Media(media, _) => {
+                        (index == chunk_start).then(|| PromptPiece::Media(Arc::clone(media)))
+                    }
+                };
+            }
+            chunk_start += chunk_positions;
+        }
+        let first = index - chunk_start;
+        if first >= self.decoded_answer.len() {
+            return None;
+        }
+        let last = self.decoded_answer.len().min(first + budget);
+        Some(PromptPiece::Tokens(
+            self.decoded_answer[first..last].to_vec(),
+        ))
+    }
+
+    pub(crate) fn record_decoded(&mut self, token: i32) {
+        self.decoded_answer.push(token);
+    }
+
+    /// Tells the caller the prompt is read, once.
+    pub(crate) fn report_started(&mut self, cached_tokens: u32) {
+        if let Some(started_tx) = self.started_tx.take() {
+            // The caller may have stopped waiting.
+            let _ = started_tx.send(Ok(CompletionStart {
+                prompt_tokens: self.prompt_positions(),
+                cached_tokens,
+            }));
+        }
+    }
+
+    /// Sends the text of a chosen token. A token of a withheld thinking
+    /// block is reported without text, so it still counts (GRD-12).
+    /// Returns whether the caller is still listening.
+    pub(crate) fn emit(
+        &mut self,
+        model: &LmModel,
+        selected: SelectedToken,
+    ) -> Result<bool, anet_lm::TokenToStringError> {
+        if selected.withheld {
+            return Ok(self
+                .output_tx
+                .send(WriteOutput::Token(String::new()))
+                .is_ok());
+        }
+        let token_bytes = generated_token_bytes(model, selected.token)?;
+        let capacity = self
+            .text_decoder
+            .max_utf8_buffer_length(token_bytes.len())
+            .unwrap_or(32);
+        let mut text = String::with_capacity(capacity);
+        // The decoder keeps a partial code point for the next token.
+        let (_result, _bytes_read, _had_errors) =
+            self.text_decoder
+                .decode_to_string(&token_bytes, &mut text, false);
+        self.response.push_str(&text);
+        Ok(self.output_tx.send(WriteOutput::Token(text)).is_ok())
+    }
+
+    pub(crate) fn finish(self, at_context_limit: bool) {
+        let output = if at_context_limit {
+            WriteOutput::DoneAtContextLimit(self.response)
+        } else {
+            WriteOutput::Done(self.response)
+        };
+        // The caller may have stopped listening.
+        let _ = self.output_tx.send(output);
+    }
+
+    /// Ends the request without an answer. Before the prompt was read the
+    /// error goes to the caller's start; after it, a typed failure goes
+    /// down the stream and anything else ends the stream without `Done`.
+    pub(crate) fn fail(mut self, error: &(dyn std::error::Error + 'static)) {
+        if let Some(started_tx) = self.started_tx.take() {
+            let _ = started_tx.send(Err(RequestError::from_error(error)));
+            return;
+        }
+        if let Some(failure) = GenerationFailure::found_in(error) {
+            let _ = self.output_tx.send(WriteOutput::Failed(failure));
+        }
+    }
+}

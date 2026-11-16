@@ -780,7 +780,8 @@ async fn start_chat(
         .engine
         .complete(session, &model, bounded.conversation, bounded.options)
         .map_err(|error| state.settle(connection, error))?;
-    let generation = stream::Generation::start(handle, turn, bounded.stop, max_tokens).await?;
+    let generation =
+        stream::Generation::start(handle, &model, turn, bounded.stop, max_tokens).await?;
     Ok(StartedChat {
         generation,
         model,

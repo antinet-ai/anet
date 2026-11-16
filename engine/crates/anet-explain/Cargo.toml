@@ -7,6 +7,7 @@ publish = false
 description = "Local GGUF inference for the anet engine: chat with streaming"
 
 [dependencies]
+anet-engine = { path = "../anet-engine" }
 anet-gguf = { path = "../anet-gguf" }
 anet-host = { path = "../anet-host" }
 anet-trust = { path = "../anet-trust" }

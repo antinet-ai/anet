@@ -37,6 +37,7 @@ impl Generation {
     /// runtime arrives as an error and not as an empty answer.
     pub async fn start(
         mut handle: CompletionHandle,
+        model_name: &str,
         turn: Turn,
         stops: Vec<String>,
         max_tokens: NonZeroU32,
@@ -51,6 +52,7 @@ impl Generation {
             .map_err(|error| match error {
                 RequestError::Refused(refusal) => ServeError::Refused(refusal),
                 RequestError::Failed(text) => ServeError::Engine(text),
+                RequestError::QueueFull { .. } => ServeError::QueueFull(model_name.to_string()),
             })?;
         Ok(Self {
             handle,

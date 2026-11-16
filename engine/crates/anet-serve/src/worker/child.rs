@@ -404,6 +404,7 @@ impl Worker {
                     request,
                     &WorkerMessage::StartFailed {
                         refusal: None,
+                        queue_full_waiting: None,
                         error: format!(
                             "model {name:?} is not loaded as a chat model in the worker"
                         ),
@@ -431,6 +432,7 @@ impl Worker {
                     request,
                     &WorkerMessage::StartFailed {
                         refusal: Some(refusal.into()),
+                        queue_full_waiting: None,
                         error: refusal.to_string(),
                     },
                     Vec::new(),
@@ -441,7 +443,19 @@ impl Worker {
                     request,
                     &WorkerMessage::StartFailed {
                         refusal: None,
+                        queue_full_waiting: None,
                         error,
+                    },
+                    Vec::new(),
+                );
+            }
+            Ok(Err(queue_full @ RequestError::QueueFull { waiting })) => {
+                return self.reply(
+                    request,
+                    &WorkerMessage::StartFailed {
+                        refusal: None,
+                        queue_full_waiting: Some(waiting),
+                        error: queue_full.to_string(),
                     },
                     Vec::new(),
                 );
@@ -451,6 +465,7 @@ impl Worker {
                     request,
                     &WorkerMessage::StartFailed {
                         refusal: None,
+                        queue_full_waiting: None,
                         error: "the model's worker is gone".to_string(),
                     },
                     Vec::new(),
@@ -508,6 +523,10 @@ impl Worker {
             Ok(Err(RequestError::Failed(error))) => WorkerMessage::CountFailed {
                 refusal: None,
                 error,
+            },
+            Ok(Err(queue_full @ RequestError::QueueFull { .. })) => WorkerMessage::CountFailed {
+                refusal: None,
+                error: queue_full.to_string(),
             },
             Err(_) => WorkerMessage::CountFailed {
                 refusal: None,

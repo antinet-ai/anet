@@ -11,9 +11,11 @@ use anet_lm::model::AddBos;
 use anet_lm::token::LmToken;
 
 use crate::budget::MemoryReservation;
-use crate::errors::{InitWorkerError, SharedStepError};
+use crate::errors::{InitWorkerError, SharedStepError, TokenSelectionError};
 use crate::llm::{Model, Placement, GLOBAL_INFERENCE_LOCK, LM_BACKEND};
 use crate::memory;
+use crate::token_selection::{LogitsAt, SelectedToken, TokenSelector};
+use crate::tokenizer::MediaChunk;
 
 /// The tokens one sequence adds in a step, starting at `first_position` of
 /// that sequence.
@@ -164,6 +166,51 @@ impl<'model> SharedStepContext<'model> {
     /// The logits of an entry of the last step.
     pub fn logits(&self, row: LogitsRow) -> &[f32] {
         self.ctx.get_logits_ith(row.0)
+    }
+
+    pub(crate) fn model(&self) -> &'model Model {
+        self.model
+    }
+
+    /// Chooses a token from the logits of an entry of the last step.
+    pub(crate) fn select_token(
+        &self,
+        token_selector: &mut TokenSelector,
+        row: LogitsRow,
+    ) -> Result<SelectedToken, TokenSelectionError> {
+        token_selector.select(&self.ctx, LogitsAt::Row(row.0))
+    }
+
+    /// Evaluates a media chunk into `sequence` from `first_position`, in
+    /// steps of its own, and returns the position after it.
+    pub(crate) fn read_media(
+        &mut self,
+        sequence: u32,
+        first_position: u32,
+        media: &MediaChunk,
+    ) -> Result<u32, SharedStepError> {
+        let (projector, _) = self
+            .model
+            .projector_context()
+            .ok_or(SharedStepError::MediaWithoutProjector)?;
+        let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let first_position =
+            i32::try_from(first_position).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let micro_batch =
+            i32::try_from(self.ctx.n_ubatch()).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let step_lock = GLOBAL_INFERENCE_LOCK
+            .lock()
+            .map_err(|_| SharedStepError::LockPoisoned)?;
+        let position_after = media.chunk().eval_single(
+            projector,
+            &self.ctx,
+            first_position,
+            sequence,
+            micro_batch,
+            false,
+        )?;
+        drop(step_lock);
+        u32::try_from(position_after).map_err(|_| SharedStepError::PositionOutOfRange)
     }
 
     /// Makes `to` hold the same cells as `from` up to `end_position`,
