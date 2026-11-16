@@ -8,8 +8,8 @@ use std::time::Duration;
 use crate::chunk_sizer::PromptChunkSizer;
 use crate::scheduler_state::{Running, Waiting};
 use crate::scheduler_types::{
-    Departure, EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedEntry, PlannedWork,
-    RequestClass, RequestId, SchedulerSettings, SequenceKeeper, StepPlan, SubmitError,
+    Departure, EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedWork, RequestClass,
+    RequestId, SchedulerSettings, SequenceKeeper, StepPlan, SubmitError,
 };
 
 pub struct Scheduler {
@@ -170,8 +170,9 @@ impl Scheduler {
                     let remaining = running.request.prompt_tokens - running.prompt_positions_held();
                     running.prompt_tokens_read += tokens.min(remaining);
                 }
-                Some(EntryOutcome::Decoded) => {
-                    running.decoded_tokens += 1;
+                Some(EntryOutcome::Decoded { tokens }) => {
+                    let remaining = running.request.output_limit - running.decoded_tokens;
+                    running.decoded_tokens += tokens.clamp(1, remaining);
                     if running.decoded_tokens == running.request.output_limit {
                         ended.push(EndedRequest {
                             request: entry.request,
@@ -346,11 +347,13 @@ impl Scheduler {
         };
         if !exact.is_decoding() {
             let budget = self.chunk_sizer.limit_at(exact.next_position());
-            plan.entries.push(read_prompt_entry(&exact, budget));
+            plan.entries.push(exact.read_prompt_entry(budget));
             return;
         }
+        // A request that must be reproducible decodes one token at a
+        // time, so its record can say that nothing was drafted (REP-2).
         if self.free_cells_for_decoding(&[exact.request.id], plan, keeper) {
-            plan.entries.push(decode_entry(&exact));
+            plan.entries.push(exact.decode_entry(0));
         }
     }
 
@@ -366,8 +369,24 @@ impl Scheduler {
         self.free_cells_for_decoding(&decoding, plan, keeper);
 
         let still_running = self.standard_by_admission();
+        let decoding_now = still_running
+            .iter()
+            .filter(|running| running.is_decoding())
+            .count() as u64;
+        // Drafted tokens take cells until they are verified, so they are
+        // drafted only into cells no request has a claim on.
+        let spare_cells_each = self
+            .free_cells(keeper)
+            .saturating_sub(decoding_now)
+            .checked_div(decoding_now)
+            .unwrap_or(0);
         for running in still_running.iter().filter(|running| running.is_decoding()) {
-            plan.entries.push(decode_entry(running));
+            let tokens_left_after_this_one =
+                running.request.output_limit - running.decoded_tokens - 1;
+            let draft_budget = u64::from(self.settings.max_draft_tokens)
+                .min(u64::from(tokens_left_after_this_one))
+                .min(spare_cells_each) as u32;
+            plan.entries.push(running.decode_entry(draft_budget));
         }
         let Some(first_reader) = still_running.iter().find(|running| !running.is_decoding()) else {
             return;
@@ -380,7 +399,7 @@ impl Scheduler {
             if prompt_budget == 0 {
                 break;
             }
-            let entry = read_prompt_entry(running, prompt_budget);
+            let entry = running.read_prompt_entry(prompt_budget);
             if let PlannedWork::ReadPrompt { tokens } = entry.work {
                 prompt_budget -= tokens;
             }
@@ -468,26 +487,5 @@ impl Scheduler {
             arrived_at: victim.arrived_at,
             arrival_number: victim.arrival_number,
         });
-    }
-}
-
-fn read_prompt_entry(running: &Running, budget: u32) -> PlannedEntry {
-    let remaining = running.request.prompt_tokens - running.prompt_positions_held();
-    PlannedEntry {
-        request: running.request.id,
-        sequence: running.sequence,
-        first_position: running.next_position(),
-        work: PlannedWork::ReadPrompt {
-            tokens: remaining.min(budget.max(1)),
-        },
-    }
-}
-
-fn decode_entry(running: &Running) -> PlannedEntry {
-    PlannedEntry {
-        request: running.request.id,
-        sequence: running.sequence,
-        first_position: running.next_position(),
-        work: PlannedWork::DecodeNext,
     }
 }

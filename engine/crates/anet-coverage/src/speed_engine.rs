@@ -122,6 +122,7 @@ pub(crate) fn measure(model: &Arc<Model>) -> Result<EngineRecord, CoverageError>
             waiting_limit: Duration::from_secs(30),
             output_reserve_cells: ANSWER_TOKENS,
             starting_prompt_chunk: 256,
+            max_draft_tokens: 0,
         },
     )
     .map_err(|error| site_error("engine", crate::error_kind(&error)))?;

@@ -82,6 +82,7 @@ pub struct WireEngineSettings {
     pub waiting_limit_seconds: u32,
     pub output_reserve_tokens: u32,
     pub prompt_chunk_tokens: u32,
+    pub draft_tokens: u32,
 }
 
 impl WireEngineSettings {
@@ -93,6 +94,7 @@ impl WireEngineSettings {
             waiting_limit_seconds: settings.waiting_limit_seconds,
             output_reserve_tokens: settings.output_reserve_tokens,
             prompt_chunk_tokens: settings.prompt_chunk_tokens,
+            draft_tokens: settings.draft_tokens,
         }
     }
 
@@ -105,6 +107,7 @@ impl WireEngineSettings {
             waiting_limit: std::time::Duration::from_secs(u64::from(self.waiting_limit_seconds)),
             output_reserve_cells: self.output_reserve_tokens,
             starting_prompt_chunk: self.prompt_chunk_tokens,
+            max_draft_tokens: self.draft_tokens,
         }
     }
 }

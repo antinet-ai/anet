@@ -31,6 +31,21 @@ pub struct EngineSettings {
     pub waiting_limit: Duration,
     pub output_reserve_cells: u32,
     pub starting_prompt_chunk: u32,
+    /// The most tokens drafted beside a request's next token (specs/0063,
+    /// SPD-1); 0 switches drafting off.
+    pub max_draft_tokens: u32,
+}
+
+/// What the engine has decoded and drafted since it started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EngineStats {
+    /// Steps in which a request's next token was decoded, counted once
+    /// per request.
+    pub decode_turns: u64,
+    /// Answer tokens decoded, the accepted drafts among them.
+    pub decoded_tokens: u64,
+    pub drafted_tokens: u64,
+    pub accepted_draft_tokens: u64,
 }
 
 /// A completion the engine has taken, and the number to cancel it by.
@@ -57,6 +72,7 @@ pub(crate) enum Command {
     },
     Cancel(RequestId),
     CancelEvery,
+    Stats(tokio::sync::oneshot::Sender<EngineStats>),
     ForgetOwner(String),
     Shutdown,
 }
@@ -145,6 +161,13 @@ impl ModelEngine {
     /// Ends every request the engine has, as when its model is unloaded.
     pub fn cancel_every_request(&self) {
         let _ = self.shared.commands.send(Command::CancelEvery);
+    }
+
+    /// What the engine has decoded and drafted so far.
+    pub fn stats(&self) -> tokio::sync::oneshot::Receiver<EngineStats> {
+        let (reply, reply_rx) = tokio::sync::oneshot::channel();
+        let _ = self.shared.commands.send(Command::Stats(reply));
+        reply_rx
     }
 
     /// Drops every cached prefix of `owner` (PCH-8).

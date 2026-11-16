@@ -16,6 +16,7 @@ pub(crate) fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSett
         waiting_limit: Duration::from_secs(30),
         output_reserve_cells: 16,
         starting_prompt_chunk: 256,
+        max_draft_tokens: 0,
     }
 }
 
@@ -73,13 +74,13 @@ impl SequenceKeeper for RecordingKeeper {
 /// A runtime that decodes whatever is planned and ends a request's answer
 /// after the number of tokens the test names for it.
 pub(crate) struct Simulation {
-    scheduler: Scheduler,
+    pub(crate) scheduler: Scheduler,
     pub(crate) keeper: RecordingKeeper,
-    now: Duration,
+    pub(crate) now: Duration,
     answer_lengths: HashMap<RequestId, u32>,
     decoded: HashMap<RequestId, u32>,
     plans: Vec<StepPlan>,
-    ended: Vec<EndedRequest>,
+    pub(crate) ended: Vec<EndedRequest>,
 }
 
 impl Simulation {
@@ -119,7 +120,7 @@ impl Simulation {
                 outcomes.push((entry.request, EntryOutcome::Finished));
             } else {
                 *decoded += 1;
-                outcomes.push((entry.request, EntryOutcome::Decoded));
+                outcomes.push((entry.request, EntryOutcome::Decoded { tokens: 1 }));
             }
         }
         self.ended.extend(plan.ended.iter().copied());
@@ -187,7 +188,8 @@ fn decoding_requests_share_every_step_on_their_own_sequences() {
         decoding
             .entries
             .iter()
-            .all(|entry| entry.work == PlannedWork::DecodeNext && entry.first_position == 10)
+            .all(|entry| matches!(entry.work, PlannedWork::DecodeNext { .. })
+                && entry.first_position == 10)
     );
     let mut sequences: Vec<u32> = decoding
         .entries
@@ -214,7 +216,10 @@ fn a_long_prompt_is_read_in_chunks_while_another_request_keeps_decoding() {
     for _ in 0..4 {
         let plan = simulation.step().expect("a step");
         assert_eq!(plan.entries[0].request, RequestId(0));
-        assert_eq!(plan.entries[0].work, PlannedWork::DecodeNext);
+        assert_eq!(
+            plan.entries[0].work,
+            PlannedWork::DecodeNext { draft_budget: 0 }
+        );
         let PlannedWork::ReadPrompt { tokens } = plan.entries[1].work else {
             panic!("the long prompt is read in the same step: {plan:?}");
         };

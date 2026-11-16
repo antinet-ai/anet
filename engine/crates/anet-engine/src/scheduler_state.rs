@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::scheduler_types::NewRequest;
+use crate::scheduler_types::{NewRequest, PlannedEntry, PlannedWork};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Waiting {
@@ -37,5 +37,30 @@ impl Running {
 
     pub(crate) fn next_position(&self) -> u32 {
         self.prompt_positions_held() + self.decoded_tokens
+    }
+
+    /// The entry that reads the next part of the prompt, at most `budget`
+    /// positions of it.
+    pub(crate) fn read_prompt_entry(&self, budget: u32) -> PlannedEntry {
+        let remaining = self.request.prompt_tokens - self.prompt_positions_held();
+        PlannedEntry {
+            request: self.request.id,
+            sequence: self.sequence,
+            first_position: self.next_position(),
+            work: PlannedWork::ReadPrompt {
+                tokens: remaining.min(budget.max(1)),
+            },
+        }
+    }
+
+    /// The entry that decodes the answer's next token, with room for
+    /// `draft_budget` drafted tokens beside it.
+    pub(crate) fn decode_entry(&self, draft_budget: u32) -> PlannedEntry {
+        PlannedEntry {
+            request: self.request.id,
+            sequence: self.sequence,
+            first_position: self.next_position(),
+            work: PlannedWork::DecodeNext { draft_budget },
+        }
     }
 }

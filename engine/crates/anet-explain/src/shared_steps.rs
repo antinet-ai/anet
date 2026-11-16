@@ -24,8 +24,17 @@ pub struct StepEntry<'tokens> {
     pub sequence: u32,
     pub first_position: u32,
     pub tokens: &'tokens [i32],
-    /// Whether the logits after the entry's last token are wanted.
-    pub wants_logits: bool,
+    pub logits: LogitsWanted,
+}
+
+/// After which tokens of an entry the logits are wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogitsWanted {
+    None,
+    AfterLastToken,
+    /// For an entry whose tokens after the first are drafts to verify
+    /// (specs/0063, SPD-2).
+    AfterEveryToken,
 }
 
 /// Where the logits of one entry of the last step are found.
@@ -117,11 +126,11 @@ impl<'model> SharedStepContext<'model> {
     }
 
     /// Computes every entry in one step and returns, entry by entry, where
-    /// its logits are, for the entries that wanted them.
+    /// the logits it wanted are, in the order of its tokens.
     pub fn run_step(
         &mut self,
         entries: &[StepEntry<'_>],
-    ) -> Result<Vec<Option<LogitsRow>>, SharedStepError> {
+    ) -> Result<Vec<Vec<LogitsRow>>, SharedStepError> {
         self.batch.clear();
         let mut rows = Vec::with_capacity(entries.len());
         let mut tokens_in_batch: i32 = 0;
@@ -142,19 +151,27 @@ impl<'model> SharedStepContext<'model> {
             let first_position = i32::try_from(entry.first_position)
                 .map_err(|_| SharedStepError::PositionOutOfRange)?;
             let last_index = entry.tokens.len() - 1;
+            let mut entry_rows = Vec::new();
             for (index, token) in entry.tokens.iter().enumerate() {
                 let offset =
                     i32::try_from(index).map_err(|_| SharedStepError::PositionOutOfRange)?;
-                let is_logits_token = entry.wants_logits && index == last_index;
+                let is_logits_token = match entry.logits {
+                    LogitsWanted::None => false,
+                    LogitsWanted::AfterLastToken => index == last_index,
+                    LogitsWanted::AfterEveryToken => true,
+                };
                 self.batch.add(
                     LmToken::new(*token),
                     first_position + offset,
                     &[sequence],
                     is_logits_token,
                 )?;
+                if is_logits_token {
+                    entry_rows.push(LogitsRow(tokens_in_batch));
+                }
                 tokens_in_batch += 1;
             }
-            rows.push(entry.wants_logits.then_some(LogitsRow(tokens_in_batch - 1)));
+            rows.push(entry_rows);
         }
         let step_lock = GLOBAL_INFERENCE_LOCK
             .lock()
