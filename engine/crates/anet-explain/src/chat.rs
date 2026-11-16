@@ -153,6 +153,11 @@ pub struct CompletionRequest {
     /// Clears the context before the prompt, so the request reads from an
     /// empty cache and repeats exactly (specs/0012 EXP-8; specs/0023 VEN-8).
     pub fresh_context: bool,
+    /// The principal the request was authorised for. The engine thread
+    /// reuses only this principal's cached prefixes for it (specs/0063,
+    /// PCH-2); the worker of a single conversation has no other caller and
+    /// does not read it.
+    pub owner: String,
 }
 
 /// What the worker knows once the prompt is in the context and before the
@@ -2879,6 +2884,7 @@ mod tests {
                 max_response_tokens: Some(std::num::NonZeroU32::new(8).unwrap()),
                 template_variables: None,
                 fresh_context: false,
+                owner: "test".to_string(),
             });
             let started = completion.started.await.unwrap();
             assert!(
@@ -2921,6 +2927,7 @@ mod tests {
                 false,
             )])),
             fresh_context: true,
+            owner: "test".to_string(),
         };
         let mut first = chat.complete(request());
         first.started.await.unwrap().unwrap();

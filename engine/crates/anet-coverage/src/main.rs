@@ -1022,6 +1022,7 @@ async fn check_control_tokens(
             max_response_tokens: Some(NonZeroU32::new(4).expect("non-zero")),
             template_variables: None,
             fresh_context: false,
+            owner: "coverage".to_string(),
         });
         match (&mut completion.started).await {
             Ok(Err(RequestError::Refused(Refusal::ControlTokenInContent))) => refused += 1,
@@ -1051,6 +1052,7 @@ async fn check_answer(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
         max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
         template_variables: None,
         fresh_context: false,
+        owner: "coverage".to_string(),
     });
     let started = match (&mut completion.started).await {
         Ok(Ok(started)) => started,
@@ -1136,6 +1138,7 @@ async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
         max_response_tokens: Some(NonZeroU32::new(SCHEMA_CAP).expect("non-zero")),
         template_variables: None,
         fresh_context: false,
+        owner: "coverage".to_string(),
     });
     let outcome = match (&mut completion.started).await {
         Ok(Ok(_)) => completion
@@ -1320,6 +1323,7 @@ async fn media_round_trip(
         max_response_tokens: Some(NonZeroU32::new(1).expect("non-zero")),
         template_variables: None,
         fresh_context: true,
+        owner: "coverage".to_string(),
     });
     let text_prompt_tokens = match (&mut without.started).await {
         Ok(Ok(started)) => started.prompt_tokens,
@@ -1337,6 +1341,7 @@ async fn media_round_trip(
         max_response_tokens: Some(NonZeroU32::new(MEDIA_CAP).expect("non-zero")),
         template_variables: None,
         fresh_context: true,
+        owner: "coverage".to_string(),
     });
     let started = match (&mut completion.started).await {
         Ok(Ok(started)) => started,

@@ -89,29 +89,45 @@ impl<'model> EngineThread<'model> {
                 id,
                 request,
                 class,
-                owner,
                 started_tx,
                 output_tx,
-            } => match self.accept(id, *request, class) {
-                Ok((prompt, token_selector)) => {
-                    self.active.insert(
-                        id,
-                        ActiveRequest::new(owner, prompt, token_selector, started_tx, output_tx),
-                    );
+            } => {
+                let owner = request.owner.clone();
+                let reads_from_cache = !request.fresh_context;
+                match self.accept(id, *request, class) {
+                    Ok((prompt, token_selector)) => {
+                        self.active.insert(
+                            id,
+                            ActiveRequest::new(
+                                owner,
+                                reads_from_cache,
+                                prompt,
+                                token_selector,
+                                started_tx,
+                                output_tx,
+                            ),
+                        );
+                    }
+                    Err(error) => {
+                        // The caller may have stopped waiting.
+                        let _ = started_tx.send(Err(error.into_request_error()));
+                    }
                 }
-                Err(error) => {
-                    // The caller may have stopped waiting.
-                    let _ = started_tx.send(Err(error.into_request_error()));
-                }
-            },
+            }
             Command::Count { request, reply } => {
                 let counted = self
-                    .render(&request)
+                    .render(&request, false)
                     .map(|prompt| prompt.n_tokens())
                     .map_err(EngineRequestError::into_request_error);
                 let _ = reply.send(counted);
             }
             Command::Cancel(id) => self.drop_request(id),
+            Command::CancelEvery => {
+                let ids: Vec<RequestId> = self.active.keys().copied().collect();
+                for id in ids {
+                    self.drop_request(id);
+                }
+            }
             Command::ForgetOwner(owner) => {
                 let evictions = self.prefix_cache.forget_owner(&owner);
                 let mut first_error = None;
@@ -132,7 +148,7 @@ impl<'model> EngineThread<'model> {
         request: CompletionRequest,
         class: RequestClass,
     ) -> Result<(TokenizerChunks, crate::token_selection::TokenSelector), EngineRequestError> {
-        let prompt = self.render(&request)?;
+        let prompt = self.render(&request, true)?;
         let prompt_tokens = prompt.n_tokens() as u32;
         let thinking_disabled = request
             .template_variables
@@ -184,9 +200,14 @@ impl<'model> EngineThread<'model> {
         Ok((prompt, token_selector))
     }
 
-    /// The request's conversation as the model reads it, shortened where
-    /// it would not leave room for one answer token (specs/0052).
-    fn render(&self, request: &CompletionRequest) -> Result<TokenizerChunks, EngineRequestError> {
+    /// The request's conversation as the model reads it. A completion
+    /// shortens one that would not leave room for one answer token
+    /// (specs/0052); a count reports the conversation as it was sent.
+    fn render(
+        &self,
+        request: &CompletionRequest,
+        shorten_to_fit: bool,
+    ) -> Result<TokenizerChunks, EngineRequestError> {
         let template_context =
             ChatTemplateContext::new(request.template_variables.clone().unwrap_or_default());
         let render_messages = |messages: &[Message]| {
@@ -204,7 +225,7 @@ impl<'model> EngineThread<'model> {
         );
         let prompt = render_messages(&messages)?;
         let context_cells = self.context.context_cells();
-        if (prompt.n_tokens() as u64) < u64::from(context_cells) {
+        if !shorten_to_fit || (prompt.n_tokens() as u64) < u64::from(context_cells) {
             return Ok(prompt);
         }
         let shortened = shifted_messages(

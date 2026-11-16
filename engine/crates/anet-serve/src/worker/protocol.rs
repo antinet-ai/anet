@@ -23,7 +23,7 @@ pub use anet_worker_channel::framing::{
 /// Version 2 adds the count and the reused prefix (specs/0050, RSP-10);
 /// version 3 the refusal of a conversation too long for the context
 /// (specs/0052, SFT-4).
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -67,6 +67,46 @@ pub struct WireCompletion {
     pub max_response_tokens: Option<NonZeroU32>,
     pub template_variables: Option<HashMap<String, bool>>,
     pub fresh_context: bool,
+    /// The principal the request was authorised for (specs/0063, PCH-2).
+    pub owner: String,
+}
+
+/// How a chat model's engine thread is set up (specs/0063): what the
+/// site's settings say about shared steps, cached prefixes and waiting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireEngineSettings {
+    pub sequences: NonZeroU32,
+    pub cached_prefixes: u32,
+    pub max_waiting: u32,
+    pub waiting_limit_seconds: u32,
+    pub output_reserve_tokens: u32,
+    pub prompt_chunk_tokens: u32,
+}
+
+impl WireEngineSettings {
+    pub fn of(settings: &anet_trust::access::ServeSettings) -> Self {
+        Self {
+            sequences: NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN),
+            cached_prefixes: settings.cached_prefixes_per_model,
+            max_waiting: settings.max_queue,
+            waiting_limit_seconds: settings.waiting_limit_seconds,
+            output_reserve_tokens: settings.output_reserve_tokens,
+            prompt_chunk_tokens: settings.prompt_chunk_tokens,
+        }
+    }
+
+    pub fn for_context(self, context_cells: u32) -> anet_explain::engine_loop::EngineSettings {
+        anet_explain::engine_loop::EngineSettings {
+            context_cells,
+            sequence_count: self.sequences,
+            cached_sequences: self.cached_prefixes,
+            max_waiting: self.max_waiting,
+            waiting_limit: std::time::Duration::from_secs(u64::from(self.waiting_limit_seconds)),
+            output_reserve_cells: self.output_reserve_tokens,
+            starting_prompt_chunk: self.prompt_chunk_tokens,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +189,7 @@ pub enum ServiceMessage {
         embedding: bool,
         device: WireDevice,
         context_tokens: u32,
+        engine: WireEngineSettings,
         bundle: Sha256Digest,
         version: u64,
         entry: WireFile,
@@ -218,7 +259,11 @@ pub enum WorkerMessage {
     Token {
         text: String,
     },
-    Finished,
+    Finished {
+        /// The answer ended because the context had no cell left for its
+        /// next token (specs/0063, SCH-10).
+        at_context_limit: bool,
+    },
     Refused {
         refusal: WireRefusal,
     },
@@ -274,6 +319,7 @@ pub fn encode_completion(request: CompletionRequest) -> (WireCompletion, Vec<Vec
             max_response_tokens: request.max_response_tokens,
             template_variables: request.template_variables,
             fresh_context: request.fresh_context,
+            owner: request.owner,
         },
         blobs,
     )
@@ -337,6 +383,7 @@ pub fn decode_completion(
         max_response_tokens: wire.max_response_tokens,
         template_variables: wire.template_variables,
         fresh_context: wire.fresh_context,
+        owner: wire.owner,
     })
 }
 
@@ -550,6 +597,7 @@ mod tests {
             max_response_tokens: NonZeroU32::new(9),
             template_variables: Some(HashMap::from([("enable_thinking".to_string(), false)])),
             fresh_context: true,
+            owner: "application".to_string(),
         };
         let (wire, blobs) = encode_completion(request.clone());
         let decoded = decode_completion(wire.clone(), blobs.clone()).unwrap();

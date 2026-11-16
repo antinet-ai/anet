@@ -493,10 +493,15 @@ impl Connection {
                     }
                     _ => return Err(unexpected("a token")),
                 },
-                WorkerMessage::Finished => match pending.remove(&request) {
+                WorkerMessage::Finished { at_context_limit } => match pending.remove(&request) {
                     Some(Pending::Completion(route)) if route.started.is_none() => {
+                        let ended = if at_context_limit {
+                            WriteOutput::DoneAtContextLimit(route.text)
+                        } else {
+                            WriteOutput::Done(route.text)
+                        };
                         // The reader of the answer may have left already.
-                        let _ = route.tokens.send(WriteOutput::Done(route.text));
+                        let _ = route.tokens.send(ended);
                     }
                     _ => return Err(unexpected("the end of a completion")),
                 },

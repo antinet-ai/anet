@@ -5,14 +5,15 @@
 
 use super::lifetime::{WorkGuard, WorkerLifetime};
 use super::protocol::{
-    PROTOCOL_VERSION, Packet, PacketLimits, ProtocolError, ServiceMessage, WireDevice, WireFile,
-    WireIdentity, WireProjector, WireProjectorFacts, WorkerMessage, decode_completion,
-    samples_to_bytes,
+    PROTOCOL_VERSION, Packet, PacketLimits, ProtocolError, ServiceMessage, WireDevice,
+    WireEngineSettings, WireFile, WireIdentity, WireProjector, WireProjectorFacts, WorkerMessage,
+    decode_completion, samples_to_bytes,
 };
 use super::transport::{ChannelWriter, ReceivedDescriptor, inherited_channel};
 use anet_explain::EngineBudget;
-use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest};
+use anet_explain::chat::CompletionRequest;
 use anet_explain::embed::EmbeddingHandle;
+use anet_explain::engine_loop::{ModelEngine, RequestId};
 use anet_explain::errors::{
     CompletionError, EmbedError, InitWorkerError, LoadModelError, RequestError,
 };
@@ -58,7 +59,7 @@ enum WorkerError {
 }
 
 enum LoadedModel {
-    Chat(ChatHandleAsync),
+    Chat(ModelEngine),
     Embedding(Arc<EmbeddingHandle>),
 }
 
@@ -67,8 +68,9 @@ struct Worker {
     writer: Mutex<ChannelWriter>,
     lifetime: WorkerLifetime,
     models: Mutex<HashMap<String, LoadedModel>>,
-    /// The chats that are generating, by the request that started them.
-    generating: Mutex<HashMap<u64, ChatHandleAsync>>,
+    /// The completions in progress, by the request that started each: the
+    /// model's engine and the number it gave the completion.
+    generating: Mutex<HashMap<u64, (ModelEngine, RequestId)>>,
     /// Held for a whole load, so what one load reserved can be read from
     /// the budget.
     loading: Mutex<()>,
@@ -222,8 +224,8 @@ impl Worker {
                 }
                 ServiceMessage::Shutdown => return Ok(()),
                 ServiceMessage::Stop => {
-                    if let Some(chat) = lock(&self.generating).get(&request) {
-                        chat.stop_generation();
+                    if let Some((engine, completion)) = lock(&self.generating).get(&request) {
+                        engine.cancel(*completion);
                     }
                 }
                 ServiceMessage::Load {
@@ -231,6 +233,7 @@ impl Worker {
                     embedding,
                     device,
                     context_tokens,
+                    engine,
                     bundle,
                     version,
                     entry,
@@ -246,6 +249,7 @@ impl Worker {
                             embedding,
                             device,
                             context_tokens,
+                            engine,
                             bundle,
                             version,
                             entry,
@@ -265,8 +269,8 @@ impl Worker {
                     };
                     spawn("anet-worker unload", move || {
                         let unloaded = lock(&worker.models).remove(&name);
-                        if let Some(LoadedModel::Chat(chat)) = &unloaded {
-                            chat.stop_generation();
+                        if let Some(LoadedModel::Chat(engine)) = &unloaded {
+                            engine.cancel_every_request();
                         }
                         drop(unloaded);
                         worker.reply(request, &WorkerMessage::Unloaded, Vec::new());
@@ -329,8 +333,8 @@ impl Worker {
     }
 
     fn stop_generating(&self) {
-        for chat in lock(&self.generating).values() {
-            chat.stop_generation();
+        for (engine, completion) in lock(&self.generating).values() {
+            engine.cancel(*completion);
         }
     }
 
@@ -369,9 +373,7 @@ impl Worker {
             ))
         } else {
             LoadedModel::Chat(
-                ChatBuilder::new(model)
-                    .with_context_size(request.context_tokens)
-                    .try_build_async()
+                ModelEngine::start(model, request.engine.for_context(request.context_tokens))
                     .map_err(context_refused)?,
             )
         };
@@ -414,8 +416,10 @@ impl Worker {
                 return Ok(());
             }
         };
-        let running = chat.complete(completion);
-        lock(&self.generating).insert(request, chat);
+        let class = crate::engine::request_class(&completion);
+        let running = chat.complete(completion, class);
+        lock(&self.generating).insert(request, (chat, running.request));
+        let running = running.completion;
         let worker = Arc::clone(self);
         spawn("anet-worker completion", move || {
             worker.forwarding.block_on(worker.forward(request, running));
@@ -484,7 +488,9 @@ impl Worker {
             self.reply(request, &WorkerMessage::Token { text }, Vec::new());
         }
         let ended = match running.stream.completed().await {
-            Ok(_) => WorkerMessage::Finished,
+            Ok(_) => WorkerMessage::Finished {
+                at_context_limit: running.stream.ended_at_context_limit(),
+            },
             Err(CompletionError::Refused(refusal)) => WorkerMessage::Refused {
                 refusal: refusal.into(),
             },
@@ -576,6 +582,7 @@ struct LoadRequest {
     embedding: bool,
     device: WireDevice,
     context_tokens: u32,
+    engine: WireEngineSettings,
     bundle: Sha256Digest,
     version: u64,
     entry: WireFile,

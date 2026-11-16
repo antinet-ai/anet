@@ -117,6 +117,7 @@ fn request(user_message: String, media: Vec<MediaItem>) -> CompletionRequest {
         max_response_tokens: Some(NonZeroU32::new(6).unwrap()),
         template_variables: None,
         fresh_context: false,
+        owner: "test".to_string(),
     }
 }
 

@@ -56,6 +56,9 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
         let Some(active_request) = self.active.get(&request) else {
             return 0;
         };
+        if !active_request.reads_from_cache {
+            return 0;
+        }
         let keys = active_request.position_keys(active_request.positions_to_read());
         self.prefix_cache
             .longest_prefix(&active_request.owner, &keys)
@@ -66,6 +69,10 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
         let Some(active_request) = self.active.get_mut(&request) else {
             return 0;
         };
+        if !active_request.reads_from_cache {
+            active_request.note_cached_positions(0);
+            return 0;
+        }
         let keys = active_request.position_keys(active_request.positions_to_read());
         // The last position is always read, for its logits.
         let most_usable = (keys.len() as u32).saturating_sub(1);

@@ -404,7 +404,11 @@ impl ModelFiles for VerifiedBundle {
 /// memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContextUse {
-    Chat,
+    /// A chat context whose cache is shared by this many sequences: those
+    /// that compute requests and those that keep prefixes (specs/0063).
+    Chat {
+        sequences: std::num::NonZeroU32,
+    },
     Embedding,
 }
 
@@ -431,17 +435,21 @@ pub fn load_reservation(
     context_use: ContextUse,
 ) -> Result<LoadReservation, LoadModelError> {
     let plan = plan_model(files, device)?;
-    let micro_batch = match context_use {
-        ContextUse::Chat => memory::runtime_ubatch(context_tokens),
-        ContextUse::Embedding => context_tokens,
+    let context = match context_use {
+        ContextUse::Chat { sequences } => memory::shared_context_memory(
+            &plan.shape,
+            context_tokens,
+            memory::runtime_ubatch(context_tokens),
+            sequences,
+        )?,
+        ContextUse::Embedding => memory::context_memory(
+            &plan.shape,
+            context_tokens,
+            context_tokens,
+            1,
+            memory::RUNTIME_SWA_FULL,
+        )?,
     };
-    let context = memory::context_memory(
-        &plan.shape,
-        context_tokens,
-        micro_batch,
-        1,
-        memory::RUNTIME_SWA_FULL,
-    )?;
     Ok(LoadReservation {
         model_bytes: plan.reserved_bytes,
         context_bytes: context.reservation(),

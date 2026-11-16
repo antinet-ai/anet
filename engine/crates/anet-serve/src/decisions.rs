@@ -7,7 +7,6 @@
 use crate::api::stream::Generation;
 use crate::engine::{CompletionOptions, Conversation, Engine};
 use crate::errors::ServeError;
-use crate::scheduler::ModelQueues;
 use anet_decide::{DecisionModel, DecisionRuntime, Device, InputShape};
 use anet_explain::EngineBudget;
 use anet_explain::sampler_config::{SampleStep, SamplerPresets};
@@ -321,7 +320,6 @@ pub struct LoadParts<'a> {
     pub log: &'a SecurityLog,
     pub budget: &'a Arc<EngineBudget>,
     pub engine: &'a Arc<dyn Engine>,
-    pub queues: &'a Arc<ModelQueues>,
     pub runtime: tokio::runtime::Handle,
 }
 
@@ -489,7 +487,6 @@ impl Tasks {
         let built = (|| {
             let explainer = Arc::new(EngineExplainer::new(
                 Arc::clone(parts.engine),
-                Arc::clone(parts.queues),
                 parts.runtime.clone(),
                 &explanation_model,
                 ExplainerIdentity {
@@ -606,23 +603,21 @@ fn highest_bundle(
 
 /// The explainer of specs/0012 on the service's engine (VEN-7): the same
 /// prompts, grammar and checks as `ModelExplainer`, through
-/// `Engine::complete` with a fresh context, under the model's FIFO turn.
+/// `Engine::complete` with a fresh context, which the model's engine
+/// computes in steps of its own (specs/0063, REP-1).
 pub struct EngineExplainer {
     engine: Arc<dyn Engine>,
-    queues: Arc<ModelQueues>,
     runtime: tokio::runtime::Handle,
     model: String,
     identity: ExplainerIdentity,
     language: String,
     context_tokens: u32,
     cap: NonZeroU32,
-    max_queue: u32,
 }
 
 impl EngineExplainer {
     pub fn new(
         engine: Arc<dyn Engine>,
-        queues: Arc<ModelQueues>,
         runtime: tokio::runtime::Handle,
         model: &str,
         identity: ExplainerIdentity,
@@ -633,14 +628,12 @@ impl EngineExplainer {
         ))?;
         Ok(Self {
             engine,
-            queues,
             runtime,
             model: model.to_string(),
             identity,
             language: settings.explanation_language.clone(),
             context_tokens: settings.explanation_context_tokens,
             cap,
-            max_queue: settings.max_queue,
         })
     }
 }
@@ -656,10 +649,6 @@ impl Explainer for EngineExplainer {
         request: &ExplanationRequest,
     ) -> Result<String, ExplainError> {
         let failed = |error: ServeError| ExplainError(error.to_string());
-        let turn = self
-            .runtime
-            .block_on(self.queues.turn(&self.model, self.max_queue))
-            .map_err(failed)?;
         let sampler =
             SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy);
         let handle = self
@@ -687,13 +676,7 @@ impl Explainer for EngineExplainer {
             .map_err(failed)?;
         let mut generation = self
             .runtime
-            .block_on(Generation::start(
-                handle,
-                &self.model,
-                turn,
-                Vec::new(),
-                self.cap,
-            ))
+            .block_on(Generation::start(handle, &self.model, Vec::new(), self.cap))
             .map_err(failed)?;
         let prompt_tokens = generation.usage().prompt_tokens;
         let cap = self.cap.get();

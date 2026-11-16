@@ -42,7 +42,8 @@ fn request(user_message: &str, max_tokens: u32) -> CompletionRequest {
             THINKING_TEMPLATE_VARIABLE.to_string(),
             false,
         )])),
-        fresh_context: true,
+        fresh_context: false,
+        owner: OWNER.to_string(),
     }
 }
 
@@ -91,7 +92,7 @@ fn four_requests_are_answered_together() {
     let engine = engine(4096, 4);
     let completions: Vec<EngineCompletion> = PROMPTS
         .iter()
-        .map(|prompt| engine.complete(request(prompt, 24), RequestClass::Standard, OWNER))
+        .map(|prompt| engine.complete(request(prompt, 24), RequestClass::Standard))
         .collect();
 
     for running in completions {
@@ -105,15 +106,15 @@ fn four_requests_are_answered_together() {
 #[test]
 fn an_exact_request_answers_the_same_alone_and_among_other_requests() {
     let engine = engine(4096, 4);
-    let exact = || engine.complete(request(PROMPTS[0], 48), RequestClass::Exact, OWNER);
-    let standard = || engine.complete(request(PROMPTS[0], 48), RequestClass::Standard, OWNER);
+    let exact = || engine.complete(request(PROMPTS[0], 48), RequestClass::Exact);
+    let standard = || engine.complete(request(PROMPTS[0], 48), RequestClass::Standard);
 
     let exact_alone = read(exact().completion).expect("answered alone");
     let standard_alone = read(standard().completion).expect("answered alone");
 
     let others: Vec<EngineCompletion> = PROMPTS[1..]
         .iter()
-        .map(|prompt| engine.complete(request(prompt, 96), RequestClass::Standard, OWNER))
+        .map(|prompt| engine.complete(request(prompt, 96), RequestClass::Standard))
         .collect();
     let exact_among_others = exact();
     let standard_among_others = standard();
@@ -136,12 +137,8 @@ fn an_exact_request_answers_the_same_alone_and_among_other_requests() {
 #[test]
 fn a_cancelled_request_frees_the_only_sequence_for_the_next() {
     let engine = engine(4096, 1);
-    let long = engine.complete(
-        request(LONG_ANSWER_PROMPT, 512),
-        RequestClass::Standard,
-        OWNER,
-    );
-    let next = engine.complete(request(PROMPTS[1], 16), RequestClass::Standard, OWNER);
+    let long = engine.complete(request(LONG_ANSWER_PROMPT, 512), RequestClass::Standard);
+    let next = engine.complete(request(PROMPTS[1], 16), RequestClass::Standard);
     let long_completion = long.completion;
     long_completion
         .started
@@ -161,19 +158,15 @@ fn a_request_beyond_the_waiting_limit_is_refused_as_queue_full() {
     narrow.max_waiting = 1;
     let engine =
         ModelEngine::start(test_utils::load_test_model(), narrow).expect("the engine starts");
-    let first = engine.complete(
-        request(LONG_ANSWER_PROMPT, 64),
-        RequestClass::Standard,
-        OWNER,
-    );
+    let first = engine.complete(request(LONG_ANSWER_PROMPT, 64), RequestClass::Standard);
     let first_completion = first.completion;
     first_completion
         .started
         .blocking_recv()
         .expect("the engine is up")
         .expect("the first request starts");
-    let waiting = engine.complete(request(PROMPTS[1], 8), RequestClass::Standard, OWNER);
-    let refused = engine.complete(request(PROMPTS[2], 8), RequestClass::Standard, OWNER);
+    let waiting = engine.complete(request(PROMPTS[1], 8), RequestClass::Standard);
+    let refused = engine.complete(request(PROMPTS[2], 8), RequestClass::Standard);
 
     let refusal = refused
         .completion
@@ -188,7 +181,7 @@ fn a_request_beyond_the_waiting_limit_is_refused_as_queue_full() {
 fn a_conversation_longer_than_the_context_is_refused() {
     let engine = engine(256, 2);
     let long_message = "The meter reads four and a half. ".repeat(100);
-    let refused = engine.complete(request(&long_message, 8), RequestClass::Standard, OWNER);
+    let refused = engine.complete(request(&long_message, 8), RequestClass::Standard);
 
     let refusal = refused
         .completion
@@ -221,16 +214,8 @@ fn request_that_runs_to_its_limit(max_tokens: u32) -> CompletionRequest {
 #[test]
 fn a_request_suspended_for_cells_is_resumed_and_finishes() {
     let engine = engine(256, 2);
-    let first = engine.complete(
-        request_that_runs_to_its_limit(150),
-        RequestClass::Standard,
-        OWNER,
-    );
-    let second = engine.complete(
-        request_that_runs_to_its_limit(150),
-        RequestClass::Standard,
-        OWNER,
-    );
+    let first = engine.complete(request_that_runs_to_its_limit(150), RequestClass::Standard);
+    let second = engine.complete(request_that_runs_to_its_limit(150), RequestClass::Standard);
 
     let first = read(first.completion).expect("the first request is answered");
     let second = read(second.completion).expect("the suspended request is answered");
@@ -255,7 +240,6 @@ fn a_request_that_fills_the_context_alone_ends_at_the_context_limit() {
     let alone = engine.complete(
         request("Write a very long story about a lighthouse keeper.", 1024),
         RequestClass::Standard,
-        OWNER,
     );
 
     let answer = read(alone.completion).expect("the request is answered");
@@ -277,7 +261,7 @@ fn a_thinking_model_answers_json_after_its_thinking_block_through_the_engine() {
 
     let answer = read(
         engine
-            .complete(json_request, RequestClass::Standard, OWNER)
+            .complete(json_request, RequestClass::Standard)
             .completion,
     )
     .expect("the request is answered");
@@ -301,7 +285,7 @@ fn the_engine_counts_what_it_would_read() {
         .expect("the request renders");
     let answer = read(
         engine
-            .complete(request(PROMPTS[0], 8), RequestClass::Standard, OWNER)
+            .complete(request(PROMPTS[0], 8), RequestClass::Standard)
             .completion,
     )
     .expect("the request is answered");
@@ -322,12 +306,12 @@ fn request_with_system(system_prompt: &str, user_message: &str) -> CompletionReq
 }
 
 fn answered(engine: &ModelEngine, request: CompletionRequest, owner: &str) -> Answer {
-    read(
-        engine
-            .complete(request, RequestClass::Standard, owner)
-            .completion,
-    )
-    .expect("the request is answered")
+    let request = CompletionRequest {
+        owner: owner.to_string(),
+        ..request
+    };
+    read(engine.complete(request, RequestClass::Standard).completion)
+        .expect("the request is answered")
 }
 
 #[test]
@@ -386,19 +370,12 @@ fn the_same_prompt_from_another_principal_reuses_nothing() {
 fn an_exact_request_answers_the_same_from_a_cached_prefix_as_from_none() {
     let engine = engine(4096, 2);
     let exact = |user_message: &str| {
-        read(
-            engine
-                .complete(
-                    CompletionRequest {
-                        system_prompt: Some(SYSTEM_ONE.to_string()),
-                        ..request(user_message, 32)
-                    },
-                    RequestClass::Exact,
-                    OWNER,
-                )
-                .completion,
-        )
-        .expect("the request is answered")
+        let request = CompletionRequest {
+            system_prompt: Some(SYSTEM_ONE.to_string()),
+            ..request(user_message, 32)
+        };
+        read(engine.complete(request, RequestClass::Exact).completion)
+            .expect("the request is answered")
     };
 
     let from_nothing = exact(PROMPTS[0]);
@@ -409,6 +386,20 @@ fn an_exact_request_answers_the_same_from_a_cached_prefix_as_from_none() {
     assert!(other_question.start.cached_tokens > 0);
     assert!(from_cache.start.cached_tokens > 0);
     assert_eq!(from_nothing.text, from_cache.text);
+}
+
+#[test]
+fn a_request_for_a_fresh_context_starts_from_no_cached_prefix() {
+    let engine = engine(4096, 1);
+    answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
+    let fresh = CompletionRequest {
+        fresh_context: true,
+        ..request_with_system(SYSTEM_ONE, PROMPTS[0])
+    };
+
+    let answer = answered(&engine, fresh, OWNER);
+
+    assert_eq!(answer.start.cached_tokens, 0);
 }
 
 #[test]

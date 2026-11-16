@@ -171,7 +171,6 @@ pub async fn load_task(
                 log: &state_for_task.log,
                 budget: &state_for_task.budget,
                 engine: &state_for_task.engine,
-                queues: &state_for_task.queues,
                 runtime,
             },
         )

@@ -6,11 +6,11 @@
 //! (specs/0023, VEN-20, VEN-24), or a worker process (specs/0028).
 
 use crate::errors::ServeError;
+use crate::worker::protocol::WireEngineSettings;
 use anet_explain::EngineBudget;
-use anet_explain::chat::{
-    ChatBuilder, ChatHandleAsync, Completion, CompletionRequest, MediaItem, Message,
-};
+use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
 use anet_explain::embed::{Embedding, EmbeddingHandle};
+use anet_explain::engine_loop::{ModelEngine, RequestClass};
 use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model};
 use anet_explain::memory::LoadEstimate;
@@ -353,19 +353,32 @@ pub struct InProcessRuntime {
     budget: Arc<EngineBudget>,
 }
 
-impl ChatModel for ChatHandleAsync {
+/// A request that asks for a fresh context is one whose answer must be
+/// reproducible (specs/0023, VEN-8), so it is computed in steps of its own
+/// (specs/0063, REP-1); every other request shares steps.
+pub(crate) fn request_class(request: &CompletionRequest) -> RequestClass {
+    if request.fresh_context {
+        RequestClass::Exact
+    } else {
+        RequestClass::Standard
+    }
+}
+
+impl ChatModel for ModelEngine {
     fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
-        let completion = ChatHandleAsync::complete(self, request);
-        let chat = self.clone();
+        let class = request_class(&request);
+        let running = ModelEngine::complete(self, request, class);
+        let engine = self.clone();
+        let request_id = running.request;
         Ok(RunningCompletion {
-            completion,
-            stop: Box::new(move || chat.stop_generation()),
+            completion: running.completion,
+            stop: Box::new(move || engine.cancel(request_id)),
             failure: None,
         })
     }
 
     fn count(&self, request: CompletionRequest) -> Result<usize, ServeError> {
-        ChatHandleAsync::count(self, request)
+        ModelEngine::count(self, request)
             .blocking_recv()
             .map_err(|_| ServeError::Engine("the model's worker is gone".to_string()))?
             .map_err(|error| match error {
@@ -380,8 +393,13 @@ impl ChatModel for ChatHandleAsync {
 
 /// The request a runtime gets for a bounded conversation, for a completion
 /// and for a count alike, so both read the same prompt.
-fn completion_request(conversation: Conversation, options: CompletionOptions) -> CompletionRequest {
+fn completion_request(
+    conversation: Conversation,
+    options: CompletionOptions,
+    owner: &str,
+) -> CompletionRequest {
     CompletionRequest {
+        owner: owner.to_string(),
         system_prompt: conversation.system_prompt,
         history: conversation.history,
         user_message: conversation.user_message,
@@ -405,7 +423,7 @@ impl EmbeddingModel for EmbeddingHandle {
 }
 
 impl ModelRuntime for InProcessRuntime {
-    type Chat = ChatHandleAsync;
+    type Chat = ModelEngine;
     type Embedding = EmbeddingHandle;
 
     fn load(
@@ -430,11 +448,10 @@ impl ModelRuntime for InProcessRuntime {
                 context_tokens,
             )?)))
         } else {
-            Ok(RuntimeModel::Chat(Arc::new(
-                ChatBuilder::new(model)
-                    .with_context_size(settings.context_tokens)
-                    .try_build_async()?,
-            )))
+            Ok(RuntimeModel::Chat(Arc::new(ModelEngine::start(
+                model,
+                WireEngineSettings::of(settings).for_context(settings.context_tokens),
+            )?)))
         }
     }
 }
@@ -562,11 +579,25 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     ) -> Result<ModelInfo, ServeError> {
         let settings = self.access.settings().serve;
         let repack = matches!(settings.device, ServeDevice::Cpu) && settings.repack;
-        let estimate = LoadEstimate::for_file(&summary.entry_path, repack, settings.context_tokens)
-            .map_err(|error| ServeError::Estimate {
-                model: name.to_string(),
-                error,
-            })?;
+        // A chat model's context has a sequence for every request it
+        // computes at once and one for every prefix it keeps (specs/0063);
+        // an embedding model's has one.
+        let sequences = if summary.role.is_embedding() {
+            NonZeroU32::MIN
+        } else {
+            NonZeroU32::new(settings.sequences_per_model + settings.cached_prefixes_per_model)
+                .unwrap_or(NonZeroU32::MIN)
+        };
+        let estimate = LoadEstimate::for_file(
+            &summary.entry_path,
+            repack,
+            settings.context_tokens,
+            sequences,
+        )
+        .map_err(|error| ServeError::Estimate {
+            model: name.to_string(),
+            error,
+        })?;
         let media = match &summary.projector_path {
             Some(path) => projector_media(path).map_err(|error| ServeError::Estimate {
                 model: name.to_string(),
@@ -769,13 +800,17 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
 
     fn complete(
         &self,
-        _session: &Session,
+        session: &Session,
         name: &str,
         conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
         let (chat, in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
-        let running = chat.complete(completion_request(conversation, options))?;
+        let running = chat.complete(completion_request(
+            conversation,
+            options,
+            session.principal(),
+        ))?;
         let handle = CompletionHandle::new(
             running.completion,
             running.stop,
@@ -789,7 +824,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
 
     fn count(
         &self,
-        _session: &Session,
+        session: &Session,
         name: &str,
         conversation: Conversation,
         options: CompletionOptions,
@@ -797,7 +832,11 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         // The model stays in use while it counts, so it is not unloaded
         // underneath the count.
         let (chat, _in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
-        let tokens = chat.count(completion_request(conversation, options))?;
+        let tokens = chat.count(completion_request(
+            conversation,
+            options,
+            session.principal(),
+        ))?;
         u32::try_from(tokens)
             .map_err(|_| ServeError::Engine(format!("a count of {tokens} tokens overflows")))
     }

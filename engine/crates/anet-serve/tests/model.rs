@@ -1347,6 +1347,83 @@ async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
     running.stop().await;
 }
 
+fn site_with_engine_settings(sequences_per_model: u32, max_queue: u32) -> Site {
+    Site::prepare(move |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.sequences_per_model = sequences_per_model;
+        settings.serve.max_queue = max_queue;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    })
+}
+
+/// specs/0063, SCH-3: with four sequences a model answers four requests
+/// that arrive together.
+#[tokio::test]
+async fn four_requests_at_once_are_all_answered() {
+    let site = site_with_engine_settings(4, 16);
+    let running = Running::start(&site, 16 << 30).await;
+    let ask = |question: &'static str| {
+        post(
+            &site.socket_path,
+            "/v1/chat/completions",
+            chat(
+                serde_json::json!([{ "role": "user", "content": question }]),
+                24,
+            ),
+        )
+    };
+    let answers = tokio::join!(
+        ask("Name three colours of the rainbow."),
+        ask("What is the capital of France?"),
+        ask("Give one use of a hammer."),
+        ask("Which season comes after winter?"),
+    );
+    for (status, answer) in [answers.0, answers.1, answers.2, answers.3] {
+        assert_eq!(status, 200, "{answer}");
+        let content = answer["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(!content.trim().is_empty(), "{answer}");
+    }
+    running.stop().await;
+}
+
+/// specs/0063, SCH-8: with one sequence and one place to wait, a third
+/// request that arrives while both are taken is refused as `queue_full`.
+#[tokio::test]
+async fn a_request_beyond_the_queue_is_refused_as_queue_full() {
+    let site = site_with_engine_settings(1, 1);
+    let running = Running::start(&site, 16 << 30).await;
+    let ask = || {
+        post(
+            &site.socket_path,
+            "/v1/chat/completions",
+            chat(
+                serde_json::json!([{ "role": "user", "content": "Count from 1 to 60, one number per line." }]),
+                160,
+            ),
+        )
+    };
+    // The model is loaded first, so the three requests reach its engine
+    // together instead of waiting for the load one after another.
+    let (status, warm_up) = ask().await;
+    assert_eq!(status, 200, "{warm_up}");
+
+    let answers = tokio::join!(ask(), ask(), ask());
+    let statuses = [answers.0.0, answers.1.0, answers.2.0];
+    let answered = statuses.iter().filter(|status| **status == 200).count();
+    let refused: Vec<&serde_json::Value> = [&answers.0, &answers.1, &answers.2]
+        .into_iter()
+        .filter(|(status, _)| *status == 429)
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(answered, 2, "{statuses:?}");
+    assert_eq!(refused.len(), 1, "{statuses:?}");
+    assert_eq!(refused[0]["error"]["type"], "queue_full", "{}", refused[0]);
+    running.stop().await;
+}
+
 /// A site whose context is the smallest the settings allow, 512 tokens.
 fn small_context_site() -> Site {
     Site::prepare(|fixture| {
