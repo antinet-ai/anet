@@ -115,3 +115,30 @@ pub(crate) fn plan_context(
 
     Ok((ContextPlan { n_ctx, n_ubatch }, memory))
 }
+
+/// `plan_context` for a context whose sequences share one cache of `n_ctx`
+/// cells (specs/0063, PCH-6): the cache is that of one sequence, and only
+/// the recurrent state and the output buffer exist once per sequence.
+pub(crate) fn plan_shared_context(
+    n_ctx: u32,
+    n_ubatch: u32,
+    sequence_count: std::num::NonZeroU32,
+    placement: Placement,
+    shape: &ModelShape,
+) -> Result<(ContextPlan, ContextMemory), MemoryError> {
+    let (plan, one_sequence) = plan_context(n_ctx, n_ubatch, placement, shape)?;
+    let sequences = u64::from(sequence_count.get());
+    let memory = ContextMemory {
+        kv: one_sequence.kv,
+        recurrent: one_sequence
+            .recurrent
+            .checked_mul(sequences)
+            .ok_or(MemoryError::SizeOverflow)?,
+        compute: one_sequence.compute,
+        output: one_sequence
+            .output
+            .checked_mul(sequences)
+            .ok_or(MemoryError::SizeOverflow)?,
+    };
+    Ok((plan, memory))
+}
