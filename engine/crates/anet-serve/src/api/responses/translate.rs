@@ -200,6 +200,7 @@ pub(super) fn translate(
         model: request.model,
         messages,
         max_tokens: request.max_output_tokens,
+        max_completion_tokens: None,
         temperature: request.temperature,
         top_p: request.top_p,
         top_k: None,

@@ -74,12 +74,23 @@ pub fn bound_request(
         ));
     }
     let conversation = bound_messages(request.messages, settings, tool_plan.as_ref())?;
-    let max_tokens = match request.max_tokens {
+    let (bound_field, requested) = match (request.max_tokens, request.max_completion_tokens) {
+        (old, None) => ("max_tokens", old),
+        (None, current) => ("max_completion_tokens", current),
+        (Some(old), Some(current)) if old == current => ("max_completion_tokens", Some(current)),
+        (Some(_), Some(_)) => {
+            return Err(bound(
+                "max_completion_tokens",
+                "differs from max_tokens; send one of the two",
+            ));
+        }
+    };
+    let max_tokens = match requested {
         None => settings.max_response_tokens,
-        Some(0) => return Err(bound("max_tokens", "must be at least 1")),
+        Some(0) => return Err(bound(bound_field, "must be at least 1")),
         Some(requested) if requested > settings.max_response_tokens => {
             return Err(bound(
-                "max_tokens",
+                bound_field,
                 format!("must be at most {}", settings.max_response_tokens),
             ));
         }
@@ -670,6 +681,7 @@ mod tests {
                 .map(|(role, content)| ApiMessage::text(role, content.to_string()))
                 .collect(),
             max_tokens: None,
+            max_completion_tokens: None,
             temperature: None,
             top_p: None,
             top_k: None,
@@ -702,6 +714,39 @@ mod tests {
         assert_eq!(bounded.options.max_tokens.get(), 2048);
         assert!(!bounded.stream);
         assert!(bounded.tool_plan.is_none());
+    }
+
+    #[test]
+    fn the_bound_is_read_under_either_name() {
+        let settings = ServeSettings::default();
+        let bounded = |old: Option<u32>, current: Option<u32>| {
+            let mut asked = request(vec![("user", "x")]);
+            asked.max_tokens = old;
+            asked.max_completion_tokens = current;
+            bound_request(asked, &settings)
+        };
+        let max_tokens =
+            |result: Result<BoundedRequest, ServeError>| result.unwrap().options.max_tokens.get();
+        let refused_field = |result: Result<BoundedRequest, ServeError>| match result {
+            Err(ServeError::Bound { field, .. }) => field,
+            Err(other) => panic!("expected a bound, got {other:?}"),
+            Ok(_) => panic!("expected a bound, got a bounded request"),
+        };
+        assert_eq!(max_tokens(bounded(None, Some(12))), 12);
+        assert_eq!(max_tokens(bounded(Some(12), None)), 12);
+        assert_eq!(max_tokens(bounded(Some(12), Some(12))), 12);
+        assert_eq!(
+            refused_field(bounded(None, Some(0))),
+            "max_completion_tokens"
+        );
+        assert_eq!(
+            refused_field(bounded(None, Some(settings.max_response_tokens + 1))),
+            "max_completion_tokens"
+        );
+        assert_eq!(
+            refused_field(bounded(Some(12), Some(13))),
+            "max_completion_tokens"
+        );
     }
 
     #[test]
