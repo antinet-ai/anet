@@ -40,6 +40,7 @@ A small .NET library gives vendors the local service the way .NET expects it: Mi
   - It targets `net10.0`, `net8.0` and `netstandard2.0`, on System.ClientModel 1.16.0.
   - `OpenAIClientOptions` derives from System.ClientModel's `ClientPipelineOptions`. It adds `Endpoint`, and inherits `Transport`, `RetryPolicy` and `NetworkTimeout`.
   - Each client has constructors that take an `ApiKeyCredential`, and constructors that take an `AuthenticationPolicy` instead of a key (`OpenAIClient`, `ChatClient`, and the others).
+  - Measured 2026-11-16, building against 2.15.0: the `AuthenticationPolicy` constructors are marked experimental (diagnostic `OPENAI001`, "for evaluation purposes only and is subject to change or removal"), so a build that treats warnings as errors refuses them. The `ApiKeyCredential` constructors are stable.
   - Its README gives an `HttpClient` to the library with `Transport = new HttpClientPipelineTransport(httpClient)`.
 - **`AuthenticationPolicy`.** Cited, Microsoft's System.ClientModel 1.16.0 API reference: it is a public abstract `PipelinePolicy` with a public constructor, so a library may supply its own.
 - **Microsoft.Extensions.AI.** Read from source, `vendor/extensions` at commit e29d20a (2026-11-12), Microsoft.Extensions.AI.OpenAI 11.0.0, built against OpenAI 2.14.0, on 2026-11-16:
@@ -84,7 +85,7 @@ Out:
 |---|---|
 | CS-1 | `AnetClient.Connect(string? socket = null)` SHALL connect to `socket`, else `ANET_SOCKET`, else `\\.\pipe\anet` on Windows and `/var/run/anet/anet.sock` elsewhere. Each client SHALL hold exactly one connection. While the client is open, that connection SHALL be closed only by the service, never by the client for being idle, so a person's session lives as long as the client. The client SHALL implement `IDisposable` and `IAsyncDisposable`. Disposing it SHALL close the connection. |
 | CS-2 | `LoginAsync(name, password)` SHALL log the person in on the client's connection. Every later request through the client SHALL carry that person's token and no other credential, including requests from the objects the client hands out (CS-3, CS-4). Without a login, requests SHALL carry no credential, so the service knows the caller by its bound account. `LogoutAsync()` SHALL end the session. |
-| CS-3 | `client.OpenAI()` SHALL return an `OpenAIClient` whose requests go to `/v1` through the client's connection, with retries off and with no API key, placeholder or real. |
+| CS-3 | Withdrawn 2026-11-16, replaced by CS-15: the key-less constructor it needed is experimental in OpenAI 2.15.0. |
 | CS-4 | `client.ChatClient(model)` SHALL return an `IChatClient`, and `client.EmbeddingGenerator(model)` an `IEmbeddingGenerator<string, Embedding<float>>`, both over the client's connection and built with Microsoft.Extensions.AI.OpenAI's adapters. |
 | CS-5 | The client SHALL offer `ModelsAsync`, `LoadModelAsync`, `UnloadModelAsync`, `StatusAsync`, `TasksAsync`, `LoadTaskAsync`, `UnloadTaskAsync`, `DecideAsync(task, case)`, `ExplanationAsync(task, decisionId)`, `ActAsync(task, decisionId, action, assignee, comment)` and `RecordsAsync(fromSeq, toSeq)`. Every method SHALL take a `CancellationToken`. |
 | CS-6 | The client SHALL offer `TypedModelsAsync`, `LoadTypedAsync`, `UnloadTypedAsync`, `DecideTypedAsync(model, state, questions)` and `ActTypedAsync(model, decisionId, action, assignee, comment)`. `Question.Choice(...)`, `Question.Score(...)` and `Question.YesOrNo(...)` SHALL build the three question types the service accepts. |
@@ -96,6 +97,7 @@ Out:
 | CS-12 | The library SHALL target `net10.0` with nullable reference types on and warnings treated as errors. Its only direct package dependencies SHALL be `OpenAI` 2.15 and `Microsoft.Extensions.AI.OpenAI` 11.0. Every source file SHALL be 500 lines or fewer. Restores SHALL use committed `packages.lock.json` files in locked mode. |
 | CS-13 | The SDK's tests SHALL run against a real service started by the service's own test suites, covering the cases specs/0055 PY-12 covers: chat, streaming, tool calls and embeddings through `IChatClient`, `IEmbeddingGenerator` and `client.OpenAI()`; the decision loop with an Operator acting; typed decisions with an Operator acting; and the refusals. |
 | CS-14 | `security/threat-model.md` SHALL describe the .NET SDK as a client entry point. TODO.md SHALL mark item 10 done once this spec and specs/0056 are both implemented, and SHALL list what they left out. |
+| CS-15 | `client.OpenAI()` SHALL return an `OpenAIClient` built only with stable (non-experimental) constructors, whose requests go to `/v1` through the client's connection, with retries off. It SHALL be given the placeholder key `anet`, and no key, placeholder or real, SHALL reach the service. |
 
 ## Verification
 
@@ -103,7 +105,7 @@ Out:
 |---|---|---|
 | CS-1 | `ConnectionTests`: as a logged-in person, two requests 61 s apart succeed, which the one-minute default would break. Unit tests: `ANET_SOCKET` is honoured, and a missing socket throws an `AnetException` naming the path. | Not yet run. |
 | CS-2 | `ConnectionTests`: after `LoginAsync`, `StatusAsync` and a chat call succeed as the person. A wrong password throws with status 401. The bound program decides, and its `ActAsync` is refused with 403. Unit test: the credential handler sends only the logged-in person's token. | Not yet run. |
-| CS-3 | `ChatTests`: a completion through `client.OpenAI()`. Unit test: the request it sends carries no `Authorization` and no `x-api-key`. | Not yet run. |
+| CS-3 | Withdrawn; see CS-15. | None. |
 | CS-4 | `ChatTests`: through `IChatClient`, `GetResponseAsync`, `GetStreamingResponseAsync` to its finish reason, and a required tool call. `EmbeddingTests`: `GenerateAsync` agrees with `/v1/embeddings` to a cosine of at least 0.9999, and related texts are closer than unrelated ones. | Not yet run. |
 | CS-5 | `DecisionTests`: the task is listed and loaded, a case goes to a person, its explanation is written, an Operator reassigns it, and an Observer's `RecordsAsync` holds the decision and the action. | Not yet run. |
 | CS-6 | `TypedTests`: a choice, a yes-or-no and a score, built with the helpers, are answered. An Operator confirms one answer, while the program is refused with 403. The model is unloaded. Unit test: the helpers serialise to what the service reads. | Not yet run. |
@@ -115,6 +117,7 @@ Out:
 | CS-12 | `dotnet pack` produces a package whose dependencies are as stated. `dotnet build -warnaserror` is clean. `dotnet restore --locked-mode` succeeds. `wc -l` on every source file. | Not yet run. |
 | CS-13 | Ignored tests in the service suite: `the_dotnet_sdk_chats_and_embeds` (`--test embeddings`), the decision loop in its own test binary, and `the_dotnet_sdk_decides_typed` (`--test typed`). Each runs `dotnet test` with that area's trait. | Not yet run. |
 | CS-14 | The diffs of the threat model and of TODO.md. | Not yet run. |
+| CS-15 | `ChatTests`: a completion through `client.OpenAI()`. Unit test: the credential handler removes the placeholder key, and a program's request reaches the inner handler with no `Authorization` and no `x-api-key`. `dotnet build -warnaserror` is clean, so no experimental API is in use. | Not yet run. |
 
 ## Design
 
@@ -133,7 +136,7 @@ Every request goes through that one handler:
 
 **Credentials in one handler.** A `DelegatingHandler` sits between the `HttpClient` and the `SocketsHttpHandler`. On every request it removes `Authorization` and `x-api-key` and adds the logged-in person's bearer token if there is one. Because it is the last code before the wire, no credential added above it reaches the service.
 
-`client.OpenAI()` is constructed with our `AuthenticationPolicy`, which only passes the message on. The OpenAI library therefore needs no key, not even a placeholder, and Python's and Node's placeholder has no counterpart here.
+`client.OpenAI()` is constructed with the placeholder key `anet`, as in the Python and Node SDKs. The credential handler removes it before the wire, so it never leaves the process (CS-15).
 
 **One connection per client.** As in the other SDKs: requests on one client queue on its connection, and a program that wants parallel calls opens more clients. If the service closes the connection, the handler reconnects. A person's next request is then refused with 401 and thrown as an `AnetException`; it is never retried. Retries are switched off in the OpenAI pipeline (`ClientRetryPolicy` with no retries), and the SDK adds none of its own.
 
@@ -154,7 +157,7 @@ How `NetworkTimeout` treats a long stream is not yet read from System.ClientMode
 **Alternatives considered:**
 - *Supporting .NET Framework with our own HTTP/1.1 client over a pipe stream, as Docker.DotNet does.* Not chosen for now. It would be a hand-written HTTP client to maintain. It is the first thing to build if vendors on .NET Framework turn out to matter; see Risks.
 - *A community LangChain port for .NET.* Not chosen. Microsoft.Extensions.AI is the abstraction Microsoft's own frameworks and the wider ecosystem share.
-- *A placeholder `ApiKeyCredential`, stripped in the handler.* Not chosen. The `AuthenticationPolicy` constructor needs no key at all.
+- *Our own `AuthenticationPolicy`, so that no key exists even in the process.* First chosen, then withdrawn (CS-3). OpenAI 2.15.0 marks those constructors experimental and subject to removal. The stable key constructor with a placeholder gives the same result on the wire.
 - *A separate `Anet.Extensions.AI` package.* Not chosen. It would mean two packages for one audience, and the adapters are a small dependency.
 - *Targeting .NET 8 as well.* Not chosen. It lost support on 2026-11-10.
 
@@ -175,3 +178,4 @@ Both can come later behind the same API.
 
 - 2026-11-16: Drafted after reading `openai-dotnet`, Microsoft.Extensions.AI's OpenAI adapters and OllamaSharp, all cloned into `vendor/` for this spec (the commits are in Context), and Microsoft's references on `SocketsHttpHandler` and the .NET support dates.
 - 2026-11-16: Approved by Ibrahim Rayamah ("Approve both"). .NET Framework 4.x stays out of scope for the MVP, as Risks proposes.
+- 2026-11-16: In implementation, the key-less `AuthenticationPolicy` constructor of OpenAI 2.15.0 turned out to be experimental (`OPENAI001`). CS-3 is withdrawn and CS-15 replaces it: the stable constructor with the placeholder key, which the credential handler strips. Approved by Ibrahim Rayamah ("Placeholder key").
