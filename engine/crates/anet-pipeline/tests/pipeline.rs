@@ -330,12 +330,22 @@ fn stand_digest() -> Sha256Digest {
     Sha256Digest::of_bytes(b"stand-in explainer")
 }
 
+const STAND_GENERATION: anet_pipeline::GenerationFacts = anet_pipeline::GenerationFacts {
+    seed: 7,
+    cached_prefix_used: false,
+    speculation_used: false,
+};
+
 impl Explainer for Stand {
     fn identity(&self) -> ExplainerIdentity {
         ExplainerIdentity {
             digest: stand_digest(),
             version: STAND_VERSION,
         }
+    }
+
+    fn generation(&self) -> anet_pipeline::GenerationFacts {
+        STAND_GENERATION
     }
 
     fn explain(
@@ -513,6 +523,7 @@ fn decisions_are_routed_and_recorded() {
             time: at(2),
             explainer_digest: stand_digest(),
             explainer_version: STAND_VERSION,
+            generation: Some(STAND_GENERATION),
             outcome: ExplanationOutcome::Written {
                 text_digest: Sha256Digest::of_bytes(explanation.as_bytes()),
             },

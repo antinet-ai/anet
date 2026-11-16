@@ -302,12 +302,22 @@ fn task(reference: &[f32]) -> PatternTask {
 
 struct Stand;
 
+const STAND_GENERATION: anet_pipeline::GenerationFacts = anet_pipeline::GenerationFacts {
+    seed: 7,
+    cached_prefix_used: false,
+    speculation_used: false,
+};
+
 impl Explainer for Stand {
     fn identity(&self) -> ExplainerIdentity {
         ExplainerIdentity {
             digest: Sha256Digest::of_bytes(b"stand-in explainer"),
             version: 1,
         }
+    }
+
+    fn generation(&self) -> anet_pipeline::GenerationFacts {
+        STAND_GENERATION
     }
 
     fn explain(

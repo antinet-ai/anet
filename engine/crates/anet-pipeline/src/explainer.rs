@@ -4,7 +4,7 @@
 //! and a response cap, which refuses a prompt that would not fit and a text
 //! that reached the cap, and reads every case from an empty cache.
 
-use crate::{ExplainError, Explainer, ExplainerIdentity, ExplanationRequest};
+use crate::{ExplainError, Explainer, ExplainerIdentity, ExplanationRequest, GenerationFacts};
 use anet_explain::chat::{ChatBuilder, ChatHandle};
 use anet_explain::errors::InitWorkerError;
 use anet_explain::llm::Model;
@@ -51,6 +51,7 @@ pub struct ModelExplainer {
     /// One explanation at a time, so the history reset of one request can
     /// never interleave with another request's ask (EXP-8).
     chat: Mutex<ChatHandle>,
+    sampler_seed: u32,
     system_prompt: String,
     identity: ExplainerIdentity,
     context_tokens: u32,
@@ -86,17 +87,19 @@ impl ModelExplainer {
             version: model.version(),
         };
         let system_prompt = explanation_system_prompt(&config.language);
+        let sampler =
+            SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy);
+        let sampler_seed = sampler.seed();
         let chat = ChatBuilder::new(model)
             .with_context_size(config.context_tokens)
             .with_system_prompt(Some(system_prompt.clone()))
             .with_template_variable(THINKING_VARIABLE.to_string(), false)
-            .with_sampler(
-                SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy),
-            )
+            .with_sampler(sampler)
             .with_max_response_tokens(config.max_explanation_tokens)
             .try_build()?;
         Ok(Self {
             chat: Mutex::new(chat),
+            sampler_seed,
             system_prompt,
             identity,
             context_tokens: config.context_tokens,
@@ -108,6 +111,16 @@ impl ModelExplainer {
 impl Explainer for ModelExplainer {
     fn identity(&self) -> ExplainerIdentity {
         self.identity
+    }
+
+    /// Every explanation is read into a cleared context (EXP-8) and
+    /// decoded one token at a time.
+    fn generation(&self) -> GenerationFacts {
+        GenerationFacts {
+            seed: self.sampler_seed,
+            cached_prefix_used: false,
+            speculation_used: false,
+        }
     }
 
     fn explain(

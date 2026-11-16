@@ -16,7 +16,7 @@ pub use errors::RecordsError;
 pub use keys::SiteKey;
 pub use records::{
     ActionInput, ActionRecord, Answer, DecisionId, DecisionInput, DecisionRecord,
-    ExplanationOutcome, ExplanationRecord, InputReference, ModelReference, OperatorAction,
-    OperatorPseudonym, ReadRecord,
+    ExplanationOutcome, ExplanationRecord, GenerationFacts, InputReference, ModelReference,
+    OperatorAction, OperatorPseudonym, ReadRecord,
 };
 pub use store::{DecisionRecords, HELD_OUT_ONE_IN};

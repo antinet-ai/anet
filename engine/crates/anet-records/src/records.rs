@@ -168,6 +168,18 @@ pub enum ExplanationOutcome {
     Failed { error: String },
 }
 
+/// How an explanation's text was generated, so the same text can be
+/// produced again from the same input (specs/0063, REP-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationFacts {
+    /// The seed of the sampler.
+    pub seed: u32,
+    /// Whether any of the prompt came from a cached prefix.
+    pub cached_prefix_used: bool,
+    /// Whether tokens were drafted and verified, not only decoded.
+    pub speculation_used: bool,
+}
+
 /// An explanation record: which model wrote the explanation for which
 /// decision, and what came of it. The text itself is never stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +188,9 @@ pub struct ExplanationRecord {
     pub time: DateTime<Utc>,
     pub explainer_digest: Sha256Digest,
     pub explainer_version: u64,
+    /// Absent in records written before specs/0063.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<GenerationFacts>,
     #[serde(flatten)]
     pub outcome: ExplanationOutcome,
 }

@@ -95,6 +95,10 @@ impl SamplerConfig {
         self
     }
 
+    pub fn seed(&self) -> u32 {
+        self.seed
+    }
+
     /// Appends a shift step to the end of the sampler chain.
     pub fn shift(mut self, step: ShiftStep) -> Self {
         self.steps.push(step);

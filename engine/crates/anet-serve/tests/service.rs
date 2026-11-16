@@ -304,7 +304,6 @@ fn chat_body(user: &str) -> serde_json::Value {
 /// what it was asked, and never touches a model.
 struct StubEngine {
     tokens: Vec<&'static str>,
-    token_delay: Duration,
     calls: Mutex<Vec<(Conversation, CompletionOptions)>>,
     loaded: Mutex<bool>,
     /// Whether the model's engine refuses every request because as many
@@ -316,17 +315,6 @@ impl StubEngine {
     fn new(tokens: Vec<&'static str>) -> Arc<Self> {
         Arc::new(Self {
             tokens,
-            token_delay: Duration::ZERO,
-            calls: Mutex::new(Vec::new()),
-            loaded: Mutex::new(false),
-            queue_is_full: false,
-        })
-    }
-
-    fn slow(tokens: Vec<&'static str>, token_delay: Duration) -> Arc<Self> {
-        Arc::new(Self {
-            tokens,
-            token_delay,
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
             queue_is_full: false,
@@ -336,7 +324,6 @@ impl StubEngine {
     fn with_a_full_queue() -> Arc<Self> {
         Arc::new(Self {
             tokens: Vec::new(),
-            token_delay: Duration::ZERO,
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
             queue_is_full: true,
@@ -405,7 +392,6 @@ impl Engine for StubEngine {
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stopped);
         let tokens: Vec<&'static str> = self.tokens.clone();
-        let delay = self.token_delay;
         let queue_is_full = self.queue_is_full;
         std::thread::spawn(move || {
             if queue_is_full {
@@ -423,7 +409,6 @@ impl Engine for StubEngine {
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                std::thread::sleep(delay);
                 answer.push_str(token);
                 if output_tx
                     .send(WriteOutput::Token(token.to_string()))
