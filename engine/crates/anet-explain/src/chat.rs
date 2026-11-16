@@ -26,20 +26,24 @@
 //!
 
 use crate::errors::{
-    ChatWorkerError, ContextSyncError, DecodingError, GenerateResponseError, InitWorkerError,
-    Refusal, RenderError, RequestError, SayError, SelectTemplateError, ShiftError,
-    WrappedResponseError,
+    ChatWorkerError, ContextSyncError, DecodingError, GenerateResponseError, GenerationFailure,
+    InitWorkerError, NextTokenError, Refusal, RenderError, RequestError, SayError,
+    SelectTemplateError, ShiftError, TokenSelectionError, WrappedResponseError,
 };
 use crate::llm;
 use crate::llm::{GlobalInferenceLockToken, GLOBAL_INFERENCE_LOCK};
 use crate::llm::{Worker, WorkerGuard, WriteOutput};
 use crate::sampler_config::SamplerConfig;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
+use crate::token_selection::{
+    SelectedToken, SelectionCounts, ThinkingGate, ThinkingMarkers, TokenSelector,
+};
 use crate::tokenizer::{
     find_chunks_prefix_difference, is_control_token, Prompt, Promptable, TokenizerChunk,
     TokenizerChunks,
 };
-use llama_cpp_2::sampling::LlamaSampler;
+
+const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
 
 pub use crate::tokenizer::{MediaItem, MediaKind, ProjectorCapabilities};
 use llama_cpp_2::token::LlamaToken;
@@ -961,6 +965,7 @@ pub struct TokenStream {
     rx: tokio::sync::mpsc::UnboundedReceiver<llm::WriteOutput>,
     completed_response: Option<String>,
     refused: Option<Refusal>,
+    failed: Option<GenerationFailure>,
 }
 
 impl TokenStream {
@@ -969,12 +974,13 @@ impl TokenStream {
             rx,
             completed_response: None,
             refused: None,
+            failed: None,
         }
     }
 
     /// Get the next token from the stream.
     pub fn next_token(&mut self) -> Option<String> {
-        if self.completed_response.is_some() || self.refused.is_some() {
+        if self.completed_response.is_some() || self.refused.is_some() || self.failed.is_some() {
             return None;
         }
 
@@ -989,9 +995,18 @@ impl TokenStream {
                     self.refused = Some(refusal);
                     return None;
                 }
+                llm::WriteOutput::Failed(failure) => {
+                    self.failed = Some(failure);
+                    return None;
+                }
             }
         }
         None
+    }
+
+    /// Why the answer ended before it finished, once the stream has ended.
+    pub fn failure(&self) -> Option<GenerationFailure> {
+        self.failed
     }
 
     /// Blocks until the  entire response is completed. Does not consume the response, so this
@@ -1005,6 +1020,9 @@ impl TokenStream {
                 None => {
                     if let Some(refusal) = self.refused {
                         return Err(refusal.into());
+                    }
+                    if let Some(failure) = self.failed {
+                        return Err(failure.into());
                     }
                     return self
                         .completed_response
@@ -1021,6 +1039,7 @@ pub struct TokenStreamAsync {
     rx: tokio::sync::mpsc::UnboundedReceiver<llm::WriteOutput>,
     completed_response: Option<String>,
     refused: Option<Refusal>,
+    failed: Option<GenerationFailure>,
 }
 
 impl TokenStreamAsync {
@@ -1029,12 +1048,13 @@ impl TokenStreamAsync {
             rx,
             completed_response: None,
             refused: None,
+            failed: None,
         }
     }
 
     /// Waits for the next token in the stream. Consumes the token when emitted.
     pub async fn next_token(&mut self) -> Option<String> {
-        if self.completed_response.is_some() || self.refused.is_some() {
+        if self.completed_response.is_some() || self.refused.is_some() || self.failed.is_some() {
             return None;
         }
 
@@ -1049,9 +1069,18 @@ impl TokenStreamAsync {
                     self.refused = Some(refusal);
                     return None;
                 }
+                llm::WriteOutput::Failed(failure) => {
+                    self.failed = Some(failure);
+                    return None;
+                }
             }
         }
         None
+    }
+
+    /// Why the answer ended before it finished, once the stream has ended.
+    pub fn failure(&self) -> Option<GenerationFailure> {
+        self.failed
     }
 
     /// Waits for the entire response to be completed. Does not consume the response, so this
@@ -1065,6 +1094,9 @@ impl TokenStreamAsync {
                 None => {
                     if let Some(refusal) = self.refused {
                         return Err(refusal.into());
+                    }
+                    if let Some(failure) = self.failed {
+                        return Err(failure.into());
                     }
                     return self
                         .completed_response
@@ -1583,23 +1615,34 @@ impl Worker<'_, ChatWorker> {
     pub fn generate_response_until_done<F>(
         &mut self,
         sampler_config: SamplerConfig,
-        mut respond: F,
+        respond: F,
         inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
     ) -> Result<&mut Self, GenerateResponseError>
     where
         F: FnMut(WriteOutput),
     {
         // Token generation loop
+        let thinking_gate = self.thinking_gate_of_next_answer()?;
+        let token_selector = sampler_config.to_token_selector(self.ctx.model, thinking_gate)?;
+        self.generate_with_token_selector(token_selector, respond, inference_lock_token)?;
+        Ok(self)
+    }
+
+    fn generate_with_token_selector<F>(
+        &mut self,
+        mut token_selector: TokenSelector,
+        mut respond: F,
+        inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
+    ) -> Result<SelectionCounts, GenerateResponseError>
+    where
+        F: FnMut(WriteOutput),
+    {
         info!("Worker writing until done");
 
         // pre-allocating 4096 bytes for the response string
         // 4096 is a very randomly chosen number. how does this affect performance?
         let mut full_response: String = String::with_capacity(4096);
         let mut tokens_written_until_now = TokenizerChunks::new();
-
-        // initialize sampler
-        // stateful samplers only live for one response
-        let mut sampler = sampler_config.to_stateful(self.ctx.model)?;
 
         // init statefull decoder for split up tokens like emojis
         let mut decoder = encoding_rs::UTF_8.new_decoder();
@@ -1626,10 +1669,16 @@ impl Worker<'_, ChatWorker> {
                 // do not update tokens_in_context as this is done later by ask
             }
 
-            // Sample next token, no need to use sampler.accept as sample already accepts the token.
-            // using sampler.accept() will cause the sampler to crash when using grammar sampling.
-            // https://github.com/utilityai/llama-cpp-rs/issues/604
-            let new_token = self.sample_and_decode_next_token(&mut sampler)?;
+            let selected = match self.select_and_decode_next_token(&mut token_selector) {
+                Ok(selected) => selected,
+                Err(error) => {
+                    if let Some(failure) = error.failure() {
+                        respond(WriteOutput::Failed(failure));
+                    }
+                    return Err(error.into());
+                }
+            };
+            let new_token = selected.token;
             tokens_generated += 1;
 
             tokens_written_until_now.append(TokenizerChunk::new_text(vec![new_token]));
@@ -1651,7 +1700,20 @@ impl Worker<'_, ChatWorker> {
             let has_eog = self.ctx.model.is_eog_token(new_token);
             trace!(?new_token, token_bytes = token_str.len(), ?has_eog);
 
-            if !has_eog {
+            if has_eog && selected.withheld {
+                let failure = GenerationFailure::AnswerEndedInsideThinking;
+                respond(WriteOutput::Failed(failure));
+                return Err(TokenSelectionError::from(failure).into());
+            }
+
+            if !has_eog && selected.withheld {
+                // A token of the thinking block still counts toward the
+                // caller's token limit and usage, so it is reported as a
+                // token without text (specs/0063, GRD-6 and GRD-12).
+                respond(WriteOutput::Token(String::new()));
+            }
+
+            if !has_eog && !selected.withheld {
                 full_response.push_str(&token_str);
                 respond(WriteOutput::Token(token_str.to_string()));
             }
@@ -1660,6 +1722,9 @@ impl Worker<'_, ChatWorker> {
                 break;
             }
         }
+
+        let selection_counts = token_selector.counts();
+        debug!(?selection_counts, "Token selection finished");
 
         // Every sampled token was decoded into the context, so the record
         // of the context is the prompt it read plus these, never a render of
@@ -1671,28 +1736,61 @@ impl Worker<'_, ChatWorker> {
         // we're done!
         debug!(response_bytes = full_response.len(), "Sending out");
         respond(WriteOutput::Done(full_response));
-        Ok(self)
+        Ok(selection_counts)
     }
 
-    fn sample_and_decode_next_token(
+    /// Where the next answer stands relative to the model's thinking block
+    /// (specs/0063, GRD-5): the grammar waits for the block only when the
+    /// request did not switch thinking off.
+    fn thinking_gate_of_next_answer(&self) -> Result<ThinkingGate, TokenSelectionError> {
+        let markers = ThinkingMarkers::of(self.ctx.model)?;
+        let thinking_disabled = self
+            .extra
+            .template_variables
+            .get(THINKING_TEMPLATE_VARIABLE)
+            == Some(&false);
+        let empty_tail: &[LlamaToken] = &[];
+        let prompt_tail = self
+            .extra
+            .context
+            .chunks
+            .iter()
+            .last()
+            .map_or(empty_tail, |chunk| match chunk {
+                TokenizerChunk::Text(tokens, _) => tokens.as_slice(),
+                TokenizerChunk::Media(..) => empty_tail,
+            });
+        Ok(ThinkingGate::for_prompt(
+            self.ctx.model,
+            markers,
+            thinking_disabled,
+            prompt_tail,
+        ))
+    }
+
+    fn select_and_decode_next_token(
         &mut self,
-        sampler: &mut LlamaSampler,
-    ) -> Result<LlamaToken, DecodingError> {
-        trace!("Applying sampler");
-        let new_token: LlamaToken = sampler.sample(&self.ctx, -1);
+        token_selector: &mut TokenSelector,
+    ) -> Result<SelectedToken, NextTokenError> {
+        let selected = token_selector.select(&self.ctx)?;
+        let new_token = selected.token;
 
         // batch of one
         self.small_batch.clear();
-        self.small_batch.add(new_token, self.n_past, &[0], true)?;
+        self.small_batch
+            .add(new_token, self.n_past, &[0], true)
+            .map_err(DecodingError::from)?;
 
         // llm go brr
         let decode_span = trace_span!("write decode", n_past = self.n_past);
         let decode_guard = decode_span.enter();
-        self.ctx.decode(&mut self.small_batch)?;
+        self.ctx
+            .decode(&mut self.small_batch)
+            .map_err(DecodingError::from)?;
         drop(decode_guard);
         self.n_past += 1; // keep count
 
-        Ok(new_token)
+        Ok(selected)
     }
 
     pub fn ask<F>(&mut self, prompt: Prompt, respond: F) -> Result<&mut Self, SayError>
@@ -2063,6 +2161,10 @@ where
 }
 
 #[cfg(test)]
+#[path = "constrained_answer_tests.rs"]
+mod constrained_answer_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sampler_config::SamplerPresets;
@@ -2207,6 +2309,7 @@ mod tests {
                 sender.send(resp).unwrap();
             }
             llm::WriteOutput::Refused(refusal) => panic!("{refusal}"),
+            llm::WriteOutput::Failed(failure) => panic!("{failure}"),
         };
 
         worker.ask("Count from 0 to 9".into(), f.clone())?;

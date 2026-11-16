@@ -1,0 +1,285 @@
+//! Chooses each token of an answer from the sampling chain and, when the
+//! request has one, its grammar (specs/0063, GRD-1 to GRD-6 and GRD-11 to
+//! GRD-13).
+
+use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::model::{AddBos, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::data::LlamaTokenData;
+use llama_cpp_2::token::data_array::LlamaTokenDataArray;
+use llama_cpp_2::token::LlamaToken;
+
+use crate::errors::{GenerationFailure, TokenSelectionError};
+use crate::tokenizer::is_control_token;
+
+const THINKING_OPEN_TEXT: &str = "<think>";
+const THINKING_CLOSE_TEXT: &str = "</think>";
+const LAST_DECODED_ROW: i32 = -1;
+
+/// Whether the grammar is asked about the chain's choice first, or masks
+/// the whole vocabulary before the chain on every token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GrammarOrder {
+    CheckFirst,
+    MaskFirst,
+}
+
+/// The two vocabulary tokens that open and close a model's thinking block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ThinkingMarkers {
+    open: LlamaToken,
+    close: LlamaToken,
+}
+
+impl ThinkingMarkers {
+    /// The markers of `model`, or `None` when its vocabulary does not hold
+    /// each of them as one token.
+    pub(crate) fn of(model: &LlamaModel) -> Result<Option<Self>, TokenSelectionError> {
+        let open = single_token(model, THINKING_OPEN_TEXT)?;
+        let close = single_token(model, THINKING_CLOSE_TEXT)?;
+        Ok(open.zip(close).map(|(open, close)| Self { open, close }))
+    }
+}
+
+fn single_token(model: &LlamaModel, text: &str) -> Result<Option<LlamaToken>, TokenSelectionError> {
+    let tokens = model.str_to_token(text, AddBos::Never)?;
+    match tokens.as_slice() {
+        [token] => Ok(Some(*token)),
+        _ => Ok(None),
+    }
+}
+
+/// Where an answer stands relative to the thinking block when its first
+/// token is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThinkingGate {
+    /// The grammar applies from the first token.
+    Closed,
+    /// The answer may open a thinking block with its first token.
+    MayOpen(ThinkingMarkers),
+    /// The prompt already opened a thinking block.
+    Open(ThinkingMarkers),
+}
+
+impl ThinkingGate {
+    /// The gate for an answer to a prompt that ends with `prompt_tail`.
+    /// Only the generation prompt is looked at, the tokens after the last
+    /// control token, so marker text inside a message cannot move the gate.
+    pub(crate) fn for_prompt(
+        model: &LlamaModel,
+        markers: Option<ThinkingMarkers>,
+        thinking_disabled: bool,
+        prompt_tail: &[LlamaToken],
+    ) -> Self {
+        let Some(markers) = markers else {
+            return Self::Closed;
+        };
+        if thinking_disabled {
+            return Self::Closed;
+        }
+        for token in prompt_tail.iter().rev() {
+            if *token == markers.open {
+                return Self::Open(markers);
+            }
+            if *token == markers.close {
+                return Self::Closed;
+            }
+            if is_control_token(model, *token) {
+                break;
+            }
+        }
+        Self::MayOpen(markers)
+    }
+}
+
+/// A chosen token, and whether it belongs to a thinking block the grammar
+/// was held back for, which is kept out of the answer's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SelectedToken {
+    pub(crate) token: LlamaToken,
+    pub(crate) withheld: bool,
+}
+
+/// What the selector did over one answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SelectionCounts {
+    pub(crate) kept_tokens: u64,
+    pub(crate) grammar_advances: u64,
+    pub(crate) full_vocabulary_masks: u64,
+}
+
+pub(crate) enum TokenSelector {
+    Unconstrained {
+        chain: LlamaSampler,
+        counts: SelectionCounts,
+    },
+    Constrained(ConstrainedSelector),
+}
+
+impl TokenSelector {
+    pub(crate) fn unconstrained(chain: LlamaSampler) -> Self {
+        Self::Unconstrained {
+            chain,
+            counts: SelectionCounts::default(),
+        }
+    }
+
+    pub(crate) fn constrained(
+        chain: LlamaSampler,
+        grammar: LlamaSampler,
+        order: GrammarOrder,
+        gate: ThinkingGate,
+    ) -> Self {
+        Self::Constrained(ConstrainedSelector {
+            chain,
+            grammar,
+            order,
+            gate,
+            candidates: LlamaTokenDataArray::new(Vec::new(), false),
+            counts: SelectionCounts::default(),
+        })
+    }
+
+    pub(crate) fn counts(&self) -> SelectionCounts {
+        match self {
+            Self::Unconstrained { counts, .. } => *counts,
+            Self::Constrained(selector) => selector.counts,
+        }
+    }
+
+    /// Chooses the next token from the logits of the last decoded position
+    /// and advances the chain and the grammar by it.
+    pub(crate) fn select(
+        &mut self,
+        ctx: &LlamaContext,
+    ) -> Result<SelectedToken, TokenSelectionError> {
+        match self {
+            Self::Unconstrained { chain, counts } => {
+                let token = chain.sample(ctx, LAST_DECODED_ROW);
+                counts.kept_tokens += 1;
+                Ok(SelectedToken {
+                    token,
+                    withheld: false,
+                })
+            }
+            Self::Constrained(selector) => selector.select(ctx),
+        }
+    }
+}
+
+pub(crate) struct ConstrainedSelector {
+    chain: LlamaSampler,
+    grammar: LlamaSampler,
+    order: GrammarOrder,
+    gate: ThinkingGate,
+    candidates: LlamaTokenDataArray,
+    counts: SelectionCounts,
+}
+
+impl ConstrainedSelector {
+    fn select(&mut self, ctx: &LlamaContext) -> Result<SelectedToken, TokenSelectionError> {
+        match self.gate {
+            ThinkingGate::Open(markers) => {
+                let token = self.chain.sample(ctx, LAST_DECODED_ROW);
+                if token == markers.close {
+                    self.gate = ThinkingGate::Closed;
+                }
+                self.counts.kept_tokens += 1;
+                Ok(SelectedToken {
+                    token,
+                    withheld: true,
+                })
+            }
+            ThinkingGate::MayOpen(markers) => {
+                let chain_choice = self.chain_choice(ctx)?;
+                if chain_choice == markers.open {
+                    self.chain.accept(chain_choice);
+                    self.gate = ThinkingGate::Open(markers);
+                    self.counts.kept_tokens += 1;
+                    return Ok(SelectedToken {
+                        token: chain_choice,
+                        withheld: true,
+                    });
+                }
+                self.gate = ThinkingGate::Closed;
+                self.select_under_grammar(ctx, Some(chain_choice))
+            }
+            ThinkingGate::Closed => self.select_under_grammar(ctx, None),
+        }
+    }
+
+    fn refill_candidates(&mut self, ctx: &LlamaContext) {
+        self.candidates.data.clear();
+        self.candidates.data.extend(ctx.candidates());
+        self.candidates.selected = None;
+        self.candidates.sorted = false;
+    }
+
+    /// The chain's choice over the full logits, without advancing the chain.
+    fn chain_choice(&mut self, ctx: &LlamaContext) -> Result<LlamaToken, TokenSelectionError> {
+        self.refill_candidates(ctx);
+        self.chain.apply(&mut self.candidates);
+        self.candidates
+            .selected_token()
+            .ok_or(TokenSelectionError::ChainSelectedNothing)
+    }
+
+    fn select_under_grammar(
+        &mut self,
+        ctx: &LlamaContext,
+        chain_choice_already_made: Option<LlamaToken>,
+    ) -> Result<SelectedToken, TokenSelectionError> {
+        let token = match self.order {
+            GrammarOrder::CheckFirst => {
+                let chain_choice = match chain_choice_already_made {
+                    Some(token) => token,
+                    None => self.chain_choice(ctx)?,
+                };
+                if self.grammar_accepts(chain_choice) {
+                    chain_choice
+                } else {
+                    self.masked_choice(ctx)?
+                }
+            }
+            GrammarOrder::MaskFirst => self.masked_choice(ctx)?,
+        };
+
+        self.grammar.accept(token);
+        self.counts.grammar_advances += 1;
+        self.chain.accept(token);
+        self.counts.kept_tokens += 1;
+        Ok(SelectedToken {
+            token,
+            withheld: false,
+        })
+    }
+
+    fn grammar_accepts(&self, token: LlamaToken) -> bool {
+        let mut single_candidate =
+            LlamaTokenDataArray::new(vec![LlamaTokenData::new(token, 1.0, 0.0)], false);
+        self.grammar.apply(&mut single_candidate);
+        single_candidate
+            .data
+            .first()
+            .is_some_and(|candidate| candidate.logit() != f32::NEG_INFINITY)
+    }
+
+    /// The chain's choice among the tokens the grammar accepts.
+    fn masked_choice(&mut self, ctx: &LlamaContext) -> Result<LlamaToken, TokenSelectionError> {
+        self.refill_candidates(ctx);
+        self.grammar.apply(&mut self.candidates);
+        self.counts.full_vocabulary_masks += 1;
+        let grammar_accepts_nothing = self
+            .candidates
+            .data
+            .iter()
+            .all(|candidate| candidate.logit() == f32::NEG_INFINITY);
+        if grammar_accepts_nothing {
+            return Err(GenerationFailure::GrammarAcceptsNothing.into());
+        }
+        self.chain.apply(&mut self.candidates);
+        self.candidates
+            .selected_token()
+            .ok_or(TokenSelectionError::ChainSelectedNothing)
+    }
+}

@@ -6,6 +6,8 @@
 //! mode does the same for decision models (specs/0024, `decide.rs`).
 
 mod decide;
+mod speed;
+mod speed_table;
 
 use anet_explain::EngineBudget;
 use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest, Message};
@@ -30,6 +32,7 @@ use std::time::Instant;
 const USAGE: &str = "usage:
   anet-coverage <gguf file or directory>... --out <results directory> [--threads <n>] [--context <tokens>] [--floor-mib <n>] [--no-repack]
   anet-coverage decide <onnx file or IR directory>... --runtime <unpacked OpenVINO archive> --out <results directory> [--threads <n>] [--allowance-mib <n>] [--device cpu|gpu|npu] [--one]
+  anet-coverage speed <gguf file or directory>... --out <results directory> [--threads <n>] [--no-repack]
 
 Each GGUF file is signed, imported, verified and loaded through the chat
 runtime's own path, checked, and recorded as <results directory>/<file stem>.json;
@@ -266,6 +269,9 @@ fn main() -> ExitCode {
 fn run(arguments: &[String]) -> Result<bool, CoverageError> {
     if arguments.first().is_some_and(|first| first == "decide") {
         return decide::run(&arguments[1..]);
+    }
+    if arguments.first().is_some_and(|first| first == "speed") {
+        return speed::run(&arguments[1..]);
     }
     let options = parse(arguments)?;
     install_log_capture();

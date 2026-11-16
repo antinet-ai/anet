@@ -110,7 +110,13 @@ impl Generation {
     /// Why the answer ended before it finished, where the engine can tell
     /// (specs/0028, WRK-10); read once the text has ended.
     pub fn failure(&self) -> Option<ServeError> {
-        self.handle.failure()
+        self.handle.failure().or_else(|| {
+            self.handle
+                .completion
+                .stream
+                .failure()
+                .map(|failure| ServeError::Engine(failure.to_string()))
+        })
     }
 
     /// Ends the generation before its answer is read, as a stop string

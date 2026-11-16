@@ -336,6 +336,74 @@ pub enum GenerateResponseError {
 
     #[error("Invalid sampler configuration: {0}")]
     InvalidSamplerConfig(#[from] SamplerError),
+
+    #[error("Error choosing the next token: {0}")]
+    TokenSelection(#[from] TokenSelectionError),
+}
+
+/// Why an answer that had started could not be finished, for a cause the
+/// caller can act on. The worker and its model stay up (specs/0063, GRD-4
+/// and GRD-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GenerationFailure {
+    #[error(
+        "the grammar of this request accepts no token at this point of the answer, so the answer cannot continue"
+    )]
+    GrammarAcceptsNothing,
+
+    #[error(
+        "the model ended its answer inside its thinking block, before the grammar of this request could start"
+    )]
+    AnswerEndedInsideThinking,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TokenSelectionError {
+    #[error(transparent)]
+    Failure(#[from] GenerationFailure),
+
+    #[error("The sampling chain selected no token")]
+    ChainSelectedNothing,
+
+    #[error("Could not look up the thinking markers in the vocabulary: {0}")]
+    ThinkingMarkers(#[from] llama_cpp_2::StringToTokenError),
+}
+
+/// Why the next token of an answer could not be chosen or decoded.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NextTokenError {
+    #[error(transparent)]
+    Selection(#[from] TokenSelectionError),
+
+    #[error(transparent)]
+    Decoding(#[from] DecodingError),
+}
+
+impl NextTokenError {
+    pub(crate) fn failure(&self) -> Option<GenerationFailure> {
+        match self {
+            Self::Selection(selection_error) => selection_error.failure(),
+            Self::Decoding(_) => None,
+        }
+    }
+}
+
+impl From<NextTokenError> for GenerateResponseError {
+    fn from(error: NextTokenError) -> Self {
+        match error {
+            NextTokenError::Selection(selection_error) => Self::TokenSelection(selection_error),
+            NextTokenError::Decoding(decoding_error) => Self::Decoding(decoding_error),
+        }
+    }
+}
+
+impl TokenSelectionError {
+    pub(crate) fn failure(&self) -> Option<GenerationFailure> {
+        match self {
+            Self::Failure(failure) => Some(*failure),
+            Self::ChainSelectedNothing | Self::ThinkingMarkers(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -345,6 +413,9 @@ pub enum SamplerError {
 
     #[error("Could not initialize grammar: {0}")]
     GrammarError(#[from] llama_cpp_2::GrammarError),
+
+    #[error("The sampler has {count} grammar steps; a request has at most one grammar")]
+    SeveralGrammars { count: usize },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -497,6 +568,9 @@ pub enum CompletionError {
 
     #[error(transparent)]
     Refused(#[from] Refusal),
+
+    #[error(transparent)]
+    Failed(#[from] GenerationFailure),
 }
 
 /// Why an embedding model could not start or an input could not be

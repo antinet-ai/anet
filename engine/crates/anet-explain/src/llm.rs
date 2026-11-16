@@ -905,6 +905,7 @@ pub enum WriteOutput {
     Token(String),
     Done(String),
     Refused(crate::errors::Refusal),
+    Failed(crate::errors::GenerationFailure),
 }
 
 // Common methods for any workstate type

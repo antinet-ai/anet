@@ -3,6 +3,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 use serde::{Deserialize, Serialize};
 
 use crate::errors::SamplerError;
+use crate::token_selection::{GrammarOrder, ThinkingGate, TokenSelector};
 
 /// Some simple presets, that can be useful for basic sampling.
 pub struct SamplerPresets;
@@ -112,15 +113,65 @@ impl SamplerConfig {
         self
     }
 
-    pub fn to_stateful(&self, model: &LlamaModel) -> Result<LlamaSampler, SamplerError> {
+    /// Whether asking the grammar about the chain's choice first gives the
+    /// same answers as masking the vocabulary before the chain: always for
+    /// a greedy choice over steps that only rescale logits, and for a
+    /// random draw only when no step removes candidates (specs/0063, GRD-1
+    /// and GRD-11).
+    pub(crate) fn grammar_order(&self) -> GrammarOrder {
+        let may_remove_the_likeliest_token = self
+            .steps
+            .iter()
+            .any(|step| matches!(step, ShiftStep::XTC { .. } | ShiftStep::TypicalP { .. }));
+        let truncates = self.steps.iter().any(ShiftStep::truncates);
+        match self.sample_step {
+            Some(SampleStep::Greedy) if !may_remove_the_likeliest_token => GrammarOrder::CheckFirst,
+            Some(SampleStep::Dist) if !truncates => GrammarOrder::CheckFirst,
+            _ => GrammarOrder::MaskFirst,
+        }
+    }
+
+    /// The selector of one answer. The grammar step, wherever it stands in
+    /// the configuration, is taken out of the chain and constrains the
+    /// chain's choice in the order `grammar_order` gives.
+    pub(crate) fn to_token_selector(
+        &self,
+        model: &LlamaModel,
+        thinking_gate: ThinkingGate,
+    ) -> Result<TokenSelector, SamplerError> {
+        self.to_token_selector_in_order(model, thinking_gate, self.grammar_order())
+    }
+
+    pub(crate) fn to_token_selector_in_order(
+        &self,
+        model: &LlamaModel,
+        thinking_gate: ThinkingGate,
+        grammar_order: GrammarOrder,
+    ) -> Result<TokenSelector, SamplerError> {
         let sample_step = self
             .sample_step
             .clone()
             .ok_or(SamplerError::MissingSampleStep)?;
 
+        let grammar_steps: Vec<&ShiftStep> = self
+            .steps
+            .iter()
+            .filter(|step| matches!(step, ShiftStep::Grammar { .. }))
+            .collect();
+        if grammar_steps.len() > 1 {
+            return Err(SamplerError::SeveralGrammars {
+                count: grammar_steps.len(),
+            });
+        }
+        let grammar = grammar_steps
+            .first()
+            .map(|step| self.build_step(model, (*step).clone()))
+            .transpose()?;
+
         let mut shift_steps = self
             .steps
             .iter()
+            .filter(|step| !matches!(step, ShiftStep::Grammar { .. }))
             .map(|step| self.build_step(model, step.clone()))
             .collect::<Result<Vec<_>, SamplerError>>()?;
 
@@ -134,8 +185,14 @@ impl SamplerConfig {
         };
 
         shift_steps.push(final_sampler);
+        let chain = LlamaSampler::chain(shift_steps, true);
 
-        Ok(LlamaSampler::chain(shift_steps, true))
+        Ok(match grammar {
+            Some(grammar) => {
+                TokenSelector::constrained(chain, grammar, grammar_order, thinking_gate)
+            }
+            None => TokenSelector::unconstrained(chain),
+        })
     }
 
     fn build_step(
@@ -285,6 +342,23 @@ pub enum ShiftStep {
         temperature: f32,
     },
 }
+impl ShiftStep {
+    /// Whether the step removes candidates, so that what it keeps depends
+    /// on which tokens it was given.
+    fn truncates(&self) -> bool {
+        match self {
+            ShiftStep::TopK { top_k } => *top_k > 0,
+            ShiftStep::TopP { top_p, .. } => *top_p < 1.0,
+            ShiftStep::MinP { min_p, .. } => *min_p > 0.0,
+            ShiftStep::XTC { .. } | ShiftStep::TypicalP { .. } => true,
+            ShiftStep::Grammar { .. }
+            | ShiftStep::DRY { .. }
+            | ShiftStep::Penalties { .. }
+            | ShiftStep::Temperature { .. } => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum SampleStep {
