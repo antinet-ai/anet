@@ -1,0 +1,54 @@
+{
+  "name": "anet",
+  "version": "0.1.0",
+  "description": "The local Antinet service from Node: the OpenAI client and LangChain.js over its socket or pipe, the decision loop and typed decisions",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./langchain": {
+      "types": "./dist/langchain.d.ts",
+      "default": "./dist/langchain.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "check": "tsc -p tsconfig.json",
+    "test:unit": "node --test test/unit.test.ts"
+  },
+  "dependencies": {
+    "undici": "^8.12.4"
+  },
+  "peerDependencies": {
+    "@langchain/core": "^1.4.1",
+    "@langchain/openai": "^1.8.4",
+    "openai": "^7.57.0"
+  },
+  "peerDependenciesMeta": {
+    "@langchain/core": {
+      "optional": true
+    },
+    "@langchain/openai": {
+      "optional": true
+    },
+    "openai": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@langchain/core": "1.4.1",
+    "@langchain/openai": "1.8.4",
+    "@types/node": "22.20.5",
+    "openai": "7.57.0",
+    "typescript": "7.0.2"
+  }
+}

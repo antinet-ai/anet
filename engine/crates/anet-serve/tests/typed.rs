@@ -13,6 +13,7 @@ use anet_trust::platform::Platform;
 use anet_trust::sign::BundleSpec;
 use anet_trust::typed::TYPED_RUNTIME_ENTRY_FILE;
 use anet_trust::{BundleKind, ModelRole, Sha256Digest, TypedRuntimeEntry};
+use common::sdk::{Sdk, run_sdk};
 use common::{Connection, Running, config, events_named, import_bundle, site_directory};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -570,13 +571,12 @@ async fn measure_typed_models_on_the_cpu() {
     running.stop().await;
 }
 
-/// specs/0055 PY-5, PY-6, PY-8, PY-12: the Python SDK loads a typed model,
-/// asks three questions, has an Operator confirm one answer and unloads
-/// it. Ignored because it runs `uv`, which fetches the locked packages on
-/// its first run; run it with `--ignored`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore]
-async fn the_python_sdk_decides_typed() {
+/// The SDK loads a typed model, asks three questions, has an Operator
+/// confirm one answer and unloads it: specs/0055 PY-5, PY-6, PY-8 and
+/// PY-12, specs/0056 NODE-5, NODE-6, NODE-8 and NODE-12, and specs/0057
+/// CS-6, CS-7, CS-9 and CS-13. Each is ignored because its SDK's tool
+/// fetches the locked packages on its first run; run it with `--ignored`.
+async fn the_sdk_decides_typed(sdk: Sdk) {
     let runner = directory_from("ANET_TEST_TYPED_RUNNER", "the anet-typed executable");
     let model = directory_from("ANET_TEST_TYPED_MODEL", "a typed-decision model directory");
     let (site, records_directory, _) = typed_site(true);
@@ -586,7 +586,8 @@ async fn the_python_sdk_decides_typed() {
     let running = Running::start(config).await;
     let mut engineer = person(&running, "engineer").await;
     import_model(&mut engineer, &model, MODEL_NAME, 1).await;
-    common::run_python_sdk(
+    run_sdk(
+        sdk,
         &running.socket_path,
         "typed",
         &[
@@ -601,4 +602,22 @@ async fn the_python_sdk_decides_typed() {
     .await;
     drop(engineer);
     running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn the_python_sdk_decides_typed() {
+    the_sdk_decides_typed(Sdk::Python).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn the_node_sdk_decides_typed() {
+    the_sdk_decides_typed(Sdk::Node).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn the_dotnet_sdk_decides_typed() {
+    the_sdk_decides_typed(Sdk::DotNet).await;
 }

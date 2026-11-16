@@ -8,6 +8,7 @@ use anet_test_support::SignedModelSite as Site;
 use anet_trust::sign::BundleSpec;
 use anet_trust::{BundleKind, ModelRole};
 use base64::Engine as _;
+use common::sdk::{Sdk, run_sdk};
 use common::{Connection, Running, config, events_named, import_bundle, site_directory};
 use std::path::PathBuf;
 
@@ -321,13 +322,12 @@ async fn embeddings_load_within_the_estimate() {
     running.stop().await;
 }
 
-/// specs/0055 PY-1 to PY-3, PY-7, PY-9, PY-12: the Python SDK's chat,
-/// LangChain and embedding tests against this site's two models. Ignored
-/// because it runs `uv`, which fetches the locked packages on its first
-/// run; run it with `--ignored`.
-#[tokio::test]
-#[ignore]
-async fn the_python_sdk_chats_and_embeds() {
+/// The SDK's chat, LangChain and embedding tests against this site's two
+/// models: specs/0055 PY-1 to PY-3, PY-7, PY-9 and PY-12, specs/0056
+/// NODE-1 to NODE-3, NODE-7, NODE-9, NODE-11 and NODE-12, and specs/0057
+/// CS-1 to CS-4, CS-8 and CS-13. Each is ignored because its SDK's tool
+/// fetches the locked packages on its first run; run it with `--ignored`.
+async fn the_sdk_chats_and_embeds(sdk: Sdk) {
     let site = site_with_embedding_model();
     let running = Running::start(config(&site, 16 << 30)).await;
     let environment = [
@@ -345,7 +345,25 @@ async fn the_python_sdk_chats_and_embeds() {
             anet_test_support::PERSON_PASSWORD.to_string(),
         ),
     ];
-    common::run_python_sdk(&running.socket_path, "chat", &environment).await;
-    common::run_python_sdk(&running.socket_path, "embeddings", &environment).await;
+    run_sdk(sdk, &running.socket_path, "chat", &environment).await;
+    run_sdk(sdk, &running.socket_path, "embeddings", &environment).await;
     running.stop().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_python_sdk_chats_and_embeds() {
+    the_sdk_chats_and_embeds(Sdk::Python).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_node_sdk_chats_and_embeds() {
+    the_sdk_chats_and_embeds(Sdk::Node).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn the_dotnet_sdk_chats_and_embeds() {
+    the_sdk_chats_and_embeds(Sdk::DotNet).await;
 }
