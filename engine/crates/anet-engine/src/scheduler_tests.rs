@@ -16,6 +16,7 @@ pub(crate) fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSett
         waiting_limit: Duration::from_secs(30),
         output_reserve_cells: 16,
         starting_prompt_chunk: 256,
+        lone_prompt_chunk: 512,
         max_draft_tokens: 0,
     }
 }

@@ -22,6 +22,7 @@ const CONCURRENCY_LEVELS: [usize; 3] = [1, 2, 4];
 const ANSWER_TOKENS: u32 = 128;
 const CACHE_ANSWER_TOKENS: u32 = 4;
 const CACHED_PROMPT_SENTENCES: usize = 150;
+const DRAFT_TOKENS: u32 = 8;
 const OWNER: &str = "coverage";
 const STORY_SUBJECTS: [&str; 4] = [
     "a lighthouse keeper",
@@ -48,11 +49,27 @@ pub(crate) struct CacheFigure {
     pub(crate) hit_share_of_miss: f64,
 }
 
+/// Drafting on an answer that copies its input (BEN-2, SPD-3).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct DraftFigure {
+    pub(crate) drafted_tokens: u64,
+    pub(crate) accepted_draft_tokens: u64,
+    /// The accepted share of the drafted tokens.
+    pub(crate) acceptance_rate: f64,
+    /// Answer tokens per decode turn; 1 without drafts.
+    pub(crate) tokens_per_decode_turn: f64,
+    pub(crate) tokens_per_second_without_drafts: Summary,
+    pub(crate) tokens_per_second_with_drafts: Summary,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct EngineRecord {
     pub(crate) sequences: u32,
     pub(crate) concurrency: Vec<ConcurrencyFigure>,
     pub(crate) cache: CacheFigure,
+    /// Absent in records taken before drafting existed.
+    #[serde(default)]
+    pub(crate) drafts: Option<DraftFigure>,
 }
 
 struct TimedAnswer {
@@ -110,9 +127,8 @@ fn timed_answer(engine: &ModelEngine, request: CompletionRequest) -> Result<Time
     })
 }
 
-pub(crate) fn measure(model: &Arc<Model>) -> Result<EngineRecord, CoverageError> {
-    let failed = |error: String| site_error("engine", error);
-    let engine = ModelEngine::start(
+fn engine_with(model: &Arc<Model>, max_draft_tokens: u32) -> Result<ModelEngine, CoverageError> {
+    ModelEngine::start(
         Arc::clone(model),
         EngineSettings {
             context_cells: ENGINE_CONTEXT_CELLS.min(model.max_ctx()),
@@ -122,10 +138,69 @@ pub(crate) fn measure(model: &Arc<Model>) -> Result<EngineRecord, CoverageError>
             waiting_limit: Duration::from_secs(30),
             output_reserve_cells: ANSWER_TOKENS,
             starting_prompt_chunk: 256,
-            max_draft_tokens: 0,
+            max_draft_tokens,
         },
     )
-    .map_err(|error| site_error("engine", crate::error_kind(&error)))?;
+    .map_err(|error| site_error("engine", crate::error_kind(&error)))
+}
+
+/// Decode speed of an answer that copies its input, with drafting off and
+/// on. Each run asks about another report, so none starts from the cached
+/// prefix of the one before, and the two engines read the same prompts.
+fn measure_drafts(model: &Arc<Model>) -> Result<DraftFigure, CoverageError> {
+    let failed = |error: String| site_error("engine", error);
+    let copy_request = |run: usize| {
+        request(
+            format!(
+                "Report {run}. Repeat the following two sentences exactly, three times, and write nothing else: {FILLER_SENTENCE}Pump P-{run} on line 3 was inspected and found in good order."
+            ),
+            ANSWER_TOKENS,
+        )
+    };
+    let decode_rates = |engine: &ModelEngine| -> Result<Vec<f64>, CoverageError> {
+        let mut rates = Vec::with_capacity(RUNS_PER_FIGURE);
+        for run in 0..RUNS_PER_FIGURE {
+            let sent_at = Instant::now();
+            let answer = timed_answer(engine, copy_request(run)).map_err(failed)?;
+            let decode_seconds = answer.finished_at.duration_since(sent_at).as_secs_f64()
+                - answer.first_token_seconds;
+            if answer.tokens > 1 && decode_seconds > 0.0 {
+                rates.push(f64::from(answer.tokens - 1) / decode_seconds);
+            }
+        }
+        Ok(rates)
+    };
+    let without_drafts = engine_with(model, 0)?;
+    let rates_without = decode_rates(&without_drafts)?;
+    drop(without_drafts);
+    let with_drafts = engine_with(model, DRAFT_TOKENS)?;
+    let rates_with = decode_rates(&with_drafts)?;
+    let stats = with_drafts
+        .stats()
+        .blocking_recv()
+        .map_err(|_| site_error("engine", "the engine went away"))?;
+    let not_timed = || site_error("engine", "no copying answer was timed");
+    Ok(DraftFigure {
+        drafted_tokens: stats.drafted_tokens,
+        accepted_draft_tokens: stats.accepted_draft_tokens,
+        acceptance_rate: if stats.drafted_tokens == 0 {
+            0.0
+        } else {
+            stats.accepted_draft_tokens as f64 / stats.drafted_tokens as f64
+        },
+        tokens_per_decode_turn: if stats.decode_turns == 0 {
+            1.0
+        } else {
+            stats.decoded_tokens as f64 / stats.decode_turns as f64
+        },
+        tokens_per_second_without_drafts: summary(&rates_without).ok_or_else(not_timed)?,
+        tokens_per_second_with_drafts: summary(&rates_with).ok_or_else(not_timed)?,
+    })
+}
+
+pub(crate) fn measure(model: &Arc<Model>) -> Result<EngineRecord, CoverageError> {
+    let failed = |error: String| site_error("engine", error);
+    let engine = engine_with(model, 0)?;
 
     let mut concurrency = Vec::with_capacity(CONCURRENCY_LEVELS.len());
     for requests_at_once in CONCURRENCY_LEVELS {
@@ -220,8 +295,11 @@ pub(crate) fn measure(model: &Arc<Model>) -> Result<EngineRecord, CoverageError>
         summary(&misses).ok_or_else(|| site_error("engine", "no miss was timed"))?;
     let first_token_seconds_on_a_hit =
         summary(&hits).ok_or_else(|| site_error("engine", "no hit was timed"))?;
+    drop(engine);
+    let drafts = measure_drafts(model)?;
     Ok(EngineRecord {
         sequences: SEQUENCES,
+        drafts: Some(drafts),
         concurrency,
         cache: CacheFigure {
             prompt_tokens,
