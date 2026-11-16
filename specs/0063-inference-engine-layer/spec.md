@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | The inference review of 2026-11-16 (TODO.md MVP item 11), items 1 to 7: everything that makes language models faster on the backend we ship today, from the 4-core floor to a GPU that llama.cpp offloads to. Supersedes specs/0062, whose work is step 1 here. The NVIDIA rack tier, the Intel tier and larger CPU servers are each their own later spec (Scope). |
 | Affects | A new crate `anet-engine` (scheduler, prefix cache, constraint driver, speculation); `anet-explain` (`chat.rs`, `llm.rs`, `embed.rs`, `sampler_config.rs`, `errors.rs`, `memory/`: it becomes the llama.cpp backend of the engine layer and keeps templates, tokenization and model facts); `anet-serve` (`scheduler.rs` replaced, `engine.rs`, `worker/protocol.rs`, `worker/child.rs`, `worker/supervisor.rs`, `api/bounds.rs`, `api/tools.rs`, `decisions.rs`); `anet-worker-channel` (protocol version); `anet-grammar` and `anet-grammar-macro` (emit the llguidance grammar format); `anet-pipeline` (`explainer.rs`); `anet-records` (new record fields); `anet-coverage` (`speed` mode); `engine/patches/llama-cpp-2`; `anet-sbom`; `deny.toml`; `security/threat-model.md`; `TODO.md` |
-| Approved by | |
+| Approved by | Ibrahim Rayamah, 2026-11-16, with the open decisions delegated (status log) |
 
 ## Problem and outcome
 
@@ -124,7 +124,8 @@ Out, each its own spec:
 
 | ID | Requirement |
 |---|---|
-| GRD-1 | WHEN a request has a grammar, the engine SHALL select each token with the sampling chain over the full logits, keep it if the grammar accepts it, and otherwise mask the full logits with the grammar, run the chain again and select from that. |
+| GRD-1 | WHEN a request has a grammar, and its sampling chain either ends in a greedy step or has no truncating step (top-k, top-p, min-p), the engine SHALL select each token with the chain over the full logits, keep it if the grammar accepts it, and otherwise mask the full logits with the grammar, run the chain again and select from that. |
+| GRD-11 | WHEN a request has a grammar and its chain has a truncating step and does not end in a greedy step, the engine SHALL mask the full logits with the grammar before the chain on every token, so the answer is drawn from the grammar's distribution exactly. |
 | GRD-2 | The engine SHALL advance the grammar and the chain exactly once per kept token, and SHALL keep only tokens the grammar accepts. |
 | GRD-3 | WHILE the chain's final step is greedy, a constrained answer SHALL equal, token for token, the answer with the mask applied before every step. |
 | GRD-4 | IF the grammar accepts no token of the vocabulary, THEN the request SHALL end with a typed error naming the grammar as the cause, and no token SHALL be passed to the grammar. |
@@ -214,6 +215,7 @@ Memory is counted in context cells: one cell holds one token position of one mod
 | MEA-2 | The named test on the test models. Its result is written here and decides whether the reviewer may later relax REP-1. | Owed |
 | GRD-1, GRD-2 | `anet-explain` tests on the test model: a JSON answer parses; a counting wrapper sees one grammar advance per kept token; a grammar that refuses the model's first choice takes the mask path. | Owed |
 | GRD-3 | Temperature 0, three prompts, JSON and explanation grammars: equal to a mask-first chain built in the test. | Owed |
+| GRD-11 | A unit test builds a sampled chain with top-k and a grammar and finds the grammar applied before the chain on every token; the answer validates. | Owed |
 | GRD-4 | A grammar that accepts nothing after its first token ends with the typed error and the process stays up. The explanation grammar at its length limit no longer reaches the throw. | Owed |
 | GRD-5, GRD-6 | `anet-serve` tests: Qwen3 with default thinking answers a `json_object` request with a non-empty object after its thinking block. A token limit inside the thinking block gives `length` and empty content. | Owed |
 | GRD-7 to GRD-9 | Tests: every grammar kind validates its answer under llguidance. A sampler error injected in a test reaches the caller. The second request with the same schema compiles nothing. Each keyword in the "Schema keywords" list of Context is either enforced (a violating answer cannot be produced) or refused by name. | Owed |
@@ -256,10 +258,11 @@ Memory is counted in context cells: one cell holds one token position of one mod
 
 ## Risks and open questions
 
-- **For the reviewer: reproducible requests.** REP-1 runs decision and explainer requests alone. If MEA-2 shows shared steps give equal answers on every benchmarked model, relax it or keep it?
-- **For the reviewer: cache owner.** PCH-2 binds the cache to the principal. A wider owner (a group of principals) needs a grouping the access model does not have. Accept per principal?
-- **For the reviewer: sampled answers.** With top-k or top-p, check-first truncates the model's own distribution before the grammar (Context, Reasoned). Accept, or keep the full mask whenever a truncating step is present?
-- **For the reviewer: defaults to set.** The waiting limit (SCH-7), the output reserve (SCH-9), the starting prompt chunk limit (SCH-5) MEA-1's factor and PCH-9's share need values. Proposed: 30 seconds, 512 cells, 256 tokens, 1.3 times, 25%.
+- **Decided, 2026-11-16 (delegated by the reviewer, the strictest option that can be verified in each case):**
+  - *Reproducible requests.* REP-1 stays whatever MEA-2 shows. A measurement on some models cannot prove equality on every model a site may load. MEA-2 is still run and recorded.
+  - *Cache owner.* The principal (PCH-2). A wider owner would need a grouping the access model does not have, and would let callers time each other.
+  - *Sampled answers.* Check-first is used only where it is exact (GRD-1). A sampled chain with a truncating step masks first (GRD-11) and stays at today's speed.
+  - *Defaults.* Waiting limit 30 seconds (SCH-7), output reserve 512 cells (SCH-9), starting prompt chunk limit 256 tokens (SCH-5), MEA-1's factor 1.3 and PCH-9's share 25%. Each is a site setting or a recorded threshold, and changes with a status log entry when a measurement says so.
 - **Unverified:**
   - That llguidance enforces each keyword in the "Schema keywords" list. GRD-9 holds either way, by refusing what it does not.
   - That llguidance's grammar format expresses the explanation grammar's bounded repetition. To be read before step 5.
@@ -272,3 +275,4 @@ Memory is counted in context cells: one cell holds one token position of one mod
 
 - 2026-11-16: Draft, from the inference review and the measurements in Context. Supersedes the specs/0062 draft.
 - 2026-11-16: Rewritten after review as the llama.cpp tier only. The review found that the backend interface did not fit the two engines named for the other tiers, that the upgrade gate contradicted the measurements, that verification asserted answers equal where the risks said they might differ, that the cache owner did not exist in the access model, and that one spec for four tiers could reach Implemented with most of it never run. The other tiers move to later specs behind a spike. The disk tier, thread binding, adapters and the quantized KV cache are out.
+- 2026-11-16: Approved by Ibrahim Rayamah, who delegated the open decisions ("make the decisions and start"). The decisions are recorded under Risks and open questions. GRD-11 added for sampled chains with a truncating step.
