@@ -367,3 +367,133 @@ async fn the_node_sdk_chats_and_embeds() {
 async fn the_dotnet_sdk_chats_and_embeds() {
     the_sdk_chats_and_embeds(Sdk::DotNet).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn the_cpp_sdk_chats_and_embeds() {
+    the_sdk_chats_and_embeds(Sdk::Cpp).await;
+}
+
+/// specs/0059 RS-1 to RS-5, RS-8, RC-1: the Rust SDK chats, streams, calls
+/// a tool and embeds as the bound program, keeps a person's session across
+/// an idle gap, and reports the service's refusals.
+#[tokio::test]
+async fn the_rust_client_chats_and_embeds() {
+    use anet_client::{AnetError, ChatRequest, Client, ConnectOptions, Message, Tool};
+    let site = site_with_embedding_model();
+    let running = Running::start(config(&site, 16 << 30)).await;
+    let options = ConnectOptions {
+        socket: Some(running.socket_path.clone()),
+        ..ConnectOptions::default()
+    };
+    let model = anet_test_support::SIGNED_MODEL_NAME;
+    let asked = |prompt: &str, max_tokens: u32| {
+        let mut request = ChatRequest::new(model, vec![Message::user(prompt)]);
+        request.max_tokens = Some(max_tokens);
+        request.temperature = Some(0.0);
+        request.chat_template_kwargs = Some([("enable_thinking".to_string(), false)].into());
+        request
+    };
+    let question = "Describe a boiler feed pump in one sentence.";
+    let mut client = Client::connect(&options).await.unwrap();
+
+    let answered = client.chat(&asked(question, 12)).await.unwrap();
+    assert!(!answered.text().unwrap().trim().is_empty());
+    assert!(answered.usage.completion_tokens <= 12);
+
+    let mut streamed = String::new();
+    let mut finish = None;
+    let mut stream = client.chat_stream(&asked(question, 12)).await.unwrap();
+    while let Some(chunk) = stream.next().await {
+        for choice in chunk.unwrap().choices {
+            streamed.push_str(choice.delta.content.as_deref().unwrap_or_default());
+            finish = choice.finish_reason.or(finish);
+        }
+    }
+    assert!(!streamed.trim().is_empty());
+    assert!(
+        matches!(finish.as_deref(), Some("stop" | "length")),
+        "{finish:?}"
+    );
+
+    let mut tool_request = asked("What is the weather in Izmir?", 64);
+    tool_request.tools = Some(vec![Tool::function(
+        "get_weather",
+        "The current weather in a city",
+        serde_json::json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}),
+    )]);
+    tool_request.tool_choice = Some(serde_json::json!("required"));
+    let called = client.chat(&tool_request).await.unwrap();
+    let call = &called.choices[0].message.tool_calls.as_ref().unwrap()[0];
+    assert_eq!(call.function.name, "get_weather");
+    assert!(call.function.arguments.contains("city"));
+
+    assert!(
+        client
+            .models()
+            .await
+            .unwrap()
+            .iter()
+            .any(|listed| listed["id"] == model)
+    );
+    assert!(client.tasks().await.is_ok());
+
+    let texts = [
+        "boiler feed pump",
+        "the pump that feeds the boiler",
+        "night shift rota",
+    ];
+    let vectors = client.embeddings(EMBEDDING_MODEL, &texts).await.unwrap();
+    let direct = client
+        .request_json(
+            "POST",
+            "/v1/embeddings",
+            Some(&serde_json::json!({"model": EMBEDDING_MODEL, "input": texts})),
+        )
+        .await
+        .unwrap();
+    for (index, vector) in vectors.iter().enumerate() {
+        let through_route: Vec<f32> =
+            serde_json::from_value(direct["data"][index]["embedding"].clone()).unwrap();
+        assert!(cosine(vector, &through_route) > 0.9999);
+    }
+    assert!(cosine(&vectors[0], &vectors[1]) > cosine(&vectors[0], &vectors[2]));
+
+    let mut person = Client::connect(&options).await.unwrap();
+    person
+        .login("engineer", anet_test_support::PERSON_PASSWORD)
+        .await
+        .unwrap();
+    assert!(person.status().await.unwrap()["threads"].as_u64().unwrap() >= 1);
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert!(person.status().await.unwrap()["threads"].as_u64().unwrap() >= 1);
+    assert!(
+        !person
+            .chat(&asked(question, 4))
+            .await
+            .unwrap()
+            .choices
+            .is_empty()
+    );
+    person.logout().await.unwrap();
+
+    let wrong = client
+        .login("engineer", "not the password")
+        .await
+        .unwrap_err();
+    assert_eq!(wrong.status(), Some(401), "{wrong}");
+    let unknown = client.load_task("no-such-task").await.unwrap_err();
+    assert!(matches!(unknown.status(), Some(404 | 503)), "{unknown}");
+    assert!(unknown.code().is_some(), "{unknown}");
+    let late = Client::connect(&ConnectOptions {
+        request_timeout: std::time::Duration::from_millis(1),
+        ..options.clone()
+    })
+    .await
+    .unwrap()
+    .chat(&asked(question, 64))
+    .await
+    .unwrap_err();
+    assert!(matches!(late, AnetError::Timeout { .. }), "{late}");
+    running.stop().await;
+}

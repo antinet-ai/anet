@@ -1,0 +1,458 @@
+//! The C interface of the Rust SDK (specs/0059, CPP-1 to CPP-3, CPP-5),
+//! declared in `sdk/cpp/include/anet_client.h`.
+//!
+//! Every function reports failure through its return value (false or null)
+//! and, when `error` is not null, an `AnetError` the caller frees with
+//! `anet_error_free`; on success `*error` is set to null. Requests and
+//! answers are JSON text; a returned string is freed with
+//! `anet_string_free`. Each client owns a single-threaded runtime and holds
+//! its connection behind a mutex, so calls from several threads queue on the
+//! one connection. No panic crosses the boundary.
+
+mod support;
+
+use anet_client::{Action, ChatRequest, Client, ConnectOptions, Question};
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use support::{Failure, answer, argument, guarded, json, optional_text, text, with_client};
+
+pub struct AnetClient {
+    runtime: tokio::runtime::Runtime,
+    client: Mutex<Client>,
+}
+
+pub struct AnetError {
+    /// The HTTP status of a refusal; 0 when no answer came.
+    status: c_int,
+    code: Option<CString>,
+    message: CString,
+}
+
+impl AnetError {
+    pub(crate) fn new(status: c_int, code: Option<CString>, message: CString) -> Self {
+        Self {
+            status,
+            code,
+            message,
+        }
+    }
+}
+
+pub type AnetChunkCallback =
+    Option<unsafe extern "C" fn(chunk_json: *const c_char, context: *mut c_void)>;
+
+/// Connects to `socket`, else `ANET_SOCKET`, else the platform's default.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_connect(
+    socket: *const c_char,
+    error: *mut *mut AnetError,
+) -> *mut AnetClient {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, std::ptr::null_mut(), || {
+            let socket = optional_text(socket, "socket")?.map(PathBuf::from);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| {
+                    argument(format!("could not start the client's runtime: {error}"))
+                })?;
+            let options = ConnectOptions {
+                socket,
+                ..ConnectOptions::default()
+            };
+            let client = runtime.block_on(Client::connect(&options))?;
+            Ok(Box::into_raw(Box::new(AnetClient {
+                runtime,
+                client: Mutex::new(client),
+            })))
+        })
+    }
+}
+
+/// Closes the connection, which ends a logged-in person's session.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_free(client: *mut AnetClient) {
+    if !client.is_null() {
+        // SAFETY: the client came from `anet_client_connect` and is freed once.
+        drop(unsafe { Box::from_raw(client) });
+    }
+}
+
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_login(
+    client: *mut AnetClient,
+    name: *const c_char,
+    password: *const c_char,
+    error: *mut *mut AnetError,
+) -> bool {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, false, || {
+            let (name, password) = (text(name, "name")?, text(password, "password")?);
+            with_client(client, async |connection| {
+                Ok(connection.login(name, password).await.map(|()| true)?)
+            })
+        })
+    }
+}
+
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_logout(
+    client: *mut AnetClient,
+    error: *mut *mut AnetError,
+) -> bool {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, false, || {
+            with_client(client, async |connection| {
+                Ok(connection.logout().await.map(|()| true)?)
+            })
+        })
+    }
+}
+
+/// Any route: `body_json` may be null; the answer is JSON (`null` when empty).
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_request(
+    client: *mut AnetClient,
+    method: *const c_char,
+    path: *const c_char,
+    body_json: *const c_char,
+    error: *mut *mut AnetError,
+) -> *mut c_char {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, std::ptr::null_mut(), || {
+            let (method, path) = (text(method, "method")?, text(path, "path")?);
+            let body = optional_text(body_json, "body_json")?
+                .map(|body| json(body, "body_json"))
+                .transpose()?;
+            let value = with_client(client, async |connection| {
+                Ok(connection.request_json(method, path, body.as_ref()).await?)
+            })?;
+            answer(&value)
+        })
+    }
+}
+
+fn chat_request(request_json: &str) -> Result<ChatRequest, Failure> {
+    serde_json::from_str(request_json)
+        .map_err(|error| argument(format!("request_json is not a chat request: {error}")))
+}
+
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_chat(
+    client: *mut AnetClient,
+    request_json: *const c_char,
+    error: *mut *mut AnetError,
+) -> *mut c_char {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, std::ptr::null_mut(), || {
+            let request = chat_request(text(request_json, "request_json")?)?;
+            let completion = with_client(client, async |connection| {
+                Ok(connection.chat(&request).await?)
+            })?;
+            answer(&completion)
+        })
+    }
+}
+
+/// Streams a chat, calling `on_chunk` with each chunk's JSON on this thread.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_chat_stream(
+    client: *mut AnetClient,
+    request_json: *const c_char,
+    on_chunk: AnetChunkCallback,
+    context: *mut c_void,
+    error: *mut *mut AnetError,
+) -> bool {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, false, || {
+            let request = chat_request(text(request_json, "request_json")?)?;
+            let on_chunk = on_chunk.ok_or_else(|| argument("on_chunk is null"))?;
+            with_client(client, async |connection| {
+                let mut stream = connection.chat_stream(&request).await?;
+                while let Some(chunk) = stream.next().await {
+                    let chunk = answer(&chunk?)?;
+                    // SAFETY: the caller's callback reads the text during the call.
+                    on_chunk(chunk, context);
+                    drop(CString::from_raw(chunk));
+                }
+                Ok(true)
+            })
+        })
+    }
+}
+
+/// `texts_json` is a JSON array of strings; the answer is an array of vectors.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_embeddings(
+    client: *mut AnetClient,
+    model: *const c_char,
+    texts_json: *const c_char,
+    error: *mut *mut AnetError,
+) -> *mut c_char {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, std::ptr::null_mut(), || {
+            let model = text(model, "model")?;
+            let texts: Vec<String> = serde_json::from_str(text(texts_json, "texts_json")?)
+                .map_err(|error| {
+                    argument(format!("texts_json is not an array of strings: {error}"))
+                })?;
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let vectors = with_client(client, async |connection| {
+                Ok(connection.embeddings(model, &texts).await?)
+            })?;
+            answer(&vectors)
+        })
+    }
+}
+
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_decide(
+    client: *mut AnetClient,
+    task: *const c_char,
+    case_json: *const c_char,
+    error: *mut *mut AnetError,
+) -> *mut c_char {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, std::ptr::null_mut(), || {
+            let task = text(task, "task")?;
+            let case = json(text(case_json, "case_json")?, "case_json")?;
+            let decision = with_client(client, async |connection| {
+                Ok(connection.decide(task, &case).await?)
+            })?;
+            answer(&decision)
+        })
+    }
+}
+
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_explanation(
+    client: *mut AnetClient,
+    task: *const c_char,
+    decision_id: *const c_char,
+    error: *mut *mut AnetError,
+) -> *mut c_char {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, std::ptr::null_mut(), || {
+            let (task, decision_id) = (text(task, "task")?, text(decision_id, "decision_id")?);
+            let explanation = with_client(client, async |connection| {
+                Ok(connection.explanation(task, decision_id).await?)
+            })?;
+            answer(&explanation)
+        })
+    }
+}
+
+unsafe fn action(name: *const c_char, assignee: *const c_char) -> Result<Action, Failure> {
+    // SAFETY: as for `text`.
+    let (name, assignee) = unsafe { (text(name, "action")?, optional_text(assignee, "assignee")?) };
+    Action::named(name, assignee).map_err(argument)
+}
+
+/// `action` is `confirm`, `dismiss` or `reassign`; `assignee` is required
+/// for `reassign` and must be null otherwise; `comment` may be null.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_act(
+    client: *mut AnetClient,
+    task: *const c_char,
+    decision_id: *const c_char,
+    action_name: *const c_char,
+    assignee: *const c_char,
+    comment: *const c_char,
+    error: *mut *mut AnetError,
+) -> bool {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, false, || {
+            let (task, decision_id) = (text(task, "task")?, text(decision_id, "decision_id")?);
+            let (action, comment) = (
+                action(action_name, assignee)?,
+                optional_text(comment, "comment")?,
+            );
+            with_client(client, async |connection| {
+                Ok(connection
+                    .act(task, decision_id, &action, comment)
+                    .await
+                    .map(|()| true)?)
+            })
+        })
+    }
+}
+
+/// `questions_json` is an object of named questions, each of type `choice`,
+/// `score` or `noul`; `state_json` is any JSON value.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_decide_typed(
+    client: *mut AnetClient,
+    model: *const c_char,
+    state_json: *const c_char,
+    questions_json: *const c_char,
+    error: *mut *mut AnetError,
+) -> *mut c_char {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, std::ptr::null_mut(), || {
+            let model = text(model, "model")?;
+            let state = json(text(state_json, "state_json")?, "state_json")?;
+            let serde_json::Value::Object(asked) =
+                json(text(questions_json, "questions_json")?, "questions_json")?
+            else {
+                return Err(argument(
+                    "questions_json must be an object of named questions",
+                ));
+            };
+            let mut names = Vec::with_capacity(asked.len());
+            let mut built = Vec::with_capacity(asked.len());
+            for (name, question) in asked {
+                built.push(Question::from_json(question).map_err(argument)?);
+                names.push(name);
+            }
+            let questions: Vec<(&str, Question)> =
+                names.iter().map(String::as_str).zip(built).collect();
+            let decided = with_client(client, async |connection| {
+                Ok(connection.decide_typed(model, &state, &questions).await?)
+            })?;
+            answer(&decided)
+        })
+    }
+}
+
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_client_act_typed(
+    client: *mut AnetClient,
+    model: *const c_char,
+    decision_id: *const c_char,
+    action_name: *const c_char,
+    assignee: *const c_char,
+    comment: *const c_char,
+    error: *mut *mut AnetError,
+) -> bool {
+    // SAFETY: the arguments follow the header's contract.
+    unsafe {
+        guarded(error, false, || {
+            let (model, decision_id) = (text(model, "model")?, text(decision_id, "decision_id")?);
+            let (action, comment) = (
+                action(action_name, assignee)?,
+                optional_text(comment, "comment")?,
+            );
+            with_client(client, async |connection| {
+                Ok(connection
+                    .act_typed(model, decision_id, &action, comment)
+                    .await
+                    .map(|()| true)?)
+            })
+        })
+    }
+}
+
+/// The HTTP status of a refusal; 0 when no answer came.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_error_status(error: *const AnetError) -> c_int {
+    // SAFETY: a non-null error came from this library and is not freed.
+    unsafe { error.as_ref() }.map_or(0, |error| error.status)
+}
+
+/// The service's code for a refusal, or null.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_error_code(error: *const AnetError) -> *const c_char {
+    // SAFETY: as for `anet_error_status`.
+    unsafe { error.as_ref() }
+        .and_then(|error| error.code.as_ref())
+        .map_or(std::ptr::null(), |code| code.as_ptr())
+}
+
+/// What failed, in words; never null for an error this library made.
+///
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_error_message(error: *const AnetError) -> *const c_char {
+    // SAFETY: as for `anet_error_status`.
+    unsafe { error.as_ref() }.map_or(std::ptr::null(), |error| error.message.as_ptr())
+}
+
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_error_free(error: *mut AnetError) {
+    if !error.is_null() {
+        // SAFETY: the error came from this library and is freed once.
+        drop(unsafe { Box::from_raw(error) });
+    }
+}
+
+/// # Safety
+///
+/// Every pointer follows the contract in `sdk/cpp/include/anet_client.h`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anet_string_free(text: *mut c_char) {
+    if !text.is_null() {
+        // SAFETY: the string came from this library and is freed once.
+        drop(unsafe { CString::from_raw(text) });
+    }
+}

@@ -83,6 +83,7 @@ name = "anet-cli"
 version = "0.1.0"
 dependencies = [
  "anet-access",
+ "anet-client",
  "anet-records",
  "anet-sensors",
  "anet-serve",
@@ -105,6 +106,31 @@ dependencies = [
  "windows-service",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "anet-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "anet-client-c"
+version = "0.1.0"
+dependencies = [
+ "anet-client",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -308,6 +334,7 @@ dependencies = [
 name = "anet-serve"
 version = "0.1.0"
 dependencies = [
+ "anet-client",
  "anet-decide",
  "anet-explain",
  "anet-gguf",

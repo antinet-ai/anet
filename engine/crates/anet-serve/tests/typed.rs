@@ -621,3 +621,113 @@ async fn the_node_sdk_decides_typed() {
 async fn the_dotnet_sdk_decides_typed() {
     the_sdk_decides_typed(Sdk::DotNet).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn the_cpp_sdk_decides_typed() {
+    the_sdk_decides_typed(Sdk::Cpp).await;
+}
+
+/// specs/0059 RS-7, RC-1: the Rust SDK loads a typed model, asks three
+/// questions built with its builders, has an Operator confirm one answer
+/// while the program is refused, and unloads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_rust_client_decides_typed() {
+    use anet_client::{Action, Client, ConnectOptions, Question, TypedValue};
+    let runner = directory_from("ANET_TEST_TYPED_RUNNER", "the anet-typed executable");
+    let model = directory_from("ANET_TEST_TYPED_MODEL", "a typed-decision model directory");
+    let (site, records_directory, _) = typed_site(true);
+    let mut config = config(&site, 16 << 30);
+    config.records_directory = Some(records_directory);
+    config.typed_runner = Some(runner);
+    let running = Running::start(config).await;
+    let mut engineer = person(&running, "engineer").await;
+    import_model(&mut engineer, &model, MODEL_NAME, 1).await;
+    let options = ConnectOptions {
+        socket: Some(running.socket_path.clone()),
+        ..ConnectOptions::default()
+    };
+    let mut program = Client::connect(&options).await.unwrap();
+    assert!(
+        program
+            .typed_models()
+            .await
+            .unwrap()
+            .iter()
+            .any(|listed| listed["name"] == MODEL_NAME)
+    );
+    program.load_typed(MODEL_NAME).await.unwrap();
+    let decided = program
+        .decide_typed(
+            MODEL_NAME,
+            &serde_json::json!(
+                "Third time this year you've double-charged me. I want my money back today."
+            ),
+            &[
+                (
+                    "intent",
+                    Question::choice([
+                        ("refund", "Wants money back"),
+                        ("invoice", "Needs an invoice"),
+                        ("other", "Anything else"),
+                    ])
+                    .instructions("What does the customer want?"),
+                ),
+                (
+                    "urgent",
+                    Question::yes_or_no().instructions("Is this urgent?"),
+                ),
+                (
+                    "frustration",
+                    Question::score(["calm", "annoyed", "angry"])
+                        .instructions("How frustrated is the customer?"),
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(decided.model, MODEL_NAME);
+    assert!(!decided.state_truncated && decided.input_tokens > 0);
+    let intent = &decided.answers["intent"];
+    assert!(
+        matches!(&intent.value, TypedValue::Choice(label) if ["refund", "invoice", "other"].contains(&label.as_str()))
+    );
+    assert!((0.0..=1.0).contains(&intent.confidence.unwrap()));
+    assert_eq!(intent.probabilities.as_ref().unwrap().len(), 3);
+    assert!(
+        matches!(decided.answers["urgent"].value, TypedValue::Noul(truth) if (0.0..=1.0).contains(&truth))
+    );
+    let frustration = &decided.answers["frustration"];
+    assert!(matches!(frustration.value, TypedValue::Score(_)));
+    assert_eq!(
+        frustration
+            .probabilities
+            .as_ref()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["0", "1", "2"]
+    );
+    let refused = program
+        .act_typed(MODEL_NAME, &intent.decision_id, &Action::Confirm, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status(), Some(403), "{refused}");
+    let mut operator = Client::connect(&options).await.unwrap();
+    operator
+        .login("operator", anet_test_support::PERSON_PASSWORD)
+        .await
+        .unwrap();
+    operator
+        .act_typed(
+            MODEL_NAME,
+            &intent.decision_id,
+            &Action::Confirm,
+            Some("checked"),
+        )
+        .await
+        .unwrap();
+    program.unload_typed(MODEL_NAME).await.unwrap();
+    drop(engineer);
+    running.stop().await;
+}

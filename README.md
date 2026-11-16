@@ -29,6 +29,8 @@ Antinet is infrastructure for industrial and data-sensitive companies to own the
 | `sdk/python` | `anet`, the Python SDK: the OpenAI SDK and LangChain over the service's socket or pipe, the decision loop and typed decisions (specs/0055) |
 | `sdk/node` | `anet`, the Node SDK: the `openai` client and LangChain.js over the service's socket or pipe, the decision loop and typed decisions (specs/0056) |
 | `sdk/dotnet` | `Anet`, the .NET SDK: Microsoft.Extensions.AI's chat and embedding interfaces and the OpenAI client over the service's pipe or socket, the decision loop and typed decisions (specs/0057) |
+| `engine/crates/anet-client` | The Rust SDK: chat, streaming, embeddings, the decision loop and typed decisions over the service's socket or pipe; the `anet` command uses it (specs/0059) |
+| `engine/crates/anet-client-c`, `sdk/cpp` | The C interface of the Rust SDK (`libanet_client`, `anet_client.h`) and its C++17 wrapper `anet_client.hpp` (specs/0059) |
 | `engine/patches/llama-cpp-2` | Patched `llama-cpp-2`, until upstream releases the fix |
 | `tools/anet-convert-gguf` | Build-machine tool: Hugging Face checkpoint to GGUF at the engine's llama.cpp commit, with tokenizer and logit parity checks, provenance and signing |
 | `tools/anet-convert-decide` | Build-machine tool: Hugging Face classifiers and encoders to IR or ONNX at f32, with parity checks against PyTorch, provenance and signing |
@@ -77,6 +79,20 @@ From .NET:
 ```csharp
 await using var client = Anet.AnetClient.Connect();
 var reply = await client.ChatClient("qwen3").GetResponseAsync("Hello");
+```
+
+From Rust:
+
+```rust
+let mut client = anet_client::Client::connect(&anet_client::ConnectOptions::default()).await?;
+let reply = client.chat(&anet_client::ChatRequest::new("qwen3", vec![anet_client::Message::user("Hello")])).await?;
+```
+
+From C++:
+
+```cpp
+auto client = anet::Client::connect();
+std::string reply = client.chat(R"({"model":"qwen3","messages":[{"role":"user","content":"Hello"}]})");
 ```
 
 ## Commit messages

@@ -2,7 +2,7 @@
 
 This is the threat model AGENTS.md section 1 asks for (specs/0019). It names what an attacker would want from Antinet, every way in, who could try, and for each threat the control that stops it with the requirement IDs that show it holds. Where nothing stops a threat yet, it says so and names the TODO.md entry or spec that tracks it. A spec that adds or changes an asset, an entry point, a trust boundary or a security control updates this file before it is marked Implemented (specs/README.md, step 5), and each release records the commit of this file.
 
-Last reviewed: 2026-11-16, against specs/0001 to specs/0057.
+Last reviewed: 2026-11-16, against specs/0001 to specs/0059.
 
 ## How to read the platform column
 
@@ -44,7 +44,8 @@ Every control has been shown only where its tests ran. Specs 0001 to 0013 ran on
 13. **The typed-decision runner's channel** (specs/0047): packets an `anet-typed` runner writes to the service over an inherited socket pair (Unix) or its standard pipes (Windows), framed by `anet-worker-channel` and parsed into a closed set of replies that refuse unknown fields; the scores are checked against the questions before they are calibrated.
 15. **Engine release folders** (specs/0054): `bundle.dsse.json` and the files beside it, read by `anet service install`, `anet update` and every `anet serve` that starts from an installed release; the envelope and manifest go through the fuzzed parser, and every file is hashed as it is copied or read.
 16. **The service manager** (specs/0053): systemd's SIGTERM and `$NOTIFY_SOCKET`, and the Windows service manager's Stop and Preshutdown controls; `anet service install`, `uninstall` and `anet update` run as root or an administrator.
-17. **The SDKs**: Python (specs/0055), Node (specs/0056) and .NET (specs/0057). Each is a client of way in 3: it holds a person's token in its transport, sends it on the one connection that logged in, and strips every other credential, so a key a library adds, or one the OpenAI client reads from the environment, never leaves the process.
+17. **The SDKs**: Python (specs/0055), Node (specs/0056), .NET (specs/0057), Rust and C++ (specs/0059). Each is a client of way in 3: it holds a person's token in its transport, sends it on the one connection that logged in, and strips every other credential, so a key a library adds, or one the OpenAI client reads from the environment, never leaves the process.
+18. **The C interface of the Rust SDK** (specs/0059), a shared library loaded into the vendor's C or C++ process. Its inputs are C strings and function pointers from that process: every export refuses null and non-UTF-8 text, catches panics so none unwinds into C, holds each client's connection behind a mutex, and takes JSON that is read strictly (an unknown chat field is refused). It holds the same person's token as the Rust client it wraps and adds no other credential.
 7. **The process environment**: `ANET_SOCKET` for the client, and the tracing configuration of an embedding product (specs/0016).
 
 ## Trust boundaries
@@ -224,7 +225,8 @@ As imported, it pulls models by name from a registry and from Hugging Face, list
 | A second service takes over a live socket | A socket that still answers is never removed; the second start is refused | SVC-10 | macOS |
 | The engine starves the vendor's software | `MemoryMax` (budget plus 512 MiB), no swap, `CPUQuota` one core above the threads and `CPUWeight=idle` on the whole control group; a job object with the same caps on Windows | SVC-6, SVC-14 | Linux arm64 (container); Windows compiled only |
 | A stop or an uninstall loses the record | SIGTERM and the Windows stop run the clean shutdown that records `serve_stopped`; uninstall never removes the site home | SVC-8, SVC-11 | macOS, Linux arm64 (container) |
-| A person's token reaches another connection or service through a client library | Each SDK's transport holds the token, sends it only on its one pinned connection and strips the credentials other libraries add | PY-2, NODE-2, CS-2, CS-15 | macOS |
+| A person's token reaches another connection or service through a client library | Each SDK's transport holds the token, sends it only on its one pinned connection and strips the credentials other libraries add | PY-2, NODE-2, CS-2, CS-15, RS-2 | macOS |
+| Bad input from a C or C++ caller corrupts the client or crashes the vendor's process | The C interface refuses null and non-UTF-8 arguments, never lets a panic cross the boundary, serialises calls on one client, and the C++ wrapper keeps the vendor's exceptions on its side of the boundary | CPP-1, CPP-4, CPP-5 | macOS |
 
 
 ## Gaps

@@ -3,6 +3,8 @@ members = [
     "crates/anet-alarms",
     "crates/anet-audit",
     "crates/anet-cli",
+    "crates/anet-client",
+    "crates/anet-client-c",
     "crates/anet-convert",
     "crates/anet-coverage",
     "crates/anet-decide",

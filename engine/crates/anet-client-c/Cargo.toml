@@ -1,0 +1,20 @@
+[package]
+name = "anet-client-c"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The C interface of the anet Rust SDK, for C and C++ products (sdk/cpp)"
+
+[lib]
+name = "anet_client"
+crate-type = ["cdylib"]
+
+[dependencies]
+anet-client = { path = "../anet-client" }
+serde = "1.0.215"
+serde_json = "1.0.140"
+tokio = { version = "1.43.0", features = ["rt", "time", "net"] }
+
+[lints]
+workspace = true

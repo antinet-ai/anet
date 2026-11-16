@@ -20,8 +20,8 @@ use windows as platform;
 
 pub use update::{rollback, update};
 
-use crate::client::Client;
 use crate::release::ReleaseError;
+use anet_client::{Client, ConnectOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -145,11 +145,18 @@ async fn wait_for_health(socket: &Path, log_command: &'static str) -> Result<(),
     }
 }
 
+/// Whether the service answers its health route yet. A refused or failed
+/// connection means "not yet": the caller polls until its deadline and then
+/// fails naming the socket and the log command.
 async fn answers_health(socket: &Path) -> bool {
-    let Ok(mut client) = Client::connect(socket).await else {
+    let options = ConnectOptions {
+        socket: Some(socket.to_path_buf()),
+        ..ConnectOptions::default()
+    };
+    let Ok(mut client) = Client::connect(&options).await else {
         return false;
     };
-    matches!(client.json("GET", "/health", None).await, Ok((200, _)))
+    client.request_json("GET", "/health", None).await.is_ok()
 }
 
 /// Runs a system command and fails with its own words when it fails.

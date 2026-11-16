@@ -1,0 +1,449 @@
+//! The Rust SDK of the local anet service (specs/0059).
+//!
+//! ```no_run
+//! # async fn run() -> Result<(), anet_client::AnetError> {
+//! use anet_client::{ChatRequest, Client, ConnectOptions, Message};
+//! let mut client = Client::connect(&ConnectOptions::default()).await?;
+//! let reply = client.chat(&ChatRequest::new("qwen3", vec![Message::user("Hello")])).await?;
+//! # Ok(()) }
+//! ```
+//!
+//! Without `login`, the service knows the caller by its operating-system
+//! account, which the site binds to a program. After it, every request
+//! through the client is the person's. A client holds one connection and its
+//! methods take `&mut self`, so requests on one client take turns; open more
+//! clients for parallel calls.
+
+mod chat;
+mod connection;
+mod decisions;
+mod errors;
+mod typed;
+
+pub use chat::{
+    ChatChunk, ChatCompletion, ChatRequest, ChatStream, Choice, ChunkChoice, Delta, FunctionCall,
+    IndexedToolCall, Message, Role, Tool, ToolCall, Usage,
+};
+pub use connection::{ConnectOptions, DEFAULT_SOCKET};
+pub use decisions::{Action, Decision, Explanation};
+pub use errors::AnetError;
+pub use typed::{Question, TypedAnswer, TypedDecision, TypedValue};
+
+use bytes::Bytes;
+use connection::Connection;
+use http_body_util::Full;
+use serde::de::DeserializeOwned;
+
+pub struct Client {
+    connection: Connection,
+    token: Option<String>,
+}
+
+/// A path segment with everything but unreserved characters escaped, so a
+/// name such as `largha:v1` or `a/b` stays one segment.
+fn segment(name: &str) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            escaped.push(char::from(byte));
+        } else {
+            escaped.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    escaped
+}
+
+fn read<T: DeserializeOwned>(body: &Bytes, what: &str) -> Result<T, AnetError> {
+    serde_json::from_slice(body).map_err(|error| AnetError::Answer(format!("{what}: {error}")))
+}
+
+impl Client {
+    /// Connects to the options' socket, else `ANET_SOCKET`, else the
+    /// platform's default socket or pipe.
+    pub async fn connect(options: &ConnectOptions) -> Result<Self, AnetError> {
+        Ok(Self {
+            connection: Connection::open(options).await?,
+            token: None,
+        })
+    }
+
+    /// The socket or pipe this client is connected to.
+    pub fn socket(&self) -> &str {
+        &self.connection.path
+    }
+
+    fn build(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Bytes,
+    ) -> Result<hyper::Request<Full<Bytes>>, AnetError> {
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "anet");
+        if let Some(token) = &self.token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request
+            .body(Full::new(body))
+            .map_err(|error| AnetError::Request(error.to_string()))
+    }
+
+    async fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Bytes, AnetError> {
+        let request = match body {
+            Some(body) => {
+                let bytes = serde_json::to_vec(body)
+                    .map_err(|error| AnetError::Request(error.to_string()))?;
+                self.build(
+                    method,
+                    path,
+                    &[("content-type", "application/json")],
+                    bytes.into(),
+                )?
+            }
+            None => self.build(method, path, &[], Bytes::new())?,
+        };
+        self.connection.exchange(request).await
+    }
+
+    /// Any route, with a JSON body; an empty answer is `null`.
+    pub async fn request_json(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, AnetError> {
+        let answer = self.call(method, path, body).await?;
+        if answer.is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        read(&answer, path)
+    }
+
+    /// Any route, with a body of the caller's own type and headers, such as
+    /// a model bundle; an empty answer is `null`.
+    pub async fn request_bytes(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Result<serde_json::Value, AnetError> {
+        let request = self.build(method, path, headers, body.into())?;
+        let answer = self.connection.exchange(request).await?;
+        if answer.is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        read(&answer, path)
+    }
+
+    /// Logs the person in on this client's connection.
+    pub async fn login(&mut self, name: &str, password: &str) -> Result<(), AnetError> {
+        #[derive(serde::Deserialize)]
+        struct LoginAnswer {
+            token: String,
+        }
+        let body = serde_json::json!({ "name": name, "password": password });
+        let answer: LoginAnswer = read(
+            &self.call("POST", "/v1/login", Some(&body)).await?,
+            "a login",
+        )?;
+        self.token = Some(answer.token);
+        Ok(())
+    }
+
+    /// Ends the person's session.
+    pub async fn logout(&mut self) -> Result<(), AnetError> {
+        self.call("POST", "/v1/logout", None).await?;
+        self.token = None;
+        Ok(())
+    }
+
+    pub async fn chat(&mut self, request: &ChatRequest) -> Result<ChatCompletion, AnetError> {
+        let body =
+            serde_json::to_value(request).map_err(|error| AnetError::Request(error.to_string()))?;
+        read(
+            &self
+                .call("POST", "/v1/chat/completions", Some(&body))
+                .await?,
+            "a chat completion",
+        )
+    }
+
+    /// A streamed chat; read it with `next()` until it returns `None`.
+    pub async fn chat_stream(
+        &mut self,
+        request: &ChatRequest,
+    ) -> Result<ChatStream<'_>, AnetError> {
+        let mut body =
+            serde_json::to_value(request).map_err(|error| AnetError::Request(error.to_string()))?;
+        body["stream"] = true.into();
+        let bytes =
+            serde_json::to_vec(&body).map_err(|error| AnetError::Request(error.to_string()))?;
+        let http = self.build(
+            "POST",
+            "/v1/chat/completions",
+            &[("content-type", "application/json")],
+            bytes.into(),
+        )?;
+        let response = self.connection.send(http).await?;
+        if !response.status().is_success() {
+            return Err(self.connection.refused(response).await);
+        }
+        Ok(ChatStream::new(&mut self.connection, response.into_body()))
+    }
+
+    /// One vector per text, in the order given.
+    pub async fn embeddings(
+        &mut self,
+        model: &str,
+        texts: &[&str],
+    ) -> Result<Vec<Vec<f32>>, AnetError> {
+        let body =
+            serde_json::json!({ "model": model, "input": texts, "encoding_format": "float" });
+        let answer = read(
+            &self.call("POST", "/v1/embeddings", Some(&body)).await?,
+            "embeddings",
+        )?;
+        chat::vectors_in_order(answer, texts.len())
+    }
+
+    async fn listed(&mut self, path: &str) -> Result<Vec<serde_json::Value>, AnetError> {
+        #[derive(serde::Deserialize)]
+        struct Listed {
+            data: Vec<serde_json::Value>,
+        }
+        let answer: Listed = read(&self.call("GET", path, None).await?, path)?;
+        Ok(answer.data)
+    }
+
+    pub async fn models(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
+        self.listed("/v1/models").await
+    }
+
+    pub async fn load_model(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
+        self.request_json(
+            "POST",
+            "/v1/models/load",
+            Some(&serde_json::json!({ "model": name })),
+        )
+        .await
+    }
+
+    pub async fn unload_model(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
+        self.request_json(
+            "POST",
+            "/v1/models/unload",
+            Some(&serde_json::json!({ "model": name })),
+        )
+        .await
+    }
+
+    pub async fn status(&mut self) -> Result<serde_json::Value, AnetError> {
+        self.request_json("GET", "/v1/status", None).await
+    }
+
+    pub async fn tasks(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
+        self.listed("/v1/tasks").await
+    }
+
+    pub async fn load_task(&mut self, task: &str) -> Result<serde_json::Value, AnetError> {
+        self.request_json("POST", &format!("/v1/tasks/{}/load", segment(task)), None)
+            .await
+    }
+
+    pub async fn unload_task(&mut self, task: &str) -> Result<serde_json::Value, AnetError> {
+        self.request_json("POST", &format!("/v1/tasks/{}/unload", segment(task)), None)
+            .await
+    }
+
+    /// The task's decision on one case.
+    pub async fn decide(
+        &mut self,
+        task: &str,
+        case: &serde_json::Value,
+    ) -> Result<Decision, AnetError> {
+        let path = format!("/v1/tasks/{}/decisions", segment(task));
+        let answer: decisions::DecisionAnswer = read(
+            &self
+                .call("POST", &path, Some(&serde_json::json!({ "case": case })))
+                .await?,
+            "a decision",
+        )?;
+        Ok(answer.into())
+    }
+
+    /// Waits until the explanation of a decision sent to a person is
+    /// written or has failed.
+    pub async fn explanation(
+        &mut self,
+        task: &str,
+        decision_id: &str,
+    ) -> Result<Explanation, AnetError> {
+        let path = format!(
+            "/v1/tasks/{}/decisions/{}/explanation",
+            segment(task),
+            segment(decision_id)
+        );
+        read(&self.call("GET", &path, None).await?, "an explanation")
+    }
+
+    /// A person's action on a decision.
+    pub async fn act(
+        &mut self,
+        task: &str,
+        decision_id: &str,
+        action: &Action,
+        comment: Option<&str>,
+    ) -> Result<(), AnetError> {
+        let path = format!(
+            "/v1/tasks/{}/decisions/{}/actions",
+            segment(task),
+            segment(decision_id)
+        );
+        let body = serde_json::Value::Object(action.body(comment));
+        self.call("POST", &path, Some(&body)).await?;
+        Ok(())
+    }
+
+    /// The decision records, from and to the given sequence numbers.
+    pub async fn records(
+        &mut self,
+        from_seq: Option<u64>,
+        to_seq: Option<u64>,
+    ) -> Result<serde_json::Value, AnetError> {
+        let mut query = Vec::new();
+        if let Some(from) = from_seq {
+            query.push(format!("from_seq={from}"));
+        }
+        if let Some(to) = to_seq {
+            query.push(format!("to_seq={to}"));
+        }
+        let path = if query.is_empty() {
+            "/v1/records".to_string()
+        } else {
+            format!("/v1/records?{}", query.join("&"))
+        };
+        self.request_json("GET", &path, None).await
+    }
+
+    pub async fn typed_models(&mut self) -> Result<Vec<serde_json::Value>, AnetError> {
+        self.listed("/v1/typed/models").await
+    }
+
+    pub async fn load_typed(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
+        self.request_json(
+            "POST",
+            &format!("/v1/typed/models/{}/load", segment(name)),
+            None,
+        )
+        .await
+    }
+
+    pub async fn unload_typed(&mut self, name: &str) -> Result<serde_json::Value, AnetError> {
+        self.request_json(
+            "POST",
+            &format!("/v1/typed/models/{}/unload", segment(name)),
+            None,
+        )
+        .await
+    }
+
+    /// The typed model's answers to the named questions about one state.
+    pub async fn decide_typed(
+        &mut self,
+        model: &str,
+        state: &serde_json::Value,
+        questions: &[(&str, Question)],
+    ) -> Result<TypedDecision, AnetError> {
+        let questions: serde_json::Map<String, serde_json::Value> = questions
+            .iter()
+            .map(|(name, question)| {
+                serde_json::to_value(question).map(|value| ((*name).to_string(), value))
+            })
+            .collect::<Result<_, _>>()
+            .map_err(|error| AnetError::Request(error.to_string()))?;
+        let body = serde_json::json!({ "model": model, "state": state, "questions": questions });
+        let answer: typed::TypedDecisionAnswer = read(
+            &self.call("POST", "/v1/typed/decide", Some(&body)).await?,
+            "a typed decision",
+        )?;
+        TypedDecision::try_from(answer)
+    }
+
+    /// A person's action on one typed answer.
+    pub async fn act_typed(
+        &mut self,
+        model: &str,
+        decision_id: &str,
+        action: &Action,
+        comment: Option<&str>,
+    ) -> Result<(), AnetError> {
+        let mut body = action.body(comment);
+        body.insert("model".into(), model.into());
+        let path = format!("/v1/typed/decisions/{}/actions", segment(decision_id));
+        self.call("POST", &path, Some(&serde_json::Value::Object(body)))
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn names_in_paths_are_escaped() {
+        assert_eq!(segment("largha:v1"), "largha%3Av1");
+        assert_eq!(segment("a/b c"), "a%2Fb%20c");
+        assert_eq!(segment("sensor-pattern_1.0~x"), "sensor-pattern_1.0~x");
+    }
+
+    #[test]
+    fn the_socket_is_the_option_then_the_variable_then_the_default() {
+        let given = ConnectOptions {
+            socket: Some("/run/given.sock".into()),
+            ..ConnectOptions::default()
+        };
+        assert_eq!(
+            given.resolved_socket(),
+            std::path::PathBuf::from("/run/given.sock")
+        );
+        // The variable and the default are read from the environment, which
+        // the service suites set; checked there (RS-1).
+        assert_eq!(
+            ConnectOptions::default().connect_timeout,
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            ConnectOptions::default().request_timeout,
+            Duration::from_secs(600)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_socket_is_an_error_naming_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.sock");
+        let options = ConnectOptions {
+            socket: Some(missing.clone()),
+            ..ConnectOptions::default()
+        };
+        let Err(error) = Client::connect(&options).await else {
+            panic!("a missing socket connected");
+        };
+        assert!(matches!(error, AnetError::Connect { .. }), "{error:?}");
+        assert!(error.to_string().contains(&missing.display().to_string()));
+    }
+}
