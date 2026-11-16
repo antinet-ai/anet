@@ -638,9 +638,24 @@ impl EngineExplainer {
     }
 }
 
+/// The sampler of every explanation: greedy under the explanation grammar.
+fn explanation_sampler() -> anet_explain::sampler_config::SamplerConfig {
+    SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy)
+}
+
 impl Explainer for EngineExplainer {
     fn identity(&self) -> ExplainerIdentity {
         self.identity
+    }
+
+    /// Every explanation asks for a fresh context, and `explain` fails
+    /// one whose prompt came from a cached prefix all the same.
+    fn generation(&self) -> anet_pipeline::GenerationFacts {
+        anet_pipeline::GenerationFacts {
+            seed: explanation_sampler().seed(),
+            cached_prefix_used: false,
+            speculation_used: false,
+        }
     }
 
     fn explain(
@@ -649,8 +664,7 @@ impl Explainer for EngineExplainer {
         request: &ExplanationRequest,
     ) -> Result<String, ExplainError> {
         let failed = |error: ServeError| ExplainError(error.to_string());
-        let sampler =
-            SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy);
+        let sampler = explanation_sampler();
         let handle = self
             .engine
             .complete(
@@ -678,6 +692,13 @@ impl Explainer for EngineExplainer {
             .runtime
             .block_on(Generation::start(handle, &self.model, Vec::new(), self.cap))
             .map_err(failed)?;
+        if generation.cached_tokens() != 0 {
+            generation.stop();
+            return Err(ExplainError(format!(
+                "The explanation read {} prompt tokens from a cached prefix although it asked for a fresh context",
+                generation.cached_tokens()
+            )));
+        }
         let prompt_tokens = generation.usage().prompt_tokens;
         let cap = self.cap.get();
         if prompt_tokens.saturating_add(cap) > self.context_tokens {

@@ -227,6 +227,11 @@ fn explanations_round_trip_sealed() {
         time: at(1, 10),
         explainer_digest: digest(4),
         explainer_version: 7,
+        generation: Some(anet_records::GenerationFacts {
+            seed: 1234,
+            cached_prefix_used: false,
+            speculation_used: false,
+        }),
         outcome: ExplanationOutcome::Written {
             text_digest: Sha256Digest::of_bytes(b"The valve on line 3 reads high."),
         },
@@ -241,6 +246,7 @@ fn explanations_round_trip_sealed() {
         time: at(9, 10),
         explainer_digest: digest(4),
         explainer_version: 7,
+        generation: None,
         outcome: ExplanationOutcome::Failed {
             error: "the explanation model is not loaded".to_string(),
         },

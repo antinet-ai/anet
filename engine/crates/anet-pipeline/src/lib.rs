@@ -18,6 +18,8 @@ use anet_records::{
     ActionInput, Answer, DecisionId, DecisionInput, DecisionRecords, ExplanationOutcome,
     ExplanationRecord, InputReference, OperatorAction, RecordsError,
 };
+
+pub use anet_records::GenerationFacts;
 use anet_trust::{AccessControl, Action, Resource, Session, Sha256Digest};
 use chrono::{DateTime, Utc};
 use std::sync::mpsc;
@@ -112,6 +114,11 @@ pub struct ExplainerIdentity {
 /// the explanation runs, since the decision was already authorised.
 pub trait Explainer: Send + Sync {
     fn identity(&self) -> ExplainerIdentity;
+    /// How every explanation of this explainer is generated: its seed,
+    /// and that it reads from no cached prefix unless it says otherwise
+    /// (specs/0063, REP-2). An explainer makes these hold; it does not
+    /// report them after the fact.
+    fn generation(&self) -> GenerationFacts;
     fn explain(
         &self,
         session: &Session,
@@ -417,6 +424,7 @@ fn write_explanations(
     records: Arc<DecisionRecords>,
 ) {
     let identity = explainer.identity();
+    let generation = explainer.generation();
     for job in jobs {
         let written = explainer.explain(&job.session, &job.request);
         let record = ExplanationRecord {
@@ -424,6 +432,7 @@ fn write_explanations(
             time: job.time,
             explainer_digest: identity.digest,
             explainer_version: identity.version,
+            generation: Some(generation),
             outcome: match &written {
                 Ok(text) => ExplanationOutcome::Written {
                     text_digest: Sha256Digest::of_bytes(text.as_bytes()),
