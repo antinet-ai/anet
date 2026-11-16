@@ -11,3 +11,7 @@
 __pycache__/
 .pytest_cache/
 /sdk/python/.venv/
+/sdk/node/node_modules/
+/sdk/node/dist/
+/sdk/dotnet/**/bin/
+/sdk/dotnet/**/obj/

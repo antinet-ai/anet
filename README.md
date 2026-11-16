@@ -27,6 +27,8 @@ Antinet is infrastructure for industrial and data-sensitive companies to own the
 | `anet-convert` | Quantizes, tokenizes and evaluates GGUF files on the engine's own llama.cpp for the conversion tools (specs/0027); not released |
 | `engine/scripts/release.sh` | Builds and signs an engine release on the build machine (specs/0054) |
 | `sdk/python` | `anet`, the Python SDK: the OpenAI SDK and LangChain over the service's socket or pipe, the decision loop and typed decisions (specs/0055) |
+| `sdk/node` | `anet`, the Node SDK: the `openai` client and LangChain.js over the service's socket or pipe, the decision loop and typed decisions (specs/0056) |
+| `sdk/dotnet` | `Anet`, the .NET SDK: Microsoft.Extensions.AI's chat and embedding interfaces and the OpenAI client over the service's pipe or socket, the decision loop and typed decisions (specs/0057) |
 | `engine/patches/llama-cpp-2` | Patched `llama-cpp-2`, until upstream releases the fix |
 | `tools/anet-convert-gguf` | Build-machine tool: Hugging Face checkpoint to GGUF at the engine's llama.cpp commit, with tokenizer and logit parity checks, provenance and signing |
 | `tools/anet-convert-decide` | Build-machine tool: Hugging Face classifiers and encoders to IR or ONNX at f32, with parity checks against PyTorch, provenance and signing |
@@ -60,6 +62,21 @@ From Python:
 import anet
 client = anet.connect()
 reply = client.openai().chat.completions.create(model="qwen3", messages=[{"role": "user", "content": "Hello"}])
+```
+
+From Node:
+
+```ts
+import { connect } from "anet";
+const client = connect();
+const reply = await client.openai().chat.completions.create({ model: "qwen3", messages: [{ role: "user", content: "Hello" }] });
+```
+
+From .NET:
+
+```csharp
+await using var client = Anet.AnetClient.Connect();
+var reply = await client.ChatClient("qwen3").GetResponseAsync("Hello");
 ```
 
 ## Commit messages

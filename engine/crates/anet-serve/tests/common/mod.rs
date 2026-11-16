@@ -4,6 +4,8 @@
 //! import of further signed bundles into the site.
 #![allow(dead_code)]
 
+pub mod sdk;
+
 use anet_serve::{ServeConfig, Service, TaskRegistry, WorkerConfig};
 use anet_test_support::{PERSON_PASSWORD, SignedModelSite as Site};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
@@ -294,30 +296,4 @@ pub fn site_directory(site: &Site, name: &str) -> PathBuf {
     let directory = site.workspace.path().join(name);
     anet_test_support::private_directory(&directory);
     directory
-}
-
-/// Runs one area of the Python SDK's tests (`sdk/python/tests/<area>`)
-/// against the running service with `uv run --locked` (specs/0055, PY-12).
-/// The environment names the socket and whatever the area's tests need.
-pub async fn run_python_sdk(socket: &Path, area: &str, environment: &[(&str, String)]) {
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sdk/python");
-    let mut command = std::process::Command::new("uv");
-    command
-        .args(["run", "--locked", "--all-extras", "pytest", "-v"])
-        .arg(format!("tests/{area}"))
-        .current_dir(&sdk)
-        .env("ANET_SOCKET", socket);
-    for (name, value) in environment {
-        command.env(name, value);
-    }
-    let output = tokio::task::spawn_blocking(move || command.output().expect("uv runs"))
-        .await
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    println!("{stdout}");
-    assert!(
-        output.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }

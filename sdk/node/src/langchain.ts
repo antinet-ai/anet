@@ -1,0 +1,70 @@
+/**
+ * LangChain.js chat and embedding models over the local service (specs/0056,
+ * NODE-9).
+ *
+ * Both are `@langchain/openai`'s classes pointed at the service's
+ * OpenAI-compatible routes through an `anet` client's connection, so tool
+ * binding, structured output and streaming are LangChain's own code:
+ *
+ * ```ts
+ * import { ChatAnet, AnetEmbeddings } from "anet/langchain";
+ * const chat = new ChatAnet({ model: "qwen3" });
+ * const vectors = await new AnetEmbeddings({ model: "bge-small" }).embedDocuments(["pump", "valve"]);
+ * ```
+ *
+ * Without `client`, each model opens one program connection of its own.
+ */
+import { type ChatOpenAIFields, type ClientOptions, ChatOpenAI, OpenAIEmbeddings } from "@langchain/openai";
+import { Client } from "./client.ts";
+import { BASE_URL, PLACEHOLDER_KEY } from "./transport.ts";
+
+export interface AnetFields {
+  /** An `anet` client, logged in or not; its connection carries the model's requests. */
+  client?: Client;
+  /** The socket or pipe for a connection of the model's own, when no client is given. */
+  socket?: string;
+}
+
+type EmbeddingsFields = NonNullable<ConstructorParameters<typeof OpenAIEmbeddings>[0]>;
+
+interface ServiceFields {
+  apiKey?: unknown;
+  openAIApiKey?: unknown;
+  maxRetries?: number | undefined;
+  configuration?: ClientOptions | undefined;
+}
+
+function overTheService<Fields extends ServiceFields>(fields: Fields & AnetFields): Fields {
+  const { client: given, socket, ...rest } = fields;
+  const client = given ?? new Client(socket === undefined ? {} : { socket });
+  for (const taken of ["apiKey", "openAIApiKey"] as const) {
+    if (rest[taken] !== undefined) {
+      throw new TypeError(`${taken} is set by the anet client; give client or socket instead`);
+    }
+  }
+  for (const taken of ["baseURL", "apiKey", "fetch"] as const) {
+    if (rest.configuration?.[taken] !== undefined) {
+      throw new TypeError(`configuration.${taken} is set by the anet client; give client or socket instead`);
+    }
+  }
+  return {
+    ...rest,
+    apiKey: PLACEHOLDER_KEY,
+    maxRetries: rest.maxRetries ?? 0,
+    configuration: { ...rest.configuration, baseURL: `${BASE_URL}/v1`, fetch: client.fetch },
+  } as unknown as Fields;
+}
+
+/** A chat model of the local service, as a LangChain.js chat model. */
+export class ChatAnet extends ChatOpenAI {
+  constructor(fields: ChatOpenAIFields & AnetFields) {
+    super(overTheService(fields));
+  }
+}
+
+/** An embedding model of the local service; texts are sent as text. */
+export class AnetEmbeddings extends OpenAIEmbeddings {
+  constructor(fields: EmbeddingsFields & AnetFields) {
+    super(overTheService(fields));
+  }
+}

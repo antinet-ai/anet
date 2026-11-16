@@ -1,0 +1,132 @@
+using System.IO.Pipes;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+
+namespace Anet;
+
+/// <summary>The token of the person logged in on a client's connection.</summary>
+internal sealed class Credentials
+{
+    public volatile string? Token;
+}
+
+/// <summary>
+/// The last code before the wire (specs/0057, CS-2): it strips whatever
+/// <c>Authorization</c> or <c>x-api-key</c> a caller added, and sends the
+/// logged-in person's token, or nothing, so the service knows a program by
+/// its account.
+/// </summary>
+internal sealed class CredentialHandler(Credentials credentials, HttpMessageHandler inner) : DelegatingHandler(inner)
+{
+    internal static void Authorise(HttpRequestMessage request, Credentials credentials)
+    {
+        request.Headers.Authorization = null;
+        request.Headers.Remove("x-api-key");
+        var token = credentials.Token;
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+    }
+
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Authorise(request, credentials);
+        return base.Send(request, cancellationToken);
+    }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Authorise(request, credentials);
+        return base.SendAsync(request, cancellationToken);
+    }
+}
+
+internal static class Transport
+{
+    internal const string UnixSocket = "/var/run/anet/anet.sock";
+    internal const string WindowsPipe = @"\\.\pipe\anet";
+    private const string PipePrefix = @"\\.\pipe\";
+
+    internal static readonly Uri BaseAddress = new("http://anet/");
+
+    // The OpenAI client refuses to start without a key; this one never
+    // leaves the process, because CredentialHandler removes it (CS-15).
+    internal const string PlaceholderKey = "anet";
+
+    /// <summary><paramref name="socket"/>, else <c>ANET_SOCKET</c>, else the platform's default.</summary>
+    internal static string ResolveSocket(string? socket)
+    {
+        if (!string.IsNullOrEmpty(socket))
+        {
+            return socket;
+        }
+        var fromEnvironment = Environment.GetEnvironmentVariable("ANET_SOCKET");
+        if (!string.IsNullOrEmpty(fromEnvironment))
+        {
+            return fromEnvironment;
+        }
+        return OperatingSystem.IsWindows() ? WindowsPipe : UnixSocket;
+    }
+
+    /// <summary>
+    /// One connection that the client never closes for being idle, because
+    /// the service binds a person's session to the connection that logged in.
+    /// </summary>
+    internal static HttpClient Open(string socket, Credentials credentials, AnetClientOptions options)
+    {
+        var connection = new SocketsHttpHandler
+        {
+            MaxConnectionsPerServer = 1,
+            PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan,
+            PooledConnectionLifetime = Timeout.InfiniteTimeSpan,
+            ConnectTimeout = options.ConnectTimeout,
+            UseProxy = false,
+            UseCookies = false,
+            AllowAutoRedirect = false,
+            ConnectCallback = (_, cancellationToken) => ConnectAsync(socket, cancellationToken),
+        };
+        // HttpClient's own 100 s limit would cut off a long stream; each path
+        // sets its own bound instead (CS-11).
+        return new HttpClient(new CredentialHandler(credentials, connection))
+        {
+            BaseAddress = BaseAddress,
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+    }
+
+    private static async ValueTask<Stream> ConnectAsync(string socket, CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            if (!socket.StartsWith(PipePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"a Windows service address is a local pipe ({PipePrefix}name), not {socket}");
+            }
+            var pipe = new NamedPipeClientStream(".", socket[PipePrefix.Length..], PipeDirection.InOut, PipeOptions.Asynchronous);
+            try
+            {
+                // Waits while every instance of the pipe is busy, until the
+                // handler's connect timeout cancels (CS-10).
+                await pipe.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                return pipe;
+            }
+            catch
+            {
+                await pipe.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        var unixSocket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try
+        {
+            await unixSocket.ConnectAsync(new UnixDomainSocketEndPoint(socket), cancellationToken).ConfigureAwait(false);
+            return new NetworkStream(unixSocket, ownsSocket: true);
+        }
+        catch
+        {
+            unixSocket.Dispose();
+            throw;
+        }
+    }
+}
