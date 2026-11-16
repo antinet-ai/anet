@@ -2,12 +2,15 @@
 //! and MEA-2).
 
 use super::*;
-use crate::chat::CompletionStart;
-use crate::errors::CompletionError;
+use crate::chat::{CompletionStart, Message};
+use crate::errors::{CompletionError, Refusal};
+
+const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
 use crate::sampler_config::{SampleStep, SamplerPresets};
 use crate::test_utils;
 
 const LONG_ANSWER_PROMPT: &str = "Count from 1 to 400, one number per line, without stopping.";
+const OWNER: &str = "application-one";
 const PROMPTS: [&str; 4] = [
     "Name three colours of the rainbow.",
     "What is the capital of France?",
@@ -19,6 +22,7 @@ fn settings(context_cells: u32, sequence_count: u32) -> EngineSettings {
     EngineSettings {
         context_cells,
         sequence_count: NonZeroU32::new(sequence_count).expect("non-zero"),
+        cached_sequences: 2,
         max_waiting: 8,
         waiting_limit: Duration::from_secs(30),
         output_reserve_cells: 16,
@@ -87,7 +91,7 @@ fn four_requests_are_answered_together() {
     let engine = engine(4096, 4);
     let completions: Vec<EngineCompletion> = PROMPTS
         .iter()
-        .map(|prompt| engine.complete(request(prompt, 24), RequestClass::Standard))
+        .map(|prompt| engine.complete(request(prompt, 24), RequestClass::Standard, OWNER))
         .collect();
 
     for running in completions {
@@ -101,15 +105,15 @@ fn four_requests_are_answered_together() {
 #[test]
 fn an_exact_request_answers_the_same_alone_and_among_other_requests() {
     let engine = engine(4096, 4);
-    let exact = || engine.complete(request(PROMPTS[0], 48), RequestClass::Exact);
-    let standard = || engine.complete(request(PROMPTS[0], 48), RequestClass::Standard);
+    let exact = || engine.complete(request(PROMPTS[0], 48), RequestClass::Exact, OWNER);
+    let standard = || engine.complete(request(PROMPTS[0], 48), RequestClass::Standard, OWNER);
 
     let exact_alone = read(exact().completion).expect("answered alone");
     let standard_alone = read(standard().completion).expect("answered alone");
 
     let others: Vec<EngineCompletion> = PROMPTS[1..]
         .iter()
-        .map(|prompt| engine.complete(request(prompt, 96), RequestClass::Standard))
+        .map(|prompt| engine.complete(request(prompt, 96), RequestClass::Standard, OWNER))
         .collect();
     let exact_among_others = exact();
     let standard_among_others = standard();
@@ -132,8 +136,12 @@ fn an_exact_request_answers_the_same_alone_and_among_other_requests() {
 #[test]
 fn a_cancelled_request_frees_the_only_sequence_for_the_next() {
     let engine = engine(4096, 1);
-    let long = engine.complete(request(LONG_ANSWER_PROMPT, 512), RequestClass::Standard);
-    let next = engine.complete(request(PROMPTS[1], 16), RequestClass::Standard);
+    let long = engine.complete(
+        request(LONG_ANSWER_PROMPT, 512),
+        RequestClass::Standard,
+        OWNER,
+    );
+    let next = engine.complete(request(PROMPTS[1], 16), RequestClass::Standard, OWNER);
     let long_completion = long.completion;
     long_completion
         .started
@@ -153,15 +161,19 @@ fn a_request_beyond_the_waiting_limit_is_refused_as_queue_full() {
     narrow.max_waiting = 1;
     let engine =
         ModelEngine::start(test_utils::load_test_model(), narrow).expect("the engine starts");
-    let first = engine.complete(request(LONG_ANSWER_PROMPT, 64), RequestClass::Standard);
+    let first = engine.complete(
+        request(LONG_ANSWER_PROMPT, 64),
+        RequestClass::Standard,
+        OWNER,
+    );
     let first_completion = first.completion;
     first_completion
         .started
         .blocking_recv()
         .expect("the engine is up")
         .expect("the first request starts");
-    let waiting = engine.complete(request(PROMPTS[1], 8), RequestClass::Standard);
-    let refused = engine.complete(request(PROMPTS[2], 8), RequestClass::Standard);
+    let waiting = engine.complete(request(PROMPTS[1], 8), RequestClass::Standard, OWNER);
+    let refused = engine.complete(request(PROMPTS[2], 8), RequestClass::Standard, OWNER);
 
     let refusal = refused
         .completion
@@ -176,7 +188,7 @@ fn a_request_beyond_the_waiting_limit_is_refused_as_queue_full() {
 fn a_conversation_longer_than_the_context_is_refused() {
     let engine = engine(256, 2);
     let long_message = "The meter reads four and a half. ".repeat(100);
-    let refused = engine.complete(request(&long_message, 8), RequestClass::Standard);
+    let refused = engine.complete(request(&long_message, 8), RequestClass::Standard, OWNER);
 
     let refusal = refused
         .completion
@@ -195,27 +207,43 @@ fn a_conversation_longer_than_the_context_is_refused() {
     );
 }
 
+/// A request whose grammar never lets the answer end, so it always runs
+/// to its token limit whatever the model would have written.
+fn request_that_runs_to_its_limit(max_tokens: u32) -> CompletionRequest {
+    let endless_words = "root ::= word root\nword ::= [a-z]+ \" \"";
+    CompletionRequest {
+        sampler_config: SamplerPresets::grammar(endless_words.to_string())
+            .sample(SampleStep::Greedy),
+        ..request(LONG_ANSWER_PROMPT, max_tokens)
+    }
+}
+
 #[test]
 fn a_request_suspended_for_cells_is_resumed_and_finishes() {
     let engine = engine(256, 2);
-    let first = engine.complete(request(LONG_ANSWER_PROMPT, 150), RequestClass::Standard);
-    let second = engine.complete(request(LONG_ANSWER_PROMPT, 150), RequestClass::Standard);
+    let first = engine.complete(
+        request_that_runs_to_its_limit(150),
+        RequestClass::Standard,
+        OWNER,
+    );
+    let second = engine.complete(
+        request_that_runs_to_its_limit(150),
+        RequestClass::Standard,
+        OWNER,
+    );
 
     let first = read(first.completion).expect("the first request is answered");
     let second = read(second.completion).expect("the suspended request is answered");
 
     // The two answers together need more cells than the context has, so
-    // the second request was suspended while the first finished. Its
-    // answer may differ from the first's, since it was computed in shared
-    // steps until then (MEA-2).
+    // the second request was suspended while the first finished.
     let cells_needed_together = first.start.prompt_tokens
         + first.token_outputs
         + second.start.prompt_tokens
         + second.token_outputs;
     assert!(cells_needed_together > 256, "{cells_needed_together}");
     assert_eq!(first.token_outputs, 150);
-    assert!(second.token_outputs <= 150);
-    assert!(!second.text.trim().is_empty());
+    assert_eq!(second.token_outputs, 150);
     assert!(!first.ended_at_context_limit);
     assert!(!second.ended_at_context_limit);
 }
@@ -227,6 +255,7 @@ fn a_request_that_fills_the_context_alone_ends_at_the_context_limit() {
     let alone = engine.complete(
         request("Write a very long story about a lighthouse keeper.", 1024),
         RequestClass::Standard,
+        OWNER,
     );
 
     let answer = read(alone.completion).expect("the request is answered");
@@ -248,7 +277,7 @@ fn a_thinking_model_answers_json_after_its_thinking_block_through_the_engine() {
 
     let answer = read(
         engine
-            .complete(json_request, RequestClass::Standard)
+            .complete(json_request, RequestClass::Standard, OWNER)
             .completion,
     )
     .expect("the request is answered");
@@ -272,9 +301,149 @@ fn the_engine_counts_what_it_would_read() {
         .expect("the request renders");
     let answer = read(
         engine
-            .complete(request(PROMPTS[0], 8), RequestClass::Standard)
+            .complete(request(PROMPTS[0], 8), RequestClass::Standard, OWNER)
             .completion,
     )
     .expect("the request is answered");
     assert_eq!(counted as u32, answer.start.prompt_tokens);
+}
+
+const OTHER_OWNER: &str = "application-two";
+const SYSTEM_ONE: &str =
+    "You are the assistant of the maintenance desk. Answer briefly and name the part you mean.";
+const SYSTEM_TWO: &str =
+    "You are the assistant of the shipping office. Answer briefly and name the dock you mean.";
+
+fn request_with_system(system_prompt: &str, user_message: &str) -> CompletionRequest {
+    CompletionRequest {
+        system_prompt: Some(system_prompt.to_string()),
+        ..request(user_message, 12)
+    }
+}
+
+fn answered(engine: &ModelEngine, request: CompletionRequest, owner: &str) -> Answer {
+    read(
+        engine
+            .complete(request, RequestClass::Standard, owner)
+            .completion,
+    )
+    .expect("the request is answered")
+}
+
+#[test]
+fn two_principals_taking_turns_both_keep_their_cached_prefix() {
+    let engine = engine(4096, 1);
+
+    let first_of_one = answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
+    let first_of_two = answered(
+        &engine,
+        request_with_system(SYSTEM_TWO, PROMPTS[1]),
+        OTHER_OWNER,
+    );
+    let second_of_one = answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[2]), OWNER);
+    let second_of_two = answered(
+        &engine,
+        request_with_system(SYSTEM_TWO, PROMPTS[3]),
+        OTHER_OWNER,
+    );
+
+    assert_eq!(first_of_one.start.cached_tokens, 0);
+    assert_eq!(first_of_two.start.cached_tokens, 0);
+    assert!(
+        second_of_one.start.cached_tokens >= 15,
+        "the system prompt is not read again: {:?}",
+        second_of_one.start
+    );
+    assert!(
+        second_of_two.start.cached_tokens >= 15,
+        "{:?}",
+        second_of_two.start
+    );
+}
+
+#[test]
+fn the_same_prompt_from_another_principal_reuses_nothing() {
+    let engine = engine(4096, 1);
+
+    let of_one = answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
+    let of_two = answered(
+        &engine,
+        request_with_system(SYSTEM_ONE, PROMPTS[0]),
+        OTHER_OWNER,
+    );
+    let again_of_one = answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
+
+    assert_eq!(of_one.start.cached_tokens, 0);
+    assert_eq!(of_two.start.cached_tokens, 0);
+    assert_eq!(
+        again_of_one.start.cached_tokens,
+        again_of_one.start.prompt_tokens - 1,
+        "a repeated prompt is cached but for the position its logits come from"
+    );
+}
+
+#[test]
+fn an_exact_request_answers_the_same_from_a_cached_prefix_as_from_none() {
+    let engine = engine(4096, 2);
+    let exact = |user_message: &str| {
+        read(
+            engine
+                .complete(
+                    CompletionRequest {
+                        system_prompt: Some(SYSTEM_ONE.to_string()),
+                        ..request(user_message, 32)
+                    },
+                    RequestClass::Exact,
+                    OWNER,
+                )
+                .completion,
+        )
+        .expect("the request is answered")
+    };
+
+    let from_nothing = exact(PROMPTS[0]);
+    let other_question = exact(PROMPTS[1]);
+    let from_cache = exact(PROMPTS[0]);
+
+    assert_eq!(from_nothing.start.cached_tokens, 0);
+    assert!(other_question.start.cached_tokens > 0);
+    assert!(from_cache.start.cached_tokens > 0);
+    assert_eq!(from_nothing.text, from_cache.text);
+}
+
+#[test]
+fn a_grown_conversation_starts_from_the_earlier_turns() {
+    let engine = engine(4096, 1);
+    let first = answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
+    let grown = CompletionRequest {
+        system_prompt: Some(SYSTEM_ONE.to_string()),
+        history: vec![
+            Message::new_user(PROMPTS[0].to_string()),
+            Message::new_assistant(first.text.clone()),
+        ],
+        ..request(PROMPTS[1], 12)
+    };
+
+    let second = answered(&engine, grown, OWNER);
+
+    // The system message and the first user message are cached. What
+    // follows them differs: the first prompt ended in the template's
+    // opening of an answer, the grown one has the answer itself there.
+    assert!(
+        second.start.cached_tokens >= 30,
+        "first {:?}, second {:?}",
+        first.start,
+        second.start
+    );
+}
+
+#[test]
+fn a_forgotten_principal_has_nothing_cached() {
+    let engine = engine(4096, 1);
+    answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
+
+    engine.forget_owner(OWNER);
+
+    let after = answered(&engine, request_with_system(SYSTEM_ONE, PROMPTS[0]), OWNER);
+    assert_eq!(after.start.cached_tokens, 0);
 }

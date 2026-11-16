@@ -18,7 +18,24 @@ pub(crate) enum PromptPiece {
     Media(Arc<MediaChunk>),
 }
 
+/// What one context position holds, for comparing a prompt with what is
+/// cached (specs/0063, PCH-3): a token, or one position of a medium named
+/// by the SHA-256 of its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PositionKey {
+    Token(i32),
+    Media {
+        sha256: Arc<str>,
+        position_in_chunk: u32,
+    },
+}
+
 pub(crate) struct ActiveRequest {
+    /// The principal whose request this is; its cached prefixes are found
+    /// by this principal alone (PCH-2).
+    pub(crate) owner: String,
+    /// The prompt positions its sequence held when it first took one.
+    cached_positions: Option<u32>,
     prompt: TokenizerChunks,
     /// The answer's tokens already decoded into the sequence. A suspended
     /// request reads them again after its prompt.
@@ -34,12 +51,15 @@ pub(crate) struct ActiveRequest {
 
 impl ActiveRequest {
     pub(crate) fn new(
+        owner: String,
         prompt: TokenizerChunks,
         token_selector: TokenSelector,
         started_tx: tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>,
         output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     ) -> Self {
         Self {
+            owner,
+            cached_positions: None,
             prompt,
             decoded_answer: Vec::new(),
             token_selector,
@@ -96,12 +116,44 @@ impl ActiveRequest {
         ))
     }
 
+    /// The keys of the first `positions` positions of the prompt followed
+    /// by the decoded answer.
+    pub(crate) fn position_keys(&self, positions: u32) -> Vec<PositionKey> {
+        let mut keys = Vec::with_capacity(positions as usize);
+        for chunk in self.prompt.iter() {
+            match chunk {
+                TokenizerChunk::Text(tokens, _) => {
+                    keys.extend(tokens.iter().map(|token| PositionKey::Token(token.0)));
+                }
+                TokenizerChunk::Media(media, sha256) => {
+                    let sha256: Arc<str> = Arc::from(sha256.as_str());
+                    keys.extend((0..media.n_positions() as u32).map(|position_in_chunk| {
+                        PositionKey::Media {
+                            sha256: Arc::clone(&sha256),
+                            position_in_chunk,
+                        }
+                    }));
+                }
+            }
+        }
+        keys.extend(self.decoded_answer.iter().copied().map(PositionKey::Token));
+        keys.truncate(positions as usize);
+        keys
+    }
+
+    /// Notes the cached prefix the request started from, the first time it
+    /// takes a sequence.
+    pub(crate) fn note_cached_positions(&mut self, positions: u32) {
+        self.cached_positions.get_or_insert(positions);
+    }
+
     pub(crate) fn record_decoded(&mut self, token: i32) {
         self.decoded_answer.push(token);
     }
 
     /// Tells the caller the prompt is read, once.
-    pub(crate) fn report_started(&mut self, cached_tokens: u32) {
+    pub(crate) fn report_started(&mut self) {
+        let cached_tokens = self.cached_positions.unwrap_or(0);
         if let Some(started_tx) = self.started_tx.take() {
             // The caller may have stopped waiting.
             let _ = started_tx.send(Ok(CompletionStart {

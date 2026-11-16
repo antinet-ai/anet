@@ -1,0 +1,138 @@
+//! What requests, plans and outcomes look like between the scheduler and
+//! the runtime that executes its steps (specs/0063).
+
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RequestId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestClass {
+    /// A request whose answer must not depend on other requests: admitted
+    /// first (SCH-6) and computed in steps that hold nothing else (REP-1).
+    Exact,
+    Standard,
+}
+
+#[derive(Debug, Clone)]
+pub struct SchedulerSettings {
+    pub sequence_count: u32,
+    pub context_cells: u32,
+    /// The most requests that may wait; one more is refused (SCH-8).
+    pub max_waiting: u32,
+    /// After this long a waiting request goes before every later arrival
+    /// (SCH-7).
+    pub waiting_limit: Duration,
+    /// The cells kept free for a request's answer at admission, where its
+    /// own token limit is not smaller (SCH-9).
+    pub output_reserve_cells: u32,
+    pub starting_prompt_chunk: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NewRequest {
+    pub id: RequestId,
+    pub class: RequestClass,
+    /// The positions of the whole prompt, cached or not.
+    pub prompt_tokens: u32,
+    /// The most tokens the answer may have.
+    pub output_limit: u32,
+}
+
+/// How a request left its sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Departure {
+    /// Its answer ended; what the sequence holds is worth keeping.
+    Ended,
+    /// It was suspended to free cells and will ask for its prefix again.
+    Suspended,
+    Cancelled,
+}
+
+/// What the runtime does for the scheduler when requests take and leave
+/// sequences, and the prefix cache it keeps behind them (PCH-1, PCH-4).
+/// Every call takes effect at once, before the planned step runs.
+pub trait SequenceKeeper {
+    /// The context cells held by cached prefixes and by no request.
+    fn cached_cells(&self) -> u64;
+    /// Evicts cached prefixes until at least `cells` are free or nothing
+    /// is left to evict. Returns the cells freed.
+    fn release_cached_cells(&mut self, cells: u64) -> u64;
+    /// The longest cached prefix `request` could start from, for the
+    /// admission order (SCH-6).
+    fn cached_prefix_of(&mut self, request: RequestId) -> u32;
+    /// Gives the empty `sequence` to `request` with its longest cached
+    /// prefix in it, and returns that prefix's length.
+    fn start_sequence(&mut self, request: RequestId, sequence: u32) -> u32;
+    /// Takes `sequence`, holding `positions` positions, back from
+    /// `request`, and leaves it empty.
+    fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SubmitError {
+    #[error("{waiting} requests already wait for this model")]
+    QueueFull { waiting: u32 },
+    #[error(
+        "the prompt and one answer token need {needed} context cells; the context has {context_cells}"
+    )]
+    NeverFits { needed: u64, context_cells: u32 },
+    #[error("the request has no prompt token to read, so there is nothing to answer from")]
+    NothingToRead,
+    #[error("the request's token limit is zero")]
+    NoOutputAllowed,
+    #[error("request {0:?} is already known to the scheduler")]
+    DuplicateRequest(RequestId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlannedWork {
+    /// Read `tokens` prompt positions from the entry's first position on.
+    ReadPrompt { tokens: u32 },
+    /// Decode the token the runtime chose from the request's last logits.
+    DecodeNext,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlannedEntry {
+    pub request: RequestId,
+    pub sequence: u32,
+    /// The context position of the entry's first token in its sequence.
+    pub first_position: u32,
+    pub work: PlannedWork,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndReason {
+    Finished,
+    OutputLimit,
+    /// No cell could be freed for the request's next token.
+    ContextFull,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndedRequest {
+    pub request: RequestId,
+    pub reason: EndReason,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepPlan {
+    /// Requests taken out of the context to free cells (SCH-10). Each
+    /// waits again and will read what its cached prefix does not cover.
+    pub suspended: Vec<RequestId>,
+    pub ended: Vec<EndedRequest>,
+    pub entries: Vec<PlannedEntry>,
+}
+
+/// What became of a planned entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryOutcome {
+    /// Prompt positions were read. The runtime may read fewer than
+    /// planned, or more where a piece of the prompt cannot be divided.
+    PromptRead { tokens: u32 },
+    /// The request's next token was decoded into its sequence.
+    Decoded,
+    /// The request's answer ended, so nothing was decoded.
+    Finished,
+}

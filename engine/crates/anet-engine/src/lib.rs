@@ -3,13 +3,20 @@
 //! runtime executes the steps it plans and reports what happened.
 
 mod chunk_sizer;
+mod prefix_cache;
 mod scheduler;
+mod scheduler_state;
+mod scheduler_types;
 
 pub use chunk_sizer::PromptChunkSizer;
-pub use scheduler::{
-    EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedEntry, PlannedWork, RequestClass,
-    RequestId, Scheduler, SchedulerSettings, StepPlan, SubmitError,
+pub use prefix_cache::{CachedPrefix, Eviction, Parking, PrefixCache};
+pub use scheduler::Scheduler;
+pub use scheduler_types::{
+    Departure, EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedEntry, PlannedWork,
+    RequestClass, RequestId, SchedulerSettings, SequenceKeeper, StepPlan, SubmitError,
 };
 
+#[cfg(test)]
+mod scheduler_cache_tests;
 #[cfg(test)]
 mod scheduler_tests;
