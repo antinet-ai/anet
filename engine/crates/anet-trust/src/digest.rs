@@ -58,6 +58,16 @@ impl Sha256Digest {
     pub fn of_reader(reader: &mut impl Read, byte_limit: u64) -> std::io::Result<(Self, u64)> {
         hash_reader(reader, byte_limit)
     }
+
+    /// `of_reader` that also writes every byte it hashes to `writer`, so
+    /// the bytes that were checked are the bytes that were copied.
+    pub fn copy_from(
+        reader: &mut impl Read,
+        writer: &mut impl Write,
+        byte_limit: u64,
+    ) -> std::io::Result<(Self, u64)> {
+        copy_and_hash(reader, writer, byte_limit)
+    }
 }
 
 pub(crate) fn hash_reader(

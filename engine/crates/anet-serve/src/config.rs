@@ -43,6 +43,19 @@ pub struct ServeConfig {
     /// The typed-decision runner executable (specs/0047, TSV-5); without it
     /// the typed models are listed but cannot be loaded.
     pub typed_runner: Option<PathBuf>,
+    /// The group whose members may open the socket (Unix, specs/0053,
+    /// SVC-9); without one the socket is the engine account's alone.
+    pub socket_group: Option<String>,
+    /// The signed release this executable was installed from (specs/0054,
+    /// REL-9); `None` for a development build.
+    pub release: Option<RunningRelease>,
+}
+
+/// A release's number and bundle digest, as `serve_started` records them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunningRelease {
+    pub number: u64,
+    pub digest: anet_trust::Sha256Digest,
 }
 
 /// An address, a PEM certificate chain and its PEM private key.

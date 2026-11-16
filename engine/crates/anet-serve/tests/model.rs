@@ -35,6 +35,8 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         network: None,
         console: None,
         typed_runner: None,
+        socket_group: None,
+        release: None,
     }
 }
 

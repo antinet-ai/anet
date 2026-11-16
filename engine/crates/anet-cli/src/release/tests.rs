@@ -1,0 +1,285 @@
+use super::install::ReleaseState;
+use super::*;
+use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::{ModelRole, SignerKeyPair};
+
+const PLATFORM: Platform = Platform::LinuxX86_64;
+
+struct Signed {
+    _workspace: tempfile::TempDir,
+    folder: PathBuf,
+    keys: SignerKeyPair,
+}
+
+fn anchors_of(keys: &SignerKeyPair) -> TrustAnchors {
+    anchors_from_keys(&keys.public_keys().unwrap().to_json().unwrap()).unwrap()
+}
+
+/// A release folder with the files `names` (each holding its own name)
+/// signed as `role` and `kind` by a new key.
+fn signed_with(names: &[String], role: &str, kind: BundleKind, version: u64) -> Signed {
+    signed_with_contents(names, role, kind, version, "")
+}
+
+fn signed_with_contents(
+    names: &[String],
+    role: &str,
+    kind: BundleKind,
+    version: u64,
+    suffix: &str,
+) -> Signed {
+    let workspace = tempfile::tempdir().unwrap();
+    let folder = workspace.path().join("release");
+    std::fs::create_dir(&folder).unwrap();
+    for name in names {
+        std::fs::write(folder.join(name), format!("contents of {name}{suffix}")).unwrap();
+    }
+    let keys = SignerKeyPair::generate().unwrap();
+    sign_bundle_directory(
+        &folder,
+        &BundleSpec {
+            role: ModelRole::new(role).unwrap(),
+            kind,
+            version,
+            base_bundle: match kind {
+                BundleKind::Base => None,
+                BundleKind::Adapter => Some(Sha256Digest::of_bytes(b"base")),
+            },
+            entry: "anet".to_string(),
+        },
+        &keys,
+    )
+    .unwrap();
+    Signed {
+        _workspace: workspace,
+        folder,
+        keys,
+    }
+}
+
+fn signed(version: u64) -> Signed {
+    let names: Vec<String> = release_files(PLATFORM).into_iter().collect();
+    signed_with(&names, "engine-linux-x86-64", BundleKind::Base, version)
+}
+
+fn refusal(result: Result<Release, ReleaseError>) -> String {
+    match result {
+        Err(ReleaseError::NotARelease { reason, .. }) => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_empty_key_is_a_development_build_and_a_bad_one_is_refused() {
+    assert!(matches!(
+        anchors_from_keys(b""),
+        Err(ReleaseError::DevelopmentBuild)
+    ));
+    assert!(matches!(
+        anchors_from_keys(b"{}"),
+        Err(ReleaseError::EmbeddedKey(_))
+    ));
+}
+
+#[test]
+fn the_embedded_key_parses_when_the_build_carries_one() {
+    match release_anchors() {
+        Ok(_) | Err(ReleaseError::DevelopmentBuild) => {}
+        Err(error) => panic!("the embedded release key does not parse: {error}"),
+    }
+}
+
+#[test]
+fn a_release_lists_its_platforms_files() {
+    let linux = release_files(Platform::LinuxX86_64);
+    assert!(linux.contains("anet") && linux.contains("anet-typed"));
+    assert!(linux.contains("sbom.cdx.json.dsse.json"));
+    assert_eq!(linux.len(), 7);
+    let windows = release_files(Platform::WindowsX86_64);
+    assert!(windows.contains("anet.exe") && windows.contains("anet-audit.exe"));
+    assert!(windows.contains("sbom.cdx.json"));
+    assert_eq!(role(Platform::LinuxAarch64), "engine-linux-aarch64");
+}
+
+#[test]
+fn a_signed_release_passes_and_its_files_match() {
+    let release = signed(3);
+    let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
+    assert_eq!(checked.number, 3);
+    assert_eq!(checked.files.len(), 7);
+    verify_files_in_place(&checked).unwrap();
+}
+
+#[test]
+fn releases_that_are_not_this_machines_are_refused() {
+    let release = signed(1);
+    let stranger = SignerKeyPair::generate().unwrap();
+    let reason = refusal(check_release(
+        &release.folder,
+        &anchors_of(&stranger),
+        PLATFORM,
+    ));
+    assert!(reason.contains("signer"), "{reason}");
+    let reason = refusal(check_release(
+        &release.folder,
+        &anchors_of(&release.keys),
+        Platform::LinuxAarch64,
+    ));
+    assert!(reason.contains("engine-linux-aarch64"), "{reason}");
+
+    let names: Vec<String> = release_files(PLATFORM).into_iter().collect();
+    let adapter = signed_with(&names, "engine-linux-x86-64", BundleKind::Adapter, 1);
+    let reason = refusal(check_release(
+        &adapter.folder,
+        &anchors_of(&adapter.keys),
+        PLATFORM,
+    ));
+    assert!(reason.contains("Adapter"), "{reason}");
+
+    let model = signed_with(&names, "explanation", BundleKind::Base, 1);
+    let reason = refusal(check_release(
+        &model.folder,
+        &anchors_of(&model.keys),
+        PLATFORM,
+    ));
+    assert!(reason.contains("explanation"), "{reason}");
+}
+
+#[test]
+fn a_release_with_a_file_too_many_or_too_few_is_refused() {
+    let mut names: Vec<String> = release_files(PLATFORM).into_iter().collect();
+    names.push("extra".to_string());
+    let listed_extra = signed_with(&names, "engine-linux-x86-64", BundleKind::Base, 1);
+    let reason = refusal(check_release(
+        &listed_extra.folder,
+        &anchors_of(&listed_extra.keys),
+        PLATFORM,
+    ));
+    assert!(reason.contains("exactly"), "{reason}");
+
+    names.retain(|name| name != "extra" && name != "anet-audit");
+    let listed_missing = signed_with(&names, "engine-linux-x86-64", BundleKind::Base, 1);
+    let reason = refusal(check_release(
+        &listed_missing.folder,
+        &anchors_of(&listed_missing.keys),
+        PLATFORM,
+    ));
+    assert!(reason.contains("exactly"), "{reason}");
+
+    let release = signed(1);
+    std::fs::write(release.folder.join("stray"), b"stray").unwrap();
+    let reason = refusal(check_release(
+        &release.folder,
+        &anchors_of(&release.keys),
+        PLATFORM,
+    ));
+    assert!(reason.contains("stray"), "{reason}");
+}
+
+#[test]
+fn a_changed_byte_is_caught_in_place_and_on_install() {
+    let release = signed(1);
+    let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
+    std::fs::write(
+        release.folder.join("anet-worker"),
+        b"contents of anet-workeR",
+    )
+    .unwrap();
+    assert!(matches!(
+        verify_files_in_place(&checked),
+        Err(ReleaseError::FileMismatch { .. })
+    ));
+    let prefix = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        install_release(&checked, prefix.path()),
+        Err(ReleaseError::FileMismatch { .. })
+    ));
+    assert!(!release_folder(prefix.path(), 1).exists());
+    assert!(!prefix.path().join("releases/1.partial").exists());
+    assert!(ReleaseState::read(prefix.path()).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_install_copies_the_files_with_their_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let release = signed(2);
+    let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
+    let prefix = tempfile::tempdir().unwrap();
+    assert!(install_release(&checked, prefix.path()).unwrap());
+    let installed = release_folder(prefix.path(), 2);
+    let mode = |name: &str| {
+        std::fs::metadata(installed.join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode("anet"), 0o755);
+    assert_eq!(mode("anet-typed"), 0o755);
+    assert_eq!(mode("sbom.cdx.json"), 0o644);
+    assert_eq!(mode(ENVELOPE_FILE_NAME), 0o644);
+    assert_eq!(
+        std::fs::read(installed.join(ENVELOPE_FILE_NAME)).unwrap(),
+        checked.envelope
+    );
+    let reinstalled = check_release(&installed, &anchors_of(&release.keys), PLATFORM).unwrap();
+    verify_files_in_place(&reinstalled).unwrap();
+    assert_eq!(installed_releases(prefix.path()).unwrap(), vec![2]);
+}
+
+#[test]
+fn older_and_reused_releases_are_refused() {
+    let prefix = tempfile::tempdir().unwrap();
+    let second = signed(2);
+    let second_checked =
+        check_release(&second.folder, &anchors_of(&second.keys), PLATFORM).unwrap();
+    assert!(install_release(&second_checked, prefix.path()).unwrap());
+    assert_eq!(
+        ReleaseState::read(prefix.path()).unwrap(),
+        Some(ReleaseState {
+            highest: 2,
+            digest: second_checked.digest
+        })
+    );
+    assert!(!install_release(&second_checked, prefix.path()).unwrap());
+
+    let first = signed(1);
+    let first_checked = check_release(&first.folder, &anchors_of(&first.keys), PLATFORM).unwrap();
+    assert!(matches!(
+        install_release(&first_checked, prefix.path()),
+        Err(ReleaseError::Older {
+            offered: 1,
+            installed: 2
+        })
+    ));
+    let names: Vec<String> = release_files(PLATFORM).into_iter().collect();
+    let other_second = signed_with_contents(
+        &names,
+        "engine-linux-x86-64",
+        BundleKind::Base,
+        2,
+        " rebuilt",
+    );
+    let other_checked = check_release(
+        &other_second.folder,
+        &anchors_of(&other_second.keys),
+        PLATFORM,
+    )
+    .unwrap();
+    assert!(matches!(
+        install_release(&other_checked, prefix.path()),
+        Err(ReleaseError::Reused { number: 2, .. })
+    ));
+
+    let third = signed(3);
+    let third_checked = check_release(&third.folder, &anchors_of(&third.keys), PLATFORM).unwrap();
+    assert!(install_release(&third_checked, prefix.path()).unwrap());
+    assert_eq!(installed_releases(prefix.path()).unwrap(), vec![2, 3]);
+
+    std::fs::remove_file(prefix.path().join("release-state.json")).unwrap();
+    assert!(matches!(
+        install_release(&first_checked, prefix.path()),
+        Err(ReleaseError::RecordMissing(_))
+    ));
+}

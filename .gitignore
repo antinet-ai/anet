@@ -10,3 +10,4 @@
 /tools/anet-convert-decide/.venv/
 __pycache__/
 .pytest_cache/
+/sdk/python/.venv/

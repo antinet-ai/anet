@@ -18,7 +18,7 @@ pub mod typed;
 pub mod vision;
 pub mod worker;
 
-pub use config::{NetworkConfig, ServeConfig};
+pub use config::{NetworkConfig, RunningRelease, ServeConfig};
 pub use decisions::{TaskRegistration, TaskRegistry};
 pub use engine::{EmbeddingBatch, Engine, InProcessEngine, ModelInfo, UnloadReason};
 pub use errors::ServeError;

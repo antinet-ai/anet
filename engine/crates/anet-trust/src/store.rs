@@ -962,6 +962,57 @@ fn make_read_only(path: &Path) -> Result<(), StoreError> {
 /// and checks it and every directory above it (specs/0002). The model
 /// store root, the security log and the access store all go through it.
 pub fn open_private_directory(directory: &Path) -> Result<PathBuf, StoreError> {
+    let (directory, metadata) = resolve_protected_directory(directory)?;
+    ensure_private_root(&directory, &metadata)?;
+    Ok(directory)
+}
+
+/// Resolves the directory of a socket opened to one group (specs/0053,
+/// SVC-9): it belongs to the engine's account, gives others nothing, and
+/// gives the socket's own group search permission and nothing more, since
+/// without it the group could not reach the socket. The directories above
+/// it are checked as for a private directory.
+#[cfg(unix)]
+pub fn open_socket_directory_for_group(
+    directory: &Path,
+    socket_group: u32,
+) -> Result<PathBuf, StoreError> {
+    use std::os::unix::fs::MetadataExt;
+    let (directory, metadata) = resolve_protected_directory(directory)?;
+    check_socket_directory(
+        &directory,
+        metadata.uid(),
+        metadata.gid(),
+        metadata.mode(),
+        engine_account(),
+        socket_group,
+    )?;
+    Ok(directory)
+}
+
+#[cfg(unix)]
+fn check_socket_directory(
+    path: &Path,
+    owner: u32,
+    group: u32,
+    mode: u32,
+    engine_account: u32,
+    socket_group: u32,
+) -> Result<(), StoreError> {
+    const GROUP_SEARCH_ONLY: u32 = 0o010;
+    let group_searches_only = mode & 0o070 == GROUP_SEARCH_ONLY && group == socket_group;
+    if mode & 0o007 != 0 || !group_searches_only {
+        return Err(StoreError::SocketDirectoryNotShared {
+            path: path.to_path_buf(),
+            group,
+            mode: mode & 0o777,
+            socket_group,
+        });
+    }
+    check_private_owner_and_mode(path, owner, mode & 0o700, engine_account)
+}
+
+fn resolve_protected_directory(directory: &Path) -> Result<(PathBuf, fs::Metadata), StoreError> {
     let directory = match fs::canonicalize(directory) {
         Ok(canonical) => canonical,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -980,8 +1031,7 @@ pub fn open_private_directory(directory: &Path) -> Result<PathBuf, StoreError> {
         return Err(StoreError::StoreRootMissing(directory));
     }
     ensure_ancestors_protected(&directory)?;
-    ensure_private_root(&directory, &metadata)?;
-    Ok(directory)
+    Ok((directory, metadata))
 }
 
 /// Resolves the store root and checks it, every directory above it and
@@ -1252,6 +1302,51 @@ mod tests {
             );
             assert!(result.is_ok(), "owner {owner} was refused");
         }
+    }
+
+    #[test]
+    fn a_socket_directory_gives_only_its_own_group_search_permission() {
+        const SOCKET_GROUP: u32 = 500;
+        const OTHER_GROUP: u32 = 501;
+        let check = |group: u32, mode: u32| {
+            check_socket_directory(
+                Path::new("/run/anet"),
+                ENGINE_ACCOUNT,
+                group,
+                DIRECTORY | mode,
+                ENGINE_ACCOUNT,
+                SOCKET_GROUP,
+            )
+        };
+        assert!(check(SOCKET_GROUP, 0o710).is_ok());
+        for (group, mode) in [
+            (SOCKET_GROUP, 0o700),
+            (OTHER_GROUP, 0o710),
+            (SOCKET_GROUP, 0o750),
+            (SOCKET_GROUP, 0o730),
+            (SOCKET_GROUP, 0o711),
+            (SOCKET_GROUP, 0o701),
+        ] {
+            assert!(
+                matches!(
+                    check(group, mode),
+                    Err(StoreError::SocketDirectoryNotShared { .. })
+                ),
+                "group {group} with mode {mode:o} was accepted"
+            );
+        }
+        let owned_by_another = check_socket_directory(
+            Path::new("/run/anet"),
+            OTHER_ACCOUNT,
+            SOCKET_GROUP,
+            DIRECTORY | 0o710,
+            ENGINE_ACCOUNT,
+            SOCKET_GROUP,
+        );
+        assert!(matches!(
+            owned_by_another,
+            Err(StoreError::UntrustedOwner { .. })
+        ));
     }
 
     #[test]

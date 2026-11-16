@@ -109,6 +109,8 @@ impl Site {
             network: None,
             console: None,
             typed_runner: None,
+            socket_group: None,
+            release: None,
             memory_bytes: 1 << 30,
             threads: NonZeroU32::new(2).unwrap(),
             tasks: Vec::new(),

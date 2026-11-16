@@ -682,6 +682,8 @@ impl Site {
             network: None,
             console: None,
             typed_runner: None,
+            socket_group: None,
+            release: None,
         }
     }
 
