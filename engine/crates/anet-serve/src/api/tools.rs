@@ -36,14 +36,13 @@ pub enum ToolMode {
 }
 
 /// Everything a request with tools in effect carries to the generation and
-/// back: the tools, the mode, the answer schema and its grammar.
+/// back: the tools, the mode and the schema the answer must follow.
 #[derive(Clone, Debug)]
 pub struct ToolPlan {
     pub tools: Vec<Tool>,
     pub mode: ToolMode,
     pub max_calls: u32,
     pub schema: Value,
-    pub grammar: String,
 }
 
 /// A tool definition as the chat-completions request carries it.
@@ -237,20 +236,17 @@ pub fn bound_tools(
             ),
         ));
     }
-    let grammar = anet_grammar::json::json_schema_to_grammar(schema.clone(), "root")
-        .map_err(|error| {
-            bound(
-                "tools",
-                format!("the tools' schemas do not convert: {error}"),
-            )
-        })?
-        .gbnf_string;
+    anet_explain::grammar_engine::check_json_schema(&schema).map_err(|error| {
+        bound(
+            "tools",
+            format!("the tools' schemas cannot be enforced: {error}"),
+        )
+    })?;
     Ok(Some(ToolPlan {
         tools: parsed,
         mode,
         max_calls,
         schema,
-        grammar,
     }))
 }
 
@@ -562,37 +558,32 @@ mod tests {
         }
     }
 
-    /// VEN-15: the grammar text for one tool, two tools, parallel calls,
+    /// VEN-15: the answer schema for one tool, two tools, parallel calls,
     /// required and a named tool.
     #[test]
-    fn grammars_follow_the_mode_and_the_call_bound() {
+    fn answer_schemas_follow_the_mode_and_the_call_bound() {
+        let text_of = |plan: &ToolPlan| serde_json::to_string(&plan.schema).unwrap();
         let one = plan(weather(), None, None);
         assert_eq!(one.mode, ToolMode::Auto);
         assert_eq!(one.max_calls, 1);
-        assert!(one.grammar.contains("\\\"response\\\""), "{}", one.grammar);
-        assert!(
-            one.grammar.contains("\\\"tool_calls\\\""),
-            "{}",
-            one.grammar
-        );
-        assert!(
-            one.grammar.contains("\\\"get_weather\\\""),
-            "{}",
-            one.grammar
-        );
-        assert!(one.grammar.contains("{0,0}"), "{}", one.grammar);
+        let one_schema = text_of(&one);
+        assert!(one_schema.contains("\"response\""), "{one_schema}");
+        assert!(one_schema.contains("\"tool_calls\""), "{one_schema}");
+        assert!(one_schema.contains("\"get_weather\""), "{one_schema}");
+        assert!(one_schema.contains("\"maxItems\":1"), "{one_schema}");
 
         let two = plan(two_tools(), None, Some(true));
         assert_eq!(two.max_calls, 4);
-        assert!(two.grammar.contains("\\\"get_time\\\""), "{}", two.grammar);
-        assert!(two.grammar.contains("{0,3}"), "{}", two.grammar);
+        let two_schema = text_of(&two);
+        assert!(two_schema.contains("\"get_time\""), "{two_schema}");
+        assert!(two_schema.contains("\"maxItems\":4"), "{two_schema}");
 
         let required = plan(weather(), Some(json!("required")), None);
         assert_eq!(required.mode, ToolMode::Required);
+        let required_schema = text_of(&required);
         assert!(
-            !required.grammar.contains("\\\"response\\\""),
-            "{}",
-            required.grammar
+            !required_schema.contains("\"response\""),
+            "{required_schema}"
         );
 
         let named = plan(
@@ -602,16 +593,9 @@ mod tests {
         );
         assert_eq!(named.mode, ToolMode::Named("get_time".to_string()));
         assert_eq!(named.max_calls, 1);
-        assert!(
-            !named.grammar.contains("\\\"get_weather\\\""),
-            "{}",
-            named.grammar
-        );
-        assert!(
-            !named.grammar.contains("\\\"response\\\""),
-            "{}",
-            named.grammar
-        );
+        let named_schema = text_of(&named);
+        assert!(!named_schema.contains("\"get_weather\""), "{named_schema}");
+        assert!(!named_schema.contains("\"response\""), "{named_schema}");
 
         assert!(
             bound_tools(

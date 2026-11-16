@@ -7,6 +7,7 @@
 
 use crate::{CoverageError, LoadOutcome, WIDE_BUDGET, error_kind, gguf_files, io_error, load};
 use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest};
+use anet_explain::grammar_engine::GrammarSource;
 use anet_explain::memory::RepackCpu;
 use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
 use serde::{Deserialize, Serialize};
@@ -89,6 +90,9 @@ pub(crate) struct SpeedRecord {
     /// Absent in records taken before shared steps were measured.
     #[serde(default)]
     pub(crate) shared_steps: Option<crate::speed_shared::SharedStepRecord>,
+    /// Absent in records taken before the engine thread existed.
+    #[serde(default)]
+    pub(crate) engine: Option<crate::speed_engine::EngineRecord>,
     /// Figures that could not be taken and why; each is absent above, never zero.
     pub(crate) not_measured: Vec<String>,
 }
@@ -227,6 +231,7 @@ fn measure(
         prompt_reading: Vec::new(),
         decode: Vec::new(),
         shared_steps: None,
+        engine: None,
         not_measured: Vec::new(),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -237,6 +242,7 @@ fn measure(
     runtime.block_on(measure_depths(&chat, &mut record))?;
     drop(chat);
     record.shared_steps = Some(crate::speed_shared::measure(&model)?);
+    record.engine = Some(crate::speed_engine::measure(&model)?);
     drop(loaded);
     Ok(record)
 }
@@ -245,7 +251,7 @@ async fn measure_depths(
     chat: &ChatHandleAsync,
     record: &mut SpeedRecord,
 ) -> Result<(), CoverageError> {
-    let schema_grammar = schema_grammar()?;
+    let schema_grammar = schema_grammar();
     for filler_tokens in PROMPT_DEPTHS {
         if filler_tokens + DECODED_TOKENS + CONTEXT_MARGIN > record.context_tokens {
             record.not_measured.push(format!(
@@ -339,27 +345,21 @@ pub(crate) fn summary(values: &[f64]) -> Option<Summary> {
     })
 }
 
-fn schema_grammar() -> Result<String, CoverageError> {
-    let schema = serde_json::json!({
+fn schema_grammar() -> GrammarSource {
+    GrammarSource::JsonSchema(serde_json::json!({
         "type": "object",
         "properties": {
             "words": { "type": "array", "items": { "type": "string" }, "minItems": 100 }
         },
         "required": ["words"],
         "additionalProperties": false
-    });
-    anet_grammar::json::json_schema_to_grammar(schema, "root")
-        .map(|grammar| grammar.gbnf_string)
-        .map_err(|error| site_error("schema grammar", error_kind(&error)))
+    }))
 }
 
-fn request(user_message: String, grammar: Option<String>) -> CompletionRequest {
+fn request(user_message: String, grammar: Option<GrammarSource>) -> CompletionRequest {
     let mut sampler_config = SamplerConfig::new();
-    if let Some(grammar) = grammar {
-        sampler_config = sampler_config.shift(ShiftStep::Grammar {
-            root: "root".to_string(),
-            grammar,
-        });
+    if let Some(source) = grammar {
+        sampler_config = sampler_config.shift(ShiftStep::Grammar { source });
     }
     CompletionRequest {
         system_prompt: None,
@@ -408,7 +408,7 @@ async fn prompt_of_depth(
 async fn timed_run(
     chat: &ChatHandleAsync,
     user_message: String,
-    grammar: Option<String>,
+    grammar: Option<GrammarSource>,
 ) -> Result<RunTiming, CoverageError> {
     let started_at = Instant::now();
     let mut completion = chat.complete(request(user_message, grammar));

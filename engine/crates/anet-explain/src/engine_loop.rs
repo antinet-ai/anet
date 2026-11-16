@@ -44,6 +44,9 @@ pub(crate) enum Command {
         id: RequestId,
         request: Box<CompletionRequest>,
         class: RequestClass,
+        /// Whether the request's grammar, where it has one, was compiled
+        /// already, off the engine thread (specs/0063, GRD-8).
+        grammar_is_ready: bool,
         started_tx:
             tokio::sync::oneshot::Sender<Result<crate::chat::CompletionStart, RequestError>>,
         output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
@@ -93,7 +96,10 @@ impl ModelEngine {
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
             .name("anet-engine".to_string())
-            .spawn(move || run_engine_thread(&model, &settings, &command_queue, &ready_tx))
+            .spawn({
+                let commands = commands.clone();
+                move || run_engine_thread(&model, &settings, commands, &command_queue, &ready_tx)
+            })
             .map_err(InitWorkerError::Spawn)?;
         ready_rx.recv().map_err(|_| InitWorkerError::NoResponse)??;
         Ok(Self {
@@ -118,6 +124,7 @@ impl ModelEngine {
             id,
             request: Box::new(request),
             class,
+            grammar_is_ready: false,
             started_tx,
             output_tx,
         });
@@ -163,12 +170,13 @@ impl ModelEngine {
 }
 
 fn run_engine_thread(
-    model: &Model,
+    model: &Arc<Model>,
     settings: &EngineSettings,
+    commands: Sender<Command>,
     command_queue: &Receiver<Command>,
     ready_tx: &std::sync::mpsc::SyncSender<Result<(), InitWorkerError>>,
 ) {
-    let mut engine = match EngineThread::new(model, settings) {
+    let mut engine = match EngineThread::new(model, settings, commands) {
         Ok(engine) => engine,
         Err(error) => {
             let _ = ready_tx.send(Err(error));

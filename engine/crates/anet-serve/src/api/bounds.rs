@@ -10,6 +10,7 @@ use crate::engine::{CompletionOptions, Conversation};
 use crate::errors::ServeError;
 use anet_explain::chat::Message;
 use anet_explain::chat::{MediaItem, MediaKind};
+use anet_explain::grammar_engine::{GrammarSource, check_json_schema};
 use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
 use anet_explain::tokenizer::Tokenizer;
 use anet_trust::ServeSettings;
@@ -113,7 +114,7 @@ pub fn bound_request(
     let stop = bound_stop(request.stop)?;
     let template_variables = bound_template_variables(request.chat_template_kwargs)?;
     let grammar = match &tool_plan {
-        Some(plan) => Some(plan.grammar.clone()),
+        Some(plan) => Some(GrammarSource::JsonSchema(plan.schema.clone())),
         None => bound_response_format(request.response_format, settings)?,
     };
     let keep_alive_seconds = match request.keep_alive {
@@ -557,18 +558,20 @@ fn bound_template_variables(
     Ok(Some(bounded))
 }
 
-/// The grammar a response format asks for: none for text, the JSON
-/// grammar for `json_object`, the schema's grammar for `json_schema`.
+/// The grammar a response format asks for: none for text, any JSON object
+/// for `json_object`, the schema itself for `json_schema`. A schema with
+/// a keyword or format the grammar engine does not enforce is refused by
+/// name, never answered with the keyword ignored (specs/0063, GRD-9).
 fn bound_response_format(
     format: Option<super::types::ResponseFormat>,
     settings: &ServeSettings,
-) -> Result<Option<String>, ServeError> {
+) -> Result<Option<GrammarSource>, ServeError> {
     let Some(format) = format else {
         return Ok(None);
     };
     match format.kind.as_str() {
         "text" => Ok(None),
-        "json_object" => Ok(Some(JSON_GRAMMAR.to_string())),
+        "json_object" => Ok(Some(GrammarSource::any_json_object())),
         "json_schema" => {
             let schema = format
                 .json_schema
@@ -592,9 +595,9 @@ fn bound_response_format(
                     ),
                 ));
             }
-            let grammar = anet_grammar::json::json_schema_to_grammar(schema, "root")
+            check_json_schema(&schema)
                 .map_err(|error| bound("response_format", error.to_string()))?;
-            Ok(Some(grammar.gbnf_string))
+            Ok(Some(GrammarSource::JsonSchema(schema)))
         }
         other => Err(bound(
             "response_format",
@@ -616,14 +619,11 @@ fn build_sampler(
     top_p: f32,
     top_k: u32,
     seed: Option<u32>,
-    grammar: Option<String>,
+    grammar: Option<GrammarSource>,
 ) -> SamplerConfig {
     let mut sampler = SamplerConfig::new();
-    if let Some(grammar) = grammar {
-        sampler = sampler.shift(ShiftStep::Grammar {
-            root: "root".to_string(),
-            grammar,
-        });
+    if let Some(source) = grammar {
+        sampler = sampler.shift(ShiftStep::Grammar { source });
     }
     if temperature == 0.0 {
         return sampler.sample(SampleStep::Greedy);
@@ -641,33 +641,6 @@ fn build_sampler(
     }
     sampler.sample(SampleStep::Dist)
 }
-
-/// The runtime's JSON grammar, the one `json_object` answers must follow.
-const JSON_GRAMMAR: &str = r#"root   ::= object
-value  ::= object | array | string | number | ("true" | "false" | "null") ws
-
-object ::=
-  "{" ws (
-            string ":" ws value
-    ("," ws string ":" ws value)*
-  )? "}" ws
-
-array  ::=
-  "[" ws (
-            value
-    ("," ws value)*
-  )? "]" ws
-
-string ::=
-  "\"" (
-    [^"\\\x7F\x00-\x1F] |
-    "\\" (["\\bfnrt] | "u" [0-9a-fA-F]{4})
-  )* "\"" ws
-
-number ::= ("-"? ([0-9] | [1-9] [0-9]{0,15})) ("." [0-9]+)? ([eE] [-+]? [0-9] [1-9]{0,15})? ws
-
-ws ::= | " " | "\n" [ \t]{0,20}
-"#;
 
 #[cfg(test)]
 mod tests {

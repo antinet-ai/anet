@@ -324,7 +324,7 @@ fn explanations_match_the_grammar() {
         matches_grammar(&text).unwrap_or_else(|reason| panic!("{reason}: {text:?}"));
         assert!(!text.contains("<think>"));
     }
-    assert!(EXPLANATION_GRAMMAR.starts_with("root ::= sentence"));
+    assert!(EXPLANATION_GRAMMAR.starts_with("start: SENTENCE"));
 }
 
 /// EXP-7: a prompt that leaves no room for the cap is refused before any

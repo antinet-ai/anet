@@ -2,20 +2,18 @@
 //! and GRD-11 to GRD-13).
 
 use super::*;
+use crate::grammar_engine::{GrammarSource, TokenConstraint};
 use crate::sampler_config::{SampleStep, SamplerPresets, ShiftStep};
 use crate::test_utils;
 use crate::token_selection::GrammarOrder;
 use anet_lm::sampling::LmSampler;
-use anet_lm::token::logit_bias::LmLogitBias;
+use anet_lm::token::data_array::LmTokenDataArray;
 use std::sync::mpsc;
 
-const SENTENCES_GRAMMAR: &str = r#"root ::= sentence (" " sentence){0,2}
-sentence ::= first body{0,239} end
-first ::= [^\x00-\x20\x7F.!?*#`<>|]
-body ::= [^\x00-\x1F\x7F*#`<>|]
-end ::= [.!?]"#;
+const SENTENCES_GRAMMAR: &str = r##"start: SENTENCE (" " SENTENCE){0,2}
+SENTENCE: /[^\x00-\x20\x7F.!?*#`<>|][^\x00-\x1F\x7F*#`<>|]{0,239}[.!?]/"##;
 
-const GRAMMAR_THAT_REFUSES_THE_LIKELY_START: &str = r#"root ::= "Zebra" [a-z ]{0,12}"#;
+const GRAMMAR_THAT_REFUSES_THE_LIKELY_START: &str = r#"start: "Zebra" /[a-z ]{0,12}/"#;
 
 const PROMPTS: [&str; 3] = [
     "Describe a cat with the fields name and age.",
@@ -63,32 +61,46 @@ fn answer(
         .thinking_gate_of_next_answer()
         .expect("the thinking gate is known");
     let token_selector = match forced_order {
-        Some(order) => sampler.to_token_selector_in_order(worker.ctx.model, thinking_gate, order),
-        None => sampler.to_token_selector(worker.ctx.model, thinking_gate),
+        Some(order) => sampler.to_token_selector_in_order(worker.model, thinking_gate, order),
+        None => sampler.to_token_selector(worker.model, thinking_gate),
     }
     .expect("the sampler is valid");
     generate(worker, token_selector)
 }
 
-/// A grammar written as text always finds some token on a byte-level
-/// vocabulary, so the dead end is built from a constraint that refuses
-/// every token, which the selector treats exactly as it treats a grammar.
+/// The dead end is built from a constraint that refuses every token,
+/// which the selector treats exactly as it treats a grammar.
 fn answer_under_a_constraint_that_accepts_no_token(
     worker: &mut Worker<'_, ChatWorker>,
     prompt: &str,
 ) -> Answer {
     read_prompt(worker, prompt);
-    let vocabulary_size = worker.ctx.model.n_vocab();
-    let every_token_refused: Vec<LmLogitBias> = (0..vocabulary_size)
-        .map(|token| LmLogitBias::new(LmToken::new(token), f32::NEG_INFINITY))
-        .collect();
     let token_selector = TokenSelector::constrained(
         LmSampler::greedy(),
-        LmSampler::logit_bias(vocabulary_size, &every_token_refused),
+        Box::new(RefusesEveryToken),
         GrammarOrder::CheckFirst,
         ThinkingGate::Closed,
     );
     generate(worker, token_selector)
+}
+
+struct RefusesEveryToken;
+
+impl TokenConstraint for RefusesEveryToken {
+    fn accepts(&mut self, _token: LmToken) -> Result<bool, TokenSelectionError> {
+        Ok(false)
+    }
+
+    fn mask(&mut self, candidates: &mut LmTokenDataArray) -> Result<(), TokenSelectionError> {
+        for candidate in &mut candidates.data {
+            candidate.set_logit(f32::NEG_INFINITY);
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, _token: LmToken) -> Result<(), TokenSelectionError> {
+        Ok(())
+    }
 }
 
 fn read_prompt(worker: &mut Worker<'_, ChatWorker>, prompt: &str) {
@@ -223,8 +235,7 @@ fn dead_grammar_ends_the_answer_with_a_typed_failure_and_the_worker_stays_up() {
 #[test]
 fn grammar_order_is_check_first_only_where_it_is_exact() {
     let grammar = ShiftStep::Grammar {
-        root: "root".to_string(),
-        grammar: SENTENCES_GRAMMAR.to_string(),
+        source: GrammarSource::Lark(SENTENCES_GRAMMAR.to_string()),
     };
     let greedy_after_top_k = SamplerConfig::new()
         .shift(ShiftStep::TopK { top_k: 20 })
@@ -288,12 +299,11 @@ fn two_grammar_steps_are_refused() {
     let model = test_utils::load_test_model();
     let sampler = SamplerPresets::json()
         .shift(ShiftStep::Grammar {
-            root: "root".to_string(),
-            grammar: SENTENCES_GRAMMAR.to_string(),
+            source: GrammarSource::Lark(SENTENCES_GRAMMAR.to_string()),
         })
         .sample(SampleStep::Greedy);
 
-    let refused = sampler.to_token_selector(&model.language_model, ThinkingGate::Closed);
+    let refused = sampler.to_token_selector(&model, ThinkingGate::Closed);
 
     assert!(matches!(
         refused,

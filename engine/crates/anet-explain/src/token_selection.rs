@@ -5,11 +5,11 @@
 use anet_lm::context::LmContext;
 use anet_lm::model::{AddBos, LmModel};
 use anet_lm::sampling::LmSampler;
-use anet_lm::token::data::LmTokenData;
 use anet_lm::token::data_array::LmTokenDataArray;
 use anet_lm::token::LmToken;
 
 use crate::errors::{GenerationFailure, TokenSelectionError};
+use crate::grammar_engine::TokenConstraint;
 use crate::tokenizer::is_control_token;
 
 const THINKING_OPEN_TEXT: &str = "<think>";
@@ -143,7 +143,7 @@ impl TokenSelector {
 
     pub(crate) fn constrained(
         chain: LmSampler,
-        grammar: LmSampler,
+        grammar: Box<dyn TokenConstraint>,
         order: GrammarOrder,
         gate: ThinkingGate,
     ) -> Self {
@@ -187,7 +187,7 @@ impl TokenSelector {
 
 pub(crate) struct ConstrainedSelector {
     chain: LmSampler,
-    grammar: LmSampler,
+    grammar: Box<dyn TokenConstraint>,
     order: GrammarOrder,
     gate: ThinkingGate,
     candidates: LmTokenDataArray,
@@ -265,7 +265,7 @@ impl ConstrainedSelector {
                     Some(token) => token,
                     None => self.chain_choice(ctx, logits_at)?,
                 };
-                if self.grammar_accepts(chain_choice) {
+                if self.grammar.accepts(chain_choice)? {
                     chain_choice
                 } else {
                     self.masked_choice(ctx, logits_at)?
@@ -274,7 +274,7 @@ impl ConstrainedSelector {
             GrammarOrder::MaskFirst => self.masked_choice(ctx, logits_at)?,
         };
 
-        self.grammar.accept(token);
+        self.grammar.advance(token)?;
         self.counts.grammar_advances += 1;
         self.chain.accept(token);
         self.counts.kept_tokens += 1;
@@ -284,16 +284,6 @@ impl ConstrainedSelector {
         })
     }
 
-    fn grammar_accepts(&self, token: LmToken) -> bool {
-        let mut single_candidate =
-            LmTokenDataArray::new(vec![LmTokenData::new(token, 1.0, 0.0)], false);
-        self.grammar.apply(&mut single_candidate);
-        single_candidate
-            .data
-            .first()
-            .is_some_and(|candidate| candidate.logit() != f32::NEG_INFINITY)
-    }
-
     /// The chain's choice among the tokens the grammar accepts.
     fn masked_choice(
         &mut self,
@@ -301,7 +291,7 @@ impl ConstrainedSelector {
         logits_at: LogitsAt,
     ) -> Result<LmToken, TokenSelectionError> {
         self.refill_candidates(ctx, logits_at);
-        self.grammar.apply(&mut self.candidates);
+        self.grammar.mask(&mut self.candidates)?;
         self.counts.full_vocabulary_masks += 1;
         let grammar_accepts_nothing = self
             .candidates

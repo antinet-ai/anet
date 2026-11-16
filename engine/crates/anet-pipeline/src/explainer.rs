@@ -15,13 +15,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 /// One to three sentences, each a first character that is neither space,
 /// control nor punctuation, up to 239 more characters that are neither
-/// control nor markup characters, and a terminator. The body expands to
-/// 239 rules, under the runtime's limit of 2000.
-pub const EXPLANATION_GRAMMAR: &str = r#"root ::= sentence (" " sentence){0,2}
-sentence ::= first body{0,239} end
-first ::= [^\x00-\x20\x7F.!?*#`<>|]
-body ::= [^\x00-\x1F\x7F*#`<>|]
-end ::= [.!?]"#;
+/// control nor markup characters, and a terminator, in the grammar format
+/// the engine compiles (specs/0063, GRD-7).
+pub const EXPLANATION_GRAMMAR: &str = r##"start: SENTENCE (" " SENTENCE){0,2}
+SENTENCE: /[^\x00-\x20\x7F.!?*#`<>|][^\x00-\x1F\x7F*#`<>|]{0,239}[.!?]/"##;
 
 const THINKING_VARIABLE: &str = "enable_thinking";
 
