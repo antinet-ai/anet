@@ -97,3 +97,22 @@ fn little_is_drafted_where_the_answer_copies_nothing() {
         "{stats:?}"
     );
 }
+
+/// SCH-2: two engines generate at the same time, taking the inference
+/// lock step by step, and both answers arrive.
+#[test]
+fn two_engines_generate_at_once() {
+    let first = drafting_engine(0);
+    let second = drafting_engine(0);
+    let first_running = first.complete(request(LONG_ANSWER_PROMPT, 48), RequestClass::Standard);
+    let second_running = second.complete(request(LONG_ANSWER_PROMPT, 48), RequestClass::Standard);
+
+    let first_answer = read(first_running.completion).expect("the first engine answers");
+    let second_answer = read(second_running.completion).expect("the second engine answers");
+
+    assert!(!first_answer.text.trim().is_empty());
+    assert!(!second_answer.text.trim().is_empty());
+    let first_stats = stats_of(&first);
+    let second_stats = stats_of(&second);
+    assert!(first_stats.decode_turns > 1 && second_stats.decode_turns > 1);
+}

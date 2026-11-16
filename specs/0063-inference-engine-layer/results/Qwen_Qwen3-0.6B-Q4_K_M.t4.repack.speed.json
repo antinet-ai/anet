@@ -1,6 +1,6 @@
 {
   "file": "Qwen_Qwen3-0.6B-Q4_K_M.gguf",
-  "recorded_at": "2026-11-16T19:56:18.013899+00:00",
+  "recorded_at": "2026-11-16T21:45:24.939110+00:00",
   "machine": "macos aarch64 (10 cores)",
   "operating_system": "macos",
   "architecture": "aarch64",
@@ -9,7 +9,7 @@
   "repack": true,
   "build_instruction_sets": "RepackCpu { avx2: false, avx512: false, neon: true, dotprod: true, matmul_int8: false, sve: false, sve_bytes: 0 }",
   "flash_attention": "on",
-  "engine_commit": "33b8597 with uncommitted changes",
+  "engine_commit": "c8647a3 with uncommitted changes",
   "llama_binding_version": "llama-cpp-sys-2 0.1.154",
   "context_tokens": 4096,
   "vocabulary_size": 151936,
@@ -18,9 +18,9 @@
       "filler_tokens": 512,
       "prompt_tokens": 546,
       "tokens_per_second": {
-        "median": 232.286707204543,
-        "lowest": 222.77425801227642,
-        "highest": 237.8467722300689,
+        "median": 365.787644945205,
+        "lowest": 360.2962249452282,
+        "highest": 379.1067512140545,
         "runs": 5
       }
     },
@@ -28,9 +28,9 @@
       "filler_tokens": 2048,
       "prompt_tokens": 2082,
       "tokens_per_second": {
-        "median": 162.1022628698164,
-        "lowest": 158.5041833837065,
-        "highest": 164.0969102993146,
+        "median": 260.9674470733218,
+        "lowest": 256.4445301500184,
+        "highest": 264.11255392588475,
         "runs": 5
       }
     }
@@ -42,9 +42,9 @@
       "constraint": "plain",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 69.60203509028689,
-        "lowest": 62.215572447657195,
-        "highest": 72.56391302329402,
+        "median": 114.29183384847153,
+        "lowest": 110.3333198958354,
+        "highest": 120.14127948487415,
         "runs": 5
       }
     },
@@ -54,9 +54,9 @@
       "constraint": "json_schema",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 70.43213626669339,
-        "lowest": 69.61964669367974,
-        "highest": 72.29230282647961,
+        "median": 113.32870914721227,
+        "lowest": 111.44797798156524,
+        "highest": 118.19686036099601,
         "runs": 5
       }
     },
@@ -66,9 +66,9 @@
       "constraint": "plain",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 40.14118476469779,
-        "lowest": 38.9355078150194,
-        "highest": 42.65565129277258,
+        "median": 59.92581348496728,
+        "lowest": 58.051676047878466,
+        "highest": 62.16638218261441,
         "runs": 5
       }
     },
@@ -78,9 +78,9 @@
       "constraint": "json_schema",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 39.794856998287486,
-        "lowest": 26.531471989935966,
-        "highest": 42.04511523166843,
+        "median": 58.47964773893636,
+        "lowest": 57.4195679961308,
+        "highest": 62.39025287395849,
         "runs": 5
       }
     },
@@ -90,9 +90,9 @@
       "constraint": "plain",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 19.06763553502686,
-        "lowest": 18.61914438660864,
-        "highest": 19.396901705429464,
+        "median": 24.988710808797993,
+        "lowest": 24.59341310619863,
+        "highest": 25.441378279961405,
         "runs": 5
       }
     },
@@ -102,9 +102,9 @@
       "constraint": "json_schema",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 18.74185635535356,
-        "lowest": 17.435584823922817,
-        "highest": 18.800616171690482,
+        "median": 25.306626141525612,
+        "lowest": 21.69710559989428,
+        "highest": 28.89759816079266,
         "runs": 5
       }
     }
@@ -115,27 +115,27 @@
       {
         "sequences_in_a_step": 1,
         "aggregate_tokens_per_second": {
-          "median": 73.36951830850005,
-          "lowest": 70.16548821472585,
-          "highest": 77.61412755439947,
+          "median": 121.27407894468813,
+          "lowest": 109.17876002829941,
+          "highest": 128.0675022032638,
           "runs": 5
         }
       },
       {
         "sequences_in_a_step": 2,
         "aggregate_tokens_per_second": {
-          "median": 88.04023173919533,
-          "lowest": 80.27212038094825,
-          "highest": 89.43173770464759,
+          "median": 151.1401636092271,
+          "lowest": 144.72498965972454,
+          "highest": 152.0342261112696,
           "runs": 5
         }
       },
       {
         "sequences_in_a_step": 4,
         "aggregate_tokens_per_second": {
-          "median": 121.46961030075259,
-          "lowest": 121.2064169351242,
-          "highest": 123.93945930586872,
+          "median": 171.9477394560642,
+          "lowest": 170.14816141327987,
+          "highest": 206.9190789797394,
           "runs": 5
         }
       }
@@ -148,45 +148,45 @@
       {
         "requests_at_once": 1,
         "aggregate_tokens_per_second": {
-          "median": 63.21495456148823,
-          "lowest": 51.36057456317195,
-          "highest": 70.87633490551774,
+          "median": 98.64166383055827,
+          "lowest": 73.72138040981024,
+          "highest": 104.73466488087736,
           "runs": 5
         },
         "first_token_seconds": {
-          "median": 0.127610291,
-          "lowest": 0.120263208,
-          "highest": 0.15668275,
+          "median": 0.082381125,
+          "lowest": 0.07921425,
+          "highest": 0.089024666,
           "runs": 5
         }
       },
       {
         "requests_at_once": 2,
         "aggregate_tokens_per_second": {
-          "median": 80.94948156359874,
-          "lowest": 80.33746548218811,
-          "highest": 81.6316693423418,
+          "median": 114.36218976259045,
+          "lowest": 112.45636135290526,
+          "highest": 115.20799979004782,
           "runs": 5
         },
         "first_token_seconds": {
-          "median": 0.25415604199999997,
-          "lowest": 0.250525833,
-          "highest": 0.25761475,
+          "median": 0.18173462499999998,
+          "lowest": 0.171099667,
+          "highest": 0.190934834,
           "runs": 10
         }
       },
       {
         "requests_at_once": 4,
         "aggregate_tokens_per_second": {
-          "median": 106.15593223115174,
-          "lowest": 105.64992644098079,
-          "highest": 107.02381590962857,
+          "median": 133.21874006490185,
+          "lowest": 130.78010994334926,
+          "highest": 138.94412034514724,
           "runs": 5
         },
         "first_token_seconds": {
-          "median": 0.5035772709999999,
-          "lowest": 0.493470833,
-          "highest": 0.517716583,
+          "median": 0.39349270849999995,
+          "lowest": 0.373474458,
+          "highest": 0.396729417,
           "runs": 20
         }
       }
@@ -195,18 +195,36 @@
       "prompt_tokens": 1822,
       "cached_tokens_on_a_hit": 1807,
       "first_token_seconds_on_a_miss": {
-        "median": 18.696910333,
-        "lowest": 17.057319916,
-        "highest": 18.996115125,
+        "median": 9.55832725,
+        "lowest": 9.1457285,
+        "highest": 10.601978458,
         "runs": 5
       },
       "first_token_seconds_on_a_hit": {
-        "median": 0.258568167,
-        "lowest": 0.236057167,
-        "highest": 0.2696875,
+        "median": 0.2060225,
+        "lowest": 0.195244541,
+        "highest": 0.214103083,
         "runs": 5
       },
-      "hit_share_of_miss": 0.013829459648401257
+      "hit_share_of_miss": 0.021554242140014616
+    },
+    "drafts": {
+      "drafted_tokens": 380,
+      "accepted_draft_tokens": 329,
+      "acceptance_rate": 0.8657894736842106,
+      "tokens_per_decode_turn": 3.268965517241379,
+      "tokens_per_second_without_drafts": {
+        "median": 78.99101892086185,
+        "lowest": 65.06680588507776,
+        "highest": 100.22197854995302,
+        "runs": 5
+      },
+      "tokens_per_second_with_drafts": {
+        "median": 124.21806471416875,
+        "lowest": 100.6942098817112,
+        "highest": 142.55239135615435,
+        "runs": 5
+      }
     }
   },
   "not_measured": []

@@ -400,3 +400,52 @@ fn thinking_gate_follows_the_generation_prompt() {
         ThinkingGate::Closed
     );
 }
+
+struct FailsWhenAsked;
+
+impl TokenConstraint for FailsWhenAsked {
+    fn accepts(&mut self, _token: LlamaToken) -> Result<bool, TokenSelectionError> {
+        Err(TokenSelectionError::Grammar(
+            "the grammar engine failed".to_string(),
+        ))
+    }
+
+    fn mask(&mut self, _candidates: &mut LlamaTokenDataArray) -> Result<(), TokenSelectionError> {
+        Err(TokenSelectionError::Grammar(
+            "the grammar engine failed".to_string(),
+        ))
+    }
+
+    fn advance(&mut self, _token: LlamaToken) -> Result<(), TokenSelectionError> {
+        Ok(())
+    }
+}
+
+/// GRD-7: an error of the grammar engine ends the answer with that error;
+/// no token is kept that the grammar did not judge.
+#[test]
+fn an_error_of_the_grammar_engine_reaches_the_caller() {
+    let model = test_utils::load_test_model();
+    let mut worker = worker_for(&model, Some(false), 16);
+    read_prompt(&mut worker, "Say exactly: Hello");
+    let token_selector = TokenSelector::constrained(
+        LlamaSampler::greedy(),
+        Box::new(FailsWhenAsked),
+        GrammarOrder::CheckFirst,
+        ThinkingGate::Closed,
+    );
+
+    let failed = generate(&mut worker, token_selector);
+
+    assert_eq!(failed.token_outputs, 0);
+    assert!(
+        matches!(
+            failed.result,
+            Err(GenerateResponseError::TokenSelection(
+                TokenSelectionError::Grammar(_)
+            ))
+        ),
+        "{:?}",
+        failed.result
+    );
+}
