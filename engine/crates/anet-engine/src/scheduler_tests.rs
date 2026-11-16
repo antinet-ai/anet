@@ -1,13 +1,14 @@
 //! The scheduling rules over a simulated runtime (specs/0063, SCH-3 to
 //! SCH-12 and REP-1).
 
-use crate::scheduler::*;
+use crate::scheduler::Scheduler;
+use crate::scheduler_types::*;
 use std::collections::HashMap;
 use std::time::Duration;
 
 const STEP_SECONDS: f64 = 0.01;
 
-fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSettings {
+pub(crate) fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSettings {
     SchedulerSettings {
         sequence_count,
         context_cells,
@@ -22,20 +23,58 @@ fn request(id: u64, class: RequestClass, prompt_tokens: u32, output_limit: u32) 
     NewRequest {
         id: RequestId(id),
         class,
-        cached_prefix_tokens: 0,
-        uncached_prompt_tokens: prompt_tokens,
+        prompt_tokens,
         output_limit,
     }
 }
 
-fn standard(id: u64, prompt_tokens: u32, output_limit: u32) -> NewRequest {
+pub(crate) fn standard(id: u64, prompt_tokens: u32, output_limit: u32) -> NewRequest {
     request(id, RequestClass::Standard, prompt_tokens, output_limit)
+}
+
+/// The runtime's side of sequences: it records what the scheduler asks,
+/// offers the cached prefixes the test names, and holds the cached cells
+/// the test gives it.
+#[derive(Default)]
+pub(crate) struct RecordingKeeper {
+    pub(crate) cached_cells: u64,
+    pub(crate) cached_prefixes: HashMap<RequestId, u32>,
+    pub(crate) started: Vec<(RequestId, u32)>,
+    pub(crate) departed: Vec<(RequestId, u32, u32, Departure)>,
+    pub(crate) cells_released: u64,
+}
+
+impl SequenceKeeper for RecordingKeeper {
+    fn cached_cells(&self) -> u64 {
+        self.cached_cells
+    }
+
+    fn release_cached_cells(&mut self, cells: u64) -> u64 {
+        let freed = cells.min(self.cached_cells);
+        self.cached_cells -= freed;
+        self.cells_released += freed;
+        freed
+    }
+
+    fn cached_prefix_of(&mut self, request: RequestId) -> u32 {
+        self.cached_prefixes.get(&request).copied().unwrap_or(0)
+    }
+
+    fn start_sequence(&mut self, request: RequestId, sequence: u32) -> u32 {
+        self.started.push((request, sequence));
+        self.cached_prefix_of(request)
+    }
+
+    fn end_sequence(&mut self, request: RequestId, sequence: u32, positions: u32, how: Departure) {
+        self.departed.push((request, sequence, positions, how));
+    }
 }
 
 /// A runtime that decodes whatever is planned and ends a request's answer
 /// after the number of tokens the test names for it.
-struct Simulation {
+pub(crate) struct Simulation {
     scheduler: Scheduler,
+    pub(crate) keeper: RecordingKeeper,
     now: Duration,
     answer_lengths: HashMap<RequestId, u32>,
     decoded: HashMap<RequestId, u32>,
@@ -44,9 +83,10 @@ struct Simulation {
 }
 
 impl Simulation {
-    fn new(settings: SchedulerSettings) -> Self {
+    pub(crate) fn new(settings: SchedulerSettings) -> Self {
         Self {
             scheduler: Scheduler::new(settings),
+            keeper: RecordingKeeper::default(),
             now: Duration::ZERO,
             answer_lengths: HashMap::new(),
             decoded: HashMap::new(),
@@ -55,14 +95,14 @@ impl Simulation {
         }
     }
 
-    fn submit(&mut self, request: NewRequest) {
+    pub(crate) fn submit(&mut self, request: NewRequest) {
         self.scheduler
             .submit(request, self.now)
             .expect("the request is accepted");
     }
 
-    fn step(&mut self) -> Option<StepPlan> {
-        let plan = self.scheduler.plan_step(self.now)?;
+    pub(crate) fn step(&mut self) -> Option<StepPlan> {
+        let plan = self.scheduler.plan_step(self.now, &mut self.keeper)?;
         let mut outcomes = Vec::new();
         for entry in &plan.entries {
             if let PlannedWork::ReadPrompt { tokens, .. } = entry.work {
@@ -83,13 +123,17 @@ impl Simulation {
             }
         }
         self.ended.extend(plan.ended.iter().copied());
-        self.ended
-            .extend(self.scheduler.record_step(&plan, STEP_SECONDS, &outcomes));
+        self.ended.extend(self.scheduler.record_step(
+            &plan,
+            STEP_SECONDS,
+            &outcomes,
+            &mut self.keeper,
+        ));
         self.plans.push(plan.clone());
         Some(plan)
     }
 
-    fn run_until_idle(&mut self) {
+    pub(crate) fn run_until_idle(&mut self) {
         for _ in 0..100_000 {
             if self.step().is_none() {
                 return;
@@ -98,7 +142,7 @@ impl Simulation {
         panic!("the scheduler never became idle");
     }
 
-    fn end_reason(&self, id: u64) -> Option<EndReason> {
+    pub(crate) fn end_reason(&self, id: u64) -> Option<EndReason> {
         self.ended
             .iter()
             .find(|ended| ended.request == RequestId(id))
@@ -117,7 +161,7 @@ impl Simulation {
     }
 }
 
-fn requests_in(plan: &StepPlan) -> Vec<u64> {
+pub(crate) fn requests_in(plan: &StepPlan) -> Vec<u64> {
     plan.entries.iter().map(|entry| entry.request.0).collect()
 }
 
@@ -171,14 +215,10 @@ fn a_long_prompt_is_read_in_chunks_while_another_request_keeps_decoding() {
         let plan = simulation.step().expect("a step");
         assert_eq!(plan.entries[0].request, RequestId(0));
         assert_eq!(plan.entries[0].work, PlannedWork::DecodeNext);
-        let PlannedWork::ReadPrompt {
-            first_token_index,
-            tokens,
-        } = plan.entries[1].work
-        else {
+        let PlannedWork::ReadPrompt { tokens } = plan.entries[1].work else {
             panic!("the long prompt is read in the same step: {plan:?}");
         };
-        chunks.push((first_token_index, tokens));
+        chunks.push((plan.entries[1].first_position, tokens));
     }
     assert_eq!(chunks, vec![(0, 256), (256, 256), (512, 256), (768, 232)]);
 }
@@ -220,10 +260,8 @@ fn waiting_requests_are_admitted_exact_first_then_longest_cached_prefix_then_arr
         .expect("request 0 takes the only sequence");
     simulation.submit(standard(1, 10, 2));
     simulation.submit(request(2, RequestClass::Exact, 10, 2));
-    simulation.submit(NewRequest {
-        cached_prefix_tokens: 50,
-        ..standard(3, 10, 2)
-    });
+    simulation.submit(standard(3, 10, 2));
+    simulation.keeper.cached_prefixes.insert(RequestId(3), 5);
     simulation.run_until_idle();
 
     assert_eq!(simulation.order_of_first_work(), vec![0, 2, 3, 1]);
@@ -325,7 +363,15 @@ fn the_most_recently_admitted_request_is_suspended_when_cells_run_out_and_finish
         .collect();
     assert_eq!(suspensions.len(), 1);
     assert_eq!(suspensions[0].suspended, vec![RequestId(1)]);
-    assert_eq!(suspensions[0].cleared_sequences.len(), 1);
+    assert!(
+        simulation
+            .keeper
+            .departed
+            .iter()
+            .any(|(request, _, positions, how)| *request == RequestId(1)
+                && *positions == 150
+                && *how == Departure::Suspended)
+    );
     assert_eq!(requests_in(suspensions[0]), vec![0]);
 
     let resumed_read = simulation
@@ -335,12 +381,10 @@ fn the_most_recently_admitted_request_is_suspended_when_cells_run_out_and_finish
         .flat_map(|plan| &plan.entries)
         .find(|entry| entry.request == RequestId(1))
         .expect("request 1 is resumed");
+    assert_eq!(resumed_read.first_position, 0);
     assert_eq!(
         resumed_read.work,
-        PlannedWork::ReadPrompt {
-            first_token_index: 0,
-            tokens: 150
-        },
+        PlannedWork::ReadPrompt { tokens: 150 },
         "it reads its prompt and the 50 tokens it had answered"
     );
     assert_eq!(simulation.end_reason(0), Some(EndReason::OutputLimit));
@@ -378,7 +422,12 @@ fn a_cancelled_request_frees_its_sequence_in_the_next_step() {
     assert!(simulation.scheduler.cancel(RequestId(0)));
     let next = simulation.step().expect("a step");
 
-    assert_eq!(next.cleared_sequences, vec![sequence]);
+    assert!(simulation.keeper.departed.contains(&(
+        RequestId(0),
+        sequence,
+        10,
+        Departure::Cancelled
+    )));
     assert_eq!(requests_in(&next), vec![1]);
     assert_eq!(next.entries[0].sequence, sequence);
     assert!(!simulation.scheduler.cancel(RequestId(0)));
