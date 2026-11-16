@@ -377,4 +377,24 @@ mod tests {
         assert!(refused.contains("x-guidance"), "{refused}");
         assert!(refusal_of(json!(true)).contains("JSON object"));
     }
+
+    /// GRD-8: a grammar is compiled once per model; the second request
+    /// with the same schema finds it compiled.
+    #[test]
+    fn a_schema_is_compiled_once_per_model() {
+        let model = crate::test_utils::load_test_model();
+        let grammars = model.grammar_engine().expect("the vocabulary is read");
+        let schema = GrammarSource::JsonSchema(json!({
+            "type": "object",
+            "properties": { "compiled_once": { "type": "boolean" } },
+            "required": ["compiled_once"]
+        }));
+
+        assert!(!grammars.is_compiled(&schema).expect("the schema hashes"));
+        grammars.constraint(&schema).expect("the schema compiles");
+        assert!(grammars.is_compiled(&schema).expect("the schema hashes"));
+        grammars
+            .constraint(&schema)
+            .expect("the compiled schema gives another constraint");
+    }
 }
