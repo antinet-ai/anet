@@ -369,6 +369,38 @@ pub enum TokenSelectionError {
     ThinkingMarkers(#[from] llama_cpp_2::StringToTokenError),
 }
 
+/// Why a step over several sequences, or a change to what a sequence
+/// holds, could not be done (specs/0063, SCH-3).
+#[derive(Debug, thiserror::Error)]
+pub enum SharedStepError {
+    #[error("Sequence {sequence} does not exist; the context has {sequence_count} sequences")]
+    UnknownSequence { sequence: u32, sequence_count: u32 },
+
+    #[error("The step entry of sequence {sequence} has no tokens")]
+    EmptyEntry { sequence: u32 },
+
+    #[error("A sequence or position does not fit the runtime's index type")]
+    PositionOutOfRange,
+
+    #[error("Could not add a token to the step: {0}")]
+    BatchAdd(#[from] llama_cpp_2::llama_batch::BatchAddError),
+
+    #[error("llama.cpp failed computing the step: {0}")]
+    Decode(#[from] llama_cpp_2::DecodeError),
+
+    #[error("Could not change what a sequence holds: {0}")]
+    Cells(#[from] llama_cpp_2::context::kv_cache::KvCacheConversionError),
+
+    #[error("The model's memory cannot be cut at position {from_position} of sequence {sequence}")]
+    CannotCutSequence { sequence: u32, from_position: u32 },
+
+    #[error("Could not tokenize the text: {0}")]
+    Tokenize(#[from] llama_cpp_2::StringToTokenError),
+
+    #[error("The inference lock was poisoned by a panic in another step")]
+    LockPoisoned,
+}
+
 /// Why the next token of an answer could not be chosen or decoded.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NextTokenError {

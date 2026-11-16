@@ -1,0 +1,417 @@
+//! The scheduling rules over a simulated runtime (specs/0063, SCH-3 to
+//! SCH-12 and REP-1).
+
+use crate::scheduler::*;
+use std::collections::HashMap;
+use std::time::Duration;
+
+const STEP_SECONDS: f64 = 0.01;
+
+fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSettings {
+    SchedulerSettings {
+        sequence_count,
+        context_cells,
+        max_waiting: 8,
+        waiting_limit: Duration::from_secs(30),
+        output_reserve_cells: 16,
+        starting_prompt_chunk: 256,
+    }
+}
+
+fn request(id: u64, class: RequestClass, prompt_tokens: u32, output_limit: u32) -> NewRequest {
+    NewRequest {
+        id: RequestId(id),
+        class,
+        cached_prefix_tokens: 0,
+        uncached_prompt_tokens: prompt_tokens,
+        output_limit,
+    }
+}
+
+fn standard(id: u64, prompt_tokens: u32, output_limit: u32) -> NewRequest {
+    request(id, RequestClass::Standard, prompt_tokens, output_limit)
+}
+
+/// A runtime that decodes whatever is planned and ends a request's answer
+/// after the number of tokens the test names for it.
+struct Simulation {
+    scheduler: Scheduler,
+    now: Duration,
+    answer_lengths: HashMap<RequestId, u32>,
+    decoded: HashMap<RequestId, u32>,
+    plans: Vec<StepPlan>,
+    ended: Vec<EndedRequest>,
+}
+
+impl Simulation {
+    fn new(settings: SchedulerSettings) -> Self {
+        Self {
+            scheduler: Scheduler::new(settings),
+            now: Duration::ZERO,
+            answer_lengths: HashMap::new(),
+            decoded: HashMap::new(),
+            plans: Vec::new(),
+            ended: Vec::new(),
+        }
+    }
+
+    fn submit(&mut self, request: NewRequest) {
+        self.scheduler
+            .submit(request, self.now)
+            .expect("the request is accepted");
+    }
+
+    fn step(&mut self) -> Option<StepPlan> {
+        let plan = self.scheduler.plan_step(self.now)?;
+        let mut outcomes = Vec::new();
+        for entry in &plan.entries {
+            if entry.work != PlannedWork::DecodeNext {
+                continue;
+            }
+            let decoded = self.decoded.entry(entry.request).or_insert(0);
+            let answer_length = self
+                .answer_lengths
+                .get(&entry.request)
+                .copied()
+                .unwrap_or(u32::MAX);
+            if *decoded >= answer_length {
+                outcomes.push((entry.request, DecodeOutcome::Finished));
+            } else {
+                *decoded += 1;
+                outcomes.push((entry.request, DecodeOutcome::Decoded));
+            }
+        }
+        self.ended.extend(plan.ended.iter().copied());
+        self.ended
+            .extend(self.scheduler.record_step(&plan, STEP_SECONDS, &outcomes));
+        self.plans.push(plan.clone());
+        Some(plan)
+    }
+
+    fn run_until_idle(&mut self) {
+        for _ in 0..100_000 {
+            if self.step().is_none() {
+                return;
+            }
+        }
+        panic!("the scheduler never became idle");
+    }
+
+    fn end_reason(&self, id: u64) -> Option<EndReason> {
+        self.ended
+            .iter()
+            .find(|ended| ended.request == RequestId(id))
+            .map(|ended| ended.reason)
+    }
+
+    /// The requests in the order each first appeared in a step.
+    fn order_of_first_work(&self) -> Vec<u64> {
+        let mut order = Vec::new();
+        for entry in self.plans.iter().flat_map(|plan| &plan.entries) {
+            if !order.contains(&entry.request.0) {
+                order.push(entry.request.0);
+            }
+        }
+        order
+    }
+}
+
+fn requests_in(plan: &StepPlan) -> Vec<u64> {
+    plan.entries.iter().map(|entry| entry.request.0).collect()
+}
+
+#[test]
+fn decoding_requests_share_every_step_on_their_own_sequences() {
+    let mut simulation = Simulation::new(settings(4, 4096));
+    for id in 0..3 {
+        simulation.submit(standard(id, 10, 4));
+    }
+
+    let reading = simulation.step().expect("a first step");
+    assert_eq!(requests_in(&reading), vec![0, 1, 2]);
+    assert!(
+        reading
+            .entries
+            .iter()
+            .all(|entry| matches!(entry.work, PlannedWork::ReadPrompt { tokens: 10, .. }))
+    );
+
+    let decoding = simulation.step().expect("a second step");
+    assert_eq!(requests_in(&decoding), vec![0, 1, 2]);
+    assert!(
+        decoding
+            .entries
+            .iter()
+            .all(|entry| entry.work == PlannedWork::DecodeNext && entry.first_position == 10)
+    );
+    let mut sequences: Vec<u32> = decoding
+        .entries
+        .iter()
+        .map(|entry| entry.sequence)
+        .collect();
+    sequences.dedup();
+    assert_eq!(sequences.len(), 3);
+
+    simulation.run_until_idle();
+    for id in 0..3 {
+        assert_eq!(simulation.end_reason(id), Some(EndReason::OutputLimit));
+    }
+}
+
+#[test]
+fn a_long_prompt_is_read_in_chunks_while_another_request_keeps_decoding() {
+    let mut simulation = Simulation::new(settings(4, 4096));
+    simulation.submit(standard(0, 10, 64));
+    simulation.step().expect("the short prompt is read");
+    simulation.submit(standard(1, 1000, 4));
+
+    let mut chunks = Vec::new();
+    for _ in 0..4 {
+        let plan = simulation.step().expect("a step");
+        assert_eq!(plan.entries[0].request, RequestId(0));
+        assert_eq!(plan.entries[0].work, PlannedWork::DecodeNext);
+        let PlannedWork::ReadPrompt {
+            first_token_index,
+            tokens,
+        } = plan.entries[1].work
+        else {
+            panic!("the long prompt is read in the same step: {plan:?}");
+        };
+        chunks.push((first_token_index, tokens));
+    }
+    assert_eq!(chunks, vec![(0, 256), (256, 256), (512, 256), (768, 232)]);
+}
+
+#[test]
+fn an_exact_request_is_alone_in_each_of_its_steps_and_takes_turns_with_the_rest() {
+    let mut simulation = Simulation::new(settings(4, 4096));
+    simulation.submit(standard(0, 10, 8));
+    simulation.submit(standard(1, 10, 8));
+    simulation.submit(request(2, RequestClass::Exact, 10, 8));
+    simulation.run_until_idle();
+
+    let mut exact_steps = 0;
+    for plan in &simulation.plans {
+        let requests = requests_in(plan);
+        if requests.contains(&2) {
+            assert_eq!(requests, vec![2], "an exact request shared a step");
+            exact_steps += 1;
+        }
+    }
+    assert_eq!(exact_steps, 1 + 8);
+    let kinds: Vec<bool> = simulation
+        .plans
+        .iter()
+        .filter(|plan| !plan.entries.is_empty())
+        .take(6)
+        .map(|plan| requests_in(plan) == vec![2])
+        .collect();
+    assert_eq!(kinds, vec![true, false, true, false, true, false]);
+    assert_eq!(simulation.end_reason(2), Some(EndReason::OutputLimit));
+}
+
+#[test]
+fn waiting_requests_are_admitted_exact_first_then_longest_cached_prefix_then_arrival() {
+    let mut simulation = Simulation::new(settings(1, 4096));
+    simulation.submit(standard(0, 10, 2));
+    simulation
+        .step()
+        .expect("request 0 takes the only sequence");
+    simulation.submit(standard(1, 10, 2));
+    simulation.submit(request(2, RequestClass::Exact, 10, 2));
+    simulation.submit(NewRequest {
+        cached_prefix_tokens: 50,
+        ..standard(3, 10, 2)
+    });
+    simulation.run_until_idle();
+
+    assert_eq!(simulation.order_of_first_work(), vec![0, 2, 3, 1]);
+}
+
+#[test]
+fn a_request_past_the_waiting_limit_goes_before_every_later_arrival() {
+    let mut simulation = Simulation::new(settings(1, 4096));
+    simulation.submit(standard(0, 10, 2));
+    simulation
+        .step()
+        .expect("request 0 takes the only sequence");
+    simulation.submit(standard(1, 10, 2));
+    simulation.now = Duration::from_secs(31);
+    simulation.submit(request(2, RequestClass::Exact, 10, 2));
+    simulation.run_until_idle();
+
+    assert_eq!(simulation.order_of_first_work(), vec![0, 1, 2]);
+}
+
+#[test]
+fn an_overdue_request_that_does_not_fit_holds_back_later_ones_that_would() {
+    let mut simulation = Simulation::new(settings(4, 1000));
+    simulation.submit(standard(0, 584, 40));
+    simulation.step().expect("request 0 is admitted");
+    simulation.submit(standard(1, 484, 4));
+    simulation.now = Duration::from_secs(31);
+    simulation.submit(standard(2, 50, 4));
+
+    let plan = simulation.step().expect("a step");
+    assert_eq!(requests_in(&plan), vec![0]);
+    assert_eq!(simulation.scheduler.waiting_count(), 2);
+
+    simulation.run_until_idle();
+    assert_eq!(simulation.order_of_first_work(), vec![0, 1, 2]);
+}
+
+#[test]
+fn submissions_that_cannot_be_served_are_refused() {
+    let mut scheduler = Scheduler::new(SchedulerSettings {
+        max_waiting: 1,
+        ..settings(1, 100)
+    });
+    assert_eq!(
+        scheduler.submit(standard(0, 100, 4), Duration::ZERO),
+        Err(SubmitError::NeverFits {
+            needed: 101,
+            context_cells: 100
+        })
+    );
+    assert_eq!(
+        scheduler.submit(standard(0, 0, 4), Duration::ZERO),
+        Err(SubmitError::NothingToRead)
+    );
+    assert_eq!(
+        scheduler.submit(standard(0, 10, 0), Duration::ZERO),
+        Err(SubmitError::NoOutputAllowed)
+    );
+    scheduler
+        .submit(standard(0, 10, 4), Duration::ZERO)
+        .expect("the first request waits");
+    assert_eq!(
+        scheduler.submit(standard(0, 10, 4), Duration::ZERO),
+        Err(SubmitError::DuplicateRequest(RequestId(0)))
+    );
+    assert_eq!(
+        scheduler.submit(standard(1, 10, 4), Duration::ZERO),
+        Err(SubmitError::QueueFull { waiting: 1 })
+    );
+}
+
+#[test]
+fn a_request_is_admitted_only_when_its_prompt_and_output_reserve_fit() {
+    let mut simulation = Simulation::new(settings(4, 200));
+    simulation.submit(standard(0, 100, 4));
+    simulation.submit(standard(1, 100, 4));
+
+    let plan = simulation.step().expect("a step");
+    assert_eq!(requests_in(&plan), vec![0]);
+    assert_eq!(simulation.scheduler.running_count(), 1);
+    assert_eq!(simulation.scheduler.waiting_count(), 1);
+
+    simulation.run_until_idle();
+    assert_eq!(simulation.order_of_first_work(), vec![0, 1]);
+    assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));
+}
+
+#[test]
+fn the_most_recently_admitted_request_is_suspended_when_cells_run_out_and_finishes_later() {
+    let mut simulation = Simulation::new(settings(4, 300));
+    simulation.submit(standard(0, 100, 200));
+    simulation.submit(standard(1, 100, 200));
+    simulation.run_until_idle();
+
+    let suspensions: Vec<&StepPlan> = simulation
+        .plans
+        .iter()
+        .filter(|plan| !plan.suspended.is_empty())
+        .collect();
+    assert_eq!(suspensions.len(), 1);
+    assert_eq!(suspensions[0].suspended, vec![RequestId(1)]);
+    assert_eq!(suspensions[0].cleared_sequences.len(), 1);
+    assert_eq!(requests_in(suspensions[0]), vec![0]);
+
+    let resumed_read = simulation
+        .plans
+        .iter()
+        .skip_while(|plan| plan.suspended.is_empty())
+        .flat_map(|plan| &plan.entries)
+        .find(|entry| entry.request == RequestId(1))
+        .expect("request 1 is resumed");
+    assert_eq!(
+        resumed_read.work,
+        PlannedWork::ReadPrompt {
+            first_token_index: 0,
+            tokens: 150
+        },
+        "it reads its prompt and the 50 tokens it had answered"
+    );
+    assert_eq!(simulation.end_reason(0), Some(EndReason::OutputLimit));
+    assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));
+    assert_eq!(simulation.decoded[&RequestId(0)], 200);
+    assert_eq!(simulation.decoded[&RequestId(1)], 200);
+}
+
+#[test]
+fn an_exact_request_is_never_the_one_suspended() {
+    let mut simulation = Simulation::new(settings(4, 300));
+    simulation.submit(standard(0, 100, 200));
+    simulation.submit(request(1, RequestClass::Exact, 100, 200));
+    simulation.run_until_idle();
+
+    let suspended: Vec<RequestId> = simulation
+        .plans
+        .iter()
+        .flat_map(|plan| plan.suspended.iter().copied())
+        .collect();
+    assert!(!suspended.is_empty());
+    assert!(suspended.iter().all(|request| *request == RequestId(0)));
+    assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));
+    assert_eq!(simulation.end_reason(0), Some(EndReason::OutputLimit));
+}
+
+#[test]
+fn a_cancelled_request_frees_its_sequence_in_the_next_step() {
+    let mut simulation = Simulation::new(settings(1, 4096));
+    simulation.submit(standard(0, 10, 100));
+    simulation.submit(standard(1, 10, 2));
+    let first = simulation.step().expect("request 0 runs");
+    let sequence = first.entries[0].sequence;
+
+    assert!(simulation.scheduler.cancel(RequestId(0)));
+    let next = simulation.step().expect("a step");
+
+    assert_eq!(next.cleared_sequences, vec![sequence]);
+    assert_eq!(requests_in(&next), vec![1]);
+    assert_eq!(next.entries[0].sequence, sequence);
+    assert!(!simulation.scheduler.cancel(RequestId(0)));
+}
+
+#[test]
+fn a_cancelled_waiting_request_never_runs() {
+    let mut simulation = Simulation::new(settings(1, 4096));
+    simulation.submit(standard(0, 10, 2));
+    simulation.submit(standard(1, 10, 2));
+    assert!(simulation.scheduler.cancel(RequestId(1)));
+    simulation.run_until_idle();
+    assert_eq!(simulation.order_of_first_work(), vec![0]);
+}
+
+#[test]
+fn a_request_that_fills_the_context_alone_ends_as_context_full() {
+    let mut simulation = Simulation::new(settings(4, 120));
+    simulation.submit(standard(0, 100, 100));
+    simulation.run_until_idle();
+
+    assert_eq!(simulation.end_reason(0), Some(EndReason::ContextFull));
+    assert_eq!(simulation.decoded[&RequestId(0)], 20);
+}
+
+#[test]
+fn an_answer_that_ends_itself_frees_its_sequence_for_the_next_request() {
+    let mut simulation = Simulation::new(settings(1, 4096));
+    simulation.answer_lengths.insert(RequestId(0), 3);
+    simulation.submit(standard(0, 10, 100));
+    simulation.submit(standard(1, 10, 2));
+    simulation.run_until_idle();
+
+    assert_eq!(simulation.end_reason(0), Some(EndReason::Finished));
+    assert_eq!(simulation.decoded[&RequestId(0)], 3);
+    assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));
+}

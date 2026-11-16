@@ -1,0 +1,13 @@
+[package]
+name = "anet-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The engine layer between requests and a model runtime: which requests are computed in each step, in what order they are admitted, and how many context cells each may hold (specs/0063)"
+
+[dependencies]
+thiserror = "2.0.3"
+
+[lints]
+workspace = true

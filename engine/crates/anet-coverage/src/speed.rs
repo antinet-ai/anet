@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 const SPEED_CONTEXT: u32 = 4096;
-const RUNS_PER_FIGURE: usize = 5;
+pub(crate) const RUNS_PER_FIGURE: usize = 5;
 const DECODED_TOKENS: u32 = 128;
 const FEWEST_TOKENS_WORTH_TIMING: u32 = 16;
 pub(crate) const PROMPT_DEPTHS: [u32; 3] = [0, 512, 2048];
@@ -30,8 +30,6 @@ const PLAIN_INSTRUCTION: &str =
     "Write a very long story about a lighthouse keeper. Keep writing and do not stop.";
 const SCHEMA_INSTRUCTION: &str =
     "List one hundred different English words as JSON, in a field named words.";
-const WORKSPACE_LOCK_FILE: &str = include_str!("../../../Cargo.lock");
-const LLAMA_BINDING_PACKAGE: &str = "llama-cpp-sys-2";
 
 struct Options {
     inputs: Vec<PathBuf>,
@@ -89,6 +87,9 @@ pub(crate) struct SpeedRecord {
     pub(crate) vocabulary_size: i32,
     pub(crate) prompt_reading: Vec<PromptReadingFigure>,
     pub(crate) decode: Vec<DecodeFigure>,
+    /// Absent in records taken before shared steps were measured.
+    #[serde(default)]
+    pub(crate) shared_steps: Option<crate::speed_shared::SharedStepRecord>,
     /// Figures that could not be taken and why; each is absent above, never zero.
     pub(crate) not_measured: Vec<String>,
 }
@@ -107,8 +108,8 @@ pub(crate) fn run(arguments: &[String]) -> Result<bool, CoverageError> {
     if files.is_empty() {
         return Err(CoverageError::Usage("no .gguf file was found".to_string()));
     }
-    let engine_commit = engine_commit()?;
-    let llama_binding_version = llama_binding_version()?;
+    let engine_commit = crate::build_facts::engine_commit()?;
+    let llama_binding_version = crate::build_facts::llama_binding_version()?;
     let mut every_model_measured = true;
     for file in files {
         eprintln!("anet-coverage speed: {}", file.display());
@@ -172,60 +173,11 @@ fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
     })
 }
 
-fn site_error(step: &str, detail: impl std::fmt::Display) -> CoverageError {
+pub(crate) fn site_error(step: &str, detail: impl std::fmt::Display) -> CoverageError {
     CoverageError::Site {
         step: step.to_string(),
         detail: detail.to_string(),
     }
-}
-
-/// The commit the engine was built from, marked when the tree had changes.
-fn engine_commit() -> Result<String, CoverageError> {
-    let git = |arguments: &[&str]| -> Result<String, CoverageError> {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(env!("CARGO_MANIFEST_DIR"))
-            .args(arguments)
-            .output()
-            .map_err(|error| site_error("engine commit", error))?;
-        if !output.status.success() {
-            return Err(site_error(
-                "engine commit",
-                String::from_utf8_lossy(&output.stderr),
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    };
-    let commit = git(&["rev-parse", "--short", "HEAD"])?;
-    let uncommitted_changes = git(&["status", "--porcelain", "--untracked-files=no"])?;
-    Ok(if uncommitted_changes.is_empty() {
-        commit
-    } else {
-        format!("{commit} with uncommitted changes")
-    })
-}
-
-/// The version of the llama.cpp binding the workspace is locked to, which
-/// fixes the llama.cpp commit the engine was built with.
-fn llama_binding_version() -> Result<String, CoverageError> {
-    let mut lines = WORKSPACE_LOCK_FILE.lines();
-    let package_line = format!("name = \"{LLAMA_BINDING_PACKAGE}\"");
-    while let Some(line) = lines.next() {
-        if line == package_line {
-            return lines
-                .next()
-                .and_then(|version_line| version_line.strip_prefix("version = \""))
-                .and_then(|rest| rest.strip_suffix('"'))
-                .map(|version| format!("{LLAMA_BINDING_PACKAGE} {version}"))
-                .ok_or_else(|| {
-                    site_error("llama.cpp version", "the lock file entry has no version")
-                });
-        }
-    }
-    Err(site_error(
-        "llama.cpp version",
-        format!("{LLAMA_BINDING_PACKAGE} is not in the lock file"),
-    ))
 }
 
 fn measure(
@@ -275,6 +227,7 @@ fn measure(
         vocabulary_size: model.vocabulary_size(),
         prompt_reading: Vec::new(),
         decode: Vec::new(),
+        shared_steps: None,
         not_measured: Vec::new(),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -284,6 +237,7 @@ fn measure(
         .map_err(|error| site_error("runtime", error))?;
     runtime.block_on(measure_depths(&chat, &mut record))?;
     drop(chat);
+    record.shared_steps = Some(crate::speed_shared::measure(&model)?);
     drop(loaded);
     Ok(record)
 }
@@ -367,7 +321,7 @@ fn record_figures(
     }
 }
 
-fn summary(values: &[f64]) -> Option<Summary> {
+pub(crate) fn summary(values: &[f64]) -> Option<Summary> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let lowest = *sorted.first()?;

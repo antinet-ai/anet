@@ -1,6 +1,6 @@
 {
   "file": "Qwen_Qwen3-0.6B-Q4_K_M.gguf",
-  "recorded_at": "2026-11-16T17:26:35.042671+00:00",
+  "recorded_at": "2026-11-16T17:51:04.560524+00:00",
   "machine": "macos aarch64 (10 cores)",
   "operating_system": "macos",
   "architecture": "aarch64",
@@ -9,7 +9,7 @@
   "repack": false,
   "build_instruction_sets": "RepackCpu { avx2: false, avx512: false, neon: true, dotprod: true, matmul_int8: false, sve: false, sve_bytes: 0 }",
   "flash_attention": "llama.cpp default",
-  "engine_commit": "0719d00 with uncommitted changes",
+  "engine_commit": "0fa2c39 with uncommitted changes",
   "llama_binding_version": "llama-cpp-sys-2 0.1.154",
   "context_tokens": 4096,
   "vocabulary_size": 151936,
@@ -18,9 +18,9 @@
       "filler_tokens": 512,
       "prompt_tokens": 546,
       "tokens_per_second": {
-        "median": 238.1452107886766,
-        "lowest": 234.63472884057248,
-        "highest": 238.734275470168,
+        "median": 239.91640711266953,
+        "lowest": 237.53034573064738,
+        "highest": 245.27023748987023,
         "runs": 5
       }
     },
@@ -28,9 +28,9 @@
       "filler_tokens": 2048,
       "prompt_tokens": 2082,
       "tokens_per_second": {
-        "median": 200.8259182920653,
-        "lowest": 199.7150527211379,
-        "highest": 201.32967678322785,
+        "median": 198.35824649108153,
+        "lowest": 197.20783416812776,
+        "highest": 199.95163753800517,
         "runs": 5
       }
     }
@@ -42,9 +42,9 @@
       "constraint": "plain",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 110.25637102223824,
-        "lowest": 108.9325008361663,
-        "highest": 114.89300162671935,
+        "median": 113.1324126923432,
+        "lowest": 111.23916675914991,
+        "highest": 114.12030182476323,
         "runs": 5
       }
     },
@@ -54,9 +54,9 @@
       "constraint": "json_schema",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 96.90208978512725,
-        "lowest": 95.36293357793039,
-        "highest": 98.06015585194731,
+        "median": 97.48859709463454,
+        "lowest": 96.93911870319121,
+        "highest": 98.81931022725541,
         "runs": 5
       }
     },
@@ -66,9 +66,9 @@
       "constraint": "plain",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 53.953046625373666,
-        "lowest": 50.155532325487606,
-        "highest": 55.613778510682714,
+        "median": 52.72714737178237,
+        "lowest": 42.957345465598046,
+        "highest": 53.327600266386064,
         "runs": 5
       }
     },
@@ -78,9 +78,9 @@
       "constraint": "json_schema",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 52.769551401755486,
-        "lowest": 52.3998233668795,
-        "highest": 53.800944983775125,
+        "median": 52.35260281837352,
+        "lowest": 51.24489278569759,
+        "highest": 54.35286758988793,
         "runs": 5
       }
     },
@@ -90,9 +90,9 @@
       "constraint": "plain",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 22.49106489451387,
-        "lowest": 21.95807661173414,
-        "highest": 22.65259038790509,
+        "median": 21.76180426053995,
+        "lowest": 21.433710154553506,
+        "highest": 21.904329335897923,
         "runs": 5
       }
     },
@@ -102,12 +102,45 @@
       "constraint": "json_schema",
       "fewest_decoded_tokens": 128,
       "tokens_per_second": {
-        "median": 22.410326325452246,
-        "lowest": 21.932870792195555,
-        "highest": 22.719832437521884,
+        "median": 21.726042710537264,
+        "lowest": 21.152070268112784,
+        "highest": 22.083206697227997,
         "runs": 5
       }
     }
   ],
+  "shared_steps": {
+    "context_cells": 4096,
+    "figures": [
+      {
+        "sequences_in_a_step": 1,
+        "aggregate_tokens_per_second": {
+          "median": 104.74662823774743,
+          "lowest": 103.59204057225,
+          "highest": 106.83389135303901,
+          "runs": 5
+        }
+      },
+      {
+        "sequences_in_a_step": 2,
+        "aggregate_tokens_per_second": {
+          "median": 119.68459136273471,
+          "lowest": 118.22034737271153,
+          "highest": 120.56634628279471,
+          "runs": 5
+        }
+      },
+      {
+        "sequences_in_a_step": 4,
+        "aggregate_tokens_per_second": {
+          "median": 135.55759575973764,
+          "lowest": 134.6249675526877,
+          "highest": 136.82228832404488,
+          "runs": 5
+        }
+      }
+    ],
+    "greedy_tokens_equal_alone_and_shared": true
+  },
   "not_measured": []
 }

@@ -1,0 +1,202 @@
+//! A llama.cpp context that computes several sequences in one step and
+//! lets them share the cells of a common prefix (specs/0063, SCH-2, SCH-3
+//! and PCH-1). The global inference lock is held for one step at a time.
+
+use std::num::NonZeroU32;
+
+use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::AddBos;
+use llama_cpp_2::token::LlamaToken;
+
+use crate::budget::MemoryReservation;
+use crate::errors::{InitWorkerError, SharedStepError};
+use crate::llm::{Model, Placement, GLOBAL_INFERENCE_LOCK, LLAMA_BACKEND};
+use crate::memory;
+
+/// The tokens one sequence adds in a step, starting at `first_position` of
+/// that sequence.
+#[derive(Debug, Clone, Copy)]
+pub struct StepEntry<'tokens> {
+    pub sequence: u32,
+    pub first_position: u32,
+    pub tokens: &'tokens [i32],
+    /// Whether the logits after the entry's last token are wanted.
+    pub wants_logits: bool,
+}
+
+/// Where the logits of one entry of the last step are found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogitsRow(i32);
+
+pub struct SharedStepContext<'model> {
+    ctx: LlamaContext<'model>,
+    batch: LlamaBatch<'model>,
+    model: &'model Model,
+    sequence_count: u32,
+    // Returned to the budget when the context ends (specs/0004, CAP-4).
+    _memory: MemoryReservation,
+}
+
+impl<'model> SharedStepContext<'model> {
+    pub fn new(
+        model: &'model Model,
+        context_cells: u32,
+        sequence_count: NonZeroU32,
+    ) -> Result<Self, InitWorkerError> {
+        // First, so that neither the context nor any step runs at normal
+        // priority (specs/0004, CAP-6).
+        crate::budget::enter_idle_class().map_err(InitWorkerError::IdleClass)?;
+        if context_cells == 0 {
+            return Err(InitWorkerError::ContextSizeZero);
+        }
+        let trained_context = model.language_model.n_ctx_train();
+        if context_cells > trained_context {
+            return Err(InitWorkerError::ContextExceedsModel {
+                requested: context_cells,
+                trained: trained_context,
+            });
+        }
+        let micro_batch = memory::runtime_ubatch(context_cells);
+        let (plan, context_memory) = memory::plan_shared_context(
+            context_cells,
+            micro_batch,
+            sequence_count,
+            model.placement,
+            model.shape(),
+        )?;
+        let memory = model
+            .budget
+            .reserve(context_memory.reservation(), "shared-step context")?;
+        let parameters = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(plan.n_ctx))
+            .with_n_batch(plan.n_ctx)
+            .with_n_ubatch(plan.n_ubatch)
+            .with_n_seq_max(sequence_count.get())
+            .with_kv_unified(true)
+            .with_n_threads(model.n_threads)
+            .with_n_threads_batch(model.n_threads)
+            .with_op_offload(matches!(model.placement, Placement::Gpu { .. }));
+        let ctx = model
+            .language_model
+            .new_context(&LLAMA_BACKEND, parameters)?;
+        let batch = LlamaBatch::new(ctx.n_ctx() as usize, 1);
+        Ok(Self {
+            ctx,
+            batch,
+            model,
+            sequence_count: sequence_count.get(),
+            _memory: memory,
+        })
+    }
+
+    pub fn sequence_count(&self) -> u32 {
+        self.sequence_count
+    }
+
+    pub fn context_cells(&self) -> u32 {
+        self.ctx.n_ctx()
+    }
+
+    pub fn vocabulary_size(&self) -> i32 {
+        self.model.language_model.n_vocab()
+    }
+
+    /// The tokens of `text` as the model reads plain text, with its
+    /// beginning-of-sequence token where the model uses one.
+    pub fn tokens_of_text(&self, text: &str) -> Result<Vec<i32>, SharedStepError> {
+        let tokens = self
+            .model
+            .language_model
+            .str_to_token(text, AddBos::Always)?;
+        Ok(tokens.into_iter().map(|token| token.0).collect())
+    }
+
+    /// Computes every entry in one step and returns, entry by entry, where
+    /// its logits are, for the entries that wanted them.
+    pub fn run_step(
+        &mut self,
+        entries: &[StepEntry<'_>],
+    ) -> Result<Vec<Option<LogitsRow>>, SharedStepError> {
+        self.batch.clear();
+        let mut rows = Vec::with_capacity(entries.len());
+        let mut tokens_in_batch: i32 = 0;
+        for entry in entries {
+            if entry.sequence >= self.sequence_count {
+                return Err(SharedStepError::UnknownSequence {
+                    sequence: entry.sequence,
+                    sequence_count: self.sequence_count,
+                });
+            }
+            if entry.tokens.is_empty() {
+                return Err(SharedStepError::EmptyEntry {
+                    sequence: entry.sequence,
+                });
+            }
+            let sequence =
+                i32::try_from(entry.sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+            let first_position = i32::try_from(entry.first_position)
+                .map_err(|_| SharedStepError::PositionOutOfRange)?;
+            let last_index = entry.tokens.len() - 1;
+            for (index, token) in entry.tokens.iter().enumerate() {
+                let offset =
+                    i32::try_from(index).map_err(|_| SharedStepError::PositionOutOfRange)?;
+                let is_logits_token = entry.wants_logits && index == last_index;
+                self.batch.add(
+                    LlamaToken::new(*token),
+                    first_position + offset,
+                    &[sequence],
+                    is_logits_token,
+                )?;
+                tokens_in_batch += 1;
+            }
+            rows.push(entry.wants_logits.then_some(LogitsRow(tokens_in_batch - 1)));
+        }
+        let step_lock = GLOBAL_INFERENCE_LOCK
+            .lock()
+            .map_err(|_| SharedStepError::LockPoisoned)?;
+        self.ctx.decode(&mut self.batch)?;
+        drop(step_lock);
+        Ok(rows)
+    }
+
+    /// The logits of an entry of the last step.
+    pub fn logits(&self, row: LogitsRow) -> &[f32] {
+        self.ctx.get_logits_ith(row.0)
+    }
+
+    /// Makes `to` hold the same cells as `from` up to `end_position`,
+    /// without computing or copying them.
+    pub fn share_prefix(
+        &mut self,
+        from: u32,
+        to: u32,
+        end_position: u32,
+    ) -> Result<(), SharedStepError> {
+        let from = i32::try_from(from).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let to = i32::try_from(to).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        self.ctx
+            .kv_cache_seq_cp(from, to, Some(0), Some(end_position))?;
+        Ok(())
+    }
+
+    /// Removes what `sequence` holds from `from_position` on.
+    pub fn remove_from(
+        &mut self,
+        sequence: u32,
+        from_position: u32,
+    ) -> Result<(), SharedStepError> {
+        let removed = self
+            .ctx
+            .clear_kv_cache_seq(Some(sequence), Some(from_position), None)?;
+        if removed {
+            Ok(())
+        } else {
+            Err(SharedStepError::CannotCutSequence {
+                sequence,
+                from_position,
+            })
+        }
+    }
+}

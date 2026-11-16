@@ -5,6 +5,7 @@ pub mod errors;
 pub mod llm;
 pub mod memory;
 pub mod sampler_config;
+pub mod shared_steps;
 pub mod template;
 mod token_selection;
 pub mod tokenizer;

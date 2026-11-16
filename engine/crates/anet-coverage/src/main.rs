@@ -5,8 +5,10 @@
 //! No prompt or answer text is written anywhere (COV-10). The `decide`
 //! mode does the same for decision models (specs/0024, `decide.rs`).
 
+mod build_facts;
 mod decide;
 mod speed;
+mod speed_shared;
 mod speed_table;
 
 use anet_explain::EngineBudget;

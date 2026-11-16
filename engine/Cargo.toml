@@ -8,6 +8,7 @@ members = [
     "crates/anet-convert",
     "crates/anet-coverage",
     "crates/anet-decide",
+    "crates/anet-engine",
     "crates/anet-explain",
     "crates/anet-gguf",
     "crates/anet-grammar",
