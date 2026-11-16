@@ -528,6 +528,64 @@ fn time_tool() -> serde_json::Value {
     })
 }
 
+fn json_object_chat_with_default_thinking(max_tokens: u32) -> serde_json::Value {
+    serde_json::json!({
+        "model": MODEL_NAME,
+        "messages": [{ "role": "user", "content": "Describe a cat as JSON with the fields name and age." }],
+        "max_tokens": max_tokens,
+        "temperature": 0,
+        "response_format": { "type": "json_object" }
+    })
+}
+
+/// specs/0063, GRD-5 and GRD-12: the grammar waits for the thinking block,
+/// whose text stays out of the content.
+#[tokio::test]
+async fn a_thinking_model_answers_a_json_object_after_its_thinking_block() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let (status, answer) = post(
+        &site.socket_path,
+        "/v1/chat/completions",
+        json_object_chat_with_default_thinking(1536),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    let content = answer["choices"][0]["message"]["content"].as_str().unwrap();
+    assert!(!content.contains("<think>"), "{content:?}");
+    let parsed: serde_json::Value = serde_json::from_str(content.trim())
+        .unwrap_or_else(|error| panic!("the answer is not JSON ({error}): {content:?}"));
+    assert!(
+        parsed.as_object().is_some_and(|object| !object.is_empty()),
+        "{parsed}"
+    );
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop", "{answer}");
+    running.stop().await;
+}
+
+/// specs/0063, GRD-6: a token limit inside the thinking block ends the
+/// answer as `length` with empty content, and the thinking tokens count.
+#[tokio::test]
+async fn a_token_limit_inside_the_thinking_block_is_length_with_empty_content() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let token_limit = 8;
+    let (status, answer) = post(
+        &site.socket_path,
+        "/v1/chat/completions",
+        json_object_chat_with_default_thinking(token_limit),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["choices"][0]["message"]["content"], "", "{answer}");
+    assert_eq!(answer["choices"][0]["finish_reason"], "length", "{answer}");
+    assert_eq!(
+        answer["usage"]["completion_tokens"], token_limit,
+        "{answer}"
+    );
+    running.stop().await;
+}
+
 fn tool_chat(user: &str, tools: serde_json::Value, extra: serde_json::Value) -> serde_json::Value {
     let mut body = chat(serde_json::json!([{ "role": "user", "content": user }]), 96);
     body["tools"] = tools;
