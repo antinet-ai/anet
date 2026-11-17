@@ -6,7 +6,7 @@ This is how Antinet receives, rates, fixes and discloses security bugs (AGENTS.m
 
 Report privately. Do not open a public issue, pull request or discussion for a suspected vulnerability.
 
-Until the dedicated security contact is decided (TODO.md, "Decisions needed"), reports reach the Antinet maintainers through the vendor contract under which Antinet was supplied: the vendor's product security team forwards the report to the maintainers of `antinet-ai/antinet`, and Antinet answers the vendor. A report should say which Antinet release and platform it concerns, what an attacker needs (an account, a role, local access, a crafted file), how to reproduce it, and whether it is known to be exploited.
+Send reports by email to hi@antinet.co. A vendor's product security team may also forward a report under the vendor contract through which Antinet was supplied; Antinet answers the vendor. A report should say which Antinet release and platform it concerns, what an attacker needs (an account, a role, local access, a crafted file), how to reproduce it, and whether it is known to be exploited.
 
 ## What happens to a report
 
