@@ -2,6 +2,8 @@
 PY-8): the error shapes, as the service's own tests record them, the action
 checks, the question builders and where the socket is found."""
 
+import sys
+
 import httpx
 import pytest
 
@@ -87,7 +89,8 @@ def test_the_socket_is_the_argument_then_the_variable_then_the_default(monkeypat
     assert resolve_socket("/run/given.sock") == "/run/given.sock"
     assert resolve_socket(None) == "/run/from-variable.sock"
     monkeypatch.delenv("ANET_SOCKET")
-    assert resolve_socket(None) == "/var/run/anet/anet.sock"
+    default = r"\\.\pipe\anet" if sys.platform == "win32" else "/var/run/anet/anet.sock"
+    assert resolve_socket(None) == default
 
 
 def test_the_transport_sends_only_the_logged_in_persons_token():

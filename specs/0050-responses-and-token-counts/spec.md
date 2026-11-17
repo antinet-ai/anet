@@ -138,3 +138,4 @@ Out:
   - Prefix reuse is lost when one prompt is a prefix of the other.
   - The context shift measures the wrong messages.
 - 2026-11-16: The prefix-reuse finding is fixed by specs/0051. A repeated request now reports `cached_tokens` as its input tokens less one, and `tests/model.rs` asserts that.
+- 2026-11-17: On the Windows box `the_official_sdks_read_the_answers` failed at once: its script reaches the service through httpx's Unix socket transport ("Attempted to connect to a UNIX socket on a Windows system"). The test is now Unix only. On Windows the official OpenAI SDK reads the pipe through the anet Python SDK's chat tests (specs/0055, 2026-11-17); the Anthropic SDK has no Windows run (TODO.md).

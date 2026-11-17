@@ -21,15 +21,42 @@ _BUSY_WAIT_MILLISECONDS = 10_000
 
 
 def _open_pipe(path: str) -> typing.BinaryIO:
+    """Opens the pipe with ``CreateFile``, since ``open`` reports a busy pipe
+    as ``EINVAL`` without its Windows error. Another client can take the
+    instance ``WaitNamedPipe`` reported free, so the wait is repeated until
+    the deadline."""
+    import msvcrt
+    import os
+
     import _winapi  # type: ignore[import-not-found]
 
-    try:
-        return open(path, "r+b", buffering=0)
-    except OSError as error:
-        if getattr(error, "winerror", None) != ERROR_PIPE_BUSY:
-            raise
-    _winapi.WaitNamedPipe(path, _BUSY_WAIT_MILLISECONDS)
-    return open(path, "r+b", buffering=0)
+    deadline = time.monotonic() + _BUSY_WAIT_MILLISECONDS / 1000
+    while True:
+        try:
+            handle = _winapi.CreateFile(
+                path,
+                _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
+                0,
+                _winapi.NULL,
+                _winapi.OPEN_EXISTING,
+                0,
+                _winapi.NULL,
+            )
+            break
+        except OSError as error:
+            left = deadline - time.monotonic()
+            if getattr(error, "winerror", None) != ERROR_PIPE_BUSY or left <= 0:
+                # A connect error, as httpcore's own backends raise, so the
+                # client names the pipe it could not reach.
+                raise httpcore.ConnectError(f"{path}: {error.strerror}") from error
+        try:
+            _winapi.WaitNamedPipe(path, max(1, int(left * 1000)))
+        except OSError as error:
+            # The wait timed out, or the instance went before the wait began.
+            if time.monotonic() >= deadline:
+                raise httpcore.ConnectError(f"{path} stayed busy") from error
+    descriptor = msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY)
+    return os.fdopen(descriptor, "r+b", buffering=0)
 
 
 class _PipeStream(httpcore.NetworkStream):
@@ -110,7 +137,7 @@ class _AsyncPipeBackend(httpcore.AsyncNetworkBackend):
                 )
             except OSError as error:
                 if attempt or getattr(error, "winerror", None) != ERROR_PIPE_BUSY:
-                    raise
+                    raise httpcore.ConnectError(f"{self._path}: {error.strerror}") from error
                 import _winapi  # type: ignore[import-not-found]
 
                 await loop.run_in_executor(

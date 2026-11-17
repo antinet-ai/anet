@@ -16,9 +16,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// One to three sentences, each a first character that is neither space,
 /// control nor punctuation, up to 239 more characters that are neither
 /// control nor markup characters, and a terminator, in the grammar format
-/// the engine compiles (specs/0063, GRD-7).
+/// the engine compiles (specs/0063, GRD-7). No terminator inside a sentence
+/// is followed by a space, so "0.55" stays in a sentence and "! 20%" cannot
+/// start a fourth one (specs/0012, EXP-13).
 pub const EXPLANATION_GRAMMAR: &str = r##"start: SENTENCE (" " SENTENCE){0,2}
-SENTENCE: /[^\x00-\x20\x7F.!?*#`<>|][^\x00-\x1F\x7F*#`<>|]{0,239}[.!?]/"##;
+SENTENCE: /[^\x00-\x20\x7F.!?*#`<>|][^\x00-\x1F\x7F*#`<>|]{0,239}[.!?]/ & ~/.*[.!?] .*/"##;
 
 const THINKING_VARIABLE: &str = "enable_thinking";
 
