@@ -46,7 +46,9 @@ def _open_pipe(path: str) -> typing.BinaryIO:
         except OSError as error:
             left = deadline - time.monotonic()
             if getattr(error, "winerror", None) != ERROR_PIPE_BUSY or left <= 0:
-                raise
+                # A connect error, as httpcore's own backends raise, so the
+                # client names the pipe it could not reach.
+                raise httpcore.ConnectError(f"{path}: {error.strerror}") from error
         try:
             _winapi.WaitNamedPipe(path, max(1, int(left * 1000)))
         except OSError as error:
@@ -135,7 +137,7 @@ class _AsyncPipeBackend(httpcore.AsyncNetworkBackend):
                 )
             except OSError as error:
                 if attempt or getattr(error, "winerror", None) != ERROR_PIPE_BUSY:
-                    raise
+                    raise httpcore.ConnectError(f"{self._path}: {error.strerror}") from error
                 import _winapi  # type: ignore[import-not-found]
 
                 await loop.run_in_executor(
