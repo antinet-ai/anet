@@ -1,6 +1,6 @@
 # Antinet
 
-Antinet is infrastructure for industrial and data-sensitive companies to own their intelligence: the models, the data and the compute stay on machines the company controls. Software vendors embed its engine, anet, in their products. It runs open language models and small decision models on ordinary industrial PCs, verifies the signature of every model before loading it, gives every user and program a role, keeps a tamper-evident security log and encrypted, pseudonymised records of every decision, and ships with a bill of materials for every release. A fully offline site is the strictest deployment mode, not the only one.
+Antinet is edge AI and ML infrastructure for air-gapped sites in manufacturing, oil and gas, marine and defense: the models, the data and the compute stay on machines the site controls, and nothing it does needs the internet. A site gets it directly from Antinet, or through a software vendor that offers it beside its own product or embeds its engine, anet, in that product. It runs open language models, decision models and ML models on ordinary industrial PCs, verifies the signature of every model before loading it, gives every user and program a role, keeps a tamper-evident security log and encrypted, pseudonymised records of every decision, and ships with a bill of materials for every release.
 
 ## Quick start
 

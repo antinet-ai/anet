@@ -6,7 +6,7 @@ This is how Antinet receives, rates, fixes and discloses security bugs (AGENTS.m
 
 Report privately. Do not open a public issue, pull request or discussion for a suspected vulnerability.
 
-Send reports by email to hi@antinet.co. A vendor's product security team may also forward a report under the vendor contract through which Antinet was supplied; Antinet answers the vendor. A report should say which Antinet release and platform it concerns, what an attacker needs (an account, a role, local access, a crafted file), how to reproduce it, and whether it is known to be exploited.
+Send reports by email to hi@antinet.co. Where Antinet was supplied through a vendor, the vendor's product security team may also forward a report under that contract; Antinet answers the vendor. A report should say which Antinet release and platform it concerns, what an attacker needs (an account, a role, local access, a crafted file), how to reproduce it, and whether it is known to be exploited.
 
 ## What happens to a report
 
@@ -29,7 +29,7 @@ A mitigation is a change a site can apply before the fixed release, such as a se
 
 ## Telling customers
 
-When a fix or mitigation is available, every vendor that ships an affected release receives an advisory within 24 hours, and before the details are public. The advisory names the affected releases and platforms, the CVSS rating and vector, what an attacker needs, the mitigation, the fixed release, and the SBOM component that changed (specs/0006). For an actively exploited vulnerability, vendors are told at the time of the EU early warning, with whatever mitigation exists then. Vendors tell their sites under their own contracts. Details are published after the fix is available and vendors have had the advisory.
+When a fix or mitigation is available, every customer that runs or ships an affected release receives an advisory within 24 hours, and before the details are public: sites Antinet supplies directly, and vendors that offer or embed Antinet. The advisory names the affected releases and platforms, the CVSS rating and vector, what an attacker needs, the mitigation, the fixed release, and the SBOM component that changed (specs/0006). For an actively exploited vulnerability, customers are told at the time of the EU early warning, with whatever mitigation exists then. Vendors tell the sites they supplied under their own contracts. Details are published after the fix is available and customers have had the advisory. An air-gapped site receives the advisory and the fixed release through whatever channel its contract names, since nothing reaches it over a network.
 
 ## The EU Cyber Resilience Act
 
@@ -40,7 +40,7 @@ Since 11 September 2026, Article 14 of Regulation (EU) 2024/2847 requires a manu
 | An actively exploited vulnerability | Within 24 hours of becoming aware | Within 72 hours of becoming aware | No later than 14 days after a corrective or mitigating measure is available |
 | A severe incident affecting the security of the product | Within 24 hours of becoming aware | Within 72 hours of becoming aware | Within one month of the notification |
 
-The 72-hour notification describes the vulnerability and the exploit, an initial assessment, the measures taken and the measures users can take. Which legal entity submits for Antinet as a product, and how Antinet and each vendor tell each other within the same 24 hours, is decided with legal counsel (TODO.md, "Decisions needed"). The deadlines above are copied from a guide to the Regulation (specs/0019, Context); the binding text of Articles 14 to 17 prevails.
+The 72-hour notification describes the vulnerability and the exploit, an initial assessment, the measures taken and the measures users can take. Which legal entity submits for Antinet as a product, and how Antinet and each vendor that supplies it tell each other within the same 24 hours, is decided with legal counsel (TODO.md, "Decisions needed"). The deadlines above are copied from a guide to the Regulation (specs/0019, Context); the binding text of Articles 14 to 17 prevails.
 
 ## Records
 
