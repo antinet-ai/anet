@@ -14,7 +14,7 @@ Antinet is infrastructure for industrial and data-sensitive companies to own the
 | `anet-explain` | Local GGUF chat runtime: text, images and audio, grammars, JSON-schema answers and tool calls |
 | `anet-media` | Image and WAV decoding for the chat runtime, in Rust (specs/0026) |
 | `anet-gguf` | GGUF header reader, fuzzed, behind the memory estimate (specs/0022) |
-| `anet-grammar`, `anet-grammar-macro` | GBNF grammars and JSON-schema conversion |
+| `anet-engine` | Scheduling of requests onto a model's steps, the prefix cache and drafted tokens |
 | `anet-alarms` | ISA-18.2 alarm records from OPC UA snapshots |
 | `anet-sensors` | Sensor-pattern task on TSPulse |
 | `anet-pipeline` | The decision loop, from task to recorded advice and its explanation |

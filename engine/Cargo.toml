@@ -11,8 +11,6 @@ members = [
     "crates/anet-engine",
     "crates/anet-explain",
     "crates/anet-gguf",
-    "crates/anet-grammar",
-    "crates/anet-grammar-macro",
     "crates/anet-access",
     "crates/anet-onnx",
     "crates/anet-pipeline",
