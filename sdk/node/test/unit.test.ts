@@ -130,7 +130,8 @@ test("a missing socket is an AnetError naming it", async () => {
     );
     assert.ok(refused instanceof AnetError);
     assert.equal(refused.status, null);
-    assert.match(refused.message, new RegExp(`could not reach the service at ${missing}`));
+    // A Windows path's backslashes would be escapes in a pattern.
+    assert.ok(refused.message.includes(`could not reach the service at ${missing}`), refused.message);
     assert.ok(refused.cause instanceof Error);
   } finally {
     await client.close();
