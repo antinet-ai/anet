@@ -58,7 +58,10 @@ const ROWS: [(&str, &str); 15] = [
         "16 requests at once: first token, 95th percentile",
     ),
     ("start.first_answer", "Start command to first answer"),
-    ("memory.peak", "Peak memory with 16 requests"),
+    (
+        "memory.peak",
+        "Peak private memory with 16 requests (the mapped model file is not counted)",
+    ),
 ];
 
 const BAR_COLOURS: [&str; 6] = [

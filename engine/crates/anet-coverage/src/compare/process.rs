@@ -84,8 +84,24 @@ fn signal_group(process_group: u32, signal: &str) -> Result<(), CompareError> {
     Ok(())
 }
 
-/// The resident memory, in bytes, of `root` and every process under it.
-pub fn tree_resident_bytes(root: u32) -> Result<u64, CompareError> {
+/// The private memory of one process of the tree: what it has allocated
+/// for itself, without the pages of files it mapped. Resident memory is
+/// not used where this can be read, because a machine short of memory
+/// compresses or drops pages and an engine's resident figure then falls
+/// while it holds as much as before. A process that ended between the
+/// listing and the read holds nothing.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn process_memory_bytes(process: u32, _resident_kibibytes: u64) -> u64 {
+    anet_host::private_memory_bytes_of(process).unwrap_or(0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn process_memory_bytes(_process: u32, resident_kibibytes: u64) -> u64 {
+    resident_kibibytes * 1024
+}
+
+/// The memory, in bytes, of `root` and every process under it.
+pub fn tree_memory_bytes(root: u32) -> Result<u64, CompareError> {
     let listing = Command::new("ps")
         .args(["-axo", "pid=,ppid=,rss="])
         .output()
@@ -102,21 +118,21 @@ pub fn tree_resident_bytes(root: u32) -> Result<u64, CompareError> {
         })
         .collect();
     let mut in_tree = vec![root];
-    let mut kibibytes = 0u64;
+    let mut bytes = 0u64;
     let mut next = 0;
     while next < in_tree.len() {
         let parent = in_tree[next];
         next += 1;
         for (process, its_parent, resident_kibibytes) in &processes {
             if *process == parent {
-                kibibytes += resident_kibibytes;
+                bytes += process_memory_bytes(*process, *resident_kibibytes);
             }
             if *its_parent == parent && !in_tree.contains(process) {
                 in_tree.push(*process);
             }
         }
     }
-    Ok(kibibytes * 1024)
+    Ok(bytes)
 }
 
 /// Samples an engine's memory on a thread of its own and keeps the peak.
@@ -138,7 +154,7 @@ impl MemorySampler {
             let stopping = Arc::clone(&stopping);
             move || {
                 while !stopping.load(Ordering::SeqCst) {
-                    match tree_resident_bytes(root_process) {
+                    match tree_memory_bytes(root_process) {
                         Ok(bytes) => {
                             peak_bytes.fetch_max(bytes, Ordering::SeqCst);
                         }
@@ -176,7 +192,7 @@ mod tests {
             .expect("the command starts");
         std::thread::sleep(Duration::from_millis(300));
         assert!(!engine.has_ended().expect("asked"));
-        let bytes = tree_resident_bytes(engine.process_id()).expect("the processes are listed");
+        let bytes = tree_memory_bytes(engine.process_id()).expect("the processes are listed");
         assert!(bytes > 0);
         engine.stop().expect("the group is stopped");
     }

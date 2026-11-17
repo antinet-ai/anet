@@ -75,7 +75,7 @@
 <rect x="330" y="825" width="233.9" height="9" fill="#eb6834"/><text x="567.9" y="834" fill="#52514e" font-size="10">56%</text>
 <rect x="330" y="836" width="173.0" height="9" fill="#1baf7a"/><text x="507.0" y="845" fill="#52514e" font-size="10">41%</text>
 <rect x="330" y="847" width="420.0" height="9" fill="#eda100"/><text x="754.0" y="856" fill="#52514e" font-size="10">100%</text>
-<text x="12" y="901" fill="#0b0b0b">Peak memory with 16 requests</text>
+<text x="12" y="901" fill="#0b0b0b">Peak private memory with 16 requests (the mapped model file is not counted)</text>
 <rect x="330" y="872" width="197.5" height="9" fill="#2a78d6"/><text x="531.5" y="881" fill="#52514e" font-size="10">47%</text>
 <rect x="330" y="883" width="178.3" height="9" fill="#eb6834"/><text x="512.3" y="892" fill="#52514e" font-size="10">42%</text>
 <rect x="330" y="894" width="420.0" height="9" fill="#1baf7a"/><text x="754.0" y="903" fill="#52514e" font-size="10">100%</text>

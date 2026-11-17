@@ -6,16 +6,25 @@
 
 use std::io;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+/// The private memory of this process.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub fn private_memory_bytes() -> io::Result<u64> {
-    let status = std::fs::read_to_string("/proc/self/status")?;
+    private_memory_bytes_of(std::process::id())
+}
+
+/// The private memory of the process `process_id`, which the caller may
+/// read: its own, or one of the same user.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn private_memory_bytes_of(process_id: u32) -> io::Result<u64> {
+    let status_path = format!("/proc/{process_id}/status");
+    let status = std::fs::read_to_string(&status_path)?;
     let anonymous = status
         .lines()
         .find_map(|line| line.strip_prefix("RssAnon:"))
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "/proc/self/status has no RssAnon line",
+                format!("{status_path} has no RssAnon line"),
             )
         })?;
     let kilobytes = anonymous
@@ -31,10 +40,12 @@ pub fn private_memory_bytes() -> io::Result<u64> {
     Ok(kilobytes * 1024)
 }
 
+/// The physical footprint: the pages the process has dirtied, those the
+/// system has compressed among them, which resident memory leaves out.
 #[cfg(target_os = "macos")]
-pub fn private_memory_bytes() -> io::Result<u64> {
+pub fn private_memory_bytes_of(process_id: u32) -> io::Result<u64> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
-    let pid = libc::c_int::try_from(std::process::id())
+    let pid = libc::c_int::try_from(process_id)
         .map_err(|_| io::Error::other("the process id does not fit a C int"))?;
     // Apple's own callers pass the struct's address cast to a pointer to
     // `rusage_info_t`, which is how the header declares the parameter.
