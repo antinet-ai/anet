@@ -46,10 +46,13 @@ public sealed class ChatTests
         Assert.False(string.IsNullOrWhiteSpace(streamed.ToString()));
         Assert.True(finish == ChatFinishReason.Stop || finish == ChatFinishReason.Length, $"finish was {finish}");
 
+        // The chat client cannot turn the test model's thinking off, as the
+        // other SDKs' tests do, so the call gets room to think first: on an
+        // x86 CPU 64 tokens ended inside the thinking.
         var weather = AIFunctionFactory.Create((string city) => $"Sunny in {city}", "get_weather", "The current weather in a city");
         var called = await chat.GetResponseAsync(
             [new AiChatMessage(ChatRole.User, "What is the weather in Izmir?")],
-            new ChatOptions { Tools = [weather], ToolMode = ChatToolMode.RequireAny, MaxOutputTokens = 64, Temperature = 0 },
+            new ChatOptions { Tools = [weather], ToolMode = ChatToolMode.RequireAny, MaxOutputTokens = 512, Temperature = 0 },
             Cancellation);
         var call = called.Messages.SelectMany(message => message.Contents).OfType<FunctionCallContent>().First();
         Assert.Equal("get_weather", call.Name);
@@ -94,11 +97,33 @@ public sealed class ChatTests
         Assert.False(string.IsNullOrEmpty(unknownTask.Code));
     }
 
+    // CS-10: the service keeps one free pipe instance on Windows, so clients
+    // that connect together find every instance busy and must wait for the
+    // next one; every one must still be served.
+    [Fact]
+    public async Task ClientsThatFindEveryPipeInstanceBusyAreStillServed()
+    {
+        var answers = await Task.WhenAll(Enumerable.Range(0, 24).Select(async _ =>
+        {
+            await using var client = AnetClient.Connect();
+            return await client.StatusAsync(Cancellation);
+        }));
+        Assert.Equal(24, answers.Length);
+        Assert.All(answers, answer => Assert.True(answer.GetProperty("threads").GetInt64() >= 1));
+    }
+
     [Fact]
     public async Task ARequestPastItsBoundIsAnAnetException()
     {
+        // A load of the unloaded model takes about a second. A status answer
+        // can come back before a 1 ms bound fires on Windows, whose timers
+        // tick about every 15.6 ms.
+        await using (var unloading = AnetClient.Connect())
+        {
+            await unloading.UnloadModelAsync(Model, Cancellation);
+        }
         await using var client = AnetClient.Connect(new AnetClientOptions { RequestTimeout = TimeSpan.FromMilliseconds(1) });
-        var late = await Assert.ThrowsAsync<AnetException>(() => client.StatusAsync(Cancellation));
+        var late = await Assert.ThrowsAsync<AnetException>(() => client.LoadModelAsync(Model, Cancellation));
         Assert.Contains("did not answer within", late.Message, StringComparison.Ordinal);
     }
 }
