@@ -21,7 +21,7 @@ Report on the chat route the figure the service already has for every generation
 
 - Read from source: every generation carries `cached_tokens`, the prompt tokens the runtime kept rather than read anew, at most the prompt's tokens (`anet-serve/src/api/stream.rs`). The Responses route reports it as `input_tokens_details.cached_tokens`.
 - Cited: OpenAI's chat-completions usage object has `prompt_tokens_details.cached_tokens`; the official Python client and LangChain's OpenAI integration read it (`langchain_openai/chat_models/base.py` reads `prompt_tokens_details`).
-- Read from source: the typed-decision route builds the same `Usage` type for answers that use no prompt cache.
+- Read from source: the chat route builds its `Usage` in one place, from a generation; the typed-decision route has a usage type of its own.
 
 ## Scope
 
@@ -44,7 +44,7 @@ Out: the Messages route (Anthropic's usage counts cache reads outside `input_tok
 
 ## Design
 
-- The field is filled where the chat route's `Usage` is built from a generation, so the non-streamed and streamed answers cannot disagree. The typed-decision route leaves it out, since nothing there is cached; it is skipped when absent rather than reported as zero, which would claim a cache was looked at.
+- The field is filled where the chat route's `Usage` is built from a generation, so the non-streamed and streamed answers cannot disagree.
 - Alternative considered: report it only when non-zero. Not chosen: a zero is the answer a vendor needs to see that a prompt missed the cache.
 - Reversible: an added field in an object clients already read leniently.
 

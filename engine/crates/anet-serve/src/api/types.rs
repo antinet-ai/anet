@@ -81,9 +81,7 @@ pub struct Usage {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub total_tokens: u32,
-    /// Left out where no prompt cache is looked at (specs/0066).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prompt_tokens_details: Option<PromptTokensDetails>,
+    pub prompt_tokens_details: PromptTokensDetails,
 }
 
 #[derive(Debug, Serialize)]
