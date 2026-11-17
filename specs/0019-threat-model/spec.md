@@ -67,7 +67,7 @@ Alternatives considered: a threat model inside each spec only (the reviewer woul
 ## Risks and open questions
 
 - The model is written from the specs and the code by the same author who wrote most of them; a reviewer other than the author should read it before the first release.
-- The security contact and the legal entity that reports to the EU are not decided; until they are, a report can come in only through the vendor contract.
+- The security contact and the legal entity that reports to the EU are not decided; until they are, a report can come in only through the vendor contract. Update 2026-11-18: the contact is hi@antinet.co (`SECURITY.md`); the tracker and the reporting entity are still open.
 
 ## Status log
 
