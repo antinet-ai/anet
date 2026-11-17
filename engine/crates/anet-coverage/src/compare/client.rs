@@ -1,0 +1,220 @@
+//! One streamed chat request to an engine, timed on this process's clock
+//! (specs/0064, CMP-1 and CMP-3).
+
+use super::CompareError;
+use super::target::Target;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use std::time::Instant;
+
+#[derive(Debug, Clone)]
+pub struct ChatCall {
+    pub model: String,
+    pub user_text: String,
+    pub output_token_limit: u32,
+    pub answer_schema: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallResult {
+    pub status: u16,
+    pub seconds_to_first_token: Option<f64>,
+    pub seconds_from_first_to_last_token: Option<f64>,
+    /// From the engine's own usage report; `None` where it sent none.
+    pub output_tokens: Option<u64>,
+    pub prompt_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub text: String,
+    /// The body of an answer that was not 200.
+    pub refusal: Option<String>,
+}
+
+impl ChatCall {
+    fn body(&self) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "messages": [{ "role": "user", "content": self.user_text }],
+            "max_tokens": self.output_token_limit,
+            "temperature": 0,
+            "stream": true,
+            "stream_options": { "include_usage": true }
+        });
+        if let Some(schema) = &self.answer_schema {
+            body["response_format"] = serde_json::json!({
+                "type": "json_schema",
+                "json_schema": { "name": "answer", "strict": true, "schema": schema }
+            });
+        }
+        body
+    }
+}
+
+/// What the stream has shown so far.
+#[derive(Default)]
+struct StreamReading {
+    unfinished_line: Vec<u8>,
+    first_token_at: Option<Instant>,
+    last_token_at: Option<Instant>,
+    output_tokens: Option<u64>,
+    prompt_tokens: Option<u64>,
+    cached_tokens: Option<u64>,
+    text: String,
+}
+
+impl StreamReading {
+    fn take(&mut self, bytes: &[u8], arrived_at: Instant) -> Result<(), CompareError> {
+        self.unfinished_line.extend_from_slice(bytes);
+        while let Some(end) = self.unfinished_line.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.unfinished_line.drain(..=end).collect();
+            self.take_line(&line, arrived_at)?;
+        }
+        Ok(())
+    }
+
+    fn take_line(&mut self, line: &[u8], arrived_at: Instant) -> Result<(), CompareError> {
+        let line = String::from_utf8_lossy(line);
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            return Ok(());
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            return Ok(());
+        }
+        let event: serde_json::Value = serde_json::from_str(data)
+            .map_err(|error| CompareError::StreamEvent(format!("{error}: {data}")))?;
+        let delta = &event["choices"][0]["delta"];
+        let mut token_arrived = false;
+        if let Some(content) = delta["content"].as_str() {
+            token_arrived |= !content.is_empty();
+            self.text.push_str(content);
+        }
+        for reasoning_field in ["reasoning_content", "reasoning"] {
+            if let Some(reasoning) = delta[reasoning_field].as_str() {
+                token_arrived |= !reasoning.is_empty();
+            }
+        }
+        if token_arrived {
+            self.first_token_at.get_or_insert(arrived_at);
+            self.last_token_at = Some(arrived_at);
+        }
+        let usage = &event["usage"];
+        if usage.is_object() {
+            self.output_tokens = usage["completion_tokens"].as_u64();
+            self.prompt_tokens = usage["prompt_tokens"].as_u64();
+            self.cached_tokens = usage["prompt_tokens_details"]["cached_tokens"].as_u64();
+        }
+        Ok(())
+    }
+}
+
+pub async fn call(target: &Target, chat_call: &ChatCall) -> Result<CallResult, CompareError> {
+    let stream = target.connect().await.map_err(CompareError::Connect)?;
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(CompareError::Http)?;
+    let connection_task = tokio::spawn(connection);
+    let request = hyper::Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream")
+        .body(Full::new(Bytes::from(serde_json::to_vec(
+            &chat_call.body(),
+        )?)))
+        .map_err(|error| CompareError::Request(error.to_string()))?;
+
+    let sent_at = Instant::now();
+    let response = sender
+        .send_request(request)
+        .await
+        .map_err(CompareError::Http)?;
+    let status = response.status().as_u16();
+    let mut body = response.into_body();
+    let mut reading = StreamReading::default();
+    let mut refusal = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(CompareError::Http)?;
+        let arrived_at = Instant::now();
+        let Some(data) = frame.data_ref() else {
+            continue;
+        };
+        if status == 200 {
+            reading.take(data, arrived_at)?;
+        } else {
+            refusal.extend_from_slice(data);
+        }
+    }
+    connection_task.abort();
+
+    Ok(CallResult {
+        status,
+        seconds_to_first_token: reading
+            .first_token_at
+            .map(|at| at.duration_since(sent_at).as_secs_f64()),
+        seconds_from_first_to_last_token: reading
+            .first_token_at
+            .zip(reading.last_token_at)
+            .map(|(first, last)| last.duration_since(first).as_secs_f64()),
+        output_tokens: reading.output_tokens,
+        prompt_tokens: reading.prompt_tokens,
+        cached_tokens: reading.cached_tokens,
+        text: reading.text,
+        refusal: (status != 200).then(|| String::from_utf8_lossy(&refusal).into_owned()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_split_across_frames_are_read_once_each() {
+        let mut reading = StreamReading::default();
+        let start = Instant::now();
+        reading
+            .take(b"data: {\"choices\":[{\"delta\":{\"content\":\"He", start)
+            .expect("a partial event waits");
+        assert!(reading.first_token_at.is_none());
+        reading
+            .take(
+                b"llo\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n",
+                start,
+            )
+            .expect("the event is read");
+        reading
+            .take(
+                b"data: {\"choices\":[],\"usage\":{\"completion_tokens\":7,\"prompt_tokens\":3}}\ndata: [DONE]\n",
+                start,
+            )
+            .expect("the usage is read");
+        assert_eq!(reading.text, "Hello");
+        assert_eq!(reading.first_token_at, Some(start));
+        assert_eq!(reading.output_tokens, Some(7));
+        assert_eq!(reading.prompt_tokens, Some(3));
+        assert_eq!(reading.cached_tokens, None);
+    }
+
+    #[test]
+    fn thinking_text_counts_as_a_token_arriving_but_not_as_answer_text() {
+        let mut reading = StreamReading::default();
+        let start = Instant::now();
+        reading
+            .take(
+                b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n",
+                start,
+            )
+            .expect("the event is read");
+        assert_eq!(reading.first_token_at, Some(start));
+        assert!(reading.text.is_empty());
+    }
+
+    #[test]
+    fn an_event_that_is_not_json_is_an_error() {
+        let mut reading = StreamReading::default();
+        let failed = reading.take(b"data: {not json\n", Instant::now());
+        assert!(matches!(failed, Err(CompareError::StreamEvent(_))));
+    }
+}
