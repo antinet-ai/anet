@@ -474,3 +474,23 @@ fn an_answer_that_ends_itself_frees_its_sequence_for_the_next_request() {
     assert_eq!(simulation.decoded[&RequestId(0)], 3);
     assert_eq!(simulation.end_reason(1), Some(EndReason::OutputLimit));
 }
+
+/// A reserve as large as the context must not keep a request waiting for
+/// cells that can never be free.
+#[test]
+fn a_request_whose_reserve_exceeds_the_context_is_still_admitted_alone() {
+    let context_cells = 64;
+    let mut scheduler = Scheduler::new(SchedulerSettings {
+        output_reserve_cells: context_cells,
+        ..settings(1, context_cells)
+    });
+    let mut keeper = RecordingKeeper::default();
+    scheduler
+        .submit(standard(1, 20, 2048), Duration::ZERO)
+        .expect("the prompt fits the context");
+
+    let plan = scheduler.plan_step(Duration::ZERO, &mut keeper);
+
+    assert!(plan.is_some(), "the request was left waiting");
+    assert_eq!(keeper.started, vec![(RequestId(1), 0)]);
+}

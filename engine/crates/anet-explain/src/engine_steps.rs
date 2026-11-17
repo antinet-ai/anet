@@ -9,7 +9,7 @@ use tracing::{debug, info};
 use super::EngineThread;
 use crate::engine_keeper::EngineKeeper;
 use crate::engine_request::PromptPiece;
-use crate::errors::{GenerationFailure, SharedStepError};
+use crate::errors::SharedStepError;
 use crate::shared_steps::{LogitsRow, LogitsWanted, StepEntry};
 
 /// One entry of a step as the engine runs it.
@@ -285,10 +285,9 @@ impl EngineThread<'_> {
                 }
             };
             if language_model.is_eog_token(selected.token) {
-                read.end = Some(if selected.withheld {
-                    AnswerEnd::Failed(Box::new(GenerationFailure::AnswerEndedInsideThinking))
-                } else {
-                    AnswerEnd::Finished
+                read.end = Some(match selected.as_end_of_answer() {
+                    Ok(()) => AnswerEnd::Finished,
+                    Err(failure) => AnswerEnd::Failed(Box::new(failure)),
                 });
                 break;
             }

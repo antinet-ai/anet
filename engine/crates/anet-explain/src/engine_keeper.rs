@@ -8,6 +8,7 @@ use anet_engine::{Departure, Eviction, PrefixCache, RequestId, SequenceKeeper};
 use crate::engine_request::{ActiveRequest, PositionKey};
 use crate::errors::SharedStepError;
 use crate::shared_steps::SharedStepContext;
+use tracing::info;
 
 /// The engine thread's side of the scheduler's sequences: it moves cells
 /// between running and parking sequences and keeps the prefix cache.
@@ -85,11 +86,24 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
             active_request.note_cached_positions(0);
             return 0;
         };
-        match self
+        let shared = self
             .context
             .share_prefix(cached_sequence, sequence, positions)
-        {
-            Ok(()) => {
+            .and_then(|()| self.context.can_continue_at(sequence, positions))
+            .and_then(|can_continue| {
+                if can_continue {
+                    return Ok(positions);
+                }
+                // The cached prefix lost cells the rest of the prompt
+                // attends to, so the prompt is read anew (PCH-5).
+                info!(
+                    request = request.0,
+                    positions, "A cached prefix could not be restored exactly and was not used"
+                );
+                self.context.remove_from(sequence, 0).map(|()| 0)
+            });
+        match shared {
+            Ok(positions) => {
                 active_request.note_cached_positions(positions);
                 positions
             }

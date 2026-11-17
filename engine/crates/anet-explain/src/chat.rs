@@ -1650,10 +1650,11 @@ impl Worker<'_, ChatWorker> {
             let has_eog = self.ctx.model.is_eog_token(new_token);
             trace!(?new_token, token_bytes = token_str.len(), ?has_eog);
 
-            if has_eog && selected.withheld {
-                let failure = GenerationFailure::AnswerEndedInsideThinking;
-                respond(WriteOutput::Failed(failure));
-                return Err(TokenSelectionError::from(failure).into());
+            if has_eog {
+                if let Err(failure) = selected.as_end_of_answer() {
+                    respond(WriteOutput::Failed(failure));
+                    return Err(TokenSelectionError::from(failure).into());
+                }
             }
 
             if !has_eog && selected.withheld {

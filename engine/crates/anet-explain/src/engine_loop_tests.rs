@@ -442,3 +442,9 @@ fn a_forgotten_principal_has_nothing_cached() {
 
 #[path = "engine_draft_tests.rs"]
 mod draft_tests;
+
+#[path = "engine_timing_tests.rs"]
+mod timing_tests;
+
+#[path = "engine_window_tests.rs"]
+mod window_tests;

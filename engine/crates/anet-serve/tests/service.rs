@@ -379,6 +379,10 @@ impl Engine for StubEngine {
         Ok(Vec::new())
     }
 
+    fn forget_owners(&self, _is_gone: &dyn Fn(&str) -> bool) -> Result<Vec<String>, ServeError> {
+        Ok(Vec::new())
+    }
+
     fn complete(
         &self,
         _session: &Session,

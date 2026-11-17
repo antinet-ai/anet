@@ -301,6 +301,11 @@ impl Worker {
                         drop(admitted);
                     })?;
                 }
+                ServiceMessage::ForgetOwner { name, owner } => {
+                    if let Some(LoadedModel::Chat(engine)) = lock(&self.models).get(&name) {
+                        engine.forget_owner(&owner);
+                    }
+                }
                 ServiceMessage::Embed { name, inputs } => {
                     let Some(admitted) = self.lifetime.admit() else {
                         return Ok(());

@@ -421,6 +421,13 @@ async fn keep_alive_loop(state: AppState) {
         if let Err(error) = state.engine.unload_idle(keep_alive) {
             tracing::error!(%error, "could not unload an idle model");
         }
+        let access = Arc::clone(&state.access);
+        let forgotten = state
+            .engine
+            .forget_owners(&|principal| !access.principal_is_enabled(principal));
+        if let Err(error) = forgotten {
+            tracing::error!(%error, "could not drop the cached prefixes of a principal that is gone");
+        }
     }
 }
 

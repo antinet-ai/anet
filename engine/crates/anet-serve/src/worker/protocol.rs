@@ -23,7 +23,7 @@ pub use anet_worker_channel::framing::{
 /// Version 2 adds the count and the reused prefix (specs/0050, RSP-10);
 /// version 3 the refusal of a conversation too long for the context
 /// (specs/0052, SFT-4).
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -216,6 +216,12 @@ pub enum ServiceMessage {
     Embed {
         name: String,
         inputs: Vec<String>,
+    },
+    /// Drop the cached prefixes of a principal from a loaded language
+    /// model (specs/0063, PCH-8). It has no answer.
+    ForgetOwner {
+        name: String,
+        owner: String,
     },
     Shutdown,
 }
