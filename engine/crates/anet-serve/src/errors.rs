@@ -124,6 +124,10 @@ pub enum ServeError {
     TypedBundle(String),
     #[error("The typed-decision import was refused: {0}")]
     TypedImportRefused(String),
+    #[error("The model import was refused: {0}")]
+    ModelImportRefused(String),
+    #[error("Another model is being imported; try again when it is done")]
+    ModelImportBusy,
     #[error("Typed-decision model {0:?} is not loaded")]
     TypedModelNotLoaded(String),
     #[error("{message}")]
@@ -226,6 +230,7 @@ impl ServeError {
             | ServeError::ModelRole { .. }
             | ServeError::VisionBundleRefused(_)
             | ServeError::TypedImportRefused(_)
+            | ServeError::ModelImportRefused(_)
             | ServeError::VisionModelsRefused(_)
             | ServeError::VisionEgressRefused(_) => 400,
             ServeError::UnknownModel(_)
@@ -250,6 +255,7 @@ impl ServeError {
             | ServeError::TaskNotLoaded(_)
             | ServeError::TypedModelNotLoaded(_)
             | ServeError::VisionImportBusy
+            | ServeError::ModelImportBusy
             | ServeError::VisionModelsStale => 409,
             ServeError::QueueFull(_) | ServeError::TooManyInFlight(_) => 429,
             ServeError::Budget(_)
@@ -367,6 +373,8 @@ impl ServeError {
             ServeError::TypedNotConfigured => "typed_not_configured",
             ServeError::TypedBundle(_) => "typed_bundle",
             ServeError::TypedImportRefused(_) => "typed_import_refused",
+            ServeError::ModelImportRefused(_) => "model_import_refused",
+            ServeError::ModelImportBusy => "model_import_in_progress",
             ServeError::TypedModelNotLoaded(_) => "model_not_loaded",
             ServeError::TypedRefused { .. } => "typed_refused",
             ServeError::TypedStateTruncated(_) => "state_truncated",

@@ -1,0 +1,1 @@
+{"format_version": 1, "openvino_version": "2026.4.1", "load_order": ["libtbb.12.dylib", "libopenvino.2641.dylib", "libopenvino_c.2641.dylib"], "plugins_registry": "plugins.xml"}

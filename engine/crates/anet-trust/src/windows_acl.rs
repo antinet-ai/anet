@@ -24,6 +24,10 @@ const GENERIC_EXECUTE: u32 = 0x2000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const GENERIC_READ: u32 = 0x8000_0000;
 const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+const FILE_WRITE_DATA: u32 = 0x0000_0002;
+const FILE_APPEND_DATA: u32 = 0x0000_0004;
+const FILE_WRITE_EA: u32 = 0x0000_0010;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
 const FILE_GENERIC_READ: u32 = 0x0012_0089;
 const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
 const FILE_GENERIC_EXECUTE: u32 = 0x0012_00A0;
@@ -43,6 +47,10 @@ const _: () = {
     assert!(GENERIC_WRITE == foundation::GENERIC_WRITE);
     assert!(GENERIC_READ == foundation::GENERIC_READ);
     assert!(FILE_DELETE_CHILD == file_system::FILE_DELETE_CHILD);
+    assert!(FILE_WRITE_DATA == file_system::FILE_WRITE_DATA);
+    assert!(FILE_APPEND_DATA == file_system::FILE_APPEND_DATA);
+    assert!(FILE_WRITE_EA == file_system::FILE_WRITE_EA);
+    assert!(FILE_WRITE_ATTRIBUTES == file_system::FILE_WRITE_ATTRIBUTES);
     assert!(FILE_GENERIC_READ == file_system::FILE_GENERIC_READ);
     assert!(FILE_GENERIC_WRITE == file_system::FILE_GENERIC_WRITE);
     assert!(FILE_GENERIC_EXECUTE == file_system::FILE_GENERIC_EXECUTE);
@@ -176,6 +184,59 @@ pub(crate) fn check_ancestor(
     Ok(())
 }
 
+/// The rights that change a file's bytes, attributes or access rules, or
+/// remove it so another can take its name.
+const CHANGING_RIGHTS: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_EA
+    | FILE_WRITE_ATTRIBUTES
+    | DELETE
+    | WRITE_DAC
+    | WRITE_OWNER
+    | ACCESS_SYSTEM_SECURITY;
+
+/// A file the engine reads and trusts but need not keep secret, such as a
+/// vendor public key file (specs/0067, TMF-12): anyone may read it, only
+/// SYSTEM, Administrators and the engine's account may change it.
+pub(crate) fn check_read_only_file(
+    path: &Path,
+    security: &SecurityInfo,
+    engine_sid: &str,
+) -> Result<(), StoreError> {
+    let mut changing_accounts = store_account_sids(engine_sid);
+    changing_accounts.push(TRUSTED_INSTALLER_SID);
+    check_owner(path, security, &changing_accounts)?;
+    for entry in dacl_entries(path, security)? {
+        match entry {
+            AccessEntry::Denied => {}
+            AccessEntry::Unsupported { ace_type } => {
+                return Err(StoreError::UnsupportedAccessEntry {
+                    path: path.to_path_buf(),
+                    ace_type: *ace_type,
+                });
+            }
+            AccessEntry::Allowed {
+                inherit_only: true, ..
+            } => {}
+            AccessEntry::Allowed {
+                sid,
+                rights,
+                inherit_only: false,
+            } => {
+                let changing = map_generic_rights(*rights) & CHANGING_RIGHTS;
+                if changing != 0 && !changing_accounts.contains(&sid.as_str()) {
+                    return Err(StoreError::WritableByOtherAccount {
+                        path: path.to_path_buf(),
+                        sid: sid.clone(),
+                        rights: changing,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// An untrusted owner can always grant itself any right, because owners
 /// implicitly hold `WRITE_DAC`.
 fn check_owner(
@@ -237,8 +298,6 @@ mod tests {
     const MODIFY: u32 = 0x0013_01BF;
     const FILE_ADD_FILE: u32 = 0x0002;
     const FILE_ADD_SUBDIRECTORY: u32 = 0x0004;
-    const FILE_WRITE_EA: u32 = 0x0010;
-    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
     const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 9;
 
     fn allowed(sid: &str, rights: u32) -> AccessEntry {
@@ -497,5 +556,43 @@ mod tests {
             matches!(&result, Err(StoreError::UntrustedAclOwner { owner_sid, .. }) if owner_sid == OTHER_USER_SID),
             "{result:?}"
         );
+    }
+    #[test]
+    fn read_only_file_may_be_read_by_anyone_and_changed_only_by_trusted_accounts() {
+        let readable = security(
+            ADMINISTRATORS_SID,
+            vec![
+                allowed(SYSTEM_SID, FILE_ALL_ACCESS),
+                allowed(ADMINISTRATORS_SID, FILE_ALL_ACCESS),
+                allowed(USERS_SID, READ_AND_EXECUTE),
+                allowed(EVERYONE_SID, GENERIC_READ),
+            ],
+        );
+        check_read_only_file(Path::new("vendor.json"), &readable, ENGINE_SID).unwrap();
+        for rights in [
+            MODIFY,
+            GENERIC_WRITE,
+            FILE_WRITE_DATA,
+            FILE_APPEND_DATA,
+            WRITE_DAC,
+            DELETE,
+        ] {
+            let writable = security(
+                ADMINISTRATORS_SID,
+                vec![
+                    allowed(SYSTEM_SID, FILE_ALL_ACCESS),
+                    allowed(USERS_SID, rights),
+                ],
+            );
+            assert!(matches!(
+                check_read_only_file(Path::new("vendor.json"), &writable, ENGINE_SID),
+                Err(StoreError::WritableByOtherAccount { .. })
+            ));
+        }
+        let foreign_owner = security(OTHER_USER_SID, vec![allowed(SYSTEM_SID, FILE_ALL_ACCESS)]);
+        assert!(matches!(
+            check_read_only_file(Path::new("vendor.json"), &foreign_owner, ENGINE_SID),
+            Err(StoreError::UntrustedAclOwner { .. })
+        ));
     }
 }

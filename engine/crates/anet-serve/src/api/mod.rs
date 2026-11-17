@@ -7,7 +7,11 @@ mod body;
 pub mod bounds;
 mod console;
 pub mod embeddings;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod messages;
+mod model_import;
 pub mod records;
 pub mod responses;
 pub mod stream;
@@ -30,10 +34,9 @@ use crate::scheduler::ModelQueues;
 use crate::sessions::ConnectionSessions;
 use anet_explain::EngineBudget;
 use anet_trust::errors::AccessError;
-use anet_trust::sign::{BundleSpec, sign_bundle_directory};
 use anet_trust::{
-    AccessControl, Action, BundleKind, ModelRole, ModelStore, Resource, SecurityEvent,
-    SecurityEventKind, SecurityLog, ServeSettings, Session, SessionId,
+    AccessControl, Action, ModelRole, ModelStore, Resource, SecurityEvent, SecurityEventKind,
+    SecurityLog, ServeSettings, Session, SessionId,
 };
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -42,7 +45,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use tools::ToolPlan;
@@ -69,6 +72,8 @@ pub struct AppState {
     pub console: Option<PathBuf>,
     /// The typed-decision models (specs/0047).
     pub typed: Arc<crate::typed::TypedModels>,
+    /// One language or embedding model import at a time (specs/0067, TMF-8).
+    model_import: Arc<tokio::sync::Mutex<()>>,
     in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
 }
 
@@ -107,6 +112,7 @@ impl AppState {
             vision: None,
             console: None,
             typed,
+            model_import: Arc::new(tokio::sync::Mutex::new(())),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -323,7 +329,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/models", get(models))
         .route("/v1/models/load", post(load_model))
         .route("/v1/models/unload", post(unload_model))
-        .route("/v1/models/import", post(import_model))
+        .route(
+            "/v1/models/import",
+            post(model_import::import).layer(DefaultBodyLimit::disable()),
+        )
         .route("/v1/status", get(status))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/messages", post(messages::messages))
@@ -579,29 +588,7 @@ async fn status(
 /// bundle (SRV-23, VEN-20): the file is linked or copied into a private
 /// staging directory under the name it will be served by, signed with the
 /// site key, and imported.
-async fn import_model(
-    State(state): State<AppState>,
-    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<ImportResponse>, ApiError> {
-    let settings = state.settings();
-    let session = state.authenticate(&connection, &headers)?;
-    let request: ImportRequest = parse_body(&body, &settings)?;
-    validate_model_name(&request.name)?;
-    let role = import_role(request.role.as_deref())?;
-    let state_for_task = state.clone();
-    let session_for_task = session.clone();
-    let digest = tokio::task::spawn_blocking(move || {
-        import_blocking(&state_for_task, &session_for_task, &request, role)
-    })
-    .await
-    .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
-    .map_err(|error| state.settle(&connection, error))?;
-    Ok(Json(digest))
-}
-
-fn validate_model_name(name: &str) -> Result<(), ServeError> {
+pub(super) fn validate_model_name(name: &str) -> Result<(), ServeError> {
     let valid = !name.is_empty()
         && name.len() <= bounds::MAX_MODEL_NAME_BYTES
         && name
@@ -620,7 +607,7 @@ fn validate_model_name(name: &str) -> Result<(), ServeError> {
 
 /// The role an import signs the bundle with: explanation by default,
 /// embedding on request, nothing else (VEN-20).
-fn import_role(role: Option<&str>) -> Result<ModelRole, ServeError> {
+pub(super) fn import_role(role: Option<&str>) -> Result<ModelRole, ServeError> {
     match role {
         None | Some(ModelRole::EXPLANATION) => Ok(ModelRole::explanation()),
         Some(ModelRole::EMBEDDING) => Ok(ModelRole::embedding()),
@@ -630,60 +617,6 @@ fn import_role(role: Option<&str>) -> Result<ModelRole, ServeError> {
                 "{other:?} is not a role a site may import; explanation and embedding are"
             ),
         }),
-    }
-}
-
-fn import_blocking(
-    state: &AppState,
-    session: &Session,
-    request: &ImportRequest,
-    role: ModelRole,
-) -> Result<ImportResponse, ServeError> {
-    let signer = state.access.site_signing_key_pair(session)?;
-    let source = PathBuf::from(&request.path);
-    let staging = crate::service::private_subdirectory(&state.import_directory)?;
-    let result = (|| {
-        let entry = format!("{}.gguf", request.name);
-        let target = staging.join(&entry);
-        link_or_copy(&source, &target)?;
-        if let Some(projector) = &request.projector_path {
-            link_or_copy(
-                &PathBuf::from(projector),
-                &staging.join(anet_trust::PROJECTOR_FILE_NAME),
-            )?;
-        }
-        sign_bundle_directory(
-            &staging,
-            &BundleSpec {
-                role: role.clone(),
-                kind: BundleKind::Base,
-                version: request.version,
-                base_bundle: None,
-                entry,
-            },
-            &signer,
-        )?;
-        let digest = state.store.import(session, &staging)?;
-        Ok(ImportResponse {
-            name: request.name.clone(),
-            version: request.version,
-            role: role.to_string(),
-            digest: digest.to_string(),
-        })
-    })();
-    std::fs::remove_dir_all(&staging).map_err(ServeError::io("remove", &staging))?;
-    result
-}
-
-/// A hard link when the store and the source share a file system, a copy
-/// otherwise; the import re-hashes the bytes either way.
-fn link_or_copy(source: &Path, target: &Path) -> Result<(), ServeError> {
-    match std::fs::hard_link(source, target) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            std::fs::copy(source, target).map_err(ServeError::io("copy", source))?;
-            Ok(())
-        }
     }
 }
 

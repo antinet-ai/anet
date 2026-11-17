@@ -28,6 +28,13 @@ pub enum AnetError {
     Request(String),
     #[error("the stream ended before the service finished it")]
     StreamCut,
+    #[error("could not {action} {path}: {source}")]
+    File {
+        action: &'static str,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 impl AnetError {

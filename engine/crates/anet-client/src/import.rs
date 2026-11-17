@@ -1,0 +1,182 @@
+//! Importing a language or embedding model (specs/0067, TMF-9): the file,
+//! and its projector, go over the connection after a JSON description, read
+//! from disk in pieces so a model of many gigabytes never sits in memory.
+
+use crate::connection::RequestBody;
+use crate::errors::AnetError;
+use crate::{Client, read};
+use bytes::Bytes;
+use http_body_util::BodyExt;
+use hyper::body::{Body, Frame};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::sync::mpsc;
+
+const IMPORT_PATH: &str = "/v1/models/import";
+const DESCRIPTION_LENGTH_HEADER: &str = "x-anet-model-header-bytes";
+const MODEL_FILE: &str = "model.gguf";
+const PROJECTOR_FILE: &str = "mmproj.gguf";
+const PIECE_BYTES: usize = 1 << 20;
+/// Pieces read ahead of the connection, so reading and sending overlap
+/// without holding more than a few megabytes.
+const PIECES_AHEAD: usize = 4;
+
+/// What `Client::import_model` sends: a GGUF model, its name, version and
+/// role, and an optional projector.
+#[derive(Debug, Clone)]
+pub struct ModelImport {
+    pub model: PathBuf,
+    pub name: String,
+    pub version: u64,
+    /// `explanation` (the service's default) or `embedding`.
+    pub role: Option<String>,
+    pub projector: Option<PathBuf>,
+}
+
+struct SentFile {
+    wire_name: &'static str,
+    path: PathBuf,
+    size: u64,
+}
+
+fn file_size(path: &Path) -> Result<u64, AnetError> {
+    let metadata = std::fs::metadata(path).map_err(|source| AnetError::File {
+        action: "inspect",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !metadata.is_file() {
+        return Err(AnetError::Request(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    Ok(metadata.len())
+}
+
+/// The body's pieces, read on a blocking thread and handed over a bounded
+/// channel; a read error or a file that changed size ends the body with an
+/// error, so the service sees a cut body and imports nothing.
+struct ChannelBody {
+    pieces: mpsc::Receiver<Result<Bytes, std::io::Error>>,
+}
+
+impl Body for ChannelBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        self.pieces
+            .poll_recv(context)
+            .map(|piece| piece.map(|result| result.map(Frame::data)))
+    }
+}
+
+fn send_files(
+    description: Bytes,
+    files: Vec<SentFile>,
+    pieces: &mpsc::Sender<Result<Bytes, std::io::Error>>,
+) -> Result<(), (PathBuf, std::io::Error)> {
+    if pieces.blocking_send(Ok(description)).is_err() {
+        return Ok(());
+    }
+    for file in files {
+        let failed = |error| (file.path.clone(), error);
+        let mut reader = std::fs::File::open(&file.path).map_err(failed)?;
+        let mut sent: u64 = 0;
+        loop {
+            let mut piece = vec![0u8; PIECE_BYTES];
+            let read = reader.read(&mut piece).map_err(failed)?;
+            if read == 0 {
+                break;
+            }
+            piece.truncate(read);
+            sent += read as u64;
+            if sent > file.size {
+                break;
+            }
+            // The receiver is gone when the connection ended; the request's
+            // own error reports why.
+            if pieces.blocking_send(Ok(Bytes::from(piece))).is_err() {
+                return Ok(());
+            }
+        }
+        if sent != file.size {
+            return Err(failed(std::io::Error::other(format!(
+                "it changed size while it was sent ({} bytes, then {sent})",
+                file.size
+            ))));
+        }
+    }
+    Ok(())
+}
+
+impl Client {
+    /// Signs a model with the site key and imports it; the answer names the
+    /// model, version, role and the bundle's digest. Needs a principal
+    /// allowed to import bundles.
+    pub async fn import_model(
+        &mut self,
+        import: &ModelImport,
+    ) -> Result<serde_json::Value, AnetError> {
+        let mut files = vec![SentFile {
+            wire_name: MODEL_FILE,
+            size: file_size(&import.model)?,
+            path: import.model.clone(),
+        }];
+        if let Some(projector) = &import.projector {
+            files.push(SentFile {
+                wire_name: PROJECTOR_FILE,
+                size: file_size(projector)?,
+                path: projector.clone(),
+            });
+        }
+        let description = serde_json::to_vec(&serde_json::json!({
+            "name": import.name,
+            "version": import.version,
+            "role": import.role,
+            "files": files
+                .iter()
+                .map(|file| serde_json::json!({ "name": file.wire_name, "size": file.size }))
+                .collect::<Vec<_>>(),
+        }))
+        .map_err(|error| AnetError::Request(error.to_string()))?;
+        let description_length = description.len().to_string();
+        let (sender, receiver) = mpsc::channel(PIECES_AHEAD);
+        let reading = tokio::task::spawn_blocking(move || {
+            let outcome = send_files(Bytes::from(description), files, &sender);
+            if let Err((_, error)) = &outcome {
+                let _ =
+                    sender.blocking_send(Err(std::io::Error::new(error.kind(), error.to_string())));
+            }
+            outcome
+        });
+        let body: RequestBody = ChannelBody { pieces: receiver }.boxed_unsync();
+        let request = self.build_with_body(
+            "POST",
+            IMPORT_PATH,
+            &[
+                ("content-type", "application/octet-stream"),
+                (DESCRIPTION_LENGTH_HEADER, &description_length),
+            ],
+            body,
+        )?;
+        let answer = self.connection.exchange(request).await;
+        // A file that could not be read cuts the body, so its own error is
+        // the cause to report rather than the connection's.
+        reading
+            .await
+            .map_err(|error| AnetError::Request(format!("the file reader failed: {error}")))?
+            .map_err(|(path, source)| AnetError::File {
+                action: "read",
+                path,
+                source,
+            })?;
+        read(&answer?, IMPORT_PATH)
+    }
+}

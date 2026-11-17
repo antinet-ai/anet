@@ -2,7 +2,7 @@
 //! a native route that also returns the decision ids, the model listing, load and unload, the
 //! import over the connection and operator actions. Refusals use the imported error body.
 
-use super::body::{BodyReader, create_staged_file};
+use super::body::{create_staged_file, read_import_description, stage_files};
 use super::tasks::{ActionRequest, bound_action, decision_id};
 use super::{AppState, ServeError};
 use crate::peer::ConnectionInfo;
@@ -23,14 +23,11 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// The header naming the length of the import's JSON header at the start of the body.
 pub(crate) const IMPORT_HEADER_BYTES: &str = "x-anet-typed-header-bytes";
 /// The header listing each answer's decision record on the compatible routes (TSV-7).
 pub(crate) const DECISIONS_HEADER: &str = "x-anet-decisions";
-const MAX_IMPORT_HEADER_BYTES: u64 = 64 << 10;
-const IMPORT_PIECE_WAIT: Duration = Duration::from_secs(60);
 const TOKENIZER_FILE: &str = "tokenizer.json";
 const DECISION_FILE: &str = "decision.json";
 const CALIBRATION_FILE: &str = "calibration.json";
@@ -384,6 +381,30 @@ struct TypedActionRequest {
     comment: Option<String>,
 }
 
+/// The typed routes' parsers, for the request-body fuzz target
+/// (specs/0067, TMF-13): the decision body, the action body and the import
+/// header.
+#[cfg(fuzzing)]
+pub(super) fn fuzz_body(body: &[u8], settings: &anet_trust::ServeSettings) {
+    if let Ok(parsed) = anet_typed_api::validate::parse_body(body) {
+        let _ = anet_typed_api::validate::system_one_request(parsed);
+    }
+    if let Ok(request) = super::parse_body::<TypedActionRequest>(body, settings) {
+        let _ = check_typed_model_name(&request.model);
+        let _ = bound_action(
+            ActionRequest {
+                action: request.action,
+                assignee: request.assignee,
+                comment: request.comment,
+            },
+            settings,
+        );
+    }
+    if let Ok(header) = serde_json::from_slice::<ImportHeader>(body) {
+        let _ = entry_for(&header, settings.typed_max_import_bytes);
+    }
+}
+
 /// `POST /v1/typed/decisions/{id}/actions` (TSV-10).
 pub(super) async fn act(
     State(state): State<AppState>,
@@ -462,24 +483,6 @@ pub struct TypedImported {
 
 fn refused(reason: impl Into<String>) -> ServeError {
     ServeError::TypedImportRefused(reason.into())
-}
-
-fn import_header_length(headers: &HeaderMap) -> Result<u64, ServeError> {
-    let length = headers
-        .get(IMPORT_HEADER_BYTES)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|text| text.parse::<u64>().ok())
-        .ok_or_else(|| {
-            refused(format!(
-                "the {IMPORT_HEADER_BYTES} header must give the header's length"
-            ))
-        })?;
-    if length == 0 || length > MAX_IMPORT_HEADER_BYTES {
-        return Err(refused(format!(
-            "the import header must be 1 to {MAX_IMPORT_HEADER_BYTES} bytes, not {length}"
-        )));
-    }
-    Ok(length)
 }
 
 /// The entry the import writes, from the files the client sent (TSV-3): one graph, the
@@ -568,22 +571,13 @@ pub(super) async fn import(
         .authorize(&session, Action::ImportBundle, Resource::Engine)
         .map_err(|error| state.settle(&connection, error.into()))?;
     let settings = state.settings();
-    let header_length = import_header_length(&headers)?;
-    let mut reader = BodyReader {
-        refuse: ServeError::TypedImportRefused,
-        stream: body.into_data_stream(),
-        pending: Bytes::new(),
-        wait: IMPORT_PIECE_WAIT,
-    };
-    let mut header_bytes = Vec::new();
-    reader
-        .read_exact(header_length, "the import header", |piece| {
-            header_bytes.extend_from_slice(piece);
-            Ok(())
-        })
-        .await?;
-    let header: ImportHeader = serde_json::from_slice(&header_bytes)
-        .map_err(|error| refused(format!("the import header is not valid: {error}")))?;
+    let (header, mut reader): (ImportHeader, _) = read_import_description(
+        &headers,
+        IMPORT_HEADER_BYTES,
+        body,
+        ServeError::TypedImportRefused,
+    )
+    .await?;
     let entry = entry_for(&header, settings.typed_max_import_bytes)?;
     // The store counts versions per role, and every typed model has the role `typed-decision`,
     // so a new import's version must be above every typed model's, whatever its name.
@@ -612,19 +606,12 @@ pub(super) async fn import(
     }
     let staging = crate::service::private_subdirectory(&state.import_directory)?;
     let outcome = async {
-        for file in &header.files {
-            let path = staging.join(&file.name);
-            let mut staged = create_staged_file(&path)?;
-            reader
-                .read_exact(file.size, &file.name, |piece| {
-                    staged
-                        .write_all(piece)
-                        .map_err(ServeError::io("write", &path))
-                })
-                .await?;
-            staged.sync_all().map_err(ServeError::io("sync", &path))?;
-        }
-        reader.expect_end().await?;
+        let files: Vec<(String, u64)> = header
+            .files
+            .iter()
+            .map(|file| (file.name.clone(), file.size))
+            .collect();
+        stage_files(&mut reader, &staging, &files).await?;
         let entry_path = staging.join(TYPED_ENTRY_FILE);
         let entry_bytes = serde_json::to_vec_pretty(&entry)
             .map_err(|error| refused(format!("the entry could not be written: {error}")))?;

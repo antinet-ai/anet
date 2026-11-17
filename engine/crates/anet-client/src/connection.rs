@@ -4,7 +4,8 @@
 
 use crate::errors::{AnetError, refusal};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
+use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::Incoming;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
@@ -56,10 +57,14 @@ impl ConnectOptions {
     }
 }
 
+/// A request body: whole bytes for most calls, a stream read from disk for
+/// a model import (specs/0067, TMF-9).
+pub(crate) type RequestBody = UnsyncBoxBody<Bytes, std::io::Error>;
+
 pub(crate) struct Connection {
     pub path: String,
     pub request_timeout: Duration,
-    sender: http1::SendRequest<Full<Bytes>>,
+    sender: http1::SendRequest<RequestBody>,
     /// Why the connection ended, kept by the task that drives it, so the
     /// next request reports the cause instead of a bare "closed".
     ended: Arc<Mutex<Option<String>>>,
@@ -150,7 +155,7 @@ impl Connection {
     /// Sends a request and waits for the head of its answer.
     pub async fn send(
         &mut self,
-        request: hyper::Request<Full<Bytes>>,
+        request: hyper::Request<RequestBody>,
     ) -> Result<hyper::Response<Incoming>, AnetError> {
         let bound = self.request_timeout;
         match tokio::time::timeout(bound, self.sender.send_request(request)).await {
@@ -164,7 +169,7 @@ impl Connection {
     /// is a refusal.
     pub async fn exchange(
         &mut self,
-        request: hyper::Request<Full<Bytes>>,
+        request: hyper::Request<RequestBody>,
     ) -> Result<Bytes, AnetError> {
         let response = self.send(request).await?;
         let status = response.status();

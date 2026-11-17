@@ -250,8 +250,10 @@ pub enum ServiceMessage {
         name: String,
         request: Box<WireCompletion>,
     },
-    /// Ends the completion that carries the same request number.
-    Stop,
+    /// Ends the completion that carries the same request number. Empty
+    /// struct variants, not unit ones, so unknown fields are refused
+    /// (serde ignores `deny_unknown_fields` on unit variants; specs/0067).
+    Stop {},
     Embed {
         name: String,
         inputs: Vec<String>,
@@ -262,7 +264,7 @@ pub enum ServiceMessage {
         name: String,
         owner: String,
     },
-    Shutdown,
+    Shutdown {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,7 +286,7 @@ pub enum WorkerMessage {
         /// The worker's own budget refused, the second line of WRK-13.
         budget: bool,
     },
-    Unloaded,
+    Unloaded {},
     Started {
         prompt_tokens: u32,
         /// The prompt's tokens kept from the context (specs/0050, RSP-5).
@@ -698,5 +700,38 @@ mod tests {
             let back: WireRefusal = serde_json::from_slice(&json).unwrap();
             assert_eq!(Refusal::from(back).to_string(), refusal.to_string());
         }
+    }
+
+    #[test]
+    fn messages_without_fields_refuse_unknown_fields_and_keep_their_wire_form() {
+        assert_eq!(
+            serde_json::to_string(&ServiceMessage::Stop {}).unwrap(),
+            r#"{"type":"stop"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ServiceMessage::Shutdown {}).unwrap(),
+            r#"{"type":"shutdown"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&WorkerMessage::Unloaded {}).unwrap(),
+            r#"{"type":"unloaded"}"#
+        );
+        for kind in ["stop", "shutdown"] {
+            let plain = format!(r#"{{"type":"{kind}"}}"#);
+            let extended = format!(r#"{{"type":"{kind}","x":1}}"#);
+            assert!(
+                serde_json::from_str::<ServiceMessage>(&plain).is_ok(),
+                "{plain}"
+            );
+            assert!(
+                serde_json::from_str::<ServiceMessage>(&extended).is_err(),
+                "{extended}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<WorkerMessage>(r#"{"type":"unloaded"}"#).unwrap(),
+            WorkerMessage::Unloaded {}
+        );
+        assert!(serde_json::from_str::<WorkerMessage>(r#"{"type":"unloaded","x":1}"#).is_err());
     }
 }

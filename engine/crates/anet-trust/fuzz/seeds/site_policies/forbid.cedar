@@ -1,0 +1,1 @@
+forbid(principal, action == Action::"Chat", resource) when { principal.kind == "program" };

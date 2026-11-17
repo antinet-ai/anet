@@ -43,3 +43,10 @@ path = "fuzz_targets/json_schema_grammar.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "request_bodies"
+path = "fuzz_targets/request_bodies.rs"
+test = false
+doc = false
+bench = false

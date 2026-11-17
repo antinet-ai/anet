@@ -79,31 +79,7 @@ impl AccessStore {
         let metadata = fs::symlink_metadata(&path).map_err(io_error("inspect", &path))?;
         store::ensure_private_file(&path, &metadata).map_err(protection_error(&path))?;
         let bytes = fs::read(&path).map_err(io_error("read", &path))?;
-        let tagged: TaggedFile =
-            serde_json::from_slice(&bytes).map_err(|error| AccessError::MalformedStore {
-                file: name,
-                reason: error.to_string(),
-            })?;
-        if tagged.v != TAGGED_FORMAT_VERSION {
-            return Err(AccessError::MalformedStore {
-                file: name,
-                reason: format!("format version {} is not {TAGGED_FORMAT_VERSION}", tagged.v),
-            });
-        }
-        let content = BASE64
-            .decode(&tagged.content)
-            .map_err(|_| AccessError::MalformedStore {
-                file: name,
-                reason: "the content is not standard base64".to_string(),
-            })?;
-        let mut tag = [0u8; 32];
-        let tag_valid = tagged.name == name
-            && crate::digest::decode_hex(&tagged.tag, &mut tag).is_some()
-            && hmac::verify(&self.tag_key, &tag_input(name, &content), &tag).is_ok();
-        if !tag_valid {
-            return Err(AccessError::Tampered { file: name });
-        }
-        Ok(content)
+        untag(&self.tag_key, name, &bytes)
     }
 
     /// Writes a store file whole: a private temporary file, synced, then
@@ -135,6 +111,40 @@ impl AccessStore {
         store::sync_directory(&self.directory).map_err(protection_error(&self.directory))?;
         Ok(())
     }
+}
+
+/// The content of a store file's bytes, once its name, format and tag check
+/// out (ACC-21).
+pub(crate) fn untag(
+    tag_key: &hmac::Key,
+    name: &'static str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, AccessError> {
+    let tagged: TaggedFile =
+        serde_json::from_slice(bytes).map_err(|error| AccessError::MalformedStore {
+            file: name,
+            reason: error.to_string(),
+        })?;
+    if tagged.v != TAGGED_FORMAT_VERSION {
+        return Err(AccessError::MalformedStore {
+            file: name,
+            reason: format!("format version {} is not {TAGGED_FORMAT_VERSION}", tagged.v),
+        });
+    }
+    let content = BASE64
+        .decode(&tagged.content)
+        .map_err(|_| AccessError::MalformedStore {
+            file: name,
+            reason: "the content is not standard base64".to_string(),
+        })?;
+    let mut tag = [0u8; 32];
+    let tag_valid = tagged.name == name
+        && crate::digest::decode_hex(&tagged.tag, &mut tag).is_some()
+        && hmac::verify(tag_key, &tag_input(name, &content), &tag).is_ok();
+    if !tag_valid {
+        return Err(AccessError::Tampered { file: name });
+    }
+    Ok(content)
 }
 
 fn tag_input(name: &str, content: &[u8]) -> Vec<u8> {

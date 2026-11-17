@@ -1357,6 +1357,13 @@ impl KeyState {
     }
 }
 
+/// The key state file's parser, for its fuzz target (specs/0067, TMF-13).
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_key_state(bytes: &[u8]) {
+    let _ = serde_json::from_slice::<KeyState>(bytes);
+}
+
 fn read_key_state(directory: &Path) -> Result<KeyState, SecurityLogError> {
     let path = directory.join(KEY_STATE_FILE);
     let bytes = match fs::read(&path) {

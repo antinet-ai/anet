@@ -35,6 +35,15 @@ fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
     }
 }
 
+/// The route's parse and bound, for the request-body fuzz target
+/// (specs/0067, TMF-13).
+#[cfg(fuzzing)]
+pub(super) fn fuzz_body(body: &[u8], settings: &ServeSettings) {
+    if let Ok(request) = super::parse_body::<EmbeddingsRequest>(body, settings) {
+        let _ = bound_embeddings(request, settings);
+    }
+}
+
 fn bound_embeddings(
     request: EmbeddingsRequest,
     settings: &ServeSettings,

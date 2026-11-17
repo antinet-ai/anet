@@ -1,0 +1,1 @@
+{"name": "largha:v1", "version": 2, "files": [{"name": "model.onnx", "size": 1}, {"name": "tokenizer.json", "size": 1}, {"name": "decision.json", "size": 1}]}

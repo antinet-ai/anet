@@ -217,16 +217,25 @@ pub struct UnloadResponse {
     pub unloaded: bool,
 }
 
+/// The description at the start of a `POST /v1/models/import` body
+/// (specs/0067, TMF-3): the model's name, version and role, and the files
+/// whose bytes follow it. No field names a path.
 #[derive(Debug, Deserialize)]
-pub struct ImportRequest {
-    pub path: String,
+#[serde(deny_unknown_fields)]
+pub struct ModelImportDescription {
     pub name: String,
     pub version: u64,
     /// `explanation` (the default) or `embedding` (VEN-20).
     pub role: Option<String>,
-    /// The projector GGUF to list beside the model as `mmproj.gguf`
-    /// (specs/0026, VIS-1).
-    pub projector_path: Option<String>,
+    pub files: Vec<ModelImportFile>,
+}
+
+/// `model.gguf`, and `mmproj.gguf` for a projector (specs/0026, VIS-1).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelImportFile {
+    pub name: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Serialize)]

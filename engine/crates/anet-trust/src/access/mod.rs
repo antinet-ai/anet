@@ -7,6 +7,9 @@
 
 mod actions;
 mod bindings;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod passwords;
 mod policy;
 mod principals;

@@ -302,6 +302,10 @@ pub struct ServeSettings {
     /// connection (specs/0047, TSV-3).
     #[serde(default = "typed_max_import_bytes_default")]
     pub typed_max_import_bytes: u64,
+    /// The largest language or embedding model, with its projector, an
+    /// import may send over the connection (specs/0067, TMF-5).
+    #[serde(default = "model_max_import_bytes_default")]
+    pub model_max_import_bytes: u64,
     /// The least memory a loaded typed-decision model reserves (TSV-5); 0
     /// leaves the reservation to the estimate from its files.
     #[serde(default)]
@@ -487,6 +491,10 @@ fn typed_max_import_bytes_default() -> u64 {
     4 << 30
 }
 
+fn model_max_import_bytes_default() -> u64 {
+    64 << 30
+}
+
 fn vision_max_active_bytes_default() -> u64 {
     512 << 20
 }
@@ -534,6 +542,7 @@ impl ServeSettings {
     pub const MAX_VISION_MODELS: usize = 32;
     pub const MAX_VISION_IMPORT_BYTES: u64 = 4 << 30;
     pub const MAX_TYPED_IMPORT_BYTES: u64 = 16 << 30;
+    pub const MAX_MODEL_IMPORT_BYTES: u64 = 1 << 40;
     pub const MAX_TYPED_MODEL_ALLOWANCE_BYTES: u64 = 64 << 30;
     pub const MAX_VISION_ACTIVE_BYTES: u64 = 64 << 30;
     pub const MIN_VISION_PIECE_BYTES: u64 = 64 << 10;
@@ -639,6 +648,10 @@ impl ServeSettings {
             || self.typed_max_import_bytes > Self::MAX_TYPED_IMPORT_BYTES
         {
             "the typed-decision import bound must be between 1 byte and 16 GiB"
+        } else if self.model_max_import_bytes == 0
+            || self.model_max_import_bytes > Self::MAX_MODEL_IMPORT_BYTES
+        {
+            "the model import bound must be between 1 byte and 1 TiB"
         } else if self.typed_model_allowance_bytes > Self::MAX_TYPED_MODEL_ALLOWANCE_BYTES {
             "the typed-decision model allowance must be at most 64 GiB"
         } else if self.vision_piece_bytes < Self::MIN_VISION_PIECE_BYTES
@@ -756,6 +769,7 @@ impl Default for ServeSettings {
             vision_max_import_bytes: vision_max_import_bytes_default(),
             vision_max_active_bytes: vision_max_active_bytes_default(),
             typed_max_import_bytes: typed_max_import_bytes_default(),
+            model_max_import_bytes: model_max_import_bytes_default(),
             typed_model_allowance_bytes: 0,
             vision_piece_bytes: vision_piece_bytes_default(),
             vision_stream_window: vision_stream_window_default(),

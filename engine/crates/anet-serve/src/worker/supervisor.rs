@@ -284,7 +284,7 @@ impl Connection {
     fn stop_completion(self: &Arc<Self>, request: u64) {
         // A worker that is gone has nothing left to stop, and `send` has
         // already ended a worker whose channel failed.
-        let _ = self.send(request, &ServiceMessage::Stop, Vec::new(), &[], None);
+        let _ = self.send(request, &ServiceMessage::Stop {}, Vec::new(), &[], None);
     }
 
     pub(crate) fn forget_owner(
@@ -460,7 +460,7 @@ impl Connection {
                     }
                     _ => return Err(unexpected("a load refusal")),
                 },
-                WorkerMessage::Unloaded => match pending.remove(&request) {
+                WorkerMessage::Unloaded {} => match pending.remove(&request) {
                     Some(Pending::Unload(reply)) => {
                         // An unload that timed out has already ended the
                         // worker.
@@ -657,13 +657,17 @@ impl Connection {
             return;
         }
         *lock(&self.gone_reason) = Some("the worker was stopped".to_string());
-        let asked = Packet::message(self.next_request(), &ServiceMessage::Shutdown, Vec::new())
-            .map_err(|error| error.to_string())
-            .and_then(|packet| {
-                lock(&self.writer)
-                    .send(&packet, &[])
-                    .map_err(|error| error.to_string())
-            });
+        let asked = Packet::message(
+            self.next_request(),
+            &ServiceMessage::Shutdown {},
+            Vec::new(),
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|packet| {
+            lock(&self.writer)
+                .send(&packet, &[])
+                .map_err(|error| error.to_string())
+        });
         if let Err(error) = &asked {
             tracing::warn!(%error, "the worker could not be asked to stop and is ended instead");
         }

@@ -22,3 +22,24 @@ path = "fuzz_targets/envelope_and_manifest.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "access_store"
+path = "fuzz_targets/access_store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "site_policies"
+path = "fuzz_targets/site_policies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_log"
+path = "fuzz_targets/security_log.rs"
+test = false
+doc = false
+bench = false

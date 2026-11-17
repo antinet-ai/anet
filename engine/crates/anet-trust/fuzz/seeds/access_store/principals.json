@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "principals": [
+    {
+      "name": "seed-admin",
+      "kind": "person",
+      "purpose": null,
+      "roles": [
+        "SecurityAdmin"
+      ],
+      "enabled": true,
+      "credential": {
+        "credential": "password",
+        "phc": "$argon2id$v=19$m=19456,t=2,p=1$cW+ezjVdmw+AhFIzk5aiSw$4rA0nMll4Bx089P7Lk9QhbnentJAopQ+PpbvMQoylEI"
+      },
+      "failed_logins": [],
+      "locked_until": null
+    }
+  ]
+}

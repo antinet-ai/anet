@@ -1,0 +1,1 @@
+{"name": "site-model", "version": 1, "role": "embedding", "files": [{"name": "model.gguf", "size": 10}, {"name": "mmproj.gguf", "size": 5}]}
