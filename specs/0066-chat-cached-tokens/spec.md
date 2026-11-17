@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | `usage.prompt_tokens_details.cached_tokens` on `POST /v1/chat/completions`, streamed and not |
 | Affects | `anet-serve` (chat usage), `TODO.md` item 12 |
 | Approved by | Ibrahim Rayamah, 2026-11-17, by delegation ("check if there are any todos you can do now do them"; TODO.md item 12, finding 9) |
@@ -40,7 +40,7 @@ Out: the Messages route (Anthropic's usage counts cache reads outside `input_tok
 
 | ID | How it is shown | Evidence |
 |---|---|---|
-| CTU-1, CTU-2 | A real-model test on the chat route: a request reports 0 cached tokens; the same request again reports its prompt tokens less one, non-streamed and in a stream's usage chunk, with `prompt_tokens` unchanged. | Owed. |
+| CTU-1, CTU-2 | A real-model test on the chat route: a request reports 0 cached tokens; the same request again reports its prompt tokens less one, non-streamed and in a stream's usage chunk, with `prompt_tokens` unchanged. | 2026-11-17, test model, in process and with `ANET_TEST_ENGINE=worker`: `the_chat_route_reports_cached_prompt_tokens` passes (0 cached on the first request; the prompt less one on the repeat, non-streamed and in the stream's usage chunk). The `model` (24 passed, 1 ignored), `service` (27) and `media` (3) suites pass; clippy with `-D warnings` on `anet-serve` is clean. |
 
 ## Design
 
@@ -55,3 +55,4 @@ Out: the Messages route (Anthropic's usage counts cache reads outside `input_tok
 ## Status log
 
 - 2026-11-17: Drafted and approved under the owner's instruction to do the TODO items that can be done now; TODO.md item 12 finding 9 is the request.
+- 2026-11-17: Implemented on macOS arm64 as the evidence row records. The Windows run of the new test goes with the Windows pass.
