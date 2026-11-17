@@ -140,8 +140,8 @@ fn is_shipped_edge(dependency: &Dependency) -> bool {
 /// The workspace members the release starts from: every member except one
 /// whose manifest says `[package.metadata.anet] release = false`, such as
 /// the crate of shared test fixtures (specs/0017 REV-9). The rule is a
-/// marker and not the dependency graph, because a shipped library such as
-/// `anet-grammar-macro` may also be used by other members only in tests.
+/// marker and not the dependency graph, because a shipped library may
+/// also be used by other members only in tests.
 fn shipped_workspace_members<'metadata>(
     workspace_members: &'metadata [String],
     packages: &BTreeMap<&str, &'metadata Package>,
