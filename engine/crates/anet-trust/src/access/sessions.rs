@@ -368,7 +368,7 @@ pub struct ServeSettings {
 }
 
 fn prefix_store_megabytes_default() -> u32 {
-    128
+    512
 }
 
 fn draft_tokens_default() -> u32 {
@@ -989,7 +989,7 @@ mod priority_and_store_tests {
         }
         let older: ServeSettings = serde_json::from_value(written.clone()).unwrap();
         assert_eq!(older.compute_priority, ServePriority::Idle);
-        assert_eq!(older.prefix_store_megabytes, 128);
+        assert_eq!(older.prefix_store_megabytes, 512);
 
         written["compute_priority"] = "normal".into();
         let normal: ServeSettings = serde_json::from_value(written.clone()).unwrap();
