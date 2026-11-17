@@ -18,6 +18,7 @@ mod chat;
 mod connection;
 mod decisions;
 mod errors;
+mod import;
 mod typed;
 
 pub use chat::{
@@ -27,11 +28,12 @@ pub use chat::{
 pub use connection::{ConnectOptions, DEFAULT_SOCKET};
 pub use decisions::{Action, Decision, Explanation};
 pub use errors::AnetError;
+pub use import::ModelImport;
 pub use typed::{Question, TypedAnswer, TypedDecision, TypedValue};
 
 use bytes::Bytes;
-use connection::Connection;
-use http_body_util::Full;
+use connection::{Connection, RequestBody};
+use http_body_util::{BodyExt, Full};
 use serde::de::DeserializeOwned;
 
 pub struct Client {
@@ -78,7 +80,20 @@ impl Client {
         path: &str,
         headers: &[(&str, &str)],
         body: Bytes,
-    ) -> Result<hyper::Request<Full<Bytes>>, AnetError> {
+    ) -> Result<hyper::Request<RequestBody>, AnetError> {
+        let whole = Full::new(body)
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        self.build_with_body(method, path, headers, whole)
+    }
+
+    fn build_with_body(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: RequestBody,
+    ) -> Result<hyper::Request<RequestBody>, AnetError> {
         let mut request = hyper::Request::builder()
             .method(method)
             .uri(path)
@@ -90,7 +105,7 @@ impl Client {
             request = request.header(*name, *value);
         }
         request
-            .body(Full::new(body))
+            .body(body)
             .map_err(|error| AnetError::Request(error.to_string()))
     }
 

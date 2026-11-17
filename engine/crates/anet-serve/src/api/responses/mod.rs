@@ -122,3 +122,12 @@ pub async fn input_tokens(
             .into_response(),
     )
 }
+
+/// The route's translation to a chat request, for the request-body fuzz
+/// target (specs/0067, TMF-13).
+#[cfg(fuzzing)]
+pub(super) fn fuzz_translate(
+    request: ResponsesRequest,
+) -> Result<super::ChatCompletionRequest, crate::errors::ServeError> {
+    translate(request).map(|(chat, _echo)| chat)
+}

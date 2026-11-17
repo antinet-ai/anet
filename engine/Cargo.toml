@@ -44,6 +44,9 @@ llama-cpp-2 = { path = "patches/llama-cpp-2" }
 # the whole table is denied rather than only the default-warn subset.
 [workspace.lints.rust]
 unused_must_use = "deny"
+# The fuzz entry points are compiled only under the cfg cargo-fuzz sets
+# (specs/0067, TMF-14).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

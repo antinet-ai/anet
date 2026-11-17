@@ -398,3 +398,38 @@ fn serve_runs_the_site_in_the_home_with_its_decision_records() {
         text(&output.stderr)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn serve_refuses_a_vendor_key_file_others_can_change() {
+    let workspace = private_workspace();
+    let home = workspace.path().join("site");
+    let home_text = home.to_str().unwrap();
+    let output = anet(
+        &["setup", "--home", home_text, "--admin", ADMIN],
+        &format!("{PERSON_PASSWORD}\n{PERSON_PASSWORD}\n"),
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let vendor_keys = workspace.path().join("vendor.json");
+    fs::write(&vendor_keys, b"{}").unwrap();
+    fs::set_permissions(&vendor_keys, fs::Permissions::from_mode(0o666)).unwrap();
+    let socket = anet_test_support::listener_path(workspace.path(), workspace.path());
+    let output = anet(
+        &[
+            "serve",
+            "--home",
+            home_text,
+            "--socket",
+            socket.to_str().unwrap(),
+            "--vendor-keys",
+            &format!("{}=explanation", vendor_keys.display()),
+        ],
+        "",
+    );
+    assert!(!output.status.success());
+    assert!(
+        text(&output.stderr).contains("can be written by its group or by others"),
+        "{}",
+        text(&output.stderr)
+    );
+}

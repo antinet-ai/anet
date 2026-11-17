@@ -30,6 +30,22 @@ pub struct RuntimeDescriptor {
 
 impl RuntimeDescriptor {
     fn from_json(bytes: &[u8], bundle: &VerifiedBundle) -> Result<Self, DescriptorError> {
+        let descriptor = Self::parse(bytes)?;
+        for name in descriptor
+            .load_order
+            .iter()
+            .chain([&descriptor.plugins_registry])
+        {
+            if bundle.file_path(name).is_none() {
+                return Err(DescriptorError::FileNotListed(name.clone()));
+            }
+        }
+        Ok(descriptor)
+    }
+
+    /// Everything the descriptor must say, before its files are looked up
+    /// in the bundle.
+    fn parse(bytes: &[u8]) -> Result<Self, DescriptorError> {
         let descriptor: Self = serde_json::from_slice(bytes).map_err(DescriptorError::Malformed)?;
         if descriptor.format_version != DESCRIPTOR_FORMAT_VERSION {
             return Err(DescriptorError::UnsupportedFormatVersion(
@@ -42,17 +58,15 @@ impl RuntimeDescriptor {
         if !is_c_api_library(c_api) {
             return Err(DescriptorError::CApiNotLast(c_api.clone()));
         }
-        for name in descriptor
-            .load_order
-            .iter()
-            .chain([&descriptor.plugins_registry])
-        {
-            if bundle.file_path(name).is_none() {
-                return Err(DescriptorError::FileNotListed(name.clone()));
-            }
-        }
         Ok(descriptor)
     }
+}
+
+/// The `runtime.json` parser, for its fuzz target (specs/0067, TMF-13).
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_runtime_descriptor(bytes: &[u8]) {
+    let _ = RuntimeDescriptor::parse(bytes);
 }
 
 /// `libopenvino_c.so.2641`, `libopenvino_c.2641.dylib` or `openvino_c.dll`.

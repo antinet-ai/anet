@@ -6,6 +6,7 @@ pub mod errors;
 pub mod keys;
 pub mod manifest;
 pub mod platform;
+pub mod protected_file;
 pub mod security_log;
 pub mod sign;
 pub mod store;

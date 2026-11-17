@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The four open code findings under "Threat model findings" in `TODO.md` (specs/0019): unit messages of the worker protocol, the import route's caller-chosen path, unchecked vendor public key files, and fuzz targets for the remaining external readers |
 | Affects | `anet-serve` (worker protocol, `POST /v1/models/import`), `anet-cli` (`anet import`, `--vendor-keys`), `anet-client` (model import), `anet-trust` (protected-file check, fuzz entry points), `anet-decide` (fuzz entry point), the fuzz crates, `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-18 |
@@ -75,17 +75,19 @@ Out:
 
 | Requirement | Check | Evidence |
 |---|---|---|
-| TMF-1 | Unit test in `worker/protocol.rs`: each of the three messages with an extra field fails to parse | Not run |
-| TMF-2 | Unit test: each of the three serialises to `{"type":"…"}` exactly; the existing worker suite passes | Not run |
-| TMF-3, TMF-7 | `anet-serve/tests/model.rs` rewritten: an engineer imports a model over the connection, chats with it, the `bundle_imported` event names the site signer; the product program is refused with 403 | Not run |
-| TMF-4 | Test: a body with `path` is refused with 400 and the named file is never opened (a file the engine's account cannot read is named, and the error is the field refusal, not a read error) | Not run |
-| TMF-5, TMF-6 | Tests: unknown file name, duplicate, zero size, over the limit, short body, long body; the staging folder is empty after each | Not run |
-| TMF-8 | Test: a second import while the first is held open is refused as busy | Not run |
-| TMF-9 | `anet import` run against a test service; `anet-client` test | Not run |
-| TMF-10, TMF-11 | Unit tests in `anet-trust` on a temporary folder: group-writable, world-writable, symlink, directory, writable parent; and an `anet serve` start refused for one of them | Not run |
-| TMF-12 | Windows build with cargo-xwin; run on the Windows PC (TODO.md "Not yet verified") | Not run |
-| TMF-13, TMF-14 | `cargo fuzz build` for each crate; `cargo build --release -p anet-cli` shows no fuzz entry point (symbol check) | Not run |
-| TMF-15 | `cargo +nightly fuzz run <target> -- -max_total_time=1800` per target | Not run |
+| TMF-1 | Unit test in `worker/protocol.rs`: each of the three messages with an extra field fails to parse | macOS arm64, 2026-11-18: `messages_without_fields_refuse_unknown_fields_and_keep_their_wire_form` passes; `{"type":"unloaded","x":1}`, and the same for `stop` and `shutdown`, are refused. |
+| TMF-2 | Unit test: each of the three serialises to `{"type":"…"}` exactly; the existing worker suite passes | macOS arm64, 2026-11-18: the same test checks the three exact strings; the worker suite ran in the workspace run below. |
+| TMF-3, TMF-7 | `anet-serve/tests/model.rs` rewritten: an engineer imports a model over the connection, chats with it, the `bundle_imported` event names the site signer; the product program is refused with 403 | macOS arm64, 2026-11-18, Qwen3 0.6B (462 MB): `a_site_import_is_signed_listed_and_served` passes through `anet-client`; the product program gets 403 before any byte is read; the staging folder is empty afterwards. |
+| TMF-4 | Test: a body with `path` is refused with 400 and the named file is never opened (a file the engine's account cannot read is named, and the error is the field refusal, not a read error) | macOS arm64, 2026-11-18: `a_model_import_reads_no_path_and_refuses_malformed_bodies` sends `path` and `projector_path` naming the test model; both are refused 400 with `unknown field` before the description is used, so no path is opened; unit test `a_description_with_a_path_is_refused`. |
+| TMF-5, TMF-6 | Tests: unknown file name, duplicate, zero size, over the limit, short body, long body; the staging folder is empty after each | macOS arm64, 2026-11-18: unit test `bad_descriptions_are_refused` (missing model, duplicate, `../model.gguf`, zero size, over the limit, overflow); the integration test above sends a short body, a long body and an unknown name over the socket, each 400 with the staging folder empty and no site-signed import logged. |
+| TMF-8 | Test: a second import while the first is held open is refused as busy | macOS arm64, 2026-11-18: `a_second_model_import_is_refused_while_one_is_in_progress` holds one import open on a raw socket; the second gets 409 `model_import_in_progress`. |
+| TMF-9 | `anet import` run against a test service; `anet-client` test | macOS arm64, 2026-11-18: `anet-cli --test cli` (`list_status_run_and_import_work_over_the_socket`) imports through `anet import`; the model test imports through `Client::import_model`, which reads the file in 1 MiB pieces. |
+| TMF-10, TMF-11 | Unit tests in `anet-trust` on a temporary folder: group-writable, world-writable, symlink, directory, writable parent; and an `anet serve` start refused for one of them | macOS arm64, 2026-11-18: five `protected_file` tests pass (modes 664, 646 and 666 refused, link, directory and oversized file refused, a 777 parent refused, another owner refused); `serve_refuses_a_vendor_key_file_others_can_change` (`anet-cli --test setup`) sees `anet serve` stop on a 666 key file. |
+| TMF-12 | Windows build with cargo-xwin; run on the Windows PC (TODO.md "Not yet verified") | macOS arm64, 2026-11-18: `read_only_file_may_be_read_by_anyone_and_changed_only_by_trusted_accounts` passes on the descriptor model; `cargo xwin clippy --target x86_64-pc-windows-msvc -p anet-trust -p anet-client -p anet-serve -p anet-cli --all-targets -- -D warnings` is clean. The run on Windows is owed (TODO.md). |
+| TMF-13, TMF-14 | `cargo fuzz build` for each crate; `cargo build --release -p anet-cli` shows no fuzz entry point (symbol check) | macOS arm64, 2026-11-18: `access_store`, `site_policies`, `security_log` (`anet-trust/fuzz`), `runtime_descriptor` (`anet-decide/fuzz`) and `request_bodies` (`anet-serve/fuzz`) build on nightly, with seeds from a real `anet setup` site and route examples. `nm -a target/release/anet` shows no entry point of ours; the only names containing "fuzz" are the policy library's own `fuzzy_match` functions. Sessions live in memory only, so the access store's session settings (`settings.json`) stand for the session reader. |
+| TMF-15 | `cargo +nightly fuzz run <target> -- -max_total_time=1800` per target | macOS arm64 (M4), 2026-11-18, five targets at once, 1,801 s each, `-timeout=10 -rss_limit_mb=2048`: no crash, hang or out-of-memory. `access_store` 16,425,149 runs, corpus 5,027; `security_log` 20,285,603, corpus 2,190; `site_policies` 1,499,189, corpus 2,510; `runtime_descriptor` 21,212,417, corpus 1,273; `request_bodies` 3,436,973, corpus 6,253. Peak memory 596 to 836 MB. Leaks are not checked: LeakSanitizer does not run on macOS. |
+
+Workspace run (the spec changes a dependency's features, `tokio` `sync` in `anet-client`, and the workspace manifest's lints): macOS arm64, 2026-11-18, `cargo test --workspace --no-fail-fast` with `TEST_MODEL`, `ANET_TEST_OPENVINO_DIR`, `ANET_TEST_SENSOR_MODEL_DIR`, `ANET_TEST_EMBEDDING_MODEL` and `ANET_TEST_F16_GGUF`: 720 passed, 12 ignored, 11 failed, every failure a missing setting (`ANET_TEST_SLIDING_WINDOW_MODEL`, `ANET_TEST_TYPED_RUNNER`, `ANET_TEST_VISION_MODEL`). Those suites rerun with the settings (`anet-explain` window tests and `--test vision`, `anet-serve --test media --test typed`, `anet-client`): all pass. `cargo clippy -p anet-trust -p anet-serve -p anet-client -p anet-cli -p anet-decide --all-targets -- -D warnings` is clean.
 
 ## Design
 
@@ -111,3 +113,4 @@ Reversible: the import framing is versioned by its header name; the 64 GiB defau
 
 - 2026-11-18: Draft.
 - 2026-11-18: Approved by Ibrahim Rayamah ("Approve 0067").
+- 2026-11-18: Implemented. Every check that can run here ran; the Windows run of TMF-12 is in TODO.md "Not yet verified". Decided during implementation: the import framing (description length header, description, files) is shared with the typed import in `api/body.rs`; a refused staged file is named by its bundle name (`<name>.gguf`); `anet-client` streams the file in 1 MiB pieces from a blocking thread, so a model is never held in memory. Leak checks of the fuzz runs need Linux (LeakSanitizer does not run on macOS).

@@ -85,6 +85,9 @@ from the terminal and the session lasts for the command.";
 
 /// The engine's memory budget when none is given (specs/0004).
 const DEFAULT_MEMORY_MIB: u64 = 2048;
+/// A vendor public key file holds two public keys in JSON; anything far
+/// larger is not one.
+const MAX_VENDOR_KEY_FILE_BYTES: u64 = 64 << 10;
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
@@ -540,8 +543,10 @@ async fn serve_until(
     let site_key = anet_access::site_key::read_site_key(&folders.site_key_file)?;
     let mut vendor_anchors = Vec::with_capacity(options.vendor_keys.len());
     for (path, roles) in &options.vendor_keys {
-        let keys =
-            SignerPublicKeys::from_json(&std::fs::read(path).map_err(io_error("read", path))?)?;
+        let keys = SignerPublicKeys::from_json(&anet_trust::protected_file::read_protected_file(
+            path,
+            MAX_VENDOR_KEY_FILE_BYTES,
+        )?)?;
         let name = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -966,44 +971,29 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
         .positional
         .first()
         .ok_or_else(|| CliError::Usage("the model file is required".to_string()))?;
-    let path = std::fs::canonicalize(file).map_err(io_error("resolve", Path::new(file)))?;
     let name = options.required(&options.name, "--name")?;
     let version = *options.required(&options.version, "--version")?;
-    let role = options
-        .role
-        .clone()
-        .unwrap_or_else(|| "explanation".to_string());
-    let projector = match &options.projector {
-        Some(projector) => Some(
-            std::fs::canonicalize(projector)
-                .map_err(io_error("resolve", projector))?
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        None => None,
+    let import = anet_client::ModelImport {
+        model: PathBuf::from(file),
+        name: name.clone(),
+        version,
+        role: options.role.clone(),
+        projector: options.projector.clone(),
     };
     let mut client = connect(&options).await?;
     eprintln!(
-        "anet: signing and importing {} as {name} v{version} ({role})",
-        path.display()
+        "anet: sending {} to be signed and imported as {name} v{version}",
+        import.model.display()
     );
-    let body = client
-        .request_json(
-            "POST",
-            "/v1/models/import",
-            Some(&serde_json::json!({
-                "path": path.to_string_lossy(),
-                "name": name,
-                "version": version,
-                "role": role,
-                "projector_path": projector,
-            })),
-        )
-        .await?;
-    println!(
-        "imported {name} v{version} as {}",
-        body["digest"].as_str().unwrap_or("?")
-    );
+    let imported = client.import_model(&import).await?;
+    let (Some(role), Some(digest)) = (imported["role"].as_str(), imported["digest"].as_str())
+    else {
+        return Err(AnetError::Answer(format!(
+            "the import answer names no role or digest: {imported}"
+        ))
+        .into());
+    };
+    println!("imported {name} v{version} ({role}) as {digest}");
     Ok(())
 }
 

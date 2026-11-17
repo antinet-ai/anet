@@ -1,11 +1,84 @@
 //! A request body read in exact amounts, for the imports that stream files to disk
-//! (specs/0032 and specs/0047).
+//! (specs/0032, specs/0047 and specs/0067).
 
 use crate::errors::ServeError;
+use axum::body::Body;
+use axum::http::HeaderMap;
 use bytes::Bytes;
+use serde::de::DeserializeOwned;
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 use tokio_stream::StreamExt;
+
+/// The most an import's JSON description may hold.
+const MAX_IMPORT_DESCRIPTION_BYTES: u64 = 64 << 10;
+/// How long an import waits for the next part of its body.
+const IMPORT_PIECE_WAIT: Duration = Duration::from_secs(60);
+
+/// The start of an import body: a JSON description, whose length the header
+/// `length_header` gives, of the files whose bytes follow it (specs/0047
+/// TSV-3, specs/0067 TMF-3). The reader is left at the first file's bytes.
+pub(super) async fn read_import_description<Description: DeserializeOwned>(
+    headers: &HeaderMap,
+    length_header: &str,
+    body: Body,
+    refuse: fn(String) -> ServeError,
+) -> Result<(Description, BodyReader), ServeError> {
+    let length = headers
+        .get(length_header)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|text| text.parse::<u64>().ok())
+        .ok_or_else(|| {
+            refuse(format!(
+                "the {length_header} header must give the import description's length"
+            ))
+        })?;
+    if length == 0 || length > MAX_IMPORT_DESCRIPTION_BYTES {
+        return Err(refuse(format!(
+            "the import description must be 1 to {MAX_IMPORT_DESCRIPTION_BYTES} bytes, not {length}"
+        )));
+    }
+    let mut reader = BodyReader {
+        refuse,
+        stream: body.into_data_stream(),
+        pending: Bytes::new(),
+        wait: IMPORT_PIECE_WAIT,
+    };
+    let mut description_bytes = Vec::new();
+    reader
+        .read_exact(length, "the import description", |piece| {
+            description_bytes.extend_from_slice(piece);
+            Ok(())
+        })
+        .await?;
+    let description = serde_json::from_slice(&description_bytes)
+        .map_err(|error| refuse(format!("the import description is not valid: {error}")))?;
+    Ok((description, reader))
+}
+
+/// Writes each file's bytes, in order, to a new private file in `staging`
+/// under the name given beside its size, and refuses a body that goes on
+/// past the last one.
+pub(super) async fn stage_files(
+    reader: &mut BodyReader,
+    staging: &Path,
+    files: &[(String, u64)],
+) -> Result<(), ServeError> {
+    for (name, size) in files {
+        let path = staging.join(name);
+        let mut staged = create_staged_file(&path)?;
+        reader
+            .read_exact(*size, name, |piece| {
+                staged
+                    .write_all(piece)
+                    .map_err(ServeError::io("write", &path))
+            })
+            .await?;
+        staged.sync_all().map_err(ServeError::io("sync", &path))?;
+    }
+    reader.expect_end().await
+}
 
 /// The request body read in exact amounts, with a bounded wait for each
 /// piece so a client that stops sending cannot hold the import.

@@ -222,8 +222,8 @@ impl Worker {
                 ServiceMessage::Hello { .. } => {
                     return Err(WorkerError::Unexpected("a second hello"));
                 }
-                ServiceMessage::Shutdown => return Ok(()),
-                ServiceMessage::Stop => {
+                ServiceMessage::Shutdown {} => return Ok(()),
+                ServiceMessage::Stop {} => {
                     if let Some((engine, completion)) = lock(&self.generating).get(&request) {
                         engine.cancel(*completion);
                     }
@@ -273,7 +273,7 @@ impl Worker {
                             engine.cancel_every_request();
                         }
                         drop(unloaded);
-                        worker.reply(request, &WorkerMessage::Unloaded, Vec::new());
+                        worker.reply(request, &WorkerMessage::Unloaded {}, Vec::new());
                         drop(admitted);
                     })?;
                 }

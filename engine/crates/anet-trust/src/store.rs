@@ -1067,7 +1067,7 @@ pub(crate) fn ensure_private_file(path: &Path, metadata: &fs::Metadata) -> Resul
 }
 
 #[cfg(unix)]
-fn engine_account() -> u32 {
+pub(crate) fn engine_account() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 

@@ -316,6 +316,32 @@ pub enum StoreError {
     #[error("Could not read the account the engine runs as: {0}")]
     EngineAccountUnavailable(#[source] std::io::Error),
     #[error(
+        "{0} is not an ordinary file; a file the engine trusts, such as a vendor public key file, must not be a link, directory or device"
+    )]
+    NotAnOrdinaryFile(PathBuf),
+    #[error(
+        "{path} belongs to user id {owner}; a file the engine trusts must belong to root or the engine's account (user id {engine_account})"
+    )]
+    UntrustedFileOwner {
+        path: PathBuf,
+        owner: u32,
+        engine_account: u32,
+    },
+    #[error(
+        "{path} (mode {mode:o}) can be written by its group or by others; a file the engine trusts must be writable only by its owner"
+    )]
+    WritableByOthers { path: PathBuf, mode: u32 },
+    #[error(
+        "{path} gives {sid} the rights {rights:#x}, which let it change the file; a file the engine trusts may be changed only by SYSTEM, Administrators and the engine's account"
+    )]
+    WritableByOtherAccount {
+        path: PathBuf,
+        sid: String,
+        rights: u32,
+    },
+    #[error("{path} is larger than {limit} bytes, the most a file the engine trusts may hold")]
+    TrustedFileTooLarge { path: PathBuf, limit: u64 },
+    #[error(
         "Model store {0} is not on a local drive with a drive letter; network shares and other paths are refused because their access rights are not enforced locally"
     )]
     NotOnLocalDrive(PathBuf),

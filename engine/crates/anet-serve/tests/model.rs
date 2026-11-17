@@ -355,39 +355,65 @@ async fn a_json_schema_answer_validates() {
     running.stop().await;
 }
 
+/// A model import body as `anet-client` sends it (specs/0067): the length
+/// header, a JSON description, then the files.
+fn model_import_body(
+    description: serde_json::Value,
+    files: &[u8],
+) -> (Vec<(&'static str, String)>, Vec<u8>) {
+    let mut body = serde_json::to_vec(&description).unwrap();
+    let headers = vec![("x-anet-model-header-bytes", body.len().to_string())];
+    body.extend_from_slice(files);
+    (headers, body)
+}
+
+fn staged_imports(site: &Site) -> Vec<std::path::PathBuf> {
+    match std::fs::read_dir(site.store_root.join("imports")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        listing => listing
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect(),
+    }
+}
+
 #[tokio::test]
 async fn a_site_import_is_signed_listed_and_served() {
     let site = Site::prepare(|_| {});
     let running = Running::start(&site, 16 << 30).await;
-    // The product program cannot import; an engineer can.
-    let (status, body) = post(
-        &site.socket_path,
-        "/v1/models/import",
-        serde_json::json!({ "path": site.model_path, "name": "site-model", "version": 1 }),
-    )
-    .await;
-    assert_eq!(status, 403, "{body}");
-    // The token is valid on the connection that logged in only (SRV-6),
-    // so the login and the import share one.
-    let mut engineer = Connection::open(&site.socket_path).await;
-    let (status, token) = engineer
-        .post(
-            "/v1/login",
-            None,
-            serde_json::json!({ "name": "engineer", "password": anet_test_support::PERSON_PASSWORD }),
-        )
+    // The product program cannot import; an engineer can (TMF-7).
+    let (headers, body) = model_import_body(
+        serde_json::json!({ "name": "site-model", "version": 1, "files": [{ "name": "model.gguf", "size": 4 }] }),
+        b"GGUF",
+    );
+    let mut product = Connection::open(&site.socket_path).await;
+    let (status, _, refused) = product
+        .bytes("POST", "/v1/models/import", &headers, body)
         .await;
-    assert_eq!(status, 200, "{token}");
-    let token = token["token"].as_str().unwrap().to_string();
-    let (status, imported) = engineer
-        .post(
-            "/v1/models/import",
-            Some(&token),
-            serde_json::json!({ "path": site.model_path, "name": "site-model", "version": 1 }),
-        )
-        .await;
-    assert_eq!(status, 200, "{imported}");
+    assert_eq!(status, 403, "{refused}");
+
+    let options = anet_client::ConnectOptions {
+        socket: Some(site.socket_path.clone()),
+        ..anet_client::ConnectOptions::default()
+    };
+    let mut engineer = anet_client::Client::connect(&options).await.unwrap();
+    engineer
+        .login("engineer", anet_test_support::PERSON_PASSWORD)
+        .await
+        .unwrap();
+    let imported = engineer
+        .import_model(&anet_client::ModelImport {
+            model: site.model_path.clone(),
+            name: "site-model".to_string(),
+            version: 1,
+            role: None,
+            projector: None,
+        })
+        .await
+        .unwrap();
     assert_eq!(imported["name"], "site-model");
+    assert_eq!(imported["role"], "explanation");
+    assert!(staged_imports(&site).is_empty());
     let (status, body) = post(
         &site.socket_path,
         "/v1/chat/completions",
@@ -407,6 +433,74 @@ async fn a_site_import_is_signed_listed_and_served() {
             .any(|event| event["fields"]["signer"] == "site"),
         "{imports:?}"
     );
+    running.stop().await;
+}
+
+/// specs/0067, TMF-4 to TMF-6: no path is read, and a malformed import
+/// leaves nothing staged and nothing imported.
+#[tokio::test]
+async fn a_model_import_reads_no_path_and_refuses_malformed_bodies() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let mut engineer = Connection::open(&site.socket_path).await;
+    let (status, token) = engineer
+        .post(
+            "/v1/login",
+            None,
+            serde_json::json!({ "name": "engineer", "password": anet_test_support::PERSON_PASSWORD }),
+        )
+        .await;
+    assert_eq!(status, 200, "{token}");
+    let token = token["token"].as_str().unwrap().to_string();
+    let path = site.model_path.to_str().unwrap();
+    let cases: Vec<(serde_json::Value, &[u8], &str)> = vec![
+        (
+            serde_json::json!({ "path": path, "name": "m", "version": 1, "files": [] }),
+            b"",
+            "unknown field `path`",
+        ),
+        (
+            serde_json::json!({ "name": "m", "version": 1, "projector_path": path, "files": [] }),
+            b"",
+            "unknown field `projector_path`",
+        ),
+        (
+            serde_json::json!({ "name": "m", "version": 1, "files": [{ "name": "../model.gguf", "size": 4 }] }),
+            b"GGUF",
+            "not a file the import takes",
+        ),
+        (
+            serde_json::json!({ "name": "m", "version": 1, "files": [{ "name": "model.gguf", "size": 8 }] }),
+            b"GGUF",
+            "the body ended 4 bytes before the end of m.gguf",
+        ),
+        (
+            serde_json::json!({ "name": "m", "version": 1, "files": [{ "name": "model.gguf", "size": 2 }] }),
+            b"GGUF",
+            "longer than the files",
+        ),
+    ];
+    for (description, files, expected) in cases {
+        let (mut headers, body) = model_import_body(description, files);
+        headers.push(("authorization", format!("Bearer {token}")));
+        let (status, _, refused) = engineer
+            .bytes("POST", "/v1/models/import", &headers, body)
+            .await;
+        assert_eq!(status, 400, "{refused}");
+        assert!(
+            refused.to_string().contains(expected),
+            "{expected}: {refused}"
+        );
+        assert!(staged_imports(&site).is_empty());
+    }
+    // The fixture's own import is signed by its vendor key; none of these
+    // reached the store under the site key.
+    let site_imports: Vec<_> = site
+        .events_named(&running.log, "bundle_imported")
+        .into_iter()
+        .filter(|event| event["fields"]["signer"] == "site")
+        .collect();
+    assert!(site_imports.is_empty(), "{site_imports:?}");
     running.stop().await;
 }
 
@@ -502,6 +596,32 @@ impl Connection {
         let status = response.status().as_u16();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn bytes(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+    ) -> (u16, hyper::HeaderMap, serde_json::Value) {
+        let mut request = hyper::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "anet")
+            .header("content-type", "application/octet-stream");
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let response = self
+            .sender
+            .send_request(request.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, serde_json::from_slice(&bytes).unwrap())
     }
 }
 
@@ -1676,5 +1796,110 @@ async fn a_conversation_too_long_for_the_context_is_refused() {
         status, 200,
         "the model stopped serving after a refusal: {body}"
     );
+    running.stop().await;
+}
+
+/// A raw HTTP/1.1 exchange on a socket, so a request body can be left open.
+#[cfg(unix)]
+async fn raw_response(stream: &mut tokio::net::UnixStream) -> (u16, serde_json::Value) {
+    use tokio::io::AsyncReadExt;
+    let mut received = Vec::new();
+    let mut piece = [0u8; 4096];
+    loop {
+        let read = stream.read(&mut piece).await.unwrap();
+        assert!(read > 0, "the service closed the connection");
+        received.extend_from_slice(&piece[..read]);
+        let text = String::from_utf8_lossy(&received);
+        if let Some(head_end) = text.find("\r\n\r\n") {
+            let head = &text[..head_end];
+            let length: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse().unwrap())
+                })
+                .unwrap();
+            if received.len() >= head_end + 4 + length {
+                let status = head[9..12].parse().unwrap();
+                let body = &received[head_end + 4..head_end + 4 + length];
+                return (status, serde_json::from_slice(body).unwrap());
+            }
+        }
+    }
+}
+
+/// specs/0067, TMF-8: while one import is in progress a second is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_model_import_is_refused_while_one_is_in_progress() {
+    use tokio::io::AsyncWriteExt;
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let login = serde_json::to_vec(&serde_json::json!({
+        "name": "engineer",
+        "password": anet_test_support::PERSON_PASSWORD
+    }))
+    .unwrap();
+    let mut held = tokio::net::UnixStream::connect(&site.socket_path)
+        .await
+        .unwrap();
+    held.write_all(
+        format!(
+            "POST /v1/login HTTP/1.1\r\nhost: anet\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+            login.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    held.write_all(&login).await.unwrap();
+    let (status, token) = raw_response(&mut held).await;
+    assert_eq!(status, 200, "{token}");
+    let token = token["token"].as_str().unwrap();
+    let (headers, body) = model_import_body(
+        serde_json::json!({ "name": "held", "version": 1, "files": [{ "name": "model.gguf", "size": 1024 }] }),
+        b"",
+    );
+    held.write_all(
+        format!(
+            "POST /v1/models/import HTTP/1.1\r\nhost: anet\r\nauthorization: Bearer {token}\r\n{}: {}\r\ncontent-length: {}\r\n\r\n",
+            headers[0].0,
+            headers[0].1,
+            body.len() + 1024
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    held.write_all(&body).await.unwrap();
+    held.write_all(b"GGUF").await.unwrap();
+    // The held import has read its description and is waiting for the
+    // rest of the file.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut second = Connection::open(&site.socket_path).await;
+    let (status, token) = second
+        .post(
+            "/v1/login",
+            None,
+            serde_json::json!({ "name": "engineer", "password": anet_test_support::PERSON_PASSWORD }),
+        )
+        .await;
+    assert_eq!(status, 200, "{token}");
+    let (mut headers, body) = model_import_body(
+        serde_json::json!({ "name": "second", "version": 1, "files": [{ "name": "model.gguf", "size": 4 }] }),
+        b"GGUF",
+    );
+    headers.push((
+        "authorization",
+        format!("Bearer {}", token["token"].as_str().unwrap()),
+    ));
+    let (status, _, refused) = second
+        .bytes("POST", "/v1/models/import", &headers, body)
+        .await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["error"]["type"], "model_import_in_progress");
+    drop(held);
     running.stop().await;
 }
