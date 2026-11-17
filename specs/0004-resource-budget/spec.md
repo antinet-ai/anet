@@ -68,7 +68,7 @@ Written in EARS form. These terms are used:
 | CAP-3 | WHEN `get_model` loads a model, it SHALL take the model reservation from the budget before llama.cpp opens the model and SHALL release it when the model is dropped, and IF the reservation would exceed the budget, THEN it SHALL refuse the load naming the requested, reserved and budgeted bytes. |
 | CAP-4 | WHEN a chat worker creates its context, it SHALL take the context reservation from the budget before the context is created and SHALL release it when the worker ends, and IF the reservation would exceed the budget, THEN it SHALL refuse the context naming the same three sizes. |
 | CAP-5 | The model reservation plus the context reservation SHALL be at least the resident memory the process gains from loading the model on the CPU, creating the context and completing a first decode. |
-| CAP-6 | WHEN a chat worker starts, it SHALL put itself in the idle class before it creates its context or runs any decode, and IF that fails, THEN it SHALL NOT run any inference. |
+| CAP-6 | Withdrawn 2026-11-17 by specs/0065, whose PRI-2 and PRI-3 make the idle class the default of a site setting and no longer unconditional. As it stood: WHEN a chat worker starts, it SHALL put itself in the idle class before it creates its context or runs any decode, and IF that fails, THEN it SHALL NOT run any inference. |
 | CAP-7 | WHERE the engine runs on Linux or Android, every compute thread llama.cpp creates for the worker SHALL run under `SCHED_IDLE`. |
 | CAP-8 | The device-free checks of `plan_context` and `plan_gpu_offload` SHALL behave as they did before this change. |
 

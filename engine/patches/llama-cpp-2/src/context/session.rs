@@ -664,6 +664,23 @@ pub struct SeqState {
 }
 
 impl SeqState {
+    /// Overwrites the snapshot with zeros. A snapshot holds the content of
+    /// the prompts it was captured from, so it is wiped before its memory
+    /// is freed.
+    pub fn wipe(&mut self) {
+        for byte in &mut self.bytes {
+            // A plain fill before a free may be optimised away.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether every byte of the snapshot is zero.
+    #[must_use]
+    pub fn is_wiped(&self) -> bool {
+        self.bytes.iter().all(|byte| *byte == 0)
+    }
+
     /// The flag set that was used to capture this state.
     #[must_use]
     pub fn flags(&self) -> LlamaStateSeqFlags {
@@ -674,6 +691,12 @@ impl SeqState {
     #[must_use]
     pub fn byte_len(&self) -> usize {
         self.bytes.len()
+    }
+}
+
+impl Drop for SeqState {
+    fn drop(&mut self) {
+        self.wipe();
     }
 }
 

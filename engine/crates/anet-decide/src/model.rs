@@ -6,7 +6,7 @@ use crate::errors::{InferError, LoadDecisionModelError, WorkerSetupError};
 use crate::openvino::{CompiledModel, Core, InferRequest, Model, Tensor};
 use crate::runtime::{DecisionRuntime, record_refusal};
 use crate::tensor::{ElementKind, NamedTensor, TensorSpec, TensorValue};
-use anet_host::{EngineBudget, MemoryReservation};
+use anet_host::{ComputePriority, EngineBudget, MemoryReservation};
 use anet_trust::{
     Action, BundleKind, ModelRole, Resource, SecurityEvent, SecurityEventKind, Session,
     Sha256Digest, VerifiedBundle,
@@ -345,11 +345,13 @@ impl DecisionModel {
         let (setup_sender, setup_receiver) = mpsc::channel::<Result<Ports, WorkerSetupError>>();
         let (request_sender, request_receiver) = mpsc::channel::<InferenceRequest>();
         let worker_runtime = Arc::clone(runtime);
+        let priority = budget.compute_priority();
         let worker = std::thread::Builder::new()
             .name(format!("anet-decide {}", bundle.digest()))
             .spawn(move || {
                 run_worker(
                     &worker_runtime,
+                    priority,
                     threads,
                     memory_bytes,
                     source,
@@ -504,11 +506,13 @@ impl Drop for DecisionModel {
 }
 
 /// The worker owns everything OpenVINO, because none of it is `Sync`, and
-/// enters the idle class before it creates the core so every thread the
-/// runtime creates for this model inherits that class on Linux (DEC-11).
+/// enters the budget's scheduling class before it creates the core so every
+/// thread the runtime creates for this model inherits that class on Linux
+/// (DEC-11; specs/0065, PRI-2).
 #[allow(clippy::too_many_arguments)]
 fn run_worker(
     runtime: &Arc<DecisionRuntime>,
+    priority: ComputePriority,
     threads: NonZeroU32,
     memory_allowance: u64,
     source: ModelSource,
@@ -517,14 +521,21 @@ fn run_worker(
     setup: &mpsc::Sender<Result<Ports, WorkerSetupError>>,
     requests: &mpsc::Receiver<InferenceRequest>,
 ) {
-    let (mut compiled, memory_measured, precision) =
-        match set_up(runtime, threads, memory_allowance, source, shapes, device) {
-            Ok(set_up) => set_up,
-            Err(error) => {
-                let _ = setup.send(Err(error));
-                return;
-            }
-        };
+    let (mut compiled, memory_measured, precision) = match set_up(
+        runtime,
+        priority,
+        threads,
+        memory_allowance,
+        source,
+        shapes,
+        device,
+    ) {
+        Ok(set_up) => set_up,
+        Err(error) => {
+            let _ = setup.send(Err(error));
+            return;
+        }
+    };
     let ports = Ports {
         inputs: compiled.inputs.clone(),
         outputs: compiled.outputs.clone(),
@@ -599,13 +610,16 @@ const PRECISION: &str = "f32";
 /// computes in f16.
 fn set_up(
     runtime: &Arc<DecisionRuntime>,
+    priority: ComputePriority,
     threads: NonZeroU32,
     memory_allowance: u64,
     source: ModelSource,
     shapes: &[InputShape],
     device: Device,
 ) -> Result<(CompiledDecisionModel, u64, String), WorkerSetupError> {
-    anet_host::enter_idle_class().map_err(WorkerSetupError::IdleClass)?;
+    if priority == ComputePriority::Idle {
+        anet_host::enter_idle_class().map_err(WorkerSetupError::IdleClass)?;
+    }
     let memory_before =
         anet_host::private_memory_bytes().map_err(WorkerSetupError::PrivateMemory)?;
     let core = Core::with_registry(runtime.registry_path()).map_err(WorkerSetupError::Core)?;

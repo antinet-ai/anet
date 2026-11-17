@@ -42,6 +42,10 @@ pub(crate) struct ActiveRequest {
     pub(crate) reads_from_cache: bool,
     /// The prompt positions its sequence held when it first took one.
     cached_positions: Option<u32>,
+    /// The position at which the sequence's state is stored on the way
+    /// through the prompt, where the model could not continue a stored
+    /// prefix that parts from this prompt there (specs/0065, HPS-11).
+    pub(crate) checkpoint_at: Option<u32>,
     prompt: TokenizerChunks,
     /// The answer's tokens already decoded into the sequence. A suspended
     /// request reads them again after its prompt.
@@ -86,6 +90,7 @@ impl ActiveRequest {
             owner,
             reads_from_cache,
             cached_positions: None,
+            checkpoint_at: None,
             prompt,
             history,
             answer_tokens_left: answer_token_limit,

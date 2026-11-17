@@ -1,14 +1,15 @@
-//! The prefix cache on a model with sliding-window attention layers
-//! (specs/0063, PCH-5). The engine keeps such a model's full window, so a
-//! cached prefix cut at any position must answer as a freshly read prompt
-//! does.
+//! Stored prefixes on a model with sliding-window attention layers
+//! (specs/0063, PCH-5; specs/0065, HPS-5 and HPS-11). Inside the context
+//! the engine keeps such a model's full window, so a cut at any position
+//! continues exactly; a state stored outside it continues only at its end.
 
 use super::*;
 use crate::llm::Model;
 use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
 
 const FIRST_QUESTION: &str = "Which dock takes the morning freight? Answer in one sentence.";
-const SECOND_QUESTION: &str = "Which dock is closed on Sunday? Answer in one sentence.";
+const SECOND_QUESTION: &str = "Name the dock that is closed on Sunday, in one sentence.";
+const THIRD_QUESTION: &str = "What is dock four for? Answer in one sentence.";
 
 fn long_system_prompt() -> String {
     let rules = "Dock one takes the morning freight and dock two takes the evening freight. \
@@ -45,10 +46,16 @@ fn a_sliding_window_model_starts_from_a_cached_prefix_longer_than_its_window() {
         "the model has no sliding-window layer"
     );
 
+    // The state llama.cpp gives for a finished sequence holds, for the
+    // window layers, only the window before its end, so the first prompt
+    // that parts from it inside is read anew and leaves a state at the
+    // parting position (specs/0065, HPS-11), which the next one starts from.
     let engine = window_engine();
     let first = ask(&engine, FIRST_QUESTION);
     assert_eq!(first.start.cached_tokens, 0);
-    let from_cached_prefix = ask(&engine, SECOND_QUESTION);
+    let parting = ask(&engine, SECOND_QUESTION);
+    assert_eq!(parting.start.cached_tokens, 0);
+    let from_cached_prefix = ask(&engine, THIRD_QUESTION);
 
     assert!(
         from_cached_prefix.start.cached_tokens > window,

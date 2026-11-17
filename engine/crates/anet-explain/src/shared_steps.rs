@@ -5,6 +5,7 @@
 use std::num::NonZeroU32;
 
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::session::{LlamaStateSeqFlags, SeqState};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::AddBos;
@@ -56,9 +57,12 @@ impl<'model> SharedStepContext<'model> {
         context_cells: u32,
         sequence_count: NonZeroU32,
     ) -> Result<Self, InitWorkerError> {
-        // First, so that neither the context nor any step runs at normal
-        // priority (specs/0004, CAP-6).
-        crate::budget::enter_idle_class().map_err(InitWorkerError::IdleClass)?;
+        // First, so that neither the context nor any step runs outside
+        // the budget's scheduling class (specs/0065, PRI-2).
+        model
+            .budget
+            .enter_compute_class()
+            .map_err(InitWorkerError::IdleClass)?;
         if context_cells == 0 {
             return Err(InitWorkerError::ContextSizeZero);
         }
@@ -249,6 +253,36 @@ impl<'model> SharedStepContext<'model> {
         let to = i32::try_from(to).map_err(|_| SharedStepError::PositionOutOfRange)?;
         self.ctx
             .kv_cache_seq_cp(from, to, Some(0), Some(end_position))?;
+        Ok(())
+    }
+
+    /// The bytes `save_sequence` would copy for `sequence`.
+    pub fn sequence_state_bytes(&self, sequence: u32) -> Result<u64, SharedStepError> {
+        let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let bytes = self
+            .ctx
+            .state_seq_get_size_ext(sequence, LlamaStateSeqFlags::empty());
+        Ok(bytes as u64)
+    }
+
+    /// Copies everything `sequence` holds out of the context (specs/0065,
+    /// HPS-1).
+    pub fn save_sequence(&self, sequence: u32) -> Result<SeqState, SharedStepError> {
+        let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        Ok(self
+            .ctx
+            .state_seq_get(sequence, LlamaStateSeqFlags::empty())?)
+    }
+
+    /// Puts a state `save_sequence` gave into `sequence`, replacing what
+    /// it holds.
+    pub fn restore_sequence(
+        &mut self,
+        state: &SeqState,
+        sequence: u32,
+    ) -> Result<(), SharedStepError> {
+        let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        self.ctx.state_seq_set(state, sequence)?;
         Ok(())
     }
 

@@ -9,6 +9,7 @@ mod table;
 mod target;
 mod workloads;
 
+use anet_trust::ServePriority;
 use client::{ChatCall, call};
 use process::{EngineProcess, MemorySampler};
 use record::{Better, Cell, EngineFacts, EngineRecord, ModelFacts, RECORD_FORMAT};
@@ -24,7 +25,8 @@ anet-coverage compare run --engine <name> --engine-version <text> --revision <te
     --runtime <text> --gpu <text> --start <shell command> (--target <unix:path|tcp:127.0.0.1:port> | --target-file <file>) \\
     [--ready-marker <file>] --request-model <name> --model <label> --model-sha256 <hex> --quantisation <text> \\
     --threads <n> --context <tokens for each request> --at-once <n> --out <folder> --log <file> [--passes <n>]
-anet-coverage compare serve-anet --socket-file <file> --ready-marker <file> --threads <n> --at-once <n> --context <tokens>
+anet-coverage compare serve-anet --socket-file <file> --ready-marker <file> --threads <n> --at-once <n> --context <tokens> \\
+    --priority <idle|normal>
 anet-coverage compare table <folder>";
 
 const TIME_TO_FIRST_ANSWER_LIMIT: Duration = Duration::from_secs(900);
@@ -123,6 +125,15 @@ pub fn run(arguments: &[String]) -> Result<(), CompareError> {
                 threads: flags.number::<NonZeroU32>("threads")?,
                 requests_at_once: flags.number("at-once")?,
                 context_tokens_per_request: flags.number("context")?,
+                compute_priority: match flags.text("priority")?.as_str() {
+                    "idle" => ServePriority::Idle,
+                    "normal" => ServePriority::Normal,
+                    other => {
+                        return Err(CompareError::Usage(format!(
+                            "--priority must be idle or normal, not {other:?}"
+                        )));
+                    }
+                },
             })
         }
         Some("table") => {

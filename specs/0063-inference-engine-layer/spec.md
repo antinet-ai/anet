@@ -171,12 +171,12 @@ Memory is counted in context cells: one cell holds one token position of one mod
 
 | ID | Requirement |
 |---|---|
-| PCH-1 | The engine SHALL keep, per model, the cached sequences of positions in parking sequences of the model's context, find for every new prompt its longest cached prefix by comparing positions exactly, up to the point where the sequences part, and start the prompt from it by sharing that prefix's cells with the request's sequence. |
+| PCH-1 | Withdrawn 2026-11-17 by specs/0065, replaced by its HPS-1 and HPS-4 (finished sequences are kept outside the context, as states in host memory). As it stood: The engine SHALL keep, per model, the cached sequences of positions in parking sequences of the model's context, find for every new prompt its longest cached prefix by comparing positions exactly, up to the point where the sequences part, and start the prompt from it by sharing that prefix's cells with the request's sequence. |
 | PCH-2 | Every cached sequence SHALL belong to the principal whose request computed it, and SHALL be found only by requests of that same principal on that same model digest. |
 | PCH-3 | A cached prefix SHALL be reused only where its stored tokens, and the digest of every media item among them, equal the new prompt's. |
-| PCH-4 | Eviction SHALL remove entries no request is using, least recently used first, and within an entry the answer's tokens before the prompt's. |
+| PCH-4 | Withdrawn 2026-11-17 by specs/0065, replaced by its HPS-3 (whole entries are dropped, least recently used first; a stored state cannot lose its answer alone). As it stood: Eviction SHALL remove entries no request is using, least recently used first, and within an entry the answer's tokens before the prompt's. |
 | PCH-5 | WHERE a model's memory cannot be cut at an arbitrary position (a sliding-window model without the full window kept, a recurrent model), the cache SHALL reuse a prefix only up to a position it can restore exactly, and otherwise read the prompt anew. |
-| PCH-6 | The cache SHALL live in the model's context cells and in memory only. It SHALL add no memory beyond what the model's reservation already counts. |
+| PCH-6 | Withdrawn 2026-11-17 by specs/0065, replaced by its HPS-2 (the store has a byte limit of its own, reserved from the budget). As it stood: The cache SHALL live in the model's context cells and in memory only. It SHALL add no memory beyond what the model's reservation already counts. |
 | PCH-7 | Usage SHALL report the reused tokens as cached tokens on the chat, Messages, Responses and decision routes. |
 | PCH-8 | WHEN a principal is disabled or removed, or a model is unloaded, the engine SHALL drop that principal's or that model's cache entries. |
 | PCH-9 | On every benchmarked model, the time to first token BEN-2 records for a 2,048-token prompt on a cache hit SHALL be no more than 25% of the time on a miss. |

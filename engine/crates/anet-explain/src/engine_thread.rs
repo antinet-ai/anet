@@ -8,18 +8,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anet_engine::{
-    DraftTuner, NewRequest, PrefixCache, RequestClass, RequestId, Scheduler, SchedulerSettings,
-    SubmitError,
+    DraftTuner, NewRequest, RequestClass, RequestId, Scheduler, SchedulerSettings, SubmitError,
 };
 use tracing::error;
 
 use crate::chat::{request_messages, CompletionRequest, Message};
 use crate::context_shift::shifted_messages;
-use crate::engine_keeper::EngineKeeper;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
-use crate::engine_request::{ActiveRequest, PositionKey};
+use crate::engine_request::ActiveRequest;
 use crate::errors::{EngineRequestError, InitWorkerError, Refusal, SharedStepError};
 use crate::llm::Model;
+use crate::prefix_store::PrefixStore;
 use crate::shared_steps::SharedStepContext;
 use crate::template::{select_template, ChatTemplate, ChatTemplateContext};
 use crate::token_selection::{ThinkingGate, ThinkingMarkers};
@@ -34,7 +33,7 @@ pub(crate) struct EngineThread<'model> {
     context: SharedStepContext<'model>,
     scheduler: Scheduler,
     active: HashMap<RequestId, ActiveRequest>,
-    prefix_cache: PrefixCache<PositionKey>,
+    prefix_store: PrefixStore,
     tokenizer: Tokenizer<'model>,
     chat_template: ChatTemplate,
     thinking_markers: Option<ThinkingMarkers>,
@@ -56,19 +55,19 @@ impl<'model> EngineThread<'model> {
         let model: &'model Model = shared_model;
         let chat_template = select_template(&model.language_model)?;
         // A model whose memory cannot be cut at a position (recurrent
-        // layers) gets no parking sequences, so nothing is cached for it
-        // and every prompt is read anew (PCH-5).
+        // layers) stores no prefixes, so every prompt is read anew
+        // (PCH-5).
         let shape = model.shape();
         let memory_can_be_cut = !(0..shape.n_layer).any(|layer| shape.is_recurrent(layer));
-        let parking_sequences = if memory_can_be_cut {
-            settings.cached_sequences
+        let prefix_store_bytes = if memory_can_be_cut {
+            settings.prefix_store_bytes
         } else {
             0
         };
         let running_sequences = settings.sequence_count.get();
-        let all_sequences = NonZeroU32::new(running_sequences + parking_sequences)
-            .ok_or(InitWorkerError::ContextSizeZero)?;
-        let context = SharedStepContext::new(model, settings.context_cells, all_sequences)?;
+        let context =
+            SharedStepContext::new(model, settings.context_cells, settings.sequence_count)?;
+        let prefix_store = PrefixStore::new(model, prefix_store_bytes, settings.stored_prefixes)?;
         let scheduler = Scheduler::new(SchedulerSettings {
             sequence_count: running_sequences,
             context_cells: context.context_cells(),
@@ -85,9 +84,7 @@ impl<'model> EngineThread<'model> {
             context,
             scheduler,
             active: HashMap::new(),
-            prefix_cache: PrefixCache::new(
-                (running_sequences..running_sequences + parking_sequences).collect(),
-            ),
+            prefix_store,
             tokenizer: Tokenizer::new(&model.language_model)
                 .with_projector(model.projector_context()),
             chat_template,
@@ -169,7 +166,11 @@ impl<'model> EngineThread<'model> {
             }
             Command::Stats(reply) => {
                 // The asker may have stopped waiting.
-                let _ = reply.send(self.stats);
+                let _ = reply.send(EngineStats {
+                    stored_prefixes: self.prefix_store.entry_count() as u64,
+                    stored_prefix_bytes: self.prefix_store.held_bytes(),
+                    ..self.stats
+                });
             }
             Command::Cancel(id) => self.drop_request(id),
             Command::CancelEvery => {
@@ -179,12 +180,7 @@ impl<'model> EngineThread<'model> {
                 }
             }
             Command::ForgetOwner(owner) => {
-                let evictions = self.prefix_cache.forget_owner(&owner);
-                let mut first_error = None;
-                self.keeper(&mut first_error).apply(&evictions);
-                if let Some(error) = first_error {
-                    self.fail_every_request(&error);
-                }
+                self.prefix_store.forget_owner(&owner);
             }
             Command::Shutdown => {}
         }
@@ -357,18 +353,6 @@ impl<'model> EngineThread<'model> {
         let ids: Vec<RequestId> = self.active.keys().copied().collect();
         for id in ids {
             self.fail_request(id, error);
-        }
-    }
-
-    fn keeper<'a>(
-        &'a mut self,
-        first_error: &'a mut Option<SharedStepError>,
-    ) -> EngineKeeper<'a, 'model> {
-        EngineKeeper {
-            context: &mut self.context,
-            prefix_cache: &mut self.prefix_cache,
-            active: &mut self.active,
-            first_error,
         }
     }
 }

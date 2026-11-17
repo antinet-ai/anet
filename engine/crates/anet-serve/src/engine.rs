@@ -7,7 +7,7 @@
 
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
-use crate::worker::protocol::WireEngineSettings;
+use crate::worker::protocol::{WireEngineSettings, WirePriority};
 use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
 use anet_explain::embed::{Embedding, EmbeddingHandle};
@@ -449,6 +449,8 @@ impl ModelRuntime for InProcessRuntime {
         info: &ModelInfo,
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
+        self.budget
+            .set_compute_priority(WirePriority::of(settings.compute_priority).compute_priority());
         let model = Arc::new(get_model(
             session,
             self.store.verified_bundle(info.digest)?,
@@ -599,13 +601,14 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         let settings = self.access.settings().serve;
         let repack = matches!(settings.device, ServeDevice::Cpu) && settings.repack;
         // A chat model's context has a sequence for every request it
-        // computes at once and one for every prefix it keeps (specs/0063);
-        // an embedding model's has one.
-        let sequences = if summary.role.is_embedding() {
-            anet_explain::embed::EMBEDDING_SEQUENCES
+        // computes at once (specs/0063), and its load reserves the store
+        // of its finished prompts beside it (specs/0065, HPS-8); an
+        // embedding model's context has its own count and no store.
+        let (sequences, prefix_store_bytes) = if summary.role.is_embedding() {
+            (anet_explain::embed::EMBEDDING_SEQUENCES, 0)
         } else {
-            NonZeroU32::new(settings.sequences_per_model + settings.cached_prefixes_per_model)
-                .unwrap_or(NonZeroU32::MIN)
+            let engine = WireEngineSettings::of(&settings);
+            (engine.sequences, engine.prefix_store_bytes())
         };
         let estimate = LoadEstimate::for_file(
             &summary.entry_path,
@@ -631,7 +634,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             version: summary.version,
             signer: summary.signer,
             bytes: summary.bytes,
-            estimated_bytes: estimate.reservation(),
+            estimated_bytes: estimate.reservation().saturating_add(prefix_store_bytes),
             loaded,
             media,
         })

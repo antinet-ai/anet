@@ -26,7 +26,7 @@ sha256=$(shasum -a 256 "$model_file" | cut -d' ' -f1)
 quantisation=Q4_K_M
 
 # ENGINES names the engines to run, for a rerun of some of them.
-engines=${ENGINES:-"anet llama-server llama-server-background ik_llama.cpp ollama"}
+engines=${ENGINES:-"anet llama-server ik_llama.cpp ollama"}
 wanted() {
     case " $engines " in *" $1 "*) return 0 ;; esac
     return 1
@@ -44,9 +44,14 @@ measure() {
     sleep 20
 }
 
+# One row for each engine, each at its best settings on the same threads,
+# context and model file. anet runs at normal priority, the site setting of
+# specs/0065, as every other engine does; its default is the idle class,
+# which protects the product it runs beside and is not what a speed
+# comparison measures.
 anet_revision=$(git -C "$root" rev-parse --short HEAD)
 measure anet "0.1.0" "$anet_revision" "llama.cpp as pinned by llama-cpp-2 0.1.154" test-model \
-    "TEST_MODEL=$model_file exec $tool compare serve-anet --socket-file $work/anet.socket --ready-marker $work/anet.ready --threads $threads --at-once $at_once --context $context" \
+    "TEST_MODEL=$model_file exec $tool compare serve-anet --socket-file $work/anet.socket --ready-marker $work/anet.ready --threads $threads --at-once $at_once --context $context --priority normal" \
     --target-file "$work/anet.socket" --ready-marker "$work/anet.ready"
 
 llama_server=$root/vendor/llama.cpp/build-compare/bin/llama-server
@@ -54,13 +59,6 @@ llama_revision=$(git -C "$root/vendor/llama.cpp" rev-parse --short HEAD)
 measure llama-server "build of $llama_revision" "$llama_revision" "llama.cpp $llama_revision" "$label" \
     "exec $llama_server -m $model_file --host 127.0.0.1 --port 18081 -ngl 0 -t $threads -tb $threads -c $all_slots_context -np $at_once --no-webui" \
     --target tcp:127.0.0.1:18081
-
-# anet computes at the operating system's background priority so that it
-# never slows the product it runs beside (specs/0004). This row puts
-# llama-server at the same priority, to show how much of a gap is that.
-measure llama-server-background "build of $llama_revision" "$llama_revision" "llama.cpp $llama_revision" "$label" \
-    "exec taskpolicy -b $llama_server -m $model_file --host 127.0.0.1 --port 18084 -ngl 0 -t $threads -tb $threads -c $all_slots_context -np $at_once --no-webui" \
-    --target tcp:127.0.0.1:18084
 
 ik_server=$root/vendor/ik_llama.cpp/build-compare/bin/llama-server
 ik_revision=$(git -C "$root/vendor/ik_llama.cpp" rev-parse --short HEAD)

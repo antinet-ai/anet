@@ -2,8 +2,7 @@
 //! shares it (specs/0005); the tests that need the explanation model stay
 //! here.
 
-pub(crate) use anet_host::enter_idle_class;
-pub use anet_host::{EngineBudget, MemoryReservation};
+pub use anet_host::{ComputePriority, EngineBudget, MemoryReservation};
 
 #[cfg(test)]
 mod tests {
@@ -73,6 +72,62 @@ mod tests {
             );
             drop(within);
             assert_eq!(budget.reserved_bytes(), model_reservation());
+        }
+
+        fn engine_settings(prefix_store_bytes: u64) -> crate::engine_loop::EngineSettings {
+            crate::engine_loop::EngineSettings {
+                context_cells: 512,
+                sequence_count: std::num::NonZeroU32::MIN,
+                stored_prefixes: 4,
+                prefix_store_bytes,
+                max_waiting: 4,
+                waiting_limit: std::time::Duration::from_secs(30),
+                output_reserve_cells: 16,
+                starting_prompt_chunk: 256,
+                max_draft_tokens: 0,
+            }
+        }
+
+        /// specs/0065, HPS-2: the prefix store's whole limit is reserved
+        /// when the engine starts and returned when it stops, and an
+        /// engine whose store the budget cannot hold does not start.
+        #[test]
+        fn the_prefix_store_is_reserved_refused_and_returned() {
+            use crate::engine_loop::ModelEngine;
+            use crate::errors::InitWorkerError;
+            const STORE_BYTES: u64 = 64 << 20;
+
+            let (model, budget) = load_with_budget(16 << 30);
+            let without_a_store =
+                ModelEngine::start(Arc::clone(&model), engine_settings(0)).expect("it starts");
+            let reserved_without_a_store = budget.reserved_bytes();
+            drop(without_a_store);
+            let with_a_store = ModelEngine::start(Arc::clone(&model), engine_settings(STORE_BYTES))
+                .expect("it starts");
+            assert_eq!(
+                budget.reserved_bytes(),
+                reserved_without_a_store + STORE_BYTES
+            );
+            drop(with_a_store);
+            assert_eq!(budget.reserved_bytes(), model_reservation());
+            drop(model);
+
+            let (model, _budget) = load_with_budget(reserved_without_a_store + STORE_BYTES - 1);
+            let refused = ModelEngine::start(model, engine_settings(STORE_BYTES));
+            assert!(
+                matches!(refused, Err(InitWorkerError::Budget(_))),
+                "the engine started without memory for its store"
+            );
+        }
+
+        /// specs/0065, PRI-3: at normal priority a chat answers without
+        /// its worker entering the idle class.
+        #[test]
+        fn a_chat_answers_at_normal_priority() {
+            let (model, budget) = load_with_budget(16 << 30);
+            budget.set_compute_priority(crate::ComputePriority::Normal);
+            let chat = ChatBuilder::new(model).with_context_size(512).build();
+            chat.get_stats().expect("the worker did not start");
         }
 
         /// CAP-6 on every platform: a chat answers only if its worker

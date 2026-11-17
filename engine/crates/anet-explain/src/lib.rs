@@ -10,13 +10,14 @@ pub mod errors;
 pub mod grammar_engine;
 pub mod llm;
 pub mod memory;
+mod prefix_store;
 pub mod sampler_config;
 pub mod shared_steps;
 pub mod template;
 mod token_selection;
 pub mod tokenizer;
 
-pub use budget::{EngineBudget, MemoryReservation};
+pub use budget::{ComputePriority, EngineBudget, MemoryReservation};
 
 pub fn send_llamacpp_logs_to_tracing() {
     llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default().with_logs_enabled(true));

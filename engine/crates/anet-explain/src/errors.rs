@@ -438,6 +438,9 @@ pub enum SharedStepError {
     #[error("Could not change what a sequence holds: {0}")]
     Cells(#[from] llama_cpp_2::context::kv_cache::KvCacheConversionError),
 
+    #[error("Could not copy a sequence's state out of or into the context: {0}")]
+    SequenceState(#[from] llama_cpp_2::StateSeqError),
+
     #[error("The model's memory cannot be cut at position {from_position} of sequence {sequence}")]
     CannotCutSequence { sequence: u32, from_position: u32 },
 

@@ -23,7 +23,7 @@ pub use anet_worker_channel::framing::{
 /// Version 2 adds the count and the reused prefix (specs/0050, RSP-10);
 /// version 3 the refusal of a conversation too long for the context
 /// (specs/0052, SFT-4).
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -71,13 +71,40 @@ pub struct WireCompletion {
     pub owner: String,
 }
 
-/// How a chat model's engine thread is set up (specs/0063): what the
-/// site's settings say about shared steps, cached prefixes and waiting.
+/// The scheduling class a model's workers compute in (specs/0065, PRI-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WirePriority {
+    Idle,
+    Normal,
+}
+
+impl WirePriority {
+    pub fn of(priority: anet_trust::access::ServePriority) -> Self {
+        match priority {
+            anet_trust::access::ServePriority::Idle => Self::Idle,
+            anet_trust::access::ServePriority::Normal => Self::Normal,
+        }
+    }
+
+    pub fn compute_priority(self) -> anet_explain::ComputePriority {
+        match self {
+            Self::Idle => anet_explain::ComputePriority::Idle,
+            Self::Normal => anet_explain::ComputePriority::Normal,
+        }
+    }
+}
+
+/// How a chat model's engine thread is set up (specs/0063, specs/0065):
+/// what the site's settings say about shared steps, stored prefixes,
+/// waiting and the scheduling class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireEngineSettings {
     pub sequences: NonZeroU32,
     pub cached_prefixes: u32,
+    pub prefix_store_megabytes: u32,
+    pub compute_priority: WirePriority,
     pub max_waiting: u32,
     pub waiting_limit_seconds: u32,
     pub output_reserve_tokens: u32,
@@ -90,6 +117,8 @@ impl WireEngineSettings {
         Self {
             sequences: NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN),
             cached_prefixes: settings.cached_prefixes_per_model,
+            prefix_store_megabytes: settings.prefix_store_megabytes,
+            compute_priority: WirePriority::of(settings.compute_priority),
             max_waiting: settings.max_queue,
             waiting_limit_seconds: settings.waiting_limit_seconds,
             output_reserve_tokens: settings.output_reserve_tokens,
@@ -98,11 +127,21 @@ impl WireEngineSettings {
         }
     }
 
+    /// The host memory a chat model's stored prefixes may hold, which its
+    /// load reserves (specs/0065, HPS-2 and HPS-8).
+    pub fn prefix_store_bytes(self) -> u64 {
+        if self.cached_prefixes == 0 {
+            return 0;
+        }
+        u64::from(self.prefix_store_megabytes) << 20
+    }
+
     pub fn for_context(self, context_cells: u32) -> anet_explain::engine_loop::EngineSettings {
         anet_explain::engine_loop::EngineSettings {
             context_cells,
             sequence_count: self.sequences,
-            cached_sequences: self.cached_prefixes,
+            stored_prefixes: self.cached_prefixes,
+            prefix_store_bytes: self.prefix_store_bytes(),
             max_waiting: self.max_waiting,
             waiting_limit: std::time::Duration::from_secs(u64::from(self.waiting_limit_seconds)),
             output_reserve_cells: self.output_reserve_tokens,

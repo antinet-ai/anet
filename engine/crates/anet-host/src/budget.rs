@@ -5,13 +5,25 @@
 
 use crate::errors::BudgetError;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+
+/// The scheduling class the engine computes in (specs/0065, PRI-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComputePriority {
+    /// The idle class, so that inference never slows the vendor's software.
+    #[default]
+    Idle,
+    /// The class the process already runs in.
+    Normal,
+}
 
 #[derive(Debug)]
 pub struct EngineBudget {
     memory_bytes: u64,
     threads: NonZeroU32,
     reserved_bytes: Mutex<u64>,
+    computes_at_normal_priority: AtomicBool,
 }
 
 impl EngineBudget {
@@ -34,7 +46,32 @@ impl EngineBudget {
             memory_bytes,
             threads,
             reserved_bytes: Mutex::new(0),
+            computes_at_normal_priority: AtomicBool::new(false),
         }))
+    }
+
+    pub fn compute_priority(&self) -> ComputePriority {
+        if self.computes_at_normal_priority.load(Ordering::SeqCst) {
+            ComputePriority::Normal
+        } else {
+            ComputePriority::Idle
+        }
+    }
+
+    /// Governs the workers that start after the call (specs/0065, PRI-4).
+    pub fn set_compute_priority(&self, priority: ComputePriority) {
+        self.computes_at_normal_priority
+            .store(priority == ComputePriority::Normal, Ordering::SeqCst);
+    }
+
+    /// Puts the calling worker thread in the budget's scheduling class
+    /// before it computes: the idle class, or no change at normal priority
+    /// (specs/0065, PRI-2 and PRI-3).
+    pub fn enter_compute_class(&self) -> std::io::Result<()> {
+        match self.compute_priority() {
+            ComputePriority::Idle => enter_idle_class(),
+            ComputePriority::Normal => Ok(()),
+        }
     }
 
     pub fn memory_bytes(&self) -> u64 {
@@ -237,6 +274,54 @@ mod tests {
     }
 
     /// CAP-2
+    #[cfg(target_os = "macos")]
+    fn scheduling_class_of_this_thread() -> i64 {
+        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+        let mut relative_priority = 0;
+        let errno = unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative_priority)
+        };
+        assert_eq!(errno, 0);
+        class as i64
+    }
+
+    #[cfg(target_os = "macos")]
+    const IDLE_CLASS: i64 = libc::qos_class_t::QOS_CLASS_BACKGROUND as i64;
+
+    #[cfg(target_os = "linux")]
+    fn scheduling_class_of_this_thread() -> i64 {
+        i64::from(unsafe { libc::sched_getscheduler(0) })
+    }
+
+    #[cfg(target_os = "linux")]
+    const IDLE_CLASS: i64 = libc::SCHED_IDLE as i64;
+
+    /// specs/0065, PRI-1 to PRI-3: a new budget is at idle priority; a
+    /// worker of a budget at normal priority keeps its class, and one at
+    /// idle priority enters the idle class.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_worker_enters_the_idle_class_only_at_idle_priority() {
+        let budget = EngineBudget::new(1, threads(1)).unwrap();
+        assert_eq!(budget.compute_priority(), ComputePriority::Idle);
+
+        let (before, at_normal, at_idle) = std::thread::spawn(move || {
+            let before = scheduling_class_of_this_thread();
+            budget.set_compute_priority(ComputePriority::Normal);
+            budget.enter_compute_class().unwrap();
+            let at_normal = scheduling_class_of_this_thread();
+            budget.set_compute_priority(ComputePriority::Idle);
+            budget.enter_compute_class().unwrap();
+            (before, at_normal, scheduling_class_of_this_thread())
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(at_normal, before);
+        assert_ne!(before, IDLE_CLASS);
+        assert_eq!(at_idle, IDLE_CLASS);
+    }
+
     #[test]
     fn more_threads_than_the_budget_are_refused() {
         let budget = EngineBudget::new(1, threads(1)).unwrap();

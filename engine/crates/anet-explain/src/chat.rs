@@ -1441,9 +1441,12 @@ impl Worker<'_, ChatWorker> {
         config: ChatConfig,
         should_stop: Arc<AtomicBool>,
     ) -> Result<Worker<'_, ChatWorker>, InitWorkerError> {
-        // First, so that neither the context nor any decode runs at normal
-        // priority (specs/0004, CAP-6).
-        crate::budget::enter_idle_class().map_err(InitWorkerError::IdleClass)?;
+        // First, so that neither the context nor any decode runs outside
+        // the budget's scheduling class (specs/0065, PRI-2).
+        model
+            .budget
+            .enter_compute_class()
+            .map_err(InitWorkerError::IdleClass)?;
         let template = select_template(&model.language_model)?;
 
         Worker::new_with_type(
