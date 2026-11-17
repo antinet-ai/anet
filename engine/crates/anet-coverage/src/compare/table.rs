@@ -64,10 +64,6 @@ const ROWS: [(&str, &str); 15] = [
     ),
 ];
 
-const BAR_COLOURS: [&str; 6] = [
-    "#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#6250d6",
-];
-
 pub struct Finding {
     pub model: String,
     pub row: String,
@@ -241,68 +237,25 @@ fn model_table(
     Ok(text)
 }
 
-/// One bar per engine and row: its figure as a share of the row's best.
-fn model_chart(model: &str, records: &[EngineRecord]) -> Result<String, CompareError> {
-    const LABEL_WIDTH: f64 = 330.0;
-    const BAR_AREA: f64 = 420.0;
-    const BAR_HEIGHT: f64 = 11.0;
-    let group_height = BAR_HEIGHT * records.len() as f64 + 14.0;
-    let height = 70.0 + group_height * ROWS.len() as f64;
-    let mut svg = String::new();
-    writeln!(
-        svg,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 860 {height}\" font-family=\"sans-serif\" font-size=\"12\">\n<rect width=\"860\" height=\"{height}\" fill=\"#ffffff\"/>\n<text x=\"12\" y=\"22\" font-size=\"15\" fill=\"#0b0b0b\">{model}: each engine as a share of the best in the row (longer is better)</text>"
-    )?;
-    for (index, record) in records.iter().enumerate() {
-        let x = 12.0 + 140.0 * index as f64;
-        writeln!(
-            svg,
-            "<rect x=\"{x}\" y=\"34\" width=\"10\" height=\"10\" fill=\"{}\"/><text x=\"{}\" y=\"43\" fill=\"#52514e\">{}</text>",
-            BAR_COLOURS[index % BAR_COLOURS.len()],
-            x + 14.0,
-            record.engine.name
-        )?;
-    }
-    for (row_index, (row, label)) in ROWS.iter().enumerate() {
-        let top = 60.0 + group_height * row_index as f64;
-        writeln!(
-            svg,
-            "<text x=\"12\" y=\"{}\" fill=\"#0b0b0b\">{label}</text>",
-            top + group_height / 2.0
-        )?;
-        let ranked = ranking(records, row);
-        let Some((_, best)) = ranked.first().copied() else {
-            continue;
-        };
-        for (index, record) in records.iter().enumerate() {
-            let y = top + BAR_HEIGHT * index as f64;
-            let Some((value, better)) = record.cells.get(*row).and_then(figure) else {
-                writeln!(
-                    svg,
-                    "<text x=\"{LABEL_WIDTH}\" y=\"{}\" fill=\"#898781\" font-size=\"10\">no figure</text>",
-                    y + 9.0
-                )?;
-                continue;
-            };
-            let share = match better {
-                Better::Higher if best > 0.0 => value / best,
-                Better::Lower if value > 0.0 => best / value,
-                _ => 0.0,
-            };
-            writeln!(
-                svg,
-                "<rect x=\"{LABEL_WIDTH}\" y=\"{y}\" width=\"{:.1}\" height=\"{}\" fill=\"{}\"/><text x=\"{:.1}\" y=\"{}\" fill=\"#52514e\" font-size=\"10\">{:.0}%</text>",
-                BAR_AREA * share,
-                BAR_HEIGHT - 2.0,
-                BAR_COLOURS[index % BAR_COLOURS.len()],
-                LABEL_WIDTH + BAR_AREA * share + 4.0,
-                y + 9.0,
-                share * 100.0
-            )?;
-        }
-    }
-    writeln!(svg, "</svg>")?;
-    Ok(svg)
+/// The logos the charts embed: a `logos` folder beside the results folder.
+fn logos_folder(results: &Path) -> std::path::PathBuf {
+    results.parent().unwrap_or(results).join("logos")
+}
+
+/// The settings every engine of a model ran with, for the line under the
+/// chart's title.
+fn settings_line(records: &[EngineRecord]) -> String {
+    let Some(record) = records.first() else {
+        return String::new();
+    };
+    format!(
+        "{}, {} threads, {} requests served at once, {} context tokens for each request, median of {} passes",
+        record.machine,
+        record.threads,
+        record.requests_served_at_once,
+        record.context_tokens_per_request,
+        record.recorded_passes
+    )
 }
 
 /// Writes `comparison.md` and one chart per model into `directory`, and
@@ -326,8 +279,14 @@ pub fn write(directory: &Path) -> Result<Vec<Finding>, CompareError> {
         let records = in_shown_order(records);
         text.push_str(&model_table(&model, &records, &mut findings)?);
         let chart_name = format!("comparison.{model}.svg");
-        std::fs::write(directory.join(&chart_name), model_chart(&model, &records)?)
-            .map_err(CompareError::Records)?;
+        let chart = super::chart::model_chart(
+            &model,
+            &settings_line(&records),
+            &ROWS,
+            &records,
+            &logos_folder(directory),
+        )?;
+        std::fs::write(directory.join(&chart_name), chart).map_err(CompareError::Records)?;
         writeln!(text, "\n![{model}]({chart_name})\n")?;
     }
     text.push_str("## Where anet is not first\n\n");

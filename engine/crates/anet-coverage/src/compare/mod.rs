@@ -2,6 +2,7 @@
 //! load generator over the chat route they share (specs/0064).
 
 mod anet_site;
+mod chart;
 mod client;
 mod process;
 mod record;
