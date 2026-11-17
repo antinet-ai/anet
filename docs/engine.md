@@ -1,0 +1,58 @@
+# The anet engine
+
+anet is a Rust workspace in [`engine/`](../engine/); its crates are in `engine/crates/`.
+
+## Host and trust
+
+| Crate | What it does |
+|---|---|
+| `anet-host` | Memory and thread budget, idle scheduling, CPU floor check, exact process identity and exit watch |
+| `anet-trust` | Signed model store, security log, access control |
+| `anet-records` | Encrypted, pseudonymised decision records |
+
+## Model runtimes
+
+| Crate | What it does |
+|---|---|
+| `anet-explain` | Local GGUF chat runtime: text, images and audio, grammars, JSON-schema answers and tool calls |
+| `anet-engine` | Scheduling of requests onto a model's steps, the prefix cache and drafted tokens |
+| `anet-media` | Image and WAV decoding for the chat runtime, in Rust (specs/0026) |
+| `anet-gguf` | GGUF header reader, fuzzed, behind the memory estimate (specs/0022) |
+| `anet-decide` | Decision models on OpenVINO: IR and ONNX, on the CPU, GPU or NPU a task names |
+| `anet-onnx` | Guard that refuses ONNX files with external data before the reader sees them (specs/0024) |
+
+`engine/patches/llama-cpp-2` is a patched `llama-cpp-2`, kept until upstream releases the fix.
+
+## Decision loop and workloads
+
+| Crate | What it does |
+|---|---|
+| `anet-pipeline` | The decision loop, from task to recorded advice and its explanation |
+| `anet-alarms` | ISA-18.2 alarm records from OPC UA snapshots |
+| `anet-sensors` | Sensor-pattern task on TSPulse |
+
+## Service, command and client
+
+| Crate | What it does |
+|---|---|
+| `anet-serve` | Local service: OpenAI and Anthropic chat APIs, tools, embeddings, tasks, decisions and records; its `anet-worker` binary holds the language models in a separate process when a site asks for it (specs/0028) |
+| `anet-cli` | The `anet` command: site setup, the service, its install as a capped operating-system service and its signed updates (specs/0053, specs/0054) |
+| `anet-worker-channel` | The private channel between the service and its workers: the language-model worker and the typed-decision runner (specs/0028, specs/0047) |
+| `anet-client`, `anet-client-c` | The Rust SDK and its C interface; see [sdks.md](sdks.md) |
+
+## Operator tools
+
+| Crate | What it does |
+|---|---|
+| `anet-sign` | Signs model bundles on the release build machine |
+| `anet-sbom` | Writes and verifies the signed CycloneDX bill of materials of a release (specs/0006) |
+| `anet-audit` | Creates, exports and verifies the security log |
+| `anet-access` | Administers the access store: the first SecurityAdmin, principals, roles, passwords, program keys and site policies (specs/0014) |
+
+## Not released
+
+| Crate | What it does |
+|---|---|
+| `anet-test-support` | Shared test fixtures |
+| `anet-coverage` | Runs model files through the runtimes and records whether their guarantees hold (specs/0021, 0024) |
+| `anet-convert` | Quantizes, tokenizes and evaluates GGUF files on the engine's own llama.cpp for the [conversion tools](conversion-tools.md) (specs/0027) |
