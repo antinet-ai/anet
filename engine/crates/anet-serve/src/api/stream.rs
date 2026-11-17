@@ -140,9 +140,9 @@ impl Generation {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.prompt_tokens + self.completion_tokens,
-            prompt_tokens_details: Some(PromptTokensDetails {
+            prompt_tokens_details: PromptTokensDetails {
                 cached_tokens: self.cached_tokens.min(self.prompt_tokens),
-            }),
+            },
         }
     }
 }
