@@ -624,7 +624,9 @@ async fn a_worker_that_breaks_the_protocol_is_ended() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_worker_over_its_job_memory_limit_is_ended() {
-    const BUDGET: u64 = 2 << 30;
+    // Room for the test model's load with its prefix store (specs/0065),
+    // which took the load past 2 GiB.
+    const BUDGET: u64 = 3 << 30;
     let examples = std::env::current_exe()
         .unwrap()
         .parent()
