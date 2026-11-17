@@ -27,6 +27,8 @@ pub struct CallResult {
     pub prompt_tokens: Option<u64>,
     pub cached_tokens: Option<u64>,
     pub text: String,
+    /// Why the engine ended the answer, such as `stop` or `length`.
+    pub finish_reason: Option<String>,
     /// The body of an answer that was not 200.
     pub refusal: Option<String>,
 }
@@ -61,6 +63,7 @@ struct StreamReading {
     prompt_tokens: Option<u64>,
     cached_tokens: Option<u64>,
     text: String,
+    finish_reason: Option<String>,
 }
 
 impl StreamReading {
@@ -94,6 +97,9 @@ impl StreamReading {
             if let Some(reasoning) = delta[reasoning_field].as_str() {
                 token_arrived |= !reasoning.is_empty();
             }
+        }
+        if let Some(reason) = event["choices"][0]["finish_reason"].as_str() {
+            self.finish_reason = Some(reason.to_string());
         }
         if token_arrived {
             self.first_token_at.get_or_insert(arrived_at);
@@ -162,6 +168,7 @@ pub async fn call(target: &Target, chat_call: &ChatCall) -> Result<CallResult, C
         prompt_tokens: reading.prompt_tokens,
         cached_tokens: reading.cached_tokens,
         text: reading.text,
+        finish_reason: reading.finish_reason,
         refusal: (status != 200).then(|| String::from_utf8_lossy(&refusal).into_owned()),
     })
 }
@@ -209,6 +216,18 @@ mod tests {
             .expect("the event is read");
         assert_eq!(reading.first_token_at, Some(start));
         assert!(reading.text.is_empty());
+    }
+
+    #[test]
+    fn the_reason_the_answer_ended_is_kept() {
+        let mut reading = StreamReading::default();
+        reading
+            .take(
+                b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n",
+                Instant::now(),
+            )
+            .expect("the event is read");
+        assert_eq!(reading.finish_reason.as_deref(), Some("length"));
     }
 
     #[test]
