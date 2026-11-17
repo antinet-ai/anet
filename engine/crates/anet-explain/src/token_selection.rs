@@ -117,6 +117,19 @@ pub(crate) struct SelectedToken {
     pub(crate) withheld: bool,
 }
 
+impl SelectedToken {
+    /// What it means that this token is the model's end of answer: an
+    /// answer that ends while its thinking block is open never reached
+    /// the request's grammar, so it is a failure, not an empty answer
+    /// (specs/0063, GRD-13).
+    pub(crate) fn as_end_of_answer(&self) -> Result<(), GenerationFailure> {
+        if self.withheld {
+            return Err(GenerationFailure::AnswerEndedInsideThinking);
+        }
+        Ok(())
+    }
+}
+
 /// What the selector did over one answer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SelectionCounts {

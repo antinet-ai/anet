@@ -241,6 +241,49 @@ async fn both_engines_give_the_same_answer() {
     assert_eq!(answers[0], answers[1]);
 }
 
+/// specs/0063 PCH-8: the worker drops a gone principal's cached prefixes
+/// when the service tells it to.
+#[tokio::test]
+async fn a_worker_drops_the_cached_prefixes_of_a_gone_principal() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(worker_config(&site, LARGE_BUDGET)).await;
+    let request = serde_json::json!({
+        "model": MODEL_NAME,
+        "instructions": "You are a helpful assistant.",
+        "input": "Name one kind of pump. Answer with one word.",
+        "max_output_tokens": 16,
+        "temperature": 0,
+        "chat_template_kwargs": { "enable_thinking": false }
+    });
+    let cached_tokens = |body: &serde_json::Value| {
+        body["usage"]["input_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap()
+    };
+    let mut connection = running.connect().await;
+
+    for _ in 0..2 {
+        let (status, body) = connection
+            .request("POST", "/v1/responses", Some(request.clone()))
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let (status, repeated) = connection
+        .request("POST", "/v1/responses", Some(request.clone()))
+        .await;
+    assert_eq!(status, 200, "{repeated}");
+    assert!(cached_tokens(&repeated) > 0, "{repeated}");
+
+    let gone = running.engine.forget_owners(&|_| true).unwrap();
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    let (status, after) = connection
+        .request("POST", "/v1/responses", Some(request))
+        .await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(cached_tokens(&after), 0, "{after}");
+    running.stop().await;
+}
+
 /// The worker's open descriptors as the paths they name.
 #[cfg(target_os = "linux")]
 fn open_files(process_id: u32) -> Vec<String> {
@@ -835,9 +878,10 @@ fn a_greeted_worker_answers_and_exits_with_its_channel() {
 
     // Versions 1 to 3, before the count of specs/0050 (RSP-10), the
     // refusal of specs/0052 (SFT-4) and the engine settings and request
-    // owner of specs/0063, are refused like any version but this one.
-    assert_eq!(PROTOCOL_VERSION, 4);
-    for version in [1, 2, 3, PROTOCOL_VERSION + 1] {
+    // owner of specs/0063, and 4, before the dropping of a principal's
+    // cached prefixes (PCH-8), are refused like any version but this one.
+    assert_eq!(PROTOCOL_VERSION, 5);
+    for version in [1, 2, 3, 4, PROTOCOL_VERSION + 1] {
         let mut other_version = HandDrivenWorker::start();
         other_version.hello(version, this_process);
         assert_eq!(

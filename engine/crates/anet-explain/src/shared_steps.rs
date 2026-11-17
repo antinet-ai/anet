@@ -252,6 +252,28 @@ impl<'model> SharedStepContext<'model> {
         Ok(())
     }
 
+    /// Whether `sequence` still holds every cell that a token read at
+    /// `position` attends to (specs/0063, PCH-5).
+    ///
+    /// On a model with sliding-window layers the runtime keeps those layers'
+    /// cells in a cache of their own and, even with the full window kept,
+    /// writes new tokens over cells that only one sequence holds and that
+    /// lie outside that sequence's window, then drops every earlier
+    /// position of that sequence from that cache. A parked prefix can lose
+    /// its early cells that way. Continuing at its end is still exact,
+    /// since the window before the end is intact, but continuing from a
+    /// cut inside it is not. The bound is the one the runtime's own server
+    /// uses before it reuses a sequence.
+    pub fn can_continue_at(&self, sequence: u32, position: u32) -> Result<bool, SharedStepError> {
+        let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let first_position_held = self.ctx.kv_cache_seq_pos_min(sequence);
+        let Ok(first_position_held) = u32::try_from(first_position_held) else {
+            return Ok(false);
+        };
+        let window = self.model.shape().n_swa;
+        Ok(first_position_held <= position.saturating_sub(window))
+    }
+
     /// Removes what `sequence` holds from `from_position` on.
     pub fn remove_from(
         &mut self,

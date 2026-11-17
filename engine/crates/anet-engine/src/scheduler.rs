@@ -212,8 +212,20 @@ impl Scheduler {
             .any(|running| running.request.class == class)
     }
 
+    /// The reserve never exceeds what the context has left after the
+    /// request's prompt. Without that bound, a request whose prompt and
+    /// reserve together exceed the context would wait for cells that can
+    /// never be free, although alone it may run until the context is full
+    /// (SCH-14).
     fn output_reserve_of(&self, request: &NewRequest) -> u32 {
-        request.output_limit.min(self.settings.output_reserve_cells)
+        let cells_after_the_prompt = self
+            .settings
+            .context_cells
+            .saturating_sub(request.prompt_tokens);
+        request
+            .output_limit
+            .min(self.settings.output_reserve_cells)
+            .min(cells_after_the_prompt)
     }
 
     /// The cells a request holds or has kept free for it: its prompt, and

@@ -287,6 +287,23 @@ impl Connection {
         let _ = self.send(request, &ServiceMessage::Stop, Vec::new(), &[], None);
     }
 
+    pub(crate) fn forget_owner(
+        self: &Arc<Self>,
+        name: &str,
+        owner: &str,
+    ) -> Result<(), ServeError> {
+        self.send(
+            self.next_request(),
+            &ServiceMessage::ForgetOwner {
+                name: name.to_string(),
+                owner: owner.to_string(),
+            },
+            Vec::new(),
+            &[],
+            None,
+        )
+    }
+
     /// The worker's count of a completion request (specs/0050, RSP-8).
     pub(crate) fn count(
         self: &Arc<Self>,

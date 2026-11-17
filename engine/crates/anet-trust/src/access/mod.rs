@@ -827,6 +827,17 @@ impl AccessControl {
         })
     }
 
+    /// Whether the principal named `name` exists and is enabled. The
+    /// service asks this for the principals whose prompts a model still
+    /// holds as cached prefixes, to drop those of one that is gone
+    /// (specs/0063, PCH-8).
+    pub fn principal_is_enabled(&self, name: &str) -> bool {
+        self.lock_state()
+            .principals
+            .get(name)
+            .is_some_and(|record| record.enabled)
+    }
+
     pub fn set_enabled(
         &self,
         admin: &Session,

@@ -5,6 +5,7 @@
 //! with its chat worker or, for an embedding model, its embedding worker
 //! (specs/0023, VEN-20, VEN-24), or a worker process (specs/0028).
 
+use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
 use crate::worker::protocol::WireEngineSettings;
 use anet_explain::EngineBudget;
@@ -193,6 +194,10 @@ pub trait Engine: Send + Sync {
     /// Unloads every unpinned model idle past its keep-alive (SRV-17) and
     /// returns their names.
     fn unload_idle(&self, default_keep_alive_seconds: i64) -> Result<Vec<String>, ServeError>;
+    /// Drops, from every loaded language model, the cached prefixes of the
+    /// principals `is_gone` says are disabled or removed, and returns
+    /// those principals (specs/0063, PCH-8).
+    fn forget_owners(&self, is_gone: &dyn Fn(&str) -> bool) -> Result<Vec<String>, ServeError>;
     /// A chat completion on a loaded explanation model. The session is the
     /// one the API layer authorised; the service's explainer passes the
     /// deciding session, which may have ended by then (VEN-8), so an engine
@@ -249,6 +254,10 @@ pub trait ChatModel: Send + Sync + 'static {
     /// The tokens the model would read for `request`, as `complete` would
     /// render it (specs/0050, RSP-8). Blocking.
     fn count(&self, request: CompletionRequest) -> Result<usize, ServeError>;
+
+    /// Drops every cached prefix of the principal `owner` (specs/0063,
+    /// PCH-8).
+    fn forget_owner(&self, owner: &str) -> Result<(), ServeError>;
 
     /// Makes a loaded model servable again where its runtime can lose it
     /// (specs/0028, WRK-10). Blocking, like a load.
@@ -379,6 +388,11 @@ impl ChatModel for ModelEngine {
         })
     }
 
+    fn forget_owner(&self, owner: &str) -> Result<(), ServeError> {
+        ModelEngine::forget_owner(self, owner);
+        Ok(())
+    }
+
     fn count(&self, request: CompletionRequest) -> Result<usize, ServeError> {
         ModelEngine::count(self, request)
             .blocking_recv()
@@ -478,6 +492,7 @@ pub struct ManagedEngine<R: ModelRuntime> {
     /// Held for the whole of a load, so two requests for the same cold
     /// model load it once and `loaded` is never locked across a load.
     loading: Mutex<()>,
+    cache_owners: Arc<CacheOwners>,
 }
 
 pub type InProcessEngine = ManagedEngine<InProcessRuntime>;
@@ -536,6 +551,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             runtime,
             loaded: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
+            cache_owners: Arc::new(CacheOwners::default()),
         }
     }
 
@@ -772,6 +788,28 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         Ok(true)
     }
 
+    fn forget_owners(&self, is_gone: &dyn Fn(&str) -> bool) -> Result<Vec<String>, ServeError> {
+        let gone = self.cache_owners.owners_that(is_gone);
+        if gone.is_empty() {
+            return Ok(gone);
+        }
+        let chat_models: Vec<Arc<R::Chat>> = self
+            .lock_loaded()
+            .values()
+            .filter_map(|model| match &model.runtime_model {
+                RuntimeModel::Chat(chat) => Some(Arc::clone(chat)),
+                RuntimeModel::Embedding(_) => None,
+            })
+            .collect();
+        for owner in &gone {
+            for chat in &chat_models {
+                chat.forget_owner(owner)?;
+            }
+            self.cache_owners.dropped_prefixes_of(owner);
+        }
+        Ok(gone)
+    }
+
     fn unload_idle(&self, default_keep_alive_seconds: i64) -> Result<Vec<String>, ServeError> {
         let expired: Vec<String> = {
             let loaded = self.lock_loaded();
@@ -809,6 +847,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
         let (chat, in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
+        let owner_completion = self.cache_owners.begin_completion(session.principal());
         let running = chat.complete(completion_request(
             conversation,
             options,
@@ -817,7 +856,10 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         let handle = CompletionHandle::new(
             running.completion,
             running.stop,
-            Box::new(move || drop(in_flight)),
+            Box::new(move || {
+                drop(in_flight);
+                drop(owner_completion);
+            }),
         );
         Ok(match running.failure {
             Some(failure) => handle.with_failure_source(failure),

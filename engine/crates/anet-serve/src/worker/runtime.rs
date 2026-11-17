@@ -306,6 +306,11 @@ impl ChatModel for WorkerModel {
         self.connection()?.count(&self.parameters.name, request)
     }
 
+    fn forget_owner(&self, owner: &str) -> Result<(), ServeError> {
+        self.connection()?
+            .forget_owner(&self.parameters.name, owner)
+    }
+
     fn ensure_ready(&self) -> Result<(), ServeError> {
         self.connection().map(|_| ())
     }

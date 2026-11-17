@@ -8,6 +8,7 @@ use crate::test_utils;
 use crate::token_selection::GrammarOrder;
 use anet_lm::sampling::LmSampler;
 use anet_lm::token::data_array::LmTokenDataArray;
+use anet_lm::token::logit_bias::LmLogitBias;
 use std::sync::mpsc;
 
 const SENTENCES_GRAMMAR: &str = r##"start: SENTENCE (" " SENTENCE){0,2}
@@ -443,6 +444,56 @@ fn an_error_of_the_grammar_engine_reaches_the_caller() {
             failed.result,
             Err(GenerateResponseError::TokenSelection(
                 TokenSelectionError::Grammar(_)
+            ))
+        ),
+        "{:?}",
+        failed.result
+    );
+}
+
+/// specs/0063, GRD-13. No test model ends its answer inside its thinking
+/// block by itself, so the chain is biased to choose the end token while
+/// the gate is open.
+#[test]
+fn an_answer_that_ends_inside_the_thinking_block_is_a_typed_failure() {
+    let model = test_utils::load_test_model();
+    let language_model = &model.language_model;
+    let markers = ThinkingMarkers::of(language_model)
+        .expect("the markers are read")
+        .expect("the test model has thinking markers");
+    let mut worker = worker_for(&model, Some(true), 16);
+    read_prompt(&mut worker, "Say exactly: Hello");
+    let always_the_end_token = LmSampler::chain_simple([
+        LmSampler::logit_bias(
+            language_model.n_vocab(),
+            &[LmLogitBias::new(language_model.token_eos(), 1.0e9)],
+        ),
+        LmSampler::greedy(),
+    ]);
+    let token_selector = TokenSelector::constrained(
+        always_the_end_token,
+        Box::new(RefusesEveryToken),
+        GrammarOrder::CheckFirst,
+        ThinkingGate::Open(markers),
+    );
+
+    let failed = generate(&mut worker, token_selector);
+
+    assert!(
+        matches!(
+            failed.failure,
+            Some(GenerationFailure::AnswerEndedInsideThinking)
+        ),
+        "{:?}",
+        failed.failure
+    );
+    assert_eq!(failed.token_outputs, 0);
+    assert!(failed.text.is_empty(), "{}", failed.text);
+    assert!(
+        matches!(
+            failed.result,
+            Err(GenerateResponseError::TokenSelection(
+                TokenSelectionError::Failure(GenerationFailure::AnswerEndedInsideThinking)
             ))
         ),
         "{:?}",

@@ -58,6 +58,7 @@ pub fn engine_under_test() -> Option<WorkerConfig> {
 
 pub struct Running {
     pub log: Arc<SecurityLog>,
+    pub engine: Arc<dyn anet_serve::engine::Engine>,
     pub socket_path: PathBuf,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<Result<(), anet_serve::ServeError>>>,
@@ -68,6 +69,7 @@ impl Running {
         let socket_path = config.listener_path.clone();
         let service = Service::open(config).unwrap();
         let log = Arc::clone(&service.state().log);
+        let engine = Arc::clone(&service.state().engine);
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(service.run(async move {
             let _ = shutdown_rx.await;
@@ -84,6 +86,7 @@ impl Running {
         );
         Self {
             log,
+            engine,
             socket_path,
             shutdown: Some(shutdown_tx),
             task: Some(task),

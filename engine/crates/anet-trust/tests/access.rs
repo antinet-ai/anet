@@ -297,8 +297,12 @@ fn principal_changes_need_a_security_admin_and_are_recorded() {
     control
         .revoke_role(admin, "newcomer", Role::Observer)
         .unwrap();
+    assert!(control.principal_is_enabled("newcomer"));
     control.set_enabled(admin, "newcomer", false).unwrap();
+    assert!(!control.principal_is_enabled("newcomer"));
     control.set_enabled(admin, "newcomer", true).unwrap();
+    assert!(control.principal_is_enabled("newcomer"));
+    assert!(!control.principal_is_enabled("nobody-by-this-name"));
     control.unlock(admin, "newcomer").unwrap();
     control
         .set_password(admin, "newcomer", &password("turbine hall nine candles"))

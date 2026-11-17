@@ -42,6 +42,7 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
 
 struct Running {
     log: Arc<SecurityLog>,
+    engine: Arc<dyn anet_serve::engine::Engine>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<Result<(), anet_serve::ServeError>>>,
 }
@@ -50,6 +51,7 @@ impl Running {
     async fn start(site: &Site, memory_bytes: u64) -> Self {
         let service = Service::open(config(site, memory_bytes)).unwrap();
         let log = Arc::clone(&service.state().log);
+        let engine = Arc::clone(&service.state().engine);
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(service.run(async move {
             let _ = shutdown_rx.await;
@@ -63,6 +65,7 @@ impl Running {
         assert!(anet_test_support::listener_ready(&site.socket_path));
         Self {
             log,
+            engine,
             shutdown: Some(shutdown_tx),
             task: Some(task),
         }
@@ -1347,6 +1350,48 @@ async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
     running.stop().await;
 }
 
+/// specs/0063 PCH-8: once the engine is told a principal is gone, nothing
+/// of that principal's prompts is left to start a later request from.
+#[tokio::test]
+async fn a_gone_principal_leaves_no_cached_prefix() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let socket = &site.socket_path;
+    let request = serde_json::json!({
+        "model": MODEL_NAME,
+        "instructions": "You are a helpful assistant.",
+        "input": "Name one kind of pump. Answer with one word.",
+        "max_output_tokens": 16,
+        "temperature": 0,
+        "chat_template_kwargs": { "enable_thinking": false }
+    });
+
+    let (status, first) = post(socket, "/v1/responses", request.clone()).await;
+    assert_eq!(status, 200, "{first}");
+    let (status, repeated) = post(socket, "/v1/responses", request.clone()).await;
+    assert_eq!(status, 200, "{repeated}");
+    let (_, cached) = responses_input_tokens(&repeated);
+    assert!(cached > 0, "nothing came from the cache: {repeated}");
+
+    let still_here = running.engine.forget_owners(&|_| false).unwrap();
+    assert!(still_here.is_empty(), "{still_here:?}");
+    let (status, kept) = post(socket, "/v1/responses", request.clone()).await;
+    assert_eq!(status, 200, "{kept}");
+    let (_, cached) = responses_input_tokens(&kept);
+    assert!(
+        cached > 0,
+        "a principal that is not gone lost its prefixes: {kept}"
+    );
+
+    let gone = running.engine.forget_owners(&|_| true).unwrap();
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    let (status, after) = post(socket, "/v1/responses", request).await;
+    assert_eq!(status, 200, "{after}");
+    let (_, cached) = responses_input_tokens(&after);
+    assert_eq!(cached, 0, "a gone principal's prefix was reused: {after}");
+    running.stop().await;
+}
+
 fn site_with_engine_settings(sequences_per_model: u32, max_queue: u32) -> Site {
     Site::prepare(move |fixture| {
         let mut settings = fixture.control.settings();
@@ -1434,6 +1479,38 @@ fn small_context_site() -> Site {
             .set_settings(&fixture.configure_admin, settings)
             .unwrap();
     })
+}
+
+/// specs/0063, SCH-14: an answer that ends because the context has no cell
+/// left for its next token is reported as `length`, with fewer tokens
+/// than the request allowed.
+#[tokio::test]
+async fn an_answer_that_fills_the_context_ends_as_length() {
+    let site = small_context_site();
+    let running = Running::start(&site, 16 << 30).await;
+    let allowed_tokens = 2048;
+    let mut request = chat(
+        serde_json::json!([{
+            "role": "user",
+            "content": "Write a very long story about a lighthouse keeper."
+        }]),
+        allowed_tokens,
+    );
+    request["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false });
+
+    let (status, body) = post(&site.socket_path, "/v1/chat/completions", request).await;
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["choices"][0]["finish_reason"], "length", "{body}");
+    let prompt_tokens = body["usage"]["prompt_tokens"].as_u64().unwrap();
+    let completion_tokens = body["usage"]["completion_tokens"].as_u64().unwrap();
+    assert!(completion_tokens < u64::from(allowed_tokens), "{body}");
+    assert_eq!(
+        prompt_tokens + completion_tokens,
+        512 + 1,
+        "the prompt and the answer fill the context, and the last token was chosen but had no cell: {body}"
+    );
+    running.stop().await;
 }
 
 /// An inspection log of about 480 tokens, with no control token in it.

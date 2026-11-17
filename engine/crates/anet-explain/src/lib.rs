@@ -214,16 +214,16 @@ pub mod test_utils {
         Arc::new(model)
     });
 
-    /// The embedding model named by `ANET_TEST_EMBEDDING_MODEL`, loaded once
-    /// per test binary through the same verified path.
-    static TEST_EMBEDDING_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
-        let path = std::env::var_os("ANET_TEST_EMBEDDING_MODEL")
-            .expect("Set ANET_TEST_EMBEDDING_MODEL to an embedding model's GGUF file");
+    /// Loads the GGUF file the environment variable `variable` names,
+    /// through the same signed and verified path as the test model.
+    fn load_model_named_by(variable: &str, what: &str) -> Arc<Model> {
+        let path = std::env::var_os(variable)
+            .unwrap_or_else(|| panic!("Set {variable} to {what}'s GGUF file"));
         let test_store = signed_store_of(std::path::Path::new(&path));
         let bundle = test_store
             .store
             .verified_bundle(test_store.digest)
-            .expect("Failed to verify the imported embedding bundle");
+            .unwrap_or_else(|e| panic!("Failed to verify the imported bundle of {what}: {e:?}"));
         let model = get_model(
             &test_store.access.product,
             bundle,
@@ -231,13 +231,32 @@ pub mod test_utils {
             test_thread_count(),
             &test_budget(),
         )
-        .unwrap_or_else(|e| panic!("Failed to load the test embedding model: {e:?}"));
+        .unwrap_or_else(|e| panic!("Failed to load {what}: {e:?}"));
         #[cfg(not(windows))]
         drop(test_store);
         #[cfg(windows)]
         std::mem::forget(test_store);
         Arc::new(model)
+    }
+
+    /// The embedding model named by `ANET_TEST_EMBEDDING_MODEL`, loaded once
+    /// per test binary.
+    static TEST_EMBEDDING_MODEL: LazyLock<Arc<Model>> =
+        LazyLock::new(|| load_model_named_by("ANET_TEST_EMBEDDING_MODEL", "an embedding model"));
+
+    /// The language model with sliding-window attention layers named by
+    /// `ANET_TEST_SLIDING_WINDOW_MODEL` (specs/0063, PCH-5), loaded once
+    /// per test binary.
+    static TEST_SLIDING_WINDOW_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+        load_model_named_by(
+            "ANET_TEST_SLIDING_WINDOW_MODEL",
+            "a language model with sliding-window layers",
+        )
     });
+
+    pub fn load_test_sliding_window_model() -> Arc<Model> {
+        Arc::clone(&TEST_SLIDING_WINDOW_MODEL)
+    }
 
     pub fn load_test_embedding_model() -> Arc<Model> {
         Arc::clone(&TEST_EMBEDDING_MODEL)

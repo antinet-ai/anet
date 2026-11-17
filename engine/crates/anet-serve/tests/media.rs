@@ -64,11 +64,17 @@ fn site_with_vision_model() -> Site {
 
 /// A small PNG of `side` by `side` pixels with a red-to-blue gradient.
 fn png_bytes(side: u32) -> Vec<u8> {
+    png_bytes_with_green(side, 0)
+}
+
+/// The same gradient with every pixel's green set to `green`, so two
+/// images of one size differ in their bytes and nothing else.
+fn png_bytes_with_green(side: u32, green: u8) -> Vec<u8> {
     let mut rgb = Vec::with_capacity((side * side * 3) as usize);
     for y in 0..side {
         for x in 0..side {
             rgb.push((x * 255 / side.max(2).saturating_sub(1)) as u8);
-            rgb.push(0);
+            rgb.push(green);
             rgb.push((y * 255 / side.max(2).saturating_sub(1)) as u8);
         }
     }
@@ -345,5 +351,93 @@ async fn responses_count_images_as_the_run_reads_them() {
         assert_eq!(status, 400, "{route} {body}");
         assert_eq!(body["error"]["type"], "invalid_request_error", "{body}");
     }
+    running.stop().await;
+}
+
+/// specs/0063, PCH-3: a cached prefix is reused through an image only
+/// where the image is the same one. A prompt that differs from a cached
+/// one in its image alone starts anew at that image.
+#[tokio::test]
+async fn a_prompt_that_differs_in_one_image_reuses_nothing_past_it() {
+    let site = site_with_vision_model();
+    let running = Running::start(config(&site, 16 << 30)).await;
+    let mut client = running.connect().await;
+    let request = |image: Option<&[u8]>| {
+        let mut content = vec![
+            serde_json::json!({ "type": "input_text", "text": "Look at this image." }),
+            serde_json::json!({ "type": "input_text", "text": "What colours are in it?" }),
+        ];
+        if let Some(image) = image {
+            content.insert(
+                1,
+                serde_json::json!({ "type": "input_image", "image_url": data_url(image), "detail": "auto" }),
+            );
+        }
+        serde_json::json!({
+            "model": VISION_MODEL,
+            "input": [{ "role": "user", "content": content }],
+            "max_output_tokens": 8,
+            "temperature": 0
+        })
+    };
+    let input_and_cached = |body: &serde_json::Value| {
+        let usage = &body["usage"];
+        (
+            usage["input_tokens"].as_u64().unwrap(),
+            usage["input_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap(),
+        )
+    };
+    let first_image = png_bytes_with_green(32, 0);
+    let other_image = png_bytes_with_green(32, 200);
+
+    let (status, with_image) = client
+        .request(
+            "POST",
+            "/v1/responses/input_tokens",
+            Some(request(Some(&first_image))),
+        )
+        .await;
+    assert_eq!(status, 200, "{with_image}");
+    let (status, text_only) = client
+        .request("POST", "/v1/responses/input_tokens", Some(request(None)))
+        .await;
+    assert_eq!(status, 200, "{text_only}");
+    let image_positions =
+        with_image["input_tokens"].as_u64().unwrap() - text_only["input_tokens"].as_u64().unwrap();
+    assert!(image_positions > 0);
+
+    let (status, first) = client
+        .request("POST", "/v1/responses", Some(request(Some(&first_image))))
+        .await;
+    assert_eq!(status, 200, "{first}");
+    let (status, same_image) = client
+        .request("POST", "/v1/responses", Some(request(Some(&first_image))))
+        .await;
+    assert_eq!(status, 200, "{same_image}");
+    let (input, cached_with_the_same_image) = input_and_cached(&same_image);
+    assert!(
+        cached_with_the_same_image > image_positions,
+        "the same image was read again: {same_image}"
+    );
+
+    let (status, another_image) = client
+        .request("POST", "/v1/responses", Some(request(Some(&other_image))))
+        .await;
+    assert_eq!(status, 200, "{another_image}");
+    let (other_input, cached_with_another_image) = input_and_cached(&another_image);
+    assert_eq!(other_input, input, "the two images take the same positions");
+    assert!(
+        cached_with_another_image > 0,
+        "the text before the image was read again: {another_image}"
+    );
+    assert!(
+        cached_with_another_image + image_positions < input,
+        "positions of another image were reused: {another_image}"
+    );
+    println!(
+        "{input} input tokens, {image_positions} image positions: {cached_with_the_same_image} tokens cached with the same image, {cached_with_another_image} with another"
+    );
     running.stop().await;
 }
