@@ -1,0 +1,231 @@
+{
+  "file": "Qwen_Qwen3-0.6B-Q4_K_M.gguf",
+  "recorded_at": "2026-11-11T17:36:48.555495900+00:00",
+  "machine": "windows x86_64 (12 cores)",
+  "operating_system": "windows",
+  "architecture": "x86_64",
+  "device": "cpu",
+  "threads": 5,
+  "repack": true,
+  "build_instruction_sets": "RepackCpu { avx2: true, avx512: false, neon: false, dotprod: false, matmul_int8: false, sve: false, sve_bytes: 0 }",
+  "flash_attention": "on",
+  "engine_commit": "53dbec7",
+  "llama_binding_version": "llama-cpp-sys-2 0.1.154",
+  "context_tokens": 4096,
+  "vocabulary_size": 151936,
+  "prompt_reading": [
+    {
+      "filler_tokens": 512,
+      "prompt_tokens": 546,
+      "tokens_per_second": {
+        "median": 301.12127968381606,
+        "lowest": 294.90257655733,
+        "highest": 315.8890271433721,
+        "runs": 5
+      }
+    },
+    {
+      "filler_tokens": 2048,
+      "prompt_tokens": 2082,
+      "tokens_per_second": {
+        "median": 216.91862549898445,
+        "lowest": 216.31145458294776,
+        "highest": 218.76866383297852,
+        "runs": 5
+      }
+    }
+  ],
+  "decode": [
+    {
+      "filler_tokens": 0,
+      "prompt_tokens": 30,
+      "constraint": "plain",
+      "fewest_decoded_tokens": 128,
+      "tokens_per_second": {
+        "median": 67.96008078366641,
+        "lowest": 66.67868283034943,
+        "highest": 69.56169286869408,
+        "runs": 5
+      }
+    },
+    {
+      "filler_tokens": 0,
+      "prompt_tokens": 27,
+      "constraint": "json_schema",
+      "fewest_decoded_tokens": 128,
+      "tokens_per_second": {
+        "median": 68.1277256454646,
+        "lowest": 67.91179103231751,
+        "highest": 69.37922311877418,
+        "runs": 5
+      }
+    },
+    {
+      "filler_tokens": 512,
+      "prompt_tokens": 546,
+      "constraint": "plain",
+      "fewest_decoded_tokens": 128,
+      "tokens_per_second": {
+        "median": 52.154136252147104,
+        "lowest": 51.42968031958646,
+        "highest": 53.526151107274835,
+        "runs": 5
+      }
+    },
+    {
+      "filler_tokens": 512,
+      "prompt_tokens": 543,
+      "constraint": "json_schema",
+      "fewest_decoded_tokens": 128,
+      "tokens_per_second": {
+        "median": 52.45925908607792,
+        "lowest": 52.06603137089081,
+        "highest": 53.25884364147068,
+        "runs": 5
+      }
+    },
+    {
+      "filler_tokens": 2048,
+      "prompt_tokens": 2082,
+      "constraint": "plain",
+      "fewest_decoded_tokens": 128,
+      "tokens_per_second": {
+        "median": 24.782994635008542,
+        "lowest": 24.50283837406882,
+        "highest": 25.45917578063396,
+        "runs": 5
+      }
+    },
+    {
+      "filler_tokens": 2048,
+      "prompt_tokens": 2079,
+      "constraint": "json_schema",
+      "fewest_decoded_tokens": 128,
+      "tokens_per_second": {
+        "median": 24.799067508197314,
+        "lowest": 24.661763908001753,
+        "highest": 25.236833273417382,
+        "runs": 5
+      }
+    }
+  ],
+  "shared_steps": {
+    "context_cells": 4096,
+    "figures": [
+      {
+        "sequences_in_a_step": 1,
+        "aggregate_tokens_per_second": {
+          "median": 68.64023795854494,
+          "lowest": 68.09565396512481,
+          "highest": 69.03829014592753,
+          "runs": 5
+        }
+      },
+      {
+        "sequences_in_a_step": 2,
+        "aggregate_tokens_per_second": {
+          "median": 99.18845248036224,
+          "lowest": 97.76552687465494,
+          "highest": 100.10455060036726,
+          "runs": 5
+        }
+      },
+      {
+        "sequences_in_a_step": 4,
+        "aggregate_tokens_per_second": {
+          "median": 142.77563645307393,
+          "lowest": 140.44159060305319,
+          "highest": 152.43061935775978,
+          "runs": 5
+        }
+      }
+    ],
+    "greedy_tokens_equal_alone_and_shared": false
+  },
+  "engine": {
+    "sequences": 4,
+    "concurrency": [
+      {
+        "requests_at_once": 1,
+        "aggregate_tokens_per_second": {
+          "median": 61.543722343188755,
+          "lowest": 58.42131370182455,
+          "highest": 63.23216236754653,
+          "runs": 5
+        },
+        "first_token_seconds": {
+          "median": 0.09646,
+          "lowest": 0.0887469,
+          "highest": 0.1239693,
+          "runs": 5
+        }
+      },
+      {
+        "requests_at_once": 2,
+        "aggregate_tokens_per_second": {
+          "median": 89.89863472418344,
+          "lowest": 86.32522164000656,
+          "highest": 91.50022917948026,
+          "runs": 5
+        },
+        "first_token_seconds": {
+          "median": 0.18581145,
+          "lowest": 0.181137,
+          "highest": 0.2015615,
+          "runs": 10
+        }
+      },
+      {
+        "requests_at_once": 4,
+        "aggregate_tokens_per_second": {
+          "median": 123.46846651537598,
+          "lowest": 121.28932830159502,
+          "highest": 125.83645606002321,
+          "runs": 5
+        },
+        "first_token_seconds": {
+          "median": 0.38891655,
+          "lowest": 0.3866473,
+          "highest": 0.4155335,
+          "runs": 20
+        }
+      }
+    ],
+    "cache": {
+      "prompt_tokens": 1822,
+      "cached_tokens_on_a_hit": 1807,
+      "first_token_seconds_on_a_miss": {
+        "median": 8.9825145,
+        "lowest": 8.4012426,
+        "highest": 10.0967804,
+        "runs": 5
+      },
+      "first_token_seconds_on_a_hit": {
+        "median": 0.2805159,
+        "lowest": 0.2653662,
+        "highest": 0.3001427,
+        "runs": 5
+      },
+      "hit_share_of_miss": 0.031229106281988186
+    },
+    "drafts": {
+      "drafted_tokens": 384,
+      "accepted_draft_tokens": 328,
+      "acceptance_rate": 0.8541666666666666,
+      "tokens_per_decode_turn": 3.342857142857143,
+      "tokens_per_second_without_drafts": {
+        "median": 63.49344403235602,
+        "lowest": 60.10486030014439,
+        "highest": 65.34985476303034,
+        "runs": 5
+      },
+      "tokens_per_second_with_drafts": {
+        "median": 115.52906863952532,
+        "lowest": 95.05093542001819,
+        "highest": 125.48490689684239,
+        "runs": 5
+      }
+    }
+  },
+  "not_measured": []
+}

@@ -1,8 +1,8 @@
 //! `anet setup` and `anet serve` on the home it made (specs/0049): every
 //! store opens, the printed keys verify both logs and are on no file, a
 //! failed or refused setup leaves nothing, and the service serves the home.
-
-#![cfg(unix)]
+//! On Windows the folders' and the key file's protected DACLs stand in for
+//! the Unix modes.
 
 use anet_access::site_key::read_site_key;
 use anet_records::DecisionRecords;
@@ -11,6 +11,7 @@ use anet_trust::security_log::{self, InitialKey};
 use anet_trust::{AccessConfig, AccessControl, Role, SecurityLog, SecurityLogConfig};
 use std::fs;
 use std::io::{BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -43,6 +44,7 @@ fn text(bytes: &[u8]) -> String {
 
 fn private_workspace() -> tempfile::TempDir {
     let workspace = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
     fs::set_permissions(workspace.path(), fs::Permissions::from_mode(0o700)).unwrap();
     workspace
 }
@@ -91,8 +93,70 @@ fn files_under(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn mode(path: &Path) -> u32 {
-    fs::metadata(path).unwrap().permissions().mode() & 0o777
+/// Unix: the folder is 0700 and the key file 0600. Windows: the DACL is
+/// protected and grants only SYSTEM, Administrators and the account running
+/// the tests, the set the stores create and check (specs/0002).
+#[cfg(unix)]
+fn assert_private(path: &Path, is_folder: bool) {
+    let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let expected = if is_folder { 0o700 } else { 0o600 };
+    assert_eq!(mode, expected, "{}", path.display());
+}
+
+#[cfg(windows)]
+fn assert_private(path: &Path, is_folder: bool) {
+    assert_eq!(path.is_dir(), is_folder, "{}", path.display());
+    let account = anet_trust::windows_security::current_account_sid().unwrap();
+    let sddl = anet_trust::windows_security::dacl_sddl(path).unwrap();
+    assert!(sddl.starts_with("D:P"), "{}: {sddl}", path.display());
+    let trustees: Vec<&str> = sddl
+        .split('(')
+        .skip(1)
+        .map(|entry| entry.trim_end_matches(')').rsplit(';').next().unwrap())
+        .collect();
+    assert!(!trustees.is_empty(), "{}: {sddl}", path.display());
+    for trustee in trustees {
+        assert!(
+            ["SY", "BA", account.as_str()].contains(&trustee),
+            "{} grants {trustee}: {sddl}",
+            path.display()
+        );
+    }
+    assert!(sddl.contains(&account), "{}: {sddl}", path.display());
+}
+
+/// A folder only the account running the tests can open, made the way a
+/// site's installer would.
+fn private_folder(path: &Path) {
+    #[cfg(unix)]
+    {
+        fs::create_dir(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    #[cfg(windows)]
+    anet_test_support::private_directory(path);
+}
+
+/// Unix: SIGINT, and the service exits cleanly. Windows: a console program
+/// cannot be sent Ctrl-C alone, so the service is ended there; everything
+/// the test reads afterwards was written while it served.
+fn stop(service: std::process::Child) {
+    #[cfg(unix)]
+    {
+        let stopped = Command::new("kill")
+            .args(["-INT", &service.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(stopped.success());
+        let output = service.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
+    #[cfg(windows)]
+    {
+        let mut service = service;
+        service.kill().unwrap();
+        service.wait().unwrap();
+    }
 }
 
 #[test]
@@ -123,9 +187,9 @@ fn setup_creates_a_whole_site_and_hands_over_both_keys_once() {
     assert_eq!(&records_key.log_id().to_string(), records_id);
 
     for folder in ["", "log", "access", "models", "records"] {
-        assert_eq!(mode(&home.join(folder)), 0o700, "{folder}");
+        assert_private(&home.join(folder), true);
     }
-    assert_eq!(mode(&home.join("site.key")), 0o600);
+    assert_private(&home.join("site.key"), false);
     assert_eq!(fs::read_dir(home.join("models")).unwrap().count(), 0);
 
     for file in files_under(&home) {
@@ -180,8 +244,7 @@ fn setup_creates_a_whole_site_and_hands_over_both_keys_once() {
 fn setup_refuses_a_home_with_files_and_mismatched_passwords() {
     let workspace = private_workspace();
     let home = workspace.path().join("site");
-    fs::create_dir(&home).unwrap();
-    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    private_folder(&home);
     fs::write(home.join("notes.txt"), "kept").unwrap();
     let output = anet(
         &["setup", "--home", home.to_str().unwrap(), "--admin", ADMIN],
@@ -240,8 +303,7 @@ fn a_setup_that_fails_part_way_removes_everything_it_made() {
     assert!(!home.exists());
 
     let existing = workspace.path().join("existing");
-    fs::create_dir(&existing).unwrap();
-    fs::set_permissions(&existing, fs::Permissions::from_mode(0o700)).unwrap();
+    private_folder(&existing);
     let output = anet(
         &[
             "setup",
@@ -269,7 +331,7 @@ fn serve_runs_the_site_in_the_home_with_its_decision_records() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     let keys = printed_keys(&text(&output.stdout));
 
-    let socket = workspace.path().join("anet.sock");
+    let socket = anet_test_support::listener_path(workspace.path(), workspace.path());
     let socket_text = socket.to_str().unwrap();
     let mut service = Command::new(env!("CARGO_BIN_EXE_anet"))
         .args(["serve", "--home", home_text, "--socket", socket_text])
@@ -307,13 +369,7 @@ fn serve_runs_the_site_in_the_home_with_its_decision_records() {
         text(&output.stdout)
     );
 
-    let stopped = Command::new("kill")
-        .args(["-INT", &service.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(stopped.success());
-    let output = service.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    stop(service);
 
     let log_export = export_and_verify(&home.join("log"), &keys[0].2);
     assert!(log_export.contains("\"serve_started\""));

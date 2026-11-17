@@ -1184,7 +1184,14 @@ pub fn ensure_ancestors_protected(root: &Path) -> Result<(), StoreError> {
     if !on_local_drive {
         return Err(StoreError::NotOnLocalDrive(root.to_path_buf()));
     }
-    let root_handle = open_for_inspection(root).map_err(io_error("open", root))?;
+    // A root that does not exist yet, such as the home `anet setup` is about
+    // to create (specs/0049, SET-3), will be made on its parent's volume, so
+    // the parent is the one inspected; the Unix check reads only ancestors.
+    let volume_entry = match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => root.parent().unwrap_or(root),
+        _ => root,
+    };
+    let root_handle = open_for_inspection(volume_entry).map_err(io_error("open", volume_entry))?;
     if !volume_keeps_acls(&root_handle).map_err(io_error("inspect the volume of", root))? {
         return Err(StoreError::VolumeWithoutAcls(root.to_path_buf()));
     }

@@ -60,6 +60,7 @@ pub enum ServiceError {
         "{0} exists and is not anet's link into the installed release; move it away, then install again"
     )]
     LinkTaken(PathBuf),
+    #[cfg(target_os = "linux")]
     #[error("An account or group {name} exists but {reason}; remove or fix it, then install again")]
     AccountMismatch { name: String, reason: String },
     #[error("`{command}` failed: {detail}")]
