@@ -202,6 +202,18 @@ pub enum ServeDevice {
     Gpu,
 }
 
+/// The scheduling class the service's models compute in (specs/0065,
+/// PRI-1). `Idle` keeps inference from ever slowing the vendor's software.
+/// `Normal` lets it compete for the threads the budget gives it, for a
+/// machine the site has given to the engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServePriority {
+    #[default]
+    Idle,
+    Normal,
+}
+
 /// The request bounds, memory limits and scheduling limits of the local
 /// service (specs/0015, SRV-11, SRV-16, SRV-17, SRV-18). A ConfigureAdmin
 /// changes them through `set_settings`.
@@ -345,6 +357,18 @@ pub struct ServeSettings {
     /// measurements say drafting does not pay (SPD-3).
     #[serde(default = "draft_tokens_default")]
     pub draft_tokens: u32,
+    /// Takes effect on models loaded after a change (specs/0065, PRI-5).
+    #[serde(default)]
+    pub compute_priority: ServePriority,
+    /// The host memory, in megabytes, a language model may hold of
+    /// finished prompts and answers (specs/0065, HPS-2); 0 keeps none. It
+    /// is reserved from the engine's budget when the model loads.
+    #[serde(default = "prefix_store_megabytes_default")]
+    pub prefix_store_megabytes: u32,
+}
+
+fn prefix_store_megabytes_default() -> u32 {
+    128
 }
 
 fn draft_tokens_default() -> u32 {
@@ -356,7 +380,7 @@ fn sequences_per_model_default() -> u32 {
 }
 
 fn cached_prefixes_per_model_default() -> u32 {
-    4
+    16
 }
 
 fn waiting_limit_seconds_default() -> u32 {
@@ -519,6 +543,7 @@ impl ServeSettings {
     pub const MAX_VISION_FILE_BYTES: u64 = 64 << 30;
     pub const MAX_NETWORK_CONNECTIONS: u32 = 1024;
     pub const MAX_SEQUENCES_PER_MODEL: u32 = 64;
+    pub const MAX_PREFIX_STORE_MEGABYTES: u32 = 65_536;
     pub const MIN_PROMPT_CHUNK_TOKENS: u32 = 16;
     pub const MAX_DRAFT_TOKENS: u32 = 32;
 
@@ -666,6 +691,8 @@ impl ServeSettings {
             "the prompt chunk must be at least 16 tokens"
         } else if self.draft_tokens > Self::MAX_DRAFT_TOKENS {
             "the drafted tokens must be at most 32"
+        } else if self.prefix_store_megabytes > Self::MAX_PREFIX_STORE_MEGABYTES {
+            "the prefix store must be at most 65536 megabytes"
         } else {
             return Ok(());
         };
@@ -744,6 +771,8 @@ impl Default for ServeSettings {
             output_reserve_tokens: output_reserve_tokens_default(),
             prompt_chunk_tokens: prompt_chunk_tokens_default(),
             draft_tokens: draft_tokens_default(),
+            compute_priority: ServePriority::default(),
+            prefix_store_megabytes: prefix_store_megabytes_default(),
         }
     }
 }
@@ -942,6 +971,48 @@ mod task_device_tests {
             r#"{"threshold":0.5,"model_allowance_bytes":1,"device":"tpu","config":{}}"#,
         );
         assert!(unknown.is_err());
+    }
+}
+
+#[cfg(test)]
+mod priority_and_store_tests {
+    use super::{ServePriority, ServeSettings};
+
+    /// specs/0065, PRI-1 and HPS-2: settings written before the priority
+    /// and the store's limit existed mean the idle class and the default
+    /// limit; a named priority is kept and written back in lower case.
+    #[test]
+    fn settings_without_a_priority_mean_the_idle_class() {
+        let mut written = serde_json::to_value(ServeSettings::default()).unwrap();
+        for field in ["compute_priority", "prefix_store_megabytes"] {
+            written.as_object_mut().unwrap().remove(field);
+        }
+        let older: ServeSettings = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(older.compute_priority, ServePriority::Idle);
+        assert_eq!(older.prefix_store_megabytes, 128);
+
+        written["compute_priority"] = "normal".into();
+        let normal: ServeSettings = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(normal.compute_priority, ServePriority::Normal);
+        assert_eq!(
+            serde_json::to_value(&normal).unwrap()["compute_priority"],
+            "normal"
+        );
+        normal.validate().unwrap();
+
+        written["compute_priority"] = "realtime".into();
+        assert!(serde_json::from_value::<ServeSettings>(written).is_err());
+    }
+
+    #[test]
+    fn the_prefix_store_limit_is_bounded() {
+        let mut settings = ServeSettings {
+            prefix_store_megabytes: 0,
+            ..ServeSettings::default()
+        };
+        settings.validate().unwrap();
+        settings.prefix_store_megabytes = ServeSettings::MAX_PREFIX_STORE_MEGABYTES + 1;
+        assert!(settings.validate().is_err());
     }
 }
 

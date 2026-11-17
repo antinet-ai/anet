@@ -11,7 +11,7 @@ mod scheduler_types;
 
 pub use chunk_sizer::PromptChunkSizer;
 pub use draft::{DraftTuner, propose_draft};
-pub use prefix_cache::{CachedPrefix, Eviction, Parking, PrefixCache};
+pub use prefix_cache::{Continuation, PrefixCache, StoredPrefix, Storing};
 pub use scheduler::Scheduler;
 pub use scheduler_types::{
     Departure, EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedEntry, PlannedWork,

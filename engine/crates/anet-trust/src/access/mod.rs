@@ -23,8 +23,8 @@ pub use principals::PrincipalSummary;
 pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYPE, LoginPayload};
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
 pub use sessions::{
-    ServeDevice, ServeSettings, Session, SessionEndReason, SessionId, Settings, TaskDevice,
-    TaskSettings, VisionEgress,
+    ServeDevice, ServePriority, ServeSettings, Session, SessionEndReason, SessionId, Settings,
+    TaskDevice, TaskSettings, VisionEgress,
 };
 
 use crate::digest::Sha256Digest;

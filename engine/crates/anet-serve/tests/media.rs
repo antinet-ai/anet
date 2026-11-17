@@ -364,7 +364,9 @@ async fn a_prompt_that_differs_in_one_image_reuses_nothing_past_it() {
     let mut client = running.connect().await;
     let request = |image: Option<&[u8]>| {
         let mut content = vec![
-            serde_json::json!({ "type": "input_text", "text": "Look at this image." }),
+            // Long enough that the run before the image is worth restoring
+            // a stored state for (specs/0065, HPS-4).
+            serde_json::json!({ "type": "input_text", "text": "Look carefully at the image that follows this sentence, and at every colour, shape and edge that you can find in it." }),
             serde_json::json!({ "type": "input_text", "text": "What colours are in it?" }),
         ];
         if let Some(image) = image {

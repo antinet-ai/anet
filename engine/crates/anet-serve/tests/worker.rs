@@ -879,9 +879,11 @@ fn a_greeted_worker_answers_and_exits_with_its_channel() {
     // Versions 1 to 3, before the count of specs/0050 (RSP-10), the
     // refusal of specs/0052 (SFT-4) and the engine settings and request
     // owner of specs/0063, and 4, before the dropping of a principal's
-    // cached prefixes (PCH-8), are refused like any version but this one.
-    assert_eq!(PROTOCOL_VERSION, 5);
-    for version in [1, 2, 3, 4, PROTOCOL_VERSION + 1] {
+    // cached prefixes (PCH-8), and 5, before the prefix store's limit and
+    // the compute priority of specs/0065, are refused like any version but
+    // this one.
+    assert_eq!(PROTOCOL_VERSION, 6);
+    for version in [1, 2, 3, 4, 5, PROTOCOL_VERSION + 1] {
         let mut other_version = HandDrivenWorker::start();
         other_version.hello(version, this_process);
         assert_eq!(

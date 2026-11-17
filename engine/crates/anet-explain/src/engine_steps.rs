@@ -8,9 +8,10 @@ use tracing::{debug, info};
 
 use super::EngineThread;
 use crate::engine_keeper::EngineKeeper;
-use crate::engine_request::PromptPiece;
+use crate::engine_request::{ActiveRequest, PromptPiece};
 use crate::errors::SharedStepError;
-use crate::shared_steps::{LogitsRow, LogitsWanted, StepEntry};
+use crate::prefix_store::PrefixStore;
+use crate::shared_steps::{LogitsRow, LogitsWanted, SharedStepContext, StepEntry};
 
 /// One entry of a step as the engine runs it.
 struct RunEntry {
@@ -40,6 +41,49 @@ struct EntryRead {
     end: Option<AnswerEnd>,
 }
 
+/// Stores the sequence's state at the request's checkpoint position, where
+/// that position lies at the start of `tokens` or inside them, reading the
+/// tokens before it in a step of their own first (specs/0065, HPS-11).
+/// Returns the position and the tokens left for the shared step.
+fn store_checkpoint_on_the_way(
+    context: &mut SharedStepContext<'_>,
+    prefix_store: &mut PrefixStore,
+    request: &mut ActiveRequest,
+    sequence: u32,
+    first_position: u32,
+    tokens: Vec<i32>,
+) -> Result<(u32, Vec<i32>), SharedStepError> {
+    let Some(checkpoint) = request.checkpoint_at else {
+        return Ok((first_position, tokens));
+    };
+    let end_position = first_position + tokens.len() as u32;
+    if checkpoint >= end_position {
+        return Ok((first_position, tokens));
+    }
+    request.checkpoint_at = None;
+    // A checkpoint inside a medium was passed without a text position to
+    // stop at.
+    if checkpoint < first_position {
+        return Ok((first_position, tokens));
+    }
+    let tokens_before = (checkpoint - first_position) as usize;
+    if tokens_before > 0 {
+        context.run_step(&[StepEntry {
+            sequence,
+            first_position,
+            tokens: &tokens[..tokens_before],
+            logits: LogitsWanted::None,
+        }])?;
+    }
+    prefix_store.store(
+        &request.owner,
+        request.position_keys(checkpoint),
+        context,
+        sequence,
+    )?;
+    Ok((checkpoint, tokens[tokens_before..].to_vec()))
+}
+
 impl EngineThread<'_> {
     /// Plans and runs one step. Returns whether there was anything to do.
     pub(crate) fn step(&mut self) -> bool {
@@ -48,7 +92,7 @@ impl EngineThread<'_> {
         let plan = {
             let mut keeper = EngineKeeper {
                 context: &mut self.context,
-                prefix_cache: &mut self.prefix_cache,
+                prefix_store: &mut self.prefix_store,
                 active: &mut self.active,
                 first_error: &mut keeper_error,
             };
@@ -139,7 +183,7 @@ impl EngineThread<'_> {
         let ended_at_their_limit = {
             let mut keeper = EngineKeeper {
                 context: &mut self.context,
-                prefix_cache: &mut self.prefix_cache,
+                prefix_store: &mut self.prefix_store,
                 active: &mut self.active,
                 first_error: &mut keeper_error,
             };
@@ -199,10 +243,18 @@ impl EngineThread<'_> {
                                 entry.first_position + read == request.positions_to_read();
                             outcomes
                                 .push((entry.request, EntryOutcome::PromptRead { tokens: read }));
+                            let (first_position, piece_tokens) = store_checkpoint_on_the_way(
+                                &mut self.context,
+                                &mut self.prefix_store,
+                                request,
+                                entry.sequence,
+                                entry.first_position,
+                                piece_tokens,
+                            )?;
                             entries.push(RunEntry {
                                 request: entry.request,
                                 sequence: entry.sequence,
-                                first_position: entry.first_position,
+                                first_position,
                                 tokens: piece_tokens,
                                 logits: if reaches_the_end {
                                     LogitsWanted::AfterLastToken
@@ -327,7 +379,7 @@ impl EngineThread<'_> {
         {
             let mut keeper = EngineKeeper {
                 context: &mut self.context,
-                prefix_cache: &mut self.prefix_cache,
+                prefix_store: &mut self.prefix_store,
                 active: &mut self.active,
                 first_error: &mut keeper_error,
             };

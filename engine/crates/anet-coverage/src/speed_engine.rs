@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 const ENGINE_CONTEXT_CELLS: u32 = 4096;
 const SEQUENCES: u32 = 4;
 const CACHED_SEQUENCES: u32 = 2;
+const PREFIX_STORE_BYTES: u64 = 128 << 20;
 const CONCURRENCY_LEVELS: [usize; 3] = [1, 2, 4];
 const ANSWER_TOKENS: u32 = 128;
 const CACHE_ANSWER_TOKENS: u32 = 4;
@@ -133,7 +134,8 @@ fn engine_with(model: &Arc<Model>, max_draft_tokens: u32) -> Result<ModelEngine,
         EngineSettings {
             context_cells: ENGINE_CONTEXT_CELLS.min(model.max_ctx()),
             sequence_count: NonZeroU32::new(SEQUENCES).expect("non-zero"),
-            cached_sequences: CACHED_SEQUENCES,
+            stored_prefixes: CACHED_SEQUENCES,
+            prefix_store_bytes: PREFIX_STORE_BYTES,
             max_waiting: 16,
             waiting_limit: Duration::from_secs(30),
             output_reserve_cells: ANSWER_TOKENS,

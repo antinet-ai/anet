@@ -157,15 +157,15 @@ impl WorkerModel {
         self.budget
             .check_threads(self.budget.threads())
             .map_err(LoadModelError::from)?;
-        let context_use = if parameters.embedding {
-            ContextUse::Embedding
+        let (context_use, prefix_store_bytes) = if parameters.embedding {
+            (ContextUse::Embedding, 0)
         } else {
-            ContextUse::Chat {
-                sequences: parameters
-                    .engine
-                    .sequences
-                    .saturating_add(parameters.engine.cached_prefixes),
-            }
+            (
+                ContextUse::Chat {
+                    sequences: parameters.engine.sequences,
+                },
+                parameters.engine.prefix_store_bytes(),
+            )
         };
         let planned = load_reservation(
             &bundle,
@@ -173,9 +173,10 @@ impl WorkerModel {
             parameters.context_tokens,
             context_use,
         )?;
+        let planned_bytes = planned.total().saturating_add(prefix_store_bytes);
         let mut reservation = self
             .budget
-            .reserve(planned.total(), "The language model in the worker")
+            .reserve(planned_bytes, "The language model in the worker")
             .map_err(LoadModelError::from)?;
         let connection = self.supervisor.acquire()?;
         let loaded = self.load_in_worker(&connection, &bundle);
@@ -191,8 +192,7 @@ impl WorkerModel {
             .map_err(|_| {
                 ServeError::WorkerLoad(format!(
                     "the worker reserved {reserved_bytes} bytes for model {:?}, more than the {} the service planned",
-                    parameters.name,
-                    planned.total()
+                    parameters.name, planned_bytes
                 ))
             })
             .and_then(|()| {

@@ -5,6 +5,7 @@
 use super::CompareError;
 use anet_serve::{ServeConfig, Service, TaskRegistry};
 use anet_test_support::SignedModelSite;
+use anet_trust::ServePriority;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
@@ -18,6 +19,8 @@ pub struct AnetSiteOptions {
     pub threads: NonZeroU32,
     pub requests_at_once: u32,
     pub context_tokens_per_request: u32,
+    /// The scheduling class the service computes in (specs/0065, PRI-6).
+    pub compute_priority: ServePriority,
 }
 
 pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
@@ -31,6 +34,7 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
         settings.serve.sequences_per_model = requests_at_once;
         settings.serve.context_tokens = context_tokens;
         settings.serve.max_queue = WAITING_REQUESTS;
+        settings.serve.compute_priority = options.compute_priority;
         if let Err(error) = fixture
             .control
             .set_settings(&fixture.configure_admin, settings)

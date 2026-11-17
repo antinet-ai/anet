@@ -1,0 +1,168 @@
+//! The stored prefixes of one chat model (specs/0065, HPS-1 to HPS-7):
+//! finished sequences kept as the runtime sequence states in host memory,
+//! outside the model's context, so that no answer's tokens attend over
+//! them. The index decides what is kept and found; this holds the states
+//! and moves them in and out of the context.
+
+use std::collections::HashMap;
+
+use anet_engine::{Continuation, PrefixCache};
+use anet_lm::context::session::SeqState;
+use tracing::info;
+
+use crate::budget::MemoryReservation;
+use crate::engine_request::PositionKey;
+use crate::errors::{InitWorkerError, SharedStepError};
+use crate::llm::Model;
+use crate::shared_steps::SharedStepContext;
+
+pub(crate) struct PrefixStore {
+    index: PrefixCache<PositionKey>,
+    states: HashMap<u64, SeqState>,
+    _memory: Option<MemoryReservation>,
+}
+
+impl PrefixStore {
+    /// Reserves the store's whole byte limit from the model's budget
+    /// (HPS-2). A limit or an entry count of 0 keeps nothing and reserves
+    /// nothing.
+    pub(crate) fn new(
+        model: &Model,
+        byte_limit: u64,
+        entry_limit: u32,
+    ) -> Result<Self, InitWorkerError> {
+        let keeps_anything = byte_limit > 0 && entry_limit > 0;
+        let memory = if keeps_anything {
+            Some(model.budget.reserve(byte_limit, "The prefix store")?)
+        } else {
+            None
+        };
+        // The runtime keeps, in a sequence's state, only the window before
+        // its end for sliding-window layers, so such a model continues a
+        // stored state at its end and nowhere else (PCH-5).
+        let shape = model.shape();
+        let continuation = if (0..shape.n_layer).any(|layer| shape.is_swa(layer)) {
+            Continuation::AtItsEndOnly
+        } else {
+            Continuation::AtAnyPosition
+        };
+        Ok(Self {
+            index: PrefixCache::new(byte_limit, entry_limit, continuation),
+            states: HashMap::new(),
+            _memory: memory,
+        })
+    }
+
+    pub(crate) fn held_bytes(&self) -> u64 {
+        self.index.held_bytes()
+    }
+
+    pub(crate) fn entry_count(&self) -> usize {
+        self.index.entry_count()
+    }
+
+    /// The positions of `keys` that `owner` could start from.
+    pub(crate) fn longest_prefix(&self, owner: &str, keys: &[PositionKey]) -> u32 {
+        self.index
+            .longest_prefix(owner, keys)
+            .map_or(0, |prefix| prefix.positions)
+    }
+
+    /// The position at which a sequence reading `keys` should be stored
+    /// on its way (HPS-11).
+    pub(crate) fn fork_position(&self, owner: &str, keys: &[PositionKey]) -> Option<u32> {
+        self.index.fork_position(owner, keys)
+    }
+
+    /// Puts `owner`'s longest stored prefix of `keys` into the empty
+    /// `sequence`, at most `most_positions` of it, and returns how many
+    /// positions the sequence then holds (HPS-4). Where the state cannot be
+    /// put back, or the model cannot continue exactly at the cut (HPS-5),
+    /// the sequence is left empty and the prompt is read anew.
+    pub(crate) fn restore(
+        &mut self,
+        owner: &str,
+        keys: &[PositionKey],
+        most_positions: u32,
+        context: &mut SharedStepContext<'_>,
+        sequence: u32,
+    ) -> Result<u32, SharedStepError> {
+        let Some(prefix) = self.index.use_prefix(owner, keys) else {
+            return Ok(0);
+        };
+        let positions = prefix.positions.min(most_positions);
+        if positions == 0 {
+            return Ok(0);
+        }
+        let Some(state) = self.states.get(&prefix.handle) else {
+            self.index.forget(prefix.handle);
+            return Ok(0);
+        };
+        if let Err(error) = context.restore_sequence(state, sequence) {
+            info!(
+                sequence,
+                %error,
+                "A stored prefix could not be restored and the prompt is read anew"
+            );
+            context.remove_from(sequence, 0)?;
+            return Ok(0);
+        }
+        let cut_is_exact = if positions < prefix.entry_positions {
+            match context.remove_from(sequence, positions) {
+                Ok(()) => context.can_continue_at(sequence, positions)?,
+                Err(SharedStepError::CannotCutSequence { .. }) => false,
+                Err(error) => return Err(error),
+            }
+        } else {
+            context.can_continue_at(sequence, positions)?
+        };
+        if !cut_is_exact {
+            info!(
+                sequence,
+                positions, "A stored prefix could not be continued exactly and was not used"
+            );
+            context.remove_from(sequence, 0)?;
+            return Ok(0);
+        }
+        Ok(positions)
+    }
+
+    /// Keeps what `sequence` holds, the positions `keys`, for `owner`,
+    /// where the index has room for it (HPS-3, HPS-6). The state's size is
+    /// asked before anything is copied.
+    pub(crate) fn store(
+        &mut self,
+        owner: &str,
+        keys: Vec<PositionKey>,
+        context: &SharedStepContext<'_>,
+        sequence: u32,
+    ) -> Result<(), SharedStepError> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let bytes = context.sequence_state_bytes(sequence)?;
+        let Some(storing) = self.index.store(owner, keys, bytes) else {
+            return Ok(());
+        };
+        for dropped in storing.dropped {
+            self.states.remove(&dropped);
+        }
+        match context.save_sequence(sequence) {
+            Ok(state) => {
+                self.states.insert(storing.handle, state);
+                Ok(())
+            }
+            Err(error) => {
+                self.index.forget(storing.handle);
+                Err(error)
+            }
+        }
+    }
+
+    /// Drops every stored prefix of `owner` (HPS-7).
+    pub(crate) fn forget_owner(&mut self, owner: &str) {
+        for dropped in self.index.forget_owner(owner) {
+            self.states.remove(&dropped);
+        }
+    }
+}

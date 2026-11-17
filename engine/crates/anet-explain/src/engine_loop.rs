@@ -24,9 +24,12 @@ pub struct EngineSettings {
     pub context_cells: u32,
     /// How many requests may be computed at once.
     pub sequence_count: NonZeroU32,
-    /// How many finished prompts and answers are kept for later requests
-    /// of the same principal to start from (specs/0063, PCH-1).
-    pub cached_sequences: u32,
+    /// How many finished prompts and answers are kept, outside the
+    /// context, for later requests of the same principal to start from,
+    /// and the most host memory they may hold together (specs/0065,
+    /// HPS-2). Either at 0 keeps none.
+    pub stored_prefixes: u32,
+    pub prefix_store_bytes: u64,
     pub max_waiting: u32,
     pub waiting_limit: Duration,
     pub output_reserve_cells: u32,
@@ -46,6 +49,10 @@ pub struct EngineStats {
     pub decoded_tokens: u64,
     pub drafted_tokens: u64,
     pub accepted_draft_tokens: u64,
+    /// The finished sequences kept outside the context now, and the host
+    /// memory they hold (specs/0065, HPS-2).
+    pub stored_prefixes: u64,
+    pub stored_prefix_bytes: u64,
 }
 
 /// A completion the engine has taken, and the number to cancel it by.

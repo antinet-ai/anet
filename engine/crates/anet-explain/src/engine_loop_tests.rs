@@ -22,7 +22,8 @@ fn settings(context_cells: u32, sequence_count: u32) -> EngineSettings {
     EngineSettings {
         context_cells,
         sequence_count: NonZeroU32::new(sequence_count).expect("non-zero"),
-        cached_sequences: 2,
+        stored_prefixes: 2,
+        prefix_store_bytes: 64 << 20,
         max_waiting: 8,
         waiting_limit: Duration::from_secs(30),
         output_reserve_cells: 16,
@@ -448,3 +449,6 @@ mod timing_tests;
 
 #[path = "engine_window_tests.rs"]
 mod window_tests;
+
+#[path = "engine_store_tests.rs"]
+mod store_tests;

@@ -352,6 +352,8 @@ impl Worker {
                 false,
             ));
         }
+        self.budget
+            .set_compute_priority(request.engine.compute_priority.compute_priority());
         let reserved_before = self.budget.reserved_bytes();
         let files = HandedFiles::receive(&request).map_err(|error| refused(error, false))?;
         let device = match request.device {
