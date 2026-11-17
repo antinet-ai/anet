@@ -407,5 +407,19 @@ async fn the_rust_client_chats_and_embeds() {
     .await
     .unwrap_err();
     assert!(matches!(late, AnetError::Timeout { .. }), "{late}");
+
+    // RS-1: clients that connect together. On Windows the service keeps one
+    // free pipe instance, so most of them find every instance busy and must
+    // wait for the next one; every one must still be served.
+    let together: Vec<_> = (0..24)
+        .map(|_| {
+            let options = options.clone();
+            tokio::spawn(async move { Client::connect(&options).await?.status().await })
+        })
+        .collect();
+    for client in together {
+        let status = client.await.unwrap().unwrap();
+        assert!(status["threads"].as_u64().unwrap() >= 1, "{status}");
+    }
     running.stop().await;
 }

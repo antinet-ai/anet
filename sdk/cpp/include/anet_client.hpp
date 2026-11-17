@@ -60,8 +60,12 @@ inline const char *action_name(Action action) {
     throw Error(anet_error_status(owned.get()), code ? code : "", anet_error_message(owned.get()));
 }
 
+// `take` and `check` read `error` by reference: their callers pass the C
+// call and `error` as two arguments, whose evaluation order C++ leaves open,
+// and MSVC reads a by-value `error` before the call has written it.
+
 // Takes ownership of a returned string, or raises the error.
-inline std::string take(char *text, AnetError *error) {
+inline std::string take(char *text, AnetError *&error) {
     if (text == nullptr) {
         raise(error);
     }
@@ -70,7 +74,7 @@ inline std::string take(char *text, AnetError *error) {
     return copy;
 }
 
-inline void check(bool succeeded, AnetError *error) {
+inline void check(bool succeeded, AnetError *&error) {
     if (!succeeded) {
         raise(error);
     }
