@@ -4,6 +4,7 @@
 //! import of further signed bundles into the site.
 #![allow(dead_code)]
 
+pub mod embedding_site;
 pub mod sdk;
 
 use anet_serve::{ServeConfig, Service, TaskRegistry, WorkerConfig};

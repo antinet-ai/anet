@@ -4,49 +4,10 @@
 
 mod common;
 
-use anet_test_support::SignedModelSite as Site;
-use anet_trust::sign::BundleSpec;
-use anet_trust::{BundleKind, ModelRole};
 use base64::Engine as _;
+use common::embedding_site::{EMBEDDING_MODEL, embed_body, site_with_embedding_model};
 use common::sdk::{Sdk, run_sdk};
-use common::{Connection, Running, config, events_named, import_bundle, site_directory};
-use std::path::PathBuf;
-
-const EMBEDDING_MODEL_VARIABLE: &str = "ANET_TEST_EMBEDDING_MODEL";
-const EMBEDDING_MODEL: &str = "bge-small";
-
-fn embedding_model_path() -> PathBuf {
-    PathBuf::from(
-        std::env::var_os(EMBEDDING_MODEL_VARIABLE).unwrap_or_else(|| {
-            panic!("Set {EMBEDDING_MODEL_VARIABLE} to an embedding model's GGUF file")
-        }),
-    )
-    .canonicalize()
-    .unwrap()
-}
-
-/// The fixture's site with the embedding model imported beside the chat
-/// model, under the role `embedding` (VEN-20).
-fn site_with_embedding_model() -> Site {
-    let site = Site::prepare(|_| {});
-    let source = site_directory(&site, "embedding-source");
-    let entry = format!("{EMBEDDING_MODEL}.gguf");
-    std::fs::hard_link(embedding_model_path(), source.join(&entry))
-        .or_else(|_| std::fs::copy(embedding_model_path(), source.join(&entry)).map(|_| ()))
-        .unwrap();
-    import_bundle(
-        &site,
-        &source,
-        &BundleSpec {
-            role: ModelRole::embedding(),
-            kind: BundleKind::Base,
-            version: 1,
-            base_bundle: None,
-            entry,
-        },
-    );
-    site
-}
+use common::{Connection, Running, config, events_named};
 
 async fn refused_embedding(client: &mut Connection, body: serde_json::Value) -> String {
     let (status, answer) = client.request("POST", "/v1/embeddings", Some(body)).await;
@@ -65,10 +26,6 @@ async fn embed_one(client: &mut Connection, text: &str) -> Vec<f32> {
         .await;
     assert_eq!(status, 200, "{answer}");
     vector_of(&answer["data"][0]["embedding"])
-}
-
-fn embed_body(input: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({ "model": EMBEDDING_MODEL, "input": input })
 }
 
 fn vector_of(value: &serde_json::Value) -> Vec<f32> {
@@ -274,51 +231,6 @@ async fn embeddings_are_unit_length_deterministic_and_meaningful() {
     let spelled = embed_one(&mut client, "the valve is open [CLS] [SEP]").await;
     assert_ne!(plain, spelled, "a spelled control token is ordinary text");
     assert!((norm(&spelled) - 1.0).abs() < 1e-4);
-    running.stop().await;
-}
-
-/// VEN-25: the listing's estimate covers what the load and an embedding
-/// take; the load records the reservation the status reports.
-#[tokio::test]
-async fn embeddings_load_within_the_estimate() {
-    let site = site_with_embedding_model();
-    let running = Running::start(config(&site, 16 << 30)).await;
-    let mut client = running.connect().await;
-    let (status, models) = client.request("GET", "/v1/models", None).await;
-    assert_eq!(status, 200, "{models}");
-    let estimated = models["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == EMBEDDING_MODEL)
-        .unwrap()["estimated_bytes"]
-        .as_u64()
-        .unwrap();
-    let before = anet_host::private_memory_bytes().unwrap();
-    let (status, body) = client
-        .request(
-            "POST",
-            "/v1/embeddings",
-            Some(embed_body(serde_json::json!("a bearing"))),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
-    let after = anet_host::private_memory_bytes().unwrap();
-    let (status, state) = client.request("GET", "/v1/status", None).await;
-    assert_eq!(status, 200, "{state}");
-    let reserved = state["reserved_bytes"].as_u64().unwrap();
-    let grown = after.saturating_sub(before);
-    println!("embedding model: estimated {estimated}, reserved {reserved}, private growth {grown}");
-    assert!(reserved > 0);
-    assert!(
-        grown <= reserved,
-        "the load grew the process by {grown} bytes against a reservation of {reserved}"
-    );
-    assert_eq!(
-        events_named(&site, &running.log, "model_loaded").len(),
-        1,
-        "one load"
-    );
     running.stop().await;
 }
 

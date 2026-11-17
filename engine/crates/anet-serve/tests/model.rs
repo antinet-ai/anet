@@ -1263,10 +1263,12 @@ async fn the_official_sdks_read_the_answers() {
     running.stop().await;
 }
 
-/// specs/0051 PFX-2 to PFX-5 on the test model: a repeated request reads
-/// one token anew, a conversation grown by its answer and a new question
-/// keeps most of its prompt, and what it keeps is right: the grown request
-/// answers the same on the reused context as on a freshly loaded model.
+/// specs/0051 PFX-2 to PFX-4 on the test model: a repeated request reads
+/// one token anew, and a conversation grown by its answer and a new question
+/// keeps most of its prompt. The answer text is not compared with a fresh
+/// read: a prompt read in other step shapes gives logits that differ in the
+/// last bits, so greedy answers part at near ties (measured in specs/0063,
+/// PCH-5, whose logits test shows a kept prefix is exact).
 #[tokio::test]
 async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
     let site = Site::prepare(|_| {});
@@ -1300,7 +1302,6 @@ async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
         input - 1,
         "a repeated request read more than one token: {repeated}"
     );
-    assert_eq!(repeated["output"][0]["content"][0]["text"], answer.as_str());
     println!("repeated request: {cached} of {input} input tokens cached");
 
     let mut grown = first;
@@ -1310,8 +1311,7 @@ async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
         { "role": "user", "content": "Name one more. Answer with one word." }
     ]);
     grown["max_output_tokens"] = serde_json::json!(8);
-    grown["keep_alive"] = serde_json::json!(0);
-    let (status, reused) = post(socket, "/v1/responses", grown.clone()).await;
+    let (status, reused) = post(socket, "/v1/responses", grown).await;
     assert_eq!(status, 200, "{reused}");
     let (input, cached) = responses_input_tokens(&reused);
     assert!(input > first_input, "{reused}");
@@ -1321,32 +1321,6 @@ async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
     );
     assert!(cached < input, "{reused}");
     println!("grown conversation: {cached} of {input} input tokens cached");
-
-    // `keep_alive` 0 unloads the model once it is idle, so the same request
-    // then reads its whole prompt on a fresh context, and must answer the
-    // same.
-    let mut unloaded = Vec::new();
-    for _ in 0..250 {
-        unloaded = site.events_named(&running.log, "model_unloaded");
-        if !unloaded.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(
-        unloaded.len(),
-        1,
-        "the model was not unloaded: {unloaded:?}"
-    );
-    grown.as_object_mut().unwrap().remove("keep_alive");
-    let (status, fresh) = post(socket, "/v1/responses", grown).await;
-    assert_eq!(status, 200, "{fresh}");
-    let (_, fresh_cached) = responses_input_tokens(&fresh);
-    assert_eq!(fresh_cached, 0, "the model was not reloaded: {fresh}");
-    assert_eq!(
-        reused["output"][0]["content"][0]["text"], fresh["output"][0]["content"][0]["text"],
-        "the reused context answered differently from a fresh one"
-    );
     running.stop().await;
 }
 
