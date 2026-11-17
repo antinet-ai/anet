@@ -6,6 +6,7 @@
 //! mode does the same for decision models (specs/0024, `decide.rs`).
 
 mod build_facts;
+mod compare;
 mod decide;
 mod speed;
 mod speed_engine;
@@ -72,6 +73,8 @@ enum CoverageError {
     },
     #[error("Could not write the record: {0}")]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Compare(#[from] compare::CompareError),
 }
 
 fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> CoverageError {
@@ -273,6 +276,10 @@ fn main() -> ExitCode {
 fn run(arguments: &[String]) -> Result<bool, CoverageError> {
     if arguments.first().is_some_and(|first| first == "decide") {
         return decide::run(&arguments[1..]);
+    }
+    if arguments.first().is_some_and(|first| first == "compare") {
+        compare::run(&arguments[1..])?;
+        return Ok(true);
     }
     if arguments.first().is_some_and(|first| first == "speed") {
         return speed::run(&arguments[1..]);
