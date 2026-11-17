@@ -15,5 +15,7 @@ pub use budget::{ComputePriority, EngineBudget, MemoryReservation, enter_idle_cl
 pub use cores::{cpu_inference_thread_cap, physical_cores};
 pub use cpu::ensure_supported_cpu;
 pub use errors::{BudgetError, CoreCountError, UnsupportedCpuError};
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+pub use memory::private_memory_bytes_of;
 pub use memory::{private_memory_bytes, resident_memory_bytes};
 pub use process::{ProcessIdentity, ProcessWatch, ProcessWatchError};
