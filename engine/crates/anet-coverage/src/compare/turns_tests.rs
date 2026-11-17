@@ -79,6 +79,9 @@ async fn a_plan_with_a_twice_named_engine_or_a_remote_target_is_refused_before_a
     ));
 }
 
+/// Unix only: engines start through `sh -c`, which the tool builds for Unix
+/// alone (`process.rs`).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn engines_are_started_and_stopped_in_turn_every_round_and_get_the_same_requests() {
     let folder = tempfile::tempdir().unwrap();
