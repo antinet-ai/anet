@@ -1324,6 +1324,66 @@ async fn the_prefix_is_reused_for_repeated_and_grown_conversations() {
     running.stop().await;
 }
 
+/// The usage chunk of a streamed chat answer.
+fn streamed_usage(bytes: &[u8]) -> serde_json::Value {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str::<serde_json::Value>(data).unwrap())
+        .find(|event| event["usage"].is_object())
+        .map(|event| event["usage"].clone())
+        .expect("the stream sent no usage")
+}
+
+/// specs/0066 CTU-1 and CTU-2: the chat route reports the prompt tokens
+/// kept from the cache, streamed and not, and `prompt_tokens` still counts
+/// every prompt token.
+#[tokio::test]
+async fn the_chat_route_reports_cached_prompt_tokens() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let socket = &site.socket_path;
+    let request = chat(
+        serde_json::json!([
+            { "role": "system", "content": "You are a helpful assistant." },
+            { "role": "user", "content": "Name one kind of pump. Answer with one word." }
+        ]),
+        8,
+    );
+
+    let (status, first) = post(socket, "/v1/chat/completions", request.clone()).await;
+    assert_eq!(status, 200, "{first}");
+    let prompt_tokens = first["usage"]["prompt_tokens"].as_u64().unwrap();
+    assert_eq!(
+        first["usage"]["prompt_tokens_details"]["cached_tokens"], 0,
+        "{first}"
+    );
+
+    let (status, again) = post(socket, "/v1/chat/completions", request.clone()).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["usage"]["prompt_tokens"], prompt_tokens, "{again}");
+    assert_eq!(
+        again["usage"]["prompt_tokens_details"]["cached_tokens"],
+        prompt_tokens - 1,
+        "{again}"
+    );
+
+    let mut streamed = request;
+    streamed["stream"] = serde_json::json!(true);
+    streamed["stream_options"] = serde_json::json!({ "include_usage": true });
+    let (status, bytes) = post_bytes(socket, "/v1/chat/completions", streamed).await;
+    assert_eq!(status, 200);
+    let usage = streamed_usage(&bytes);
+    assert_eq!(usage["prompt_tokens"], prompt_tokens, "{usage}");
+    assert_eq!(
+        usage["prompt_tokens_details"]["cached_tokens"],
+        prompt_tokens - 1,
+        "{usage}"
+    );
+    running.stop().await;
+}
+
 /// specs/0063 PCH-8: once the engine is told a principal is gone, nothing
 /// of that principal's prompts is left to start a later request from.
 #[tokio::test]

@@ -6,7 +6,7 @@
 use super::tools::{ToolAnswer, ToolPlan, parse_tool_answer};
 use super::types::{
     ChatCompletion, ChatCompletionChunk, Choice, ChunkChoice, Delta, FunctionCallObject,
-    ResponseMessage, ToolCallDelta, ToolCallObject, Usage,
+    PromptTokensDetails, ResponseMessage, ToolCallDelta, ToolCallObject, Usage,
 };
 use crate::engine::CompletionHandle;
 use crate::errors::ServeError;
@@ -140,6 +140,9 @@ impl Generation {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.prompt_tokens + self.completion_tokens,
+            prompt_tokens_details: Some(PromptTokensDetails {
+                cached_tokens: self.cached_tokens.min(self.prompt_tokens),
+            }),
         }
     }
 }
