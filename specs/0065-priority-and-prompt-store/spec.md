@@ -104,6 +104,7 @@ Withdrawn by this spec, in the specs that state them:
 - A state is restored into a context of the same model and settings it came from, in the same process. llama.cpp needs one run of free cells as long as the state; where it finds none, or refuses the state for another reason, the sequence is emptied and the prompt is read anew, with a log line.
 - States hold prompt content of a principal. They live only in the engine's memory, are found only by the same principal, and are zeroed when dropped (HPS-7). The threat model's entry for the prefix cache is updated to name host memory.
 - `normal` priority lets anet compete with the vendor's software for the threads it has been given. The thread count cap of specs/0004 still holds. The setting's description says so, and the default stays `idle`.
+- On Windows the worker process is started in the idle priority class and refused where it is not (specs/0029). That stays whatever this setting says, so `normal` reaches Windows only where the service runs models in its own process. Making the worker process follow the setting, and checking it, needs the Windows PC (TODO.md).
 - Windows and Linux x86 checks go to TODO.md under "Not yet verified".
 
 ## Status log
