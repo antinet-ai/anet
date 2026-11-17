@@ -50,6 +50,53 @@ impl Sdk {
         let library = format!("{target}/debug");
         let rpath = format!("-Wl,-rpath,{library}");
         let program = format!("{library}/anet-cpp-{area}");
+        // MSVC on Windows: the import library `anet_client.dll.lib` links the
+        // DLL, and the program sits beside the DLL, where Windows looks first.
+        let objects = format!("/Fo{library}/");
+        let msvc_program = format!("/Fe{program}.exe");
+        let executable = if cfg!(windows) {
+            format!("{program}.exe")
+        } else {
+            program.clone()
+        };
+        let import_library = format!("{library}/anet_client.dll.lib");
+        // npm is a batch file on Windows, which `Command` runs only by its
+        // full name.
+        let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+        let compile = if cfg!(windows) {
+            vec![
+                "cl",
+                "/nologo",
+                "/std:c++17",
+                "/EHsc",
+                "/W4",
+                "/WX",
+                // MSVC alone deprecates the standard `getenv` the tests read
+                // their settings with.
+                "/D_CRT_SECURE_NO_WARNINGS",
+                &tests,
+                &objects,
+                &msvc_program,
+                "/link",
+                &import_library,
+            ]
+        } else {
+            vec![
+                "c++",
+                "-std=c++17",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pthread",
+                &tests,
+                "-L",
+                &library,
+                "-lanet_client",
+                &rpath,
+                "-o",
+                &program,
+            ]
+        };
         let commands: Vec<Vec<&str>> = match self {
             Sdk::Python => vec![vec![
                 "uv",
@@ -61,7 +108,7 @@ impl Sdk {
                 &tests,
             ]],
             Sdk::Node => vec![
-                vec!["npm", "ci", "--no-audit", "--no-fund"],
+                vec![npm, "ci", "--no-audit", "--no-fund"],
                 vec!["node", "--test", &tests],
             ],
             // Restores run in locked mode (Directory.Build.props), so the
@@ -87,22 +134,8 @@ impl Sdk {
                     "--target-dir",
                     &target,
                 ],
-                vec![
-                    "c++",
-                    "-std=c++17",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-pthread",
-                    &tests,
-                    "-L",
-                    &library,
-                    "-lanet_client",
-                    &rpath,
-                    "-o",
-                    &program,
-                ],
-                vec![&program],
+                compile,
+                vec![&executable],
             ],
         };
         commands
