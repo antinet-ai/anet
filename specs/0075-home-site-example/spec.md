@@ -5,7 +5,7 @@
 | Status | Approved |
 | Implements | A runnable example of the inference layer on real devices; AGENTS.md section 2 (no outbound connections unless a spec defines them, authenticate every program), section 3 (the operator decides, every decision explained and logged), section 6 (never act on a machine by itself) |
 | Affects | New `engine/crates/anet-objects` (the object-detection task) and its registration in `anet-cli`; new `examples/home-site/` (`agent/`, `web/`, `import/`, `setup-site.sh`, `run.sh`); `.gitignore`; `security/threat-model.md`; `TODO.md` |
-| Approved by | Ibrahim Rayamah, 2026-11-18 ("yes good" to the detector design, "we need to do this rn ... for a demo") |
+| Approved by | Ibrahim Rayamah, 2026-11-18 ("yes good" to the detector design, "we need to do this rn ... for a demo"); 2026-11-19 for HOME-14 and HOME-15 ("I want it to be like a real-time video", "we only track humans and dangerous objects hazards , fire") |
 
 ## Problem and outcome
 
@@ -22,6 +22,7 @@ Show the anet inference layer end to end on two real home devices, through the e
 Each fact says whether it was measured, read from source or cited.
 
 - **Camera.** Mercusys cameras serve RTSP on port 554 at `rtsp://<ip>:554/stream1` (high quality) and `/stream2` (low quality) once a camera account is made in the Mercusys app under Device Settings > Advanced Settings > Camera Account; ONVIF is on port 2020 (cited, mercusys.com FAQ 1168 and 1190). `ffmpeg` is installed here (`/opt/homebrew/bin/ffmpeg`, measured).
+- **Camera timestamps.** The MC200 sends `stream2` steadily, one packet about every 60 ms (16.7 frames a second), but its timestamps are not in order: every 1.4 to 2.5 seconds they step back about 0.4 seconds and later forward again (measured 2026-11-19 with `ffprobe` on the packets: arrival gap median 60 ms and at most 187 ms, timestamp gap up to 374 ms and negative). A reader that trusts them drops the six or seven frames of each step back; the agent's stream showed 12 frames a second with a stall of 0.4 to 0.55 seconds at each step.
 - **Plug.** The `tapo` library (`~/Desktop/tapo`, version 0.13.0, Rust core with a Python binding) speaks the plug's local protocol and lists the P115 as supported, with `on`, `off`, `get_device_info`, `get_current_power` and `get_energy_usage` (read from source). The local protocol authenticates with the TP-Link account's email and password; the handshake runs on the local network and needs no internet once the plug is set up (read from source; to be confirmed on the device, see Risks).
 - **Sensor task.** `anet serve` registers `anet_sensors::PatternTask` (`anet-cli/src/main.rs`); a case is one sensor's 513 samples, oldest first, with the time of the newest; the task's site settings carry a reference series for the noise floor, urgency bands and scoring modes; the verdict carries a confidence (read from source, specs/0013, specs/0023). Decide, explanation and act are in the Python SDK (`sdk/python`, specs/0055, read from source).
 - **Detector.** The vision tier ships YOLOv8n trained on COCO as `prod_X86_9275710_YOLOV8_V1.0.0/model.onnx`: input `images` [1, 3, 640, 640], output `output0` [1, 84, 8400], no suppression in the graph (read from the file). The vision tier itself runs on Linux only; on this Mac only an emulated x86 build exists, five to ten times slower (vision/README.md, specs/0030 notes). The decision runtime (OpenVINO) runs ONNX natively here (specs/0024).
@@ -41,6 +42,7 @@ Out:
 
 - The vision tier (`anet serve --vision`), which runs on Linux only today. The detector runs on the decision loop instead.
 - A service route to import decision bundles; recorded in TODO.md.
+- Fire and smoke. The detector here was trained on COCO, which has no such kind; tracking them needs a detector trained on fire and smoke, imported and signed like this one, after which they are two more tracked kinds in the settings. Recorded in TODO.md.
 - Training on the labels. The labels are recorded; the training loop is not built.
 - Sign-in on the screen. The screen and the agent listen on `127.0.0.1` only.
 
@@ -54,6 +56,8 @@ Out:
 - **HOME-6** (withdrawn 2026-11-18: a detector replaces the vision-language model) 
 - **HOME-12** The agent SHALL send the newest camera frame to anet's `object-detection` task each time the last detection returns, show every frame as it arrives, and show the boxes, labels and confidence over the live picture.
 - **HOME-13** The `object-detection` task SHALL refuse a case whose image is not base64 PNG or JPEG or exceeds the site's pixel bound, and outputs that are not one finite f32 tensor of [1, 4 + labels, anchors]; it SHALL suppress overlapping boxes of one class above the site's overlap limit.
+- **HOME-14** The `object-detection` task SHALL report only the kinds of object the site's settings name as tracked: no box, count, answer or confidence SHALL come from another kind. It SHALL refuse settings whose tracked kinds are empty, repeated or not among the detector's labels. The example tracks `person`, `knife` and `scissors`, the people and dangerous objects this detector knows.
+- **HOME-15** The agent SHALL pass on every frame the camera sends, in arrival order, whatever the camera's timestamps say, and SHALL neither drop nor repeat a frame to fit a frame rate.
 - **HOME-7** WHEN a decision is shown, the screen SHALL offer Confirm and Dismiss, and WHEN the person taps one, the agent SHALL record it through anet's act route. The explanation SHALL come from anet's explanation route.
 - **HOME-8** The plug SHALL change state only when a person taps the switch on the screen. No decision, observation or timer SHALL change it.
 - **HOME-9** IF the camera, the plug or anet fails, THEN the screen SHALL show one plain sentence for that source and its last good value with its time, and SHALL never show made-up or default values.
@@ -69,6 +73,8 @@ Out:
 | HOME-4, 5 | Agent unit test of the window buffer; real run until the first decision, with its record read back | Owed |
 | HOME-12 | Real run with the camera | Run 2026-11-19 with the MC200 (stream2, 1280×720 at 15 fps): 13 frames a second and 11 to 12 detections a second reach the browser through the screen, boxes drawn over the live picture (bed, bowl, mouse, person). anet alone sustained 17.9 detections a second on a real frame (median 51 ms, p95 96 ms) |
 | HOME-13 | `cargo test -p anet-objects` | Run 2026-11-18: 8 passed (letterbox geometry and planes, reference, suppression, verdict and attributes, empty frame, malformed outputs, config and case checks). Through the service on this Mac: a test-video frame gave `person` 0.442 with its box, 49 to 69 ms per decision once the explanation model had loaded |
+| HOME-14 | `cargo test -p anet-objects`; real run with untracked objects in view | Owed |
+| HOME-15 | Real run: frames a second and the longest gap at the agent and through the screen, against the camera's packets | Owed |
 | HOME-7 | Real run: confirm one decision, read it back from `/v1/records` | Owed |
 | HOME-8 | Code review (one call site for on and off) and a real tap | Owed |
 | HOME-9 | Real run: unplug the camera, power off the plug, stop anet; read the screen | Owed |
@@ -78,6 +84,8 @@ Out:
 ## Design
 
 - **Detector on the decision loop, not the vision tier.** The vision tier needs Linux; on this Mac it would run emulated. The decision loop already gives a confidence, a record per frame, the explanation for unsure cases and the operator's action, so the detector became one more task beside the sensor-pattern task. Boxes are given in the detector's square because `interpret` sees only outputs; the screen maps them back with the frame size.
+- **Tracked kinds in the task, not on the screen.** A filter on the screen would leave every bowl and mouse in the records and in the answer's label and confidence. The task takes `tracked_labels`, a subset of its labels, and scores each anchor over those kinds only, so the records, the answer and the screen agree. The confidence that nothing is there is one minus the strongest tracked score.
+- **Arrival order, not camera time.** ffmpeg stamps each packet with the clock at arrival (`-use_wallclock_as_timestamps 1`) and writes every decoded frame (`-fps_mode passthrough`). Rejected: reordering by the camera's timestamps, which would show frames out of order and add 0.4 seconds of delay.
 - **Agent in Python.** The Python SDK is the only SDK with the decision loop today, and the tapo library has a Python binding, so one small process does data collection and inference calls. FastAPI on uvicorn serves the screen; frames come from one long-lived `ffmpeg` reading `stream2` and writing the latest JPEG. Rejected: a Rust agent (`anet-client` has no decision calls yet), and putting the agent inside the Next.js server (no tapo binding for Node).
 - **Screen from viralweb, not rebuilt.** The user's direction: take the existing interface code and change it. Only the interface layer comes over; the app's data layer cannot run without its database and services.
 - **Noise floor.** The first full window, taken while the plug's load runs normally, becomes the task's reference series through the site settings; the bands start at the values of specs/0013's tests and are shown as settings, not hidden.
@@ -95,3 +103,4 @@ Out:
 
 - 2026-11-18: Draft.
 - 2026-11-18: Changed to a detector on the decision loop and approved by Ibrahim Rayamah for the demo.
+- 2026-11-19: HOME-14 (tracked kinds) and HOME-15 (every frame, in arrival order) added on Ibrahim Rayamah's direction, after measuring the camera's timestamps.
