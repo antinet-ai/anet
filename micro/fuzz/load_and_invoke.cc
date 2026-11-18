@@ -12,9 +12,23 @@ constexpr size_t kArenaBytes = 512 * 1024;
 constexpr size_t kLargestModelBytes = 1024 * 1024;
 constexpr size_t kLargestInputBytes = 64 * 1024;
 
+// Every input starts from these same contents, so a finding never depends on what an earlier
+// input left behind and always reproduces alone (specs/0070, HRD-10).
+constexpr uint8_t kResetPattern = 0xA5;
+
 alignas(16) uint8_t arena[kArenaBytes];
 alignas(16) uint8_t model_bytes[kLargestModelBytes];
 uint8_t input_bytes[kLargestInputBytes];
+size_t previous_model_size = kLargestModelBytes;
+
+void ResetSharedBuffers(size_t model_size) {
+  std::memset(arena, kResetPattern, sizeof(arena));
+  std::memset(input_bytes, kResetPattern, sizeof(input_bytes));
+  if (previous_model_size > model_size) {
+    std::memset(model_bytes + model_size, kResetPattern, previous_model_size - model_size);
+  }
+  previous_model_size = model_size;
+}
 
 }  // namespace
 
@@ -22,6 +36,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   if (size == 0 || size > kLargestModelBytes) {
     return -1;
   }
+  ResetSharedBuffers(size);
   // The runtime reads the model in place, so it is copied to an aligned buffer first, exactly
   // as firmware keeps a model in aligned flash.
   std::memcpy(model_bytes, data, size);

@@ -1,9 +1,15 @@
 #include "model_check.h"
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 
+#include "anet_runtime/micro/flatbuffer_conversions.h"
 #include "anet_runtime/micro/flatbuffer_utils.h"
+#include "anet_runtime/micro/kernels/internal/runtime_shape.h"
+#include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_interpreter.h"
+#include "flatbuffers/flexbuffers.h"
 
 namespace anet_micro {
 namespace {
@@ -55,12 +61,83 @@ bool PerChannelScalesFitTheShape(const anet_runtime::Tensor& tensor, int32_t qua
          scale_count;
 }
 
-bool TensorIsValid(const anet_runtime::Tensor& tensor, size_t buffer_count) {
-  if (tensor.buffer() >= buffer_count || tensor.sparsity() != nullptr) {
+struct ZeroPointRange {
+  int64_t lowest;
+  int64_t highest;
+};
+
+// The runtime keeps a zero point as int32, and a zero point outside its element type's range
+// makes the kernels' offset arithmetic overflow (specs/0070, HRD-4).
+ZeroPointRange ZeroPointRangeOf(anet_runtime::TensorType type) {
+  switch (type) {
+    case anet_runtime::TensorType_INT4:
+      return {-8, 7};
+    case anet_runtime::TensorType_INT8:
+      return {std::numeric_limits<int8_t>::min(), std::numeric_limits<int8_t>::max()};
+    case anet_runtime::TensorType_UINT8:
+      return {0, std::numeric_limits<uint8_t>::max()};
+    case anet_runtime::TensorType_INT16:
+      return {std::numeric_limits<int16_t>::min(), std::numeric_limits<int16_t>::max()};
+    case anet_runtime::TensorType_UINT16:
+      return {0, std::numeric_limits<uint16_t>::max()};
+    default:
+      return {std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()};
+  }
+}
+
+bool QuantizationValuesAreValid(const anet_runtime::QuantizationParameters& quantization,
+                                anet_runtime::TensorType type) {
+  if (const auto* scales = quantization.scale()) {
+    for (const float scale : *scales) {
+      if (!std::isfinite(scale) || !(scale > 0.0f)) {
+        return false;
+      }
+    }
+  }
+  if (const auto* zero_points = quantization.zero_point()) {
+    const ZeroPointRange range = ZeroPointRangeOf(type);
+    for (const int64_t zero_point : *zero_points) {
+      if (zero_point < range.lowest || zero_point > range.highest) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Constant data shorter than the shape lets kernels read past it into the rest of the model,
+// and longer data means the shape is not what the converter wrote (specs/0070, HRD-3). Types
+// without a fixed element size (strings, resources, variants) are left to their kernels.
+bool ConstantDataFitsTheShape(const anet_runtime::Tensor& tensor, const anet_runtime::Buffer& buffer,
+                              uint64_t element_count) {
+  const auto* data = buffer.data();
+  if (data == nullptr || data->size() == 0) {
+    return true;
+  }
+  anet_runtime::AnetRuntimeType runtime_type;
+  if (anet_runtime::ConvertTensorType(tensor.type(), &runtime_type) != anet_runtime::kAnetRuntimeOk) {
+    return false;
+  }
+  const int bits_per_element = anet_runtime::AnetRuntimeTypeGetSizeBits(runtime_type);
+  if (bits_per_element <= 0) {
+    return true;
+  }
+  const uint64_t expected_bytes =
+      (element_count * static_cast<uint64_t>(bits_per_element) + 7) / 8;
+  return data->size() == expected_bytes;
+}
+
+bool TensorIsValid(const anet_runtime::Tensor& tensor,
+                   const flatbuffers::Vector<flatbuffers::Offset<anet_runtime::Buffer>>& buffers) {
+  if (tensor.buffer() >= buffers.size() || tensor.sparsity() != nullptr) {
     return false;
   }
   uint64_t element_count = 1;
   if (const auto* shape = tensor.shape()) {
+    // Kernels copy shapes into a fixed array of this many dimensions (specs/0070, HRD-2).
+    if (shape->size() > static_cast<flatbuffers::uoffset_t>(anet_runtime::RuntimeShape::kMaxSmallSize)) {
+      return false;
+    }
     for (const int32_t dimension : *shape) {
       if (dimension < 0) {
         return false;
@@ -83,8 +160,21 @@ bool TensorIsValid(const anet_runtime::Tensor& tensor, size_t buffer_count) {
                                                          scale_count)) {
       return false;
     }
+    if (!QuantizationValuesAreValid(*quantization, tensor.type())) {
+      return false;
+    }
   }
-  return true;
+  return ConstantDataFitsTheShape(tensor, *buffers.Get(tensor.buffer()), element_count);
+}
+
+// Custom options are read as a FlexBuffer by the kernels without any check of their own
+// (specs/0070, HRD-5).
+bool CustomOptionsAreValid(const anet_runtime::Operator& op) {
+  const auto* options = op.custom_options();
+  if (options == nullptr || options->size() == 0) {
+    return true;
+  }
+  return flexbuffers::VerifyBuffer(options->data(), options->size());
 }
 
 bool SubgraphReferencesAreValid(const anet_runtime::Operator& op, size_t subgraph_count) {
@@ -102,13 +192,14 @@ bool SubgraphReferencesAreValid(const anet_runtime::Operator& op, size_t subgrap
   return true;
 }
 
-bool SubgraphIsValid(const anet_runtime::SubGraph& subgraph, size_t buffer_count,
+bool SubgraphIsValid(const anet_runtime::SubGraph& subgraph,
+                     const flatbuffers::Vector<flatbuffers::Offset<anet_runtime::Buffer>>& buffers,
                      size_t operator_code_count, size_t subgraph_count) {
   const auto* tensors = subgraph.tensors();
   const size_t tensor_count = tensors == nullptr ? 0 : tensors->size();
   if (tensors != nullptr) {
     for (const anet_runtime::Tensor* tensor : *tensors) {
-      if (!TensorIsValid(*tensor, buffer_count)) {
+      if (!TensorIsValid(*tensor, buffers)) {
         return false;
       }
     }
@@ -126,12 +217,17 @@ bool SubgraphIsValid(const anet_runtime::SubGraph& subgraph, size_t buffer_count
     return true;
   }
   for (const anet_runtime::Operator* op : *operators) {
+    // The runtime reads every operator's input and output lists without a null check
+    // (specs/0070, HRD-1).
+    if (op->inputs() == nullptr || op->outputs() == nullptr) {
+      return false;
+    }
     if (op->opcode_index() >= operator_code_count ||
         op->large_custom_options_offset() > kLargestInBufferOffset ||
         !TensorIndicesAreValid(op->inputs(), tensor_count, true) ||
         !TensorIndicesAreValid(op->outputs(), tensor_count, false) ||
         !TensorIndicesAreValid(op->intermediates(), tensor_count, false) ||
-        !SubgraphReferencesAreValid(*op, subgraph_count)) {
+        !SubgraphReferencesAreValid(*op, subgraph_count) || !CustomOptionsAreValid(*op)) {
       return false;
     }
   }
@@ -195,7 +291,7 @@ bool ModelStructureIsValid(const uint8_t* model_bytes, size_t model_size) {
   const size_t operator_code_count =
       model->operator_codes() == nullptr ? 0 : model->operator_codes()->size();
   for (const anet_runtime::SubGraph* subgraph : *subgraphs) {
-    if (!SubgraphIsValid(*subgraph, buffer_count, operator_code_count, subgraphs->size())) {
+    if (!SubgraphIsValid(*subgraph, *buffers, operator_code_count, subgraphs->size())) {
       return false;
     }
   }
