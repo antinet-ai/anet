@@ -25,3 +25,13 @@ function(anet_micro_make_device_executable target)
     TARGET_DIRECTORY ${target} PROPERTIES COMPILE_OPTIONS -Wno-unused-parameter)
   set_target_properties(${target} PROPERTIES LINK_DEPENDS "${ANET_MICRO_DEVICE_DIRECTORY}/an547.ld")
 endfunction()
+
+# The runtime's Cortex-M timer source reads the core's cycle counter through the device header
+# its build names; the board's description is an547_device.h.
+function(anet_micro_describe_device target)
+  target_include_directories(${target} PRIVATE
+    "${ANET_MICRO_DEVICE_DIRECTORY}"
+    "${CMSIS_PATH}/CMSIS/Core/Include")
+  target_compile_definitions(${target} PRIVATE
+    CMSIS_DEVICE_ARM_CORTEX_M_XX_HEADER_FILE="an547_device.h")
+endfunction()

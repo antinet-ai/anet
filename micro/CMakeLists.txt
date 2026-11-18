@@ -41,6 +41,9 @@ set(ANET_MICRO_RUNTIME_ENABLE_SIGNAL ON CACHE BOOL "" FORCE)
 set(ANET_MICRO_RUNTIME_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ANET_MICRO_RUNTIME_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(runtime EXCLUDE_FROM_ALL SYSTEM)
+if(ANET_MICRO_DEVICE)
+  anet_micro_describe_device(anet_micro_runtime_micro)
+endif()
 
 set(ANET_MICRO_WARNINGS -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror)
 
