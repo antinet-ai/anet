@@ -1,0 +1,169 @@
+# 0076 Micro runtime hardening follow-ups
+
+| Field | Value |
+|---|---|
+| Status | Draft |
+| Implements | The open items of specs/0070 recorded in TODO.md on 2026-11-19: kernel backends no build compiles, the Decode and detection post-processing internals, recursion through control-flow cycles, the imported no-sanitize attribute, and the Helium kernels that fuzzing never ran. AGENTS.md section 1 (fuzz anything read from outside, keep evidence), section 2 (verify before loading); the rule that every failing thing found is fixed in the next spec |
+| Affects | `micro/runtime/` (kernel backends, the Decode kernel and its decode states, detection post-processing, `kernels/internal/common.{h,cc}`, `compatibility.h`, the runtime's CMake); `micro/src/model_check.cc` and its tests; `micro/fuzz/` (two new targets); `micro/tests/` and `micro/targets/cortex-m55/` (a device replay program); `security/threat-model.md`; `TODO.md` |
+| Approved by | |
+
+## Problem and outcome
+
+A sensor node runs whatever model reaches it, on a processor where a fault in the model runtime is a fault in the whole node. Specs/0070 made the runtime refuse hostile models and fuzzed it for 30 minutes with no finding, but five gaps were left open, and each is a place where a hostile or badly converted model could still stop a node or make it read the wrong memory:
+
+- code that ships in `micro/runtime/` but that no build here compiles, so nothing checks that it still works;
+- two kernels the fuzzer barely reached (Decode, which unpacks compressed weights, and detection post-processing, which every object detector ends with);
+- a model whose control-flow operators call each other in a loop, which recurses until the stack runs out;
+- arithmetic the sanitizer is told to ignore, so an overflow there is never reported;
+- the Helium kernels the device actually runs, which were fuzzed only in their portable form on the host.
+
+The outcome: none of those gaps is left. Measured by: every kernel source in `micro/runtime/` built by some build here; a dedicated fuzz run of 30 minutes on each of the two kernels with no finding; cyclic and too-deep control flow refused at load; no no-sanitize attribute left in the runtime and the regression and fuzz runs still clean; and every input of the fuzz corpus run on the Cortex-M55 under QEMU with the same status and the same output bytes as on the host.
+
+## Intent
+
+Close every open item of specs/0070 with a fix and a check that was run, without changing any output for the models that already work.
+
+## Context
+
+Each fact says whether it was measured, read from source or cited.
+
+### Kernel backends (read from source, 2026-11-19)
+
+| Folder | Files | Compiler it needs | Built here |
+|---|---|---|---|
+| `kernels/cmsis_nn/` | 15 | Arm GCC or clang | Yes: host and Cortex-M55 |
+| `kernels/xtensa/` | 71 | Cadence's Xtensa compiler and HiFi library, licensed from Cadence | No |
+| `kernels/arc_mli/` | 17 | An ARC compiler and Synopsys' embARC MLI library | No |
+| `kernels/ceva/` | 11 | CEVA's compiler | No |
+| `kernels/hexagon/` | 2 | Qualcomm's Hexagon SDK | No |
+| `kernels/ethos_u/` | 2 | Arm's Ethos-U driver | No; the model conversion and target specs (0071, 0074) bring the driver in |
+
+Specs/0070 changed the signatures of the quantization helpers; the xtensa and arc_mli folders call them (5 files each) and were edited to match without being compiled. The runtime's CMake offers `xtensa` and `hexagon` as `ANET_MICRO_RUNTIME_OPTIMIZED_KERNELS`. None of these processors is a target in specs/0069 or in the target spec planned next (0074: more Cortex-M targets and physical boards).
+
+### Decode and detection post-processing (read from source)
+
+- Decode (`decode.cc`, `decode_state_lut.cc`, `decode_state_prune.cc`, `decode_state_huffman.cc` and their headers, 56 KB) reads a type, a version and type-specific tables from an ancillary constant tensor. Prepare checks the header's size and version; each decode state's `Setup` and `Decode` read further counts, widths and offsets from the tables.
+- Detection post-processing (37 KB) reads its settings from FlexBuffer custom options and checks their ranges and the tensor shapes at prepare (specs/0070). Non-max suppression sorts scores; a NaN score breaks the strict ordering `std::sort` needs, which the C++ standard leaves undefined.
+- None of the 148 seed models uses Decode. The whole-model fuzzer reaches a kernel only by mutating a model that already uses it, so both kernels were barely run.
+
+### Control flow (read from source)
+
+IF, WHILE and CALL_ONCE name other subgraphs by index. The model check of specs/0069 checks that each index is in range, not that the references are free of cycles; the interpreter prepares and runs a referenced subgraph by calling itself, so a cycle (a subgraph that reaches itself, the main subgraph included) recurses until the stack overflows, and a long chain without a cycle can do the same on the device's 64 KiB stack.
+
+### The no-sanitize attribute (read from source)
+
+`ANET_RUNTIME_NO_SANITIZE_INTEGER_OVERFLOW` sits on six functions in `kernels/internal/common.{h,cc}`:
+
+- the four `MultiplyByQuantizedMultiplier` overloads (32-bit and 64-bit input, single and double rounding); the 32-bit double-rounding one computes `x * (1 << left_shift)` in `int`, which overflows for a large `x` and is undefined for a shift of 31;
+- `AddTensorValuesWithExpectedOverflow` and `MulTensorValuesWithExpectedOverflow`, used by cumulative sum and reductions on int32 and int64 tensors, which rely on two's-complement wrapping that signed arithmetic does not guarantee.
+
+### Helium (measured, specs/0069 and 0070)
+
+The device build uses CMSIS-NN with Helium (MVE) under QEMU's AN547; the host build uses CMSIS-NN's portable C. CMSIS-NN tests both against the same expected outputs. The device tests run 15 tests and one real model; the fuzz corpus of specs/0070 (about 3,800 inputs) never ran on the device.
+
+## Scope
+
+In:
+
+1. Remove the four kernel backends that no build here compiles, and their CMake choices.
+2. A structure-aware fuzz target each for Decode and detection post-processing, and the fixes their findings need.
+3. Refuse cyclic and too-deep control flow at load.
+4. Make the six functions' arithmetic defined and remove the attribute.
+5. A device replay program that runs fuzz inputs on the Cortex-M55 under QEMU, compared with the host.
+
+Out: the Ethos-U backend (0071 and 0074). An iteration limit for WHILE: a loop whose condition never turns false is a hang, not a fault, and the firmware's watchdog is the control (recorded in the threat model). Performance work.
+
+## Requirements
+
+Backends:
+
+- **FUP-1.** Every kernel source under `micro/runtime/` SHALL be compiled by the host build, the Cortex-M55 build or the runtime's suite; the xtensa, arc_mli, ceva and hexagon folders and the CMake choices that select them SHALL be removed.
+
+Decode and detection post-processing:
+
+- **FUP-2.** A fuzz target SHALL build a one-operator model around fuzzed Decode inputs (the encoded tensor, the ancillary tensor with each decode type's header, and the output tensor's type and shape), load it and run it, under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer on Linux.
+- **FUP-3.** A fuzz target SHALL build a one-operator detection post-processing model around fuzzed custom options, box encodings, class scores and anchors, load it and run it, under the same sanitizers.
+- **FUP-4.** IF a Decode ancillary tensor's counts, widths or offsets do not fit the tensors they describe, THEN preparing the Decode kernel SHALL fail with an error status.
+- **FUP-5.** IF a detection score or box is NaN, THEN detection post-processing SHALL give a defined answer without breaking the sort's ordering.
+- **FUP-6.** A 30-minute run of each target SHALL find nothing.
+
+Control flow:
+
+- **FUP-7.** IF a model's subgraph references through IF, WHILE and CALL_ONCE form a cycle, THEN `anet_micro_load` SHALL return `ANET_MICRO_ERROR_MODEL_INVALID`.
+- **FUP-8.** IF a chain of subgraph references is deeper than 8, THEN `anet_micro_load` SHALL return `ANET_MICRO_ERROR_MODEL_INVALID`.
+- **FUP-9.** A model nested 8 deep SHALL load and run on the Cortex-M55 under QEMU within the image's 64 KiB stack, with the stack's high-water mark recorded.
+
+Arithmetic:
+
+- **FUP-10.** The runtime SHALL carry no `no_sanitize` attribute. The four multiply helpers SHALL compute in a type that cannot overflow and saturate to `int32`; the two tensor helpers SHALL wrap through unsigned arithmetic. Every result that was defined before SHALL be unchanged.
+
+Helium:
+
+- **FUP-11.** A device replay program SHALL read model inputs from files through semihosting, run each as the fuzz target does, and report per input the load status, the invoke status and a SHA-256 of every output's bytes; a fault handler and guard bytes around the arena, the model copy and the input buffer SHALL turn a fault or a stray write into a failed run.
+- **FUP-12.** WHEN the regression corpus and the corpus of the fuzz runs are replayed on the Cortex-M55 with Helium and on the host with CMSIS-NN's portable C, every input SHALL give the same statuses and output digests on both.
+
+Checks:
+
+- **FUP-13.** The regression corpus, the runtime's suite, `anet_micro_tests` on the host and under QEMU, the 148-model comparison of specs/0070 and two 30-minute whole-model fuzz runs SHALL give the same results as after specs/0070.
+
+## Verification
+
+| Requirement | Check | Evidence |
+|---|---|---|
+| FUP-1 | A script lists every `.cc` and `.c` under `micro/runtime/` and the object files the three builds produce; every source not compiled is reported. `git ls-files` shows the four folders gone; configuring with `xtensa` or `hexagon` is refused | Pending |
+| FUP-2, FUP-3, FUP-6 | Both targets built in the image; each fed the Decode and detection tests' own models as seeds; 30-minute runs, time, executions and coverage recorded | Pending |
+| FUP-4, FUP-5 | One test per finding fixed, each a model built in the test, refused or answered; the findings added to the regression corpus | Pending |
+| FUP-7, FUP-8 | Tests in `anet_micro_tests`: a subgraph that calls itself, two that call each other, a WHILE whose body calls the main subgraph, a chain of 9, each refused; a chain of 8 loads | Pending |
+| FUP-9 | The chain of 8 run under QEMU; the stack painted before the run and its high-water mark read after | Pending |
+| FUP-10 | `grep` finds no `no_sanitize` in `micro/runtime/`; a unit test per helper at its boundary inputs, with the old result where it was defined; the regression corpus and the fuzz runs of FUP-13 with UndefinedBehaviorSanitizer | Pending |
+| FUP-11, FUP-12 | The replay program under QEMU with a planted fault and a planted stray write, each reported; then both corpora on both sides, digests compared, counts recorded | Pending |
+| FUP-13 | The suites on macOS arm64, in the build image and under QEMU; the 148 models compared with the outputs recorded for specs/0070 | Pending |
+
+## Design
+
+### Backends: remove, not compile
+
+Compiling the xtensa, ceva and hexagon folders needs licensed vendor compilers and libraries that cannot be fetched into the build image under a pinned lock, so they cannot be built here, and code that is never built is never tested. The ARC compiler and MLI library are open source, but ARC is not a target of any spec, and building a backend with no device to run it on shows only that it compiles. The folders are removed in one commit; a target spec that wants one of these processors brings its folder back from the import, with its toolchain in the image and its tests on a device. The import record of specs/0069 lists them as left out from then on.
+
+Alternative considered: keep them and compile only arc_mli. Rejected: it keeps three folders unbuilt, and compiling arc_mli without running it tests very little.
+
+### Decode and detection post-processing
+
+The whole-model fuzzer spends almost all its time on models that never reach these kernels. Each new target takes fuzz bytes, carves them into the fields the kernel reads (for Decode: a decode type chosen from the known ones, the header, the tables, the encoded data and the output shape; for detection: the FlexBuffer options map built from fuzzed values, then the three input tensors), builds a valid one-operator model with the flatbuffer builder and loads it through `anet_micro_load`, so the model check and every kernel check stay in the path. Seeds are the encodings in the runtime's own Decode and detection tests.
+
+Every finding gets its root cause written into the status log before its fix, as in specs/0070. Decode table checks go in each decode state's `Setup`, which already returns a status. For NaN scores, the comparison used for sorting orders NaN below every number, which keeps the order strict and leaves every result for finite scores unchanged.
+
+### Control flow
+
+The model check already visits every operator's subgraph references. It builds the reference graph (at most one edge list per subgraph, bounded by the operator count) and walks it from the main subgraph with a depth-first search that keeps the path on a fixed-size stack of 9 entries: a reference back into the path is a cycle, and a path of 9 is too deep. Nothing is allocated. A referenced subgraph the main subgraph never reaches is still checked from its own start, so no cycle hides in an unreachable part.
+
+The depth of 8 is a choice to measure, not a cited figure: converters nest control flow a few levels for loops inside conditions. FUP-9 measures the stack 8 levels take on the device; if it does not fit in 64 KiB, the limit drops and the spec is revised before going on.
+
+### Arithmetic
+
+- 32-bit input, double rounding: compute `x << left_shift` in `int64_t` (exact, since `|x| < 2^31` and the shift is at most 31) and saturate to `int32` before the doubling high multiply. Where the old code did not overflow, the value is the same.
+- 64-bit input: clamp `x` to the `[-2^47, 2^47)` range the function documents and the shift to its supported range inside the function, so the product fits in 64 bits for every input, not only for callers that remember to limit it.
+- Single rounding: the 32-bit form cannot overflow `int64_t`; its result is saturated to `int32` before the cast.
+- The two tensor helpers compute in the unsigned type of the same width and convert back, which is defined and gives the two's-complement result the hardware gave before.
+
+### Helium
+
+There is no libFuzzer for a microcontroller, so the device runs inputs the host fuzzer found, and the host is the oracle: CMSIS-NN's portable C and its Helium code are written to give the same integers. The replay program is built from the fuzz target's own load-write-invoke steps (shared, not copied), plus a semihosting file reader, a fault handler that prints the fault registers and exits with its own code, and guard bytes checked after every input. QEMU does not emulate an MPU fault for writes inside SRAM, so the guard bytes are what catch a stray write. The corpus is that of the FUP-13 fuzz runs, kept for this check in the build session and not committed; the regression corpus is in the repository.
+
+Floating-point kernels are the same reference code on both sides, but the device compiler may fuse a multiply and an add where the host compiler does not, which changes the last bit of a float. The replay builds on both sides therefore use `-ffp-contract=off`; the integer kernels, which are the Helium code under test, are compiled exactly as in the device image.
+
+### Trade-offs on purpose
+
+- Removing the backends means a site with an Xtensa, ARC, CEVA or Hexagon processor cannot use this tier until a target spec brings that backend back with tests.
+- A model nested deeper than 8 is refused even if the device has the stack for it.
+- Saturating multiplies cost a compare or two on paths that are not Helium.
+
+## Risks and open questions
+
+- The new targets may find more than the fixes listed here anticipate; FUP-6 requires a clean run, so this spec stays open until one is had, and a finding that needs a check not listed here stops the work for a revision.
+- The replay compares Helium against portable C; if CMSIS-NN's two paths really differ on some input, the difference is reported upstream and recorded, and the reviewer decides whether the device or the host result is kept.
+- The fuzz corpus is not committed, so FUP-12's inputs cannot be rerun exactly later; the regression corpus is.
+
+## Status log
+
+- 2026-11-19: Draft, from the open items of specs/0070.
