@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft (revision 2) |
+| Status | Approved (revision 2) |
 | Implements | The decision of 2026-11-18 to give Antinet a microcontroller tier, `micro/`, beside the engine and `vision/`: models run on the sensor nodes themselves, on a runtime Antinet controls, with kernels from the chip vendors' libraries; revision 2 implements the decision of the same day that the runtime is taken in whole under `micro/`, renamed as Antinet's and changed directly, as `vision/` was. The first of the micro specs. AGENTS.md section 1 (controlled builds, fuzzing of outside files, evidence), section 2 (verify before loading, caps, SBOM), section 3 (the model's identity in every decision) |
 | Affects | New top-level `micro/` (the runtime in `micro/runtime/`; C and C++ library `anet-micro`, its tests, fuzz target, Cortex-M55 target, build image, lock file, fetch script, name check); `vision/scripts/check-names`; `.gitignore`; `security/threat-model.md`; `TODO.md`; `README.md` |
-| Approved by | Revision 1: Ibrahim Rayamah, 2026-11-18, by delegation ("plan the spec, for micro/, and start implementation"). Revision 2: pending |
+| Approved by | Revision 1: Ibrahim Rayamah, 2026-11-18, by delegation ("plan the spec, for micro/, and start implementation"). Revision 2: Ibrahim Rayamah, 2026-11-18 ("Approve revision 2") |
 
 ## Problem and outcome
 
@@ -231,3 +231,4 @@ The digest is computed by our own SHA-256 (FIPS 180-4), small enough for any mic
 - 2026-11-18: Draft and Approved by Ibrahim Rayamah by delegation ("plan the spec, for micro/, and start implementation"). Runtime chosen from a source read and build of two candidates on 2026-11-18 (Context).
 - 2026-11-18: Implementation started. Decided while implementing: the runtime gains one patch, `0001-arena-shortfall.patch`, which records the largest number of bytes an allocation lacked so a refused load can say how much arena is missing, and refuses a request larger than the free space before moving any pointer (the unpatched code computes `tail - size` first). The model check found that converters write the filter's quantized dimension into one-dimensional bias tensors (rank 1, dimension 3 in the person detection model), so a vector's per-channel scales are counted against its length. The runtime also reads every subgraph's input and output lists and the per-tensor `buffer` number without checks, so those are checked too. The build image is x86-64, because Ubuntu's snapshot service does not cover the arm64 archive; `ca-certificates` comes from the base image's archive, since the snapshot answers only over HTTPS. The image build, the device run and the fuzz run stopped on 2026-11-18 when the build machine's disk filled (121 MB free); they are owed (TODO.md).
 - 2026-11-18: Returned to Draft as revision 2. Ibrahim Rayamah had asked for the runtime to be cloned under `micro/` and edited directly, as `vision/` was; revision 1 kept it as a fetched download with a patch file. Revision 2 withdraws MIC-13 for MIC-23 and adds MIC-19 to MIC-24. The host evidence for MIC-2 to MIC-12 stays valid: those checks do not depend on where the runtime's source lives, and they are run again on `micro/runtime/` before the spec is marked Implemented.
+- 2026-11-18: Revision 2 approved by Ibrahim Rayamah ("Approve revision 2").
