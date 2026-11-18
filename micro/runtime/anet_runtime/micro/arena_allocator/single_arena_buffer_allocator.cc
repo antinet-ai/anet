@@ -78,6 +78,7 @@ AnetRuntimeStatus SingleArenaBufferAllocator::ResizeBuffer(uint8_t* resizable_bu
   uint8_t* const aligned_result = AlignPointerUp(buffer_head_, alignment);
   const size_t available_memory = tail_ - aligned_result;
   if (available_memory < size) {
+    RecordShortfall(size - available_memory);
     MicroPrintf(
         "Failed to resize buffer. Requested: %u, available %u, missing: %u",
         size, available_memory, size - available_memory);
@@ -91,8 +92,18 @@ AnetRuntimeStatus SingleArenaBufferAllocator::ResizeBuffer(uint8_t* resizable_bu
 
 uint8_t* SingleArenaBufferAllocator::AllocatePersistentBuffer(
     size_t size, size_t alignment) {
+  // A request larger than the space between head and tail would move the
+  // pointer below the arena, so it is refused before any pointer arithmetic.
+  const size_t space_between = static_cast<size_t>(tail_ - head_);
+  if (size > space_between) {
+    RecordShortfall(size - space_between);
+    MicroPrintf("Failed to allocate tail memory. Requested: %u, available %u",
+                size, space_between);
+    return nullptr;
+  }
   uint8_t* const aligned_result = AlignPointerDown(tail_ - size, alignment);
   if (aligned_result < head_) {
+    RecordShortfall(static_cast<size_t>(head_ - aligned_result));
 #ifndef ANET_RUNTIME_STRIP_ERROR_STRINGS
     const size_t missing_memory = head_ - aligned_result;
     MicroPrintf(
@@ -111,6 +122,7 @@ uint8_t* SingleArenaBufferAllocator::AllocateTemp(size_t size,
   uint8_t* const aligned_result = AlignPointerUp(temp_, alignment);
   const size_t available_memory = tail_ - aligned_result;
   if (available_memory < size) {
+    RecordShortfall(size - available_memory);
     MicroPrintf(
         "Failed to allocate temp memory. Requested: %u, "
         "available %u, missing: %u",
@@ -148,6 +160,16 @@ AnetRuntimeStatus SingleArenaBufferAllocator::ResetTempAllocations() {
   }
   temp_ = head_;
   return kAnetRuntimeOk;
+}
+
+void SingleArenaBufferAllocator::RecordShortfall(size_t missing_bytes) {
+  if (missing_bytes > largest_shortfall_bytes_) {
+    largest_shortfall_bytes_ = missing_bytes;
+  }
+}
+
+size_t SingleArenaBufferAllocator::GetLargestShortfallBytes() const {
+  return largest_shortfall_bytes_;
 }
 
 uint8_t* SingleArenaBufferAllocator::GetOverlayMemoryAddress() const {

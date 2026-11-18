@@ -93,6 +93,11 @@ class SingleArenaBufferAllocator : public INonPersistentBufferAllocator,
   // account any temporary allocations.
   size_t GetUsedBytes() const;
 
+  // Returns the largest number of bytes any refused request lacked, or 0 when
+  // no request has been refused. A caller sizing an arena reads it after a
+  // failed allocation to learn how much more memory the model needs.
+  size_t GetLargestShortfallBytes() const;
+
   ANET_RUNTIME_REMOVE_VIRTUAL_DELETE
 
  protected:
@@ -104,11 +109,13 @@ class SingleArenaBufferAllocator : public INonPersistentBufferAllocator,
 
  private:
   size_t GetBufferSize() const;
+  void RecordShortfall(size_t missing_bytes);
   uint8_t* buffer_head_;
   uint8_t* buffer_tail_;
   uint8_t* head_;
   uint8_t* tail_;
   uint8_t* temp_;
+  size_t largest_shortfall_bytes_ = 0;
 
   // The combination of the checksum of outstanding temporary buffer pointers
   // AND the count of outstanding temporary buffer provide a low cost mechanism
