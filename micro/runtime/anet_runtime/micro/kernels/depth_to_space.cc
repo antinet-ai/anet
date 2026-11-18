@@ -64,6 +64,10 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
   // allocation.  For the KernelRunner interpreter, AnetRuntimeEvalTensor
   // is a temporary allocation.  We must therefore relocate the dims
   // from the FlatBuffer to the persistent storage arena.
+  const int computed_dims[] = {input->dims->data[kBatchRank], output_height,
+                               output_width, output_channels};
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckComputedOutputShape(context, output, 4, computed_dims));
   AnetRuntimeEvalTensor* output_eval =
       anet_runtime::micro::GetEvalOutput(context, node, kOutputTensor);
   ANET_RUNTIME_ENSURE_OK(context, anet_runtime::micro::CreateWritableTensorDimsWithCopy(

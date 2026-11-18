@@ -13,6 +13,11 @@ AnetRuntimeStatus TransposePrepare(AnetRuntimeContext* context, AnetRuntimeNode*
   ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
 
   TransposeContext op_context(context, node);
+  ANET_RUNTIME_ENSURE(context, op_context.input != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.perm != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, op_context.perm->type,
+                               kAnetRuntimeInt32);
 
   // Ensure validity of input tensor.
   ANET_RUNTIME_ENSURE_MSG(context, NumDimensions(op_context.input) <= 5,
@@ -31,6 +36,13 @@ AnetRuntimeStatus TransposePrepare(AnetRuntimeContext* context, AnetRuntimeNode*
   for (int idx = 0; idx < dims; ++idx) {
     ANET_RUNTIME_ENSURE_MSG(context, (perm_data[idx] >= 0 && perm_data[idx] < dims),
                        "Transpose op permutations array is out of bounds.");
+  }
+  // Evaluation walks the output in the input's dimensions taken in the
+  // permutation's order.
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(op_context.output), dims);
+  for (int idx = 0; idx < dims; ++idx) {
+    ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(op_context.output, idx),
+                           SizeOfDimension(op_context.input, perm_data[idx]));
   }
 
   return kAnetRuntimeOk;

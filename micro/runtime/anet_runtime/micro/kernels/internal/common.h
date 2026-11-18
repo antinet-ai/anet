@@ -325,6 +325,16 @@ ANET_RUNTIME_NOINLINE int32_t MultiplyByQuantizedMultiplier(
 ANET_RUNTIME_NOINLINE int32_t MultiplyByQuantizedMultiplier(
     int64_t x, int32_t quantized_multiplier, int shift);
 
+// Quantized kernels add model-chosen biases to sums over model-sized windows,
+// so their accumulators saturate instead of overflowing, and a 64-bit one is
+// then limited to the |x| < 2^47 the 64-bit MultiplyByQuantizedMultiplier
+// assumes. A value inside those ranges is returned unchanged.
+inline int32_t LimitForMultiplyByQuantizedMultiplier(int32_t x) { return x; }
+inline int64_t LimitForMultiplyByQuantizedMultiplier(int64_t x) {
+  constexpr int64_t kLimit = static_cast<int64_t>(1) << 47;
+  return std::min(std::max(x, -kLimit), kLimit - 1);
+}
+
 // The largest shift the 64-bit MultiplyByQuantizedMultiplier above supports;
 // kernels that use it check their shifts against this when they prepare.
 constexpr int kMaxInt64MultiplyByQuantizedMultiplierShift = 7;

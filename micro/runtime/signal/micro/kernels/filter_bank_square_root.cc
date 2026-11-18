@@ -30,6 +30,9 @@ AnetRuntimeStatus FilterBankSquareRootEval(AnetRuntimeContext* context,
       anet_runtime::micro::GetTensorData<int32_t>(scale_bits);
   uint32_t* output_data = anet_runtime::micro::GetTensorData<uint32_t>(output);
   int32_t num_channels = input->dims->data[0];
+  // The scale comes from another kernel's output while the model runs, so it
+  // can only be checked here; FilterbankSqrt shifts a uint32_t right by it.
+  ANET_RUNTIME_ENSURE(context, *scale_bits_data >= 0 && *scale_bits_data < 32);
   anet_micro_runtime_signal::FilterbankSqrt(input_data, num_channels, *scale_bits_data,
                               output_data);
   return kAnetRuntimeOk;

@@ -48,13 +48,16 @@ AnetRuntimeStatus L2Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) 
   auto padding = params->padding;
   int out_width, out_height;
 
-  params->computed.padding = ComputePaddingHeightWidth(
+  ANET_RUNTIME_ENSURE_STATUS(ComputePaddingHeightWidthChecked(
       params->stride_height, params->stride_width, 1, 1, height, width,
       params->filter_height, params->filter_width, padding, &out_height,
-      &out_width);
+      &out_width, &params->computed.padding));
 
   // We currently don't have a quantized implementation of L2Pool
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeFloat32);
+  const int computed_dims[] = {batches, out_height, out_width, channels_out};
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckComputedOutputShape(context, output, 4, computed_dims));
 
   // We must update the output tensor dimensions.
   // The dims storage is expected to be the same area in memory

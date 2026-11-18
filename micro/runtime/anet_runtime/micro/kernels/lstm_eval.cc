@@ -30,7 +30,9 @@ LstmTensors::~LstmTensors() {
       micro_context_->DeallocateTempAnetRuntimeTensor(internal_tensors_[i]);
     }
   }
-  micro_context_->DeallocateTempAnetRuntimeTensor(output_tensor_);
+  if (output_tensor_ != nullptr) {
+    micro_context_->DeallocateTempAnetRuntimeTensor(output_tensor_);
+  }
 }
 
 // Verify the LSTM internal tensor properties (e.g., type checks)

@@ -42,7 +42,11 @@ MicroInterpreterContext::~MicroInterpreterContext() {}
 void* MicroInterpreterContext::AllocatePersistentBuffer(size_t bytes) {
   ANET_RUNTIME_DCHECK(state_ == InterpreterState::kPrepare ||
                 state_ == InterpreterState::kInit);
-  return allocator_.AllocatePersistentBuffer(bytes);
+  void* buffer = allocator_.AllocatePersistentBuffer(bytes);
+  if (buffer == nullptr) {
+    persistent_allocation_failed_ = true;
+  }
+  return buffer;
 }
 
 AnetRuntimeStatus MicroInterpreterContext::RequestScratchBufferInArena(

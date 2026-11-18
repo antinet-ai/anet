@@ -25,6 +25,8 @@ AnetRuntimeStatus CastPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

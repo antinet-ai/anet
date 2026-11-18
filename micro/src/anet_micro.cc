@@ -109,6 +109,17 @@ AnetRuntimeTensor* OutputTensor(const anet_micro_model* model, size_t index) {
   return model->interpreter->output(index);
 }
 
+// Kernels read a bool tensor as C++ bool, for which any byte other than 0 or 1 is undefined
+// (specs/0070, HRD-8).
+bool EveryByteIsABool(const uint8_t* bytes, size_t size) {
+  for (size_t index = 0; index < size; ++index) {
+    if (bytes[index] > 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool TensorAccepts(const AnetRuntimeTensor* tensor, anet_micro_type type, size_t size) {
   return tensor != nullptr && tensor->data.raw != nullptr && ToPublicType(tensor->type) == type &&
          type != ANET_MICRO_TYPE_OTHER && tensor->bytes == size;
@@ -262,6 +273,9 @@ anet_micro_status anet_micro_write_input(anet_micro_model* model, size_t index,
   }
   AnetRuntimeTensor* tensor = InputTensor(model, index);
   if (!TensorAccepts(tensor, type, size)) {
+    return ANET_MICRO_ERROR_TENSOR_MISMATCH;
+  }
+  if (type == ANET_MICRO_TYPE_BOOL && !EveryByteIsABool(static_cast<const uint8_t*>(data), size)) {
     return ANET_MICRO_ERROR_TENSOR_MISMATCH;
   }
   std::memcpy(tensor->data.raw, data, size);

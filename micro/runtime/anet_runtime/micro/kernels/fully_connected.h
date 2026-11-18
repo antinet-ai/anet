@@ -66,6 +66,17 @@ AnetRuntimeStatus CalculateOpDataFullyConnected(
     AnetRuntimeType data_type, const AnetRuntimeTensor* input, const AnetRuntimeTensor* filter,
     const AnetRuntimeTensor* bias, AnetRuntimeTensor* output, OpDataFullyConnected* data);
 
+// Returns an error unless the tensors have the shapes fully connected
+// evaluation indexes by: a filter of [output_depth, accum_depth], an input of
+// batches * accum_depth elements, an output of [..., output_depth] with
+// batches rows, a bias of output_depth elements of the type evaluation reads
+// for the input type, and per-channel scales along the output depth.
+AnetRuntimeStatus CheckFullyConnectedShapes(AnetRuntimeContext* context,
+                                            const AnetRuntimeTensor* input,
+                                            const AnetRuntimeTensor* filter,
+                                            const AnetRuntimeTensor* bias,
+                                            const AnetRuntimeTensor* output);
+
 // This is the most generic ANET_MICRO_RUNTIMERegistration. The actual supported types
 // may still be target dependent. The only requirement is that every
 // implementation (reference or optimized) must define this function.

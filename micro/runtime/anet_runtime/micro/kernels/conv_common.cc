@@ -224,8 +224,8 @@ AnetRuntimeStatus ConvPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
         RuntimeShape(filter->dims->size,
                      reinterpret_cast<const int32_t*>(filter->dims->data))
             .FlatSize();
-    context->RequestScratchBufferInArena(context, filter_size,
-                                         &data->filter_buffer_index);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, filter_size, &data->filter_buffer_index));
   }
 
 #ifdef USE_ANET_MICRO_RUNTIME_COMPRESSION

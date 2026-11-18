@@ -37,8 +37,10 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
 
   AnetRuntimeTensor* input =
       micro_context->AllocateTempInputTensor(node, kInputTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
   AnetRuntimeTensor* axis =
       micro_context->AllocateTempInputTensor(node, kAxisTensor);
+  ANET_RUNTIME_ENSURE(context, axis != nullptr);
 
   ANET_RUNTIME_ENSURE(context,
                  input->type == kAnetRuntimeFloat32 || input->type == kAnetRuntimeInt8);
@@ -50,6 +52,7 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
 
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
 
   ANET_RUNTIME_ENSURE_EQ(context, input->type, output->type);
   ANET_RUNTIME_ENSURE(context, HaveSameShapes(input, output));
@@ -57,6 +60,7 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
   if (output->type == kAnetRuntimeInt8) {
     node->user_data =
         context->AllocatePersistentBuffer(context, sizeof(OpData));
+    ANET_RUNTIME_ENSURE(context, node->user_data != nullptr);
     OpData* data = static_cast<OpData*>(node->user_data);
 
     // 8bit -> 8bit general quantized path, with general rescalings

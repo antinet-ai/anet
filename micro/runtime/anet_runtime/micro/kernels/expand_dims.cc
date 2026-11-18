@@ -49,7 +49,8 @@ AnetRuntimeStatus VerifyTensorDim(AnetRuntimeContext* context, const AnetRuntime
   if (axis_value < 0) {
     axis_value = input_shape.DimensionsCount() + 1 + axis_value;
   }
-  ANET_RUNTIME_ENSURE(context, axis_value <= input_shape.DimensionsCount());
+  ANET_RUNTIME_ENSURE(
+      context, axis_value >= 0 && axis_value <= input_shape.DimensionsCount());
 
   // ANET_MICRO_RUNTIME only supports fixed dimension tensor and assumes that the output shape
   // is fully specified in the model. As such, ANET_MICRO_RUNTIME directly use the pointer to
@@ -85,7 +86,8 @@ AnetRuntimeStatus ExpandDimsPrepare(AnetRuntimeContext* context, AnetRuntimeNode
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
-  output->type = input->type;
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE(context, NumElements(axis) >= 1);
   ANET_RUNTIME_ENSURE_MSG(context, IsConstantTensor(axis),
                      "Non-constant >axis< tensor is not supported");
   ANET_RUNTIME_ENSURE_OK(context, VerifyTensorDim(context, input, axis, output));

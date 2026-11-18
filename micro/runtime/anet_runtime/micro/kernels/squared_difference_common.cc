@@ -117,7 +117,9 @@ AnetRuntimeStatus SquaredDifferencePrepareReference(AnetRuntimeContext* context,
   ANET_RUNTIME_ENSURE(context, output != nullptr);
 
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, input2->type);
-  output->type = input2->type;
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
 
   const AnetRuntimeQuantizationParams& input1_quantization_params = input1->params;
   const AnetRuntimeQuantizationParams& input2_quantization_params = input2->params;

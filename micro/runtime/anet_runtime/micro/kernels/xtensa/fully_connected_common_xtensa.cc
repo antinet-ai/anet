@@ -157,15 +157,15 @@ AnetRuntimeStatus XtensaPrepareFullyConnected(AnetRuntimeContext* context,
     const int accum_depth = filter_shape.Dims(filter_dim_count - 1);
     const int align_width = 16;
     int filter_size = align_width + accum_depth;
-    context->RequestScratchBufferInArena(context, filter_size,
-                                         &data->filter_buffer_index);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, filter_size, &data->filter_buffer_index));
 #else
     int filter_size =
         RuntimeShape(filter->dims->size,
                      reinterpret_cast<const int32_t*>(filter->dims->data))
             .FlatSize();
-    context->RequestScratchBufferInArena(context, filter_size,
-                                         &data->filter_buffer_index);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, filter_size, &data->filter_buffer_index));
 #endif
   }
 

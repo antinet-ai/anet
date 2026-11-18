@@ -48,7 +48,9 @@ void* FilterBankSpectralSubtractionInit(AnetRuntimeContext* context,
       context->AllocatePersistentBuffer(
           context, sizeof(ANET_MICRO_RUNTIMESignalSpectralSubtractionParams)));
 
-  if (params == nullptr) {
+  if (params == nullptr || !anet_runtime::FlexbufferHoldsVectorOf(
+                               reinterpret_cast<const uint8_t*>(buffer), length,
+                               kSpectralSubtractionBitsIndex + 1)) {
     return nullptr;
   }
 

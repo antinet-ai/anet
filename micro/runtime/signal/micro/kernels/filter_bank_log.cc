@@ -35,6 +35,11 @@ void* FilterBankLogInit(AnetRuntimeContext* context, const char* buffer,
   if (params == nullptr) {
     return nullptr;
   }
+  if (!anet_runtime::FlexbufferHoldsVectorOf(
+          reinterpret_cast<const uint8_t*>(buffer), length,
+          kOutputScaleIndex + 1)) {
+    return nullptr;
+  }
   anet_runtime::FlexbufferWrapper fbw(reinterpret_cast<const uint8_t*>(buffer),
                                 length);
 
@@ -60,6 +65,14 @@ AnetRuntimeStatus FilterBankLogPrepare(AnetRuntimeContext* context, AnetRuntimeN
 
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeUInt32);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeInt16);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
+
+  const auto* params =
+      static_cast<const ANET_MICRO_RUNTIMESignalLogParams*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
+  // FilterbankLog shifts each uint32_t input left by the correction bits.
+  ANET_RUNTIME_ENSURE(context, params->input_correction_bits >= 0 &&
+                                   params->input_correction_bits < 32);
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

@@ -21,7 +21,9 @@ AnetRuntimeStatus ZerosLikePrepare(AnetRuntimeContext* context, AnetRuntimeNode*
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
-  output->type = input->type;
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

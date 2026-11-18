@@ -30,12 +30,16 @@ AnetRuntimeStatus CircularBufferPrepare(AnetRuntimeContext* context, AnetRuntime
   AnetRuntimeTensor* output = micro_context->AllocateTempOutputTensor(
       node, kCircularBufferOutputTensor);
 
-  ANET_RUNTIME_DCHECK(node->user_data != nullptr);
   OpDataCircularBuffer* op_data =
       static_cast<OpDataCircularBuffer*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, op_data != nullptr);
 
   ANET_RUNTIME_ENSURE(context, input != nullptr);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), 4);
+  // Evaluation shifts num_slots - 1 samples along the output.
+  ANET_RUNTIME_ENSURE(context, output->dims->data[1] >= 1);
   ANET_RUNTIME_ENSURE_EQ(context, input->dims->data[0], output->dims->data[0]);
   ANET_RUNTIME_ENSURE_EQ(context, 1, input->dims->data[1]);
   ANET_RUNTIME_ENSURE_EQ(context, input->dims->data[2], output->dims->data[2]);

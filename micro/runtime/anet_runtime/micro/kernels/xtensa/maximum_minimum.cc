@@ -289,7 +289,8 @@ ANET_MICRO_RUNTIMERegistration Register_MAXIMUM() {
 #if defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
   return anet_runtime::micro::RegisterOp(Init, Prepare, Eval<MaximumOp>);
 #else
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, Eval<MaximumOp>);
+  return anet_runtime::micro::RegisterOp(nullptr, MaximumMinimumPrepare,
+                                         Eval<MaximumOp>);
 #endif
 }
 
@@ -297,7 +298,8 @@ ANET_MICRO_RUNTIMERegistration Register_MINIMUM() {
 #if defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
   return anet_runtime::micro::RegisterOp(Init, Prepare, Eval<MinimumOp>);
 #else
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, Eval<MinimumOp>);
+  return anet_runtime::micro::RegisterOp(nullptr, MaximumMinimumPrepare,
+                                         Eval<MinimumOp>);
 #endif
 }
 

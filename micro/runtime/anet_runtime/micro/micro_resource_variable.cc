@@ -64,8 +64,14 @@ AnetRuntimeStatus MicroResourceVariables::Read(int id,
     return kAnetRuntimeError;
   }
   MicroResourceVariable variable = resource_variables_[id];
-  ANET_RUNTIME_DCHECK(EvalTensorBytes(tensor) == variable.bytes);
-  ANET_RUNTIME_DCHECK(variable.resource_buffer != nullptr);
+  // The variable was sized by the tensor that assigned it, which need not be
+  // the size of the tensor reading it.
+  if (variable.resource_buffer == nullptr ||
+      EvalTensorBytes(tensor) != variable.bytes) {
+    MicroPrintf("Resource variable %d does not match the tensor reading it",
+                id);
+    return kAnetRuntimeError;
+  }
   memcpy(tensor->data.raw, variable.resource_buffer, variable.bytes);
   return kAnetRuntimeOk;
 }
@@ -119,8 +125,11 @@ AnetRuntimeStatus MicroResourceVariables::Assign(int id, size_t count_bytes,
         "with a AnetRuntimeTensor first.");
     return kAnetRuntimeError;
   }
-  ANET_RUNTIME_DCHECK(count_bytes == variable.bytes);
-  ANET_RUNTIME_DCHECK(input_buffer != nullptr);
+  if (count_bytes != variable.bytes || input_buffer == nullptr) {
+    MicroPrintf("Resource variable %d does not match the tensor assigned to it",
+                id);
+    return kAnetRuntimeError;
+  }
   memcpy(variable.resource_buffer, input_buffer, variable.bytes);
   return kAnetRuntimeOk;
 }

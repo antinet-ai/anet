@@ -87,16 +87,25 @@ AnetRuntimeStatus OverlapAddPrepare(AnetRuntimeContext* context, AnetRuntimeNode
 
   params->frame_size = input_shape.Dims(input_shape.DimensionsCount() - 1);
   params->n_frames = input_shape.Dims(input_shape.DimensionsCount() - 2);
+  ANET_RUNTIME_ENSURE(context, params->frame_size > 0 && params->n_frames > 0);
+  // OverlapAdd emits frame_step samples of each frame_size frame.
+  ANET_RUNTIME_ENSURE(context, params->frame_step > 0 &&
+                                   params->frame_step <= params->frame_size);
   params->outer_dims =
       input_shape.FlatSize() / (params->frame_size * params->n_frames);
+  ANET_RUNTIME_ENSURE(context, NumElements(output) ==
+                                   static_cast<int64_t>(params->outer_dims) *
+                                       params->n_frames * params->frame_step);
   params->state_buffers = static_cast<T**>(context->AllocatePersistentBuffer(
       context, params->outer_dims * sizeof(T*)));
+  ANET_RUNTIME_ENSURE(context, params->state_buffers != nullptr);
   ANET_RUNTIME_ENSURE(context, params != nullptr);
 
   for (int i = 0; i < params->outer_dims; i++) {
     params->state_buffers[i] =
         static_cast<T*>(context->AllocatePersistentBuffer(
             context, params->frame_size * sizeof(T)));
+    ANET_RUNTIME_ENSURE(context, params->state_buffers[i] != nullptr);
   }
   OverlapAddResetState(params);
 
@@ -137,6 +146,10 @@ void OverlapAddReset(AnetRuntimeContext* context, void* buffer) {
 void* OverlapAddInitAll(AnetRuntimeContext* context, const char* buffer,
                         size_t length) {
   const uint8_t* buffer_t = reinterpret_cast<const uint8_t*>(buffer);
+  if (!anet_runtime::FlexbufferHoldsVectorOf(buffer_t, length,
+                                             kFrameStepIndex + 1)) {
+    return nullptr;
+  }
   const flexbuffers::Map& m = flexbuffers::GetRoot(buffer_t, length).AsMap();
   auto tensor_type = static_cast<anet_runtime::TensorType>(m["T"].AsInt32());
 
@@ -155,6 +168,7 @@ void* OverlapAddInitAll(AnetRuntimeContext* context, const char* buffer,
 AnetRuntimeStatus OverlapAddPrepareAll(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   auto* params =
       reinterpret_cast<ANET_MICRO_RUNTIMESignalOverlapAddParams<void>*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
 
   switch (params->type) {
     case kAnetRuntimeInt16: {

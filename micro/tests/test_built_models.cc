@@ -28,6 +28,10 @@ enum class Damage {
   kZeroPointOutsideItsType,
   kCustomOptionsNotAFlexBuffer,
   kCustomOptionsValid,
+  kZeroPointMisaligned,
+  kConstantDataMisaligned,
+  kBoolConstantNotZeroOrOne,
+  kSubgraphWithoutTensors,
 };
 
 constexpr size_t kParameterCount = 4;
@@ -64,6 +68,48 @@ std::vector<uint8_t> CustomOptionsFor(Damage damage) {
   return {};
 }
 
+constexpr int64_t kEightByteValue = 1;
+
+// Starts the next vector's data 4 bytes past an 8-byte boundary of the finished
+// model, which the flatbuffer verifier accepts because it aligns vectors only
+// to their 4-byte length.
+void StartEightBytesMisaligned(flatbuffers::FlatBufferBuilder &builder,
+                               size_t element_count, size_t element_size) {
+  builder.PreAlign(sizeof(int64_t), alignof(int64_t));
+  builder.Pad(4);
+  builder.StartVector(element_count, element_size, 1);
+  builder.PushBytes(reinterpret_cast<const uint8_t *>(&kEightByteValue),
+                    sizeof(kEightByteValue));
+}
+
+flatbuffers::Offset<flatbuffers::Vector<uint8_t>>
+ExtraConstantBytes(flatbuffers::FlatBufferBuilder &builder, Damage damage) {
+  if (damage == Damage::kConstantDataMisaligned) {
+    StartEightBytesMisaligned(builder, sizeof(kEightByteValue), 1);
+    return flatbuffers::Offset<flatbuffers::Vector<uint8_t>>(
+        builder.EndVector(sizeof(kEightByteValue)));
+  }
+  const uint8_t not_a_bool = 2;
+  return builder.CreateVector(&not_a_bool, 1);
+}
+
+flatbuffers::Offset<flatbuffers::Vector<int64_t>>
+IndexZeroPoints(flatbuffers::FlatBufferBuilder &builder, Damage damage) {
+  if (damage == Damage::kZeroPointMisaligned) {
+    StartEightBytesMisaligned(builder, 1, sizeof(int64_t));
+    return flatbuffers::Offset<flatbuffers::Vector<int64_t>>(
+        builder.EndVector(1));
+  }
+  const std::vector<int64_t> zero_points = {
+      damage == Damage::kZeroPointOutsideItsType ? int64_t{1} << 40 : 0};
+  return builder.CreateVector(zero_points);
+}
+
+bool AddsExtraConstant(Damage damage) {
+  return damage == Damage::kConstantDataMisaligned ||
+         damage == Damage::kBoolConstantNotZeroOrOne;
+}
+
 size_t BuildGatherModel(Damage damage) {
   flatbuffers::FlatBufferBuilder builder;
   const size_t parameter_byte_count =
@@ -72,11 +118,15 @@ size_t BuildGatherModel(Damage damage) {
       reinterpret_cast<const uint8_t*>(kParameters), parameter_byte_count);
   const uint64_t outside_offset = damage == Damage::kBufferOutsideTheFile ? 1u << 20 : 0;
   const uint64_t outside_size = damage == Damage::kBufferOutsideTheFile ? 16 : 0;
-  const std::vector<flatbuffers::Offset<anet_runtime::Buffer>> buffers = {
+  std::vector<flatbuffers::Offset<anet_runtime::Buffer>> buffers = {
       anet_runtime::CreateBuffer(builder),
       anet_runtime::CreateBuffer(builder, parameter_bytes),
       anet_runtime::CreateBuffer(builder, 0, outside_offset, outside_size),
   };
+  if (AddsExtraConstant(damage)) {
+    buffers.push_back(anet_runtime::CreateBuffer(
+        builder, ExtraConstantBytes(builder, damage)));
+  }
 
   const std::vector<int32_t> table_shape =
       damage == Damage::kRankAboveSix
@@ -84,16 +134,27 @@ size_t BuildGatherModel(Damage damage) {
           : std::vector<int32_t>{static_cast<int32_t>(kParameterCount)};
   const std::vector<int32_t> one_shape = {1};
   const std::vector<float> index_scales = {IndexScaleFor(damage)};
-  const std::vector<int64_t> index_zero_points = {
-      damage == Damage::kZeroPointOutsideItsType ? int64_t{1} << 40 : 0};
-  const auto index_quantization = anet_runtime::CreateQuantizationParametersDirect(
-      builder, nullptr, nullptr, &index_scales, &index_zero_points);
-  const std::vector<flatbuffers::Offset<anet_runtime::Tensor>> tensors = {
-      anet_runtime::CreateTensorDirect(builder, &table_shape, anet_runtime::TensorType_FLOAT32, 1, "table"),
-      anet_runtime::CreateTensorDirect(builder, &one_shape, anet_runtime::TensorType_INT32, 0, "index",
-                                       index_quantization),
-      anet_runtime::CreateTensorDirect(builder, &one_shape, anet_runtime::TensorType_FLOAT32, 2, "value"),
+  const auto index_zero_points = IndexZeroPoints(builder, damage);
+  const auto index_quantization = anet_runtime::CreateQuantizationParameters(
+      builder, 0, 0, builder.CreateVector(index_scales), index_zero_points);
+  std::vector<flatbuffers::Offset<anet_runtime::Tensor>> tensors = {
+      anet_runtime::CreateTensorDirect(
+          builder, &table_shape, anet_runtime::TensorType_FLOAT32, 1, "table"),
+      anet_runtime::CreateTensorDirect(builder, &one_shape,
+                                       anet_runtime::TensorType_INT32, 0,
+                                       "index", index_quantization),
+      anet_runtime::CreateTensorDirect(
+          builder, &one_shape, anet_runtime::TensorType_FLOAT32, 2, "value"),
   };
+  if (AddsExtraConstant(damage)) {
+    // An unused constant, so only the load checks see it.
+    tensors.push_back(anet_runtime::CreateTensorDirect(
+        builder, &one_shape,
+        damage == Damage::kConstantDataMisaligned
+            ? anet_runtime::TensorType_INT64
+            : anet_runtime::TensorType_BOOL,
+        3, "extra"));
+  }
 
   const int32_t first_input = damage == Damage::kOperatorInputOutOfRange ? 9 : 0;
   const std::vector<int32_t> operator_inputs = {first_input, 1};
@@ -109,8 +170,10 @@ size_t BuildGatherModel(Damage damage) {
   const std::vector<int32_t> subgraph_inputs = {1};
   const std::vector<int32_t> subgraph_outputs = {2};
   const std::vector<flatbuffers::Offset<anet_runtime::SubGraph>> subgraphs = {
-      anet_runtime::CreateSubGraphDirect(builder, &tensors, &subgraph_inputs, &subgraph_outputs,
-                                   &operators, "main")};
+      anet_runtime::CreateSubGraphDirect(
+          builder,
+          damage == Damage::kSubgraphWithoutTensors ? nullptr : &tensors,
+          &subgraph_inputs, &subgraph_outputs, &operators, "main")};
 
   const bool custom = damage == Damage::kMissingCustomOperator ||
                       damage == Damage::kCustomOptionsNotAFlexBuffer ||
@@ -123,6 +186,36 @@ size_t BuildGatherModel(Damage damage) {
 
   const auto model = anet_runtime::CreateModelDirect(builder, 3, &operator_codes, &subgraphs, "test",
                                                &buffers);
+  anet_runtime::FinishModelBuffer(builder, model);
+  if (builder.GetSize() > sizeof(built_model)) {
+    return 0;
+  }
+  std::memcpy(built_model, builder.GetBufferPointer(), builder.GetSize());
+  return builder.GetSize();
+}
+
+// A one-operator model that negates a two-element bool vector.
+size_t BuildLogicalNotModel() {
+  flatbuffers::FlatBufferBuilder builder;
+  const std::vector<flatbuffers::Offset<anet_runtime::Buffer>> buffers = {
+      anet_runtime::CreateBuffer(builder)};
+  const std::vector<int32_t> pair_shape = {2};
+  const std::vector<flatbuffers::Offset<anet_runtime::Tensor>> tensors = {
+      anet_runtime::CreateTensorDirect(builder, &pair_shape, anet_runtime::TensorType_BOOL, 0, "flags"),
+      anet_runtime::CreateTensorDirect(builder, &pair_shape, anet_runtime::TensorType_BOOL, 0, "negated"),
+  };
+  const std::vector<int32_t> operator_inputs = {0};
+  const std::vector<int32_t> operator_outputs = {1};
+  const std::vector<flatbuffers::Offset<anet_runtime::Operator>> operators = {
+      anet_runtime::CreateOperatorDirect(builder, 0, &operator_inputs, &operator_outputs)};
+  const std::vector<flatbuffers::Offset<anet_runtime::SubGraph>> subgraphs = {
+      anet_runtime::CreateSubGraphDirect(builder, &tensors, &operator_inputs, &operator_outputs,
+                                         &operators, "main")};
+  const std::vector<flatbuffers::Offset<anet_runtime::OperatorCode>> operator_codes = {
+      anet_runtime::CreateOperatorCode(builder, anet_runtime::BuiltinOperator_LOGICAL_NOT, 0, 1,
+                                       anet_runtime::BuiltinOperator_LOGICAL_NOT)};
+  const auto model = anet_runtime::CreateModelDirect(builder, 3, &operator_codes, &subgraphs, "test",
+                                                     &buffers);
   anet_runtime::FinishModelBuffer(builder, model);
   if (builder.GetSize() > sizeof(built_model)) {
     return 0;
@@ -158,18 +251,49 @@ void ABufferOutsideTheFileIsRefused() {
   ANET_CHECK(LoadModel(built_model, size, &model, nullptr) == ANET_MICRO_ERROR_MODEL_INVALID);
 }
 
+// The misaligned cases prove nothing unless the builder really left the data
+// misaligned.
+void CheckMisalignedDataIsReallyMisaligned() {
+  for (const Damage damage :
+       {Damage::kZeroPointMisaligned, Damage::kConstantDataMisaligned}) {
+    const size_t size = BuildGatherModel(damage);
+    ANET_CHECK(size > 0);
+    const anet_runtime::Model *model = anet_runtime::GetModel(built_model);
+    const uint8_t *data =
+        damage == Damage::kZeroPointMisaligned
+            ? reinterpret_cast<const uint8_t *>(model->subgraphs()
+                                                    ->Get(0)
+                                                    ->tensors()
+                                                    ->Get(1)
+                                                    ->quantization()
+                                                    ->zero_point()
+                                                    ->data())
+            : model->buffers()->Get(3)->data()->data();
+    ANET_CHECK(reinterpret_cast<uintptr_t>(data) % alignof(int64_t) != 0);
+  }
+}
+
 void EachContentRuleRefusesItsFault() {
-  const Damage refused[] = {Damage::kOperatorWithoutInputs,  Damage::kRankAboveSix,
-                            Damage::kConstantDataShort,     Damage::kScaleNotANumber,
-                            Damage::kScaleInfinite,         Damage::kScaleZero,
-                            Damage::kScaleNegative,         Damage::kZeroPointOutsideItsType,
-                            Damage::kCustomOptionsNotAFlexBuffer};
+  const Damage refused[] = {Damage::kOperatorWithoutInputs,
+                            Damage::kRankAboveSix,
+                            Damage::kConstantDataShort,
+                            Damage::kScaleNotANumber,
+                            Damage::kScaleInfinite,
+                            Damage::kScaleZero,
+                            Damage::kScaleNegative,
+                            Damage::kZeroPointOutsideItsType,
+                            Damage::kCustomOptionsNotAFlexBuffer,
+                            Damage::kZeroPointMisaligned,
+                            Damage::kConstantDataMisaligned,
+                            Damage::kBoolConstantNotZeroOrOne,
+                            Damage::kSubgraphWithoutTensors};
   for (const Damage damage : refused) {
     const size_t size = BuildGatherModel(damage);
     ANET_CHECK(size > 0);
     anet_micro_model* model = nullptr;
     ANET_CHECK(LoadModel(built_model, size, &model, nullptr) == ANET_MICRO_ERROR_MODEL_INVALID);
   }
+  CheckMisalignedDataIsReallyMisaligned();
 }
 
 void ValidCustomOptionsPassTheContentRules() {
@@ -204,6 +328,26 @@ void AKernelFailureIsReportedAsInvokeFailed() {
   ANET_CHECK(anet_micro_invoke(model, &untouched) == ANET_MICRO_ERROR_INVOKE_FAILED);
   const anet_micro_digest zero_digest = {};
   ANET_CHECK(BytesEqual(untouched.bytes, zero_digest.bytes, ANET_MICRO_DIGEST_BYTES));
+  ANET_CHECK(anet_micro_unload(model) == ANET_MICRO_OK);
+}
+
+void ABoolInputOutsideZeroAndOneIsRefused() {
+  const size_t size = BuildLogicalNotModel();
+  ANET_CHECK(size > 0);
+  anet_micro_model* model = nullptr;
+  ANET_CHECK(LoadModel(built_model, size, &model, nullptr) == ANET_MICRO_OK);
+  const uint8_t valid_flags[2] = {0, 1};
+  ANET_CHECK(anet_micro_write_input(model, 0, ANET_MICRO_TYPE_BOOL, valid_flags,
+                                    sizeof(valid_flags)) == ANET_MICRO_OK);
+  anet_micro_digest digest;
+  ANET_CHECK(anet_micro_invoke(model, &digest) == ANET_MICRO_OK);
+  uint8_t negated[2] = {9, 9};
+  ANET_CHECK(anet_micro_read_output(model, 0, ANET_MICRO_TYPE_BOOL, negated, sizeof(negated)) ==
+             ANET_MICRO_OK);
+  ANET_CHECK(negated[0] == 1 && negated[1] == 0);
+  const uint8_t invalid_flags[2] = {1, 2};
+  ANET_CHECK(anet_micro_write_input(model, 0, ANET_MICRO_TYPE_BOOL, invalid_flags,
+                                    sizeof(invalid_flags)) == ANET_MICRO_ERROR_TENSOR_MISMATCH);
   ANET_CHECK(anet_micro_unload(model) == ANET_MICRO_OK);
 }
 

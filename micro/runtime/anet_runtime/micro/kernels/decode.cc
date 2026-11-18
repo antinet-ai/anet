@@ -101,6 +101,9 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
 
     ANET_RUNTIME_ENSURE(context, IsConstantTensor(input));
     ANET_RUNTIME_ENSURE(context, IsConstantTensor(ancillary));
+    // The decode type and version are read from the ancillary data's header.
+    ANET_RUNTIME_ENSURE(context,
+                        ancillary->bytes >= DecodeState::kDcmSizeInBytes);
 
     if (DecodeState::Version(*ancillary) != 1) {
       MicroPrintf("version %u != 1", DecodeState::Version(*ancillary));

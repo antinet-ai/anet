@@ -36,7 +36,9 @@ void* FilterBankInit(AnetRuntimeContext* context, const char* buffer,
   auto* params = static_cast<ANET_MICRO_RUNTIMESignalFilterBankParams*>(
       context->AllocatePersistentBuffer(context,
                                         sizeof(ANET_MICRO_RUNTIMESignalFilterBankParams)));
-  if (params == nullptr) {
+  if (params == nullptr || !anet_runtime::FlexbufferHoldsVectorOf(
+                               reinterpret_cast<const uint8_t*>(buffer), length,
+                               kNumChannelsIndex + 1)) {
     return nullptr;
   }
 

@@ -45,6 +45,16 @@ AnetRuntimeStatus SpaceToBatchNDPrepare(AnetRuntimeContext* context, AnetRuntime
   ANET_RUNTIME_ENSURE(context, NumDimensions(input) <= kInputOutputMaxDimensionNum);
   ANET_RUNTIME_ENSURE(context, NumDimensions(output) <= kInputOutputMaxDimensionNum);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  AnetRuntimeTensor* block_shape =
+      micro_context->AllocateTempInputTensor(node, kBlockShapeTensor);
+  ANET_RUNTIME_ENSURE(context, block_shape != nullptr);
+  AnetRuntimeTensor* paddings =
+      micro_context->AllocateTempInputTensor(node, kCropsTensor);
+  ANET_RUNTIME_ENSURE(context, paddings != nullptr);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckSpaceBatchShapes(context, input, output, block_shape, paddings));
+  micro_context->DeallocateTempAnetRuntimeTensor(block_shape);
+  micro_context->DeallocateTempAnetRuntimeTensor(paddings);
 
   // Padded elements are filled with real zero, which is the output zero point
   // for quantized types.

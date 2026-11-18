@@ -36,6 +36,9 @@ AnetRuntimeStatus CalculateOpDataMul(AnetRuntimeContext* context, AnetRuntimeNod
   ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
 
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, input2->type);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
 
   if (output->type == kAnetRuntimeInt8 || output->type == kAnetRuntimeInt16) {
     ANET_RUNTIME_ENSURE_STATUS(CalculateActivationRangeQuantized(

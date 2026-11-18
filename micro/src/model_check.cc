@@ -1,6 +1,7 @@
 #include "model_check.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 
@@ -95,6 +96,12 @@ bool QuantizationValuesAreValid(const anet_runtime::QuantizationParameters& quan
     }
   }
   if (const auto* zero_points = quantization.zero_point()) {
+    // The verifier aligns a vector only to its 4-byte length, but zero points
+    // are 64-bit and are read in place by this check and by the runtime.
+    if (reinterpret_cast<uintptr_t>(zero_points->data()) % alignof(int64_t) !=
+        0) {
+      return false;
+    }
     const ZeroPointRange range = ZeroPointRangeOf(type);
     for (const int64_t zero_point : *zero_points) {
       if (zero_point < range.lowest || zero_point > range.highest) {
@@ -124,7 +131,26 @@ bool ConstantDataFitsTheShape(const anet_runtime::Tensor& tensor, const anet_run
   }
   const uint64_t expected_bytes =
       (element_count * static_cast<uint64_t>(bits_per_element) + 7) / 8;
-  return data->size() == expected_bytes;
+  if (data->size() != expected_bytes) {
+    return false;
+  }
+  // Kernels read constant data in place as their element type, which the
+  // verifier does not align; converters align every buffer to 16 bytes.
+  const uint64_t element_bytes = static_cast<uint64_t>(bits_per_element) / 8;
+  const uint64_t required_alignment = element_bytes > 8 ? 8 : element_bytes;
+  if (required_alignment > 1 &&
+      reinterpret_cast<uintptr_t>(data->data()) % required_alignment != 0) {
+    return false;
+  }
+  // A C++ bool holding anything but 0 or 1 is undefined when a kernel reads it.
+  if (runtime_type == anet_runtime::kAnetRuntimeBool) {
+    for (const uint8_t byte : *data) {
+      if (byte > 1) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 bool TensorIsValid(const anet_runtime::Tensor& tensor,
@@ -196,12 +222,14 @@ bool SubgraphIsValid(const anet_runtime::SubGraph& subgraph,
                      const flatbuffers::Vector<flatbuffers::Offset<anet_runtime::Buffer>>& buffers,
                      size_t operator_code_count, size_t subgraph_count) {
   const auto* tensors = subgraph.tensors();
-  const size_t tensor_count = tensors == nullptr ? 0 : tensors->size();
-  if (tensors != nullptr) {
-    for (const anet_runtime::Tensor* tensor : *tensors) {
-      if (!TensorIsValid(*tensor, buffers)) {
-        return false;
-      }
+  // The runtime reads every subgraph's tensor list without a null check.
+  if (tensors == nullptr) {
+    return false;
+  }
+  const size_t tensor_count = tensors->size();
+  for (const anet_runtime::Tensor *tensor : *tensors) {
+    if (!TensorIsValid(*tensor, buffers)) {
+      return false;
     }
   }
   // The interpreter reads every subgraph's input and output lists without a null check.

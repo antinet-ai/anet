@@ -19,9 +19,11 @@ struct TransposeContext {
         micro_context->AllocateTempOutputTensor(node, kTransposeOutputTensor);
   }
   ~TransposeContext() {
-    micro_context->DeallocateTempAnetRuntimeTensor(input);
-    micro_context->DeallocateTempAnetRuntimeTensor(perm);
-    micro_context->DeallocateTempAnetRuntimeTensor(output);
+    for (AnetRuntimeTensor* tensor : {input, perm, output}) {
+      if (tensor != nullptr) {
+        micro_context->DeallocateTempAnetRuntimeTensor(tensor);
+      }
+    }
   }
   MicroContext* micro_context;
   AnetRuntimeTensor* input;

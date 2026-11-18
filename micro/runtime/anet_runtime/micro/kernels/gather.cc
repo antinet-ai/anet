@@ -113,7 +113,7 @@ AnetRuntimeStatus GatherPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
   }
 
   // Assign to output the input type.
-  output->type = input->type;
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, input->type);
 
   // Check conditions for different types.
   switch (input->type) {
@@ -149,23 +149,31 @@ AnetRuntimeStatus GatherPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
   // GATHER updates the output tensor dimensions, but AnetRuntimeTensor in the
   // MicroInterpreter is a temporary allocation. We must therefore relocate the
   // dims from the FlatBuffer to the persistent storage arena.
-  AnetRuntimeEvalTensor* output_eval =
-      anet_runtime::micro::GetEvalOutput(context, node, kOutputTensor);
-  ANET_RUNTIME_ENSURE_OK(context, anet_runtime::micro::CreateWritableTensorDimsWithCopy(
-                                 context, output, output_eval));
-
-  AnetRuntimeIntArray* output_shape = output->dims;
-  output_shape->size =
+  int computed_dims[RuntimeShape::kMaxSmallSize * 2];
+  const int computed_rank =
       NumDimensions(input) + NumDimensions(coords) - 1 - batch_dims;
   int output_index = 0;
   for (int i = 0; i < axis; ++i) {
-    output_shape->data[output_index++] = input->dims->data[i];
+    computed_dims[output_index++] = input->dims->data[i];
   }
   for (int i = batch_dims; i < coords->dims->size; ++i) {
-    output_shape->data[output_index++] = coords->dims->data[i];
+    computed_dims[output_index++] = coords->dims->data[i];
   }
   for (int i = axis + 1; i < input->dims->size; ++i) {
-    output_shape->data[output_index++] = input->dims->data[i];
+    computed_dims[output_index++] = input->dims->data[i];
+  }
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckComputedOutputShape(context, output, computed_rank, computed_dims));
+
+  AnetRuntimeEvalTensor* output_eval =
+      anet_runtime::micro::GetEvalOutput(context, node, kOutputTensor);
+  ANET_RUNTIME_ENSURE_OK(context,
+                         anet_runtime::micro::CreateWritableTensorDimsWithCopy(
+                             context, output, output_eval));
+  AnetRuntimeIntArray* output_shape = output->dims;
+  output_shape->size = computed_rank;
+  for (int i = 0; i < computed_rank; ++i) {
+    output_shape->data[i] = computed_dims[i];
   }
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);

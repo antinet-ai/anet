@@ -78,6 +78,13 @@ AnetRuntimeStatus PreluPrepare(AnetRuntimeContext* context, AnetRuntimeNode* nod
   ANET_RUNTIME_ENSURE(context, alpha != nullptr);
   AnetRuntimeTensor* output = micro_context->AllocateTempOutputTensor(node, 0);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  // The broadcast evaluation extends every shape to four dimensions.
+  ANET_RUNTIME_ENSURE(context, NumDimensions(input) <= 4 &&
+                                   NumDimensions(alpha) <= 4 &&
+                                   NumDimensions(output) <= 4);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input, alpha, output));
 
   ANET_RUNTIME_ENSURE_OK(context,
                     CalculatePreluParams(input, alpha, output, params));

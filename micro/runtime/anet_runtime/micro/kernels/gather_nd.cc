@@ -68,8 +68,23 @@ AnetRuntimeStatus GatherNdPrepare(AnetRuntimeContext* context, AnetRuntimeNode* 
     return kAnetRuntimeError;
   }
 
-  // Assign to output the input type.
-  output->type = params->type;
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, params->type);
+  // Evaluation divides the parameters' element count by each indexed dimension.
+  for (int i = 0; i < indices_nd; ++i) {
+    ANET_RUNTIME_ENSURE(context, SizeOfDimension(params, i) > 0);
+  }
+
+  // The result shape is indices.shape[:-1] + params.shape[indices.shape[-1]:].
+  int computed_dims[RuntimeShape::kMaxSmallSize * 2];
+  int computed_rank = 0;
+  for (int i = 0; i < indices_rank - 1; ++i) {
+    computed_dims[computed_rank++] = indices->dims->data[i];
+  }
+  for (int i = indices_nd; i < params_rank; ++i) {
+    computed_dims[computed_rank++] = params->dims->data[i];
+  }
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckComputedOutputShape(context, output, computed_rank, computed_dims));
 
   // The tensor output dims must be relocated
   // from the FlatBuffer to the persistent storage arena.
@@ -131,11 +146,13 @@ AnetRuntimeStatus GatherNd(const AnetRuntimeEvalTensor* params,
   }
 
   for (int i = 0; i < n_slices; ++i) {
-    int from_pos = 0;
+    // The indices come from the model's data, so the position is summed in 64
+    // bits and refused below when it falls outside the parameters.
+    int64_t from_pos = 0;
     for (int j = 0; j < indices_nd; ++j) {
       int offset = i * indices_nd + j;
       IndicesT index = index_data[offset];
-      from_pos += index * dims_to_count[j];
+      from_pos += static_cast<int64_t>(index) * dims_to_count[j];
     }
     if (from_pos < 0 || from_pos > params_flat_size - slice_size) {
       return kAnetRuntimeError;

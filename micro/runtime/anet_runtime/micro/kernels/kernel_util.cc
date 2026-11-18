@@ -541,6 +541,122 @@ AnetRuntimeStatus CheckBroadcastOutputShape(AnetRuntimeContext* context,
   return kAnetRuntimeOk;
 }
 
+AnetRuntimeStatus CheckElementwiseOutputShape(AnetRuntimeContext* context,
+                                              const AnetRuntimeTensor* input,
+                                              const AnetRuntimeTensor* output) {
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
+  return kAnetRuntimeOk;
+}
+
+AnetRuntimeStatus CheckComputedOutputShape(AnetRuntimeContext* context,
+                                           const AnetRuntimeTensor* output,
+                                           int computed_rank,
+                                           const int* computed_dims) {
+  ANET_RUNTIME_ENSURE(context, computed_rank <= NumDimensions(output));
+  const int64_t output_elements = NumElements(output);
+  bool has_empty_dimension = false;
+  for (int i = 0; i < computed_rank; ++i) {
+    ANET_RUNTIME_ENSURE(context, computed_dims[i] >= 0);
+    has_empty_dimension = has_empty_dimension || computed_dims[i] == 0;
+  }
+  // A model shape without elements leaves the shape to the kernel; the buffer
+  // is then planned from the computed shape and the API exposes no bytes.
+  if (output_elements == 0) {
+    return kAnetRuntimeOk;
+  }
+  ANET_RUNTIME_ENSURE(context, !has_empty_dimension);
+  // Bounded at every step so the product cannot overflow.
+  int64_t computed_elements = 1;
+  for (int i = 0; i < computed_rank; ++i) {
+    computed_elements *= computed_dims[i];
+    ANET_RUNTIME_ENSURE(context, computed_elements <= output_elements);
+  }
+  ANET_RUNTIME_ENSURE(context, computed_elements == output_elements);
+  return kAnetRuntimeOk;
+}
+
+AnetRuntimeStatus CheckSpaceBatchShapes(AnetRuntimeContext* context,
+                                        const AnetRuntimeTensor* space,
+                                        const AnetRuntimeTensor* batch,
+                                        const AnetRuntimeTensor* block_shape,
+                                        const AnetRuntimeTensor* paddings) {
+  const int rank = NumDimensions(space);
+  ANET_RUNTIME_ENSURE(context, rank == 3 || rank == 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(batch), rank);
+  const int spatial_rank = rank - 2;
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, block_shape->type, kAnetRuntimeInt32);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, paddings->type, kAnetRuntimeInt32);
+  ANET_RUNTIME_ENSURE_EQ(context, NumElements(block_shape), spatial_rank);
+  ANET_RUNTIME_ENSURE_EQ(context, NumElements(paddings), 2 * spatial_rank);
+  ANET_RUNTIME_ENSURE(context, block_shape->data.raw != nullptr &&
+                                   paddings->data.raw != nullptr);
+  const int32_t* block = GetTensorData<int32_t>(block_shape);
+  const int32_t* padding = GetTensorData<int32_t>(paddings);
+  int64_t block_product = 1;
+  for (int i = 0; i < spatial_rank; ++i) {
+    ANET_RUNTIME_ENSURE(context, block[i] >= 1);
+    ANET_RUNTIME_ENSURE(context,
+                        padding[2 * i] >= 0 && padding[2 * i + 1] >= 0);
+    const int64_t padded_size =
+        static_cast<int64_t>(SizeOfDimension(space, i + 1)) + padding[2 * i] +
+        padding[2 * i + 1];
+    const int64_t blocked_size =
+        static_cast<int64_t>(SizeOfDimension(batch, i + 1)) * block[i];
+    ANET_RUNTIME_ENSURE(context, padded_size == blocked_size);
+    // The evaluation computes positions in the padded space as int.
+    ANET_RUNTIME_ENSURE(context,
+                        padded_size <= std::numeric_limits<int32_t>::max());
+    block_product *= block[i];
+    ANET_RUNTIME_ENSURE(context,
+                        block_product <= std::numeric_limits<int32_t>::max());
+  }
+  ANET_RUNTIME_ENSURE(context, static_cast<int64_t>(SizeOfDimension(space, 0)) *
+                                       block_product ==
+                                   SizeOfDimension(batch, 0));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(space, rank - 1),
+                         SizeOfDimension(batch, rank - 1));
+  return kAnetRuntimeOk;
+}
+
+AnetRuntimeStatus CheckTransposeConvShapes(AnetRuntimeContext* context,
+                                           const AnetRuntimeTensor* input,
+                                           const AnetRuntimeTensor* filter,
+                                           const AnetRuntimeTensor* bias,
+                                           const AnetRuntimeTensor* output) {
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(filter), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), 4);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, input->type);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, 0),
+                         SizeOfDimension(output, 0));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(filter, 0),
+                         SizeOfDimension(output, 3));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(filter, 3),
+                         SizeOfDimension(input, 3));
+  if (bias != nullptr) {
+    ANET_RUNTIME_ENSURE(context,
+                        NumElements(bias) == SizeOfDimension(output, 3));
+  }
+  return kAnetRuntimeOk;
+}
+
+AnetRuntimeStatus PrepareSameTypeElementwise(AnetRuntimeContext* context,
+                                             AnetRuntimeNode* node) {
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 1);
+  ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
+  MicroContext* micro_context = GetMicroContext(context);
+  AnetRuntimeTensor* input = micro_context->AllocateTempInputTensor(node, 0);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  AnetRuntimeTensor* output = micro_context->AllocateTempOutputTensor(node, 0);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
+  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus CheckedShapeProduct(AnetRuntimeContext* context,
                                  std::initializer_list<int> dims,
                                  const char* error_message, size_t& product) {

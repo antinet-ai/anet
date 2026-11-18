@@ -36,7 +36,8 @@ AnetRuntimeStatus NegEval(AnetRuntimeContext* context, AnetRuntimeNode* node) {
 }  // namespace
 
 ANET_MICRO_RUNTIMERegistration Register_NEG() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, NegEval);
+  return anet_runtime::micro::RegisterOp(nullptr, PrepareSameTypeElementwise,
+                                         NegEval);
 }
 
 }  // namespace micro

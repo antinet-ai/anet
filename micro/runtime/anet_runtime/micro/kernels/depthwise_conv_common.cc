@@ -123,6 +123,10 @@ AnetRuntimeStatus CalculateOpDataDepthwiseConv(
   ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(filter, 3),
                          output_channels_in_shape);
   ANET_RUNTIME_ENSURE_EQ(context, output_channels_in_shape % input_channels, 0);
+  // Evaluation walks output channel input_channel * depth_multiplier + m for
+  // every m below the multiplier from the parameters.
+  ANET_RUNTIME_ENSURE_EQ(context, params.depth_multiplier,
+                         output_channels_in_shape / input_channels);
   if (bias != nullptr) {
     ANET_RUNTIME_ENSURE_EQ(context, NumElements(bias),
                            output_channels_in_shape);
@@ -225,8 +229,8 @@ AnetRuntimeStatus DepthwiseConvPrepare(AnetRuntimeContext* context, AnetRuntimeN
         RuntimeShape(filter->dims->size,
                      reinterpret_cast<const int32_t*>(filter->dims->data))
             .FlatSize();
-    context->RequestScratchBufferInArena(context, filter_size,
-                                         &data->filter_buffer_index);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, filter_size, &data->filter_buffer_index));
   }
 
   ANET_RUNTIME_ENSURE_STATUS(CalculateOpDataDepthwiseConv(

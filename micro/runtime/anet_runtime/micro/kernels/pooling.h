@@ -26,11 +26,11 @@ struct OpDataPooling {
   float activation_max_f32;
 };
 
-AnetRuntimeStatus CalculateOpDataPooling(const AnetRuntimeContext* context,
-                                    const AnetRuntimePoolParams* params,
-                                    const AnetRuntimeTensor* input,
-                                    const AnetRuntimeTensor* output,
-                                    OpDataPooling* data);
+AnetRuntimeStatus CalculateOpDataPooling(AnetRuntimeContext* context,
+                                         const AnetRuntimePoolParams* params,
+                                         const AnetRuntimeTensor* input,
+                                         const AnetRuntimeTensor* output,
+                                         OpDataPooling* data);
 
 AnetRuntimeStatus PoolingPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node);
 

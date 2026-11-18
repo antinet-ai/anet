@@ -19,17 +19,21 @@ constexpr int kInputVariableId = 0;
 constexpr int kOutputValue = 0;
 
 AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
-  ANET_RUNTIME_DCHECK(NumInputs(node) == 1);
-  ANET_RUNTIME_DCHECK(NumOutputs(node) == 1);
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 1);
+  ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
 
   MicroContext* micro_context = GetMicroContext(context);
 
   AnetRuntimeTensor* input_resource_id_tensor =
       micro_context->AllocateTempInputTensor(node, kInputVariableId);
 
-  ANET_RUNTIME_DCHECK(input_resource_id_tensor != nullptr);
-  ANET_RUNTIME_DCHECK(input_resource_id_tensor->type == kAnetRuntimeResource);
-  ANET_RUNTIME_DCHECK(NumElements(input_resource_id_tensor) == 1);
+  ANET_RUNTIME_ENSURE(context, input_resource_id_tensor != nullptr);
+  ANET_RUNTIME_ENSURE(context,
+                      input_resource_id_tensor->type == kAnetRuntimeResource);
+  ANET_RUNTIME_ENSURE(context, NumElements(input_resource_id_tensor) == 1);
+  AnetRuntimeTensor* output = micro_context->AllocateTempOutputTensor(node, 0);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
 
   micro_context->DeallocateTempAnetRuntimeTensor(input_resource_id_tensor);
 

@@ -1,12 +1,14 @@
 #include <stdint.h>
 
-#include "signal/src/circular_buffer.h"
+#include <limits>
+
 #include "anet_runtime/micro/flatbuffer_utils.h"
 #include "anet_runtime/micro/kernels/internal/tensor_ctypes.h"
 #include "anet_runtime/micro/kernels/kernel_util.h"
 #include "anet_runtime/micro/memory_helpers.h"
 #include "anet_runtime/micro/micro_context.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "signal/src/circular_buffer.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -38,6 +40,10 @@ void* DelayInit(AnetRuntimeContext* context, const char* buffer, size_t length) 
     return nullptr;
   }
 
+  if (!FlexbufferHoldsVectorOf(reinterpret_cast<const uint8_t*>(buffer), length,
+                               kDelayLengthIndex + 1)) {
+    return nullptr;
+  }
   FlexbufferWrapper fbw(reinterpret_cast<const uint8_t*>(buffer), length);
   params->delay_length = fbw.ElementAsInt32(kDelayLengthIndex);
   return params;
@@ -63,17 +69,27 @@ AnetRuntimeStatus DelayPrepare(AnetRuntimeContext* context, AnetRuntimeNode* nod
 
   ANET_RUNTIME_ENSURE(context, params != nullptr);
 
+  ANET_RUNTIME_ENSURE(context, NumDimensions(input) >= 1);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
+  ANET_RUNTIME_ENSURE(context, params->delay_length >= 0);
   RuntimeShape input_shape = GetTensorShape(input);
   int innermost_dim = input_shape.Dims(input_shape.DimensionsCount() - 1);
+  ANET_RUNTIME_ENSURE(context, innermost_dim > 0);
+  // Each circular buffer holds one frame plus the delay, counted in an int.
+  ANET_RUNTIME_ENSURE(
+      context, static_cast<int64_t>(innermost_dim) + params->delay_length <=
+                   std::numeric_limits<int32_t>::max());
   params->outer_dims = input_shape.FlatSize() / innermost_dim;
   params->frame_size = innermost_dim;
 
   params->state_buffers =
       static_cast<int8_t**>(context->AllocatePersistentBuffer(
           context, params->outer_dims * sizeof(int8_t*)));
+  ANET_RUNTIME_ENSURE(context, params->state_buffers != nullptr);
   params->circular_buffers = static_cast<anet_micro_runtime_signal::CircularBuffer**>(
       context->AllocatePersistentBuffer(
           context, params->outer_dims * sizeof(anet_micro_runtime_signal::CircularBuffer*)));
+  ANET_RUNTIME_ENSURE(context, params->circular_buffers != nullptr);
 
   for (int i = 0; i < params->outer_dims; i++) {
     size_t capacity = params->frame_size + params->delay_length;
@@ -82,6 +98,7 @@ AnetRuntimeStatus DelayPrepare(AnetRuntimeContext* context, AnetRuntimeNode* nod
     params->state_buffers[i] =
         static_cast<int8_t*>(context->AllocatePersistentBuffer(
             context, state_size * sizeof(int8_t)));
+    ANET_RUNTIME_ENSURE(context, params->state_buffers[i] != nullptr);
     params->circular_buffers[i] = anet_micro_runtime_signal::CircularBufferInit(
         capacity, params->state_buffers[i], state_size);
     anet_micro_runtime_signal::CircularBufferWriteZeros(params->circular_buffers[i],

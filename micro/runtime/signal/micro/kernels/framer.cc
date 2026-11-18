@@ -1,11 +1,13 @@
 #include <stdint.h>
 
-#include "signal/src/circular_buffer.h"
+#include <limits>
+
 #include "anet_runtime/micro/flatbuffer_utils.h"
 #include "anet_runtime/micro/kernels/internal/tensor_ctypes.h"
 #include "anet_runtime/micro/kernels/kernel_util.h"
 #include "anet_runtime/micro/memory_helpers.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "signal/src/circular_buffer.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -54,6 +56,10 @@ void* FramerInit(AnetRuntimeContext* context, const char* buffer, size_t length)
     return nullptr;
   }
 
+  if (!anet_runtime::FlexbufferHoldsVectorOf(buffer_t, length,
+                                             kPrefillIndex + 1)) {
+    return nullptr;
+  }
   anet_runtime::FlexbufferWrapper fbw(buffer_t, length);
   params->frame_size = fbw.ElementAsInt32(kFrameSizeIndex);
   params->frame_step = fbw.ElementAsInt32(kFrameStepIndex);
@@ -85,6 +91,17 @@ AnetRuntimeStatus FramerPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output_valid->type, kAnetRuntimeBool);
 
   auto* params = reinterpret_cast<ANET_MICRO_RUNTIMESignalFramerParams*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
+  ANET_RUNTIME_ENSURE(context, NumDimensions(input) >= 1);
+  ANET_RUNTIME_ENSURE(context,
+                      params->frame_size > 0 && params->frame_step > 0);
+  // Prefill writes frame_size - frame_step zeros, and the buffer capacity
+  // below is computed in an int.
+  ANET_RUNTIME_ENSURE(
+      context, !params->prefill || params->frame_size >= params->frame_step);
+  ANET_RUNTIME_ENSURE(
+      context, static_cast<int64_t>(params->frame_size) + params->frame_step <=
+                   std::numeric_limits<int32_t>::max());
 
   RuntimeShape input_shape = GetTensorShape(input);
   int innermost_dim = input_shape.Dims(input_shape.DimensionsCount() - 1);
@@ -92,6 +109,10 @@ AnetRuntimeStatus FramerPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
   ANET_RUNTIME_ENSURE_EQ(context, innermost_dim % params->frame_step, 0);
   params->outer_dims = input_shape.FlatSize() / innermost_dim;
   params->n_frames = innermost_dim / params->frame_step;
+  // Each frame of frame_size samples is written to the output.
+  ANET_RUNTIME_ENSURE(context, NumElements(output) ==
+                                   static_cast<int64_t>(params->outer_dims) *
+                                       params->n_frames * params->frame_size);
 
   params->state_buffers =
       static_cast<int8_t**>(context->AllocatePersistentBuffer(
@@ -100,6 +121,8 @@ AnetRuntimeStatus FramerPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
       context->AllocatePersistentBuffer(
           context,
           params->outer_dims * sizeof(anet_runtime::anet_micro_runtime_signal::CircularBuffer*)));
+  ANET_RUNTIME_ENSURE(context, params->state_buffers != nullptr);
+  ANET_RUNTIME_ENSURE(context, params->circular_buffers != nullptr);
   for (int i = 0; i < params->outer_dims; i++) {
     // Calculate the capacity of the circular buffer. Round up the frame size to
     // a multiple of frame step. Saves memory relative to the simpler frame_size
@@ -113,6 +136,7 @@ AnetRuntimeStatus FramerPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
     params->state_buffers[i] =
         static_cast<int8_t*>(context->AllocatePersistentBuffer(
             context, state_size * sizeof(int8_t)));
+    ANET_RUNTIME_ENSURE(context, params->state_buffers[i] != nullptr);
     params->circular_buffers[i] = anet_runtime::anet_micro_runtime_signal::CircularBufferInit(
         capacity, params->state_buffers[i], state_size);
   }

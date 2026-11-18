@@ -28,6 +28,8 @@ AnetRuntimeStatus DequantizePrepare(AnetRuntimeContext* context, AnetRuntimeNode
                               input->type == kAnetRuntimeInt16 ||
                               input->type == kAnetRuntimeUInt8);
   ANET_RUNTIME_ENSURE(context, output->type == kAnetRuntimeFloat32);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
 
   data->quantization_params.zero_point = input->params.zero_point;
   data->quantization_params.scale = static_cast<double>(input->params.scale);

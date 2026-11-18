@@ -32,6 +32,10 @@ void* WindowInit(AnetRuntimeContext* context, const char* buffer, size_t length)
   auto* params =
       static_cast<ANET_MICRO_RUNTIMESignalWindowParams*>(context->AllocatePersistentBuffer(
           context, sizeof(ANET_MICRO_RUNTIMESignalWindowParams)));
+  if (params == nullptr || !anet_runtime::FlexbufferHoldsVectorOf(
+                               buffer_t, length, kShiftIndex + 1)) {
+    return nullptr;
+  }
 
   anet_runtime::FlexbufferWrapper fbw(buffer_t, length);
   params->shift = fbw.ElementAsInt32(kShiftIndex);
@@ -64,6 +68,7 @@ AnetRuntimeStatus WindowPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
   ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
 
   auto* params = reinterpret_cast<ANET_MICRO_RUNTIMESignalWindowParams*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
   // ApplyWindow shifts an int32_t product right by this amount.
   ANET_RUNTIME_ENSURE(context, params->shift >= 0 && params->shift < 32);
   RuntimeShape input_shape = GetTensorShape(input);

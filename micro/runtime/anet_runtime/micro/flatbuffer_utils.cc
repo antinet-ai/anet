@@ -19,6 +19,15 @@ BuiltinOperator GetBuiltinCode(const OperatorCode* op_code) {
 FlexbufferWrapper::FlexbufferWrapper(const uint8_t* buffer, size_t size)
     : flexbuffers::Vector(flexbuffers::GetRoot(buffer, size).AsVector()) {}
 
+bool FlexbufferHoldsVectorOf(const uint8_t* buffer, size_t size,
+                             size_t element_count) {
+  if (buffer == nullptr || size == 0) {
+    return false;
+  }
+  const flexbuffers::Reference root = flexbuffers::GetRoot(buffer, size);
+  return root.IsVector() && root.AsVector().size() >= element_count;
+}
+
 int64_t FlexbufferWrapper::ElementAsInt64(size_t i) const {
   const uint8_t* elem = data_ + i * byte_width_;
   return ::flexbuffers::ReadInt64(elem, byte_width_);

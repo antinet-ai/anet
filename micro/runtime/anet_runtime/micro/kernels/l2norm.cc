@@ -41,6 +41,14 @@ AnetRuntimeStatus L2NormPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
   ANET_RUNTIME_ENSURE(context,
                  output->type == kAnetRuntimeFloat32 || output->type == kAnetRuntimeInt8);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE(context, NumDimensions(input) >= 1);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
+  // Evaluation walks rows of the innermost dimension through both tensors.
+  ANET_RUNTIME_ENSURE(context, NumDimensions(output) >= 1);
+  ANET_RUNTIME_ENSURE_EQ(context,
+                         SizeOfDimension(input, NumDimensions(input) - 1),
+                         SizeOfDimension(output, NumDimensions(output) - 1));
 
   if (output->type == kAnetRuntimeInt8) {
     data->input_zero_point = input->params.zero_point;

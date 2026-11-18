@@ -56,6 +56,41 @@ AnetRuntimeStatus UnpackImpl(AnetRuntimeContext* context, AnetRuntimeNode* node,
   return kAnetRuntimeOk;
 }
 
+// Evaluation copies each slice of the input along the axis into its own
+// output, each of the input's shape without the axis.
+AnetRuntimeStatus UnpackPrepare(AnetRuntimeContext* context,
+                                AnetRuntimeNode* node) {
+  const auto* params =
+      static_cast<const AnetRuntimeUnpackParams*>(node->builtin_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 1);
+  ANET_RUNTIME_ENSURE(context, params->num >= 1);
+  ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), params->num);
+  MicroContext* micro_context = GetMicroContext(context);
+  AnetRuntimeTensor* input =
+      micro_context->AllocateTempInputTensor(node, kInputTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  const int input_rank = NumDimensions(input);
+  const int axis = params->axis < 0 ? params->axis + input_rank : params->axis;
+  ANET_RUNTIME_ENSURE(context, axis >= 0 && axis < input_rank);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, axis), params->num);
+  for (int i = 0; i < params->num; ++i) {
+    AnetRuntimeTensor* output =
+        micro_context->AllocateTempOutputTensor(node, i);
+    ANET_RUNTIME_ENSURE(context, output != nullptr);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, input->type);
+    ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), input_rank - 1);
+    for (int dimension = 0; dimension < input_rank - 1; ++dimension) {
+      const int input_dimension = dimension < axis ? dimension : dimension + 1;
+      ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, dimension),
+                             SizeOfDimension(input, input_dimension));
+    }
+    micro_context->DeallocateTempAnetRuntimeTensor(output);
+  }
+  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus UnpackEval(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   AnetRuntimeUnpackParams* data =
       reinterpret_cast<AnetRuntimeUnpackParams*>(node->builtin_data);
@@ -89,7 +124,7 @@ AnetRuntimeStatus UnpackEval(AnetRuntimeContext* context, AnetRuntimeNode* node)
 }  // namespace
 
 ANET_MICRO_RUNTIMERegistration Register_UNPACK() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, UnpackEval);
+  return anet_runtime::micro::RegisterOp(nullptr, UnpackPrepare, UnpackEval);
 }
 
 }  // namespace micro

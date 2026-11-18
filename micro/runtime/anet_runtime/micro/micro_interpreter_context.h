@@ -40,6 +40,14 @@ class MicroInterpreterContext : public MicroContext {
   // Virtual so that it can be faked for kernel tests.
   virtual void* AllocatePersistentBuffer(size_t bytes) override;
 
+  // True once a kernel's AllocatePersistentBuffer has returned nullptr.
+  // Kernel Init functions cannot report an error, and many keep the result
+  // as their user data without a check, so the interpreter refuses the model
+  // instead of preparing kernels on missing memory.
+  bool PersistentAllocationFailed() const {
+    return persistent_allocation_failed_;
+  }
+
   // Request a scratch buffer in the arena through static memory planning.
   // This method is only available in Prepare stage and the buffer is allocated
   // by the interpreter between Prepare and Eval stage. In Eval stage,
@@ -155,6 +163,7 @@ class MicroInterpreterContext : public MicroContext {
   MicroInterpreterGraph& graph_;
   const Model* model_;
   InterpreterState state_;
+  bool persistent_allocation_failed_ = false;
 
   ScratchBufferHandle* scratch_buffer_handles_ = nullptr;
   void* external_context_payload_ = nullptr;

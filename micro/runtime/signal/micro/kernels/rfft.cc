@@ -37,6 +37,12 @@ struct AnetRuntimeAudioFrontendRfftParams {
   int8_t* state;
 };
 
+// The FFT state is sized and built by KissFFT, which refuses an odd or
+// non-positive length (leaving no state behind) and counts in an int.
+bool FftLengthIsSupported(int32_t fft_length) {
+  return fft_length > 0 && fft_length % 2 == 0 && fft_length <= (1 << 30);
+}
+
 template <typename T, size_t (*get_needed_memory_func)(int32_t),
           void* (*init_func)(int32_t, void*, size_t)>
 void* RfftInit(AnetRuntimeContext* context, const char* buffer, size_t length) {
@@ -44,15 +50,24 @@ void* RfftInit(AnetRuntimeContext* context, const char* buffer, size_t length) {
   auto* params = static_cast<AnetRuntimeAudioFrontendRfftParams<T>*>(
       context->AllocatePersistentBuffer(
           context, sizeof(AnetRuntimeAudioFrontendRfftParams<T>)));
+  if (params == nullptr) {
+    return nullptr;
+  }
 
   anet_runtime::FlexbufferWrapper fbw(buffer_t, length);
   params->fft_length = fbw.ElementAsInt32(kFftLengthIndex);
   params->fft_type = typeToAnetRuntimeType<T>();
+  if (!FftLengthIsSupported(params->fft_length)) {
+    return nullptr;
+  }
 
   size_t state_size = (*get_needed_memory_func)(params->fft_length);
   params->state = static_cast<int8_t*>(
       context->AllocatePersistentBuffer(context, state_size * sizeof(int8_t)));
-  (*init_func)(params->fft_length, params->state, state_size);
+  if (params->state == nullptr ||
+      (*init_func)(params->fft_length, params->state, state_size) == nullptr) {
+    return nullptr;
+  }
   return params;
 }
 
@@ -78,16 +93,27 @@ AnetRuntimeStatus RfftPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
       reinterpret_cast<AnetRuntimeAudioFrontendRfftParams<T>*>(node->user_data);
   RuntimeShape input_shape = GetTensorShape(input);
   RuntimeShape output_shape = GetTensorShape(output);
+  ANET_RUNTIME_ENSURE(context, input_shape.DimensionsCount() >= 1);
   params->input_length = input_shape.Dims(input_shape.DimensionsCount() - 1);
   params->input_size = input_shape.FlatSize();
   // Divide by 2 because output is complex.
-  params->output_length =
-      output_shape.Dims(output_shape.DimensionsCount() - 1) / 2;
+  const int output_last_dimension =
+      output_shape.Dims(output_shape.DimensionsCount() - 1);
+  ANET_RUNTIME_ENSURE_EQ(context, output_last_dimension % 2, 0);
+  params->output_length = output_last_dimension / 2;
 
+  ANET_RUNTIME_ENSURE(context, params->input_length > 0);
   ANET_RUNTIME_ENSURE(context, params->input_length <= params->fft_length);
+  // Each input row becomes fft_length / 2 + 1 complex values in its own row.
+  ANET_RUNTIME_ENSURE_EQ(context, params->output_length,
+                         params->fft_length / 2 + 1);
+  ANET_RUNTIME_ENSURE(
+      context, NumElements(output) == static_cast<int64_t>(params->input_size) /
+                                          params->input_length *
+                                          output_last_dimension);
 
-  context->RequestScratchBufferInArena(context, params->fft_length * sizeof(T),
-                                       &params->scratch_buffer_index);
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, params->fft_length * sizeof(T), &params->scratch_buffer_index));
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);
   return kAnetRuntimeOk;
@@ -124,6 +150,10 @@ AnetRuntimeStatus RfftEval(AnetRuntimeContext* context, AnetRuntimeNode* node) {
 
 void* RfftInitAll(AnetRuntimeContext* context, const char* buffer, size_t length) {
   const uint8_t* buffer_t = reinterpret_cast<const uint8_t*>(buffer);
+  if (!anet_runtime::FlexbufferHoldsVectorOf(buffer_t, length,
+                                             kFftLengthIndex + 1)) {
+    return nullptr;
+  }
   const flexbuffers::Map& m = flexbuffers::GetRoot(buffer_t, length).AsMap();
   auto tensor_type = static_cast<anet_runtime::TensorType>(m["T"].AsInt32());
 
@@ -148,6 +178,7 @@ void* RfftInitAll(AnetRuntimeContext* context, const char* buffer, size_t length
 AnetRuntimeStatus RfftPrepareAll(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   auto* params =
       reinterpret_cast<AnetRuntimeAudioFrontendRfftParams<void>*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
 
   switch (params->fft_type) {
     case kAnetRuntimeInt16: {

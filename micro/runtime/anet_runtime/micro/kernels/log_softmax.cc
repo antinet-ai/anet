@@ -43,10 +43,12 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
 
   ANET_RUNTIME_ENSURE(context, HaveSameShapes(input, output));
+  ANET_RUNTIME_ENSURE(context, NumDimensions(input) >= 1);
 
   if (input->type == kAnetRuntimeInt8) {
     node->user_data =
         context->AllocatePersistentBuffer(context, sizeof(LogSoftmaxOpData));
+    ANET_RUNTIME_ENSURE(context, node->user_data != nullptr);
     auto data = static_cast<LogSoftmaxOpData*>(node->user_data);
 
     // quantization datum

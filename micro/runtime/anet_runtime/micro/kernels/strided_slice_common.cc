@@ -27,14 +27,14 @@ struct StridedSliceContext {
         node, kStridedSliceStridesTensor);
     output = micro_context->AllocateTempOutputTensor(node,
                                                      kStridedSliceOutputTensor);
-    dims = NumDimensions(input);
+    dims = input != nullptr ? NumDimensions(input) : 0;
   }
   ~StridedSliceContext() {
-    micro_context->DeallocateTempAnetRuntimeTensor(input);
-    micro_context->DeallocateTempAnetRuntimeTensor(begin);
-    micro_context->DeallocateTempAnetRuntimeTensor(end);
-    micro_context->DeallocateTempAnetRuntimeTensor(strides);
-    micro_context->DeallocateTempAnetRuntimeTensor(output);
+    for (AnetRuntimeTensor* tensor : {input, begin, end, strides, output}) {
+      if (tensor != nullptr) {
+        micro_context->DeallocateTempAnetRuntimeTensor(tensor);
+      }
+    }
   }
   const AnetRuntimeStridedSliceParams* params;
   MicroContext* micro_context;
@@ -123,6 +123,20 @@ AnetRuntimeStatus StridedSlicePrepare(AnetRuntimeContext* context, AnetRuntimeNo
   ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 4);
   ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
   StridedSliceContext op_context(context, node);
+  ANET_RUNTIME_ENSURE(context, op_context.params != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.input != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.begin != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.end != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.strides != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, op_context.input->type,
+                               op_context.output->type);
+  // The parameters are read as one int32 per input dimension.
+  for (const AnetRuntimeTensor* indices :
+       {op_context.begin, op_context.end, op_context.strides}) {
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, indices->type, kAnetRuntimeInt32);
+    ANET_RUNTIME_ENSURE_EQ(context, NumElements(indices), op_context.dims);
+  }
   ANET_RUNTIME_ENSURE_MSG(context, op_context.dims <= kMaxDim,
                      "input dim should not exceed 4");
   ANET_RUNTIME_ENSURE_MSG(context, IsConstantTensor(op_context.begin),

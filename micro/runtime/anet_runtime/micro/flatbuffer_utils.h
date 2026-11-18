@@ -42,6 +42,13 @@ class FlexbufferWrapper : public flexbuffers::Vector {
   float ElementAsFloat(size_t i) const;
 };
 
+// True when 'buffer' holds a FlexBuffer whose root is a vector or map of at
+// least 'element_count' values. FlexbufferWrapper reads its elements by index
+// without a bound, and an empty buffer has no root to read, so a kernel checks
+// its options with this before wrapping them.
+bool FlexbufferHoldsVectorOf(const uint8_t* buffer, size_t size,
+                             size_t element_count);
+
 // Return the number of operators in a subgraph anet_runtime
 uint32_t NumSubgraphOperators(const SubGraph* subgraph);
 uint32_t NumSubgraphOperators(const Model* model, int subgraph_idx);

@@ -226,6 +226,11 @@ AnetRuntimeStatus BatchMatMulPrepare(AnetRuntimeContext* context, AnetRuntimeNod
       ANET_RUNTIME_ENSURE_EQ(context, lhs_data->params.zero_point, 0);
       ANET_RUNTIME_ENSURE_EQ(context, rhs_data->params.zero_point, 0);
       ANET_RUNTIME_ENSURE_EQ(context, output->params.zero_point, 0);
+      // The 16-bit evaluation accumulates in 64 bits and rescales with the
+      // 64-bit MultiplyByQuantizedMultiplier.
+      ANET_RUNTIME_ENSURE(context,
+                          op_data->quantization->output_shift <=
+                              kMaxInt64MultiplyByQuantizedMultiplierShift);
     }
 
     op_data->quantization->lhs_zero_point = lhs_data->params.zero_point;

@@ -65,7 +65,7 @@ TEST(ShapeTest, TestShape0) {
 TEST(ShapeTest, TestShape1) {
   int input_shape[] = {2, 4, 3};
   float input_values[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-  int output_dims[] = {2, 1, 1};
+  int output_dims[] = {1, 2};
   int32_t expected_output_data[] = {4, 3};
   int32_t output_data[2];
 
@@ -76,7 +76,7 @@ TEST(ShapeTest, TestShape1) {
 TEST(ShapeTest, TestShape2) {
   int input_shape[] = {2, 12, 1};
   float input_values[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-  int output_dims[] = {2, 1, 1};
+  int output_dims[] = {1, 2};
   int32_t expected_output_data[] = {12, 1};
   int32_t output_data[2];
 
@@ -87,7 +87,7 @@ TEST(ShapeTest, TestShape2) {
 TEST(ShapeTest, TestShape3) {
   int input_shape[] = {2, 2, 6};
   float input_values[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-  int output_dims[] = {2, 1, 1};
+  int output_dims[] = {1, 2};
   int32_t expected_output_data[] = {2, 6};
   int32_t output_data[2];
 
@@ -96,9 +96,9 @@ TEST(ShapeTest, TestShape3) {
 }
 
 TEST(ShapeTest, TestShape4) {
-  int input_shape[] = {2, 2, 2, 3};
+  int input_shape[] = {3, 2, 2, 3};
   float input_values[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-  int output_dims[] = {3, 1, 1, 1};
+  int output_dims[] = {1, 3};
   int32_t expected_output_data[] = {2, 2, 3};
   int32_t output_data[3];
 

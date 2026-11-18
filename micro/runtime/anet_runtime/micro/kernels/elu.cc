@@ -76,6 +76,8 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
 
   // Use LUT to handle quantized elu path.
   if (input->type == kAnetRuntimeInt8) {

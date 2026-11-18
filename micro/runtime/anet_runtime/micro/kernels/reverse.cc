@@ -63,6 +63,8 @@ AnetRuntimeStatus ReverseV2Prepare(AnetRuntimeContext* context, AnetRuntimeNode*
   }
   // The value type and output type must match.
   ANET_RUNTIME_ENSURE_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(axis);

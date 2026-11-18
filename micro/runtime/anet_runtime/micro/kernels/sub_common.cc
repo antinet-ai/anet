@@ -79,6 +79,10 @@ AnetRuntimeStatus SubPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node)
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kSubOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, output->type);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input2->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
 
   ANET_RUNTIME_ENSURE_STATUS(
       CalculateOpDataSub(context, params, input1, input2, output, data));

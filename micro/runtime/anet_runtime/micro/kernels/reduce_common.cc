@@ -14,6 +14,36 @@ namespace anet_runtime {
 namespace micro {
 namespace {
 
+// Evaluation writes each input element into the output element addressed by
+// its coordinates outside the reduced axes, so the output must have exactly
+// that many elements. The axes are fixed in the model like the output shape.
+AnetRuntimeStatus CheckReducedOutputShape(AnetRuntimeContext* context,
+                                          const AnetRuntimeTensor* input,
+                                          const AnetRuntimeTensor* axis,
+                                          const AnetRuntimeTensor* output) {
+  ANET_RUNTIME_ENSURE(context, axis->data.raw != nullptr);
+  const int input_rank = NumDimensions(input);
+  bool is_reduced[RuntimeShape::kMaxSmallSize] = {};
+  ANET_RUNTIME_ENSURE(context, input_rank <= RuntimeShape::kMaxSmallSize);
+  const int32_t* axis_data = GetTensorData<int32_t>(axis);
+  for (int64_t i = 0; i < NumElements(axis); ++i) {
+    int dimension = axis_data[i];
+    if (dimension < 0) {
+      dimension += input_rank;
+    }
+    ANET_RUNTIME_ENSURE(context, dimension >= 0 && dimension < input_rank);
+    is_reduced[dimension] = true;
+  }
+  int64_t kept_elements = 1;
+  for (int dimension = 0; dimension < input_rank; ++dimension) {
+    if (!is_reduced[dimension]) {
+      kept_elements *= SizeOfDimension(input, dimension);
+    }
+  }
+  ANET_RUNTIME_ENSURE(context, NumElements(output) == kept_elements);
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus PrepareSimple(AnetRuntimeContext* context, AnetRuntimeNode* node,
                            int32_t* multiplier, int* shift) {
   MicroContext* micro_context = GetMicroContext(context);
@@ -37,6 +67,13 @@ AnetRuntimeStatus PrepareSimple(AnetRuntimeContext* context, AnetRuntimeNode* no
       micro_context->AllocateTempInputTensor(node, kReduceAxisTensor);
   ANET_RUNTIME_ENSURE(context, axis != nullptr);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, axis->type, kAnetRuntimeInt32);
+  AnetRuntimeTensor* reduced_output =
+      micro_context->AllocateTempOutputTensor(node, kReduceOutputTensor);
+  ANET_RUNTIME_ENSURE(context, reduced_output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, reduced_output->type, input->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckReducedOutputShape(context, input, axis, reduced_output));
+  micro_context->DeallocateTempAnetRuntimeTensor(reduced_output);
 
   if (input->type == kAnetRuntimeInt8) {
     AnetRuntimeTensor* output =
@@ -210,11 +247,12 @@ AnetRuntimeStatus PrepareMinMaxHelper(AnetRuntimeContext* context, AnetRuntimeNo
   op_data->output_zp = output->params.zero_point;
   op_data->output_scale = output->params.scale;
   op_data->num_output_elements = NumElements(output);
-  context->RequestScratchBufferInArena(context, sizeof(int) * input->dims->size,
-                                       &op_data->scratch_input_iter_idx);
-  context->RequestScratchBufferInArena(
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, sizeof(int) * input->dims->size,
+      &op_data->scratch_input_iter_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
       context, sizeof(int) * static_cast<int>(ElementCount(*axis->dims)),
-      &op_data->scratch_resolved_axis_idx);
+      &op_data->scratch_resolved_axis_idx));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);
@@ -245,18 +283,20 @@ AnetRuntimeStatus PrepareMeanOrSumHelper(AnetRuntimeContext* context, AnetRuntim
   op_data->num_output_elements = NumElements(output);
 
   if (input->type == kAnetRuntimeInt8 || input->type == kAnetRuntimeInt16) {
-    context->RequestScratchBufferInArena(
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
         context, sizeof(int32_t) * op_data->num_output_elements,
-        &op_data->scratch_accumulator_idx);
+        &op_data->scratch_accumulator_idx));
     op_data->input_zp = input->params.zero_point;
     op_data->input_scale = input->params.scale;
     op_data->output_zp = output->params.zero_point;
     op_data->output_scale = output->params.scale;
   }
-  context->RequestScratchBufferInArena(context, sizeof(int) * input->dims->size,
-                                       &op_data->scratch_input_iter_idx);
-  context->RequestScratchBufferInArena(context, sizeof(int) * op_data->num_axis,
-                                       &op_data->scratch_resolved_axis_idx);
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, sizeof(int) * input->dims->size,
+      &op_data->scratch_input_iter_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, sizeof(int) * op_data->num_axis,
+      &op_data->scratch_resolved_axis_idx));
 
   ANET_RUNTIME_ENSURE_OK(
       context,
@@ -290,11 +330,12 @@ AnetRuntimeStatus PrepareAllHelper(AnetRuntimeContext* context, AnetRuntimeNode*
   op_data->output_zp = output->params.zero_point;
   op_data->output_scale = output->params.scale;
   op_data->num_output_elements = NumElements(output);
-  context->RequestScratchBufferInArena(context, sizeof(int) * input->dims->size,
-                                       &op_data->scratch_input_iter_idx);
-  context->RequestScratchBufferInArena(
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, sizeof(int) * input->dims->size,
+      &op_data->scratch_input_iter_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
       context, sizeof(int) * static_cast<int>(ElementCount(*axis->dims)),
-      &op_data->scratch_resolved_axis_idx);
+      &op_data->scratch_resolved_axis_idx));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

@@ -36,6 +36,49 @@ FullyConnectedParams FullyConnectedParamsFloat(
   return op_params;
 }
 
+AnetRuntimeStatus CheckFullyConnectedShapes(AnetRuntimeContext* context,
+                                            const AnetRuntimeTensor* input,
+                                            const AnetRuntimeTensor* filter,
+                                            const AnetRuntimeTensor* bias,
+                                            const AnetRuntimeTensor* output) {
+  const int filter_rank = NumDimensions(filter);
+  const int output_rank = NumDimensions(output);
+  ANET_RUNTIME_ENSURE(context, filter_rank >= 2);
+  ANET_RUNTIME_ENSURE(context, output_rank >= 1);
+  const int64_t output_depth = SizeOfDimension(output, output_rank - 1);
+  const int64_t accum_depth = SizeOfDimension(filter, filter_rank - 1);
+  ANET_RUNTIME_ENSURE(context,
+                      output_depth == SizeOfDimension(filter, filter_rank - 2));
+  int64_t batches = 1;
+  for (int i = 0; i < output_rank - 1; ++i) {
+    batches *= SizeOfDimension(output, i);
+  }
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == batches * accum_depth);
+  if (bias != nullptr) {
+    ANET_RUNTIME_ENSURE(context, NumElements(bias) == output_depth);
+    if (input->type == kAnetRuntimeFloat32) {
+      ANET_RUNTIME_ENSURE_TYPES_EQ(context, bias->type, kAnetRuntimeFloat32);
+    } else if (input->type == kAnetRuntimeInt8) {
+      ANET_RUNTIME_ENSURE_TYPES_EQ(context, bias->type, kAnetRuntimeInt32);
+    } else if (input->type == kAnetRuntimeInt16) {
+      ANET_RUNTIME_ENSURE(context, bias->type == kAnetRuntimeInt32 ||
+                                       bias->type == kAnetRuntimeInt64);
+    }
+  }
+  if (filter->quantization.type == kAnetRuntimeAffineQuantization &&
+      filter->quantization.params != nullptr) {
+    const auto* affine_quantization =
+        static_cast<const AnetRuntimeAffineQuantization*>(
+            filter->quantization.params);
+    if (affine_quantization->scale != nullptr &&
+        affine_quantization->scale->size > 1) {
+      ANET_RUNTIME_ENSURE(context,
+                          affine_quantization->scale->size == output_depth);
+    }
+  }
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus CalculateOpDataFullyConnected(
     AnetRuntimeContext* context, AnetRuntimeFusedActivation activation,
     AnetRuntimeType data_type, const AnetRuntimeTensor* input, const AnetRuntimeTensor* filter,

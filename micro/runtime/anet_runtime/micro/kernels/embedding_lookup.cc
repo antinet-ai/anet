@@ -81,8 +81,13 @@ AnetRuntimeStatus EmbeddingLookUpPrepare(AnetRuntimeContext* context, AnetRuntim
         context, output->type == kAnetRuntimeFloat32 || output->type == kAnetRuntimeInt8);
   }
 
-  // make sure output dimensions size can hold the new dimension data
-  ANET_RUNTIME_ENSURE(context, output->dims->size >= NumDimensions(value));
+  int computed_dims[RuntimeShape::kMaxSmallSize];
+  computed_dims[0] = SizeOfDimension(lookup, 0);
+  for (int i = 1; i < NumDimensions(value); i++) {
+    computed_dims[i] = SizeOfDimension(value, i);
+  }
+  ANET_RUNTIME_ENSURE_STATUS(CheckComputedOutputShape(
+      context, output, NumDimensions(value), computed_dims));
   // make the output tensor dimensions mutable
   AnetRuntimeEvalTensor* output_eval =
       anet_runtime::micro::GetEvalOutput(context, node, kOutputTensor);

@@ -86,17 +86,20 @@ inline void DepthwiseConvPerChannel(
                   // we have seen so far.
                   // TODO(b/174275578): Add a check to make sure the
                   // accumulator depth is smaller than 2^16.
-                  acc += filter_val * (input_val + input_offset);
+                  acc = SaturatingAddNonGemmlowp(
+                      acc, filter_val * (input_val + input_offset));
                 }
               }
             }
             if (bias_data) {
-              acc += bias_data[output_channel];
+              acc = SaturatingAddNonGemmlowp(
+                  acc, static_cast<decltype(acc)>(bias_data[output_channel]));
             }
             acc = MultiplyByQuantizedMultiplier(
-                acc, output_multiplier[output_channel],
+                LimitForMultiplyByQuantizedMultiplier(acc),
+                output_multiplier[output_channel],
                 output_shift[output_channel]);
-            acc += output_offset;
+            acc = SaturatingAddNonGemmlowp(acc, output_offset);
             acc = std::max(acc, output_activation_min);
             acc = std::min(acc, output_activation_max);
             output_data[Offset(output_shape, batch, out_y, out_x,
@@ -171,16 +174,19 @@ inline void DepthwiseConvPerChannel(
                   // We assume maximum of 2^16 accumulations as with the 8-bit
                   // case so actually the value in the accumulator should not
                   // exceed 40 bits
-                  acc += static_cast<int64_t>(filter_val) *
-                         static_cast<int64_t>(input_val);
+                  acc = SaturatingAddNonGemmlowp(
+                      acc, static_cast<int64_t>(filter_val) *
+                               static_cast<int64_t>(input_val));
                 }
               }
             }
             if (bias_data) {
-              acc += bias_data[output_channel];
+              acc = SaturatingAddNonGemmlowp(
+                  acc, static_cast<decltype(acc)>(bias_data[output_channel]));
             }
             int32_t scaled_acc = MultiplyByQuantizedMultiplier(
-                acc, output_multiplier[output_channel],
+                LimitForMultiplyByQuantizedMultiplier(acc),
+                output_multiplier[output_channel],
                 output_shift[output_channel]);
             scaled_acc = std::max(scaled_acc, output_activation_min);
             scaled_acc = std::min(scaled_acc, output_activation_max);

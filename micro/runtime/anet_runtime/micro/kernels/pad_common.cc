@@ -14,7 +14,7 @@ void* PadInit(AnetRuntimeContext* context, const char* buffer, size_t length) {
 AnetRuntimeStatus PadPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   MicroContext* micro_context = GetMicroContext(context);
 
-  ANET_RUNTIME_DCHECK(node->user_data != nullptr);
+  ANET_RUNTIME_ENSURE(context, node->user_data != nullptr);
   OpData* data = static_cast<OpData*>(node->user_data);
 
   ANET_RUNTIME_ENSURE(context, NumInputs(node) == 2 || NumInputs(node) == 3);
@@ -49,6 +49,8 @@ AnetRuntimeStatus PadPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node)
   // There must be a pair of paddings for each output dimension.
   ANET_RUNTIME_ENSURE_EQ(context, GetTensorShape(paddings).FlatSize(),
                     output->dims->size * 2);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, paddings->type, kAnetRuntimeInt32);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), NumDimensions(input));
 
   // On Micro, outputs must be properly sized by the converter.
   // NOTE: This data is only available because the paddings buffer is stored in
@@ -57,10 +59,13 @@ AnetRuntimeStatus PadPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node)
                      "Non-constant >paddings< tensor is not supported");
   const int32_t* paddings_data = GetTensorData<int32_t>(paddings);
   for (int i = 0; i < output->dims->size; i++) {
-    int output_dim = output->dims->data[i];
-    int expected_dim =
-        input->dims->data[i] + paddings_data[i * 2] + paddings_data[i * 2 + 1];
-    ANET_RUNTIME_ENSURE_EQ(context, output_dim, expected_dim);
+    ANET_RUNTIME_ENSURE(
+        context, paddings_data[i * 2] >= 0 && paddings_data[i * 2 + 1] >= 0);
+    const int64_t output_dim = output->dims->data[i];
+    const int64_t expected_dim = static_cast<int64_t>(input->dims->data[i]) +
+                                 paddings_data[i * 2] +
+                                 paddings_data[i * 2 + 1];
+    ANET_RUNTIME_ENSURE(context, output_dim == expected_dim);
   }
 
   // Calculate OpData:

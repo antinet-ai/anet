@@ -1,16 +1,19 @@
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <numeric>
 #include <tuple>
 
-#include "flatbuffers/flexbuffers.h"
 #include "anet_runtime/micro/builtin_op_data.h"
 #include "anet_runtime/micro/compatibility.h"
+#include "anet_runtime/micro/flatbuffer_utils.h"
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/internal/quantization_util.h"
 #include "anet_runtime/micro/kernels/internal/tensor_ctypes.h"
 #include "anet_runtime/micro/kernels/kernel_util.h"
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "flatbuffers/flexbuffers.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -107,9 +110,15 @@ void* DetectionPostProcessInit(AnetRuntimeContext* context, const char* buffer,
   OpData* op_data = nullptr;
 
   const uint8_t* buffer_t = reinterpret_cast<const uint8_t*>(buffer);
+  if (!anet_runtime::FlexbufferHoldsVectorOf(buffer_t, length, 0)) {
+    return nullptr;
+  }
   const flexbuffers::Map& m = flexbuffers::GetRoot(buffer_t, length).AsMap();
   op_data = reinterpret_cast<OpData*>(
       context->AllocatePersistentBuffer(context, sizeof(OpData)));
+  if (op_data == nullptr) {
+    return nullptr;
+  }
 
   op_data->max_detections = m["max_detections"].AsInt32();
   op_data->max_classes_per_detection = m["max_classes_per_detection"].AsInt32();
@@ -137,6 +146,7 @@ void* DetectionPostProcessInit(AnetRuntimeContext* context, const char* buffer,
 AnetRuntimeStatus DetectionPostProcessPrepare(AnetRuntimeContext* context,
                                          AnetRuntimeNode* node) {
   auto* op_data = static_cast<OpData*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, op_data != nullptr);
 
   MicroContext* micro_context = GetMicroContext(context);
 
@@ -144,11 +154,14 @@ AnetRuntimeStatus DetectionPostProcessPrepare(AnetRuntimeContext* context,
   ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 3);
   AnetRuntimeTensor* input_box_encodings =
       micro_context->AllocateTempInputTensor(node, kInputTensorBoxEncodings);
+  ANET_RUNTIME_ENSURE(context, input_box_encodings != nullptr);
   AnetRuntimeTensor* input_class_predictions =
       micro_context->AllocateTempInputTensor(node,
                                              kInputTensorClassPredictions);
+  ANET_RUNTIME_ENSURE(context, input_class_predictions != nullptr);
   AnetRuntimeTensor* input_anchors =
       micro_context->AllocateTempInputTensor(node, kInputTensorAnchors);
+  ANET_RUNTIME_ENSURE(context, input_anchors != nullptr);
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input_box_encodings), 3);
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input_class_predictions), 3);
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input_anchors), 2);
@@ -156,6 +169,67 @@ AnetRuntimeStatus DetectionPostProcessPrepare(AnetRuntimeContext* context,
   ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 4);
   const int num_boxes = input_box_encodings->dims->data[1];
   const int num_classes = op_data->num_classes;
+
+  // Evaluation reads every box, anchor and score as a float laid out by
+  // these shapes, and writes max_detections results per category.
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input_box_encodings->type,
+                               kAnetRuntimeFloat32);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input_class_predictions->type,
+                               kAnetRuntimeFloat32);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input_anchors->type,
+                               kAnetRuntimeFloat32);
+  ANET_RUNTIME_ENSURE_EQ(context, input_box_encodings->dims->data[0],
+                         kBatchSize);
+  ANET_RUNTIME_ENSURE(context,
+                      input_box_encodings->dims->data[2] >= kNumCoordBox);
+  ANET_RUNTIME_ENSURE_EQ(context, input_class_predictions->dims->data[0],
+                         kBatchSize);
+  ANET_RUNTIME_ENSURE_EQ(context, input_class_predictions->dims->data[1],
+                         num_boxes);
+  ANET_RUNTIME_ENSURE_EQ(context, input_anchors->dims->data[0], num_boxes);
+  ANET_RUNTIME_ENSURE_EQ(context, input_anchors->dims->data[1], kNumCoordBox);
+  const int num_classes_with_background =
+      input_class_predictions->dims->data[2];
+  ANET_RUNTIME_ENSURE(context, num_classes >= 1);
+  ANET_RUNTIME_ENSURE(context,
+                      num_classes_with_background >= num_classes &&
+                          num_classes_with_background - num_classes <= 1);
+  ANET_RUNTIME_ENSURE(context, op_data->max_detections >= 1);
+  ANET_RUNTIME_ENSURE(context, op_data->max_classes_per_detection >= 1);
+  ANET_RUNTIME_ENSURE(context, op_data->detections_per_class >= 1);
+  const int64_t categories_per_detection =
+      op_data->use_regular_non_max_suppression
+          ? 1
+          : std::min(op_data->max_classes_per_detection, num_classes);
+  const int64_t detection_count =
+      op_data->max_detections * categories_per_detection;
+  // Regular suppression collects up to max_detections earlier results plus one
+  // class's selection of up to num_boxes before trimming.
+  const int64_t candidate_capacity =
+      std::max(static_cast<int64_t>(op_data->max_detections) * num_boxes,
+               static_cast<int64_t>(op_data->max_detections) + num_boxes);
+  const int64_t largest_scratch_bytes =
+      std::max<int64_t>(
+          candidate_capacity,
+          static_cast<int64_t>(std::max(num_classes, op_data->max_detections)) *
+              num_boxes) *
+      static_cast<int64_t>(sizeof(float));
+  ANET_RUNTIME_ENSURE(
+      context, largest_scratch_bytes <= std::numeric_limits<int32_t>::max());
+  const int output_tensors[] = {
+      kOutputTensorDetectionBoxes, kOutputTensorDetectionClasses,
+      kOutputTensorDetectionScores, kOutputTensorNumDetections};
+  const int64_t needed_output_elements[] = {
+      detection_count * kNumCoordBox, detection_count, detection_count, 1};
+  for (int i = 0; i < 4; ++i) {
+    AnetRuntimeTensor* output =
+        micro_context->AllocateTempOutputTensor(node, output_tensors[i]);
+    ANET_RUNTIME_ENSURE(context, output != nullptr);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeFloat32);
+    ANET_RUNTIME_ENSURE(context,
+                        NumElements(output) >= needed_output_elements[i]);
+    micro_context->DeallocateTempAnetRuntimeTensor(output);
+  }
 
   op_data->input_box_encodings.scale = input_box_encodings->params.scale;
   op_data->input_box_encodings.zero_point =
@@ -168,39 +242,43 @@ AnetRuntimeStatus DetectionPostProcessPrepare(AnetRuntimeContext* context,
   op_data->input_anchors.zero_point = input_anchors->params.zero_point;
 
   // Scratch tensors
-  context->RequestScratchBufferInArena(context, num_boxes,
-                                       &op_data->active_candidate_idx);
-  context->RequestScratchBufferInArena(context,
-                                       num_boxes * kNumCoordBox * sizeof(float),
-                                       &op_data->decoded_boxes_idx);
-  context->RequestScratchBufferInArena(
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, num_boxes, &op_data->active_candidate_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, num_boxes * kNumCoordBox * sizeof(float),
+      &op_data->decoded_boxes_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
       context,
       input_class_predictions->dims->data[1] *
           input_class_predictions->dims->data[2] * sizeof(float),
-      &op_data->scores_idx);
+      &op_data->scores_idx));
 
   // Additional buffers
-  context->RequestScratchBufferInArena(context, num_boxes * sizeof(float),
-                                       &op_data->score_buffer_idx);
-  context->RequestScratchBufferInArena(context, num_boxes * sizeof(float),
-                                       &op_data->keep_scores_idx);
-  context->RequestScratchBufferInArena(
-      context, op_data->max_detections * num_boxes * sizeof(float),
-      &op_data->scores_after_regular_non_max_suppression_idx);
-  context->RequestScratchBufferInArena(
-      context, op_data->max_detections * num_boxes * sizeof(float),
-      &op_data->sorted_values_idx);
-  context->RequestScratchBufferInArena(context, num_boxes * sizeof(int),
-                                       &op_data->keep_indices_idx);
-  context->RequestScratchBufferInArena(
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, num_boxes * sizeof(float), &op_data->score_buffer_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, num_boxes * sizeof(float), &op_data->keep_scores_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, candidate_capacity * sizeof(float),
+      &op_data->scores_after_regular_non_max_suppression_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, candidate_capacity * sizeof(float),
+      &op_data->sorted_values_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, num_boxes * sizeof(int), &op_data->keep_indices_idx));
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
       context, op_data->max_detections * num_boxes * sizeof(int),
-      &op_data->sorted_indices_idx);
+      &op_data->sorted_indices_idx));
   int buffer_size = std::max(num_classes, op_data->max_detections);
-  context->RequestScratchBufferInArena(
-      context, buffer_size * num_boxes * sizeof(int), &op_data->buffer_idx);
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context,
+      std::max<int64_t>(static_cast<int64_t>(buffer_size) * num_boxes,
+                        candidate_capacity) *
+          sizeof(int),
+      &op_data->buffer_idx));
   buffer_size = std::min(num_boxes, op_data->max_detections);
-  context->RequestScratchBufferInArena(
-      context, buffer_size * num_boxes * sizeof(int), &op_data->selected_idx);
+  ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+      context, buffer_size * num_boxes * sizeof(int), &op_data->selected_idx));
 
   // Outputs: detection_boxes, detection_scores, detection_classes,
   // num_detections

@@ -57,6 +57,8 @@ target_link_libraries(anet_micro PUBLIC anet_micro_runtime::micro anet_micro_run
 target_compile_options(anet_micro PRIVATE ${ANET_MICRO_WARNINGS}
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 
+enable_testing()
+
 if(ANET_MICRO_BUILD_TESTS)
   add_subdirectory(tests)
 endif()

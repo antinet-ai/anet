@@ -36,9 +36,16 @@ void* CircularBufferInit(AnetRuntimeContext* context, const char* buffer,
                          size_t length) {
   OpDataCircularBuffer* op_data = static_cast<OpDataCircularBuffer*>(
       context->AllocatePersistentBuffer(context, sizeof(OpDataCircularBuffer)));
+  if (op_data == nullptr) {
+    return nullptr;
+  }
 
   if (buffer != nullptr && length > 0) {
     const uint8_t* buffer_t = reinterpret_cast<const uint8_t*>(buffer);
+    if (!anet_runtime::FlexbufferHoldsVectorOf(
+            buffer_t, length, kCircularBufferCyclesMaxIndex + 1)) {
+      return nullptr;
+    }
     anet_runtime::FlexbufferWrapper wrapper(buffer_t, length);
     op_data->cycles_max = wrapper.ElementAsInt32(kCircularBufferCyclesMaxIndex);
   } else {

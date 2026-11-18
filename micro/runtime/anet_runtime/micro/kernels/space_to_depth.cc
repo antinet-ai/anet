@@ -53,6 +53,11 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   // Relocate dims to the persistent storage arena before changing them,
   // otherwise we'd be modifying temporary copies made by the interpreters each
   // time they process the layer.
+  const int computed_dims[] = {
+      input->dims->data[kBatchRank], output_height, output_width,
+      input->dims->data[kDepthRank] * block_size * block_size};
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckComputedOutputShape(context, output, 4, computed_dims));
   AnetRuntimeEvalTensor* output_eval =
       micro::GetEvalOutput(context, node, kOutputTensor);
   ANET_RUNTIME_ENSURE_OK(context, micro::CreateWritableTensorDimsWithCopy(

@@ -29,6 +29,7 @@ AnetRuntimeStatus FftAutoScalePrepare(AnetRuntimeContext* context, AnetRuntimeNo
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeInt16);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, scale_bit->type, kAnetRuntimeInt32);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
 
   micro_context->DeallocateTempAnetRuntimeTensor(scale_bit);
   micro_context->DeallocateTempAnetRuntimeTensor(input);

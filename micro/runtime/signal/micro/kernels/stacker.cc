@@ -1,11 +1,13 @@
 #include <stdint.h>
 
-#include "signal/src/circular_buffer.h"
+#include <limits>
+
 #include "anet_runtime/micro/flatbuffer_utils.h"
 #include "anet_runtime/micro/kernels/internal/tensor_ctypes.h"
 #include "anet_runtime/micro/kernels/kernel_util.h"
 #include "anet_runtime/micro/memory_helpers.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "signal/src/circular_buffer.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -47,11 +49,31 @@ void* StackerInit(AnetRuntimeContext* context, const char* buffer, size_t length
     return nullptr;
   }
 
+  if (!anet_runtime::FlexbufferHoldsVectorOf(buffer_t, length,
+                                             kStackerStepIndex + 1)) {
+    return nullptr;
+  }
   anet_runtime::FlexbufferWrapper fbw(buffer_t, length);
   params->num_channels = fbw.ElementAsInt32(kNumChannelsIndex);
   params->stacker_left_context = fbw.ElementAsInt32(kStackerLeftContextIndex);
   params->stacker_right_context = fbw.ElementAsInt32(kStackerRightContextIndex);
   params->stacker_step = fbw.ElementAsInt32(kStackerStepIndex);
+
+  // Every evaluation writes num_channels samples and, once the window is
+  // full, discards stacker_step frames of them, so the circular buffer stays
+  // within its capacity only when 1 <= stacker_step <= the window length.
+  // Init cannot report an error, so it returns no parameters and Prepare
+  // refuses the node.
+  const int64_t window_frames =
+      static_cast<int64_t>(params->stacker_left_context) +
+      params->stacker_right_context + 1;
+  if (params->num_channels <= 0 || params->stacker_left_context < 0 ||
+      params->stacker_right_context < 0 || params->stacker_step < 1 ||
+      params->stacker_step > window_frames ||
+      params->num_channels * window_frames >
+          std::numeric_limits<int32_t>::max()) {
+    return nullptr;
+  }
 
   params->buffer_size =
       params->num_channels *
@@ -96,6 +118,14 @@ AnetRuntimeStatus StackerPrepare(AnetRuntimeContext* context, AnetRuntimeNode* n
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeInt16);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output_valid->type, kAnetRuntimeBool);
+
+  const auto* params =
+      static_cast<const ANET_MICRO_RUNTIMESignalStackerParams*>(
+          node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == params->num_channels);
+  ANET_RUNTIME_ENSURE(context, NumElements(output) ==
+                                   static_cast<int64_t>(params->buffer_size));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

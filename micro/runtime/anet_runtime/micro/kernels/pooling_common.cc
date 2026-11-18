@@ -1,3 +1,6 @@
+#include <cstdint>
+#include <limits>
+
 #include "anet_runtime/micro/builtin_op_data.h"
 #include "anet_runtime/micro/kernels/internal/reference/integer_ops/pooling.h"
 #include "anet_runtime/micro/kernels/internal/reference/pooling.h"
@@ -11,22 +14,33 @@ namespace micro {
 const int kPoolingInputTensor = 0;
 const int kPoolingOutputTensor = 0;
 
-AnetRuntimeStatus CalculateOpDataPooling(const AnetRuntimeContext* context,
-                                    const AnetRuntimePoolParams* params,
-                                    const AnetRuntimeTensor* input,
-                                    const AnetRuntimeTensor* output,
-                                    OpDataPooling* data) {
+AnetRuntimeStatus CalculateOpDataPooling(AnetRuntimeContext* context,
+                                         const AnetRuntimePoolParams* params,
+                                         const AnetRuntimeTensor* input,
+                                         const AnetRuntimeTensor* output,
+                                         OpDataPooling* data) {
   // input: batch, height, width, channel
   int height = SizeOfDimension(input, 1);
   int width = SizeOfDimension(input, 2);
 
   int out_height, out_width;
 
-  data->padding = ComputePaddingHeightWidth(
+  ANET_RUNTIME_ENSURE_STATUS(ComputePaddingHeightWidthChecked(
       params->stride_height, params->stride_width,
       /*dilation_rate_height=*/1,
       /*dilation_rate_width=*/1, height, width, params->filter_height,
-      params->filter_width, params->padding, &out_height, &out_width);
+      params->filter_width, params->padding, &out_height, &out_width,
+      &data->padding));
+  // Evaluation places each output row and column at position * stride in an
+  // int, clipping the window to the input.
+  ANET_RUNTIME_ENSURE(context,
+                      static_cast<int64_t>(SizeOfDimension(output, 1)) *
+                              params->stride_height <=
+                          std::numeric_limits<int32_t>::max());
+  ANET_RUNTIME_ENSURE(
+      context,
+      static_cast<int64_t>(SizeOfDimension(output, 2)) * params->stride_width <=
+          std::numeric_limits<int32_t>::max());
 
   return kAnetRuntimeOk;
 }

@@ -1,6 +1,8 @@
 #include "anet_runtime/micro/kernels/transpose_conv.h"
 
-#include "arm_nnfunctions.h"
+#include <cstdint>
+#include <limits>
+
 #include "anet_runtime/micro/builtin_op_data.h"
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/internal/quantization_util.h"
@@ -11,6 +13,7 @@
 #include "anet_runtime/micro/kernels/padding.h"
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
+#include "arm_nnfunctions.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -59,11 +62,12 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
   int pad_output_width;
   int pad_output_height;
 
-  AnetRuntimePaddingValues padding_values = ComputePaddingHeightWidth(
+  AnetRuntimePaddingValues padding_values;
+  ANET_RUNTIME_ENSURE_STATUS(ComputePaddingHeightWidthChecked(
       params->stride_height, params->stride_width, 1,
       1,  // Dilation height and width are always 1 for transpose_conv.
       height, width, filter_height, filter_width, padding, &pad_output_height,
-      &pad_output_width);
+      &pad_output_width, &padding_values));
 
   data->params.padding_type = RuntimePaddingType(padding);
   data->params.padding_values.width = padding_values.width;
@@ -104,11 +108,10 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
     if (input->type == kAnetRuntimeInt16) {
       ANET_RUNTIME_DCHECK(filter->type == kAnetRuntimeInt8);
       ANET_RUNTIME_DCHECK(output->type == kAnetRuntimeInt16);
-      if (bias->type == kAnetRuntimeInt16) {
-        ANET_RUNTIME_DCHECK(
-            context->RequestScratchBufferInArena(
-                context, GetTensorShape(bias).FlatSize() * sizeof(std::int64_t),
-                &(data->bias_converted_buffer_index)) == kAnetRuntimeOk);
+      if (bias != nullptr && bias->type == kAnetRuntimeInt16) {
+        ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+            context, GetTensorShape(bias).FlatSize() * sizeof(std::int64_t),
+            &(data->bias_converted_buffer_index)));
       }
     }
 
@@ -158,6 +161,20 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
           (input->type == kAnetRuntimeInt16 && filter->type == kAnetRuntimeInt8) ||
           (input->type == kAnetRuntimeInt8 && filter->type == kAnetRuntimeInt8),
       "Hybrid models are not supported on Antinet micro runtime.");
+  AnetRuntimeTensor* bias_for_shape_check =
+      micro_context->AllocateTempInputTensor(node, kBiasTensor);
+  ANET_RUNTIME_ENSURE_STATUS(CheckTransposeConvShapes(
+      context, input, filter, bias_for_shape_check, output));
+  // Evaluation places each input position at position * stride in an int.
+  ANET_RUNTIME_ENSURE(context, static_cast<int64_t>(SizeOfDimension(input, 1)) *
+                                       params->stride_height <=
+                                   std::numeric_limits<int32_t>::max());
+  ANET_RUNTIME_ENSURE(context, static_cast<int64_t>(SizeOfDimension(input, 2)) *
+                                       params->stride_width <=
+                                   std::numeric_limits<int32_t>::max());
+  if (bias_for_shape_check != nullptr) {
+    micro_context->DeallocateTempAnetRuntimeTensor(bias_for_shape_check);
+  }
 
   // Get height and width of the output.
   const int width = SizeOfDimension(output, 2);
@@ -208,26 +225,23 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
 
     const size_t buf_size = arm_transpose_conv_s8_get_buffer_size(
         &conv_params, &input_dims, &filter_dims, &output_dims);
-    ANET_RUNTIME_DCHECK(context->RequestScratchBufferInArena(
-                      context, buf_size, &(data->scratch_buffer_index)) ==
-                  kAnetRuntimeOk);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, buf_size, &(data->scratch_buffer_index)));
 
     // Quantized 8-bit kernels use a second scratch buffer for reversing the
     // filter for certain configurations.
     const size_t reverse_buf_size =
         arm_transpose_conv_s8_get_reverse_conv_buffer_size(
             &conv_params, &input_dims, &filter_dims);
-    ANET_RUNTIME_DCHECK(context->RequestScratchBufferInArena(
-                      context, reverse_buf_size,
-                      &(data->scratch_buffer_output_index)) == kAnetRuntimeOk);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, reverse_buf_size, &(data->scratch_buffer_output_index)));
   }
 
   // Quantized 16x8 kernels use an int64 scratch buffer.
   if (input->type == kAnetRuntimeInt16) {
-    ANET_RUNTIME_DCHECK(context->RequestScratchBufferInArena(
-                      context,
-                      GetTensorShape(output).FlatSize() * sizeof(std::int64_t),
-                      &(data->scratch_buffer_index)) == kAnetRuntimeOk);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, GetTensorShape(output).FlatSize() * sizeof(std::int64_t),
+        &(data->scratch_buffer_index)));
   }
 
   // All per-channel quantized tensors need valid zero point and scale arrays.
@@ -252,6 +266,16 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   ANET_RUNTIME_ENSURE_STATUS(CalculateOpData(context, node, params, width, height,
                                         filter_width, filter_height,
                                         input->type, data));
+
+  // The 16x8 path runs the reference kernel, which accumulates in 64 bits and
+  // rescales with the 64-bit MultiplyByQuantizedMultiplier.
+  if (input->type == kAnetRuntimeInt16) {
+    for (int channel = 0; channel < num_channels; ++channel) {
+      ANET_RUNTIME_ENSURE(context,
+                          data->per_channel_output_shift[channel] <=
+                              kMaxInt64MultiplyByQuantizedMultiplierShift);
+    }
+  }
 
   // Offsets (zero points)
   data->params.input_offset = -input->params.zero_point;

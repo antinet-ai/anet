@@ -15,7 +15,9 @@ int16_t WideDynamicFunction(const uint32_t x, const int16_t* lut) {
       ((interval < 11) ? (x << (11 - interval)) : (x >> (interval - 11))) &
       0x3FF;
 
-  int32_t result = ((int32_t)lut[2] * frac) >> 5;
+  // Summed in 64 bits: with large table entries the product below exceeds
+  // int32_t, and any result that fits is unchanged.
+  int64_t result = ((int32_t)lut[2] * frac) >> 5;
   result += (int32_t)((uint32_t)lut[1] << 5);
   result *= frac;
   result = (result + (1 << 14)) >> 15;

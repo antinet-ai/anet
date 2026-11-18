@@ -188,11 +188,19 @@ AnetRuntimeStatus MicroInterpreter::AllocateTensors() {
   micro_context_.SetInterpreterState(
       MicroInterpreterContext::InterpreterState::kInit);
   ANET_RUNTIME_ENSURE_STATUS(graph_.InitSubgraphs());
+  if (micro_context_.PersistentAllocationFailed()) {
+    MicroPrintf("A kernel could not allocate its persistent data.");
+    return kAnetRuntimeError;
+  }
 
   micro_context_.SetInterpreterState(
       MicroInterpreterContext::InterpreterState::kPrepare);
 
   ANET_RUNTIME_ENSURE_STATUS(graph_.PrepareSubgraphs());
+  if (micro_context_.PersistentAllocationFailed()) {
+    MicroPrintf("A kernel could not allocate its persistent data.");
+    return kAnetRuntimeError;
+  }
 
   micro_context_.SetInterpreterState(
       MicroInterpreterContext::InterpreterState::kMemoryPlanning);

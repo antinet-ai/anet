@@ -147,6 +147,14 @@ AnetRuntimeStatus SoftmaxPrepare(AnetRuntimeContext* context, AnetRuntimeNode* n
       micro_context->AllocateTempOutputTensor(node, kSoftmaxOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
 
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
+  // Evaluation walks rows of the innermost dimension through both tensors.
+  ANET_RUNTIME_ENSURE(context, NumDimensions(output) >= 1);
+  ANET_RUNTIME_ENSURE_EQ(context,
+                         SizeOfDimension(input, NumDimensions(input) - 1),
+                         SizeOfDimension(output, NumDimensions(output) - 1));
+
   ANET_RUNTIME_ENSURE(context, node->user_data != nullptr);
   SoftmaxParams* op_data = static_cast<SoftmaxParams*>(node->user_data);
 

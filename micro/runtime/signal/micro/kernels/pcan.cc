@@ -30,6 +30,11 @@ struct AnetRuntimePcanParams {
 void* PcanInit(AnetRuntimeContext* context, const char* buffer, size_t length) {
   auto* params = static_cast<AnetRuntimePcanParams*>(
       context->AllocatePersistentBuffer(context, sizeof(AnetRuntimePcanParams)));
+  if (params == nullptr || !anet_runtime::FlexbufferHoldsVectorOf(
+                               reinterpret_cast<const uint8_t*>(buffer), length,
+                               kSnrShiftIndex + 1)) {
+    return nullptr;
+  }
 
   anet_runtime::FlexbufferWrapper fbw(reinterpret_cast<const uint8_t*>(buffer),
                                 length);
@@ -65,6 +70,19 @@ AnetRuntimeStatus PcanPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, noise_estimate->type, kAnetRuntimeUInt32);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, gain_lut->type, kAnetRuntimeInt16);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeUInt32);
+
+  const auto* params =
+      static_cast<const AnetRuntimePcanParams*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
+  // The gain is shifted right as a uint64_t.
+  ANET_RUNTIME_ENSURE(context,
+                      params->snr_shift >= 0 && params->snr_shift < 64);
+  ANET_RUNTIME_ENSURE(context, NumElements(output) == NumElements(input));
+  ANET_RUNTIME_ENSURE(context,
+                      NumElements(noise_estimate) == NumElements(input));
+  // WideDynamicFunction indexes the table up to 4 * 32 - 6 + 2 for a 32-bit
+  // noise estimate.
+  ANET_RUNTIME_ENSURE(context, NumElements(gain_lut) >= 4 * 32 - 6 + 3);
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

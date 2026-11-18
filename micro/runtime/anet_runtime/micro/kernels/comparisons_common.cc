@@ -154,6 +154,14 @@ AnetRuntimeStatus ComparisonsPrepare(AnetRuntimeContext* context, AnetRuntimeNod
   AnetRuntimeTensor* input2 =
       micro_context->AllocateTempInputTensor(node, kComparisonsInputTensor2);
   ANET_RUNTIME_ENSURE(context, input2 != nullptr);
+  AnetRuntimeTensor* output =
+      micro_context->AllocateTempOutputTensor(node, kComparisonsOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, input2->type);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeBool);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
 
   data->is_quantized = (input1->type == kAnetRuntimeInt8) ||
                        (input1->quantization.type != kAnetRuntimeNoQuantization);

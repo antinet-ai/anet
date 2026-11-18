@@ -51,6 +51,52 @@ AnetRuntimeStatus SplitImpl(AnetRuntimeContext* context, AnetRuntimeNode* node,
   return kAnetRuntimeOk;
 }
 
+// Evaluation reads the axis from the constant axis tensor and copies
+// consecutive slices of the input along it into the outputs, each of the
+// input's shape outside the axis; their axis sizes must add up to the input's.
+AnetRuntimeStatus CheckSplitOutputs(AnetRuntimeContext* context,
+                                    AnetRuntimeNode* node,
+                                    const AnetRuntimeTensor* input,
+                                    const AnetRuntimeTensor* axis_tensor,
+                                    bool outputs_have_equal_size) {
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, axis_tensor->type, kAnetRuntimeInt32);
+  ANET_RUNTIME_ENSURE(context, NumElements(axis_tensor) >= 1);
+  const int input_rank = NumDimensions(input);
+  int axis = GetTensorData<int32_t>(axis_tensor)[0];
+  if (axis < 0) {
+    axis += input_rank;
+  }
+  ANET_RUNTIME_ENSURE(context, axis >= 0 && axis < input_rank);
+  ANET_RUNTIME_ENSURE(context, NumOutputs(node) >= 1);
+  MicroContext* micro_context = GetMicroContext(context);
+  int64_t split_axis_size = 0;
+  int first_output_axis_size = 0;
+  for (int i = 0; i < NumOutputs(node); ++i) {
+    AnetRuntimeTensor* output =
+        micro_context->AllocateTempOutputTensor(node, i);
+    ANET_RUNTIME_ENSURE(context, output != nullptr);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, input->type);
+    ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), input_rank);
+    for (int dimension = 0; dimension < input_rank; ++dimension) {
+      if (dimension != axis) {
+        ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, dimension),
+                               SizeOfDimension(input, dimension));
+      }
+    }
+    if (i == 0) {
+      first_output_axis_size = SizeOfDimension(output, axis);
+    }
+    if (outputs_have_equal_size) {
+      ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, axis),
+                             first_output_axis_size);
+    }
+    split_axis_size += SizeOfDimension(output, axis);
+    micro_context->DeallocateTempAnetRuntimeTensor(output);
+  }
+  ANET_RUNTIME_ENSURE(context, split_axis_size == SizeOfDimension(input, axis));
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus SplitPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   MicroContext* micro_context = GetMicroContext(context);
   AnetRuntimeTensor* axis = micro_context->AllocateTempInputTensor(node, 0);
@@ -61,7 +107,14 @@ AnetRuntimeStatus SplitPrepare(AnetRuntimeContext* context, AnetRuntimeNode* nod
   // constant axis tensor for now.
   ANET_RUNTIME_ENSURE_MSG(context, IsConstantTensor(axis),
                      "Non-constant >axis< tensor is not supported");
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 2);
+  AnetRuntimeTensor* input = micro_context->AllocateTempInputTensor(node, 1);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckSplitOutputs(context, node, input, axis,
+                        /*outputs_have_equal_size=*/true));
 
+  micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(axis);
   return kAnetRuntimeOk;
 }

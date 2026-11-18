@@ -46,6 +46,7 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
 
   // Check that all tensors have the same shape and type.
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, input_tensor_first->type);
+  ANET_RUNTIME_ENSURE(context, HaveSameShapes(input_tensor_first, output));
   for (int i = kInputTensor0 + 1; i < num_inputs; ++i) {
     AnetRuntimeTensor* input = micro_context->AllocateTempInputTensor(node, i);
     ANET_RUNTIME_ENSURE(context, input != nullptr);

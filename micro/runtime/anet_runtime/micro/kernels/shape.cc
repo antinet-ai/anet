@@ -22,6 +22,18 @@ void ExtractShape(const AnetRuntimeEvalTensor* input, int32_t* output_data) {
 AnetRuntimeStatus ShapePrepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 1);
   ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
+  MicroContext* micro_context = GetMicroContext(context);
+  AnetRuntimeTensor* input =
+      micro_context->AllocateTempInputTensor(node, kInputTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  AnetRuntimeTensor* output =
+      micro_context->AllocateTempOutputTensor(node, kOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  // Evaluation writes one int32 per input dimension.
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeInt32);
+  ANET_RUNTIME_ENSURE(context, NumElements(output) == NumDimensions(input));
+  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
 
   return kAnetRuntimeOk;
 }

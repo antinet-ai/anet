@@ -87,7 +87,8 @@ anet_micro_status anet_micro_input_info(const anet_micro_model* model, size_t in
 anet_micro_status anet_micro_output_info(const anet_micro_model* model, size_t index,
                                          anet_micro_tensor_info* info);
 
-/* Copies exactly the tensor's bytes; type and size must match the tensor. */
+/* Copies exactly the tensor's bytes; type and size must match the tensor, and every byte of a
+ * bool input must be 0 or 1. */
 anet_micro_status anet_micro_write_input(anet_micro_model* model, size_t index,
                                          anet_micro_type type, const void* data, size_t size);
 anet_micro_status anet_micro_read_output(const anet_micro_model* model, size_t index,

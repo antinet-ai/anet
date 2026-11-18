@@ -28,6 +28,9 @@ AnetRuntimeStatus HardSwishPrepare(AnetRuntimeContext* context, AnetRuntimeNode*
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kHardSwishOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckElementwiseOutputShape(context, input, output));
 
   if (input->type == kAnetRuntimeInt8) {
     HardSwishParams* params = static_cast<HardSwishParams*>(node->user_data);

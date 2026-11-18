@@ -2,6 +2,8 @@
 
 #include <stdint.h>
 
+#include <algorithm>
+
 #include "anet_runtime/micro/kernels/internal/tensor_ctypes.h"
 #include "anet_runtime/micro/kernels/kernel_util.h"
 #include "anet_runtime/micro/micro_common.h"
@@ -25,6 +27,9 @@ AnetRuntimeStatus BroadcastArgsPrepare(AnetRuntimeContext* context, AnetRuntimeN
       micro_context->AllocateTempInputTensor(node, kShape2Tensor);
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
+  ANET_RUNTIME_ENSURE(context, shape1 != nullptr);
+  ANET_RUNTIME_ENSURE(context, shape2 != nullptr);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
 
   ANET_RUNTIME_ENSURE(context,
                  shape1->type == kAnetRuntimeInt32 || shape1->type == kAnetRuntimeInt64);
@@ -37,6 +42,28 @@ AnetRuntimeStatus BroadcastArgsPrepare(AnetRuntimeContext* context, AnetRuntimeN
 
   // Ensure the shape of the output tensor is compatible
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), 1);
+
+  // Evaluation aborts on shapes that do not broadcast, so the shapes, fixed
+  // in the model like every other shape here, are checked now.
+  ANET_RUNTIME_ENSURE(
+      context, shape1->data.raw != nullptr && shape2->data.raw != nullptr);
+  const int64_t shape1_rank = NumElements(shape1);
+  const int64_t shape2_rank = NumElements(shape2);
+  ANET_RUNTIME_ENSURE(
+      context, NumElements(output) == std::max(shape1_rank, shape2_rank));
+  for (int64_t from_innermost = 0;
+       from_innermost < std::min(shape1_rank, shape2_rank); ++from_innermost) {
+    const int64_t dimension1 =
+        shape1->type == kAnetRuntimeInt32
+            ? GetTensorData<int32_t>(shape1)[shape1_rank - 1 - from_innermost]
+            : GetTensorData<int64_t>(shape1)[shape1_rank - 1 - from_innermost];
+    const int64_t dimension2 =
+        shape2->type == kAnetRuntimeInt32
+            ? GetTensorData<int32_t>(shape2)[shape2_rank - 1 - from_innermost]
+            : GetTensorData<int64_t>(shape2)[shape2_rank - 1 - from_innermost];
+    ANET_RUNTIME_ENSURE(context, dimension1 == dimension2 || dimension1 == 1 ||
+                                     dimension2 == 1);
+  }
 
   micro_context->DeallocateTempAnetRuntimeTensor(shape1);
   micro_context->DeallocateTempAnetRuntimeTensor(shape2);

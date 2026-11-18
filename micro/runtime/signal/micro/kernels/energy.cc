@@ -36,6 +36,11 @@ void* EnergyInit(AnetRuntimeContext* context, const char* buffer, size_t length)
     return nullptr;
   }
 
+  if (!anet_runtime::FlexbufferHoldsVectorOf(
+          reinterpret_cast<const uint8_t*>(buffer), length,
+          kStartIndexIndex + 1)) {
+    return nullptr;
+  }
   anet_runtime::FlexbufferWrapper fbw(reinterpret_cast<const uint8_t*>(buffer),
                                 length);
   data->end_index = fbw.ElementAsInt32(kEndIndexIndex);
@@ -60,6 +65,9 @@ AnetRuntimeStatus EnergyPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
 
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeUInt32);
+  ANET_RUNTIME_ENSURE(context, node->user_data != nullptr);
+  // The input holds one complex (real, imaginary) pair per output element.
+  ANET_RUNTIME_ENSURE(context, NumElements(input) >= 2 * NumElements(output));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

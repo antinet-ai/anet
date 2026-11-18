@@ -131,6 +131,9 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
 
   // Type checks
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, operand->type, update->type);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, operand->type);
+  // Evaluation copies the operand into the output and updates it in place.
+  ANET_RUNTIME_ENSURE(context, HaveSameShapes(output, operand));
   ANET_RUNTIME_ENSURE(context, start_indices->type == kAnetRuntimeInt32 ||
                               start_indices->type == kAnetRuntimeInt64);
 

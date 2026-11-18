@@ -42,6 +42,10 @@ AnetRuntimeStatus CalculateArithmeticOpDataLogisticImpl(AnetRuntimeContext* cont
     const double q = std::frexp(input_real_multiplier, &data->input_left_shift);
     data->input_multiplier = static_cast<int32_t>(AnetRuntimeRound(q * (1ll << 31)));
 
+    // The shift drives the 32-bit MultiplyByQuantizedMultiplier and a
+    // 64-bit power of two in CalculateInputRadius.
+    ANET_RUNTIME_ENSURE(
+        context, data->input_left_shift >= 0 && data->input_left_shift <= 31);
     data->input_range_radius =
         CalculateInputRadius(kInputIntegerBits, data->input_left_shift, 31);
   } else if (input->type == kAnetRuntimeInt16) {
@@ -84,6 +88,8 @@ AnetRuntimeStatus CalculateArithmeticOpDataLogisticImpl(AnetRuntimeContext* cont
         multiplier = multiplier * 2.0;
       }
 
+      // Evaluation multiplies int16 inputs by this in an int32_t.
+      ANET_RUNTIME_ENSURE(context, multiplier <= 32767.0);
       data->input_multiplier = static_cast<int32_t>(multiplier);
     }
     ANET_RUNTIME_DCHECK_LE(data->input_multiplier, 32767);

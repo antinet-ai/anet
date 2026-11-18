@@ -33,6 +33,8 @@ AnetRuntimeStatus CalculateOpDataDiv(AnetRuntimeContext* context, AnetRuntimeTen
                                 AnetRuntimeDivParams* params, OpDataDiv* data) {
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, input2->type);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
 
   if (output->type == kAnetRuntimeInt8) {
     ANET_RUNTIME_ENSURE_STATUS(CalculateActivationRangeQuantized(

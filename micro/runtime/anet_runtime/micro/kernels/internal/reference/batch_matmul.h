@@ -254,11 +254,14 @@ inline void BatchMatMul(const FullyConnectedParams& params,
             for (size_t k = 0; k < accum_depth; ++k) {
               AccumT lhs_val = lhs_ptr2[accum_depth * i + k];
               AccumT rhs_val = rhs_ptr2[accum_depth * j + k];
-              total += (lhs_val + filter_offset) * (rhs_val + input_offset);
+              total = SaturatingAddNonGemmlowp(
+                  total, (lhs_val + filter_offset) * (rhs_val + input_offset));
             }
             int32_t total_scaled = MultiplyByQuantizedMultiplier(
-                total, output_multiplier, output_shift);
-            total_scaled += output_offset;
+                LimitForMultiplyByQuantizedMultiplier(total), output_multiplier,
+                output_shift);
+            total_scaled =
+                SaturatingAddNonGemmlowp(total_scaled, output_offset);
             total_scaled = std::max(total_scaled, output_activation_min);
             total_scaled = std::min(total_scaled, output_activation_max);
             const size_t idx = lhs_rows * j + i;

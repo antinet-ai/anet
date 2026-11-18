@@ -74,9 +74,10 @@ inline void TransposeConv(
                   const int8_t filter_value =
                       filter_data[Offset(filter_shape, out_channel, filter_y,
                                          filter_x, in_channel)];
-                  scratch_buffer[Offset(output_shape, batch, out_y, out_x,
-                                        out_channel)] +=
-                      (input_value + input_offset) * filter_value;
+                  int32_t& accumulated = scratch_buffer[Offset(
+                      output_shape, batch, out_y, out_x, out_channel)];
+                  accumulated = SaturatingAddNonGemmlowp(
+                      accumulated, (input_value + input_offset) * filter_value);
                 }
               }
             }
@@ -93,11 +94,13 @@ inline void TransposeConv(
           int32_t acc = scratch_buffer[Offset(output_shape, batch, out_y, out_x,
                                               out_channel)];
           if (bias_data) {
-            acc += bias_data[out_channel];
+            acc = SaturatingAddNonGemmlowp(
+                acc, static_cast<decltype(acc)>(bias_data[out_channel]));
           }
           acc = MultiplyByQuantizedMultiplier(
-              acc, output_multiplier[out_channel], output_shift[out_channel]);
-          acc += output_offset;
+              LimitForMultiplyByQuantizedMultiplier(acc),
+              output_multiplier[out_channel], output_shift[out_channel]);
+          acc = SaturatingAddNonGemmlowp(acc, output_offset);
           acc = std::max(acc, output_activation_min);
           acc = std::min(acc, output_activation_max);
           output_data[Offset(output_shape, batch, out_y, out_x, out_channel)] =
@@ -172,9 +175,11 @@ inline void TransposeConv(
                   const int32_t filter_value =
                       filter_data[Offset(filter_shape, out_channel, filter_y,
                                          filter_x, in_channel)];
-                  scratch_buffer[Offset(output_shape, batch, out_y, out_x,
-                                        out_channel)] +=
-                      input_value * filter_value;
+                  Scalar& accumulated = scratch_buffer[Offset(
+                      output_shape, batch, out_y, out_x, out_channel)];
+                  accumulated = SaturatingAddNonGemmlowp(
+                      accumulated,
+                      static_cast<Scalar>(input_value * filter_value));
                 }
               }
             }
@@ -191,10 +196,12 @@ inline void TransposeConv(
           Scalar acc = scratch_buffer[Offset(output_shape, batch, out_y, out_x,
                                              out_channel)];
           if (bias_data) {
-            acc += bias_data[out_channel];
+            acc = SaturatingAddNonGemmlowp(
+                acc, static_cast<decltype(acc)>(bias_data[out_channel]));
           }
           int32_t scaled_acc = MultiplyByQuantizedMultiplier(
-              acc, output_multiplier[out_channel], output_shift[out_channel]);
+              LimitForMultiplyByQuantizedMultiplier(acc),
+              output_multiplier[out_channel], output_shift[out_channel]);
           scaled_acc = std::max(scaled_acc, output_activation_min);
           scaled_acc = std::min(scaled_acc, output_activation_max);
           output_data[Offset(output_shape, batch, out_y, out_x, out_channel)] =

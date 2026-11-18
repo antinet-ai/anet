@@ -36,26 +36,50 @@ AnetRuntimeStatus SlicePrepare(AnetRuntimeContext* context, AnetRuntimeNode* nod
 
   AnetRuntimeTensor* input =
       micro_context->AllocateTempInputTensor(node, kInputTensor);
-  ANET_RUNTIME_DCHECK(input != nullptr);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
   AnetRuntimeTensor* begin =
       micro_context->AllocateTempInputTensor(node, kBeginTensor);
-  ANET_RUNTIME_DCHECK(begin != nullptr);
+  ANET_RUNTIME_ENSURE(context, begin != nullptr);
   AnetRuntimeTensor* size =
       micro_context->AllocateTempInputTensor(node, kSizeTensor);
-  ANET_RUNTIME_DCHECK(size != nullptr);
+  ANET_RUNTIME_ENSURE(context, size != nullptr);
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
-  ANET_RUNTIME_DCHECK(output != nullptr);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
 
-  // Ensure validity of input tensor and its dimension.
-  ANET_RUNTIME_DCHECK(input->type == output->type);
-  ANET_RUNTIME_DCHECK(begin->type == size->type);
-  ANET_RUNTIME_DCHECK(begin->type == kAnetRuntimeInt32 || begin->type == kAnetRuntimeInt64);
-  ANET_RUNTIME_DCHECK(size->type == kAnetRuntimeInt32 || size->type == kAnetRuntimeInt64);
-  ANET_RUNTIME_DCHECK(NumDimensions(begin) == 1);
-  ANET_RUNTIME_DCHECK(NumDimensions(size) == 1);
-  ANET_RUNTIME_DCHECK(NumElements(begin) == NumElements(size));
-  ANET_RUNTIME_DCHECK(NumDimensions(input) <= kMaxDim);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, begin->type, size->type);
+  ANET_RUNTIME_ENSURE(context, begin->type == kAnetRuntimeInt32 ||
+                                   begin->type == kAnetRuntimeInt64);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(begin), 1);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(size), 1);
+  const int input_rank = NumDimensions(input);
+  ANET_RUNTIME_ENSURE(context, input_rank <= kMaxDim);
+  ANET_RUNTIME_ENSURE_EQ(context, NumElements(begin), input_rank);
+  ANET_RUNTIME_ENSURE_EQ(context, NumElements(size), input_rank);
+
+  // The output's shape is fixed in the model, so the slice it was made with
+  // must be known here to keep the evaluation inside both tensors.
+  ANET_RUNTIME_ENSURE(context,
+                      begin->data.raw != nullptr && size->data.raw != nullptr);
+  int64_t slice_elements = 1;
+  for (int dimension = 0; dimension < input_rank; ++dimension) {
+    const int64_t start = begin->type == kAnetRuntimeInt32
+                              ? GetTensorData<int32_t>(begin)[dimension]
+                              : GetTensorData<int64_t>(begin)[dimension];
+    int64_t length = size->type == kAnetRuntimeInt32
+                         ? GetTensorData<int32_t>(size)[dimension]
+                         : GetTensorData<int64_t>(size)[dimension];
+    const int64_t input_size = SizeOfDimension(input, dimension);
+    ANET_RUNTIME_ENSURE(context, start >= 0 && start <= input_size);
+    if (length == -1) {
+      length = input_size - start;
+    }
+    ANET_RUNTIME_ENSURE(context, length >= 0 && start + length <= input_size);
+    slice_elements *= length;
+  }
+  // Evaluation writes the slice's elements one after another into the output.
+  ANET_RUNTIME_ENSURE(context, NumElements(output) == slice_elements);
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(begin);

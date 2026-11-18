@@ -105,10 +105,9 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
       ANET_RUNTIME_DCHECK(filter->type == kAnetRuntimeInt8);
       ANET_RUNTIME_DCHECK(output->type == kAnetRuntimeInt16);
       if (bias->type == kAnetRuntimeInt16) {
-        ANET_RUNTIME_DCHECK(
-            context->RequestScratchBufferInArena(
-                context, GetTensorShape(bias).FlatSize() * sizeof(std::int64_t),
-                &(data->bias_converted_buffer_index)) == kAnetRuntimeOk);
+        ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+            context, GetTensorShape(bias).FlatSize() * sizeof(std::int64_t),
+            &(data->bias_converted_buffer_index)));
       }
     }
     micro_context->DeallocateTempAnetRuntimeTensor(input);
@@ -176,14 +175,12 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
         input_height, input_width, input_depth, filter_height, filter_width,
         stride_width, stride_height, output_height, output_width, num_channels,
         1 /* num_groups */, PREC_SYM8S, PREC_ASYM8S);
-    ANET_RUNTIME_DCHECK(context->RequestScratchBufferInArena(
-                      context, scratch_buffer_size,
-                      &(data->scratch_buffer_index)) == kAnetRuntimeOk);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, scratch_buffer_size, &(data->scratch_buffer_index)));
 #else  // #if defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
-    ANET_RUNTIME_DCHECK(context->RequestScratchBufferInArena(
-                      context,
-                      GetTensorShape(output).FlatSize() * sizeof(int32_t),
-                      &(data->scratch_buffer_index)) == kAnetRuntimeOk);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, GetTensorShape(output).FlatSize() * sizeof(int32_t),
+        &(data->scratch_buffer_index)));
 #endif
   }
 
@@ -203,14 +200,12 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
         input_height, input_width, input_depth, filter_height, filter_width,
         stride_width, stride_height, output_height, output_width, num_channels,
         1 /* num_groups */, PREC_SYM8S, PREC_SYM16S);
-    ANET_RUNTIME_DCHECK(context->RequestScratchBufferInArena(
-                      context, scratch_buffer_size,
-                      &(data->scratch_buffer_index)) == kAnetRuntimeOk);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, scratch_buffer_size, &(data->scratch_buffer_index)));
 #else   // #if defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
-    ANET_RUNTIME_DCHECK(context->RequestScratchBufferInArena(
-                      context,
-                      GetTensorShape(output).FlatSize() * sizeof(std::int64_t),
-                      &(data->scratch_buffer_index)) == kAnetRuntimeOk);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, GetTensorShape(output).FlatSize() * sizeof(std::int64_t),
+        &(data->scratch_buffer_index)));
 #endif  // #if defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
   }
 

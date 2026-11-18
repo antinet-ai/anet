@@ -31,6 +31,7 @@ const TestCase kTests[] = {
     {"a buffer outside the file is refused", ABufferOutsideTheFileIsRefused},
     {"each content rule refuses its fault", EachContentRuleRefusesItsFault},
     {"valid custom options pass the content rules", ValidCustomOptionsPassTheContentRules},
+    {"a bool input outside zero and one is refused", ABoolInputOutsideZeroAndOneIsRefused},
     {"a kernel failure is reported as invoke failed", AKernelFailureIsReportedAsInvokeFailed},
 #endif
 };

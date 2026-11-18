@@ -40,6 +40,8 @@ AnetRuntimeStatus FullyConnectedPrepare(AnetRuntimeContext* context, AnetRuntime
       node, kFullyConnectedOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckFullyConnectedShapes(context, input, filter, bias, output));
 
   if ((input->type == kAnetRuntimeFloat32 && filter->type != kAnetRuntimeFloat32) ||
       (input->type == kAnetRuntimeInt8 &&
@@ -56,13 +58,31 @@ AnetRuntimeStatus FullyConnectedPrepare(AnetRuntimeContext* context, AnetRuntime
         RuntimeShape(filter->dims->size,
                      reinterpret_cast<const int32_t*>(filter->dims->data))
             .FlatSize();
-    context->RequestScratchBufferInArena(context, filter_size,
-                                         &data->filter_buffer_index);
+    ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
+        context, filter_size, &data->filter_buffer_index));
   }
 
   ANET_RUNTIME_ENSURE_OK(context, CalculateOpDataFullyConnected(
                                  context, params->activation, input->type,
                                  input, filter, bias, output, data));
+  // Evaluation accumulates int16 input in 64 bits unless the bias is int32,
+  // and rescales with the 64-bit MultiplyByQuantizedMultiplier.
+  if (input->type == kAnetRuntimeInt16 &&
+      !(bias != nullptr && bias->type == kAnetRuntimeInt32)) {
+    if (data->is_per_channel) {
+      for (int channel = 0;
+           channel < SizeOfDimension(output, NumDimensions(output) - 1);
+           ++channel) {
+        ANET_RUNTIME_ENSURE(context,
+                            data->per_channel_output_shift[channel] <=
+                                kMaxInt64MultiplyByQuantizedMultiplierShift);
+      }
+    } else {
+      ANET_RUNTIME_ENSURE(
+          context,
+          data->output_shift <= kMaxInt64MultiplyByQuantizedMultiplierShift);
+    }
+  }
 
 #ifdef USE_ANET_MICRO_RUNTIME_COMPRESSION
 

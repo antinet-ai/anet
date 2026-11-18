@@ -20,8 +20,11 @@ struct SqueezeContext {
     output = micro_context->AllocateTempOutputTensor(node, 0);
   }
   ~SqueezeContext() {
-    micro_context->DeallocateTempAnetRuntimeTensor(input);
-    micro_context->DeallocateTempAnetRuntimeTensor(output);
+    for (AnetRuntimeTensor* tensor : {input, output}) {
+      if (tensor != nullptr) {
+        micro_context->DeallocateTempAnetRuntimeTensor(tensor);
+      }
+    }
   }
   MicroContext* micro_context;
   AnetRuntimeSqueezeParams* params;
@@ -34,6 +37,9 @@ AnetRuntimeStatus SqueezePrepare(AnetRuntimeContext* context, AnetRuntimeNode* n
   ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
 
   SqueezeContext op_context(context, node);
+  ANET_RUNTIME_ENSURE(context, op_context.input != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.output != nullptr);
+  ANET_RUNTIME_ENSURE(context, op_context.params != nullptr);
   const int input_num_dims = NumDimensions(op_context.input);
   const int num_squeeze_dims = op_context.params->num_squeeze_dims;
 

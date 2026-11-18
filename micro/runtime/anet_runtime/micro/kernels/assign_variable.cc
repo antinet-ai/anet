@@ -44,7 +44,7 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   // AnetRuntimeEvalTensor, so reading the ID here is valid.
   const AnetRuntimeEvalTensor* input_resource_id_tensor =
       anet_runtime::micro::GetEvalInput(context, node, kInputVariableId);
-  ANET_RUNTIME_DCHECK(input_resource_id_tensor != nullptr);
+  ANET_RUNTIME_ENSURE(context, input_resource_id_tensor != nullptr);
   ANET_RUNTIME_ENSURE(context, (input_resource_id_tensor->type == kAnetRuntimeResource ||
                            input_resource_id_tensor->type == kAnetRuntimeInt32));
   ANET_RUNTIME_ENSURE_EQ(context, NumElements(input_resource_id_tensor->dims), 1);
@@ -52,7 +52,7 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   anet_runtime::MicroContext* micro_context = anet_runtime::GetMicroContext(context);
   AnetRuntimeTensor* input_value =
       micro_context->AllocateTempInputTensor(node, kInputValue);
-  ANET_RUNTIME_DCHECK(input_value != nullptr);
+  ANET_RUNTIME_ENSURE(context, input_value != nullptr);
 
   MicroGraph& graph_info = micro_context->graph();
 

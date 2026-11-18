@@ -27,7 +27,8 @@ AnetRuntimeStatus FloorEval(AnetRuntimeContext* context, AnetRuntimeNode* node) 
 }  // namespace
 
 ANET_MICRO_RUNTIMERegistration Register_FLOOR() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, FloorEval);
+  return anet_runtime::micro::RegisterOp(nullptr, PrepareSameTypeElementwise,
+                                         FloorEval);
 }
 
 }  // namespace micro

@@ -70,6 +70,9 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
            (filter->type == kAnetRuntimeInt4 || filter->type == kAnetRuntimeInt8)),
       "Hybrid models are not supported on Antinet micro runtime.");
 
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckFullyConnectedShapes(context, input, filter, bias, output));
+
   const RuntimeShape filter_shape = GetTensorShape(filter);
   const RuntimeShape output_shape = GetTensorShape(output);
   const int filter_dim_count = filter_shape.DimensionsCount();

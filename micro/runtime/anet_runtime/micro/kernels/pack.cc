@@ -54,6 +54,41 @@ AnetRuntimeStatus PackImpl(AnetRuntimeContext* context, AnetRuntimeNode* node,
   return kAnetRuntimeOk;
 }
 
+// Evaluation copies every input, each of the first input's shape, into the
+// output along the new axis.
+AnetRuntimeStatus PackPrepare(AnetRuntimeContext* context,
+                              AnetRuntimeNode* node) {
+  const auto* params =
+      static_cast<const AnetRuntimePackParams*>(node->builtin_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
+  ANET_RUNTIME_ENSURE(context, params->values_count >= 1);
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), params->values_count);
+  MicroContext* micro_context = GetMicroContext(context);
+  AnetRuntimeTensor* output =
+      micro_context->AllocateTempOutputTensor(node, kOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  const int output_rank = NumDimensions(output);
+  const int axis = params->axis < 0 ? params->axis + output_rank : params->axis;
+  ANET_RUNTIME_ENSURE(context, axis >= 0 && axis < output_rank);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, axis),
+                         params->values_count);
+  for (int i = 0; i < params->values_count; ++i) {
+    AnetRuntimeTensor* input = micro_context->AllocateTempInputTensor(node, i);
+    ANET_RUNTIME_ENSURE(context, input != nullptr);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+    ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), output_rank - 1);
+    for (int dimension = 0; dimension < output_rank - 1; ++dimension) {
+      const int output_dimension = dimension < axis ? dimension : dimension + 1;
+      ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, dimension),
+                             SizeOfDimension(output, output_dimension));
+    }
+    micro_context->DeallocateTempAnetRuntimeTensor(input);
+  }
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus PackEval(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   const AnetRuntimePackParams* data =
       reinterpret_cast<AnetRuntimePackParams*>(node->builtin_data);
@@ -95,7 +130,7 @@ AnetRuntimeStatus PackEval(AnetRuntimeContext* context, AnetRuntimeNode* node) {
 }  // namespace
 
 ANET_MICRO_RUNTIMERegistration Register_PACK() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, PackEval);
+  return anet_runtime::micro::RegisterOp(nullptr, PackPrepare, PackEval);
 }
 
 }  // namespace micro

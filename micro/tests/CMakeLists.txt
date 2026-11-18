@@ -37,5 +37,4 @@ else()
   target_sources(anet_micro_tests PRIVATE test_built_models.cc)
 endif()
 
-enable_testing()
 add_test(NAME anet_micro_tests COMMAND anet_micro_tests)

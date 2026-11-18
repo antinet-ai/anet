@@ -31,15 +31,29 @@ AnetRuntimeStatus ResizeNearestNeighborPrepare(AnetRuntimeContext* context,
 
   // Our current implementations rely on the input being 4D,
   // and the size being 1D tensor with exactly 2 elements.
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  ANET_RUNTIME_ENSURE(context, size != nullptr);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, input->type);
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 4);
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(size), 1);
   ANET_RUNTIME_ENSURE_EQ(context, size->type, kAnetRuntimeInt32);
   ANET_RUNTIME_ENSURE_EQ(context, size->dims->data[0], 2);
 
-  output->type = input->type;
-
   ANET_RUNTIME_ENSURE_MSG(context, IsConstantTensor(size),
                      "Non-constant >size< tensor is not supported");
+  // Evaluation takes the output height and width from the size tensor and
+  // writes them into the output with the input's batch and depth.
+  ANET_RUNTIME_ENSURE_EQ(context, NumElements(size), 2);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, 0),
+                         SizeOfDimension(input, 0));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, 1),
+                         GetTensorData<int32_t>(size)[0]);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, 2),
+                         GetTensorData<int32_t>(size)[1]);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, 3),
+                         SizeOfDimension(input, 3));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(size);

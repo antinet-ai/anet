@@ -308,6 +308,49 @@ AnetRuntimeStatus CheckBroadcastOutputShape(AnetRuntimeContext* context,
                                             const AnetRuntimeTensor* input2,
                                             const AnetRuntimeTensor* output);
 
+// Returns an error unless the output has as many elements as the input, which
+// the evaluation of a one-input element-wise kernel writes by the input's
+// count.
+AnetRuntimeStatus CheckElementwiseOutputShape(AnetRuntimeContext* context,
+                                              const AnetRuntimeTensor* input,
+                                              const AnetRuntimeTensor* output);
+
+// Returns an error unless a shape a kernel computed for its output fits the
+// output: no more dimensions than the model's shape, whose dims array the
+// kernel writes it into, and the model's element count, with which the
+// interpreter exposes the output, unless the model's shape has no elements
+// and so leaves the shape to the kernel.
+AnetRuntimeStatus CheckComputedOutputShape(AnetRuntimeContext* context,
+                                           const AnetRuntimeTensor* output,
+                                           int computed_rank,
+                                           const int* computed_dims);
+
+// Returns an error unless SpaceToBatchND's input or BatchToSpaceND's output
+// ('space') and the other side ('batch') agree with the block shape and the
+// paddings (crops for BatchToSpaceND): batch = space batch * block product,
+// space size + both paddings = batch size * block on each spatial dimension,
+// and equal depth. The block and paddings must be known when preparing.
+AnetRuntimeStatus CheckSpaceBatchShapes(AnetRuntimeContext* context,
+                                        const AnetRuntimeTensor* space,
+                                        const AnetRuntimeTensor* batch,
+                                        const AnetRuntimeTensor* block_shape,
+                                        const AnetRuntimeTensor* paddings);
+
+// Returns an error unless a transpose convolution's tensors have the shapes its
+// evaluation indexes by: four dimensions each, a filter of [output depth,
+// height, width, input depth], equal batches, the output's type equal to the
+// input's, and a bias of one element per output channel.
+AnetRuntimeStatus CheckTransposeConvShapes(AnetRuntimeContext* context,
+                                           const AnetRuntimeTensor* input,
+                                           const AnetRuntimeTensor* filter,
+                                           const AnetRuntimeTensor* bias,
+                                           const AnetRuntimeTensor* output);
+
+// Prepare step for a one-input, one-output element-wise kernel whose output
+// has the input's type; the evaluation checks which types it supports.
+AnetRuntimeStatus PrepareSameTypeElementwise(AnetRuntimeContext* context,
+                                             AnetRuntimeNode* node);
+
 /**
  * Calculates the product of the given dimensions. Returns an error if any of
  * the dimensions is negative or if the product overflows.
@@ -351,8 +394,12 @@ AnetRuntimeStatus CheckedShapeProductToInt(AnetRuntimeContext* context,
 using micro::CalculateActivationRange;
 using micro::CalculateActivationRangeQuantized;
 using micro::CheckBroadcastOutputShape;
+using micro::CheckComputedOutputShape;
 using micro::CheckedShapeProduct;
 using micro::CheckedShapeProductToInt;
+using micro::CheckElementwiseOutputShape;
+using micro::CheckSpaceBatchShapes;
+using micro::CheckTransposeConvShapes;
 using micro::GetQuantizedConvolutionMultipler;
 using micro::HaveSameShapes;
 using micro::IsConstantOrPersistentTensor;
@@ -362,6 +409,7 @@ using micro::NumDimensions;
 using micro::NumInputs;
 using micro::NumOutputs;
 using micro::PopulateConvolutionQuantizationParams;
+using micro::PrepareSameTypeElementwise;
 using micro::SizeOfDimension;
 
 #ifndef ANET_RUNTIME_KERNELS_KERNEL_UTIL_H_

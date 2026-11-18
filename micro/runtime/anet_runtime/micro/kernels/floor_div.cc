@@ -34,6 +34,8 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
 
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, input2->type);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input1);
   micro_context->DeallocateTempAnetRuntimeTensor(input2);

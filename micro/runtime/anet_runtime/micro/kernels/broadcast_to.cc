@@ -69,6 +69,9 @@ AnetRuntimeStatus BroadcastToPrepare(AnetRuntimeContext* context, AnetRuntimeNod
       micro_context->AllocateTempInputTensor(node, kShapeTensor);
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  ANET_RUNTIME_ENSURE(context, shape != nullptr);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
 
   ANET_RUNTIME_ENSURE_MSG(context, (NumDimensions(input) <= kMaxDims),
                      "BroadcastTo only supports 1-5D tensor.");

@@ -31,6 +31,8 @@ AnetRuntimeStatus FilterBankSquareRootPrepare(AnetRuntimeContext* context,
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeUInt64);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, scale_bits->type, kAnetRuntimeInt32);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeUInt32);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
+  ANET_RUNTIME_ENSURE_EQ(context, NumElements(scale_bits), 1);
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

@@ -66,20 +66,24 @@ AnetRuntimeStatus SelectPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
   MicroContext* micro_context = GetMicroContext(context);
   AnetRuntimeTensor* input_condition =
       micro_context->AllocateTempInputTensor(node, kInputTensorCondition);
+  ANET_RUNTIME_ENSURE(context, input_condition != nullptr);
 
   AnetRuntimeTensor* input_x =
       micro_context->AllocateTempInputTensor(node, kInputTensorX);
+  ANET_RUNTIME_ENSURE(context, input_x != nullptr);
 
   AnetRuntimeTensor* input_y =
       micro_context->AllocateTempInputTensor(node, kInputTensorY);
+  ANET_RUNTIME_ENSURE(context, input_y != nullptr);
 
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
 
   // Input must be bool.
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input_condition->type, kAnetRuntimeBool);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input_x->type, input_y->type);
-  output->type = input_x->type;
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, input_x->type);
 
   // Respect the original output shape when there are mixed shapes to represent
   // a scalar data.
@@ -96,6 +100,10 @@ AnetRuntimeStatus SelectPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
         context, CheckBroadcastShape(context, input_condition, input_x, input_y,
                                      output->dims));
     data->requires_broadcast = true;
+  } else {
+    // The element-wise evaluation walks the output's elements through all
+    // three inputs.
+    ANET_RUNTIME_ENSURE(context, NumElements(output) == NumElements(input_x));
   }
 
   micro_context->DeallocateTempAnetRuntimeTensor(input_condition);

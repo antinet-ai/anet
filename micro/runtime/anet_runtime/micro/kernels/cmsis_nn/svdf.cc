@@ -69,6 +69,14 @@ AnetRuntimeStatus CmsisNnPrepareSvdf(AnetRuntimeContext* context, AnetRuntimeNod
       node, kSvdfInputActivationStateTensor);
   ANET_RUNTIME_ENSURE(context, activation_state != nullptr);
 
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 2);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(weights_feature), 2);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(weights_time), 2);
+  ANET_RUNTIME_ENSURE(context, params->rank >= 1);
+  if (bias != nullptr) {
+    ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(bias), 1);
+  }
+
   // Define input constants based on input tensor definition above:
   const int rank = params->rank;
   const int input_size = input->dims->data[1];
@@ -126,6 +134,9 @@ AnetRuntimeStatus CmsisNnPrepareSvdf(AnetRuntimeContext* context, AnetRuntimeNod
                                 (weights_time->type == kAnetRuntimeInt8));
     ANET_RUNTIME_ENSURE(context, (activation_state->type == kAnetRuntimeInt16) ||
                                 (activation_state->type == kAnetRuntimeInt8));
+    // Evaluation reads the time weights and the state as one element type.
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, weights_time->type,
+                                 activation_state->type);
     if (bias != nullptr) {
       ANET_RUNTIME_ENSURE_EQ(context, bias->type, kAnetRuntimeInt32);
     }
@@ -145,9 +156,10 @@ AnetRuntimeStatus CmsisNnPrepareSvdf(AnetRuntimeContext* context, AnetRuntimeNod
     // TODO(#1751): account for optional bias tensor
     ANET_RUNTIME_ENSURE(
         context,
-        std::abs(static_cast<double>(bias->params.scale) -
-                 (static_cast<double>(activation_state->params.scale) *
-                  static_cast<double>(weights_time->params.scale))) < 1e-5);
+        bias == nullptr ||
+            std::abs(static_cast<double>(bias->params.scale) -
+                     (static_cast<double>(activation_state->params.scale) *
+                      static_cast<double>(weights_time->params.scale))) < 1e-5);
 
     ANET_RUNTIME_ENSURE_STATUS(
         QuantizeMultiplier(effective_scale_1, &(data->effective_scale_1_a),

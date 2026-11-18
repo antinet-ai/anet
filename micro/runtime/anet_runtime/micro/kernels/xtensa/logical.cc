@@ -86,11 +86,13 @@ AnetRuntimeStatus LogicalAndEval(AnetRuntimeContext* context, AnetRuntimeNode* n
 }  // namespace
 
 ANET_MICRO_RUNTIMERegistration Register_LOGICAL_OR() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, LogicalOrEval);
+  return anet_runtime::micro::RegisterOp(nullptr, LogicalPrepare,
+                                         LogicalOrEval);
 }
 
 ANET_MICRO_RUNTIMERegistration Register_LOGICAL_AND() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, LogicalAndEval);
+  return anet_runtime::micro::RegisterOp(nullptr, LogicalPrepare,
+                                         LogicalAndEval);
 }
 
 }  // namespace micro

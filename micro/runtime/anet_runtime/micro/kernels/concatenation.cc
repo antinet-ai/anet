@@ -142,8 +142,16 @@ AnetRuntimeStatus ConcatenationPrepare(AnetRuntimeContext* context, AnetRuntimeN
   ANET_RUNTIME_ENSURE(context, num_inputs <= kMaxInputNum);
 
   // Calculate OpData.
-  ANET_RUNTIME_DCHECK(node->user_data != nullptr);
+  ANET_RUNTIME_ENSURE(context, node->user_data != nullptr);
   OpData* data = static_cast<OpData*>(node->user_data);
+
+  // Evaluation copies each input's slice along the axis into the output in
+  // turn, so every input must match the output outside the axis and the axis
+  // sizes must add up to the output's.
+  const int output_rank = NumDimensions(output_tensor);
+  const int axis = CalculatePositiveAxis(params->axis, output_tensor);
+  ANET_RUNTIME_ENSURE(context, axis >= 0 && axis < output_rank);
+  int64_t concatenated_axis_size = 0;
 
   // Shapes with dimensions > kMaxSmallSize are not yet supported with static
   // allocation.
@@ -160,6 +168,14 @@ AnetRuntimeStatus ConcatenationPrepare(AnetRuntimeContext* context, AnetRuntimeN
           RuntimeShape::kMaxSmallSize, num_dimensions);
       return kAnetRuntimeError;
     }
+    ANET_RUNTIME_ENSURE_EQ(context, num_dimensions, output_rank);
+    for (int dimension = 0; dimension < output_rank; ++dimension) {
+      if (dimension != axis) {
+        ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, dimension),
+                               SizeOfDimension(output_tensor, dimension));
+      }
+    }
+    concatenated_axis_size += SizeOfDimension(input, axis);
 
     if (input_type == kAnetRuntimeInt8) {
       // Make sure there is no re-scaling needed for Int8 quantized kernel. This
@@ -184,6 +200,9 @@ AnetRuntimeStatus ConcatenationPrepare(AnetRuntimeContext* context, AnetRuntimeN
 
     micro_context->DeallocateTempAnetRuntimeTensor(input);
   }
+
+  ANET_RUNTIME_ENSURE(
+      context, concatenated_axis_size == SizeOfDimension(output_tensor, axis));
 
   if (input_type == kAnetRuntimeInt16) {
     ANET_RUNTIME_ENSURE_EQ(context, output_tensor->params.zero_point, 0);
