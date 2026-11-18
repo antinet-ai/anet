@@ -1,0 +1,84 @@
+diff -ru a/tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.cc b/tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.cc
+--- a/tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.cc
++++ b/tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.cc
+@@ -93,6 +93,7 @@
+   uint8_t* const aligned_result = AlignPointerUp(buffer_head_, alignment);
+   const size_t available_memory = tail_ - aligned_result;
+   if (available_memory < size) {
++    RecordShortfall(size - available_memory);
+     MicroPrintf(
+         "Failed to resize buffer. Requested: %u, available %u, missing: %u",
+         size, available_memory, size - available_memory);
+@@ -106,8 +107,18 @@
+ 
+ uint8_t* SingleArenaBufferAllocator::AllocatePersistentBuffer(
+     size_t size, size_t alignment) {
++  // A request larger than the space between head and tail would move the
++  // pointer below the arena, so it is refused before any pointer arithmetic.
++  const size_t space_between = static_cast<size_t>(tail_ - head_);
++  if (size > space_between) {
++    RecordShortfall(size - space_between);
++    MicroPrintf("Failed to allocate tail memory. Requested: %u, available %u",
++                size, space_between);
++    return nullptr;
++  }
+   uint8_t* const aligned_result = AlignPointerDown(tail_ - size, alignment);
+   if (aligned_result < head_) {
++    RecordShortfall(static_cast<size_t>(head_ - aligned_result));
+ #ifndef TF_LITE_STRIP_ERROR_STRINGS
+     const size_t missing_memory = head_ - aligned_result;
+     MicroPrintf(
+@@ -126,6 +137,7 @@
+   uint8_t* const aligned_result = AlignPointerUp(temp_, alignment);
+   const size_t available_memory = tail_ - aligned_result;
+   if (available_memory < size) {
++    RecordShortfall(size - available_memory);
+     MicroPrintf(
+         "Failed to allocate temp memory. Requested: %u, "
+         "available %u, missing: %u",
+@@ -163,6 +175,16 @@
+   }
+   temp_ = head_;
+   return kTfLiteOk;
++}
++
++void SingleArenaBufferAllocator::RecordShortfall(size_t missing_bytes) {
++  if (missing_bytes > largest_shortfall_bytes_) {
++    largest_shortfall_bytes_ = missing_bytes;
++  }
++}
++
++size_t SingleArenaBufferAllocator::GetLargestShortfallBytes() const {
++  return largest_shortfall_bytes_;
+ }
+ 
+ uint8_t* SingleArenaBufferAllocator::GetOverlayMemoryAddress() const {
+diff -ru a/tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.h b/tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.h
+--- a/tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.h
++++ b/tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.h
+@@ -108,6 +108,11 @@
+   // account any temporary allocations.
+   size_t GetUsedBytes() const;
+ 
++  // Returns the largest number of bytes any refused request lacked, or 0 when
++  // no request has been refused. A caller sizing an arena reads it after a
++  // failed allocation to learn how much more memory the model needs.
++  size_t GetLargestShortfallBytes() const;
++
+   TF_LITE_REMOVE_VIRTUAL_DELETE
+ 
+  protected:
+@@ -119,11 +124,13 @@
+ 
+  private:
+   size_t GetBufferSize() const;
++  void RecordShortfall(size_t missing_bytes);
+   uint8_t* buffer_head_;
+   uint8_t* buffer_tail_;
+   uint8_t* head_;
+   uint8_t* tail_;
+   uint8_t* temp_;
++  size_t largest_shortfall_bytes_ = 0;
+ 
+   // The combination of the checksum of outstanding temporary buffer pointers
+   // AND the count of outstanding temporary buffer provide a low cost mechanism

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "name": "runtime",
+      "version": "9611ed2e1cfa75a58b8217baf024e14f656d7b37",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/tensorflow/tflite-micro/archive/9611ed2e1cfa75a58b8217baf024e14f656d7b37.tar.gz",
+      "sha256": "2efb3f604fa28c469fd98c36aebca708d732bfc1a79b3eed8d46a754a2a94d16",
+      "unpack": "tar",
+      "destination": "runtime"
+    },
+    {
+      "name": "flatbuffers",
+      "version": "25.9.23",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/google/flatbuffers/archive/refs/tags/v25.9.23.tar.gz",
+      "sha256": "9102253214dea6ae10c2ac966ea1ed2155d22202390b532d1dea64935c518ada",
+      "unpack": "tar",
+      "destination": "flatbuffers"
+    },
+    {
+      "name": "kissfft",
+      "version": "131.2.0",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/mborgerding/kissfft/archive/refs/tags/131.2.0.tar.gz",
+      "sha256": "205a8f6a448ef12b091f8ac6a514b5091bb5f6b0b543431ed75f673116cf5cbf",
+      "unpack": "tar",
+      "destination": "kissfft"
+    },
+    {
+      "name": "cmsis-nn",
+      "version": "ece8aa0df4bee4fc928c294e18059071649c88bb",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/ARM-software/CMSIS-NN/archive/ece8aa0df4bee4fc928c294e18059071649c88bb.zip",
+      "sha256": "4da26d0cc42c6bc25f16b5185fa4ae327ce2dd662b6317c2ddde37dfdea38ad6",
+      "unpack": "zip",
+      "destination": "cmsis-nn"
+    },
+    {
+      "name": "cmsis-core",
+      "version": "5782d6f8057906d360f4b95ec08a2354afe5c9b9",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/ARM-software/CMSIS_6/archive/5782d6f8057906d360f4b95ec08a2354afe5c9b9.zip",
+      "sha256": "7d1de644243e370e8d1d798a0dfa8c8d67ab1121082816fbfe75bdb2183aac54",
+      "unpack": "zip",
+      "destination": "cmsis-core"
+    }
+  ]
+}

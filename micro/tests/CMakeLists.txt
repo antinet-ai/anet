@@ -1,0 +1,41 @@
+set(RUNTIME_EXAMPLES "${ANET_MICRO_THIRD_PARTY}/runtime/tensorflow/lite/micro")
+set(EMBEDDED_ASSETS
+  "anet_test_person_model|${RUNTIME_EXAMPLES}/models/person_detect.tflite"
+  "anet_test_person_image|${RUNTIME_EXAMPLES}/examples/person_detection/testdata/person.bmp"
+  "anet_test_no_person_image|${RUNTIME_EXAMPLES}/examples/person_detection/testdata/no_person.bmp")
+
+set(embedded_sources "")
+foreach(asset IN LISTS EMBEDDED_ASSETS)
+  string(REPLACE "|" ";" asset_parts "${asset}")
+  list(GET asset_parts 0 symbol)
+  list(GET asset_parts 1 input)
+  set(output "${CMAKE_CURRENT_BINARY_DIR}/${symbol}.cc")
+  add_custom_command(
+    OUTPUT "${output}"
+    COMMAND "${CMAKE_COMMAND}" -DINPUT=${input} -DOUTPUT=${output} -DSYMBOL=${symbol}
+            -P "${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake"
+    DEPENDS "${input}" "${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake"
+    VERBATIM)
+  list(APPEND embedded_sources "${output}")
+endforeach()
+
+add_executable(anet_micro_tests
+  main.cc
+  fixtures.cc
+  test_sha256.cc
+  test_load.cc
+  test_tensors.cc
+  ${embedded_sources})
+target_include_directories(anet_micro_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(anet_micro_tests PRIVATE anet_micro)
+target_compile_options(anet_micro_tests PRIVATE ${ANET_MICRO_WARNINGS})
+
+if(ANET_MICRO_DEVICE)
+  target_compile_definitions(anet_micro_tests PRIVATE ANET_MICRO_DEVICE)
+  anet_micro_make_device_executable(anet_micro_tests)
+else()
+  target_sources(anet_micro_tests PRIVATE test_built_models.cc)
+endif()
+
+enable_testing()
+add_test(NAME anet_micro_tests COMMAND anet_micro_tests)

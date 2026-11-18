@@ -107,18 +107,18 @@ Targets and checks:
 
 | Requirement | Check | Evidence |
 |---|---|---|
-| MIC-1 | Review of the lock: every directory under `vendor/micro/` comes from one item | Pending |
-| MIC-2 | Fetch with one hash changed in a copy of the lock: refused, both hashes reported, no directory left | Pending |
-| MIC-3 | Fetch with a patch that does not apply: refused, no directory left | Pending |
+| MIC-1 | Review of the lock: every directory under `vendor/micro/` comes from one item | macOS arm64, 2026-11-18: `vendor/micro/` holds exactly `runtime`, `flatbuffers`, `kissfft`, `cmsis-nn` and `cmsis-core`, one per lock item, each with its stamp. |
+| MIC-2 | Fetch with one hash changed in a copy of the lock: refused, both hashes reported, no directory left | macOS arm64, 2026-11-18: a copy of the lock with KissFFT's hash set to zeros exits 1 with both hashes; the output holds no `kissfft` folder and no staging copy, and the bad download is deleted. |
+| MIC-3 | Fetch with a patch that does not apply: refused, no directory left | macOS arm64, 2026-11-18: a patch for a line KissFFT does not have exits 1 naming the patch; no `kissfft` folder is left. The runtime's own patch `0001-arena-shortfall.patch` applies on every fetch. |
 | MIC-4 | Configure and build the Cortex-M55 target in the build image with `--network none` | Pending |
-| MIC-5 | Tests: truncated model, flipped bytes in the root offset, a wrong file identifier, a wrong schema version, a vector length past the end; each refused with `MODEL_INVALID` | Pending |
-| MIC-6 | Test: a model whose operator table names a custom operator the firmware lacks is refused with that operator's code | Pending |
+| MIC-5 | Tests: truncated model, flipped bytes in the root offset, a wrong file identifier, a wrong schema version, a vector length past the end; each refused with `MODEL_INVALID` | macOS arm64, 2026-11-18, `anet_micro_tests`: truncated to half and to 7 bytes, `XXXX` identifier, version 4, the buffers vector's length set to 2^31-1, a tensor's buffer number past the end, an operator input of 9 in a three-tensor model, and a buffer stored outside the file are each refused with `MODEL_INVALID`. |
+| MIC-6 | Test: a model whose operator table names a custom operator the firmware lacks is refused with that operator's code | macOS arm64, 2026-11-18: `a missing custom operator is named` gets code 32 and the name `AnetNotAnOperator`. |
 | MIC-7, MIC-15 | Device image built with the allocator wrapped; tests pass under QEMU without reaching the stop; `nm` of `libanet_micro.a` shows no allocator symbol | Pending |
-| MIC-8 | Test: the person detection model with a 16 KiB arena is refused with `ARENA_TOO_SMALL` | Pending |
-| MIC-9 | Tests: SHA-256 against the FIPS 180-4 example vectors; the digest returned by invoke equals the model's digest | Pending |
-| MIC-10, MIC-11 | Tests: wrong type, wrong size, index out of range, null pointers, calls after unload | Pending |
-| MIC-12 | Test: invoke with an input the model refuses inside its kernels | Pending |
-| MIC-13 | Host run of the runtime's suite and `anet-micro`'s tests on macOS arm64 and in the build image | Pending |
+| MIC-8 | Test: the person detection model with a 16 KiB arena is refused with `ARENA_TOO_SMALL` | macOS arm64, 2026-11-18: refused with a non-zero shortfall at 16 KiB and at 64 bytes; the model uses 94,048 bytes of arena on this host. |
+| MIC-9 | Tests: SHA-256 against the FIPS 180-4 example vectors; the digest returned by invoke equals the model's digest | macOS arm64, 2026-11-18: the four FIPS 180-4 examples, lengths 55, 56, 63, 64, 65 and 119 and one million bytes match; the load digest equals SHA-256 of the model, and each invoke returns it. |
+| MIC-10, MIC-11 | Tests: wrong type, wrong size, index out of range, null pointers, calls after unload | macOS arm64, 2026-11-18: wrong type, one byte short or long and indices 1 and 3 give `TENSOR_MISMATCH`; null pointers, a misaligned model, a second unload and every call after unload give `ARGUMENT`. |
+| MIC-12 | Test: invoke with an input the model refuses inside its kernels | macOS arm64, 2026-11-18: a gather model answers index 2 with 3.5 and refuses index 99 with `INVOKE_FAILED`, leaving the digest unwritten. |
+| MIC-13 | Host run of the runtime's suite and `anet-micro`'s tests on macOS arm64 and in the build image | macOS arm64, 2026-11-18: `anet_micro_tests` 19 of 19 with the reference kernels from the pinned and patched sources. Owed: the runtime's own suite from the pinned and patched sources, and both in the build image. |
 | MIC-14 | Tests under `qemu-system-arm -machine mps3-an547` | Pending |
 | MIC-16 | The person detection test: person and no-person images, outputs compared with the host reference values within one step | Pending |
 | MIC-17 | Fuzz run in the build image; time and executions recorded | Pending |
@@ -181,3 +181,4 @@ The digest is computed by our own SHA-256 (FIPS 180-4), small enough for any mic
 ## Status log
 
 - 2026-11-18: Draft and Approved by Ibrahim Rayamah by delegation ("plan the spec, for micro/, and start implementation"). Runtime chosen from a source read and build of two candidates on 2026-11-18 (Context).
+- 2026-11-18: Implementation started. Decided while implementing: the runtime gains one patch, `0001-arena-shortfall.patch`, which records the largest number of bytes an allocation lacked so a refused load can say how much arena is missing, and refuses a request larger than the free space before moving any pointer (the unpatched code computes `tail - size` first). The model check found that converters write the filter's quantized dimension into one-dimensional bias tensors (rank 1, dimension 3 in the person detection model), so a vector's per-channel scales are counted against its length. The runtime also reads every subgraph's input and output lists and the per-tensor `buffer` number without checks, so those are checked too. The build image is x86-64, because Ubuntu's snapshot service does not cover the arm64 archive; `ca-certificates` comes from the base image's archive, since the snapshot answers only over HTTPS. The image build, the device run and the fuzz run stopped on 2026-11-18 when the build machine's disk filled (121 MB free); they are owed (TODO.md).
