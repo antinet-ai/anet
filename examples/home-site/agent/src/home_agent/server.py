@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+import json
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
@@ -15,7 +15,9 @@ from .plug import Plug
 from .state import HomeState
 
 STREAM_BOUNDARY = "frame"
-STREAM_INTERVAL_SECONDS = 0.5
+# How long a stream waits for news before checking it again; a client that
+# went away is noticed on the next write.
+STREAM_WAIT_SECONDS = 2.0
 
 
 class ActionBody(BaseModel):
@@ -78,21 +80,57 @@ def build(state: HomeState, site: AnetSite, plug: Plug) -> FastAPI:
 
     @app.get("/api/camera/stream")
     def camera_stream() -> StreamingResponse:
+        """Every frame as it arrives, as MJPEG."""
+
         def frames():
-            last = None
+            seen = (-1, -1)
+            sent_frame = -1
             while True:
+                seen = state.wait_for_change(seen, STREAM_WAIT_SECONDS)
                 with state.lock:
                     frame = state.frame_jpeg
-                if frame is not None and frame is not last:
-                    last = frame
-                    yield (
-                        f"--{STREAM_BOUNDARY}\r\nContent-Type: image/jpeg\r\n"
-                        f"Content-Length: {len(frame)}\r\n\r\n"
-                    ).encode() + frame + b"\r\n"
-                time.sleep(STREAM_INTERVAL_SECONDS)
+                    sequence = state.frame_sequence
+                if frame is None or sequence == sent_frame:
+                    continue
+                sent_frame = sequence
+                yield (
+                    f"--{STREAM_BOUNDARY}\r\nContent-Type: image/jpeg\r\n"
+                    f"Content-Length: {len(frame)}\r\n\r\n"
+                ).encode() + frame + b"\r\n"
 
         return StreamingResponse(
-            frames(), media_type=f"multipart/x-mixed-replace; boundary={STREAM_BOUNDARY}"
+            frames(),
+            media_type=f"multipart/x-mixed-replace; boundary={STREAM_BOUNDARY}",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/detections/stream")
+    def detection_stream() -> StreamingResponse:
+        """Every detection as server-sent events, as soon as anet answers."""
+
+        def events():
+            seen = (-1, -1)
+            sent_detection = -1
+            yield ": open\n\n"
+            while True:
+                before = seen
+                seen = state.wait_for_change(seen, STREAM_WAIT_SECONDS)
+                with state.lock:
+                    detection = state.detection.value
+                    sequence = state.detection_sequence
+                if detection is None or sequence == sent_detection:
+                    if seen == before:
+                        # A comment line keeps the connection open while
+                        # nothing happens, and finds a client that left.
+                        yield ": waiting\n\n"
+                    continue
+                sent_detection = sequence
+                yield f"data: {json.dumps(detection)}\n\n"
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
 
     @app.post("/api/plug")

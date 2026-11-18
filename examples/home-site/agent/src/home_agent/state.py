@@ -56,8 +56,27 @@ class HomeState:
     frame_jpeg: bytes | None = None
     frame_time: datetime | None = None
     frame_size: tuple[int, int] | None = None
+    # Counted up on every new frame and every new detection, and announced
+    # on `updates`, so the stream, the detector and the screen wake on the
+    # change instead of polling.
+    frame_sequence: int = 0
+    detection_sequence: int = 0
+    updates: threading.Condition = field(default_factory=threading.Condition)
     power_history: deque[tuple[str, float]] = field(default_factory=lambda: deque(maxlen=600))
     decisions: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=MAX_DECISIONS_KEPT))
+
+    def announce(self) -> None:
+        with self.updates:
+            self.updates.notify_all()
+
+    def wait_for_change(self, seen: tuple[int, int], timeout: float) -> tuple[int, int]:
+        """Blocks until the frame or detection sequence differs from `seen`,
+        or the timeout passes; returns the sequences then."""
+        with self.updates:
+            self.updates.wait_for(
+                lambda: (self.frame_sequence, self.detection_sequence) != seen, timeout=timeout
+            )
+            return self.frame_sequence, self.detection_sequence
 
     def add_decision(self, decision: dict[str, Any]) -> None:
         with self.lock:

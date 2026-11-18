@@ -6,7 +6,8 @@ or dismiss). Each has its own connection, so they never wait on each other."""
 from __future__ import annotations
 
 import threading
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 import anet
 
@@ -30,8 +31,10 @@ COCO_LABELS = (
 ).split()
 
 OBJECT_TASK_SETTINGS = {
-    # Below this confidence a frame goes to a person with an explanation.
-    "threshold": 0.4,
+    # Every frame is detected, so every frame is advice: a threshold above
+    # zero would queue an explanation per unsure frame, fifteen a second,
+    # and anet's explanation queue has no bound yet (TODO.md).
+    "threshold": 0.0,
     "model_allowance_bytes": 512 << 20,
     "device": "cpu",
     "config": {
@@ -64,40 +67,48 @@ class AnetSite:
         self.settings = settings
         self.program = anet.connect(settings.anet_socket)
         self.explainer_reader = anet.connect(settings.anet_socket)
-        self.engineer = anet.connect(settings.anet_socket)
-        self.engineer.login(settings.engineer, settings.engineer_password)
-        self.operator = anet.connect(settings.anet_socket)
-        self.operator.login(settings.operator, settings.operator_password)
         self._operator_lock = threading.Lock()
         self._engineer_lock = threading.Lock()
 
-    def _write_task_settings(self, task: str, task_settings: dict[str, Any]) -> None:
-        current = self.engineer.http.get("/v1/settings")
+    @contextmanager
+    def _person(self, name: str, password: str) -> Iterator[anet.Client]:
+        """A person's session for one rare action. A person's session ends
+        after the site's idle time, so none is held between actions."""
+        client = anet.connect(self.settings.anet_socket)
+        try:
+            client.login(name, password)
+            yield client
+            client.logout()
+        finally:
+            client.close()
+
+    def _write_task_settings(self, engineer: anet.Client, task: str, task_settings: dict[str, Any]) -> None:
+        current = engineer.http.get("/v1/settings")
         current.raise_for_status()
         site_settings = current.json()
         site_settings["serve"]["explanation_model"] = EXPLANATION_MODEL
         site_settings["tasks"][task] = task_settings
-        written = self.engineer.http.put("/v1/settings", json=site_settings)
+        written = engineer.http.put("/v1/settings", json=site_settings)
         if written.status_code >= 400:
             raise RuntimeError(f"the site settings were refused: {written.text}")
 
-    def _reload(self, task: str) -> None:
-        loaded = {item["name"]: item["loaded"] for item in self.engineer.tasks()}
-        if loaded.get(task):
-            self.engineer.unload_task(task)
-        self.engineer.load_task(task)
+    def _prepare(self, task: str, task_settings: dict[str, Any]) -> None:
+        with self._engineer_lock, self._person(
+            self.settings.engineer, self.settings.engineer_password
+        ) as engineer:
+            self._write_task_settings(engineer, task, task_settings)
+            loaded = {item["name"]: item["loaded"] for item in engineer.tasks()}
+            if loaded.get(task):
+                engineer.unload_task(task)
+            engineer.load_task(task)
 
     def prepare_object_task(self) -> None:
-        with self._engineer_lock:
-            self._write_task_settings(OBJECT_TASK, OBJECT_TASK_SETTINGS)
-            self._reload(OBJECT_TASK)
+        self._prepare(OBJECT_TASK, OBJECT_TASK_SETTINGS)
 
     def prepare_sensor_task(self, reference: list[float]) -> None:
         """The reference is the plug's own power while its load ran as
         usual; the task judges later windows against its noise."""
-        with self._engineer_lock:
-            self._write_task_settings(SENSOR_TASK, sensor_task_settings(reference))
-            self._reload(SENSOR_TASK)
+        self._prepare(SENSOR_TASK, sensor_task_settings(reference))
 
     def decide(self, task: str, case: dict[str, Any]) -> anet.Decision:
         return self.program.decide(task, case)
@@ -106,5 +117,7 @@ class AnetSite:
         return self.explainer_reader.explanation(task, decision_id)
 
     def act(self, task: str, decision_id: str, action: str) -> None:
-        with self._operator_lock:
-            self.operator.act(task, decision_id, action)
+        with self._operator_lock, self._person(
+            self.settings.operator, self.settings.operator_password
+        ) as operator:
+            operator.act(task, decision_id, action)
