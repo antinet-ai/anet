@@ -397,9 +397,10 @@ AnetRuntimeStatus ParseCallOnce(const Operator* op, BuiltinDataAllocator* alloca
     params->init_subgraph_index = schema_params->init_subgraph_index();
 
   } else {
-    // TODO(b/157480169): We should either return kAnetRuntimeError or fill in some
-    // reasonable defaults in the params struct. We are not doing so until we
-    // better understand the ramifications of changing the legacy behavior.
+    // The subgraph numbers have no default, and memory planning reads them
+    // from the model as soon as parsing succeeds (specs/0070, HRD-6).
+    MicroPrintf("CALL_ONCE has no options naming its subgraphs");
+    return kAnetRuntimeError;
   }
 
   *builtin_data = params.release();
@@ -816,9 +817,10 @@ AnetRuntimeStatus ParseIf(const Operator* op, BuiltinDataAllocator* allocator,
     params->then_subgraph_index = schema_params->then_subgraph_index();
     params->else_subgraph_index = schema_params->else_subgraph_index();
   } else {
-    // TODO(b/157480169): We should either return kAnetRuntimeError or fill in some
-    // reasonable defaults in the params struct. We are not doing so until we
-    // better understand the ramifications of changing the legacy behavior.
+    // The subgraph numbers have no default, and memory planning reads them
+    // from the model as soon as parsing succeeds (specs/0070, HRD-6).
+    MicroPrintf("IF has no options naming its subgraphs");
+    return kAnetRuntimeError;
   }
 
   *builtin_data = params.release();
@@ -2146,9 +2148,10 @@ AnetRuntimeStatus ParseWhile(const Operator* op, BuiltinDataAllocator* allocator
     params->cond_subgraph_index = schema_params->cond_subgraph_index();
     params->body_subgraph_index = schema_params->body_subgraph_index();
   } else {
-    // TODO(b/157480169): We should either return kAnetRuntimeError or fill in some
-    // reasonable defaults in the params struct. We are not doing so until we
-    // better understand the ramifications of changing the legacy behavior.
+    // The subgraph numbers have no default, and memory planning reads them
+    // from the model as soon as parsing succeeds (specs/0070, HRD-6).
+    MicroPrintf("WHILE has no options naming its subgraphs");
+    return kAnetRuntimeError;
   }
 
   *builtin_data = params.release();

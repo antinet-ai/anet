@@ -21,7 +21,7 @@ T SquaredDifference(T input1, T input2) {
   return difference * difference;
 }
 
-void PrepareQuantized(
+AnetRuntimeStatus PrepareQuantized(
     const AnetRuntimeQuantizationParams& input1_quantization_params,
     const AnetRuntimeQuantizationParams& input2_quantization_params,
     const AnetRuntimeQuantizationParams& output_quantization_params,
@@ -46,17 +46,18 @@ void PrepareQuantized(
       (twice_max_input_scale * twice_max_input_scale) /
       (static_cast<double>(1 << data->arithmetic_params.left_shift * 2) *
        static_cast<double>(output_quantization_params.scale));
-  QuantizeMultiplierSmallerThanOneExp(
+  ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
       real_input1_multiplier, &data->arithmetic_params.input1_multiplier,
-      &data->arithmetic_params.input1_shift);
-  QuantizeMultiplierSmallerThanOneExp(
+      &data->arithmetic_params.input1_shift));
+  ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
       real_input2_multiplier, &data->arithmetic_params.input2_multiplier,
-      &data->arithmetic_params.input2_shift);
-  QuantizeMultiplier(real_output_multiplier,
-                     &data->arithmetic_params.output_multiplier,
-                     &data->arithmetic_params.output_shift);
+      &data->arithmetic_params.input2_shift));
+  ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+      real_output_multiplier, &data->arithmetic_params.output_multiplier,
+      &data->arithmetic_params.output_shift));
   data->arithmetic_params.quantized_activation_min = quantized_activation_min;
   data->arithmetic_params.quantized_activation_max = quantized_activation_max;
+  return kAnetRuntimeOk;
 }
 
 template <typename T>
@@ -138,10 +139,11 @@ AnetRuntimeStatus SquaredDifferencePrepareReference(AnetRuntimeContext* context,
                    output_quantization_params.zero_point <= integer_type_max);
     // leftshift = 7 is selected so that maximum shifted result 255^2 * (1 << (7
     // * 2 )) does not overflow signed 32-bit integer
-    PrepareQuantized(input1_quantization_params, input2_quantization_params,
-                     output_quantization_params, /*left_shift=*/7,
-                     /*quantized_activation_min*/ integer_type_min,
-                     /*quantized_activation_max*/ integer_type_max, data);
+    ANET_RUNTIME_ENSURE_STATUS(
+        PrepareQuantized(input1_quantization_params, input2_quantization_params,
+                         output_quantization_params, /*left_shift=*/7,
+                         /*quantized_activation_min*/ integer_type_min,
+                         /*quantized_activation_max*/ integer_type_max, data));
   } else if (input1->type == kAnetRuntimeInt16) {
     const int32_t integer_type_min = std::numeric_limits<int16_t>::min();
     const int32_t integer_type_max = std::numeric_limits<int16_t>::max();
@@ -151,10 +153,11 @@ AnetRuntimeStatus SquaredDifferencePrepareReference(AnetRuntimeContext* context,
 
     // leftshift = 0 as number is already 16-bit. so that maximum shifted result
     // 32767^2 * (1 << (0 * 2 ))
-    PrepareQuantized(input1_quantization_params, input2_quantization_params,
-                     output_quantization_params, /*left_shift=*/0,
-                     /*quantized_activation_min*/ integer_type_min,
-                     /*quantized_activation_max*/ integer_type_max, data);
+    ANET_RUNTIME_ENSURE_STATUS(
+        PrepareQuantized(input1_quantization_params, input2_quantization_params,
+                         output_quantization_params, /*left_shift=*/0,
+                         /*quantized_activation_min*/ integer_type_min,
+                         /*quantized_activation_max*/ integer_type_max, data));
   }
 
   data->requires_broadcast = !HaveSameShapes(input1, input2);

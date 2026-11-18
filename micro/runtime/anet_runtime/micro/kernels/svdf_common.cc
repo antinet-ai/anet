@@ -1,5 +1,9 @@
 #include <math.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+
 #include "anet_runtime/micro/builtin_op_data.h"
 #include "anet_runtime/micro/compatibility.h"
 #include "anet_runtime/micro/kernels/activation_utils.h"
@@ -31,6 +35,17 @@ const int kSvdfBiasTensor = 3;
 const int kSvdfInputActivationStateTensor =
     4;  // This is a variable tensor, and will be modified by this op.
 const int kSvdfOutputTensor = 0;
+
+// The accumulations below run over model-sized dimensions with model-chosen
+// biases, so they are summed in 64 bits and saturated to the int32_t range the
+// rest of the arithmetic assumes; without overflow the result is unchanged.
+namespace {
+int32_t SaturateToInt32(int64_t value) {
+  return static_cast<int32_t>(
+      std::clamp<int64_t>(value, std::numeric_limits<int32_t>::min(),
+                          std::numeric_limits<int32_t>::max()));
+}
+}  // namespace
 
 template <typename T>
 void EvalIntegerSvdfReference(AnetRuntimeContext* context, AnetRuntimeNode* node,
@@ -83,12 +98,13 @@ void EvalIntegerSvdfReference(AnetRuntimeContext* context, AnetRuntimeNode* node
     for (int b = 0; b < n_batch; b++) {
       const int8_t* matrix_ptr = weight_feature;
       for (int r = 0; r < n_filter; r++) {
-        int32_t dot_prod = 0;
+        int64_t feature_sum = 0;
         const int8_t* vector_in_batch = input + b * n_input;
         for (int c = 0; c < n_input; c++) {
-          dot_prod +=
+          feature_sum +=
               *matrix_ptr++ * (*vector_in_batch++ - data.input_zero_point);
         }
+        int32_t dot_prod = SaturateToInt32(feature_sum);
         dot_prod = MultiplyByQuantizedMultiplier(
             dot_prod, data.effective_scale_1_a, data.effective_scale_1_b);
         dot_prod = std::clamp(dot_prod, output_min, output_max);
@@ -114,12 +130,12 @@ void EvalIntegerSvdfReference(AnetRuntimeContext* context, AnetRuntimeNode* node
           b * n_memory * n_filter;
 
       for (int i = 0; i < n_filter; i++) {
-        *scratch_ptr_batch = 0;
+        int64_t time_sum = 0;
         for (int j = 0; j < n_memory; j++) {
-          *scratch_ptr_batch +=
-              *vector1_ptr++ *
-              (*vector2_ptr++ - data.activation_state_zero_point);
+          time_sum += static_cast<int64_t>(*vector1_ptr++) *
+                      (*vector2_ptr++ - data.activation_state_zero_point);
         }
+        *scratch_ptr_batch = SaturateToInt32(time_sum);
         scratch_ptr_batch++;
       }
     }
@@ -153,9 +169,11 @@ void EvalIntegerSvdfReference(AnetRuntimeContext* context, AnetRuntimeNode* node
 
       // Reduction sum vector
       for (int i = 0; i < n_unit; ++i) {
+        int64_t unit_sum = output_temp_ptr[i];
         for (int j = 0; j < n_rank; ++j) {
-          output_temp_ptr[i] += *scratch_ptr_batch++;
+          unit_sum += *scratch_ptr_batch++;
         }
+        output_temp_ptr[i] = SaturateToInt32(unit_sum);
       }
     }
 
@@ -451,10 +469,12 @@ AnetRuntimeStatus PrepareSvdf(AnetRuntimeContext* context, AnetRuntimeNode* node
                  (static_cast<double>(activation_state->params.scale) *
                   static_cast<double>(weights_time->params.scale))) < 1e-5);
 
-    QuantizeMultiplier(effective_scale_1, &(data->effective_scale_1_a),
-                       &(data->effective_scale_1_b));
-    QuantizeMultiplier(effective_scale_2, &(data->effective_scale_2_a),
-                       &(data->effective_scale_2_b));
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(effective_scale_1, &(data->effective_scale_1_a),
+                           &(data->effective_scale_1_b)));
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(effective_scale_2, &(data->effective_scale_2_a),
+                           &(data->effective_scale_2_b)));
 
     data->input_zero_point = input->params.zero_point;
     data->output_zero_point = output->params.zero_point;

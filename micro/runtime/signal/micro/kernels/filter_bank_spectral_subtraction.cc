@@ -70,9 +70,13 @@ void* FilterBankSpectralSubtractionInit(AnetRuntimeContext* context,
   params->config.smoothing_bits = fbw.ElementAsInt32(kSmoothingBitsIndex);
   params->config.spectral_subtraction_bits =
       fbw.ElementAsInt32(kSpectralSubtractionBitsIndex);
+  if (params->config.num_channels < 0) {
+    return nullptr;
+  }
   params->noise_estimate =
       static_cast<uint32_t*>(context->AllocatePersistentBuffer(
-          context, params->config.num_channels * sizeof(uint32_t)));
+          context,
+          static_cast<size_t>(params->config.num_channels) * sizeof(uint32_t)));
 
   if (params->noise_estimate == nullptr) {
     return nullptr;
@@ -108,6 +112,16 @@ AnetRuntimeStatus FilterBankSpectralSubtractionPrepare(AnetRuntimeContext* conte
 
   auto* params =
       reinterpret_cast<ANET_MICRO_RUNTIMESignalSpectralSubtractionParams*>(node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
+  const int num_channels = params->config.num_channels;
+  ANET_RUNTIME_ENSURE(context, num_channels >= 0);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == num_channels);
+  ANET_RUNTIME_ENSURE(context, NumElements(output) == num_channels);
+  ANET_RUNTIME_ENSURE(context, NumElements(noise_estimate) == num_channels);
+  // The evaluation shifts a uint32_t left by smoothing_bits and a uint64_t
+  // right by spectral_subtraction_bits.
+  ANET_RUNTIME_ENSURE(context, params->config.smoothing_bits < 32);
+  ANET_RUNTIME_ENSURE(context, params->config.spectral_subtraction_bits < 64);
   AnetRuntimeTypeSizeOf(output->type, &params->noise_estimate_size);
   params->noise_estimate_size *= ElementCount(*noise_estimate->dims);
 

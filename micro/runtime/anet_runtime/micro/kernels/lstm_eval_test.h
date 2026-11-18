@@ -31,8 +31,10 @@ anet_runtime::micro::FullyConnectedParams CreateFCParams(
       input_product_scale /
       static_cast<double>(nonlinear_activation_input_scale);
 
-  QuantizeMultiplier(effective_scale, &data.output_multiplier,
-                     &data.output_shift);
+  ANET_RUNTIME_CHECK_EQ(
+      QuantizeMultiplier(effective_scale, &data.output_multiplier,
+                         &data.output_shift),
+      kAnetRuntimeOk);
 
   data.input_zero_point = input_quant_params.zero_point;
 
@@ -97,8 +99,10 @@ anet_runtime::micro::ArithmeticParams CreateInterGateMulParams(
   double effective_scale =
       input_product_scale / static_cast<double>(output_scale);
 
-  QuantizeMultiplier(effective_scale, &op_params.output_multiplier,
-                     &op_params.output_shift);
+  ANET_RUNTIME_CHECK_EQ(
+      QuantizeMultiplier(effective_scale, &op_params.output_multiplier,
+                         &op_params.output_shift),
+      kAnetRuntimeOk);
   return op_params;
 }
 

@@ -18,10 +18,12 @@ AnetRuntimeStatus CalculatePreluParams(const AnetRuntimeTensor* input,
     double real_multiplier_2 = static_cast<double>(input->params.scale) *
                                static_cast<double>(alpha->params.scale) /
                                static_cast<double>(output->params.scale);
-    QuantizeMultiplier(real_multiplier_1, &params->output_multiplier_1,
-                       &params->output_shift_1);
-    QuantizeMultiplier(real_multiplier_2, &params->output_multiplier_2,
-                       &params->output_shift_2);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(real_multiplier_1,
+                                                  &params->output_multiplier_1,
+                                                  &params->output_shift_1));
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(real_multiplier_2,
+                                                  &params->output_multiplier_2,
+                                                  &params->output_shift_2));
 
     params->input_offset = -input->params.zero_point;
     params->alpha_offset = -alpha->params.zero_point;

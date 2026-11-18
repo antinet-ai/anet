@@ -58,6 +58,8 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kDepthwiseConvOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_STATUS(
+      EnsureDepthwiseConvRanks(context, input, filter, output));
 
   ANET_RUNTIME_ENSURE_EQ(context, input->type, output->type);
   ANET_RUNTIME_ENSURE_MSG(context,

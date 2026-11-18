@@ -133,31 +133,30 @@ AnetRuntimeStatus CreateGateParams(
 // are required for input. However, during the hidden state update phase, the
 // output is the updated hidden state, which is asymmetrically quantized. Thus
 // output may require zero point
-anet_runtime::micro::ArithmeticParams CreateInterGateMulParams(
+AnetRuntimeStatus CreateInterGateMulParams(
     const float input1_scale, const float input2_scale,
     const float output_scale, const AnetRuntimeType output_type,
-    const int output_zp) {
-  anet_runtime::micro::ArithmeticParams op_params = {};
+    const int output_zp, anet_runtime::micro::ArithmeticParams* op_params) {
+  *op_params = {};
   if (output_type == kAnetRuntimeInt16) {
-    op_params.quantized_activation_min = std::numeric_limits<int16_t>::min();
-    op_params.quantized_activation_max = std::numeric_limits<int16_t>::max();
+    op_params->quantized_activation_min = std::numeric_limits<int16_t>::min();
+    op_params->quantized_activation_max = std::numeric_limits<int16_t>::max();
   } else if (output_type == kAnetRuntimeInt8) {
-    op_params.quantized_activation_min = std::numeric_limits<int8_t>::min();
-    op_params.quantized_activation_max = std::numeric_limits<int8_t>::max();
+    op_params->quantized_activation_min = std::numeric_limits<int8_t>::min();
+    op_params->quantized_activation_max = std::numeric_limits<int8_t>::max();
   }
 
-  op_params.input1_offset = 0;  // symmetric
-  op_params.input2_offset = 0;  // symmetric
-  op_params.output_offset = output_zp;
+  op_params->input1_offset = 0;  // symmetric
+  op_params->input2_offset = 0;  // symmetric
+  op_params->output_offset = output_zp;
 
   const double input_product_scale =
       static_cast<double>(input1_scale) * static_cast<double>(input2_scale);
   double effective_scale =
       input_product_scale / static_cast<double>(output_scale);
 
-  QuantizeMultiplier(effective_scale, &op_params.output_multiplier,
-                     &op_params.output_shift);
-  return op_params;
+  return QuantizeMultiplier(effective_scale, &op_params->output_multiplier,
+                            &op_params->output_shift);
 }
 
 // Create the additional information about the cell state, which include:
@@ -277,20 +276,22 @@ AnetRuntimeStatus PrepareGateParametersInteger(AnetRuntimeContext* context,
   float nonlinear_output_scale = 0.000030517578125;  // 2^-15 Q3.12 -> Q0.15
   float cell_state_scale = lstm_tensors.CellStateTensor()->params.scale;
   // forget gate output (nonlinear output) x cell state -> cell state
-  op_data_lstm->inter_gate_parameters.forget_cell_mul_params =
-      CreateInterGateMulParams(nonlinear_output_scale, cell_state_scale,
-                               cell_state_scale, kAnetRuntimeInt16);
+  ANET_RUNTIME_ENSURE_STATUS(CreateInterGateMulParams(
+      nonlinear_output_scale, cell_state_scale, cell_state_scale,
+      kAnetRuntimeInt16, /*output_zp=*/0,
+      &op_data_lstm->inter_gate_parameters.forget_cell_mul_params));
   // input gate output x cell gate output -> cell state
-  op_data_lstm->inter_gate_parameters.input_mul_params =
-      CreateInterGateMulParams(nonlinear_output_scale, nonlinear_output_scale,
-                               cell_state_scale, kAnetRuntimeInt16);
+  ANET_RUNTIME_ENSURE_STATUS(CreateInterGateMulParams(
+      nonlinear_output_scale, nonlinear_output_scale, cell_state_scale,
+      kAnetRuntimeInt16, /*output_zp=*/0,
+      &op_data_lstm->inter_gate_parameters.input_mul_params));
   // tanh output x output gate output -> hidden state (potentially asymmetric)
-  op_data_lstm->inter_gate_parameters.output_mul_params =
-      CreateInterGateMulParams(
-          nonlinear_output_scale, nonlinear_output_scale,
-          lstm_tensors.HiddenStateTensor()->params.scale,
-          lstm_tensors.HiddenStateTensor()->type,
-          lstm_tensors.HiddenStateTensor()->params.zero_point);
+  ANET_RUNTIME_ENSURE_STATUS(CreateInterGateMulParams(
+      nonlinear_output_scale, nonlinear_output_scale,
+      lstm_tensors.HiddenStateTensor()->params.scale,
+      lstm_tensors.HiddenStateTensor()->type,
+      lstm_tensors.HiddenStateTensor()->params.zero_point,
+      &op_data_lstm->inter_gate_parameters.output_mul_params));
   return kAnetRuntimeOk;
 }
 

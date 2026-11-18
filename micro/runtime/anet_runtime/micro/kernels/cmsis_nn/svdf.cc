@@ -149,10 +149,12 @@ AnetRuntimeStatus CmsisNnPrepareSvdf(AnetRuntimeContext* context, AnetRuntimeNod
                  (static_cast<double>(activation_state->params.scale) *
                   static_cast<double>(weights_time->params.scale))) < 1e-5);
 
-    QuantizeMultiplier(effective_scale_1, &(data->effective_scale_1_a),
-                       &(data->effective_scale_1_b));
-    QuantizeMultiplier(effective_scale_2, &(data->effective_scale_2_a),
-                       &(data->effective_scale_2_b));
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(effective_scale_1, &(data->effective_scale_1_a),
+                           &(data->effective_scale_1_b)));
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(effective_scale_2, &(data->effective_scale_2_a),
+                           &(data->effective_scale_2_b)));
 
     data->input_zero_point = input->params.zero_point;
     data->output_zero_point = output->params.zero_point;

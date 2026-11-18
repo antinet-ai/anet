@@ -325,6 +325,10 @@ ANET_RUNTIME_NOINLINE int32_t MultiplyByQuantizedMultiplier(
 ANET_RUNTIME_NOINLINE int32_t MultiplyByQuantizedMultiplier(
     int64_t x, int32_t quantized_multiplier, int shift);
 
+// The largest shift the 64-bit MultiplyByQuantizedMultiplier above supports;
+// kernels that use it check their shifts against this when they prepare.
+constexpr int kMaxInt64MultiplyByQuantizedMultiplierShift = 7;
+
 // Single-rounding MultiplyByQuantizedMultiplier
 #if ANET_RUNTIME_SINGLE_ROUNDING
 inline int32_t MultiplyByQuantizedMultiplierSmallerThanOneExp(
@@ -736,6 +740,17 @@ inline std::int32_t SaturatingAddNonGemmlowp(std::int32_t a, std::int32_t b) {
       std::max(
           static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::min()),
           sum)));
+}
+
+template <>
+inline std::int64_t SaturatingAddNonGemmlowp(std::int64_t a, std::int64_t b) {
+  if (b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) {
+    return std::numeric_limits<std::int64_t>::max();
+  }
+  if (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b) {
+    return std::numeric_limits<std::int64_t>::min();
+  }
+  return a + b;
 }
 
 template <typename tRawType, int tIntegerBits>

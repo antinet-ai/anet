@@ -336,7 +336,9 @@ TEST(QuantizationUtilTest, QuantizationUtilTest_PreprocessSoftmaxScaling) {
   auto quantize = [](double beta, double scale, int integer_bits) {
     int32_t q;
     int s;
-    anet_runtime::micro::PreprocessSoftmaxScaling(beta, scale, integer_bits, &q, &s);
+    EXPECT_EQ(anet_runtime::micro::PreprocessSoftmaxScaling(
+                  beta, scale, integer_bits, &q, &s),
+              anet_runtime::kAnetRuntimeOk);
     return std::pair<int32_t, int>{q, s};
   };
 
@@ -376,8 +378,10 @@ TEST(QuantizationUtilTest, QuantizationUtilTest_QuantizeMultiplierArray) {
   const int size = 13;
   int32_t effective_scale_significand[size];
   int effective_scale_shift[size];
-  anet_runtime::QuantizeMultiplierArray(weights, size, effective_scale_significand,
-                                  effective_scale_shift);
+  EXPECT_EQ(
+      anet_runtime::QuantizeMultiplierArray(
+          weights, size, effective_scale_significand, effective_scale_shift),
+      anet_runtime::kAnetRuntimeOk);
   const int32_t expected_effective_scale_significand[] = {
       -1073741824,  // float scale = -4
       -1073741824,  // float scale = -2

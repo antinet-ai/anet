@@ -8,6 +8,7 @@
 #include "anet_runtime/micro/compatibility.h"
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/internal/cppmath.h"
+#include "anet_runtime/micro/kernels/internal/quantization_util.h"
 #include "anet_runtime/micro/kernels/internal/types.h"
 
 namespace anet_runtime {
@@ -29,11 +30,13 @@ inline void AffineQuantize(const anet_runtime::micro::QuantizationParams& op_par
 
   for (int i = 0; i < flat_size; i++) {
     const InputT val = input_data[i];
-    int32_t unclamped =
-        static_cast<int32_t>(AnetRuntimeRound(val / static_cast<float>(scale))) +
+    const int64_t unclamped =
+        static_cast<int64_t>(SafeCast<int32_t>(
+            AnetRuntimeRound(val / static_cast<float>(scale)))) +
         zero_point;
-    int32_t clamped = std::min(std::max(unclamped, min_val), max_val);
-    output_data[i] = clamped;
+    const int64_t clamped =
+        std::min<int64_t>(std::max<int64_t>(unclamped, min_val), max_val);
+    output_data[i] = static_cast<OutputT>(clamped);
   }
 }
 

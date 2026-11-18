@@ -11,6 +11,9 @@ extern const int kLogicalInputTensor1;
 extern const int kLogicalInputTensor2;
 extern const int kLogicalOutputTensor;
 
+AnetRuntimeStatus LogicalPrepare(AnetRuntimeContext* context,
+                                 AnetRuntimeNode* node);
+
 AnetRuntimeStatus LogicalImpl(AnetRuntimeContext* context, AnetRuntimeNode* node,
                          bool (*func)(bool, bool));
 

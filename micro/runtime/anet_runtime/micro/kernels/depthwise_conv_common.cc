@@ -62,6 +62,16 @@ DepthwiseParams DepthwiseConvParamsQuantized(
   return op_params;
 }
 
+AnetRuntimeStatus EnsureDepthwiseConvRanks(AnetRuntimeContext* context,
+                                           const AnetRuntimeTensor* input,
+                                           const AnetRuntimeTensor* filter,
+                                           const AnetRuntimeTensor* output) {
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(filter), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), 4);
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus CalculateOpDataDepthwiseConv(
     AnetRuntimeContext* context, AnetRuntimeNode* node,
     const AnetRuntimeDepthwiseConvParams& params, int width, int height,
@@ -74,10 +84,10 @@ AnetRuntimeStatus CalculateOpDataDepthwiseConv(
 
   // Matching GetWindowedOutputSize in reference framework.
   auto padding = params.padding;
-  data->padding = ComputePaddingHeightWidth(
+  ANET_RUNTIME_ENSURE_STATUS(ComputePaddingHeightWidthChecked(
       params.stride_height, params.stride_width, params.dilation_height_factor,
       params.dilation_width_factor, height, width, filter_height, filter_width,
-      padding, &out_height, &out_width);
+      padding, &out_height, &out_width, &data->padding));
 
   MicroContext* micro_context = GetMicroContext(context);
 
@@ -92,6 +102,31 @@ AnetRuntimeStatus CalculateOpDataDepthwiseConv(
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kConvOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+
+  // The optimized kernels walk the input, filter and output by these shapes
+  // without bounds checks, so any disagreement would read or write past a
+  // tensor (specs/0070, HRD-6).
+  ANET_RUNTIME_ENSURE_STATUS(
+      EnsureDepthwiseConvRanks(context, input, filter, output));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, 0),
+                         SizeOfDimension(output, 0));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(filter, 0), 1);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(filter, 1), filter_height);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(filter, 2), filter_width);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, 1), height);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, 2), width);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, 1), out_height);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, 2), out_width);
+  const int input_channels = SizeOfDimension(input, 3);
+  const int output_channels_in_shape = SizeOfDimension(output, 3);
+  ANET_RUNTIME_ENSURE(context, input_channels > 0);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(filter, 3),
+                         output_channels_in_shape);
+  ANET_RUNTIME_ENSURE_EQ(context, output_channels_in_shape % input_channels, 0);
+  if (bias != nullptr) {
+    ANET_RUNTIME_ENSURE_EQ(context, NumElements(bias),
+                           output_channels_in_shape);
+  }
 
   // Note that quantized inference requires that all tensors have their
   // parameters set. This is usually done during quantized training.
@@ -138,6 +173,8 @@ AnetRuntimeStatus DepthwiseConvPrepare(AnetRuntimeContext* context, AnetRuntimeN
   AnetRuntimeTensor* filter =
       micro_context->AllocateTempInputTensor(node, kDepthwiseConvWeightsTensor);
   ANET_RUNTIME_ENSURE(context, filter != nullptr);
+  ANET_RUNTIME_ENSURE_STATUS(
+      EnsureDepthwiseConvRanks(context, input, filter, output));
 
   const int input_width = input->dims->data[2];
   const int input_height = input->dims->data[1];
@@ -195,6 +232,16 @@ AnetRuntimeStatus DepthwiseConvPrepare(AnetRuntimeContext* context, AnetRuntimeN
   ANET_RUNTIME_ENSURE_STATUS(CalculateOpDataDepthwiseConv(
       context, node, params, input_width, input_height, filter_width,
       filter_height, output_width, output_height, input->type, data));
+
+  // Evaluation accumulates int16 input in 64 bits and rescales with the 64-bit
+  // MultiplyByQuantizedMultiplier.
+  if (input->type == kAnetRuntimeInt16) {
+    for (int channel = 0; channel < num_channels; ++channel) {
+      ANET_RUNTIME_ENSURE(context,
+                          data->per_channel_output_shift[channel] <=
+                              kMaxInt64MultiplyByQuantizedMultiplierShift);
+    }
+  }
 
 #ifdef USE_ANET_MICRO_RUNTIME_COMPRESSION
 

@@ -97,6 +97,10 @@ class MicroInterpreterGraph : public MicroGraph {
   const Model* model_;
   MicroAllocator* allocator_;
   SubgraphAllocations* subgraph_allocations_ = nullptr;
+  // Set once InitSubgraphs has initialised every node. Until then a refused
+  // load may have left registrations and user data unwritten in the arena, so
+  // FreeSubgraphs has nothing it may read.
+  bool subgraphs_initialized_ = false;
   int current_subgraph_index_;
   uint32_t current_operator_index_;
   MicroResourceVariables* resource_variables_;

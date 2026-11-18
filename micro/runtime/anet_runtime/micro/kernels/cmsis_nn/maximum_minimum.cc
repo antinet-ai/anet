@@ -195,19 +195,23 @@ AnetRuntimeStatus EvalMinimumInt8(AnetRuntimeContext* context, AnetRuntimeNode* 
 }  // namespace
 
 ANET_MICRO_RUNTIMERegistration Register_MAXIMUM() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, EvalMaximum);
+  return anet_runtime::micro::RegisterOp(nullptr, MaximumMinimumPrepare,
+                                         EvalMaximum);
 }
 
 ANET_MICRO_RUNTIMERegistration Register_MINIMUM() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, EvalMinimum);
+  return anet_runtime::micro::RegisterOp(nullptr, MaximumMinimumPrepare,
+                                         EvalMinimum);
 }
 
 ANET_MICRO_RUNTIMERegistration Register_MAXIMUM_INT8() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, EvalMaximumInt8);
+  return anet_runtime::micro::RegisterOp(nullptr, MaximumMinimumPrepare,
+                                         EvalMaximumInt8);
 }
 
 ANET_MICRO_RUNTIMERegistration Register_MINIMUM_INT8() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, EvalMinimumInt8);
+  return anet_runtime::micro::RegisterOp(nullptr, MaximumMinimumPrepare,
+                                         EvalMinimumInt8);
 }
 
 }  // namespace micro

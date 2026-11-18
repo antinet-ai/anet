@@ -26,6 +26,7 @@ AnetRuntimeStatus PrepareQuantizeReference(AnetRuntimeContext* context,
   ANET_RUNTIME_ENSURE(context, input != nullptr);
   AnetRuntimeTensor* output = micro_context->AllocateTempOutputTensor(node, 0);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
 
   // TODO(b/128934713): Add support for fixed-point per-channel quantization.
   // Currently this only support affine per-layer quantization.
@@ -59,8 +60,9 @@ AnetRuntimeStatus PrepareQuantizeReference(AnetRuntimeContext* context,
     double effective_scale = static_cast<double>(input->params.scale) /
                              static_cast<double>(output->params.scale);
 
-    QuantizeMultiplier(effective_scale, &data->requantize_output_multiplier,
-                       &data->requantize_output_shift);
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(effective_scale, &data->requantize_output_multiplier,
+                           &data->requantize_output_shift));
   }
 
   data->quantization_params.zero_point = output->params.zero_point;

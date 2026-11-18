@@ -114,6 +114,7 @@ AnetRuntimeStatus MicroInterpreterGraph::InitSubgraphs() {
   }
   current_subgraph_index_ = previous_subgraph_idx;
   current_operator_index_ = previous_operator_idx;
+  subgraphs_initialized_ = true;
 
   return kAnetRuntimeOk;
 }
@@ -198,6 +199,9 @@ AnetRuntimeStatus MicroInterpreterGraph::ResetSubgraphs() {
 }
 
 AnetRuntimeStatus MicroInterpreterGraph::FreeSubgraphs() {
+  if (!subgraphs_initialized_) {
+    return kAnetRuntimeOk;
+  }
   int previous_subgraph_idx = current_subgraph_index_;
   uint32_t previous_operator_idx = current_operator_index_;
 

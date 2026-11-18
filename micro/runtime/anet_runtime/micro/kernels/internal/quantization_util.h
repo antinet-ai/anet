@@ -7,6 +7,7 @@
 
 #include "anet_runtime/micro/compatibility.h"
 #include "anet_runtime/micro/kernels/internal/types.h"
+#include "anet_runtime/micro/micro_common.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -143,22 +144,25 @@ IntOut SafeCast(FloatIn x, IntOut nan_result = IntOut{0}) {
   return static_cast<IntOut>(x);
 }
 
+// The largest shift QuantizeMultiplier returns: the 32-bit
+// MultiplyByQuantizedMultiplier computes (1 << shift) in an int32_t, which is
+// undefined from 32 on. Softmax relies on 31 for multipliers near 2^31.
+constexpr int kMaxQuantizedMultiplierLeftShift = 31;
+
 // Decompose a double multiplier into a Q0.31 int32 representation of its
 // significand, and shift representation of NEGATIVE its exponent ---
 // this is intended as a RIGHT-shift.
 //
 // Restricted to the case where the multiplier < 1 (and non-negative).
-void QuantizeMultiplierSmallerThanOneExp(double double_multiplier,
-                                         int32_t* quantized_multiplier,
-                                         int* left_shift);
+[[nodiscard]] AnetRuntimeStatus QuantizeMultiplierSmallerThanOneExp(
+    double double_multiplier, int32_t* quantized_multiplier, int* left_shift);
 
 // Decompose a double multiplier into a Q0.31 int32 representation of its
 // significand, and shift representation of its exponent.
 //
 // Restricted to the case where the multiplier > 1.
-void QuantizeMultiplierGreaterThanOne(double double_multiplier,
-                                      int32_t* quantized_multiplier,
-                                      int* left_shift);
+[[nodiscard]] AnetRuntimeStatus QuantizeMultiplierGreaterThanOne(
+    double double_multiplier, int32_t* quantized_multiplier, int* left_shift);
 
 // Decompose a double multiplier into a Q0.31 int32 representation of its
 // significand, and shift representation of its exponent.
@@ -167,8 +171,11 @@ void QuantizeMultiplierGreaterThanOne(double double_multiplier,
 // basically the 'floating-point exponent' of the multiplier:
 // Negative for a right-shift (when the multiplier is <1), positive for a
 // left-shift (when the multiplier is >1)
-void QuantizeMultiplier(double double_multiplier, int32_t* quantized_multiplier,
-                        int* shift);
+//
+// Returns an error for a multiplier that is not finite or whose shift is above
+// kMaxQuantizedMultiplierLeftShift.
+[[nodiscard]] AnetRuntimeStatus QuantizeMultiplier(
+    double double_multiplier, int32_t* quantized_multiplier, int* shift);
 
 // Splits a double input value into a returned fraction, and a shift value from
 // the exponent, using only bitwise and integer operations to support
@@ -212,16 +219,14 @@ int IntegerDoubleCompare(double a, double b);
 // Q(input_integer_bits).(31-input_integer_bits) representation, with extra
 // precision in the double's fractional bits.  It then splits the result into
 // significand and exponent.
-void PreprocessSoftmaxScaling(double beta, double input_scale,
-                              int input_integer_bits,
-                              int32_t* quantized_multiplier, int* left_shift);
+[[nodiscard]] AnetRuntimeStatus PreprocessSoftmaxScaling(
+    double beta, double input_scale, int input_integer_bits,
+    int32_t* quantized_multiplier, int* left_shift);
 // Like PreprocessSoftmaxScaling, but inverse scaling factors also calculated.
-void PreprocessLogSoftmaxScalingExp(double beta, double input_scale,
-                                    int input_integer_bits,
-                                    int32_t* quantized_multiplier,
-                                    int* left_shift,
-                                    int32_t* reverse_scaling_divisor,
-                                    int* reverse_scaling_left_shift);
+[[nodiscard]] AnetRuntimeStatus PreprocessLogSoftmaxScalingExp(
+    double beta, double input_scale, int input_integer_bits,
+    int32_t* quantized_multiplier, int* left_shift,
+    int32_t* reverse_scaling_divisor, int* reverse_scaling_left_shift);
 // Calculate the largest input that will result in a within-bounds intermediate
 // result within MultiplyByQuantizedMultiplierGreaterThanOne.  In other words,
 // it must not overflow before we reduce the value by multiplication by the
@@ -258,9 +263,9 @@ bool CheckedLog2(const float x, int* log2_result);
 // basically the 'floating-point exponent' of the multiplier:
 // Negative for a right-shift (when the multiplier is <1), positive for a
 // left-shift (when the multiplier is >1)
-void QuantizeMultiplierArray(const double* effective_scales, size_t size,
-                             int32_t* effective_scale_significand,
-                             int* effective_shift);
+[[nodiscard]] AnetRuntimeStatus QuantizeMultiplierArray(
+    const double* effective_scales, size_t size,
+    int32_t* effective_scale_significand, int* effective_shift);
 
 }  // namespace micro
 

@@ -89,8 +89,8 @@ AnetRuntimeStatus XtensaCalculateOpDataFullyConnected(
                                               static_cast<double>(output_scale);
         int32_t significand;
         int channel_shift;
-        QuantizeMultiplier(effective_output_scale, &significand,
-                           &channel_shift);
+        ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+            effective_output_scale, &significand, &channel_shift));
         data->per_channel_output_multiplier[i] = significand;
         data->per_channel_output_shift[i] = channel_shift;
       }
@@ -100,15 +100,15 @@ AnetRuntimeStatus XtensaCalculateOpDataFullyConnected(
           context, input, filter, bias, output, &real_multiplier));
 #if defined(HIFIMINI)
       if (input->type == kAnetRuntimeInt8) {
-        QuantizeMultiplierForInt24(real_multiplier, &data->output_multiplier,
-                                   &data->output_shift);
+        ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierForInt24(
+            real_multiplier, &data->output_multiplier, &data->output_shift));
       } else {
-        QuantizeMultiplier(real_multiplier, &data->output_multiplier,
-                           &data->output_shift);
+        ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+            real_multiplier, &data->output_multiplier, &data->output_shift));
       }
 #else
-      QuantizeMultiplier(real_multiplier, &data->output_multiplier,
-                         &data->output_shift);
+      ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+          real_multiplier, &data->output_multiplier, &data->output_shift));
 #endif
     }
 

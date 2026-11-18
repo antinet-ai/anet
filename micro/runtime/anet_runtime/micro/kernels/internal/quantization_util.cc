@@ -36,17 +36,22 @@ constexpr uint32_t kFractionRoundingMask = 0x003fffff;
 constexpr uint32_t kFractionRoundingThreshold = 0x00200000;
 }  // namespace
 
-void QuantizeMultiplier(double double_multiplier, int32_t* quantized_multiplier,
-                        int* shift) {
+AnetRuntimeStatus QuantizeMultiplier(double double_multiplier,
+                                     int32_t* quantized_multiplier,
+                                     int* shift) {
 #if ANET_RUNTIME_SINGLE_ROUNDING
   // Single-rounding MultiplyByQuantizedMultiplier only supports positive
   // multipliers.
   // ANET_RUNTIME_DCHECK(double_multiplier >= 0);
 #endif
+  if (!std::isfinite(double_multiplier)) {
+    MicroPrintf("Quantized multiplier is not finite.");
+    return kAnetRuntimeError;
+  }
   if (double_multiplier == 0.) {
     *quantized_multiplier = 0;
     *shift = 0;
-    return;
+    return kAnetRuntimeOk;
   }
 #ifdef ANET_RUNTIME_EMULATE_FLOAT
   // If we're trying to avoid the use of floating-point instructions (for
@@ -85,27 +90,47 @@ void QuantizeMultiplier(double double_multiplier, int32_t* quantized_multiplier,
     *shift = 30;
     q_fixed = (1LL << 31) - 1;
   }
+#else
+  if (*shift > kMaxQuantizedMultiplierLeftShift) {
+    MicroPrintf("Quantized multiplier shift %d is above %d.", *shift,
+                kMaxQuantizedMultiplierLeftShift);
+    return kAnetRuntimeError;
+  }
 #endif
   *quantized_multiplier = static_cast<int32_t>(q_fixed);
+  return kAnetRuntimeOk;
 }
 
-void QuantizeMultiplierGreaterThanOne(double double_multiplier,
-                                      int32_t* quantized_multiplier,
-                                      int* left_shift) {
-  ANET_RUNTIME_CHECK_GT(double_multiplier, 1.);
-  QuantizeMultiplier(double_multiplier, quantized_multiplier, left_shift);
-  ANET_RUNTIME_CHECK_GE(*left_shift, 0);
+AnetRuntimeStatus QuantizeMultiplierGreaterThanOne(
+    double double_multiplier, int32_t* quantized_multiplier, int* left_shift) {
+  if (!(double_multiplier > 1.)) {
+    MicroPrintf("Quantized multiplier must be greater than one.");
+    return kAnetRuntimeError;
+  }
+  ANET_RUNTIME_ENSURE_STATUS(
+      QuantizeMultiplier(double_multiplier, quantized_multiplier, left_shift));
+  if (*left_shift < 0) {
+    MicroPrintf("Quantized multiplier shift %d is below zero.", *left_shift);
+    return kAnetRuntimeError;
+  }
+  return kAnetRuntimeOk;
 }
 
-void QuantizeMultiplierSmallerThanOneExp(double double_multiplier,
-                                         int32_t* quantized_multiplier,
-                                         int* left_shift) {
-  ANET_RUNTIME_CHECK_LT(double_multiplier, 1.);
-  ANET_RUNTIME_CHECK_GT(double_multiplier, 0.);
+AnetRuntimeStatus QuantizeMultiplierSmallerThanOneExp(
+    double double_multiplier, int32_t* quantized_multiplier, int* left_shift) {
+  if (!(double_multiplier > 0. && double_multiplier < 1.)) {
+    MicroPrintf("Quantized multiplier must be between zero and one.");
+    return kAnetRuntimeError;
+  }
   int shift;
-  QuantizeMultiplier(double_multiplier, quantized_multiplier, &shift);
-  ANET_RUNTIME_CHECK_LE(shift, 0);
+  ANET_RUNTIME_ENSURE_STATUS(
+      QuantizeMultiplier(double_multiplier, quantized_multiplier, &shift));
+  if (shift > 0) {
+    MicroPrintf("Quantized multiplier shift %d is above zero.", shift);
+    return kAnetRuntimeError;
+  }
   *left_shift = shift;
+  return kAnetRuntimeOk;
 }
 
 int64_t IntegerFrExp(double input, int* shift) {
@@ -265,9 +290,10 @@ int IntegerDoubleCompare(double a, double b) {
   }
 }
 
-void PreprocessSoftmaxScaling(double beta, double input_scale,
-                              int input_integer_bits,
-                              int32_t* quantized_multiplier, int* left_shift) {
+AnetRuntimeStatus PreprocessSoftmaxScaling(double beta, double input_scale,
+                                           int input_integer_bits,
+                                           int32_t* quantized_multiplier,
+                                           int* left_shift) {
   // If the overall multiplier (input and beta) is large, then exp() of an
   // input difference of 1 scaled by this will be large.  In other words, we
   // can cap the multiplier and know that, when it is used, the output will be
@@ -300,25 +326,23 @@ void PreprocessSoftmaxScaling(double beta, double input_scale,
                        max_real_multiplier);
 #endif  // ANET_RUNTIME_EMULATE_FLOAT
 
-  QuantizeMultiplierGreaterThanOne(input_beta_real_multiplier,
-                                   quantized_multiplier, left_shift);
+  return QuantizeMultiplierGreaterThanOne(input_beta_real_multiplier,
+                                          quantized_multiplier, left_shift);
 }
 
-void PreprocessLogSoftmaxScalingExp(double beta, double input_scale,
-                                    int input_integer_bits,
-                                    int32_t* quantized_multiplier,
-                                    int* left_shift,
-                                    int32_t* reverse_scaling_divisor,
-                                    int* reverse_scaling_left_shift) {
-  PreprocessSoftmaxScaling(beta, input_scale, input_integer_bits,
-                           quantized_multiplier, left_shift);
+AnetRuntimeStatus PreprocessLogSoftmaxScalingExp(
+    double beta, double input_scale, int input_integer_bits,
+    int32_t* quantized_multiplier, int* left_shift,
+    int32_t* reverse_scaling_divisor, int* reverse_scaling_left_shift) {
+  ANET_RUNTIME_ENSURE_STATUS(PreprocessSoftmaxScaling(
+      beta, input_scale, input_integer_bits, quantized_multiplier, left_shift));
 
   // Also calculate what amounts to the inverse scaling factor for the input.
   const double real_reverse_scaling_divisor =
       (1 << (31 - *left_shift)) / static_cast<double>(*quantized_multiplier);
-  anet_runtime::micro::QuantizeMultiplierSmallerThanOneExp(
-      real_reverse_scaling_divisor, reverse_scaling_divisor,
-      reverse_scaling_left_shift);
+  return QuantizeMultiplierSmallerThanOneExp(real_reverse_scaling_divisor,
+                                             reverse_scaling_divisor,
+                                             reverse_scaling_left_shift);
 }
 
 int CalculateInputRadius(int input_integer_bits, int input_left_shift,
@@ -390,13 +414,16 @@ bool CheckedLog2(const float x, int* log2_result) {
   return std::abs(x_log2_fracpart) < 1e-3f;
 }
 
-void QuantizeMultiplierArray(const double* effective_scales, size_t size,
-                             int32_t* effective_scale_significand,
-                             int* effective_shift) {
+AnetRuntimeStatus QuantizeMultiplierArray(const double* effective_scales,
+                                          size_t size,
+                                          int32_t* effective_scale_significand,
+                                          int* effective_shift) {
   for (size_t i = 0; i < size; ++i) {
-    QuantizeMultiplier(effective_scales[i], &effective_scale_significand[i],
-                       &effective_shift[i]);
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(effective_scales[i], &effective_scale_significand[i],
+                           &effective_shift[i]));
   }
+  return kAnetRuntimeOk;
 }
 
 }  // namespace micro

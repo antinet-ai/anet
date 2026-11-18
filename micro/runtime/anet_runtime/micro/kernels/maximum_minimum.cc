@@ -44,11 +44,13 @@ AnetRuntimeStatus Eval(AnetRuntimeContext* context, AnetRuntimeNode* node) {
 }  // namespace
 
 ANET_MICRO_RUNTIMERegistration Register_MAXIMUM() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, Eval<MaximumOp>);
+  return anet_runtime::micro::RegisterOp(nullptr, MaximumMinimumPrepare,
+                                         Eval<MaximumOp>);
 }
 
 ANET_MICRO_RUNTIMERegistration Register_MINIMUM() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, Eval<MinimumOp>);
+  return anet_runtime::micro::RegisterOp(nullptr, MaximumMinimumPrepare,
+                                         Eval<MinimumOp>);
 }
 
 }  // namespace micro

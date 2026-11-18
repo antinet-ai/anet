@@ -81,6 +81,49 @@ AnetRuntimeStatus Eval(AnetRuntimeContext* context, AnetRuntimeNode* node, bool 
   return kAnetRuntimeOk;
 }
 
+AnetRuntimeStatus ArgMinMaxPrepare(AnetRuntimeContext* context,
+                                   AnetRuntimeNode* node) {
+  MicroContext* micro_context = GetMicroContext(context);
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 2);
+  ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
+  AnetRuntimeTensor* input =
+      micro_context->AllocateTempInputTensor(node, kInputTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  AnetRuntimeTensor* axis = micro_context->AllocateTempInputTensor(node, kAxis);
+  ANET_RUNTIME_ENSURE(context, axis != nullptr);
+  AnetRuntimeTensor* output =
+      micro_context->AllocateTempOutputTensor(node, kOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, axis->type, kAnetRuntimeInt32);
+  ANET_RUNTIME_ENSURE(context, NumElements(axis) >= 1);
+  const int input_rank = NumDimensions(input);
+  ANET_RUNTIME_ENSURE(context, input_rank >= 1);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), input_rank - 1);
+  if (IsConstantTensor(axis)) {
+    int reduced_axis = GetTensorData<int32_t>(axis)[0];
+    if (reduced_axis < 0) {
+      reduced_axis += input_rank;
+    }
+    ANET_RUNTIME_ENSURE(context,
+                        reduced_axis >= 0 && reduced_axis < input_rank);
+    for (int input_dim = 0, output_dim = 0; input_dim < input_rank;
+         ++input_dim) {
+      if (input_dim == reduced_axis) {
+        continue;
+      }
+      ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, input_dim),
+                             SizeOfDimension(output, output_dim));
+      ++output_dim;
+    }
+  }
+
+  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  micro_context->DeallocateTempAnetRuntimeTensor(axis);
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus ArgMinEval(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   return Eval(context, node, false);
 }
@@ -92,11 +135,11 @@ AnetRuntimeStatus ArgMaxEval(AnetRuntimeContext* context, AnetRuntimeNode* node)
 }  // namespace
 
 ANET_MICRO_RUNTIMERegistration Register_ARG_MAX() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, ArgMaxEval);
+  return anet_runtime::micro::RegisterOp(nullptr, ArgMinMaxPrepare, ArgMaxEval);
 }
 
 ANET_MICRO_RUNTIMERegistration Register_ARG_MIN() {
-  return anet_runtime::micro::RegisterOp(nullptr, nullptr, ArgMinEval);
+  return anet_runtime::micro::RegisterOp(nullptr, ArgMinMaxPrepare, ArgMinEval);
 }
 
 }  // namespace micro

@@ -61,10 +61,17 @@ AnetRuntimeStatus WindowPrepare(AnetRuntimeContext* context, AnetRuntimeNode* no
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, weights->type, kAnetRuntimeInt16);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeInt16);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
 
   auto* params = reinterpret_cast<ANET_MICRO_RUNTIMESignalWindowParams*>(node->user_data);
+  // ApplyWindow shifts an int32_t product right by this amount.
+  ANET_RUNTIME_ENSURE(context, params->shift >= 0 && params->shift < 32);
   RuntimeShape input_shape = GetTensorShape(input);
   params->input_size = input_shape.FlatSize();
+  // The evaluation applies the window to whole consecutive runs of the input.
+  const int weight_size = SizeOfDimension(weights, 0);
+  ANET_RUNTIME_ENSURE(context, weight_size > 0);
+  ANET_RUNTIME_ENSURE_EQ(context, params->input_size % weight_size, 0);
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(weights);

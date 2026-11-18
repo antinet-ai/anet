@@ -1,5 +1,6 @@
 #include "anet_runtime/micro/builtin_op_data.h"
 #include "anet_runtime/micro/kernels/conv.h"
+#include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/kernel_util.h"
 #include "anet_runtime/micro/kernels/padding.h"
 #include "anet_runtime/micro/micro_common.h"
@@ -72,10 +73,10 @@ AnetRuntimeStatus CalculateOpDataConv(AnetRuntimeContext* context, AnetRuntimeNo
 
   // Matching GetWindowedOutputSize in reference framework.
   auto padding = params.padding;
-  data->padding = ComputePaddingHeightWidth(
+  ANET_RUNTIME_ENSURE_STATUS(ComputePaddingHeightWidthChecked(
       params.stride_height, params.stride_width, params.dilation_height_factor,
       params.dilation_width_factor, height, width, filter_height, filter_width,
-      padding, &out_height, &out_width);
+      padding, &out_height, &out_width, &data->padding));
 
   MicroContext* micro_context = GetMicroContext(context);
 
@@ -146,6 +147,26 @@ AnetRuntimeStatus ConvPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
            (filter->type == kAnetRuntimeInt4 || filter->type == kAnetRuntimeInt8)),
       "Hybrid models are not supported on Antinet micro runtime.");
 
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(filter), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, 0),
+                         SizeOfDimension(output, 0));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(filter, 0),
+                         SizeOfDimension(output, 3));
+  ANET_RUNTIME_ENSURE(context, SizeOfDimension(filter, 3) > 0);
+  ANET_RUNTIME_ENSURE_EQ(
+      context, SizeOfDimension(input, 3) % SizeOfDimension(filter, 3), 0);
+  const int groups = SizeOfDimension(input, 3) / SizeOfDimension(filter, 3);
+  ANET_RUNTIME_ENSURE(context, groups > 0);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(output, 3) % groups, 0);
+  AnetRuntimeTensor* bias =
+      micro_context->AllocateTempInputTensor(node, kConvBiasTensor);
+  if (bias != nullptr) {
+    ANET_RUNTIME_ENSURE(context,
+                        NumElements(bias) == SizeOfDimension(output, 3));
+  }
+
   const int input_width = input->dims->data[2];
   const int input_height = input->dims->data[1];
   const int filter_width = filter->dims->data[2];
@@ -183,6 +204,21 @@ AnetRuntimeStatus ConvPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
       context, node, params, input_width, input_height, filter_width,
       filter_height, output_width, output_height, input->type, data));
 
+  // Evaluation picks the 64-bit accumulator for int16 input unless the bias is
+  // int32, and then rescales with the 64-bit MultiplyByQuantizedMultiplier.
+  if (input->type == kAnetRuntimeInt16) {
+    const bool uses_int32_accumulator =
+        (bias != nullptr && bias->type == kAnetRuntimeInt32) ||
+        (bias == nullptr && params.quantized_bias_type == kAnetRuntimeInt32);
+    if (!uses_int32_accumulator) {
+      for (int channel = 0; channel < num_channels; ++channel) {
+        ANET_RUNTIME_ENSURE(context,
+                            data->per_channel_output_shift[channel] <=
+                                kMaxInt64MultiplyByQuantizedMultiplierShift);
+      }
+    }
+  }
+
   if (filter->type == kAnetRuntimeInt4) {
     int filter_size =
         RuntimeShape(filter->dims->size,
@@ -212,6 +248,9 @@ AnetRuntimeStatus ConvPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
   micro_context->DeallocateTempAnetRuntimeTensor(filter);
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);
+  if (bias != nullptr) {
+    micro_context->DeallocateTempAnetRuntimeTensor(bias);
+  }
   return kAnetRuntimeOk;
 }
 }  // namespace micro

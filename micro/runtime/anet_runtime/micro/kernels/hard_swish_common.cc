@@ -43,8 +43,9 @@ AnetRuntimeStatus HardSwishPrepare(AnetRuntimeContext* context, AnetRuntimeNode*
     const double output_multiplier = static_cast<double>(hires_input_scale) /
                                      static_cast<double>(output_scale);
     int32_t output_multiplier_fixedpoint_int32;
-    QuantizeMultiplier(output_multiplier, &output_multiplier_fixedpoint_int32,
-                       &params->output_multiplier_exponent);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        output_multiplier, &output_multiplier_fixedpoint_int32,
+        &params->output_multiplier_exponent));
     DownScaleInt32ToInt16Multiplier(
         output_multiplier_fixedpoint_int32,
         &params->output_multiplier_fixedpoint_int16);
@@ -54,8 +55,9 @@ AnetRuntimeStatus HardSwishPrepare(AnetRuntimeContext* context, AnetRuntimeNode*
     const double reluish_multiplier = static_cast<double>(hires_input_scale) /
                                       static_cast<double>(reluish_scale);
     int32_t reluish_multiplier_fixedpoint_int32;
-    QuantizeMultiplier(reluish_multiplier, &reluish_multiplier_fixedpoint_int32,
-                       &params->reluish_multiplier_exponent);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        reluish_multiplier, &reluish_multiplier_fixedpoint_int32,
+        &params->reluish_multiplier_exponent));
     DownScaleInt32ToInt16Multiplier(
         reluish_multiplier_fixedpoint_int32,
         &params->reluish_multiplier_fixedpoint_int16);

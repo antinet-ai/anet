@@ -26,6 +26,13 @@ DepthwiseParams DepthwiseConvParamsFloat(
 DepthwiseParams DepthwiseConvParamsQuantized(
     const AnetRuntimeDepthwiseConvParams& params, const OpDataConv& data);
 
+// The kernels read four dimensions from each tensor before their shapes are
+// compared, so the ranks are checked first.
+AnetRuntimeStatus EnsureDepthwiseConvRanks(AnetRuntimeContext* context,
+                                           const AnetRuntimeTensor* input,
+                                           const AnetRuntimeTensor* filter,
+                                           const AnetRuntimeTensor* output);
+
 AnetRuntimeStatus CalculateOpDataDepthwiseConv(
     AnetRuntimeContext* context, AnetRuntimeNode* node,
     const AnetRuntimeDepthwiseConvParams& params, int width, int height,
@@ -72,6 +79,7 @@ inline ANET_MICRO_RUNTIMERegistration Register_DEPTHWISE_CONV_2D_INT4() {
 
 }  // namespace micro
 using micro::CalculateOpDataDepthwiseConv;
+using micro::EnsureDepthwiseConvRanks;
 using micro::DepthwiseConvParamsFloat;
 using micro::DepthwiseConvParamsQuantized;
 using micro::DepthwiseConvPrepare;

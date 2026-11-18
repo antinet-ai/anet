@@ -150,21 +150,62 @@ void* MirrorPadInit(AnetRuntimeContext* context, const char* buffer, size_t leng
   return context->AllocatePersistentBuffer(context, sizeof(OpDataMirrorPad));
 }
 
+// The evaluation maps every output index back into the input through the
+// paddings, which stays inside the input only when each output dimension is
+// the input dimension plus both paddings and no padding exceeds what the mode
+// can mirror. The paddings are model constants, so they are checked here.
+AnetRuntimeStatus CheckMirrorPaddings(AnetRuntimeContext* context,
+                                      const AnetRuntimeTensor* input_tensor,
+                                      const AnetRuntimeTensor* padding_matrix,
+                                      const AnetRuntimeTensor* output_tensor,
+                                      int offset) {
+  ANET_RUNTIME_ENSURE(context, padding_matrix->type == kAnetRuntimeInt32 ||
+                                   padding_matrix->type == kAnetRuntimeInt64);
+  ANET_RUNTIME_ENSURE(context, padding_matrix->data.raw != nullptr);
+  for (int dimension = 0; dimension < NumDimensions(input_tensor);
+       ++dimension) {
+    int64_t left_pad = 0;
+    int64_t right_pad = 0;
+    if (padding_matrix->type == kAnetRuntimeInt32) {
+      GetPadding(padding_matrix->data.i32, dimension, &left_pad, &right_pad);
+    } else {
+      GetPadding(padding_matrix->data.i64, dimension, &left_pad, &right_pad);
+    }
+    const int64_t input_size = SizeOfDimension(input_tensor, dimension);
+    const int64_t largest_pad = input_size - offset;
+    ANET_RUNTIME_ENSURE(context, left_pad >= 0 && left_pad <= largest_pad);
+    ANET_RUNTIME_ENSURE(context, right_pad >= 0 && right_pad <= largest_pad);
+    ANET_RUNTIME_ENSURE(context, SizeOfDimension(output_tensor, dimension) ==
+                                     input_size + left_pad + right_pad);
+  }
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus MirrorPadPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   MicroContext* micro_context = GetMicroContext(context);
 
   ANET_RUNTIME_DCHECK(node->user_data != nullptr);
   OpDataMirrorPad* data = static_cast<OpDataMirrorPad*>(node->user_data);
 
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 2);
+  ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
   AnetRuntimeTensor* input_tensor = micro_context->AllocateTempInputTensor(node, 0);
+  ANET_RUNTIME_ENSURE(context, input_tensor != nullptr);
   AnetRuntimeTensor* padding_matrix =
       micro_context->AllocateTempInputTensor(node, 1);
+  ANET_RUNTIME_ENSURE(context, padding_matrix != nullptr);
   AnetRuntimeTensor* output_tensor =
       micro_context->AllocateTempOutputTensor(node, 0);
+  ANET_RUNTIME_ENSURE(context, output_tensor != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input_tensor->type,
+                               output_tensor->type);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output_tensor),
+                         NumDimensions(input_tensor));
 
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(padding_matrix), 2);
   ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(padding_matrix, 0),
                     NumDimensions(input_tensor));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(padding_matrix, 1), 2);
   auto* params =
       reinterpret_cast<AnetRuntimeMirrorPaddingParams*>(node->builtin_data);
   if (params == nullptr) {
@@ -174,6 +215,8 @@ AnetRuntimeStatus MirrorPadPrepare(AnetRuntimeContext* context, AnetRuntimeNode*
   data->offset =
       params->mode != AnetRuntimeMirrorPaddingMode::kAnetRuntimeMirrorPaddingReflect ? 0
                                                                            : 1;
+  ANET_RUNTIME_ENSURE_STATUS(CheckMirrorPaddings(
+      context, input_tensor, padding_matrix, output_tensor, data->offset));
   data->input_dims = NumDimensions(input_tensor);
   data->output_size = NumElements(output_tensor);
 

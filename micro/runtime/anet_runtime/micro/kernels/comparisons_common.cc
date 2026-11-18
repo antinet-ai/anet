@@ -166,12 +166,14 @@ AnetRuntimeStatus ComparisonsPrepare(AnetRuntimeContext* context, AnetRuntimeNod
 
     int32_t input1_multiplier;
     int input1_shift;
-    QuantizeMultiplier(static_cast<double>(input1->params.scale),
-                       &input1_multiplier, &input1_shift);
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(static_cast<double>(input1->params.scale),
+                           &input1_multiplier, &input1_shift));
     int32_t input2_multiplier;
     int input2_shift;
-    QuantizeMultiplier(static_cast<double>(input2->params.scale),
-                       &input2_multiplier, &input2_shift);
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(static_cast<double>(input2->params.scale),
+                           &input2_multiplier, &input2_shift));
 
     data->params.left_shift = kLeftShift;
     data->params.input1_offset = input1_offset;

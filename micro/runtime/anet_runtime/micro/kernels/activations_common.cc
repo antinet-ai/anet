@@ -18,8 +18,9 @@ const int kActivationsInputTensor = 0;
 const int kActivationsOutputTensor = 0;
 
 template <typename T>
-void CalculateReluOpData(const AnetRuntimeTensor* input, AnetRuntimeTensor* output,
-                         ReluOpData* data) {
+AnetRuntimeStatus CalculateReluOpData(const AnetRuntimeTensor* input,
+                                      AnetRuntimeTensor* output,
+                                      ReluOpData* data) {
   float act_min = 0.0;
   float act_max = std::numeric_limits<float>::infinity();
   double real_multiplier = static_cast<double>(input->params.scale) /
@@ -28,8 +29,9 @@ void CalculateReluOpData(const AnetRuntimeTensor* input, AnetRuntimeTensor* outp
   const RuntimeShape input_shape = GetTensorShape(input);
   const RuntimeShape output_shape = GetTensorShape(output);
 
-  QuantizeMultiplier(real_multiplier, &data->params.output_multiplier,
-                     &data->params.output_shift);
+  ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(real_multiplier,
+                                                &data->params.output_multiplier,
+                                                &data->params.output_shift));
 
   data->params.quantized_activation_min = std::max(
       static_cast<int32_t>(std::numeric_limits<T>::min()),
@@ -44,6 +46,7 @@ void CalculateReluOpData(const AnetRuntimeTensor* input, AnetRuntimeTensor* outp
                              roundf(act_max / output->params.scale)));
   data->params.input_offset = input->params.zero_point;
   data->params.output_offset = output->params.zero_point;
+  return kAnetRuntimeOk;
 }
 
 void ReluFloat(const RuntimeShape& input_shape, const float* input_data,
@@ -80,13 +83,17 @@ AnetRuntimeStatus ReluPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kActivationsOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
 
   if (input->type == kAnetRuntimeInt8) {
-    CalculateReluOpData<int8_t>(input, output, data);
+    ANET_RUNTIME_ENSURE_STATUS(
+        CalculateReluOpData<int8_t>(input, output, data));
   } else if (input->type == kAnetRuntimeInt16) {
     ANET_RUNTIME_ENSURE_EQ(context, input->params.zero_point, 0);
     ANET_RUNTIME_ENSURE_EQ(context, output->params.zero_point, 0);
-    CalculateReluOpData<int16_t>(input, output, data);
+    ANET_RUNTIME_ENSURE_STATUS(
+        CalculateReluOpData<int16_t>(input, output, data));
   }
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
@@ -104,6 +111,11 @@ AnetRuntimeStatus Relu6Prepare(AnetRuntimeContext* context, AnetRuntimeNode* nod
   AnetRuntimeTensor* input =
       micro_context->AllocateTempInputTensor(node, kActivationsInputTensor);
   ANET_RUNTIME_ENSURE(context, input != nullptr);
+  AnetRuntimeTensor* output =
+      micro_context->AllocateTempOutputTensor(node, kActivationsOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
 
   if (input->type == kAnetRuntimeInt8) {
     data->zero = input->params.zero_point;
@@ -118,6 +130,7 @@ AnetRuntimeStatus Relu6Prepare(AnetRuntimeContext* context, AnetRuntimeNode* nod
   }
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
 
   return kAnetRuntimeOk;
 }

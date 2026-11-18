@@ -46,6 +46,12 @@ AnetRuntimeStatus PoolingPrepare(AnetRuntimeContext* context, AnetRuntimeNode* n
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kPoolingOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), 4);
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, 0),
+                         SizeOfDimension(output, 0));
+  ANET_RUNTIME_ENSURE_EQ(context, SizeOfDimension(input, 3),
+                         SizeOfDimension(output, 3));
 
   ANET_RUNTIME_ENSURE_STATUS(
       CalculateOpDataPooling(context, params, input, output, data));

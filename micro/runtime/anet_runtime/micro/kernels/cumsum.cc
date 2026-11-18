@@ -71,11 +71,11 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
         twice_max_input_scale /
         ((1 << data->left_shift) * static_cast<double>(output->params.scale));
 
-    QuantizeMultiplierSmallerThanOneExp(
-        real_input_multiplier, &data->input_multiplier, &data->input_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
+        real_input_multiplier, &data->input_multiplier, &data->input_shift));
 
-    QuantizeMultiplierSmallerThanOneExp(
-        real_output_multiplier, &data->output_multiplier, &data->output_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
+        real_output_multiplier, &data->output_multiplier, &data->output_shift));
 
     ANET_RUNTIME_ENSURE_STATUS(CalculateActivationRangeQuantized(
         context, kAnetRuntimeActNone, output, &data->output_activation_min,

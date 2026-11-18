@@ -102,15 +102,16 @@ AnetRuntimeStatus CalculateSoftmaxParams(AnetRuntimeContext* context,
           static_cast<double>(params->beta) /
           (10.0 / 65535.0);  // scale the input_diff such that [-65535, 0]
                              // correspond to [-10.0, 0.0]
-      QuantizeMultiplier(input_scale_beta_rescale, &op_data->input_multiplier,
-                         &input_left_shift);
+      ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(input_scale_beta_rescale,
+                                                    &op_data->input_multiplier,
+                                                    &input_left_shift));
       op_data->input_left_shift = input_left_shift;
     } else {
       int input_left_shift;
-      anet_runtime::micro::PreprocessSoftmaxScaling(
+      ANET_RUNTIME_ENSURE_STATUS(anet_runtime::micro::PreprocessSoftmaxScaling(
           static_cast<double>(params->beta),
           static_cast<double>(input->params.scale), kScaledDiffIntegerBits,
-          &op_data->input_multiplier, &input_left_shift);
+          &op_data->input_multiplier, &input_left_shift));
       op_data->input_left_shift = input_left_shift;
       op_data->diff_min =
           -1.0 * anet_runtime::micro::CalculateInputRadius(kScaledDiffIntegerBits,

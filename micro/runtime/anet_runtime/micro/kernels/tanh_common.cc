@@ -53,6 +53,12 @@ AnetRuntimeStatus CalculateArithmeticOpDataTanhImpl(AnetRuntimeContext* context,
 
     ANET_RUNTIME_ENSURE_EQ(context, input->params.zero_point, 0);
     ANET_RUNTIME_ENSURE_EQ(context, output->params.zero_point, 0);
+    // The power-of-two scale checks below take the logarithm of each scale,
+    // which only a quantized tensor gives a positive value.
+    ANET_RUNTIME_ENSURE_EQ(context, input->quantization.type,
+                           kAnetRuntimeAffineQuantization);
+    ANET_RUNTIME_ENSURE_EQ(context, output->quantization.type,
+                           kAnetRuntimeAffineQuantization);
 
     int input_scale_log2_rounded;
     bool param_scale_pot =

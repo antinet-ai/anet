@@ -46,6 +46,30 @@ struct MinimumOp {
   }
 };
 
+inline AnetRuntimeStatus MaximumMinimumPrepare(AnetRuntimeContext* context,
+                                               AnetRuntimeNode* node) {
+  MicroContext* micro_context = GetMicroContext(context);
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 2);
+  ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
+  AnetRuntimeTensor* input1 =
+      micro_context->AllocateTempInputTensor(node, kMaximumMinimumInputTensor1);
+  ANET_RUNTIME_ENSURE(context, input1 != nullptr);
+  AnetRuntimeTensor* input2 =
+      micro_context->AllocateTempInputTensor(node, kMaximumMinimumInputTensor2);
+  ANET_RUNTIME_ENSURE(context, input2 != nullptr);
+  AnetRuntimeTensor* output = micro_context->AllocateTempOutputTensor(
+      node, kMaximumMinimumOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, output->type);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input2->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
+  micro_context->DeallocateTempAnetRuntimeTensor(input1);
+  micro_context->DeallocateTempAnetRuntimeTensor(input2);
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
+  return kAnetRuntimeOk;
+}
+
 template <typename data_type, typename op_type>
 void AnetRuntimeOperation(AnetRuntimeContext* context, AnetRuntimeNode* node,
                      const OpContext& op_context) {

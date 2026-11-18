@@ -207,9 +207,9 @@ AnetRuntimeStatus BatchMatMulPrepare(AnetRuntimeContext* context, AnetRuntimeNod
     double real_multiplier = 0.0;
     ANET_RUNTIME_ENSURE_STATUS(GetQuantizedConvolutionMultipler(
         context, lhs_data, rhs_data, output, &real_multiplier));
-    QuantizeMultiplier(real_multiplier,
-                       &op_data->quantization->output_multiplier,
-                       &op_data->quantization->output_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        real_multiplier, &op_data->quantization->output_multiplier,
+        &op_data->quantization->output_shift));
     // BatchMatMul has no fused activation functions. Therefore, set
     // output activation min and max to min and max of int8_t or int16_t type.
     if (lhs_data->type == kAnetRuntimeInt8) {

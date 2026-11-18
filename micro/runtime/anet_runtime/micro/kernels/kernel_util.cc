@@ -400,8 +400,8 @@ AnetRuntimeStatus PopulateConvolutionQuantizationParams(
                                           static_cast<double>(output_scale);
     int32_t significand;
     int channel_shift;
-    anet_runtime::micro::QuantizeMultiplier(effective_output_scale, &significand,
-                                      &channel_shift);
+    ANET_RUNTIME_ENSURE_STATUS(anet_runtime::micro::QuantizeMultiplier(
+        effective_output_scale, &significand, &channel_shift));
     per_channel_multiplier[i] = significand;
     per_channel_shift[i] = channel_shift;
   }
@@ -417,7 +417,8 @@ AnetRuntimeStatus PopulateConvolutionQuantizationParams(
     int exponent;
 
     // Populate quantization parameters with multiplier and shift.
-    anet_runtime::micro::QuantizeMultiplier(real_multiplier, multiplier, &exponent);
+    ANET_RUNTIME_ENSURE_STATUS(anet_runtime::micro::QuantizeMultiplier(
+        real_multiplier, multiplier, &exponent));
     *shift = -exponent;
   }
   if (input->type == kAnetRuntimeInt8 || input->type == kAnetRuntimeUInt8 ||
@@ -507,6 +508,37 @@ AnetRuntimeStatus CalculateActivationRangeQuantized(AnetRuntimeContext* context,
 
 bool HaveSameShapes(const AnetRuntimeTensor* input1, const AnetRuntimeTensor* input2) {
   return AnetRuntimeIntArrayEqual(input1->dims, input2->dims);
+}
+
+AnetRuntimeStatus CheckBroadcastOutputShape(AnetRuntimeContext* context,
+                                            const AnetRuntimeTensor* input1,
+                                            const AnetRuntimeTensor* input2,
+                                            const AnetRuntimeTensor* output) {
+  const int input1_rank = NumDimensions(input1);
+  const int input2_rank = NumDimensions(input2);
+  const int output_rank = NumDimensions(output);
+  const int broadcast_rank =
+      std::max(output_rank, std::max(input1_rank, input2_rank));
+  for (int from_innermost = 1; from_innermost <= broadcast_rank;
+       ++from_innermost) {
+    const int input1_dim =
+        from_innermost <= input1_rank
+            ? SizeOfDimension(input1, input1_rank - from_innermost)
+            : 1;
+    const int input2_dim =
+        from_innermost <= input2_rank
+            ? SizeOfDimension(input2, input2_rank - from_innermost)
+            : 1;
+    const int output_dim =
+        from_innermost <= output_rank
+            ? SizeOfDimension(output, output_rank - from_innermost)
+            : 1;
+    ANET_RUNTIME_ENSURE(context, input1_dim == input2_dim || input1_dim == 1 ||
+                                     input2_dim == 1);
+    const int broadcast_dim = input1_dim == 1 ? input2_dim : input1_dim;
+    ANET_RUNTIME_ENSURE_EQ(context, output_dim, broadcast_dim);
+  }
+  return kAnetRuntimeOk;
 }
 
 AnetRuntimeStatus CheckedShapeProduct(AnetRuntimeContext* context,

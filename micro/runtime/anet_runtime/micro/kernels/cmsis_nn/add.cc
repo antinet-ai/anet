@@ -68,14 +68,14 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeAddPar
         twice_max_input_scale /
         ((1 << data->left_shift) * static_cast<double>(output->params.scale));
 
-    QuantizeMultiplierSmallerThanOneExp(
-        real_input1_multiplier, &data->input1_multiplier, &data->input1_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
+        real_input1_multiplier, &data->input1_multiplier, &data->input1_shift));
 
-    QuantizeMultiplierSmallerThanOneExp(
-        real_input2_multiplier, &data->input2_multiplier, &data->input2_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
+        real_input2_multiplier, &data->input2_multiplier, &data->input2_shift));
 
-    QuantizeMultiplierSmallerThanOneExp(
-        real_output_multiplier, &data->output_multiplier, &data->output_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
+        real_output_multiplier, &data->output_multiplier, &data->output_shift));
 
     ANET_RUNTIME_ENSURE_STATUS(CalculateActivationRangeQuantized(
         context, params->activation, output, &data->output_activation_min,
@@ -292,6 +292,8 @@ AnetRuntimeStatus PrepareAdd(AnetRuntimeContext* context, AnetRuntimeNode* node)
       "Input data type not supported");
   ANET_RUNTIME_ENSURE_MSG(context, input1->type == input2->type,
                      "Hybrid models are not supported on Antinet micro runtime.");
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
 
   if (input1->type == kAnetRuntimeInt16) {
     ANET_RUNTIME_ENSURE_EQ(context, input1->params.zero_point, 0);

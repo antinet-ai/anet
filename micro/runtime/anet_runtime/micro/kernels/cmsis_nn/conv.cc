@@ -76,12 +76,14 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   ANET_RUNTIME_ENSURE_EQ(context, input->dims->data[3] % filter->dims->data[3], 0);
   // Output channels should be an even multiple of the number of groups
   const int groups = input->dims->data[3] / filter->dims->data[3];
-  ANET_RUNTIME_DCHECK_EQ(output->dims->data[3] % groups, 0);
+  ANET_RUNTIME_ENSURE(context, groups > 0);
+  ANET_RUNTIME_ENSURE_EQ(context, output->dims->data[3] % groups, 0);
+  ANET_RUNTIME_ENSURE_EQ(context, filter->dims->data[0], output->dims->data[3]);
   // Bias size equal to output channels
   if (bias != nullptr) {
     ANET_RUNTIME_ENSURE_EQ(context, bias->dims->size, 4);
     const int bias_size = NumElements(bias->dims);
-    ANET_RUNTIME_DCHECK_EQ(bias_size, output->dims->data[3]);
+    ANET_RUNTIME_ENSURE_EQ(context, bias_size, output->dims->data[3]);
   }
 
   // Initialize cmsis_nn dimensions

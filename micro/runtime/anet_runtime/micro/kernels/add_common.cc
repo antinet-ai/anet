@@ -41,14 +41,14 @@ AnetRuntimeStatus CalculateOpDataAdd(AnetRuntimeContext* context, AnetRuntimeAdd
         twice_max_input_scale /
         ((1 << data->left_shift) * static_cast<double>(output->params.scale));
 
-    QuantizeMultiplierSmallerThanOneExp(
-        real_input1_multiplier, &data->input1_multiplier, &data->input1_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
+        real_input1_multiplier, &data->input1_multiplier, &data->input1_shift));
 
-    QuantizeMultiplierSmallerThanOneExp(
-        real_input2_multiplier, &data->input2_multiplier, &data->input2_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
+        real_input2_multiplier, &data->input2_multiplier, &data->input2_shift));
 
-    QuantizeMultiplierSmallerThanOneExp(
-        real_output_multiplier, &data->output_multiplier, &data->output_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplierSmallerThanOneExp(
+        real_output_multiplier, &data->output_multiplier, &data->output_shift));
 
     ANET_RUNTIME_ENSURE_STATUS(CalculateActivationRangeQuantized(
         context, params->activation, output, &data->output_activation_min,
@@ -76,6 +76,10 @@ AnetRuntimeStatus AddPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node)
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kAddOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, output->type);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input2->type, output->type);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
 
   OpDataAdd* data = static_cast<OpDataAdd*>(node->user_data);
   auto* params = reinterpret_cast<AnetRuntimeAddParams*>(node->builtin_data);

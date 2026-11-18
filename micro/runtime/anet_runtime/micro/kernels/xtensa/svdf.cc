@@ -202,15 +202,19 @@ AnetRuntimeStatus PrepareInt8(AnetRuntimeContext* context, AnetRuntimeNode* node
   OpDataSvdf* data = static_cast<OpDataSvdf*>(node->user_data);
 
 #if defined(HIFIMINI)
-  QuantizeMultiplierForInt24(effective_scale_1, &data->effective_scale_1_a,
-                             &data->effective_scale_1_b);
-  QuantizeMultiplierForInt24(effective_scale_2, &data->effective_scale_2_a,
-                             &data->effective_scale_2_b);
+  ANET_RUNTIME_ENSURE_STATUS(
+      QuantizeMultiplierForInt24(effective_scale_1, &data->effective_scale_1_a,
+                                 &data->effective_scale_1_b));
+  ANET_RUNTIME_ENSURE_STATUS(
+      QuantizeMultiplierForInt24(effective_scale_2, &data->effective_scale_2_a,
+                                 &data->effective_scale_2_b));
 #else
-  QuantizeMultiplier(effective_scale_1, &(data->effective_scale_1_a),
-                     &(data->effective_scale_1_b));
-  QuantizeMultiplier(effective_scale_2, &(data->effective_scale_2_a),
-                     &(data->effective_scale_2_b));
+  ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(effective_scale_1,
+                                                &(data->effective_scale_1_a),
+                                                &(data->effective_scale_1_b)));
+  ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(effective_scale_2,
+                                                &(data->effective_scale_2_a),
+                                                &(data->effective_scale_2_b)));
 #endif  // defined(HIFIMINI)
 
   data->input_zero_point = input->params.zero_point;

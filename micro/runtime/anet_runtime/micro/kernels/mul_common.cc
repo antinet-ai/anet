@@ -45,8 +45,8 @@ AnetRuntimeStatus CalculateOpDataMul(AnetRuntimeContext* context, AnetRuntimeNod
     double real_multiplier = static_cast<double>(input1->params.scale) *
                              static_cast<double>(input2->params.scale) /
                              static_cast<double>(output->params.scale);
-    QuantizeMultiplier(real_multiplier, &data->output_multiplier,
-                       &data->output_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        real_multiplier, &data->output_multiplier, &data->output_shift));
 
     data->input1_zero_point = input1->params.zero_point;
     data->input2_zero_point = input2->params.zero_point;

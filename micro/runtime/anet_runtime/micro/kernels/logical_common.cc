@@ -12,6 +12,31 @@ const int kLogicalInputTensor1 = 0;
 const int kLogicalInputTensor2 = 1;
 const int kLogicalOutputTensor = 0;
 
+AnetRuntimeStatus LogicalPrepare(AnetRuntimeContext* context,
+                                 AnetRuntimeNode* node) {
+  MicroContext* micro_context = GetMicroContext(context);
+  ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 2);
+  ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
+  AnetRuntimeTensor* input1 =
+      micro_context->AllocateTempInputTensor(node, kLogicalInputTensor1);
+  ANET_RUNTIME_ENSURE(context, input1 != nullptr);
+  AnetRuntimeTensor* input2 =
+      micro_context->AllocateTempInputTensor(node, kLogicalInputTensor2);
+  ANET_RUNTIME_ENSURE(context, input2 != nullptr);
+  AnetRuntimeTensor* output =
+      micro_context->AllocateTempOutputTensor(node, kLogicalOutputTensor);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input1->type, kAnetRuntimeBool);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input2->type, kAnetRuntimeBool);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeBool);
+  ANET_RUNTIME_ENSURE_STATUS(
+      CheckBroadcastOutputShape(context, input1, input2, output));
+  micro_context->DeallocateTempAnetRuntimeTensor(input1);
+  micro_context->DeallocateTempAnetRuntimeTensor(input2);
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus LogicalImpl(AnetRuntimeContext* context, AnetRuntimeNode* node,
                          bool (*func)(bool, bool)) {
   const AnetRuntimeEvalTensor* input1 =

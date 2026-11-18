@@ -84,7 +84,8 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context,
     ANET_RUNTIME_ENSURE_STATUS(GetQuantizedConvolutionMultipler(
         context, input, filter, bias, output, &real_multiplier));
     int exponent;
-    QuantizeMultiplier(real_multiplier, &data->output_multiplier, &exponent);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        real_multiplier, &data->output_multiplier, &exponent));
     data->output_shift = -exponent;
     ANET_RUNTIME_ENSURE_STATUS(CalculateActivationRangeQuantized(
         context, params->activation, output, &data->output_activation_min,

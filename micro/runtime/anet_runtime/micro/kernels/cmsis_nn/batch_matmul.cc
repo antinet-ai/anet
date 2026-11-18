@@ -275,9 +275,10 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
     double real_multiplier = 0.0;
     ANET_RUNTIME_ENSURE_STATUS(GetQuantizedConvolutionMultipler(
         context, lhs_input, rhs_input, output, &real_multiplier));
-    QuantizeMultiplier(real_multiplier,
-                       &data->reference_op_data.quantization->output_multiplier,
-                       &data->reference_op_data.quantization->output_shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        real_multiplier,
+        &data->reference_op_data.quantization->output_multiplier,
+        &data->reference_op_data.quantization->output_shift));
 
     data->reference_op_data.quantization->lhs_zero_point =
         lhs_input->params.zero_point;

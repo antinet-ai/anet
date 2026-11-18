@@ -302,8 +302,9 @@ AnetRuntimeStatus Prepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
 
   double effective_scale = static_cast<double>(input->params.scale) /
                            static_cast<double>(output->params.scale);
-  QuantizeMultiplier(effective_scale, &op_data->requantize_output_multiplier,
-                     &op_data->requantize_output_shift);
+  ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+      effective_scale, &op_data->requantize_output_multiplier,
+      &op_data->requantize_output_shift));
 
   micro_context->DeallocateTempAnetRuntimeTensor(input);
   micro_context->DeallocateTempAnetRuntimeTensor(output);

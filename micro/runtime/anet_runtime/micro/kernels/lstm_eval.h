@@ -93,10 +93,10 @@ AnetRuntimeStatus CreateGateParams(
 // are required for input. However, during the hidden state update phase, the
 // output is the updated hidden state, which is asymmetrically quantized. Thus
 // output may require zero point
-anet_runtime::micro::ArithmeticParams CreateInterGateMulParams(
+AnetRuntimeStatus CreateInterGateMulParams(
     const float input1_scale, const float input2_scale,
     const float output_scale, const AnetRuntimeType output_type,
-    const int output_zp = 0);
+    const int output_zp, anet_runtime::micro::ArithmeticParams* op_params);
 
 // Create the additional information about the cell state, which include:
 // cell_state_scale_power: used in integer nonlinear function (e.g., tanh)

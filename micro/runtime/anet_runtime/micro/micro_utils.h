@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 
+#include "anet_runtime/micro/kernels/internal/quantization_util.h"
 #include "anet_runtime/micro/micro_common.h"
 
 namespace anet_runtime {
@@ -22,7 +23,7 @@ size_t EvalTensorBytes(const AnetRuntimeEvalTensor* tensor);
 // point granularity for large values.
 template <typename T>
 T FloatToQuantizedType(const float value, const float scale, int zero_point) {
-  int32_t result = round(value / scale) + zero_point;
+  int32_t result = SafeCast<int32_t>(round(value / scale) + zero_point);
   result = std::clamp<int32_t>(result, std::numeric_limits<T>::min(),
                                std::numeric_limits<T>::max());
   return result;

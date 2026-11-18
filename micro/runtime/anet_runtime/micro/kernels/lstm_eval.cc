@@ -59,6 +59,8 @@ AnetRuntimeStatus LstmTensors::ValidateTensorStatus(AnetRuntimeContext* context)
                     internal_tensors_[kLstmInputTensor]->type);
 
   // weight tensors (1-9, see lstm_shared for index definition)
+  ANET_RUNTIME_ENSURE(
+      context, internal_tensors_[kLstmInputToForgetWeightsTensor] != nullptr);
   const auto weight_type =
       internal_tensors_[kLstmInputToForgetWeightsTensor]->type;
   for (size_t i = 1; i < 9; i++) {
@@ -67,10 +69,35 @@ AnetRuntimeStatus LstmTensors::ValidateTensorStatus(AnetRuntimeContext* context)
   }
 
   // bias tensors (12-15, see lstm_shared for index definition)
+  ANET_RUNTIME_ENSURE(context,
+                      internal_tensors_[kLstmForgetGateBiasTensor] != nullptr);
   const auto bias_type = internal_tensors_[kLstmForgetGateBiasTensor]->type;
   for (size_t i = 12; i < 16; i++) {
     ANET_RUNTIME_ENSURE(context, internal_tensors_[i] != nullptr);
     ANET_RUNTIME_ENSURE_EQ(context, internal_tensors_[i]->type, bias_type);
+  }
+
+  // The evaluation chooses its arithmetic from the input type alone, while the
+  // gate parameters are prepared from the cell state type, so every tensor
+  // type must name the same one of the three supported combinations.
+  const auto input_type = internal_tensors_[kLstmInputTensor]->type;
+  const auto cell_state_type = internal_tensors_[kLstmCellStateTensor]->type;
+  if (input_type == kAnetRuntimeFloat32) {
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, cell_state_type, kAnetRuntimeFloat32);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, weight_type, kAnetRuntimeFloat32);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, bias_type, kAnetRuntimeFloat32);
+  } else if (input_type == kAnetRuntimeInt8) {
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, cell_state_type, kAnetRuntimeInt16);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, weight_type, kAnetRuntimeInt8);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, bias_type, kAnetRuntimeInt32);
+  } else if (input_type == kAnetRuntimeInt16) {
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, cell_state_type, kAnetRuntimeInt16);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, weight_type, kAnetRuntimeInt8);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, bias_type, kAnetRuntimeInt64);
+  } else {
+    MicroPrintf("LSTM input type %s (%d) not supported.",
+                AnetRuntimeTypeGetName(input_type), input_type);
+    return kAnetRuntimeError;
   }
   // Tensors from LSTM variants are invalid
   // No peephole

@@ -43,9 +43,13 @@ void* FilterBankInit(AnetRuntimeContext* context, const char* buffer,
   anet_runtime::FlexbufferWrapper fbw(reinterpret_cast<const uint8_t*>(buffer),
                                 length);
   params->config.num_channels = fbw.ElementAsInt32(kNumChannelsIndex);
+  if (params->config.num_channels < 0) {
+    return nullptr;
+  }
 
   params->work_area = static_cast<uint64_t*>(context->AllocatePersistentBuffer(
-      context, (params->config.num_channels + 1) * sizeof(uint64_t)));
+      context, (static_cast<size_t>(params->config.num_channels) + 1) *
+                   sizeof(uint64_t)));
 
   if (params->work_area == nullptr) {
     return nullptr;
@@ -54,9 +58,51 @@ void* FilterBankInit(AnetRuntimeContext* context, const char* buffer,
   return params;
 }
 
+// Each channel reads channel_widths[i] values from the input spectrum and from
+// the weights, starting at its two start indices; every such read must stay
+// inside those tensors. The tables are model constants, so they are checked
+// here once instead of on every evaluation.
+AnetRuntimeStatus CheckFilterBankChannelTables(
+    AnetRuntimeContext* context, int num_channels,
+    const AnetRuntimeTensor* input, const AnetRuntimeTensor* weights,
+    const AnetRuntimeTensor* frequency_starts,
+    const AnetRuntimeTensor* weight_starts,
+    const AnetRuntimeTensor* channel_widths) {
+  ANET_RUNTIME_ENSURE(context, frequency_starts->data.raw != nullptr);
+  ANET_RUNTIME_ENSURE(context, weight_starts->data.raw != nullptr);
+  ANET_RUNTIME_ENSURE(context, channel_widths->data.raw != nullptr);
+  const int64_t channels_with_scratch = static_cast<int64_t>(num_channels) + 1;
+  ANET_RUNTIME_ENSURE(context,
+                      NumElements(frequency_starts) >= channels_with_scratch);
+  ANET_RUNTIME_ENSURE(context,
+                      NumElements(weight_starts) >= channels_with_scratch);
+  ANET_RUNTIME_ENSURE(context,
+                      NumElements(channel_widths) >= channels_with_scratch);
+  const int16_t* frequency_start_data =
+      GetTensorData<int16_t>(frequency_starts);
+  const int16_t* weight_start_data = GetTensorData<int16_t>(weight_starts);
+  const int16_t* channel_width_data = GetTensorData<int16_t>(channel_widths);
+  const int64_t input_size = NumElements(input);
+  const int64_t weights_size = NumElements(weights);
+  for (int64_t channel = 0; channel < channels_with_scratch; ++channel) {
+    const int64_t frequency_start = frequency_start_data[channel];
+    const int64_t weight_start = weight_start_data[channel];
+    const int64_t width = channel_width_data[channel];
+    ANET_RUNTIME_ENSURE(
+        context, frequency_start >= 0 && weight_start >= 0 && width >= 0);
+    ANET_RUNTIME_ENSURE(context, frequency_start + width <= input_size);
+    ANET_RUNTIME_ENSURE(context, weight_start + width <= weights_size);
+  }
+  return kAnetRuntimeOk;
+}
+
 AnetRuntimeStatus FilterBankPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node) {
   ANET_RUNTIME_ENSURE_EQ(context, NumInputs(node), 6);
   ANET_RUNTIME_ENSURE_EQ(context, NumOutputs(node), 1);
+  auto* params = reinterpret_cast<ANET_MICRO_RUNTIMESignalFilterBankParams*>(
+      node->user_data);
+  ANET_RUNTIME_ENSURE(context, params != nullptr);
+  ANET_RUNTIME_ENSURE(context, params->config.num_channels >= 0);
 
   MicroContext* micro_context = GetMicroContext(context);
   AnetRuntimeTensor* input =
@@ -64,45 +110,59 @@ AnetRuntimeStatus FilterBankPrepare(AnetRuntimeContext* context, AnetRuntimeNode
   ANET_RUNTIME_ENSURE(context, input != nullptr);
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 1);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeUInt32);
-  micro_context->DeallocateTempAnetRuntimeTensor(input);
 
-  input = micro_context->AllocateTempInputTensor(node, kWeightTensor);
-  ANET_RUNTIME_ENSURE(context, input != nullptr);
-  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 1);
-  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
-  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  AnetRuntimeTensor* weights =
+      micro_context->AllocateTempInputTensor(node, kWeightTensor);
+  ANET_RUNTIME_ENSURE(context, weights != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(weights), 1);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, weights->type, kAnetRuntimeInt16);
 
-  input = micro_context->AllocateTempInputTensor(node, kUnweightTensor);
-  ANET_RUNTIME_ENSURE(context, input != nullptr);
-  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 1);
-  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
-  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  AnetRuntimeTensor* unweights =
+      micro_context->AllocateTempInputTensor(node, kUnweightTensor);
+  ANET_RUNTIME_ENSURE(context, unweights != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(unweights), 1);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, unweights->type, kAnetRuntimeInt16);
+  ANET_RUNTIME_ENSURE(context, NumElements(unweights) == NumElements(weights));
 
-  input = micro_context->AllocateTempInputTensor(node, kChFreqStartsTensor);
-  ANET_RUNTIME_ENSURE(context, input != nullptr);
-  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 1);
-  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
-  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  AnetRuntimeTensor* frequency_starts =
+      micro_context->AllocateTempInputTensor(node, kChFreqStartsTensor);
+  ANET_RUNTIME_ENSURE(context, frequency_starts != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(frequency_starts), 1);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, frequency_starts->type,
+                               kAnetRuntimeInt16);
 
-  input = micro_context->AllocateTempInputTensor(node, kChWeightStartsTensor);
-  ANET_RUNTIME_ENSURE(context, input != nullptr);
-  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 1);
-  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
-  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  AnetRuntimeTensor* weight_starts =
+      micro_context->AllocateTempInputTensor(node, kChWeightStartsTensor);
+  ANET_RUNTIME_ENSURE(context, weight_starts != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(weight_starts), 1);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, weight_starts->type, kAnetRuntimeInt16);
 
-  input = micro_context->AllocateTempInputTensor(node, kChannelWidthsTensor);
-  ANET_RUNTIME_ENSURE(context, input != nullptr);
-  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(input), 1);
-  ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeInt16);
-  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  AnetRuntimeTensor* channel_widths =
+      micro_context->AllocateTempInputTensor(node, kChannelWidthsTensor);
+  ANET_RUNTIME_ENSURE(context, channel_widths != nullptr);
+  ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(channel_widths), 1);
+  ANET_RUNTIME_ENSURE_TYPES_EQ(context, channel_widths->type,
+                               kAnetRuntimeInt16);
 
   AnetRuntimeTensor* output =
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
   ANET_RUNTIME_ENSURE_EQ(context, NumDimensions(output), 1);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, output->type, kAnetRuntimeUInt64);
-  micro_context->DeallocateTempAnetRuntimeTensor(output);
+  ANET_RUNTIME_ENSURE(context,
+                      NumElements(output) == params->config.num_channels);
 
+  ANET_RUNTIME_ENSURE_STATUS(CheckFilterBankChannelTables(
+      context, params->config.num_channels, input, weights, frequency_starts,
+      weight_starts, channel_widths));
+
+  micro_context->DeallocateTempAnetRuntimeTensor(input);
+  micro_context->DeallocateTempAnetRuntimeTensor(weights);
+  micro_context->DeallocateTempAnetRuntimeTensor(unweights);
+  micro_context->DeallocateTempAnetRuntimeTensor(frequency_starts);
+  micro_context->DeallocateTempAnetRuntimeTensor(weight_starts);
+  micro_context->DeallocateTempAnetRuntimeTensor(channel_widths);
+  micro_context->DeallocateTempAnetRuntimeTensor(output);
   return kAnetRuntimeOk;
 }
 

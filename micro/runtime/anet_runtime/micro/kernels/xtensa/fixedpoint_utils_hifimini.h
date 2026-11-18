@@ -10,6 +10,7 @@
 
 #include "anet_runtime/micro/compatibility.h"
 #include "anet_runtime/micro/kernels/xtensa/xtensa.h"
+#include "anet_runtime/micro/micro_common.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -78,13 +79,16 @@ inline ae_q56s MultiplyByQuantizedMultiplierResult48Bit(
 }
 
 // Calculate quantization params for 24bit runtimes.
-inline void QuantizeMultiplierForInt24(float multiplier,
-                                       int32_t* quantized_multiplier,
-                                       int* shift) {
+[[nodiscard]] inline AnetRuntimeStatus QuantizeMultiplierForInt24(
+    float multiplier, int32_t* quantized_multiplier, int* shift) {
+  if (!std::isfinite(multiplier)) {
+    MicroPrintf("Quantized multiplier is not finite.");
+    return kAnetRuntimeError;
+  }
   if (multiplier == 0.0f) {
     *quantized_multiplier = 0;
     *shift = 0;
-    return;
+    return kAnetRuntimeOk;
   }
 
   // Special cased to 24bit:
@@ -99,12 +103,16 @@ inline void QuantizeMultiplierForInt24(float multiplier,
   ANET_RUNTIME_CHECK_LE(q_fixed, INT24_MAX);
 
   // Ensure shift does not exceed 24-bit range.
-  ANET_RUNTIME_CHECK_LE(*shift, 23);
+  if (*shift > 23) {
+    MicroPrintf("Quantized multiplier shift %d is above 23.", *shift);
+    return kAnetRuntimeError;
+  }
   if (*shift < -23) {
     *shift = 0;
     q_fixed = 0;
   }
   *quantized_multiplier = static_cast<int32_t>(q_fixed);
+  return kAnetRuntimeOk;
 }
 
 // Convert a floating point number to a Q representation for 24 bit integers.

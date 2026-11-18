@@ -60,10 +60,11 @@ AnetRuntimeStatus CalculateOpData(AnetRuntimeContext* context, AnetRuntimeNode* 
 
     int input_left_shift;
     int reverse_scaling_right_shift;
-    anet_runtime::micro::PreprocessLogSoftmaxScalingExp(
-        kBeta, static_cast<double>(input->params.scale), kScaledDiffIntegerBits,
-        &data->input_multiplier, &input_left_shift,
-        &data->reverse_scaling_divisor, &reverse_scaling_right_shift);
+    ANET_RUNTIME_ENSURE_STATUS(
+        anet_runtime::micro::PreprocessLogSoftmaxScalingExp(
+            kBeta, static_cast<double>(input->params.scale),
+            kScaledDiffIntegerBits, &data->input_multiplier, &input_left_shift,
+            &data->reverse_scaling_divisor, &reverse_scaling_right_shift));
     data->input_left_shift = static_cast<int32_t>(input_left_shift);
     data->reverse_scaling_right_shift =
         static_cast<int32_t>(-reverse_scaling_right_shift);

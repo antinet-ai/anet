@@ -41,8 +41,9 @@ void ReluQuantized(const ReluOpData& data, const RuntimeShape& input_shape,
 }
 
 template <typename T>
-void CalculateReluOpData(const AnetRuntimeTensor* input, AnetRuntimeTensor* output,
-                         ReluOpData* data);
+AnetRuntimeStatus CalculateReluOpData(const AnetRuntimeTensor* input,
+                                      AnetRuntimeTensor* output,
+                                      ReluOpData* data);
 
 void ReluFloat(const RuntimeShape& input_shape, const float* input_data,
                const RuntimeShape& output_shape, float* output_data);

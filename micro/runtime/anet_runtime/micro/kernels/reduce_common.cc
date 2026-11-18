@@ -23,6 +23,7 @@ AnetRuntimeStatus PrepareSimple(AnetRuntimeContext* context, AnetRuntimeNode* no
   // [1] = Axis
   AnetRuntimeTensor* input =
       micro_context->AllocateTempInputTensor(node, kReduceInputTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
 
   // Outputs Tensor (dtype depends on quantization):
   // [0] = Output
@@ -40,9 +41,11 @@ AnetRuntimeStatus PrepareSimple(AnetRuntimeContext* context, AnetRuntimeNode* no
   if (input->type == kAnetRuntimeInt8) {
     AnetRuntimeTensor* output =
         micro_context->AllocateTempOutputTensor(node, kReduceOutputTensor);
+    ANET_RUNTIME_ENSURE(context, output != nullptr);
     const double real_multiplier = static_cast<double>(input->params.scale) /
                                    static_cast<double>(output->params.scale);
-    QuantizeMultiplier(real_multiplier, multiplier, shift);
+    ANET_RUNTIME_ENSURE_STATUS(
+        QuantizeMultiplier(real_multiplier, multiplier, shift));
     micro_context->DeallocateTempAnetRuntimeTensor(output);
   }
   micro_context->DeallocateTempAnetRuntimeTensor(axis);
@@ -198,6 +201,9 @@ AnetRuntimeStatus PrepareMinMaxHelper(AnetRuntimeContext* context, AnetRuntimeNo
       micro_context->AllocateTempOutputTensor(node, kReduceOutputTensor);
   AnetRuntimeTensor* axis =
       micro_context->AllocateTempInputTensor(node, kReduceAxisTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE(context, axis != nullptr);
 
   op_data->input_zp = input->params.zero_point;
   op_data->input_scale = input->params.scale;
@@ -225,10 +231,14 @@ AnetRuntimeStatus PrepareMeanOrSumHelper(AnetRuntimeContext* context, AnetRuntim
       micro_context->AllocateTempOutputTensor(node, kReduceOutputTensor);
   AnetRuntimeTensor* axis =
       micro_context->AllocateTempInputTensor(node, kReduceAxisTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE(context, axis != nullptr);
   if (input->type == kAnetRuntimeInt8 || input->type == kAnetRuntimeInt16) {
     const double real_multiplier = static_cast<double>(input->params.scale) /
                                    static_cast<double>(output->params.scale);
-    QuantizeMultiplier(real_multiplier, &op_data->multiplier, &op_data->shift);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        real_multiplier, &op_data->multiplier, &op_data->shift));
   }
 
   op_data->num_axis = NumElements(axis);
@@ -267,6 +277,9 @@ AnetRuntimeStatus PrepareAllHelper(AnetRuntimeContext* context, AnetRuntimeNode*
       micro_context->AllocateTempOutputTensor(node, kReduceOutputTensor);
   AnetRuntimeTensor* axis =
       micro_context->AllocateTempInputTensor(node, kReduceAxisTensor);
+  ANET_RUNTIME_ENSURE(context, input != nullptr);
+  ANET_RUNTIME_ENSURE(context, output != nullptr);
+  ANET_RUNTIME_ENSURE(context, axis != nullptr);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, kAnetRuntimeBool);
 
   ANET_RUNTIME_ENSURE_OK(context, PrepareSimple(context, node, &op_data->multiplier,

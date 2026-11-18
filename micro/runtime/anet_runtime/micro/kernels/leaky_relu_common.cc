@@ -25,6 +25,7 @@ AnetRuntimeStatus CalculateOpDataLeakyRelu(AnetRuntimeContext* context,
       micro_context->AllocateTempOutputTensor(node, kOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
 
   if (output->type == kAnetRuntimeInt8 || output->type == kAnetRuntimeInt16) {
     LeakyReluOpData* data = static_cast<LeakyReluOpData*>(node->user_data);
@@ -38,15 +39,16 @@ AnetRuntimeStatus CalculateOpDataLeakyRelu(AnetRuntimeContext* context,
     double alpha_multiplier = static_cast<double>(input->params.scale) *
                               static_cast<double>(params->alpha) /
                               static_cast<double>(output->params.scale);
-    QuantizeMultiplier(alpha_multiplier, &data->output_multiplier_alpha,
-                       &output_shift_alpha);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        alpha_multiplier, &data->output_multiplier_alpha, &output_shift_alpha));
     data->output_shift_alpha = static_cast<int32_t>(output_shift_alpha);
 
     int output_shift_identity;
     double identity_multiplier = static_cast<double>(input->params.scale) /
                                  static_cast<double>(output->params.scale);
-    QuantizeMultiplier(identity_multiplier, &data->output_multiplier_identity,
-                       &output_shift_identity);
+    ANET_RUNTIME_ENSURE_STATUS(QuantizeMultiplier(
+        identity_multiplier, &data->output_multiplier_identity,
+        &output_shift_identity));
     data->output_shift_identity = static_cast<int32_t>(output_shift_identity);
   }
 

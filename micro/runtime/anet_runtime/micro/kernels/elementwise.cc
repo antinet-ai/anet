@@ -44,20 +44,22 @@ bool IsRsqrtSupportedType(const AnetRuntimeType type) {
   return type == kAnetRuntimeFloat32 || type == kAnetRuntimeInt8;
 }
 
-inline void SetAbsOutputMultiplier(const float input_scale,
-                                   const float output_scale,
-                                   int32_t* multiplier, int* shift) {
-  QuantizeMultiplier(
+inline AnetRuntimeStatus SetAbsOutputMultiplier(const float input_scale,
+                                                const float output_scale,
+                                                int32_t* multiplier,
+                                                int* shift) {
+  return QuantizeMultiplier(
       static_cast<double>(input_scale) / static_cast<double>(output_scale),
       multiplier, shift);
 }
 
-inline void SetRsqrtOutputMultiplier(const float input_scale,
-                                     const float output_scale,
-                                     int32_t* multiplier, int* shift) {
+inline AnetRuntimeStatus SetRsqrtOutputMultiplier(const float input_scale,
+                                                  const float output_scale,
+                                                  int32_t* multiplier,
+                                                  int* shift) {
   const double scale = 1.0 / (std::sqrt(static_cast<double>(input_scale)) *
                               static_cast<double>(output_scale));
-  QuantizeMultiplier(scale, multiplier, shift);
+  return QuantizeMultiplier(scale, multiplier, shift);
 }
 
 typedef bool (*IsSupportedType)(AnetRuntimeType);
@@ -73,6 +75,7 @@ AnetRuntimeStatus GenericPrepare(AnetRuntimeContext* context, AnetRuntimeNode* n
       micro_context->AllocateTempOutputTensor(node, kElementwiseOutputTensor);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
   if (!IsSupportedType(input->type)) {
     MicroPrintf("Input data type %s (%d) is not supported.",
                 AnetRuntimeTypeGetName(input->type), input->type);
@@ -95,6 +98,7 @@ AnetRuntimeStatus PrepareAbsRsqrt(AnetRuntimeContext* context, AnetRuntimeNode* 
   AnetRuntimeTensor* output = micro_context->AllocateTempOutputTensor(node, 0);
   ANET_RUNTIME_ENSURE(context, output != nullptr);
   ANET_RUNTIME_ENSURE_TYPES_EQ(context, input->type, output->type);
+  ANET_RUNTIME_ENSURE(context, NumElements(input) == NumElements(output));
   if (!IsSupportedType(input->type)) {
     MicroPrintf("Input data type %s (%d) is not supported.",
                 AnetRuntimeTypeGetName(input->type), input->type);
@@ -108,6 +112,12 @@ AnetRuntimeStatus PrepareAbsRsqrt(AnetRuntimeContext* context, AnetRuntimeNode* 
   // evaluation.
   if (op_nameid == kAbsNameId) {
     op_data->input_quantization_type = input->quantization.type;
+  }
+
+  // Rsqrt evaluates int16 only through the quantized multiplier set below.
+  if (op_nameid == kRsrqtNameId && input->type == kAnetRuntimeInt16) {
+    ANET_RUNTIME_ENSURE(context,
+                        input->quantization.type != kAnetRuntimeNoQuantization);
   }
 
   if (input->type == kAnetRuntimeInt8 ||
@@ -139,11 +149,11 @@ AnetRuntimeStatus PrepareAbsRsqrt(AnetRuntimeContext* context, AnetRuntimeNode* 
     const float output_scale = output_params->scale->data[0];
     op_data->needs_rescale = input_scale != output_scale;
     if (op_nameid == kAbsNameId && op_data->needs_rescale) {
-      SetAbsOutputMultiplier(input_scale, output_scale, &op_data->multiplier,
-                             &op_data->shift);
+      ANET_RUNTIME_ENSURE_STATUS(SetAbsOutputMultiplier(
+          input_scale, output_scale, &op_data->multiplier, &op_data->shift));
     } else if (op_nameid == kRsrqtNameId) {
-      SetRsqrtOutputMultiplier(input_scale, output_scale, &op_data->multiplier,
-                               &op_data->shift);
+      ANET_RUNTIME_ENSURE_STATUS(SetRsqrtOutputMultiplier(
+          input_scale, output_scale, &op_data->multiplier, &op_data->shift));
     }
   }
   micro_context->DeallocateTempAnetRuntimeTensor(input);

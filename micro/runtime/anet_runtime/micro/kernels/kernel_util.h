@@ -300,6 +300,14 @@ void CalculateActivationRange(AnetRuntimeFusedActivation activation,
 // Return true if the given tensors have the same shape.
 bool HaveSameShapes(const AnetRuntimeTensor* input1, const AnetRuntimeTensor* input2);
 
+// Returns an error unless the output's shape is the broadcast of the two
+// inputs' shapes, aligned from the innermost dimension, which is what the
+// element-wise and broadcast loops of binary kernels index by.
+AnetRuntimeStatus CheckBroadcastOutputShape(AnetRuntimeContext* context,
+                                            const AnetRuntimeTensor* input1,
+                                            const AnetRuntimeTensor* input2,
+                                            const AnetRuntimeTensor* output);
+
 /**
  * Calculates the product of the given dimensions. Returns an error if any of
  * the dimensions is negative or if the product overflows.
@@ -342,6 +350,7 @@ AnetRuntimeStatus CheckedShapeProductToInt(AnetRuntimeContext* context,
 
 using micro::CalculateActivationRange;
 using micro::CalculateActivationRangeQuantized;
+using micro::CheckBroadcastOutputShape;
 using micro::CheckedShapeProduct;
 using micro::CheckedShapeProductToInt;
 using micro::GetQuantizedConvolutionMultipler;
