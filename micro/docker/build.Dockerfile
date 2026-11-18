@@ -1,4 +1,4 @@
-# The micro tier's build image (specs/0068, MIC-14): the Arm cross compiler with newlib, QEMU for
+# The micro tier's build image (specs/0069, MIC-14): the Arm cross compiler with newlib, QEMU for
 # the Cortex-M55 board image, clang with libFuzzer and the sanitizers for the fuzz target (llvm-18
 # for its symbolizer), and Pillow and NumPy, which the runtime's examples need when its suite builds.
 # The base is pinned by digest and every package comes from Ubuntu's archive as it was at

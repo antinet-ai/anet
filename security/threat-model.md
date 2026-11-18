@@ -204,7 +204,7 @@ What a compromised worker can still do under the engine's account: read and writ
 | A second model hides an alarm, or an alarm leaves no account of which model raised it and what the operator did | Reviews by a vision-language model, the visual reviewer and the Laya reviewer only advise: their verdicts stay on the alarm and no review removes an alarm or a target. Every alarm the worker pushes is recorded in `anet-records` with the SHA-256 of the event as received (reviews included), the bundles of its workflow checked against the set handed to the worker, its confidence and the worker's executable digest; operators confirm, dismiss or reassign it by its decision id under their pseudonym; a vision service does not open without records. A compromised worker can still report false alarms, but only against models it was handed | VDE-1 to VDE-7 | Linux arm64 |
 | A changed third-party library or model enters the build | Every item is pinned by SHA-256 in `vision/third-party.lock`, fetched and checked before it is unpacked, and patched only by patches in the repository; Rust crates are checked against `Cargo.lock` | VIS-4 to VIS-6, VIS-15 | macOS (fetch); builds not yet run |
 
-### The microcontroller tier (specs/0068)
+### The microcontroller tier (specs/0069)
 
 `micro/` holds `anet-micro`, the library firmware on a sensor node calls to run a model. It reads model files that reach the node from outside, on a processor with no memory protection between the model runtime and the rest of the firmware, so a fault in reading a model is a fault in the whole node. It takes no network connection and no file; the firmware hands it the model bytes and one memory buffer.
 
@@ -215,9 +215,9 @@ What a compromised worker can still do under the engine's account: read and writ
 | The model grows into the firmware's memory | The model's state and every runtime allocation come from the one arena the firmware passes; the device image links the heap's entry points to a stop that fails the run | MIC-7, MIC-15 | Cortex-M55 under QEMU (AN547) |
 | A result cannot be traced to the model that produced it | Every successful invoke returns the SHA-256 of the loaded model bytes | MIC-9 | macOS arm64 |
 | A changed runtime or kernel library enters the build | The runtime is our code in `micro/runtime/`, changed only by reviewed commits; every third-party item is pinned by SHA-256 in `micro/third-party.lock`, refused on a mismatch, and changed only by patches in `micro/patches/`, and a patch that does not apply leaves nothing unpacked | MIC-1 to MIC-3, MIC-19, MIC-20 | macOS arm64 |
-| A well-formed model with hostile contents (invalid quantization parameters, missing required tensors, constant data shorter than its shape, extreme values, unchecked operator parameters or custom options) drives a kernel into undefined behaviour or an out-of-bounds read | Not controlled yet: the fuzz run of specs/0068 found 253 such inputs on 2026-11-18; specs/0069 adds the checks | specs/0069 | Not controlled |
-| An unsigned or replaced model is loaded on the node | Not controlled yet: signed device bundles are specs/0071 | specs/0071 | Not controlled |
-| A node's results reach the site's records without authentication | Not controlled yet: the device gateway is specs/0072 | specs/0072 | Not controlled |
+| A well-formed model with hostile contents (invalid quantization parameters, missing required tensors, constant data shorter than its shape, extreme values, unchecked operator parameters or custom options) drives a kernel into undefined behaviour or an out-of-bounds read | Not controlled yet: the fuzz run of specs/0069 found 253 such inputs on 2026-11-18; specs/0070 adds the checks | specs/0070 | Not controlled |
+| An unsigned or replaced model is loaded on the node | Not controlled yet: signed device bundles are specs/0072 | specs/0072 | Not controlled |
+| A node's results reach the site's records without authentication | Not controlled yet: the device gateway is specs/0073 | specs/0073 | Not controlled |
 
 ### The typed-decision runtime (specs/0046)
 

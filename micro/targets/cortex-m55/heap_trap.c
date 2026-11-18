@@ -1,6 +1,6 @@
 /* Every heap entry point is linked here instead of to the C library (see device.cmake), so a
  * heap allocation anywhere in the image ends the run with exit code 97 and the entry's name
- * (specs/0068, MIC-15). */
+ * (specs/0069, MIC-15). */
 #include <stddef.h>
 #include <unistd.h>
 

@@ -5,7 +5,7 @@ specs/0030 VIS-2: the names are kept only as SHA-256 digests of their lowercase 
 check never spells out what it forbids. Every lowercase window of each forbidden length is hashed
 and compared, so a name is found inside a longer identifier too.
 
-Another tier passes its own digests with --names <file> (specs/0068 MIC-21): a JSON object with
+Another tier passes its own digests with --names <file> (specs/0069 MIC-21): a JSON object with
 "forbidden" (length to digests) and "allowed" (length and digest of strings a forbidden name may sit
 inside, such as a file format's extension, when no identifier character follows them).
 

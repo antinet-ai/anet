@@ -1,4 +1,4 @@
-# Cortex-M55 with Helium on Arm's MPS3 AN547 board image, run under QEMU (specs/0068, MIC-14).
+# Cortex-M55 with Helium on Arm's MPS3 AN547 board image, run under QEMU (specs/0069, MIC-14).
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR cortex-m55)
 set(CMAKE_C_COMPILER arm-none-eabi-gcc)
