@@ -1,0 +1,99 @@
+#include <cstdarg>
+#include <cstdio>
+
+#include "check.h"
+#include "test_list.h"
+
+namespace anet_micro_test {
+namespace {
+
+int failure_count = 0;
+
+const TestCase kTests[] = {
+    {"sha256 matches the standard examples", Sha256MatchesTheStandardExamples},
+    {"sha256 handles every padding boundary", Sha256HandlesEveryPaddingBoundary},
+    {"sha256 of a million bytes", Sha256OfAMillionBytes},
+    {"the test model loads and carries its digest", TheTestModelLoadsAndCarriesItsDigest},
+    {"null and misaligned arguments are refused", NullAndMisalignedArgumentsAreRefused},
+    {"a truncated model is refused", ATruncatedModelIsRefused},
+    {"a wrong file identifier is refused", AWrongFileIdentifierIsRefused},
+    {"a wrong schema version is refused", AWrongSchemaVersionIsRefused},
+    {"a vector length past the end is refused", AVectorLengthPastTheEndIsRefused},
+    {"a tensor buffer index out of range is refused", ATensorBufferIndexOutOfRangeIsRefused},
+    {"a small arena is refused with the shortfall", ASmallArenaIsRefusedWithTheShortfall},
+    {"calls on an unloaded model are refused", CallsOnAnUnloadedModelAreRefused},
+    {"tensor information describes the model", TensorInformationDescribesTheModel},
+    {"mismatched tensor access is refused", MismatchedTensorAccessIsRefused},
+    {"person detection gives the reference scores", PersonDetectionGivesTheReferenceScores},
+#if !defined(ANET_MICRO_DEVICE)
+    {"a missing custom operator is named", AMissingCustomOperatorIsNamed},
+    {"an operator tensor index out of range is refused", AnOperatorTensorIndexOutOfRangeIsRefused},
+    {"a buffer outside the file is refused", ABufferOutsideTheFileIsRefused},
+    {"a kernel failure is reported as invoke failed", AKernelFailureIsReportedAsInvokeFailed},
+#endif
+};
+
+}  // namespace
+
+void RecordFailure(const char* file, int line, const char* expression) {
+  ++failure_count;
+  Print("    failed: %s (%s:%d)\n", expression, file, line);
+}
+
+#if defined(ANET_MICRO_DEVICE)
+// The device console writes straight to the debugger, because the C library's stdio takes its
+// buffers from the heap, which the device image forbids.
+extern "C" void anet_device_write(const char* text);
+
+void Print(const char* format, ...) {
+  static char line[256];
+  va_list arguments;
+  va_start(arguments, format);
+  std::vsnprintf(line, sizeof(line), format, arguments);
+  va_end(arguments);
+  anet_device_write(line);
+}
+#else
+void Print(const char* format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  std::vprintf(format, arguments);
+  va_end(arguments);
+}
+#endif
+
+bool BytesEqual(const uint8_t* left, const uint8_t* right, size_t size) {
+  for (size_t index = 0; index < size; ++index) {
+    if (left[index] != right[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void ParseHexDigest(const char* hex, uint8_t digest[32]) {
+  for (size_t index = 0; index < 32; ++index) {
+    unsigned int value = 0;
+    std::sscanf(hex + 2 * index, "%2x", &value);
+    digest[index] = static_cast<uint8_t>(value);
+  }
+}
+
+}  // namespace anet_micro_test
+
+int main() {
+  using namespace anet_micro_test;
+  int failed_tests = 0;
+  for (const TestCase& test : kTests) {
+    const int failures_before = failure_count;
+    test.run();
+    const bool passed = failure_count == failures_before;
+    Print("%s %s\n", passed ? "ok  " : "FAIL", test.name);
+    if (!passed) {
+      ++failed_tests;
+    }
+  }
+  const int total = static_cast<int>(sizeof(kTests) / sizeof(kTests[0]));
+  Print("%d of %d tests passed\n", total - failed_tests, total);
+  return failed_tests == 0 ? 0 : 1;
+}
