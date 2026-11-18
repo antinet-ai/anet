@@ -12,6 +12,7 @@ members = [
     "crates/anet-explain",
     "crates/anet-gguf",
     "crates/anet-access",
+    "crates/anet-objects",
     "crates/anet-onnx",
     "crates/anet-pipeline",
     "crates/anet-records",

@@ -80,6 +80,12 @@ The MVP is a service anyone can set up to run language, decision and ML models, 
 
 Paused: the vision tier (the rest of specs/0042, 0043, 0044, 0037, 0039 and the vision half of 0036), classifiers with fixed labels described by their bundle (specs/0045, superseded; its work is in a local Git stash), the typed-decision desktop app and website (imported, not built, until a product decision on them), the training loop, alarm and sensor intake, mutual TLS between machines, language models on the NPU, worker sandboxing and decision models in the worker.
 
+## Home example (specs/0075)
+
+- [ ] **Real run with the camera and the plug.** Owed: HOME-1, 2, 4, 5, 7, 8, 9, 11, 12 and the browser network log of HOME-10, once the camera account and the Tapo credentials are in `examples/home-site/site/devices.env`.
+- [ ] **Decision bundle import.** The service has no route or command that imports a vendor-signed inference runtime or decision model; the home example imports them offline through the store API (`examples/home-site/import`). A spec for `anet import --bundle` over the connection, as vision bundles have.
+- [ ] **Detection record rate.** The example records one decision a second per camera; a per-task rate or a record-on-change setting may be wanted before a site points many cameras at the task.
+
 ## First priorities (decided 2026-11-05)
 
 Do these first, in this order, before anything else in this file. Antinet is model-agnostic infrastructure, so they come before customer features such as alarms and sensor patterns.

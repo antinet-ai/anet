@@ -1,0 +1,20 @@
+[package]
+name = "anet-objects"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The object-detection application: one camera frame judged by a single-stage detector on the decision runtime"
+
+[dependencies]
+anet-decide = { path = "../anet-decide" }
+anet-media = { path = "../anet-media" }
+anet-pipeline = { path = "../anet-pipeline" }
+anet-records = { path = "../anet-records" }
+base64 = "0.22.1"
+chrono = { version = "0.4.39", default-features = false }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = "1.0.140"
+
+[lints]
+workspace = true

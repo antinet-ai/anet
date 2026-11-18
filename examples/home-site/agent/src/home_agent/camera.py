@@ -1,0 +1,158 @@
+"""The camera: one long-lived ffmpeg reads the RTSP stream and writes JPEG
+frames to a pipe; the newest frame is kept for the screen, and one frame a
+second goes to anet's object-detection task."""
+
+from __future__ import annotations
+
+import base64
+import logging
+import subprocess
+import threading
+import time
+
+from .anet_site import OBJECT_TASK, AnetSite
+from .decisions import record_decision
+from .state import HomeState, now
+
+log = logging.getLogger(__name__)
+
+JPEG_START = b"\xff\xd8"
+JPEG_END = b"\xff\xd9"
+FRAMES_PER_SECOND = 2
+DETECTION_INTERVAL_SECONDS = 1.0
+RECONNECT_DELAY_SECONDS = 5.0
+READ_CHUNK_BYTES = 64 * 1024
+# A frame of the low-quality stream is well under this; anything larger is
+# a broken stream, not a frame.
+MAX_FRAME_BYTES = 4 * 1024 * 1024
+
+
+def _jpeg_size(frame: bytes) -> tuple[int, int] | None:
+    """Width and height from the first start-of-frame marker."""
+    position = 2
+    while position + 9 < len(frame):
+        if frame[position] != 0xFF:
+            return None
+        marker = frame[position + 1]
+        length = int.from_bytes(frame[position + 2 : position + 4], "big")
+        if marker in (0xC0, 0xC1, 0xC2):
+            height = int.from_bytes(frame[position + 5 : position + 7], "big")
+            width = int.from_bytes(frame[position + 7 : position + 9], "big")
+            return width, height
+        position += 2 + length
+    return None
+
+
+class Camera:
+    def __init__(self, url: str, host: str, state: HomeState, site: AnetSite):
+        self._url = url
+        self._host = host
+        self._state = state
+        self._site = site
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        threading.Thread(target=self._read_forever, name="camera", daemon=True).start()
+        threading.Thread(target=self._detect_forever, name="detection", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _read_forever(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._read_stream()
+                message = "The camera stream ended."
+            except OSError as error:
+                message = f"The camera stream could not be read: {error.strerror or error}."
+            with self._state.lock:
+                self._state.camera.failed(message)
+            self._stop.wait(RECONNECT_DELAY_SECONDS)
+
+    def _read_stream(self) -> None:
+        command = [
+            "ffmpeg", "-nostdin", "-loglevel", "error",
+            "-rtsp_transport", "tcp", "-timeout", "5000000",
+            "-i", self._url,
+            "-an", "-vf", f"fps={FRAMES_PER_SECOND}",
+            "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "5", "-",
+        ]
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert process.stdout is not None
+        buffer = b""
+        try:
+            while not self._stop.is_set():
+                chunk = process.stdout.read1(READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                buffer += chunk
+                while True:
+                    start = buffer.find(JPEG_START)
+                    end = buffer.find(JPEG_END, start + 2) if start >= 0 else -1
+                    if start < 0 or end < 0:
+                        break
+                    frame = buffer[start : end + 2]
+                    buffer = buffer[end + 2 :]
+                    self._keep(frame)
+                if len(buffer) > MAX_FRAME_BYTES:
+                    buffer = b""
+        finally:
+            process.kill()
+            _, errors = process.communicate()
+            if errors:
+                # ffmpeg repeats the URL, credentials included, in its errors.
+                text = errors.decode(errors="replace").replace(self._url, f"rtsp://{self._host}")
+                log.warning("ffmpeg: %s", text.strip()[-500:])
+
+    def _keep(self, frame: bytes) -> None:
+        size = _jpeg_size(frame)
+        with self._state.lock:
+            self._state.frame_jpeg = frame
+            self._state.frame_time = now()
+            self._state.frame_size = size
+            self._state.camera.succeeded({"width": size[0], "height": size[1]} if size else None)
+
+    def _detect_forever(self) -> None:
+        last_frame_time = None
+        while not self._stop.is_set():
+            started = time.monotonic()
+            with self._state.lock:
+                frame = self._state.frame_jpeg
+                frame_time = self._state.frame_time
+            if frame is not None and frame_time != last_frame_time:
+                last_frame_time = frame_time
+                self._detect(frame, frame_time)
+            self._stop.wait(max(0.0, DETECTION_INTERVAL_SECONDS - (time.monotonic() - started)))
+
+    def _detect(self, frame: bytes, frame_time) -> None:
+        case = {
+            "camera": self._host,
+            "frame_time": frame_time.isoformat(),
+            "image": base64.b64encode(frame).decode(),
+        }
+        try:
+            decision = self._site.decide(OBJECT_TASK, case)
+        except Exception as error:  # noqa: BLE001 - shown to the person, never hidden
+            with self._state.lock:
+                self._state.detection.failed(f"Object detection failed: {error}")
+            return
+        with self._state.lock:
+            frame_size = self._state.frame_size
+            self._state.detection.succeeded(
+                {
+                    "decision_id": decision.id,
+                    "label": decision.label,
+                    "confidence": decision.confidence,
+                    "attributes": decision.attributes or {},
+                    "frame_time": frame_time.isoformat(),
+                    "frame_size": frame_size,
+                }
+            )
+        record_decision(
+            self._state,
+            self._site,
+            decision,
+            source="camera",
+            frame=frame,
+            detail={"frame_size": frame_size},
+        )

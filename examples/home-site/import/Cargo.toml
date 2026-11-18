@@ -1,0 +1,12 @@
+[package]
+name = "anet-home-import"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Imports the home example's vendor-signed decision bundles into its site's model store"
+
+[dependencies]
+anet-access = { path = "../../../engine/crates/anet-access" }
+anet-trust = { path = "../../../engine/crates/anet-trust" }
+
+[workspace]

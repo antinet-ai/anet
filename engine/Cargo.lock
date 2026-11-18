@@ -84,6 +84,7 @@ version = "0.1.0"
 dependencies = [
  "anet-access",
  "anet-client",
+ "anet-objects",
  "anet-records",
  "anet-sensors",
  "anet-serve",
@@ -253,6 +254,20 @@ dependencies = [
  "png",
  "thiserror",
  "zune-jpeg",
+]
+
+[[package]]
+name = "anet-objects"
+version = "0.1.0"
+dependencies = [
+ "anet-decide",
+ "anet-media",
+ "anet-pipeline",
+ "anet-records",
+ "base64 0.22.1",
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
