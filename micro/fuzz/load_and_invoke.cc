@@ -1,5 +1,5 @@
 // libFuzzer entry point: arbitrary bytes are loaded as a model and, when they load, every input
-// is filled from the remaining bytes and the model is run (specs/0068, MIC-17).
+// is filled from the remaining bytes and the model is run (specs/0069, MIC-17).
 #include <cstddef>
 #include <cstdint>
 #include <cstring>

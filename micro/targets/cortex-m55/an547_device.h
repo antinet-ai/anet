@@ -1,7 +1,7 @@
 /* Device description of the Cortex-M55 in the AN547 image (Corstone-300), for the CMSIS core
  * header. The runtime's Cortex-M timer source includes the device header its build names; the
  * generic one ships in a separate Arm device pack, so the board's own description lives here with
- * the rest of the board support instead of adding that pack as a dependency (specs/0068, MIC-14). */
+ * the rest of the board support instead of adding that pack as a dependency (specs/0069, MIC-14). */
 #ifndef ANET_MICRO_AN547_DEVICE_H_
 #define ANET_MICRO_AN547_DEVICE_H_
 

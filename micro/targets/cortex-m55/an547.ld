@@ -1,5 +1,5 @@
 /* Memory map of the AN547 image (Corstone-300 with one Cortex-M55) as QEMU's mps3-an547 machine
- * models it (specs/0068, MIC-14). The processor starts in Secure state and reads its vector table
+ * models it (specs/0069, MIC-14). The processor starts in Secure state and reads its vector table
  * at address 0, the boot memory inside the subsystem; every region is used through its Secure
  * alias (address bit 28 set), so no protection controller has to be opened first.
  *
