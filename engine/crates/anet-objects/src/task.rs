@@ -2,7 +2,8 @@
 //! single-stage detector exported with one `[1, 4 + classes, anchors]`
 //! output (centre x, centre y, width, height, then one score per class,
 //! without objectness and without built-in suppression), and the boxes
-//! that pass the site's score and overlap settings come back as the answer.
+//! of the kinds the site tracks that pass its score and overlap settings
+//! come back as the answer.
 
 use crate::frame::CameraFrame;
 use anet_decide::{ElementKind, InputShape, NamedTensor, TensorValue};
@@ -32,6 +33,10 @@ pub struct DetectionTaskConfig {
     pub output_name: String,
     pub input_side: usize,
     pub labels: Vec<String>,
+    /// Indexes into `labels` of the kinds the site tracks, in label order.
+    /// Every other kind is left out of the boxes, the answer and the
+    /// confidence.
+    pub tracked_classes: Vec<usize>,
     pub min_score: f32,
     pub overlap_limit: f32,
     pub max_pixels: u64,
@@ -80,9 +85,12 @@ impl DetectionTask {
         &self.config
     }
 
-    /// Every anchor's best class above the site's score, then greedy
-    /// suppression per class, strongest first.
-    pub fn detect(&self, outputs: &[NamedTensor]) -> Result<Vec<Detection>, TaskError> {
+    /// The detector's one output, checked for its name, kind, shape and
+    /// finite values.
+    fn class_scores<'outputs>(
+        &self,
+        outputs: &'outputs [NamedTensor],
+    ) -> Result<(&'outputs [f32], usize), TaskError> {
         let name = &self.config.output_name;
         let output = outputs
             .iter()
@@ -115,12 +123,19 @@ impl DetectionTask {
                 "{name} holds {value}, which is not a finite number"
             )));
         }
+        Ok((values.as_slice(), anchors))
+    }
+
+    /// Every anchor's best tracked class above the site's score, then
+    /// greedy suppression per class, strongest first.
+    pub fn detect(&self, outputs: &[NamedTensor]) -> Result<Vec<Detection>, TaskError> {
+        let (values, anchors) = self.class_scores(outputs)?;
         let at = |row: usize, anchor: usize| values[row * anchors + anchor];
         let mut candidates = Vec::new();
         for anchor in 0..anchors {
             let mut best_class = 0;
             let mut best_score = f32::NEG_INFINITY;
-            for class in 0..self.config.labels.len() {
+            for &class in &self.config.tracked_classes {
                 let score = at(4 + class, anchor);
                 if score > best_score {
                     best_score = score;
@@ -150,6 +165,19 @@ impl DetectionTask {
             }
         }
         Ok(kept)
+    }
+
+    /// The strongest score any anchor gives a tracked class.
+    fn strongest_tracked_score(&self, outputs: &[NamedTensor]) -> Result<f32, TaskError> {
+        let (values, anchors) = self.class_scores(outputs)?;
+        let mut strongest = 0.0_f32;
+        for &class in &self.config.tracked_classes {
+            let row_start = (4 + class) * anchors;
+            for &score in &values[row_start..row_start + anchors] {
+                strongest = strongest.max(score);
+            }
+        }
+        Ok(strongest)
     }
 
     fn label(&self, detection: &Detection) -> &str {
@@ -184,10 +212,10 @@ impl Task for DetectionTask {
         })
     }
 
-    /// The answer is the strongest box's label, with its score as the
-    /// confidence; with no box above the site's score the answer is
-    /// `nothing`, with one minus the strongest score seen as the
-    /// confidence that nothing is there.
+    /// The answer is the strongest tracked box's label, with its score as
+    /// the confidence; with no tracked box above the site's score the
+    /// answer is `nothing`, with one minus the strongest tracked score seen
+    /// as the confidence that nothing tracked is there.
     fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError> {
         let detections = self.detect(outputs)?;
         let mut attributes = BTreeMap::new();
@@ -196,7 +224,7 @@ impl Task for DetectionTask {
             self.config.input_side.to_string(),
         );
         let Some(strongest) = detections.first() else {
-            let strongest_score = strongest_raw_score(outputs, &self.config)?;
+            let strongest_score = self.strongest_tracked_score(outputs)?;
             attributes.insert(OBJECTS_ATTRIBUTE.to_string(), NOTHING_LABEL.to_string());
             return Ok(Verdict {
                 answer: Answer {
@@ -243,35 +271,19 @@ impl Task for DetectionTask {
 
     fn summarise(&self, case: &CameraFrame) -> String {
         format!(
-            "Camera {}, frame of {} by {} pixels taken at {}, checked by an object detector for {} kinds of object.",
+            "Camera {}, frame of {} by {} pixels taken at {}, checked by an object detector for these kinds of object: {}.",
             case.camera(),
             case.width(),
             case.height(),
             case.frame_time().to_rfc3339(),
-            self.config.labels.len()
+            self.config
+                .tracked_classes
+                .iter()
+                .map(|&class| self.config.labels[class].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     }
-}
-
-fn strongest_raw_score(
-    outputs: &[NamedTensor],
-    config: &DetectionTaskConfig,
-) -> Result<f32, TaskError> {
-    let output = outputs
-        .iter()
-        .find(|output| output.name == config.output_name)
-        .ok_or_else(|| TaskError::Outputs(format!("no output named {}", config.output_name)))?;
-    let TensorValue::F32(values) = &output.value else {
-        return Err(TaskError::Outputs(format!(
-            "{} is not f32",
-            config.output_name
-        )));
-    };
-    let anchors = output.shape[2];
-    Ok(values[4 * anchors..]
-        .iter()
-        .copied()
-        .fold(0.0_f32, f32::max))
 }
 
 /// Attribute values are bounded by the records; a summary of many kinds
@@ -296,6 +308,7 @@ struct ConfigJson {
     output_name: String,
     input_side: usize,
     labels: Vec<String>,
+    tracked_labels: Vec<String>,
     min_score: f32,
     overlap_limit: f32,
     max_pixels: u64,
@@ -327,6 +340,30 @@ impl JsonTask for DetectionTask {
                 "labels: {label:?} must be 1 to 64 bytes with no spaces"
             )));
         }
+        if parsed.tracked_labels.is_empty() {
+            return Err(TaskError::Config(
+                "tracked_labels: at least one is needed".into(),
+            ));
+        }
+        let mut tracked_classes = Vec::with_capacity(parsed.tracked_labels.len());
+        for tracked in &parsed.tracked_labels {
+            let class = parsed
+                .labels
+                .iter()
+                .position(|label| label == tracked)
+                .ok_or_else(|| {
+                    TaskError::Config(format!(
+                        "tracked_labels: {tracked:?} is not one of the labels"
+                    ))
+                })?;
+            if tracked_classes.contains(&class) {
+                return Err(TaskError::Config(format!(
+                    "tracked_labels: {tracked:?} is named twice"
+                )));
+            }
+            tracked_classes.push(class);
+        }
+        tracked_classes.sort_unstable();
         if !(32..=4096).contains(&parsed.input_side) || !parsed.input_side.is_multiple_of(32) {
             return Err(TaskError::Config(format!(
                 "input_side: {} must be a multiple of 32 from 32 to 4096",
@@ -353,6 +390,7 @@ impl JsonTask for DetectionTask {
             output_name: parsed.output_name,
             input_side: parsed.input_side,
             labels: parsed.labels,
+            tracked_classes,
             min_score: parsed.min_score,
             overlap_limit: parsed.overlap_limit,
             max_pixels: parsed.max_pixels,
@@ -380,16 +418,21 @@ impl JsonTask for DetectionTask {
 mod tests {
     use super::*;
 
-    fn task() -> DetectionTask {
+    fn task_tracking(tracked_classes: Vec<usize>) -> DetectionTask {
         DetectionTask::new(DetectionTaskConfig {
             input_name: "images".into(),
             output_name: "output0".into(),
             input_side: 640,
             labels: vec!["person".into(), "dog".into()],
+            tracked_classes,
             min_score: 0.25,
             overlap_limit: 0.7,
             max_pixels: 4_000_000,
         })
+    }
+
+    fn task() -> DetectionTask {
+        task_tracking(vec![0, 1])
     }
 
     /// Anchors as (cx, cy, w, h, person, dog), laid out row-major as the
@@ -448,6 +491,29 @@ mod tests {
     }
 
     #[test]
+    fn an_untracked_kind_gives_no_box_answer_or_confidence() {
+        let person_only = task_tracking(vec![0]);
+        let dog_and_weak_person = output(&[
+            [400.0, 300.0, 60.0, 40.0, 0.1, 0.9],
+            [100.0, 100.0, 50.0, 80.0, 0.2, 0.0],
+        ]);
+        let verdict = person_only.interpret(&dog_and_weak_person).unwrap();
+        assert_eq!(verdict.answer.label, NOTHING_LABEL);
+        assert!((verdict.confidence - 0.8).abs() < 1e-6);
+        assert!(!verdict.answer.attributes.contains_key("box_1"));
+
+        let dog_and_person = output(&[
+            [400.0, 300.0, 60.0, 40.0, 0.1, 0.9],
+            [100.0, 100.0, 50.0, 80.0, 0.6, 0.0],
+        ]);
+        let verdict = person_only.interpret(&dog_and_person).unwrap();
+        assert_eq!(verdict.answer.label, "person");
+        assert!((verdict.confidence - 0.6).abs() < 1e-6);
+        assert_eq!(verdict.answer.attributes["objects"], "person:1");
+        assert!(!verdict.answer.attributes.contains_key("box_2"));
+    }
+
+    #[test]
     fn malformed_outputs_are_refused() {
         let mut outputs = output(&[[1.0, 1.0, 1.0, 1.0, 0.5, f32::NAN]]);
         assert!(task().interpret(&outputs).is_err());
@@ -460,9 +526,20 @@ mod tests {
     fn config_and_case_are_checked() {
         let config = serde_json::json!({
             "input_name": "images", "output_name": "output0", "input_side": 640,
-            "labels": ["person"], "min_score": 0.25, "overlap_limit": 0.7, "max_pixels": 100
+            "labels": ["person", "dog", "knife"], "tracked_labels": ["knife", "person"],
+            "min_score": 0.25, "overlap_limit": 0.7, "max_pixels": 100
         });
         let parsed = DetectionTask::from_config(&config).unwrap();
+        assert_eq!(parsed.config().tracked_classes, vec![0, 2]);
+        for refused in [
+            serde_json::json!([]),
+            serde_json::json!(["cat"]),
+            serde_json::json!(["person", "person"]),
+        ] {
+            let mut bad = config.clone();
+            bad["tracked_labels"] = refused;
+            assert!(DetectionTask::from_config(&bad).is_err());
+        }
         let mut bad = config.clone();
         bad["min_score"] = serde_json::json!(1.5);
         assert!(DetectionTask::from_config(&bad).is_err());

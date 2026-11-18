@@ -29,6 +29,9 @@ COCO_LABELS = (
     "cell-phone microwave oven toaster sink refrigerator book clock vase scissors teddy-bear "
     "hair-drier toothbrush"
 ).split()
+# The people and dangerous objects this detector knows. It knows no fire or
+# smoke; those need a detector trained on them (specs/0075, Scope).
+TRACKED_LABELS = ["person", "knife", "scissors"]
 
 OBJECT_TASK_SETTINGS = {
     # Every frame is detected, so every frame is advice: a threshold above
@@ -42,6 +45,7 @@ OBJECT_TASK_SETTINGS = {
         "output_name": "output0",
         "input_side": 640,
         "labels": COCO_LABELS,
+        "tracked_labels": TRACKED_LABELS,
         "min_score": 0.35,
         "overlap_limit": 0.7,
         "max_pixels": 8_294_400,
