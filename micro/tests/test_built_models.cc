@@ -19,6 +19,7 @@ enum class Damage {
   kOperatorInputOutOfRange,
   kBufferOutsideTheFile,
   kOperatorWithoutInputs,
+  kOperatorWithoutOutputs,
   kRankAboveSix,
   kConstantDataShort,
   kScaleNotANumber,
@@ -164,7 +165,8 @@ size_t BuildGatherModel(Damage damage) {
   const std::vector<flatbuffers::Offset<anet_runtime::Operator>> operators = {
       anet_runtime::CreateOperatorDirect(
           builder, 0, damage == Damage::kOperatorWithoutInputs ? nullptr : &operator_inputs,
-          &operator_outputs, anet_runtime::BuiltinOptions_GatherOptions, gather_options,
+          damage == Damage::kOperatorWithoutOutputs ? nullptr : &operator_outputs,
+          anet_runtime::BuiltinOptions_GatherOptions, gather_options,
           custom_options.empty() ? nullptr : &custom_options)};
 
   const std::vector<int32_t> subgraph_inputs = {1};
@@ -275,6 +277,7 @@ void CheckMisalignedDataIsReallyMisaligned() {
 
 void EachContentRuleRefusesItsFault() {
   const Damage refused[] = {Damage::kOperatorWithoutInputs,
+                            Damage::kOperatorWithoutOutputs,
                             Damage::kRankAboveSix,
                             Damage::kConstantDataShort,
                             Damage::kScaleNotANumber,

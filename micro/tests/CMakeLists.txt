@@ -34,7 +34,7 @@ if(ANET_MICRO_DEVICE)
   target_compile_definitions(anet_micro_tests PRIVATE ANET_MICRO_DEVICE)
   anet_micro_make_device_executable(anet_micro_tests)
 else()
-  target_sources(anet_micro_tests PRIVATE test_built_models.cc)
+  target_sources(anet_micro_tests PRIVATE test_built_models.cc test_kernel_prepare.cc)
 endif()
 
 add_test(NAME anet_micro_tests COMMAND anet_micro_tests)

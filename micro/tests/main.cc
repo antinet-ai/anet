@@ -33,6 +33,10 @@ const TestCase kTests[] = {
     {"valid custom options pass the content rules", ValidCustomOptionsPassTheContentRules},
     {"a bool input outside zero and one is refused", ABoolInputOutsideZeroAndOneIsRefused},
     {"a kernel failure is reported as invoke failed", AKernelFailureIsReportedAsInvokeFailed},
+    {"a kernel missing a required tensor is refused", AKernelMissingARequiredTensorIsRefused},
+    {"kernel shapes that disagree are refused", KernelShapesThatDisagreeAreRefused},
+    {"a zero convolution stride is refused", AZeroConvolutionStrideIsRefused},
+    {"an out-of-range multiplier is refused", AnOutOfRangeMultiplierIsRefused},
 #endif
 };
 
