@@ -32,6 +32,7 @@ void AnOperatorTensorIndexOutOfRangeIsRefused();
 void ABufferOutsideTheFileIsRefused();
 void EachContentRuleRefusesItsFault();
 void ValidCustomOptionsPassTheContentRules();
+void ABoolInputOutsideZeroAndOneIsRefused();
 void AKernelFailureIsReportedAsInvokeFailed();
 #endif
 
