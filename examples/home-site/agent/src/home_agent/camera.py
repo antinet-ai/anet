@@ -82,8 +82,14 @@ class Camera:
             # as soon as it is decoded. After -i they would go to the JPEG
             # encoder, which refuses them.
             "-fflags", "nobuffer", "-flags", "low_delay",
+            # The camera's timestamps step back about 0.4 seconds every
+            # second or two while its packets arrive evenly (specs/0075,
+            # Context). Trusting them drops the frames of each step back,
+            # so each packet is stamped at arrival and every decoded frame
+            # is written.
+            "-use_wallclock_as_timestamps", "1",
             "-i", self._url,
-            "-an",
+            "-an", "-fps_mode", "passthrough",
             # The camera sends limited-range YUV, which the JPEG encoder
             # refuses unless converted to its full-range format.
             "-pix_fmt", "yuvj420p",
