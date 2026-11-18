@@ -5,12 +5,18 @@ specs/0030 VIS-2: the names are kept only as SHA-256 digests of their lowercase 
 check never spells out what it forbids. Every lowercase window of each forbidden length is hashed
 and compared, so a name is found inside a longer identifier too.
 
-Usage: vision/scripts/check-names <directory>...   (from the repository root; defaults to vision .github)
+Another tier passes its own digests with --names <file> (specs/0068 MIC-21): a JSON object with
+"forbidden" (length to digests) and "allowed" (length and digest of strings a forbidden name may sit
+inside, such as a file format's extension, when no identifier character follows them).
+
+Usage: vision/scripts/check-names [--names <file>] <directory>...   (from the repository root;
+defaults to vision .github)
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -27,16 +33,52 @@ FORBIDDEN_NAME_DIGESTS = {
     },
 }
 
+ALLOWED_WINDOW_DIGESTS: dict[int, set[str]] = {}
+
 SKIPPED_DIRECTORY_NAMES = {".git", "node_modules", "build", "build_output"}
 
 digest_cache: dict[str, bool] = {}
 
 
+def use_name_digests(path: Path) -> None:
+    rules = json.loads(path.read_text())
+    FORBIDDEN_NAME_DIGESTS.clear()
+    for length, digests in rules["forbidden"].items():
+        FORBIDDEN_NAME_DIGESTS[int(length)] = set(digests)
+    for allowed in rules["allowed"]:
+        ALLOWED_WINDOW_DIGESTS.setdefault(int(allowed["length"]), set()).add(allowed["sha256"])
+
+
+def sha256_hex(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def occurrence_is_allowed(lowered: str, start: int, length: int) -> bool:
+    for allowed_length, digests in ALLOWED_WINDOW_DIGESTS.items():
+        first_start = max(0, start + length - allowed_length)
+        last_start = min(start, len(lowered) - allowed_length)
+        for allowed_start in range(first_start, last_start + 1):
+            allowed_end = allowed_start + allowed_length
+            if allowed_end < len(lowered) and (lowered[allowed_end].isalnum() or lowered[allowed_end] in "_("):
+                continue
+            if sha256_hex(lowered[allowed_start:allowed_end]) in digests:
+                return True
+    return False
+
+
+def every_occurrence_is_allowed(lowered: str, window: str) -> bool:
+    start = lowered.find(window)
+    while start != -1:
+        if not occurrence_is_allowed(lowered, start, len(window)):
+            return False
+        start = lowered.find(window, start + 1)
+    return True
+
+
 def window_is_forbidden(window: str) -> bool:
     known = digest_cache.get(window)
     if known is None:
-        digest = hashlib.sha256(window.encode("utf-8")).hexdigest()
-        known = digest in FORBIDDEN_NAME_DIGESTS[len(window)]
+        known = sha256_hex(window) in FORBIDDEN_NAME_DIGESTS[len(window)]
         digest_cache[window] = known
     return known
 
@@ -47,6 +89,8 @@ def forbidden_windows(text: str) -> set[str]:
     for length in FORBIDDEN_NAME_DIGESTS:
         windows = {lowered[index:index + length] for index in range(len(lowered) - length + 1)}
         found.update(window for window in windows if window_is_forbidden(window))
+    if ALLOWED_WINDOW_DIGESTS:
+        found = {window for window in found if not every_occurrence_is_allowed(lowered, window)}
     return found
 
 
@@ -69,6 +113,11 @@ def files_under(root: Path):
 
 
 def main(arguments: list[str]) -> int:
+    if arguments[:1] == ["--names"]:
+        if len(arguments) < 2:
+            raise SystemExit("check-names: --names needs a file")
+        use_name_digests(Path(arguments[1]))
+        arguments = arguments[2:]
     roots = [Path(argument) for argument in (arguments or ["vision", ".github"])]
     hits: list[str] = []
     for root in roots:

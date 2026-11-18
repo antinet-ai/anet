@@ -1,0 +1,29 @@
+{
+  "forbidden": {
+    "4": [
+      "ecfd3eac90b715b5efc92c773f21dd3a1fe94b542cba54ad99cc04e5988547a9"
+    ],
+    "6": [
+      "4684827b9527e5220d1b261641ddf9da67b3c151d3ce03ff495d3629ab70d54c",
+      "61e13061281bece57730c1613f12ad3a552952a98136a7a8d0ed6a72a6d1a819"
+    ],
+    "7": [
+      "07f3881ed5f1277301faf3a68aaa9aa6c82b1ffba61823b28ab98f067ccb5c82",
+      "42cf5dbca5786483b248e5b156cb093e472c66e140d23d1bdca4235cf7e03c86",
+      "78de5dfeb0e61990b7f74c6f7558e1be59650c74bf6063c104f78f776fe78f39"
+    ],
+    "10": [
+      "cebea885ef40f295a311dfe2879c002bba33695e437f859f7ce111645a99c0ec"
+    ]
+  },
+  "allowed": [
+    {
+      "length": 7,
+      "sha256": "5f0b488e5ba20644193c66acf6eb8d2e7e5067240d63a4bb9f9f1890e79d064d"
+    },
+    {
+      "length": 28,
+      "sha256": "af7df0cd1b70c75748f3b343025fe9f25bd4098af9de92ea90858fc39f6f4ebf"
+    }
+  ]
+}
