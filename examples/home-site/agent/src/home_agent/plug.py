@@ -20,6 +20,8 @@ WINDOW_LENGTH = 513
 # load should run as it usually does while it fills.
 REFERENCE_LENGTH = WINDOW_LENGTH
 DECISION_EVERY_SAMPLES = 5
+# After a failed task setup, readings to wait before trying again.
+SETUP_RETRY_SAMPLES = 30
 RECONNECT_DELAY_SECONDS = 5.0
 
 
@@ -34,6 +36,7 @@ class Plug:
         self._samples: list[float] = []
         self._reference_ready = False
         self._since_decision = 0
+        self._samples_until_setup = 0
 
     def start(self) -> None:
         threading.Thread(target=self._loop.run_forever, name="plug", daemon=True).start()
@@ -102,9 +105,13 @@ class Plug:
                     )
                 self._samples.clear()
                 return
+            if self._samples_until_setup > 0:
+                self._samples_until_setup -= 1
+                return
             try:
                 self._site.prepare_sensor_task(list(self._samples))
             except Exception as error:  # noqa: BLE001 - shown on the screen, never hidden
+                self._samples_until_setup = SETUP_RETRY_SAMPLES
                 with self._state.lock:
                     self._state.energy.failed(f"The energy task could not be set up: {error}")
                 return

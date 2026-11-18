@@ -27,7 +27,18 @@ def main() -> None:
     plug = Plug(settings.plug_host, settings.tapo_username, settings.tapo_password, state, site)
     camera.start()
     plug.start()
-    uvicorn.run(build(state, site, plug), host="127.0.0.1", port=settings.listen_port, log_level="warning")
+    try:
+        # The live streams never end on their own; after a stop signal the
+        # server gives them two seconds, then closes them.
+        uvicorn.run(
+            build(state, site, plug),
+            host="127.0.0.1",
+            port=settings.listen_port,
+            log_level="warning",
+            timeout_graceful_shutdown=2,
+        )
+    finally:
+        camera.stop()
 
 
 if __name__ == "__main__":

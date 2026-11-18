@@ -52,7 +52,7 @@ Out:
 - **HOME-4** The agent SHALL sample the plug's power once a second and, from the first full window on, submit every new 513-sample window to the sensor-pattern task through anet and keep the decision with its label, urgency and confidence.
 - **HOME-5** WHILE fewer than 513 samples are held, the screen SHALL show how many are held, and no decision.
 - **HOME-6** (withdrawn 2026-11-18: a detector replaces the vision-language model) 
-- **HOME-12** The agent SHALL send one camera frame a second to anet's `object-detection` task and show the boxes, labels and confidence over the live picture.
+- **HOME-12** The agent SHALL send the newest camera frame to anet's `object-detection` task each time the last detection returns, show every frame as it arrives, and show the boxes, labels and confidence over the live picture.
 - **HOME-13** The `object-detection` task SHALL refuse a case whose image is not base64 PNG or JPEG or exceeds the site's pixel bound, and outputs that are not one finite f32 tensor of [1, 4 + labels, anchors]; it SHALL suppress overlapping boxes of one class above the site's overlap limit.
 - **HOME-7** WHEN a decision is shown, the screen SHALL offer Confirm and Dismiss, and WHEN the person taps one, the agent SHALL record it through anet's act route. The explanation SHALL come from anet's explanation route.
 - **HOME-8** The plug SHALL change state only when a person taps the switch on the screen. No decision, observation or timer SHALL change it.
@@ -67,7 +67,7 @@ Out:
 | HOME-1, 2 | Run with the real devices; list the agent's and the browser's sockets (`lsof -i -P -p`) and the browser's network log | Owed |
 | HOME-3 | Agent unit tests | Run 2026-11-18: `uv run --locked pytest` 3 passed (missing variable named, credentials quoted in the URL and absent from the settings' repr, JPEG size read). ffmpeg errors have the URL replaced before logging |
 | HOME-4, 5 | Agent unit test of the window buffer; real run until the first decision, with its record read back | Owed |
-| HOME-12 | Real run with the camera | Owed |
+| HOME-12 | Real run with the camera | Run 2026-11-19 with the MC200 (stream2, 1280×720 at 15 fps): 13 frames a second and 11 to 12 detections a second reach the browser through the screen, boxes drawn over the live picture (bed, bowl, mouse, person). anet alone sustained 17.9 detections a second on a real frame (median 51 ms, p95 96 ms) |
 | HOME-13 | `cargo test -p anet-objects` | Run 2026-11-18: 8 passed (letterbox geometry and planes, reference, suppression, verdict and attributes, empty frame, malformed outputs, config and case checks). Through the service on this Mac: a test-video frame gave `person` 0.442 with its box, 49 to 69 ms per decision once the explanation model had loaded |
 | HOME-7 | Real run: confirm one decision, read it back from `/v1/records` | Owed |
 | HOME-8 | Code review (one call site for on and off) and a real tap | Owed |

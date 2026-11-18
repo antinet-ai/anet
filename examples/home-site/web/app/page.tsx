@@ -5,12 +5,14 @@ import { boxesFrom, CameraView } from "@/components/CameraView";
 import { Confidence, DecisionCard } from "@/components/DecisionCard";
 import { PageTitle, SourceProblem } from "@/components/PageTitle";
 import { PowerChart } from "@/components/PowerChart";
+import { useDetections } from "@/components/useDetections";
 import { timeAgo, useHome } from "@/components/useHome";
 import { Card } from "@/ui/Card";
 
 export default function Overview() {
 	const { state, decisions, agentError } = useHome();
-	const detection = state?.detection.value ?? null;
+	const live = useDetections();
+	const detection = live.detection ?? state?.detection.value ?? null;
 	const plug = state?.plug.value ?? null;
 	const energy = state?.energy.value ?? null;
 	const waiting = (decisions ?? []).filter((item) => item.to_person && item.action === null).slice(0, 3);
@@ -38,7 +40,9 @@ export default function Overview() {
 									: (detection.attributes.objects ?? detection.label).replaceAll(":", " ").replaceAll(",", ", ").replaceAll("-", " ")
 								: "Waiting for the first frame"}
 						</p>
-						<p className="text-xs text-gray-10">{timeAgo(state?.camera.value_time ?? null)}</p>
+						<p className="text-xs tabular-nums text-gray-10">
+							{live.perSecond > 0 ? `${live.perSecond} detections/s` : timeAgo(state?.camera.value_time ?? null)}
+						</p>
 					</div>
 					<SourceProblem error={state?.camera.error ?? null} since={state?.camera.value_time ? timeAgo(state.camera.value_time) : null} />
 					<SourceProblem error={state?.detection.error ?? null} since={null} />

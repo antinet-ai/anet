@@ -1,6 +1,8 @@
-"""The camera: one long-lived ffmpeg reads the RTSP stream and writes JPEG
-frames to a pipe; the newest frame is kept for the screen, and one frame a
-second goes to anet's object-detection task."""
+"""The camera: one long-lived ffmpeg reads the RTSP stream at the camera's
+own frame rate and writes JPEG frames to a pipe; every frame reaches the
+screen as it arrives, and the detector takes the newest frame each time it
+finishes the last one, so it runs as fast as anet answers and never queues
+stale frames."""
 
 from __future__ import annotations
 
@@ -8,7 +10,6 @@ import base64
 import logging
 import subprocess
 import threading
-import time
 
 from .anet_site import OBJECT_TASK, AnetSite
 from .decisions import record_decision
@@ -18,8 +19,8 @@ log = logging.getLogger(__name__)
 
 JPEG_START = b"\xff\xd8"
 JPEG_END = b"\xff\xd9"
-FRAMES_PER_SECOND = 2
-DETECTION_INTERVAL_SECONDS = 1.0
+# How long the detector waits for a frame before checking whether to stop.
+FRAME_WAIT_SECONDS = 1.0
 RECONNECT_DELAY_SECONDS = 5.0
 READ_CHUNK_BYTES = 64 * 1024
 # A frame of the low-quality stream is well under this; anything larger is
@@ -50,6 +51,7 @@ class Camera:
         self._state = state
         self._site = site
         self._stop = threading.Event()
+        self._process: subprocess.Popen | None = None
 
     def start(self) -> None:
         threading.Thread(target=self._read_forever, name="camera", daemon=True).start()
@@ -57,6 +59,9 @@ class Camera:
 
     def stop(self) -> None:
         self._stop.set()
+        process = self._process
+        if process is not None:
+            process.kill()
 
     def _read_forever(self) -> None:
         while not self._stop.is_set():
@@ -73,11 +78,19 @@ class Camera:
         command = [
             "ffmpeg", "-nostdin", "-loglevel", "error",
             "-rtsp_transport", "tcp", "-timeout", "5000000",
+            # Input options: no read-ahead buffering, so each frame leaves
+            # as soon as it is decoded. After -i they would go to the JPEG
+            # encoder, which refuses them.
+            "-fflags", "nobuffer", "-flags", "low_delay",
             "-i", self._url,
-            "-an", "-vf", f"fps={FRAMES_PER_SECOND}",
+            "-an",
+            # The camera sends limited-range YUV, which the JPEG encoder
+            # refuses unless converted to its full-range format.
+            "-pix_fmt", "yuvj420p",
             "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "5", "-",
         ]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self._process = process
         assert process.stdout is not None
         buffer = b""
         try:
@@ -110,19 +123,25 @@ class Camera:
             self._state.frame_jpeg = frame
             self._state.frame_time = now()
             self._state.frame_size = size
+            self._state.frame_sequence += 1
             self._state.camera.succeeded({"width": size[0], "height": size[1]} if size else None)
+        self._state.announce()
 
     def _detect_forever(self) -> None:
-        last_frame_time = None
+        detected_sequence = 0
         while not self._stop.is_set():
-            started = time.monotonic()
+            with self._state.lock:
+                seen = (self._state.frame_sequence, self._state.detection_sequence)
+            if seen[0] == detected_sequence:
+                seen = self._state.wait_for_change(seen, FRAME_WAIT_SECONDS)
             with self._state.lock:
                 frame = self._state.frame_jpeg
                 frame_time = self._state.frame_time
-            if frame is not None and frame_time != last_frame_time:
-                last_frame_time = frame_time
-                self._detect(frame, frame_time)
-            self._stop.wait(max(0.0, DETECTION_INTERVAL_SECONDS - (time.monotonic() - started)))
+                sequence = self._state.frame_sequence
+            if frame is None or sequence == detected_sequence:
+                continue
+            detected_sequence = sequence
+            self._detect(frame, frame_time)
 
     def _detect(self, frame: bytes, frame_time) -> None:
         case = {
@@ -138,8 +157,10 @@ class Camera:
             return
         with self._state.lock:
             frame_size = self._state.frame_size
+            self._state.detection_sequence += 1
             self._state.detection.succeeded(
                 {
+                    "sequence": self._state.detection_sequence,
                     "decision_id": decision.id,
                     "label": decision.label,
                     "confidence": decision.confidence,
@@ -156,3 +177,4 @@ class Camera:
             frame=frame,
             detail={"frame_size": frame_size},
         )
+        self._state.announce()

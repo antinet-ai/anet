@@ -84,6 +84,8 @@ Paused: the vision tier (the rest of specs/0042, 0043, 0044, 0037, 0039 and the 
 
 - [ ] **Real run with the camera and the plug.** Owed: HOME-1, 2, 4, 5, 7, 8, 9, 11, 12 and the browser network log of HOME-10, once the camera account and the Tapo credentials are in `examples/home-site/site/devices.env`.
 - [ ] **Decision bundle import.** The service has no route or command that imports a vendor-signed inference runtime or decision model; the home example imports them offline through the store API (`examples/home-site/import`). A spec for `anet import --bundle` over the connection, as vision bundles have.
+- [ ] **The explanation queue has no bound (found 2026-11-19).** `anet-pipeline` queues an explanation for every decision sent to a person on an unbounded channel and writes them one at a time; a task fed fifteen frames a second with a threshold above zero would queue faster than a 4B model writes, growing memory without limit. Needs a bound and a refusal or coalescing rule in its own spec. The home example runs the camera task at threshold 0 until then.
+- [ ] **Camera credentials in ffmpeg's arguments (found 2026-11-19).** The home agent passes the RTSP URL, with the camera account, on ffmpeg's command line, where any account on the machine can read it with `ps`. Pass it another way (a protected input file or a pipe) before the example leaves a single-user machine.
 - [ ] **Detection record rate.** The example records one decision a second per camera; a per-task rate or a record-on-change setting may be wanted before a site points many cameras at the task.
 
 ## First priorities (decided 2026-11-05)
