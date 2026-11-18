@@ -10,9 +10,10 @@ socket="$site/run/anet.sock"
 
 [ -f "$site/secrets.env" ] || { echo "run setup-site.sh first" >&2; exit 1; }
 [ -f "$site/devices.env" ] || { echo "copy devices.env.example to site/devices.env and fill it in" >&2; exit 1; }
+# devices.env is read by the agent itself, literally: sourcing it here would
+# expand a `$` in a password.
 set -a
 source "$site/secrets.env"
-source "$site/devices.env"
 set +a
 export HOME_SITE_DIR="$site"
 

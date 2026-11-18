@@ -17,6 +17,8 @@ from .state import HomeState
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    # One line per request at one decision a second buries the agent's own messages.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = settings_module.load()
     state = HomeState()
     site = AnetSite(settings)
