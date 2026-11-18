@@ -2,22 +2,22 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
-| Implements | The decision of 2026-11-18 to give Antinet a microcontroller tier, `micro/`, beside the engine and `vision/`: models run on the sensor nodes themselves, on a runtime Antinet controls, with kernels from the chip vendors' libraries. The first of the micro specs. AGENTS.md section 1 (controlled builds, fuzzing of outside files, evidence), section 2 (verify before loading, caps, SBOM), section 3 (the model's identity in every decision) |
-| Affects | New top-level `micro/` (C and C++ library `anet-micro`, its tests, fuzz target, Cortex-M55 target, build image, lock file, fetch script); `.gitignore`; `security/threat-model.md`; `TODO.md`; `README.md` |
-| Approved by | Ibrahim Rayamah, 2026-11-18, by delegation ("plan the spec, for micro/, and start implementation") |
+| Status | Draft (revision 2) |
+| Implements | The decision of 2026-11-18 to give Antinet a microcontroller tier, `micro/`, beside the engine and `vision/`: models run on the sensor nodes themselves, on a runtime Antinet controls, with kernels from the chip vendors' libraries; revision 2 implements the decision of the same day that the runtime is taken in whole under `micro/`, renamed as Antinet's and changed directly, as `vision/` was. The first of the micro specs. AGENTS.md section 1 (controlled builds, fuzzing of outside files, evidence), section 2 (verify before loading, caps, SBOM), section 3 (the model's identity in every decision) |
+| Affects | New top-level `micro/` (the runtime in `micro/runtime/`; C and C++ library `anet-micro`, its tests, fuzz target, Cortex-M55 target, build image, lock file, fetch script, name check); `vision/scripts/check-names`; `.gitignore`; `security/threat-model.md`; `TODO.md`; `README.md` |
+| Approved by | Revision 1: Ibrahim Rayamah, 2026-11-18, by delegation ("plan the spec, for micro/, and start implementation"). Revision 2: pending |
 
 ## Problem and outcome
 
 A plant's vibration, current, acoustic and temperature sensors produce far more data than a cable or radio link can carry, so the first judgement has to happen on the sensor node: is this pump's vibration normal, is this bearing's spectrum drifting. Today a site that wants that buys a node whose model came out of a chip vendor's tool, cannot be inspected, cannot be updated on the site's terms, and reports nothing about which model said what. Antinet stops at the site's x86 machine, so it cannot help.
 
-The outcome of this spec: the runtime that will run on those nodes builds from pinned sources on Antinet's own build image, for the host and for a Cortex-M55 with Arm's Helium kernels. It refuses any model that is malformed or needs an operator the firmware lacks, before reading it. It runs in a fixed memory budget with no heap. It tags every result with the model's SHA-256. And it has been fuzzed. Measured by: the runtime's own suite and ours passing on the host, ours passing under an emulated Cortex-M55, the image's flash and RAM sizes, and a fuzz run with no finding.
+The outcome of this spec: the runtime that will run on those nodes lives in Antinet's repository as Antinet's code and builds, with pinned dependencies, on Antinet's own build image, for the host and for a Cortex-M55 with Arm's Helium kernels. It refuses any model that is malformed or needs an operator the firmware lacks, before reading it. It runs in a fixed memory budget with no heap. It tags every result with the model's SHA-256. And it has been fuzzed. Measured by: the runtime's own suite and ours passing on the host, ours passing under an emulated Cortex-M55, the image's flash and RAM sizes, and a fuzz run with no finding.
 
 It does not yet convert models, sign them, talk to the site's machine or run on a physical board. Those are the next specs (Scope).
 
 ## Intent
 
-Put a runtime we control between the sensor and the model: pinned, patched only by us, checked on every load, fixed in memory, and named in every answer, so that the later specs (conversion, signed models, the gateway) build on a base that already holds Antinet's rules.
+Put a runtime we own between the sensor and the model: taken in whole, renamed as Antinet's, changed directly by us, checked on every load, fixed in memory, and named in every answer, so that the later specs (conversion, signed models, the gateway) build on a base that already holds Antinet's rules.
 
 ## Context
 
@@ -25,19 +25,25 @@ Each fact says whether it was measured, read from source, cited or decided.
 
 ### The choice of runtime
 
-- Measured on 2026-11-18 on macOS arm64: two candidates were cloned and built. LiteRT Micro (commit `9611ed2e`, 2026-11-17) built with its two pinned dependencies and passed 132 of 132 of its tests. ExecuTorch (`94313c9a`, version 1.6.0) needed PyTorch installed to build its C++ runtime and its 917 MB Python package to make its test models; 84 of 85 tests passed and one did not link (`eigen_blas` not found).
-- Read from source: LiteRT Micro's device code is about 44,000 lines (runtime 15,800, memory planner 2,100, reference kernels 26,200, CMSIS-NN glue 5,300, Ethos-U glue 173). ExecuTorch's device code is about 75,000 lines and its export side about 314,000 lines of Python tied to one PyTorch version. Over the last 12 months LiteRT Micro had 433 commits and ExecuTorch 5,262.
-- Read from source: LiteRT Micro registers about 110 built-in operators, among them `UnidirectionalSequenceLSTM`, `Svdf`, `BatchMatMul`, `Rfft`, `Mean`, `Rsqrt` and the audio front-end operators; its CMSIS-NN path accelerates 14 of them, LSTM and SVDF included. ExecuTorch's Cortex-M backend accelerates 19 quantized operators and neither LSTM nor SVDF.
-- Read from source: LiteRT Micro builds for Cortex-M, Corstone-300, Xtensa (ESP32, Cadence HiFi), ARC, CEVA, Hexagon, 32-bit RISC-V and MIPS.
-- Read from source: **LiteRT Micro does not verify a model before reading it.** The only flatbuffer verifier it runs covers the compression metadata (`micro_allocator.cc:405`); the model's own verifier `tflite::VerifyModelBuffer` exists in `schema_generated.h` but nothing calls it. A malformed model makes the runtime read out of bounds.
+The imported codebase is not named in the repository, as in specs/0030; its name, URL and archive digest are kept with the import record in company records. Below it is "the runtime".
+
+- Measured on 2026-11-18 on macOS arm64: two candidates were cloned and built. The runtime (its commit `9611ed2e`, 2026-11-17) built with its two pinned dependencies and passed 132 of 132 of its tests. ExecuTorch (`94313c9a`, version 1.6.0) needed PyTorch installed to build its C++ runtime and its 917 MB Python package to make its test models; 84 of 85 tests passed and one did not link (`eigen_blas` not found).
+- Read from source: the runtime's device code is about 44,000 lines (interpreter 15,800, memory planner 2,100, reference kernels 26,200, CMSIS-NN glue 5,300, Ethos-U glue 173). ExecuTorch's device code is about 75,000 lines and its export side about 314,000 lines of Python tied to one PyTorch version. Over the last 12 months the runtime had 433 commits and ExecuTorch 5,262.
+- Read from source: the runtime registers about 110 built-in operators, among them `UnidirectionalSequenceLSTM`, `Svdf`, `BatchMatMul`, `Rfft`, `Mean`, `Rsqrt` and the audio front-end operators; its CMSIS-NN path accelerates 14 of them, LSTM and SVDF included. ExecuTorch's Cortex-M backend accelerates 19 quantized operators and neither LSTM nor SVDF.
+- Read from source: the runtime builds for Cortex-M, Corstone-300, Xtensa (ESP32, Cadence HiFi), ARC, CEVA, Hexagon, 32-bit RISC-V and MIPS.
+- Read from source: **the runtime does not verify a model before reading it.** The only flatbuffer verifier it runs covers the compression metadata (`micro_allocator.cc:405`); the model's own verifier `VerifyModelBuffer` exists in `schema_generated.h` but nothing calls it. A malformed model makes the runtime read out of bounds.
 - Read from source: neither candidate has a fuzz target.
-- Read from source: LiteRT Micro takes memory only from one buffer the caller passes (`MicroInterpreter(model, resolver, arena, arena_size)`) and allocates nothing on the heap.
-- Read from source: LiteRT Micro's CMake build takes `TFLM_OPTIMIZED_KERNELS=cmsis_nn` with a `cmsis-nn` target, and needs FlatBuffers and, for its signal library, KissFFT. Its `MODULE.bazel` pins FlatBuffers 25.9.23, KissFFT 131.2.0, CMSIS-NN `ece8aa0d`, CMSIS 6 `5782d6f8` and the Ethos-U core driver `9622608a`, each with a SHA-256.
-- Decided by Ibrahim Rayamah, 2026-11-18: the tier is LiteRT Micro, taken in and changed by us; kernels are never written in house.
+- Read from source: the runtime takes memory only from one buffer the caller passes (`MicroInterpreter(model, resolver, arena, arena_size)`) and allocates nothing on the heap.
+- Read from source: the runtime's CMake build takes an optimized-kernels option set to `cmsis_nn` with a `cmsis-nn` target, and needs FlatBuffers and, for its signal library, KissFFT. Its Bazel module pins FlatBuffers 25.9.23, KissFFT 131.2.0, CMSIS-NN `ece8aa0d`, CMSIS 6 `5782d6f8` and the Ethos-U core driver `9622608a`, each with a SHA-256.
+- Read from source: the runtime's tree at `9611ed2e` holds 1,816 files: the interpreter, kernels, memory planner, schema, tests, example models and tools under one framework-named path; a signal library; Python bindings and tools (122 Python files, 31 of which import the outside training framework's own package to make or convert models); copies of the framework's shared C headers under `third_party/`; Bazel, Make and CMake builds; CI files; documents. Its names appear about 50,000 times in 1,288 files, in five spellings families (lower case, camel case, upper case macros, include guards, paths).
+- Read from source: some names differ only in the spelling of the codebase's name (three macro pairs such as two `_CHECK` macros, four type pairs such as two `Tensor` structs, and about ten Python identifiers), so a rename that maps every spelling to one Antinet spelling would merge distinct names.
+- Read from source: a model file carries two strings from the codebase's world: the file identifier `TFL3`, and the custom operator name the converters write for detection post-processing. The format's file extension is `.tflite`.
+- Decided by Ibrahim Rayamah, 2026-11-18: the runtime is taken in and changed by us; kernels are never written in house.
+- Decided by Ibrahim Rayamah, 2026-11-18 (revision 2): the runtime is not a fetched dependency with patch files. Its whole tree is cloned under `micro/`, renamed as Antinet's, and edited directly, as the vision codebase was in specs/0030. Revision 1 kept it as a pinned download with one patch file; that was not what was asked.
 
 ### Model formats
 
-- Read from source: LiteRT Micro reads only the `.tflite` flatbuffer format.
+- Read from source: the runtime reads only the `.tflite` flatbuffer format.
 - Cited (project pages, 2026-11-18): ONNX models convert to full-integer `.tflite` with onnx2tf (2.6.9, per-channel and per-tensor int8, int8 with 16-bit activations); PyTorch models convert with litert-torch (0.10.0) and are quantized with ai-edge-quantizer (0.10.1) from a calibration set; Keras and TensorFlow models convert with TensorFlow's own converter; Ethos-U models are compiled from `.tflite` by Arm's Vela.
 - Read from our code: the engine's conversion tools (`tools/anet-convert-decide`, specs/0027) start from PyTorch checkpoints and write ONNX or OpenVINO IR, so both converter paths start from what we already produce.
 
@@ -49,19 +55,21 @@ Each fact says whether it was measured, read from source, cited or decided.
 
 ### Our code
 
-- Read from our code: `vision/` is a C++ tier beside the Rust engine, with its own CMake build, `third-party.lock` (name, version, licence, URL, SHA-256) and fetch script into `vendor/vision/`; `/vendor/` is ignored by Git.
+- Read from our code: `vision/` is a C++ tier beside the Rust engine, with its own CMake build, `third-party.lock` (name, version, licence, URL, SHA-256) and fetch script into `vendor/vision/`; `/vendor/` is ignored by Git. Its imported codebase lives in Git under `vision/`, renamed, and `vision/scripts/check-names` fails on any of that codebase's names, which it holds only as SHA-256 digests.
 - Read from our code: `anet-sbom` reads only `engine/`; the vision items are not in the SBOM yet (TODO.md).
 
 ## Scope
 
 In:
 
-1. `micro/third-party.lock` and `micro/scripts/fetch-third-party`: the runtime at commit `9611ed2e`, with FlatBuffers, KissFFT, CMSIS-NN and CMSIS 6 at the runtime's own pins, fetched into `vendor/micro/`, checked, and patched from `micro/patches/<item>/`.
-2. The library `anet-micro` (C API in `micro/include/anet_micro.h`, C++ inside): load with the full model check and the operator check, a fixed arena, the model digest, typed tensor access, invoke, unload.
-3. The host build: the runtime's own suite and `anet-micro`'s tests.
-4. The Cortex-M55 target: build image, toolchain file, start-up code and memory map for the AN547 board, CMSIS-NN with Helium, the tests and a model run under QEMU, flash and RAM sizes.
-5. A fuzz target over load and invoke, run with AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer on Linux.
-6. The threat model's rows for the tier, and TODO.md entries for what follows.
+1. The runtime at its commit `9611ed2e`, taken in whole under `micro/runtime/` and renamed as Antinet's (Design, "The imported runtime"), committed as a rename-only import; our changes to it (the arena shortfall first) made directly in later commits.
+2. `micro/third-party.lock` and `micro/scripts/fetch-third-party`: FlatBuffers, KissFFT, CMSIS-NN and CMSIS 6 at the runtime's own pins, fetched into `vendor/micro/`, checked, and patched from `micro/patches/<item>/` where an item ever needs it.
+3. The library `anet-micro` (C API in `micro/include/anet_micro.h`, C++ inside): load with the full model check and the operator check, a fixed arena, the model digest, typed tensor access, invoke, unload.
+4. The host build: the runtime's own suite and `anet-micro`'s tests.
+5. The Cortex-M55 target: build image, toolchain file, start-up code and memory map for the AN547 board, CMSIS-NN with Helium, the tests and a model run under QEMU, flash and RAM sizes.
+6. A fuzz target over load and invoke, run with AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer on Linux.
+7. The micro tier's name check, sharing `vision/scripts/check-names`.
+8. The threat model's rows for the tier, and TODO.md entries for what follows.
 
 Out, each its own spec, in this order:
 
@@ -75,7 +83,7 @@ Out, each its own spec, in this order:
 
 Third-party sources and the build:
 
-- **MIC-1.** The micro build SHALL take every third-party source from `micro/third-party.lock`, where each item names its version, licence, URL and SHA-256.
+- **MIC-1.** The micro build SHALL take every third-party source from `micro/third-party.lock`, where each item names its version, licence, URL and SHA-256. (From revision 2 the runtime is not third-party source; MIC-19 covers it.)
 - **MIC-2.** IF a fetched archive's SHA-256 differs from the lock, THEN `fetch-third-party` SHALL refuse it, report both hashes and leave no unpacked copy of that item.
 - **MIC-3.** WHERE an item has patches in `micro/patches/<item>/`, `fetch-third-party` SHALL apply them in file-name order, and IF any patch does not apply cleanly, THEN it SHALL refuse and leave no unpacked copy of that item.
 - **MIC-4.** The micro build SHALL configure and build with no network access.
@@ -96,20 +104,29 @@ Running a model:
 
 Targets and checks:
 
-- **MIC-13.** The host build SHALL pass the runtime's own test suite and `anet-micro`'s tests from the pinned and patched sources.
+- **MIC-13.** Withdrawn in revision 2 and replaced by MIC-23, because the runtime is no longer built from a pinned and patched download. Original text: The host build SHALL pass the runtime's own test suite and `anet-micro`'s tests from the pinned and patched sources.
 - **MIC-14.** WHERE the target is Cortex-M55, the build SHALL use the CMSIS-NN kernels with Helium, be made in `micro/docker/build.Dockerfile` (base image by digest, packages from a dated Ubuntu snapshot), and `anet-micro`'s tests SHALL pass under QEMU's `mps3-an547` machine.
 - **MIC-15.** WHERE the target is Cortex-M55, the image SHALL link the heap allocator's entry points to a stop that fails the run, so a heap allocation cannot pass unseen.
 - **MIC-16.** WHERE the target is Cortex-M55, the person detection test model's outputs SHALL be within one int8 step of the host's reference kernels on the same input.
 - **MIC-17.** A fuzz target SHALL pass arbitrary bytes to `anet_micro_load` and, when they load, to `anet_micro_invoke`, and SHALL run on Linux with AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer.
 - **MIC-18.** The threat model SHALL list the micro tier's assets, ways in and controls, and TODO.md SHALL list the specs that follow and the checks owed.
 
+The imported runtime (revision 2):
+
+- **MIC-19.** `micro/runtime/` SHALL hold every file of the runtime's tree at `9611ed2e`, with names mapped by MIC-21, except the files Design lists as left out, and the status log SHALL list every file left out.
+- **MIC-20.** The import commit SHALL change nothing but names (MIC-21), the files left out (MIC-19) and the generated files rebuilt from renamed sources (MIC-22). Every change of ours after it SHALL be its own commit.
+- **MIC-21.** No file name, path, symbol, macro, CMake option or target, string or comment under `micro/` SHALL contain the imported codebase's names, except the strings a model file carries (the file identifier and the converters' custom operator names) and the format's file extension. The rename SHALL keep distinct names distinct: IF two names of the imported tree would map to one name, THEN the import SHALL refuse until the rename table maps them apart.
+- **MIC-22.** Files the imported tree generates from a schema SHALL be regenerated from their renamed schema with the compiler built from the locked FlatBuffers, and never edited by hand; regenerating SHALL reproduce the committed files.
+- **MIC-23.** WHEN the runtime's own suite is built from the imported revision and from `micro/runtime/` in the same environment, the two runs SHALL report the same test cases, with names mapped by MIC-21, and the same results; and the host build SHALL pass `anet-micro`'s tests from `micro/runtime/`.
+- **MIC-24.** A model file that loads on the imported revision SHALL load and give the same outputs on `micro/runtime/`: the file identifier, the schema's field order and the custom operator names are kept.
+
 ## Verification
 
 | Requirement | Check | Evidence |
 |---|---|---|
-| MIC-1 | Review of the lock: every directory under `vendor/micro/` comes from one item | macOS arm64, 2026-11-18: `vendor/micro/` holds exactly `runtime`, `flatbuffers`, `kissfft`, `cmsis-nn` and `cmsis-core`, one per lock item, each with its stamp. |
+| MIC-1 | Review of the lock: every directory under `vendor/micro/` comes from one item | Revision 1, macOS arm64, 2026-11-18: `vendor/micro/` holds exactly `runtime`, `flatbuffers`, `kissfft`, `cmsis-nn` and `cmsis-core`, one per lock item, each with its stamp. Owed for revision 2: the same review once the runtime item has left the lock. |
 | MIC-2 | Fetch with one hash changed in a copy of the lock: refused, both hashes reported, no directory left | macOS arm64, 2026-11-18: a copy of the lock with KissFFT's hash set to zeros exits 1 with both hashes; the output holds no `kissfft` folder and no staging copy, and the bad download is deleted. |
-| MIC-3 | Fetch with a patch that does not apply: refused, no directory left | macOS arm64, 2026-11-18: a patch for a line KissFFT does not have exits 1 naming the patch; no `kissfft` folder is left. The runtime's own patch `0001-arena-shortfall.patch` applies on every fetch. |
+| MIC-3 | Fetch with a patch that does not apply: refused, no directory left | macOS arm64, 2026-11-18: a patch for a line KissFFT does not have exits 1 naming the patch; no `kissfft` folder is left. Revision 1's runtime patch applied on every fetch; from revision 2 that change is a commit in `micro/runtime/`. |
 | MIC-4 | Configure and build the Cortex-M55 target in the build image with `--network none` | Pending |
 | MIC-5 | Tests: truncated model, flipped bytes in the root offset, a wrong file identifier, a wrong schema version, a vector length past the end; each refused with `MODEL_INVALID` | macOS arm64, 2026-11-18, `anet_micro_tests`: truncated to half and to 7 bytes, `XXXX` identifier, version 4, the buffers vector's length set to 2^31-1, a tensor's buffer number past the end, an operator input of 9 in a three-tensor model, and a buffer stored outside the file are each refused with `MODEL_INVALID`. |
 | MIC-6 | Test: a model whose operator table names a custom operator the firmware lacks is refused with that operator's code | macOS arm64, 2026-11-18: `a missing custom operator is named` gets code 32 and the name `AnetNotAnOperator`. |
@@ -118,11 +135,17 @@ Targets and checks:
 | MIC-9 | Tests: SHA-256 against the FIPS 180-4 example vectors; the digest returned by invoke equals the model's digest | macOS arm64, 2026-11-18: the four FIPS 180-4 examples, lengths 55, 56, 63, 64, 65 and 119 and one million bytes match; the load digest equals SHA-256 of the model, and each invoke returns it. |
 | MIC-10, MIC-11 | Tests: wrong type, wrong size, index out of range, null pointers, calls after unload | macOS arm64, 2026-11-18: wrong type, one byte short or long and indices 1 and 3 give `TENSOR_MISMATCH`; null pointers, a misaligned model, a second unload and every call after unload give `ARGUMENT`. |
 | MIC-12 | Test: invoke with an input the model refuses inside its kernels | macOS arm64, 2026-11-18: a gather model answers index 2 with 3.5 and refuses index 99 with `INVOKE_FAILED`, leaving the digest unwritten. |
-| MIC-13 | Host run of the runtime's suite and `anet-micro`'s tests on macOS arm64 and in the build image | macOS arm64, 2026-11-18: `anet_micro_tests` 19 of 19 with the reference kernels from the pinned and patched sources. Owed: the runtime's own suite from the pinned and patched sources, and both in the build image. |
+| MIC-13 | Withdrawn in revision 2; checked as MIC-23 | Before withdrawal, macOS arm64, 2026-11-18: `anet_micro_tests` 19 of 19 with the reference kernels from the pinned and patched download. |
 | MIC-14 | Tests under `qemu-system-arm -machine mps3-an547` | Pending |
 | MIC-16 | The person detection test: person and no-person images, outputs compared with the host reference values within one step | Pending |
 | MIC-17 | Fuzz run in the build image; time and executions recorded | Pending |
 | MIC-18 | Review of `security/threat-model.md` and `TODO.md` | Pending |
+| MIC-19 | A script outside the repository maps every file of the imported tree through the rename and reports any that Git does not hold under `micro/runtime/`, apart from the files left out | Pending |
+| MIC-20 | The import run again from the pinned archive into an empty folder and compared with the import commit's `micro/runtime/` | Pending |
+| MIC-21 | `vision/scripts/check-names` over `micro/` with the micro digest list: 0 files; a planted name in a file name and in a file's text each reported; the import run on a tree with a planted colliding pair refuses | Pending |
+| MIC-22 | Generated files rebuilt twice with the locked compiler and compared with the committed files | Pending |
+| MIC-23 | The runtime's suite built from the imported revision and from `micro/runtime/` on macOS arm64 and in the build image, test lists mapped and compared; `anet_micro_tests` from `micro/runtime/` | Pending |
+| MIC-24 | The person detection and keyword models from the imported tree run on both builds with the same inputs; outputs compared byte for byte | Pending |
 
 ## Design
 
@@ -130,9 +153,11 @@ Targets and checks:
 
 ```
 micro/
-  third-party.lock          pinned sources with SHA-256
+  runtime/                  the imported runtime, renamed, ours to change
+  third-party.lock          pinned dependencies with SHA-256
   scripts/fetch-third-party fetch, check, unpack, patch into vendor/micro/
-  patches/<item>/           our changes to a third-party item, applied in order
+  scripts/name-digests.json the micro tier's forbidden names, as digests
+  patches/<item>/           our changes to a fetched dependency, applied in order
   CMakeLists.txt            anet-micro, its tests and the fuzz target
   include/anet_micro.h      the C API firmware calls
   src/                      the library (C++17, no exceptions, no RTTI)
@@ -142,7 +167,28 @@ micro/
   docker/build.Dockerfile   cross compiler, QEMU and clang, pinned
 ```
 
-The runtime and its dependencies stay pinned third-party sources in `vendor/micro/`, built from `micro/CMakeLists.txt`. They are carried as shipped dependencies with their licences in the SBOM, like llama.cpp and OpenVINO in the engine. Any change of ours to them is a patch file in `micro/patches/`, so every change we make is a reviewed diff and a new upstream commit is taken by moving the pin and re-applying our patches.
+The runtime is our code from revision 2 on. Its dependencies (FlatBuffers, KissFFT, CMSIS-NN, CMSIS 6) stay pinned third-party sources in `vendor/micro/`, carried as shipped dependencies with their licences in the SBOM, like llama.cpp and OpenVINO in the engine.
+
+### The imported runtime
+
+The runtime's tree is copied whole into `micro/runtime/` and renamed by a one-time import run outside the repository, because its rename table has to spell the names the repository must not hold (as in specs/0030). The import record (source URL, archive digest, the table and the script) is kept in company records. The rename:
+
+- Paths: the framework-named source root becomes `micro/runtime/anet_runtime/`, so an include reads `anet_runtime/micro/micro_interpreter.h`; the Python package becomes `anet_runtime`; the signal library keeps `signal/`.
+- Symbols: each spelling family maps to one Antinet spelling: lower case to `anet_runtime`, camel case to `AnetRuntime`, upper case and macros to `ANET_RUNTIME`, include guards likewise. The namespace becomes `anet_runtime`, the C types `AnetRuntimeTensor`, `AnetRuntimeStatus` and so on, the CMake targets `anet_runtime::micro` and `anet_runtime::signal`, the CMake options `ANET_RUNTIME_*`.
+- Names that differ only in the codebase's spelling are mapped apart by explicit entries in the table, and the import refuses to run while any two names still map to one (MIC-21).
+- Kept as they are: the file identifier `TFL3`, the custom operator names converters write, and the `.tflite` extension, because they are the model format every converter produces (MIC-24). The schema keeps its field order; only its namespace and type names change, which a flatbuffer does not carry.
+- Comments and documents that name the codebase, its owners or its services are rewritten or removed; header comments naming its authors are removed.
+- Generated files (the model schema, the compression metadata schema and the layer-by-layer tool schema) are rebuilt from the renamed `.fbs` files with `flatc` built from the locked FlatBuffers (MIC-22).
+
+Left out of the import, each listed in the status log when it runs:
+
+- `.github/`: workflows run only at a repository root, and they publish the codebase's own package and file its own issues.
+- `AUTHORS`, `CODEOWNERS`, `CONTRIBUTING.md`, `SECURITY.md`: the codebase's own people and processes; Antinet's are at the repository root.
+- The Python files that import the outside training framework's own package (31 files: model generators, converter-driven tools and their tests): they make and convert models, which is 0069's work, and they would carry the framework's name in every import line. 0069 decides which come back, adapted to its converters.
+
+Our changes to the runtime are ordinary commits after the import: first the arena shortfall (record the largest number of bytes an allocation lacked, and refuse a request larger than the free space before moving any pointer). A later upstream fix is taken by renaming the new upstream revision with the same table outside the repository, diffing it against the renamed import, and applying that diff as a reviewed commit.
+
+The model check stays in `anet-micro` (Checks on load): the C API is the only entry firmware uses, and the check is already tested there. Moving it into the interpreter's own load is possible now that the runtime is ours, and is a change for a later spec if a second entry ever appears.
 
 ### The API
 
@@ -164,7 +210,7 @@ The digest is computed by our own SHA-256 (FIPS 180-4), small enough for any mic
 
 - **ExecuTorch.** Better on Ethos-U and reads PyTorch exports directly. Rejected for now: it would be about seven times more code to own, it moves twelve times faster, and its build needs PyTorch on the build machine. Its PyTorch path is covered by litert-torch in 0069. This choice can be reversed: the API in `anet_micro.h` names no runtime type.
 - **Our own runtime in Rust.** Rejected: it would duplicate a mature interpreter. The kernels would still come from CMSIS-NN, so most of the speed would not change.
-- **Patching the runtime to verify the model.** The check sits in `anet-micro` instead, so it holds whichever runtime pin is used, and nothing in the runtime has to change for it.
+- **Keeping the runtime as a pinned download with patch files (revision 1).** Rejected in revision 2: every change would stay a patch against someone else's tree, renames would be impossible, and the code a site runs would not be code we hold in our own repository.
 - **A real board for the first spec.** QEMU runs the same Helium instructions, so it gives correctness and sizes. It cannot give speed, which belongs to 0072.
 
 ### Trade-offs on purpose
@@ -175,10 +221,13 @@ The digest is computed by our own SHA-256 (FIPS 180-4), small enough for any mic
 ## Risks and open questions
 
 - QEMU does not model timing, so no latency is claimed here.
-- The runtime's pinned GitHub archive could change its bytes if GitHub regenerates archives; the fetch then fails closed, and the store copy of each archive (as in the vision tier) is the fix if it ever happens.
+- A fetched dependency's GitHub archive could change its bytes if GitHub regenerates archives; the fetch then fails closed, and the store copy of each archive (as in the vision tier) is the fix if it ever happens.
+- The runtime's Bazel and Make builds and its CI files are carried renamed but not built: CMake is our build. A file they alone use can break unseen; a later spec either builds them or removes them.
+- Upstream fixes now arrive only when we take them (The imported runtime); the TODO entry for the tier lists a periodic review of upstream security fixes.
 - The SBOM does not yet read `micro/third-party.lock`, as for `vision/`; recorded in TODO.md.
 
 ## Status log
 
 - 2026-11-18: Draft and Approved by Ibrahim Rayamah by delegation ("plan the spec, for micro/, and start implementation"). Runtime chosen from a source read and build of two candidates on 2026-11-18 (Context).
 - 2026-11-18: Implementation started. Decided while implementing: the runtime gains one patch, `0001-arena-shortfall.patch`, which records the largest number of bytes an allocation lacked so a refused load can say how much arena is missing, and refuses a request larger than the free space before moving any pointer (the unpatched code computes `tail - size` first). The model check found that converters write the filter's quantized dimension into one-dimensional bias tensors (rank 1, dimension 3 in the person detection model), so a vector's per-channel scales are counted against its length. The runtime also reads every subgraph's input and output lists and the per-tensor `buffer` number without checks, so those are checked too. The build image is x86-64, because Ubuntu's snapshot service does not cover the arm64 archive; `ca-certificates` comes from the base image's archive, since the snapshot answers only over HTTPS. The image build, the device run and the fuzz run stopped on 2026-11-18 when the build machine's disk filled (121 MB free); they are owed (TODO.md).
+- 2026-11-18: Returned to Draft as revision 2. Ibrahim Rayamah had asked for the runtime to be cloned under `micro/` and edited directly, as `vision/` was; revision 1 kept it as a fetched download with a patch file. Revision 2 withdraws MIC-13 for MIC-23 and adds MIC-19 to MIC-24. The host evidence for MIC-2 to MIC-12 stays valid: those checks do not depend on where the runtime's source lives, and they are run again on `micro/runtime/` before the spec is marked Implemented.
