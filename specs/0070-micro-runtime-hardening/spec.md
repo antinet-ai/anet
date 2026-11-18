@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | The fuzz findings of specs/0069 (MIC-17): a model that passes the flatbuffer verifier can still drive the micro runtime into undefined behaviour, out-of-bounds reads and aborts. AGENTS.md section 1 (fuzz-test anything read from outside, keep evidence), section 2 (verify before loading); the rule that every failing thing found is fixed in the next spec |
 | Affects | `micro/src/model_check.{h,cc}` and its tests; `micro/runtime/` (kernels and the quantization helpers it shares); `micro/fuzz/` (the target and a regression corpus); `micro/tests/`; `security/threat-model.md`; `TODO.md`; specs/0069's MIC-17 evidence |
-| Approved by | |
+| Approved by | Ibrahim Rayamah, 2026-11-18 ("Approve 0070") |
 
 ## Problem and outcome
 
@@ -136,3 +136,4 @@ Every group in Context gets its root cause written into the status log before it
 ## Status log
 
 - 2026-11-18: Draft, from the fuzz run of specs/0069 MIC-17.
+- 2026-11-18: Approved by Ibrahim Rayamah ("Approve 0070").
