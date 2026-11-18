@@ -5,7 +5,7 @@
 
 #include "check.h"
 #include "fixtures.h"
-#include "tensorflow/lite/micro/schema/schema_generated.h"
+#include "anet_runtime/micro/schema/schema_generated.h"
 #include "test_list.h"
 
 namespace anet_micro_test {
@@ -30,44 +30,44 @@ size_t BuildGatherModel(Damage damage) {
       reinterpret_cast<const uint8_t*>(kParameters), sizeof(kParameters));
   const uint64_t outside_offset = damage == Damage::kBufferOutsideTheFile ? 1u << 20 : 0;
   const uint64_t outside_size = damage == Damage::kBufferOutsideTheFile ? 16 : 0;
-  const std::vector<flatbuffers::Offset<tflite::Buffer>> buffers = {
-      tflite::CreateBuffer(builder),
-      tflite::CreateBuffer(builder, parameter_bytes),
-      tflite::CreateBuffer(builder, 0, outside_offset, outside_size),
+  const std::vector<flatbuffers::Offset<anet_runtime::Buffer>> buffers = {
+      anet_runtime::CreateBuffer(builder),
+      anet_runtime::CreateBuffer(builder, parameter_bytes),
+      anet_runtime::CreateBuffer(builder, 0, outside_offset, outside_size),
   };
 
   const std::vector<int32_t> table_shape = {static_cast<int32_t>(kParameterCount)};
   const std::vector<int32_t> one_shape = {1};
-  const std::vector<flatbuffers::Offset<tflite::Tensor>> tensors = {
-      tflite::CreateTensorDirect(builder, &table_shape, tflite::TensorType_FLOAT32, 1, "table"),
-      tflite::CreateTensorDirect(builder, &one_shape, tflite::TensorType_INT32, 0, "index"),
-      tflite::CreateTensorDirect(builder, &one_shape, tflite::TensorType_FLOAT32, 2, "value"),
+  const std::vector<flatbuffers::Offset<anet_runtime::Tensor>> tensors = {
+      anet_runtime::CreateTensorDirect(builder, &table_shape, anet_runtime::TensorType_FLOAT32, 1, "table"),
+      anet_runtime::CreateTensorDirect(builder, &one_shape, anet_runtime::TensorType_INT32, 0, "index"),
+      anet_runtime::CreateTensorDirect(builder, &one_shape, anet_runtime::TensorType_FLOAT32, 2, "value"),
   };
 
   const int32_t first_input = damage == Damage::kOperatorInputOutOfRange ? 9 : 0;
   const std::vector<int32_t> operator_inputs = {first_input, 1};
   const std::vector<int32_t> operator_outputs = {2};
-  const auto gather_options = tflite::CreateGatherOptions(builder, 0, 0).Union();
-  const std::vector<flatbuffers::Offset<tflite::Operator>> operators = {
-      tflite::CreateOperatorDirect(builder, 0, &operator_inputs, &operator_outputs,
-                                   tflite::BuiltinOptions_GatherOptions, gather_options)};
+  const auto gather_options = anet_runtime::CreateGatherOptions(builder, 0, 0).Union();
+  const std::vector<flatbuffers::Offset<anet_runtime::Operator>> operators = {
+      anet_runtime::CreateOperatorDirect(builder, 0, &operator_inputs, &operator_outputs,
+                                   anet_runtime::BuiltinOptions_GatherOptions, gather_options)};
 
   const std::vector<int32_t> subgraph_inputs = {1};
   const std::vector<int32_t> subgraph_outputs = {2};
-  const std::vector<flatbuffers::Offset<tflite::SubGraph>> subgraphs = {
-      tflite::CreateSubGraphDirect(builder, &tensors, &subgraph_inputs, &subgraph_outputs,
+  const std::vector<flatbuffers::Offset<anet_runtime::SubGraph>> subgraphs = {
+      anet_runtime::CreateSubGraphDirect(builder, &tensors, &subgraph_inputs, &subgraph_outputs,
                                    &operators, "main")};
 
   const bool custom = damage == Damage::kMissingCustomOperator;
-  const std::vector<flatbuffers::Offset<tflite::OperatorCode>> operator_codes = {
-      tflite::CreateOperatorCode(
-          builder, custom ? tflite::BuiltinOperator_CUSTOM : tflite::BuiltinOperator_GATHER,
+  const std::vector<flatbuffers::Offset<anet_runtime::OperatorCode>> operator_codes = {
+      anet_runtime::CreateOperatorCode(
+          builder, custom ? anet_runtime::BuiltinOperator_CUSTOM : anet_runtime::BuiltinOperator_GATHER,
           custom ? builder.CreateString("AnetNotAnOperator") : 0, 1,
-          custom ? tflite::BuiltinOperator_CUSTOM : tflite::BuiltinOperator_GATHER)};
+          custom ? anet_runtime::BuiltinOperator_CUSTOM : anet_runtime::BuiltinOperator_GATHER)};
 
-  const auto model = tflite::CreateModelDirect(builder, 3, &operator_codes, &subgraphs, "test",
+  const auto model = anet_runtime::CreateModelDirect(builder, 3, &operator_codes, &subgraphs, "test",
                                                &buffers);
-  tflite::FinishModelBuffer(builder, model);
+  anet_runtime::FinishModelBuffer(builder, model);
   if (builder.GetSize() > sizeof(built_model)) {
     return 0;
   }
@@ -84,7 +84,7 @@ void AMissingCustomOperatorIsNamed() {
   anet_micro_failure failure;
   ANET_CHECK(LoadModel(built_model, size, &model, &failure) ==
              ANET_MICRO_ERROR_OPERATOR_UNAVAILABLE);
-  ANET_CHECK(failure.operator_code == tflite::BuiltinOperator_CUSTOM);
+  ANET_CHECK(failure.operator_code == anet_runtime::BuiltinOperator_CUSTOM);
   ANET_CHECK(std::strcmp(failure.operator_name, "AnetNotAnOperator") == 0);
 }
 

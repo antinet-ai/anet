@@ -5,7 +5,7 @@ namespace anet_micro {
 bool RegisterOperators(OperatorResolver& resolver) {
   // Every operator the runtime provides, so any converted model finds its kernels. AddEthosU
   // registers nothing in a build without the NPU driver.
-  const TfLiteStatus statuses[] = {
+  const AnetRuntimeStatus statuses[] = {
       resolver.AddAbs(),
       resolver.AddAdd(),
       resolver.AddAddN(),
@@ -126,8 +126,8 @@ bool RegisterOperators(OperatorResolver& resolver) {
       resolver.AddWindow(),
       resolver.AddZerosLike(),
   };
-  for (const TfLiteStatus status : statuses) {
-    if (status != kTfLiteOk) {
+  for (const AnetRuntimeStatus status : statuses) {
+    if (status != kAnetRuntimeOk) {
       return false;
     }
   }

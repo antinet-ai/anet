@@ -2,8 +2,8 @@
 
 #include <cstring>
 
-#include "tensorflow/lite/micro/flatbuffer_utils.h"
-#include "tensorflow/lite/micro/micro_interpreter.h"
+#include "anet_runtime/micro/flatbuffer_utils.h"
+#include "anet_runtime/micro/micro_interpreter.h"
 
 namespace anet_micro {
 namespace {
@@ -39,7 +39,7 @@ bool TensorIndicesAreValid(const flatbuffers::Vector<int32_t>* indices, size_t t
 // channel. Converters write the filter's quantized dimension into one-dimensional bias tensors
 // too (measured on the person detection model: rank 1, dimension 3), and the runtime reads a
 // bias's scales by element, so a vector needs one scale per element instead.
-bool PerChannelScalesFitTheShape(const tflite::Tensor& tensor, int32_t quantized_dimension,
+bool PerChannelScalesFitTheShape(const anet_runtime::Tensor& tensor, int32_t quantized_dimension,
                                  size_t scale_count) {
   const auto* shape = tensor.shape();
   if (shape == nullptr || shape->size() == 0) {
@@ -55,7 +55,7 @@ bool PerChannelScalesFitTheShape(const tflite::Tensor& tensor, int32_t quantized
          scale_count;
 }
 
-bool TensorIsValid(const tflite::Tensor& tensor, size_t buffer_count) {
+bool TensorIsValid(const anet_runtime::Tensor& tensor, size_t buffer_count) {
   if (tensor.buffer() >= buffer_count || tensor.sparsity() != nullptr) {
     return false;
   }
@@ -87,7 +87,7 @@ bool TensorIsValid(const tflite::Tensor& tensor, size_t buffer_count) {
   return true;
 }
 
-bool SubgraphReferencesAreValid(const tflite::Operator& op, size_t subgraph_count) {
+bool SubgraphReferencesAreValid(const anet_runtime::Operator& op, size_t subgraph_count) {
   if (const auto* if_options = op.builtin_options_as_IfOptions()) {
     return IndexIsBelow(if_options->then_subgraph_index(), subgraph_count) &&
            IndexIsBelow(if_options->else_subgraph_index(), subgraph_count);
@@ -102,12 +102,12 @@ bool SubgraphReferencesAreValid(const tflite::Operator& op, size_t subgraph_coun
   return true;
 }
 
-bool SubgraphIsValid(const tflite::SubGraph& subgraph, size_t buffer_count,
+bool SubgraphIsValid(const anet_runtime::SubGraph& subgraph, size_t buffer_count,
                      size_t operator_code_count, size_t subgraph_count) {
   const auto* tensors = subgraph.tensors();
   const size_t tensor_count = tensors == nullptr ? 0 : tensors->size();
   if (tensors != nullptr) {
-    for (const tflite::Tensor* tensor : *tensors) {
+    for (const anet_runtime::Tensor* tensor : *tensors) {
       if (!TensorIsValid(*tensor, buffer_count)) {
         return false;
       }
@@ -125,7 +125,7 @@ bool SubgraphIsValid(const tflite::SubGraph& subgraph, size_t buffer_count,
   if (operators == nullptr) {
     return true;
   }
-  for (const tflite::Operator* op : *operators) {
+  for (const anet_runtime::Operator* op : *operators) {
     if (op->opcode_index() >= operator_code_count ||
         op->large_custom_options_offset() > kLargestInBufferOffset ||
         !TensorIndicesAreValid(op->inputs(), tensor_count, true) ||
@@ -138,8 +138,8 @@ bool SubgraphIsValid(const tflite::SubGraph& subgraph, size_t buffer_count,
   return true;
 }
 
-bool BuffersAreValid(const tflite::Model& model, size_t buffer_count) {
-  for (const tflite::Buffer* buffer : *model.buffers()) {
+bool BuffersAreValid(const anet_runtime::Model& model, size_t buffer_count) {
+  for (const anet_runtime::Buffer* buffer : *model.buffers()) {
     if (buffer->offset() > kLargestInBufferOffset) {
       return false;
     }
@@ -152,7 +152,7 @@ bool BuffersAreValid(const tflite::Model& model, size_t buffer_count) {
     }
   }
   if (const auto* metadata = model.metadata()) {
-    for (const tflite::Metadata* entry : *metadata) {
+    for (const anet_runtime::Metadata* entry : *metadata) {
       if (entry->buffer() >= buffer_count) {
         return false;
       }
@@ -176,11 +176,11 @@ void CopyOperatorName(const flatbuffers::String* name, anet_micro_failure& failu
 
 bool ModelStructureIsValid(const uint8_t* model_bytes, size_t model_size) {
   flatbuffers::Verifier verifier(model_bytes, model_size);
-  if (!tflite::VerifyModelBuffer(verifier)) {
+  if (!anet_runtime::VerifyModelBuffer(verifier)) {
     return false;
   }
-  const tflite::Model* model = tflite::GetModel(model_bytes);
-  if (model->version() != TFLITE_SCHEMA_VERSION) {
+  const anet_runtime::Model* model = anet_runtime::GetModel(model_bytes);
+  if (model->version() != ANET_RUNTIME_SCHEMA_VERSION) {
     return false;
   }
   const auto* subgraphs = model->subgraphs();
@@ -194,7 +194,7 @@ bool ModelStructureIsValid(const uint8_t* model_bytes, size_t model_size) {
   }
   const size_t operator_code_count =
       model->operator_codes() == nullptr ? 0 : model->operator_codes()->size();
-  for (const tflite::SubGraph* subgraph : *subgraphs) {
+  for (const anet_runtime::SubGraph* subgraph : *subgraphs) {
     if (!SubgraphIsValid(*subgraph, buffer_count, operator_code_count, subgraphs->size())) {
       return false;
     }
@@ -202,15 +202,15 @@ bool ModelStructureIsValid(const uint8_t* model_bytes, size_t model_size) {
   return true;
 }
 
-bool ModelOperatorsAreAvailable(const tflite::Model& model, const tflite::MicroOpResolver& resolver,
+bool ModelOperatorsAreAvailable(const anet_runtime::Model& model, const anet_runtime::MicroOpResolver& resolver,
                                 anet_micro_failure& failure) {
   const auto* operator_codes = model.operator_codes();
   if (operator_codes == nullptr) {
     return true;
   }
-  for (const tflite::OperatorCode* operator_code : *operator_codes) {
-    const tflite::BuiltinOperator code = tflite::micro::GetBuiltinCode(operator_code);
-    const bool is_custom = code == tflite::BuiltinOperator_CUSTOM;
+  for (const anet_runtime::OperatorCode* operator_code : *operator_codes) {
+    const anet_runtime::BuiltinOperator code = anet_runtime::micro::GetBuiltinCode(operator_code);
+    const bool is_custom = code == anet_runtime::BuiltinOperator_CUSTOM;
     const flatbuffers::String* custom_name = operator_code->custom_code();
     const bool available = is_custom ? (custom_name != nullptr &&
                                         resolver.FindOp(custom_name->c_str()) != nullptr)

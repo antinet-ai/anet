@@ -1,4 +1,4 @@
-set(RUNTIME_EXAMPLES "${ANET_MICRO_THIRD_PARTY}/runtime/tensorflow/lite/micro")
+set(RUNTIME_EXAMPLES "${PROJECT_SOURCE_DIR}/runtime/anet_runtime/micro")
 set(EMBEDDED_ASSETS
   "anet_test_person_model|${RUNTIME_EXAMPLES}/models/person_detect.tflite"
   "anet_test_person_image|${RUNTIME_EXAMPLES}/examples/person_detection/testdata/person.bmp"

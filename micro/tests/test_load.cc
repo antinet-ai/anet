@@ -3,7 +3,7 @@
 #include "check.h"
 #include "fixtures.h"
 #include "sha256.h"
-#include "tensorflow/lite/micro/schema/schema_generated.h"
+#include "anet_runtime/micro/schema/schema_generated.h"
 #include "test_list.h"
 
 namespace anet_micro_test {
@@ -85,8 +85,8 @@ void AWrongFileIdentifierIsRefused() {
 void AWrongSchemaVersionIsRefused() {
   uint8_t* copy = PersonModelCopy();
   ANET_CHECK(copy != nullptr);
-  const tflite::Model* parsed = tflite::GetModel(copy);
-  const uint8_t* version_field = FieldAddress(parsed, tflite::Model::VT_VERSION);
+  const anet_runtime::Model* parsed = anet_runtime::GetModel(copy);
+  const uint8_t* version_field = FieldAddress(parsed, anet_runtime::Model::VT_VERSION);
   ANET_CHECK(version_field != nullptr);
   WriteLittleEndian32(copy + OffsetInModel(copy, version_field), 4);
   ANET_CHECK(LoadDamagedCopy(copy) == ANET_MICRO_ERROR_MODEL_INVALID);
@@ -95,7 +95,7 @@ void AWrongSchemaVersionIsRefused() {
 void AVectorLengthPastTheEndIsRefused() {
   uint8_t* copy = PersonModelCopy();
   ANET_CHECK(copy != nullptr);
-  const tflite::Model* parsed = tflite::GetModel(copy);
+  const anet_runtime::Model* parsed = anet_runtime::GetModel(copy);
   // A flatbuffer vector starts with its element count.
   WriteLittleEndian32(copy + OffsetInModel(copy, parsed->buffers()), 0x7fffffffu);
   ANET_CHECK(LoadDamagedCopy(copy) == ANET_MICRO_ERROR_MODEL_INVALID);
@@ -104,10 +104,10 @@ void AVectorLengthPastTheEndIsRefused() {
 void ATensorBufferIndexOutOfRangeIsRefused() {
   uint8_t* copy = PersonModelCopy();
   ANET_CHECK(copy != nullptr);
-  const tflite::Model* parsed = tflite::GetModel(copy);
+  const anet_runtime::Model* parsed = anet_runtime::GetModel(copy);
   const uint8_t* buffer_field = nullptr;
-  for (const tflite::Tensor* tensor : *parsed->subgraphs()->Get(0)->tensors()) {
-    buffer_field = FieldAddress(tensor, tflite::Tensor::VT_BUFFER);
+  for (const anet_runtime::Tensor* tensor : *parsed->subgraphs()->Get(0)->tensors()) {
+    buffer_field = FieldAddress(tensor, anet_runtime::Tensor::VT_BUFFER);
     if (buffer_field != nullptr) {
       break;
     }

@@ -18,7 +18,7 @@ if(ANET_MICRO_DEVICE)
   include("${ANET_MICRO_TARGET_SUPPORT}")
 endif()
 
-foreach(item runtime flatbuffers kissfft)
+foreach(item flatbuffers kissfft)
   if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/${item}")
     message(FATAL_ERROR
       "${ANET_MICRO_THIRD_PARTY}/${item} is missing: run micro/scripts/fetch-third-party")
@@ -30,17 +30,17 @@ if(ANET_MICRO_KERNELS STREQUAL "cmsis_nn")
     message(FATAL_ERROR "cmsis-nn is missing: run micro/scripts/fetch-third-party")
   endif()
   add_subdirectory("${ANET_MICRO_THIRD_PARTY}/cmsis-nn" cmsis-nn EXCLUDE_FROM_ALL SYSTEM)
-  set(TFLM_OPTIMIZED_KERNELS "cmsis_nn" CACHE STRING "" FORCE)
+  set(ANET_MICRO_RUNTIME_OPTIMIZED_KERNELS "cmsis_nn" CACHE STRING "" FORCE)
 elseif(NOT ANET_MICRO_KERNELS STREQUAL "reference")
   message(FATAL_ERROR "ANET_MICRO_KERNELS must be reference or cmsis_nn")
 endif()
 
-set(TFLM_FLATBUFFERS_DIR "${ANET_MICRO_THIRD_PARTY}/flatbuffers" CACHE PATH "" FORCE)
-set(TFLM_KISSFFT_DIR "${ANET_MICRO_THIRD_PARTY}/kissfft" CACHE PATH "" FORCE)
-set(TFLM_ENABLE_SIGNAL ON CACHE BOOL "" FORCE)
-set(TFLM_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(TFLM_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory("${ANET_MICRO_THIRD_PARTY}/runtime" runtime EXCLUDE_FROM_ALL SYSTEM)
+set(ANET_MICRO_RUNTIME_FLATBUFFERS_DIR "${ANET_MICRO_THIRD_PARTY}/flatbuffers" CACHE PATH "" FORCE)
+set(ANET_MICRO_RUNTIME_KISSFFT_DIR "${ANET_MICRO_THIRD_PARTY}/kissfft" CACHE PATH "" FORCE)
+set(ANET_MICRO_RUNTIME_ENABLE_SIGNAL ON CACHE BOOL "" FORCE)
+set(ANET_MICRO_RUNTIME_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ANET_MICRO_RUNTIME_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(runtime EXCLUDE_FROM_ALL SYSTEM)
 
 set(ANET_MICRO_WARNINGS -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror)
 
@@ -50,7 +50,7 @@ add_library(anet_micro STATIC
   src/operators.cc
   src/sha256.cc)
 target_include_directories(anet_micro PUBLIC include PRIVATE src)
-target_link_libraries(anet_micro PUBLIC tflm::micro tflm::signal)
+target_link_libraries(anet_micro PUBLIC anet_micro_runtime::micro anet_micro_runtime::signal)
 target_compile_options(anet_micro PRIVATE ${ANET_MICRO_WARNINGS}
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 

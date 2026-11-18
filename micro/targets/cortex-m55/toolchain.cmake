@@ -15,7 +15,7 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "${ANET_MICRO_CPU_FLAGS} -Wl,--gc-sections")
 
 set(ANET_MICRO_DEVICE ON CACHE BOOL "Build for a device without an operating system" FORCE)
 set(ANET_MICRO_KERNELS "cmsis_nn" CACHE STRING "" FORCE)
-set(TFLM_SYSTEM_TARGET "cortex_m_generic" CACHE STRING "" FORCE)
+set(ANET_MICRO_RUNTIME_SYSTEM_TARGET "cortex_m_generic" CACHE STRING "" FORCE)
 set(CMSIS_PATH "${CMAKE_CURRENT_LIST_DIR}/../../../vendor/micro/cmsis-core" CACHE PATH "" FORCE)
 set(CMAKE_CROSSCOMPILING_EMULATOR
     qemu-system-arm;-machine;mps3-an547;-nographic;-semihosting-config;enable=on,target=native;-kernel

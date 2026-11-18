@@ -5,8 +5,8 @@
 #include <cstdint>
 
 #include "anet_micro.h"
-#include "tensorflow/lite/micro/micro_op_resolver.h"
-#include "tensorflow/lite/micro/schema/schema_generated.h"
+#include "anet_runtime/micro/micro_op_resolver.h"
+#include "anet_runtime/micro/schema/schema_generated.h"
 
 namespace anet_micro {
 
@@ -17,7 +17,7 @@ bool ModelStructureIsValid(const uint8_t* model_bytes, size_t model_size);
 
 // True when the resolver has a kernel for every operator code the model lists. On false,
 // failure names the first missing operator.
-bool ModelOperatorsAreAvailable(const tflite::Model& model, const tflite::MicroOpResolver& resolver,
+bool ModelOperatorsAreAvailable(const anet_runtime::Model& model, const anet_runtime::MicroOpResolver& resolver,
                                 anet_micro_failure& failure);
 
 }  // namespace anet_micro

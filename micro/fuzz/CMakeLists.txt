@@ -7,7 +7,7 @@ set(INSTRUMENTATION -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-re
 
 # The runtime and the library are instrumented too, so a fault inside the runtime is caught where
 # it happens rather than when it reaches our code.
-foreach(instrumented anet_micro tflm_micro tflm_signal)
+foreach(instrumented anet_micro anet_micro_runtime_micro anet_micro_runtime_signal)
   target_compile_options(${instrumented} PRIVATE ${INSTRUMENTATION})
 endforeach()
 

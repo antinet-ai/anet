@@ -2,15 +2,6 @@
   "schema": 1,
   "items": [
     {
-      "name": "runtime",
-      "version": "9611ed2e1cfa75a58b8217baf024e14f656d7b37",
-      "licence": "Apache-2.0",
-      "url": "https://github.com/tensorflow/tflite-micro/archive/9611ed2e1cfa75a58b8217baf024e14f656d7b37.tar.gz",
-      "sha256": "2efb3f604fa28c469fd98c36aebca708d732bfc1a79b3eed8d46a754a2a94d16",
-      "unpack": "tar",
-      "destination": "runtime"
-    },
-    {
       "name": "flatbuffers",
       "version": "25.9.23",
       "licence": "Apache-2.0",

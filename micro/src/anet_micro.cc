@@ -6,10 +6,10 @@
 #include "model_check.h"
 #include "operators.h"
 #include "sha256.h"
-#include "tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.h"
-#include "tensorflow/lite/micro/memory_planner/greedy_memory_planner.h"
-#include "tensorflow/lite/micro/micro_allocator.h"
-#include "tensorflow/lite/micro/micro_interpreter.h"
+#include "anet_runtime/micro/arena_allocator/single_arena_buffer_allocator.h"
+#include "anet_runtime/micro/memory_planner/greedy_memory_planner.h"
+#include "anet_runtime/micro/micro_allocator.h"
+#include "anet_runtime/micro/micro_interpreter.h"
 
 // The model's state sits at the start of the caller's arena; the runtime's allocator, planner
 // and interpreter live inside it so that the arena is the model's whole memory budget.
@@ -17,11 +17,11 @@ struct anet_micro_model {
   uint32_t loaded_marker;
   anet_micro_digest digest;
   anet_micro::OperatorResolver resolver;
-  tflite::SingleArenaBufferAllocator buffer_allocator;
-  tflite::GreedyMemoryPlanner memory_planner;
-  alignas(tflite::MicroInterpreter) unsigned char interpreter_storage[sizeof(
-      tflite::MicroInterpreter)];
-  tflite::MicroInterpreter* interpreter;
+  anet_runtime::SingleArenaBufferAllocator buffer_allocator;
+  anet_runtime::GreedyMemoryPlanner memory_planner;
+  alignas(anet_runtime::MicroInterpreter) unsigned char interpreter_storage[sizeof(
+      anet_runtime::MicroInterpreter)];
+  anet_runtime::MicroInterpreter* interpreter;
 
   anet_micro_model(uint8_t* runtime_arena, size_t runtime_arena_size)
       : loaded_marker(0),
@@ -48,30 +48,30 @@ bool IsLoaded(const anet_micro_model* model) {
   return model != nullptr && model->loaded_marker == kLoadedMarker && model->interpreter != nullptr;
 }
 
-anet_micro_type ToPublicType(TfLiteType type) {
+anet_micro_type ToPublicType(AnetRuntimeType type) {
   switch (type) {
-    case kTfLiteFloat32:
+    case kAnetRuntimeFloat32:
       return ANET_MICRO_TYPE_FLOAT32;
-    case kTfLiteInt32:
+    case kAnetRuntimeInt32:
       return ANET_MICRO_TYPE_INT32;
-    case kTfLiteUInt8:
+    case kAnetRuntimeUInt8:
       return ANET_MICRO_TYPE_UINT8;
-    case kTfLiteInt64:
+    case kAnetRuntimeInt64:
       return ANET_MICRO_TYPE_INT64;
-    case kTfLiteBool:
+    case kAnetRuntimeBool:
       return ANET_MICRO_TYPE_BOOL;
-    case kTfLiteInt16:
+    case kAnetRuntimeInt16:
       return ANET_MICRO_TYPE_INT16;
-    case kTfLiteInt8:
+    case kAnetRuntimeInt8:
       return ANET_MICRO_TYPE_INT8;
-    case kTfLiteFloat16:
+    case kAnetRuntimeFloat16:
       return ANET_MICRO_TYPE_FLOAT16;
     default:
       return ANET_MICRO_TYPE_OTHER;
   }
 }
 
-anet_micro_status DescribeTensor(const TfLiteTensor* tensor, anet_micro_tensor_info* info) {
+anet_micro_status DescribeTensor(const AnetRuntimeTensor* tensor, anet_micro_tensor_info* info) {
   if (tensor == nullptr || tensor->dims == nullptr ||
       tensor->dims->size > ANET_MICRO_MAX_DIMENSIONS || tensor->dims->size < 0) {
     return ANET_MICRO_ERROR_TENSOR_MISMATCH;
@@ -83,8 +83,8 @@ anet_micro_status DescribeTensor(const TfLiteTensor* tensor, anet_micro_tensor_i
   for (int dimension = 0; dimension < tensor->dims->size; ++dimension) {
     info->dimensions[dimension] = tensor->dims->data[dimension];
   }
-  if (tensor->quantization.type == kTfLiteAffineQuantization) {
-    const auto* affine = static_cast<const TfLiteAffineQuantization*>(tensor->quantization.params);
+  if (tensor->quantization.type == kAnetRuntimeAffineQuantization) {
+    const auto* affine = static_cast<const AnetRuntimeAffineQuantization*>(tensor->quantization.params);
     if (affine != nullptr && affine->scale != nullptr && affine->scale->size == 1) {
       info->scale = tensor->params.scale;
       info->zero_point = tensor->params.zero_point;
@@ -95,21 +95,21 @@ anet_micro_status DescribeTensor(const TfLiteTensor* tensor, anet_micro_tensor_i
 
 // The interpreter's tensor accessors index without a range check, so every index is checked
 // against the subgraph's count first.
-TfLiteTensor* InputTensor(anet_micro_model* model, size_t index) {
+AnetRuntimeTensor* InputTensor(anet_micro_model* model, size_t index) {
   if (index >= model->interpreter->inputs_size()) {
     return nullptr;
   }
   return model->interpreter->input(index);
 }
 
-TfLiteTensor* OutputTensor(const anet_micro_model* model, size_t index) {
+AnetRuntimeTensor* OutputTensor(const anet_micro_model* model, size_t index) {
   if (index >= model->interpreter->outputs_size()) {
     return nullptr;
   }
   return model->interpreter->output(index);
 }
 
-bool TensorAccepts(const TfLiteTensor* tensor, anet_micro_type type, size_t size) {
+bool TensorAccepts(const AnetRuntimeTensor* tensor, anet_micro_type type, size_t size) {
   return tensor != nullptr && tensor->data.raw != nullptr && ToPublicType(tensor->type) == type &&
          type != ANET_MICRO_TYPE_OTHER && tensor->bytes == size;
 }
@@ -141,7 +141,7 @@ anet_micro_status anet_micro_load(const uint8_t* model_bytes, size_t model_size,
   if (!anet_micro::ModelStructureIsValid(model_bytes, model_size)) {
     return ANET_MICRO_ERROR_MODEL_INVALID;
   }
-  const tflite::Model* flatbuffer_model = tflite::GetModel(model_bytes);
+  const anet_runtime::Model* flatbuffer_model = anet_runtime::GetModel(model_bytes);
 
   uint8_t* const state_start = AlignUp(arena, alignof(anet_micro_model));
   uint8_t* const runtime_start = AlignUp(state_start + sizeof(anet_micro_model),
@@ -163,19 +163,19 @@ anet_micro_status anet_micro_load(const uint8_t* model_bytes, size_t model_size,
 
   // MicroAllocator::Create places itself in the arena and does not check that the placement
   // succeeded, so the room for it is checked here first.
-  const size_t allocator_bytes = sizeof(tflite::MicroAllocator) + alignof(tflite::MicroAllocator);
+  const size_t allocator_bytes = sizeof(anet_runtime::MicroAllocator) + alignof(anet_runtime::MicroAllocator);
   const size_t available_bytes =
-      model->buffer_allocator.GetAvailableMemory(alignof(tflite::MicroAllocator));
+      model->buffer_allocator.GetAvailableMemory(alignof(anet_runtime::MicroAllocator));
   if (available_bytes < allocator_bytes) {
     reported.missing_arena_bytes = allocator_bytes - available_bytes;
     return RefuseLoad(model, ANET_MICRO_ERROR_ARENA_TOO_SMALL);
   }
-  tflite::MicroAllocator* allocator =
-      tflite::MicroAllocator::Create(&model->buffer_allocator, &model->memory_planner);
+  anet_runtime::MicroAllocator* allocator =
+      anet_runtime::MicroAllocator::Create(&model->buffer_allocator, &model->memory_planner);
   model->interpreter = new (model->interpreter_storage)
-      tflite::MicroInterpreter(flatbuffer_model, model->resolver, allocator);
-  const bool allocated = model->interpreter->initialization_status() == kTfLiteOk &&
-                         model->interpreter->AllocateTensors() == kTfLiteOk;
+      anet_runtime::MicroInterpreter(flatbuffer_model, model->resolver, allocator);
+  const bool allocated = model->interpreter->initialization_status() == kAnetRuntimeOk &&
+                         model->interpreter->AllocateTensors() == kAnetRuntimeOk;
   if (!allocated) {
     const size_t shortfall = model->buffer_allocator.GetLargestShortfallBytes();
     if (shortfall > 0) {
@@ -260,7 +260,7 @@ anet_micro_status anet_micro_write_input(anet_micro_model* model, size_t index,
   if (!IsLoaded(model) || data == nullptr) {
     return ANET_MICRO_ERROR_ARGUMENT;
   }
-  TfLiteTensor* tensor = InputTensor(model, index);
+  AnetRuntimeTensor* tensor = InputTensor(model, index);
   if (!TensorAccepts(tensor, type, size)) {
     return ANET_MICRO_ERROR_TENSOR_MISMATCH;
   }
@@ -273,7 +273,7 @@ anet_micro_status anet_micro_read_output(const anet_micro_model* model, size_t i
   if (!IsLoaded(model) || data == nullptr) {
     return ANET_MICRO_ERROR_ARGUMENT;
   }
-  const TfLiteTensor* tensor = OutputTensor(model, index);
+  const AnetRuntimeTensor* tensor = OutputTensor(model, index);
   if (!TensorAccepts(tensor, type, size)) {
     return ANET_MICRO_ERROR_TENSOR_MISMATCH;
   }
@@ -285,7 +285,7 @@ anet_micro_status anet_micro_invoke(anet_micro_model* model, anet_micro_digest* 
   if (!IsLoaded(model) || model_digest == nullptr) {
     return ANET_MICRO_ERROR_ARGUMENT;
   }
-  if (model->interpreter->Invoke() != kTfLiteOk) {
+  if (model->interpreter->Invoke() != kAnetRuntimeOk) {
     return ANET_MICRO_ERROR_INVOKE_FAILED;
   }
   *model_digest = model->digest;
