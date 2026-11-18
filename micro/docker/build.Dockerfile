@@ -1,5 +1,6 @@
 # The micro tier's build image (specs/0068, MIC-14): the Arm cross compiler with newlib, QEMU for
-# the Cortex-M55 board image, and clang with libFuzzer and the sanitizers for the fuzz target.
+# the Cortex-M55 board image, clang with libFuzzer and the sanitizers for the fuzz target (llvm-18
+# for its symbolizer), and Pillow and NumPy, which the runtime's examples need when its suite builds.
 # The base is pinned by digest and every package comes from Ubuntu's archive as it was at
 # SNAPSHOT, so the same image is built every time. Ubuntu's snapshot service covers x86-64 but
 # not the arm64 ports archive, so the image is x86-64 (the release build machine's platform) and
@@ -27,8 +28,11 @@ RUN apt-get update \
       libclang-rt-18-dev \
       libnewlib-arm-none-eabi \
       libstdc++-arm-none-eabi-newlib \
+      llvm-18 \
       ninja-build \
       python3 \
+      python3-numpy \
+      python3-pil \
       qemu-system-arm \
  && rm -rf /var/lib/apt/lists/*
 
