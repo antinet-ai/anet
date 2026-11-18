@@ -30,6 +30,8 @@ void PersonDetectionGivesTheReferenceScores();
 void AMissingCustomOperatorIsNamed();
 void AnOperatorTensorIndexOutOfRangeIsRefused();
 void ABufferOutsideTheFileIsRefused();
+void EachContentRuleRefusesItsFault();
+void ValidCustomOptionsPassTheContentRules();
 void AKernelFailureIsReportedAsInvokeFailed();
 #endif
 

@@ -29,6 +29,8 @@ const TestCase kTests[] = {
     {"a missing custom operator is named", AMissingCustomOperatorIsNamed},
     {"an operator tensor index out of range is refused", AnOperatorTensorIndexOutOfRangeIsRefused},
     {"a buffer outside the file is refused", ABufferOutsideTheFileIsRefused},
+    {"each content rule refuses its fault", EachContentRuleRefusesItsFault},
+    {"valid custom options pass the content rules", ValidCustomOptionsPassTheContentRules},
     {"a kernel failure is reported as invoke failed", AKernelFailureIsReportedAsInvokeFailed},
 #endif
 };
