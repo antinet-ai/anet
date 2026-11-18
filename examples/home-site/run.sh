@@ -35,8 +35,21 @@ if [ ! -f "$here/web/.next/BUILD_ID" ]; then
 fi
 
 (cd "$here/agent" && exec uv run --locked home-agent) &
-children+=($!)
+agent=$!
+children+=($agent)
+# The agent checks its settings and reaches anet before it listens; a
+# failure there ends the run here with its own message, not later as proxy
+# errors from the screen.
+for _ in $(seq 1 100); do
+	kill -0 "$agent" 2>/dev/null || { echo "the agent stopped; its message is above" >&2; exit 1; }
+	nc -z 127.0.0.1 "${HOME_AGENT_PORT:-8787}" 2>/dev/null && break
+	sleep 0.3
+done
 (cd "$here/web" && exec npx next start --hostname 127.0.0.1 --port 3000) &
 children+=($!)
 echo "open http://127.0.0.1:3000"
-wait
+# bash 3.2 on macOS has no `wait -n`: stop everything once any part stops.
+while kill -0 "${children[@]}" 2>/dev/null; do sleep 1; done
+for child in "${children[@]}"; do
+	kill -0 "$child" 2>/dev/null || echo "a part of the example stopped (pid $child); stopping the rest" >&2
+done
