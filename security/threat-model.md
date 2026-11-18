@@ -214,7 +214,7 @@ What a compromised worker can still do under the engine's account: read and writ
 | A model needs a kernel the firmware does not have and fails partway | Every operator code is matched against the firmware's registered kernels before any tensor is allocated, and the missing one is named | MIC-6 | macOS arm64 |
 | The model grows into the firmware's memory | The model's state and every runtime allocation come from the one arena the firmware passes; the device image links the heap's entry points to a stop that fails the run | MIC-7, MIC-15 | Owed (device run) |
 | A result cannot be traced to the model that produced it | Every successful invoke returns the SHA-256 of the loaded model bytes | MIC-9 | macOS arm64 |
-| A changed runtime or kernel library enters the build | Every item is pinned by SHA-256 in `micro/third-party.lock`, refused on a mismatch, and changed only by patches in `micro/patches/`; a patch that does not apply leaves nothing unpacked | MIC-1 to MIC-3 | macOS arm64 |
+| A changed runtime or kernel library enters the build | The runtime is our code in `micro/runtime/`, changed only by reviewed commits; every third-party item is pinned by SHA-256 in `micro/third-party.lock`, refused on a mismatch, and changed only by patches in `micro/patches/`, and a patch that does not apply leaves nothing unpacked | MIC-1 to MIC-3, MIC-19, MIC-20 | macOS arm64 |
 | An unsigned or replaced model is loaded on the node | Not controlled yet: signed device bundles are specs/0070 | specs/0070 | Not controlled |
 | A node's results reach the site's records without authentication | Not controlled yet: the device gateway is specs/0071 | specs/0071 | Not controlled |
 
