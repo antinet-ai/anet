@@ -2,7 +2,7 @@
  * heap allocation anywhere in the image ends the run with exit code 97 and the entry's name
  * (specs/0068, MIC-15). */
 #include <stddef.h>
-#include <stdlib.h>
+#include <unistd.h>
 
 void anet_device_write(const char* text);
 
