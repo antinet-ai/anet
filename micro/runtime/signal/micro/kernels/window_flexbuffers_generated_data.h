@@ -1,0 +1,10 @@
+#ifndef SIGNAL_MICRO_KERNELS_TEST_DATA_GENERATION_GENERATE_WINDOW_FLEXBUFFERS_DATA_H_
+#define SIGNAL_MICRO_KERNELS_TEST_DATA_GENERATION_GENERATE_WINDOW_FLEXBUFFERS_DATA_H_
+
+extern const int g_gen_data_size_window_shift_12;
+extern const unsigned char g_gen_data_window_shift_12[];
+
+extern const int g_gen_data_size_window_shift_8;
+extern const unsigned char g_gen_data_window_shift_8[];
+
+#endif  // SIGNAL_MICRO_KERNELS_TEST_DATA_GENERATION_GENERATE_WINDOW_FLEXBUFFERS_DATA_H_

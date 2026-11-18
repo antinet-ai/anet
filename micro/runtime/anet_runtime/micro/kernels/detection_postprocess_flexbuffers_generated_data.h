@@ -1,0 +1,10 @@
+#ifndef ANET_RUNTIME_MICRO_KERNELS_DETECTION_POSTPROCESS_FLEXBUFFERS_GENERATED_DATA_H_
+#define ANET_RUNTIME_MICRO_KERNELS_DETECTION_POSTPROCESS_FLEXBUFFERS_GENERATED_DATA_H_
+
+extern const int g_gen_data_size_none_regular_nms;
+extern const unsigned char g_gen_data_none_regular_nms[];
+
+extern const int g_gen_data_size_regular_nms;
+extern const unsigned char g_gen_data_regular_nms[];
+
+#endif  // ANET_RUNTIME_MICRO_KERNELS_DETECTION_POSTPROCESS_FLEXBUFFERS_GENERATED_DATA_H_

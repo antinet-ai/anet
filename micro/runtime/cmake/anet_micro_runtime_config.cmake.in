@@ -1,0 +1,19 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+if(NOT @_ANET_MICRO_RUNTIME_BUNDLED_FLATBUFFERS@)
+  find_dependency(flatbuffers CONFIG NAMES flatbuffers FlatBuffers Flatbuffers)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/anet_micro_runtime-targets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/anet_micro_runtime_codegen.cmake")
+
+foreach(_anet_micro_runtime_comp IN ITEMS micro signal)
+  set(anet_micro_runtime_${_anet_micro_runtime_comp}_FOUND FALSE)
+  if(TARGET anet_micro_runtime::${_anet_micro_runtime_comp})
+    set(anet_micro_runtime_${_anet_micro_runtime_comp}_FOUND TRUE)
+  endif()
+endforeach()
+unset(_anet_micro_runtime_comp)
+
+check_required_components(anet_micro_runtime)
