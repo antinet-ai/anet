@@ -587,7 +587,10 @@ async fn serve_until(
         threads,
         // The product's assembly names the application tasks it serves
         // (specs/0023, VEN-1, VEN-10).
-        tasks: vec![TaskRegistration::of::<anet_sensors::PatternTask>()],
+        tasks: vec![
+            TaskRegistration::of::<anet_sensors::PatternTask>(),
+            TaskRegistration::of::<anet_objects::DetectionTask>(),
+        ],
         worker,
         vision: vision_config(&options)?,
         network: network_config(&options)?,

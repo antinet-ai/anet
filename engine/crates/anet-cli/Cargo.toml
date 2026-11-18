@@ -14,6 +14,7 @@ path = "src/main.rs"
 anet-access = { path = "../anet-access" }
 anet-client = { path = "../anet-client" }
 anet-records = { path = "../anet-records" }
+anet-objects = { path = "../anet-objects" }
 anet-sensors = { path = "../anet-sensors" }
 anet-serve = { path = "../anet-serve" }
 anet-trust = { path = "../anet-trust" }
