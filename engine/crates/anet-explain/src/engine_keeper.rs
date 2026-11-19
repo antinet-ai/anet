@@ -76,6 +76,7 @@ impl SequenceKeeper for EngineKeeper<'_, '_> {
                 active_request.checkpoint_at = self
                     .prefix_store
                     .fork_position(&active_request.owner, &keys)
+                    .or(active_request.shared_head_end)
                     .filter(|checkpoint| *checkpoint > positions);
                 positions
             }

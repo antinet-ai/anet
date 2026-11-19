@@ -19,6 +19,10 @@ use crate::shared_steps::SharedStepContext;
 pub(crate) struct PrefixStore {
     index: PrefixCache<PositionKey>,
     states: HashMap<u64, SeqState>,
+    /// Whether a request's state is also stored where its conversation's
+    /// head ends, for a model that continues a state at its end only
+    /// (specs/0077, EFM-11).
+    stores_shared_heads: bool,
     _memory: Option<MemoryReservation>,
 }
 
@@ -49,8 +53,13 @@ impl PrefixStore {
         Ok(Self {
             index: PrefixCache::new(byte_limit, entry_limit, continuation),
             states: HashMap::new(),
+            stores_shared_heads: keeps_anything && continuation == Continuation::AtItsEndOnly,
             _memory: memory,
         })
+    }
+
+    pub(crate) fn stores_shared_heads(&self) -> bool {
+        self.stores_shared_heads
     }
 
     pub(crate) fn held_bytes(&self) -> u64 {

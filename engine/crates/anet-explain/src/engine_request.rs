@@ -46,6 +46,11 @@ pub(crate) struct ActiveRequest {
     /// through the prompt, where the model could not continue a stored
     /// prefix that parts from this prompt there (specs/0065, HPS-11).
     pub(crate) checkpoint_at: Option<u32>,
+    /// Where the conversation before the user message ends, with the user
+    /// turn's opening, where the model's stored states continue only at
+    /// their end: a later request with the same system prompt and history
+    /// starts there (specs/0077, EFM-11).
+    pub(crate) shared_head_end: Option<u32>,
     prompt: TokenizerChunks,
     /// The answer's tokens already decoded into the sequence. A suspended
     /// request reads them again after its prompt.
@@ -70,6 +75,7 @@ impl ActiveRequest {
     pub(crate) fn new(
         owner: String,
         reads_from_cache: bool,
+        shared_head_end: Option<u32>,
         prompt: TokenizerChunks,
         answer_token_limit: u32,
         token_selector: TokenSelector,
@@ -92,6 +98,7 @@ impl ActiveRequest {
             reads_from_cache,
             cached_positions: None,
             checkpoint_at: None,
+            shared_head_end,
             prompt,
             history,
             answer_tokens_left: answer_token_limit,
