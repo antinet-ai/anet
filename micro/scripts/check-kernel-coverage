@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Reports every kernel source in micro/runtime/ that none of the given builds compiles (specs/0076, FUP-1).
+
+Each build directory must hold the compile_commands.json CMake writes with
+-DCMAKE_EXPORT_COMPILE_COMMANDS=ON. A kernel source is any .c or .cc file under the runtime's two
+kernel folders; the folders the spec leaves out are named in EXCLUDED_FOLDERS with the reason.
+
+Usage: micro/scripts/check-kernel-coverage <build dir> [<build dir>...]
+Exit status: 0 when every kernel source is compiled by some build, 1 otherwise.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parent.parent / "runtime"
+KERNEL_FOLDERS = (
+    RUNTIME / "anet_runtime" / "micro" / "kernels",
+    RUNTIME / "signal" / "micro" / "kernels",
+)
+# The Ethos-U kernel needs Arm's Ethos-U driver, which the model conversion and target specs
+# (0071, 0074) bring into the build image.
+EXCLUDED_FOLDERS = (RUNTIME / "anet_runtime" / "micro" / "kernels" / "ethos_u",)
+
+
+class CoverageError(Exception):
+    pass
+
+
+def kernel_sources() -> set[Path]:
+    sources = set()
+    for folder in KERNEL_FOLDERS:
+        for path in folder.rglob("*"):
+            if path.suffix not in (".c", ".cc") or not path.is_file():
+                continue
+            if any(excluded in path.parents for excluded in EXCLUDED_FOLDERS):
+                continue
+            sources.add(path.resolve())
+    return sources
+
+
+def compiled_sources(build_directory: Path) -> set[Path]:
+    commands_path = build_directory / "compile_commands.json"
+    if not commands_path.is_file():
+        raise CoverageError(f"{commands_path} is missing: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
+    compiled = set()
+    for entry in json.loads(commands_path.read_text()):
+        source = Path(entry["file"])
+        if not source.is_absolute():
+            source = Path(entry["directory"]) / source
+        compiled.add(source.resolve())
+    return compiled
+
+
+def main(arguments: list[str]) -> int:
+    if not arguments:
+        raise CoverageError("give at least one build directory")
+    compiled = set()
+    for build_directory in arguments:
+        compiled |= compiled_sources(Path(build_directory))
+    expected = kernel_sources()
+    missing = sorted(expected - compiled)
+    for source in missing:
+        print(f"not compiled: {source.relative_to(RUNTIME)}")
+    print(f"check-kernel-coverage: {len(expected) - len(missing)} of {len(expected)} kernel sources compiled")
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except CoverageError as error:
+        print(f"check-kernel-coverage: {error}", file=sys.stderr)
+        sys.exit(2)
