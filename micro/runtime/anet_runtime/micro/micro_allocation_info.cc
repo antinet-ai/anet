@@ -216,6 +216,13 @@ AnetRuntimeStatus AllocationInfoBuilder::InitializeAllocationInfo(
   return kAnetRuntimeOk;
 }
 
+bool AllocationInfoBuilder::OperatorIsCustom(const Operator& op) const {
+  const auto* operator_codes = model_->operator_codes();
+  return operator_codes != nullptr && op.opcode_index() < operator_codes->size() &&
+         GetBuiltinCode(operator_codes->Get(op.opcode_index())) ==
+             BuiltinOperator_CUSTOM;
+}
+
 AnetRuntimeStatus AllocationInfoBuilder::MarkAllocationLifetimes(
     int subgraph_idx, internal::ScratchBufferRequest* scratch_buffer_requests,
     ScratchBufferHandle* scratch_buffer_handles,
@@ -244,24 +251,29 @@ AnetRuntimeStatus AllocationInfoBuilder::MarkAllocationLifetimes(
     // Each operator has a new allocation scope.
     allocation_scope_count_++;
     const auto* op = subgraph->operators()->Get(i);
-    // A tensor planned here must be written by a subgraph input or an earlier operator before
-    // an operator reads it; otherwise the operator reads, and its outputs can pass on, whatever
-    // the arena held before (specs/0076, FUP-16). A model's own offline plan may pass working
-    // memory to an operator as an input nothing writes (an NPU's scratch tensors), so tensors it
-    // places are left to it.
+    // A tensor planned in the arena must be written by a subgraph input or an earlier operator
+    // before an operator reads it; otherwise the operator reads, and its outputs can pass on,
+    // whatever the arena held before (specs/0076, FUP-16). A model's own offline plan may hand a
+    // custom operator working memory as an input nothing writes (an NPU's scratch tensors);
+    // only that case is allowed, since no built-in kernel reads working memory.
     for (size_t n = 0; op->inputs() != nullptr && n < op->inputs()->size();
          ++n) {
       const int tensor_index = op->inputs()->Get(n);
-      if (tensor_index >= 0 &&
-          subgraph_allocation_info[tensor_index].needs_allocating &&
-          subgraph_allocation_info[tensor_index].offline_offset ==
-              kOnlinePlannedBuffer &&
-          subgraph_allocation_info[tensor_index].first_created ==
+      if (tensor_index < 0 ||
+          !subgraph_allocation_info[tensor_index].needs_allocating ||
+          subgraph_allocation_info[tensor_index].first_created !=
               kUninitializedLifetime) {
-        MicroPrintf("Operator %u reads tensor %d before anything writes it",
-                    static_cast<unsigned>(i), tensor_index);
-        return kAnetRuntimeError;
+        continue;
       }
+      const bool planned_offline =
+          subgraph_allocation_info[tensor_index].offline_offset !=
+          kOnlinePlannedBuffer;
+      if (planned_offline && OperatorIsCustom(*op)) {
+        continue;
+      }
+      MicroPrintf("Operator %u reads tensor %d before anything writes it",
+                  static_cast<unsigned>(i), tensor_index);
+      return kAnetRuntimeError;
     }
     // Figure out when the first creation and use of each tensor is.
     for (size_t n = 0; op->outputs() != nullptr && n < op->outputs()->size();

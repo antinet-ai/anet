@@ -37,6 +37,8 @@ struct OneOperatorModel {
   OptionsWriter write_options;
   // When absent, the model's inputs are the operator inputs that are not constants.
   std::optional<std::vector<int32_t>> model_inputs;
+  // When present, the 32-bit words of an offline memory plan stored as the model's metadata.
+  std::optional<std::vector<int32_t>> offline_plan;
 };
 
 alignas(16) uint8_t built_model[4096];
@@ -98,8 +100,17 @@ size_t BuildOneOperatorModel(const OneOperatorModel& description) {
   const std::vector<flatbuffers::Offset<anet_runtime::OperatorCode>> operator_codes = {
       anet_runtime::CreateOperatorCode(builder, static_cast<int8_t>(description.operator_code),
                                        0, 1, description.operator_code)};
-  const auto model =
-      anet_runtime::CreateModelDirect(builder, 3, &operator_codes, &subgraphs, "test", &buffers);
+  std::vector<flatbuffers::Offset<anet_runtime::Metadata>> metadata;
+  if (description.offline_plan) {
+    const auto* plan_bytes = reinterpret_cast<const uint8_t*>(description.offline_plan->data());
+    const std::vector<uint8_t> plan(plan_bytes,
+                                    plan_bytes + description.offline_plan->size() * sizeof(int32_t));
+    metadata.push_back(anet_runtime::CreateMetadataDirect(
+        builder, "OfflineMemoryAllocation", static_cast<uint32_t>(buffers.size())));
+    buffers.push_back(anet_runtime::CreateBuffer(builder, builder.CreateVector(plan)));
+  }
+  const auto model = anet_runtime::CreateModelDirect(builder, 3, &operator_codes, &subgraphs,
+                                                     "test", &buffers, nullptr, &metadata);
   anet_runtime::FinishModelBuffer(builder, model);
   if (builder.GetSize() > sizeof(built_model)) {
     return 0;
@@ -133,6 +144,7 @@ OneOperatorModel FloatAdd(const std::vector<int32_t>& second_shape,
           [](flatbuffers::FlatBufferBuilder& builder) {
             return anet_runtime::CreateAddOptions(builder).Union();
           },
+          std::nullopt,
           std::nullopt};
 }
 
@@ -147,6 +159,7 @@ OneOperatorModel BoolLogicalAnd(int32_t second_input) {
           [](flatbuffers::FlatBufferBuilder& builder) {
             return anet_runtime::CreateLogicalAndOptions(builder).Union();
           },
+          std::nullopt,
           std::nullopt};
 }
 
@@ -165,6 +178,7 @@ OneOperatorModel FloatConvolution(int32_t stride) {
                                                      stride)
                 .Union();
           },
+          std::nullopt,
           std::nullopt};
 }
 
@@ -180,6 +194,7 @@ OneOperatorModel Int8Multiply(float output_scale) {
           [](flatbuffers::FlatBufferBuilder& builder) {
             return anet_runtime::CreateMulOptions(builder).Union();
           },
+          std::nullopt,
           std::nullopt};
 }
 
@@ -209,6 +224,29 @@ void AnOperatorReadingAnUnwrittenTensorIsRefused() {
   // (specs/0076, FUP-16).
   add.operator_inputs = {0, 2};
   add.model_inputs = std::vector<int32_t>{0};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
+  // A built-in kernel is refused the same read when the model's offline plan places the tensor;
+  // only a custom operator may be handed working memory that way.
+  add.offline_plan = std::vector<int32_t>{1, 0, 3, 0, 16, 32};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
+}
+
+void AnInvalidOfflineMemoryPlanIsRefused() {
+  OneOperatorModel add = FloatAdd({2}, {2});
+  add.model_inputs = std::vector<int32_t>{0, 1};
+  // Version, subgraph, offset count, then one offset per tensor; -1 leaves a tensor to the
+  // runtime's own planner.
+  add.offline_plan = std::vector<int32_t>{1, 0, 3, 0, 16, -1};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_OK);
+  // Each fault alone (specs/0076, FUP-18): an offset before the arena, an offset off the arena's
+  // 16-byte alignment, a count larger than the offsets stored, and a plan shorter than its header.
+  add.offline_plan = std::vector<int32_t>{1, 0, 3, 0, -16, -1};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
+  add.offline_plan = std::vector<int32_t>{1, 0, 3, 0, 8, -1};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
+  add.offline_plan = std::vector<int32_t>{1, 0, 4, 0, 16, -1};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
+  add.offline_plan = std::vector<int32_t>{1, 0};
   ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
 }
 

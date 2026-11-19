@@ -4,6 +4,13 @@
 
 #include "sha256.h"
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ANET_MICRO_REPLAY_HAS_ADDRESS_SANITIZER 1
+#include <sanitizer/asan_interface.h>
+#endif
+#endif
+
 namespace anet_micro_replay {
 namespace {
 
@@ -57,6 +64,21 @@ void ResetSharedBuffers(size_t model_size) {
   model_bytes.SetGuards();
   input_bytes.SetGuards();
   output_bytes.SetGuards();
+}
+
+void PoisonModelBytes(size_t start, size_t end) {
+#if defined(ANET_MICRO_REPLAY_HAS_ADDRESS_SANITIZER)
+  ASAN_POISON_MEMORY_REGION(model_bytes.bytes + start, end - start);
+#else
+  (void)start;
+  (void)end;
+#endif
+}
+
+void UnpoisonModelBytes() {
+#if defined(ANET_MICRO_REPLAY_HAS_ADDRESS_SANITIZER)
+  ASAN_UNPOISON_MEMORY_REGION(model_bytes.bytes, sizeof(model_bytes.bytes));
+#endif
 }
 
 bool GuardsAreIntact() {
@@ -123,18 +145,24 @@ bool DigestOutputs(const anet_micro_model* model, InputResult& result) {
 
 bool IsAnInput(size_t size) { return size > 0 && size <= kLargestModelBytes; }
 
-InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs) {
+InputResult RunModel(const ModelRun& run) {
   InputResult result = {};
-  ResetSharedBuffers(size);
+  UnpoisonModelBytes();
+  ResetSharedBuffers(run.model_size);
   // The runtime reads the model in place, so it is copied to an aligned buffer first, exactly as
   // firmware keeps a model in aligned flash.
-  std::memcpy(model_bytes.bytes, data, size);
+  std::memcpy(model_bytes.bytes, run.model, run.model_size);
+  PoisonModelBytes(run.model_size, kLargestModelBytes);
   anet_micro_model* model = nullptr;
   result.load_status =
-      anet_micro_load(model_bytes.bytes, size, arena.bytes, kArenaBytes, &model, nullptr);
+      anet_micro_load(model_bytes.bytes, run.model_size, arena.bytes, kArenaBytes, &model, nullptr);
   if (result.load_status != ANET_MICRO_OK) {
     result.guard_written = !GuardsAreIntact();
     return result;
+  }
+  // Only now: a successful load ends by hashing every byte of the model, red zones included.
+  for (size_t zone = 0; zone < run.red_zone_count; ++zone) {
+    PoisonModelBytes(run.red_zones[zone].start, run.red_zones[zone].end);
   }
   size_t input_count = 0;
   if (anet_micro_input_count(model, &input_count) != ANET_MICRO_OK) {
@@ -146,8 +174,10 @@ InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs) {
         info.byte_size > kLargestInputBytes) {
       continue;
     }
-    for (size_t byte = 0; byte < info.byte_size; ++byte) {
-      input_bytes.bytes[byte] = data[byte % size];
+    if (run.input_source_size > 0) {
+      for (size_t byte = 0; byte < info.byte_size; ++byte) {
+        input_bytes.bytes[byte] = run.input_source[byte % run.input_source_size];
+      }
     }
     // A type the API cannot name is refused here, which is part of the behaviour under test.
     const anet_micro_status written =
@@ -162,7 +192,8 @@ InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs) {
   if (result.invoke_status != ANET_MICRO_OK && result.invoke_status != ANET_MICRO_ERROR_INVOKE_FAILED) {
     result.unexpected_status = true;
   }
-  if (digest_outputs && result.invoke_status == ANET_MICRO_OK && !DigestOutputs(model, result)) {
+  if (run.digest_outputs && result.invoke_status == ANET_MICRO_OK &&
+      !DigestOutputs(model, result)) {
     result.unexpected_status = true;
   }
   if (anet_micro_unload(model) != ANET_MICRO_OK) {
@@ -170,6 +201,10 @@ InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs) {
   }
   result.guard_written = !GuardsAreIntact();
   return result;
+}
+
+InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs) {
+  return RunModel({data, size, data, size, nullptr, 0, digest_outputs});
 }
 
 }  // namespace anet_micro_replay

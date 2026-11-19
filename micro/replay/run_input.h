@@ -27,12 +27,35 @@ struct InputResult {
   bool guard_written;
 };
 
+// A byte range of the model that nothing may read once it has loaded; the fuzz targets that build
+// models leave one after each constant (specs/0076, FUP-2).
+struct ModelRedZone {
+  size_t start;
+  size_t end;
+};
+
+struct ModelRun {
+  const uint8_t* model;
+  size_t model_size;
+  // Every input tensor is filled from these bytes, repeated as needed; with none, the inputs keep
+  // the reset pattern.
+  const uint8_t* input_source;
+  size_t input_source_size;
+  const ModelRedZone* red_zones;
+  size_t red_zone_count;
+  bool digest_outputs;
+};
+
 // Accepts 1 to kLargestModelBytes bytes; anything else is not an input.
 bool IsAnInput(size_t size);
 
-// Starts from the same buffer contents as every other input, loads the bytes as a model, fills
-// every input tensor from the bytes, runs the model, optionally digests its outputs, unloads it,
-// and checks the guard bytes around every buffer.
+// Starts from the same buffer contents as every other run, loads the model from an aligned copy,
+// fills every input tensor, runs the model, optionally digests its outputs, unloads it, and
+// checks the guard bytes around every buffer. Under AddressSanitizer, the copy's unused tail and,
+// after the load, the red zones are poisoned. The model size must be an input's (IsAnInput).
+InputResult RunModel(const ModelRun& run);
+
+// Runs fuzz bytes as both the model and the source of its inputs.
 InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs);
 
 }  // namespace anet_micro_replay

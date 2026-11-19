@@ -321,6 +321,58 @@ bool BuffersAreValid(const anet_runtime::Model& model, size_t buffer_count) {
   return true;
 }
 
+// An offline memory plan places tensors in the arena at offsets the model gives, and the runtime
+// reads the plan without checking it: its length, and offsets before the arena's start or off its
+// 16-byte alignment, which kernels' wide loads assume (specs/0076, FUP-18). The runtime's own
+// planner checks that the planned end fits the arena.
+constexpr char kOfflinePlanName[] = "OfflineMemoryAllocation";
+constexpr size_t kOfflinePlanHeaderWords = 3;
+constexpr size_t kOfflinePlanCountWord = 2;
+constexpr int32_t kOnlinePlannedTensor = -1;
+constexpr int32_t kArenaAlignment = 16;
+
+int32_t ReadPlanWord(const uint8_t* plan, size_t word) {
+  int32_t value;
+  std::memcpy(&value, plan + word * sizeof(int32_t), sizeof(value));
+  return value;
+}
+
+bool OfflinePlanIsValid(const anet_runtime::Buffer& buffer) {
+  const auto* plan = buffer.data();
+  if (plan == nullptr || plan->size() % sizeof(int32_t) != 0 ||
+      plan->size() < kOfflinePlanHeaderWords * sizeof(int32_t)) {
+    return false;
+  }
+  const size_t word_count = plan->size() / sizeof(int32_t);
+  const int32_t offset_count = ReadPlanWord(plan->data(), kOfflinePlanCountWord);
+  if (offset_count < 0 || static_cast<size_t>(offset_count) != word_count - kOfflinePlanHeaderWords) {
+    return false;
+  }
+  for (size_t word = kOfflinePlanHeaderWords; word < word_count; ++word) {
+    const int32_t offset = ReadPlanWord(plan->data(), word);
+    if (offset != kOnlinePlannedTensor && (offset < 0 || offset % kArenaAlignment != 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool OfflinePlansAreValid(const anet_runtime::Model& model) {
+  const auto* metadata = model.metadata();
+  if (metadata == nullptr) {
+    return true;
+  }
+  for (const anet_runtime::Metadata* entry : *metadata) {
+    const flatbuffers::String* name = entry->name();
+    const bool names_offline_plan = name != nullptr && name->size() == sizeof(kOfflinePlanName) - 1 &&
+                                    std::memcmp(name->data(), kOfflinePlanName, name->size()) == 0;
+    if (names_offline_plan && !OfflinePlanIsValid(*model.buffers()->Get(entry->buffer()))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void CopyOperatorName(const flatbuffers::String* name, anet_micro_failure& failure) {
   if (name == nullptr) {
     return;
@@ -349,7 +401,7 @@ bool ModelStructureIsValid(const uint8_t* model_bytes, size_t model_size) {
     return false;
   }
   const size_t buffer_count = buffers->size();
-  if (!BuffersAreValid(*model, buffer_count)) {
+  if (!BuffersAreValid(*model, buffer_count) || !OfflinePlansAreValid(*model)) {
     return false;
   }
   const size_t operator_code_count =

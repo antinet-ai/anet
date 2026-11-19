@@ -113,6 +113,8 @@ class AllocationInfoBuilder {
   AnetRuntimeStatus ValidateSubgraph(const SubGraph* subgraph,
                                 AnetRuntimeEvalTensor* eval_tensors);
 
+  bool OperatorIsCustom(const Operator& op) const;
+
   const anet_runtime::Model* model_ = nullptr;
   INonPersistentBufferAllocator* non_persistent_allocator_ = nullptr;
   GraphAllocationInfo info_ =

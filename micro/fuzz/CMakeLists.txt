@@ -39,7 +39,10 @@ set_tests_properties(anet_micro_fuzz_regression PROPERTIES ENVIRONMENT
 # FUP-3).
 foreach(structured_target decode detection_postprocess)
   set(fuzz_executable anet_micro_fuzz_${structured_target})
-  add_executable(${fuzz_executable} ${structured_target}.cc built_model.cc)
+  add_executable(${fuzz_executable} ${structured_target}.cc built_model.cc
+    "${PROJECT_SOURCE_DIR}/replay/run_input.cc")
+  target_include_directories(${fuzz_executable} PRIVATE
+    "${PROJECT_SOURCE_DIR}/replay" "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(${fuzz_executable} PRIVATE anet_micro)
   target_compile_options(${fuzz_executable} PRIVATE ${ANET_MICRO_WARNINGS} ${FUZZ_SANITIZERS})
   target_link_options(${fuzz_executable} PRIVATE ${FUZZ_SANITIZERS})
