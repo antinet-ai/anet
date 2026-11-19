@@ -61,58 +61,6 @@
       </form>
     </div>
 
-    <!-- Password Change Dialog (forced on default password) -->
-    <div v-if="showPasswordDialog" class="dialog-overlay" @click.self="() => {}">
-      <div class="dialog-card">
-        <div class="dialog-header">
-          <svg class="dialog-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
-          </svg>
-          <h2 class="dialog-title">{{ t('login.passwordChangeTitle') }}</h2>
-        </div>
-        <p class="dialog-desc">{{ t('login.passwordChangeDesc') }}</p>
-        <form @submit.prevent="handleChangePassword" class="login-form">
-          <!-- 隐藏的用户名输入框，用于辅助功能和浏览器密码管理器 -->
-          <input type="text" autocomplete="username" :value="username" style="display:none;" aria-hidden="true" />
-          <div class="form-group">
-            <label for="oldPwd" class="form-label">{{ t('field.oldPassword') }}</label>
-            <div class="input-wrapper">
-              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-              </svg>
-              <input id="oldPwd" v-model.trim="oldPwd" type="password" autocomplete="current-password" :placeholder="t('placeholder.password')" required class="form-input" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label for="newPwd" class="form-label">{{ t('field.newPassword') }}</label>
-            <div class="input-wrapper">
-              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-              </svg>
-              <input id="newPwd" v-model.trim="newPwd" type="password" autocomplete="new-password" :placeholder="t('placeholder.enter', { field: t('field.newPassword') })" required class="form-input" />
-            </div>
-          </div>
-          <div class="form-group">
-            <label for="confirmPwd" class="form-label">{{ t('field.confirmPassword') }}</label>
-            <div class="input-wrapper">
-              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-              </svg>
-              <input id="confirmPwd" v-model.trim="confirmPwd" type="password" autocomplete="new-password" :placeholder="t('placeholder.enter', { field: t('field.confirmPassword') })" required class="form-input" />
-            </div>
-          </div>
-          <button type="submit" class="submit-button" :disabled="isChangingPwd">
-            <span v-if="!isChangingPwd">{{ t('action.confirm') }}</span>
-            <span v-else class="loading-spinner">
-              <svg class="spinner-icon" viewBox="0 0 24 24">
-                <circle class="spinner-circle" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" fill="none" />
-              </svg>
-            </span>
-          </button>
-        </form>
-      </div>
-    </div>
-
     <div class="copyright">{{ copyRight }}</div>
   </div>
 </template>
@@ -120,9 +68,9 @@
 <script setup>
 import { ref, computed, onMounted, getCurrentInstance } from 'vue'
 import { useRouter } from 'vue-router'
-import md5 from 'js-md5'
 import { t } from '@/i18n'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
+import { forgetSession, login } from '@/utils/visionApi'
 
 const router = useRouter()
 const { proxy } = getCurrentInstance()
@@ -142,18 +90,8 @@ const copyRight = ref(window.getGlobalConfig?.()?.copyRight || '')
 const defaultLogo = new URL('@/assets/logo.png', import.meta.url).href
 const logoSrc = ref(localStorage.getItem('logoUrl') || defaultLogo)
 
-// ── Password change dialog state ──
-const showPasswordDialog = ref(false)
-const oldPwd = ref('')
-const newPwd = ref('')
-const confirmPwd = ref('')
-const isChangingPwd = ref(false)
-const savedToken = ref('')   // token from the login response, used for ChangePasswd
-
 onMounted(() => {
-  localStorage.removeItem('mtk')
-  localStorage.removeItem('token')
-  localStorage.removeItem('platformType')
+  forgetSession()
 })
 
 const handleLogin = async () => {
@@ -165,30 +103,7 @@ const handleLogin = async () => {
   isLoading.value = true
 
   try {
-    const params = {
-      account: username.value,
-      pwd: md5(password.value)
-    }
-
-    const res = await proxy.$API.dologin(params)
-    const { resData } = res
-
-    localStorage.removeItem('playedCameraList')
-    localStorage.removeItem('dialog')
-    localStorage.setItem('mtk', resData.mtk)
-    localStorage.setItem('token', resData.mtk)
-    localStorage.setItem('account', resData?.account || params.account || '')
-
-    // ── SEC-001: Force password change when factory-default password is active ──
-    if (resData.passwordChangeRequired) {
-      savedToken.value = resData.mtk
-      oldPwd.value = ''
-      newPwd.value = ''
-      confirmPwd.value = ''
-      showPasswordDialog.value = true
-      proxy.$message.warning(t('login.passwordChangeRequired'))
-      return
-    }
+    await login(username.value, password.value)
 
     localStorage.setItem('runMode', '0')
 
@@ -209,41 +124,9 @@ const handleLogin = async () => {
 
     router.replace({ path: '/home' })
   } catch (error) {
-    console.error('Login failed:', error)
+    proxy.$message.error(error.status === 401 ? t('login.failed') : error.message)
   } finally {
     isLoading.value = false
-  }
-}
-
-const handleChangePassword = async () => {
-  if (!oldPwd.value || !newPwd.value) {
-    proxy.$message.warning(t('validate.oldNewPasswordRequired'))
-    return
-  }
-  if (newPwd.value !== confirmPwd.value) {
-    proxy.$message.warning(t('validate.passwordMismatch'))
-    return
-  }
-
-  isChangingPwd.value = true
-  try {
-    await proxy.$API.boxModifyPassword({
-      mtk: savedToken.value,
-      passwdOld: md5(oldPwd.value),
-      passwdNew: md5(newPwd.value)
-    })
-    proxy.$message.success(t('login.passwordChanged'))
-    showPasswordDialog.value = false
-    // Clear session — user must re-login with new credentials
-    localStorage.removeItem('mtk')
-    localStorage.removeItem('token')
-    username.value = ''
-    password.value = ''
-  } catch (error) {
-    console.error('Password change failed:', error)
-    proxy.$message.error(t('login.passwordChangeFailed'))
-  } finally {
-    isChangingPwd.value = false
   }
 }
 </script>

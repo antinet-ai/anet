@@ -199,6 +199,7 @@ import { t, localeColon, currentLocale } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 import DetailDialog from '../box/eventQuery/components/detailDialog.vue'
 import VideoFrequency from '@/components/videoPlaying265.vue'
+import { openVisionEvents } from '@/utils/visionApi'
 
 const { proxy } = getCurrentInstance()
 const router = useRouter()
@@ -498,14 +499,14 @@ const toggleTask = (taskGroup) => {
   }).catch(() => {})
 }
 
-// ─── 事件流 (WebSocket) ───
+// ─── 事件流 (server-sent events) ───
 const recentEvents = ref([])
 const detailDialogVisible = ref(false)
 const detailData = ref({})
 const videoDialogVisiable = ref(false)
 const currentEvent = ref(null)
 const videoTitle = ref('')
-let eventWs = null
+let eventSource = null
 
 const normalizeEvent = (data = {}) => {
   const timestamp = data.timestamp || data.eventTime || data.time || Date.now()
@@ -555,23 +556,11 @@ const loadRecentEvents = () => {
   }).catch(() => {})
 }
 
-const connectEventWs = () => {
-  try {
-    const wsUrl = proxy.$API.bigScreenWs()
-    if (!wsUrl) return
-    eventWs = new WebSocket(wsUrl)
-    eventWs.onmessage = (e) => {
-      try {
-        const data = JSON.parse(e.data)
-        const evt = normalizeEvent(data)
-        recentEvents.value.unshift(evt)
-        if (recentEvents.value.length > 20) recentEvents.value.pop()
-      } catch {}
-    }
-    eventWs.onclose = () => {
-      setTimeout(connectEventWs, 5000)
-    }
-  } catch {}
+const connectEvents = () => {
+  eventSource = openVisionEvents(data => {
+    recentEvents.value.unshift(normalizeEvent(data))
+    if (recentEvents.value.length > 20) recentEvents.value.pop()
+  })
 }
 
 const getTaskTypeClass = (task) => {
@@ -688,13 +677,13 @@ onMounted(() => {
   loadTaskList()
   loadRecentEvents()
   getSystemConfig()
-  connectEventWs()
+  connectEvents()
   resourceTimer = setInterval(queryHardwareResource, 5000)
 })
 
 onBeforeUnmount(() => {
   if (resourceTimer) clearInterval(resourceTimer)
-  if (eventWs) eventWs.close()
+  if (eventSource) eventSource.close()
 })
 </script>
 

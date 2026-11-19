@@ -7,8 +7,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd())
 
   return {
-    // 设置基础路径
-    base: env.VITE_APP_BASE_URL || '/',
+    // anet-serve serves the built console at /console/ (specs/0042).
+    base: '/console/',
     plugins: [vue()],
     resolve: {
       alias: {
@@ -43,32 +43,14 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 3000,
-      proxy: {
-        '/gtw': {
-          target: env.VITE_APP_API_URL,
-          changeOrigin: true,
-          secure: false,
-          rewrite: (path) => path
-        },
-        '/event': {
-          target: env.VITE_APP_API_URL,
-          changeOrigin: true,
-          secure: false,
-          rewrite: (path) => path
-        },
-        '/weblogo': {
-          target: env.VITE_APP_API_URL,
-          changeOrigin: true,
-          secure: false,
-          rewrite: (path) => path
-        },
-        '/web': {
-          target: env.VITE_APP_API_URL,
-          changeOrigin: true,
-          secure: false,
-          rewrite: (path) => path
-        }
-      }
+      // Development only: the service's API, its events and the media
+      // aliases the console shows pictures and clips by.
+      proxy: Object.fromEntries(
+        ['/v1', '/event', '/web', '/camera', '/weblogo', '/audioMng', '/weblibPic'].map(prefix => [
+          prefix,
+          { target: env.VITE_APP_API_URL, changeOrigin: true, secure: false }
+        ])
+      )
     }
   }
 })

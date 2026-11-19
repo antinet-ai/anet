@@ -63,6 +63,7 @@ import { ElMessage, ElMessageBox, ElLoading } from 'element-plus'
 import RunningDetail from './components/RunningDetail.vue'
 import { t } from '@/i18n'
 import { formatBytes, normalizeApiError } from '@/utils/apiError'
+import { downloadVisionFile, forgetSession } from '@/utils/visionApi'
 import { isSupportedUpgradePackageName } from '@/utils/upgradePackage'
 import {
   uploadFileInChunks,
@@ -91,21 +92,9 @@ const refreshAuthorization = async () => {
   }
 }
 
-const downloadAuthorizationRequest = async () => {
-  const response = await fetch('/gtw/vision/System/DownloadModelAuthorizationRequest', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', token: localStorage.getItem('mtk') || '', mtk: localStorage.getItem('mtk') || '' },
-    body: '{}'
-  })
-  if (!response.ok) throw new Error(t('systemManage.authorizationRequestFailed'))
-  const blob = await response.blob()
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'device-request.cmpr'
-  link.click()
-  URL.revokeObjectURL(url)
-}
+const downloadAuthorizationRequest = () =>
+  downloadVisionFile('/gtw/vision/System/DownloadModelAuthorizationRequest', {}, 'device-request.cmpr')
+    .catch(() => ElMessage.error(t('systemManage.authorizationRequestFailed')))
 
 const handleCertificateChange = async file => {
   const rawFile = file?.raw || file
@@ -167,11 +156,10 @@ const finishUpgradeRecovery = async (loading) => {
   // Let that finish before replacing the document so the login page cannot
   // inherit a stale upgrade mask.
   await delay(400)
-  localStorage.removeItem('token')
-  localStorage.removeItem('mtk')
+  forgetSession()
   // A hash-only navigation keeps the old document and its module graph alive.
   // Changing the query forces a fresh index.html request after the upgrade.
-  window.location.replace(`/?upgrade=${Date.now()}#/boxLogin`)
+  window.location.replace(`${import.meta.env.BASE_URL}?upgrade=${Date.now()}#/boxLogin`)
 }
 
 watch(activeTab, (newVal) => {

@@ -23,8 +23,14 @@ const makeStorage = platform => {
     removeItem(key) { values.delete(key) }
   }
 }
+const serviceCalls = []
+const serviceFetch = async (path, init) => {
+  serviceCalls.push({ path, method: init.method, check: init.headers['X-Anet-Request'], body: JSON.parse(init.body) })
+  return { ok: true, status: path === '/v1/login' ? 200 : 204 }
+}
 const globalsFor = storage => ({
   localStorage: storage,
+  fetch: serviceFetch,
   window: { localStorage: storage, location: { search: '', hash: '' } },
   document: { addEventListener() {}, removeEventListener() {} }
 })
@@ -38,10 +44,9 @@ for (const platform of platforms) {
   const navigations = []
   const router = { replace: target => navigations.push(target) }
   const login = await mountComponent('views/LoginPage.vue', {
-    mocks: { 'vue-router': { useRouter: () => router }, 'js-md5': { default: value => `hashed:${value}` } },
+    mocks: { 'vue-router': { useRouter: () => router } },
     globals: globalsFor(storage),
     api: {
-      dologin: async data => { assert.deepEqual(plain(data), { account: 'operator', pwd: 'hashed:password' }); return { resData: { mtk: 'new-token', account: 'operator' } } },
       queryOnboardingStatus: async () => ({ resData: { onboardingCompleted: true } })
     }
   })
@@ -52,7 +57,12 @@ for (const platform of platforms) {
     }
     await login.all(n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} })
     await settle(login)
-    assert.equal(storage.values.get('mtk'), 'new-token')
+    // The session is the service's HttpOnly cookie; scripts keep no token.
+    assert.deepEqual(serviceCalls.splice(0), [
+      { path: '/v1/login', method: 'POST', check: '1', body: { name: 'operator', password: 'password' } }
+    ])
+    assert.equal(storage.values.get('signedIn'), '1')
+    assert.equal([...storage.values.values()].includes('password'), false)
     assert.equal(storage.values.get('runMode'), '0', 'login retains the existing runMode initialization')
     assert.deepEqual(plain(navigations), [{ path: '/home' }])
     assertNoPlatformAccess(storage)
@@ -62,7 +72,7 @@ for (const platform of platforms) {
   const layout = await mountComponent('views/main/index.vue', {
     mocks: {
       'vue-router': { useRouter: () => router, useRoute: () => ({ path: '/home' }) },
-      'js-md5': { default: value => value }, '@/components/OnboardingGuide.vue': empty,
+      '@/components/OnboardingGuide.vue': empty,
       '@/components/eventBus.js': { default: { $on() {}, $off() {}, $emit() {} } }
     },
     globals: globalsFor(storage), api: { boxGetLogo: async () => ({ resData: {} }) }
@@ -70,9 +80,11 @@ for (const platform of platforms) {
   try {
     layout.all(n => n.props.class === 'user-info')[0].props.onClick({ stopPropagation() {} })
     await settle(layout)
-    layout.all(n => n.props.class === 'dropdown-item danger')[0].props.onClick()
+    await layout.all(n => n.props.class === 'dropdown-item danger')[0].props.onClick()
+    await settle(layout)
+    assert.deepEqual(serviceCalls.splice(0), [{ path: '/v1/logout', method: 'POST', check: '1', body: {} }])
     assert.equal(storage.values.has('platformType'), false, 'logout clears the old key')
-    assert.equal(storage.values.has('mtk'), false)
+    assert.equal(storage.values.has('signedIn'), false)
     assert.equal(navigations.at(-1), '/boxLogin')
     assertNoPlatformAccess(storage)
   } finally { layout.unmount() }

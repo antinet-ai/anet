@@ -47,6 +47,7 @@ import ResourceConsume from '@/views/home/components/ResourceConsume.vue'
 import TimeConfigSet from './components/TimeConfigSet.vue'
 import WarningSet from './components/WarningSet.vue'
 import { t, currentLocale } from '@/i18n'
+import { consoleLoginUrl, forgetSession } from '@/utils/visionApi'
 
 const { proxy } = getCurrentInstance()
 const $API = proxy.$API
@@ -134,9 +135,8 @@ const confirmRestart = () => {
       if (countdown <= 0) {
         clearInterval(timer)
         loading.close()
-        localStorage.removeItem('mtk')
-        localStorage.removeItem('token')
-        window.location.href = '/box/#/boxLogin'
+        forgetSession()
+        window.location.href = consoleLoginUrl()
       }
     }, 1000)
   })

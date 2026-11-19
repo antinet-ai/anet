@@ -282,6 +282,7 @@ import _ from 'lodash'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 import { formatSimilarity } from '@/utils/format'
+import { openVisionEvents } from '@/utils/visionApi'
 
 const { proxy } = getCurrentInstance()
 const $API = proxy.$API
@@ -319,11 +320,8 @@ const showAlert = ref(false)
 const alertTimer = ref(null)
 const alertEnterTimer = ref(null)
 const alertExitTimer = ref(null)
-const socket = ref(null)
-const socketTimer = ref(null)
-const reconnectTimer = ref(null)
+const eventSource = ref(null)
 const timeInterval = ref(null)
-const isDestroyed = ref(false)
 const settingForm = ref({
   popUpSwitch: 1,
   audioPlay: 1,
@@ -495,7 +493,7 @@ const queryPopUpParam = () => {
       popUpDuration: resData.popUpDuration
     }
     realSettingForm.value = { ...settingForm.value }
-    initsocketUrl()
+    eventSource.value = openVisionEvents(showVisionEvent)
   })
 }
 
@@ -833,38 +831,6 @@ const eventDetail = (event) => {
   }
 }
 
-const initsocketUrl = () => {
-  const socketUrl = $API.bigScreenWs()
-  socket.value = new WebSocket(socketUrl)
-  socket.value.onopen = openSocket
-  socket.value.onerror = onSocketError
-  socket.value.onmessage = socketOnMessage
-  socket.value.onclose = closeSocket
-}
-
-const openSocket = () => {
-  socketTimer.value = setInterval(() => {
-    const params = {
-      token: localStorage.getItem('token')
-    }
-    socket.value && socket.value.send(JSON.stringify(params))
-  }, 60000)
-}
-
-const onSocketError = (err) => {
-  console.log('socket错误。。。', err)
-}
-
-const closeSocket = () => {
-  console.log('socket断开。。。')
-  socket.value = null
-  socketTimer.value && clearInterval(socketTimer.value)
-  reconnectTimer.value && clearTimeout(reconnectTimer.value)
-  if (isDestroyed.value) return
-  reconnectTimer.value = setTimeout(() => {
-    initsocketUrl()
-  }, 30000)
-}
 
 const saveSettingClick = () => {
   const params = {
@@ -881,32 +847,8 @@ const saveSettingClick = () => {
   })
 }
 
-const socketOnMessage = (data) => {
-  console.log(data,'socket============================');
-  currentSocketData.value = JSON.parse(data.data)
-//   currentSocketData.value = {
-//   "messageId": "17c370ea-1b34-4ef8-a88b-3b6427db25ec",
-//   "devId": "",
-//   "taskId": "LX0000000212_77777",
-//   "videoChannelId": "LX0000000212",
-//   "channelName": "挖掘机",
-//   "timestamp": "1774367744630",
-//   "algorithmId": "77777",
-//   "algorithmCode": "77777",
-//   "algorithmName": "工程车辆检测",
-//   "areaId": "10658d63-45aa-4185-858a-6cb813b403d7",
-//   "areaName": "冲冲冲",
-//   "orignalPicture": "/event/2026/03/24/17c370ea-1b34-4ef8-a88b-3b6427db25ec_orig.jpg",
-//   "fullPicture": "/event/2026/03/24/17c370ea-1b34-4ef8-a88b-3b6427db25ec_full.jpg",
-//   "detectedPicture": "/event/2026/03/24/17c370ea-1b34-4ef8-a88b-3b6427db25ec_full.jpg",
-//   "video": "",
-//   "videostructured": "",
-//   "overviewFile": "",
-//   "recordId": "",
-//   "isRetryMessage": false,
-//   "category": "1"
-// }
-
+const showVisionEvent = (data) => {
+  currentSocketData.value = data
 
   if (
     selectedAlgorithmList.value.length == 0 ||
@@ -997,10 +939,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearAlertTimers()
   timeInterval.value && clearInterval(timeInterval.value)
-  socketTimer.value && clearInterval(socketTimer.value)
-  reconnectTimer.value && clearTimeout(reconnectTimer.value)
-  isDestroyed.value = true
-  socket.value && socket.value.close()
+  eventSource.value && eventSource.value.close()
 
   // 安全地退出全屏
   if (document.fullscreenElement || 

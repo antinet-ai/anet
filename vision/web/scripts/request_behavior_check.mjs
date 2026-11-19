@@ -18,17 +18,17 @@ const { request } = await loadBehaviorModule('utils/request.js', {
     }
   },
   globals: {
-    localStorage: { getItem: key => storage.get(key) ?? null, removeItem: key => storage.delete(key) },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     window: { location }, FormData
   },
-  env: { VITE_APP_BASE_URL: '/test-base/' }
+  env: { BASE_URL: '/console/' }
 })
 
 const reset = () => {
   messages.length = 0
   storage.clear()
-  storage.set('mtk', 'test-mtk')
-  storage.set('token', 'test-token')
+  storage.set('signedIn', '1')
+  storage.set('account', 'operator')
   storage.set('language', 'keep-me')
   location.hash = '#/home'
 }
@@ -59,8 +59,8 @@ for (const locale of ['zh-CN', 'en-US']) {
       const redirected = options.suppressAuthRedirect !== true
       assert.deepEqual(messages, redirected ? [`${locale}:api.loginExpired`] : [])
       assert.equal(location.hash, redirected ? '#/boxLogin' : '#/home')
-      assert.equal(storage.has('mtk'), !redirected)
-      assert.equal(storage.has('token'), !redirected)
+      assert.equal(storage.has('signedIn'), !redirected)
+      assert.equal(storage.has('account'), !redirected)
       assert.equal(storage.get('language'), 'keep-me')
       scenarios++
     }
@@ -75,7 +75,7 @@ for (const locale of ['zh-CN', 'en-US']) {
         suppressAuthRedirect: true }), error)
       assert.deepEqual(messages, silentError ? [] : ['failure'])
       assert.equal(location.hash, '#/home')
-      assert.equal(storage.get('mtk'), 'test-mtk')
+      assert.equal(storage.get('signedIn'), '1')
       scenarios++
     }
   }
@@ -97,7 +97,7 @@ for (const locale of ['zh-CN', 'en-US']) {
     assert.equal(location.hash, '#/home')
     scenarios++
   }
-  for (const token of ['test-mtk', null]) {
+  for (const signedIn of ['1', null]) {
     for (const [url, explicitTimeout, expectedTimeout] of [
       ['/normal', undefined, 20000], ['/normal', 120000, 120000],
       ...[
@@ -109,12 +109,14 @@ for (const locale of ['zh-CN', 'en-US']) {
       ].map(url => [url, 123, 600000])
     ]) {
       reset()
-      if (token === null) storage.delete('mtk')
+      if (signedIn === null) storage.delete('signedIn')
       adapter = config => {
-        assert.equal(config.baseURL, '/test-base/')
+        assert.equal(config.baseURL, '/')
+        assert.equal(config.withCredentials, true)
         assert.equal(config.timeout, expectedTimeout)
-        assert.equal(config.headers.mtk, token)
-        assert.equal(config.headers.token, token)
+        assert.equal(config.headers.mtk, undefined, 'no token is read by scripts or sent in a header')
+        assert.equal(config.headers.token, undefined)
+        assert.equal(config.headers['X-Anet-Request'], '1')
         assert.equal(config.headers.fileMode, '1')
         assert.equal(config.headers.lang, locale.replace('-', '_'))
         assert.equal(config.headers['Accept-Language'], locale)
@@ -124,6 +126,38 @@ for (const locale of ['zh-CN', 'en-US']) {
       scenarios++
     }
   }
+}
+
+// The console's calls reach the vision worker through the service (CON-6).
+for (const [url, method, expectedUrl, expectedMethod] of [
+  ['/gtw/vision/camera/page', 'post', '/v1/vision/api/camera/page', 'post'],
+  ['/gtw/vision/System/QueryDeviceInfo', 'get', '/v1/vision/api/System/QueryDeviceInfo', 'post'],
+  ['/gtw/vision/visionhost/PTaskCreate', 'post', '/v1/vision/api/visionhost/PTaskCreate', 'post'],
+  ['/gtw/vision/management/uploadChunk', 'put', '/v1/vision/api/management/uploadChunk', 'put'],
+  ['/gtw/vision/management/uploadchunk', 'post', '/v1/vision/api/management/uploadchunk', 'put'],
+  ['/normal', 'get', '/normal', 'get']
+]) {
+  reset()
+  adapter = config => {
+    assert.equal(config.url, expectedUrl)
+    assert.equal(config.method, expectedMethod)
+    return respond({ resCode: 1 })(config)
+  }
+  await request({ url, method })
+  scenarios++
+}
+reset()
+await assert.rejects(request({ url: '/gtw/vision/', method: 'post' }), { name: 'TypeError', message: /route .* is empty/ })
+scenarios++
+
+// A refusal from the service itself carries its message to the person.
+reset()
+{
+  const error = { response: { status: 403, data: { error: { message: 'the request lacks x-anet-request', type: 'forbidden', code: 403 } } } }
+  adapter = () => Promise.reject(error)
+  await rejected(request({ url: '/gtw/vision/camera/page' }), error)
+  assert.deepEqual(messages, ['the request lacks x-anet-request'])
+  scenarios++
 }
 
 reset()

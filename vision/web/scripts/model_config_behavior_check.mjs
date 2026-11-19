@@ -94,23 +94,17 @@ try {
       mocks: componentMocks,
       globals: {
         localStorage: { getItem: () => '' },
-        XMLHttpRequest: class {
-          open(method, url) { this.method = method; this.url = url }
-          setRequestHeader() {}
-          send(body) {
-            exported.push({ method: this.method, url: this.url, body: JSON.parse(body) })
-            this.status = 200
-            this.response = new Uint8Array()
-            this.onload()
-          }
+        fetch: async (url, init) => {
+          exported.push({ method: init.method, url, check: init.headers['X-Anet-Request'], body: JSON.parse(init.body) })
+          return { ok: true, status: 200, blob: async () => new Uint8Array() }
         },
         document: { createElement: () => ({ click() { downloads.push(this.download) } }) },
-        window: { URL: { createObjectURL: () => 'blob:model-fixture', revokeObjectURL() {} } }
+        URL: { createObjectURL: () => 'blob:model-fixture', revokeObjectURL() {} }
       },
       api: {
         getModelConfig: async () => ({ resData: { configJson: JSON.stringify(namedConfig), isExportable } }),
         saveModelConfig: async request => { saved.push(request) },
-        exportModelConfig: () => '/fixture/model/export'
+        exportModelConfig: () => '/gtw/vision/atomic/model/export'
       }
     })
     try {
@@ -135,11 +129,12 @@ try {
       assert.deepEqual(JSON.parse(saved[0].configJson), namedConfig, 'saving preserves raw name, description and model contract')
       assert.equal(button('action.export').props.disabled, !isExportable)
       button('action.export').props.onClick()
-      await view.settle()
+      // The download runs after the save, through fetch and the body read.
+      for (let tick = 0; tick < 4; tick++) await view.settle()
       if (isExportable) {
         assert.equal(saved.length, 2, 'export still saves the current original configuration first')
         assert.deepEqual(JSON.parse(saved[1].configJson), namedConfig)
-        assert.deepEqual(exported, [{ method: 'post', url: '/fixture/model/export',
+        assert.deepEqual(exported, [{ method: 'POST', url: '/v1/vision/api/atomic/model/export', check: '1',
           body: { modelCode: '1000001', modelName: 'FaceRGBDetection' } }])
         assert.deepEqual(downloads, ['FaceRGBDetection_1000001.tar.gz'])
       } else {

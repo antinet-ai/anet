@@ -60,6 +60,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { resolvePresetModelDisplay } from '@/utils/presetModelDisplay'
+import { downloadVisionFile } from '@/utils/visionApi'
 import ConfigFLow from './configFLow.vue'
 import ParamsConfig from './ParamsConfig.vue'
 
@@ -182,30 +183,9 @@ const handleExport = () => {
       modelCode: modelCode.value,
       modelName: modelName.value
     }
-    const x = new XMLHttpRequest()
-    x.open('post', proxy.$API.exportModelConfig(), true)
-    x.responseType = 'blob'
-    x.setRequestHeader('Content-Type', 'application/json;charset=UTF-8')
-    x.setRequestHeader('token', localStorage.getItem('token'))
-    x.setRequestHeader('lang', localStorage.getItem('language'))
-    x.setRequestHeader('mtk', localStorage.getItem('token'))
-    x.onload = function () {
-      if (this.status === 200) {
-        const blob = this.response
-        const a = document.createElement('a')
-        const url = window.URL.createObjectURL(blob)
-        a.href = url
-        a.download = fileName
-        a.click()
-        window.URL.revokeObjectURL(url)
-      } else {
-        proxy.$message.error(t('common.exportFailed'))
-      }
-    }
-    x.onerror = function () {
-      proxy.$message.error(t('common.exportNetworkError'))
-    }
-    x.send(JSON.stringify(params))
+    downloadVisionFile(proxy.$API.exportModelConfig(), params, fileName).catch(error => {
+      proxy.$message.error(t(error.status ? 'common.exportFailed' : 'common.exportNetworkError'))
+    })
   }).catch(() => {
     proxy.$message.error(t('common.saveFailedCannotExport'))
   })

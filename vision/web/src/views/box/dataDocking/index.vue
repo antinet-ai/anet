@@ -89,6 +89,7 @@ import { ref, reactive, computed, watch, onMounted, getCurrentInstance } from 'v
 import { ElLoading } from 'element-plus'
 import { currentLocale, t, localeColon } from '@/i18n'
 import { isValidMqttPort } from '@/utils/networkPortValidation'
+import { consoleLoginUrl, forgetSession } from '@/utils/visionApi'
 
 const { proxy } = getCurrentInstance()
 
@@ -235,9 +236,8 @@ const handleRunModeChange = (newVal) => {
             if (countdown <= 0) {
               clearInterval(timer)
               loading.close()
-              localStorage.removeItem('mtk')
-              localStorage.removeItem('token')
-              window.location.href = '/#/boxLogin'
+              forgetSession()
+              window.location.href = consoleLoginUrl()
             }
           }, 1000)
         })

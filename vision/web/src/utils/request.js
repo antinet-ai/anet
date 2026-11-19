@@ -2,6 +2,7 @@ import axios from 'axios' // 引入 axios
 import { message } from '@/utils/message'
 import { currentLocale, t, translateApiMessage } from '@/i18n'
 import { formatActionableApiError, normalizeApiError } from '@/utils/apiError'
+import { forgetSession, serviceHeaders, serviceRequest } from '@/utils/visionApi'
 
 const longTimeoutApi = [
   '/gtw/vision/System/ExportFile',
@@ -18,7 +19,8 @@ const longTimeoutApi = [
 ]
 
 const service = axios.create({
-  baseURL: import.meta.env.VITE_APP_BASE_URL || '/',
+  baseURL: '/',
+  withCredentials: true,
   timeout: 1000 * 20 // request timeout
 })
 
@@ -26,15 +28,14 @@ const service = axios.create({
  * request拦截器，附加请求参数
  */
 service.interceptors.request.use(config => {
-  config.headers.mtk = localStorage.getItem('mtk')   // gam token
-  config.headers.token = localStorage.getItem('mtk')
   config.headers.fileMode = 1 //告知后端返回相对路径
   config.headers.lang = currentLocale.value.replace('-', '_')
   config.headers['Accept-Language'] = currentLocale.value
+  Object.assign(config.headers, serviceHeaders())
   if (longTimeoutApi.includes(config.url)) {
     config.timeout = 1000 * 60 * 10  // 
   }
-  return config
+  return { ...config, ...serviceRequest(config) }
 }, error => {
   return Promise.reject(error)
 })
@@ -44,8 +45,7 @@ service.interceptors.request.use(config => {
  */
 
 const clearLoginInfo = () => {
-  localStorage.removeItem('mtk')
-  localStorage.removeItem('token')
+  forgetSession()
   // 使用 hash 路由跳转
   window.location.hash = '#/boxLogin'
 }

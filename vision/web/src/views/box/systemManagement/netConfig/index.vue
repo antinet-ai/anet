@@ -124,6 +124,7 @@ import { ref, reactive, watch, onMounted, getCurrentInstance } from 'vue'
 import { ElLoading } from 'element-plus'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { isValidOptionalDnsAddress } from '@/utils/networkValidation'
+import { consoleLoginUrl, forgetSession } from '@/utils/visionApi'
 
 const { proxy } = getCurrentInstance()
 
@@ -297,9 +298,8 @@ const submitApi = (item, params, index) => {
       if (countdown <= 0) {
         clearInterval(timer)
         loading.close()
-        localStorage.removeItem('mtk')
-        localStorage.removeItem('token')
-        window.location.href = 'http://' + EditorIp + '/#/boxLogin'
+        forgetSession()
+        window.location.href = consoleLoginUrl(EditorIp)
       }
     }, 1000)
   })

@@ -139,6 +139,18 @@ const noContent = { default: { render: () => null } }
 const wallTimers = new Map()
 let wallTimerId = 0
 const scheduleWall = callback => { const id = ++wallTimerId; wallTimers.set(id, callback); return id }
+const eventSources = []
+class FixtureEventSource {
+  constructor(url, options) {
+    this.url = url
+    this.options = options
+    this.listeners = new Map()
+    this.closed = false
+    eventSources.push(this)
+  }
+  addEventListener(name, listener) { this.listeners.set(name, listener) }
+  close() { this.closed = true }
+}
 const wall = await mountComponent('views/box/bigScreen/warnningScreen/index.vue', {
   mocks: {
     '@/assets/beep.ogg': { default: '' },
@@ -165,7 +177,7 @@ const wall = await mountComponent('views/box/bigScreen/warnningScreen/index.vue'
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     window: { addEventListener() {}, removeEventListener() {} },
     document: { addEventListener() {}, removeEventListener() {} },
-    WebSocket: class { close() {} },
+    EventSource: FixtureEventSource,
     setTimeout: scheduleWall, clearTimeout: id => wallTimers.delete(id),
     setInterval: scheduleWall, clearInterval: id => wallTimers.delete(id),
     console: { log() {}, warn: (...args) => assert.fail(args.join(' ')), error: (...args) => assert.fail(args.join(' ')) }
@@ -174,14 +186,15 @@ const wall = await mountComponent('views/box/bigScreen/warnningScreen/index.vue'
     async queryPopUpParam() { return { resData: { popUpSwitch: 0, audioPlay: 0, popUpDuration: 2 } } },
     async getChannelList() { return { resData: { rows: channels } } },
     async boxQueryEvent() { return { resData: { rows: [], total: 0 } } },
-    async algorithmInquire() { return { resData: { rows: [] } } },
-    bigScreenWs: () => 'ws://fixture.invalid/events'
+    async algorithmInquire() { return { resData: { rows: [] } } }
   }
 })
 const previews = () => wall.all(node => node.type === 'fixture-preview')
 const wallFits = () => previews().map(node => node.props.fitMode)
 try {
   await wall.settle()
+  assert.deepEqual(eventSources.map(source => [source.url, source.options.withCredentials, [...source.listeners.keys()]]),
+    [['/v1/vision/events', true, ['vision']]], 'the wall reads vision events from the service stream')
   assert.deepEqual(wallFits(), ['contain', 'contain', 'contain', 'contain'], 'all four real wall slots open without cropping')
   previews()[1].props.chooseFit('cover')
   await wall.settle()
@@ -205,5 +218,6 @@ try {
 } finally {
   wall.unmount()
 }
+assert.equal(eventSources[0].closed, true, 'wall cleanup closes its event stream')
 assert.equal(wallTimers.size, 0, 'wall cleanup clears its timers')
 console.log('Realtime display checks passed: full-frame defaults in the real player and wall, independent fit modes, retained video/FLV/WebRTC viewers and heartbeat, single/four/fullscreen presentation, normal cleanup. Transports are controlled; device layout remains a separate check.')

@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import LoginPage from '../views/LoginPage.vue'
 import MainLayout from '../views/main/index.vue'
+import { isSignedIn } from '@/utils/visionApi'
 
 const routes = [
   {
@@ -169,7 +170,7 @@ const router = createRouter({
 router.beforeEach((to, from, next) => {
   console.log('路由跳转:', from.path, '->', to.path)
 
-  const token = localStorage.getItem('token')
+  const token = isSignedIn()
 
   // 如果访问登录页，直接放行
   if (to.path === '/boxLogin') {

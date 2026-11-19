@@ -61,6 +61,7 @@ import ParameterSetting from './flow/ParameterSetting.vue'
 import { updatePictureMatchDefaults, filterPictureLibraryParams } from './flow/nodeState.js'
 import { v4 } from 'uuid'
 import moment from 'moment'
+import { downloadVisionFile } from '@/utils/visionApi'
 import EventBus from '@/components/eventBus.js'
 import { currentLocale, t } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
@@ -537,24 +538,9 @@ const exportAlgorithmic = () => {
   const time = moment().format('HH:mm:ss')
   const randomNumber = Math.floor(Math.random() * 9000) + 1000
   const zipName = `${year}_${time}_${randomNumber}.tar.gz`
-  let x = new XMLHttpRequest()
-  x.open('post', $API.exportSingleAlg(), true)
-  x.responseType = 'blob'
-  x.setRequestHeader('Content-Type', 'application/json;charset=UTF-8')
-  x.setRequestHeader('token', localStorage.getItem('token'))
-  x.setRequestHeader('lang', localStorage.getItem('language'))
-  x.setRequestHeader('mtk', localStorage.getItem('token'))
-  x.onload = function (_e) {
-    if (this.status == 200) {
-      let blob = this.response
-      let a = document.createElement('a')
-      let url = window.URL.createObjectURL(blob)
-      a.href = url
-      a.download = zipName
-      a.click()
-    }
-  }
-  x.send(JSON.stringify(i))
+  downloadVisionFile($API.exportSingleAlg(), i, zipName).catch(() => {
+    proxy.$message.error(t('common.exportFailed'))
+  })
 }
 
 const goBack = () => {

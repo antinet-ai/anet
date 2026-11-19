@@ -12,7 +12,7 @@ import EventBus from '@/components/eventBus.js'
 import OnboardingGuide from '@/components/OnboardingGuide.vue'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
 import menuData from './menu.js'
-import md5 from 'js-md5'
+import { changePassword, forgetSession, logout } from '@/utils/visionApi'
 import { currentLocale, localeOptions, setLocale, t, tShort } from '@/i18n'
 
 const router = useRouter()
@@ -230,16 +230,13 @@ const handleGlobalClick = () => {
   userMenuOpen.value = false
 }
 
-const handleLogout = () => {
+const handleLogout = async () => {
   userMenuOpen.value = false
-  localStorage.removeItem('mtk')
-  localStorage.removeItem('token')
-  localStorage.removeItem('account')
-  localStorage.removeItem('platformType')
-  localStorage.removeItem('runMode')
-  localStorage.removeItem('playedCameraList')
-  localStorage.removeItem('dialog')
-  router.replace('/boxLogin')
+  try {
+    await logout()
+  } finally {
+    router.replace('/boxLogin')
+  }
 }
 
 const openChangePwd = (e) => {
@@ -270,15 +267,12 @@ const submitChangePwd = () => {
     proxy.$message.warning(t('validate.passwordMismatch'))
     return
   }
-  const params = {
-    passwdOld: md5(changePwdForm.value.oldPassword),
-    passwdNew: md5(changePwdForm.value.newPassword),
-    mtk: localStorage.getItem('mtk') || ''
-  }
-  proxy.$API.boxModifyPassword(params).then(() => {
+  changePassword(changePwdForm.value.oldPassword, changePwdForm.value.newPassword).then(() => {
     proxy.$message.success(t('system.passwordChangedLoginAgain'))
     changePwdVisible.value = false
     handleLogout()
+  }).catch(error => {
+    proxy.$message.error(error.message)
   })
 }
 
@@ -325,8 +319,7 @@ const handleReboot = () => {
         } else {
           clearInterval(rebootTimer)
           rebootTimer = null
-          localStorage.removeItem('token')
-          localStorage.removeItem('mtk')
+          forgetSession()
           window.location.hash = '#/boxLogin'
         }
       }, 1000)

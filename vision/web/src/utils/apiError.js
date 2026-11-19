@@ -56,6 +56,8 @@ export const formatBytes = value => {
 export const normalizeApiError = error => {
   const payload = responsePayload(error)
   const item = firstMessage(payload)
+  // anet-serve refuses with { error: { message, type, code } } (specs/0042).
+  const serviceError = payload?.error && typeof payload.error === 'object' ? payload.error : {}
   const status = error?.response?.status ?? error?.status
   const isUnstructuredPayloadTooLarge =
     Number(status) === 413 && !item?.msgCode && !payload?.msgCode
@@ -68,7 +70,9 @@ export const normalizeApiError = error => {
     code:
       item?.msgCode ||
       payload?.msgCode ||
-      (isUnstructuredPayloadTooLarge ? 'HTTP_BODY_TOO_LARGE' : ''),
+      (isUnstructuredPayloadTooLarge ? 'HTTP_BODY_TOO_LARGE' : '') ||
+      serviceError.type ||
+      '',
     messageKey:
       item?.messageKey ||
       item?.msgKey ||
@@ -81,7 +85,9 @@ export const normalizeApiError = error => {
       payload?.msg ||
       (isUnstructuredPayloadTooLarge
         ? 'HTTP request body exceeds the request boundary'
-        : ''),
+        : '') ||
+      serviceError.message ||
+      '',
     details: item?.details || {},
     retryable: item?.retryable === true,
     recommendedAction:

@@ -1,9 +1,5 @@
 import { request } from '@/utils/request'
 
-function getIp() {
-  return window.location.origin
-}
-
 export default {
   //  请求预览任务
   boxRequestLiveStream(data) {
@@ -44,21 +40,5 @@ export default {
       method: 'post',
       data
     })
-  },
-
-  bigScreenWs() {
-    let baseUrl = import.meta.env.MODE === 'development'
-      ? import.meta.env.VITE_APP_API_URL
-      : getIp()
-
-    if (!baseUrl) {
-      console.warn('bigScreenWs: baseUrl is empty')
-      return ''
-    }
-
-    // 统一处理协议替换: http -> ws, https -> wss
-    const wsUrl = baseUrl.replace(/^http/, 'ws')
-    return `${wsUrl}/wsInterface/requestEventResult`
   }
 }
-
