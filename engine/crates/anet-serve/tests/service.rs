@@ -309,7 +309,21 @@ struct StubEngine {
     /// Whether the model's engine refuses every request because as many
     /// as may wait already do (specs/0063, SCH-8).
     queue_is_full: bool,
+    ending: StubEnding,
 }
+
+/// How the stub's answers end after their tokens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StubEnding {
+    Done,
+    /// A failure with its cause, as the engine sends for an error after
+    /// the prompt was read (specs/0077, EFM-1).
+    Interrupted,
+    /// The channel closes with no end on it (specs/0077, EFM-2).
+    ClosedUnfinished,
+}
+
+const STUB_FAILURE_CAUSE: &str = "the runtime failed computing the step";
 
 impl StubEngine {
     fn new(tokens: Vec<&'static str>) -> Arc<Self> {
@@ -318,6 +332,17 @@ impl StubEngine {
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
             queue_is_full: false,
+            ending: StubEnding::Done,
+        })
+    }
+
+    fn ending_with(tokens: Vec<&'static str>, ending: StubEnding) -> Arc<Self> {
+        Arc::new(Self {
+            tokens,
+            calls: Mutex::new(Vec::new()),
+            loaded: Mutex::new(false),
+            queue_is_full: false,
+            ending,
         })
     }
 
@@ -327,6 +352,7 @@ impl StubEngine {
             calls: Mutex::new(Vec::new()),
             loaded: Mutex::new(false),
             queue_is_full: true,
+            ending: StubEnding::Done,
         })
     }
 
@@ -397,6 +423,7 @@ impl Engine for StubEngine {
         let stop_flag = Arc::clone(&stopped);
         let tokens: Vec<&'static str> = self.tokens.clone();
         let queue_is_full = self.queue_is_full;
+        let ending = self.ending;
         std::thread::spawn(move || {
             if queue_is_full {
                 let _ = started_tx.send(Err(anet_explain::errors::RequestError::QueueFull {
@@ -421,7 +448,19 @@ impl Engine for StubEngine {
                     return;
                 }
             }
-            let _ = output_tx.send(WriteOutput::Done(answer));
+            match ending {
+                StubEnding::Done => {
+                    let _ = output_tx.send(WriteOutput::Done(answer));
+                }
+                StubEnding::Interrupted => {
+                    let _ = output_tx.send(WriteOutput::Failed(
+                        anet_explain::errors::GenerationFailure::Interrupted(
+                            STUB_FAILURE_CAUSE.to_string(),
+                        ),
+                    ));
+                }
+                StubEnding::ClosedUnfinished => drop(output_tx),
+            }
         });
         Ok(CompletionHandle::new(
             Completion {
@@ -565,6 +604,68 @@ async fn bound_peer_gets_a_program_session_and_chats() {
         "{logins:?}"
     );
     running.stop().await;
+}
+
+/// EFM-1 and EFM-2 (specs/0077): an answer that fails after it started is
+/// an error on every route, streamed or not, never a finished answer, and
+/// a channel that closes with no end is such a failure.
+#[tokio::test]
+async fn an_answer_that_fails_midway_is_an_error_on_every_route() {
+    for (ending, cause) in [
+        (StubEnding::Interrupted, STUB_FAILURE_CAUSE),
+        (
+            StubEnding::ClosedUnfinished,
+            "the engine ended the answer without finishing it",
+        ),
+    ] {
+        let site = Site::prepare(true, |_| {});
+        let engine = StubEngine::ending_with(vec!["Hello", ","], ending);
+        let running = Running::start(&site, engine.clone()).await;
+        let mut client = running.connect().await;
+
+        let (status, body) = client
+            .json("POST", "/v1/chat/completions", None, Some(chat_body("hi")))
+            .await;
+        assert!(status >= 500, "{status} {body}");
+        assert!(body.to_string().contains(cause), "{body}");
+
+        let (status, body) = client
+            .json(
+                "POST",
+                "/v1/responses",
+                None,
+                Some(serde_json::json!({"model": MODEL, "input": "hi", "max_output_tokens": 16})),
+            )
+            .await;
+        assert!(status >= 500, "{status} {body}");
+        assert!(body.to_string().contains(cause), "{body}");
+
+        let (status, body) = client
+            .json(
+                "POST",
+                "/v1/messages",
+                None,
+                Some(serde_json::json!({
+                    "model": MODEL,
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hi"}],
+                })),
+            )
+            .await;
+        assert!(status >= 500, "{status} {body}");
+        assert!(body.to_string().contains(cause), "{body}");
+
+        let mut streamed = chat_body("again");
+        streamed["stream"] = serde_json::Value::Bool(true);
+        let (status, _, bytes) = client
+            .send("POST", "/v1/chat/completions", None, Some(streamed))
+            .await;
+        assert_eq!(status, 200);
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!text.contains("[DONE]"), "{text}");
+        assert!(!text.contains("\"finish_reason\":\"stop\""), "{text}");
+        running.stop().await;
+    }
 }
 
 /// SRV-5: a binding may pin the executable of the connecting process; the

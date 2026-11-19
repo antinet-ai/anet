@@ -43,6 +43,7 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
 struct Running {
     log: Arc<SecurityLog>,
     engine: Arc<dyn anet_serve::engine::Engine>,
+    access: Arc<anet_trust::AccessControl>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<Result<(), anet_serve::ServeError>>>,
 }
@@ -52,6 +53,7 @@ impl Running {
         let service = Service::open(config(site, memory_bytes)).unwrap();
         let log = Arc::clone(&service.state().log);
         let engine = Arc::clone(&service.state().engine);
+        let access = Arc::clone(&service.state().access);
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(service.run(async move {
             let _ = shutdown_rx.await;
@@ -66,6 +68,7 @@ impl Running {
         Self {
             log,
             engine,
+            access,
             shutdown: Some(shutdown_tx),
             task: Some(task),
         }
@@ -1547,6 +1550,77 @@ async fn a_gone_principal_leaves_no_cached_prefix() {
     assert_eq!(status, 200, "{after}");
     let (_, cached) = responses_input_tokens(&after);
     assert_eq!(cached, 0, "a gone principal's prefix was reused: {after}");
+    running.stop().await;
+}
+
+/// specs/0077 EFM-5: on a running service, a principal disabled by an
+/// admin loses its cached prompts within two keep-alive ticks, and a
+/// principal removed and created again under the same name never starts
+/// from the first one's prompts, whether or not a tick ran in between.
+#[tokio::test]
+async fn a_disabled_or_recreated_principal_finds_no_cached_prompt() {
+    let site = Site::prepare(|_| {});
+    let running = Running::start(&site, 16 << 30).await;
+    let socket = &site.socket_path;
+    let request = serde_json::json!({
+        "model": MODEL_NAME,
+        "instructions": "You are a helpful assistant.",
+        "input": "Name one kind of valve. Answer with one word.",
+        "max_output_tokens": 16,
+        "temperature": 0,
+        "chat_template_kwargs": { "enable_thinking": false }
+    });
+    let cached_tokens_of_a_request = || async {
+        let (status, body) = post(socket, "/v1/responses", request.clone()).await;
+        assert_eq!(status, 200, "{body}");
+        responses_input_tokens(&body).1
+    };
+    let admin = running
+        .access
+        .login_person(
+            anet_test_support::SECURITY_ADMIN,
+            &anet_trust::Password::new(anet_test_support::SECURITY_ADMIN_PASSWORD),
+        )
+        .unwrap();
+    const BOUND_PROGRAM: &str = "vendor-product";
+
+    cached_tokens_of_a_request().await;
+    assert!(cached_tokens_of_a_request().await > 0);
+    running
+        .access
+        .set_enabled(&admin, BOUND_PROGRAM, false)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    running
+        .access
+        .set_enabled(&admin, BOUND_PROGRAM, true)
+        .unwrap();
+    assert_eq!(
+        cached_tokens_of_a_request().await,
+        0,
+        "a disabled principal's prompt outlived the tick"
+    );
+
+    assert!(cached_tokens_of_a_request().await > 0);
+    let keys = anet_trust::SignerKeyPair::generate().unwrap();
+    running
+        .access
+        .remove_principal(&admin, BOUND_PROGRAM)
+        .unwrap();
+    running
+        .access
+        .create_program(
+            &admin,
+            BOUND_PROGRAM,
+            anet_trust::ProgramPurpose::Product,
+            &keys.public_keys().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        cached_tokens_of_a_request().await,
+        0,
+        "a principal created again found the first one's prompt"
+    );
     running.stop().await;
 }
 

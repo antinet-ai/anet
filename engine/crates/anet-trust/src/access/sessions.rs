@@ -47,6 +47,7 @@ impl fmt::Debug for SessionId {
 struct SessionHandle {
     id: SessionId,
     principal: String,
+    incarnation: u64,
     kind: PrincipalKind,
 }
 
@@ -67,6 +68,29 @@ impl Session {
     pub fn kind(&self) -> PrincipalKind {
         self.0.kind
     }
+
+    /// The key under which state kept for this session's principal in
+    /// memory is held: the name and the principal's number in this
+    /// process, so a principal removed and created again under the same
+    /// name never reaches the first one's state (specs/0077, EFM-4).
+    pub fn cache_owner(&self) -> String {
+        cache_owner_key(&self.0.principal, self.0.incarnation)
+    }
+}
+
+/// A control character cannot appear in a principal's name, so the
+/// separator splits the key without ambiguity.
+const CACHE_OWNER_SEPARATOR: char = '\n';
+
+pub(crate) fn cache_owner_key(principal: &str, incarnation: u64) -> String {
+    format!("{principal}{CACHE_OWNER_SEPARATOR}{incarnation}")
+}
+
+/// The principal's name and number in a cache owner key, or `None` for a
+/// string that is not one.
+pub(crate) fn parse_cache_owner_key(key: &str) -> Option<(&str, u64)> {
+    let (principal, incarnation) = key.rsplit_once(CACHE_OWNER_SEPARATOR)?;
+    Some((principal, incarnation.parse().ok()?))
 }
 
 impl fmt::Debug for Session {
@@ -873,12 +897,14 @@ impl SessionTable {
     pub(crate) fn open(
         &mut self,
         principal: &str,
+        incarnation: u64,
         kind: PrincipalKind,
         now: DateTime<Utc>,
     ) -> Result<Session, AccessError> {
         let session = Session(Arc::new(SessionHandle {
             id: SessionId::generate()?,
             principal: principal.to_string(),
+            incarnation,
             kind,
         }));
         let opened = self.next_opened;

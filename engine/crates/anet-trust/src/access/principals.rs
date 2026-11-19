@@ -101,6 +101,13 @@ struct PrincipalsFile {
 #[derive(Default)]
 pub(crate) struct PrincipalTable {
     by_name: BTreeMap<String, PrincipalRecord>,
+    /// A number per principal, new for each principal created or loaded
+    /// in this process, so state kept for a principal in memory (cached
+    /// prompts) never passes to a later principal of the same name
+    /// (specs/0077, EFM-4). Not written: nothing it guards outlives the
+    /// process.
+    incarnations: BTreeMap<String, u64>,
+    next_incarnation: u64,
 }
 
 impl PrincipalTable {
@@ -123,7 +130,27 @@ impl PrincipalTable {
                 return Err("a principal is listed twice".to_string());
             }
         }
-        Ok(Self { by_name })
+        let mut table = Self {
+            by_name: BTreeMap::new(),
+            incarnations: BTreeMap::new(),
+            next_incarnation: 0,
+        };
+        for (name, record) in by_name {
+            table.number_new_incarnation(&name);
+            table.by_name.insert(name, record);
+        }
+        Ok(table)
+    }
+
+    fn number_new_incarnation(&mut self, name: &str) {
+        self.next_incarnation += 1;
+        self.incarnations
+            .insert(name.to_string(), self.next_incarnation);
+    }
+
+    /// This principal's number in this process (specs/0077, EFM-4).
+    pub(crate) fn incarnation_of(&self, name: &str) -> Option<u64> {
+        self.incarnations.get(name).copied()
     }
 
     pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
@@ -145,11 +172,13 @@ impl PrincipalTable {
         if self.by_name.contains_key(&record.name) {
             return Err(AccessError::PrincipalExists(record.name));
         }
+        self.number_new_incarnation(&record.name);
         self.by_name.insert(record.name.clone(), record);
         Ok(())
     }
 
     pub(crate) fn remove(&mut self, name: &str) -> Option<PrincipalRecord> {
+        self.incarnations.remove(name);
         self.by_name.remove(name)
     }
 

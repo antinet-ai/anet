@@ -297,12 +297,17 @@ fn principal_changes_need_a_security_admin_and_are_recorded() {
     control
         .revoke_role(admin, "newcomer", Role::Observer)
         .unwrap();
-    assert!(control.principal_is_enabled("newcomer"));
+    let newcomer_owner = control
+        .login_person("newcomer", &password(PERSON_PASSWORD))
+        .unwrap()
+        .cache_owner();
+    assert!(control.cache_owner_is_current(&newcomer_owner));
     control.set_enabled(admin, "newcomer", false).unwrap();
-    assert!(!control.principal_is_enabled("newcomer"));
+    assert!(!control.cache_owner_is_current(&newcomer_owner));
     control.set_enabled(admin, "newcomer", true).unwrap();
-    assert!(control.principal_is_enabled("newcomer"));
-    assert!(!control.principal_is_enabled("nobody-by-this-name"));
+    assert!(control.cache_owner_is_current(&newcomer_owner));
+    assert!(!control.cache_owner_is_current("nobody-by-this-name\n1"));
+    assert!(!control.cache_owner_is_current("newcomer"));
     control.unlock(admin, "newcomer").unwrap();
     control
         .set_password(admin, "newcomer", &password("turbine hall nine candles"))
@@ -416,6 +421,41 @@ fn password_rules_follow_nist() {
     // Operator's own name in another case, and the plain password, never
     // reach the store.
     assert!(!content.contains("correct horse"));
+}
+
+/// EFM-4 (specs/0077): a principal removed and created again under the
+/// same name gets a new cache owner key, so the first one's cached prompts
+/// are never the second one's.
+#[test]
+fn a_principal_created_again_is_a_new_cache_owner() {
+    let site = Site::new();
+    let control = site.control();
+    let admin = site.admin();
+    control
+        .create_person(admin, "returning", &password(PERSON_PASSWORD))
+        .unwrap();
+    let first_owner = control
+        .login_person("returning", &password(PERSON_PASSWORD))
+        .unwrap()
+        .cache_owner();
+    let same_principal_again = control
+        .login_person("returning", &password(PERSON_PASSWORD))
+        .unwrap()
+        .cache_owner();
+    assert_eq!(first_owner, same_principal_again);
+
+    control.remove_principal(admin, "returning").unwrap();
+    assert!(!control.cache_owner_is_current(&first_owner));
+    control
+        .create_person(admin, "returning", &password(PERSON_PASSWORD))
+        .unwrap();
+    let second_owner = control
+        .login_person("returning", &password(PERSON_PASSWORD))
+        .unwrap()
+        .cache_owner();
+    assert_ne!(first_owner, second_owner);
+    assert!(!control.cache_owner_is_current(&first_owner));
+    assert!(control.cache_owner_is_current(&second_owner));
 }
 
 /// ACC-7: one error for every refusal; the log holds the reason.

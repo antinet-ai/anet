@@ -13,6 +13,12 @@ use crate::errors::SharedStepError;
 use crate::prefix_store::PrefixStore;
 use crate::shared_steps::{LogitsRow, LogitsWanted, SharedStepContext, StepEntry};
 
+/// Whether a plan that runs nothing leaves waiting requests that nothing
+/// will ever admit.
+fn requests_are_stranded(waiting: usize, running: usize) -> bool {
+    waiting > 0 && running == 0
+}
+
 /// One entry of a step as the engine runs it.
 struct RunEntry {
     request: RequestId,
@@ -103,6 +109,18 @@ impl EngineThread<'_> {
             return true;
         }
         let Some(plan) = plan else {
+            // With nothing running, no later step frees a sequence or a
+            // cell, so a request the plan cannot admit now never starts;
+            // fail it rather than sleep with it (specs/0077, EFM-3).
+            if requests_are_stranded(
+                self.scheduler.waiting_count(),
+                self.scheduler.running_count(),
+            ) {
+                let error = SharedStepError::StrandedRequests {
+                    waiting: self.scheduler.waiting_count(),
+                };
+                self.fail_every_request(&error);
+            }
             return false;
         };
         if let Err(error) = self.run_plan(&plan) {
@@ -392,5 +410,23 @@ impl EngineThread<'_> {
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod stranded_tests {
+    use super::requests_are_stranded;
+
+    #[test]
+    fn waiting_requests_with_nothing_running_are_stranded() {
+        assert!(requests_are_stranded(1, 0));
+        assert!(requests_are_stranded(5, 0));
+    }
+
+    #[test]
+    fn a_running_request_or_an_empty_queue_is_not_stranded() {
+        assert!(!requests_are_stranded(0, 0));
+        assert!(!requests_are_stranded(3, 1));
+        assert!(!requests_are_stranded(0, 2));
     }
 }

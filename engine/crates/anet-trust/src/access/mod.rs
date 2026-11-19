@@ -138,6 +138,14 @@ struct State {
     site_signing_public_keys: Option<SignerPublicKeys>,
 }
 
+impl State {
+    fn incarnation_of(&self, name: &str) -> Result<u64, AccessError> {
+        self.principals
+            .incarnation_of(name)
+            .ok_or_else(|| AccessError::UnknownPrincipal(name.to_string()))
+    }
+}
+
 enum LoginFailure {
     Refused(&'static str),
     Fault(AccessError),
@@ -436,7 +444,10 @@ impl AccessControl {
             };
             self.end_session_in(&mut state, oldest, SessionEndReason::Displaced)?;
         }
-        Ok(state.sessions.open(name, PrincipalKind::Person, now)?)
+        let incarnation = state.incarnation_of(name)?;
+        Ok(state
+            .sessions
+            .open(name, incarnation, PrincipalKind::Person, now)?)
     }
 
     /// A challenge for a program to sign (ACC-10).
@@ -512,7 +523,10 @@ impl AccessControl {
         {
             return Err(LoginFailure::Refused("unknown principal"));
         }
-        Ok(state.sessions.open(name, PrincipalKind::Program, now)?)
+        let incarnation = state.incarnation_of(name)?;
+        Ok(state
+            .sessions
+            .open(name, incarnation, PrincipalKind::Program, now)?)
     }
 
     fn finish_login(
@@ -830,15 +844,21 @@ impl AccessControl {
         })
     }
 
-    /// Whether the principal named `name` exists and is enabled. The
-    /// service asks this for the principals whose prompts a model still
-    /// holds as cached prefixes, to drop those of one that is gone
-    /// (specs/0063, PCH-8).
-    pub fn principal_is_enabled(&self, name: &str) -> bool {
-        self.lock_state()
-            .principals
-            .get(name)
-            .is_some_and(|record| record.enabled)
+    /// Whether the principal a cache owner key names still exists, is
+    /// enabled and is the same principal the key was made for. The
+    /// service asks this for the owners whose prompts a model still holds,
+    /// to drop those of one that is gone (specs/0063 PCH-8, specs/0077
+    /// EFM-4).
+    pub fn cache_owner_is_current(&self, owner: &str) -> bool {
+        let Some((name, incarnation)) = sessions::parse_cache_owner_key(owner) else {
+            return false;
+        };
+        let state = self.lock_state();
+        state.principals.incarnation_of(name) == Some(incarnation)
+            && state
+                .principals
+                .get(name)
+                .is_some_and(|record| record.enabled)
     }
 
     pub fn set_enabled(
@@ -1183,8 +1203,15 @@ impl AccessControl {
         let outcome = match refusal {
             Some(reason) => Err(LoginFailure::Refused(reason)),
             None => state
-                .sessions
-                .open(&binding.principal, PrincipalKind::Program, now)
+                .incarnation_of(&binding.principal)
+                .and_then(|incarnation| {
+                    state.sessions.open(
+                        &binding.principal,
+                        incarnation,
+                        PrincipalKind::Program,
+                        now,
+                    )
+                })
                 .map_err(LoginFailure::Fault),
         };
         drop(state);
