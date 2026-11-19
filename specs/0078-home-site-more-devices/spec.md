@@ -80,17 +80,17 @@ Out:
 | ID | How | Evidence |
 |---|---|---|
 | MORE-1 | `cargo test -p anet-pipeline -p anet-sensors -p anet-objects`; `cargo test --workspace` with every test setting, since a public trait changes | Owed |
-| MORE-2, 3 | `cargo test -p anet-sensors`: two sensors with different references give different floors and verdicts for the same window; an unknown sensor, an empty map, a repeated name, an unsound reference and the old form are each refused with the sensor named | Owed |
-| MORE-4 | Agent unit test of the per-sensor buffers; real run until the first temperature decision, about 2 h 17 min, with its record read back from `/v1/records` | Owed |
-| MORE-5 | Real run: open and close the door and walk past the motion sensor; read the screen and the agent's state | Owed |
+| MORE-2, 3 | `cargo test -p anet-sensors`: two sensors with different references give different floors and verdicts for the same window; an unknown sensor, an empty map, a repeated name, an unsound reference and the old form are each refused with the sensor named | Run 2026-11-20: `cargo test -p anet-sensors --lib` 11 passed, with three new tests: one window judged against two sensors' floors gives `real` at 0.2 and `not-real` above 0.95; an unknown sensor is refused naming it in `build_input` and `interpret`; empty, unnamed, repeated and unsound floors and the old `floor` form are each refused naming the sensor |
+| MORE-4 | Agent unit test of the per-sensor buffers; real run until the first temperature decision, about 2 h 17 min, with its record read back from `/v1/records` | Unit tests run 2026-11-20: two sensors take their own references and send their own windows; a flat reference starts again. Real run started 2026-11-20 with all three series taking their references; the first decision is owed |
+| MORE-5 | Real run: open and close the door and walk past the motion sensor; read the screen and the agent's state | Run 2026-11-20: the door read open with its last five Open, Close and KeepOpen events, and the motion sensor its last five Motion events, on the screen and in `/api/state`; no case was sent for either. A live open and close is owed |
 | MORE-6 | Code review (one call site for the bulb) and a real tap | Owed |
-| MORE-7 | Agent unit test with a stub reply of the wrong model; real run with `PLUG_HOST` set to the hub's address | Owed |
+| MORE-7 | Agent unit test with a stub reply of the wrong model; real run with `PLUG_HOST` set to the hub's address | Run 2026-11-20: agent unit test passed; on the real network the plug handler pointed at 192.168.0.29 refused with "The device at 192.168.0.29 is model H100, not the P115 this setting expects." |
 | MORE-8 | Real run: list the agent's sockets (`lsof -i -P -p`) | Owed |
-| MORE-10 | Agent unit tests of the range checks; real run: set a brightness, a colour and a white temperature, read the bulb back | Owed |
+| MORE-10 | Agent unit tests of the range checks; real run: set a brightness, a colour and a white temperature, read the bulb back | Run 2026-11-20: unit test of every range bound passed (11 agent tests). Real run from the sheet: blue preset, then the bulb reported hue 200 and saturation 100; the 2700 K preset and a drag to 39 %, then the bulb reported 2700 K at 39 % |
 | MORE-11 | Code review (one call site for play and stop); real run: a short siren started and stopped from the screen | Owed |
-| MORE-12 | Real run: set a one-minute timer, read it back, clear it | Owed |
+| MORE-12 | Real run: set a one-minute timer, read it back, clear it | Run 2026-11-20: "15 min" on the sheet showed "Turns off in 15 min" read back from the plug; Cancel timer, and the plug reported no timer |
 | MORE-13 | Real run: read the screen against the Tapo app | Owed |
-| MORE-14 | Real run: open the door and walk past the sensors; read the timeline | Owed |
+| MORE-14 | Real run: open the door and walk past the sensors; read the timeline | Run 2026-11-20: the timeline showed camera, motion and door entries newest first, each once; unit test of the order, the deduplication and the bound passed |
 | MORE-15 | Code review (no device call outside the API routes a person's tap reaches); real run: one action from a decision card | Owed |
 | MORE-16 | Real run with the bulb powered off: the control shows the refusal and the last reported state | Owed |
 | MORE-9 | Real run: take the battery out of one sensor and power off the bulb; read the screen | Owed |

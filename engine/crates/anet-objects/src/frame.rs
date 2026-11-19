@@ -111,16 +111,21 @@ impl Letterbox {
 }
 
 #[cfg(test)]
+pub(crate) fn test_frame(width: u32, height: u32, rgb: Vec<u8>) -> CameraFrame {
+    use chrono::TimeZone;
+    CameraFrame {
+        camera: "door".to_string(),
+        frame_time: Utc.with_ymd_and_hms(2026, 11, 18, 12, 0, 0).unwrap(),
+        image: DecodedImage { width, height, rgb },
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn frame(width: u32, height: u32, rgb: Vec<u8>) -> CameraFrame {
-        CameraFrame {
-            camera: "door".to_string(),
-            frame_time: Utc.with_ymd_and_hms(2026, 11, 18, 12, 0, 0).unwrap(),
-            image: DecodedImage { width, height, rgb },
-        }
+        test_frame(width, height, rgb)
     }
 
     #[test]

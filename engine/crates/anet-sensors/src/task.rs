@@ -11,6 +11,7 @@ use anet_pipeline::{JsonTask, Task, TaskError, TaskInput, Verdict};
 use anet_records::Answer;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// The model role the task needs and the task's own name.
 pub const TASK_NAME: &str = "sensor-pattern";
@@ -57,9 +58,11 @@ impl ScoringModes {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Each sensor is judged against its own noise floor, keyed by the sensor
+/// name its cases carry (specs/0078, MORE-2).
+#[derive(Debug, Clone, PartialEq)]
 pub struct PatternTaskConfig {
-    pub floor: NoiseFloor,
+    pub floors: BTreeMap<String, NoiseFloor>,
     pub bands: UrgencyBands,
     pub modes: ScoringModes,
 }
@@ -88,11 +91,22 @@ impl PatternTask {
         &self.config
     }
 
+    /// The noise floor of `sensor`; a sensor the settings give no
+    /// reference for is refused, never judged against another's floor
+    /// (specs/0078, MORE-3).
+    pub fn floor_for(&self, sensor: &str) -> Result<NoiseFloor, TaskError> {
+        self.config.floors.get(sensor).copied().ok_or_else(|| {
+            TaskError::Case(format!(
+                "the site settings give no reference for sensor {sensor}; add it under floors"
+            ))
+        })
+    }
+
     /// Reads the three errors from the scorer's outputs and divides each
-    /// enabled one by its floor.
-    pub fn score(&self, outputs: &[NamedTensor]) -> Result<Score, TaskError> {
+    /// enabled one by the floor of `sensor`.
+    pub fn score(&self, sensor: &str, outputs: &[NamedTensor]) -> Result<Score, TaskError> {
         let modes = self.config.modes;
-        let floor = self.config.floor;
+        let floor = self.floor_for(sensor)?;
         let ratio =
             |enabled: bool, name: &str, mode_floor: f64| -> Result<Option<f64>, TaskError> {
                 if !enabled {
@@ -187,6 +201,7 @@ impl Task for PatternTask {
     }
 
     fn build_input(&self, case: &SensorWindow) -> Result<TaskInput, TaskError> {
+        self.floor_for(case.sensor())?;
         Ok(TaskInput {
             reference: case.reference(),
             tensors: vec![NamedTensor {
@@ -197,8 +212,12 @@ impl Task for PatternTask {
         })
     }
 
-    fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError> {
-        let score = self.score(outputs)?;
+    fn interpret(
+        &self,
+        case: &SensorWindow,
+        outputs: &[NamedTensor],
+    ) -> Result<Verdict, TaskError> {
+        let score = self.score(case.sensor(), outputs)?;
         let label = if score.combined_ratio > 1.0 {
             REAL_LABEL
         } else {
@@ -242,22 +261,52 @@ impl Task for PatternTask {
     }
 }
 
-/// The task's site settings `config` over the service (specs/0023, VEN-1):
-/// the reference series and scale of the noise floor, the urgency bands and
-/// the scoring modes.
+/// The task's site settings `config` over the service (specs/0023, VEN-1;
+/// specs/0078, MORE-2): a reference series and scale for each sensor, the
+/// urgency bands and the scoring modes. `floors` is a list so a repeated
+/// sensor name is seen, where a JSON object would keep the last silently.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigJson {
-    floor: FloorJson,
+    floors: Vec<SensorFloorJson>,
     bands: BandsJson,
     modes: ModesJson,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FloorJson {
+struct SensorFloorJson {
+    sensor: String,
     reference: Vec<f32>,
     scale: f64,
+}
+
+/// One noise floor per sensor, refusing an empty list, an empty or
+/// repeated name and an unsound reference, each with the sensor named.
+fn floors_from(entries: Vec<SensorFloorJson>) -> Result<BTreeMap<String, NoiseFloor>, TaskError> {
+    if entries.is_empty() {
+        return Err(TaskError::Config(
+            "floors: at least one sensor with its reference is needed".to_string(),
+        ));
+    }
+    let mut floors = BTreeMap::new();
+    for entry in entries {
+        if entry.sensor.trim().is_empty() {
+            return Err(TaskError::Config(
+                "floors: a sensor name is empty".to_string(),
+            ));
+        }
+        let floor = NoiseFloor::from_reference(&entry.reference, entry.scale).map_err(|error| {
+            TaskError::Config(format!("floors: sensor {}: {error}", entry.sensor))
+        })?;
+        if floors.insert(entry.sensor.clone(), floor).is_some() {
+            return Err(TaskError::Config(format!(
+                "floors: sensor {} is given more than once",
+                entry.sensor
+            )));
+        }
+    }
+    Ok(floors)
 }
 
 #[derive(Debug, Deserialize)]
@@ -289,10 +338,14 @@ impl JsonTask for PatternTask {
     const NAME: &'static str = TASK_NAME;
 
     fn from_config(config: &serde_json::Value) -> Result<Self, TaskError> {
+        if config.get("floor").is_some() {
+            return Err(TaskError::Config(
+                "floor: one reference for the whole task is no longer taken; give floors, a list of {sensor, reference, scale}, one per sensor (specs/0078)".to_string(),
+            ));
+        }
         let parsed: ConfigJson = serde_json::from_value(config.clone())
             .map_err(|error| TaskError::Config(format!("config: {error}")))?;
-        let floor = NoiseFloor::from_reference(&parsed.floor.reference, parsed.floor.scale)
-            .map_err(|error| TaskError::Config(format!("floor: {error}")))?;
+        let floors = floors_from(parsed.floors)?;
         let bands = UrgencyBands::new(parsed.bands.medium, parsed.bands.high)
             .map_err(|error| TaskError::Config(format!("bands: {error}")))?;
         let modes = ScoringModes::new(
@@ -302,7 +355,7 @@ impl JsonTask for PatternTask {
         )
         .map_err(|error| TaskError::Config(format!("modes: {error}")))?;
         Ok(PatternTask::new(PatternTaskConfig {
-            floor,
+            floors,
             bands,
             modes,
         }))
@@ -329,10 +382,24 @@ mod tests {
         // floor of 3, a forecast floor of 3√2 and a reconstruction floor of 27.
         let floor = NoiseFloor::from_reference(&[0.0, 1.0, 3.0, 7.0, 8.0], 2.0).unwrap();
         PatternTask::new(PatternTaskConfig {
-            floor,
+            floors: [("FT-7".to_string(), floor)].into(),
             bands: UrgencyBands::new(2.0, 5.0).unwrap(),
             modes,
         })
+    }
+
+    fn window_of(sensor: &str) -> SensorWindow {
+        let samples: Vec<f32> = (0..WINDOW_LENGTH).map(|index| index as f32 * 0.5).collect();
+        SensorWindow::new(
+            sensor,
+            Utc.with_ymd_and_hms(2026, 11, 4, 12, 30, 15).unwrap(),
+            samples,
+        )
+        .unwrap()
+    }
+
+    fn window() -> SensorWindow {
+        window_of("FT-7")
     }
 
     fn output(name: &str, value: f32) -> NamedTensor {
@@ -364,32 +431,35 @@ mod tests {
     fn verdicts_follow_the_combined_ratio() {
         let task = task(all_modes());
 
-        let below = task.interpret(&outputs(0.0, 13.5, 2.7)).unwrap();
+        let below = task.interpret(&window(), &outputs(0.0, 13.5, 2.7)).unwrap();
         assert_eq!(below.answer.label, NOT_REAL_LABEL);
         assert_eq!(below.answer.attributes[URGENCY_ATTRIBUTE], "none");
         assert_eq!(below.answer.assignee, None);
         // Combined ratio 0.5: |0.5 − 1| / 1.5.
         assert!(close(below.confidence, 1.0 / 3.0), "{}", below.confidence);
 
-        let at_floor = task.interpret(&outputs(0.0, 27.0, 0.0)).unwrap();
+        let at_floor = task.interpret(&window(), &outputs(0.0, 27.0, 0.0)).unwrap();
         assert_eq!(at_floor.answer.label, NOT_REAL_LABEL);
         assert_eq!(at_floor.confidence, 0.0);
 
         // Forecast error 3√2 × 10 gives a ratio of 10: high, confidence 9/11.
         let above = task
-            .interpret(&outputs(30.0 * std::f64::consts::SQRT_2 as f32, 0.0, 0.0))
+            .interpret(
+                &window(),
+                &outputs(30.0 * std::f64::consts::SQRT_2 as f32, 0.0, 0.0),
+            )
             .unwrap();
         assert_eq!(above.answer.label, REAL_LABEL);
         assert_eq!(above.answer.attributes[URGENCY_ATTRIBUTE], "high");
         assert!(close(above.confidence, 9.0 / 11.0), "{}", above.confidence);
 
         // Time error 40.5 gives a ratio of 1.5: low.
-        let low = task.interpret(&outputs(0.0, 40.5, 0.0)).unwrap();
+        let low = task.interpret(&window(), &outputs(0.0, 40.5, 0.0)).unwrap();
         assert_eq!(low.answer.label, REAL_LABEL);
         assert_eq!(low.answer.attributes[URGENCY_ATTRIBUTE], "low");
 
         // Every error zero: certain normal.
-        let silent = task.interpret(&outputs(0.0, 0.0, 0.0)).unwrap();
+        let silent = task.interpret(&window(), &outputs(0.0, 0.0, 0.0)).unwrap();
         assert_eq!(silent.answer.label, NOT_REAL_LABEL);
         assert_eq!(silent.confidence, 1.0);
     }
@@ -398,17 +468,21 @@ mod tests {
     #[test]
     fn disabled_modes_are_ignored() {
         let time_only = task(ScoringModes::new(false, true, false).unwrap());
-        let score = time_only.score(&outputs(1000.0, 54.0, 1000.0)).unwrap();
+        let score = time_only
+            .score("FT-7", &outputs(1000.0, 54.0, 1000.0))
+            .unwrap();
         assert_eq!(score.forecast_ratio, None);
         assert!(close(score.time_ratio.unwrap(), 2.0));
         assert_eq!(score.frequency_ratio, None);
         assert!(close(score.combined_ratio, 2.0));
-        let verdict = time_only.interpret(&outputs(1000.0, 54.0, 1000.0)).unwrap();
+        let verdict = time_only
+            .interpret(&window(), &outputs(1000.0, 54.0, 1000.0))
+            .unwrap();
         assert_eq!(verdict.answer.attributes[URGENCY_ATTRIBUTE], "medium");
 
         // A disabled mode's output may be absent.
         let only_time_output = vec![output(TIME_ERROR_OUTPUT, 54.0)];
-        assert!(time_only.interpret(&only_time_output).is_ok());
+        assert!(time_only.interpret(&window(), &only_time_output).is_ok());
 
         assert_eq!(
             ScoringModes::new(false, false, false),
@@ -421,7 +495,7 @@ mod tests {
     fn malformed_outputs_are_refused() {
         let task = task(all_modes());
         let refusal = |outputs: Vec<NamedTensor>| -> String {
-            match task.interpret(&outputs) {
+            match task.interpret(&window(), &outputs) {
                 Err(TaskError::Outputs(message)) => message,
                 other => panic!("{other:?}"),
             }
@@ -499,5 +573,94 @@ mod tests {
             summary.ends_with("the last 64 of them range from 224.000 to 255.500."),
             "{summary}"
         );
+    }
+
+    fn config_with(floors: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "floors": floors,
+            "bands": { "medium": 2.0, "high": 5.0 },
+            "modes": { "forecast": true, "time": true, "frequency": true },
+        })
+    }
+
+    fn config_refusal(config: serde_json::Value) -> String {
+        match PatternTask::from_config(&config) {
+            Err(TaskError::Config(message)) => message,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// MORE-2: one window, judged against each sensor's own floor.
+    #[test]
+    fn each_sensor_is_judged_against_its_own_floor() {
+        let task = PatternTask::from_config(&config_with(serde_json::json!([
+            { "sensor": "quiet", "reference": [0.0, 1.0, 3.0, 7.0, 8.0], "scale": 2.0 },
+            { "sensor": "noisy", "reference": [0.0, 10.0, 30.0, 70.0, 80.0], "scale": 2.0 },
+        ])))
+        .unwrap();
+        // Quiet: time floor 27, so 40.5 is a ratio of 1.5. Noisy: the
+        // differences are ten times larger, the floor 2700, the ratio 0.015.
+        let quiet = task
+            .interpret(&window_of("quiet"), &outputs(0.0, 40.5, 0.0))
+            .unwrap();
+        let noisy = task
+            .interpret(&window_of("noisy"), &outputs(0.0, 40.5, 0.0))
+            .unwrap();
+        assert_eq!(quiet.answer.label, REAL_LABEL);
+        assert_eq!(noisy.answer.label, NOT_REAL_LABEL);
+        assert!(close(quiet.confidence, 0.2), "{}", quiet.confidence);
+        assert!(noisy.confidence > 0.95, "{}", noisy.confidence);
+    }
+
+    /// MORE-3: a sensor with no reference is refused before the model
+    /// runs and again when its outputs are read.
+    #[test]
+    fn a_sensor_without_a_reference_is_refused() {
+        let task = task(all_modes());
+        let unknown = window_of("PT-9");
+        for refusal in [
+            task.build_input(&unknown).map(|_| ()),
+            task.interpret(&unknown, &outputs(1.0, 1.0, 1.0))
+                .map(|_| ()),
+        ] {
+            match refusal {
+                Err(TaskError::Case(message)) => {
+                    assert!(message.contains("sensor PT-9"), "{message}")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// MORE-3: empty, unnamed, repeated and unsound floors and the old
+    /// single-reference form are refused, naming the sensor.
+    #[test]
+    fn unsound_floors_are_refused() {
+        assert!(config_refusal(config_with(serde_json::json!([]))).contains("at least one sensor"));
+        assert!(
+            config_refusal(config_with(serde_json::json!([
+                { "sensor": " ", "reference": [0.0, 1.0, 3.0], "scale": 1.0 },
+            ])))
+            .contains("name is empty")
+        );
+        assert!(
+            config_refusal(config_with(serde_json::json!([
+                { "sensor": "a", "reference": [0.0, 1.0, 3.0], "scale": 1.0 },
+                { "sensor": "a", "reference": [0.0, 2.0, 3.0], "scale": 1.0 },
+            ])))
+            .contains("sensor a is given more than once")
+        );
+        assert!(
+            config_refusal(config_with(serde_json::json!([
+                { "sensor": "flat", "reference": [3.0, 3.0, 3.0, 3.0], "scale": 1.0 },
+            ])))
+            .contains("sensor flat")
+        );
+        let old_form = serde_json::json!({
+            "floor": { "reference": [0.0, 1.0, 3.0], "scale": 1.0 },
+            "bands": { "medium": 2.0, "high": 5.0 },
+            "modes": { "forecast": true, "time": true, "frequency": true },
+        });
+        assert!(config_refusal(old_form).contains("give floors"));
     }
 }

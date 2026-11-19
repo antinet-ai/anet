@@ -1,15 +1,22 @@
 "use client";
 
-import { faCamera, faPlug } from "@fortawesome/free-solid-svg-icons";
+import { faCamera, faChartLine } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { useState } from "react";
 import { Button } from "@/ui/Button";
 import { Card } from "@/ui/Card";
 import { BoxOverlay, boxesFrom } from "./CameraView";
-import { PowerChart } from "./PowerChart";
-import { type DecisionEntry, percent, postJson, timeAgo, useHome } from "./useHome";
+import { SeriesChart } from "./SeriesChart";
+import { type DecisionEntry, type DeviceAction, percent, postJson, timeAgo, useHome } from "./useHome";
 
-function headline(decision: DecisionEntry): string {
+// What each device action is called on a card; the person's tap is the only thing that takes one.
+const DEVICE_ACTIONS: Record<DeviceAction, { label: string; taken: string }> = {
+	siren: { label: "Sound siren", taken: "Siren sounded" },
+	bulb_on: { label: "Turn light on", taken: "Light turned on" },
+	plug_off: { label: "Switch plug off", taken: "Plug switched off" },
+};
+
+function headline(decision: DecisionEntry, sensorLabel: string): string {
 	if (decision.source === "camera") {
 		if (decision.label === "nothing") return "Nothing in view";
 		const objects = decision.attributes.objects ?? decision.label;
@@ -21,7 +28,7 @@ function headline(decision: DecisionEntry): string {
 			})
 			.join(", ");
 	}
-	return decision.label === "real" ? "Unusual power pattern" : "Power pattern as usual";
+	return decision.label === "real" ? `Unusual ${sensorLabel.toLowerCase()} pattern` : `${sensorLabel} pattern as usual`;
 }
 
 /** Confidence the same way everywhere: a bar and its percent. */
@@ -40,9 +47,21 @@ export function Confidence({ value, threshold }: { value: number; threshold?: nu
 }
 
 export function DecisionCard({ decision }: { decision: DecisionEntry }) {
-	const { refresh } = useHome();
+	const { refresh, state } = useHome();
+	const series = state?.series[decision.source] ?? null;
+	const sensorLabel = series?.label ?? decision.source;
 	const [busy, setBusy] = useState<"confirm" | "dismiss" | null>(null);
 	const [error, setError] = useState<string | null>(null);
+
+	const takeDeviceAction = async (action: DeviceAction) => {
+		setError(null);
+		try {
+			await postJson(`/api/decisions/${decision.id}/device-action`, { action });
+			await refresh();
+		} catch (failure) {
+			setError(failure instanceof Error ? failure.message : "The device did not do it.");
+		}
+	};
 
 	const act = async (action: "confirm" | "dismiss") => {
 		setBusy(action);
@@ -63,14 +82,14 @@ export function DecisionCard({ decision }: { decision: DecisionEntry }) {
 			<div className="flex gap-3 items-start">
 				<div className="flex justify-center items-center rounded-lg size-9 shrink-0 bg-gray-3">
 					<FontAwesomeIcon
-						icon={decision.source === "camera" ? faCamera : faPlug}
+						icon={decision.source === "camera" ? faCamera : faChartLine}
 						className="text-gray-12 size-[14px]"
 					/>
 				</div>
 				<div className="flex flex-col flex-1 gap-1 min-w-0">
-					<p className="text-sm font-medium truncate text-gray-12">{headline(decision)}</p>
+					<p className="text-sm font-medium truncate text-gray-12">{headline(decision, sensorLabel)}</p>
 					<p className="text-xs text-gray-10">
-						{decision.source === "camera" ? "Camera" : "Plug"} · {timeAgo(decision.time)} · model v
+						{decision.source === "camera" ? "Camera" : sensorLabel} · {timeAgo(decision.time)} · model v
 						{decision.model_version}
 					</p>
 				</div>
@@ -89,8 +108,8 @@ export function DecisionCard({ decision }: { decision: DecisionEntry }) {
 					</div>
 				</div>
 			)}
-			{decision.source === "plug" && decision.detail.window && (
-				<PowerChart points={decision.detail.window} height={96} />
+			{decision.source !== "camera" && decision.detail.window && (
+				<SeriesChart points={decision.detail.window} unit={series?.unit ?? ""} height={96} />
 			)}
 			{decision.to_person && (
 				<div className="p-4 rounded-xl bg-gray-2">
@@ -100,6 +119,21 @@ export function DecisionCard({ decision }: { decision: DecisionEntry }) {
 						<p className="text-sm text-gray-11">{decision.explanation_error}</p>
 					) : (
 						<p className="text-sm text-gray-10">Writing the explanation on this computer…</p>
+					)}
+				</div>
+			)}
+			{decision.device_actions.length > 0 && (
+				<div className="flex flex-wrap gap-2">
+					{decision.device_actions.map((action) =>
+						decision.device_actions_taken.includes(action) ? (
+							<span key={action} className="flex items-center px-3 h-8 text-xs rounded-full bg-gray-3 text-gray-11">
+								{DEVICE_ACTIONS[action].taken}
+							</span>
+						) : (
+							<Button key={action} variant="outline" size="xs" onClick={() => takeDeviceAction(action)}>
+								{DEVICE_ACTIONS[action].label}
+							</Button>
+						),
 					)}
 				</div>
 			)}

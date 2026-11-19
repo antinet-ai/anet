@@ -247,14 +247,17 @@ async fn tasks_are_listed_configured_loaded_and_unloaded(
         1
     );
     let mut broken = settings.clone();
-    broken["tasks"][TASK_NAME]["config"]["floor"]["scale"] = serde_json::json!(0.0);
+    broken["tasks"][TASK_NAME]["config"]["floors"][0]["scale"] = serde_json::json!(0.0);
     let (status, body) = admin.request("PUT", "/v1/settings", Some(broken)).await;
     assert_eq!(status, 200, "{body}");
     let (status, body) = product.request("POST", &load_path, None).await;
     assert_eq!(status, 404, "{body}");
     assert_eq!(body["error"]["type"], "task_not_ready");
     assert!(
-        body["error"]["message"].as_str().unwrap().contains("floor"),
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("floors: sensor TIC-101"),
         "{body}"
     );
     let (status, body) = decide(&mut product, case("TIC-101", 1, &signals.normal)).await;
@@ -416,7 +419,11 @@ async fn decisions_are_recorded_and_explained(
 
     // What the in-process explainer is asked once the service has stopped.
     let task = PatternTask::new(PatternTaskConfig {
-        floor: NoiseFloor::from_reference(&signals.reference, 1.0).unwrap(),
+        floors: [(
+            marker_sensor.to_string(),
+            NoiseFloor::from_reference(&signals.reference, 1.0).unwrap(),
+        )]
+        .into(),
         bands: UrgencyBands::new(2.0, 5.0).unwrap(),
         modes: ScoringModes::new(true, true, false).unwrap(),
     });

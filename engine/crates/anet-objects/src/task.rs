@@ -216,7 +216,11 @@ impl Task for DetectionTask {
     /// the confidence; with no tracked box above the site's score the
     /// answer is `nothing`, with one minus the strongest tracked score seen
     /// as the confidence that nothing tracked is there.
-    fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError> {
+    fn interpret(
+        &self,
+        _case: &CameraFrame,
+        outputs: &[NamedTensor],
+    ) -> Result<Verdict, TaskError> {
         let detections = self.detect(outputs)?;
         let mut attributes = BTreeMap::new();
         attributes.insert(
@@ -418,6 +422,10 @@ impl JsonTask for DetectionTask {
 mod tests {
     use super::*;
 
+    fn frame() -> CameraFrame {
+        crate::frame::test_frame(2, 2, vec![0; 12])
+    }
+
     fn task_tracking(tracked_classes: Vec<usize>) -> DetectionTask {
         DetectionTask::new(DetectionTaskConfig {
             input_name: "images".into(),
@@ -472,7 +480,7 @@ mod tests {
             [100.0, 100.0, 50.0, 80.0, 0.9, 0.0],
             [400.0, 300.0, 60.0, 40.0, 0.1, 0.6],
         ]);
-        let verdict = task().interpret(&outputs).unwrap();
+        let verdict = task().interpret(&frame(), &outputs).unwrap();
         assert_eq!(verdict.answer.label, "person");
         assert!((verdict.confidence - 0.9).abs() < 1e-6);
         let attributes = &verdict.answer.attributes;
@@ -485,7 +493,7 @@ mod tests {
     #[test]
     fn an_empty_frame_is_nothing_with_its_own_confidence() {
         let outputs = output(&[[100.0, 100.0, 50.0, 80.0, 0.1, 0.05]]);
-        let verdict = task().interpret(&outputs).unwrap();
+        let verdict = task().interpret(&frame(), &outputs).unwrap();
         assert_eq!(verdict.answer.label, NOTHING_LABEL);
         assert!((verdict.confidence - 0.9).abs() < 1e-6);
     }
@@ -497,7 +505,9 @@ mod tests {
             [400.0, 300.0, 60.0, 40.0, 0.1, 0.9],
             [100.0, 100.0, 50.0, 80.0, 0.2, 0.0],
         ]);
-        let verdict = person_only.interpret(&dog_and_weak_person).unwrap();
+        let verdict = person_only
+            .interpret(&frame(), &dog_and_weak_person)
+            .unwrap();
         assert_eq!(verdict.answer.label, NOTHING_LABEL);
         assert!((verdict.confidence - 0.8).abs() < 1e-6);
         assert!(!verdict.answer.attributes.contains_key("box_1"));
@@ -506,7 +516,7 @@ mod tests {
             [400.0, 300.0, 60.0, 40.0, 0.1, 0.9],
             [100.0, 100.0, 50.0, 80.0, 0.6, 0.0],
         ]);
-        let verdict = person_only.interpret(&dog_and_person).unwrap();
+        let verdict = person_only.interpret(&frame(), &dog_and_person).unwrap();
         assert_eq!(verdict.answer.label, "person");
         assert!((verdict.confidence - 0.6).abs() < 1e-6);
         assert_eq!(verdict.answer.attributes["objects"], "person:1");
@@ -516,10 +526,10 @@ mod tests {
     #[test]
     fn malformed_outputs_are_refused() {
         let mut outputs = output(&[[1.0, 1.0, 1.0, 1.0, 0.5, f32::NAN]]);
-        assert!(task().interpret(&outputs).is_err());
+        assert!(task().interpret(&frame(), &outputs).is_err());
         outputs[0].shape = vec![1, 7, 1];
-        assert!(task().interpret(&outputs).is_err());
-        assert!(task().interpret(&[]).is_err());
+        assert!(task().interpret(&frame(), &outputs).is_err());
+        assert!(task().interpret(&frame(), &[]).is_err());
     }
 
     #[test]

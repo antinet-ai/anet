@@ -47,6 +47,11 @@ class Settings:
     camera_user: str
     camera_password: str
     plug_host: str
+    hub_host: str
+    bulb_host: str
+    door_sensor: str
+    motion_sensor: str
+    climate_sensor: str
     tapo_username: str
     tapo_password: str
     listen_port: int
@@ -60,7 +65,10 @@ class Settings:
         return f"rtsp://{user}:{password}@{self.camera_host}:554/stream2"
 
     def __repr__(self) -> str:
-        return f"Settings(camera_host={self.camera_host!r}, plug_host={self.plug_host!r})"
+        return (
+            f"Settings(camera_host={self.camera_host!r}, plug_host={self.plug_host!r}, "
+            f"hub_host={self.hub_host!r}, bulb_host={self.bulb_host!r})"
+        )
 
 
 def load() -> Settings:
@@ -76,6 +84,11 @@ def load() -> Settings:
         camera_user=_required("CAMERA_USER", devices),
         camera_password=_required("CAMERA_PASSWORD", devices),
         plug_host=_required("PLUG_HOST", devices),
+        hub_host=_required("HUB_HOST", devices),
+        bulb_host=_required("BULB_HOST", devices),
+        door_sensor=_required("DOOR_SENSOR", devices),
+        motion_sensor=_required("MOTION_SENSOR", devices),
+        climate_sensor=_required("CLIMATE_SENSOR", devices),
         tapo_username=_required("TAPO_USERNAME", devices),
         tapo_password=_required("TAPO_PASSWORD", devices),
         listen_port=int(os.environ.get("HOME_AGENT_PORT", "8787")),

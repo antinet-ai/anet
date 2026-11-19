@@ -270,7 +270,7 @@ impl Task for ScoredSum {
         })
     }
 
-    fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError> {
+    fn interpret(&self, _case: &Case, outputs: &[NamedTensor]) -> Result<Verdict, TaskError> {
         let wanted = if self.missing_output {
             "missing"
         } else {

@@ -294,7 +294,11 @@ fn reference_and_windows() -> (Vec<f32>, SensorWindow, SensorWindow) {
 /// is above the floor on it and is left disabled.
 fn task(reference: &[f32]) -> PatternTask {
     PatternTask::new(PatternTaskConfig {
-        floor: NoiseFloor::from_reference(reference, 1.0).unwrap(),
+        floors: [(
+            "TIC-101".to_string(),
+            NoiseFloor::from_reference(reference, 1.0).unwrap(),
+        )]
+        .into(),
         bands: UrgencyBands::new(2.0, 5.0).unwrap(),
         modes: ScoringModes::new(true, true, false).unwrap(),
     })
@@ -470,7 +474,10 @@ fn normal_and_abnormal_windows_are_decided_and_recorded() {
     assert_eq!(alarmed.verdict.answer.attributes["urgency"], "high");
     assert!(alarmed.verdict.confidence > 0.8, "{:?}", alarmed.verdict);
     let score = task
-        .score(&loaded.model.infer(&window_tensor(&burst)).unwrap())
+        .score(
+            "TIC-101",
+            &loaded.model.infer(&window_tensor(&burst)).unwrap(),
+        )
         .unwrap();
     assert!(score.combined_ratio >= 5.0, "{score:?}");
     assert_eq!(score.frequency_ratio, None);

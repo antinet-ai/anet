@@ -3,8 +3,8 @@
 const WIDTH = 600;
 const HEIGHT = 160;
 
-/** The plug's power as one line on a hairline grid, newest on the right. */
-export function PowerChart({ points, height = HEIGHT }: { points: number[]; height?: number }) {
+/** One sensor's readings as one line on a hairline grid, newest on the right. */
+export function SeriesChart({ points, unit, height = HEIGHT }: { points: number[]; unit: string; height?: number }) {
 	if (points.length < 2) {
 		return <div className="w-full rounded-xl bg-gray-3" style={{ height }} />;
 	}
@@ -12,7 +12,8 @@ export function PowerChart({ points, height = HEIGHT }: { points: number[]; heig
 	const lowest = Math.min(...points);
 	const span = highest - lowest || 1;
 	const top = highest + span * 0.1;
-	const bottom = Math.max(0, lowest - span * 0.1);
+	// Power never goes below zero; a temperature may.
+	const bottom = lowest >= 0 ? Math.max(0, lowest - span * 0.1) : lowest - span * 0.1;
 	const path = points
 		.map((watts, index) => {
 			const x = (index / (points.length - 1)) * WIDTH;
@@ -37,8 +38,8 @@ export function PowerChart({ points, height = HEIGHT }: { points: number[]; heig
 				))}
 				<path d={path} fill="none" stroke="var(--brand-9)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
 			</svg>
-			<span className="absolute top-0 right-0 text-[11px] tabular-nums text-gray-10">{top.toFixed(1)} W</span>
-			<span className="absolute right-0 bottom-0 text-[11px] tabular-nums text-gray-10">{bottom.toFixed(1)} W</span>
+			<span className="absolute top-0 right-0 text-[11px] tabular-nums text-gray-10">{top.toFixed(1)} {unit}</span>
+			<span className="absolute right-0 bottom-0 text-[11px] tabular-nums text-gray-10">{bottom.toFixed(1)} {unit}</span>
 		</div>
 	);
 }

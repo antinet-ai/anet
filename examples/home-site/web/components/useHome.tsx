@@ -18,9 +18,38 @@ export type Detection = {
 	frame_size: [number, number] | null;
 };
 
-export type PlugValue = { on: boolean; name: string; model: string; watts: number };
+export type PlugValue = {
+	on: boolean;
+	name: string;
+	model: string;
+	watts: number;
+	today_wh: number;
+	month_wh: number;
+	today_minutes: number;
+	timer: { remaining_s: number; turn_on: boolean } | null;
+};
+export type BulbValue = {
+	on: boolean;
+	name: string;
+	model: string;
+	brightness: number;
+	hue: number | null;
+	saturation: number | null;
+	/** Null while the bulb shows a colour. */
+	kelvin: number | null;
+};
+export type HubValue = { name: string; model: string; in_alarm: boolean; ringtones: string[] };
+export type ClimateRecord = { time: string; temperature: number; humidity: number };
+export type TimelineEntry = { key: string; time: string; source: string; text: string; decision_id: string | null };
+export type DeviceAction = "siren" | "bulb_on" | "plug_off";
 
-export type EnergyValue =
+type ChildFields = { name: string; model: string; battery_low: boolean };
+export type SensorEvent = { id: number; event: string; time: string };
+export type DoorValue = ChildFields & { open: boolean; events: SensorEvent[] };
+export type MotionValue = ChildFields & { detected: boolean; events: SensorEvent[] };
+export type ClimateValue = ChildFields & { temperature: number; humidity: number };
+
+export type JudgeValue =
 	| { phase: "reference"; held: number; needed: number }
 	| {
 			phase: "judging";
@@ -30,19 +59,37 @@ export type EnergyValue =
 			decision_id: string;
 	  };
 
+/** One sensor anet judges against its own reference. */
+export type Series = {
+	label: string;
+	unit: string;
+	reading: SourceState<{ value: number }>;
+	judge: SourceState<JudgeValue>;
+	history: [string, number][];
+};
+
 export type HomeState = {
 	camera: SourceState<{ width: number; height: number }>;
 	detection: SourceState<Detection>;
 	plug: SourceState<PlugValue>;
-	energy: SourceState<EnergyValue>;
-	power_history: [string, number][];
+	hub: SourceState<HubValue>;
+	door: SourceState<DoorValue>;
+	motion: SourceState<MotionValue>;
+	climate: SourceState<ClimateValue>;
+	bulb: SourceState<BulbValue>;
+	climate_record: SourceState<ClimateRecord[]>;
+	series: Record<string, Series>;
+	timeline: TimelineEntry[];
 	pending: number;
 };
+
+export const PLUG_SERIES = "plug-power";
 
 export type DecisionEntry = {
 	id: string;
 	task: string;
-	source: "camera" | "plug";
+	/** "camera", or the name of the sensor whose window was judged. */
+	source: string;
 	time: string;
 	label: string;
 	attributes: Record<string, string>;
@@ -51,12 +98,14 @@ export type DecisionEntry = {
 	to_person: boolean;
 	model_version: number;
 	model_digest: string;
-	detail: { watts_now?: number; window?: number[]; frame_size?: [number, number] };
+	detail: { value_now?: number; window?: number[]; frame_size?: [number, number] };
 	explanation: string | null;
 	explanation_error: string | null;
 	action: "confirm" | "dismiss" | null;
 	action_error: string | null;
 	has_frame: boolean;
+	device_actions: DeviceAction[];
+	device_actions_taken: DeviceAction[];
 };
 
 type Home = {
@@ -111,15 +160,17 @@ export function HomeProvider({ children }: { children: React.ReactNode }) {
 
 export const useHome = () => use(HomeContext);
 
-export async function postJson(path: string, body: unknown): Promise<void> {
+export async function postJson(path: string, body: unknown, method: "POST" | "DELETE" = "POST"): Promise<void> {
 	const response = await fetch(path, {
-		method: "POST",
+		method,
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(body),
+		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 	if (!response.ok) {
 		const detail = await response.json().catch(() => null);
-		throw new Error(detail?.detail ?? `The request failed (${response.status}).`);
+		// FastAPI names a refused range as a list of problems; the first is enough for one sentence.
+		const message = Array.isArray(detail?.detail) ? detail.detail[0]?.msg : detail?.detail;
+		throw new Error(message ?? `The request failed (${response.status}).`);
 	}
 }
 
@@ -135,4 +186,26 @@ export function timeAgo(iso: string | null): string {
 
 export function percent(value: number): string {
 	return `${Math.round(value * 100)}%`;
+}
+
+/** The bulb's light as a CSS colour: its colour, or its white temperature. */
+export function bulbColour(bulb: BulbValue): string {
+	if (bulb.kelvin === null && bulb.hue !== null && bulb.saturation !== null) {
+		return `hsl(${bulb.hue} ${bulb.saturation}% 58%)`;
+	}
+	return whiteColour(bulb.kelvin ?? 4000);
+}
+
+/** A white temperature from 2500 K (candle) to 6500 K (daylight) as a CSS colour. */
+export function whiteColour(kelvin: number): string {
+	const warmth = Math.min(1, Math.max(0, (kelvin - 2500) / 4000));
+	const mix = (warm: number, cool: number) => Math.round(warm + (cool - warm) * warmth);
+	return `rgb(${mix(255, 224)} ${mix(180, 234)} ${mix(107, 255)})`;
+}
+
+export function duration(seconds: number): string {
+	if (seconds < 60) return `${seconds} s`;
+	const minutes = Math.round(seconds / 60);
+	if (minutes < 60) return `${minutes} min`;
+	return `${Math.floor(minutes / 60)} h ${minutes % 60 ? `${minutes % 60} min` : ""}`.trim();
 }

@@ -10,9 +10,21 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from .anet_site import AnetSite
+from .bulb import Bulb
+from .controls import (
+    DECISION_SIREN,
+    BrightnessBody,
+    ColourBody,
+    DecisionActionBody,
+    SirenBody,
+    SwitchBody,
+    TimerBody,
+    WhiteBody,
+)
 from .decisions import frame_for
+from .hub import Hub
 from .plug import Plug
-from .state import HomeState
+from .state import HomeState, now
 
 STREAM_BOUNDARY = "frame"
 # How long a stream waits for news before checking it again; a client that
@@ -24,12 +36,27 @@ class ActionBody(BaseModel):
     action: Literal["confirm", "dismiss"]
 
 
-class PlugBody(BaseModel):
-    on: bool
+def _device_call(what: str, call) -> None:
+    """Runs a person's device action; a device's refusal goes back to the
+    person in one sentence (MORE-16)."""
+    try:
+        call()
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except Exception as error:  # noqa: BLE001 - returned to the person
+        raise HTTPException(502, f"The {what} did not do it: {error}") from error
 
 
-def build(state: HomeState, site: AnetSite, plug: Plug) -> FastAPI:
+def build(state: HomeState, site: AnetSite, plug: Plug, bulb: Bulb, hub: Hub) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    # Every device change below is reached only from a person's action on
+    # the screen; nothing in the agent calls these on its own.
+    decision_actions = {
+        "siren": ("siren", lambda: hub.play_siren(DECISION_SIREN), "Siren sounded"),
+        "bulb_on": ("bulb", lambda: bulb.switch(True), "Bulb turned on"),
+        "plug_off": ("plug", lambda: plug.switch(False), "Plug switched off"),
+    }
 
     @app.get("/api/state")
     def read_state() -> dict:
@@ -38,8 +65,14 @@ def build(state: HomeState, site: AnetSite, plug: Plug) -> FastAPI:
                 "camera": state.camera.as_json(),
                 "detection": state.detection.as_json(),
                 "plug": state.plug.as_json(),
-                "energy": state.energy.as_json(),
-                "power_history": list(state.power_history),
+                "hub": state.hub.as_json(),
+                "door": state.door.as_json(),
+                "motion": state.motion.as_json(),
+                "climate": state.climate.as_json(),
+                "bulb": state.bulb.as_json(),
+                "climate_record": state.climate_record.as_json(),
+                "series": {sensor: series.as_json() for sensor, series in state.series.items()},
+                "timeline": [dict(item) for item in state.timeline],
                 "pending": sum(
                     1 for item in state.decisions if item["to_person"] and item["action"] is None
                 ),
@@ -61,6 +94,23 @@ def build(state: HomeState, site: AnetSite, plug: Plug) -> FastAPI:
             raise HTTPException(502, f"anet did not record the action: {error}") from error
         with state.lock:
             entry["action"] = body.action
+        return dict(entry)
+
+    @app.post("/api/decisions/{decision_id}/device-action")
+    def decision_device_action(decision_id: str, body: DecisionActionBody) -> dict:
+        entry = state.find_decision(decision_id)
+        if entry is None:
+            raise HTTPException(404, "No such decision on this screen.")
+        if body.action not in entry["device_actions"]:
+            raise HTTPException(400, f"{body.action} does not fit a decision from {entry['source']}.")
+        what, call, done = decision_actions[body.action]
+        _device_call(what, call)
+        taken_at = now().isoformat()
+        with state.lock:
+            entry["device_actions_taken"].append(body.action)
+            state.add_to_timeline(
+                f"action-{decision_id}-{body.action}-{taken_at}", taken_at, "you", f"{done} by you", decision_id
+            )
         return dict(entry)
 
     @app.get("/api/decisions/{decision_id}/frame.jpg")
@@ -134,11 +184,39 @@ def build(state: HomeState, site: AnetSite, plug: Plug) -> FastAPI:
         )
 
     @app.post("/api/plug")
-    def switch_plug(body: PlugBody) -> dict:
-        try:
-            plug.switch(body.on)
-        except Exception as error:  # noqa: BLE001 - returned to the person
-            raise HTTPException(502, f"The plug did not switch: {error}") from error
-        return {"on": body.on}
+    def switch_plug(body: SwitchBody) -> None:
+        _device_call("plug", lambda: plug.switch(body.on))
+
+    @app.post("/api/plug/timer")
+    def set_plug_timer(body: TimerBody) -> None:
+        _device_call("plug", lambda: plug.set_timer(body.seconds, body.turn_on))
+
+    @app.delete("/api/plug/timer")
+    def clear_plug_timer() -> None:
+        _device_call("plug", plug.clear_timer)
+
+    @app.post("/api/bulb")
+    def switch_bulb(body: SwitchBody) -> None:
+        _device_call("bulb", lambda: bulb.switch(body.on))
+
+    @app.post("/api/bulb/brightness")
+    def set_bulb_brightness(body: BrightnessBody) -> None:
+        _device_call("bulb", lambda: bulb.set_brightness(body.brightness))
+
+    @app.post("/api/bulb/colour")
+    def set_bulb_colour(body: ColourBody) -> None:
+        _device_call("bulb", lambda: bulb.set_colour(body.hue, body.saturation))
+
+    @app.post("/api/bulb/white")
+    def set_bulb_white(body: WhiteBody) -> None:
+        _device_call("bulb", lambda: bulb.set_white(body.kelvin))
+
+    @app.post("/api/siren")
+    def play_siren(body: SirenBody) -> None:
+        _device_call("siren", lambda: hub.play_siren(body))
+
+    @app.delete("/api/siren")
+    def stop_siren() -> None:
+        _device_call("siren", hub.stop_siren)
 
     return app

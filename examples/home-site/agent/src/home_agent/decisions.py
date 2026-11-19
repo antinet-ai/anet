@@ -11,6 +11,7 @@ from typing import Any
 import anet
 
 from .anet_site import AnetSite
+from .controls import actions_for
 from .state import HomeState
 
 MAX_FRAMES_KEPT = 200
@@ -62,10 +63,15 @@ def record_decision(
         "action": None,
         "action_error": None,
         "has_frame": frame is not None,
+        # The device actions a person may take from this decision's card,
+        # and those taken (specs/0078, MORE-15).
+        "device_actions": actions_for(source),
+        "device_actions_taken": [],
     }
     if frame is not None:
         _keep_frame(decision.id, frame)
     state.add_decision(entry)
+    _add_to_timeline(state, entry)
     if decision.to_person:
         threading.Thread(
             target=_read_explanation,
@@ -88,3 +94,21 @@ def _read_explanation(state: HomeState, site: AnetSite, task: str, decision_id: 
     with state.lock:
         entry["explanation"] = text
         entry["explanation_error"] = failure
+
+
+def _add_to_timeline(state: HomeState, entry: dict[str, Any]) -> None:
+    """A camera decision that saw a tracked kind, and a sensor decision sent
+    to a person, go on the home's timeline (MORE-14)."""
+    percent = f"{round(entry['confidence'] * 100)}%"
+    if entry["source"] == "camera":
+        if entry["label"] == "nothing":
+            return
+        seen = entry["attributes"].get("objects", entry["label"]).replace(":", " ").replace(",", ", ")
+        text = f"Camera saw {seen.replace('-', ' ')} · {percent}"
+    elif entry["to_person"]:
+        changed = "changed" if entry["label"] == "real" else "as usual"
+        text = f"{entry['source']} pattern {changed} · {percent}, sent to you"
+    else:
+        return
+    with state.lock:
+        state.add_to_timeline(f"decision-{entry['id']}", entry["time"], entry["source"], text, entry["id"])
