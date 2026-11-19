@@ -116,6 +116,18 @@ export const downloadVisionFile = async (url, body, fileName) => {
   URL.revokeObjectURL(objectUrl)
 }
 
+// The address a live view plays from: the service's HTTP-FLV route on this
+// origin, which ends the view when the player closes it (specs/0043).
+const LIVE_PATH = '/v1/vision/live/'
+
+export const liveStreamUrl = stream => {
+  if (stream?.protocol !== 'http-flv' || typeof stream.flvUrl !== 'string' ||
+      !stream.flvUrl.startsWith(LIVE_PATH)) {
+    throw new Error(`the worker answered a live view that is not the service's HTTP-FLV route: ${JSON.stringify(stream)}`)
+  }
+  return new URL(stream.flvUrl, window.location.origin).href
+}
+
 // Vision events arrive as server-sent events named "vision", each the JSON
 // the worker pushed; the browser reconnects on its own after a drop.
 export const openVisionEvents = onEvent => {

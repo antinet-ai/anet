@@ -15,6 +15,7 @@
 #include "flow/stream/StreamViewerOverview.h"
 #include "media/VideoPacket.h"
 #include "util/AsyncQueue.h"
+#include "util/LiveFlvHub.h"
 
 namespace anet::vision {
 
@@ -26,11 +27,11 @@ public:
     StreamViewer(const StreamViewer&)            = delete;
     StreamViewer& operator=(const StreamViewer&) = delete;
 
-    /// Detach from the channel, drain worker callbacks and close the RTMP
-    /// publisher. Safe to call repeatedly from timeout/error/stop paths.
+    /// Detach from the channel, drain worker callbacks and close the FLV
+    /// publisher, ending its live readers. Safe to call repeatedly.
     void Stop();
 
-    /// Mark the stream as externally ready after its first frame reaches SRS.
+    /// Mark the stream as ready after its first frame reaches the live hub.
     /// The matching lifecycle metric is released exactly once by Stop().
     void MarkReady(std::chrono::nanoseconds first_frame_latency);
 
@@ -40,13 +41,14 @@ public:
     std::string GetAlgId() const {
         return alg_id_;
     }
-    void HeartBeat();
-
-    bool HeartBeatCheck();
-
     bool HaveEncoder();
 
-    /// Wait until the underlying RTMP stream is ready.
+    /// The hub live requests read this viewer's FLV stream from (specs/0043).
+    [[nodiscard]] std::shared_ptr<LiveFlvHub> Hub() const {
+        return hub_;
+    }
+
+    /// Wait until the first frame reached the live hub.
     bool WaitReady(std::chrono::milliseconds timeout) {
         if (!stopped_.load() && video_pusher_) {
             return video_pusher_->WaitReady(timeout);
@@ -95,11 +97,7 @@ private:
     bool data_packet_{false};    // Whether to use async_packet_queue_ queue
     bool data_overview_{false};  // Whether overlay is needed
 
-    int64_t heartbeat_timestamp_{0};     // Heartbeat timestamp
-    int heartbeat_failed_count_{0};      // Continuous heartbeat failure count
-    int64_t heartbeat_duration_{10000};  // Heartbeat interval
-    int heartbeat_failed_interval_{6};   // Disconnect on continuous heartbeat failures
-    std::mutex heartbeat_mtx_;
+    const std::shared_ptr<LiveFlvHub> hub_ = std::make_shared<LiveFlvHub>();
 
     std::atomic<int> viewer_num_{1};  // Number of viewers for the same camera
 

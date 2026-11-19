@@ -336,6 +336,12 @@ pub(super) async fn api_request(
         .map_err(|error| state.settle(&connection, error))?;
     let mut response = match answer {
         Answer::Json { status, body } => json_answer(status, body, &settings)?,
+        Answer::Live(_) => {
+            return Err(ServeError::Engine(
+                "the vision worker answered an API request with a live stream".to_string(),
+            )
+            .into());
+        }
         Answer::File(file) => {
             let disposition = format!("attachment; filename=\"{}\"", attachment_name(&file.name));
             // A route that turns out to answer with a file takes its stream
@@ -446,6 +452,12 @@ pub(super) async fn media(
         .map_err(|error| state.settle(&connection, error))?;
     let file = match answer {
         Answer::File(file) => file,
+        Answer::Live(_) => {
+            return Err(ServeError::Engine(
+                "the vision worker answered a media request with a live stream".to_string(),
+            )
+            .into());
+        }
         Answer::Json { status: 404, .. } => return Err(ServeError::VisionMediaUnknown(path).into()),
         Answer::Json { status, .. } => {
             return Err(ServeError::Engine(format!(
@@ -464,6 +476,92 @@ pub(super) async fn media(
             HeaderValue::from_static("attachment"),
         );
     }
+    Ok(response)
+}
+
+/// The FLV suffix of a live path; the algorithm `-` means no task.
+const LIVE_SUFFIX: &str = ".flv";
+const NO_TASK: &str = "-";
+const MAX_LIVE_NAME_BYTES: usize = 64;
+
+fn live_name(name: &str) -> Option<&str> {
+    let acceptable = !name.is_empty()
+        && name.len() <= MAX_LIVE_NAME_BYTES
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    acceptable.then_some(name)
+}
+
+/// The camera and task a live path names (specs/0043, LIV-1).
+fn live_target(channel: &str, file: &str) -> Option<(String, String)> {
+    let channel = live_name(channel)?;
+    let algorithm = live_name(file.strip_suffix(LIVE_SUFFIX)?)?;
+    let algorithm = if algorithm == NO_TASK { "" } else { algorithm };
+    Some((channel.to_string(), algorithm.to_string()))
+}
+
+/// A camera's live view as HTTP-FLV (specs/0043, LIV-1, LIV-6): one stream
+/// permit for its whole life, streamed under credit until either side ends
+/// it.
+pub(super) async fn live(
+    State(state): State<AppState>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    Path((channel, file)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let vision = Arc::clone(state.vision()?);
+    state.authenticate(&connection, &headers)?;
+    let session = state.vision_session(&connection, &headers, Action::ViewVision)?;
+    let (channel, algorithm) = live_target(&channel, &file)
+        .ok_or_else(|| ServeError::VisionLiveUnknown(format!("{channel}/{file}")))?;
+    let settings = state.settings();
+    let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
+    let permit = vision.stream_permit()?;
+    let answer = vision
+        .request(
+            VisionServiceMessage::Live {
+                channel: channel.clone(),
+                algorithm: algorithm.clone(),
+            },
+            None,
+            request_wait(&settings),
+        )
+        .await
+        .map_err(|error| state.settle(&connection, error))?;
+    let live = match answer {
+        Answer::Live(live) => live,
+        Answer::Json { status: 404, .. } => {
+            return Err(ServeError::VisionLiveUnknown(format!("{channel}/{file}")).into());
+        }
+        Answer::Json { status, .. } => {
+            return Err(ServeError::Engine(format!(
+                "the vision worker answered a live request with status {status}"
+            ))
+            .into());
+        }
+        Answer::File(_) => {
+            return Err(ServeError::Engine(
+                "the vision worker answered a live request with a file".to_string(),
+            )
+            .into());
+        }
+    };
+    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    let window = settings.vision_stream_window;
+    let idle = Duration::from_secs(u64::from(settings.vision_stream_idle_seconds));
+    tokio::spawn(async move {
+        let _permit = permit;
+        live.forward(window, idle, sender).await;
+    });
+    let mut response = Response::new(Body::from_stream(ReceiverStream::new(receiver)));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("video/x-flv"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, NO_SNIFF);
     Ok(response)
 }
 
@@ -548,6 +646,29 @@ mod tests {
             map.insert(*name, HeaderValue::from_str(value).unwrap());
         }
         map
+    }
+
+    #[test]
+    fn live_paths_name_a_camera_and_a_task_or_none() {
+        assert_eq!(
+            live_target("cam_01", "77777.flv"),
+            Some(("cam_01".to_string(), "77777".to_string()))
+        );
+        assert_eq!(
+            live_target("cam-1", "-.flv"),
+            Some(("cam-1".to_string(), String::new()))
+        );
+        for (channel, file) in [
+            ("cam", "77777"),
+            ("cam", ".flv"),
+            ("", "a.flv"),
+            ("../x", "a.flv"),
+            ("cam", "a.b.flv"),
+            ("cam", "a/b.flv"),
+            ("c".repeat(65).as_str(), "a.flv"),
+        ] {
+            assert!(live_target(channel, file).is_none(), "{channel}/{file}");
+        }
     }
 
     #[test]

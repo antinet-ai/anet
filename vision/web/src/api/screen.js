@@ -9,22 +9,6 @@ export default {
       data
     })
   },
-  // 视频心跳
-  boxStreamKeepAlive(data) {
-    return request({
-      url: '/gtw/vision/LiveStream/StreamKeepAlive',
-      method: 'post',
-      data
-    })
-  },
-  // 预览任务停止
-  boxStreamStop(data) {
-    return request({
-      url: '/gtw/vision/LiveStream/StreamStop',
-      method: 'post',
-      data
-    })
-  },
   // 大屏展示弹窗参数获取
   queryPopUpParam(data) {
     return request({

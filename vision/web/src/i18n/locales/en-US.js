@@ -1335,7 +1335,6 @@ export default {
     video: 'Video',
     videoPlayback: 'Video Playback',
     videoPreviewUnsupported: 'Your browser does not support video preview.',
-    webRtcConnectionFailed: 'WebRTC video connection failed',
     currentSelected: 'Selected',
     workClothesLibrary: 'Uniform Library',
     vehiclePlateNumber: 'Plate No.',

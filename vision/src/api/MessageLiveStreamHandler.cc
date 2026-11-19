@@ -2,10 +2,8 @@
 
 #include "api/MessageLiveStreamHandler.h"
 
-#include "service/detail/ServiceRegistry.h"
 #include "service/media/ILiveStreamService.h"
 #include "util/ErrorCode.h"
-#include "util/Log.h"
 
 namespace anet::vision {
 MessageLiveStreamHandler::MessageLiveStreamHandler(service::ILiveStreamService& live_stream_service)
@@ -14,23 +12,7 @@ MessageLiveStreamHandler::MessageLiveStreamHandler(service::ILiveStreamService& 
 LiveStream::MsgRequestLiveStreamSend MessageLiveStreamHandler::Handle(
     LiveStream::MsgRequestLiveStreamRecv&& data, std::error_condition& errc) {
     LiveStream::MsgRequestLiveStreamSend retData{};
-    errc = live_stream_service_.ViewerCreate(data.channelId, data.algorithmId, retData.resData.stream);
-    return retData;
-}
-
-LiveStream::MsgStreamKeepAliveSend MessageLiveStreamHandler::Handle(LiveStream::MsgStreamKeepAliveRecv&& data,
-                                                                    std::error_condition& errc) {
-    LiveStream::MsgStreamKeepAliveSend retData{};
-    errc = live_stream_service_.ViewerHeartBeat(data.channelId, data.algorithmId);
-    return retData;
-}
-
-LiveStream::MsgStreamStopSend MessageLiveStreamHandler::Handle(LiveStream::MsgStreamStopRecv&& data,
-                                                               std::error_condition& errc) {
-    LiveStream::MsgStreamStopSend retData{};
-    errc = live_stream_service_.ViewerDelete(data.channelId, data.algorithmId) ? util::ErrorEnum::Success
-                                                                               : util::ErrorEnum::Failed;
-
+    errc = live_stream_service_.DescribeLiveStream(data.channelId, data.algorithmId, retData.resData.stream);
     return retData;
 }
 

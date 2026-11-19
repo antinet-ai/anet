@@ -1335,7 +1335,6 @@ export default {
     video: '视频',
     videoPlayback: '视频播放',
     videoPreviewUnsupported: '浏览器不支持视频预览功能！',
-    webRtcConnectionFailed: 'WebRTC 视频连接失败',
     currentSelected: '当前所选',
     workClothesLibrary: '工服库',
     vehiclePlateNumber: '车牌号',

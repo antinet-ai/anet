@@ -19,6 +19,7 @@
 
 #include "api/ApiRouter.h"
 #include "app/AppConstants.h"
+#include "app/ServiceLiveViews.h"
 #include "app/app_init.h"
 #include "mem/DeviceContext.h"
 #include "mem/IDeviceContext.h"
@@ -214,6 +215,7 @@ int Application::run(int service_channel_fd) {
         anet::vision::service::ServiceRegistry::Instance().Set<anet::vision::mem::IDeviceContext>(device_ctx.get());
         SwDeviceInit([channel](const std::string& json) { channel->SendEvent(json); });
 
+        channel->SetLiveViews(std::make_shared<anet::vision::app::ServiceLiveViews>());
         channel->ReportReady();
         const bool orderly = channel->Serve([]() {
             return std::make_unique<anet::vision::ApiRouter>(anet::vision::MessageFromType::MessageFromHttp);

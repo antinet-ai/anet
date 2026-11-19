@@ -379,6 +379,7 @@ pub fn router(state: AppState) -> Router {
         .route("/audioMng/{*path}", get(vision::media_audio))
         .route("/weblibPic/{*path}", get(vision::media_libraries))
         .route("/v1/vision/events", get(vision::events))
+        .route("/v1/vision/live/{channel}/{file}", get(vision::live))
         .route("/v1/vision/decisions/{id}/actions", post(vision::act))
         .route(
             "/v1/vision/bundles",

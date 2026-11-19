@@ -10,7 +10,7 @@
 use anet_serve::vision::VisionConfig;
 use anet_serve::vision::protocol::{
     MediaDirectory, VisionServiceMessage, VisionWorkerMessage, WireAnswerRange, WireFailure,
-    WireModelRefusal, WireRange, read_message, write_message,
+    WireLiveEnd, WireModelRefusal, WireRange, read_message, write_message,
 };
 use anet_serve::worker::protocol::{ProtocolError, WireIdentity};
 use anet_serve::{ServeConfig, ServeError, Service};
@@ -81,6 +81,7 @@ fn stub_vision_worker() {
     let mut streams = StubStreams {
         piece_bytes,
         open: std::collections::HashMap::new(),
+        live: std::collections::HashMap::new(),
         cancelled: Vec::new(),
     };
     let me = anet_host::ProcessIdentity::current().unwrap();
@@ -177,7 +178,11 @@ fn stub_vision_worker() {
                 if let Some(stream) = streams.open.get_mut(&request) {
                     stream.credit += u64::from(pieces);
                 }
+                if let Some(live) = streams.live.get_mut(&request) {
+                    live.credit += u64::from(pieces);
+                }
                 streams.pump(&send, request);
+                streams.pump_live(&send, request);
             }
             VisionServiceMessage::Cancel {} => {
                 streams.cancelled.push(request);
@@ -188,6 +193,18 @@ fn stub_vision_worker() {
                         None,
                     );
                 }
+                if streams.live.remove(&request).is_some() {
+                    send(
+                        request,
+                        &VisionWorkerMessage::LiveEnd {
+                            reason: WireLiveEnd::Cancelled,
+                        },
+                        None,
+                    );
+                }
+            }
+            VisionServiceMessage::Live { channel, algorithm } => {
+                streams.start_live(&send, request, &channel, &algorithm);
             }
             VisionServiceMessage::Request {
                 ref route,
@@ -353,7 +370,28 @@ struct StubStream {
 struct StubStreams {
     piece_bytes: u64,
     open: std::collections::HashMap<u64, StubStream>,
+    live: std::collections::HashMap<u64, StubLive>,
     cancelled: Vec<u64>,
+}
+
+/// A live view as the worker streams it (specs/0043): an FLV header, then
+/// numbered tags while credit lasts. The camera's name picks the answer:
+/// `missing` is 404, `busy` is the encoder cap, `eager` sends without
+/// credit, `ending` stops after three tags.
+struct StubLive {
+    channel: String,
+    sent: u64,
+    credit: u64,
+}
+
+/// The first bytes of every stub live stream, then the tags.
+const STUB_LIVE_HEADER: &[u8] = b"FLV\x01\x01";
+
+fn stub_live_piece(index: u64, algorithm: &str) -> Vec<u8> {
+    if index == 0 {
+        return STUB_LIVE_HEADER.to_vec();
+    }
+    format!("tag-{algorithm}-{index};").into_bytes()
 }
 
 type StubSend<'a> = dyn Fn(u64, &VisionWorkerMessage, Option<Vec<u8>>) + 'a;
@@ -404,6 +442,79 @@ impl StubStreams {
             },
         );
         self.pump(send, request);
+    }
+
+    fn start_live(&mut self, send: &StubSend<'_>, request: u64, channel: &str, algorithm: &str) {
+        match channel {
+            "missing" => {
+                send(
+                    request,
+                    &VisionWorkerMessage::Answer { status: 404 },
+                    Some(b"{}".to_vec()),
+                );
+                return;
+            }
+            "busy" => {
+                send(
+                    request,
+                    &VisionWorkerMessage::Failed {
+                        reason: WireFailure::Busy,
+                    },
+                    None,
+                );
+                return;
+            }
+            _ => {}
+        }
+        send(request, &VisionWorkerMessage::LiveStart {}, None);
+        if channel == "eager" {
+            send(
+                request,
+                &VisionWorkerMessage::LivePiece {},
+                Some(stub_live_piece(0, algorithm)),
+            );
+            return;
+        }
+        self.live.insert(
+            request,
+            StubLive {
+                channel: format!("{channel}/{algorithm}"),
+                sent: 0,
+                credit: 0,
+            },
+        );
+    }
+
+    fn pump_live(&mut self, send: &StubSend<'_>, request: u64) {
+        let Some(live) = self.live.get_mut(&request) else {
+            return;
+        };
+        let algorithm = live
+            .channel
+            .split('/')
+            .nth(1)
+            .unwrap_or_default()
+            .to_string();
+        while live.credit > 0 {
+            send(
+                request,
+                &VisionWorkerMessage::LivePiece {},
+                Some(stub_live_piece(live.sent, &algorithm)),
+            );
+            live.sent += 1;
+            live.credit -= 1;
+            if live.channel.starts_with("ending/") && live.sent == 4 {
+                self.live.remove(&request);
+                send(
+                    request,
+                    &VisionWorkerMessage::LiveEnd {
+                        reason: WireLiveEnd::Stopped,
+                    },
+                    None,
+                );
+                return;
+            }
+        }
     }
 
     fn pump(&mut self, send: &StubSend<'_>, request: u64) {
@@ -2518,8 +2629,9 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
         ("network/modifynetcard", "specs/0039"),
         ("system/modifytime", "specs/0039"),
         ("system/resetsystem", "specs/0039"),
-        ("camera/gb28181manage", "specs/0035"),
-        ("livestream/requestlivestream", "specs/0035"),
+        ("camera/gb28181manage", "specs/0044"),
+        ("livestream/streamkeepalive", "specs/0043"),
+        ("livestream/streamstop", "specs/0043"),
         ("atomic/model/importmodel", "signed bundles"),
         ("atomic/model/saveconfig", "signed bundles"),
         ("atomic/model/delete", "signed bundles"),
@@ -3286,4 +3398,221 @@ async fn the_real_worker_loads_only_the_bundles_it_is_handed() {
     for directory in planted {
         std::fs::remove_dir_all(directory.parent().unwrap()).unwrap();
     }
+}
+
+/// What the stub saw, as its echo answer reports it.
+async fn stub_echo(client: &mut Client, token: &str) -> serde_json::Value {
+    client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(token),
+            json_body("{}"),
+        )
+        .await
+        .1
+}
+
+/// Reads a live body until `wanted` bytes arrived or it ended.
+async fn read_live(
+    response: &mut hyper::Response<hyper::body::Incoming>,
+    wanted: usize,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while bytes.len() < wanted {
+        let frame = tokio::time::timeout(Duration::from_secs(10), response.body_mut().frame())
+            .await
+            .expect("the live body stalled");
+        match frame {
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    bytes.extend_from_slice(data);
+                }
+            }
+            Some(Err(error)) => panic!("the live body failed: {error}"),
+            None => break,
+        }
+    }
+    bytes
+}
+
+/// LIV-1, LIV-2, LIV-5, LIV-6: a live view streams as FLV under credit, holds
+/// a stream permit for its life, and a caller that leaves cancels it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn live_views_stream_through_the_service() {
+    let site = Site::with_stub("normal", |fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.vision_max_streams = 1;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut live_client = running.client().await;
+    let live_bearer = format!("Bearer {}", live_client.login("observer").await);
+    let mut other = running.client().await;
+    let operator = other.login("operator").await;
+    let mut admin_client = running.client().await;
+    let admin = admin_client.login("configure-admin").await;
+    let seen_before = stub_echo(&mut admin_client, &admin).await["seen"]
+        .as_u64()
+        .unwrap();
+
+    for malformed in [
+        "/v1/vision/live/cam/77777",
+        "/v1/vision/live/cam/.flv",
+        "/v1/vision/live/cam/a.b.flv",
+        "/v1/vision/live/c%2Fd/77777.flv",
+    ] {
+        let (status, value, _) = other.send("GET", malformed, Some(&operator), None).await;
+        assert_eq!(
+            (status, value["error"]["type"].as_str()),
+            (404, Some("unknown_live_view")),
+            "{malformed}"
+        );
+    }
+    let seen = stub_echo(&mut admin_client, &admin).await["seen"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        seen,
+        seen_before + 1,
+        "malformed names never reach the worker"
+    );
+
+    let mut live = live_client
+        .request(
+            "GET",
+            "/v1/vision/live/cam/77777.flv",
+            &[("authorization", &live_bearer)],
+            None,
+        )
+        .await;
+    assert_eq!(live.status(), 200);
+    assert_eq!(live.headers()["content-type"], "video/x-flv");
+    assert_eq!(live.headers()["cache-control"], "no-store");
+    assert_eq!(live.headers()["x-content-type-options"], "nosniff");
+    assert!(live.headers().get("content-length").is_none());
+    let expected = b"FLV\x01\x01tag-77777-1;tag-77777-2;tag-77777-3;";
+    let bytes = read_live(&mut live, expected.len()).await;
+    assert_eq!(&bytes[..expected.len()], expected);
+
+    let (status, value, _) = other
+        .send("GET", "/v1/vision/live/cam/-.flv", Some(&operator), None)
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (503, Some("vision_streams_full")),
+        "a live view holds its stream permit"
+    );
+
+    drop(live);
+    drop(live_client);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let value = stub_echo(&mut admin_client, &admin).await;
+        if value["cancelled"].as_array().unwrap().len() == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the live view was not cancelled: {value}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let mut no_task = other
+        .request(
+            "GET",
+            "/v1/vision/live/cam/-.flv",
+            &[("authorization", &format!("Bearer {operator}"))],
+            None,
+        )
+        .await;
+    assert_eq!(no_task.status(), 200, "the permit came back");
+    let expected = b"FLV\x01\x01tag--1;";
+    assert_eq!(
+        &read_live(&mut no_task, expected.len()).await[..expected.len()],
+        expected
+    );
+    drop(no_task);
+    drop(other);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut client = running.client().await;
+    let engineer = client.login("engineer").await;
+    let (status, value, _) = client
+        .send(
+            "GET",
+            "/v1/vision/live/missing/1.flv",
+            Some(&engineer),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (404, Some("unknown_live_view"))
+    );
+    let (status, value, _) = client
+        .send("GET", "/v1/vision/live/busy/1.flv", Some(&engineer), None)
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (503, Some("vision_worker_busy"))
+    );
+    let (status, _, response) = client
+        .send("GET", "/v1/vision/live/ending/1.flv", Some(&engineer), None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        response.body.as_ref(),
+        b"FLV\x01\x01tag-1-1;tag-1-2;tag-1-3;",
+        "a stopped view ends the body"
+    );
+    running.stop().await;
+}
+
+/// LIV-2: a live piece sent without credit ends the worker as a violation.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_live_piece_without_credit_ends_the_worker() {
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let observer = client.login("observer").await;
+    let mut live = client
+        .request(
+            "GET",
+            "/v1/vision/live/eager/1.flv",
+            &[("authorization", &format!("Bearer {observer}"))],
+            None,
+        )
+        .await;
+    if live.status() == 200 {
+        assert!(
+            read_live(&mut live, 1).await.is_empty(),
+            "no byte sent without credit reaches the caller"
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(event) = site
+            .events_named(&running.log, "vision_worker_exited")
+            .first()
+        {
+            let recorded = event["fields"]["reason"].as_str().unwrap();
+            assert!(recorded.contains("without credit"), "{recorded}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the worker was not ended for the violation"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    running.stop().await;
 }

@@ -33,6 +33,7 @@
 #include "support/ScopedPathOverride.h"
 #include "support/ServiceChannelRequest.h"
 #include "util/HandedModels.h"
+#include "util/LiveFlvHub.h"
 #include "util/SealedMedia.h"
 
 using namespace anet::vision;
@@ -302,12 +303,78 @@ public:
     }
 };
 
+// Live views as the application gives them to the channel (specs/0043): the
+// camera's name picks the answer, and a started view feeds its hub with a
+// header and then tags, a keyframe every third, until its last reader leaves.
+class ScriptedLiveViews : public network::channel::ILiveViews {
+public:
+    ~ScriptedLiveViews() override {
+        for (auto& [key, feeder] : feeders_) {
+            feeder.running->store(false);
+            feeder.thread.join();
+        }
+    }
+
+    network::channel::LiveStart Watch(const std::string& channel, const std::string& algorithm,
+                                      const std::shared_ptr<LiveFlvReader>& reader,
+                                      std::string& failure) override {
+        if (channel == "missing") {
+            return network::channel::LiveStart::kUnknown;
+        }
+        if (channel == "busy") {
+            return network::channel::LiveStart::kBusy;
+        }
+        if (channel == "broken") {
+            failure = "DemuxNoData";
+            return network::channel::LiveStart::kFailed;
+        }
+        const auto tag_bytes = channel == "flood" ? std::size_t{256 * 1024} : std::size_t{16};
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& feeder = feeders_[channel + "/" + algorithm];
+        if (!feeder.hub) {
+            feeder.hub     = std::make_shared<LiveFlvHub>();
+            feeder.running = std::make_shared<std::atomic<bool>>(true);
+            feeder.thread  = std::thread([hub = feeder.hub, running = feeder.running, tag_bytes]() {
+                const std::string header = "HDR";
+                hub->Write(reinterpret_cast<const std::uint8_t*>(header.data()), header.size());
+                hub->HeaderWritten();
+                for (std::uint64_t index = 0; running->load(); ++index) {
+                    hub->BeginPacket(index % 3 == 0);
+                    std::string tag = "tag-" + std::to_string(index) + ";";
+                    tag.resize(std::max(tag.size(), tag_bytes), '.');
+                    hub->Write(reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size());
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            });
+        }
+        feeder.hub->Subscribe(reader);
+        return network::channel::LiveStart::kStarted;
+    }
+
+    void Unwatch(const std::string& channel, const std::string& algorithm,
+                 const std::shared_ptr<LiveFlvReader>& reader) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        feeders_.at(channel + "/" + algorithm).hub->Unsubscribe(reader);
+        reader->End(LiveEnd::kCancelled);
+    }
+
+private:
+    struct Feeder {
+        std::shared_ptr<LiveFlvHub> hub;
+        std::shared_ptr<std::atomic<bool>> running;
+        std::thread thread;
+    };
+    std::mutex mutex_;
+    std::map<std::string, Feeder> feeders_;
+};
+
 [[noreturn]] void RunWorker(int fd, ChannelSettings settings) {
     alarm(30);
     int code = 2;
     try {
         auto channel = ServiceChannel::Attach(fd, settings, []() { std::_Exit(3); });
         util::HandedModels::Install(std::make_shared<const util::HandedModels>(channel->TakeModels()));
+        channel->SetLiveViews(std::make_shared<ScriptedLiveViews>());
         channel->ReportReady();
         code = channel->Serve([]() { return std::make_unique<ScriptedDispatcher>(); }) ? 0 : 1;
     } catch (const std::exception&) {
@@ -814,6 +881,66 @@ TEST_CASE("A cancelled stream stops within a piece and its temporary export is d
 
     Send(pair.Service(), 4, Json{{"type", "credit"}, {"pieces", 65}});
     REQUIRE(worker.WaitForExit() == 1);
+}
+
+TEST_CASE("A live view streams under credit from its header and ends as its reader or reason says",
+          "[service-channel][live]") {
+    SocketPair pair;
+    ForkedWorker worker(pair, ChannelSettings{});
+    Greet(pair.Service(), worker.Pid());
+    const auto live = [&pair](std::uint64_t request, const std::string& channel) {
+        Send(pair.Service(), request, Json{{"type", "live"}, {"channel", channel}, {"algorithm", "77777"}});
+    };
+
+    // LIV-2: a start, then nothing until credit, then pieces of at most the
+    // piece size that begin with the header (LIV-3).
+    live(1, "cam");
+    REQUIRE(Json::parse(Receive(pair.Service()).message) == Json{{"type", "live_start"}});
+    REQUIRE_FALSE(Readable(pair.Service(), 300));
+    Send(pair.Service(), 1, Json{{"type", "credit"}, {"pieces", 3}});
+    std::string received;
+    for (int piece = 0; piece < 3; ++piece) {
+        const auto packet = Receive(pair.Service());
+        REQUIRE(packet.request == 1);
+        REQUIRE(Json::parse(packet.message) == Json{{"type", "live_piece"}});
+        REQUIRE(packet.parts.size() == 1);
+        REQUIRE(packet.parts.front().size() <= kPieceBytes);
+        received += packet.parts.front();
+    }
+    REQUIRE(received.rfind("HDR", 0) == 0);
+    REQUIRE(received.find("tag-") == 3);
+    REQUIRE_FALSE(Readable(pair.Service(), 200));
+
+    // LIV-5: a cancel ends it as cancelled.
+    Send(pair.Service(), 1, Json{{"type", "cancel"}});
+    REQUIRE(Json::parse(Receive(pair.Service()).message) ==
+            Json{{"type", "live_end"}, {"reason", "cancelled"}});
+
+    // LIV-2: views that cannot start answer with their reason.
+    live(2, "missing");
+    const auto missing = Receive(pair.Service());
+    REQUIRE(Json::parse(missing.message) == Json{{"type", "answer"}, {"status", 404}});
+    live(3, "busy");
+    REQUIRE(Json::parse(Receive(pair.Service()).message) == Json{{"type", "failed"}, {"reason", "busy"}});
+    live(4, "broken");
+    const auto broken = Receive(pair.Service());
+    REQUIRE(Json::parse(broken.message) == Json{{"type", "answer"}, {"status", 500}});
+    REQUIRE(broken.parts.front().find("DemuxNoData") != std::string::npos);
+
+    // LIV-4: a reader given no credit while the view floods is ended behind.
+    live(5, "flood");
+    REQUIRE(Json::parse(Receive(pair.Service()).message) == Json{{"type", "live_start"}});
+    REQUIRE(Readable(pair.Service(), 10000));
+    const auto behind = Receive(pair.Service());
+    REQUIRE(behind.request == 5);
+    REQUIRE(Json::parse(behind.message) == Json{{"type", "live_end"}, {"reason", "behind"}});
+
+    Send(pair.Service(), 6, Json{{"type", "live"}, {"channel", "cam"}, {"algorithm", ""}, {"extra", 1}});
+    REQUIRE(Json::parse(Receive(pair.Service()).message) ==
+            Json{{"type", "failed"}, {"reason", "malformed"}});
+
+    Send(pair.Service(), 0, Json{{"type", "shutdown"}});
+    REQUIRE(worker.WaitForExit() == 0);
 }
 
 TEST_CASE("A worker holds at most a piece of a large file in memory", "[service-channel][stream]") {

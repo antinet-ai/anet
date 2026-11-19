@@ -2,6 +2,9 @@
 
 #include "flow/stream/RtmpStreamPusher.h"
 
+#include <stdexcept>
+#include <utility>
+
 #include "media/PreviewPipelineMetrics.h"
 #include "util/ErrorCode.h"
 #include "util/Exception.h"
@@ -11,23 +14,41 @@
 namespace anet::vision {
 
 namespace {
+    constexpr int kOutputBufferBytes = 64 * 1024;
+
     std::string GetAvErr(int errorNo) {
         char buf[AV_ERROR_MAX_STRING_SIZE]{};
         av_strerror(errorNo, buf, AV_ERROR_MAX_STRING_SIZE);
         return buf;
     }
+
+    // FFmpeg 6.1 made the written buffer const; the prebuilt 4.4 takes it
+    // mutable, and the callback's type must match exactly.
+#if LIBAVFORMAT_VERSION_MAJOR >= 61
+    int WriteToHub(void* opaque, const uint8_t* data, int size) {
+#else
+    int WriteToHub(void* opaque, uint8_t* data, int size) {
+#endif
+        if (size > 0) {
+            static_cast<LiveFlvHub*>(opaque)->Write(data, static_cast<size_t>(size));
+        }
+        return size;
+    }
 }  // namespace
 
-RtmpStreamPusher::RtmpStreamPusher(media::VideoCodecType origin_type, const std::string& url, int width,
-                                   int height, float fps)
-    : push_url_(url), first_frame_flag_(ATOMIC_FLAG_INIT) {
+RtmpStreamPusher::RtmpStreamPusher(media::VideoCodecType origin_type, std::shared_ptr<LiveFlvHub> hub,
+                                   int width, int height, float fps)
+    : hub_(std::move(hub)), first_frame_flag_(ATOMIC_FLAG_INIT) {
+    if (!hub_) {
+        throw std::invalid_argument("an FLV publisher needs a live hub to write into");
+    }
     if ((width > 1920) || (height > 1088)) {
         // In case of 400w input, decode to 1080P. Reference: CopyYUV420SPLimitArea
         LOG_WARN("Push Src is {}x{} But Max Support is 1080P Modify To 1080P.", width, height);
         width  = 1920;
         height = 1080;
     }
-    LOG_INFO("RTMP push configured, width:{}, height:{}, fps:{}", width, height, fps);
+    LOG_INFO("FLV publisher configured, width:{}, height:{}, fps:{}", width, height, fps);
     SetVideoAttr(width, height, fps);
 
     codec_config_  = std::make_unique<RtmpCodecConfig>(origin_type, width_, height_, fps);
@@ -37,7 +58,7 @@ RtmpStreamPusher::RtmpStreamPusher(media::VideoCodecType origin_type, const std:
     int ret = InitOutput();
     if (ret < 0) {
         throw util::ErrorMessage(util::make_error_condition(util::ErrorEnum::LiveStreamPublishFailed),
-                                 ANET_VISION_FORMAT("RTMP publisher connect failed: {}", GetAvErr(ret)).c_str());
+                                 ANET_VISION_FORMAT("FLV publisher could not start: {}", GetAvErr(ret)).c_str());
     }
     publisher_registered_ = true;
     media::GetPreviewPipelineMetrics().PublisherOpened();
@@ -98,16 +119,17 @@ void RtmpStreamPusher::Stop() {
         return;
     }
 
-    LOG_INFO("{}", "RTMP publisher stopping");
+    LOG_INFO("{}", "FLV publisher stopping");
     {
         std::lock_guard<std::mutex> lock(output_mtx_);
         CloseOutput();
     }
+    hub_->EndAll(LiveEnd::kStopped);
     if (publisher_registered_.exchange(false)) {
         media::GetPreviewPipelineMetrics().PublisherClosed();
     }
     ready_cv_.notify_all();
-    LOG_INFO("{}", "RTMP publisher stopped and released");
+    LOG_INFO("{}", "FLV publisher stopped and released");
 }
 
 std::string RtmpStreamPusher::LastError() const {
@@ -123,7 +145,7 @@ void RtmpStreamPusher::RecordFailure(const char* stage, int error_no) {
         stream_ready_ = false;
     }
     ready_cv_.notify_all();
-    LOG_ERRO("RTMP publisher failure: stage={} error={}", stage, GetAvErr(error_no));
+    LOG_ERRO("FLV publisher failure: stage={} error={}", stage, GetAvErr(error_no));
 }
 
 int RtmpStreamPusher::InitOutput() {
@@ -141,17 +163,25 @@ int RtmpStreamPusher::InitOutput() {
         return ret;
     }
 
-    ret = avio_open(&outctx_->pb, push_url_.c_str(), AVIO_FLAG_WRITE);
-    if (ret < 0 || !outctx_->pb) {
-        if (ret >= 0) {
-            ret = AVERROR(EIO);
-        }
-        RecordFailure("connect", ret);
+    auto* buffer = static_cast<unsigned char*>(av_malloc(kOutputBufferBytes));
+    if (!buffer) {
+        ret = AVERROR(ENOMEM);
+        RecordFailure("output-buffer", ret);
         CloseOutput();
         return ret;
     }
+    outctx_->pb = avio_alloc_context(buffer, kOutputBufferBytes, 1, hub_.get(), nullptr, &WriteToHub, nullptr);
+    if (!outctx_->pb) {
+        av_free(buffer);
+        ret = AVERROR(ENOMEM);
+        RecordFailure("output-context", ret);
+        CloseOutput();
+        return ret;
+    }
+    outctx_->pb->seekable = 0;
+    outctx_->flags |= AVFMT_FLAG_CUSTOM_IO;
 
-    LOG_INFO("{}", "RTMP output initialized");
+    LOG_INFO("{}", "FLV output initialized");
     return 0;
 }
 
@@ -162,7 +192,8 @@ void RtmpStreamPusher::CloseOutput() {
     }
     if (outctx_) {
         if (outctx_->pb) {
-            avio_closep(&outctx_->pb);
+            av_freep(&outctx_->pb->buffer);
+            avio_context_free(&outctx_->pb);
         }
         avformat_free_context(outctx_);
     }
@@ -174,18 +205,20 @@ void RtmpStreamPusher::CloseOutput() {
 
 bool RtmpStreamPusher::ReopenOutput() {
     CloseOutput();
+    // The new output writes a new header, which no reader can take mid-stream.
+    hub_->EndAll(LiveEnd::kStopped);
     output_failed_.store(false);
     first_frame_flag_.clear();
     packet_writer_->ResetCounter();
 
     int ret = InitOutput();
     if (ret < 0) {
-        LOG_ERRO("reopen RTMP output failed: [{}]", GetAvErr(ret));
+        LOG_ERRO("reopen FLV output failed: [{}]", GetAvErr(ret));
         output_failed_.store(true);
         return false;
     }
 
-    LOG_INFO("{}", "reopen RTMP output success");
+    LOG_INFO("{}", "reopen FLV output success");
     return true;
 }
 
@@ -210,9 +243,10 @@ bool RtmpStreamPusher::PushHeader() {
         CloseOutput();
         first_frame_flag_.clear();
         return false;
-    } else {
-        LOG_INFO("{}", "avformat_write_header success");
     }
+    avio_flush(outctx_->pb);
+    hub_->HeaderWritten();
+    LOG_INFO("{}", "avformat_write_header success");
     return true;
 }
 
@@ -287,6 +321,7 @@ void RtmpStreamPusher::PushFrame(const uint8_t* data, size_t size) {
     if (main_type == media::HFrameType::I || main_type == media::HFrameType::P) {
         if (first_frame_flag_.test_and_set()) {
             bool is_key_frame = (main_type == media::HFrameType::I);
+            hub_->BeginPacket(is_key_frame);
             int ret = packet_writer_->WriteFrame(outctx_, outindex_, out_data, out_size, is_key_frame);
             if (ret < 0) {
                 RecordFailure("write-frame", ret);
@@ -296,7 +331,7 @@ void RtmpStreamPusher::PushFrame(const uint8_t* data, size_t size) {
             } else {
                 debug_info_.sendFrames += 1;
                 if (SetStreamReady(true)) {
-                    LOG_INFO("{}", "Stream ready: first frame written to RTMP/SRS");
+                    LOG_INFO("{}", "Stream ready: first frame written to the live hub");
                 }
                 if (outctx_ && outctx_->pb) {
                     avio_flush(outctx_->pb);

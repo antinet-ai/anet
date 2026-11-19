@@ -16,20 +16,11 @@ namespace LiveStream {
     void to_json(nlohmann::json& j, const MsgRequestLiveStreamRecv& v);
     void from_json(const nlohmann::json& j, MsgRequestLiveStreamRecv& v);
 
-    // Stream info for live stream response
+    // Where a browser plays a live view: the service's HTTP-FLV route on the
+    // console's own origin (specs/0043, LIV-7).
     struct LiveStreamInfo {
-        std::string protocol{"rtmp"};
-        std::string url;
-        std::string webrtcUrl;
+        std::string protocol{"http-flv"};
         std::string flvUrl;
-        std::string hlsUrl;
-        int keepAliveInterval;
-        std::string keepAliveUrl;
-        int port{8081};
-        int httpPort{8080};
-        int rtcApiPort{1985};
-        int portMin{8081};
-        int portMax{8088};
         friend void to_json(nlohmann::json& j, const LiveStreamInfo& v);
         friend void from_json(const nlohmann::json& j, LiveStreamInfo& v);
     };
@@ -48,27 +39,5 @@ namespace LiveStream {
     void to_json(nlohmann::json& j, const MsgRequestLiveStreamSend& v);
     void from_json(const nlohmann::json& j, MsgRequestLiveStreamSend& v);
 
-    // Video heartbeat request
-    struct MsgStreamKeepAliveRecv : public MsgRecvHead {
-        std::string channelId;
-        std::string algorithmId;
-    };
-
-    void to_json(nlohmann::json& j, const MsgStreamKeepAliveRecv& v);
-    void from_json(const nlohmann::json& j, MsgStreamKeepAliveRecv& v);
-
-    // Video heartbeat response
-    struct MsgStreamKeepAliveSend : public MsgSendHead {};
-
-    struct MsgStreamStopRecv : public MsgRecvHead {
-        std::string channelId;
-        std::string algorithmId;
-    };
-
-    void to_json(nlohmann::json& j, const MsgStreamStopRecv& v);
-    void from_json(const nlohmann::json& j, MsgStreamStopRecv& v);
-
-    // Video heartbeat response
-    struct MsgStreamStopSend : public MsgSendHead {};
 }  // namespace LiveStream
 }  // namespace anet::vision

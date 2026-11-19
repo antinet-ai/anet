@@ -41,7 +41,7 @@
 import { ref, shallowRef, nextTick, watch, onBeforeUnmount, onMounted, getCurrentInstance } from 'vue'
 import flvjs from 'flv.js'
 import { FullScreen, ScaleToOriginal, Close, VideoCamera } from '@element-plus/icons-vue'
-import { createWhepPlayer } from '@/utils/whepPlayer'
+import { liveStreamUrl } from '@/utils/visionApi'
 import LiveDiagnosticsPanel from './LiveDiagnosticsPanel.vue'
 import { t, localeColon } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
@@ -65,12 +65,10 @@ const $API = proxy.$API
 
 const deviceType = localStorage.getItem('deviceType')
 const player = shallowRef(null)
-const webRtcPlayer = shallowRef(null)
 const hideControl = ref(true)
 const isShowStopPreview = ref(false)
 const isShowVideo = ref(true)
 const showDiagnostics = ref(false)
-const timers = ref(null)
 const isShowLoading = ref(false)
 const restartInterval = ref(null)
 const algorithmId = ref('')
@@ -89,14 +87,9 @@ let pendingStreamSession = null
 let latestDesiredSession = null
 let streamRequestGeneration = 0
 let streamSwitchQueue = Promise.resolve()
-const activeHeartbeatRequests = new WeakSet()
 let isUnmounted = false
 let playbackAttempt = null
 let playbackRevision = 0
-let releaseRetiringStopWait = null
-const retiringStopsByKey = new Map()
-// Backend expires a viewer after a 10s threshold fails six 10s watchdog checks.
-const kViewerWatchdogGraceMs = 80000
 
 const sameStreamKey = (left, right) => {
   return Boolean(left && right) &&
@@ -142,174 +135,13 @@ const isPlaybackSuperseded = (error) => {
   return error?.playbackSuperseded === true
 }
 
-const clearHeartbeat = () => {
-  if (timers.value) {
-    clearInterval(timers.value)
-    timers.value = null
-  }
-}
-
-const getStreamKey = (session) => {
-  return `${session.channelId}\u0000${session.algorithmId || ''}`
-}
-
-const stopStreamSession = (session) => {
-  if (!session?.channelId) return Promise.resolve()
-  if (session.stopPromise) return session.stopPromise
-
-  const key = getStreamKey(session)
-  const previousBarrier = retiringStopsByKey.get(key) || Promise.resolve()
-  session.stopPromise = previousBarrier.then(async () => {
-    try {
-      await $API.boxStreamStop({
-        channelId: session.channelId,
-        algorithmId: session.algorithmId
-      })
-      return true
-    } catch (error) {
-      // ViewerDelete is non-idempotent, so leave a failed Stop to the watchdog.
-      console.warn('[Video] Failed to stop stream session:', error)
-      return false
-    }
-  })
-  let retiringBarrier = session.stopPromise.then((stopped) => {
-    if (!stopped) {
-      return new Promise((resolve) => setTimeout(resolve, kViewerWatchdogGraceMs))
-    }
-  })
-  retiringBarrier = retiringBarrier.finally(() => {
-    if (retiringStopsByKey.get(key) === retiringBarrier) {
-      retiringStopsByKey.delete(key)
-    }
-  })
-  retiringStopsByKey.set(key, retiringBarrier)
-  return session.stopPromise
-}
-
-const waitForRetiringStop = async (session) => {
-  const barrier = retiringStopsByKey.get(getStreamKey(session))
-  if (!barrier) return
-  let releaseWait = null
-  const superseded = new Promise((resolve) => {
-    releaseWait = resolve
-    releaseRetiringStopWait = resolve
-  })
-  await Promise.race([barrier, superseded])
-  if (releaseRetiringStopWait === releaseWait) releaseRetiringStopWait = null
-}
-
-const getstreamkeepalive = async () => {
-  const session = activeStreamSession
-  if (!session || activeHeartbeatRequests.has(session)) return
-
-  activeHeartbeatRequests.add(session)
-  try {
-    await $API.boxStreamKeepAlive({
-      channelId: session.channelId,
-      algorithmId: session.algorithmId
-    })
-  } catch (error) {
-    // A reconnect can create a new viewer with the same channel/algorithm
-    // while an earlier heartbeat is still in flight. Object identity keeps a
-    // late failure from tearing down that replacement viewer.
-    if (activeStreamSession !== session) return
-
-    console.warn('[Video] Stream keepalive failed:', error)
-    clearHeartbeat()
-    activeStreamSession = null
-    await stopStreamSession(session)
-    if (isUnmounted) return
-
-    // The Stop request can finish after a replacement stream has committed and
-    // cleared pendingStreamSession. Re-check both active identity and the latest
-    // desired key before changing the selection.
-    if (activeStreamSession || pendingStreamSession ||
-        !sameStreamKey(latestDesiredSession, session)) return
-
-    algorithmId.value = ''
-    if (session.algorithmId) {
-      emit('runAlgorithmIdChange', {
-        channelId: session.channelId,
-        runAlgorithmId: '',
-        index: props.index
-      })
-    } else {
-      getrequestLiveStream('heartbeat')
-    }
-  } finally {
-    activeHeartbeatRequests.delete(session)
-  }
-}
-
-const sendHeartBeat = (time) => {
-  clearHeartbeat()
-  void getstreamkeepalive()
-  const interval = Number(time)
-  if (!Number.isFinite(interval) || interval <= 0) return
-
-  timers.value = setInterval(() => {
-    getstreamkeepalive()
-  }, interval)
-}
-
-const startProvisionalHeartbeat = (session) => {
-  let timer = null
-  let stopped = false
-  let inFlight = false
-  let rejectFailure = null
-  const failure = new Promise((_, reject) => {
-    rejectFailure = reject
-  })
-  const stop = () => {
-    stopped = true
-    if (timer) clearInterval(timer)
-    timer = null
-  }
-  const pulse = async () => {
-    if (stopped || inFlight) return
-    inFlight = true
-    try {
-      await $API.boxStreamKeepAlive({
-        channelId: session.channelId,
-        algorithmId: session.algorithmId
-      })
-    } catch (error) {
-      if (!stopped) {
-        stop()
-        if (playbackAttempt) playbackAttempt.cancel(error)
-        rejectFailure(error)
-      }
-    } finally {
-      inFlight = false
-    }
-  }
-
-  void pulse()
-  const interval = Number(session.keepAliveInterval)
-  if (Number.isFinite(interval) && interval > 0) {
-    timer = setInterval(pulse, interval)
-  }
-  return { failure, stop }
-}
-
+// A live view plays from the service's own origin for as long as its
+// connection is open; closing the player ends it there (specs/0043).
 const buildStreamSession = (session, stream) => {
-  const domain = window.location.hostname
-  const streamScheme = window.location.protocol === 'https:' ? 'https' : 'http'
-  const protocol = stream.protocol || 'httpflv'
-  const fallbackUrl = stream.flvUrl
-    ? `${streamScheme}://${domain}:${stream.httpPort || 8080}${stream.flvUrl}`
-    : `${streamScheme}://${domain}:${stream.port}${stream.url}`
-  const primaryUrl = protocol === 'webrtc'
-    ? `${streamScheme}://${domain}:${stream.rtcApiPort || stream.port || 1985}${stream.webrtcUrl || stream.url}`
-    : `${streamScheme}://${domain}:${stream.httpPort || stream.port}${stream.flvUrl || stream.url}`
-
   return {
     channelId: session.channelId,
     algorithmId: session.algorithmId,
-    playbackProtocol: protocol,
-    sourceUrl: primaryUrl,
-    fallbackFlvUrl: fallbackUrl,
-    keepAliveInterval: Number(stream.keepAliveInterval) * 1000
+    sourceUrl: liveStreamUrl(stream)
   }
 }
 
@@ -362,9 +194,7 @@ const performLiveStreamRequest = async (session, generation, reason) => {
       if (activeStreamSession === previousSession) {
         isShowLoading.value = false
         if (reason === 'flv-retry') {
-          clearHeartbeat()
           activeStreamSession = null
-          await stopStreamSession(previousSession)
           if (isUnmounted || generation !== streamRequestGeneration ||
               !sameStreamKey(latestDesiredSession, session)) return
         } else {
@@ -387,27 +217,14 @@ const performLiveStreamRequest = async (session, generation, reason) => {
   isShowLoading.value = true
   isShowStopPreview.value = false
   flvRetryCount.value = 0
-  let candidateViewerOwned = false
   let playerWasReplaced = false
-  let provisionalHeartbeat = null
-
-  const releaseCandidateViewer = async () => {
-    if (!candidateViewerOwned) return
-    candidateViewerOwned = false
-    await stopStreamSession(session)
-  }
 
   try {
-    await waitForRetiringStop(session)
-    if (isUnmounted || generation !== streamRequestGeneration) return
-
     const res = await $API.boxRequestLiveStream({
       channelId: session.channelId,
       algorithmId: session.algorithmId
     })
-    candidateViewerOwned = true
     if (isUnmounted || generation !== streamRequestGeneration) {
-      await releaseCandidateViewer()
       if (!isUnmounted) isShowLoading.value = false
       return
     }
@@ -419,41 +236,19 @@ const performLiveStreamRequest = async (session, generation, reason) => {
 
     const candidateSession = buildStreamSession(session, stream)
     console.log('视频预览地址==>', candidateSession.sourceUrl, '--------')
-    provisionalHeartbeat = startProvisionalHeartbeat(candidateSession)
     playerWasReplaced = true
-    await Promise.race([
-      playVideo(candidateSession),
-      provisionalHeartbeat.failure
-    ])
-    if (candidateSession.playbackError) throw candidateSession.playbackError
+    await playVideo(candidateSession)
 
     if (isUnmounted || generation !== streamRequestGeneration) {
       throw new Error('Live stream switch superseded')
     }
 
-    provisionalHeartbeat.stop()
-    provisionalHeartbeat = null
-    const previousViewerStillActive = activeStreamSession === previousSession
     activeStreamSession = candidateSession
-    candidateViewerOwned = false
     clearPendingSession(session)
     algorithmId.value = candidateSession.algorithmId
-    sendHeartBeat(candidateSession.keepAliveInterval)
-    // Playback has already reached the protocol-specific ready gate. Publish
-    // the committed visible state before awaiting old-viewer retirement so a
-    // later playback error, retry, or user stop can still override it.
     isShowLoading.value = false
     isShowStopPreview.value = false
-
-    if (previousViewerStillActive && previousSession) {
-      // Stop is intentionally attempted once. If it fails, its heartbeat has
-      // already been removed and the backend watchdog bounds the stale viewer.
-      await stopStreamSession(previousSession)
-    }
   } catch (error) {
-    provisionalHeartbeat?.stop()
-    provisionalHeartbeat = null
-    await releaseCandidateViewer()
 
     let playerRestored = false
     let playerRecoveryNeeded = false
@@ -533,11 +328,6 @@ const getrequestLiveStream = (reason = 'prop-sync') => {
     flvRetryTimer.value = null
     flvRetryCount.value = 0
   }
-  if (releaseRetiringStopWait && supersedesPlayback) {
-    const releaseWait = releaseRetiringStopWait
-    releaseRetiringStopWait = null
-    releaseWait()
-  }
   if (playbackAttempt && supersedesPlayback) {
     playbackAttempt.cancel(new Error('Video playback setup superseded'))
   }
@@ -606,11 +396,7 @@ const playVideo = async (session) => {
       throw new Error('Video element was not mounted')
     }
 
-    if (session.playbackProtocol === 'webrtc') {
-      await playWebRtc(session, attempt)
-    } else {
-      await playFlv(session.sourceUrl, session, attempt)
-    }
+    await playFlv(session.sourceUrl, session, attempt)
   } catch (error) {
     const playbackError = createPlaybackError(error, attempt)
     // Only the attempt that still owns the player may tear it down. A stale
@@ -625,105 +411,6 @@ const playVideo = async (session) => {
       playbackAttempt = null
     }
   }
-}
-
-const playFallbackFlv = async (reason, session, attempt) => {
-  if (!session.fallbackFlvUrl) {
-    isShowLoading.value = false
-    proxy.$message.error(reason?.message || t('event.webRtcConnectionFailed'))
-    throw reason || new Error('HTTP-FLV fallback URL is unavailable')
-  }
-
-  console.warn('[Video] WebRTC failed, fallback to HTTP-FLV:', reason, session.fallbackFlvUrl)
-  session.playbackProtocol = 'httpflv'
-  session.sourceUrl = session.fallbackFlvUrl
-  flvRetryCount.value = 0
-  await playFlv(session.sourceUrl, session, attempt)
-}
-
-const playWebRtc = (session, attempt) => {
-  if (!window.RTCPeerConnection) {
-    return playFallbackFlv(new Error('Browser does not support WebRTC'), session, attempt)
-  }
-
-  return new Promise((resolve, reject) => {
-    let settled = false
-    let whepPlayer = null
-
-    const finish = (callback, value) => {
-      if (settled) return
-      settled = true
-      if (attempt.cancelHandler === onCancelled) attempt.cancelHandler = null
-      callback(value)
-    }
-    const stopWhep = () => {
-      if (webRtcPlayer.value === whepPlayer) webRtcPlayer.value = null
-      if (whepPlayer) void whepPlayer.stop()
-    }
-    const onCancelled = (reason) => {
-      stopWhep()
-      finish(reject, reason)
-    }
-    const handleRuntimeError = (error) => {
-      if (isUnmounted) return
-      if (activeStreamSession !== session) {
-        session.playbackError = error
-        return
-      }
-      if (!session.fallbackFlvUrl) {
-        isShowLoading.value = false
-        isShowStopPreview.value = true
-        proxy.$message.error(error?.message || t('event.webRtcConnectionFailed'))
-        return
-      }
-      session.playbackProtocol = 'httpflv'
-      session.sourceUrl = session.fallbackFlvUrl
-      void playVideo(session).catch((fallbackError) => {
-        if (isPlaybackSuperseded(fallbackError) || isUnmounted ||
-            activeStreamSession !== session ||
-            !sameStreamKey(latestDesiredSession, session)) return
-        console.warn('[Video] Runtime HTTP-FLV fallback failed:', fallbackError)
-        scheduleFlvPlayerRetry(session)
-      })
-    }
-    const handleError = (error) => {
-      console.log('==========WebRTC ERROR ============', error)
-      if (settled) {
-        if (webRtcPlayer.value !== whepPlayer) return
-        handleRuntimeError(error)
-        return
-      }
-      if (playbackAttempt !== attempt ||
-          (whepPlayer && webRtcPlayer.value !== whepPlayer)) return
-      stopWhep()
-      playFallbackFlv(error, session, attempt).then(
-        () => finish(resolve),
-        (fallbackError) => finish(reject, fallbackError)
-      )
-    }
-
-    if (attempt.cancelled) return onCancelled(attempt.reason)
-    attempt.cancelHandler = onCancelled
-
-    try {
-      whepPlayer = createWhepPlayer({
-        video: video.value,
-        url: session.sourceUrl,
-        onConnected: () => {
-          if (settled || playbackAttempt !== attempt ||
-              webRtcPlayer.value !== whepPlayer) return
-          isShowLoading.value = false
-          flvRetryCount.value = 0
-          finish(resolve)
-        },
-        onError: handleError
-      })
-      webRtcPlayer.value = whepPlayer
-      Promise.resolve(whepPlayer.start()).catch(handleError)
-    } catch (error) {
-      handleError(error)
-    }
-  })
 }
 
 const playFlv = (url, session, attempt) => {
@@ -865,11 +552,6 @@ const destroyVideo = ({ cancelPlaybackAttempt = true } = {}) => {
     playbackAttempt = null
     if (cancelPlaybackAttempt) attempt.cancel()
   }
-  if (webRtcPlayer.value) {
-    const currentWebRtcPlayer = webRtcPlayer.value
-    webRtcPlayer.value = null
-    void currentWebRtcPlayer.stop()
-  }
   if (flvRetryTimer.value) {
     clearTimeout(flvRetryTimer.value)
     flvRetryTimer.value = null
@@ -907,29 +589,17 @@ const destroyVideo = ({ cancelPlaybackAttempt = true } = {}) => {
   }
   _onScriptData = null
   _onError = null
-  const videoEl = video.value
-  if (videoEl?.srcObject) {
-    videoEl.srcObject = null
-  }
   isShowVideo.value = false
 }
 
-const stop = async () => {
+const stop = () => {
   ++streamRequestGeneration
-  if (releaseRetiringStopWait) {
-    const releaseWait = releaseRetiringStopWait
-    releaseRetiringStopWait = null
-    releaseWait()
-  }
   pendingStreamSession = null
   latestDesiredSession = null
   isShowLoading.value = false
   isShowStopPreview.value = true
-  clearHeartbeat()
   destroyVideo()
-  const session = activeStreamSession
   activeStreamSession = null
-  await stopStreamSession(session)
 }
 
 const stopPreview = () => {

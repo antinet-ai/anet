@@ -12,7 +12,6 @@
 #include "service/camera/ICameraChannelQuery.h"
 #include "service/camera/ICameraTaskConfig.h"
 #include "service/detail/ServiceRegistry.h"
-#include "util/EnvUtil.h"
 #include "util/ErrorCode.h"
 #include "util/Exception.h"
 #include "util/FormatString.h"
@@ -24,11 +23,6 @@
 namespace anet::vision::service {
 
 namespace {
-    // Stream connection constants
-    static constexpr int kDefaultKeepAliveInterval = 10;
-    static constexpr const char* kKeepAliveUrl     = "streamkeepalive";
-    static constexpr int kDefaultHttpPort          = 8080;
-    static constexpr int kDefaultRtcApiPort        = 1985;
     static constexpr auto kRawStreamReadyTimeout   = std::chrono::milliseconds(5000);
     static constexpr auto kAlgStreamReadyTimeout   = std::chrono::milliseconds(15000);
 
@@ -112,36 +106,11 @@ namespace {
             channel_id);
     }
 
-    std::string BuildStreamName(const std::string& channelId, const std::string& algCode) {
-        return algCode.empty() ? channelId : ANET_VISION_FORMAT("{}_{}", channelId, algCode);
-    }
-
+    // The service's live route: the algorithm `-` is a camera without a task.
     void PopulateStreamInfo(LiveStream::LiveStreamInfo& info, const std::string& channelId,
                             const std::string& algCode) {
-        const std::string streamName = BuildStreamName(channelId, algCode);
-        const std::string playMode   = util::GetEnvOrDefault("ANET_VISION_STREAM_PLAY_MODE", "srs");
-
-        info.httpPort          = util::GetEnvIntOrDefault("ANET_VISION_STREAM_HTTP_PORT", kDefaultHttpPort);
-        info.rtcApiPort        = util::GetEnvIntOrDefault("ANET_VISION_STREAM_RTC_API_PORT", kDefaultRtcApiPort);
-        info.webrtcUrl         = ANET_VISION_FORMAT("/rtc/v1/whep/?app={}&stream={}", "live", streamName);
-        info.flvUrl            = ANET_VISION_FORMAT("/live/{}.flv", streamName);
-        info.hlsUrl            = ANET_VISION_FORMAT("/live/{}.m3u8", streamName);
-        info.keepAliveInterval = kDefaultKeepAliveInterval;
-        info.keepAliveUrl      = kKeepAliveUrl;
-
-        if (playMode == "srs" || playMode == "webrtc") {
-            info.protocol = "webrtc";
-            info.port     = info.rtcApiPort;
-            info.url      = info.webrtcUrl;
-        } else if (playMode == "srs-flv" || playMode == "httpflv-srs") {
-            info.protocol = "httpflv";
-            info.port     = info.httpPort;
-            info.url      = info.flvUrl;
-        } else {
-            info.protocol = "httpflv";
-            info.port     = info.httpPort;
-            info.url      = ANET_VISION_FORMAT("/live?app={}&stream={}", "live", streamName);
-        }
+        info.protocol = "http-flv";
+        info.flvUrl   = ANET_VISION_FORMAT("/v1/vision/live/{}/{}.flv", channelId, algCode.empty() ? "-" : algCode);
     }
 }  // namespace
 
@@ -150,7 +119,7 @@ namespace {
 // ---------------------------------------------------------------------------
 
 LiveStreamServiceImpl::LiveStreamServiceImpl() : is_running_(true) {
-    watchdog_thread_ = std::thread(&LiveStreamServiceImpl::HeartBeatWatchdog, this);
+    watchdog_thread_ = std::thread(&LiveStreamServiceImpl::PublisherWatchdog, this);
     LOG_INFO("{}", "LiveStreamServiceImpl Init");
 }
 
@@ -211,12 +180,11 @@ void LiveStreamServiceImpl::Stop() {
 // HeartBeat watchdog thread — replaces StreamViewerMng::run()
 // ---------------------------------------------------------------------------
 
-void LiveStreamServiceImpl::HeartBeatWatchdog() {
+void LiveStreamServiceImpl::PublisherWatchdog() {
     int index = 0;
     std::unique_lock<std::mutex> wait_lock(watchdog_mtx_);
     while (is_running_.load(std::memory_order_acquire)) {
         wait_lock.unlock();
-        // Check every 10 seconds for viewers without heartbeat and close them
         if (0 == index % 10) {
             CheckAliveTasks();
         }
@@ -232,22 +200,16 @@ void LiveStreamServiceImpl::HeartBeatWatchdog() {
 // ViewerCreate
 // ---------------------------------------------------------------------------
 
-anet::vision::util::ErrorEnum LiveStreamServiceImpl::ViewerCreate(const std::string& channelId,
-                                                           const std::string& algCode,
-                                                           LiveStream::LiveStreamInfo& streamInfo) {
-    std::shared_lock<std::shared_mutex> lifecycle_lock(lifecycle_mtx_);
-    if (stopping_.load(std::memory_order_acquire) || util::ProcessShutdown::Requested()) {
-        return anet::vision::util::ErrorEnum::SysErr;
-    }
-    const auto request_started_at = std::chrono::steady_clock::now();
+anet::vision::util::ErrorEnum LiveStreamServiceImpl::CheckViewable(const std::string& channelId,
+                                                                   const std::string& algCode) {
     auto channel_inst =
         service::ServiceRegistry::Instance().Get<service::ICameraChannelQuery>().GetChannelInst(channelId);
     if (!channel_inst) {
         return anet::vision::util::ErrorEnum::CameraNotExist;
     }
-    auto& camera_task_config = service::ServiceRegistry::Instance().Get<service::ICameraTaskConfig>();
     if (!algCode.empty()) {
-        const auto tasks   = camera_task_config.GetTasks(channelId);
+        const auto tasks =
+            service::ServiceRegistry::Instance().Get<service::ICameraTaskConfig>().GetTasks(channelId);
         const auto task_it = std::find_if(tasks.begin(), tasks.end(),
                                           [&](const auto& task) { return task.algorithmCode == algCode; });
         if (task_it == tasks.end()) {
@@ -259,6 +221,72 @@ anet::vision::util::ErrorEnum LiveStreamServiceImpl::ViewerCreate(const std::str
             return anet::vision::util::ErrorEnum::ActionStop;
         }
     }
+    return anet::vision::util::ErrorEnum::Success;
+}
+
+anet::vision::util::ErrorEnum LiveStreamServiceImpl::DescribeLiveStream(const std::string& channelId,
+                                                                        const std::string& algCode,
+                                                                        LiveStream::LiveStreamInfo& streamInfo) {
+    std::shared_lock<std::shared_mutex> lifecycle_lock(lifecycle_mtx_);
+    if (stopping_.load(std::memory_order_acquire) || util::ProcessShutdown::Requested()) {
+        return anet::vision::util::ErrorEnum::SysErr;
+    }
+    const auto viewable = CheckViewable(channelId, algCode);
+    if (viewable == anet::vision::util::ErrorEnum::Success) {
+        PopulateStreamInfo(streamInfo, channelId, algCode);
+    }
+    return viewable;
+}
+
+anet::vision::util::ErrorEnum LiveStreamServiceImpl::Watch(const std::string& channelId, const std::string& algCode,
+                                                           const std::shared_ptr<LiveFlvReader>& reader) {
+    const auto created = ViewerCreate(channelId, algCode);
+    if (created != anet::vision::util::ErrorEnum::Success) {
+        return created;
+    }
+    {
+        std::shared_lock<std::shared_mutex> lock(mtx_);
+        auto it = FindViewer(channelId, algCode);
+        if (it != viewers_.end()) {
+            (*it)->Hub()->Subscribe(reader);
+            return anet::vision::util::ErrorEnum::Success;
+        }
+    }
+    // The watchdog released the viewer between its start and this reader.
+    ViewerDelete(channelId, algCode);
+    return anet::vision::util::ErrorEnum::LiveStreamStopped;
+}
+
+void LiveStreamServiceImpl::Unwatch(const std::string& channelId, const std::string& algCode,
+                                    const std::shared_ptr<LiveFlvReader>& reader) {
+    {
+        std::shared_lock<std::shared_mutex> lock(mtx_);
+        auto it = FindViewer(channelId, algCode);
+        if (it != viewers_.end()) {
+            (*it)->Hub()->Unsubscribe(reader);
+        }
+    }
+    reader->End(LiveEnd::kCancelled);
+    ViewerDelete(channelId, algCode);
+}
+
+anet::vision::util::ErrorEnum LiveStreamServiceImpl::ViewerCreate(const std::string& channelId,
+                                                                  const std::string& algCode) {
+    std::shared_lock<std::shared_mutex> lifecycle_lock(lifecycle_mtx_);
+    if (stopping_.load(std::memory_order_acquire) || util::ProcessShutdown::Requested()) {
+        return anet::vision::util::ErrorEnum::SysErr;
+    }
+    const auto request_started_at = std::chrono::steady_clock::now();
+    const auto viewable           = CheckViewable(channelId, algCode);
+    if (viewable != anet::vision::util::ErrorEnum::Success) {
+        return viewable;
+    }
+    auto channel_inst =
+        service::ServiceRegistry::Instance().Get<service::ICameraChannelQuery>().GetChannelInst(channelId);
+    if (!channel_inst) {
+        return anet::vision::util::ErrorEnum::CameraNotExist;
+    }
+    auto& camera_task_config = service::ServiceRegistry::Instance().Get<service::ICameraTaskConfig>();
 
     const auto ready_timeout = StreamReadyTimeout(algCode);
     PreviewChannelLease channel_lease(camera_task_config, channelId);
@@ -302,7 +330,6 @@ anet::vision::util::ErrorEnum LiveStreamServiceImpl::ViewerCreate(const std::str
                 (*ready_it)->UpViewerNum();
                 LOG_INFO("viewer reuse: stream={}/{} viewers={} publisher=ready", channelId, algCode,
                          (*ready_it)->GetViewerNum());
-                PopulateStreamInfo(streamInfo, channelId, algCode);
                 return anet::vision::util::ErrorEnum::Success;
             }
             failed_viewer = *ready_it;
@@ -351,12 +378,7 @@ anet::vision::util::ErrorEnum LiveStreamServiceImpl::ViewerCreate(const std::str
                      gate->participants);
             return anet::vision::util::ErrorEnum::LiveStreamReadyTimeout;
         }
-        const auto result = gate->result;
-        lock.unlock();
-        if (result == anet::vision::util::ErrorEnum::Success) {
-            PopulateStreamInfo(streamInfo, channelId, algCode);
-        }
-        return result;
+        return gate->result;
     }
 
     auto finish_failure = [&](anet::vision::util::ErrorEnum result, const std::string& stage,
@@ -460,8 +482,6 @@ anet::vision::util::ErrorEnum LiveStreamServiceImpl::ViewerCreate(const std::str
                  viewer->GetViewerNum());
     }
     gate->cv.notify_all();
-
-    PopulateStreamInfo(streamInfo, channelId, algCode);
     return anet::vision::util::ErrorEnum::Success;
 }
 
@@ -525,48 +545,6 @@ bool LiveStreamServiceImpl::ViewerDelete(const std::string& channelId, const std
 }
 
 // ---------------------------------------------------------------------------
-// ViewerHeartBeat
-// ---------------------------------------------------------------------------
-
-anet::vision::util::ErrorEnum LiveStreamServiceImpl::ViewerHeartBeat(const std::string& channelId,
-                                                              const std::string& algCode) {
-    std::shared_lock<std::shared_mutex> lifecycle_lock(lifecycle_mtx_);
-    if (stopping_.load(std::memory_order_acquire)) {
-        return anet::vision::util::ErrorEnum::SysErr;
-    }
-    auto channel_inst =
-        service::ServiceRegistry::Instance().Get<service::ICameraChannelQuery>().GetChannelInst(channelId);
-    if (!channel_inst) {
-        return anet::vision::util::ErrorEnum::CameraNotExist;
-    }
-    std::shared_lock<std::shared_mutex> lock(mtx_);
-    LOG_DEBUG("alive channel size {} {}", viewers_.size(), channelId);
-    auto it = FindViewer(channelId, algCode);
-    if (it != viewers_.end()) {
-        if (!(*it)->IsPublishReady()) {
-            LOG_WARN("viewer heartbeat rejected: stream={}/{} publisher=failed detail={}", channelId, algCode,
-                     (*it)->LastPublishError());
-            return anet::vision::util::ErrorEnum::LiveStreamPublishFailed;
-        }
-        (*it)->HeartBeat();
-        return anet::vision::util::ErrorEnum::Success;
-    }
-
-    // A successful keepalive for a missing viewer leaves the browser believing
-    // that a stream removed by the watchdog (or a service restart) is still
-    // healthy. Return the source error when one exists, otherwise a normal
-    // no-data error so the client can recreate it. An existing publisher is
-    // deliberately checked before source state: a short RTSP outage must not
-    // tear down a healthy viewer that can resume as soon as demux reconnects.
-    const anet::vision::util::ErrorEnum channelState = channel_inst->GetUrlStatus();
-    if (anet::vision::util::ErrorEnum::Success != channelState) {
-        LOG_WARN("Channel Stream State {}", channelState);
-        return channelState;
-    }
-    return anet::vision::util::ErrorEnum::DemuxNoData;
-}
-
-// ---------------------------------------------------------------------------
 // SetViewCounts
 // ---------------------------------------------------------------------------
 
@@ -598,12 +576,9 @@ void LiveStreamServiceImpl::CheckAliveTasks() {
         std::unique_lock<std::shared_mutex> lock(mtx_);
         auto it = viewers_.begin();
         while (it != viewers_.end()) {
-            const bool publisher_failed = !(*it)->IsPublishReady();
-            const bool heartbeat_failed = (*it)->HeartBeatCheck();
-            if (publisher_failed || heartbeat_failed) {
-                LOG_INFO("viewer watchdog release: stream={}/{} viewers={} reason={}", (*it)->GetChannelId(),
-                         (*it)->GetAlgId(), (*it)->GetViewerNum(),
-                         publisher_failed ? "publisher-failed" : "heartbeat-timeout");
+            if (!(*it)->IsPublishReady()) {
+                LOG_INFO("viewer watchdog release: stream={}/{} viewers={} reason=publisher-failed",
+                         (*it)->GetChannelId(), (*it)->GetAlgId(), (*it)->GetViewerNum());
                 viewers_to_stop.push_back(*it);
                 it = viewers_.erase(it);
             } else {

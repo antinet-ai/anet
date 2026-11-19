@@ -39,9 +39,8 @@ namespace {
             {"/gtw/vision/system/upgrade", refused::kUpgrades},
             {"/gtw/vision/system/checkupgradespace", refused::kUpgrades},
             {"/gtw/vision/camera/gb28181manage", refused::kNetworkFeatures},
-            {"/gtw/vision/livestream/requestlivestream", refused::kNetworkFeatures},
-            {"/gtw/vision/livestream/streamkeepalive", refused::kNetworkFeatures},
-            {"/gtw/vision/livestream/streamstop", refused::kNetworkFeatures},
+            {"/gtw/vision/livestream/streamkeepalive", refused::kLiveStreamControl},
+            {"/gtw/vision/livestream/streamstop", refused::kLiveStreamControl},
             {"/gtw/vision/network/modifynetcard", refused::kHostChanges},
             {"/gtw/vision/network/modifynetdns", refused::kHostChanges},
             {"/gtw/vision/system/ntpdate", refused::kHostChanges},
@@ -352,8 +351,6 @@ void ApiRouter::RegisterLinkageRoutes() {
 void ApiRouter::RegisterLiveStreamRoutes() {
     // ── Live Stream ──────────────────────────────────────────────────────
     ROUTE("/gtw/vision/LiveStream/", kAuth, live_stream_handler_, LiveStream, RequestLiveStream);
-    ROUTE("/gtw/vision/LiveStream/", kAuth, live_stream_handler_, LiveStream, StreamKeepAlive);
-    ROUTE("/gtw/vision/LiveStream/", kAuth, live_stream_handler_, LiveStream, StreamStop);
 }
 
 void ApiRouter::RegisterOnboardingRoutes() {

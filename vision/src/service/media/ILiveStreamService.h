@@ -1,21 +1,20 @@
 /// @file ILiveStreamService.h
-/// @brief Live stream service interface — manages RTSP-to-WebSocket live
-///        preview sessions for camera channels.
+/// @brief Live stream service interface — live views of cameras, read as
+///        FLV through the service channel (specs/0043).
 #pragma once
 
+#include <memory>
 #include <string>
 #include <system_error>
 
+#include "util/LiveFlvHub.h"
 #include "service/media/dto/LiveStreamDto.h"
 #include "util/ErrorCode.h"
 
 namespace anet::vision::service {
 
-/// Controls live video preview sessions that transcode RTSP streams
-/// to WebSocket-delivered H.264/MJPEG for browser-based viewing.
-///
-/// Each viewer session is identified by (channelId, algCode) and requires
-/// periodic heartbeat to stay alive.
+/// Each viewer is identified by (channelId, algCode) and lives while it has
+/// readers.
 class ILiveStreamService {
 public:
     virtual ~ILiveStreamService() = default;
@@ -24,26 +23,28 @@ public:
     /// repeatedly; no new viewer work is accepted afterwards.
     virtual void Stop() = 0;
 
-    /// Create a new live viewer session and populate stream connection info.
-    /// @param channelId   Camera channel identifier.
-    /// @param algCode     Algorithm code for the overlay stream (empty for raw).
-    /// @param streamInfo  [out] Populated with protocol, URLs, ports, keepalive config.
-    /// @return ErrorEnum::kSuccess on success.
-    virtual anet::vision::util::ErrorEnum ViewerCreate(const std::string& channelId, const std::string& algCode,
-                                                LiveStream::LiveStreamInfo& streamInfo) = 0;
+    /// Where a browser plays the live view of a camera and task, after the
+    /// camera and the task are checked; starts nothing (specs/0043, LIV-7).
+    virtual anet::vision::util::ErrorEnum DescribeLiveStream(const std::string& channelId,
+                                                             const std::string& algCode,
+                                                             LiveStream::LiveStreamInfo& streamInfo) = 0;
 
-    /// Delete a live viewer session.
-    /// @param channelId Camera channel identifier.
-    /// @param algCode   Algorithm code of the session.
-    /// @return true on success.
+    /// Start the viewer of a camera and task, or share the running one, and
+    /// count one more reader of it.
+    virtual anet::vision::util::ErrorEnum ViewerCreate(const std::string& channelId,
+                                                       const std::string& algCode) = 0;
+
+    /// Count one reader fewer; the viewer stops with its last.
     virtual bool ViewerDelete(const std::string& channelId, const std::string& algCode) = 0;
 
-    /// Send a heartbeat for an active viewer session to prevent timeout.
-    /// @param channelId Camera channel identifier.
-    /// @param algCode   Algorithm code of the session.
-    /// @return ErrorEnum::kSuccess if the session is still alive.
-    virtual anet::vision::util::ErrorEnum ViewerHeartBeat(const std::string& channelId,
-                                                   const std::string& algCode) = 0;
+    /// Add a reader to the viewer of a camera and task, starting the viewer
+    /// for the first (specs/0043, LIV-3).
+    virtual anet::vision::util::ErrorEnum Watch(const std::string& channelId, const std::string& algCode,
+                                                const std::shared_ptr<LiveFlvReader>& reader) = 0;
+
+    /// Remove a reader; the viewer stops with its last (LIV-5).
+    virtual void Unwatch(const std::string& channelId, const std::string& algCode,
+                         const std::shared_ptr<LiveFlvReader>& reader) = 0;
 
     // ── Preview Channel Control ──
 

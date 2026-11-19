@@ -182,6 +182,10 @@ pub enum ServeError {
     VisionContentType(String),
     #[error("No vision media is named {0:?}")]
     VisionMediaUnknown(String),
+    #[error(
+        "No live view is named {0:?}: a camera and a task, or - for none, each of letters, digits, '-' or '_'"
+    )]
+    VisionLiveUnknown(String),
     #[error("The vision worker is kept down: {0}")]
     VisionStartRefused(String),
     #[error("The vision bundle is refused: {0}")]
@@ -240,6 +244,7 @@ impl ServeError {
             | ServeError::ExplanationUnknown(_)
             | ServeError::VisionRouteUnknown(_)
             | ServeError::VisionMediaUnknown(_)
+            | ServeError::VisionLiveUnknown(_)
             | ServeError::ConsoleUnknown => 404,
             ServeError::VisionMethod { .. } => 405,
             ServeError::TypedBundle(_)
@@ -392,6 +397,7 @@ impl ServeError {
             ServeError::VisionBodyTooLarge { .. } => "body_too_large",
             ServeError::VisionContentType(_) => "unsupported_media_type",
             ServeError::VisionMediaUnknown(_) => "unknown_media",
+            ServeError::VisionLiveUnknown(_) => "unknown_live_view",
             ServeError::VisionStartRefused(_) => "vision_worker_unavailable",
             ServeError::VisionBundleRefused(_) => "vision_bundle_refused",
             ServeError::VisionBundleTooLarge { .. } => "body_too_large",

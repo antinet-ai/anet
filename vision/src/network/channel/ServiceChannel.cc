@@ -226,6 +226,9 @@ namespace {
 struct ServiceChannel::Job {
     std::uint64_t request{0};
     bool media{false};
+    bool live{false};
+    std::string channel;
+    std::string algorithm;
     std::string route;
     std::string method;
     std::string caller_id;
@@ -615,7 +618,7 @@ bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
             }
             continue;
         }
-        if ((type != "request" && type != "media") || packet.request == kUnsolicitedRequest) {
+        if ((type != "request" && type != "media" && type != "live") || packet.request == kUnsolicitedRequest) {
             LOG_ERRO("The service sent an unexpected {} message", type);
             break;
         }
@@ -650,6 +653,13 @@ bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
                     job->upload_offset = TextField(*upload, "offset");
                 }
                 job->body = std::move(packet.parts.front());
+            } else if (type == "live") {
+                if (!HasOnlyKeys(message, {"type", "channel", "algorithm"}) || !packet.parts.empty()) {
+                    throw std::invalid_argument("the live request has unknown fields or a body");
+                }
+                job->live      = true;
+                job->channel   = TextField(message, "channel");
+                job->algorithm = TextField(message, "algorithm");
             } else {
                 if (!HasOnlyKeys(message, {"type", "directory", "path", "range"}) || !packet.parts.empty()) {
                     throw std::invalid_argument("the media request has unknown fields or a body");
@@ -710,7 +720,10 @@ void ServiceChannel::RunJobs(IRequestDispatcher& dispatcher) {
         try {
             Handle(dispatcher, *job);
         } catch (const std::exception& error) {
-            LOG_ERRO("A request to {} failed: {}", job->media ? std::string("media") : job->route,
+            LOG_ERRO("A request to {} failed: {}",
+                     job->media  ? std::string("media")
+                     : job->live ? std::string("live view")
+                                 : job->route,
                      error.what());
             SendAnswer(job->request, 500,
                        ErrorBody("INTERNAL_ERROR", "The request failed inside the worker"));
@@ -719,7 +732,9 @@ void ServiceChannel::RunJobs(IRequestDispatcher& dispatcher) {
 }
 
 void ServiceChannel::Handle(IRequestDispatcher& dispatcher, Job& job) {
-    if (job.media) {
+    if (job.live) {
+        HandleLive(job);
+    } else if (job.media) {
         HandleMedia(job);
     } else {
         HandleRequest(dispatcher, job);
@@ -981,6 +996,113 @@ void ServiceChannel::StreamFile(std::uint64_t request, int fd, std::uint64_t off
         digest = hash.FinishHex();
     }
     SendMessage(request, Json{{"type", "answer_end"}, {"sha256", digest}}.dump());
+}
+
+namespace {
+    /// What one live reader may hold before it is ended as behind
+    /// (specs/0043, LIV-4): a few seconds of a 1080p preview.
+    constexpr std::size_t kLiveReaderBytes = 4 * 1024 * 1024;
+    constexpr auto kLiveWakeInterval       = std::chrono::milliseconds(100);
+
+    const char* LiveEndName(LiveEnd reason) {
+        switch (reason) {
+            case LiveEnd::kBehind:
+                return "behind";
+            case LiveEnd::kCancelled:
+                return "cancelled";
+            case LiveEnd::kStopped:
+            case LiveEnd::kNone:
+                return "stopped";
+        }
+        return "stopped";
+    }
+}  // namespace
+
+void ServiceChannel::SetLiveViews(std::shared_ptr<ILiveViews> live_views) {
+    if (!live_views || live_views_) {
+        throw std::logic_error("the service channel takes its live views once, and not empty");
+    }
+    live_views_ = std::move(live_views);
+}
+
+void ServiceChannel::HandleLive(Job& job) {
+    if (!live_views_) {
+        throw std::logic_error("a live request reached a channel without live views");
+    }
+    {
+        std::lock_guard<std::mutex> lock(streams_mutex_);
+        if (running_streams_ >= settings_.max_streams || streams_.count(job.request) != 0) {
+            SendFailed(job.request, "busy");
+            return;
+        }
+        streams_.emplace(job.request, Stream{});
+        ++running_streams_;
+    }
+    auto release = [this, request = job.request]() {
+        std::lock_guard<std::mutex> lock(streams_mutex_);
+        streams_.erase(request);
+        --running_streams_;
+        streams_changed_.notify_all();
+    };
+    auto reader = std::make_shared<LiveFlvReader>(kLiveReaderBytes, [this]() { streams_changed_.notify_all(); });
+    std::string failure;
+    switch (live_views_->Watch(job.channel, job.algorithm, reader, failure)) {
+        case LiveStart::kStarted:
+            break;
+        case LiveStart::kUnknown:
+            release();
+            SendAnswer(job.request, 404, ErrorBody("NOT_FOUND", "No such camera or running task"));
+            return;
+        case LiveStart::kBusy:
+            release();
+            SendFailed(job.request, "busy");
+            return;
+        case LiveStart::kFailed:
+            release();
+            SendAnswer(job.request, 500, ErrorBody("LIVE_VIEW_FAILED", failure));
+            return;
+    }
+    SendMessage(job.request, Json{{"type", "live_start"}}.dump());
+    std::thread([this, request = job.request, channel = job.channel, algorithm = job.algorithm, reader, release]() {
+        const auto reason = StreamLive(request, *reader);
+        live_views_->Unwatch(channel, algorithm, reader);
+        if (!stopping_.load(std::memory_order_acquire)) {
+            SendMessage(request, Json{{"type", "live_end"}, {"reason", LiveEndName(reason)}}.dump());
+        }
+        release();
+    }).detach();
+}
+
+LiveEnd ServiceChannel::StreamLive(std::uint64_t request, LiveFlvReader& reader) {
+    Packet packet;
+    packet.request = request;
+    packet.message = Json{{"type", "live_piece"}}.dump();
+    packet.parts.resize(1);
+    while (true) {
+        {
+            std::unique_lock<std::mutex> lock(streams_mutex_);
+            auto& stream = streams_.at(request);
+            streams_changed_.wait_for(lock, kLiveWakeInterval, [&]() {
+                return stopping_.load(std::memory_order_acquire) || stream.cancelled ||
+                       reader.Ended() != LiveEnd::kNone || (stream.credit > 0 && reader.HasPending());
+            });
+            if (stopping_.load(std::memory_order_acquire)) {
+                return LiveEnd::kStopped;
+            }
+            if (stream.cancelled) {
+                return LiveEnd::kCancelled;
+            }
+            if (reader.Ended() != LiveEnd::kNone) {
+                return reader.Ended();
+            }
+            if (stream.credit == 0 || !reader.HasPending()) {
+                continue;
+            }
+            --stream.credit;
+        }
+        packet.parts.front() = reader.Take(static_cast<std::size_t>(piece_bytes_));
+        Write(packet);
+    }
 }
 
 }  // namespace anet::vision::network::channel

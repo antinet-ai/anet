@@ -13,7 +13,8 @@ inline constexpr std::string_view kModelProtectionProvisioning =
     "see TODO.md, Model-protection source";
 
 inline constexpr std::string_view kUpgrades =
-    "Refused: upgrades are applied only as signed updates, which specs/0036 adds";
+    "Refused: the vision tier is updated only with the engine, as a signed release applied with "
+    "`anet update` (specs/0036)";
 
 inline constexpr bool kHostChangesAllowed = false;
 
@@ -23,6 +24,11 @@ inline constexpr std::string_view kHostChanges =
     "through the privileged helper of specs/0039";
 
 inline constexpr std::string_view kNetworkFeatures =
-    "Refused: GB28181 and live view need a network listener, which specs/0035 adds through anet-serve";
+    "Refused: GB28181 needs a network listener and the site's choice, which specs/0044 adds through "
+    "anet-serve";
+
+inline constexpr std::string_view kLiveStreamControl =
+    "Refused: a live view streams through /v1/vision/live for as long as its connection stays open; "
+    "nothing keeps it alive or stops it here (specs/0043)";
 
 }  // namespace anet::vision::refused

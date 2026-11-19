@@ -5,8 +5,6 @@
 #include <cstdlib>
 
 #include "media/PreviewPipelineMetrics.h"
-#include "util/EnvUtil.h"
-#include "util/FormatString.h"
 #include "util/Log.h"
 #include "util/TimeUtil.h"
 #include "util/dto/CameraMsgTypes.h"
@@ -14,16 +12,6 @@
 namespace anet::vision {
 
 namespace {
-    std::string BuildRtmpPushUrl(const std::string& channelId, const std::string& algId) {
-        std::string base = util::GetEnvOrDefault("ANET_VISION_STREAM_RTMP_BASE", "rtmp://127.0.0.1:1936/live");
-        while (!base.empty() && base.back() == '/') {
-            base.pop_back();
-        }
-
-        const std::string streamName = algId.empty() ? channelId : ANET_VISION_FORMAT("{}_{}", channelId, algId);
-        return ANET_VISION_FORMAT("{}/{}", base, streamName);
-    }
-
 #ifdef ANET_VISION_MEDIA_USE_CPU_BACKEND
     bool IsEnabledEnv(const char* key) {
         const char* value = std::getenv(key);
@@ -55,6 +43,8 @@ void StreamViewer::Stop() {
     if (stopped_.exchange(true)) {
         return;
     }
+    // A viewer that never built its publisher still has readers to end.
+    hub_->EndAll(LiveEnd::kStopped);
 
     // In-flight callbacks may still finish while queues drain; invalidate their
     // token first so a stopped/replaced stream never publishes stale samples.
@@ -96,7 +86,6 @@ StreamViewer::StreamViewer(AlgChannelPtr channelInst, const std::string& channel
           std::make_shared<AsyncQueue<VideoPacketPtr>>("SourceViewerQueue " + channelId, 300)),
       async_frame_queue_("ReCodecViewerQueue " + channelId + "/" + algId, 30) {
     LOG_INFO("{}/{} Init", channel_id_, alg_id_);
-    heartbeat_timestamp_ = util::GetMilliseconds();
     MsgCameraAttr attr;
     if (!channelInst->GetAttr(attr)) {
         LOG_WARN("{}/{} Init, But GetAttr Failed", channel_id_, alg_id_);
@@ -125,28 +114,24 @@ StreamViewer::StreamViewer(AlgChannelPtr channelInst, const std::string& channel
             media::GetPreviewPipelineMetrics().EndTimedPreview(token);
         }
     } timed_preview_rollback{timed_preview_token_};
-    std::string url;
     if (algId.empty()) {
         ctrl_fps_ = attr.fps;
     } else {
         // Algo preview: lower fps to keep OSD+encode stable under heavy inference load.
         ctrl_fps_ = 10.0;
     }
-    url = BuildRtmpPushUrl(channelId, algId);
-    LOG_INFO("{}/{} RTMP push URL prepared", channel_id_, alg_id_);
-
     out_fps_ctl_.ChangeFps(attr.fps, ctrl_fps_);
     const bool shouldEncodeForPreview = !((algId.empty()) && (attr.codec == "H264"));
-    // The RTMP pusher receives either raw H264 packets or H264 output from StreamViewerEncoder.
+    // The FLV publisher receives either raw H264 packets or H264 output from StreamViewerEncoder.
     const auto pushCodecType = media::VideoCodecType::kH264;
 
     if ((attr.width * attr.height) > (media::kVideoDefaultWidth * media::kVideoDefaultHeight)) {
         video_pusher_ =
-            std::make_shared<RtmpStreamPusher>(media::VideoCodecType::kH264, url, media::kVideoDefaultWidth,
+            std::make_shared<RtmpStreamPusher>(media::VideoCodecType::kH264, hub_, media::kVideoDefaultWidth,
                                                media::kVideoDefaultHeight, ctrl_fps_);
     } else {
         video_pusher_ =
-            std::make_shared<RtmpStreamPusher>(pushCodecType, url, attr.width, attr.height, ctrl_fps_);
+            std::make_shared<RtmpStreamPusher>(pushCodecType, hub_, attr.width, attr.height, ctrl_fps_);
     }
 
     // Pre-populate codec config from demuxer extradata so SPS/PPS are
@@ -157,7 +142,7 @@ StreamViewer::StreamViewer(AlgChannelPtr channelInst, const std::string& channel
         auto extradata = channelInst->GetCodecExtradata();
         if (!extradata.empty() && video_pusher_) {
             video_pusher_->SetCodecParamsFromExtradata(extradata);
-            LOG_INFO("{}/{} Inject extradata {} bytes to RTMP codec config", channel_id_, alg_id_,
+            LOG_INFO("{}/{} Inject extradata {} bytes to FLV codec config", channel_id_, alg_id_,
                      extradata.size());
         }
     }
@@ -218,55 +203,12 @@ StreamViewer::StreamViewer(AlgChannelPtr channelInst, const std::string& channel
     }
     timed_preview_rollback.token = 0;
 }
-void StreamViewer::HeartBeat() {
-    {
-        std::lock_guard<std::mutex> lock(heartbeat_mtx_);
-        heartbeat_timestamp_    = util::GetMilliseconds();
-        heartbeat_failed_count_ = 0;
-    }
-    std::string logInfo;
-
-    if (overviewer_) {
-        auto overviewerDebudInfo = overviewer_->GetProcInfo();
-        std::string tmp          = ANET_VISION_FORMAT("Overlay-- Input:{} frames Output:{} frames",
-                                                overviewerDebudInfo.recvFrames, overviewerDebudInfo.sendFrames);
-        logInfo                  = logInfo + tmp;
-    }
-    if (encoder_) {
-        auto encodeDebudInfo = encoder_->GetProcInfo();
-        std::string tmp      = ANET_VISION_FORMAT(" Encode-- Input:{} frames Output:{} frames",
-                                            encodeDebudInfo.recvFrames, encodeDebudInfo.sendFrames);
-        logInfo              = logInfo + tmp;
-    }
-    if (video_pusher_) {
-        auto videoPusherDebudInfo = video_pusher_->GetProcInfo();
-        std::string tmp           = ANET_VISION_FORMAT(" Push-- Input:{} frames Output:{} frames",
-                                                 videoPusherDebudInfo.recvFrames, videoPusherDebudInfo.sendFrames);
-        logInfo                   = logInfo + tmp;
-    }
-    LOG_INFO("{}/{} Overview: {}", channel_id_, alg_id_, logInfo);
-}
-
 bool StreamViewer::HaveEncoder() {
     return EncoderReady();
 }
 
 bool StreamViewer::EncoderReady() const {
     return encoder_ && encoder_->IsOpened();
-}
-
-bool StreamViewer::HeartBeatCheck() {
-    if (stopped_.load()) {
-        return true;
-    }
-    std::lock_guard<std::mutex> lock(heartbeat_mtx_);
-    auto now = util::GetMilliseconds();
-    if (abs(now - heartbeat_timestamp_) > heartbeat_duration_) {
-        heartbeat_failed_count_++;
-    } else {
-        heartbeat_failed_count_ = 0;
-    }
-    return (heartbeat_failed_count_ >= heartbeat_failed_interval_);
 }
 
 void StreamViewer::HandlePacket(VideoPacketPtr frame) {

@@ -19,6 +19,7 @@ add_library(anet_vision_util OBJECT
     GeometricPos.cc      GeometricPos.h
     HttpUrlUtil.cc       HttpUrlUtil.h
     JsonFileUtil.cc      JsonFileUtil.h
+    LiveFlvHub.cc        LiveFlvHub.h
     Log.cc               Log.h
     NToL.cc              NToL.h
     PeriodicTimer.cc     PeriodicTimer.h

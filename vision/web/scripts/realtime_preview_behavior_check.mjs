@@ -7,11 +7,11 @@ import { mountComponent } from './helpers/mount_behavior_component.mjs'
 // Exercise the real realtime player. Only the transport and browser timers are
 // controlled: changing presentation must retain video elements and live viewers.
 const hasClass = (node, name) => String(node.props.class || '').split(/\s+/).includes(name)
-for (const protocol of ['httpflv', 'webrtc']) {
+{
   // The first player omits fitMode to exercise the production prop default.
   const fits = Vue.reactive([undefined, 'contain'])
   const fullscreen = Vue.ref(null)
-  const transports = [], timers = new Map(), calls = { request: [], stop: [], heartbeat: [] }
+  const transports = [], timers = new Map(), calls = { request: [] }
   let timerId = 0
   const schedule = callback => { const id = ++timerId; timers.set(id, callback); return id }
   const makeTransport = video => {
@@ -23,8 +23,9 @@ for (const protocol of ['httpflv', 'webrtc']) {
     return player
   }
   const flv = { isSupported: () => true, Events: { ERROR: 'error', SCRIPTDATA_ARRIVED: 'metadata' },
-    createPlayer() {
+    createPlayer(config) {
       const listeners = new Map(), transport = makeTransport(null)
+      transport.url = config.url
       Object.assign(transport, {
         attachMediaElement(video) {
           this.video = Vue.toRaw(video)
@@ -41,16 +42,12 @@ for (const protocol of ['httpflv', 'webrtc']) {
     mocks: {
       'flv.js': { default: flv },
       '@element-plus/icons-vue': Object.fromEntries(['FullScreen', 'ScaleToOriginal', 'Close', 'VideoCamera'].map(name => [name, name])),
-      '@/utils/i18nResource': { resolveResourceAlgorithmName: item => item.algorithmName },
-      '@/utils/whepPlayer': { createWhepPlayer(options) {
-        const transport = makeTransport(Vue.toRaw(options.video))
-        transport.start = () => { transport.starts++; options.onConnected() }
-        return transport
-      } }
+      '@/utils/i18nResource': { resolveResourceAlgorithmName: item => item.algorithmName }
     },
     globals: {
       localStorage: { getItem: () => null },
-      window: { location: { hostname: 'fixture.invalid', protocol: 'http:' }, RTCPeerConnection: class {} },
+      window: { location: { hostname: 'fixture.invalid', protocol: 'http:', origin: 'http://fixture.invalid' } },
+      URL,
       setTimeout: schedule, clearTimeout: id => timers.delete(id),
       setInterval: schedule, clearInterval: id => timers.delete(id),
       console: { log() {}, warn: (...args) => assert.fail(args.join(' ')), error: (...args) => assert.fail(args.join(' ')) }
@@ -58,10 +55,8 @@ for (const protocol of ['httpflv', 'webrtc']) {
     api: {
       async boxRequestLiveStream(params) {
         calls.request.push(params)
-        return { resData: { stream: { protocol, flvUrl: '/fixture/live.flv', webrtcUrl: '/fixture/whep', httpPort: 8080, rtcApiPort: 1985, keepAliveInterval: 10 } } }
-      },
-      async boxStreamKeepAlive(params) { calls.heartbeat.push(params) },
-      async boxStreamStop(params) { calls.stop.push(params) }
+        return { resData: { stream: { protocol: 'http-flv', flvUrl: `/v1/vision/live/${params.channelId}/-.flv` } } }
+      }
     },
     message: { error: message => assert.fail(message) },
     wrap: Player => ({ setup: () => () => Vue.h('fixture-wall', {}, fits.map((fit, index) => Vue.h(Player, {
@@ -81,6 +76,10 @@ for (const protocol of ['httpflv', 'webrtc']) {
     assert.equal(originalVideo.length, 2)
     assert.equal(calls.request.length, 2)
     assert.equal(transports.length, 2)
+    assert.deepEqual(transports.map(player => player.url), [
+      'http://fixture.invalid/v1/vision/live/channel-0/-.flv',
+      'http://fixture.invalid/v1/vision/live/channel-1/-.flv'
+    ], 'each player reads its live view from the service on the console\'s own origin')
     diagnosticButtons()[0].props.onClick({ stopPropagation() {} })
     await flush()
     assert.equal(view.all(node => hasClass(node, 'live-diagnostics')).length, 1, 'diagnostics opens only in the selected player')
@@ -90,7 +89,6 @@ for (const protocol of ['httpflv', 'webrtc']) {
     diagnosticButtons()[0].props.onClick({ stopPropagation() {} })
     await flush()
     assert.equal(view.all(node => hasClass(node, 'live-diagnostics')).length, 0, 'diagnostics closes without touching another player')
-    const heartbeatCount = calls.heartbeat.length
     assert.deepEqual(media().map(node => node.props.style.objectFit), ['contain', 'contain'], 'an omitted fitMode and an explicit full-frame choice both retain the entire image')
     assert.ok(fitButtons().every(button => button.props['aria-label'] === 'event.fitContain'))
     assert.ok(fitButtons().every(button => button.children.find(node => node.type === 'span')?.text === 'event.fitContain'))
@@ -115,15 +113,13 @@ for (const protocol of ['httpflv', 'webrtc']) {
     assert.equal(fullscreen.value, null)
     assert.ok(media().every((node, index) => node === originalVideo[index]), 'presentation retains the actual video element')
     assert.equal(calls.request.length, 2, 'fit and fullscreen never acquire replacement viewers')
-    assert.equal(calls.stop.length, 0, 'fit and fullscreen never release live viewers')
-    assert.equal(calls.heartbeat.length, heartbeatCount, 'fit and fullscreen do not restart heartbeat')
     assert.equal(transports.length, 2, 'fit and fullscreen do not create transports')
     assert.ok(transports.every(player => player.starts === 1 && player.stops === 0 && player.destroys === 0))
   } finally {
     view.unmount()
     await flush()
   }
-  assert.equal(calls.stop.length, 2, 'normal unmount releases each viewer once')
+  assert.ok(transports.every(player => player.destroys === 1), 'normal unmount closes each live connection once')
   assert.equal(timers.size, 0, 'normal cleanup clears all viewer timers')
 }
 // Mount the actual wall as well: the parent supplies fitMode explicitly, so a
@@ -220,4 +216,4 @@ try {
 }
 assert.equal(eventSources[0].closed, true, 'wall cleanup closes its event stream')
 assert.equal(wallTimers.size, 0, 'wall cleanup clears its timers')
-console.log('Realtime display checks passed: full-frame defaults in the real player and wall, independent fit modes, retained video/FLV/WebRTC viewers and heartbeat, single/four/fullscreen presentation, normal cleanup. Transports are controlled; device layout remains a separate check.')
+console.log('Realtime display checks passed: full-frame defaults in the real player and wall, independent fit modes, retained video and HTTP-FLV viewers on the service live route, single/four/fullscreen presentation, normal cleanup. Transports are controlled; device layout remains a separate check.')

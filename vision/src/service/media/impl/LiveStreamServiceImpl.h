@@ -30,10 +30,14 @@ public:
 
     void Stop() override;
 
-    anet::vision::util::ErrorEnum ViewerCreate(const std::string& channelId, const std::string& algCode,
-                                        LiveStream::LiveStreamInfo& streamInfo) override;
+    anet::vision::util::ErrorEnum DescribeLiveStream(const std::string& channelId, const std::string& algCode,
+                                                     LiveStream::LiveStreamInfo& streamInfo) override;
+    anet::vision::util::ErrorEnum ViewerCreate(const std::string& channelId, const std::string& algCode) override;
     bool ViewerDelete(const std::string& channelId, const std::string& algCode) override;
-    anet::vision::util::ErrorEnum ViewerHeartBeat(const std::string& channelId, const std::string& algCode) override;
+    anet::vision::util::ErrorEnum Watch(const std::string& channelId, const std::string& algCode,
+                                        const std::shared_ptr<LiveFlvReader>& reader) override;
+    void Unwatch(const std::string& channelId, const std::string& algCode,
+                 const std::shared_ptr<LiveFlvReader>& reader) override;
 
     void SetViewCounts(int viewNum) override;
 
@@ -51,8 +55,9 @@ private:
     };
 
     int ViewerEncoderCountLocked() const;
+    anet::vision::util::ErrorEnum CheckViewable(const std::string& channelId, const std::string& algCode);
     void CheckAliveTasks();
-    void HeartBeatWatchdog();
+    void PublisherWatchdog();
     std::vector<anet::vision::StreamViewerPtr>::iterator FindViewer(const std::string& channelId,
                                                              const std::string& algCode);
 

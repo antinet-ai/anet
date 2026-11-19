@@ -146,6 +146,13 @@ pub enum VisionServiceMessage {
         bytes: u64,
     },
     ModelsEnd {},
+    /// The live view of a camera, with a task's overlay or none when
+    /// `algorithm` is empty, streamed as FLV under credit until cancelled
+    /// (specs/0043, LIV-1).
+    Live {
+        channel: String,
+        algorithm: String,
+    },
     Shutdown {},
 }
 
@@ -198,6 +205,13 @@ pub enum VisionWorkerMessage {
     Failed {
         reason: WireFailure,
     },
+    /// A live stream follows as pieces under credit, then `LiveEnd`
+    /// (specs/0043, LIV-2).
+    LiveStart {},
+    LivePiece {},
+    LiveEnd {
+        reason: WireLiveEnd,
+    },
     Event {},
     /// Uses of one outbound kind to one host since the last report
     /// (specs/0033, VEG-4).
@@ -213,6 +227,17 @@ pub enum VisionWorkerMessage {
 pub struct WireModelRefusal {
     pub digest: String,
     pub reason: String,
+}
+
+/// Why a live stream ended (specs/0043): its reader fell behind the
+/// worker's bound (LIV-4), the viewer stopped (its camera or task went away,
+/// or the worker is stopping), or the service cancelled it (LIV-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireLiveEnd {
+    Behind,
+    Stopped,
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +353,10 @@ mod tests {
                 }),
             },
             VisionWorkerMessage::AnswerEnd { sha256: None },
+            VisionWorkerMessage::LiveStart {},
+            VisionWorkerMessage::LiveEnd {
+                reason: WireLiveEnd::Behind,
+            },
         ] {
             assert_eq!(round_trip(&stream, None).message, stream);
         }

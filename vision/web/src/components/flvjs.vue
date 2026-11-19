@@ -34,7 +34,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, getCurrentInstance } from 'vue'
 import { Close, CopyDocument, FullScreen } from '@element-plus/icons-vue'
 import flvjs from 'flv.js'
-import { createWhepPlayer } from '@/utils/whepPlayer'
+import { liveStreamUrl } from '@/utils/visionApi'
 import { t } from '@/i18n'
 
 const { proxy } = getCurrentInstance()
@@ -55,21 +55,16 @@ const videoRef = ref(null)
 
 // Reactive data
 const player = ref(null)
-const webRtcPlayer = ref(null)
 const sourceUrl = ref('')
-const fallbackFlvUrl = ref('')
-const playbackProtocol = ref('httpflv')
 const hideControl = ref(true)
 const isFullScreen = ref(false)
 const isShowStopPreview = ref(false)
 const isShowVideo = ref(true)
-const timers = ref(null)
 const chaseFrameTimer = ref(null)
 const isShowLoading = ref(false)
 const flvRetryCount = ref(0)
 const flvRetryTimer = ref(null)
 let _onCanPlay = null
-let activeViewerChannelId = null
 let requestGeneration = 0
 let isUnmounted = false
 
@@ -99,49 +94,7 @@ const dobounce = (fn) => {
 }
 
 const playVideo = () => {
-  if (playbackProtocol.value === 'webrtc') {
-    playWebRtc()
-    return
-  }
   playFlv(sourceUrl.value)
-}
-
-const playFallbackFlv = (reason) => {
-  if (!fallbackFlvUrl.value) {
-    isShowLoading.value = false
-    proxy.$message.error(reason?.message || t('event.webRtcConnectionFailed'))
-    return
-  }
-
-  console.warn('[Video] WebRTC failed, fallback to HTTP-FLV:', reason, fallbackFlvUrl.value)
-  playbackProtocol.value = 'httpflv'
-  flvRetryCount.value = 0
-  playFlv(fallbackFlvUrl.value)
-}
-
-const playWebRtc = () => {
-  if (!window.RTCPeerConnection) {
-    playFallbackFlv(new Error('Browser does not support WebRTC'))
-    return
-  }
-  isShowLoading.value = true
-  destroyVideo()
-  isShowVideo.value = true
-  webRtcPlayer.value = createWhepPlayer({
-    video: videoRef.value,
-    url: sourceUrl.value,
-    onConnected: () => {
-      isShowLoading.value = false
-      flvRetryCount.value = 0
-    },
-    onError: (error) => {
-      console.log('==========WebRTC ERROR ============', error)
-      webRtcPlayer.value && webRtcPlayer.value.stop()
-      webRtcPlayer.value = null
-      playFallbackFlv(error)
-    }
-  })
-  webRtcPlayer.value.start()
 }
 
 const playFlv = (url) => {
@@ -226,10 +179,6 @@ const playFlv = (url) => {
 }
 
 const destroyVideo = () => {
-  if (webRtcPlayer.value) {
-    webRtcPlayer.value.stop()
-    webRtcPlayer.value = null
-  }
   if (chaseFrameTimer.value) {
     clearInterval(chaseFrameTimer.value)
     chaseFrameTimer.value = null
@@ -253,39 +202,11 @@ const destroyVideo = () => {
   }
 }
 
-const releaseViewer = async (channelId) => {
-  if (channelId === null || channelId === undefined || channelId === '') {
-    return true
-  }
-  try {
-    await proxy.$API.boxStreamStop({
-      channelId,
-      algorithmId: ''
-    })
-    return true
-  } catch (error) {
-    console.warn('[Video] Failed to release backend viewer:', channelId, error)
-    return false
-  }
-}
-
-const stopRequest = async () => {
-  const channelId = activeViewerChannelId
-  activeViewerChannelId = null
-  const released = await releaseViewer(channelId)
-  if (!released && activeViewerChannelId === null) {
-    activeViewerChannelId = channelId
-  }
-  return released
-}
-
 const stop = () => {
   requestGeneration++
   isShowLoading.value = false
   isShowStopPreview.value = true
-  clearInterval(timers.value)
   destroyVideo()
-  void stopRequest()
 }
 
 const stopPreview = () => {
@@ -293,75 +214,29 @@ const stopPreview = () => {
   emit('stop')
 }
 
-// 视频预览
+// 视频预览: the live view lasts as long as the player's connection
+// (specs/0043), so nothing is kept alive or released here.
 const getrequestLiveStream = async () => {
   const generation = ++requestGeneration
   const requestedChannelId = props.channelId
-
-  if (!(await stopRequest()) || isUnmounted || generation !== requestGeneration || !requestedChannelId) {
+  if (isUnmounted || !requestedChannelId) {
     return
   }
 
   try {
     const res = await proxy.$API.boxRequestLiveStream({ channelId: requestedChannelId })
-    if (!res) {
+    if (!res || isUnmounted || generation !== requestGeneration) {
       return
     }
-    if (isUnmounted || generation !== requestGeneration) {
-      await releaseViewer(requestedChannelId)
+    const url = liveStreamUrl(res.resData.stream)
+    if (url === sourceUrl.value) {
+      if (!player.value) playVideo()
       return
     }
-
-    activeViewerChannelId = requestedChannelId
-    const stream = res.resData.stream
-    const domain = window.location.hostname
-    const streamScheme = window.location.protocol === 'https:' ? 'https' : 'http'
-    playbackProtocol.value = stream.protocol || 'httpflv'
-    fallbackFlvUrl.value = stream.flvUrl
-      ? `${streamScheme}://${domain}:${stream.httpPort || 8080}${stream.flvUrl}`
-      : stream.url
-    sourceUrl.value = stream.protocol === 'webrtc'
-      ? `${streamScheme}://${domain}:${stream.rtcApiPort || stream.port || 1985}${stream.webrtcUrl || stream.url}`
-      : (stream.flvUrl || stream.url).endsWith('.flv')
-        ? `${streamScheme}://${domain}:${stream.httpPort || stream.port || 8080}${stream.flvUrl || stream.url}`
-        : stream.url
-    console.log('视频预览地址==>', sourceUrl.value)
-    sendHeartBeat(stream.keepAliveInterval * 1000, stream.keepAliveUrl)
+    sourceUrl.value = url
   } catch (error) {
     console.warn('[Video] Failed to request live stream:', requestedChannelId, error)
   }
-}
-
-// 视频心跳接口
-const getstreamkeepalive = () => {
-  if (activeViewerChannelId === null) {
-    return
-  }
-  const param = {
-    channelId: activeViewerChannelId,
-    algorithmId: ''
-    // algorithmId: algorithmId.value
-    // streamType: streamType.value
-  }
-  proxy.$API
-    .boxStreamKeepAlive(param)
-    .then((res) => {
-      if (res) {
-        console.log('==BangBang==')
-      }
-    })
-    .catch((e) => {
-      console.log('error=>', e)
-      // clearInterval(timers.value)
-    })
-}
-
-// 每隔时长发送心跳
-const sendHeartBeat = (time, url) => {
-  timers.value && clearInterval(timers.value)
-  timers.value = setInterval(() => {
-    getstreamkeepalive(url)
-  }, time)
 }
 
 // 监听离开或者进入视频区域隐藏或者展示控制栏

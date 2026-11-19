@@ -25,12 +25,12 @@ const Tree = {
 const Transition = { setup: (_, { slots }) => () => slots.default?.() }
 
 for (const library of ['workClothes', 'item']) {
-  for (const protocol of ['httpflv', 'webrtc']) {
+  for (const protocol of ['http-flv']) {
     const visible = Vue.ref(false)
     const appearance = Vue.shallowRef({ preference: 'light', resolved: 'light' })
     const timers = new Map()
     const transports = []
-    const calls = { cameraList: [], request: [], stop: [], heartbeat: [] }
+    const calls = { cameraList: [], request: [] }
     const warnings = []
     let timerId = 0
     const schedule = (callback, delay, repeat) => {
@@ -44,13 +44,12 @@ for (const library of ['workClothes', 'item']) {
       for (const [id, timer] of pending) { timers.delete(id); timer.callback() }
     }
     const document = { hidden: false, onvisibilitychange: null, documentElement: { dataset: { theme: 'light' } } }
-    const window = { location: { hostname: 'fixture.invalid', protocol: 'http:' }, RTCPeerConnection: class {} }
+    const window = { location: { hostname: 'fixture.invalid', protocol: 'http:', origin: 'http://fixture.invalid' } }
     const flv = {
       isSupported: () => true,
       Events: { ERROR: 'error', SCRIPTDATA_ARRIVED: 'metadata' },
       createPlayer(options) {
-        assert.equal(protocol, 'httpflv')
-        assert.match(options.url, /^http:\/\/fixture\.invalid:8080\//)
+        assert.equal(options.url, `http://fixture.invalid/v1/vision/live/${channel.videoChannelId}/-.flv`)
         const listeners = new Map()
         const events = new Map()
         const player = Vue.markRaw({
@@ -83,19 +82,6 @@ for (const library of ['workClothes', 'item']) {
       '@element-plus/icons-vue': Object.fromEntries(['DArrowRight', 'Search', 'Close', 'CopyDocument', 'FullScreen'].map(name => [name, name])),
       './mVCanvas.vue': { default: { render: () => Vue.h('fixture-roi-canvas') } },
       'flv.js': { default: flv },
-      '@/utils/whepPlayer': {
-        createWhepPlayer(options) {
-          assert.equal(protocol, 'webrtc')
-          assert.match(options.url, /^http:\/\/fixture\.invalid:1985\//)
-          const player = Vue.markRaw({
-            kind: 'webrtc', starts: 0, stops: 0, video: Vue.toRaw(options.video),
-            start() { this.starts++; options.onConnected() },
-            stop() { this.stops++ }
-          })
-          transports.push(player)
-          return player
-        }
-      },
       '@/composables/useAppearance': { useAppearance: () => ({ appearance: Vue.readonly(appearance), setAppearance() {} }) }
     }
     for (const name of ['close-circle.png', 'check-circle.png', 'zanwu1.png', 'auth_fail.png', 'video_preview.png']) {
@@ -104,7 +90,7 @@ for (const library of ['workClothes', 'item']) {
     const view = await mountComponent(`views/box/basePicManagement/${library}/components/Capture.vue`, {
       mocks,
       globals: {
-        window, document,
+        window, document, URL,
         console: { log() {}, warn: (...args) => warnings.push(args), error: (...args) => warnings.push(args) },
         setTimeout: (fn, delay) => schedule(fn, delay, false),
         clearTimeout: id => timers.delete(id),
@@ -117,10 +103,8 @@ for (const library of ['workClothes', 'item']) {
         async boxRequestLiveStream(params) {
           calls.request.push(plain(params))
           assert.equal(params.channelId, channel.videoChannelId)
-          return { resData: { stream: { protocol, flvUrl: '/fixture/live.flv', webrtcUrl: '/fixture/whep', httpPort: 8080, rtcApiPort: 1985, keepAliveInterval: 10 } } }
-        },
-        async boxStreamStop(params) { calls.stop.push(plain(params)); return { resCode: 1 } },
-        async boxStreamKeepAlive(params) { calls.heartbeat.push(plain(params)); return { resCode: 1 } }
+          return { resData: { stream: { protocol, flvUrl: `/v1/vision/live/${params.channelId}/-.flv` } } }
+        }
       }, { get(target, key) { assert.ok(key in target, `unexpected business API: ${String(key)}`); return target[key] } }),
       message: { error: message => assert.fail(message), warning: message => assert.fail(message) },
       wrap: Capture => ({
@@ -148,19 +132,15 @@ for (const library of ['workClothes', 'item']) {
       await flush()
       runTimeouts(100)
       await flush()
-      if (protocol === 'httpflv') {
-        transports.at(-1).emit(flv.Events.SCRIPTDATA_ARRIVED)
-        runTimeouts(1000)
-        await flush()
-      }
+      transports.at(-1).emit(flv.Events.SCRIPTDATA_ARRIVED)
+      runTimeouts(1000)
+      await flush()
     }
     const assertReleased = player => {
       assert.equal(player.stops, 1, 'one transport stop per viewer lifetime')
-      if (protocol === 'httpflv') {
-        assert.equal(player.unloaded, 1)
-        assert.equal(player.detached, 1)
-        assert.equal(player.destroyed, 1)
-      }
+      assert.equal(player.unloaded, 1)
+      assert.equal(player.detached, 1)
+      assert.equal(player.destroyed, 1, 'closing the player ends its live view at the service')
     }
     let unmounted = false
     try {
@@ -188,12 +168,10 @@ for (const library of ['workClothes', 'item']) {
         assert.equal(transports.length, 1, 'theme switching must not create another transport')
         assert.equal(first.stops, 0)
         assert.equal(calls.request.length, 1)
-        assert.equal(calls.stop.length, 0)
-        assert.deepEqual([...timers.keys()], timerIdentity, 'theme switching retains heartbeat/chase timers')
+        assert.deepEqual([...timers.keys()], timerIdentity, 'theme switching retains the chase timer')
       }
-      for (const timer of timers.values()) if (timer.repeat && timer.delay === 10000) timer.callback()
-      await flush()
-      assert.deepEqual(calls.heartbeat, [{ channelId: channel.videoChannelId, algorithmId: '' }])
+      assert.ok(![...timers.values()].some(timer => timer.repeat && timer.delay === 10000),
+        'a live view keeps nothing alive: its connection is its lifetime')
 
       const container = view.all(node => hasClass(node, 'video-container'))[0]
       container.props.onMouseover()
@@ -206,8 +184,7 @@ for (const library of ['workClothes', 'item']) {
       assert.match(text(status()[0]), /common.stopPreview/)
       assert.equal(status()[0].parent, container, 'stopped status belongs to the same preview viewport')
       assertReleased(first)
-      assert.equal(timers.size, 0, 'stop clears viewer heartbeat and playback timers')
-      assert.deepEqual(calls.stop, [{ channelId: channel.videoChannelId, algorithmId: '' }])
+      assert.equal(timers.size, 0, 'stop clears the playback timers')
 
       await selectChannel()
       assert.equal(calls.cameraList.length, 1, 'replay reuses the selected existing channel list')
@@ -216,7 +193,6 @@ for (const library of ['workClothes', 'item']) {
       assert.equal(transports[1].starts, 1)
       assert.notEqual(media()[0], originalVideo, 'same-channel replay mounts a fresh media instance')
       assert.equal(status().length, 0, 'replay removes the stopped status')
-      assert.equal(calls.stop.length, 1, 'unmounting the already stopped player does not double-release')
       const dialog = view.all(node => node.type === 'el-dialog')[0]
       dialog.props.onClose()
       await flush()
@@ -225,17 +201,13 @@ for (const library of ['workClothes', 'item']) {
       assert.equal(media().length, 0)
       assert.equal(status().length, 0)
       assertReleased(transports[1])
-      assert.deepEqual(calls.stop, [
-        { channelId: channel.videoChannelId, algorithmId: '' },
-        { channelId: channel.videoChannelId, algorithmId: '' }
-      ])
+      assertReleased(first)
       assert.equal(timers.size, 0)
       assert.equal(document.onvisibilitychange, null, 'viewer visibility listener is removed on unmount')
       assert.equal(warnings.length, 0, 'no hidden stream or playback failures')
       view.unmount()
       unmounted = true
       await flush()
-      assert.equal(calls.stop.length, 2)
       console.log(`Capture preview passed: ${library} / ${protocol}`)
     } finally {
       if (!unmounted) view.unmount()

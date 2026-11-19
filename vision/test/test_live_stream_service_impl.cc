@@ -52,67 +52,19 @@ struct LiveStreamDependencies {
 
 }  // namespace
 
-TEST_CASE("StreamViewer construction failure releases preview timing registration",
-          "[live-stream][preview][metrics][lifecycle]") {
-    LiveStreamDependencies mocks;
-    const char* previous_base = std::getenv("ANET_VISION_STREAM_RTMP_BASE");
-    struct RestoreRtmpBase {
-        std::optional<std::string> previous;
-        ~RestoreRtmpBase() {
-            if (previous)
-                setenv("ANET_VISION_STREAM_RTMP_BASE", previous->c_str(), 1);
-            else
-                unsetenv("ANET_VISION_STREAM_RTMP_BASE");
-        }
-    } restore_base{previous_base ? std::optional<std::string>(previous_base) : std::nullopt};
-    // An unsupported protocol fails synchronously without a server or timeout.
-    REQUIRE(setenv("ANET_VISION_STREAM_RTMP_BASE", "anet-vision-invalid-protocol://preview", 1) == 0);
-
-    const std::string channel_id = "timed-construction-failure";
-    anet::vision::ActionNode action;
-    auto channel                      = std::make_shared<anet::vision::AlgChannel>(channel_id, "timed-task", action);
-    channel->demuxer_.status_.status  = anet::vision::service::camera::AlgDemuxStatus::AlgDemuxReading;
-    channel->demuxer_.demuxer_.width_ = 1280;
-    channel->demuxer_.demuxer_.height_ = 720;
-    channel->demuxer_.demuxer_.fps_    = 25.0F;
-
-    auto& metrics = anet::vision::media::GetPreviewPipelineMetrics();
-    for (const std::string algorithm_id : {"timed-algorithm-a", "timed-algorithm-b"}) {
-        size_t key_count;
-        size_t preview_count;
-        uint64_t previous_token;
-        {
-            std::lock_guard<std::mutex> lock(metrics.timed_mutex_);
-            key_count      = metrics.timed_keys_.size();
-            preview_count  = metrics.timed_previews_.size();
-            previous_token = metrics.next_timed_token_;
-        }
-
-        CHECK_THROWS_AS(anet::vision::StreamViewer(channel, channel_id, algorithm_id), anet::vision::util::ErrorMessage);
-
-        uint64_t failed_token;
-        {
-            std::lock_guard<std::mutex> lock(metrics.timed_mutex_);
-            failed_token = metrics.next_timed_token_;
-            CHECK(failed_token != previous_token);
-            CHECK(metrics.timed_keys_.count({channel_id, algorithm_id}) == 0);
-            CHECK(metrics.timed_keys_.size() == key_count);
-            CHECK(metrics.timed_previews_.size() == preview_count);
-        }
-        // Keep the test isolated even when it detects the original leak.
-        metrics.EndTimedPreview(failed_token);
-    }
-}
-
 TEST_CASE("LiveStreamServiceImpl: 视频流管理核心逻辑", "[live-stream]") {
     LiveStreamDependencies mocks;
     LiveStreamServiceImpl sut;
 
     SECTION("ViewerCreate 返回 CameraNotExist 当 Channel 不存在") {
         ALLOW_CALL(mocks.cameraSvc, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
+        REQUIRE(sut.ViewerCreate("non_exist_channel", "alg_code") == anet::vision::util::ErrorEnum::CameraNotExist);
+        auto reader = std::make_shared<anet::vision::LiveFlvReader>(1024, [] {});
+        REQUIRE(sut.Watch("non_exist_channel", "alg_code", reader) == anet::vision::util::ErrorEnum::CameraNotExist);
         anet::vision::LiveStream::LiveStreamInfo streamInfo;
-        REQUIRE(sut.ViewerCreate("non_exist_channel", "alg_code", streamInfo) ==
+        REQUIRE(sut.DescribeLiveStream("non_exist_channel", "", streamInfo) ==
                 anet::vision::util::ErrorEnum::CameraNotExist);
+        CHECK(streamInfo.flvUrl.empty());
     }
 
     SECTION("ViewerCreate 拒绝未绑定到 Channel 的算法") {
@@ -123,9 +75,7 @@ TEST_CASE("LiveStreamServiceImpl: 视频流管理核心逻辑", "[live-stream]")
         ALLOW_CALL(mocks.cameraSvc, GetTasks("channel_1"))
             .RETURN(std::vector<anet::vision::service::camera::CameraTaskDto>{});
 
-        anet::vision::LiveStream::LiveStreamInfo streamInfo;
-        REQUIRE(sut.ViewerCreate("channel_1", "invalid_alg", streamInfo) ==
-                anet::vision::util::ErrorEnum::TaskNotExist);
+        REQUIRE(sut.ViewerCreate("channel_1", "invalid_alg") == anet::vision::util::ErrorEnum::TaskNotExist);
     }
 
     SECTION("ViewerCreate 快速拒绝已停止的 OSD 任务") {
@@ -140,14 +90,52 @@ TEST_CASE("LiveStreamServiceImpl: 视频流管理核心逻辑", "[live-stream]")
             .RETURN(std::vector<anet::vision::service::camera::CameraTaskDto>{task});
         FORBID_CALL(mocks.cameraSvc, AcquirePreviewChannel(trompeloeil::_));
 
-        anet::vision::LiveStream::LiveStreamInfo streamInfo;
-        REQUIRE(sut.ViewerCreate("channel_1", "alg_code", streamInfo) == anet::vision::util::ErrorEnum::ActionStop);
+        REQUIRE(sut.ViewerCreate("channel_1", "alg_code") == anet::vision::util::ErrorEnum::ActionStop);
     }
 
-    SECTION("ViewerHeartBeat 返回 CameraNotExist 当 Channel 不存在") {
-        ALLOW_CALL(mocks.cameraSvc, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
-        REQUIRE(sut.ViewerHeartBeat("non_exist_channel", "alg_code") ==
-                anet::vision::util::ErrorEnum::CameraNotExist);
+    SECTION("DescribeLiveStream answers the service's live route and starts nothing") {
+        anet::vision::ActionNode dummyAction;
+        auto mockChannel =
+            std::make_shared<anet::vision::AlgChannel>("channel_1", "task_1", dummyAction, "rtsp://url");
+        ALLOW_CALL(mocks.cameraSvc, GetChannelInst("channel_1")).RETURN(mockChannel);
+        anet::vision::service::camera::CameraTaskDto task;
+        task.algorithmCode = "77777";
+        task.enable        = true;
+        ALLOW_CALL(mocks.cameraSvc, GetTasks("channel_1"))
+            .RETURN(std::vector<anet::vision::service::camera::CameraTaskDto>{task});
+        FORBID_CALL(mocks.cameraSvc, AcquirePreviewChannel(trompeloeil::_));
+
+        anet::vision::LiveStream::LiveStreamInfo with_task;
+        REQUIRE(sut.DescribeLiveStream("channel_1", "77777", with_task) == anet::vision::util::ErrorEnum::Success);
+        CHECK(with_task.protocol == "http-flv");
+        CHECK(with_task.flvUrl == "/v1/vision/live/channel_1/77777.flv");
+        anet::vision::LiveStream::LiveStreamInfo raw;
+        REQUIRE(sut.DescribeLiveStream("channel_1", "", raw) == anet::vision::util::ErrorEnum::Success);
+        CHECK(raw.flvUrl == "/v1/vision/live/channel_1/-.flv");
+        std::shared_lock<std::shared_mutex> lock(sut.mtx_);
+        CHECK(sut.viewers_.empty());
+    }
+
+    SECTION("Unwatch removes the reader from its viewer and ends it") {
+        anet::vision::ActionNode action;
+        auto channel = std::make_shared<anet::vision::AlgChannel>("channel_1", "task_1", action, "rtsp://url");
+        auto viewer  = std::make_shared<anet::vision::StreamViewer>(channel, "channel_1", "");
+        viewer->UpViewerNum();
+        sut.viewers_.push_back(viewer);
+        auto first  = std::make_shared<anet::vision::LiveFlvReader>(1024, [] {});
+        auto second = std::make_shared<anet::vision::LiveFlvReader>(1024, [] {});
+        viewer->Hub()->Subscribe(first);
+        viewer->Hub()->Subscribe(second);
+        ALLOW_CALL(mocks.cameraSvc, ReleasePreviewChannel("channel_1"));
+
+        sut.Unwatch("channel_1", "", first);
+        CHECK(first->Ended() == anet::vision::LiveEnd::kCancelled);
+        CHECK(viewer->Hub()->ReaderCount() == 1);
+        CHECK_FALSE(viewer->stopped_.load());
+
+        sut.Unwatch("channel_1", "", second);
+        CHECK(viewer->stopped_.load());
+        CHECK(sut.viewers_.empty());
     }
 
     SECTION("ViewerDelete 可以安全处理不存在的 Viewer") {
@@ -197,46 +185,29 @@ TEST_CASE("LiveStreamServiceImpl: 视频流管理核心逻辑", "[live-stream]")
         CHECK(released == 1);
     }
 
-    SECTION("心跳超时断开及重连全流程 (通过内部状态测试)") {
+    SECTION("The watchdog releases a viewer whose publisher failed and ends its readers") {
         anet::vision::ActionNode dummyAction;
         auto mockChannel =
             std::make_shared<anet::vision::AlgChannel>("channel_1", "task_1", dummyAction, "rtsp://url");
-        mockChannel->demuxer_.action_status_ = anet::vision::util::ErrorEnum::Success;
         ALLOW_CALL(mocks.cameraSvc, GetChannelInst("channel_1")).RETURN(mockChannel);
+        ALLOW_CALL(mocks.cameraSvc, ReleasePreviewChannel("channel_1"));
 
-        // 我们不直接调用 ViewerCreate, 因为 WaitReady 会阻塞等数据
-        // 直接构造并放入 m_viewers 模拟已连接
         auto viewer = std::make_shared<anet::vision::StreamViewer>(mockChannel, "channel_1", "alg_1");
-        viewer->HeartBeat();
-        REQUIRE_FALSE(viewer->HeartBeatCheck());
         REQUIRE_FALSE(viewer->IsPublishReady());
+        auto reader = std::make_shared<anet::vision::LiveFlvReader>(1024, [] {});
+        viewer->Hub()->Subscribe(reader);
         {
             std::unique_lock<std::shared_mutex> lock(sut.mtx_);
             sut.viewers_.push_back(viewer);
         }
 
-        // 验证初始状态存在
-        {
-            std::shared_lock<std::shared_mutex> lock(sut.mtx_);
-            REQUIRE(sut.viewers_.size() == 1);
-        }
-
-        // 修改 viewer 的心跳状态使其强制超时
-        viewer->heartbeat_timestamp_    = anet::vision::util::GetMilliseconds() - 100000;
-        viewer->heartbeat_failed_count_ = 10;
-
-        // 手动调用内部方法，不等待 watchdog thread
         sut.CheckAliveTasks();
 
-        // 验证超时后已被清理
         {
             std::shared_lock<std::shared_mutex> lock(sut.mtx_);
-            REQUIRE(sut.viewers_.size() == 0);
+            REQUIRE(sut.viewers_.empty());
         }
-
-        // Keepalive must expose the missing viewer so the client can recreate
-        // the stream instead of accepting a permanently stale session.
-        REQUIRE(sut.ViewerHeartBeat("channel_1", "alg_1") == anet::vision::util::ErrorEnum::DemuxNoData);
+        CHECK(reader->Ended() == anet::vision::LiveEnd::kStopped);
     }
 }
 
@@ -247,8 +218,8 @@ TEST_CASE("LiveStreamServiceImpl: Stop is idempotent and rejects new viewer work
     REQUIRE_NOTHROW(sut.Stop());
 
     anet::vision::LiveStream::LiveStreamInfo stream_info;
-    REQUIRE(sut.ViewerCreate("channel", "algorithm", stream_info) == anet::vision::util::ErrorEnum::SysErr);
-    REQUIRE(sut.ViewerHeartBeat("channel", "algorithm") == anet::vision::util::ErrorEnum::SysErr);
+    REQUIRE(sut.ViewerCreate("channel", "algorithm") == anet::vision::util::ErrorEnum::SysErr);
+    REQUIRE(sut.DescribeLiveStream("channel", "algorithm", stream_info) == anet::vision::util::ErrorEnum::SysErr);
     REQUIRE(sut.ViewerDelete("channel", "algorithm"));
     REQUIRE_NOTHROW(sut.SetViewCounts(1));
 }
@@ -270,8 +241,7 @@ TEST_CASE("Process shutdown rejects preview leases and new demux workers",
     anet::vision::ActionNode action;
     anet::vision::AlgChannel channel("shutdown_channel", "shutdown_task", action, "");
     CHECK_FALSE(channel.Start());
-    anet::vision::LiveStream::LiveStreamInfo stream_info;
-    CHECK(sut.ViewerCreate("channel", "", stream_info) == anet::vision::util::ErrorEnum::SysErr);
+    CHECK(sut.ViewerCreate("channel", "") == anet::vision::util::ErrorEnum::SysErr);
     demux.Start();
     CHECK(demux.GetStatus() == anet::vision::util::ErrorEnum::ActionReady);
     CHECK(sut.ViewerDelete("channel", ""));

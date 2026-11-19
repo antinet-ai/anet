@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "network/channel/ChannelFrames.h"
+#include "network/channel/LiveViews.h"
 #include "network/channel/ProcessIdentity.h"
 #include "nlohmann/json.hpp"
 #include "util/HandedModels.h"
@@ -73,6 +74,10 @@ public:
 
     void SendEvent(const std::string& json);
 
+    /// The live views `live` requests read from (specs/0043); set once,
+    /// before `Serve`.
+    void SetLiveViews(std::shared_ptr<ILiveViews> live_views);
+
     bool Serve(const DispatcherFactory& make_dispatcher);
 
     void RequestStop();
@@ -96,6 +101,8 @@ private:
     void Handle(IRequestDispatcher& dispatcher, Job& job);
     void HandleRequest(IRequestDispatcher& dispatcher, Job& job);
     void HandleMedia(Job& job);
+    void HandleLive(Job& job);
+    LiveEnd StreamLive(std::uint64_t request, LiveFlvReader& reader);
     void SendFile(std::uint64_t request, int fd, const std::string& name,
                   const std::optional<ByteRange>& range, const std::string& delete_after);
     void StreamFile(std::uint64_t request, int fd, std::uint64_t offset, std::uint64_t length,
@@ -119,6 +126,7 @@ private:
     std::condition_variable streams_changed_;
     std::map<std::uint64_t, Stream> streams_;
     std::size_t running_streams_{0};
+    std::shared_ptr<ILiveViews> live_views_;
 };
 
 }  // namespace anet::vision::network::channel

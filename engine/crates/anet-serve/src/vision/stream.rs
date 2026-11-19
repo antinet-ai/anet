@@ -3,11 +3,14 @@ use bytes::Bytes;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
 
-/// What the service knows of one file answer while it streams (specs/0038,
-/// VSA-1 and VSA-2). Every check here is one the worker can break only by
-/// breaking the protocol, so each error ends the worker.
+/// What the service knows of one file answer or live stream while it
+/// streams (specs/0038, VSA-1 and VSA-2; specs/0043, LIV-2). Every check
+/// here is one the worker can break only by breaking the protocol, so each
+/// error ends the worker.
 pub(crate) struct StreamState {
-    declared: u64,
+    /// The file's declared size, or none for a live stream, which has no
+    /// size and no digest and passes each piece on at once.
+    declared: Option<u64>,
     received: u64,
     credit: u64,
     hasher: Context,
@@ -21,6 +24,14 @@ pub(crate) struct StreamState {
 
 impl StreamState {
     pub(crate) fn new(declared: u64, queue: Sender<Bytes>) -> Self {
+        Self::with_size(Some(declared), queue)
+    }
+
+    pub(crate) fn live(queue: Sender<Bytes>) -> Self {
+        Self::with_size(None, queue)
+    }
+
+    fn with_size(declared: Option<u64>, queue: Sender<Bytes>) -> Self {
         Self {
             declared,
             received: 0,
@@ -50,20 +61,23 @@ impl StreamState {
                 "a piece of {length} bytes, outside 1 to {piece_bound}"
             ));
         }
-        if self.received + length > self.declared {
+        if let Some(declared) = self.declared
+            && self.received + length > declared
+        {
             return Err(format!(
-                "pieces beyond the declared size of {} bytes",
-                self.declared
+                "pieces beyond the declared size of {declared} bytes"
             ));
         }
         self.credit -= 1;
         self.received += length;
-        self.hasher.update(&piece);
+        if self.declared.is_some() {
+            self.hasher.update(&piece);
+        }
         let Some(queue) = &self.queue else {
             return Ok(());
         };
         let piece = Bytes::from(piece);
-        if self.received == self.declared {
+        if self.declared == Some(self.received) {
             self.held = Some(piece);
             return Ok(());
         }
@@ -81,13 +95,16 @@ impl StreamState {
     /// sent; no digest means the worker stopped the stream, which fails it
     /// for the caller without being a violation.
     pub(crate) fn end(mut self, sha256: Option<&str>) -> Result<(), String> {
+        let Some(declared) = self.declared else {
+            return Err("a file end for a live stream".to_string());
+        };
         let Some(stated) = sha256 else {
             return Ok(());
         };
-        if self.received != self.declared {
+        if self.received != declared {
             return Err(format!(
-                "the stream ended at {} of {} declared bytes",
-                self.received, self.declared
+                "the stream ended at {} of {declared} declared bytes",
+                self.received
             ));
         }
         let digest = self.hasher.finish();
@@ -105,6 +122,21 @@ impl StreamState {
             return Err("more pieces queued than credit allows".to_string());
         }
         Ok(())
+    }
+}
+
+impl StreamState {
+    /// The end of a live stream: whatever was passed on stands, and the
+    /// caller's body ends with it (specs/0043, LIV-2).
+    pub(crate) fn end_live(self) -> Result<(), String> {
+        match self.declared {
+            None => Ok(()),
+            Some(_) => Err("a live end for a file stream".to_string()),
+        }
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.declared.is_none()
     }
 }
 
@@ -197,6 +229,24 @@ mod tests {
         state.piece(b"efgh".to_vec(), BOUND).unwrap();
         state.end(Some(&hex(b"abcdefgh"))).unwrap();
         assert!(drain(&mut receiver).is_empty());
+    }
+
+    #[test]
+    fn a_live_stream_passes_pieces_on_under_credit_and_never_ends_as_a_file() {
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut state = StreamState::live(sender);
+        assert!(state.piece(b"flv".to_vec(), BOUND).is_err(), "no credit");
+        state.grant(2);
+        state.piece(b"FLV1".to_vec(), BOUND).unwrap();
+        state.piece(b"tag".to_vec(), BOUND).unwrap();
+        assert_eq!(drain(&mut receiver), b"FLV1tag", "nothing is held back");
+        assert!(state.piece(b"x".to_vec(), BOUND).is_err(), "credit spent");
+        state.end_live().unwrap();
+
+        let (sender, _receiver) = mpsc::channel(4);
+        assert!(StreamState::live(sender).end(None).is_err());
+        let (sender, _receiver) = mpsc::channel(4);
+        assert!(StreamState::new(4, sender).end_live().is_err());
     }
 
     #[test]

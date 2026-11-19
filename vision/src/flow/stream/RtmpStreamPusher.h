@@ -12,6 +12,7 @@
 #include "flow/stream/RtmpCodecConfig.h"
 #include "flow/stream/RtmpPacketWriter.h"
 #include "media/VideoCodecType.h"
+#include "util/LiveFlvHub.h"
 #include "util/dto/OverviewTypes.h"
 
 extern "C" {
@@ -20,13 +21,13 @@ extern "C" {
 
 namespace anet::vision {
 
-/// RTMP stream pusher — Facade over RtmpCodecConfig + RtmpPacketWriter.
-/// Manages the RTMP output connection lifecycle and orchestrates
-/// codec configuration, NALU parsing, and packet writing.
+/// FLV publisher over RtmpCodecConfig and RtmpPacketWriter: muxes H.264 into
+/// FLV in memory and hands the bytes to a live hub, whose readers are the
+/// service's live requests (specs/0043). It opens no connection.
 class RtmpStreamPusher {
 public:
-    RtmpStreamPusher(media::VideoCodecType origin_type, const std::string& url, int width, int height,
-                     float fps);
+    RtmpStreamPusher(media::VideoCodecType origin_type, std::shared_ptr<LiveFlvHub> hub, int width,
+                     int height, float fps);
     ~RtmpStreamPusher();
 
     RtmpStreamPusher(const RtmpStreamPusher&)            = delete;
@@ -69,7 +70,7 @@ private:
     void RecordFailure(const char* stage, int error_no);
 
 private:
-    std::string push_url_;
+    std::shared_ptr<LiveFlvHub> hub_;
     int width_{1920};
     int height_{1080};
     float fps_{25};
