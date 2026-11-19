@@ -52,6 +52,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) enum Answer {
     Json { status: u16, body: Vec<u8> },
     File(FileAnswer),
+    Live(LiveAnswer),
 }
 
 /// A file answer whose pieces arrive under credit (specs/0038). Dropped
@@ -77,31 +78,120 @@ impl FileAnswer {
         idle: Duration,
         body: tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
     ) {
-        self.connection.grant(self.request, window);
-        let mut sent = 0u64;
-        loop {
-            let failure = match tokio::time::timeout(idle, self.pieces.recv()).await {
-                Ok(Some(piece)) => {
-                    sent += piece.len() as u64;
-                    match tokio::time::timeout(idle, body.send(Ok(piece))).await {
-                        Ok(Ok(())) => {
-                            if sent < self.size {
-                                self.connection.grant(self.request, 1);
-                            }
-                            continue;
+        let outcome = forward_pieces(
+            &self.connection,
+            self.request,
+            &mut self.pieces,
+            Some(self.size),
+            window,
+            idle,
+            &body,
+        )
+        .await;
+        let failure = match outcome {
+            Forwarded::Ended { sent } if sent == self.size => {
+                self.finished = true;
+                return;
+            }
+            Forwarded::CallerLeft => return,
+            Forwarded::Ended { .. } => "the vision worker's file stream failed",
+            Forwarded::Stalled => "the vision worker's file stream stalled",
+        };
+        let _ = body.send(Err(std::io::Error::other(failure))).await;
+    }
+}
+
+/// A live stream whose pieces arrive under credit until either side ends it
+/// (specs/0043, LIV-2). Dropped before the worker ended it, it cancels the
+/// stream (LIV-5).
+pub(crate) struct LiveAnswer {
+    request: u64,
+    connection: Arc<Connection>,
+    pieces: tokio::sync::mpsc::Receiver<Bytes>,
+    finished: bool,
+}
+
+impl LiveAnswer {
+    /// Moves the stream to the caller's body. The worker's end ends the body
+    /// cleanly, since FLV has no length and a player reconnects at a
+    /// keyframe; a stall on either side ends it with an error.
+    pub(crate) async fn forward(
+        mut self,
+        window: u32,
+        idle: Duration,
+        body: tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
+    ) {
+        let outcome = forward_pieces(
+            &self.connection,
+            self.request,
+            &mut self.pieces,
+            None,
+            window,
+            idle,
+            &body,
+        )
+        .await;
+        match outcome {
+            Forwarded::Ended { .. } => self.finished = true,
+            Forwarded::CallerLeft => {}
+            Forwarded::Stalled => {
+                let _ = body
+                    .send(Err(std::io::Error::other(
+                        "the vision worker's live stream stalled",
+                    )))
+                    .await;
+            }
+        }
+    }
+}
+
+impl Drop for LiveAnswer {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.connection.cancel_stream(self.request);
+        }
+    }
+}
+
+enum Forwarded {
+    /// The worker ended the stream after `sent` bytes.
+    Ended {
+        sent: u64,
+    },
+    CallerLeft,
+    Stalled,
+}
+
+/// Moves pieces to a caller's body, granting one more piece for each the
+/// body takes, until the worker ends the stream, the caller leaves, or
+/// either makes no progress within `idle` (VSA-4, VSA-8, LIV-5). A file of
+/// `size` bytes needs no credit once its last piece is granted.
+async fn forward_pieces(
+    connection: &Arc<Connection>,
+    request: u64,
+    pieces: &mut tokio::sync::mpsc::Receiver<Bytes>,
+    size: Option<u64>,
+    window: u32,
+    idle: Duration,
+    body: &tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
+) -> Forwarded {
+    connection.grant(request, window);
+    let mut sent = 0u64;
+    loop {
+        match tokio::time::timeout(idle, pieces.recv()).await {
+            Ok(Some(piece)) => {
+                sent += piece.len() as u64;
+                match tokio::time::timeout(idle, body.send(Ok(piece))).await {
+                    Ok(Ok(())) => {
+                        if size.is_none_or(|size| sent < size) {
+                            connection.grant(request, 1);
                         }
-                        Ok(Err(_)) | Err(_) => return,
                     }
+                    Ok(Err(_)) | Err(_) => return Forwarded::CallerLeft,
                 }
-                Ok(None) if sent == self.size => {
-                    self.finished = true;
-                    return;
-                }
-                Ok(None) => "the vision worker's file stream failed",
-                Err(_) => "the vision worker's file stream stalled",
-            };
-            let _ = body.send(Err(std::io::Error::other(failure))).await;
-            return;
+            }
+            Ok(None) => return Forwarded::Ended { sent },
+            Err(_) => return Forwarded::Stalled,
         }
     }
 }
@@ -295,6 +385,9 @@ impl Connection {
                 | VisionWorkerMessage::AnswerStart { .. }
                 | VisionWorkerMessage::AnswerPiece {}
                 | VisionWorkerMessage::AnswerEnd { .. }
+                | VisionWorkerMessage::LiveStart {}
+                | VisionWorkerMessage::LivePiece {}
+                | VisionWorkerMessage::LiveEnd { .. }
                 | VisionWorkerMessage::Failed { .. } => {
                     Err("an answer to request 0, which the service never sends".to_string())
                 }
@@ -314,11 +407,23 @@ impl Connection {
                 return self.start_stream(request, name, size, range, part);
             }
             VisionWorkerMessage::AnswerPiece {} => {
-                let piece = part.ok_or("a piece carries no bytes")?;
-                return lock(&self.streams)
-                    .get_mut(&request)
-                    .ok_or_else(|| format!("a piece for request {request}, which streams nothing"))?
-                    .piece(piece, self.piece_bytes);
+                return self.stream_piece(request, part, false);
+            }
+            VisionWorkerMessage::LiveStart {} => {
+                return self.start_live(request, part);
+            }
+            VisionWorkerMessage::LivePiece {} => {
+                return self.stream_piece(request, part, true);
+            }
+            VisionWorkerMessage::LiveEnd { reason } => {
+                if part.is_some() {
+                    return Err("the end of a live stream carries a body".to_string());
+                }
+                let state = lock(&self.streams).remove(&request).ok_or_else(|| {
+                    format!("the live end of request {request}, which streams nothing")
+                })?;
+                tracing::debug!(request, ?reason, "a live vision stream ended");
+                return state.end_live();
             }
             VisionWorkerMessage::AnswerEnd { sha256 } => {
                 if part.is_some() {
@@ -357,6 +462,69 @@ impl Connection {
             None => Err(format!(
                 "an answer to request {request}, which no request waits for"
             )),
+        }
+    }
+
+    fn stream_piece(&self, request: u64, part: Option<Vec<u8>>, live: bool) -> Result<(), String> {
+        let piece = part.ok_or("a piece carries no bytes")?;
+        let mut streams = lock(&self.streams);
+        let state = streams
+            .get_mut(&request)
+            .ok_or_else(|| format!("a piece for request {request}, which streams nothing"))?;
+        if state.is_live() != live {
+            return Err(format!(
+                "a {} piece for request {request}, which streams a {}",
+                if live { "live" } else { "file" },
+                if state.is_live() { "live view" } else { "file" }
+            ));
+        }
+        state.piece(piece, self.piece_bytes)
+    }
+
+    fn start_live(self: &Arc<Self>, request: u64, part: Option<Vec<u8>>) -> Result<(), String> {
+        if part.is_some() {
+            return Err("the start of a live stream carries a body".to_string());
+        }
+        let window = self.access.settings().serve.vision_stream_window;
+        let (queue, pieces) = tokio::sync::mpsc::channel(window as usize);
+        {
+            let mut streams = lock(&self.streams);
+            if streams.contains_key(&request) {
+                return Err(format!("a second stream for request {request}"));
+            }
+            streams.insert(request, StreamState::live(queue));
+        }
+        let answer = LiveAnswer {
+            request,
+            connection: Arc::clone(self),
+            pieces,
+            finished: false,
+        };
+        self.hand_over(request, Answer::Live(answer))
+    }
+
+    /// Gives a streamed answer to the request waiting for it. A caller that
+    /// left in the meantime drops it, which cancels the stream.
+    fn hand_over(self: &Arc<Self>, request: u64, answer: Answer) -> Result<(), String> {
+        let mut waiting = lock(&self.waiting);
+        match waiting.answers.remove(&request) {
+            Some(sender) => {
+                drop(waiting);
+                let _ = sender.send(Ok(answer));
+                Ok(())
+            }
+            None if waiting.abandoned.remove(&request) => {
+                drop(waiting);
+                drop(answer);
+                Ok(())
+            }
+            None => {
+                drop(waiting);
+                lock(&self.streams).remove(&request);
+                Err(format!(
+                    "a stream for request {request}, which no request waits for"
+                ))
+            }
         }
     }
 
@@ -401,28 +569,7 @@ impl Connection {
             pieces,
             finished: false,
         };
-        let mut waiting = lock(&self.waiting);
-        match waiting.answers.remove(&request) {
-            Some(sender) => {
-                drop(waiting);
-                // A caller that left in the meantime drops the answer, which
-                // cancels the stream.
-                let _ = sender.send(Ok(Answer::File(answer)));
-                Ok(())
-            }
-            None if waiting.abandoned.remove(&request) => {
-                drop(waiting);
-                drop(answer);
-                Ok(())
-            }
-            None => {
-                drop(waiting);
-                lock(&self.streams).remove(&request);
-                Err(format!(
-                    "a stream for request {request}, which no request waits for"
-                ))
-            }
-        }
+        self.hand_over(request, Answer::File(answer))
     }
 
     /// Records the worker's report of outbound uses (specs/0033, VEG-4). A
