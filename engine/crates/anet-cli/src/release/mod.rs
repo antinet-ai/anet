@@ -100,6 +100,10 @@ pub enum ReleaseError {
         "This service runs from release {0}, which carries no vision tier, so it cannot serve --vision"
     )]
     NoVisionInRelease(u64),
+    #[error(
+        "{0} holds the vision tier only as its archive; install it with `anet update` or `anet service install`, which unpacks it, and serve from the installed release"
+    )]
+    VisionNotUnpacked(PathBuf),
 }
 
 pub fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> ReleaseError {
@@ -384,8 +388,11 @@ pub fn running_release() -> Result<Option<Release>, ReleaseError> {
 
 /// VRL-7: the unpacked vision tree of an installed release is exactly its
 /// archive, which `verify_files_in_place` has just hashed.
+/// A release folder offered to `anet update` or `anet service install` holds
+/// the archive but no tree yet; there is then nothing to compare, and
+/// `check_vision_paths` refuses `--vision` from it.
 pub fn verify_vision_in_place(release: &Release) -> Result<(), ReleaseError> {
-    if !release.has_vision {
+    if !release.has_vision || !vision_unpacked(release)? {
         return Ok(());
     }
     #[cfg(unix)]
@@ -406,6 +413,19 @@ pub fn verify_vision_in_place(release: &Release) -> Result<(), ReleaseError> {
     })
 }
 
+fn vision_unpacked(release: &Release) -> Result<bool, ReleaseError> {
+    let folder = release.folder.join(VISION_FOLDER);
+    match std::fs::symlink_metadata(&folder) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => Err(ReleaseError::NotARelease {
+            folder: release.folder.clone(),
+            reason: format!("{VISION_FOLDER} is not a directory"),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(io_error("inspect", &folder)(source)),
+    }
+}
+
 /// VRL-8: from an installed release, the vision worker is the one signed
 /// with it, named by its own paths after links are resolved.
 pub fn check_vision_paths(
@@ -415,6 +435,9 @@ pub fn check_vision_paths(
 ) -> Result<(), ReleaseError> {
     if !release.has_vision {
         return Err(ReleaseError::NoVisionInRelease(release.number));
+    }
+    if !vision_unpacked(release)? {
+        return Err(ReleaseError::VisionNotUnpacked(release.folder.clone()));
     }
     let vision = release.folder.join(VISION_FOLDER);
     for (option, given, expected) in [
