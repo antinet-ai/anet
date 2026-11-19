@@ -146,13 +146,20 @@ bool DigestOutputs(const anet_micro_model* model, InputResult& result) {
 
 bool IsAnInput(size_t size) { return size > 0 && size <= kLargestModelBytes; }
 
+uint8_t* ModelBuffer() {
+  UnpoisonModelBytes();
+  return model_bytes.bytes;
+}
+
 InputResult RunModel(const ModelRun& run) {
   InputResult result = {};
   UnpoisonModelBytes();
   ResetSharedBuffers(run.model_size, run.arena_fill);
   // The runtime reads the model in place, so it is copied to an aligned buffer first, exactly as
   // firmware keeps a model in aligned flash.
-  std::memcpy(model_bytes.bytes, run.model, run.model_size);
+  if (run.model != model_bytes.bytes) {
+    std::memcpy(model_bytes.bytes, run.model, run.model_size);
+  }
   PoisonModelBytes(run.model_size, kLargestModelBytes);
   anet_micro_model* model = nullptr;
   result.load_status =
