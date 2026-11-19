@@ -4,6 +4,7 @@
 
 use crate::bundles::BundleComponent;
 use crate::graph::{CrateOrigin, ResolvedCrate};
+use crate::vision_lock::{ItemSource, VisionItem};
 use anet_trust::Sha256Digest;
 use serde::Serialize;
 
@@ -226,6 +227,47 @@ fn bundle_component(bundle: &BundleComponent) -> Component {
     }
 }
 
+fn vision_item_reference(item: &VisionItem) -> String {
+    format!("anet-vision-lock:{}@{}", item.name, item.version)
+}
+
+/// A pinned item of the vision tier (specs/0036, VRL-10): its type follows
+/// its kind, and its hash is that of what the lock fetched.
+fn vision_item_component(item: &VisionItem) -> Component {
+    let kind = match item.kind.as_str() {
+        "model" => "machine-learning-model",
+        "font" => "file",
+        _ => "library",
+    };
+    let (external_references, mut properties) = match &item.source {
+        ItemSource::Url(url) => (
+            vec![ExternalReference {
+                url: url.clone(),
+                kind: "distribution",
+            }],
+            Vec::new(),
+        ),
+        ItemSource::StorePath(path) => {
+            (Vec::new(), vec![property("anet:store-path", path.clone())])
+        }
+    };
+    properties.push(property("anet:vision-lock-kind", item.kind.clone()));
+    Component {
+        kind,
+        bom_ref: vision_item_reference(item),
+        name: item.name.clone(),
+        version: Some(item.version.clone()),
+        hashes: vec![sha256(&item.sha256)],
+        licenses: vec![LicenseExpression {
+            expression: item.licence.clone(),
+        }],
+        purl: None,
+        external_references,
+        components: Vec::new(),
+        properties,
+    }
+}
+
 fn engine_component(release: &Release) -> Component {
     let bom_ref = format!("{ENGINE_NAME}@{}", release.version);
     Component {
@@ -269,10 +311,12 @@ pub fn write_bom(
     release: &Release,
     crates: &[ResolvedCrate],
     bundles: &[BundleComponent],
+    vision_items: &[VisionItem],
 ) -> Result<Vec<u8>, serde_json::Error> {
     let engine = engine_component(release);
     let mut components: Vec<Component> = crates.iter().map(crate_component).collect();
     components.extend(bundles.iter().map(bundle_component));
+    components.extend(vision_items.iter().map(vision_item_component));
     components.sort_by(|left, right| left.bom_ref.cmp(&right.bom_ref));
 
     let mut dependencies: Vec<Dependency> = Vec::with_capacity(components.len() + 1);
@@ -282,8 +326,15 @@ pub fn write_bom(
             .iter()
             .filter(|resolved| resolved.is_workspace_member)
             .map(|resolved| cargo_purl(&resolved.name, &resolved.version))
+            .chain(vision_items.iter().map(vision_item_reference))
             .collect(),
     });
+    for item in vision_items {
+        dependencies.push(Dependency {
+            reference: vision_item_reference(item),
+            depends_on: Vec::new(),
+        });
+    }
     for resolved in crates {
         dependencies.push(Dependency {
             reference: cargo_purl(&resolved.name, &resolved.version),
