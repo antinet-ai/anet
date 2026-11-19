@@ -7,6 +7,7 @@
 #include "anet_runtime/micro/memory_helpers.h"
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -99,7 +100,7 @@ AnetRuntimeStatus SqueezeEval(AnetRuntimeContext* context, AnetRuntimeNode* node
                     AnetRuntimeEvalTensorByteLength(output, &output_byte_size));
 
   ANET_RUNTIME_ENSURE_EQ(context, input_byte_size, output_byte_size);
-  memcpy(output->data.raw, input->data.raw, input_byte_size);
+  anet_runtime::micro::CopyBytes(output->data.raw, input->data.raw, input_byte_size);
   return kAnetRuntimeOk;
 }
 

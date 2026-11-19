@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "anet_runtime/micro/kernels/internal/types.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -74,7 +75,7 @@ inline void BatchToSpaceND(const RuntimeShape& unextended_input1_shape,
         T* out = output_data + Offset(output_shape, out_batch, out_h, out_w, 0);
         const T* in =
             input1_data + Offset(input1_shape, in_batch, in_h, in_w, 0);
-        memcpy(out, in, depth * sizeof(T));
+        anet_runtime::micro::CopyBytes(out, in, depth * sizeof(T));
       }
     }
   }

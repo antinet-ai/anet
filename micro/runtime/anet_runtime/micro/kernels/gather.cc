@@ -4,6 +4,7 @@
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -71,7 +72,7 @@ AnetRuntimeStatus Gather(const AnetRuntimeGatherParams* params,
         if (coord_val < 0 || coord_val >= axis_size) {
           return kAnetRuntimeError;
         }
-        std::memcpy(output_data +
+        anet_runtime::micro::CopyBytes(output_data +
                         (((batch * outer_size) + outer) * coord_size + coord) *
                             inner_size,
                     input_data + (((batch * outer_size) + outer) * axis_size +

@@ -9,6 +9,7 @@
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -40,7 +41,7 @@ void UpdateSliceRecursive(int current_dim, int max_dims,
   output_tensor_data +=
       clamped_start_indices[current_dim] * output_strides[current_dim];
   if (current_dim == max_dims - 1) {
-    std::memcpy(output_tensor_data, update_tensor_data,
+    anet_runtime::micro::CopyBytes(output_tensor_data, update_tensor_data,
                 update_dims_data[max_dims - 1] * sizeof(T));
   } else {
     for (int i = 0; i < update_dims_data[current_dim]; ++i) {
@@ -67,14 +68,14 @@ void EvalImpl(const AnetRuntimeEvalTensor* operand_eval,
 
   const int num_dims = operand_shape.DimensionsCount();
   if (operand_shape.FlatSize() == update_shape.FlatSize()) {
-    std::memcpy(output_tensor_data, update_tensor_data,
+    anet_runtime::micro::CopyBytes(output_tensor_data, update_tensor_data,
                 ElementCount(*operand_eval->dims) * sizeof(T));
     return;
   }
 
   // If the operation is not done in-place, copy the input data to the output.
   if (operand_eval->data.data != output_eval->data.data) {
-    std::memcpy(output_eval->data.data, operand_eval->data.data,
+    anet_runtime::micro::CopyBytes(output_eval->data.data, operand_eval->data.data,
                 ElementCount(*operand_eval->dims) * sizeof(T));
   }
 

@@ -28,6 +28,7 @@ enum class Damage {
   kScaleNegative,
   kZeroPointOutsideItsType,
   kCustomOptionsNotAFlexBuffer,
+  kCustomOptionsRootMisaligned,
   kCustomOptionsValid,
   kZeroPointMisaligned,
   kConstantDataMisaligned,
@@ -61,6 +62,13 @@ float IndexScaleFor(Damage damage) {
 std::vector<uint8_t> CustomOptionsFor(Damage damage) {
   if (damage == Damage::kCustomOptionsNotAFlexBuffer) {
     return {0xFF, 0x00, 0x7F, 0x13, 0x08};
+  }
+  if (damage == Damage::kCustomOptionsRootMisaligned) {
+    // An 8-byte unsigned integer at offset 0, one byte of padding, then the 8-byte root
+    // reference at offset 9 pointing back 9 bytes to it: the target is aligned, which the
+    // verifier checks, and the root is not, which it does not.
+    constexpr uint8_t kIndirectUintOfWidthEight = (7 << 2) | 3;
+    return {5, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, kIndirectUintOfWidthEight, 8};
   }
   if (damage == Damage::kCustomOptionsValid) {
     flexbuffers::Builder options;
@@ -193,6 +201,7 @@ size_t BuildGatherModel(Damage damage) {
 
   const bool custom = damage == Damage::kMissingCustomOperator ||
                       damage == Damage::kCustomOptionsNotAFlexBuffer ||
+                      damage == Damage::kCustomOptionsRootMisaligned ||
                       damage == Damage::kCustomOptionsValid;
   const std::vector<flatbuffers::Offset<anet_runtime::OperatorCode>> operator_codes = {
       anet_runtime::CreateOperatorCode(
@@ -300,6 +309,7 @@ void EachContentRuleRefusesItsFault() {
                             Damage::kScaleNegative,
                             Damage::kZeroPointOutsideItsType,
                             Damage::kCustomOptionsNotAFlexBuffer,
+                            Damage::kCustomOptionsRootMisaligned,
                             Damage::kZeroPointMisaligned,
                             Damage::kConstantDataMisaligned,
                             Damage::kBoolConstantNotZeroOrOne,

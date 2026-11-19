@@ -12,6 +12,7 @@
 #include "anet_runtime/micro/kernels/lstm_shared.h"
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -97,6 +98,10 @@ AnetRuntimeStatus CreateInterGateMulParams(
     const float input1_scale, const float input2_scale,
     const float output_scale, const AnetRuntimeType output_type,
     const int output_zp, anet_runtime::micro::ArithmeticParams* op_params);
+
+// Whether an int16 cell state's scale and clip give a defined quantized clip: a NaN, or an
+// infinite clip over an infinite scale, would be converted to int16_t (specs/0076).
+bool LstmCellStateIsRepresentable(float cell_state_scale, float cell_clip);
 
 // Create the additional information about the cell state, which include:
 // cell_state_scale_power: used in integer nonlinear function (e.g., tanh)
@@ -475,7 +480,7 @@ void LstmStep(const LstmStepManager& step_info, const OpDataLSTM& op_data,
   ActivationType* output_ptr = anet_runtime::micro::GetTensorData<ActivationType>(
       kernel_content.output_tensor);
   const auto* hidden_state = kernel_content.HiddenStateTensor();
-  std::memcpy(output_ptr + step_info.OutputOffset(),
+  anet_runtime::micro::CopyBytes(output_ptr + step_info.OutputOffset(),
               anet_runtime::micro::GetTensorData<ActivationType>(hidden_state) +
                   step_info.HiddenStateOffset(),
               step_info.StateShape().FlatSize() * sizeof(ActivationType));

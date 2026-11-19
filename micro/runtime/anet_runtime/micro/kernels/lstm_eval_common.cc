@@ -1,3 +1,5 @@
+#include <cmath>
+
 #include "anet_runtime/micro/kernels/fully_connected.h"
 #include "anet_runtime/micro/kernels/internal/quantization_util.h"
 #include "anet_runtime/micro/kernels/kernel_util.h"
@@ -157,6 +159,10 @@ AnetRuntimeStatus CreateInterGateMulParams(
 
   return QuantizeMultiplier(effective_scale, &op_params->output_multiplier,
                             &op_params->output_shift);
+}
+
+bool LstmCellStateIsRepresentable(const float cell_state_scale, const float cell_clip) {
+  return std::isfinite(cell_state_scale) && cell_state_scale > 0.0f && !std::isnan(cell_clip);
 }
 
 // Create the additional information about the cell state, which include:

@@ -8,6 +8,7 @@
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/internal/reference/broadcast_loop.h"
 #include "anet_runtime/micro/kernels/internal/types.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -56,7 +57,7 @@ void RankOneSelect(const RuntimeShape& input_condition_shape,
   int64_t offset = 0;
   for (int64_t i = 0; i < outer_size; i++) {
     const T* input_data = input_condition_data[i] ? input_x_data : input_y_data;
-    memcpy(output_data + offset, input_data + offset, inner_size * sizeof(T));
+    anet_runtime::micro::CopyBytes(output_data + offset, input_data + offset, inner_size * sizeof(T));
     offset += inner_size;
   }
 }
@@ -80,14 +81,14 @@ void RunSelectOp(const D* cond, const T* x, const T* y, T* output,
           std::fill_n(output, output_shape_0, *x);
         } else {
           ANET_RUNTIME_DCHECK_EQ(x_stride_0, 1);
-          std::memcpy(output, x, output_shape_0 * sizeof(T));
+          anet_runtime::micro::CopyBytes(output, x, output_shape_0 * sizeof(T));
         }
       } else {
         if (y_stride_0 == 0) {
           std::fill_n(output, output_shape_0, *y);
         } else {
           ANET_RUNTIME_DCHECK_EQ(y_stride_0, 1);
-          std::memcpy(output, y, output_shape_0 * sizeof(T));
+          anet_runtime::micro::CopyBytes(output, y, output_shape_0 * sizeof(T));
         }
       }
     } else {

@@ -14,6 +14,7 @@
 #include "anet_runtime/micro/memory_helpers.h"
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -206,7 +207,7 @@ AnetRuntimeStatus CopyOpInputsToOpOutputs(AnetRuntimeContext* context, AnetRunti
     ANET_RUNTIME_ENSURE(context, bytes >= 0);
     // Don't copy if the tensors share memory
     if (output->data.data != input->data.data) {
-      memcpy(output->data.data, input->data.data, bytes);
+      anet_runtime::micro::CopyBytes(output->data.data, input->data.data, bytes);
     }
   }
   return kAnetRuntimeOk;
@@ -269,7 +270,7 @@ AnetRuntimeStatus CopyOpInputsToSubgraphInputs(AnetRuntimeContext* context,
     ANET_RUNTIME_ENSURE(context, bytes >= 0);
     // Don't copy if the tensors share memory
     if (subgraph_input->data.data != input->data.data) {
-      memcpy(subgraph_input->data.data, input->data.data, bytes);
+      anet_runtime::micro::CopyBytes(subgraph_input->data.data, input->data.data, bytes);
     }
   }
   return kAnetRuntimeOk;
@@ -289,7 +290,7 @@ AnetRuntimeStatus CopyOpOutputsToSubgraphInputs(AnetRuntimeContext* context,
     ANET_RUNTIME_ENSURE(context, bytes >= 0);
     // Don't copy if the tensors share memory
     if (subgraph_input->data.data != output->data.data) {
-      memcpy(subgraph_input->data.data, output->data.data, bytes);
+      anet_runtime::micro::CopyBytes(subgraph_input->data.data, output->data.data, bytes);
     }
   }
   return kAnetRuntimeOk;
@@ -310,7 +311,7 @@ AnetRuntimeStatus CopySubgraphOutputsToOpOutputs(AnetRuntimeContext* context,
     ANET_RUNTIME_ENSURE(context, bytes >= 0);
     // Don't copy if the tensors share memory
     if (output->data.data != subgraph_output->data.data) {
-      memcpy(output->data.data, subgraph_output->data.data, bytes);
+      anet_runtime::micro::CopyBytes(output->data.data, subgraph_output->data.data, bytes);
     }
   }
   return kAnetRuntimeOk;

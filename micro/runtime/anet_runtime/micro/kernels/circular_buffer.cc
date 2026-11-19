@@ -8,6 +8,7 @@
 #include "anet_runtime/micro/kernels/kernel_util.h"
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 /*
  * The circular buffer custom operator is used to implement strided streaming
@@ -59,8 +60,8 @@ void* CircularBufferInit(AnetRuntimeContext* context, const char* buffer,
 // num_slots is the number of samples stored in the output buffer.
 // depth is the size of each sample.
 void EvalInt8(const int8_t* input, int num_slots, int depth, int8_t* output) {
-  memmove(output, &output[depth], (num_slots - 1) * depth);
-  memcpy(&output[(num_slots - 1) * depth], input, depth);
+  anet_runtime::micro::MoveBytes(output, &output[depth], (num_slots - 1) * depth);
+  anet_runtime::micro::CopyBytes(&output[(num_slots - 1) * depth], input, depth);
 }
 
 AnetRuntimeStatus CircularBufferEval(AnetRuntimeContext* context, AnetRuntimeNode* node) {

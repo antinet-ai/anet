@@ -13,6 +13,7 @@
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/internal/cppmath.h"
 #include "anet_runtime/micro/kernels/internal/fixedpoint.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 #if defined(_MSC_VER)
 #define __restrict__ __restrict
@@ -207,7 +208,7 @@ void PortableSymmetricQuantizeFloats(const float* values, const int size,
   const int32_t kScale = 127;
   const float range = std::max(std::abs(min_value), std::abs(max_value));
   if (range == 0) {
-    memset(quantized_values, 0, size * sizeof(int8_t));
+    anet_runtime::micro::SetBytes(quantized_values, 0, size * sizeof(int8_t));
     *scaling_factor = 1;
     return;
   }
@@ -233,7 +234,7 @@ void PortableAsymmetricQuantizeFloats(const float* values, const int size,
   const double rmin = static_cast<double>(std::min(0.0f, *minmax.first));
   const double rmax = static_cast<double>(std::max(0.0f, *minmax.second));
   if (rmin == rmax) {
-    memset(quantized_values, 0, size * sizeof(int8_t));
+    anet_runtime::micro::SetBytes(quantized_values, 0, size * sizeof(int8_t));
     *scaling_factor = 1;
     *offset = 0;
     return;

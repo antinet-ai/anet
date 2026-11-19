@@ -5,6 +5,7 @@
 
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/internal/types.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -147,7 +148,7 @@ inline void TransposeConv(
   const int num_elements = output_shape.FlatSize();
   // We need to initialize scratch_buffer to all 0s, as we apply the same
   // 'scatter' based trick as in float version.
-  memset(scratch_buffer, 0, num_elements * sizeof(int32_t));
+  anet_runtime::micro::SetBytes(scratch_buffer, 0, num_elements * sizeof(int32_t));
 
   // Loop through input elements one at a time.
   for (int batch = 0; batch < batches; ++batch) {

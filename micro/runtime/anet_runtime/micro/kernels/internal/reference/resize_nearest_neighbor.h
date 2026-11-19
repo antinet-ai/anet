@@ -6,6 +6,7 @@
 
 #include "anet_runtime/micro/kernels/internal/cppmath.h"
 #include "anet_runtime/micro/kernels/internal/types.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -77,7 +78,7 @@ inline void ResizeNearestNeighbor(
                                           op_params.align_corners,
                                           op_params.half_pixel_centers);
         const T* x_input_ptr = y_input_ptr + in_x * col_offset;
-        memcpy(output_ptr, x_input_ptr, depth * sizeof(T));
+        anet_runtime::micro::CopyBytes(output_ptr, x_input_ptr, depth * sizeof(T));
         output_ptr += depth;
       }
     }

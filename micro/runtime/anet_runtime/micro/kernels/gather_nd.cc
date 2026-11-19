@@ -3,6 +3,7 @@
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -157,7 +158,7 @@ AnetRuntimeStatus GatherNd(const AnetRuntimeEvalTensor* params,
     if (from_pos < 0 || from_pos > params_flat_size - slice_size) {
       return kAnetRuntimeError;
     }
-    std::memcpy(output_data + i * slice_size, param_data + from_pos,
+    anet_runtime::micro::CopyBytes(output_data + i * slice_size, param_data + from_pos,
                 sizeof(ParamsT) * slice_size);
   }
   return kAnetRuntimeOk;

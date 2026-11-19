@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "anet_runtime/micro/compatibility.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -83,7 +84,7 @@ class RuntimeShape {
     ANET_RUNTIME_DCHECK_LE(dimensions_count, kMaxSmallSize);
     size_ = dimensions_count;
     int32_t* dst_dims = DimsData();
-    std::memcpy(dst_dims, dims_data, dimensions_count * sizeof(int32_t));
+    anet_runtime::micro::CopyBytes(dst_dims, dims_data, dimensions_count * sizeof(int32_t));
   }
 
   // Returns the total count of elements, that is the size when flattened into a
@@ -110,7 +111,7 @@ class RuntimeShape {
     for (int i = 0; i < size_increase; ++i) {
       SetDim(i, pad_value);
     }
-    std::memcpy(DimsData() + size_increase, shape.DimsData(),
+    anet_runtime::micro::CopyBytes(DimsData() + size_increase, shape.DimsData(),
                 sizeof(int32_t) * shape.DimensionsCount());
   }
 

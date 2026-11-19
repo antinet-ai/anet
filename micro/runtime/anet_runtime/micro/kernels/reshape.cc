@@ -9,6 +9,7 @@
 #include "anet_runtime/micro/memory_helpers.h"
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -29,7 +30,7 @@ AnetRuntimeStatus EvalReshapeReference(AnetRuntimeContext* context, AnetRuntimeN
   // Do nothing for in-place reshape.
   if (input->data.raw != output->data.raw) {
     // Otherwise perform reshape with copy.
-    memcpy(output->data.raw, input->data.raw, input_bytes);
+    anet_runtime::micro::CopyBytes(output->data.raw, input->data.raw, input_bytes);
   }
   return kAnetRuntimeOk;
 }

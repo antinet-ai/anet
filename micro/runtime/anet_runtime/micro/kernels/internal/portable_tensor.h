@@ -7,6 +7,7 @@
 #include "anet_runtime/micro/kernels/internal/tensor_ctypes.h"
 #include "anet_runtime/micro/kernels/internal/types.h"
 #include "anet_runtime/micro/micro_common.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -24,7 +25,7 @@ class SequentialTensorWriter {
 
   void Write(int position) { *output_ptr_++ = input_data_[position]; }
   void WriteN(int position, int len) {
-    memcpy(output_ptr_, &input_data_[position], sizeof(T) * len);
+    anet_runtime::micro::CopyBytes(output_ptr_, &input_data_[position], sizeof(T) * len);
     output_ptr_ += len;
   }
 

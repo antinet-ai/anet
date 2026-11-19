@@ -353,7 +353,9 @@ AnetRuntimeStatus UnidirectionalSequenceLstmPrepare(AnetRuntimeContext* context,
     ANET_RUNTIME_ENSURE_OK(context, PrepareGateParametersFloat(context, lstm_tensors,
                                                           op_data_lstm));
   } else if (cell_state_type == kAnetRuntimeInt16) {
-    ANET_RUNTIME_ENSURE(context, lstm_tensors.CellStateTensor()->params.scale > 0.0f);
+    ANET_RUNTIME_ENSURE(context, LstmCellStateIsRepresentable(
+                                     lstm_tensors.CellStateTensor()->params.scale,
+                                     builtin_data->cell_clip));
     op_data_lstm->cell_state_info = CreateLstmCellStateInfo(
         lstm_tensors.CellStateTensor()->params.scale, builtin_data->cell_clip);
     ANET_RUNTIME_ENSURE_OK(context, PrepareGateParametersInteger(

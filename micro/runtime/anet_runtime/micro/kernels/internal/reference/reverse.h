@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "anet_runtime/micro/kernels/internal/runtime_shape.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -46,7 +47,7 @@ void Reverse(std::array<int32_t, 8>& axes, int num_axes,
           Scalar* dst =
               (Scalar*)output_data +
               (i * (middle_size) + (middle_size - j - 1)) * lower_size;
-          memcpy(dst, src, lower_size * sizeof(Scalar));
+          anet_runtime::micro::CopyBytes(dst, src, lower_size * sizeof(Scalar));
         }
       }
     } else {

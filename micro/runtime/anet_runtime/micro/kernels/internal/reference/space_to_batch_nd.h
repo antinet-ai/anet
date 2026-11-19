@@ -5,6 +5,7 @@
 
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/internal/types.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -74,14 +75,14 @@ inline void SpaceToBatchND(const SpaceToBatchParams& params,
             out_w * block_shape_width + shift_w < padding_left ||
             out_w * block_shape_width + shift_w >= padding_left + input_width) {
           // This may not execute correctly when pad_value != 0 and T != uint8.
-          memset(out, pad_value, depth * sizeof(T));
+          anet_runtime::micro::SetBytes(out, pad_value, depth * sizeof(T));
         } else {
           const T* in =
               input1_data +
               Offset(input1_shape, input_batch,
                      (out_h * block_shape_height + shift_h) - padding_top,
                      (out_w * block_shape_width + shift_w) - padding_left, 0);
-          memcpy(out, in, depth * sizeof(T));
+          anet_runtime::micro::CopyBytes(out, in, depth * sizeof(T));
         }
       }
     }

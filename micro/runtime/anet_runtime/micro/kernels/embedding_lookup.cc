@@ -19,6 +19,7 @@
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -134,7 +135,7 @@ AnetRuntimeStatus EvalSimple(const OpData& op_data, const AnetRuntimeEvalTensor*
           idx, num_rows - 1);
       return kAnetRuntimeError;
     } else {
-      std::memcpy(output_raw + i * row_bytes, value_raw + idx * row_bytes,
+      anet_runtime::micro::CopyBytes(output_raw + i * row_bytes, value_raw + idx * row_bytes,
                   row_bytes);
     }
   }

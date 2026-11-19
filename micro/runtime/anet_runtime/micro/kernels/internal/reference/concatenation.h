@@ -8,6 +8,7 @@
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/kernels/internal/cppmath.h"
 #include "anet_runtime/micro/kernels/internal/types.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -50,13 +51,8 @@ inline void Concatenation(const ConcatenationParams& params,
   for (int64_t k = 0; k < outer_size; k++) {
     for (int i = 0; i < inputs_count; ++i) {
       const int64_t copy_size = input_shapes[i]->Dims(axis) * base_inner_size;
-      // A tensor with no elements may have no data pointer, and memcpy is undefined for a null
-      // pointer even when it copies nothing (specs/0076).
-      if (copy_size == 0) {
-        continue;
-      }
       const Scalar* input_ptr = input_data[i] + k * copy_size;
-      memcpy(output_ptr, input_ptr, copy_size * sizeof(Scalar));
+      anet_runtime::micro::CopyBytes(output_ptr, input_ptr, copy_size * sizeof(Scalar));
       output_ptr += copy_size;
     }
   }
@@ -105,7 +101,7 @@ inline void Concatenation<Int4>(const ConcatenationParams& params,
   int64_t total_elements =
       outer_size * output_shape.Dims(axis) * base_inner_size;
   // Bytes needed: (elements + 1) / 2.
-  memset(output_ptr, 0, (static_cast<size_t>(total_elements) + 1) / 2);
+  anet_runtime::micro::SetBytes(output_ptr, 0, (static_cast<size_t>(total_elements) + 1) / 2);
 
   int64_t output_offset = 0;
   for (int64_t k = 0; k < outer_size; k++) {
@@ -183,13 +179,10 @@ inline void ConcatenationWithScaling(const ConcatenationParams& params,
   for (int64_t k = 0; k < outer_size; k++) {
     for (int i = 0; i < inputs_count; ++i) {
       const int64_t copy_size = input_shapes[i]->Dims(axis) * base_inner_size;
-      if (copy_size == 0) {
-        continue;
-      }
       const uint8_t* input_ptr = input_data[i] + k * copy_size;
       if (input_zeropoint[i] == output_zeropoint &&
           input_scale[i] == output_scale) {
-        memcpy(output_ptr, input_ptr, copy_size);
+        anet_runtime::micro::CopyBytes(output_ptr, input_ptr, copy_size);
       } else {
         const float scale = input_scale[i] * inverse_output_scale;
         const float bias = -input_zeropoint[i] * scale;

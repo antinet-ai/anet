@@ -14,6 +14,7 @@
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_utils.h"
 #include "flatbuffers/flexbuffers.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -484,7 +485,7 @@ void TopDownMerge(int* values, int* scratch, const int half_num_values,
       scratch[i] = values[left++];
     }
   }
-  memcpy(values, scratch, num_values * sizeof(int));
+  anet_runtime::micro::CopyBytes(values, scratch, num_values * sizeof(int));
 }
 
 template <typename Compare>

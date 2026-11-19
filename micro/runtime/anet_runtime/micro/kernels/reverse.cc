@@ -10,6 +10,7 @@
 #include "anet_runtime/micro/micro_common.h"
 #include "anet_runtime/micro/micro_log.h"
 #include "anet_runtime/micro/micro_utils.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -84,7 +85,7 @@ AnetRuntimeStatus ReverseV2Eval(AnetRuntimeContext* context, AnetRuntimeNode* no
   // Antinet runtime reverse implementation is expecting fixed size 8,
   // so using 8 below.
   std::array<int32_t, 8> axes_data;
-  std::memcpy(axes_data.data(), axis->data.data, sizeof(int32_t) * num_axes);
+  anet_runtime::micro::CopyBytes(axes_data.data(), axis->data.data, sizeof(int32_t) * num_axes);
   const int rank = anet_runtime::micro::GetTensorShape(input).DimensionsCount();
   for (int i = 0; i < num_axes; ++i) {
     if (axes_data[i] < 0) {

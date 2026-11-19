@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 extern uint32_t __stack_top;
+extern uint32_t __stack_limit;
 extern uint32_t __bss_start__;
 extern uint32_t __bss_end__;
 extern void initialise_monitor_handles(void);
@@ -76,6 +77,9 @@ __attribute__((constructor)) static void SendRuntimeLogToTheConsole(void) {
  * script reserves (specs/0076). The image is therefore linked without it and starts here, on
  * the stack pointer the processor loads from the vector table. */
 __attribute__((noreturn)) void Reset_Handler(void) {
+  /* With the limit set, a stack that grows past the linker's stack region faults instead of
+   * overwriting the data below it (specs/0076). */
+  __asm__ volatile("msr msplim, %0" ::"r"(&__stack_limit));
   CPACR |= CPACR_CP10_CP11_FULL_ACCESS;
   __asm__ volatile("dsb\n isb" ::: "memory");
   for (uint32_t* word = &__bss_start__; word < &__bss_end__; ++word) {
@@ -96,11 +100,44 @@ void* __dso_handle = &__dso_handle;
 
 enum { kFaultExitCode = 98 };
 
+#define SCB_CFSR (*(volatile uint32_t*)0xE000ED28u)
+#define SCB_HFSR (*(volatile uint32_t*)0xE000ED2Cu)
+#define SCB_MMFAR (*(volatile uint32_t*)0xE000ED34u)
+#define SCB_BFAR (*(volatile uint32_t*)0xE000ED38u)
+
+static void WriteRegister(const char* name, uint32_t value) {
+  static const char kDigits[] = "0123456789abcdef";
+  char text[16] = {' ', '0', 'x'};
+  for (int digit = 0; digit < 8; ++digit) {
+    text[3 + digit] = kDigits[(value >> (28 - 4 * digit)) & 0xFu];
+  }
+  text[11] = '\0';
+  anet_device_write(name);
+  anet_device_write(text);
+  anet_device_write("\n");
+}
+
 /* Ends the run with its own exit code, so a fault is told apart from a failed test or from a
- * run that never ends. */
-__attribute__((noreturn)) static void StopOnFault(void) {
+ * run that never ends. The frame is the one the processor stacked on entry: r0-r3, r12, lr, pc,
+ * xpsr. */
+__attribute__((noreturn, used)) static void StopOnFaultWithFrame(const uint32_t* frame) {
   anet_device_write("fault: the processor took an exception\n");
+  WriteRegister("cfsr", SCB_CFSR);
+  WriteRegister("hfsr", SCB_HFSR);
+  WriteRegister("mmfar", SCB_MMFAR);
+  WriteRegister("bfar", SCB_BFAR);
+  WriteRegister("pc", frame[6]);
+  WriteRegister("lr", frame[5]);
   _exit(kFaultExitCode);
+}
+
+__attribute__((naked, noreturn)) static void StopOnFault(void) {
+  __asm__ volatile(
+      "tst lr, #4\n"
+      "ite eq\n"
+      "mrseq r0, msp\n"
+      "mrsne r0, psp\n"
+      "b StopOnFaultWithFrame\n");
 }
 
 typedef void (*VectorEntry)(void);

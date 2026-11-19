@@ -6,6 +6,7 @@
 
 #include "anet_runtime/micro/kernels/internal/common.h"
 #include "anet_runtime/micro/micro_common.h"
+#include "anet_runtime/micro/kernels/internal/memory_copy.h"
 
 namespace anet_runtime {
 namespace micro {
@@ -26,7 +27,7 @@ void BroadcastImpl(const NdArrayDesc<N>& input_desc, const char* input_data,
         output_data +
         static_cast<size_t>(SubscriptToIndex(output_desc, indexes)) * type_size;
     for (int i = 0; i < output_desc.extents[dim]; ++i, data_dst += copy_size) {
-      memcpy(data_dst, data_src, copy_size);
+      anet_runtime::micro::CopyBytes(data_dst, data_src, copy_size);
     }
     return;
   }
@@ -48,7 +49,7 @@ void BroadcastImpl(const NdArrayDesc<N>& input_desc, const char* input_data,
         static_cast<size_t>(SubscriptToIndex(output_desc, indexes)) * type_size;
     char* data_dst = data_src + copy_size;
     for (int i = 1; i < output_desc.extents[dim]; ++i, data_dst += copy_size) {
-      memcpy(data_dst, data_src, copy_size);
+      anet_runtime::micro::CopyBytes(data_dst, data_src, copy_size);
     }
   }
 }
@@ -77,7 +78,7 @@ inline void BroadcastTo(const RuntimeShape& unextended_input_shape,
 
   // If non-broadcasting, just copy data from input to output tensor.
   if (last_broadcast_dim == -1) {
-    memcpy(output_data, input_data,
+    anet_runtime::micro::CopyBytes(output_data, input_data,
            static_cast<size_t>(unextended_input_shape.FlatSize()) *
                static_cast<size_t>(AnetRuntimeTypeGetSize(data_type)));
     return;
@@ -100,7 +101,7 @@ inline void BroadcastTo(const RuntimeShape& unextended_input_shape,
       RuntimeShape::ExtendedShape(dims, unextended_output_shape);
   const int type_size = AnetRuntimeTypeGetSize(data_type);
   if (dims == 0) {
-    memcpy(output_data, input_data, type_size);
+    anet_runtime::micro::CopyBytes(output_data, input_data, type_size);
     return;
   }
 
@@ -124,7 +125,7 @@ inline void BroadcastTo(const RuntimeShape& unextended_input_shape,
         input_index += coordinate * input_strides[dim];
       }
     }
-    memcpy(output_data + static_cast<size_t>(output_index) * type_size,
+    anet_runtime::micro::CopyBytes(output_data + static_cast<size_t>(output_index) * type_size,
            input_data + static_cast<size_t>(input_index) * type_size,
            type_size);
   }

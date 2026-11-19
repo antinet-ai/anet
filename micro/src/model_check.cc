@@ -195,6 +195,20 @@ bool TensorIsValid(const anet_runtime::Tensor& tensor,
   return ConstantDataFitsTheShape(tensor, *buffers.Get(tensor.buffer()), element_count);
 }
 
+// The FlexBuffer verifier checks every offset's alignment against the buffer's start, but not
+// the position of the root reference itself, which a builder always aligns to the root's width.
+// A misaligned 8-byte root is read with an instruction a Cortex-M cannot run on an unaligned
+// address, so it faults on the device while x86 reads it (specs/0076, FUP-17).
+bool FlexBufferRootIsAligned(const flatbuffers::Vector<uint8_t>& options) {
+  constexpr size_t kPackedTypeAndWidthBytes = 2;
+  if (options.size() < kPackedTypeAndWidthBytes) {
+    return false;
+  }
+  const size_t root_byte_width = options.Get(options.size() - 1);
+  const size_t root_end = options.size() - kPackedTypeAndWidthBytes;
+  return root_byte_width != 0 && root_byte_width <= root_end && root_end % root_byte_width == 0;
+}
+
 // Custom options are read as a FlexBuffer by the kernels without any check of their own
 // (specs/0070, HRD-5).
 bool CustomOptionsAreValid(const anet_runtime::Operator& op) {
@@ -202,7 +216,8 @@ bool CustomOptionsAreValid(const anet_runtime::Operator& op) {
   if (options == nullptr || options->size() == 0) {
     return true;
   }
-  return flexbuffers::VerifyBuffer(options->data(), options->size());
+  return FlexBufferRootIsAligned(*options) &&
+         flexbuffers::VerifyBuffer(options->data(), options->size());
 }
 
 bool SubgraphReferencesAreValid(const anet_runtime::Operator& op, size_t subgraph_count) {
