@@ -11,7 +11,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return -1;
   }
   const anet_micro_replay::InputResult result =
-      anet_micro_replay::RunInput(data, size, /*digest_outputs=*/false);
+      anet_micro_replay::RunInput(data, size, /*digest_outputs=*/false,
+                                  anet_micro_replay::kArenaFill);
   if (result.unexpected_status || result.guard_written) {
     __builtin_trap();
   }

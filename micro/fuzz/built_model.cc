@@ -141,7 +141,8 @@ void LoadWriteInvokeUnload(const BuiltModel& built, const uint8_t* input_source,
   }
   const anet_micro_replay::InputResult result = anet_micro_replay::RunModel(
       {built.bytes.data(), built.bytes.size(), input_source, input_source_size,
-       built.red_zones.data(), built.red_zones.size(), /*digest_outputs=*/false});
+       built.red_zones.data(), built.red_zones.size(), /*digest_outputs=*/false,
+       anet_micro_replay::kArenaFill});
   if (result.unexpected_status || result.guard_written) {
     __builtin_trap();
   }

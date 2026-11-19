@@ -39,6 +39,8 @@ struct OneOperatorModel {
   std::optional<std::vector<int32_t>> model_inputs;
   // When present, the 32-bit words of an offline memory plan stored as the model's metadata.
   std::optional<std::vector<int32_t>> offline_plan;
+  // When absent, the model's outputs are the operator's outputs.
+  std::optional<std::vector<int32_t>> model_outputs;
 };
 
 alignas(16) uint8_t built_model[4096];
@@ -94,9 +96,11 @@ size_t BuildOneOperatorModel(const OneOperatorModel& description) {
       anet_runtime::CreateOperatorDirect(builder, 0, &description.operator_inputs,
                                          &description.operator_outputs, description.options_type,
                                          options)};
+  const std::vector<int32_t>& subgraph_outputs =
+      description.model_outputs ? *description.model_outputs : description.operator_outputs;
   const std::vector<flatbuffers::Offset<anet_runtime::SubGraph>> subgraphs = {
-      anet_runtime::CreateSubGraphDirect(builder, &tensors, &subgraph_inputs,
-                                         &description.operator_outputs, &operators, "main")};
+      anet_runtime::CreateSubGraphDirect(builder, &tensors, &subgraph_inputs, &subgraph_outputs,
+                                         &operators, "main")};
   const std::vector<flatbuffers::Offset<anet_runtime::OperatorCode>> operator_codes = {
       anet_runtime::CreateOperatorCode(builder, static_cast<int8_t>(description.operator_code),
                                        0, 1, description.operator_code)};
@@ -145,6 +149,7 @@ OneOperatorModel FloatAdd(const std::vector<int32_t>& second_shape,
             return anet_runtime::CreateAddOptions(builder).Union();
           },
           std::nullopt,
+          std::nullopt,
           std::nullopt};
 }
 
@@ -159,6 +164,7 @@ OneOperatorModel BoolLogicalAnd(int32_t second_input) {
           [](flatbuffers::FlatBufferBuilder& builder) {
             return anet_runtime::CreateLogicalAndOptions(builder).Union();
           },
+          std::nullopt,
           std::nullopt,
           std::nullopt};
 }
@@ -179,6 +185,7 @@ OneOperatorModel FloatConvolution(int32_t stride) {
                 .Union();
           },
           std::nullopt,
+          std::nullopt,
           std::nullopt};
 }
 
@@ -195,7 +202,86 @@ OneOperatorModel Int8Multiply(float output_scale) {
             return anet_runtime::CreateMulOptions(builder).Union();
           },
           std::nullopt,
+          std::nullopt,
           std::nullopt};
+}
+
+// An IF that chooses between two branches, each doubling a two-float input with ADD. The else
+// branch can be built without its output, as a branch with no operators.
+size_t BuildIfModel(bool else_branch_has_output) {
+  flatbuffers::FlatBufferBuilder builder;
+  const std::vector<int32_t> pair_shape = {2};
+  const std::vector<int32_t> one_shape = {1};
+  const std::vector<flatbuffers::Offset<anet_runtime::Buffer>> buffers = {
+      anet_runtime::CreateBuffer(builder)};
+  const auto float_pair = [&](const char* name) {
+    return anet_runtime::CreateTensorDirect(builder, &pair_shape,
+                                            anet_runtime::TensorType_FLOAT32, 0, name);
+  };
+  const std::vector<flatbuffers::Offset<anet_runtime::Tensor>> main_tensors = {
+      anet_runtime::CreateTensorDirect(builder, &one_shape, anet_runtime::TensorType_BOOL, 0,
+                                       "condition"),
+      float_pair("value"), float_pair("result")};
+  const std::vector<int32_t> main_inputs = {0, 1};
+  const std::vector<int32_t> main_outputs = {2};
+  const std::vector<flatbuffers::Offset<anet_runtime::Operator>> main_operators = {
+      anet_runtime::CreateOperatorDirect(builder, 1, &main_inputs, &main_outputs,
+                                         anet_runtime::BuiltinOptions_IfOptions,
+                                         anet_runtime::CreateIfOptions(builder, 1, 2).Union())};
+
+  const std::vector<int32_t> branch_inputs = {0};
+  const std::vector<int32_t> branch_outputs = {1};
+  const std::vector<int32_t> no_outputs = {};
+  const std::vector<int32_t> doubled_inputs = {0, 0};
+  const auto branch_tensors = [&]() {
+    return std::vector<flatbuffers::Offset<anet_runtime::Tensor>>{float_pair("in"),
+                                                                  float_pair("out")};
+  };
+  const auto doubling = [&]() {
+    return std::vector<flatbuffers::Offset<anet_runtime::Operator>>{
+        anet_runtime::CreateOperatorDirect(builder, 0, &doubled_inputs, &branch_outputs,
+                                           anet_runtime::BuiltinOptions_AddOptions,
+                                           anet_runtime::CreateAddOptions(builder).Union())};
+  };
+  const std::vector<flatbuffers::Offset<anet_runtime::Tensor>> then_tensors = branch_tensors();
+  const std::vector<flatbuffers::Offset<anet_runtime::Operator>> then_operators = doubling();
+  const std::vector<flatbuffers::Offset<anet_runtime::Tensor>> else_tensors = branch_tensors();
+  const std::vector<flatbuffers::Offset<anet_runtime::Operator>> else_operators =
+      else_branch_has_output ? doubling()
+                             : std::vector<flatbuffers::Offset<anet_runtime::Operator>>{};
+  const std::vector<flatbuffers::Offset<anet_runtime::SubGraph>> subgraphs = {
+      anet_runtime::CreateSubGraphDirect(builder, &main_tensors, &main_inputs, &main_outputs,
+                                         &main_operators, "main"),
+      anet_runtime::CreateSubGraphDirect(builder, &then_tensors, &branch_inputs,
+                                         &branch_outputs, &then_operators, "then"),
+      anet_runtime::CreateSubGraphDirect(builder, &else_tensors, &branch_inputs,
+                                         else_branch_has_output ? &branch_outputs : &no_outputs,
+                                         &else_operators, "else")};
+  const std::vector<flatbuffers::Offset<anet_runtime::OperatorCode>> operator_codes = {
+      anet_runtime::CreateOperatorCode(builder, anet_runtime::BuiltinOperator_ADD, 0, 1,
+                                       anet_runtime::BuiltinOperator_ADD),
+      anet_runtime::CreateOperatorCode(builder, anet_runtime::BuiltinOperator_IF, 0, 1,
+                                       anet_runtime::BuiltinOperator_IF)};
+  const auto model = anet_runtime::CreateModelDirect(builder, 3, &operator_codes, &subgraphs,
+                                                     "test", &buffers);
+  anet_runtime::FinishModelBuffer(builder, model);
+  if (builder.GetSize() > sizeof(built_model)) {
+    return 0;
+  }
+  std::memcpy(built_model, builder.GetBufferPointer(), builder.GetSize());
+  return builder.GetSize();
+}
+
+// Runs the IF model with a condition and a two-float value, and reads its two-float result.
+bool RunIfModel(anet_micro_model* model, bool condition, const float input[2], float output[2]) {
+  anet_micro_digest digest;
+  return anet_micro_write_input(model, 0, ANET_MICRO_TYPE_BOOL, &condition, sizeof(condition)) ==
+             ANET_MICRO_OK &&
+         anet_micro_write_input(model, 1, ANET_MICRO_TYPE_FLOAT32, input, 2 * sizeof(float)) ==
+             ANET_MICRO_OK &&
+         anet_micro_invoke(model, &digest) == ANET_MICRO_OK &&
+         anet_micro_read_output(model, 0, ANET_MICRO_TYPE_FLOAT32, output, 2 * sizeof(float)) ==
+             ANET_MICRO_OK;
 }
 
 }  // namespace
@@ -254,6 +340,46 @@ void AnOutOfRangeMultiplierIsRefused() {
   ANET_CHECK(LoadAndUnload(Int8Multiply(1.0f)) == ANET_MICRO_OK);
   // 1 x 1 / 1e-30 needs a left shift of about 100 bits; the arithmetic supports 31.
   ANET_CHECK(LoadAndUnload(Int8Multiply(1e-30f)) == ANET_MICRO_ERROR_MODEL_INVALID);
+}
+
+void AModelOutputNothingWritesIsRefused() {
+  OneOperatorModel add = FloatAdd({2}, {2});
+  add.tensors.push_back({{2}, anet_runtime::TensorType_FLOAT32, {}, 0.0f});
+  add.model_outputs = std::vector<int32_t>{2};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_OK);
+  // Tensor 3 is neither an input, a constant nor any operator's output (specs/0076, FUP-19).
+  add.model_outputs = std::vector<int32_t>{2, 3};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
+}
+
+void AnOutputItsKernelNeverPreparesIsRefused() {
+  OneOperatorModel add = FloatAdd({2}, {2});
+  add.tensors.push_back({{2}, anet_runtime::TensorType_FLOAT32, {}, 0.0f});
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_OK);
+  // ADD writes one output; a second one listed would keep whatever the arena held
+  // (specs/0076, FUP-20).
+  add.operator_outputs = {2, 3};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
+}
+
+void AnIfBranchWithoutItsOutputIsRefused() {
+  const size_t size = BuildIfModel(/*else_branch_has_output=*/true);
+  ANET_CHECK(size > 0);
+  anet_micro_model* model = nullptr;
+  ANET_CHECK(LoadModel(built_model, size, &model, nullptr) == ANET_MICRO_OK);
+  const float input[2] = {1.5f, -2.0f};
+  for (const bool condition : {true, false}) {
+    float output[2] = {};
+    ANET_CHECK(RunIfModel(model, condition, input, output));
+    ANET_CHECK(output[0] == 3.0f && output[1] == -4.0f);
+  }
+  ANET_CHECK(anet_micro_unload(model) == ANET_MICRO_OK);
+  // An else branch with no output would leave IF's output unwritten whenever it runs
+  // (specs/0076, FUP-20).
+  const size_t faulty_size = BuildIfModel(/*else_branch_has_output=*/false);
+  ANET_CHECK(faulty_size > 0);
+  ANET_CHECK(LoadModel(built_model, faulty_size, &model, nullptr) ==
+             ANET_MICRO_ERROR_MODEL_INVALID);
 }
 
 }  // namespace anet_micro_test

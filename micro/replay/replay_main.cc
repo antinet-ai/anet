@@ -76,7 +76,17 @@ void WriteHex(const uint8_t* bytes, size_t size) {
   Write(text);
 }
 
-void WriteResult(const char* path, size_t size, const anet_micro_replay::InputResult& result) {
+bool ResultsMatch(const anet_micro_replay::InputResult& first,
+                  const anet_micro_replay::InputResult& second) {
+  return first.load_status == second.load_status && first.invoked == second.invoked &&
+         first.invoke_status == second.invoke_status &&
+         first.output_count == second.output_count &&
+         std::memcmp(first.outputs_digest, second.outputs_digest,
+                     anet_micro_replay::kDigestBytes) == 0;
+}
+
+void WriteResult(const char* path, size_t size, const anet_micro_replay::InputResult& result,
+                 bool arena_dependent) {
   static char line[kLargestPathBytes + 128];
   if (!anet_micro_replay::IsAnInput(size)) {
     std::snprintf(line, sizeof(line), "%s size=%u not-an-input\n", path,
@@ -101,6 +111,9 @@ void WriteResult(const char* path, size_t size, const anet_micro_replay::InputRe
   }
   if (result.guard_written) {
     Write(" GUARD-WRITTEN");
+  }
+  if (arena_dependent) {
+    Write(" ARENA-DEPENDENT");
   }
   Write("\n");
 }
@@ -140,12 +153,19 @@ int main(int argument_count, char** arguments) {
         return 2;
       }
       anet_micro_replay::InputResult result = {};
+      bool arena_dependent = false;
       if (anet_micro_replay::IsAnInput(size)) {
-        result = anet_micro_replay::RunInput(file_bytes, size, /*digest_outputs=*/true);
+        result = anet_micro_replay::RunInput(file_bytes, size, /*digest_outputs=*/true,
+                                             anet_micro_replay::kArenaFill);
+        const anet_micro_replay::InputResult other_fill = anet_micro_replay::RunInput(
+            file_bytes, size, /*digest_outputs=*/true, anet_micro_replay::kOtherArenaFill);
+        arena_dependent = !ResultsMatch(result, other_fill);
+        result.unexpected_status = result.unexpected_status || other_fill.unexpected_status;
+        result.guard_written = result.guard_written || other_fill.guard_written;
       }
-      WriteResult(line, size, result);
+      WriteResult(line, size, result, arena_dependent);
       ++replayed;
-      if (result.unexpected_status || result.guard_written) {
+      if (result.unexpected_status || result.guard_written || arena_dependent) {
         ++failed;
       }
     }
