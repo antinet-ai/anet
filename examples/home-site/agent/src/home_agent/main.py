@@ -10,6 +10,7 @@ from tapo import ApiClient
 
 from . import settings as settings_module
 from .anet_site import AnetSite
+from .automation import DoorLightsOff
 from .bulb import Bulb
 from .camera import Camera
 from .hub import Hub
@@ -29,6 +30,8 @@ def main() -> None:
     camera = Camera(settings.camera_url, settings.camera_host, state, site)
     tapo = ApiClient(settings.tapo_username, settings.tapo_password)
     plug = Plug(settings.plug_host, tapo, state, site)
+    bulb = Bulb(settings.bulb_host, tapo, state)
+    door_lights_off = DoorLightsOff(state, bulb, settings.door_sensor)
     hub = Hub(
         settings.hub_host,
         settings.door_sensor,
@@ -37,8 +40,8 @@ def main() -> None:
         tapo,
         state,
         site,
+        door_lights_off.door_opened,
     )
-    bulb = Bulb(settings.bulb_host, tapo, state)
     camera.start()
     plug.start()
     hub.start()
@@ -47,7 +50,7 @@ def main() -> None:
         # The live streams never end on their own; after a stop signal the
         # server gives them two seconds, then closes them.
         uvicorn.run(
-            build(state, site, plug, bulb, hub),
+            build(state, site, plug, bulb, hub, door_lights_off),
             host="127.0.0.1",
             port=settings.listen_port,
             log_level="warning",

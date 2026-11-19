@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,6 +22,9 @@ from .controls import SirenBody
 from .tapo_devices import DeviceLoop, check_model
 
 READ_INTERVAL_SECONDS = 16.0
+# The door is read more often than the others, so the automation that
+# answers it acts within a couple of seconds of the door opening.
+DOOR_READ_INTERVAL_SECONDS = 2.0
 RECONNECT_DELAY_SECONDS = 5.0
 EVENTS_SHOWN = 5
 # A reading every 16 s; four readings are about a minute between decisions.
@@ -62,8 +66,13 @@ class Hub:
         client: ApiClient,
         state: HomeState,
         site: AnetSite,
+        on_door_opened: Callable[[int, str], None],
     ):
         self._host = host
+        self._on_door_opened = on_door_opened
+        # The newest door event already seen; None until the first read,
+        # which takes the log as it stands and acts on none of it.
+        self._newest_door_event: int | None = None
         self._door_name = door_name
         self._motion_name = motion_name
         self._climate_name = climate_name
@@ -124,7 +133,14 @@ class Hub:
             self._hub = hub
         return self._hub
 
+    async def _watch_door_forever(self) -> None:
+        while True:
+            if self._hub is not None:
+                await self._read_child(self._state.door, "door sensor", self._read_door(self._hub))
+            await asyncio.sleep(DOOR_READ_INTERVAL_SECONDS)
+
     async def _read_forever(self) -> None:
+        asyncio.get_running_loop().create_task(self._watch_door_forever())
         while True:
             try:
                 hub = await self._connected()
@@ -147,7 +163,6 @@ class Hub:
                 continue
             # Each sensor is read on its own, so one with a flat battery
             # leaves the others' readings on the screen.
-            await self._read_child(self._state.door, "door sensor", self._read_door(hub))
             await self._read_child(self._state.motion, "motion sensor", self._read_motion(hub))
             climate_ok = await self._read_child(self._state.climate, "climate sensor", self._read_climate(hub))
             if climate_ok:
@@ -181,6 +196,18 @@ class Hub:
                     f"{source}-{event['id']}", event["time"], source, f"{text} · {name}"
                 )
 
+    async def _answer_new_openings(self, events: list[dict[str, Any]]) -> None:
+        newest = max((event["id"] for event in events), default=0)
+        if self._newest_door_event is None:
+            self._newest_door_event = newest
+            return
+        openings = [
+            event for event in events if event["id"] > self._newest_door_event and event["event"] == "Open"
+        ]
+        self._newest_door_event = max(newest, self._newest_door_event)
+        for event in sorted(openings, key=lambda item: item["id"]):
+            await asyncio.to_thread(self._on_door_opened, event["id"], event["time"])
+
     async def _read_climate_record(self, hub) -> None:
         if self._readings_until_record > 0:
             self._readings_until_record -= 1
@@ -207,6 +234,7 @@ class Hub:
         check_model(f"The hub sensor {self._door_name}", info.model, DOOR_MODEL)
         events = _events(await door.get_trigger_logs(EVENTS_SHOWN))
         self._add_events("door", info.nickname, events)
+        await self._answer_new_openings(events)
         return {**_child_fields(info), "open": info.open, "events": events}
 
     async def _read_motion(self, hub) -> dict[str, Any]:

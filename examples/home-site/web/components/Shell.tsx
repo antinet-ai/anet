@@ -1,6 +1,6 @@
 "use client";
 
-import { faChartLine, faListCheck, faPlug, faTableColumns } from "@fortawesome/free-solid-svg-icons";
+import { faGaugeHigh, faListCheck, faPlug, faTableColumns } from "@fortawesome/free-solid-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import clsx from "clsx";
 import { motion } from "motion/react";
@@ -15,7 +15,7 @@ type Theme = "light" | "dark";
 const navigation = [
 	{ name: "Overview", href: "/", icon: faTableColumns },
 	{ name: "Decisions", href: "/decisions", icon: faListCheck },
-	{ name: "Sensors", href: "/sensors", icon: faChartLine },
+	{ name: "Sensors", href: "/sensors", icon: faGaugeHigh },
 	{ name: "Devices", href: "/devices", icon: faPlug },
 ];
 

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Accessories } from "@/components/Accessories";
+import { Automations } from "@/components/Automations";
 import { boxesFrom, CameraView } from "@/components/CameraView";
 import { Confidence, DecisionCard } from "@/components/DecisionCard";
 import { SourceProblem } from "@/components/PageTitle";
@@ -73,6 +74,7 @@ export default function Overview() {
 				</section>
 			</div>
 			<Accessories />
+			<Automations />
 			<Timeline limit={12} />
 		</>
 	);
