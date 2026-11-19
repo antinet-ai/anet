@@ -53,6 +53,9 @@ pub struct EngineStats {
     /// memory they hold (specs/0065, HPS-2).
     pub stored_prefixes: u64,
     pub stored_prefix_bytes: u64,
+    /// The wiped buffers of states that left the store, kept for later
+    /// stores (specs/0077, EFM-13).
+    pub spare_prefix_bytes: u64,
 }
 
 /// A completion the engine has taken, and the number to cancel it by.

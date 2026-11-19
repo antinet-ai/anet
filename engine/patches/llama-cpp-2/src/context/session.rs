@@ -606,6 +606,46 @@ impl LlamaContext<'_> {
         Ok(SeqState { bytes, flags })
     }
 
+    /// As [`Self::state_seq_get`], into `state`'s buffer, which keeps its
+    /// allocation where it is large enough, so a caller that keeps
+    /// buffers can capture without allocating. On an error the buffer is
+    /// wiped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateSeqError::SizeMismatch`] if llama.cpp writes a
+    /// different number of bytes than it reported.
+    pub fn state_seq_get_into(
+        &self,
+        seq_id: i32,
+        flags: LlamaStateSeqFlags,
+        state: &mut SeqState,
+    ) -> Result<(), crate::StateSeqError> {
+        let size = unsafe {
+            llama_cpp_sys_2::llama_state_seq_get_size_ext(self.context.as_ptr(), seq_id, flags.0)
+        };
+        state.bytes.clear();
+        state.bytes.resize(size, 0);
+        let n = unsafe {
+            llama_cpp_sys_2::llama_state_seq_get_data_ext(
+                self.context.as_ptr(),
+                state.bytes.as_mut_ptr(),
+                size,
+                seq_id,
+                flags.0,
+            )
+        };
+        if n != size {
+            state.wipe();
+            return Err(crate::StateSeqError::SizeMismatch {
+                expected: size,
+                actual: n,
+            });
+        }
+        state.flags = flags;
+        Ok(())
+    }
+
     /// Restore sequence state previously captured by [`Self::state_seq_get`]
     /// into `seq_id`.
     ///
@@ -664,6 +704,21 @@ pub struct SeqState {
 }
 
 impl SeqState {
+    /// A state holding nothing, whose buffer a capture fills.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            bytes: Vec::new(),
+            flags: LlamaStateSeqFlags::empty(),
+        }
+    }
+
+    /// The bytes the state's buffer holds allocated, at least its length.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+
     /// Overwrites the snapshot with zeros. A snapshot holds the content of
     /// the prompts it was captured from, so it is wiped before its memory
     /// is freed.

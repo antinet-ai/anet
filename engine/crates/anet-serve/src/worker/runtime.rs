@@ -182,6 +182,10 @@ impl WorkerModel {
             .reserve(planned_bytes, "The language model in the worker")
             .map_err(LoadModelError::from)?;
         let connection = self.supervisor.acquire()?;
+        if let Err(error) = connection.follow_priority(parameters.engine.compute_priority) {
+            self.supervisor.release(&connection);
+            return Err(error);
+        }
         let loaded = self.load_in_worker(&connection, &bundle);
         let (facts, reserved_bytes) = match loaded {
             Ok(loaded) => loaded,
