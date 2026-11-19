@@ -1,0 +1,101 @@
+# 0077 Engine follow-ups that run on the development Mac
+
+| Field | Value |
+|---|---|
+| Status | Approved |
+| Implements | The open findings of TODO.md MVP items 11 and 12 that need no x86, Windows or GPU machine to build and check |
+| Affects | `anet-explain` (failures, engine thread, prefix store), `anet-trust` (principal records), `anet-serve` (cache owners, usage, Messages route, worker priority), `anet-client` (usage), `anet-pipeline` (explainer), `anet-coverage` (chat checks), `specs/0064-engine-comparison` (no-thinking instruction, 4B run in turns), `TODO.md` |
+| Approved by | Ibrahim Rayamah, 2026-11-19, by instruction ("start the mvp items thats possible to do on this macos and finish em, note release gates should not be touched") |
+
+## Problem and outcome
+
+The language-model engine of specs/0063 and 0065 is built, but its last review left findings that a site would hit:
+
+1. An answer that fails after it started reaches the caller as "Worker thread terminated before completing the response" from a worker process, and in process as an answer that ends with `finish_reason` `stop` and no error at all. A vendor cannot tell a failed answer from a short one.
+2. A principal removed and created again under the same name within the service's one-second tick finds the old principal's cached prompts, and the drop on disable or remove has never been checked on a running service end to end.
+3. The explainer of `anet-pipeline` and the checks of `anet-coverage` run on the single-conversation worker, which holds the process-wide inference lock for a whole answer (specs/0063 SCH-2), beside the engine every service path uses.
+4. The Messages route reports no cached-token count, and the Rust client's `Usage` has none on any route, so a vendor on those paths cannot see a cache hit.
+5. A schema answer from a model that always reasons can spend its whole output limit on reasoning and come back empty, with nothing in the usage to say where the tokens went.
+6. The prompt store's limit is a fixed 512 MB whatever the model, a model with sliding-window layers finds a shared system prompt only from the third request, and on Windows the worker process keeps the idle priority class whatever `compute_priority` says.
+7. After a run about 0.5 GiB of anet's footprint on macOS is freed state buffers the allocator keeps.
+8. The engine thread can sleep with a waiting request no step can admit and nothing running; after the specs/0063 fix no such request can exist, but nothing checks that.
+9. The comparison of specs/0064 gives Ollama no figure on Qwen3 0.6B because it reasons through the limit, and Qwen3 4B has not been run with the engines taking turns.
+
+Outcome: every failed answer reaches the caller as a failure with its cause, on every route and in both engine modes; cached prompts never outlive the principal that owns them; no product path holds the inference lock longer than one step; usage tells a caller about cache hits and reasoning on every route and in the Rust client; the prompt store and the priority follow the model and the setting; and the comparison has fair 4B figures with every engine told the same thing about thinking.
+
+## Intent
+
+Close the Mac-checkable remainder of the engine work, so what is left of items 11 and 12 needs only the x86 floor machine, the Windows box or a GPU.
+
+## Context
+
+- Read from source: `ActiveRequest::fail` sends a typed failure only for the two `GenerationFailure` kinds; any other error after the prompt was read closes the stream with no terminal message (`anet-explain/src/engine_request.rs`). `TokenStreamAsync::completed` turns that into `CompletionError::WorkerCrashed` ("Worker thread terminated ..."), and the service's `Generation::next_text` ends it as `stop` with `failure()` empty when the engine runs in process (`anet-serve/src/api/stream.rs`).
+- Read from source: cached prefixes are keyed by the principal's name (`CompletionRequest.owner`), and the service drops a gone principal's prefixes on its keep-alive tick (`anet-serve/src/cache_owners.rs`, `AccessControl::principal_is_enabled`). Principal records carry no identity beyond the name (`anet-trust/src/access/principals.rs`, format version 1).
+- Read from source: `ModelExplainer` and `anet-coverage`'s model checks use `ChatBuilder`/`ChatHandle`, whose worker takes `GLOBAL_INFERENCE_LOCK` for a whole answer (`anet-explain/src/chat.rs`). `ModelEngine` takes it per step (`shared_steps.rs`).
+- Cited: Anthropic's Messages usage has `input_tokens` (tokens after the last cache breakpoint, not read from the cache), `cache_read_input_tokens` and `cache_creation_input_tokens`; its `count_tokens` counts the whole prompt. OpenAI's usage has `completion_tokens_details.reasoning_tokens` on chat completions and `output_tokens_details.reasoning_tokens` on responses.
+- Read from source: under a grammar the thinking gate withholds the thinking block from the answer's text and reports each of its tokens as an empty token, so usage counts them as output (specs/0063, GRD-5).
+- Measured 2026-11-17 (specs/0064 TODO notes): a stored state costs 110 to 150 KB per position on the two Qwen3 models; a 512 MB store holds about 4,000 positions on 0.6B and 3,500 on 4B; the macOS allocator keeps about 0.5 GiB of freed state buffers after a run (`vmmap`, `MALLOC_LARGE (empty)`).
+- Read from source: llama.cpp's sequence state of a model with sliding-window layers holds only the window, so a stored prefix longer than the window cannot be resumed at an earlier position (specs/0065, HPS notes).
+
+## Scope
+
+In: the nine findings above, each as far as this Mac can build and check it; the Windows priority change is built and linted with the Windows cross build here and its run goes to the Windows pass in TODO.md.
+
+Out: the release gates (licence, security contact, Windows pass, x86 Linux run); the x86 floor measurements of specs/0063 (KVM-3 to KVM-5 and the rest); the GPU rack tier, larger CPU servers and the disk tier (own specs); reasoning formats other than `<think>` (added when a covered model uses one); a `reasoning_content` field in answers (a new API feature, its own spec).
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| EFM-1 | IF an answer fails after its prompt was read, THEN the engine SHALL end its stream with a typed failure that carries the cause, in process and over the worker channel, and the service SHALL report it as an error on every route, never as a finished answer. |
+| EFM-2 | IF a token stream ends with no terminal message, THEN the stream SHALL report a failure saying the engine ended the answer without finishing it. |
+| EFM-3 | IF the engine has requests waiting, none running, and its plan admits none, THEN it SHALL fail those requests with a typed error naming the cause instead of waiting for a command. |
+| EFM-4 | Every principal record SHALL carry a random 128-bit incarnation number set when the principal is created, and cached prefixes SHALL be keyed by name and incarnation, so a principal created again under a removed one's name never finds its prefixes. A principals file of format version 1 SHALL be read by giving each record a fresh incarnation and written back as version 2. |
+| EFM-5 | WHEN a principal is disabled or removed on a running service, its cached prefixes SHALL be gone within two keep-alive ticks, shown by a request of a principal of the same name finding no cached tokens. |
+| EFM-6 | `anet-pipeline`'s explainer and `anet-coverage`'s chat checks SHALL run on `ModelEngine`, the explainer in class Exact with a fresh context; the single-conversation chat worker and its per-answer lock SHALL be removed. |
+| EFM-7 | WHEN the Messages route reports usage, it SHALL report `cache_read_input_tokens` as the prompt tokens kept from a cached prefix and `input_tokens` as the prompt tokens read anew, so the two add up to the route's `count_tokens` figure. |
+| EFM-8 | The Rust client's `Usage` SHALL carry the cached prompt tokens and the reasoning tokens the service reports. |
+| EFM-9 | WHEN an answer's thinking block was withheld under a grammar, the chat and responses usage SHALL report its tokens as reasoning tokens (`completion_tokens_details.reasoning_tokens`, `output_tokens_details.reasoning_tokens`), counted within the output tokens. |
+| EFM-10 | WHERE `prefix_store_megabytes` is not set, the prompt store's limit SHALL be the state bytes of the model's context at the site's context size, capped by the engine's budget left after the model, so a store holds at least one whole context. |
+| EFM-11 | WHERE a model has sliding-window layers, the engine SHALL also store a state at the end of the system prompt, so a second request with the same system prompt starts from it. |
+| EFM-12 | WHERE the platform is Windows, the worker process's priority class SHALL follow `compute_priority` (idle class for `idle`, normal for `normal`). |
+| EFM-13 | The engine SHALL reuse the state buffers it frees for later stores instead of handing them back to the allocator per store, and the footprint after a run SHALL be measured on macOS against the store's limit. |
+| EFM-14 | The comparison SHALL send each engine its own no-thinking instruction where the run asks for no thinking, and SHALL record Qwen3 4B with the engines taking turns. |
+
+## Verification
+
+| ID | How it is shown | Evidence |
+|---|---|---|
+| EFM-1, EFM-2 | Unit tests on the stream and the request's failure path; a real-model test in which an answer fails mid-way, in process and with `ANET_TEST_ENGINE=worker`, reported as an error. | Owed |
+| EFM-3 | A scheduler-level and an engine-level test with a request that no step admits. | Owed |
+| EFM-4 | Access tests: incarnation set on create, kept across writes, a version 1 file read and rewritten as version 2; a removed and recreated principal has a new incarnation. | Owed |
+| EFM-5 | A real-model service test: a principal's prompt is cached, an admin disables the principal, and after the tick its repeated prompt reports 0 cached tokens; the same with removal and creation again under the same name. | Owed |
+| EFM-6 | The pipeline's explainer tests and `anet-coverage`'s checks pass on the engine; no code takes `GLOBAL_INFERENCE_LOCK` for more than one step (source read and build). | Owed |
+| EFM-7 | A real-model test on the Messages route: a repeated request reports `cache_read_input_tokens` and `input_tokens` adding up to `count_tokens`, streamed and not. | Owed |
+| EFM-8 | `anet-client` tests on the parsed usage. | Owed |
+| EFM-9 | A real-model test with a thinking model under a schema: reasoning tokens reported and within the output tokens. | Owed |
+| EFM-10 | Unit test of the sizing; a serve test that the default follows the model. | Owed |
+| EFM-11 | A real-model test on the sliding-window test model: the second request with a shared system prompt reports cached tokens. | Owed |
+| EFM-12 | The Windows cross build and lint here; the run on the Windows PC goes to TODO.md. | Owed |
+| EFM-13 | A unit test of buffer reuse; the macOS footprint after a run, before and after. | Owed |
+| EFM-14 | The comparison's plan carries the instruction per engine; a 4B run in turns recorded under `specs/0064-engine-comparison/results/`, with a chart. | Owed |
+
+## Design
+
+- EFM-1 and EFM-2: `GenerationFailure` gains a variant that carries the cause's text, so every failure after the start travels the existing `WriteOutput::Failed` path and the worker channel's `Failed` message. The stream treats a closed channel with no terminal message as such a failure. Alternative: keep the generic "worker terminated" error. Not chosen: it hides the cause and, in process, the failure itself.
+- EFM-3: the strictest form is a check, not a timer: after the fix of 2026-11-17 the case cannot arise, so arising is a defect, and failing the requests loudly beats a thread that wakes to find nothing to do.
+- EFM-4: an incarnation number in the record closes the window without making the drop synchronous. A creation timestamp was considered; two creations within the clock's resolution would share it. Reversible: the key's form is internal to the service.
+- EFM-6: moving both callers lets the single-conversation worker go, so SCH-2 holds in code and not only on the service's path. The engine's Exact class with a fresh context gives the explainer the same reproducibility it had (specs/0012, EXP-8).
+- EFM-7: Anthropic's own meaning of `input_tokens` is followed, so a client that adds the fields gets the prompt's size; `cache_creation_input_tokens` is not sent, because anet does not charge for or separate cache writes.
+- EFM-9 reports what happened to the output limit without a new answer field; whether a schema request should skip reasoning stays the caller's choice (the template's thinking setting), as the model's answer quality depends on it.
+- EFM-10: a store smaller than one context cannot hold the prompt a site sends most, so the default is one context's state, within the budget.
+- EFM-13: the store keeps freed buffers of the largest sizes for reuse, bounded by its own byte limit, so the footprint stays within what the limit reserves.
+
+## Risks and open questions
+
+- EFM-14's 4B run needs the machine otherwise idle for about two hours; a busy machine spreads the rounds and is recorded as such.
+- EFM-12 is not run here.
+
+## Status log
+
+- 2026-11-19: Drafted and approved under the owner's instruction to do and finish the MVP items this Mac can do, leaving the release gates alone.
