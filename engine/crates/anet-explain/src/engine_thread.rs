@@ -15,7 +15,7 @@ use tracing::error;
 use crate::chat::{request_messages, CompletionRequest, Message};
 use crate::context_shift::shifted_messages;
 use crate::engine_loop::{Command, EngineSettings, EngineStats};
-use crate::engine_request::ActiveRequest;
+use crate::engine_request::{ActiveRequest, CacheUse};
 use crate::errors::{EngineRequestError, InitWorkerError, Refusal, SharedStepError};
 use crate::llm::Model;
 use crate::prefix_store::PrefixStore;
@@ -141,9 +141,11 @@ impl<'model> EngineThread<'model> {
                         self.active.insert(
                             id,
                             ActiveRequest::new(
-                                owner,
-                                reads_from_cache,
-                                shared_head_end,
+                                CacheUse {
+                                    owner,
+                                    reads_from_cache,
+                                    shared_head_end,
+                                },
                                 prompt,
                                 answer_token_limit,
                                 token_selector,
