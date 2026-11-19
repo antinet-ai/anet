@@ -390,13 +390,11 @@ pub struct ServeSettings {
     pub compute_priority: ServePriority,
     /// The host memory, in megabytes, a language model may hold of
     /// finished prompts and answers (specs/0065, HPS-2); 0 keeps none. It
-    /// is reserved from the engine's budget when the model loads.
-    #[serde(default = "prefix_store_megabytes_default")]
-    pub prefix_store_megabytes: u32,
-}
-
-fn prefix_store_megabytes_default() -> u32 {
-    512
+    /// is reserved from the engine's budget when the model loads. Unset,
+    /// it is the state of one whole context of the model, within what the
+    /// budget leaves after the model (specs/0077, EFM-10).
+    #[serde(default)]
+    pub prefix_store_megabytes: Option<u32>,
 }
 
 fn draft_tokens_default() -> u32 {
@@ -728,7 +726,10 @@ impl ServeSettings {
             "the prompt chunk must be at least 16 tokens"
         } else if self.draft_tokens > Self::MAX_DRAFT_TOKENS {
             "the drafted tokens must be at most 32"
-        } else if self.prefix_store_megabytes > Self::MAX_PREFIX_STORE_MEGABYTES {
+        } else if self
+            .prefix_store_megabytes
+            .is_some_and(|megabytes| megabytes > Self::MAX_PREFIX_STORE_MEGABYTES)
+        {
             "the prefix store must be at most 65536 megabytes"
         } else {
             return Ok(());
@@ -810,7 +811,7 @@ impl Default for ServeSettings {
             prompt_chunk_tokens: prompt_chunk_tokens_default(),
             draft_tokens: draft_tokens_default(),
             compute_priority: ServePriority::default(),
-            prefix_store_megabytes: prefix_store_megabytes_default(),
+            prefix_store_megabytes: None,
         }
     }
 }
@@ -1029,7 +1030,7 @@ mod priority_and_store_tests {
         }
         let older: ServeSettings = serde_json::from_value(written.clone()).unwrap();
         assert_eq!(older.compute_priority, ServePriority::Idle);
-        assert_eq!(older.prefix_store_megabytes, 512);
+        assert_eq!(older.prefix_store_megabytes, None);
 
         written["compute_priority"] = "normal".into();
         let normal: ServeSettings = serde_json::from_value(written.clone()).unwrap();
@@ -1047,11 +1048,13 @@ mod priority_and_store_tests {
     #[test]
     fn the_prefix_store_limit_is_bounded() {
         let mut settings = ServeSettings {
-            prefix_store_megabytes: 0,
+            prefix_store_megabytes: Some(0),
             ..ServeSettings::default()
         };
         settings.validate().unwrap();
-        settings.prefix_store_megabytes = ServeSettings::MAX_PREFIX_STORE_MEGABYTES + 1;
+        settings.prefix_store_megabytes = None;
+        settings.validate().unwrap();
+        settings.prefix_store_megabytes = Some(ServeSettings::MAX_PREFIX_STORE_MEGABYTES + 1);
         assert!(settings.validate().is_err());
     }
 }

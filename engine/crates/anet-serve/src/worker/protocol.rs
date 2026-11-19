@@ -95,6 +95,25 @@ impl WirePriority {
     }
 }
 
+/// The store limit of one chat model: the site's figure where it set
+/// one; otherwise the key-value state of one whole context of the model,
+/// so the prompt a site sends most fits, within what the budget leaves
+/// after the model's own load (specs/0077, EFM-10). Whole megabytes,
+/// rounded down.
+pub fn prefix_store_megabytes_for(
+    configured: Option<u32>,
+    one_context_state_bytes: u64,
+    budget_bytes: u64,
+    load_reservation_bytes: u64,
+) -> u32 {
+    if let Some(megabytes) = configured {
+        return megabytes;
+    }
+    let room_after_the_load = budget_bytes.saturating_sub(load_reservation_bytes);
+    let bytes = one_context_state_bytes.min(room_after_the_load);
+    u32::try_from(bytes >> 20).unwrap_or(u32::MAX)
+}
+
 /// How a chat model's engine thread is set up (specs/0063, specs/0065):
 /// what the site's settings say about shared steps, stored prefixes,
 /// waiting and the scheduling class.
@@ -113,11 +132,13 @@ pub struct WireEngineSettings {
 }
 
 impl WireEngineSettings {
-    pub fn of(settings: &anet_trust::access::ServeSettings) -> Self {
+    /// The site's settings for one model, whose store limit was resolved
+    /// for it by [`prefix_store_megabytes_for`].
+    pub fn of(settings: &anet_trust::access::ServeSettings, prefix_store_megabytes: u32) -> Self {
         Self {
             sequences: NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN),
             cached_prefixes: settings.cached_prefixes_per_model,
-            prefix_store_megabytes: settings.prefix_store_megabytes,
+            prefix_store_megabytes,
             compute_priority: WirePriority::of(settings.compute_priority),
             max_waiting: settings.max_queue,
             waiting_limit_seconds: settings.waiting_limit_seconds,
@@ -736,5 +757,40 @@ mod tests {
             WorkerMessage::Unloaded {}
         );
         assert!(serde_json::from_str::<WorkerMessage>(r#"{"type":"unloaded","x":1}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod prefix_store_sizing_tests {
+    use super::prefix_store_megabytes_for;
+
+    const MIB: u64 = 1 << 20;
+
+    /// specs/0077 EFM-10: a site's own figure stands; unset, the store
+    /// holds one context's state, within what the budget leaves after the
+    /// load, in whole megabytes.
+    #[test]
+    fn the_store_limit_follows_the_model_within_the_budget() {
+        assert_eq!(
+            prefix_store_megabytes_for(Some(64), 900 * MIB, 2048 * MIB, 1500 * MIB),
+            64
+        );
+        assert_eq!(
+            prefix_store_megabytes_for(Some(0), 900 * MIB, 2048 * MIB, 100 * MIB),
+            0
+        );
+        assert_eq!(
+            prefix_store_megabytes_for(None, 448 * MIB, 16384 * MIB, 1500 * MIB),
+            448
+        );
+        assert_eq!(
+            prefix_store_megabytes_for(None, 900 * MIB, 2048 * MIB, 1500 * MIB),
+            548
+        );
+        assert_eq!(
+            prefix_store_megabytes_for(None, 900 * MIB, 1024 * MIB, 1500 * MIB),
+            0
+        );
+        assert_eq!(prefix_store_megabytes_for(None, MIB - 1, 16384 * MIB, 0), 0);
     }
 }
