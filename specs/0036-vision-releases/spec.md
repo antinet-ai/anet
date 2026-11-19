@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The vision half of signed updates, left by specs/0054 ("the vision half stays with 0036"), which ends specs/0030 VIS-11. AGENTS.md section 1 (only a controlled build machine makes releases and every release is signed; update bundles are fuzzed), section 2 (verify every update before loading it; a CycloneDX SBOM listing every library; five years of security updates), section 3 (keep every old version and keep rollback possible) |
 | Affects | `anet-trust` (`vision_archive`: the archive's writer and checked reader, with a fuzz target); `anet-sign` (`vision-archive`); `anet-cli` (the release check, install and start check with the archive; `--vision` and `--vision-install` from an installed release); `anet-sbom` (`--vision-lock`); `engine/scripts/release.sh` (`--vision`); `vision/scripts/build.sh` and `vision/CMakeLists.txt` (the source record); `specs/0030` (VIS-11 withdrawn); `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-19 ("finish all") |
@@ -55,18 +55,18 @@ Out: building the vision tier inside `release.sh` (it builds in its own images, 
 
 | ID | Check | Evidence |
 |---|---|---|
-| VRL-1 | `anet-trust` unit tests: a tree with files, an executable, a nested directory and a version link round-trips to the same bytes twice; a device, a link out of the tree, an absolute link and a long path are refused. | Not yet run. |
-| VRL-2 | Unit tests: each refusal (checksum, kind, `..`, duplicate, child before parent, escaping link, trailing data, entry and size bounds) on crafted archives. | Not yet run. |
-| VRL-3 | `anet-sign` test: archive written; existing output refused. | Not yet run. |
-| VRL-4 | `release.sh` run in the Linux container with a stub install: refused without `source.json`, with another commit and with local changes; accepted with the right one, the archive listed in the manifest. | Not yet run. |
-| VRL-5 | `anet-cli` release tests: a Linux release with and without the archive passes; a macOS release with it is refused. | Not yet run. |
-| VRL-6 | Linux install test: the tree unpacked with its modes and links; a damaged archive leaves no release and no partial folder. | Not yet run. |
-| VRL-7 | Linux test: a changed file, a changed mode, a changed link and an extra file each refuse the start. | Not yet run. |
-| VRL-8 | `anet-cli` tests of the option rule with an installed release and without one. | Not yet run. |
-| VRL-9 | A build with and without Git metadata and without the variables. | Not yet run. |
-| VRL-10 | `anet-sbom` test: the lock's items appear as components; a malformed lock is refused. | Not yet run. |
-| VRL-11 | `cargo fuzz run vision_archive` for 30 minutes. | Not yet run. |
-| VRL-12 | The diffs. | Not yet run. |
+| VRL-1 | `anet-trust` unit tests: a tree with files, an executable, a nested directory and a version link round-trips to the same bytes twice; a device, a link out of the tree, an absolute link and a long path are refused. | Run 2026-11-19 on macOS: `cargo test -p anet-trust --lib vision_archive`, 10 passed: a tree with an executable, nested folders, a version link and a link up a level writes the same bytes twice, unpacks with modes 755 and 644 and its links, and archives again to the same bytes; a link out of the tree, an absolute link, a dangling link and a socket are refused, as is a 300-byte path. |
+| VRL-2 | Unit tests: each refusal (checksum, kind, `..`, duplicate, child before parent, escaping link, trailing data, entry and size bounds) on crafted archives. | Same run: a bad checksum, a hard-link entry, a `..` component, a repeated path, paths out of order, a file before its directory, links that leave the tree, are absolute or point at nothing, a byte after the end, a missing end block, an archive that ends inside a file, padding that is not zero, and 20,001 entries are each refused; the fuzz seed reads. |
+| VRL-3 | `anet-sign` test: archive written; existing output refused. | Run 2026-11-19 on macOS: `a_vision_archive_is_a_new_file_and_never_replaces_one` passed: the archive reads back, a second write to the same path is refused with the first file unchanged, and a tree with an escaping link leaves no file. |
+| VRL-4 | `release.sh` run in the Linux container with a stub install: refused without `source.json`, with another commit and with local changes; accepted with the right one, the archive listed in the manifest. | Run 2026-11-19 and 2026-11-20 in the Linux arm64 container from a committed clone, with the RV1126B install and a test key: `release.sh --vision` refused a missing `source.json`, another commit, local changes, an `x86-64` target on `linux-aarch64` and a malformed record, each with its reason, then built release 7 with `anet-vision.tar` (113 MB) listed in its signed manifest. |
+| VRL-5 | `anet-cli` release tests: a Linux release with and without the archive passes; a macOS release with it is refused. | Run 2026-11-20 on macOS: `cargo test -p anet-cli release::`, 13 passed: a Linux release with the archive checks and installs, a macOS release with it is refused naming the archive, an offered folder with its own `vision` folder is refused. |
+| VRL-6 | Linux install test: the tree unpacked with its modes and links; a damaged archive leaves no release and no partial folder. | Run 2026-11-20 on Linux arm64 under systemd (`tests/linux-service/vision-release.sh`, release 7 installed with `anet service install`): the tree is unpacked root-owned, 288 files and 47 links, every link inside the tree, nothing writable by others. macOS unit test: a damaged archive leaves no release, no partial folder and no record. |
+| VRL-7 | Linux test: a changed file, a changed mode, a changed link and an extra file each refuse the start. | Same Linux run: `anet version` from the installed release checks the tree; a planted library, a changed library and a changed mode each make `anet version` fail and the service fail to start, naming the entry, and the restored tree starts again. macOS unit tests: an extra file and a changed mode are found; an offered folder without its tree has nothing to compare. |
+| VRL-8 | `anet-cli` tests of the option rule with an installed release and without one. | Same Linux run: `anet serve --vision` from the installed release with a copied worker, or with another install folder, is refused naming the option and the expected path. macOS unit tests: a path through a link to the release's own tree is taken; a release without the archive and a folder whose tree is not unpacked are refused. |
+| VRL-9 | A build with and without Git metadata and without the variables. | Run 2026-11-19 on macOS: `vision/test/test_source_record.py`, 3 passed: a Git checkout records its commit and `clean` true, then false after a change; a copy without Git is refused without the two variables and recorded with them; a short commit, a `clean` other than true or false and an unknown target are refused. The three build scripts call it after their install step; a full vision build with it is owed to the build machine (TODO.md). |
+| VRL-10 | `anet-sbom` test: the lock's items appear as components; a malformed lock is refused. | Run 2026-11-19 on macOS: `cargo test -p anet-sbom`, passed, with the lock tests (items for the target kept, other targets and media left out, the real lock read, five malformed items and another schema refused). Release 7's SBOM lists 31 vision items for `rv1126b`, each a dependency of the engine. |
+| VRL-11 | `cargo fuzz run vision_archive` for 30 minutes. | Run 2026-11-19 on macOS: `cargo +nightly fuzz run vision_archive` for 1,800 seconds, 19,275,015 runs, no finding. |
+| VRL-12 | The diffs. | Done 2026-11-19: specs/0030 VIS-11 marked withdrawn; `security/threat-model.md` names the archive in way in 15 and gains two rows (the archive's controls, the build's source), and its vision rows no longer say the tier is kept out of releases; TODO.md updated. |
 
 ## Design
 
@@ -84,10 +84,11 @@ Out: building the vision tier inside `release.sh` (it builds in its own images, 
 
 ## Risks and open questions
 
-1. **Writes into the install.** If the worker writes below its install directory, a root-owned tree breaks it. Checked by running the vision suite against a read-only install (VRL-6 evidence).
+1. **Writes into the install.** If the worker writes below its install directory, a root-owned tree breaks it. Checked 2026-11-20: the real worker started and answered from release 7's installed tree mounted read-only (`the_real_worker_listens_on_nothing_and_refuses_what_waits`, passed; one earlier run lost its connection at the third refused route and passed when rerun, recorded in TODO.md).
 2. **The model-protection guard and chip SDK libraries** are closed binaries inside the tree; signing them shows they are the ones built, not what they do (specs/0030, Risks 1).
 
 ## Status log
 
 - 2026-11-19: Drafted and approved by Ibrahim Rayamah by delegation ("finish all", after the list of what is left of the vision tier). Decided under that delegation, as the strictest option verifiable here: the archive inside the engine release rather than a separate bundle; a ustar subset with nothing but directories, files and in-tree links; a check of the unpacked tree at every start; the vision options fixed to the release's own copy.
 - 2026-11-20: VRL-7 and VRL-8 corrected under the same delegation after the first Linux run: `anet service install` runs from the offered release folder, which holds the archive but no tree yet, and REL-9 checks that folder as the running release. The tree is compared whenever the folder holds it; a folder without it serves no vision.
+- 2026-11-20: Moved to Implemented by Ibrahim Rayamah's instruction ("finish all"), every evidence row run. Owed elsewhere (TODO.md): a full vision build that writes its own `source.json` on the build machine, and the same on an x86-64 machine.
