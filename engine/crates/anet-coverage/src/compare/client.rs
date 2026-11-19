@@ -15,6 +15,9 @@ pub struct ChatCall {
     pub user_text: String,
     pub output_token_limit: u32,
     pub answer_schema: Option<serde_json::Value>,
+    /// The engine's own request fields that switch its thinking off,
+    /// added to every request (specs/0077, EFM-14).
+    pub no_thinking_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +51,9 @@ impl ChatCall {
                 "type": "json_schema",
                 "json_schema": { "name": "answer", "strict": true, "schema": schema }
             });
+        }
+        for (field, value) in &self.no_thinking_fields {
+            body[field] = value.clone();
         }
         body
     }
@@ -235,5 +241,28 @@ mod tests {
         let mut reading = StreamReading::default();
         let failed = reading.take(b"data: {not json\n", Instant::now());
         assert!(matches!(failed, Err(CompareError::StreamEvent(_))));
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::ChatCall;
+
+    /// specs/0077 EFM-14: each engine's own no-thinking field reaches the
+    /// request beside the prompt.
+    #[test]
+    fn the_engines_no_thinking_fields_are_sent() {
+        let mut fields = serde_json::Map::new();
+        fields.insert("reasoning_effort".to_string(), "none".into());
+        let call = ChatCall {
+            model: "m".to_string(),
+            user_text: "Say hello. /no_think".to_string(),
+            output_token_limit: 4,
+            answer_schema: None,
+            no_thinking_fields: fields,
+        };
+        let body = call.body();
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(body["messages"][0]["content"], "Say hello. /no_think");
     }
 }

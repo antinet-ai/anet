@@ -54,6 +54,11 @@ pub struct PlannedEngine {
     /// taken from then.
     pub ready_marker: Option<PathBuf>,
     pub request_model: String,
+    /// The engine's own request fields that switch thinking off, sent with
+    /// every request beside the prompt's `/no_think` (specs/0077, EFM-14):
+    /// a model whose template ignores the tag still answers without
+    /// reasoning where the engine has a field for it.
+    pub no_thinking_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Where the engine listens: given, or written by the engine into a file
@@ -160,6 +165,7 @@ async fn wait_for_first_answer(
     source: &TargetSource,
     ready_marker: Option<&Path>,
     request_model: &str,
+    no_thinking_fields: &serde_json::Map<String, serde_json::Value>,
     log: &Path,
 ) -> Result<(Target, f64), CompareError> {
     let mut clock_started_at = ready_marker.is_none().then_some(process.started_at);
@@ -168,6 +174,7 @@ async fn wait_for_first_answer(
         user_text: "Say hello. /no_think".to_string(),
         output_token_limit: 4,
         answer_schema: None,
+        no_thinking_fields: no_thinking_fields.clone(),
     };
     let deadline = Instant::now() + TIME_TO_FIRST_ANSWER_LIMIT;
     while Instant::now() < deadline {
@@ -216,6 +223,7 @@ async fn take_turn(
             &source,
             engine.ready_marker.as_deref(),
             &engine.request_model,
+            &engine.no_thinking_fields,
             &log,
         )
         .await?;
@@ -223,6 +231,7 @@ async fn take_turn(
             model: engine.request_model.clone(),
             output_token_limit: OUTPUT_TOKEN_LIMIT,
             concurrency_levels: CONCURRENCY_LEVELS.to_vec(),
+            no_thinking_fields: engine.no_thinking_fields.clone(),
         };
         let root_process = process.process_id();
         let mut memory_sampler = None;

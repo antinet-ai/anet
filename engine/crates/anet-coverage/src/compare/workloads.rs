@@ -94,6 +94,7 @@ pub struct WorkloadSettings {
     pub model: String,
     pub output_token_limit: u32,
     pub concurrency_levels: Vec<usize>,
+    pub no_thinking_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 pub struct WorkloadResults {
@@ -121,6 +122,7 @@ fn chat(settings: &WorkloadSettings, user_text: String) -> ChatCall {
         user_text,
         output_token_limit: settings.output_token_limit,
         answer_schema: None,
+        no_thinking_fields: settings.no_thinking_fields.clone(),
     }
 }
 
