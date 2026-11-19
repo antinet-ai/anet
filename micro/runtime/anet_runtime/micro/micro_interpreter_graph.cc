@@ -60,6 +60,26 @@ int CheckDynamicTensors(const AnetRuntimeIntArray* const tensor_indices,
   return -1;
 }
 
+AnetRuntimeStatus EveryOutputWasPrepared(const MicroContext& micro_context,
+                                         const AnetRuntimeNode& node,
+                                         const ANET_MICRO_RUNTIMERegistration* registration) {
+  // A custom kernel's outputs are its own contract (an NPU operator need not prepare them), and IF
+  // and WHILE write theirs by copying a subgraph's, whose count their prepare checks.
+  const int32_t code = registration->builtin_code;
+  if (node.outputs == nullptr || code == BuiltinOperator_CUSTOM || code == BuiltinOperator_IF ||
+      code == BuiltinOperator_WHILE) {
+    return kAnetRuntimeOk;
+  }
+  for (int index = 0; index < node.outputs->size; ++index) {
+    if (node.outputs->data[index] >= 0 && !micro_context.OutputWasPrepared(index)) {
+      MicroPrintf("Node %s lists output %d, which its kernel never prepares",
+                  OpNameFromRegistration(registration), index);
+      return kAnetRuntimeError;
+    }
+  }
+  return kAnetRuntimeOk;
+}
+
 }  // namespace
 
 MicroInterpreterGraph::MicroInterpreterGraph(
@@ -135,6 +155,7 @@ AnetRuntimeStatus MicroInterpreterGraph::PrepareSubgraphs() {
           subgraph_allocations_[subgraph_idx]
               .node_and_registrations[current_operator_index_]
               .registration;
+      GetMicroContext(context_)->ForgetPreparedOutputs();
       if (registration->prepare != nullptr) {
         AnetRuntimeStatus prepare_status = registration->prepare(context_, node);
         if (prepare_status != kAnetRuntimeOk) {
@@ -147,6 +168,9 @@ AnetRuntimeStatus MicroInterpreterGraph::PrepareSubgraphs() {
         GetMicroContext(context_)->ResetDecompressionMemoryAllocations();
 #endif  // USE_ANET_MICRO_RUNTIME_COMPRESSION
       }
+
+      ANET_RUNTIME_ENSURE_STATUS(
+          EveryOutputWasPrepared(*GetMicroContext(context_), *node, registration));
 
       const int dynamic_tensor_index = CheckDynamicTensors(
           node->outputs, subgraph_allocations_[subgraph_idx].tensors);

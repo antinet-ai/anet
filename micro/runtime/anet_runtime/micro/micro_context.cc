@@ -43,6 +43,9 @@ AnetRuntimeTensor* MicroContext::AllocateTempOutputTensor(const AnetRuntimeNode*
   if (tensor_index < 0) {
     return nullptr;
   }
+  if (index < kLargestTrackedOutputCount) {
+    prepared_outputs_ |= uint64_t{1} << index;
+  }
   return AllocateTempAnetRuntimeTensor(tensor_index);
 }
 

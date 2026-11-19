@@ -103,6 +103,10 @@ AnetRuntimeStatus CreateInterGateMulParams(
 // infinite clip over an infinite scale, would be converted to int16_t (specs/0076).
 bool LstmCellStateIsRepresentable(float cell_state_scale, float cell_clip);
 
+// CreateLstmSizeInfo reads three dimensions of the input and the second of the hidden state.
+bool LstmShapesHaveSizeInfoRanks(const AnetRuntimeIntArray* input_tensor_shape,
+                                 const AnetRuntimeIntArray* hidden_state_tensor_shape);
+
 // Create the additional information about the cell state, which include:
 // cell_state_scale_power: used in integer nonlinear function (e.g., tanh)
 // quantized_cell_clip: quantized cell clip range

@@ -113,6 +113,9 @@ class AllocationInfoBuilder {
   AnetRuntimeStatus ValidateSubgraph(const SubGraph* subgraph,
                                 AnetRuntimeEvalTensor* eval_tensors);
 
+  bool TensorIsUnwritten(const SubGraph& subgraph,
+                         const AllocationInfo* subgraph_allocation_info,
+                         int tensor_index) const;
   bool OperatorIsCustom(const Operator& op) const;
 
   const anet_runtime::Model* model_ = nullptr;

@@ -13,6 +13,11 @@ namespace anet_micro_replay {
 constexpr size_t kLargestModelBytes = 1024 * 1024;
 constexpr size_t kDigestBytes = 32;
 
+// What the arena holds before every load. A model's statuses and outputs must not depend on it,
+// so the replay runs every input once with each fill and compares them (specs/0076, FUP-19).
+constexpr uint8_t kArenaFill = 0xA5;
+constexpr uint8_t kOtherArenaFill = 0x3C;
+
 struct InputResult {
   anet_micro_status load_status;
   bool invoked;
@@ -44,6 +49,7 @@ struct ModelRun {
   const ModelRedZone* red_zones;
   size_t red_zone_count;
   bool digest_outputs;
+  uint8_t arena_fill;
 };
 
 // Accepts 1 to kLargestModelBytes bytes; anything else is not an input.
@@ -56,7 +62,7 @@ bool IsAnInput(size_t size);
 InputResult RunModel(const ModelRun& run);
 
 // Runs fuzz bytes as both the model and the source of its inputs.
-InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs);
+InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs, uint8_t arena_fill);
 
 }  // namespace anet_micro_replay
 

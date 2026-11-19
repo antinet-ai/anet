@@ -2,6 +2,7 @@
 #define ANET_RUNTIME_MICRO_MICRO_CONTEXT_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 
 #include "anet_runtime/micro/micro_common.h"
@@ -55,6 +56,16 @@ class MicroContext {
   // GetOutput/GetOutputSafe to get a temp output tensor. The returned tensor
   // shall be freed via calling DeallocateTempAnetRuntimeTensor.
   AnetRuntimeTensor* AllocateTempOutputTensor(const AnetRuntimeNode* node, int index);
+
+  // Which outputs the operator being prepared has asked for. A kernel writes only the outputs it
+  // prepares, so an output it never asks for would keep whatever the arena held (specs/0076,
+  // FUP-20).
+  static constexpr int kLargestTrackedOutputCount = 64;
+  void ForgetPreparedOutputs() { prepared_outputs_ = 0; }
+  bool OutputWasPrepared(int index) const {
+    return index >= 0 && index < kLargestTrackedOutputCount &&
+           (prepared_outputs_ >> index) & 1u;
+  }
 
   // Returns a temporary AnetRuntimeTensor struct for the specified intermediate
   // tensor of a given mode. This is the recommended API over the deprecated
@@ -181,6 +192,8 @@ class MicroContext {
 
   const CustomDecodeRegistration* custom_decode_registrations_ = nullptr;
   size_t custom_decode_registrations_size_ = 0;
+
+  uint64_t prepared_outputs_ = 0;
 
   ANET_RUNTIME_REMOVE_VIRTUAL_DELETE
 };

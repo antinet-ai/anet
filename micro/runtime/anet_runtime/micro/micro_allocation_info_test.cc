@@ -96,7 +96,9 @@ TEST(MicroAllocationInfoTest, TestMultiSubgraphWithIf) {
   EXPECT_EQ(allocation_info[9].last_used, 5);
 }
 
-TEST(MicroAllocationInfoTest, TestMultiSubgraphWithIfAndEmptySubgraph) {
+// The else branch has no operators, so its output is never written and running it would hand
+// IF whatever the arena held (specs/0076, FUP-19).
+TEST(MicroAllocationInfoTest, TestMultiSubgraphWithIfAndEmptySubgraphIsRefused) {
   constexpr int kArenaSize = 1024;
   uint8_t arena[kArenaSize];
   const anet_runtime::Model* model =
@@ -109,29 +111,8 @@ TEST(MicroAllocationInfoTest, TestMultiSubgraphWithIfAndEmptySubgraph) {
   anet_runtime::SubgraphAllocations* subgraph_allocations =
       micro_allocator->StartModelAllocation(model);
   builder.InitializeAllocationInfo(nullptr, subgraph_allocations);
-  builder.MarkAllocationLifetimes(0, nullptr, nullptr, subgraph_allocations);
-  EXPECT_EQ(builder.AllocationCount(), 10);
-  anet_runtime::AllocationInfo* allocation_info = builder.Finish();
-  EXPECT_EQ(allocation_info[0].first_created, 0);
-  EXPECT_EQ(allocation_info[0].last_used, 4);
-  EXPECT_EQ(allocation_info[1].first_created, 0);
-  EXPECT_EQ(allocation_info[1].last_used, 4);
-  EXPECT_EQ(allocation_info[2].first_created, 0);
-  EXPECT_EQ(allocation_info[2].last_used, 4);
-  EXPECT_EQ(allocation_info[3].first_created, 1);
-  EXPECT_EQ(allocation_info[3].last_used, 4);
-  EXPECT_EQ(allocation_info[4].first_created, 2);
-  EXPECT_EQ(allocation_info[4].last_used, 3);
-  EXPECT_EQ(allocation_info[5].first_created, 2);
-  EXPECT_EQ(allocation_info[5].last_used, 3);
-  EXPECT_EQ(allocation_info[6].first_created, 3);
-  EXPECT_EQ(allocation_info[6].last_used, 3);
-  EXPECT_EQ(allocation_info[7].first_created, 4);
-  EXPECT_EQ(allocation_info[7].last_used, 4);
-  EXPECT_EQ(allocation_info[8].first_created, 4);
-  EXPECT_EQ(allocation_info[8].last_used, 4);
-  EXPECT_EQ(allocation_info[9].first_created, 4);
-  EXPECT_EQ(allocation_info[9].last_used, 4);
+  EXPECT_EQ(builder.MarkAllocationLifetimes(0, nullptr, nullptr, subgraph_allocations),
+            kAnetRuntimeError);
 }
 
 TEST(MicroAllocationInfoTest, TestMultiSubgraphWithIfAndInputSubgraphOverlap) {

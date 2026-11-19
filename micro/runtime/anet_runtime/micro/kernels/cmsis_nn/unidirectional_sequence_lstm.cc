@@ -334,6 +334,9 @@ AnetRuntimeStatus UnidirectionalSequenceLstmPrepare(AnetRuntimeContext* context,
   }
 
   op_data_lstm->cell_gate_nonlinear_type = builtin_data->activation;
+  ANET_RUNTIME_ENSURE(context, LstmShapesHaveSizeInfoRanks(
+                                   lstm_tensors.GetInternalTensor(kLstmInputTensor)->dims,
+                                   lstm_tensors.HiddenStateTensor()->dims));
   op_data_lstm->size_info =
       CreateLstmSizeInfo(builtin_data->time_major,
                          lstm_tensors.GetInternalTensor(kLstmInputTensor)->dims,

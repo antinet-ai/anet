@@ -63,6 +63,12 @@ AnetRuntimeStatus IfPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node) 
   ANET_RUNTIME_ENSURE_EQ(
       context, num_outputs,
       graph_info.NumSubgraphOutputs(op_data->then_subgraph_index));
+  // Either branch may run, and IF's outputs are copied from whichever did (specs/0076, FUP-20).
+  ANET_RUNTIME_ENSURE_EQ(context, num_inputs,
+                    graph_info.NumSubgraphInputs(op_data->else_subgraph_index));
+  ANET_RUNTIME_ENSURE_EQ(
+      context, num_outputs,
+      graph_info.NumSubgraphOutputs(op_data->else_subgraph_index));
 
   return kAnetRuntimeOk;
 }

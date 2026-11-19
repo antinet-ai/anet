@@ -161,6 +161,11 @@ AnetRuntimeStatus CreateInterGateMulParams(
                             &op_params->output_shift);
 }
 
+bool LstmShapesHaveSizeInfoRanks(const AnetRuntimeIntArray* input_tensor_shape,
+                                 const AnetRuntimeIntArray* hidden_state_tensor_shape) {
+  return input_tensor_shape->size == 3 && hidden_state_tensor_shape->size == 2;
+}
+
 bool LstmCellStateIsRepresentable(const float cell_state_scale, const float cell_clip) {
   return std::isfinite(cell_state_scale) && cell_state_scale > 0.0f && !std::isnan(cell_clip);
 }

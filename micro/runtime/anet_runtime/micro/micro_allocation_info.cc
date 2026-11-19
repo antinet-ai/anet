@@ -216,6 +216,16 @@ AnetRuntimeStatus AllocationInfoBuilder::InitializeAllocationInfo(
   return kAnetRuntimeOk;
 }
 
+// No operator writes a variable tensor before reading it; allocation sets it to its zero point.
+bool AllocationInfoBuilder::TensorIsUnwritten(
+    const SubGraph& subgraph, const AllocationInfo* subgraph_allocation_info,
+    int tensor_index) const {
+  return subgraph_allocation_info[tensor_index].needs_allocating &&
+         subgraph_allocation_info[tensor_index].first_created ==
+             kUninitializedLifetime &&
+         !subgraph.tensors()->Get(tensor_index)->is_variable();
+}
+
 bool AllocationInfoBuilder::OperatorIsCustom(const Operator& op) const {
   const auto* operator_codes = model_->operator_codes();
   return operator_codes != nullptr && op.opcode_index() < operator_codes->size() &&
@@ -260,9 +270,7 @@ AnetRuntimeStatus AllocationInfoBuilder::MarkAllocationLifetimes(
          ++n) {
       const int tensor_index = op->inputs()->Get(n);
       if (tensor_index < 0 ||
-          !subgraph_allocation_info[tensor_index].needs_allocating ||
-          subgraph_allocation_info[tensor_index].first_created !=
-              kUninitializedLifetime) {
+          !TensorIsUnwritten(*subgraph, subgraph_allocation_info, tensor_index)) {
         continue;
       }
       const bool planned_offline =
@@ -289,8 +297,9 @@ AnetRuntimeStatus AllocationInfoBuilder::MarkAllocationLifetimes(
 
     // Control flow operators can invoke subgraphs. Plan these subgraphs
     // before continuing on to the rest of the graph.
-    MarkSubgraphLifetimesIfNecessary(op, scratch_buffer_requests,
-                                     scratch_buffer_handles, allocations);
+    // A branch's refusal must refuse the model (specs/0076, FUP-16 and FUP-19).
+    ANET_RUNTIME_ENSURE_STATUS(MarkSubgraphLifetimesIfNecessary(
+        op, scratch_buffer_requests, scratch_buffer_handles, allocations));
 
     // Figure out when the last use of each tensor is.
     for (size_t n = 0; op->inputs() != nullptr && n < op->inputs()->size();
@@ -339,6 +348,13 @@ AnetRuntimeStatus AllocationInfoBuilder::MarkAllocationLifetimes(
   for (size_t i = 0;
        subgraph->outputs() != nullptr && i < subgraph->outputs()->size(); ++i) {
     const int tensor_index = subgraph->outputs()->Get(i);
+    // An output nothing writes would hand the caller whatever the arena held (specs/0076,
+    // FUP-19).
+    if (TensorIsUnwritten(*subgraph, subgraph_allocation_info, tensor_index)) {
+      MicroPrintf("Subgraph %d output tensor %d is never written", subgraph_idx,
+                  tensor_index);
+      return kAnetRuntimeError;
+    }
     AllocationInfo* current = &subgraph_allocation_info[tensor_index];
     // Make sure to assign the First created value of the subgraph output
     // This will handle the case where the subgraph is empty. This helps

@@ -15,7 +15,8 @@ namespace anet_micro_replay {
 namespace {
 
 constexpr size_t kArenaBytes = 512 * 1024;
-constexpr size_t kLargestInputBytes = 64 * 1024;
+// An input tensor lives in the arena, so one that loaded always fits here and is always written.
+constexpr size_t kLargestInputBytes = kArenaBytes;
 constexpr size_t kLargestOutputBytes = 64 * 1024;
 constexpr size_t kGuardBytes = 64;
 
@@ -52,8 +53,8 @@ GuardedBuffer<kLargestInputBytes> input_bytes;
 GuardedBuffer<kLargestOutputBytes> output_bytes;
 size_t previous_model_size = kLargestModelBytes;
 
-void ResetSharedBuffers(size_t model_size) {
-  std::memset(arena.bytes, kResetPattern, sizeof(arena.bytes));
+void ResetSharedBuffers(size_t model_size, uint8_t arena_fill) {
+  std::memset(arena.bytes, arena_fill, sizeof(arena.bytes));
   std::memset(input_bytes.bytes, kResetPattern, sizeof(input_bytes.bytes));
   std::memset(output_bytes.bytes, kResetPattern, sizeof(output_bytes.bytes));
   if (previous_model_size > model_size) {
@@ -148,7 +149,7 @@ bool IsAnInput(size_t size) { return size > 0 && size <= kLargestModelBytes; }
 InputResult RunModel(const ModelRun& run) {
   InputResult result = {};
   UnpoisonModelBytes();
-  ResetSharedBuffers(run.model_size);
+  ResetSharedBuffers(run.model_size, run.arena_fill);
   // The runtime reads the model in place, so it is copied to an aligned buffer first, exactly as
   // firmware keeps a model in aligned flash.
   std::memcpy(model_bytes.bytes, run.model, run.model_size);
@@ -203,8 +204,8 @@ InputResult RunModel(const ModelRun& run) {
   return result;
 }
 
-InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs) {
-  return RunModel({data, size, data, size, nullptr, 0, digest_outputs});
+InputResult RunInput(const uint8_t* data, size_t size, bool digest_outputs, uint8_t arena_fill) {
+  return RunModel({data, size, data, size, nullptr, 0, digest_outputs, arena_fill});
 }
 
 }  // namespace anet_micro_replay
