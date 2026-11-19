@@ -190,23 +190,5 @@ inline void AbortImpl() {
 #endif
 #endif  // ANET_RUNTIME_ATTRIBUTE_WEAK
 
-#ifndef ANET_RUNTIME_NO_SANITIZE_INTEGER_OVERFLOW
-#if defined(__has_attribute)
-#if __has_attribute(no_sanitize)
-#if defined(__clang__)
-#define ANET_RUNTIME_NO_SANITIZE_INTEGER_OVERFLOW              \
-  __attribute__((no_sanitize("signed-integer-overflow"), \
-                 no_sanitize("unsigned-integer-overflow")))
-#else
-#define ANET_RUNTIME_NO_SANITIZE_INTEGER_OVERFLOW \
-  __attribute__((no_sanitize("signed-integer-overflow")))
-#endif
-#else
-#define ANET_RUNTIME_NO_SANITIZE_INTEGER_OVERFLOW
-#endif
-#else
-#define ANET_RUNTIME_NO_SANITIZE_INTEGER_OVERFLOW
-#endif
-#endif
 
 #endif  // ANET_RUNTIME_MICRO_COMPATIBILITY_H_

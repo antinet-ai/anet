@@ -33,6 +33,8 @@ enum class Damage {
   kConstantDataMisaligned,
   kBoolConstantNotZeroOrOne,
   kSubgraphWithoutTensors,
+  kOutputHoldsConstantData,
+  kInputHoldsConstantData,
 };
 
 constexpr size_t kParameterCount = 4;
@@ -128,6 +130,16 @@ size_t BuildGatherModel(Damage damage) {
     buffers.push_back(anet_runtime::CreateBuffer(
         builder, ExtraConstantBytes(builder, damage)));
   }
+  // One correctly sized and aligned four-byte value, so only its role makes the model invalid.
+  const bool writes_into_a_constant = damage == Damage::kOutputHoldsConstantData ||
+                                      damage == Damage::kInputHoldsConstantData;
+  const uint32_t written_constant_buffer = static_cast<uint32_t>(buffers.size());
+  if (writes_into_a_constant) {
+    const uint8_t four_zero_bytes[4] = {};
+    builder.ForceVectorAlignment(sizeof(four_zero_bytes), 1, 16);
+    buffers.push_back(anet_runtime::CreateBuffer(
+        builder, builder.CreateVector(four_zero_bytes, sizeof(four_zero_bytes))));
+  }
 
   const std::vector<int32_t> table_shape =
       damage == Damage::kRankAboveSix
@@ -141,11 +153,13 @@ size_t BuildGatherModel(Damage damage) {
   std::vector<flatbuffers::Offset<anet_runtime::Tensor>> tensors = {
       anet_runtime::CreateTensorDirect(
           builder, &table_shape, anet_runtime::TensorType_FLOAT32, 1, "table"),
-      anet_runtime::CreateTensorDirect(builder, &one_shape,
-                                       anet_runtime::TensorType_INT32, 0,
-                                       "index", index_quantization),
       anet_runtime::CreateTensorDirect(
-          builder, &one_shape, anet_runtime::TensorType_FLOAT32, 2, "value"),
+          builder, &one_shape, anet_runtime::TensorType_INT32,
+          damage == Damage::kInputHoldsConstantData ? written_constant_buffer : 0, "index",
+          index_quantization),
+      anet_runtime::CreateTensorDirect(
+          builder, &one_shape, anet_runtime::TensorType_FLOAT32,
+          damage == Damage::kOutputHoldsConstantData ? written_constant_buffer : 2, "value"),
   };
   if (AddsExtraConstant(damage)) {
     // An unused constant, so only the load checks see it.
@@ -289,7 +303,9 @@ void EachContentRuleRefusesItsFault() {
                             Damage::kZeroPointMisaligned,
                             Damage::kConstantDataMisaligned,
                             Damage::kBoolConstantNotZeroOrOne,
-                            Damage::kSubgraphWithoutTensors};
+                            Damage::kSubgraphWithoutTensors,
+                            Damage::kOutputHoldsConstantData,
+                            Damage::kInputHoldsConstantData};
   for (const Damage damage : refused) {
     const size_t size = BuildGatherModel(damage);
     ANET_CHECK(size > 0);

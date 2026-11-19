@@ -25,6 +25,7 @@ add_executable(anet_micro_tests
   test_sha256.cc
   test_load.cc
   test_tensors.cc
+  test_subgraph_calls.cc
   ${embedded_sources})
 target_include_directories(anet_micro_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(anet_micro_tests PRIVATE anet_micro)
@@ -34,7 +35,8 @@ if(ANET_MICRO_DEVICE)
   target_compile_definitions(anet_micro_tests PRIVATE ANET_MICRO_DEVICE)
   anet_micro_make_device_executable(anet_micro_tests)
 else()
-  target_sources(anet_micro_tests PRIVATE test_built_models.cc test_kernel_prepare.cc)
+  target_sources(anet_micro_tests PRIVATE test_built_models.cc test_kernel_prepare.cc
+    test_kernel_findings.cc)
 endif()
 
 add_test(NAME anet_micro_tests COMMAND anet_micro_tests)

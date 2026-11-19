@@ -25,6 +25,10 @@ const TestCase kTests[] = {
     {"tensor information describes the model", TensorInformationDescribesTheModel},
     {"mismatched tensor access is refused", MismatchedTensorAccessIsRefused},
     {"person detection gives the reference scores", PersonDetectionGivesTheReferenceScores},
+    {"subgraph call cycles are refused", SubgraphCallCyclesAreRefused},
+    {"subgraph calls deeper than the limit are refused", SubgraphCallsDeeperThanTheLimitAreRefused},
+    {"too many subgraphs are refused", TooManySubgraphsAreRefused},
+    {"subgraph calls at the limit load and run", SubgraphCallsAtTheLimitLoadAndRun},
 #if !defined(ANET_MICRO_DEVICE)
     {"a missing custom operator is named", AMissingCustomOperatorIsNamed},
     {"an operator tensor index out of range is refused", AnOperatorTensorIndexOutOfRangeIsRefused},
@@ -37,6 +41,17 @@ const TestCase kTests[] = {
     {"kernel shapes that disagree are refused", KernelShapesThatDisagreeAreRefused},
     {"a zero convolution stride is refused", AZeroConvolutionStrideIsRefused},
     {"an out-of-range multiplier is refused", AnOutOfRangeMultiplierIsRefused},
+    {"a lookup table index past its values is refused", ALookupTableIndexPastItsValuesIsRefused},
+    {"a bool decode table outside zero and one is refused",
+     ABoolDecodeTableOutsideZeroAndOneIsRefused},
+    {"a misaligned decode table is refused", AMisalignedDecodeTableIsRefused},
+    {"a Huffman codeword past its tables is refused", AHuffmanCodewordPastItsTablesIsRefused},
+    {"a prune mask past its values is refused", APruneMaskPastItsValuesIsRefused},
+    {"a detection option of another type is refused", ADetectionOptionOfAnotherTypeIsRefused},
+    {"two classes per detection fill one row per box", TwoClassesPerDetectionFillOneRowPerBox},
+    {"a NaN score ranks below every number", ANotANumberScoreRanksBelowEveryNumber},
+    {"regular suppression of one box keeps the best class",
+     RegularSuppressionOfOneBoxKeepsTheBestClass},
 #endif
 };
 

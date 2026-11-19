@@ -1,5 +1,7 @@
 #include "model_check.h"
 
+#include "subgraph_calls.h"
+
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -218,6 +220,23 @@ bool SubgraphReferencesAreValid(const anet_runtime::Operator& op, size_t subgrap
   return true;
 }
 
+// Kernels write their outputs and firmware writes the model's inputs in place, so a tensor with
+// constant data in either role would have its data written into the model bytes, which a device
+// keeps in flash (specs/0076, FUP-15). The indices must already be known to be in range.
+bool NoneHoldConstantData(
+    const flatbuffers::Vector<int32_t>& indices,
+    const flatbuffers::Vector<flatbuffers::Offset<anet_runtime::Tensor>>& tensors,
+    const flatbuffers::Vector<flatbuffers::Offset<anet_runtime::Buffer>>& buffers) {
+  for (const int32_t index : indices) {
+    const auto* data =
+        buffers.Get(tensors.Get(static_cast<flatbuffers::uoffset_t>(index))->buffer())->data();
+    if (data != nullptr && data->size() != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool SubgraphIsValid(const anet_runtime::SubGraph& subgraph,
                      const flatbuffers::Vector<flatbuffers::Offset<anet_runtime::Buffer>>& buffers,
                      size_t operator_code_count, size_t subgraph_count) {
@@ -237,7 +256,8 @@ bool SubgraphIsValid(const anet_runtime::SubGraph& subgraph,
     return false;
   }
   if (!TensorIndicesAreValid(subgraph.inputs(), tensor_count, false) ||
-      !TensorIndicesAreValid(subgraph.outputs(), tensor_count, false)) {
+      !TensorIndicesAreValid(subgraph.outputs(), tensor_count, false) ||
+      !NoneHoldConstantData(*subgraph.inputs(), *tensors, buffers)) {
     return false;
   }
   const auto* operators = subgraph.operators();
@@ -254,6 +274,7 @@ bool SubgraphIsValid(const anet_runtime::SubGraph& subgraph,
         op->large_custom_options_offset() > kLargestInBufferOffset ||
         !TensorIndicesAreValid(op->inputs(), tensor_count, true) ||
         !TensorIndicesAreValid(op->outputs(), tensor_count, false) ||
+        !NoneHoldConstantData(*op->outputs(), *tensors, buffers) ||
         !TensorIndicesAreValid(op->intermediates(), tensor_count, false) ||
         !SubgraphReferencesAreValid(*op, subgraph_count) || !CustomOptionsAreValid(*op)) {
       return false;
@@ -323,7 +344,7 @@ bool ModelStructureIsValid(const uint8_t* model_bytes, size_t model_size) {
       return false;
     }
   }
-  return true;
+  return SubgraphCallsAreBounded(*model);
 }
 
 bool ModelOperatorsAreAvailable(const anet_runtime::Model& model, const anet_runtime::MicroOpResolver& resolver,

@@ -36,8 +36,11 @@ AnetRuntimeStatus DecodeStateLut::Setup(const AnetRuntimeTensor& input,
     }
   }
 
+  AnetRuntimeContext* const context = const_cast<AnetRuntimeContext*>(context_);
   compressed_indices_ = GetTensorData<uint8_t>(&input);
   count_indices_ = NumElements(&output);
+  ANET_RUNTIME_ENSURE(context, num_channels_ > 0);
+  ANET_RUNTIME_ENSURE_EQ(context, count_indices_ % num_channels_, 0);
   elements_per_channel_ =
       use_alternate_axis_ ? 1 : count_indices_ / num_channels_;
   value_table_ = &ancillary_data[kDcmSizeInBytes];
@@ -45,7 +48,48 @@ AnetRuntimeStatus DecodeStateLut::Setup(const AnetRuntimeTensor& input,
   compressed_bit_width_ =
       ancillary_data[kDcmParamsOffset] & kDcmParamsBitWidthMask;
 
+  // The tables, the indices and every index must fit the tensors they sit in,
+  // because Decode reads them without a check (specs/0076, FUP-4).
+  ANET_RUNTIME_ENSURE(context, compressed_bit_width_ >= 1);
+  size_t value_bytes = 0;
+  ANET_RUNTIME_ENSURE_OK(context, ValueBytesOf(output.type, &value_bytes));
+  const uint64_t table_bytes = static_cast<uint64_t>(num_channels_) *
+                               value_table_channel_stride_ * value_bytes;
+  ANET_RUNTIME_ENSURE(context, table_bytes <= ancillary.bytes - kDcmSizeInBytes);
+  ANET_RUNTIME_ENSURE(context, IsAlignedTo(value_table_, value_bytes));
+  if (output.type == kAnetRuntimeBool) {
+    ANET_RUNTIME_ENSURE(context,
+                        BytesAreBools(static_cast<const uint8_t*>(value_table_),
+                                      static_cast<size_t>(table_bytes)));
+  }
+  const uint64_t index_bytes =
+      (static_cast<uint64_t>(count_indices_) * compressed_bit_width_ + 7) / 8;
+  ANET_RUNTIME_ENSURE(context, index_bytes <= input.bytes);
+  ANET_RUNTIME_ENSURE(context,
+                      IsAlignedTo(compressed_indices_, IndexLoadBytes(output.type)));
+  for (size_t element = 0; element < count_indices_; ++element) {
+    const size_t index = ReadBits(compressed_indices_,
+                                  element * compressed_bit_width_,
+                                  compressed_bit_width_);
+    ANET_RUNTIME_ENSURE(context, index < value_table_channel_stride_);
+  }
+
   return kAnetRuntimeOk;
+}
+
+size_t DecodeStateLut::IndexLoadBytes(AnetRuntimeType output_type) const {
+  if (output_type != kAnetRuntimeInt8 || use_alternate_axis_) {
+    return 1;
+  }
+  switch (compressed_bit_width_) {
+    case 4:
+      return sizeof(uint64_t);
+    case 3:
+    case 2:
+      return sizeof(uint32_t);
+    default:
+      return 1;
+  }
 }
 
 AnetRuntimeStatus DecodeStateLut::Decode(const AnetRuntimeEvalTensor& input,

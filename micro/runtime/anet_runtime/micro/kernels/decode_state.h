@@ -1,6 +1,7 @@
 #ifndef ANET_RUNTIME_MICRO_KERNELS_DECODE_STATE_H_
 #define ANET_RUNTIME_MICRO_KERNELS_DECODE_STATE_H_
 
+#include <cstddef>
 #include <cstdint>
 
 #include "anet_runtime/micro/compatibility.h"
@@ -50,6 +51,24 @@ class DecodeState {
 
  protected:
   virtual ~DecodeState() = default;
+
+  // The bytes one value takes in a value table and in the output, for the types
+  // the lookup table and prune decoders write; any other type is an error.
+  static AnetRuntimeStatus ValueBytesOf(AnetRuntimeType type, size_t* value_bytes);
+
+  // Decoders read tensor data in place as wider types, which a model's constant
+  // data need not be aligned for.
+  static bool IsAlignedTo(const void* data, size_t alignment) {
+    return reinterpret_cast<uintptr_t>(data) % alignment == 0;
+  }
+
+  // Reads `bit_count` bits starting `first_bit` bits into `bytes`, most
+  // significant bit of each byte first, as every decoder packs its stream.
+  static size_t ReadBits(const uint8_t* bytes, size_t first_bit,
+                         size_t bit_count);
+
+  // A bool holding anything but 0 or 1 is undefined when it is read.
+  static bool BytesAreBools(const uint8_t* bytes, size_t count);
 
   // Decode Common Metadata constants
  public:

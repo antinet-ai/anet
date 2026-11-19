@@ -90,6 +90,7 @@ SECTIONS
   .stack (NOLOAD) :
   {
     . = ALIGN(8);
+    __stack_limit = .;
     . = . + __stack_size;
     __stack_top = .;
   } > SRAM

@@ -11,7 +11,10 @@ foreach(instrumented anet_micro anet_micro_runtime_micro anet_micro_runtime_sign
   target_compile_options(${instrumented} PRIVATE ${INSTRUMENTATION})
 endforeach()
 
-add_executable(anet_micro_fuzz_load_and_invoke load_and_invoke.cc)
+add_executable(anet_micro_fuzz_load_and_invoke load_and_invoke.cc
+  "${PROJECT_SOURCE_DIR}/replay/run_input.cc")
+target_include_directories(anet_micro_fuzz_load_and_invoke PRIVATE
+  "${PROJECT_SOURCE_DIR}/replay" "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(anet_micro_fuzz_load_and_invoke PRIVATE anet_micro)
 target_compile_options(anet_micro_fuzz_load_and_invoke PRIVATE ${ANET_MICRO_WARNINGS}
   ${FUZZ_SANITIZERS})
@@ -29,4 +32,26 @@ else()
   set(ANET_MICRO_DETECT_LEAKS 0)
 endif()
 set_tests_properties(anet_micro_fuzz_regression PROPERTIES ENVIRONMENT
+  "ASAN_OPTIONS=detect_leaks=${ANET_MICRO_DETECT_LEAKS}:abort_on_error=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+
+# Structure-aware targets that build a one-operator model around fuzzed operator inputs, so the
+# Decode and detection post-processing kernels run on almost every input (specs/0076, FUP-2 and
+# FUP-3).
+foreach(structured_target decode detection_postprocess)
+  set(fuzz_executable anet_micro_fuzz_${structured_target})
+  add_executable(${fuzz_executable} ${structured_target}.cc built_model.cc)
+  target_link_libraries(${fuzz_executable} PRIVATE anet_micro)
+  target_compile_options(${fuzz_executable} PRIVATE ${ANET_MICRO_WARNINGS} ${FUZZ_SANITIZERS})
+  target_link_options(${fuzz_executable} PRIVATE ${FUZZ_SANITIZERS})
+endforeach()
+
+# Every finding of the two structure-aware targets, minimised, run once with the sanitizers
+# (specs/0076, FUP-4 and FUP-5).
+add_test(NAME anet_micro_fuzz_decode_regression
+  COMMAND anet_micro_fuzz_decode -runs=0 "${CMAKE_CURRENT_SOURCE_DIR}/regression-decode")
+add_test(NAME anet_micro_fuzz_detection_regression
+  COMMAND anet_micro_fuzz_detection_postprocess -runs=0
+          "${CMAKE_CURRENT_SOURCE_DIR}/regression-detection")
+set_tests_properties(anet_micro_fuzz_decode_regression anet_micro_fuzz_detection_regression
+  PROPERTIES ENVIRONMENT
   "ASAN_OPTIONS=detect_leaks=${ANET_MICRO_DETECT_LEAKS}:abort_on_error=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")

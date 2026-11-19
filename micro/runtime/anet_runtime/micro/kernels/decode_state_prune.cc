@@ -36,8 +36,9 @@ AnetRuntimeStatus DecodeStatePrune::Setup(const AnetRuntimeTensor& input,
       return kAnetRuntimeError;
     }
 
-    ANET_RUNTIME_DCHECK(num_channels_ ==
-                  static_cast<size_t>(quantization->zero_point->size));
+    ANET_RUNTIME_ENSURE_EQ(const_cast<AnetRuntimeContext*>(context_),
+                           num_channels_,
+                           static_cast<size_t>(quantization->zero_point->size));
     bool has_non_zero_zp =
         std::any_of(quantization->zero_point->data,
                     quantization->zero_point->data + num_channels_,
@@ -66,11 +67,33 @@ AnetRuntimeStatus DecodeStatePrune::Setup(const AnetRuntimeTensor& input,
     }
   }
 
+  AnetRuntimeContext* const context = const_cast<AnetRuntimeContext*>(context_);
   compressed_indices_ = GetTensorData<uint8_t>(&input);
   count_indices_ = NumElements(&output);
+  ANET_RUNTIME_ENSURE(context, num_channels_ > 0);
+  ANET_RUNTIME_ENSURE_EQ(context, count_indices_ % num_channels_, 0);
   elements_per_channel_ =
       use_alternate_axis_ ? 1 : count_indices_ / num_channels_;
   value_table_ = &ancillary_data[kDcmSizeInBytes];
+
+  // One mask bit per output element, and one table value per set bit, must fit
+  // the tensors they sit in, because Decode reads them without a check
+  // (specs/0076, FUP-4).
+  size_t value_bytes = 0;
+  ANET_RUNTIME_ENSURE_OK(context, ValueBytesOf(output.type, &value_bytes));
+  ANET_RUNTIME_ENSURE(context, (count_indices_ + 7) / 8 <= input.bytes);
+  size_t kept_values = 0;
+  for (size_t element = 0; element < count_indices_; ++element) {
+    kept_values += ReadBits(compressed_indices_, element, 1);
+  }
+  const uint64_t table_bytes = static_cast<uint64_t>(kept_values) * value_bytes;
+  ANET_RUNTIME_ENSURE(context, table_bytes <= ancillary.bytes - kDcmSizeInBytes);
+  ANET_RUNTIME_ENSURE(context, IsAlignedTo(value_table_, value_bytes));
+  if (output.type == kAnetRuntimeBool) {
+    ANET_RUNTIME_ENSURE(context,
+                        BytesAreBools(static_cast<const uint8_t*>(value_table_),
+                                      kept_values));
+  }
 
   return kAnetRuntimeOk;
 }

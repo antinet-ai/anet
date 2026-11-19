@@ -41,6 +41,10 @@ class DecodeStateLut : public DecodeState {
   template <typename T>
   T* DecompressToBuffer(void* buffer);
 
+  // The width of the loads the int8 fast paths make from the indices, which
+  // the indices must be aligned for.
+  size_t IndexLoadBytes(AnetRuntimeType output_type) const;
+
   // optimized C++ for INT8, use_alt_axis == false
   void DecompressToBufferWidth4_16(int8_t* buffer);
   void DecompressToBufferWidth3_32(int8_t* buffer);

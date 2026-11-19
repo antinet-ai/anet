@@ -26,12 +26,86 @@ AnetRuntimeStatus DecodeStateHuffman::Setup(const AnetRuntimeTensor& input,
       (ancillary_data[kDcmTableSizeOffset] & kDcmTableSizeInitialMask) >>
       kDcmTableSizeInitialShift;
 
+  AnetRuntimeContext* const context = const_cast<AnetRuntimeContext*>(context_);
   if (!use_32bit_table_) {
-    ANET_RUNTIME_ENSURE_TYPES_EQ(const_cast<AnetRuntimeContext*>(context_), output.type,
-                            kAnetRuntimeInt8);
+    ANET_RUNTIME_ENSURE_TYPES_EQ(context, output.type, kAnetRuntimeInt8);
+  } else {
+    ANET_RUNTIME_ENSURE(context, output.type == kAnetRuntimeInt8 ||
+                                     output.type == kAnetRuntimeInt16);
+  }
+
+  // Decode follows the codewords through the tables without a check, so every
+  // step it will take is walked here once: each table entry it reads must lie
+  // in the table and each codeword bit in the encoded tensor (specs/0076, FUP-4).
+  const size_t table_entry_bytes =
+      use_32bit_table_ ? sizeof(uint32_t) : sizeof(uint16_t);
+  ANET_RUNTIME_ENSURE(context, IsAlignedTo(huffman_tables_, table_entry_bytes));
+  ANET_RUNTIME_ENSURE(context, IsAlignedTo(compressed_codewords_, sizeof(uint32_t)));
+  const size_t table_entries =
+      (ancillary.bytes - kDcmSizeInBytes) / table_entry_bytes;
+  // Decode reads the codewords a whole 32-bit word at a time.
+  const size_t codeword_bits = input.bytes / sizeof(uint32_t) * 32;
+  const uint8_t* const codeword_bytes = GetTensorData<uint8_t>(&input);
+  if (use_32bit_table_) {
+    ANET_RUNTIME_ENSURE(
+        context, CodewordsStayInBounds<uint32_t>(
+                     codeword_bytes, codeword_bits, table_entries,
+                     kTable32BitSymbolFoundMask, kTable32BitCountMask,
+                     kTable32BitCountShift, kTable32BitValueMask));
+  } else {
+    ANET_RUNTIME_ENSURE(
+        context, CodewordsStayInBounds<uint16_t>(
+                     codeword_bytes, codeword_bits, table_entries,
+                     kTable16BitSymbolFoundMask, kTable16BitCountMask,
+                     kTable16BitCountShift, kTable16BitValueMask));
   }
 
   return kAnetRuntimeOk;
+}
+
+template <typename TableEntry>
+bool DecodeStateHuffman::CodewordsStayInBounds(
+    const uint8_t* codeword_bytes, size_t codeword_bits, size_t table_entries,
+    uint32_t symbol_found_mask, uint32_t count_mask, size_t count_shift,
+    uint32_t value_mask) const {
+  const TableEntry* const huffman_tables =
+      static_cast<const TableEntry*>(huffman_tables_);
+  // Mirrors DecompressToBufferWith16BitTable and ...32BitTable step for step,
+  // with the bit position standing in for their word-at-a-time reader.
+  size_t bit_position = 0;
+  for (size_t symbol = 0; symbol < count_codewords_; ++symbol) {
+    size_t last_used_bits = initial_table_size_ + 1;
+    if (last_used_bits > codeword_bits - bit_position) {
+      return false;
+    }
+    size_t table_offset = ReadBits(codeword_bytes, bit_position, last_used_bits);
+    bit_position += last_used_bits;
+    if (table_offset >= table_entries) {
+      return false;
+    }
+    uint32_t table_value = huffman_tables[table_offset];
+
+    while ((table_value & symbol_found_mask) == 0) {
+      last_used_bits = ((table_value & count_mask) >> count_shift) + 1;
+      if (last_used_bits > codeword_bits - bit_position) {
+        return false;
+      }
+      const size_t current_index =
+          ReadBits(codeword_bytes, bit_position, last_used_bits);
+      bit_position += last_used_bits;
+      table_offset += (table_value & value_mask) + current_index;
+      if (table_offset >= table_entries) {
+        return false;
+      }
+      table_value = huffman_tables[table_offset];
+    }
+
+    const size_t symbol_residual_bits = (table_value & count_mask) >> count_shift;
+    if (last_used_bits > symbol_residual_bits) {
+      bit_position -= last_used_bits - symbol_residual_bits;
+    }
+  }
+  return true;
 }
 
 AnetRuntimeStatus DecodeStateHuffman::Decode(const AnetRuntimeEvalTensor& input,

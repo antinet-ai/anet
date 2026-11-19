@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <type_traits>
 
 #include "anet_runtime/micro/compatibility.h"
@@ -70,15 +71,13 @@ inline T WrappingMul(T a, T b) {
 // Do not use these helpers for shape, element count, allocation, or pointer
 // offset arithmetic; those paths need checked integer helpers instead.
 template <typename T>
-ANET_RUNTIME_NO_SANITIZE_INTEGER_OVERFLOW inline T
-AddTensorValuesWithExpectedOverflow(T a, T b) {
-  return a + b;
+inline T AddTensorValuesWithExpectedOverflow(T a, T b) {
+  return WrappingAdd(a, b);
 }
 
 template <typename T>
-ANET_RUNTIME_NO_SANITIZE_INTEGER_OVERFLOW inline T
-MulTensorValuesWithExpectedOverflow(T a, T b) {
-  return a * b;
+inline T MulTensorValuesWithExpectedOverflow(T a, T b) {
+  return WrappingMul(a, b);
 }
 
 // Reduces and compresses dimensions so that broadcast handling becomes more
@@ -319,6 +318,16 @@ inline void BiasAndClamp(float clamp_min, float clamp_max, int bias_size,
 #endif
 }
 
+// x * 2^left_shift, saturated to the int32_t range where it does not fit.
+inline int32_t SaturatingShiftLeft(int32_t x, int left_shift) {
+  const int bounded_shift = std::min(std::max(left_shift, 0), 32);
+  const int64_t shifted =
+      static_cast<int64_t>(x) * (static_cast<int64_t>(1) << bounded_shift);
+  return static_cast<int32_t>(
+      std::min<int64_t>(std::max<int64_t>(shifted, std::numeric_limits<int32_t>::min()),
+                        std::numeric_limits<int32_t>::max()));
+}
+
 ANET_RUNTIME_NOINLINE int32_t MultiplyByQuantizedMultiplier(
     int32_t x, int32_t quantized_multiplier, int shift);
 
@@ -395,7 +404,7 @@ inline int32_t MultiplyByQuantizedMultiplierSmallerThanOneExp(
 
 inline int32_t MultiplyByQuantizedMultiplierGreaterThanOne(
     int32_t x, int32_t quantized_multiplier, int left_shift) {
-  return SaturatingRoundingDoublingHighMul(x * (1 << left_shift),
+  return SaturatingRoundingDoublingHighMul(SaturatingShiftLeft(x, left_shift),
                                            quantized_multiplier);
 }
 

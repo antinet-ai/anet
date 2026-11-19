@@ -66,6 +66,12 @@ class DecodeStateHuffman : public DecodeState {
   template <typename T>
   void DecompressToBufferWith32BitTable(T* buffer);
 
+  template <typename TableEntry>
+  bool CodewordsStayInBounds(const uint8_t* codeword_bytes, size_t codeword_bits,
+                             size_t table_entries, uint32_t symbol_found_mask,
+                             uint32_t count_mask, size_t count_shift,
+                             uint32_t value_mask) const;
+
   void DecompressToBufferWith16BitTable(int8_t* buffer);
 
   void InitNextBits(uint32_t& head_offset, uint32_t& head_hold,

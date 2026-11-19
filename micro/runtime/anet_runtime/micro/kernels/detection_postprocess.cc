@@ -1,8 +1,8 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <numeric>
-#include <tuple>
 
 #include "anet_runtime/micro/builtin_op_data.h"
 #include "anet_runtime/micro/compatibility.h"
@@ -105,6 +105,58 @@ struct OpData {
   AnetRuntimeQuantizationParams input_anchors;
 };
 
+// Converters write every setting with the type the kernel reads it as. FlexBuffers' own
+// conversions between types are undefined for a float outside the target's range, so a setting
+// stored as another type or outside the kernel's range refuses the operator (specs/0076).
+bool ReadIntegerOption(const flexbuffers::Map& options, const char* key,
+                       int* value) {
+  const flexbuffers::Reference option = options[key];
+  if (option.IsInt()) {
+    const int64_t stored = option.AsInt64();
+    if (stored < std::numeric_limits<int>::min() ||
+        stored > std::numeric_limits<int>::max()) {
+      return false;
+    }
+    *value = static_cast<int>(stored);
+    return true;
+  }
+  if (option.IsUInt()) {
+    const uint64_t stored = option.AsUInt64();
+    if (stored > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+      return false;
+    }
+    *value = static_cast<int>(stored);
+    return true;
+  }
+  return false;
+}
+
+bool ReadFloatOption(const flexbuffers::Map& options, const char* key,
+                     float* value) {
+  const flexbuffers::Reference option = options[key];
+  if (!option.IsNumeric()) {
+    return false;
+  }
+  const double stored = option.AsDouble();
+  if (!std::isfinite(stored) ||
+      std::fabs(stored) >
+          static_cast<double>(std::numeric_limits<float>::max())) {
+    return false;
+  }
+  *value = static_cast<float>(stored);
+  return true;
+}
+
+bool ReadBoolOption(const flexbuffers::Map& options, const char* key,
+                    bool* value) {
+  const flexbuffers::Reference option = options[key];
+  if (!option.IsBool() && !option.IsIntOrUint()) {
+    return false;
+  }
+  *value = option.AsBool();
+  return true;
+}
+
 void* DetectionPostProcessInit(AnetRuntimeContext* context, const char* buffer,
                                size_t length) {
   OpData* op_data = nullptr;
@@ -120,25 +172,32 @@ void* DetectionPostProcessInit(AnetRuntimeContext* context, const char* buffer,
     return nullptr;
   }
 
-  op_data->max_detections = m["max_detections"].AsInt32();
-  op_data->max_classes_per_detection = m["max_classes_per_detection"].AsInt32();
-  if (m["detections_per_class"].IsNull())
-    op_data->detections_per_class = kNumDetectionsPerClass;
-  else
-    op_data->detections_per_class = m["detections_per_class"].AsInt32();
-  if (m["use_regular_nms"].IsNull())
-    op_data->use_regular_non_max_suppression = false;
-  else
-    op_data->use_regular_non_max_suppression = m["use_regular_nms"].AsBool();
-
-  op_data->non_max_suppression_score_threshold =
-      m["nms_score_threshold"].AsFloat();
-  op_data->intersection_over_union_threshold = m["nms_iou_threshold"].AsFloat();
-  op_data->num_classes = m["num_classes"].AsInt32();
-  op_data->scale_values.y = m["y_scale"].AsFloat();
-  op_data->scale_values.x = m["x_scale"].AsFloat();
-  op_data->scale_values.h = m["h_scale"].AsFloat();
-  op_data->scale_values.w = m["w_scale"].AsFloat();
+  if (!ReadIntegerOption(m, "max_detections", &op_data->max_detections) ||
+      !ReadIntegerOption(m, "max_classes_per_detection",
+                         &op_data->max_classes_per_detection) ||
+      !ReadFloatOption(m, "nms_score_threshold",
+                       &op_data->non_max_suppression_score_threshold) ||
+      !ReadFloatOption(m, "nms_iou_threshold",
+                       &op_data->intersection_over_union_threshold) ||
+      !ReadIntegerOption(m, "num_classes", &op_data->num_classes) ||
+      !ReadFloatOption(m, "y_scale", &op_data->scale_values.y) ||
+      !ReadFloatOption(m, "x_scale", &op_data->scale_values.x) ||
+      !ReadFloatOption(m, "h_scale", &op_data->scale_values.h) ||
+      !ReadFloatOption(m, "w_scale", &op_data->scale_values.w)) {
+    return nullptr;
+  }
+  op_data->detections_per_class = kNumDetectionsPerClass;
+  if (!m["detections_per_class"].IsNull() &&
+      !ReadIntegerOption(m, "detections_per_class",
+                         &op_data->detections_per_class)) {
+    return nullptr;
+  }
+  op_data->use_regular_non_max_suppression = false;
+  if (!m["use_regular_nms"].IsNull() &&
+      !ReadBoolOption(m, "use_regular_nms",
+                      &op_data->use_regular_non_max_suppression)) {
+    return nullptr;
+  }
 
   return op_data;
 }
@@ -266,9 +325,10 @@ AnetRuntimeStatus DetectionPostProcessPrepare(AnetRuntimeContext* context,
       &op_data->sorted_values_idx));
   ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
       context, num_boxes * sizeof(int), &op_data->keep_indices_idx));
+  // Regular suppression sorts up to candidate_capacity indices here, one more
+  // than max_detections * num_boxes when either is 1.
   ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
-      context, op_data->max_detections * num_boxes * sizeof(int),
-      &op_data->sorted_indices_idx));
+      context, candidate_capacity * sizeof(int), &op_data->sorted_indices_idx));
   int buffer_size = std::max(num_classes, op_data->max_detections);
   ANET_RUNTIME_ENSURE_STATUS(context->RequestScratchBufferInArena(
       context,
@@ -381,12 +441,25 @@ AnetRuntimeStatus DecodeCenterSizeBoxes(AnetRuntimeContext* context, AnetRuntime
   return kAnetRuntimeOk;
 }
 
+// Orders scores from high to low with NaN below every number, which keeps the
+// strict weak ordering the sorts require (specs/0076, FUP-5); for two numbers it is
+// exactly left > right, so every result for finite scores is unchanged.
+bool ScoreIsHigher(float left, float right) {
+  return left > right || (std::isnan(right) && !std::isnan(left));
+}
+
 void DecreasingPartialArgSort(const float* values, int num_values,
                               int num_to_sort, int* indices) {
   std::iota(indices, indices + num_values, 0);
   std::partial_sort(indices, indices + num_to_sort, indices + num_values,
                     [&values](const int i, const int j) {
-                      return std::tie(values[i], j) > std::tie(values[j], i);
+                      if (ScoreIsHigher(values[i], values[j])) {
+                        return true;
+                      }
+                      if (ScoreIsHigher(values[j], values[i])) {
+                        return false;
+                      }
+                      return i < j;
                     });
 }
 
@@ -437,7 +510,7 @@ void DecreasingArgSort(const float* values, int num_values, int* indices,
   std::iota(indices, indices + num_values, 0);
 
   MergeSort(indices, scratch, num_values, [&values](const int i, const int j) {
-    return values[i] > values[j];
+    return ScoreIsHigher(values[i], values[j]);
   });
 }
 
@@ -773,6 +846,10 @@ AnetRuntimeStatus NonMaxSuppressionMultiClassFastHelper(AnetRuntimeContext* cont
     const int* class_indices =
         sorted_class_indices + selected_index * num_classes;
 
+    // Each selected anchor fills one row of num_categories_per_anchor entries,
+    // the layout prepare sized the outputs for; counting entries instead of
+    // anchors here wrote past the outputs whenever an anchor kept two or more
+    // classes (specs/0076).
     for (int col = 0; col < num_categories_per_anchor; ++col) {
       int box_offset = num_categories_per_anchor * output_box_index + col;
 
@@ -789,9 +866,8 @@ AnetRuntimeStatus NonMaxSuppressionMultiClassFastHelper(AnetRuntimeContext* cont
       // detection_scores
       anet_runtime::micro::GetTensorData<float>(detection_scores)[box_offset] =
           box_scores[class_indices[col]];
-
-      output_box_index++;
     }
+    output_box_index++;
   }
 
   anet_runtime::micro::GetTensorData<float>(num_detections)[0] = output_box_index;

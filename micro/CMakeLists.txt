@@ -11,6 +11,7 @@ set(ANET_MICRO_KERNELS "reference" CACHE STRING "Kernel library: reference or cm
 set_property(CACHE ANET_MICRO_KERNELS PROPERTY STRINGS reference cmsis_nn)
 option(ANET_MICRO_BUILD_TESTS "Build the anet-micro test program" ON)
 option(ANET_MICRO_FUZZ "Build the libFuzzer target (clang only)" OFF)
+option(ANET_MICRO_BUILD_REPLAY "Build the program that replays fuzz inputs (not with ANET_MICRO_FUZZ)" ON)
 option(ANET_MICRO_DEVICE "Build for a device without an operating system (set by a toolchain)" OFF)
 
 if(ANET_MICRO_DEVICE)
@@ -50,6 +51,7 @@ set(ANET_MICRO_WARNINGS -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion
 add_library(anet_micro STATIC
   src/anet_micro.cc
   src/model_check.cc
+  src/subgraph_calls.cc
   src/operators.cc
   src/sha256.cc)
 target_include_directories(anet_micro PUBLIC include PRIVATE src)
@@ -65,4 +67,6 @@ endif()
 
 if(ANET_MICRO_FUZZ)
   add_subdirectory(fuzz)
+elseif(ANET_MICRO_BUILD_REPLAY)
+  add_subdirectory(replay)
 endif()
