@@ -5,7 +5,7 @@
 | Status | Approved |
 | Implements | More of a site's shape in the home example of specs/0075: several sensors of different kinds on one site, each judged against its own normal; AGENTS.md section 2 (no outbound connections unless a spec defines them), section 3 (every decision explained and logged, the operator decides), section 6 (never act on a machine by itself) |
 | Affects | `engine/crates/anet-pipeline` (the `Task` trait), `engine/crates/anet-sensors` (references per sensor), `engine/crates/anet-objects` (the trait change only); `examples/home-site/` (`agent/`, `web/`, `devices.env.example`); `security/threat-model.md`; `TODO.md` |
-| Approved by | Ibrahim Rayamah, 2026-11-20 ("approve and do it fast", with the `Task` trait change as written) |
+| Approved by | Ibrahim Rayamah, 2026-11-20 ("approve and do it fast", with the `Task` trait change as written); revision 2 on 2026-11-20 ("Approve and build") |
 
 ## Problem and outcome
 
@@ -54,7 +54,6 @@ Out:
 
 - **A model on door or motion events.** A contact or motion bit gives a model nothing to judge, so the screen shows them as events. Feeding them to the detector or the explanation as context needs a decision input that does not exist yet, and is recorded in TODO.md.
 - **Finding devices by MAC address or by broadcast discovery.** The model check below makes a moved device visible. Broadcast discovery would add a new kind of traffic on the home network and is left for a later spec.
-- **Bulb colour and brightness.** Only on and off.
 - **The T315's 24-hour history as the reference.** Its 15-minute spacing differs from the 16-second readings, and the noise floor comes from first differences, so a reference at another spacing would set a wrong floor.
 
 ## Requirements
@@ -67,6 +66,13 @@ Out:
 - **MORE-6** The bulb SHALL change state only when a person taps its switch on the screen. No decision, event or timer SHALL change it.
 - **MORE-7** WHEN the agent connects to a configured address, it SHALL read that device's model. IF the model is not the one that setting expects, THEN the agent SHALL not use the device, and the screen SHALL show one sentence naming the address, the model that answered and the model expected.
 - **MORE-8** The agent SHALL make no network connection other than to the camera, the plug, the hub, the bulb and the anet socket. This extends specs/0075 HOME-2 by the hub and the bulb.
+- **MORE-10** WHEN a person sets the bulb's brightness, colour (hue and saturation) or white temperature on the screen, the agent SHALL send that one setting to the bulb, and the screen SHALL show the bulb's own reported state after it. The screen SHALL refuse a brightness outside 1 to 100, a hue outside 0 to 360, a saturation outside 1 to 100 and a white temperature outside the bulb's 2500 to 6500 K. Only a person's action SHALL change the bulb.
+- **MORE-11** WHEN a person starts the hub's siren on the screen, the agent SHALL play the ringtone, volume and length the person chose, for at most 300 seconds; WHEN a person stops it, the agent SHALL stop it. No decision, event or timer SHALL start it.
+- **MORE-12** WHEN a person sets a timer on the plug ("off in 30 minutes"), the agent SHALL set the plug's own countdown and show it, and the person SHALL be able to clear it. The plug carries the timer out; the agent sets no timer of its own.
+- **MORE-13** The screen SHALL show the plug's energy today and this month and its time on today, as the plug reports them, and the T315's own 24-hour record at 15-minute steps.
+- **MORE-14** The screen SHALL show one timeline of what happened in the home, newest first: door events, motion events, camera decisions of tracked kinds and sensor decisions sent to a person, each with its time and source.
+- **MORE-15** WHEN a decision is shown to a person, the screen SHALL offer the device actions that fit its source (sound the siren, turn the bulb on, switch the plug off) beside Confirm and Dismiss. Taking one SHALL be the person's tap, SHALL be recorded in the agent's timeline with the decision it answered, and SHALL never be taken by the agent.
+- **MORE-16** Every control SHALL show its device's state as the device reported it, never the state the screen asked for, and SHALL show the device's refusal in one sentence when a change fails.
 - **MORE-9** IF the hub, a child sensor or the bulb fails or a child's battery is low, THEN the screen SHALL show one plain sentence for that source with its last good value and time, as specs/0075 HOME-9 defines.
 
 ## Verification
@@ -80,6 +86,13 @@ Out:
 | MORE-6 | Code review (one call site for the bulb) and a real tap | Owed |
 | MORE-7 | Agent unit test with a stub reply of the wrong model; real run with `PLUG_HOST` set to the hub's address | Owed |
 | MORE-8 | Real run: list the agent's sockets (`lsof -i -P -p`) | Owed |
+| MORE-10 | Agent unit tests of the range checks; real run: set a brightness, a colour and a white temperature, read the bulb back | Owed |
+| MORE-11 | Code review (one call site for play and stop); real run: a short siren started and stopped from the screen | Owed |
+| MORE-12 | Real run: set a one-minute timer, read it back, clear it | Owed |
+| MORE-13 | Real run: read the screen against the Tapo app | Owed |
+| MORE-14 | Real run: open the door and walk past the sensors; read the timeline | Owed |
+| MORE-15 | Code review (no device call outside the API routes a person's tap reaches); real run: one action from a decision card | Owed |
+| MORE-16 | Real run with the bulb powered off: the control shows the refusal and the last reported state | Owed |
 | MORE-9 | Real run: take the battery out of one sensor and power off the bulb; read the screen | Owed |
 
 ## Design
@@ -88,6 +101,9 @@ Out:
 - **References keyed by sensor name in the site settings.** They stay where an engineer sets them and where the settings log records each change. Rejected: a fallback to one shared reference for unknown sensors, which would judge them against the wrong noise without saying so.
 - **Events shown, not judged.** See Scope.
 - **A model check, not fixed addresses.** It turns a moved device into a plain sentence and keeps the agent's traffic to the addresses a person typed in. Reserving addresses in the router fixes the cause, and the example's notes will say so.
+- **Device controls, all at a person's tap.** Each device's full local interface was read from the library (2026-11-20): the L530 sets brightness, hue and saturation and a white temperature; the H100 plays any of its ringtones at a chosen volume and length and stops; the P115 reports energy today and this month and runs its own countdown timer; the T315 keeps a 24-hour record; the T100 and T110 keep trigger logs. The screen offers each of these. Rules and schedules on the devices are left out: they would make a device act with no person in the loop, which AGENTS.md section 6 forbids Antinet to arrange.
+- **Decisions lead to a person's action.** A decision card offers the actions that fit what it is about. Antinet advises and the person acts in one tap, which is the operator model of AGENTS.md section 3 shown with real devices.
+- **The screen's design.** Modelled on how a home app on a phone is laid out, kept to ISA-101's calm rule: a glanceable grid of tiles, one per device, each showing its state in one large word or number; tapping a tile opens a sheet with that device's controls (a brightness slider, a colour wheel with white presets, the siren's tone and length, the plug's timer). Surfaces stay neutral. The bulb's tile shows the bulb's actual colour, which is its state, not decoration; red appears only for a failure, and confidence is drawn the same bar everywhere. One timeline replaces scattered "latest event" lines. The type and spacing follow the existing components; no new dependency is needed except a colour wheel drawn in SVG.
 - **Reversible.** The example sits outside the engine. The trait change can be reverted with its three implementers.
 
 ## Risks and open questions
@@ -103,3 +119,5 @@ Out:
 
 - 2026-11-20: Draft.
 - 2026-11-20: Approved by Ibrahim Rayamah with the `Task` trait change.
+- 2026-11-20: Revision 2 on Ibrahim Rayamah's direction ("how would Apple design it", "we should be able to change colors of the bulb", "what are the functions of each of the sensors, we should be able to do something with it"): MORE-10 to MORE-16 and the design. The bulb's colour and brightness move from Out to In.
+- 2026-11-20: Revision 2 approved by Ibrahim Rayamah.
