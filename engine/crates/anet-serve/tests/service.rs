@@ -837,7 +837,10 @@ async fn messages_answer_in_the_anthropic_format() {
     assert_eq!(body["content"][0]["text"], "Hello, world END and more");
     assert_eq!(body["stop_reason"], "end_turn");
     assert_eq!(body["stop_sequence"], serde_json::Value::Null);
-    assert_eq!(body["usage"]["input_tokens"], 7);
+    // specs/0077 EFM-7: the stub keeps 3 of its 7 prompt tokens from the
+    // cache, which Anthropic counts outside `input_tokens`.
+    assert_eq!(body["usage"]["input_tokens"], 4);
+    assert_eq!(body["usage"]["cache_read_input_tokens"], 3);
     assert_eq!(body["usage"]["output_tokens"], 4);
     {
         let calls = engine.calls.lock().unwrap();
