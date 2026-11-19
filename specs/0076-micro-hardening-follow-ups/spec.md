@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | The open items of specs/0070 recorded in TODO.md on 2026-11-19: kernel backends no build compiles, the Decode and detection post-processing internals, recursion through control-flow cycles, the imported no-sanitize attribute, and the Helium kernels that fuzzing never ran. AGENTS.md section 1 (fuzz anything read from outside, keep evidence), section 2 (verify before loading); the rule that every failing thing found is fixed in the next spec |
 | Affects | `micro/runtime/` (kernel backends, the Decode kernel and its decode states, detection post-processing, `kernels/internal/common.{h,cc}`, `compatibility.h`, the runtime's CMake); `micro/src/model_check.cc` and its tests; `micro/fuzz/` (two new targets); `micro/tests/` and `micro/targets/cortex-m55/` (a device replay program); `security/threat-model.md`; `TODO.md` |
-| Approved by | |
+| Approved by | Ibrahim Rayamah, 2026-11-19 ("i said finshe the fiox do everytjong stop asking me") |
 
 ## Problem and outcome
 
@@ -167,3 +167,4 @@ Floating-point kernels are the same reference code on both sides, but the device
 ## Status log
 
 - 2026-11-19: Draft, from the open items of specs/0070.
+- 2026-11-19: Approved by Ibrahim Rayamah as drafted, removal of the four backends included ("i said finshe the fiox do everytjong stop asking me").
