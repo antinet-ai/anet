@@ -7,7 +7,7 @@
 
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
-use crate::worker::protocol::{WireEngineSettings, WirePriority};
+use crate::worker::protocol::{WireEngineSettings, WirePriority, prefix_store_megabytes_for};
 use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
 use anet_explain::embed::{Embedding, EmbeddingHandle};
@@ -46,6 +46,10 @@ pub struct ModelInfo {
     /// What the bundle's projector reads, from its header: `vision`,
     /// `audio`, or nothing for a text-only model (specs/0026, VIS-8).
     pub media: Vec<&'static str>,
+    /// The host memory, in megabytes, a load of this chat model reserves
+    /// for its stored prefixes, counted in `estimated_bytes`; 0 for an
+    /// embedding model (specs/0077, EFM-10).
+    pub prefix_store_megabytes: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +318,9 @@ pub trait ModelRuntime: Send + Sync + 'static {
         info: &ModelInfo,
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError>;
+
+    /// The memory the engine's budget holds in all.
+    fn budget_bytes(&self) -> u64;
 }
 
 struct LoadedModel<R: ModelRuntime> {
@@ -469,9 +476,14 @@ impl ModelRuntime for InProcessRuntime {
         } else {
             Ok(RuntimeModel::Chat(Arc::new(ModelEngine::start(
                 model,
-                WireEngineSettings::of(settings).for_context(settings.context_tokens),
+                WireEngineSettings::of(settings, info.prefix_store_megabytes)
+                    .for_context(settings.context_tokens),
             )?)))
         }
+    }
+
+    fn budget_bytes(&self) -> u64 {
+        self.budget.memory_bytes()
     }
 }
 
@@ -604,11 +616,11 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         // computes at once (specs/0063), and its load reserves the store
         // of its finished prompts beside it (specs/0065, HPS-8); an
         // embedding model's context has its own count and no store.
-        let (sequences, prefix_store_bytes) = if summary.role.is_embedding() {
-            (anet_explain::embed::EMBEDDING_SEQUENCES, 0)
+        let embedding = summary.role.is_embedding();
+        let sequences = if embedding {
+            anet_explain::embed::EMBEDDING_SEQUENCES
         } else {
-            let engine = WireEngineSettings::of(&settings);
-            (engine.sequences, engine.prefix_store_bytes())
+            NonZeroU32::new(settings.sequences_per_model).unwrap_or(NonZeroU32::MIN)
         };
         let estimate = LoadEstimate::for_file(
             &summary.entry_path,
@@ -620,6 +632,18 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             model: name.to_string(),
             error,
         })?;
+        let (prefix_store_megabytes, prefix_store_bytes) = if embedding {
+            (0, 0)
+        } else {
+            let megabytes = prefix_store_megabytes_for(
+                settings.prefix_store_megabytes,
+                estimate.context.kv,
+                self.runtime.budget_bytes(),
+                estimate.reservation(),
+            );
+            let engine = WireEngineSettings::of(&settings, megabytes);
+            (megabytes, engine.prefix_store_bytes())
+        };
         let media = match &summary.projector_path {
             Some(path) => projector_media(path).map_err(|error| ServeError::Estimate {
                 model: name.to_string(),
@@ -637,6 +661,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             estimated_bytes: estimate.reservation().saturating_add(prefix_store_bytes),
             loaded,
             media,
+            prefix_store_megabytes,
         })
     }
 

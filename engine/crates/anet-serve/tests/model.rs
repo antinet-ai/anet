@@ -525,6 +525,21 @@ async fn the_listing_estimates_what_a_load_reserves() {
     let estimated = model["estimated_bytes"].as_u64().unwrap();
     assert!(estimated > model["bytes"].as_u64().unwrap(), "{model}");
     assert_eq!(model["loaded"], false);
+    // specs/0077 EFM-10: with no store limit set, a load reserves the
+    // model, its context and the state of one whole context for its
+    // stored prefixes, in whole megabytes.
+    let settings = anet_trust::access::ServeSettings::default();
+    assert_eq!(settings.prefix_store_megabytes, None);
+    let load = anet_explain::memory::LoadEstimate::for_file(
+        Path::new(&std::env::var("TEST_MODEL").unwrap()),
+        settings.repack,
+        settings.context_tokens,
+        NonZeroU32::new(settings.sequences_per_model).unwrap(),
+    )
+    .unwrap();
+    let one_context_state = load.context.kv >> 20 << 20;
+    assert!(one_context_state > 0);
+    assert_eq!(estimated, load.reservation() + one_context_state, "{model}");
 
     let (status, loaded) = connection
         .post(

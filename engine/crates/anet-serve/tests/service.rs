@@ -367,6 +367,7 @@ impl StubEngine {
             estimated_bytes: 5678,
             loaded: *self.loaded.lock().unwrap(),
             media: Vec::new(),
+            prefix_store_megabytes: 0,
         }
     }
 }

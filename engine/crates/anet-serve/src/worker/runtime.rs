@@ -105,7 +105,7 @@ impl ModelRuntime for WorkerRuntime {
                 embedding,
                 device: compute_device(settings),
                 context_tokens: settings.context_tokens,
-                engine: WireEngineSettings::of(settings),
+                engine: WireEngineSettings::of(settings, info.prefix_store_megabytes),
             },
             store: Arc::clone(&self.store),
             budget: Arc::clone(&self.budget),
@@ -120,6 +120,9 @@ impl ModelRuntime for WorkerRuntime {
         } else {
             RuntimeModel::Chat(model)
         })
+    }
+    fn budget_bytes(&self) -> u64 {
+        self.budget.memory_bytes()
     }
 }
 
