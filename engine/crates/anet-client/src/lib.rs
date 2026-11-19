@@ -22,8 +22,9 @@ mod import;
 mod typed;
 
 pub use chat::{
-    ChatChunk, ChatCompletion, ChatRequest, ChatStream, Choice, ChunkChoice, Delta, FunctionCall,
-    IndexedToolCall, Message, Role, Tool, ToolCall, Usage,
+    ChatChunk, ChatCompletion, ChatRequest, ChatStream, Choice, ChunkChoice,
+    CompletionTokensDetails, Delta, FunctionCall, IndexedToolCall, Message, PromptTokensDetails,
+    Role, Tool, ToolCall, Usage,
 };
 pub use connection::{ConnectOptions, DEFAULT_SOCKET};
 pub use decisions::{Action, Decision, Explanation};

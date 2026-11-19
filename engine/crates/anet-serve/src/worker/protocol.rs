@@ -23,7 +23,7 @@ pub use anet_worker_channel::framing::{
 /// Version 2 adds the count and the reused prefix (specs/0050, RSP-10);
 /// version 3 the refusal of a conversation too long for the context
 /// (specs/0052, SFT-4).
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -314,6 +314,9 @@ pub enum WorkerMessage {
         /// The answer ended because the context had no cell left for its
         /// next token (specs/0063, SCH-10).
         at_context_limit: bool,
+        /// The answer's tokens that were a thinking block withheld from its
+        /// text (specs/0077, EFM-9).
+        reasoning_tokens: u32,
     },
     Refused {
         refusal: WireRefusal,

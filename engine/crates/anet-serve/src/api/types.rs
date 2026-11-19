@@ -82,11 +82,20 @@ pub struct Usage {
     pub completion_tokens: u32,
     pub total_tokens: u32,
     pub prompt_tokens_details: PromptTokensDetails,
+    pub completion_tokens_details: CompletionTokensDetails,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PromptTokensDetails {
     pub cached_tokens: u32,
+}
+
+/// The output tokens that were a thinking block withheld from the answer's
+/// text under a grammar, counted within `completion_tokens` (specs/0077,
+/// EFM-9).
+#[derive(Debug, Serialize)]
+pub struct CompletionTokensDetails {
+    pub reasoning_tokens: u32,
 }
 
 /// One call the model made (VEN-16): `arguments` is the JSON text of the

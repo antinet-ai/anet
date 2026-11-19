@@ -63,6 +63,7 @@ pub(crate) struct ActiveRequest {
     output_tx: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     text_decoder: encoding_rs::Decoder,
     response: String,
+    withheld_tokens: u32,
 }
 
 impl ActiveRequest {
@@ -101,6 +102,7 @@ impl ActiveRequest {
             output_tx,
             text_decoder: encoding_rs::UTF_8.new_decoder(),
             response: String::new(),
+            withheld_tokens: 0,
         }
     }
 
@@ -217,6 +219,7 @@ impl ActiveRequest {
         selected: SelectedToken,
     ) -> Result<bool, anet_lm::TokenToStringError> {
         if selected.withheld {
+            self.withheld_tokens += 1;
             return Ok(self
                 .output_tx
                 .send(WriteOutput::Token(String::new()))
@@ -237,6 +240,10 @@ impl ActiveRequest {
     }
 
     pub(crate) fn finish(self, at_context_limit: bool) {
+        // The caller may have stopped listening.
+        let _ = self
+            .output_tx
+            .send(WriteOutput::ReasoningTokens(self.withheld_tokens));
         let output = if at_context_limit {
             WriteOutput::DoneAtContextLimit(self.response)
         } else {

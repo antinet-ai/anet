@@ -136,6 +136,7 @@ fn generate(worker: &mut Worker<'_, ChatWorker>, token_selector: TokenSelector) 
             }
             WriteOutput::Failed(generation_failure) => failure = Some(generation_failure),
             WriteOutput::Refused(refusal) => panic!("{refusal}"),
+            WriteOutput::ReasoningTokens(_) => {}
         }
     }
     Answer {
