@@ -193,3 +193,40 @@ def test_the_timeline_keeps_each_event_once_newest_first():
             state.add_to_timeline(f"motion-{100 + index}", f"2026-11-21T00:{index // 60:02d}:{index % 60:02d}+00:00", "motion", "Motion")
     assert len(state.timeline) == state.timeline.maxlen
     assert len(state.timeline_keys) == state.timeline.maxlen
+
+
+def test_the_door_turns_the_light_off_only_when_a_person_switched_the_automation_on():
+    import asyncio
+
+    from home_agent.automation import DoorLightsOff
+    from home_agent.hub import Hub
+
+    class FakeBulb:
+        def __init__(self):
+            self.switched: list[bool] = []
+
+        def switch(self, on):
+            self.switched.append(on)
+
+    state, bulb = HomeState(), FakeBulb()
+    automation = DoorLightsOff(state, bulb, "antiguard")
+    hub = Hub.__new__(Hub)
+    hub._newest_door_event = None
+    hub._on_door_opened = automation.door_opened
+
+    def read(events):
+        asyncio.run(hub._answer_new_openings(events))
+
+    old = [{"id": 5, "event": "Open", "time": "2026-11-20T10:00:00+00:00"}]
+    read(old)
+    assert bulb.switched == []  # the log as it stood at start is never acted on
+    read([{"id": 6, "event": "Open", "time": "2026-11-20T10:01:00+00:00"}, *old])
+    assert bulb.switched == []  # off by default
+    automation.set_enabled(True)
+    opened = {"id": 7, "event": "Open", "time": "2026-11-20T10:02:00+00:00"}
+    read([opened, *old])
+    read([opened, *old])
+    read([{"id": 8, "event": "Close", "time": "2026-11-20T10:03:00+00:00"}, opened])
+    assert bulb.switched == [False]  # once per opening, never for a close
+    assert state.door_lights_off["last_run"] == opened["time"]
+    assert any("because antiguard opened" in item["text"] for item in state.timeline)

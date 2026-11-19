@@ -78,6 +78,7 @@ export type HomeState = {
 	climate: SourceState<ClimateValue>;
 	bulb: SourceState<BulbValue>;
 	climate_record: SourceState<ClimateRecord[]>;
+	door_lights_off: { enabled: boolean; last_run: string | null; error: string | null };
 	series: Record<string, Series>;
 	timeline: TimelineEntry[];
 	pending: number;

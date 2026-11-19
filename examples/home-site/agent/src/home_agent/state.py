@@ -82,6 +82,10 @@ class HomeState:
     climate: SourceState = field(default_factory=SourceState)
     bulb: SourceState = field(default_factory=SourceState)
     climate_record: SourceState = field(default_factory=SourceState)
+    # Off until a person switches it on (specs/0078, MORE-17).
+    door_lights_off: dict[str, Any] = field(
+        default_factory=lambda: {"enabled": False, "last_run": None, "error": None}
+    )
     series: dict[str, SeriesState] = field(default_factory=dict)
     # What happened in the home, from every source (specs/0078, MORE-14),
     # each with a key so an event read twice from a device's log is kept once.

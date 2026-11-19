@@ -10,6 +10,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from .anet_site import AnetSite
+from .automation import DoorLightsOff
 from .bulb import Bulb
 from .controls import (
     DECISION_SIREN,
@@ -47,7 +48,9 @@ def _device_call(what: str, call) -> None:
         raise HTTPException(502, f"The {what} did not do it: {error}") from error
 
 
-def build(state: HomeState, site: AnetSite, plug: Plug, bulb: Bulb, hub: Hub) -> FastAPI:
+def build(
+    state: HomeState, site: AnetSite, plug: Plug, bulb: Bulb, hub: Hub, door_lights_off: DoorLightsOff
+) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     # Every device change below is reached only from a person's action on
@@ -71,6 +74,7 @@ def build(state: HomeState, site: AnetSite, plug: Plug, bulb: Bulb, hub: Hub) ->
                 "climate": state.climate.as_json(),
                 "bulb": state.bulb.as_json(),
                 "climate_record": state.climate_record.as_json(),
+                "door_lights_off": dict(state.door_lights_off),
                 "series": {sensor: series.as_json() for sensor, series in state.series.items()},
                 "timeline": [dict(item) for item in state.timeline],
                 "pending": sum(
@@ -214,6 +218,10 @@ def build(state: HomeState, site: AnetSite, plug: Plug, bulb: Bulb, hub: Hub) ->
     @app.post("/api/siren")
     def play_siren(body: SirenBody) -> None:
         _device_call("siren", lambda: hub.play_siren(body))
+
+    @app.post("/api/automations/door-lights-off")
+    def switch_door_lights_off(body: SwitchBody) -> None:
+        door_lights_off.set_enabled(body.on)
 
     @app.delete("/api/siren")
     def stop_siren() -> None:
