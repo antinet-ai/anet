@@ -27,7 +27,7 @@ AnetRuntimeStatus SoftmaxPrepare(AnetRuntimeContext* context, AnetRuntimeNode* n
 // implementation (reference or optimized) must define this function.
 ANET_MICRO_RUNTIMERegistration Register_SOFTMAX();
 
-#if defined(XTENSA) || defined(CMSIS_NN)
+#if defined(CMSIS_NN)
 // Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
 // int8 input and int16 output.
 ANET_MICRO_RUNTIMERegistration Register_SOFTMAX_INT8_INT16();
@@ -37,7 +37,7 @@ inline ANET_MICRO_RUNTIMERegistration Register_SOFTMAX_INT8_INT16() {
 }
 #endif
 
-#if defined(CMSIS_NN) || defined(XTENSA)
+#if defined(CMSIS_NN)
 // Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
 // int8 input/output and uses the latency optimized implementations.
 ANET_MICRO_RUNTIMERegistration Register_SOFTMAX_INT8();
@@ -52,15 +52,9 @@ inline ANET_MICRO_RUNTIMERegistration Register_SOFTMAX_INT8() { return Register_
 inline ANET_MICRO_RUNTIMERegistration Register_SOFTMAX_INT16() { return Register_SOFTMAX(); }
 #endif
 
-#if defined(XTENSA)
-// Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
-// float32 input/output.
-ANET_MICRO_RUNTIMERegistration Register_SOFTMAX_FLOAT32();
-#else
 inline ANET_MICRO_RUNTIMERegistration Register_SOFTMAX_FLOAT32() {
   return Register_SOFTMAX();
 }
-#endif
 
 }  // namespace micro
 using micro::kSoftmaxInputTensor;

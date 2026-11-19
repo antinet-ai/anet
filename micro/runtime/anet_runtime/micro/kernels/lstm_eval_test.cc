@@ -17,16 +17,13 @@
 // kernel is reconciled with reference kernel
 namespace anet_runtime {
 namespace testing {
-#if !defined(XTENSA)
 namespace {
 // Test Settings
 constexpr float kTestFloatTolerance = 1e-6f;
 }  // namespace
-#endif  // !defined(XTENSA)
 
 // TODO(b/230666079) enable below tests for xtensa when the xtensa
 // kernel is reconciled with reference kernel
-#if !defined(XTENSA)
 TEST(LstmEvalTest, CheckGateOutputFloat) {
   const anet_runtime::testing::GateOutputCheckData<4, 4> gate_output_data =
       anet_runtime::testing::Get2X2GateOutputCheckData();
@@ -425,7 +422,6 @@ TEST(LstmEvalTest, TestLSTMEvalInt16) {
                                        cell_state_tolerance,
                                        int16_node_contents);
 }
-#endif  // !defined(XTENSA)
 }  // namespace testing
 }  // namespace anet_runtime
 

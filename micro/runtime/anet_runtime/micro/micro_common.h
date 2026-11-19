@@ -167,7 +167,6 @@ typedef struct AnetRuntimeIntArray {
   int data[1];
 #elif (!defined(__clang__) && defined(__GNUC__) && __GNUC__ == 6 && \
        __GNUC_MINOR__ >= 1) ||                                      \
-    defined(HEXAGON) ||                                             \
     (defined(__clang__) && __clang_major__ == 7 && __clang_minor__ == 1)
   int data[0];
 #else
@@ -186,7 +185,6 @@ typedef struct AnetRuntimeFloatArray {
   float data[1];
 #elif (!defined(__clang__) && defined(__GNUC__) && __GNUC__ == 6 && \
        __GNUC_MINOR__ >= 1) ||                                      \
-    defined(HEXAGON) ||                                             \
     (defined(__clang__) && __clang_major__ == 7 && __clang_minor__ == 1)
   float data[0];
 #else

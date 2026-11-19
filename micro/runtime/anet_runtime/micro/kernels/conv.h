@@ -77,17 +77,9 @@ AnetRuntimeStatus ConvPrepare(AnetRuntimeContext* context, AnetRuntimeNode* node
 // implementation (reference or optimized) must define this function.
 ANET_MICRO_RUNTIMERegistration Register_CONV_2D();
 
-#if defined(XTENSA)
-// Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
-// int8 activations and int8 weights and always calls the reference
-// implementation.
-ANET_MICRO_RUNTIMERegistration Register_CONV_2D_INT8REF();
-
-#else
 inline ANET_MICRO_RUNTIMERegistration Register_CONV_2D_INT8REF() {
   return Register_CONV_2D();
 }
-#endif  // defined(XTENSA)
 
 #if defined(CMSIS_NN)
 // Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
@@ -98,7 +90,7 @@ ANET_MICRO_RUNTIMERegistration Register_CONV_2D_INT4();
 inline ANET_MICRO_RUNTIMERegistration Register_CONV_2D_INT4() { return Register_CONV_2D(); }
 #endif  // defined(CMSIS_NN)
 
-#if defined(CMSIS_NN) || defined(XTENSA)
+#if defined(CMSIS_NN)
 // Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
 // int8 activations and int8 weights and uses the latency optimized
 // implementations.
@@ -113,7 +105,7 @@ ANET_MICRO_RUNTIMERegistration Register_CONV_2D_INT16();
 inline ANET_MICRO_RUNTIMERegistration Register_CONV_2D_INT8() { return Register_CONV_2D(); }
 
 inline ANET_MICRO_RUNTIMERegistration Register_CONV_2D_INT16() { return Register_CONV_2D(); }
-#endif  // defined(CMSIS_NN) || defined(XTENSA)
+#endif  // defined(CMSIS_NN)
 
 }  // namespace micro
 

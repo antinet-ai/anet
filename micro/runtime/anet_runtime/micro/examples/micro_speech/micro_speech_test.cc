@@ -237,13 +237,7 @@ TEST(MicroSpeechTest, NoFeatureTest) {
                              &g_features),
             kAnetRuntimeOk);
   for (size_t i = 0; i < kFeatureSize; i++) {
-#if defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
-    // FFT optimization for the Xtensa HiFi architecture may result in slightly
-    // different output.
-    EXPECT_NEAR(g_features[0][i], expected_feature[i], 16);
-#else
     EXPECT_EQ(g_features[0][i], expected_feature[i]);
-#endif
   }
 }
 
@@ -258,13 +252,7 @@ TEST(MicroSpeechTest, YesFeatureTest) {
                              &g_features),
             kAnetRuntimeOk);
   for (size_t i = 0; i < kFeatureSize; i++) {
-#if defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
-    // FFT optimization for the Xtensa HiFi architecture may result in slightly
-    // different output.
-    EXPECT_NEAR(g_features[0][i], expected_feature[i], 9);
-#else
     EXPECT_EQ(g_features[0][i], expected_feature[i]);
-#endif
   }
 }
 

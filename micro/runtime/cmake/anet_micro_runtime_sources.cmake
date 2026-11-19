@@ -131,6 +131,22 @@ function(anet_micro_runtime_register_tests)
     PREFIX "anet_micro_runtime_kernel_"
     DIRS anet_runtime/micro/kernels
     LABELS unit kernel)
+  # The kernels' FlexBuffer test data are committed generated files; each generator is built and
+  # its output compared with the committed file, so the data cannot drift from their source.
+  if(NOT CMAKE_CROSSCOMPILING)
+    set(_generator_dir "${PROJECT_SOURCE_DIR}/anet_runtime/micro/kernels/test_data_generation")
+    foreach(_data IN ITEMS circular_buffer detection_postprocess)
+      set(_generator "anet_micro_runtime_generate_${_data}_flexbuffers_data")
+      add_executable(${_generator} "${_generator_dir}/generate_${_data}_flexbuffers_data.cc")
+      target_link_libraries(${_generator} PRIVATE anet_micro_runtime::test_support)
+      add_test(NAME ${_generator}
+        COMMAND "${CMAKE_COMMAND}"
+          "-DGENERATOR=$<TARGET_FILE:${_generator}>"
+          "-DCOMMITTED=${PROJECT_SOURCE_DIR}/anet_runtime/micro/kernels/${_data}_flexbuffers_generated_data.cc"
+          -P "${PROJECT_SOURCE_DIR}/cmake/anet_micro_runtime_check_generated.cmake")
+      set_tests_properties(${_generator} PROPERTIES LABELS "unit kernel")
+    endforeach()
+  endif()
   if(ANET_MICRO_RUNTIME_ENABLE_SIGNAL)
     _anet_micro_runtime_add_unit_tests(
       PREFIX "anet_micro_runtime_signal_"

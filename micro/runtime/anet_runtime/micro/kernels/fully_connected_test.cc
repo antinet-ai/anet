@@ -36,14 +36,8 @@ const float simple_weights_data[] = {
 int simple_bias_dims[] = {1, 3};
 const float simple_bias_data[] = {1, 2, 3};
 
-#if (defined(USE_ANET_MICRO_RUNTIME_COMPRESSION) || \
-     (!defined(VISION_P6) && !defined(HEXAGON)))
-
 constexpr size_t simple_bias_size =
     std::extent<decltype(simple_bias_data)>::value;
-
-#endif  // (defined(USE_ANET_MICRO_RUNTIME_COMPRESSION) || (!defined(VISION_P6) &&
-        // !defined(HEXAGON)))
 
 #ifdef USE_ANET_MICRO_RUNTIME_COMPRESSION
 
@@ -65,7 +59,6 @@ constexpr int kBinQuantBiasBitWidth = 2;
 #endif  // USE_ANET_MICRO_RUNTIME_COMPRESSION
 
 // TODO(b/258710417): INT4 isn't currently supported on Hexagon.
-#if !defined(HEXAGON)
 const float simple_int4_weights_data[] = {
     -2, -1, 0, 1, 2, 3, 4, 5, 6, 7,  // u = 0
     -2, -1, 0, 1, 2, 3, 4, 5, 6, 7,  // u = 1
@@ -74,7 +67,6 @@ const float simple_int4_weights_data[] = {
 const float simple_golden_null_bias_int4_weights[] = {
     -28, -28, -28, 0, 0, 0,
 };
-#endif
 const float simple_golden[] = {
     24, 25, 26, 58, 59, 60,
 };
@@ -683,9 +675,7 @@ TEST(FullyConnectedTest, SimpleTestQuantizedInt8Compressed) {
 
 #endif  // USE_ANET_MICRO_RUNTIME_COMPRESSION
 
-#if !defined(HEXAGON)
 
-#if !defined(VISION_P6)
 
 TEST(FullyConnectedTest, SimpleTestQuantizedPerChannelInt8) {
   const float input_scale = 0.5f;
@@ -714,7 +704,6 @@ TEST(FullyConnectedTest, SimpleTestQuantizedPerChannelInt8) {
       anet_runtime::testing::simple_output_dims, output_scale, output_zero_point,
       kAnetRuntimeActNone, output_data);
 }
-#endif  // !defined(VISION_P6)
 
 TEST(FullyConnectedTest, SimpleTestQuantizedInt16) {
   const float input_scale = 128.0 / 65536;
@@ -791,7 +780,7 @@ TEST(FullyConnectedTest, SimpleTestQuantizedInt16Compressed) {
 
 #endif  // USE_ANET_MICRO_RUNTIME_COMPRESSION
 
-#if !defined(VISION_P6) && !defined(CMSIS_NN)
+#if !defined(CMSIS_NN)
 
 TEST(FullyConnectedTest, SimpleTestPerChannelQuantizedInt16) {
   const float input_scale = 128.0 / 65536;
@@ -821,9 +810,8 @@ TEST(FullyConnectedTest, SimpleTestPerChannelQuantizedInt16) {
       kAnetRuntimeActNone, output_data);
 }
 
-#endif  // !defined(VISION_P6) && !defined(CMSIS_NN)
+#endif  // !defined(CMSIS_NN)
 
-#endif  // !defined(HEXAGON)
 
 TEST(FullyConnectedTest, SimpleTest4DInputQuantizedInt8) {
   const float input_scale = 1.0f;
@@ -961,7 +949,6 @@ TEST(FullyConnectedTest, SimpleTestQuantizedInt8NullBias) {
 }
 
 // TODO(b/258710417): INT4 isn't currently supported on Hexagon.
-#if !defined(HEXAGON)
 // This test was created by handcrafting simple_int4_weights_data, and
 // simple_golden_null_bias_int4_weights was obtained by running
 // TestFullyConnectedQuantized() with int8 quantization, and ensuring that int4
@@ -990,6 +977,5 @@ TEST(FullyConnectedTest, SimpleTestQuantizedInt4Weights) {
       anet_runtime::testing::simple_output_dims, output_scale, output_zero_point,
       kAnetRuntimeActNone, output_data, kAnetRuntimeInt4);
 }
-#endif  // !defined(HEXAGON)
 
 ANET_RUNTIME_MICRO_TESTS_MAIN

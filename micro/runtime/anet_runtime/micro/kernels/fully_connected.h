@@ -27,7 +27,6 @@ struct OpDataFullyConnected {
 
 // TODO(b/258710417): enable by default once optimized fully-connected works for
 // all targets.
-#if !defined(HEXAGON)
   // A buffer used to store unpacked filter values. This is used if the source
   // tensor is of n-bit precision that cannot be easily processed by kernels.
   int filter_buffer_index;
@@ -35,7 +34,6 @@ struct OpDataFullyConnected {
   int32_t* per_channel_output_multiplier;
   int32_t* per_channel_output_shift;
   bool is_per_channel;
-#endif
 
 #ifdef USE_ANET_MICRO_RUNTIME_COMPRESSION
 
@@ -82,7 +80,7 @@ AnetRuntimeStatus CheckFullyConnectedShapes(AnetRuntimeContext* context,
 // implementation (reference or optimized) must define this function.
 ANET_MICRO_RUNTIMERegistration Register_FULLY_CONNECTED();
 
-#if defined(CMSIS_NN) || defined(HEXAGON) || defined(XTENSA)
+#if defined(CMSIS_NN)
 // Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
 // int8.
 ANET_MICRO_RUNTIMERegistration Register_FULLY_CONNECTED_INT8();
@@ -99,7 +97,7 @@ inline ANET_MICRO_RUNTIMERegistration Register_FULLY_CONNECTED_INT8() {
 
 #endif
 
-#if defined(CMSIS_NN) || defined(XTENSA)
+#if defined(CMSIS_NN)
 // Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
 // int16.
 ANET_MICRO_RUNTIMERegistration Register_FULLY_CONNECTED_INT16();
@@ -133,17 +131,10 @@ inline ANET_MICRO_RUNTIMERegistration Register_FULLY_CONNECTED_INT4() {
 
 #endif
 
-#if defined(XTENSA)
-// Returns a ANET_MICRO_RUNTIMERegistration struct for kernel variant that only supports
-// float32.
-ANET_MICRO_RUNTIMERegistration Register_FULLY_CONNECTED_FLOAT32();
-
-#else
 inline ANET_MICRO_RUNTIMERegistration Register_FULLY_CONNECTED_FLOAT32() {
   return Register_FULLY_CONNECTED();
 }
 
-#endif
 
 }  // namespace micro
 extern const int kFullyConnectedInputTensor;

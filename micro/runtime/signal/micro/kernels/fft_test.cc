@@ -136,7 +136,6 @@ TEST(FftTest, RfftTestSize64Float) {
                            g_gen_data_size_fft_length_64_float, output, 1e-7));
 }
 
-#if !defined __XTENSA__
 // Currently, only 16-bit RFFT of size 512 is supported.
 TEST(FftTest, RfftTestSize64Int16) {
   constexpr int kOutputLen = 66;
@@ -159,7 +158,6 @@ TEST(FftTest, RfftTestSize64Int16) {
                            *registration, g_gen_data_fft_length_64_int16,
                            g_gen_data_size_fft_length_64_int16, output, 0));
 }
-#endif
 
 TEST(FftTest, RfftTestSize64Int32) {
   constexpr int kOutputLen = 66;
@@ -252,11 +250,7 @@ TEST(FftTest, RfftTestSize512Int16) {
   const ANET_MICRO_RUNTIMERegistration* registration =
       anet_runtime::anet_micro_runtime_signal::Register_RFFT_INT16();
 // See (b/287518815) for why this is needed.
-#if defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
-  int tolerance = 16;
-#else   // defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
   int tolerance = 3;
-#endif  // defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
   EXPECT_EQ(kAnetRuntimeOk,
             anet_runtime::testing::TestFFT<int16_t>(
                 input_shape, anet_runtime::kRfftInt16Length512Input, output_shape,

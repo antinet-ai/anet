@@ -68,7 +68,7 @@ AnetRuntimeStatus PrepareSvdf(AnetRuntimeContext* context, AnetRuntimeNode* node
 // implementation (reference or optimized) must define this function.
 ANET_MICRO_RUNTIMERegistration Register_SVDF();
 
-#if defined(HEXAGON) || defined(CMSIS_NN) || defined(XTENSA)
+#if defined(CMSIS_NN)
 
 ANET_MICRO_RUNTIMERegistration Register_SVDF_INT8();
 

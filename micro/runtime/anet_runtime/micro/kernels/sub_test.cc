@@ -90,7 +90,6 @@ void TestSubFloat(int* input1_dims_data, const float* input1_data,
                      ElementCount(*output_dims), activation);
 }
 
-#if !defined(XTENSA)
 void TestSubInt32(int* input1_dims_data, const int32_t* input1_data,
                   int* input2_dims_data, const int32_t* input2_data,
                   int* output_dims_data, const int32_t* expected_output,
@@ -111,7 +110,6 @@ void TestSubInt32(int* input1_dims_data, const int32_t* input1_data,
   ValidateSubGoldens(tensors, tensors_size, expected_output, output_data,
                      ElementCount(*output_dims), activation);
 }
-#endif
 
 template <typename T>
 void TestSubQuantized(int* input1_dims_data, const float* input1_data,
@@ -225,7 +223,6 @@ TEST(SubTest, FloatSubWithScalarBroadcast) {
   }
 }
 
-#if !defined(XTENSA)
 TEST(SubTest, Int32SubNoActivation) {
   int inout_shape[] = {4, 1, 2, 2, 1};
   const int32_t input1_values[] = {-2, 2147483646, -1, 1146622854};
@@ -237,7 +234,6 @@ TEST(SubTest, Int32SubNoActivation) {
                                 input2_values, inout_shape, golden_values,
                                 kAnetRuntimeActNone, output_data);
 }
-#endif
 
 TEST(SubTest, QuantizedSubNoActivationInt8) {
   const float scales[] = {0.25, 0.5, 1.0};

@@ -84,9 +84,7 @@ AnetRuntimeStatus CalculateOpDataFullyConnected(
     AnetRuntimeType data_type, const AnetRuntimeTensor* input, const AnetRuntimeTensor* filter,
     const AnetRuntimeTensor* bias, AnetRuntimeTensor* output,
     OpDataFullyConnected* data) {
-#ifndef HEXAGON
   data->is_per_channel = false;
-#endif
 
   if (data_type == kAnetRuntimeFloat32) {
     return kAnetRuntimeOk;
@@ -104,18 +102,6 @@ AnetRuntimeStatus CalculateOpDataFullyConnected(
   }
 
   if (is_per_channel) {
-// Hexagon currently does not support per-channel fully connected, and the
-// existing hexagon support library is intolerant of data members being added to
-// OpDataFullyConnected. As such, we have to be careful not to reference newer
-// data members. This is why we use a local variable is_per_channel in common
-// code, and only reference the data->is_per_channel in non-HEXAGON code.
-#ifdef HEXAGON
-    ANET_RUNTIME_ENSURE_MSG(
-        context, !is_per_channel,
-        "FullyConnected per-channel quantization not yet supported on Hexagon. "
-        "Please set converter._experimental_disable_per_channel_quantization_"
-        "for_dense_layers = True.");
-#else
     data->is_per_channel = is_per_channel;
     const auto* affine_quantization =
         reinterpret_cast<AnetRuntimeAffineQuantization*>(
@@ -160,7 +146,6 @@ AnetRuntimeStatus CalculateOpDataFullyConnected(
       data->per_channel_output_multiplier[i] = significand;
       data->per_channel_output_shift[i] = channel_shift;
     }
-#endif
   } else {
     double real_multiplier = 0.0;
     ANET_RUNTIME_ENSURE_STATUS(GetQuantizedConvolutionMultipler(

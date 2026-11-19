@@ -354,7 +354,6 @@ void ValidateDepthwiseConvFailsDuringPrepare(
 // are disabled. As a result, helper functions that are only needed for float
 // kernel tests also need to be ifdef'd out to avoid build errors due to unused
 // functions.
-#if !defined(XTENSA)
 void TestDepthwiseConvFloat(
     int* input_dims_data, const float* input_data, int* filter_dims_data,
     const float* filter_data, int* bias_dims_data, const float* bias_data,
@@ -391,13 +390,11 @@ void TestDepthwiseConvFloat(
   );
 }
 
-#endif  // !defined(XTENSA)
 
 }  // namespace
 }  // namespace testing
 }  // namespace anet_runtime
 
-#if !defined(XTENSA)  // TODO(b/170322965): xtensa kernels are less general than
                       // reference kernels and we ifdef out test cases that are
                       // currently known to fail.
 TEST(DepthwiseConvTest, SimpleTest) {
@@ -785,7 +782,6 @@ TEST(DepthwiseConvTest, PerChannelBroadcastQuantizationParams) {
                                                 1e-5, tensors_size, tensors);
 }
 
-#endif  // !defined(XTENSA)
 
 TEST(DepthwiseConvTest, FilterDimsNotMatchingAffineQuantization) {
   int input_shape[] = {4, 1, 2, 3, 2};

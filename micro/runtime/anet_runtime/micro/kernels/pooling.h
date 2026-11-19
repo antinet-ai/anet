@@ -96,7 +96,7 @@ void MaxPoolingEvalQuantized(AnetRuntimeContext* context, AnetRuntimeNode* node,
                                  anet_runtime::micro::GetTensorData<T>(output));
 }
 
-#if defined(CMSIS_NN) || defined(XTENSA)
+#if defined(CMSIS_NN)
 ANET_MICRO_RUNTIMERegistration Register_AVERAGE_POOL_2D_INT8();
 
 ANET_MICRO_RUNTIMERegistration Register_MAX_POOL_2D_INT8();

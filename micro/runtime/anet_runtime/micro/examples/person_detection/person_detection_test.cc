@@ -9,11 +9,7 @@
 #include "anet_runtime/micro/testing/micro_test_v2.h"
 
 // Create an area of memory to use for input, output, and intermediate arrays.
-#if defined(XTENSA) && defined(VISION_P6)
-constexpr int tensor_arena_size = 352 * 1024;
-#else
 constexpr int tensor_arena_size = 136 * 1024;
-#endif  // defined(XTENSA) && defined(VISION_P6)
 alignas(16) uint8_t tensor_arena[tensor_arena_size];
 
 TEST(PersonDetectionTest, TestInvoke) {

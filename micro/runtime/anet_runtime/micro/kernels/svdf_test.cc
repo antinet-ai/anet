@@ -850,11 +850,9 @@ TEST(SvdfTest, SvdfFloat2x2Input2x4OutputShouldMatchGolden) {
 }
 
 // Only reference kernels support full int8 svdf currently.
-#if !defined(HEXAGON)
 TEST(SvdfTest, SvdfQuantized2x2Input2x4OutputShouldMatchGoldenInt8) {
   anet_runtime::testing::SvdfQuantized2x2Input2x4OutputShouldMatchGolden<int8_t>();
 }
-#endif
 
 TEST(SvdfTest, SvdfQuantized2x2Input2x4OutputShouldMatchGoldenInt16) {
   anet_runtime::testing::SvdfQuantized2x2Input2x4OutputShouldMatchGolden<int16_t>();
@@ -923,23 +921,19 @@ TEST(SvdfTest, SvdfFloat1x16Input64x1OutputReluShouldMatchGolden) {
 }
 
 // Only reference kernels support full int8 svdf currently.
-#if !defined(HEXAGON)
 TEST(SvdfTest, SvdfQuantized1x16Input64x1OutputShouldMatchGoldenInt8) {
   anet_runtime::testing::SvdfQuantized1x16Input64x1OutputShouldMatchGolden<int8_t>();
 }
-#endif
 
 TEST(SvdfTest, SvdfQuantized1x16Input64x1OutputShouldMatchGoldenInt16) {
   anet_runtime::testing::SvdfQuantized1x16Input64x1OutputShouldMatchGolden<int16_t>();
 }
 
 // Only reference kernels support full int8 svdf currently.
-#if !defined(HEXAGON)
 TEST(SvdfTest, SvdfQuantized1x16Input64x1OutputReluShouldMatchGoldenInt8) {
   anet_runtime::testing::SvdfQuantized1x16Input64x1OutputReluShouldMatchGolden<
       int8_t>();
 }
-#endif
 
 TEST(SvdfTest, SvdfQuantized1x16Input64x1OutputReluShouldMatchGoldenInt16) {
   anet_runtime::testing::SvdfQuantized1x16Input64x1OutputReluShouldMatchGolden<
