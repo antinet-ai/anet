@@ -5,7 +5,10 @@
 # checkout:
 #
 #   engine/scripts/release.sh --version <release number> --key <key directory> \
-#       --repository <url> --out <new release folder>
+#       --repository <url> --out <new release folder> [--vision <vision install>]
+#
+# --vision adds the vision tier, built by vision/scripts for this machine's
+# architecture from the same commit, as anet-vision.tar (specs/0036, VRL-4).
 #
 # <key directory> is what `anet-sign keygen` made: signing-key.json signs
 # the SBOM and the release, and public-key.json is compiled into anet as
@@ -13,17 +16,18 @@
 set -euo pipefail
 
 usage() {
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
-version="" key_directory="" repository="" out=""
+version="" key_directory="" repository="" out="" vision=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) version="${2:?--version needs a value}"; shift 2 ;;
         --key) key_directory="${2:?--key needs a value}"; shift 2 ;;
         --repository) repository="${2:?--repository needs a value}"; shift 2 ;;
         --out) out="${2:?--out needs a value}"; shift 2 ;;
+        --vision) vision="${2:?--vision needs a value}"; shift 2 ;;
         *) echo "release.sh: unknown argument $1" >&2; usage ;;
     esac
 done
@@ -60,6 +64,32 @@ case "$host" in
 esac
 role="engine-${platform//_/-}"
 
+# The vision install must be the worker for this architecture, built from
+# this commit with no local changes (VRL-4, VRL-9).
+vision_target=""
+if [ -n "$vision" ]; then
+    case "$platform" in
+        linux-x86_64 | linux-aarch64) ;;
+        *) echo "release.sh: the vision tier runs on Linux only, not on $platform" >&2; exit 1 ;;
+    esac
+    [ -f "$vision/bin/anet-vision" ] && [ ! -L "$vision/bin/anet-vision" ] ||
+        { echo "release.sh: $vision/bin/anet-vision is not a file" >&2; exit 1; }
+    source_record="$vision/share/anet_vision/source.json"
+    [ -f "$source_record" ] || { echo "release.sh: $source_record is missing; build the vision tier with vision/scripts" >&2; exit 1; }
+    record="$(cat "$source_record")"
+    pattern='^\{"target":"([a-z0-9-]+)","commit":"([0-9a-f]{40})","clean":(true|false)\}$'
+    [[ "$record" =~ $pattern ]] || { echo "release.sh: $source_record is not a source record" >&2; exit 1; }
+    vision_target="${BASH_REMATCH[1]}"
+    [ "${BASH_REMATCH[2]}" = "$commit" ] ||
+        { echo "release.sh: the vision tier was built from ${BASH_REMATCH[2]}, not from $commit" >&2; exit 1; }
+    [ "${BASH_REMATCH[3]}" = true ] ||
+        { echo "release.sh: the vision tier was built from a tree with local changes" >&2; exit 1; }
+    case "$platform:$vision_target" in
+        linux-x86_64:x86-64 | linux-aarch64:bm1688 | linux-aarch64:cv186x | linux-aarch64:rk3576 | linux-aarch64:rv1126b) ;;
+        *) echo "release.sh: a $vision_target vision tier does not run on $platform" >&2; exit 1 ;;
+    esac
+fi
+
 public_key_path="$(cd "$(dirname "$public_key")" && pwd)/$(basename "$public_key")"
 engine_target="${CARGO_TARGET_DIR:-$engine/target}"
 typed_target="${CARGO_TARGET_DIR:-$typed/target}"
@@ -87,6 +117,12 @@ for library in $libraries; do
 done
 cp "$repository_root/sdk/cpp/include/anet_client.h" "$repository_root/sdk/cpp/include/anet_client.hpp" "$staging/"
 
+vision_sbom=()
+if [ -n "$vision" ]; then
+    "$engine_target/release/anet-sign$suffix" vision-archive "$vision" "$staging/anet-vision.tar"
+    vision_sbom=(--vision-lock "$repository_root/vision/third-party.lock" --vision-target "$vision_target")
+fi
+
 "$engine_target/release/anet-sbom$suffix" write \
     --engine "$engine" \
     --target "$host" \
@@ -96,6 +132,7 @@ cp "$repository_root/sdk/cpp/include/anet_client.h" "$repository_root/sdk/cpp/in
     --timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --key "$signing_key" \
     --anchors "$public_key" \
+    ${vision_sbom[@]+"${vision_sbom[@]}"} \
     --out "$staging/sbom.cdx.json"
 
 "$engine_target/release/anet-sign$suffix" bundle "$staging" \

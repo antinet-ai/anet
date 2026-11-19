@@ -102,6 +102,9 @@ ln -sf "${BUILD_DIR}/compile_commands.json" "${PROJECT_ROOT_PATH}/compile_comman
 
 echo "Building AnetVision (CPU backend) ..."
 cmake --build . --target install -j"${BUILD_JOBS}"
+# shellcheck source=source_record.sh
+source "${PROJECT_ROOT_PATH}/scripts/source_record.sh"
+write_source_record "${INSTALL_DIR}" x86-64 "${PROJECT_ROOT_PATH}"
 
 echo "Packaging..."
 cmake --build . --target package_all

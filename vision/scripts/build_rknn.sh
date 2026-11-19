@@ -176,6 +176,9 @@ cmake -S "${PROJECT_ROOT_PATH}" -B "${BUILD_DIR}" \
 
 ln -sf "${BUILD_DIR}/compile_commands.json" "${PROJECT_ROOT_PATH}/compile_commands.json" 2>/dev/null || true
 cmake --build "${BUILD_DIR}" --target install -j"${BUILD_JOBS}"
+# shellcheck source=source_record.sh
+source "${PROJECT_ROOT_PATH}/scripts/source_record.sh"
+write_source_record "${INSTALL_DIR}" "${TARGET_CHIP}" "${PROJECT_ROOT_PATH}"
 if [ "${BUILD_TESTS_FLAG}" = "ON" ]; then
     cmake --build "${BUILD_DIR}" --target anet-vision-tests -j"${BUILD_JOBS}"
 fi

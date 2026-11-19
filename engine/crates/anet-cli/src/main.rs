@@ -530,7 +530,12 @@ async fn serve_until(
         )
         .map_err(io_error("cap", Path::new("this service's job object")))?;
     }
-    let release = release::running_release()?.map(|release| anet_serve::RunningRelease {
+    let running_release = release::running_release()?;
+    let vision = vision_config(&options)?;
+    if let (Some(running), Some(vision)) = (&running_release, &vision) {
+        release::check_vision_paths(running, &vision.executable, &vision.install_directory)?;
+    }
+    let release = running_release.map(|release| anet_serve::RunningRelease {
         number: release.number,
         digest: release.digest,
     });
@@ -592,7 +597,7 @@ async fn serve_until(
             TaskRegistration::of::<anet_objects::DetectionTask>(),
         ],
         worker,
-        vision: vision_config(&options)?,
+        vision,
         network: network_config(&options)?,
         console: options.console.clone(),
         typed_runner: options.typed_runner.clone(),

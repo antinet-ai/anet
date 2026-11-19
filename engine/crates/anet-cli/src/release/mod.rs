@@ -35,6 +35,11 @@ pub const EXECUTABLES: [&str; 5] = [
 const SBOM_FILES: [&str; 2] = ["sbom.cdx.json", "sbom.cdx.json.dsse.json"];
 /// The C interface's headers, from `sdk/cpp/include` (specs/0060, RLC-1).
 pub const HEADERS: [&str; 2] = ["anet_client.h", "anet_client.hpp"];
+/// The vision tier's install tree, which a Linux release may carry, and the
+/// folder it is unpacked into beside the release's files (specs/0036).
+pub const VISION_ARCHIVE: &str = "anet-vision.tar";
+pub const VISION_FOLDER: &str = "vision";
+const VISION_EXECUTABLE: &str = "bin/anet-vision";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseError {
@@ -80,6 +85,21 @@ pub enum ReleaseError {
         #[source]
         source: std::io::Error,
     },
+    #[error(transparent)]
+    VisionArchive(#[from] anet_trust::vision_archive::VisionArchiveError),
+    #[error(
+        "This service runs from release {release}, so {option} must name {expected}, the vision tier signed with it; it names {given}"
+    )]
+    VisionOutsideRelease {
+        release: u64,
+        option: &'static str,
+        expected: PathBuf,
+        given: PathBuf,
+    },
+    #[error(
+        "This service runs from release {0}, which carries no vision tier, so it cannot serve --vision"
+    )]
+    NoVisionInRelease(u64),
 }
 
 pub fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> ReleaseError {
@@ -99,6 +119,8 @@ pub struct Release {
     pub digest: Sha256Digest,
     pub folder: PathBuf,
     pub files: Vec<FileEntry>,
+    /// Whether it carries `anet-vision.tar` (specs/0036, VRL-5).
+    pub has_vision: bool,
     #[cfg(any(target_os = "linux", windows, test))]
     /// The envelope's bytes as they were verified, so an install writes
     /// these and never a later read of the folder's file.
@@ -170,6 +192,12 @@ pub fn release_files(platform: Platform) -> BTreeSet<String> {
         .collect()
 }
 
+/// The vision worker runs on Linux only (specs/0031), so only Linux
+/// releases may carry it (VRL-5).
+pub fn platform_takes_vision(platform: Platform) -> bool {
+    matches!(platform, Platform::LinuxX86_64 | Platform::LinuxAarch64)
+}
+
 /// `engine-` and the platform's name in kebab case, as roles are written
 /// (`engine-linux-x86-64`).
 pub fn role(platform: Platform) -> String {
@@ -179,10 +207,23 @@ pub fn role(platform: Platform) -> String {
 /// REL-3: the envelope verifies against `anchors`, names this platform's
 /// role and the kind `base`, and the folder holds exactly the release's
 /// files and the envelope.
+#[cfg(any(target_os = "linux", windows, test))]
 pub fn check_release(
     folder: &Path,
     anchors: &TrustAnchors,
     platform: Platform,
+) -> Result<Release, ReleaseError> {
+    check_release_folder(folder, anchors, platform, false)
+}
+
+/// REL-3 for a release folder, which besides its files holds the unpacked
+/// vision tree when it is installed (`unpacked_vision`); that tree is then
+/// checked against the archive by `verify_vision_in_place`.
+fn check_release_folder(
+    folder: &Path,
+    anchors: &TrustAnchors,
+    platform: Platform,
+    unpacked_vision: bool,
 ) -> Result<Release, ReleaseError> {
     let refused = |reason: String| ReleaseError::NotARelease {
         folder: folder.to_path_buf(),
@@ -219,7 +260,17 @@ pub fn check_release(
         .iter()
         .map(|file| file.name.clone())
         .collect();
-    let expected = release_files(platform);
+    let mut expected = release_files(platform);
+    let has_vision = listed.contains(VISION_ARCHIVE);
+    if has_vision {
+        if !platform_takes_vision(platform) {
+            return Err(refused(format!(
+                "it carries {VISION_ARCHIVE}, and a {} release never does",
+                platform.name()
+            )));
+        }
+        expected.insert(VISION_ARCHIVE.to_string());
+    }
     if listed != expected {
         return Err(refused(format!(
             "it lists {listed:?}; a release lists exactly {expected:?}"
@@ -232,6 +283,9 @@ pub fn check_release(
         let kind = entry
             .file_type()
             .map_err(io_error("inspect", &entry.path()))?;
+        if unpacked_vision && has_vision && name == VISION_FOLDER && kind.is_dir() {
+            continue;
+        }
         if !kind.is_file() {
             return Err(refused(format!("{name} is not a regular file")));
         }
@@ -248,6 +302,7 @@ pub fn check_release(
         digest: Sha256Digest::of_bytes(&verified.payload),
         folder: folder.to_path_buf(),
         files: manifest.files,
+        has_vision,
         #[cfg(any(target_os = "linux", windows, test))]
         envelope,
     })
@@ -321,9 +376,64 @@ pub fn running_release() -> Result<Option<Release>, ReleaseError> {
             ));
         }
     }
-    let release = check_release(folder, &release_anchors()?, host_platform()?)?;
+    let release = check_release_folder(folder, &release_anchors()?, host_platform()?, true)?;
     verify_files_in_place(&release)?;
+    verify_vision_in_place(&release)?;
     Ok(Some(release))
+}
+
+/// VRL-7: the unpacked vision tree of an installed release is exactly its
+/// archive, which `verify_files_in_place` has just hashed.
+pub fn verify_vision_in_place(release: &Release) -> Result<(), ReleaseError> {
+    if !release.has_vision {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        let archive_path = release.folder.join(VISION_ARCHIVE);
+        let archive =
+            std::fs::File::open(&archive_path).map_err(io_error("open", &archive_path))?;
+        anet_trust::vision_archive::compare_tree(
+            std::io::BufReader::new(archive),
+            &release.folder.join(VISION_FOLDER),
+        )?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    Err(ReleaseError::NotARelease {
+        folder: release.folder.clone(),
+        reason: format!("it carries {VISION_ARCHIVE}, which only Linux takes"),
+    })
+}
+
+/// VRL-8: from an installed release, the vision worker is the one signed
+/// with it, named by its own paths after links are resolved.
+pub fn check_vision_paths(
+    release: &Release,
+    executable: &Path,
+    install_directory: &Path,
+) -> Result<(), ReleaseError> {
+    if !release.has_vision {
+        return Err(ReleaseError::NoVisionInRelease(release.number));
+    }
+    let vision = release.folder.join(VISION_FOLDER);
+    for (option, given, expected) in [
+        ("--vision", executable, vision.join(VISION_EXECUTABLE)),
+        ("--vision-install", install_directory, vision.clone()),
+    ] {
+        let resolved = std::fs::canonicalize(given).map_err(io_error("find", given))?;
+        let expected_resolved =
+            std::fs::canonicalize(&expected).map_err(io_error("find", &expected))?;
+        if resolved != expected_resolved {
+            return Err(ReleaseError::VisionOutsideRelease {
+                release: release.number,
+                option,
+                expected,
+                given: given.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

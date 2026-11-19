@@ -17,7 +17,8 @@ const USAGE: &str = "usage:
   anet-sign typed-runtime <unpacked ONNX Runtime archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64>
                           --out <new bundle directory> --key <signing-key.json> --version <number>
   anet-sign vision <model directory with config.json and one model file> --key <signing-key.json> --version <number>
-                   --change-report <file> [--provenance <file>] --out <new bundle directory>";
+                   --change-report <file> [--provenance <file>] --out <new bundle directory>
+  anet-sign vision-archive <vision install directory> <new archive file>";
 
 const SIGNING_KEY_FILE: &str = "signing-key.json";
 const PUBLIC_KEY_FILE: &str = "public-key.json";
@@ -40,6 +41,8 @@ enum CliError {
     Manifest(#[from] anet_trust::errors::ManifestError),
     #[error(transparent)]
     Verify(#[from] anet_trust::errors::VerifyError),
+    #[error(transparent)]
+    VisionArchive(#[from] anet_trust::vision_archive::VisionArchiveError),
     #[error("Could not {action} {path}: {source}")]
     Io {
         action: &'static str,
@@ -75,10 +78,56 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         [command, model_directory, options @ ..] if command == "vision" => {
             sign_vision_model(Path::new(model_directory), options)
         }
+        [command, install_directory, archive] if command == "vision-archive" => {
+            write_vision_archive(Path::new(install_directory), Path::new(archive))
+        }
         _ => Err(CliError::Usage(
             "unknown command or wrong arguments".to_string(),
         )),
     }
+}
+
+/// The vision tier's install tree as the archive an engine release carries
+/// (specs/0036, VRL-3). The archive is a new file; one that fails is removed,
+/// so nothing half written is left to be signed.
+fn write_vision_archive(install_directory: &Path, archive: &Path) -> Result<(), CliError> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(archive)
+        .map_err(|source| CliError::Io {
+            action: "create",
+            path: archive.to_path_buf(),
+            source,
+        })?;
+    let mut writer = std::io::BufWriter::new(file);
+    let written = anet_trust::vision_archive::write_archive(install_directory, &mut writer)
+        .map_err(CliError::from)
+        .and_then(|()| {
+            writer
+                .into_inner()
+                .map_err(|error| CliError::Io {
+                    action: "write",
+                    path: archive.to_path_buf(),
+                    source: error.into_error(),
+                })?
+                .sync_all()
+                .map_err(|source| CliError::Io {
+                    action: "sync",
+                    path: archive.to_path_buf(),
+                    source,
+                })
+        });
+    if let Err(error) = written {
+        fs::remove_file(archive).map_err(|source| CliError::Io {
+            action: "remove the partial archive",
+            path: archive.to_path_buf(),
+            source,
+        })?;
+        return Err(error);
+    }
+    println!("{}", archive.display());
+    Ok(())
 }
 
 /// Writes a new signer into a directory that must not exist yet, so an
@@ -589,6 +638,41 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vision_archive_is_a_new_file_and_never_replaces_one() {
+        let work = tempfile::tempdir().unwrap();
+        let install = work.path().join("install");
+        fs::create_dir_all(install.join("bin")).unwrap();
+        fs::write(install.join("bin/anet-vision"), b"worker").unwrap();
+        let archive = work.path().join("anet-vision.tar");
+        let path = |path: &Path| path.to_str().unwrap().to_string();
+        run(&["vision-archive".to_string(), path(&install), path(&archive)]).unwrap();
+        let written = fs::read(&archive).unwrap();
+        let entries = anet_trust::vision_archive::read_archive(
+            &written[..],
+            |_: &anet_trust::vision_archive::ArchiveEntry, _: &mut dyn std::io::Read| {
+                Ok::<(), anet_trust::vision_archive::VisionArchiveError>(())
+            },
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        let again = run(&["vision-archive".to_string(), path(&install), path(&archive)]);
+        assert!(matches!(
+            again,
+            Err(CliError::Io {
+                action: "create",
+                ..
+            })
+        ));
+        assert_eq!(fs::read(&archive).unwrap(), written);
+
+        std::os::unix::fs::symlink("/etc/passwd", install.join("bin/escape")).unwrap();
+        let refused = work.path().join("refused.tar");
+        assert!(run(&["vision-archive".to_string(), path(&install), path(&refused)]).is_err());
+        assert!(!refused.exists(), "a refused archive leaves no file behind");
+    }
 
     fn strings(arguments: &[&str]) -> Vec<String> {
         arguments

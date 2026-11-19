@@ -127,6 +127,9 @@ if [ "${BUILD_TESTS_FLAG}" = "ON" ]; then
     build_targets+=(--target anet-vision-tests)
 fi
 cmake --build . "${build_targets[@]}" -j"${BUILD_JOBS}"
+# shellcheck source=source_record.sh
+source "${PROJECT_ROOT_PATH}/scripts/source_record.sh"
+write_source_record "${INSTALL_DIR}" "${CHIP_MODEL}" "${PROJECT_ROOT_PATH}"
 
 echo "Auditing installed AArch64 ELF paths..."
 unsafe_elf_path=0

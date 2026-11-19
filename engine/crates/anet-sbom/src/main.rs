@@ -5,6 +5,7 @@
 mod bundles;
 mod document;
 mod graph;
+mod vision_lock;
 
 use anet_trust::envelope::{sign_envelope, verify_envelope};
 use anet_trust::errors::{KeyError, SignError, VerifyError};
@@ -19,7 +20,7 @@ const USAGE: &str = "usage:
   anet-sbom write --engine <engine directory> --target <triple> --release-version <version>
                   --source-commit <commit> --repository <url> --timestamp <RFC 3339>
                   --key <signing-key.json> --anchors <public-key.json> [--bundle <signed bundle directory>]...
-                  --out <file>
+                  [--vision-lock <third-party.lock> --vision-target <vision target>] --out <file>
   anet-sbom verify <file> --anchors <public-key.json>";
 
 const ENVELOPE_SUFFIX: &str = ".dsse.json";
@@ -47,6 +48,8 @@ pub enum CliError {
     Graph(#[from] graph::GraphError),
     #[error(transparent)]
     Bundle(#[from] bundles::BundleError),
+    #[error(transparent)]
+    VisionLock(#[from] vision_lock::VisionLockError),
     #[error("Could not serialise the bill of materials: {0}")]
     Serialize(#[source] serde_json::Error),
     #[error("{path} is not a bill of materials this tool wrote: {reason}")]
@@ -97,6 +100,7 @@ struct WriteOptions {
     key_path: PathBuf,
     anchors_path: PathBuf,
     bundles: Vec<PathBuf>,
+    vision: Option<(PathBuf, String)>,
     out: PathBuf,
 }
 
@@ -111,6 +115,8 @@ impl WriteOptions {
         let mut key_path = None;
         let mut anchors_path = None;
         let mut bundles = Vec::new();
+        let mut vision_lock = None;
+        let mut vision_target = None;
         let mut out = None;
         for (flag, value) in option_pairs(options)? {
             let duplicate = || CliError::Usage(format!("{flag} was given twice"));
@@ -124,6 +130,8 @@ impl WriteOptions {
                 "--key" => set_once(&mut key_path, PathBuf::from(value), duplicate)?,
                 "--anchors" => set_once(&mut anchors_path, PathBuf::from(value), duplicate)?,
                 "--bundle" => bundles.push(PathBuf::from(value)),
+                "--vision-lock" => set_once(&mut vision_lock, PathBuf::from(value), duplicate)?,
+                "--vision-target" => set_once(&mut vision_target, value.clone(), duplicate)?,
                 "--out" => set_once(&mut out, PathBuf::from(value), duplicate)?,
                 unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
             }
@@ -156,6 +164,15 @@ impl WriteOptions {
             key_path: required(key_path, "--key")?,
             anchors_path: required(anchors_path, "--anchors")?,
             bundles,
+            vision: match (vision_lock, vision_target) {
+                (Some(lock), Some(target)) => Some((lock, not_blank(target, "--vision-target")?)),
+                (None, None) => None,
+                _ => {
+                    return Err(CliError::Usage(
+                        "--vision-lock and --vision-target are given together".to_string(),
+                    ));
+                }
+            },
             out: required(out, "--out")?,
         })
     }
@@ -199,8 +216,12 @@ fn write(options: &WriteOptions) -> Result<(), CliError> {
     for directory in &options.bundles {
         bundle_components.push(bundles::bundle_component(directory, &anchors)?);
     }
-    let bytes =
-        document::write_bom(&release, &crates, &bundle_components).map_err(CliError::Serialize)?;
+    let vision_items = match &options.vision {
+        Some((lock, target)) => vision_lock::shipped_items(lock, target)?,
+        None => Vec::new(),
+    };
+    let bytes = document::write_bom(&release, &crates, &bundle_components, &vision_items)
+        .map_err(CliError::Serialize)?;
     let envelope = sign_envelope(SBOM_PAYLOAD_TYPE, &bytes, &signer)?;
 
     let envelope_path = envelope_path(&options.out);

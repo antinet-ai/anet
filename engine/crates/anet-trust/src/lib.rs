@@ -12,6 +12,7 @@ pub mod sign;
 pub mod store;
 pub mod typed;
 pub mod vision;
+pub mod vision_archive;
 #[cfg(any(windows, test))]
 mod windows_acl;
 #[cfg(windows)]
