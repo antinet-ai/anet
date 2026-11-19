@@ -66,7 +66,9 @@ pub trait Task: Send + Sync {
 
     fn name(&self) -> &str;
     fn build_input(&self, case: &Self::Case) -> Result<TaskInput, TaskError>;
-    fn interpret(&self, outputs: &[NamedTensor]) -> Result<Verdict, TaskError>;
+    /// Reads the model's outputs for `case`, the case `build_input` was
+    /// given (specs/0078, MORE-1).
+    fn interpret(&self, case: &Self::Case, outputs: &[NamedTensor]) -> Result<Verdict, TaskError>;
     /// What the explainer is told about the case.
     fn summarise(&self, case: &Self::Case) -> String;
     /// The static shapes the task's model is fixed to before it compiles
@@ -309,7 +311,7 @@ impl<T: Task> Pipeline<T> {
         let _one_at_a_time = self.run.lock().unwrap_or_else(PoisonError::into_inner);
         let input = self.task.build_input(case)?;
         let outputs = self.model.infer(&input.tensors)?;
-        let verdict = self.task.interpret(&outputs)?;
+        let verdict = self.task.interpret(case, &outputs)?;
         if !(0.0..=1.0).contains(&verdict.confidence) {
             return Err(PipelineError::ConfidenceOutOfRange(verdict.confidence));
         }

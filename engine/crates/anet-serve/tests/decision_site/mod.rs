@@ -84,9 +84,17 @@ pub fn signals() -> Signals {
     }
 }
 
+/// Every sensor name the service tests send, each with the same reference
+/// (specs/0078, MORE-2).
+pub const TEST_SENSORS: [&str; 3] = ["TIC-101", "MARKER-SENSOR-5e2d", "rust-sdk-sensor"];
+
 pub fn task_config(reference: &[f32]) -> serde_json::Value {
+    let floors: Vec<serde_json::Value> = TEST_SENSORS
+        .iter()
+        .map(|sensor| serde_json::json!({ "sensor": sensor, "reference": reference, "scale": 1.0 }))
+        .collect();
     serde_json::json!({
-        "floor": { "reference": reference, "scale": 1.0 },
+        "floors": floors,
         "bands": { "medium": 2.0, "high": 5.0 },
         "modes": { "forecast": true, "time": true, "frequency": false }
     })

@@ -10,6 +10,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 MAX_DECISIONS_KEPT = 200
+# Readings kept per sensor for its chart: ten minutes of the plug at one a
+# second, or about two and a half hours of a hub sensor at one per 16 s.
+HISTORY_LENGTH = 600
+TIMELINE_LENGTH = 200
 
 
 def now() -> datetime:
@@ -46,13 +50,43 @@ class SourceState:
 
 
 @dataclass
+class SeriesState:
+    """One judged sensor: its latest reading, its standing with anet (the
+    reference being taken, or the latest decision) and its recent readings."""
+
+    label: str
+    unit: str
+    reading: SourceState = field(default_factory=SourceState)
+    judge: SourceState = field(default_factory=SourceState)
+    history: deque[tuple[str, float]] = field(default_factory=lambda: deque(maxlen=HISTORY_LENGTH))
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "unit": self.unit,
+            "reading": self.reading.as_json(),
+            "judge": self.judge.as_json(),
+            "history": list(self.history),
+        }
+
+
+@dataclass
 class HomeState:
     lock: threading.Lock = field(default_factory=threading.Lock)
     camera: SourceState = field(default_factory=SourceState)
     detection: SourceState = field(default_factory=SourceState)
     plug: SourceState = field(default_factory=SourceState)
-    energy: SourceState = field(default_factory=SourceState)
-    anet: SourceState = field(default_factory=SourceState)
+    hub: SourceState = field(default_factory=SourceState)
+    door: SourceState = field(default_factory=SourceState)
+    motion: SourceState = field(default_factory=SourceState)
+    climate: SourceState = field(default_factory=SourceState)
+    bulb: SourceState = field(default_factory=SourceState)
+    climate_record: SourceState = field(default_factory=SourceState)
+    series: dict[str, SeriesState] = field(default_factory=dict)
+    # What happened in the home, from every source (specs/0078, MORE-14),
+    # each with a key so an event read twice from a device's log is kept once.
+    timeline: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=TIMELINE_LENGTH))
+    timeline_keys: set[str] = field(default_factory=set)
     frame_jpeg: bytes | None = None
     frame_time: datetime | None = None
     frame_size: tuple[int, int] | None = None
@@ -62,7 +96,6 @@ class HomeState:
     frame_sequence: int = 0
     detection_sequence: int = 0
     updates: threading.Condition = field(default_factory=threading.Condition)
-    power_history: deque[tuple[str, float]] = field(default_factory=lambda: deque(maxlen=600))
     decisions: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=MAX_DECISIONS_KEPT))
 
     def announce(self) -> None:
@@ -85,3 +118,16 @@ class HomeState:
     def find_decision(self, decision_id: str) -> dict[str, Any] | None:
         with self.lock:
             return next((item for item in self.decisions if item["id"] == decision_id), None)
+
+    def add_to_timeline(self, key: str, time: str, source: str, text: str, decision_id: str | None = None) -> None:
+        """Called with `lock` held."""
+        if key in self.timeline_keys:
+            return
+        # A full deque refuses `insert`, so the oldest entry goes first.
+        if len(self.timeline) == self.timeline.maxlen:
+            self.timeline_keys.discard(self.timeline.pop()["key"])
+        self.timeline_keys.add(key)
+        entry = {"key": key, "time": time, "source": source, "text": text, "decision_id": decision_id}
+        # Device logs arrive late and out of order; the newest stays first.
+        position = next((index for index, item in enumerate(self.timeline) if item["time"] < time), len(self.timeline))
+        self.timeline.insert(position, entry)

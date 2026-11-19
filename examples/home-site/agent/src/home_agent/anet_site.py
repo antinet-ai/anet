@@ -53,13 +53,17 @@ OBJECT_TASK_SETTINGS = {
 }
 
 
-def sensor_task_settings(reference: list[float]) -> dict[str, Any]:
+def sensor_task_settings(references: dict[str, list[float]]) -> dict[str, Any]:
+    """Each sensor's own reference series (specs/0078, MORE-2)."""
     return {
         "threshold": 0.3,
         "model_allowance_bytes": 256 << 20,
         "device": "cpu",
         "config": {
-            "floor": {"reference": reference, "scale": 1.0},
+            "floors": [
+                {"sensor": sensor, "reference": reference, "scale": 1.0}
+                for sensor, reference in sorted(references.items())
+            ],
             "bands": {"medium": 2.0, "high": 5.0},
             "modes": {"forecast": True, "time": True, "frequency": False},
         },
@@ -73,6 +77,8 @@ class AnetSite:
         self.explainer_reader = anet.connect(settings.anet_socket)
         self._operator_lock = threading.Lock()
         self._engineer_lock = threading.Lock()
+        self._references_lock = threading.Lock()
+        self._sensor_references: dict[str, list[float]] = {}
 
     @contextmanager
     def _person(self, name: str, password: str) -> Iterator[anet.Client]:
@@ -109,10 +115,16 @@ class AnetSite:
     def prepare_object_task(self) -> None:
         self._prepare(OBJECT_TASK, OBJECT_TASK_SETTINGS)
 
-    def prepare_sensor_task(self, reference: list[float]) -> None:
-        """The reference is the plug's own power while its load ran as
-        usual; the task judges later windows against its noise."""
-        self._prepare(SENSOR_TASK, sensor_task_settings(reference))
+    def add_sensor_reference(self, sensor: str, reference: list[float]) -> None:
+        """The sensor's own readings while it ran as usual; the task judges
+        its later windows against their noise. The settings carry every
+        sensor's reference taken so far, so adding one keeps the others."""
+        # Held across the write, so two sensors whose references fill at
+        # once cannot each write the settings without the other's.
+        with self._references_lock:
+            references = {**self._sensor_references, sensor: reference}
+            self._prepare(SENSOR_TASK, sensor_task_settings(references))
+            self._sensor_references = references
 
     def decide(self, task: str, case: dict[str, Any]) -> anet.Decision:
         return self.program.decide(task, case)
