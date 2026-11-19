@@ -319,12 +319,13 @@ mod tests {
     }
 
     /// specs/0063, KVM-1: 32 inputs embedded in one call give the vectors
-    /// of 32 single calls, in less time. The vectors are not bit-equal:
+    /// of 32 single calls; the time is checked in `anet-serve`'s
+    /// `embedding_timing` test binary, alone. The vectors are not bit-equal:
     /// llama.cpp's kernels round differently for a batch of eight
     /// sequences than for one, which moved the cosine to 0.99988 at worst
     /// when this was measured. Needs `ANET_TEST_EMBEDDING_MODEL`.
     #[test]
-    fn inputs_embedded_together_match_inputs_embedded_alone_and_take_less_time() {
+    fn inputs_embedded_together_match_inputs_embedded_alone() {
         let handle = EmbeddingHandle::start(test_utils::load_test_embedding_model(), 512)
             .expect("the embedding worker starts");
         let inputs: Vec<String> = (0..32)
@@ -336,15 +337,11 @@ mod tests {
             })
             .collect();
 
-        let alone_started_at = std::time::Instant::now();
         let alone: Vec<Embedding> = inputs
             .iter()
             .map(|input| handle.embed(input).expect("the input is embedded"))
             .collect();
-        let alone_seconds = alone_started_at.elapsed().as_secs_f64();
-        let together_started_at = std::time::Instant::now();
         let together = handle.embed_many(&inputs).expect("the inputs are embedded");
-        let together_seconds = together_started_at.elapsed().as_secs_f64();
 
         assert_eq!(together.len(), alone.len());
         for (index, (one, of_many)) in alone.iter().zip(&together).enumerate() {
@@ -352,10 +349,6 @@ mod tests {
             let similarity = cosine(one, of_many);
             assert!(similarity >= 0.9995, "input {index}: cosine {similarity}");
         }
-        assert!(
-            together_seconds < alone_seconds,
-            "together {together_seconds:.3} s, alone {alone_seconds:.3} s"
-        );
     }
 
     /// An input's vector does not depend on what it is embedded beside:
