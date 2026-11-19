@@ -6,7 +6,7 @@
  * The vector table sits in the boot memory. Code, constant data (the embedded test models), data,
  * the zeroed area (arenas) and the stack sit in the 4 MiB SRAM, which has no protection
  * controller in front of it. Nothing is copied at start-up: QEMU loads every section at its run
- * address, and the C library's start code clears the zeroed area. */
+ * address, and Reset_Handler clears the zeroed area. */
 
 MEMORY
 {
@@ -82,8 +82,8 @@ SECTIONS
     __bss_end__ = .;
   } > SRAM
 
-  /* The C library's start code and sbrk name the end of the image; sbrk is never reached because
-   * every heap entry point stops the run (heap_trap.c). */
+  /* sbrk names the end of the image; it is never reached because every heap entry point stops
+   * the run (heap_trap.c). */
   PROVIDE(end = .);
   PROVIDE(__end__ = .);
 
