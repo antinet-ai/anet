@@ -349,6 +349,12 @@ fn a_linux_release_carries_the_vision_tier_and_installs_it_unpacked() {
     let release = signed_with_vision("engine-linux-x86-64", 4, &vision_archive());
     let checked = check_release(&release.folder, &anchors_of(&release.keys), PLATFORM).unwrap();
     assert!(checked.has_vision);
+    // The offered folder holds no tree: nothing to compare, and no --vision.
+    verify_vision_in_place(&checked).unwrap();
+    assert!(matches!(
+        check_vision_paths(&checked, Path::new("/x"), Path::new("/y")),
+        Err(ReleaseError::VisionNotUnpacked(_))
+    ));
     let prefix = tempfile::tempdir().unwrap();
     assert!(install_release(&checked, prefix.path()).unwrap());
     let installed = release_folder(prefix.path(), 4);
