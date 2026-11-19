@@ -55,6 +55,10 @@ struct ModelRun {
 // Accepts 1 to kLargestModelBytes bytes; anything else is not an input.
 bool IsAnInput(size_t size);
 
+// The aligned buffer of kLargestModelBytes that RunModel loads every model from. The replay
+// program reads each file straight into it, so the device holds one copy of a model, not two.
+uint8_t* ModelBuffer();
+
 // Starts from the same buffer contents as every other run, loads the model from an aligned copy,
 // fills every input tensor, runs the model, optionally digests its outputs, unloads it, and
 // checks the guard bytes around every buffer. Under AddressSanitizer, the copy's unused tail and,

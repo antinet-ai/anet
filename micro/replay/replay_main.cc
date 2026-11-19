@@ -19,7 +19,6 @@ constexpr size_t kLargestListBytes = 512 * 1024;
 constexpr size_t kLargestPathBytes = 512;
 
 char list_text[kLargestListBytes + 1];
-alignas(16) uint8_t file_bytes[anet_micro_replay::kLargestModelBytes + 1];
 
 }  // namespace
 
@@ -146,7 +145,8 @@ int main(int argument_count, char** arguments) {
         return 2;
       }
       size_t size = 0;
-      if (!ReadWholeFile(line, file_bytes, sizeof(file_bytes), &size)) {
+      uint8_t* const model = anet_micro_replay::ModelBuffer();
+      if (!ReadWholeFile(line, model, anet_micro_replay::kLargestModelBytes, &size)) {
         Write("replay: cannot read ");
         Write(line);
         Write("\n");
@@ -155,10 +155,10 @@ int main(int argument_count, char** arguments) {
       anet_micro_replay::InputResult result = {};
       bool arena_dependent = false;
       if (anet_micro_replay::IsAnInput(size)) {
-        result = anet_micro_replay::RunInput(file_bytes, size, /*digest_outputs=*/true,
+        result = anet_micro_replay::RunInput(model, size, /*digest_outputs=*/true,
                                              anet_micro_replay::kArenaFill);
         const anet_micro_replay::InputResult other_fill = anet_micro_replay::RunInput(
-            file_bytes, size, /*digest_outputs=*/true, anet_micro_replay::kOtherArenaFill);
+            model, size, /*digest_outputs=*/true, anet_micro_replay::kOtherArenaFill);
         arena_dependent = !ResultsMatch(result, other_fill);
         result.unexpected_status = result.unexpected_status || other_fill.unexpected_status;
         result.guard_written = result.guard_written || other_fill.guard_written;
