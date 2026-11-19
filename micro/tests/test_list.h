@@ -25,6 +25,10 @@ void CallsOnAnUnloadedModelAreRefused();
 void TensorInformationDescribesTheModel();
 void MismatchedTensorAccessIsRefused();
 void PersonDetectionGivesTheReferenceScores();
+void SubgraphCallCyclesAreRefused();
+void SubgraphCallsDeeperThanTheLimitAreRefused();
+void TooManySubgraphsAreRefused();
+void SubgraphCallsAtTheLimitLoadAndRun();
 
 #if !defined(ANET_MICRO_DEVICE)
 void AMissingCustomOperatorIsNamed();
@@ -38,6 +42,15 @@ void AKernelMissingARequiredTensorIsRefused();
 void KernelShapesThatDisagreeAreRefused();
 void AZeroConvolutionStrideIsRefused();
 void AnOutOfRangeMultiplierIsRefused();
+void ALookupTableIndexPastItsValuesIsRefused();
+void ABoolDecodeTableOutsideZeroAndOneIsRefused();
+void AMisalignedDecodeTableIsRefused();
+void AHuffmanCodewordPastItsTablesIsRefused();
+void APruneMaskPastItsValuesIsRefused();
+void ADetectionOptionOfAnotherTypeIsRefused();
+void TwoClassesPerDetectionFillOneRowPerBox();
+void ANotANumberScoreRanksBelowEveryNumber();
+void RegularSuppressionOfOneBoxKeepsTheBestClass();
 #endif
 
 }  // namespace anet_micro_test

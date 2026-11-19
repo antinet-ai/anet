@@ -3,13 +3,19 @@
  * whose buffers come from the heap. */
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 extern void _start(void);
 extern uint32_t __stack_top;
 void RegisterDebugLogCallback(void (*callback)(const char* text));
 
 enum {
+  kSemihostingOpen = 0x01,
+  kSemihostingClose = 0x02,
   kSemihostingWriteText = 0x04,
+  kSemihostingRead = 0x06,
+  kSemihostingFileLength = 0x0C,
+  kSemihostingOpenReadBinary = 1,
 };
 
 /* Coprocessor Access Control Register: CP10 and CP11 full access enables both the
@@ -25,6 +31,30 @@ static int SemihostingCall(int operation, const void* argument) {
 }
 
 void anet_device_write(const char* text) { (void)SemihostingCall(kSemihostingWriteText, text); }
+
+/* Reads a file from the directory the emulator runs in. Returns 0 and the file's length in
+ * *size; the bytes are read only when the length fits in capacity. Returns -1 when the file
+ * cannot be opened or read. */
+int anet_device_read_file(const char* path, uint8_t* buffer, size_t capacity, size_t* size) {
+  const uintptr_t open_arguments[] = {(uintptr_t)path, kSemihostingOpenReadBinary, strlen(path)};
+  const int handle = SemihostingCall(kSemihostingOpen, open_arguments);
+  if (handle < 0) {
+    return -1;
+  }
+  const uintptr_t handle_argument[] = {(uintptr_t)handle};
+  const int length = SemihostingCall(kSemihostingFileLength, handle_argument);
+  int status = length < 0 ? -1 : 0;
+  if (status == 0) {
+    *size = (size_t)length;
+    if (*size <= capacity) {
+      const uintptr_t read_arguments[] = {(uintptr_t)handle, (uintptr_t)buffer, *size};
+      /* The call answers with the number of bytes it did not read. */
+      status = SemihostingCall(kSemihostingRead, read_arguments) == 0 ? 0 : -1;
+    }
+  }
+  (void)SemihostingCall(kSemihostingClose, handle_argument);
+  return status;
+}
 
 static void WriteRuntimeLog(const char* text) {
   anet_device_write(text);
@@ -43,11 +73,13 @@ __attribute__((noreturn)) void Reset_Handler(void) {
   }
 }
 
+enum { kFaultExitCode = 98 };
+
+/* Ends the run with its own exit code, so a fault is told apart from a failed test or from a
+ * run that never ends. */
 __attribute__((noreturn)) static void StopOnFault(void) {
   anet_device_write("fault: the processor took an exception\n");
-  for (;;) {
-    __asm__ volatile("bkpt 0x00");
-  }
+  _exit(kFaultExitCode);
 }
 
 typedef void (*VectorEntry)(void);
