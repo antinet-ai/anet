@@ -4,6 +4,7 @@
 // one fault. They use the flatbuffer builder, which needs a heap, so they run on the host only.
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "check.h"
@@ -34,6 +35,8 @@ struct OneOperatorModel {
   std::vector<int32_t> operator_outputs;
   anet_runtime::BuiltinOptions options_type;
   OptionsWriter write_options;
+  // When absent, the model's inputs are the operator inputs that are not constants.
+  std::optional<std::vector<int32_t>> model_inputs;
 };
 
 alignas(16) uint8_t built_model[4096];
@@ -74,9 +77,13 @@ size_t BuildOneOperatorModel(const OneOperatorModel& description) {
 
   // The model's own inputs are the operator inputs the runtime fills, as a converter writes them.
   std::vector<int32_t> subgraph_inputs;
-  for (const int32_t input : description.operator_inputs) {
-    if (input != kAbsentTensor && !IsConstant(description, input)) {
-      subgraph_inputs.push_back(input);
+  if (description.model_inputs) {
+    subgraph_inputs = *description.model_inputs;
+  } else {
+    for (const int32_t input : description.operator_inputs) {
+      if (input != kAbsentTensor && !IsConstant(description, input)) {
+        subgraph_inputs.push_back(input);
+      }
     }
   }
   const auto options = description.write_options ? description.write_options(builder)
@@ -125,7 +132,8 @@ OneOperatorModel FloatAdd(const std::vector<int32_t>& second_shape,
           anet_runtime::BuiltinOptions_AddOptions,
           [](flatbuffers::FlatBufferBuilder& builder) {
             return anet_runtime::CreateAddOptions(builder).Union();
-          }};
+          },
+          std::nullopt};
 }
 
 OneOperatorModel BoolLogicalAnd(int32_t second_input) {
@@ -138,7 +146,8 @@ OneOperatorModel BoolLogicalAnd(int32_t second_input) {
           anet_runtime::BuiltinOptions_LogicalAndOptions,
           [](flatbuffers::FlatBufferBuilder& builder) {
             return anet_runtime::CreateLogicalAndOptions(builder).Union();
-          }};
+          },
+          std::nullopt};
 }
 
 // A one-by-one float convolution of a four-by-four image.
@@ -155,7 +164,8 @@ OneOperatorModel FloatConvolution(int32_t stride) {
             return anet_runtime::CreateConv2DOptions(builder, anet_runtime::Padding_VALID, stride,
                                                      stride)
                 .Union();
-          }};
+          },
+          std::nullopt};
 }
 
 // An int8 multiply whose output multiplier is input scale times input scale over output scale.
@@ -169,7 +179,8 @@ OneOperatorModel Int8Multiply(float output_scale) {
           anet_runtime::BuiltinOptions_MulOptions,
           [](flatbuffers::FlatBufferBuilder& builder) {
             return anet_runtime::CreateMulOptions(builder).Union();
-          }};
+          },
+          std::nullopt};
 }
 
 }  // namespace
@@ -188,6 +199,17 @@ void KernelShapesThatDisagreeAreRefused() {
 void AZeroConvolutionStrideIsRefused() {
   ANET_CHECK(LoadAndUnload(FloatConvolution(1)) == ANET_MICRO_OK);
   ANET_CHECK(LoadAndUnload(FloatConvolution(0)) == ANET_MICRO_ERROR_MODEL_INVALID);
+}
+
+void AnOperatorReadingAnUnwrittenTensorIsRefused() {
+  OneOperatorModel add = FloatAdd({2}, {2});
+  add.model_inputs = std::vector<int32_t>{0, 1};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_OK);
+  // The second input is the operator's own output, which nothing has written when it runs
+  // (specs/0076, FUP-16).
+  add.operator_inputs = {0, 2};
+  add.model_inputs = std::vector<int32_t>{0};
+  ANET_CHECK(LoadAndUnload(add) == ANET_MICRO_ERROR_MODEL_INVALID);
 }
 
 void AnOutOfRangeMultiplierIsRefused() {

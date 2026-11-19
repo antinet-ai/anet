@@ -64,6 +64,22 @@ bool GuardsAreIntact() {
          input_bytes.GuardsAreIntact() && output_bytes.GuardsAreIntact();
 }
 
+// Which bit pattern an operation gives a NaN is not the same on every processor (x86 sets the
+// sign bit, Arm does not), so every float NaN is digested as one pattern; any other difference
+// in a value still changes the digest (specs/0076, FUP-12).
+void CanonicalizeNotANumbers(uint8_t* bytes, size_t size) {
+  constexpr uint32_t kExponentMask = 0x7F800000u;
+  constexpr uint32_t kFractionMask = 0x007FFFFFu;
+  constexpr uint32_t kCanonicalNotANumber = 0x7FC00000u;
+  for (size_t offset = 0; offset + sizeof(uint32_t) <= size; offset += sizeof(uint32_t)) {
+    uint32_t bits;
+    std::memcpy(&bits, bytes + offset, sizeof(bits));
+    if ((bits & kExponentMask) == kExponentMask && (bits & kFractionMask) != 0) {
+      std::memcpy(bytes + offset, &kCanonicalNotANumber, sizeof(kCanonicalNotANumber));
+    }
+  }
+}
+
 // Folds one output into the running digest: SHA-256(previous digest, read status, output digest).
 void FoldOutput(uint8_t running[kDigestBytes], anet_micro_status read_status,
                 const uint8_t* bytes, size_t size) {
@@ -94,6 +110,9 @@ bool DigestOutputs(const anet_micro_model* model, InputResult& result) {
         anet_micro_read_output(model, index, info.type, output_bytes.bytes, info.byte_size);
     if (read != ANET_MICRO_OK && read != ANET_MICRO_ERROR_TENSOR_MISMATCH) {
       return false;
+    }
+    if (read == ANET_MICRO_OK && info.type == ANET_MICRO_TYPE_FLOAT32) {
+      CanonicalizeNotANumbers(output_bytes.bytes, info.byte_size);
     }
     FoldOutput(result.outputs_digest, read, output_bytes.bytes, info.byte_size);
   }
