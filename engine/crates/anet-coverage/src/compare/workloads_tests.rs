@@ -9,6 +9,7 @@ fn settings() -> WorkloadSettings {
         model: "stub".to_string(),
         output_token_limit: 8,
         concurrency_levels: vec![REQUESTS_AT_ONCE],
+        no_thinking_fields: serde_json::Map::new(),
     }
 }
 

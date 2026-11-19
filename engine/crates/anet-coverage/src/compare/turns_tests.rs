@@ -17,6 +17,7 @@ fn planned(name: &str, start: String, target: &Target) -> PlannedEngine {
         target_file: None,
         ready_marker: None,
         request_model: "stub".to_string(),
+        no_thinking_fields: serde_json::Map::new(),
     }
 }
 
