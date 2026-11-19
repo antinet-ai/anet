@@ -41,6 +41,7 @@ const TestCase kTests[] = {
     {"kernel shapes that disagree are refused", KernelShapesThatDisagreeAreRefused},
     {"a zero convolution stride is refused", AZeroConvolutionStrideIsRefused},
     {"an out-of-range multiplier is refused", AnOutOfRangeMultiplierIsRefused},
+    {"an operator reading an unwritten tensor is refused", AnOperatorReadingAnUnwrittenTensorIsRefused},
     {"a lookup table index past its values is refused", ALookupTableIndexPastItsValuesIsRefused},
     {"a bool decode table outside zero and one is refused",
      ABoolDecodeTableOutsideZeroAndOneIsRefused},
