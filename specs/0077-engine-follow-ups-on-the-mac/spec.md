@@ -50,7 +50,7 @@ Out: the release gates (licence, security contact, Windows pass, x86 Linux run);
 | EFM-1 | IF an answer fails after its prompt was read, THEN the engine SHALL end its stream with a typed failure that carries the cause, in process and over the worker channel, and the service SHALL report it as an error on every route, never as a finished answer. |
 | EFM-2 | IF a token stream ends with no terminal message, THEN the stream SHALL report a failure saying the engine ended the answer without finishing it. |
 | EFM-3 | IF the engine has requests waiting, none running, and its plan admits none, THEN it SHALL fail those requests with a typed error naming the cause instead of waiting for a command. |
-| EFM-4 | Every principal record SHALL carry a random 128-bit incarnation number set when the principal is created, and cached prefixes SHALL be keyed by name and incarnation, so a principal created again under a removed one's name never finds its prefixes. A principals file of format version 1 SHALL be read by giving each record a fresh incarnation and written back as version 2. |
+| EFM-4 | Withdrawn 2026-11-19, replaced by EFM-15: cached prefixes live in memory only and end with the process, so a number that lives as long as the process closes the window without a change to the principals file. |
 | EFM-5 | WHEN a principal is disabled or removed on a running service, its cached prefixes SHALL be gone within two keep-alive ticks, shown by a request of a principal of the same name finding no cached tokens. |
 | EFM-6 | `anet-pipeline`'s explainer and `anet-coverage`'s chat checks SHALL run on `ModelEngine`, the explainer in class Exact with a fresh context; the single-conversation chat worker and its per-answer lock SHALL be removed. |
 | EFM-7 | WHEN the Messages route reports usage, it SHALL report `cache_read_input_tokens` as the prompt tokens kept from a cached prefix and `input_tokens` as the prompt tokens read anew, so the two add up to the route's `count_tokens` figure. |
@@ -60,16 +60,17 @@ Out: the release gates (licence, security contact, Windows pass, x86 Linux run);
 | EFM-11 | WHERE a model has sliding-window layers, the engine SHALL also store a state at the end of the system prompt, so a second request with the same system prompt starts from it. |
 | EFM-12 | WHERE the platform is Windows, the worker process's priority class SHALL follow `compute_priority` (idle class for `idle`, normal for `normal`). |
 | EFM-13 | The engine SHALL reuse the state buffers it frees for later stores instead of handing them back to the allocator per store, and the footprint after a run SHALL be measured on macOS against the store's limit. |
+| EFM-15 | Every principal SHALL get a number, new for each principal created or loaded in the service process, and cached prefixes SHALL be keyed by the principal's name and that number, so a principal created again under a removed one's name never finds its prefixes. |
 | EFM-14 | The comparison SHALL send each engine its own no-thinking instruction where the run asks for no thinking, and SHALL record Qwen3 4B with the engines taking turns. |
 
 ## Verification
 
 | ID | How it is shown | Evidence |
 |---|---|---|
-| EFM-1, EFM-2 | Unit tests on the stream and the request's failure path; a real-model test in which an answer fails mid-way, in process and with `ANET_TEST_ENGINE=worker`, reported as an error. | Owed |
-| EFM-3 | A scheduler-level and an engine-level test with a request that no step admits. | Owed |
-| EFM-4 | Access tests: incarnation set on create, kept across writes, a version 1 file read and rewritten as version 2; a removed and recreated principal has a new incarnation. | Owed |
-| EFM-5 | A real-model service test: a principal's prompt is cached, an admin disables the principal, and after the tick its repeated prompt reports 0 cached tokens; the same with removal and creation again under the same name. | Owed |
+| EFM-1, EFM-2 | Unit tests on the stream and the request's failure path; a real-model test in which an answer fails mid-way, in process and with `ANET_TEST_ENGINE=worker`, reported as an error. | 2026-11-19: `anet-serve --test service`: `an_answer_that_fails_midway_is_an_error_on_every_route` passes: with the engine sending a failure with its cause, and with the channel closing unended, the chat, responses and Messages routes answer 5xx naming the cause, and the chat stream ends without `[DONE]` or a `stop`. The in-process stream used to end such an answer as `stop`. The worker channel carries the same text in its `Failed` message. |
+| EFM-3 | A scheduler-level and an engine-level test with a request that no step admits. | 2026-11-19: no input reaches the case since the fix of 2026-11-17, so the check is a decision function with unit tests (`engine_steps` `stranded_tests`, 2 passed); the engine fails the stranded requests with `StrandedRequests` before it sleeps. |
+| EFM-15 | Access tests: the same principal keeps its key across logins, a removed and recreated one gets a new key and the old key is no longer current; disable and enable move the key out of and back into current. | 2026-11-19: `anet-trust --test access`: `a_principal_created_again_is_a_new_cache_owner` and `principal_changes_need_a_security_admin_and_are_recorded` pass. |
+| EFM-5 | A real-model service test: a principal's prompt is cached, an admin disables the principal, and after the tick its repeated prompt reports 0 cached tokens; the same with removal and creation again under the same name. | 2026-11-19, test model, in process: `a_disabled_or_recreated_principal_finds_no_cached_prompt` passes (cached tokens before disabling, 0 after 2.5 s disabled; cached again, 0 right after removal and creation again under the same name); `a_gone_principal_leaves_no_cached_prefix` still passes. |
 | EFM-6 | The pipeline's explainer tests and `anet-coverage`'s checks pass on the engine; no code takes `GLOBAL_INFERENCE_LOCK` for more than one step (source read and build). | Owed |
 | EFM-7 | A real-model test on the Messages route: a repeated request reports `cache_read_input_tokens` and `input_tokens` adding up to `count_tokens`, streamed and not. | Owed |
 | EFM-8 | `anet-client` tests on the parsed usage. | Owed |
@@ -84,7 +85,7 @@ Out: the release gates (licence, security contact, Windows pass, x86 Linux run);
 
 - EFM-1 and EFM-2: `GenerationFailure` gains a variant that carries the cause's text, so every failure after the start travels the existing `WriteOutput::Failed` path and the worker channel's `Failed` message. The stream treats a closed channel with no terminal message as such a failure. Alternative: keep the generic "worker terminated" error. Not chosen: it hides the cause and, in process, the failure itself.
 - EFM-3: the strictest form is a check, not a timer: after the fix of 2026-11-17 the case cannot arise, so arising is a defect, and failing the requests loudly beats a thread that wakes to find nothing to do.
-- EFM-4: an incarnation number in the record closes the window without making the drop synchronous. A creation timestamp was considered; two creations within the clock's resolution would share it. Reversible: the key's form is internal to the service.
+- EFM-15: a number per principal, held by the principal table in memory and copied into each session, closes the window without making the drop synchronous and without a file format change: every cached prefix ends with the process, so nothing the number guards outlives it. A persisted random number (EFM-4 as first written) and a creation timestamp were considered; the first changes the principals file for no gain, the second can repeat within the clock's resolution. Reversible: the key's form is internal to the service.
 - EFM-6: moving both callers lets the single-conversation worker go, so SCH-2 holds in code and not only on the service's path. The engine's Exact class with a fresh context gives the explainer the same reproducibility it had (specs/0012, EXP-8).
 - EFM-7: Anthropic's own meaning of `input_tokens` is followed, so a client that adds the fields gets the prompt's size; `cache_creation_input_tokens` is not sent, because anet does not charge for or separate cache writes.
 - EFM-9 reports what happened to the output limit without a new answer field; whether a schema request should skip reasoning stays the caller's choice (the template's thinking setting), as the model's answer quality depends on it.
@@ -99,3 +100,4 @@ Out: the release gates (licence, security contact, Windows pass, x86 Linux run);
 ## Status log
 
 - 2026-11-19: Drafted and approved under the owner's instruction to do and finish the MVP items this Mac can do, leaving the release gates alone.
+- 2026-11-19: EFM-4 withdrawn and replaced by EFM-15 while building, under the same delegation: the cache it guards is in memory only, so the incarnation number need not be written to the principals file.

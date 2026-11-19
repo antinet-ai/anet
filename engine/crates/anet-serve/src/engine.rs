@@ -850,12 +850,9 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
         let (chat, in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
-        let owner_completion = self.cache_owners.begin_completion(session.principal());
-        let running = chat.complete(completion_request(
-            conversation,
-            options,
-            session.principal(),
-        ))?;
+        let owner = session.cache_owner();
+        let owner_completion = self.cache_owners.begin_completion(&owner);
+        let running = chat.complete(completion_request(conversation, options, &owner))?;
         let handle = CompletionHandle::new(
             running.completion,
             running.stop,
@@ -883,7 +880,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         let tokens = chat.count(completion_request(
             conversation,
             options,
-            session.principal(),
+            &session.cache_owner(),
         ))?;
         u32::try_from(tokens)
             .map_err(|_| ServeError::Engine(format!("a count of {tokens} tokens overflows")))

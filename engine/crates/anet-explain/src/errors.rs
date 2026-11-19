@@ -369,7 +369,7 @@ pub enum GrammarEngineError {
 /// Why an answer that had started could not be finished, for a cause the
 /// caller can act on. The worker and its model stay up (specs/0063, GRD-4
 /// and GRD-13).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GenerationFailure {
     #[error(
         "the grammar of this request accepts no token at this point of the answer, so the answer cannot continue"
@@ -380,6 +380,17 @@ pub enum GenerationFailure {
         "the model ended its answer inside its thinking block, before the grammar of this request could start"
     )]
     AnswerEndedInsideThinking,
+
+    /// Any other error after the prompt was read, with its cause, so the
+    /// caller never takes a failed answer for a finished one (specs/0077,
+    /// EFM-1).
+    #[error("the answer could not be finished: {0}")]
+    Interrupted(String),
+
+    /// The answer's channel closed with no end, refusal or failure on it
+    /// (specs/0077, EFM-2).
+    #[error("the engine ended the answer without finishing it")]
+    EndedUnfinished,
 }
 
 impl GenerationFailure {
@@ -388,12 +399,12 @@ impl GenerationFailure {
         let mut current = Some(error);
         while let Some(error) = current {
             if let Some(failure) = error.downcast_ref::<GenerationFailure>() {
-                return Some(*failure);
+                return Some(failure.clone());
             }
             if let Some(TokenSelectionError::Failure(failure)) =
                 error.downcast_ref::<TokenSelectionError>()
             {
-                return Some(*failure);
+                return Some(failure.clone());
             }
             current = error.source();
         }
@@ -449,6 +460,11 @@ pub enum SharedStepError {
 
     #[error("The inference lock was poisoned by a panic in another step")]
     LockPoisoned,
+
+    #[error(
+        "{waiting} waiting requests can never start: none is running and the scheduler admits none of them"
+    )]
+    StrandedRequests { waiting: usize },
 
     #[error("The projector could not evaluate a media chunk: {0}")]
     Media(#[from] llama_cpp_2::mtmd::MtmdEvalError),
@@ -523,7 +539,7 @@ impl From<NextTokenError> for GenerateResponseError {
 impl TokenSelectionError {
     pub(crate) fn failure(&self) -> Option<GenerationFailure> {
         match self {
-            Self::Failure(failure) => Some(*failure),
+            Self::Failure(failure) => Some(failure.clone()),
             Self::ChainSelectedNothing | Self::ThinkingMarkers(_) | Self::Grammar(_) => None,
         }
     }
@@ -689,9 +705,6 @@ pub enum SelectTemplateError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CompletionError {
-    #[error("Worker thread terminated before completing the response. This usually indicates an error occurred during token generation (e.g., context shift failure, sampling error, or token decoding issue).")]
-    WorkerCrashed,
-
     #[error(transparent)]
     Refused(#[from] Refusal),
 

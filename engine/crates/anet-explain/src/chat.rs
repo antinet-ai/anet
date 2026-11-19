@@ -1013,12 +1013,13 @@ impl TokenStream {
                 }
             }
         }
+        self.failed = Some(GenerationFailure::EndedUnfinished);
         None
     }
 
     /// Why the answer ended before it finished, once the stream has ended.
     pub fn failure(&self) -> Option<GenerationFailure> {
-        self.failed
+        self.failed.clone()
     }
 
     /// Whether the answer ended because the context had no cell left for
@@ -1039,13 +1040,12 @@ impl TokenStream {
                     if let Some(refusal) = self.refused {
                         return Err(refusal.into());
                     }
-                    if let Some(failure) = self.failed {
+                    if let Some(failure) = self.failed.clone() {
                         return Err(failure.into());
                     }
-                    return self
-                        .completed_response
-                        .clone()
-                        .ok_or(crate::errors::CompletionError::WorkerCrashed);
+                    return self.completed_response.clone().ok_or(
+                        crate::errors::CompletionError::Failed(GenerationFailure::EndedUnfinished),
+                    );
                 }
             }
         }
@@ -1100,12 +1100,13 @@ impl TokenStreamAsync {
                 }
             }
         }
+        self.failed = Some(GenerationFailure::EndedUnfinished);
         None
     }
 
     /// Why the answer ended before it finished, once the stream has ended.
     pub fn failure(&self) -> Option<GenerationFailure> {
-        self.failed
+        self.failed.clone()
     }
 
     /// Whether the answer ended because the context had no cell left for
@@ -1126,13 +1127,12 @@ impl TokenStreamAsync {
                     if let Some(refusal) = self.refused {
                         return Err(refusal.into());
                     }
-                    if let Some(failure) = self.failed {
+                    if let Some(failure) = self.failed.clone() {
                         return Err(failure.into());
                     }
-                    return self
-                        .completed_response
-                        .clone()
-                        .ok_or(crate::errors::CompletionError::WorkerCrashed);
+                    return self.completed_response.clone().ok_or(
+                        crate::errors::CompletionError::Failed(GenerationFailure::EndedUnfinished),
+                    );
                 }
             }
         }
@@ -1655,7 +1655,7 @@ impl Worker<'_, ChatWorker> {
 
             if has_eog {
                 if let Err(failure) = selected.as_end_of_answer() {
-                    respond(WriteOutput::Failed(failure));
+                    respond(WriteOutput::Failed(failure.clone()));
                     return Err(TokenSelectionError::from(failure).into());
                 }
             }

@@ -247,15 +247,32 @@ impl ActiveRequest {
     }
 
     /// Ends the request without an answer. Before the prompt was read the
-    /// error goes to the caller's start; after it, a typed failure goes
-    /// down the stream and anything else ends the stream without `Done`.
+    /// error goes to the caller's start; after it, a typed failure with
+    /// the cause goes down the stream (specs/0077, EFM-1).
     pub(crate) fn fail(mut self, error: &(dyn std::error::Error + 'static)) {
         if let Some(started_tx) = self.started_tx.take() {
             let _ = started_tx.send(Err(RequestError::from_error(error)));
             return;
         }
-        if let Some(failure) = GenerationFailure::found_in(error) {
-            let _ = self.output_tx.send(WriteOutput::Failed(failure));
-        }
+        let failure = GenerationFailure::found_in(error)
+            .unwrap_or_else(|| GenerationFailure::Interrupted(error_with_sources(error)));
+        // The caller may have stopped listening.
+        let _ = self.output_tx.send(WriteOutput::Failed(failure));
     }
+}
+
+/// The error's text followed by each source's text that it does not
+/// already contain, so the cause a caller reads names the root failure.
+fn error_with_sources(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
 }

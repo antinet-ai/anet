@@ -502,11 +502,9 @@ impl Worker {
             Err(CompletionError::Refused(refusal)) => WorkerMessage::Refused {
                 refusal: refusal.into(),
             },
-            Err(error @ (CompletionError::WorkerCrashed | CompletionError::Failed(_))) => {
-                WorkerMessage::Failed {
-                    error: error.to_string(),
-                }
-            }
+            Err(error @ CompletionError::Failed(_)) => WorkerMessage::Failed {
+                error: error.to_string(),
+            },
         };
         self.reply(request, &ended, Vec::new());
     }

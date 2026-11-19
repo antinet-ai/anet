@@ -424,7 +424,7 @@ async fn keep_alive_loop(state: AppState) {
         let access = Arc::clone(&state.access);
         let forgotten = state
             .engine
-            .forget_owners(&|principal| !access.principal_is_enabled(principal));
+            .forget_owners(&|owner| !access.cache_owner_is_current(owner));
         if let Err(error) = forgotten {
             tracing::error!(%error, "could not drop the cached prefixes of a principal that is gone");
         }
