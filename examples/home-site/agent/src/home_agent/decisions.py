@@ -6,6 +6,7 @@ load does not bury the ones that need a tap."""
 from __future__ import annotations
 
 import threading
+from datetime import datetime
 from typing import Any
 
 import anet
@@ -15,6 +16,10 @@ from .controls import actions_for
 from .state import HomeState
 
 MAX_FRAMES_KEPT = 200
+# A detector unsure of a person flips between "person" and "nothing" many
+# times a second; the timeline names each kind it saw once a minute at most.
+CAMERA_TIMELINE_GAP_SECONDS = 60.0
+_last_camera_entry: dict[str, float] = {}
 _last_advice_label: dict[str, str] = {}
 _frames: dict[str, bytes] = {}
 _frames_lock = threading.Lock()
@@ -103,6 +108,10 @@ def _add_to_timeline(state: HomeState, entry: dict[str, Any]) -> None:
     if entry["source"] == "camera":
         if entry["label"] == "nothing":
             return
+        moment = datetime.fromisoformat(entry["time"]).timestamp()
+        if moment - _last_camera_entry.get(entry["label"], float("-inf")) < CAMERA_TIMELINE_GAP_SECONDS:
+            return
+        _last_camera_entry[entry["label"]] = moment
         seen = entry["attributes"].get("objects", entry["label"]).replace(":", " ").replace(",", ", ")
         text = f"Camera saw {seen.replace('-', ' ')} · {percent}"
     elif entry["to_person"]:
