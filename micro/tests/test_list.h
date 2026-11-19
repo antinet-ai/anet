@@ -43,6 +43,7 @@ void KernelShapesThatDisagreeAreRefused();
 void AZeroConvolutionStrideIsRefused();
 void AnOutOfRangeMultiplierIsRefused();
 void AnOperatorReadingAnUnwrittenTensorIsRefused();
+void AnInvalidOfflineMemoryPlanIsRefused();
 void ALookupTableIndexPastItsValuesIsRefused();
 void ABoolDecodeTableOutsideZeroAndOneIsRefused();
 void AMisalignedDecodeTableIsRefused();

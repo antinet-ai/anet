@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "anet_runtime/micro/schema/schema_generated.h"
+#include "run_input.h"
 
 namespace anet_micro_fuzz {
 
@@ -64,17 +65,12 @@ struct CustomOperatorSpec {
   std::vector<int32_t> outputs;
 };
 
-struct ByteRange {
-  size_t start;
-  size_t end;
-};
-
 struct BuiltModel {
   std::vector<uint8_t> bytes;
   // Padding left after each constant's data. The model buffer is one object to
   // AddressSanitizer, so a read past a constant into the rest of the model is reported only
   // because these ranges are poisoned while the model runs.
-  std::vector<ByteRange> red_zones;
+  std::vector<anet_micro_replay::ModelRedZone> red_zones;
 };
 
 // The model's inputs are the operator's non-constant inputs and its outputs are the operator's
@@ -82,9 +78,9 @@ struct BuiltModel {
 BuiltModel BuildOneCustomOperatorModel(const std::vector<TensorSpec>& tensors,
                                        const CustomOperatorSpec& custom_operator);
 
-// Loads the model from a fresh aligned copy into a fresh arena, fills every input from
-// input_source (repeated as needed), runs it once and unloads it. Any status other than the ones
-// a hostile model may cause stops the process, so the fuzzer records it.
+// Runs the model through the same steps as the whole-model target (run_input.h), filling every
+// input from input_source. A status a hostile model may not cause, or a write outside a buffer,
+// stops the process, so the fuzzer records it.
 void LoadWriteInvokeUnload(const BuiltModel& model, const uint8_t* input_source,
                            size_t input_source_size);
 
