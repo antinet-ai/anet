@@ -1,17 +1,21 @@
 //! The explainer on the explanation runtime (specs/0012, EXP-5 to EXP-8):
-//! a chat on the explanation model with the engine's system prompt, greedy
-//! sampling under a grammar of one to three plain sentences, thinking off,
-//! and a response cap, which refuses a prompt that would not fit and a text
-//! that reached the cap, and reads every case from an empty cache.
+//! the explanation model's engine with the explainer's system prompt,
+//! greedy sampling under a grammar of one to three plain sentences,
+//! thinking off, and a response cap, which refuses a prompt that would not
+//! fit and a text that reached the cap. Every case runs alone and is read
+//! from an empty context (specs/0063 REP-1, specs/0077 EFM-6).
 
 use crate::{ExplainError, Explainer, ExplainerIdentity, ExplanationRequest, GenerationFacts};
-use anet_explain::chat::{ChatBuilder, ChatHandle};
+use anet_explain::chat::CompletionRequest;
+use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::errors::InitWorkerError;
 use anet_explain::llm::Model;
-use anet_explain::sampler_config::{SampleStep, SamplerPresets};
+use anet_explain::sampler_config::{SampleStep, SamplerConfig, SamplerPresets};
 use anet_trust::Session;
+use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// One to three sentences, each a first character that is neither space,
 /// control nor punctuation, up to 239 more characters that are neither
@@ -42,14 +46,25 @@ pub enum ExplainerSetupError {
         "The explanation cap of {cap} tokens leaves no room in a context of {context} tokens for the prompt"
     )]
     CapFillsContext { cap: u32, context: u32 },
-    #[error("The explanation chat could not start: {0}")]
+    #[error("The explanation engine could not start: {0}")]
     Worker(#[from] InitWorkerError),
 }
 
+/// How many explanations may wait while one is written; more are refused
+/// as a full queue.
+const WAITING_EXPLANATIONS: u32 = 16;
+/// How long an explanation may wait before it goes before every later one.
+const EXPLANATION_WAITING_LIMIT: Duration = Duration::from_secs(30);
+/// The prompt tokens read in one step while nothing else runs.
+const PROMPT_CHUNK: u32 = 256;
+/// Who the engine's cache would be kept for; the explainer keeps none.
+const EXPLAINER_OWNER: &str = "explainer";
+
 pub struct ModelExplainer {
-    /// One explanation at a time, so the history reset of one request can
-    /// never interleave with another request's ask (EXP-8).
-    chat: Mutex<ChatHandle>,
+    /// One sequence, no stored prefixes and no drafts, so every
+    /// explanation is read alone from an empty context (EXP-8).
+    engine: ModelEngine,
+    sampler: SamplerConfig,
     sampler_seed: u32,
     system_prompt: String,
     identity: ExplainerIdentity,
@@ -69,8 +84,8 @@ impl std::fmt::Debug for ModelExplainer {
 }
 
 impl ModelExplainer {
-    /// Starts the chat worker on the model and returns its error, not an
-    /// explainer whose worker is gone (EXP-5).
+    /// Starts the engine on the model and returns its error, not an
+    /// explainer whose engine is gone (EXP-5).
     pub fn new(model: Arc<Model>, config: ExplainerConfig) -> Result<Self, ExplainerSetupError> {
         if config.language.trim().is_empty() {
             return Err(ExplainerSetupError::EmptyLanguage);
@@ -89,15 +104,23 @@ impl ModelExplainer {
         let sampler =
             SamplerPresets::grammar(EXPLANATION_GRAMMAR.to_string()).sample(SampleStep::Greedy);
         let sampler_seed = sampler.seed();
-        let chat = ChatBuilder::new(model)
-            .with_context_size(config.context_tokens)
-            .with_system_prompt(Some(system_prompt.clone()))
-            .with_template_variable(THINKING_VARIABLE.to_string(), false)
-            .with_sampler(sampler)
-            .with_max_response_tokens(config.max_explanation_tokens)
-            .try_build()?;
+        let engine = ModelEngine::start(
+            model,
+            EngineSettings {
+                context_cells: config.context_tokens,
+                sequence_count: NonZeroU32::MIN,
+                stored_prefixes: 0,
+                prefix_store_bytes: 0,
+                max_waiting: WAITING_EXPLANATIONS,
+                waiting_limit: EXPLANATION_WAITING_LIMIT,
+                output_reserve_cells: config.max_explanation_tokens.get(),
+                starting_prompt_chunk: PROMPT_CHUNK,
+                max_draft_tokens: 0,
+            },
+        )?;
         Ok(Self {
-            chat: Mutex::new(chat),
+            engine,
+            sampler,
             sampler_seed,
             system_prompt,
             identity,
@@ -127,14 +150,23 @@ impl Explainer for ModelExplainer {
         _session: &Session,
         request: &ExplanationRequest,
     ) -> Result<String, ExplainError> {
-        // The handle carries no state of its own, so a request that
-        // panicked while holding it leaves it usable.
-        let chat = self.chat.lock().unwrap_or_else(PoisonError::into_inner);
-        let message = explanation_user_message(request);
-        let prompt_tokens = chat
-            .tokenize(message.clone())
-            .map_err(|error| ExplainError(error.to_string()))?
-            .len();
+        let completion_request = CompletionRequest {
+            system_prompt: Some(self.system_prompt.clone()),
+            history: Vec::new(),
+            user_message: explanation_user_message(request),
+            media: Vec::new(),
+            sampler_config: self.sampler.clone(),
+            max_response_tokens: Some(self.cap),
+            template_variables: Some(HashMap::from([(THINKING_VARIABLE.to_string(), false)])),
+            fresh_context: true,
+            owner: EXPLAINER_OWNER.to_string(),
+        };
+        let prompt_tokens = self
+            .engine
+            .count(completion_request.clone())
+            .blocking_recv()
+            .map_err(|_| ExplainError("the explanation engine went away".to_string()))?
+            .map_err(|error| ExplainError(error.to_string()))?;
         let prompt_tokens = u32::try_from(prompt_tokens)
             .map_err(|_| ExplainError(format!("The prompt has {prompt_tokens} tokens")))?;
         let cap = self.cap.get();
@@ -144,21 +176,28 @@ impl Explainer for ModelExplainer {
                 self.context_tokens
             )));
         }
-        let mut stream = chat.ask(message);
+        // Class Exact runs alone, and a fresh context starts from no stored
+        // prefix: a prefix computed in an earlier batch gives slightly
+        // different logits than the same tokens read fresh, and greedy
+        // sampling then picks other words, so only a request read from an
+        // empty context repeats (EXP-8).
+        let mut completion = self
+            .engine
+            .complete(completion_request, RequestClass::Exact)
+            .completion;
+        completion
+            .started
+            .blocking_recv()
+            .map_err(|_| ExplainError("the explanation engine went away".to_string()))?
+            .map_err(|error| ExplainError(error.to_string()))?;
         let mut tokens_generated: u32 = 0;
-        while stream.next_token().is_some() {
+        while completion.stream.blocking_next_token().is_some() {
             tokens_generated += 1;
         }
-        let text = stream
-            .completed()
-            .map_err(|error| ExplainError(error.to_string()));
-        // The cache is cleared, not trimmed to the system prompt: a prefix
-        // computed in an earlier batch gives slightly different logits than
-        // the same tokens read fresh, and greedy sampling then picks other
-        // words, so only a request read from an empty cache repeats (EXP-8).
-        chat.reset_chat(Some(self.system_prompt.clone()))
+        let text = completion
+            .stream
+            .blocking_completed()
             .map_err(|error| ExplainError(error.to_string()))?;
-        let text = text?;
         if tokens_generated >= cap {
             return Err(ExplainError(format!(
                 "The explanation reached the cap of {cap} tokens and was discarded"

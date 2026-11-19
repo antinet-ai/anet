@@ -18,16 +18,13 @@ const THINKING_CLOSE_TEXT: &str = "</think>";
 /// Which logits a token is chosen from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LogitsAt {
-    /// The last position of the last decode, where it produced one row.
-    LastDecoded,
-    /// The batch index of one of several rows of the last decode.
+    /// The batch index of one of the rows of the last decode.
     Row(i32),
 }
 
 impl LogitsAt {
     fn sampler_index(self) -> i32 {
         match self {
-            Self::LastDecoded => -1,
             Self::Row(row) => row,
         }
     }
@@ -170,6 +167,7 @@ impl TokenSelector {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn counts(&self) -> SelectionCounts {
         match self {
             Self::Unconstrained { counts, .. } => *counts,
@@ -246,7 +244,6 @@ impl ConstrainedSelector {
     fn refill_candidates(&mut self, ctx: &LmContext, logits_at: LogitsAt) {
         self.candidates.data.clear();
         match logits_at {
-            LogitsAt::LastDecoded => self.candidates.data.extend(ctx.candidates()),
             LogitsAt::Row(row) => self.candidates.data.extend(ctx.candidates_ith(row)),
         }
         self.candidates.selected = None;

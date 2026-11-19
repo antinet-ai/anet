@@ -164,6 +164,13 @@ impl<'model> EngineThread<'model> {
                     .map_err(EngineRequestError::into_request_error);
                 let _ = reply.send(counted);
             }
+            Command::Tokens { request, reply } => {
+                let tokens = self
+                    .render(&request, false)
+                    .map(|prompt| prompt.token_ids())
+                    .map_err(EngineRequestError::into_request_error);
+                let _ = reply.send(tokens);
+            }
             Command::Stats(reply) => {
                 // The asker may have stopped waiting.
                 let _ = reply.send(EngineStats {

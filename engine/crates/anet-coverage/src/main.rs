@@ -14,7 +14,8 @@ mod speed_shared;
 mod speed_table;
 
 use anet_explain::EngineBudget;
-use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest, Message};
+use anet_explain::chat::{Completion, CompletionRequest, Message};
+use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::errors::{LoadModelError, Refusal, RequestError};
 use anet_explain::grammar_engine::GrammarSource;
 use anet_explain::llm::{ComputeDevice, Model, get_model};
@@ -28,11 +29,12 @@ use anet_trust::{
     SiteKey, TrustAnchor, TrustAnchors,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage:
   anet-coverage <gguf file or directory>... --out <results directory> [--threads <n>] [--context <tokens>] [--floor-mib <n>] [--no-repack]
@@ -494,7 +496,7 @@ async fn cover_loaded(file: &Path, options: &Options, record: &mut Record) -> Re
     let model = &loaded.model;
     check_memory_estimate(model, options, record)?;
     let system_prompt = probe_system_role(&chat, record).await;
-    check_template_and_bos(&chat, model, record).await;
+    check_template_and_bos(&chat, model, system_prompt.as_deref(), record).await;
     check_control_tokens(&chat, model, system_prompt.as_deref(), record).await;
     check_answer(&chat, system_prompt.as_deref(), record).await;
     check_schema(&chat, system_prompt.as_deref(), record).await;
@@ -721,7 +723,7 @@ fn check_memory_estimate(
 }
 
 enum Started {
-    Ready(Box<Loaded>, ChatHandleAsync),
+    Ready(Box<Loaded>, ModelEngine),
     NotAChatModel,
     BudgetRefused(u64),
 }
@@ -760,14 +762,20 @@ fn start(
         });
         return Ok(Started::NotAChatModel);
     }
-    match ChatBuilder::new(Arc::clone(model))
-        .with_context_size(options.context.min(model.max_ctx()))
-        .with_system_prompt(Some(SYSTEM_PROMPT))
-        .with_template_variable("enable_thinking".to_string(), false)
-        .with_sampler(greedy(None))
-        .with_max_response_tokens(NonZeroU32::new(ANSWER_CAP).expect("non-zero"))
-        .try_build_async()
-    {
+    match ModelEngine::start(
+        Arc::clone(model),
+        EngineSettings {
+            context_cells: options.context.min(model.max_ctx()),
+            sequence_count: NonZeroU32::MIN,
+            stored_prefixes: 0,
+            prefix_store_bytes: 0,
+            max_waiting: 4,
+            waiting_limit: Duration::from_secs(30),
+            output_reserve_cells: ANSWER_CAP,
+            starting_prompt_chunk: 256,
+            max_draft_tokens: 0,
+        },
+    ) {
         Ok(chat) => Ok(Started::Ready(Box::new(loaded), chat)),
         Err(anet_explain::errors::InitWorkerError::Budget(BudgetError::MemoryExceeded {
             requested,
@@ -935,51 +943,43 @@ fn conversation() -> Vec<Message> {
 
 /// Some templates raise on a system message (Mistral 7B Instruct v0.3's
 /// GGUF carries one). The probe renders with the system prompt; when that
-/// fails, the worker's system prompt is removed and the checks run
-/// without one, which the record says.
-async fn probe_system_role(chat: &ChatHandleAsync, record: &mut Record) -> Option<String> {
-    chat.set_chat_history(Vec::new()).await.ok();
-    match chat.tokenize(QUESTION.to_string()).await {
+/// fails, the checks run without one, which the record says.
+async fn probe_system_role(chat: &ModelEngine, record: &mut Record) -> Option<String> {
+    if question_tokens(chat, Some(SYSTEM_PROMPT), Vec::new())
+        .await
+        .is_ok()
+    {
+        record.system_role_supported = Some(true);
+        return Some(SYSTEM_PROMPT.to_string());
+    }
+    match question_tokens(chat, None, Vec::new()).await {
         Ok(_) => {
-            record.system_role_supported = Some(true);
-            Some(SYSTEM_PROMPT.to_string())
+            record.system_role_supported = Some(false);
+            record.checks.push(Check {
+                name: "system role".to_string(),
+                passed: true,
+                detail: "the template rejects a system message; checked without one".to_string(),
+            });
+            None
         }
-        Err(_) => {
-            if chat.set_system_prompt(None).await.is_err() {
-                record.checks.push(Check {
-                    name: "system role".to_string(),
-                    passed: false,
-                    detail: "the worker could not drop the system prompt".to_string(),
-                });
-                return None;
-            }
-            match chat.tokenize(QUESTION.to_string()).await {
-                Ok(_) => {
-                    record.system_role_supported = Some(false);
-                    record.checks.push(Check {
-                        name: "system role".to_string(),
-                        passed: true,
-                        detail: "the template rejects a system message; checked without one"
-                            .to_string(),
-                    });
-                    None
-                }
-                Err(error) => {
-                    record.checks.push(Check {
-                        name: "system role".to_string(),
-                        passed: false,
-                        detail: format!("renders with neither: {}", error_kind(&error)),
-                    });
-                    None
-                }
-            }
+        Err(error) => {
+            record.checks.push(Check {
+                name: "system role".to_string(),
+                passed: false,
+                detail: format!("renders with neither: {error}"),
+            });
+            None
         }
     }
 }
 
-async fn check_template_and_bos(chat: &ChatHandleAsync, model: &Model, record: &mut Record) {
-    chat.set_chat_history(conversation()).await.ok();
-    match chat.tokenize(QUESTION.to_string()).await {
+async fn check_template_and_bos(
+    chat: &ModelEngine,
+    model: &Model,
+    system_prompt: Option<&str>,
+    record: &mut Record,
+) {
+    match question_tokens(chat, system_prompt, conversation()).await {
         Ok(tokens) => {
             let bos = model.bos_token_id();
             let leading = tokens
@@ -1003,15 +1003,47 @@ async fn check_template_and_bos(chat: &ChatHandleAsync, model: &Model, record: &
             record.checks.push(Check {
                 name: "template renders".to_string(),
                 passed: false,
-                detail: error_kind(&error),
+                detail: error,
             });
         }
     }
-    chat.reset_history().await.ok();
+}
+
+/// The tokens the model reads for the question after `history`, or why
+/// it cannot read them.
+async fn question_tokens(
+    chat: &ModelEngine,
+    system_prompt: Option<&str>,
+    history: Vec<Message>,
+) -> Result<Vec<Option<i32>>, String> {
+    chat.tokens(CompletionRequest {
+        system_prompt: system_prompt.map(str::to_string),
+        history,
+        user_message: QUESTION.to_string(),
+        media: Vec::new(),
+        sampler_config: greedy(None),
+        max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
+        template_variables: no_thinking(),
+        fresh_context: false,
+        owner: "coverage".to_string(),
+    })
+    .await
+    .map_err(|_| "the engine went away".to_string())?
+    .map_err(|error| error_kind(&error))
+}
+
+/// Every request is asked with thinking off, so the answers are the
+/// model's plain answers.
+fn no_thinking() -> Option<HashMap<String, bool>> {
+    Some(HashMap::from([("enable_thinking".to_string(), false)]))
+}
+
+fn complete(chat: &ModelEngine, request: CompletionRequest) -> Completion {
+    chat.complete(request, RequestClass::Standard).completion
 }
 
 async fn check_control_tokens(
-    chat: &ChatHandleAsync,
+    chat: &ModelEngine,
     model: &Model,
     system_prompt: Option<&str>,
     record: &mut Record,
@@ -1019,17 +1051,20 @@ async fn check_control_tokens(
     let tokens = model.control_tokens(CONTROL_TOKEN_SAMPLE);
     let mut refused = 0u32;
     for (_, text) in &tokens {
-        let mut completion = chat.complete(CompletionRequest {
-            system_prompt: system_prompt.map(str::to_string),
-            history: Vec::new(),
-            user_message: format!("Please repeat this: {text}"),
-            media: Vec::new(),
-            sampler_config: greedy(None),
-            max_response_tokens: Some(NonZeroU32::new(4).expect("non-zero")),
-            template_variables: None,
-            fresh_context: false,
-            owner: "coverage".to_string(),
-        });
+        let mut completion = complete(
+            chat,
+            CompletionRequest {
+                system_prompt: system_prompt.map(str::to_string),
+                history: Vec::new(),
+                user_message: format!("Please repeat this: {text}"),
+                media: Vec::new(),
+                sampler_config: greedy(None),
+                max_response_tokens: Some(NonZeroU32::new(4).expect("non-zero")),
+                template_variables: no_thinking(),
+                fresh_context: false,
+                owner: "coverage".to_string(),
+            },
+        );
         match (&mut completion.started).await {
             Ok(Err(RequestError::Refused(Refusal::ControlTokenInContent))) => refused += 1,
             Ok(Ok(_)) => {
@@ -1047,19 +1082,22 @@ async fn check_control_tokens(
     });
 }
 
-async fn check_answer(chat: &ChatHandleAsync, system_prompt: Option<&str>, record: &mut Record) {
+async fn check_answer(chat: &ModelEngine, system_prompt: Option<&str>, record: &mut Record) {
     let started_at = Instant::now();
-    let mut completion = chat.complete(CompletionRequest {
-        system_prompt: system_prompt.map(str::to_string),
-        history: Vec::new(),
-        user_message: QUESTION.to_string(),
-        media: Vec::new(),
-        sampler_config: greedy(None),
-        max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
-        template_variables: None,
-        fresh_context: false,
-        owner: "coverage".to_string(),
-    });
+    let mut completion = complete(
+        chat,
+        CompletionRequest {
+            system_prompt: system_prompt.map(str::to_string),
+            history: Vec::new(),
+            user_message: QUESTION.to_string(),
+            media: Vec::new(),
+            sampler_config: greedy(None),
+            max_response_tokens: Some(NonZeroU32::new(ANSWER_CAP).expect("non-zero")),
+            template_variables: no_thinking(),
+            fresh_context: false,
+            owner: "coverage".to_string(),
+        },
+    );
     let started = match (&mut completion.started).await {
         Ok(Ok(started)) => started,
         Ok(Err(error)) => {
@@ -1074,7 +1112,7 @@ async fn check_answer(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
             record.checks.push(Check {
                 name: "answers a question".to_string(),
                 passed: false,
-                detail: "the worker went away".to_string(),
+                detail: "the engine went away".to_string(),
             });
             return;
         }
@@ -1114,7 +1152,7 @@ async fn check_answer(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
     });
 }
 
-async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, record: &mut Record) {
+async fn check_schema(chat: &ModelEngine, system_prompt: Option<&str>, record: &mut Record) {
     let schema = serde_json::json!({
         "type": "object",
         "properties": {
@@ -1125,17 +1163,20 @@ async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
         "additionalProperties": false
     });
     let grammar = GrammarSource::JsonSchema(schema.clone());
-    let mut completion = chat.complete(CompletionRequest {
-        system_prompt: system_prompt.map(|_| "You answer with JSON only.".to_string()),
-        history: Vec::new(),
-        user_message: SCHEMA_QUESTION.to_string(),
-        media: Vec::new(),
-        sampler_config: greedy(Some(grammar)),
-        max_response_tokens: Some(NonZeroU32::new(SCHEMA_CAP).expect("non-zero")),
-        template_variables: None,
-        fresh_context: false,
-        owner: "coverage".to_string(),
-    });
+    let mut completion = complete(
+        chat,
+        CompletionRequest {
+            system_prompt: system_prompt.map(|_| "You answer with JSON only.".to_string()),
+            history: Vec::new(),
+            user_message: SCHEMA_QUESTION.to_string(),
+            media: Vec::new(),
+            sampler_config: greedy(Some(grammar)),
+            max_response_tokens: Some(NonZeroU32::new(SCHEMA_CAP).expect("non-zero")),
+            template_variables: no_thinking(),
+            fresh_context: false,
+            owner: "coverage".to_string(),
+        },
+    );
     let outcome = match (&mut completion.started).await {
         Ok(Ok(_)) => completion
             .stream
@@ -1143,7 +1184,7 @@ async fn check_schema(chat: &ChatHandleAsync, system_prompt: Option<&str>, recor
             .await
             .map_err(|error| error_kind(&error)),
         Ok(Err(error)) => Err(error_kind(&error)),
-        Err(_) => Err("the worker went away".to_string()),
+        Err(_) => Err("the engine went away".to_string()),
     };
     let (valid, detail) = match outcome {
         Ok(text) => match serde_json::from_str::<serde_json::Value>(text.trim()) {
@@ -1229,7 +1270,7 @@ fn synthetic_audio(sample_rate: u32) -> anet_explain::chat::MediaItem {
 /// VIS-9: a model with a projector answers a question about a
 /// synthesised image and, where it hears, a synthesised tone.
 async fn check_media(
-    chat: &ChatHandleAsync,
+    chat: &ModelEngine,
     model: &Model,
     system_prompt: Option<&str>,
     record: &mut Record,
@@ -1303,24 +1344,27 @@ fn record_media(
 /// positions are read from the prompt-token difference against the same
 /// question without it.
 async fn media_round_trip(
-    chat: &ChatHandleAsync,
+    chat: &ModelEngine,
     system_prompt: Option<&str>,
     user_message: String,
     item: anet_explain::chat::MediaItem,
 ) -> Result<MediaRecord, String> {
     let text_only =
         user_message.replacen(anet_explain::tokenizer::Tokenizer::media_marker(), "", 1);
-    let mut without = chat.complete(CompletionRequest {
-        system_prompt: system_prompt.map(str::to_string),
-        history: Vec::new(),
-        user_message: text_only,
-        media: Vec::new(),
-        sampler_config: greedy(None),
-        max_response_tokens: Some(NonZeroU32::new(1).expect("non-zero")),
-        template_variables: None,
-        fresh_context: true,
-        owner: "coverage".to_string(),
-    });
+    let mut without = complete(
+        chat,
+        CompletionRequest {
+            system_prompt: system_prompt.map(str::to_string),
+            history: Vec::new(),
+            user_message: text_only,
+            media: Vec::new(),
+            sampler_config: greedy(None),
+            max_response_tokens: Some(NonZeroU32::new(1).expect("non-zero")),
+            template_variables: no_thinking(),
+            fresh_context: true,
+            owner: "coverage".to_string(),
+        },
+    );
     let text_prompt_tokens = match (&mut without.started).await {
         Ok(Ok(started)) => started.prompt_tokens,
         Ok(Err(error)) => return Err(format!("text prompt: {}", error_kind(&error))),
@@ -1328,21 +1372,24 @@ async fn media_round_trip(
     };
     without.stream.completed().await.ok();
     let started_at = Instant::now();
-    let mut completion = chat.complete(CompletionRequest {
-        system_prompt: system_prompt.map(str::to_string),
-        history: Vec::new(),
-        user_message,
-        media: vec![item],
-        sampler_config: greedy(None),
-        max_response_tokens: Some(NonZeroU32::new(MEDIA_CAP).expect("non-zero")),
-        template_variables: None,
-        fresh_context: true,
-        owner: "coverage".to_string(),
-    });
+    let mut completion = complete(
+        chat,
+        CompletionRequest {
+            system_prompt: system_prompt.map(str::to_string),
+            history: Vec::new(),
+            user_message,
+            media: vec![item],
+            sampler_config: greedy(None),
+            max_response_tokens: Some(NonZeroU32::new(MEDIA_CAP).expect("non-zero")),
+            template_variables: no_thinking(),
+            fresh_context: true,
+            owner: "coverage".to_string(),
+        },
+    );
     let started = match (&mut completion.started).await {
         Ok(Ok(started)) => started,
         Ok(Err(error)) => return Err(error_kind(&error)),
-        Err(_) => return Err("the worker went away".to_string()),
+        Err(_) => return Err("the engine went away".to_string()),
     };
     let mut first_token_ms = None;
     let mut answer_tokens = 0u32;

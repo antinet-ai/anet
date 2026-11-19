@@ -77,6 +77,10 @@ pub(crate) enum Command {
         request: Box<CompletionRequest>,
         reply: tokio::sync::oneshot::Sender<Result<usize, RequestError>>,
     },
+    Tokens {
+        request: Box<CompletionRequest>,
+        reply: tokio::sync::oneshot::Sender<Result<Vec<Option<i32>>, RequestError>>,
+    },
     Cancel(RequestId),
     CancelEvery,
     Stats(tokio::sync::oneshot::Sender<EngineStats>),
@@ -185,7 +189,21 @@ impl ModelEngine {
             .send(Command::ForgetOwner(owner.to_string()));
     }
 
-    /// The tokens the model would read for `request`.
+    /// The tokens the model would read for `request`, a medium's
+    /// positions as `None`.
+    pub fn tokens(
+        &self,
+        request: CompletionRequest,
+    ) -> tokio::sync::oneshot::Receiver<Result<Vec<Option<i32>>, RequestError>> {
+        let (reply, reply_rx) = tokio::sync::oneshot::channel();
+        let _ = self.shared.commands.send(Command::Tokens {
+            request: Box::new(request),
+            reply,
+        });
+        reply_rx
+    }
+
+    /// How many tokens the model would read for `request`.
     pub fn count(
         &self,
         request: CompletionRequest,

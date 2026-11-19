@@ -407,10 +407,6 @@ impl<'a> Tokenizer<'a> {
         self
     }
 
-    pub(crate) fn projector(&self) -> Option<(&'a MtmdContext, ProjectorCapabilities)> {
-        self.projector
-    }
-
     /// The marker the engine writes into a message's content for each
     /// medium, in order; a message may not spell it itself.
     pub fn media_marker() -> &'static str {

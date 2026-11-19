@@ -5,7 +5,7 @@
 //! its Euclidean norm, as lm-server does.
 
 use crate::errors::{EmbedError, InitWorkerError};
-use crate::llm::{ContextKind, Model, Worker, GLOBAL_INFERENCE_LOCK};
+use crate::llm::{Model, Worker, GLOBAL_INFERENCE_LOCK};
 use anet_lm::context::params::LmPoolingType;
 use anet_lm::token::LmToken;
 use std::num::NonZeroU32;
@@ -152,7 +152,7 @@ impl Drop for EmbeddingHandle {
 /// The context and the facts about it; the model has no memory between
 /// inputs beyond what `embed` clears.
 struct EmbeddingWorker<'a> {
-    worker: Worker<'a, ()>,
+    worker: Worker<'a>,
     has_memory: bool,
     dimensions: u32,
 }
@@ -165,7 +165,7 @@ impl<'a> EmbeddingWorker<'a> {
             .budget
             .enter_compute_class()
             .map_err(InitWorkerError::IdleClass)?;
-        let worker = Worker::new_with_type(model, context_tokens, (), ContextKind::Embedding)?;
+        let worker = Worker::new_embedding(model, context_tokens)?;
         let pooling = worker.ctx.pooling_type();
         if matches!(
             pooling,

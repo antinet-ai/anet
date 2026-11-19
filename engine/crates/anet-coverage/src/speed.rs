@@ -6,7 +6,8 @@
 //! prompt or answer text is written anywhere.
 
 use crate::{CoverageError, LoadOutcome, WIDE_BUDGET, error_kind, gguf_files, io_error, load};
-use anet_explain::chat::{ChatBuilder, ChatHandleAsync, CompletionRequest};
+use anet_explain::chat::CompletionRequest;
+use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::grammar_engine::GrammarSource;
 use anet_explain::memory::RepackCpu;
 use anet_explain::sampler_config::{SampleStep, SamplerConfig, ShiftStep};
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SPEED_CONTEXT: u32 = 4096;
 pub(crate) const RUNS_PER_FIGURE: usize = 5;
@@ -203,13 +204,23 @@ fn measure(
         return Err(site_error("load", "the model has no chat template"));
     }
     let context_tokens = SPEED_CONTEXT.min(model.max_ctx());
-    let chat = ChatBuilder::new(Arc::clone(&model))
-        .with_context_size(context_tokens)
-        .with_template_variable("enable_thinking".to_string(), false)
-        .with_sampler(SamplerConfig::new().sample(SampleStep::Greedy))
-        .with_max_response_tokens(NonZeroU32::new(DECODED_TOKENS).expect("non-zero"))
-        .try_build_async()
-        .map_err(|error| site_error("worker", error_kind(&error)))?;
+    // One request at a time, with nothing stored and nothing drafted, so
+    // each figure is one prompt read and one answer decoded alone.
+    let chat = ModelEngine::start(
+        Arc::clone(&model),
+        EngineSettings {
+            context_cells: context_tokens,
+            sequence_count: NonZeroU32::MIN,
+            stored_prefixes: 0,
+            prefix_store_bytes: 0,
+            max_waiting: 4,
+            waiting_limit: Duration::from_secs(30),
+            output_reserve_cells: DECODED_TOKENS,
+            starting_prompt_chunk: 256,
+            max_draft_tokens: 0,
+        },
+    )
+    .map_err(|error| site_error("engine", error_kind(&error)))?;
     let mut record = SpeedRecord {
         file: file
             .file_name()
@@ -247,10 +258,7 @@ fn measure(
     Ok(record)
 }
 
-async fn measure_depths(
-    chat: &ChatHandleAsync,
-    record: &mut SpeedRecord,
-) -> Result<(), CoverageError> {
+async fn measure_depths(chat: &ModelEngine, record: &mut SpeedRecord) -> Result<(), CoverageError> {
     let schema_grammar = schema_grammar();
     for filler_tokens in PROMPT_DEPTHS {
         if filler_tokens + DECODED_TOKENS + CONTEXT_MARGIN > record.context_tokens {
@@ -377,7 +385,7 @@ fn request(user_message: String, grammar: Option<GrammarSource>) -> CompletionRe
 /// A user message whose rendered prompt holds at least `filler_tokens`
 /// tokens of filler before the instruction.
 async fn prompt_of_depth(
-    chat: &ChatHandleAsync,
+    chat: &ModelEngine,
     filler_tokens: u32,
     instruction: &str,
 ) -> Result<String, CoverageError> {
@@ -386,7 +394,7 @@ async fn prompt_of_depth(
     let count = |message: String| async move {
         chat.count(request(message, None))
             .await
-            .map_err(|_| site_error("count", "the worker went away"))?
+            .map_err(|_| site_error("count", "the engine went away"))?
             .map_err(|error| site_error("count", error_kind(&error)))
     };
     let without_filler = count(message_with(0)).await?;
@@ -406,15 +414,17 @@ async fn prompt_of_depth(
 }
 
 async fn timed_run(
-    chat: &ChatHandleAsync,
+    chat: &ModelEngine,
     user_message: String,
     grammar: Option<GrammarSource>,
 ) -> Result<RunTiming, CoverageError> {
     let started_at = Instant::now();
-    let mut completion = chat.complete(request(user_message, grammar));
+    let mut completion = chat
+        .complete(request(user_message, grammar), RequestClass::Exact)
+        .completion;
     let started = (&mut completion.started)
         .await
-        .map_err(|_| site_error("completion", "the worker went away"))?
+        .map_err(|_| site_error("completion", "the engine went away"))?
         .map_err(|error| site_error("completion", error_kind(&error)))?;
     let prompt_seconds = started_at.elapsed().as_secs_f64();
     if started.cached_tokens != 0 {
