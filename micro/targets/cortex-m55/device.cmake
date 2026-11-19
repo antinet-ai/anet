@@ -18,6 +18,7 @@ function(anet_micro_make_device_executable target)
     "-T${ANET_MICRO_DEVICE_DIRECTORY}/an547.ld"
     --specs=nano.specs
     --specs=rdimon.specs
+    -nostartfiles
     "-Wl,-Map=$<TARGET_FILE:${target}>.map"
     ${wrap_options})
   # Each trap takes its entry point's parameters only to match its signature.

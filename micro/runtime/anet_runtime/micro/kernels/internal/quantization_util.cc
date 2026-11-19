@@ -403,6 +403,12 @@ void FakeQuantizeArray(const float nudged_scale, const float nudged_min,
 }
 
 bool CheckedLog2(const float x, int* log2_result) {
+  // The logarithm of zero, a negative number or a non-finite one does not fit an int; callers
+  // pass a scale, which only a model can set to such a value (specs/0076).
+  if (!(x > 0.0f) || !std::isfinite(x)) {
+    *log2_result = 0;
+    return false;
+  }
   // Using AnetRuntimeRound instead of std::round and std::log instead of
   // std::log2 to work around these functions being missing in a toolchain
   // used in some reference framework tests as of May 2018.

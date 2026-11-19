@@ -50,6 +50,11 @@ inline void Concatenation(const ConcatenationParams& params,
   for (int64_t k = 0; k < outer_size; k++) {
     for (int i = 0; i < inputs_count; ++i) {
       const int64_t copy_size = input_shapes[i]->Dims(axis) * base_inner_size;
+      // A tensor with no elements may have no data pointer, and memcpy is undefined for a null
+      // pointer even when it copies nothing (specs/0076).
+      if (copy_size == 0) {
+        continue;
+      }
       const Scalar* input_ptr = input_data[i] + k * copy_size;
       memcpy(output_ptr, input_ptr, copy_size * sizeof(Scalar));
       output_ptr += copy_size;
@@ -178,6 +183,9 @@ inline void ConcatenationWithScaling(const ConcatenationParams& params,
   for (int64_t k = 0; k < outer_size; k++) {
     for (int i = 0; i < inputs_count; ++i) {
       const int64_t copy_size = input_shapes[i]->Dims(axis) * base_inner_size;
+      if (copy_size == 0) {
+        continue;
+      }
       const uint8_t* input_ptr = input_data[i] + k * copy_size;
       if (input_zeropoint[i] == output_zeropoint &&
           input_scale[i] == output_scale) {

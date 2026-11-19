@@ -1,12 +1,18 @@
 /* Reset path and console for the AN547 image: the vector table, switching on the floating-point
  * and Helium unit, and a console over semihosting that never touches the C library's stdio,
  * whose buffers come from the heap. */
+#include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-extern void _start(void);
 extern uint32_t __stack_top;
+extern uint32_t __bss_start__;
+extern uint32_t __bss_end__;
+extern void initialise_monitor_handles(void);
+extern void __libc_init_array(void);
+extern int main(int argument_count, char** arguments);
 void RegisterDebugLogCallback(void (*callback)(const char* text));
 
 enum {
@@ -65,13 +71,28 @@ __attribute__((constructor)) static void SendRuntimeLogToTheConsole(void) {
   RegisterDebugLogCallback(WriteRuntimeLog);
 }
 
+/* The C library's own start code asks the debugger where the stack is and moves the stack
+ * pointer there; under QEMU that is the top of the boot memory, outside the stack the linker
+ * script reserves (specs/0076). The image is therefore linked without it and starts here, on
+ * the stack pointer the processor loads from the vector table. */
 __attribute__((noreturn)) void Reset_Handler(void) {
   CPACR |= CPACR_CP10_CP11_FULL_ACCESS;
   __asm__ volatile("dsb\n isb" ::: "memory");
-  _start();
-  for (;;) {
+  for (uint32_t* word = &__bss_start__; word < &__bss_end__; ++word) {
+    *word = 0;
   }
+  initialise_monitor_handles();
+  __libc_init_array();
+  exit(main(0, NULL));
 }
+
+/* __libc_init_array calls these; the image has no .init or .fini code of its own. */
+void _init(void) {}
+void _fini(void) {}
+
+/* The C++ runtime registers static objects' destructors against this module handle, which the
+ * C library's start files would otherwise define. */
+void* __dso_handle = &__dso_handle;
 
 enum { kFaultExitCode = 98 };
 
