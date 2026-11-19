@@ -1396,6 +1396,39 @@ async fn media_is_authorised_per_directory() {
         (status, value["error"]["type"].as_str()),
         (404, Some("unknown_media"))
     );
+
+    // CON-4: the console's data paths answer as the media route, with the
+    // same authorisation, refusals and ranges.
+    let (status, _, response) = client
+        .send("GET", "/event/20261114/snap.jpg", Some(&observer), None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(response.body.as_ref(), b"media:event/20261114/snap.jpg");
+    assert_eq!(response.header("content-type"), "image/jpeg");
+    let bearer = format!("Bearer {observer}");
+    let ranged = client
+        .send_with_headers(
+            "GET",
+            "/event/20261114/snap.jpg",
+            &[("authorization", &bearer), ("range", "bytes=6-10")],
+            None,
+        )
+        .await;
+    assert_eq!(ranged.status, 206);
+    assert_eq!(ranged.body.as_ref(), b"event");
+    let (status, _, _) = client
+        .send("GET", "/weblibPic/facePicture/1.jpg", Some(&observer), None)
+        .await;
+    assert_eq!(status, 403);
+    let (status, _, response) = admin_client
+        .send("GET", "/weblibPic/facePicture/1.jpg", Some(&admin), None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(response.body.as_ref(), b"media:weblibPic/facePicture/1.jpg");
+    for refused in ["/event/..%2Fdb%2Fvision.db", "/event/../../conf/auth.json"] {
+        let (status, _, _) = client.send("GET", refused, Some(&observer), None).await;
+        assert_eq!(status, 404, "{refused}");
+    }
     running.stop().await;
 }
 
