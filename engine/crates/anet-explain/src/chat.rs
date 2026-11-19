@@ -972,6 +972,7 @@ pub struct TokenStream {
     refused: Option<Refusal>,
     failed: Option<GenerationFailure>,
     ended_at_context_limit: bool,
+    reasoning_tokens: u32,
 }
 
 impl TokenStream {
@@ -982,6 +983,7 @@ impl TokenStream {
             refused: None,
             failed: None,
             ended_at_context_limit: false,
+            reasoning_tokens: 0,
         }
     }
 
@@ -991,7 +993,7 @@ impl TokenStream {
             return None;
         }
 
-        if let Some(output) = self.rx.blocking_recv() {
+        while let Some(output) = self.rx.blocking_recv() {
             match output {
                 llm::WriteOutput::Token(token) => return Some(token),
                 llm::WriteOutput::Done(completed_response) => {
@@ -1011,6 +1013,10 @@ impl TokenStream {
                     self.failed = Some(failure);
                     return None;
                 }
+                llm::WriteOutput::ReasoningTokens(count) => {
+                    self.reasoning_tokens = count;
+                    continue;
+                }
             }
         }
         self.failed = Some(GenerationFailure::EndedUnfinished);
@@ -1026,6 +1032,12 @@ impl TokenStream {
     /// its next token, once the stream has ended.
     pub fn ended_at_context_limit(&self) -> bool {
         self.ended_at_context_limit
+    }
+
+    /// How many of the answer's tokens were a thinking block withheld
+    /// from its text, once the stream has ended (specs/0077, EFM-9).
+    pub fn reasoning_tokens(&self) -> u32 {
+        self.reasoning_tokens
     }
 
     /// Blocks until the  entire response is completed. Does not consume the response, so this
@@ -1059,6 +1071,7 @@ pub struct TokenStreamAsync {
     refused: Option<Refusal>,
     failed: Option<GenerationFailure>,
     ended_at_context_limit: bool,
+    reasoning_tokens: u32,
 }
 
 impl TokenStreamAsync {
@@ -1069,6 +1082,7 @@ impl TokenStreamAsync {
             refused: None,
             failed: None,
             ended_at_context_limit: false,
+            reasoning_tokens: 0,
         }
     }
 
@@ -1078,7 +1092,7 @@ impl TokenStreamAsync {
             return None;
         }
 
-        if let Some(output) = self.rx.recv().await {
+        while let Some(output) = self.rx.recv().await {
             match output {
                 llm::WriteOutput::Token(token) => return Some(token),
                 llm::WriteOutput::Done(completed_response) => {
@@ -1098,6 +1112,10 @@ impl TokenStreamAsync {
                     self.failed = Some(failure);
                     return None;
                 }
+                llm::WriteOutput::ReasoningTokens(count) => {
+                    self.reasoning_tokens = count;
+                    continue;
+                }
             }
         }
         self.failed = Some(GenerationFailure::EndedUnfinished);
@@ -1113,6 +1131,12 @@ impl TokenStreamAsync {
     /// its next token, once the stream has ended.
     pub fn ended_at_context_limit(&self) -> bool {
         self.ended_at_context_limit
+    }
+
+    /// How many of the answer's tokens were a thinking block withheld
+    /// from its text, once the stream has ended (specs/0077, EFM-9).
+    pub fn reasoning_tokens(&self) -> u32 {
+        self.reasoning_tokens
     }
 
     /// Waits for the entire response to be completed. Does not consume the response, so this
@@ -2264,6 +2288,7 @@ mod tests {
             }
             llm::WriteOutput::Refused(refusal) => panic!("{refusal}"),
             llm::WriteOutput::Failed(failure) => panic!("{failure}"),
+            llm::WriteOutput::ReasoningTokens(_) => {}
         };
 
         worker.ask("Count from 0 to 9".into(), f.clone())?;

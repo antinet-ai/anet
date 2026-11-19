@@ -177,6 +177,23 @@ pub struct Usage {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
     pub total_tokens: u32,
+    pub prompt_tokens_details: PromptTokensDetails,
+    pub completion_tokens_details: CompletionTokensDetails,
+}
+
+/// The prompt tokens the service kept from a cached prefix rather than
+/// read anew, counted within `prompt_tokens` (specs/0066, specs/0077
+/// EFM-8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromptTokensDetails {
+    pub cached_tokens: u32,
+}
+
+/// The answer tokens that were a thinking block kept out of its text,
+/// counted within `completion_tokens` (specs/0077, EFM-8 and EFM-9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompletionTokensDetails {
+    pub reasoning_tokens: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -441,5 +458,55 @@ mod tests {
             serde_json::from_value(serde_json::json!({"data": [{"index": 0, "embedding": [1.0]}]}))
                 .unwrap();
         assert!(vectors_in_order(missing, 2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::{ChatChunk, ChatCompletion};
+
+    /// specs/0077 EFM-8: the cached and reasoning counts the service
+    /// writes reach the client's usage, in an answer and in a stream's
+    /// usage chunk.
+    #[test]
+    fn usage_carries_cached_and_reasoning_tokens() {
+        let answer: ChatCompletion = serde_json::from_value(serde_json::json!({
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "explainer",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "{}" },
+                "finish_reason": "stop"
+            }],
+            "usage": {
+                "prompt_tokens": 30,
+                "completion_tokens": 40,
+                "total_tokens": 70,
+                "prompt_tokens_details": { "cached_tokens": 29 },
+                "completion_tokens_details": { "reasoning_tokens": 38 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(answer.usage.prompt_tokens_details.cached_tokens, 29);
+        assert_eq!(answer.usage.completion_tokens_details.reasoning_tokens, 38);
+
+        let chunk: ChatChunk = serde_json::from_value(serde_json::json!({
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "explainer",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 30,
+                "completion_tokens": 2,
+                "total_tokens": 32,
+                "prompt_tokens_details": { "cached_tokens": 0 },
+                "completion_tokens_details": { "reasoning_tokens": 0 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(chunk.usage.unwrap().prompt_tokens_details.cached_tokens, 0);
     }
 }

@@ -122,7 +122,9 @@ pub(super) fn usage(generation: &Generation) -> Value {
             "cache_write_tokens": counts.prompt_tokens - cached,
         },
         "output_tokens": counts.completion_tokens,
-        "output_tokens_details": { "reasoning_tokens": 0 },
+        "output_tokens_details": {
+            "reasoning_tokens": counts.completion_tokens_details.reasoning_tokens,
+        },
         "total_tokens": counts.total_tokens,
     })
 }

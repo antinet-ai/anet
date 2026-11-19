@@ -44,10 +44,26 @@ pub struct MessagesMessage {
     pub content: Value,
 }
 
+/// Anthropic's usage: `input_tokens` counts the prompt tokens read anew
+/// and `cache_read_input_tokens` those kept from a cached prefix, so the
+/// two add up to the prompt `count_tokens` reports (specs/0077, EFM-7).
 #[derive(Debug, Serialize)]
 struct MessagesUsage {
     input_tokens: u32,
+    cache_read_input_tokens: u32,
     output_tokens: u32,
+}
+
+impl MessagesUsage {
+    fn of(generation: &Generation) -> Self {
+        let usage = generation.usage();
+        let cached = usage.prompt_tokens_details.cached_tokens;
+        Self {
+            input_tokens: usage.prompt_tokens - cached,
+            cache_read_input_tokens: cached,
+            output_tokens: usage.completion_tokens,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -532,7 +548,6 @@ async fn collected(
         return Err(error);
     }
     let (reason, stop_sequence) = stop_reason(&generation);
-    let usage = generation.usage();
     Ok(Json(MessageObject {
         id,
         kind: "message",
@@ -541,10 +556,7 @@ async fn collected(
         content: vec![json!({ "type": "text", "text": text })],
         stop_reason: Some(reason),
         stop_sequence,
-        usage: MessagesUsage {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
-        },
+        usage: MessagesUsage::of(&generation),
     })
     .into_response())
 }
@@ -583,7 +595,6 @@ async fn tool_collected(
 ) -> Result<Response, ServeError> {
     let outcome = collect_tool_answer(&mut generation, &plan, "toolu_").await?;
     let (content, reason) = tool_blocks(&outcome)?;
-    let usage = generation.usage();
     Ok(Json(MessageObject {
         id,
         kind: "message",
@@ -592,10 +603,7 @@ async fn tool_collected(
         content,
         stop_reason: Some(reason),
         stop_sequence: None,
-        usage: MessagesUsage {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
-        },
+        usage: MessagesUsage::of(&generation),
     })
     .into_response())
 }
@@ -612,7 +620,7 @@ fn send_event(tx: &EventSender, name: &'static str, data: Value) -> bool {
     }
 }
 
-fn message_start(id: &str, model: &str, input_tokens: u32) -> Value {
+fn message_start(id: &str, model: &str, usage: &MessagesUsage) -> Value {
     json!({
         "type": "message_start",
         "message": {
@@ -623,7 +631,11 @@ fn message_start(id: &str, model: &str, input_tokens: u32) -> Value {
             "content": [],
             "stop_reason": null,
             "stop_sequence": null,
-            "usage": { "input_tokens": input_tokens, "output_tokens": 0 },
+            "usage": {
+                "input_tokens": usage.input_tokens,
+                "cache_read_input_tokens": usage.cache_read_input_tokens,
+                "output_tokens": 0,
+            },
         },
     })
 }
@@ -648,11 +660,11 @@ fn message_end(tx: &EventSender, reason: &str, stop_sequence: Option<String>, ou
 fn streamed(mut generation: Generation, model: String, id: String) -> Response {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
     tokio::spawn(async move {
-        let input_tokens = generation.usage().prompt_tokens;
+        let start_usage = MessagesUsage::of(&generation);
         let opened = send_event(
             &tx,
             "message_start",
-            message_start(&id, &model, input_tokens),
+            message_start(&id, &model, &start_usage),
         ) && send_event(
             &tx,
             "content_block_start",
@@ -708,11 +720,11 @@ fn tool_streamed(
 ) -> Response {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
     tokio::spawn(async move {
-        let input_tokens = generation.usage().prompt_tokens;
+        let start_usage = MessagesUsage::of(&generation);
         if !send_event(
             &tx,
             "message_start",
-            message_start(&id, &model, input_tokens),
+            message_start(&id, &model, &start_usage),
         ) {
             return;
         }

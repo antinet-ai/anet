@@ -884,8 +884,8 @@ fn a_greeted_worker_answers_and_exits_with_its_channel() {
     // cached prefixes (PCH-8), and 5, before the prefix store's limit and
     // the compute priority of specs/0065, are refused like any version but
     // this one.
-    assert_eq!(PROTOCOL_VERSION, 6);
-    for version in [1, 2, 3, 4, 5, PROTOCOL_VERSION + 1] {
+    assert_eq!(PROTOCOL_VERSION, 7);
+    for version in [1, 2, 3, 4, 5, 6, PROTOCOL_VERSION + 1] {
         let mut other_version = HandDrivenWorker::start();
         other_version.hello(version, this_process);
         assert_eq!(

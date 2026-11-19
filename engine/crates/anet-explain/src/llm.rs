@@ -977,6 +977,10 @@ pub enum WriteOutput {
     DoneAtContextLimit(String),
     Refused(crate::errors::Refusal),
     Failed(crate::errors::GenerationFailure),
+    /// How many of the answer's tokens were a thinking block withheld from
+    /// its text under a grammar; sent just before the end (specs/0077,
+    /// EFM-9).
+    ReasoningTokens(u32),
 }
 
 // Common methods for any workstate type

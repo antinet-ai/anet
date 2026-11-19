@@ -498,6 +498,7 @@ impl Worker {
         let ended = match running.stream.completed().await {
             Ok(_) => WorkerMessage::Finished {
                 at_context_limit: running.stream.ended_at_context_limit(),
+                reasoning_tokens: running.stream.reasoning_tokens(),
             },
             Err(CompletionError::Refused(refusal)) => WorkerMessage::Refused {
                 refusal: refusal.into(),

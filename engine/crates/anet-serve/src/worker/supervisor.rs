@@ -519,8 +519,15 @@ impl Connection {
                     }
                     _ => return Err(unexpected("a token")),
                 },
-                WorkerMessage::Finished { at_context_limit } => match pending.remove(&request) {
+                WorkerMessage::Finished {
+                    at_context_limit,
+                    reasoning_tokens,
+                } => match pending.remove(&request) {
                     Some(Pending::Completion(route)) if route.started.is_none() => {
+                        // The reader of the answer may have left already.
+                        let _ = route
+                            .tokens
+                            .send(WriteOutput::ReasoningTokens(reasoning_tokens));
                         let ended = if at_context_limit {
                             WriteOutput::DoneAtContextLimit(route.text)
                         } else {
