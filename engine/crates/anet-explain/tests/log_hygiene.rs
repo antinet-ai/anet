@@ -4,7 +4,8 @@
 //! for the markers the prompts carried and for the answers themselves.
 //! Needs `TEST_MODEL`.
 
-use anet_explain::chat::{ChatBuilder, CompletionRequest, Message};
+use anet_explain::chat::{CompletionRequest, Message};
+use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::llm::{get_model, ComputeDevice};
 use anet_explain::sampler_config::SamplerPresets;
 use anet_explain::EngineBudget;
@@ -57,53 +58,71 @@ async fn tracing_at_trace_level_holds_no_message_content() {
         )
         .unwrap(),
     );
-    let chat = ChatBuilder::new(Arc::clone(&model))
-        .with_context_size(2048)
-        .with_system_prompt(Some(format!("You are brief. {SYSTEM_MARKER}")))
-        .with_template_variable("enable_thinking".to_string(), false)
-        .with_sampler(SamplerPresets::greedy())
-        .with_max_response_tokens(NonZeroU32::new(12).unwrap())
-        .try_build_async()
-        .unwrap();
-
-    let mut asked = chat.ask(format!("Repeat this word exactly: {ASK_MARKER}"));
-    let ask_answer = asked.completed().await.unwrap();
-
-    let mut completion = chat.complete(CompletionRequest {
+    let engine = ModelEngine::start(
+        Arc::clone(&model),
+        EngineSettings {
+            context_cells: 2048,
+            sequence_count: NonZeroU32::new(2).unwrap(),
+            stored_prefixes: 4,
+            prefix_store_bytes: 64 << 20,
+            max_waiting: 4,
+            waiting_limit: std::time::Duration::from_secs(30),
+            output_reserve_cells: 12,
+            starting_prompt_chunk: 256,
+            max_draft_tokens: 8,
+        },
+    )
+    .unwrap();
+    let request = |history: Vec<Message>, user_message: String| CompletionRequest {
         system_prompt: Some(format!("You are brief. {SYSTEM_MARKER}")),
-        history: vec![
-            Message::new_user(format!("Earlier: {HISTORY_MARKER}")),
-            Message::new_assistant("Noted.".to_string()),
-        ],
-        user_message: format!("Repeat this word exactly: {COMPLETE_MARKER}"),
+        history,
+        user_message,
         media: Vec::new(),
         sampler_config: SamplerPresets::greedy(),
         max_response_tokens: Some(NonZeroU32::new(12).unwrap()),
-        template_variables: None,
+        template_variables: Some(std::collections::HashMap::from([(
+            "enable_thinking".to_string(),
+            false,
+        )])),
         fresh_context: false,
         owner: "test".to_string(),
-    });
-    completion.started.await.unwrap().unwrap();
-    let complete_answer = completion.stream.completed().await.unwrap();
+    };
+    let answer = |request: CompletionRequest| {
+        let engine = engine.clone();
+        async move {
+            let mut completion = engine.complete(request, RequestClass::Standard).completion;
+            completion.started.await.unwrap().unwrap();
+            completion.stream.completed().await.unwrap()
+        }
+    };
 
-    chat.set_system_prompt(Some(format!("Changed. {SYSTEM_MARKER}")))
+    let ask_answer = answer(request(
+        Vec::new(),
+        format!("Repeat this word exactly: {ASK_MARKER}"),
+    ))
+    .await;
+    let complete_answer = answer(request(
+        vec![
+            Message::new_user(format!("Earlier: {HISTORY_MARKER}")),
+            Message::new_assistant("Noted.".to_string()),
+        ],
+        format!("Repeat this word exactly: {COMPLETE_MARKER}"),
+    ))
+    .await;
+    engine
+        .tokens(request(Vec::new(), format!("Tokenize. {TOKENIZE_MARKER}")))
         .await
+        .unwrap()
         .unwrap();
-    chat.reset_chat(Some(format!("Reset. {SYSTEM_MARKER}")))
+    engine
+        .count(request(Vec::new(), format!("Count. {TOKENIZE_MARKER}")))
         .await
+        .unwrap()
         .unwrap();
-    chat.set_chat_history(vec![Message::new_user(format!(
-        "History. {HISTORY_MARKER}"
-    ))])
-    .await
-    .unwrap();
-    chat.tokenize(format!("Tokenize. {TOKENIZE_MARKER}"))
-        .await
-        .unwrap();
-    drop(chat);
+    drop(engine);
 
     let logged = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
-    assert!(logged.contains("Worker processing"), "nothing was captured");
+    assert!(logged.contains("llama_context"), "nothing was captured");
     for marker in [
         SYSTEM_MARKER,
         HISTORY_MARKER,

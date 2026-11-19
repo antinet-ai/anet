@@ -327,3 +327,7 @@ impl<'model> SharedStepContext<'model> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "constrained_answer_tests.rs"]
+mod constrained_answer_tests;

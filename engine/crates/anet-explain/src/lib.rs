@@ -48,6 +48,59 @@ pub mod test_utils {
         });
     }
 
+    /// Engine settings for one request at a time in a context of
+    /// `context_cells`, with no stored prefixes and no drafts.
+    pub fn single_request_engine_settings(
+        context_cells: u32,
+    ) -> crate::engine_loop::EngineSettings {
+        crate::engine_loop::EngineSettings {
+            context_cells,
+            sequence_count: std::num::NonZeroU32::MIN,
+            stored_prefixes: 0,
+            prefix_store_bytes: 0,
+            max_waiting: 4,
+            waiting_limit: std::time::Duration::from_secs(30),
+            output_reserve_cells: 16,
+            starting_prompt_chunk: 256,
+            max_draft_tokens: 0,
+        }
+    }
+
+    /// The greedy answer to `user_message` with thinking off, read from an
+    /// empty context, outside any async runtime.
+    pub fn greedy_answer(
+        engine: &crate::engine_loop::ModelEngine,
+        user_message: &str,
+        max_response_tokens: Option<std::num::NonZeroU32>,
+    ) -> String {
+        let request = crate::chat::CompletionRequest {
+            system_prompt: None,
+            history: Vec::new(),
+            user_message: user_message.to_string(),
+            media: Vec::new(),
+            sampler_config: crate::sampler_config::SamplerPresets::greedy(),
+            max_response_tokens,
+            template_variables: Some(std::collections::HashMap::from([(
+                "enable_thinking".to_string(),
+                false,
+            )])),
+            fresh_context: true,
+            owner: "test".to_string(),
+        };
+        let mut completion = engine
+            .complete(request, crate::engine_loop::RequestClass::Exact)
+            .completion;
+        completion
+            .started
+            .blocking_recv()
+            .expect("the engine went away")
+            .expect("the request was refused");
+        completion
+            .stream
+            .blocking_completed()
+            .expect("the answer did not finish")
+    }
+
     /// Get path to test model from TEST_MODEL env var or default to "model.gguf"
     pub fn test_model_path() -> String {
         std::env::var("TEST_MODEL").unwrap_or_else(|_| "model.gguf".to_string())

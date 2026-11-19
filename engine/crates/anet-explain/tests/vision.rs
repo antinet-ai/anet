@@ -3,7 +3,8 @@
 //! `ANET_TEST_VISION_MODEL`, a GGUF vision model whose projector sits
 //! beside it as `<stem>.mmproj.gguf`.
 
-use anet_explain::chat::{ChatBuilder, CompletionRequest, MediaItem, MediaKind};
+use anet_explain::chat::{Completion, CompletionRequest, MediaItem, MediaKind};
+use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::errors::{LoadModelError, ProjectorError, Refusal, RequestError};
 use anet_explain::llm::{get_model, ComputeDevice, Model};
 use anet_explain::sampler_config::SamplerPresets;
@@ -107,6 +108,28 @@ fn image() -> MediaItem {
     }
 }
 
+fn engine(model: Arc<Model>, context_cells: u32) -> ModelEngine {
+    ModelEngine::start(
+        model,
+        EngineSettings {
+            context_cells,
+            sequence_count: NonZeroU32::MIN,
+            stored_prefixes: 0,
+            prefix_store_bytes: 0,
+            max_waiting: 4,
+            waiting_limit: std::time::Duration::from_secs(30),
+            output_reserve_cells: 6,
+            starting_prompt_chunk: 256,
+            max_draft_tokens: 0,
+        },
+    )
+    .unwrap()
+}
+
+fn complete(engine: &ModelEngine, request: CompletionRequest) -> Completion {
+    engine.complete(request, RequestClass::Standard).completion
+}
+
 fn request(user_message: String, media: Vec<MediaItem>) -> CompletionRequest {
     CompletionRequest {
         system_prompt: None,
@@ -115,7 +138,10 @@ fn request(user_message: String, media: Vec<MediaItem>) -> CompletionRequest {
         media,
         sampler_config: SamplerPresets::greedy(),
         max_response_tokens: Some(NonZeroU32::new(6).unwrap()),
-        template_variables: None,
+        template_variables: Some(std::collections::HashMap::from([(
+            "enable_thinking".to_string(),
+            false,
+        )])),
         fresh_context: false,
         owner: "test".to_string(),
     }
@@ -145,13 +171,12 @@ async fn projectors_load_beside_their_models_and_mismatches_are_refused() {
 
     let text = load(&opened, site.digest).unwrap();
     assert!(text.projector().is_none());
-    let chat = ChatBuilder::new(Arc::new(text))
-        .with_context_size(1024)
-        .with_template_variable("enable_thinking".to_string(), false)
-        .try_build_async()
-        .unwrap();
+    let chat = engine(Arc::new(text), 1024);
     let marker = Tokenizer::media_marker();
-    let mut completion = chat.complete(request(format!("{marker}What is this?"), vec![image()]));
+    let mut completion = complete(
+        &chat,
+        request(format!("{marker}What is this?"), vec![image()]),
+    );
     let started = (&mut completion.started).await.unwrap();
     assert!(
         matches!(
@@ -198,12 +223,9 @@ async fn media_become_chunks_and_never_shift_out_of_the_context() {
     );
     let vision = Arc::new(load(&opened, vision_digest).unwrap());
     let marker = Tokenizer::media_marker();
-    let chat = ChatBuilder::new(Arc::clone(&vision))
-        .with_context_size(1024)
-        .try_build_async()
-        .unwrap();
+    let chat = engine(Arc::clone(&vision), 1024);
 
-    let mut text_only = chat.complete(request("What is this?".to_string(), Vec::new()));
+    let mut text_only = complete(&chat, request("What is this?".to_string(), Vec::new()));
     let text_tokens = (&mut text_only.started)
         .await
         .unwrap()
@@ -211,7 +233,10 @@ async fn media_become_chunks_and_never_shift_out_of_the_context() {
         .prompt_tokens;
     text_only.stream.completed().await.unwrap();
 
-    let mut first = chat.complete(request(format!("{marker}What is this?"), vec![image()]));
+    let mut first = complete(
+        &chat,
+        request(format!("{marker}What is this?"), vec![image()]),
+    );
     let first_tokens = (&mut first.started).await.unwrap().unwrap().prompt_tokens;
     first.stream.completed().await.unwrap();
     assert!(
@@ -219,26 +244,29 @@ async fn media_become_chunks_and_never_shift_out_of_the_context() {
         "{first_tokens} against {text_tokens}"
     );
 
-    let mut second = chat.complete(request(format!("{marker}What is this?"), vec![image()]));
+    let mut second = complete(
+        &chat,
+        request(format!("{marker}What is this?"), vec![image()]),
+    );
     let second_tokens = (&mut second.started).await.unwrap().unwrap().prompt_tokens;
     second.stream.completed().await.unwrap();
     assert_eq!(second_tokens, first_tokens);
 
-    let mut unmatched = chat.complete(request(format!("{marker}What is this?"), Vec::new()));
+    let mut unmatched = complete(&chat, request(format!("{marker}What is this?"), Vec::new()));
     let outcome = (&mut unmatched.started).await.unwrap();
     assert!(outcome.is_err(), "a marker without a medium was accepted");
 
-    let small = ChatBuilder::new(Arc::clone(&vision))
-        .with_context_size(256)
-        .try_build_async()
-        .unwrap();
+    let small = engine(Arc::clone(&vision), 256);
     let media_positions = first_tokens - text_tokens;
     let count = 256 / media_positions + 1;
     let markers: String = std::iter::repeat_n(marker, count as usize).collect();
-    let mut too_many = small.complete(request(
-        format!("{markers}Describe them."),
-        (0..count).map(|_| image()).collect(),
-    ));
+    let mut too_many = complete(
+        &small,
+        request(
+            format!("{markers}Describe them."),
+            (0..count).map(|_| image()).collect(),
+        ),
+    );
     let outcome = (&mut too_many.started).await.unwrap();
     assert!(
         outcome.is_err(),

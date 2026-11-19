@@ -1,17 +1,16 @@
 use crate::budget::{EngineBudget, MemoryReservation};
 use crate::errors::{
-    GrammarEngineError, InitWorkerError, LoadModelError, MemoryError, ProjectorError, ReadError,
+    GrammarEngineError, InitWorkerError, LoadModelError, MemoryError, ProjectorError,
 };
 use crate::grammar_engine::GrammarEngine;
 use crate::memory;
-use crate::tokenizer::{ProjectorCapabilities, Tokenizer, TokenizerChunk, TokenizerChunks};
+use crate::tokenizer::ProjectorCapabilities;
 use anet_trust::errors::SecurityLogError;
 use anet_trust::{
     Action, BundleKind, ModelRole, Resource, SecurityEvent, SecurityEventKind, SecurityLog,
     Session, Sha256Digest, VerifiedBundle,
 };
 use lazy_static::lazy_static;
-use llama_cpp_2::context::kv_cache::KvCacheConversionError;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -21,9 +20,8 @@ use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::token::LlamaToken;
 use std::num::NonZeroU32;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use tracing::{debug, debug_span, error, info, info_span, warn};
+use std::sync::{Arc, LazyLock, Mutex};
+use tracing::{error, info, info_span, warn};
 
 #[derive(Debug)]
 pub(crate) struct GlobalInferenceLockToken;
@@ -933,39 +931,16 @@ pub async fn get_model_async(
     }
 }
 
+/// The context of an embedding model: it pools a whole input, several
+/// inputs in one decode, one sequence each (specs/0023 VEN-24, specs/0063
+/// KVM-1).
 #[derive(Debug)]
-pub(crate) struct Worker<'a, S> {
+pub(crate) struct Worker<'a> {
     pub(crate) n_past: i32,
-    /// The micro-batch a media chunk is decoded in (specs/0026, VIS-4).
-    pub(crate) n_ubatch: i32,
     pub(crate) ctx: LlamaContext<'a>,
     pub(crate) big_batch: LlamaBatch<'a>,
-    pub(crate) small_batch: LlamaBatch<'a>,
-    pub(crate) tokenizer: Tokenizer<'a>,
-    /// The loaded model, for what its context does not hold: its
-    /// grammars.
-    pub(crate) model: &'a Model,
-
-    pub(crate) extra: S,
     // Returned to the budget when the worker ends (specs/0004, CAP-4).
     _memory: MemoryReservation,
-}
-
-/// What a context is created for: a chat decodes token by token with a
-/// cache, an embedding context pools a whole input (specs/0023, VEN-24).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ContextKind {
-    Chat,
-    Embedding,
-}
-
-impl ContextKind {
-    fn reservation_name(self) -> &'static str {
-        match self {
-            ContextKind::Chat => "The chat context",
-            ContextKind::Embedding => "The embedding context",
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -983,15 +958,12 @@ pub enum WriteOutput {
     ReasoningTokens(u32),
 }
 
-// Common methods for any workstate type
-impl<'a, T> Worker<'a, T> {
-    pub(crate) fn new_with_type(
+impl<'a> Worker<'a> {
+    pub(crate) fn new_embedding(
         model: &'a Model,
         n_ctx: u32,
-        extra: T,
-        kind: ContextKind,
-    ) -> Result<Worker<'a, T>, InitWorkerError> {
-        info!("Initializing worker");
+    ) -> Result<Worker<'a>, InitWorkerError> {
+        info!("Initializing the embedding context");
 
         let n_ctx_train = model.language_model.n_ctx_train();
         if n_ctx == 0 {
@@ -1008,21 +980,13 @@ impl<'a, T> Worker<'a, T> {
         // pooled, non-causal attention cannot span two (llama.cpp refuses
         // a sequence longer than the micro-batch), so its micro-batch is
         // the context.
-        let n_ubatch = match kind {
-            ContextKind::Chat => memory::runtime_ubatch(n_ctx),
-            ContextKind::Embedding => n_ctx,
-        };
-        // An embedding context reads several inputs in one decode, one
-        // sequence each (specs/0063, KVM-1); a chat worker's has one.
-        let sequences = match kind {
-            ContextKind::Chat => std::num::NonZeroU32::MIN,
-            ContextKind::Embedding => crate::embed::EMBEDDING_SEQUENCES,
-        };
+        let n_ubatch = n_ctx;
+        let sequences = crate::embed::EMBEDDING_SEQUENCES;
         let (ctx_plan, context_memory) =
             memory::plan_shared_context(n_ctx, n_ubatch, sequences, model.placement, &model.shape)?;
         let memory = model
             .budget
-            .reserve(context_memory.reservation(), kind.reservation_name())?;
+            .reserve(context_memory.reservation(), "The embedding context")?;
         info!(
             n_ctx = ctx_plan.n_ctx,
             kv = context_memory.kv,
@@ -1033,235 +997,30 @@ impl<'a, T> Worker<'a, T> {
             "Reserved the context"
         );
 
-        let ctx = {
-            let n_ctx = ctx_plan.n_ctx;
-            let n_ubatch = ctx_plan.n_ubatch;
-
-            let ctx_params = LlamaContextParams::default()
-                .with_n_ctx(std::num::NonZero::new(n_ctx))
-                .with_n_batch(n_ctx) // n_batch sets the max size of a batch (i.e. max prompt size)
-                .with_n_ubatch(n_ubatch)
-                .with_n_threads(model.n_threads)
-                .with_n_threads_batch(model.n_threads)
-                .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
-                .with_n_seq_max(sequences.get())
-                .with_kv_unified(sequences.get() > 1)
-                .with_flash_attention_policy(
-                    FlashAttention::for_placement(model.placement).policy(),
-                )
-                .with_embeddings(matches!(kind, ContextKind::Embedding))
-                .with_pooling_type(match kind {
-                    ContextKind::Chat => LlamaPoolingType::None,
-                    // The model's own pooling, from its metadata (VEN-24).
-                    ContextKind::Embedding => LlamaPoolingType::Unspecified,
-                });
-
-            // Create inference context and sampler
-            model
-                .language_model
-                .new_context(&LLAMA_BACKEND, ctx_params)?
-        };
-
+        let ctx_params = LlamaContextParams::default()
+            .with_n_ctx(std::num::NonZero::new(ctx_plan.n_ctx))
+            .with_n_batch(ctx_plan.n_ctx)
+            .with_n_ubatch(ctx_plan.n_ubatch)
+            .with_n_threads(model.n_threads)
+            .with_n_threads_batch(model.n_threads)
+            .with_op_offload(matches!(model.placement, Placement::Gpu { .. }))
+            .with_n_seq_max(sequences.get())
+            .with_kv_unified(sequences.get() > 1)
+            .with_flash_attention_policy(FlashAttention::for_placement(model.placement).policy())
+            .with_embeddings(true)
+            // The model's own pooling, from its metadata (VEN-24).
+            .with_pooling_type(LlamaPoolingType::Unspecified);
+        let ctx = model
+            .language_model
+            .new_context(&LLAMA_BACKEND, ctx_params)?;
         let big_batch = LlamaBatch::new(ctx.n_ctx() as usize, 1);
-        let small_batch = LlamaBatch::new(1, 1);
 
-        let tokenizer =
-            Tokenizer::new(&model.language_model).with_projector(model.projector_context());
-        let n_ubatch =
-            i32::try_from(ctx.n_ubatch()).map_err(|_| InitWorkerError::ContextSizeZero)?;
-
-        let state = Worker {
+        Ok(Worker {
             n_past: 0,
-            n_ubatch,
             ctx,
             big_batch,
-            small_batch,
-            extra,
-            tokenizer,
-            model,
             _memory: memory,
-        };
-        Ok(state)
-    }
-
-    #[tracing::instrument(level = "trace", skip(self))]
-    pub fn reset_context(&mut self) -> &mut Self {
-        self.ctx.clear_kv_cache();
-        self.n_past = 0;
-        self
-    }
-
-    pub fn read_chunks(
-        &mut self,
-        chunks: TokenizerChunks,
-        inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
-    ) -> Result<&mut Self, ReadError> {
-        for chunk in chunks.into_iter() {
-            match chunk {
-                TokenizerChunk::Text(tokens, _) => {
-                    self.read_text_tokens(tokens, inference_lock_token)?;
-                }
-                TokenizerChunk::Media(media, _) => {
-                    self.read_media_chunk(&media, inference_lock_token)?;
-                }
-            }
-        }
-
-        Ok(self)
-    }
-
-    /// Encodes a medium through the projector and decodes its embeddings
-    /// into the context, in micro-batches, moving `n_past` past it
-    /// (specs/0026, VIS-4).
-    fn read_media_chunk(
-        &mut self,
-        media: &crate::tokenizer::MediaChunk,
-        _inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
-    ) -> Result<&mut Self, ReadError> {
-        let (projector, _) = self
-            .tokenizer
-            .projector()
-            .ok_or(ReadError::MediaWithoutProjector)?;
-        let decode_span = debug_span!("read media", n_positions = media.n_positions());
-        let decode_guard = decode_span.enter();
-        let new_n_past = media.chunk().eval_single(
-            projector,
-            &self.ctx,
-            self.n_past,
-            0,
-            self.n_ubatch,
-            false,
-        )?;
-        drop(decode_guard);
-        self.n_past = new_n_past;
-        debug!("Completed read media operation, n_past: {}", self.n_past);
-        Ok(self)
-    }
-
-    // ---------- IMPORTANT ----------
-    // Should only be used under a global inference lock
-    // This is a safety meassure to prevent bugs from multiple
-    // contexts with the same model. It might not be necessary
-    // but assume it is.
-    #[tracing::instrument(level = "trace", skip(self))]
-    fn read_text_tokens(
-        &mut self,
-        tokens: Vec<LlamaToken>,
-        inference_lock_token: &MutexGuard<'_, GlobalInferenceLockToken>,
-    ) -> Result<&mut Self, ReadError> {
-        let n_tokens = tokens.len();
-        debug!(n_tokens, "Reading tokens:");
-
-        // can't read nothing
-        debug_assert!(!tokens.is_empty());
-        // can't read more than the context size
-        debug_assert!(tokens.len() < self.ctx.n_ctx() as usize);
-
-        {
-            debug!("Populating batch");
-            // make batch
-            self.big_batch.clear();
-            let seq_ids = &[0];
-            for (i, token) in (0..).zip(tokens.iter()) {
-                // Only the last token's logits are needed (sampling).
-                let output_logits = i == n_tokens - 1;
-                self.big_batch
-                    .add(*token, self.n_past + i as i32, seq_ids, output_logits)?;
-            }
-        }
-
-        // llm go brr
-        let decode_span = debug_span!("read decode", n_tokens = n_tokens);
-        let decode_guard = decode_span.enter();
-        self.ctx.decode(&mut self.big_batch)?;
-        drop(decode_guard);
-        // brrr
-
-        self.n_past += tokens.len() as i32;
-
-        debug!("Completed read tokens operation, n_past: {}", self.n_past);
-
-        Ok(self)
-    }
-
-    #[tracing::instrument(level = "trace", skip(self))]
-    pub fn remove_all_tokens_from_index_from_ctx(
-        &mut self,
-        index: usize,
-    ) -> Result<(), KvCacheConversionError> {
-        if self.n_past <= index as i32 {
-            return Ok(());
-        }
-
-        let seq_rm_success = self
-            .ctx
-            .clear_kv_cache_seq(Some(0), Some(index as u32), None)?;
-
-        if seq_rm_success {
-            self.n_past = index as i32;
-        } else {
-            // Partial sequence removal is not supported by this model's memory type
-            // (e.g. hybrid models with recurrent components). Fall back to full reset.
-            warn!(
-                index,
-                n_past = self.n_past,
-                "Partial KV cache removal not supported, falling back to full context reset"
-            );
-            self.reset_context();
-        }
-
-        Ok(())
-    }
-}
-
-/// Owns a background worker thread's resources and ensures clean shutdown.
-///
-/// When dropped: sets the optional stop flag, closes the message channel (causing the
-/// worker's `recv()` to return `Err`), then joins the thread. This ordering guarantees
-/// the worker has fully exited before any statics (e.g. `LLAMA_BACKEND`) are destroyed.
-pub(crate) struct WorkerGuard<T> {
-    pub(crate) msg_tx: Option<std::sync::mpsc::Sender<T>>,
-    join_handle: Option<std::thread::JoinHandle<()>>,
-    should_stop: Option<Arc<AtomicBool>>,
-}
-
-impl<T> WorkerGuard<T> {
-    pub(crate) fn new(
-        msg_tx: std::sync::mpsc::Sender<T>,
-        join_handle: std::thread::JoinHandle<()>,
-        should_stop: Option<Arc<AtomicBool>>,
-    ) -> Self {
-        Self {
-            msg_tx: Some(msg_tx),
-            join_handle: Some(join_handle),
-            should_stop,
-        }
-    }
-
-    /// Send a message to the worker. Returns false if the worker is gone.
-    pub(crate) fn send(&self, msg: T) -> bool {
-        self.msg_tx.as_ref().is_some_and(|tx| tx.send(msg).is_ok())
-    }
-
-    /// Signal the worker to stop mid-generation (no-op if no stop flag).
-    pub(crate) fn stop(&self) {
-        if let Some(ref flag) = self.should_stop {
-            flag.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
-impl<T> Drop for WorkerGuard<T> {
-    fn drop(&mut self) {
-        if let Some(ref stop) = self.should_stop {
-            stop.store(true, Ordering::Relaxed);
-        }
-        drop(self.msg_tx.take());
-        if let Some(handle) = self.join_handle.take() {
-            if let Err(e) = handle.join() {
-                error!("Worker panicked: {:?}", e);
-            }
-        }
+        })
     }
 }
 

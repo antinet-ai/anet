@@ -8,8 +8,10 @@
 //! The security log directory must hold a log made with `anet-audit create`,
 //! and the site key file the site's 32-byte data key as 64 hex characters.
 
-use anet_explain::chat::ChatBuilder;
+use anet_explain::chat::CompletionRequest;
+use anet_explain::engine_loop::{EngineSettings, ModelEngine, RequestClass};
 use anet_explain::llm::{get_model, ComputeDevice};
+use anet_explain::sampler_config::SamplerConfig;
 use anet_explain::EngineBudget;
 use anet_trust::access::LoginPayload;
 use anet_trust::{
@@ -70,16 +72,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &budget,
     )?);
 
-    let chat = ChatBuilder::new(model)
-        .with_context_size(4096)
-        .with_system_prompt(Some("You are a helpful assistant."))
-        .build();
-
-    let mut stream = chat.ask("Is a zebra black or white?");
-    while let Some(token) = stream.next_token() {
+    let engine = ModelEngine::start(
+        model,
+        EngineSettings {
+            context_cells: 4096,
+            sequence_count: NonZeroU32::MIN,
+            stored_prefixes: 0,
+            prefix_store_bytes: 0,
+            max_waiting: 4,
+            waiting_limit: std::time::Duration::from_secs(30),
+            output_reserve_cells: 256,
+            starting_prompt_chunk: 256,
+            max_draft_tokens: 8,
+        },
+    )?;
+    let mut completion = engine
+        .complete(
+            CompletionRequest {
+                system_prompt: Some("You are a helpful assistant.".to_string()),
+                history: Vec::new(),
+                user_message: "Is a zebra black or white?".to_string(),
+                media: Vec::new(),
+                sampler_config: SamplerConfig::default(),
+                max_response_tokens: None,
+                template_variables: None,
+                fresh_context: false,
+                owner: program_name.clone(),
+            },
+            RequestClass::Standard,
+        )
+        .completion;
+    completion.started.blocking_recv()??;
+    while let Some(token) = completion.stream.blocking_next_token() {
         print!("{token}");
         std::io::stdout().flush()?;
     }
     println!();
+    completion.stream.blocking_completed()?;
     Ok(())
 }

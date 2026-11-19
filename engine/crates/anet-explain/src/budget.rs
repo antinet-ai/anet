@@ -11,9 +11,12 @@ mod tests {
 
     mod with_the_real_model {
         use super::*;
-        use crate::chat::ChatBuilder;
+        use crate::engine_loop::ModelEngine;
         use crate::llm::{get_model, ComputeDevice};
-        use crate::test_utils::{signed_test_store, test_model_reservation, test_thread_count};
+        use crate::test_utils::{
+            greedy_answer, signed_test_store, single_request_engine_settings,
+            test_model_reservation, test_thread_count,
+        };
 
         fn model_reservation() -> u64 {
             test_model_reservation(true)
@@ -46,26 +49,23 @@ mod tests {
         }
 
         /// CAP-4: a context beyond what the budget has left stops the
-        /// worker before it exists, and one within it is counted and
+        /// engine before it exists, and one within it is counted and
         /// returned.
         #[test]
         fn context_reservation_is_taken_refused_and_returned() {
             let (model, budget) = load_with_budget(model_reservation() + 1);
-            let refused = ChatBuilder::new(Arc::clone(&model))
-                .with_context_size(512)
-                .build();
+            let refused =
+                ModelEngine::start(Arc::clone(&model), single_request_engine_settings(512));
             assert!(
-                refused.get_stats().is_err(),
-                "the worker ran without memory for its context"
+                matches!(refused, Err(crate::errors::InitWorkerError::Budget(_))),
+                "the engine ran without memory for its context"
             );
             assert_eq!(budget.reserved_bytes(), model_reservation());
-            drop(refused);
 
             let (model, budget) = load_with_budget(16 << 30);
-            let within = ChatBuilder::new(Arc::clone(&model))
-                .with_context_size(512)
-                .build();
-            within.get_stats().expect("the worker did not start");
+            let within =
+                ModelEngine::start(Arc::clone(&model), single_request_engine_settings(512))
+                    .expect("the engine did not start");
             assert_eq!(
                 budget.reserved_bytes(),
                 model_reservation() + context_reservation(&model, 512)
@@ -120,24 +120,27 @@ mod tests {
             );
         }
 
-        /// specs/0065, PRI-3: at normal priority a chat answers without
-        /// its worker entering the idle class.
+        /// specs/0065, PRI-3: at normal priority the engine answers
+        /// without entering the idle class.
         #[test]
         fn a_chat_answers_at_normal_priority() {
             let (model, budget) = load_with_budget(16 << 30);
             budget.set_compute_priority(crate::ComputePriority::Normal);
-            let chat = ChatBuilder::new(model).with_context_size(512).build();
-            chat.get_stats().expect("the worker did not start");
+            let engine = ModelEngine::start(model, single_request_engine_settings(512))
+                .expect("the engine did not start");
+            let max_tokens = std::num::NonZeroU32::new(4);
+            assert!(!greedy_answer(&engine, "Name one colour.", max_tokens).is_empty());
         }
 
-        /// CAP-6 on every platform: a chat answers only if its worker
+        /// CAP-6 on every platform: the engine answers only if its thread
         /// entered the idle class.
         #[test]
         fn worker_runs_in_the_idle_class() {
             let (model, _budget) = load_with_budget(16 << 30);
-            let chat = ChatBuilder::new(model).with_context_size(512).build();
-            chat.get_stats()
-                .expect("the worker did not enter the idle class and start");
+            let engine = ModelEngine::start(model, single_request_engine_settings(512))
+                .expect("the engine did not enter the idle class and start");
+            let max_tokens = std::num::NonZeroU32::new(4);
+            assert!(!greedy_answer(&engine, "Name one colour.", max_tokens).is_empty());
         }
 
         /// The GPU llama.cpp would offload to, with its free memory, as
@@ -229,15 +232,9 @@ mod tests {
                 return;
             }
             let answer_of = |model: Arc<crate::llm::Model>| -> String {
-                let chat = ChatBuilder::new(model)
-                    .with_context_size(1024)
-                    .with_template_variable("enable_thinking".to_string(), false)
-                    .with_sampler(crate::sampler_config::SamplerPresets::greedy())
-                    .build();
-                chat.ask("Say exactly: 'Hello'")
-                    .completed()
-                    .expect("the chat did not answer")
-                    .replace(['\n', '\r'], " ")
+                let engine = ModelEngine::start(model, single_request_engine_settings(1024))
+                    .expect("the engine did not start");
+                greedy_answer(&engine, "Say exactly: 'Hello'", None).replace(['\n', '\r'], " ")
             };
 
             let test_store = signed_test_store();
@@ -446,9 +443,9 @@ mod tests {
                 )
                 .expect("Failed to load the test model"),
             );
-            let chat = ChatBuilder::new(model).with_context_size(1024).build();
-            let mut stream = chat.ask("Name one colour.");
-            while stream.next_token().is_some() {}
+            let engine = ModelEngine::start(model, single_request_engine_settings(1024))
+                .expect("the engine did not start");
+            greedy_answer(&engine, "Name one colour.", None);
             let resident_after = resident_bytes();
             let idle_threads = thread_policies()
                 .iter()

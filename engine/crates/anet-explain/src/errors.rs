@@ -1,5 +1,5 @@
 pub use anet_host::{BudgetError, UnsupportedCpuError};
-use llama_cpp_2::{context::kv_cache::KvCacheConversionError, TokenToStringError};
+use llama_cpp_2::TokenToStringError;
 
 // Memory errors
 
@@ -141,24 +141,6 @@ pub enum InitWorkerError {
     NotAnEmbeddingModel(String),
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum SetterError {
-    #[error("Worker terminated before processing setter: {0}")]
-    SetterError(String),
-
-    #[error(transparent)]
-    Refused(#[from] Refusal),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum GetterError {
-    #[error("Worker terminated before processing getter: {0}")]
-    GetterError(String),
-
-    #[error(transparent)]
-    Request(#[from] RequestError),
-}
-
 /// A conversation the chat runtime will not read. It carries no content,
 /// the worker stays up, and nothing of the conversation reached the
 /// context (specs/0018 CTL-2).
@@ -239,115 +221,7 @@ impl RequestError {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ReadError {
-    #[error("Could not add to batch: {0}")]
-    BatchAdd(#[from] llama_cpp_2::llama_batch::BatchAddError),
-
-    #[error("Llama.cpp failed decoding: {0}")]
-    Decode(#[from] llama_cpp_2::DecodeError),
-
-    #[error("Could not tokenize string: {0}")]
-    FailedToTokenize(#[from] TokenizationError),
-
-    #[error("The projector could not evaluate a media chunk: {0}")]
-    Media(#[from] llama_cpp_2::mtmd::MtmdEvalError),
-
-    #[error("A media chunk reached a worker whose model has no projector")]
-    MediaWithoutProjector,
-}
-
 // ChatWorker errors
-
-#[derive(thiserror::Error, Debug)]
-pub(crate) enum ChatWorkerError {
-    #[error("Error initializing worker: {0}")]
-    InitWorker(#[from] InitWorkerError),
-
-    #[error("Error reading string: {0}")]
-    Say(#[from] SayError),
-
-    #[error("Init template error: {0}")]
-    Template(#[from] SelectTemplateError),
-
-    #[error("Error rendering template: {0}")]
-    TemplateRender(#[from] minijinja::Error),
-
-    #[error("Read error: {0}")]
-    Read(#[from] ReadError),
-
-    #[error("Error getting token difference: {0}")]
-    Render(#[from] RenderError),
-
-    #[error("Error removing tokens from KvCache: {0}")]
-    KvCacheConversion(#[from] KvCacheConversionError),
-
-    #[error("Error during context syncing: {0}")]
-    ContextSyncError(#[from] ContextSyncError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum WrappedResponseError {
-    #[error("Error during context shift: {0}")]
-    Shift(#[from] ShiftError),
-
-    #[error("Error rendering chat history with chat template: {0}")]
-    Render(#[from] RenderError),
-
-    #[error("Error removing tokens not present in the common prefix: {0}")]
-    KVCacheUpdate(#[from] KvCacheConversionError),
-
-    #[error("Error syncing context and reading prompt: {0}")]
-    ReadError(#[from] ContextSyncError),
-
-    #[error("Error while generating response: {0}")]
-    GenerateResponse(#[from] GenerateResponseError),
-
-    #[error("Error receiving generated response: {0}")]
-    Receive(#[from] std::sync::mpsc::RecvError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum InferenceError {
-    #[error("Error reading tokens: {0}")]
-    Read(#[from] ReadError),
-
-    #[error("Error while generating response: {0}")]
-    GenerateResponse(#[from] GenerateResponseError),
-}
-#[derive(Debug, thiserror::Error)]
-
-pub enum GenerateResponseError {
-    #[error("Error removing tokens from context after context shift")]
-    KVCacheUpdate(#[from] KvCacheConversionError),
-
-    #[error("Error reading updated chat template render after context shift: {0}")]
-    Read(#[from] ReadError),
-
-    #[error("Error rendering template after context shift: {0}")]
-    Render(#[from] RenderError),
-
-    #[error("Error syncing context after context shift: {0}")]
-    ReadError(#[from] ContextSyncError),
-
-    #[error("Error during context shift: {0}")]
-    Shift(#[from] ShiftError),
-
-    #[error("Error converting token to bytes: {0}")]
-    TokenToString(#[from] llama_cpp_2::TokenToStringError),
-
-    #[error("Error while decoding next token: {0}")]
-    Decoding(#[from] DecodingError),
-
-    #[error("Context size too small to contain generated response!")]
-    ContextSize,
-
-    #[error("Invalid sampler configuration: {0}")]
-    InvalidSamplerConfig(#[from] SamplerError),
-
-    #[error("Error choosing the next token: {0}")]
-    TokenSelection(#[from] TokenSelectionError),
-}
 
 /// Why a grammar could not be made ready for a model (specs/0063, GRD-7
 /// to GRD-9).
@@ -508,43 +382,6 @@ impl EngineRequestError {
     }
 }
 
-/// Why the next token of an answer could not be chosen or decoded.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum NextTokenError {
-    #[error(transparent)]
-    Selection(#[from] TokenSelectionError),
-
-    #[error(transparent)]
-    Decoding(#[from] DecodingError),
-}
-
-impl NextTokenError {
-    pub(crate) fn failure(&self) -> Option<GenerationFailure> {
-        match self {
-            Self::Selection(selection_error) => selection_error.failure(),
-            Self::Decoding(_) => None,
-        }
-    }
-}
-
-impl From<NextTokenError> for GenerateResponseError {
-    fn from(error: NextTokenError) -> Self {
-        match error {
-            NextTokenError::Selection(selection_error) => Self::TokenSelection(selection_error),
-            NextTokenError::Decoding(decoding_error) => Self::Decoding(decoding_error),
-        }
-    }
-}
-
-impl TokenSelectionError {
-    pub(crate) fn failure(&self) -> Option<GenerationFailure> {
-        match self {
-            Self::Failure(failure) => Some(failure.clone()),
-            Self::ChainSelectedNothing | Self::ThinkingMarkers(_) | Self::Grammar(_) => None,
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum SamplerError {
     #[error("Sample step is missing in the sampler! Maybe you did forget to add .sample() call?")]
@@ -558,33 +395,6 @@ pub enum SamplerError {
 
     #[error("The sampler has {count} grammar steps; a request has at most one grammar")]
     SeveralGrammars { count: usize },
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum DecodingError {
-    #[error("Could not add token to batch: {0}")]
-    BatchAdd(#[from] llama_cpp_2::llama_batch::BatchAddError),
-
-    #[error("Llama.cpp failed decoding: {0}")]
-    Decode(#[from] llama_cpp_2::DecodeError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum SayError {
-    #[error("Error getting response: {0}")]
-    Response(#[from] std::sync::mpsc::RecvError),
-
-    #[error("Error finding token difference: {0}")]
-    Render(#[from] RenderError),
-
-    #[error("Error creating response: {0}")]
-    WrappedResponse(#[from] WrappedResponseError),
-
-    #[error("Tokenization error: {0}")]
-    Tokenization(#[from] TokenizationError),
-
-    #[error("Error generating response: {0}")]
-    GenerateResponse(#[from] GenerateResponseError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -648,32 +458,8 @@ pub enum ShiftError {
     #[error("Could not render messages with template {0}")]
     TemplateRender(#[from] RenderError),
 
-    #[error("Error reading token render into model {0}")]
-    KVCacheUpdate(#[from] ReadError),
-
     #[error("Could not tokenize string: {0}")]
     Tokenize(#[from] TokenizationError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ContextSyncError {
-    #[error("Error removing tokens from context {0}")]
-    KvCacheConversionError(#[from] KvCacheConversionError),
-
-    #[error("Could not tokenize template render {0}")]
-    StringToToken(#[from] llama_cpp_2::StringToTokenError),
-
-    #[error("Could not render messages {0}")]
-    TemplateRender(#[from] RenderError),
-
-    #[error("Error reading token render into model {0}")]
-    KVCacheUpdate(#[from] ReadError),
-
-    #[error("Error tokenizing chunks: {0}")]
-    Tokenize(#[from] TokenizationError),
-
-    #[error("Error shifting context: {0}")]
-    Shift(#[from] ShiftError),
 }
 
 #[derive(Debug, thiserror::Error)]
