@@ -19,6 +19,11 @@ use crate::shared_steps::SharedStepContext;
 pub(crate) struct PrefixStore {
     index: PrefixCache<PositionKey>,
     states: HashMap<u64, SeqState>,
+    /// Wiped buffers of states that left the store, kept for the next
+    /// store instead of handed back to the allocator, within the store's
+    /// byte limit beside what it holds (specs/0077, EFM-13).
+    spare_buffers: Vec<SeqState>,
+    byte_limit: u64,
     /// Whether a request's state is also stored where its conversation's
     /// head ends, for a model that continues a state at its end only
     /// (specs/0077, EFM-11).
@@ -53,6 +58,8 @@ impl PrefixStore {
         Ok(Self {
             index: PrefixCache::new(byte_limit, entry_limit, continuation),
             states: HashMap::new(),
+            spare_buffers: Vec::new(),
+            byte_limit: if keeps_anything { byte_limit } else { 0 },
             stores_shared_heads: keeps_anything && continuation == Continuation::AtItsEndOnly,
             _memory: memory,
         })
@@ -154,15 +161,17 @@ impl PrefixStore {
             return Ok(());
         };
         for dropped in storing.dropped {
-            self.states.remove(&dropped);
+            self.release(dropped);
         }
-        match context.save_sequence(sequence) {
-            Ok(state) => {
+        let mut state = self.spare_buffer_for(bytes);
+        match context.save_sequence_into(sequence, &mut state) {
+            Ok(()) => {
                 self.states.insert(storing.handle, state);
                 Ok(())
             }
             Err(error) => {
                 self.index.forget(storing.handle);
+                self.keep_spare(state);
                 Err(error)
             }
         }
@@ -171,7 +180,51 @@ impl PrefixStore {
     /// Drops every stored prefix of `owner` (HPS-7).
     pub(crate) fn forget_owner(&mut self, owner: &str) {
         for dropped in self.index.forget_owner(owner) {
-            self.states.remove(&dropped);
+            self.release(dropped);
+        }
+    }
+
+    /// The bytes the spare buffers hold allocated.
+    pub(crate) fn spare_bytes(&self) -> u64 {
+        self.spare_buffers
+            .iter()
+            .map(|state| state.capacity() as u64)
+            .sum()
+    }
+
+    /// Takes a stored state out and keeps its buffer, wiped, as a spare.
+    fn release(&mut self, handle: u64) {
+        if let Some(state) = self.states.remove(&handle) {
+            self.keep_spare(state);
+        }
+    }
+
+    /// Wipes `state` and keeps it where the spares and what the store
+    /// holds stay within the byte limit; otherwise its memory is freed.
+    fn keep_spare(&mut self, mut state: SeqState) {
+        state.wipe();
+        let room = self
+            .byte_limit
+            .saturating_sub(self.index.held_bytes())
+            .saturating_sub(self.spare_bytes());
+        if (state.capacity() as u64) <= room {
+            self.spare_buffers.push(state);
+        }
+    }
+
+    /// The smallest spare buffer that holds `bytes`, or a new empty state
+    /// where none does.
+    fn spare_buffer_for(&mut self, bytes: u64) -> SeqState {
+        let best_fit = self
+            .spare_buffers
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| state.capacity() as u64 >= bytes)
+            .min_by_key(|(_, state)| state.capacity())
+            .map(|(index, _)| index);
+        match best_fit {
+            Some(index) => self.spare_buffers.swap_remove(index),
+            None => SeqState::empty(),
         }
     }
 }

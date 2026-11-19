@@ -179,6 +179,7 @@ impl<'model> EngineThread<'model> {
                 let _ = reply.send(EngineStats {
                     stored_prefixes: self.prefix_store.entry_count() as u64,
                     stored_prefix_bytes: self.prefix_store.held_bytes(),
+                    spare_prefix_bytes: self.prefix_store.spare_bytes(),
                     ..self.stats
                 });
             }

@@ -274,6 +274,19 @@ impl<'model> SharedStepContext<'model> {
             .state_seq_get(sequence, LmStateSeqFlags::empty())?)
     }
 
+    /// As [`Self::save_sequence`], into `state`'s buffer, which keeps its
+    /// allocation where it is large enough (specs/0077, EFM-13).
+    pub fn save_sequence_into(
+        &self,
+        sequence: u32,
+        state: &mut SeqState,
+    ) -> Result<(), SharedStepError> {
+        let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        self.ctx
+            .state_seq_get_into(sequence, LmStateSeqFlags::empty(), state)?;
+        Ok(())
+    }
+
     /// Puts a state `save_sequence` gave into `sequence`, replacing what
     /// it holds.
     pub fn restore_sequence(

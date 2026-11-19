@@ -143,6 +143,10 @@ pub(crate) struct Connection {
     cap: Mutex<Option<AppliedCap>>,
     models: Mutex<Vec<(String, Weak<dyn ReleasedWithWorker>)>>,
     log: Arc<SecurityLog>,
+    /// The priority class the service last put the worker in; any other
+    /// ends the worker (specs/0029 PRI-7, specs/0077 EFM-12).
+    #[cfg(windows)]
+    expected_class: std::sync::atomic::AtomicU32,
 }
 
 impl Connection {
@@ -180,7 +184,7 @@ impl Connection {
             return Err(self.gone());
         }
         #[cfg(windows)]
-        if let Err(reason) = self.require_idle_class() {
+        if let Err(reason) = self.require_expected_class() {
             self.fail(&reason);
             return Err(self.gone());
         }
@@ -374,15 +378,44 @@ impl Connection {
         models.push((name, model));
     }
 
-    /// A worker found outside the idle class is a broken worker (specs/0029,
-    /// PRI-7). A worker already reaped has nothing left to read.
+    /// A worker found outside the class the service put it in is a broken
+    /// worker (specs/0029, PRI-7). A worker already reaped has nothing left
+    /// to read.
     #[cfg(windows)]
-    fn require_idle_class(&self) -> Result<(), String> {
+    fn require_expected_class(&self) -> Result<(), String> {
         let child = lock(&self.child);
+        let expected = self
+            .expected_class
+            .load(std::sync::atomic::Ordering::SeqCst);
         match child.as_ref() {
-            Some(worker) => priority::require_idle(worker),
+            Some(worker) => priority::require_class(worker, expected),
             None => Ok(()),
         }
+    }
+
+    /// Puts the worker in the class the site's priority names before a
+    /// load, so the model computes as the setting says (specs/0077,
+    /// EFM-12). Elsewhere the worker's threads take the class themselves.
+    pub(crate) fn follow_priority(
+        &self,
+        priority: super::protocol::WirePriority,
+    ) -> Result<(), ServeError> {
+        #[cfg(windows)]
+        {
+            let child = lock(&self.child);
+            let worker = child
+                .as_ref()
+                .ok_or_else(|| ServeError::WorkerStart("the worker has stopped".to_string()))?;
+            let class = priority::class_for(priority);
+            // Expected first, so a check between the two calls never ends
+            // a worker the service is moving.
+            self.expected_class
+                .store(class, std::sync::atomic::Ordering::SeqCst);
+            priority::set_class(worker, class).map_err(ServeError::WorkerStart)?;
+        }
+        #[cfg(not(windows))]
+        let _ = priority;
+        Ok(())
     }
 
     /// A handle of this process as the worker may use it (WRK-5).
@@ -724,7 +757,7 @@ fn read_worker(connection: Arc<Connection>, mut reader: ChannelReader) {
         match reader.receive(&WORKER_PACKET_LIMITS) {
             Ok(received) => {
                 #[cfg(windows)]
-                if let Err(reason) = connection.require_idle_class() {
+                if let Err(reason) = connection.require_expected_class() {
                     connection.fail(&reason);
                     return;
                 }
@@ -885,7 +918,10 @@ impl Supervisor {
         // The class was set at creation; reading it back shows the system
         // honoured it before the worker is told anything (PRI-1).
         #[cfg(windows)]
-        if let Err(reason) = priority::require_idle(&child) {
+        if let Err(reason) = priority::require_class(
+            &child,
+            priority::class_for(super::protocol::WirePriority::Idle),
+        ) {
             end_unstarted(&mut child);
             return Err(ServeError::WorkerStart(reason));
         }
@@ -908,6 +944,10 @@ impl Supervisor {
             cap: Mutex::new(Some(applied_cap)),
             models: Mutex::new(Vec::new()),
             log: Arc::clone(&self.log),
+            #[cfg(windows)]
+            expected_class: std::sync::atomic::AtomicU32::new(priority::class_for(
+                super::protocol::WirePriority::Idle,
+            )),
         });
         let reading = Arc::clone(&connection);
         if let Err(error) = std::thread::Builder::new()

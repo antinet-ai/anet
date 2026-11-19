@@ -154,3 +154,49 @@ fn a_stored_state_is_wiped_to_zeros() {
     state.wipe();
     assert!(state.is_wiped());
 }
+
+/// specs/0077 EFM-13: states that leave the store leave their buffers,
+/// wiped, for later stores, and what the store holds and keeps spare stays
+/// within its byte limit.
+#[test]
+fn buffers_of_evicted_states_are_reused_within_the_limit() {
+    const SMALL_STORE_BYTES: u64 = 24 << 20;
+    let engine = ModelEngine::start(
+        test_utils::load_test_model(),
+        store_settings(2048, SMALL_STORE_BYTES),
+    )
+    .expect("the engine starts");
+    let system_prompt = long_system_prompt();
+    let mut most_held_and_spare = 0;
+    for request_index in 0..12 {
+        let question = format!("Request {request_index}: which pump is the spare?");
+        answered(
+            &engine,
+            CompletionRequest {
+                max_response_tokens: NonZeroU32::new(4),
+                ..request_with_system(&system_prompt[..400 + request_index * 40], &question)
+            },
+            OWNER,
+        );
+        let stats = stats_of(&engine);
+        let held_and_spare = stats.stored_prefix_bytes + stats.spare_prefix_bytes;
+        assert!(
+            held_and_spare <= SMALL_STORE_BYTES,
+            "the store holds {} and keeps {} spare against a limit of {SMALL_STORE_BYTES}",
+            stats.stored_prefix_bytes,
+            stats.spare_prefix_bytes
+        );
+        most_held_and_spare = most_held_and_spare.max(held_and_spare);
+    }
+    let stats = stats_of(&engine);
+    assert!(stats.stored_prefixes < 12, "nothing was evicted: {stats:?}");
+    assert!(most_held_and_spare > 0);
+
+    engine.forget_owner(OWNER);
+    let forgotten = stats_of(&engine);
+    assert_eq!(forgotten.stored_prefix_bytes, 0);
+    assert!(
+        forgotten.spare_prefix_bytes > 0 && forgotten.spare_prefix_bytes <= SMALL_STORE_BYTES,
+        "{forgotten:?}"
+    );
+}
