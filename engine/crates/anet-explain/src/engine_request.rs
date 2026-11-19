@@ -33,6 +33,14 @@ pub(crate) enum PositionKey {
     },
 }
 
+/// Whose stored prefixes a request may start from, and where else its
+/// state is stored on the way.
+pub(crate) struct CacheUse {
+    pub(crate) owner: String,
+    pub(crate) reads_from_cache: bool,
+    pub(crate) shared_head_end: Option<u32>,
+}
+
 pub(crate) struct ActiveRequest {
     /// The principal whose request this is; its cached prefixes are found
     /// by this principal alone (PCH-2).
@@ -73,9 +81,7 @@ pub(crate) struct ActiveRequest {
 
 impl ActiveRequest {
     pub(crate) fn new(
-        owner: String,
-        reads_from_cache: bool,
-        shared_head_end: Option<u32>,
+        cache_use: CacheUse,
         prompt: TokenizerChunks,
         answer_token_limit: u32,
         token_selector: TokenSelector,
@@ -93,6 +99,11 @@ impl ActiveRequest {
                 }
             }
         }
+        let CacheUse {
+            owner,
+            reads_from_cache,
+            shared_head_end,
+        } = cache_use;
         Self {
             owner,
             reads_from_cache,
