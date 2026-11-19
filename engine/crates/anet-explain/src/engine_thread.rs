@@ -137,12 +137,13 @@ impl<'model> EngineThread<'model> {
                 let owner = request.owner.clone();
                 let reads_from_cache = !request.fresh_context;
                 match self.accept(id, *request, class) {
-                    Ok((prompt, answer_token_limit, token_selector)) => {
+                    Ok((prompt, answer_token_limit, token_selector, shared_head_end)) => {
                         self.active.insert(
                             id,
                             ActiveRequest::new(
                                 owner,
                                 reads_from_cache,
+                                shared_head_end,
                                 prompt,
                                 answer_token_limit,
                                 token_selector,
@@ -252,10 +253,25 @@ impl<'model> EngineThread<'model> {
         id: RequestId,
         request: CompletionRequest,
         class: RequestClass,
-    ) -> Result<(TokenizerChunks, u32, crate::token_selection::TokenSelector), EngineRequestError>
-    {
+    ) -> Result<
+        (
+            TokenizerChunks,
+            u32,
+            crate::token_selection::TokenSelector,
+            Option<u32>,
+        ),
+        EngineRequestError,
+    > {
         let prompt = self.render(&request, true)?;
         let prompt_tokens = prompt.n_tokens() as u32;
+        let shared_head_end = if self.prefix_store.stores_shared_heads()
+            && !request.fresh_context
+            && request.media.is_empty()
+        {
+            self.shared_head_end(&request, prompt_tokens)?
+        } else {
+            None
+        };
         let thinking_disabled = request
             .template_variables
             .as_ref()
@@ -303,7 +319,35 @@ impl<'model> EngineThread<'model> {
                 }
                 other => EngineRequestError::Scheduler(other.to_string()),
             })?;
-        Ok((prompt, output_limit, token_selector))
+        Ok((prompt, output_limit, token_selector, shared_head_end))
+    }
+
+    /// Where the rendered conversation stops being the same whatever the
+    /// user message says: its system prompt, its history and the user
+    /// turn's opening. Two probe messages that differ from their first
+    /// character find it. `None` where nothing before the last prompt
+    /// token is shared.
+    fn shared_head_end(
+        &self,
+        request: &CompletionRequest,
+        prompt_tokens: u32,
+    ) -> Result<Option<u32>, EngineRequestError> {
+        let probe = |user_message: &str| -> Result<Vec<Option<i32>>, EngineRequestError> {
+            let probe_request = CompletionRequest {
+                user_message: user_message.to_string(),
+                ..request.clone()
+            };
+            Ok(self.render(&probe_request, false)?.token_ids())
+        };
+        let first = probe("A")?;
+        let second = probe("B")?;
+        let shared = first
+            .iter()
+            .zip(&second)
+            .take_while(|(left, right)| left == right)
+            .count() as u32;
+        let head_end = shared.min(prompt_tokens.saturating_sub(1));
+        Ok((head_end > 0).then_some(head_end))
     }
 
     /// The request's conversation as the model reads it. A completion
