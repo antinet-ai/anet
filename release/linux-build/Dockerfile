@@ -1,8 +1,8 @@
 # The image that builds Linux releases (specs/0079 PUB-13). AlmaLinux 8 with
 # glibc 2.28, so a release runs on RHEL 8 and later, Debian 10 and later and
 # Ubuntu 20.04 and later; GCC 14 from its toolset, clang for bindgen, Vulkan
-# headers from the distribution and glslc built from a pinned shaderc tag,
-# which the distribution does not ship.
+# headers from the distribution, and glslc and SPIRV-Headers, which the
+# distribution does not ship, from a pinned shaderc tag.
 #
 #   docker build --build-arg BASE=<manylinux_2_28 image for the architecture> -t anet-release-build release/linux-build
 ARG BASE
@@ -23,6 +23,8 @@ RUN git clone --branch "$SHADERC_TAG" --depth 1 https://github.com/google/shader
         -DSPIRV_SKIP_TESTS=ON -DENABLE_GLSLANG_BINARIES=OFF \
     && cmake --build /tmp/shaderc/build --target glslc_exe -j "$(nproc)" \
     && install -m 0755 /tmp/shaderc/build/glslc/glslc /usr/local/bin/glslc \
+    && cmake -S /tmp/shaderc/third_party/spirv-headers -B /tmp/spirv-headers -DSPIRV_HEADERS_ENABLE_TESTS=OFF \
+    && cmake --install /tmp/spirv-headers --prefix /usr/local \
     && rm -rf /tmp/shaderc
 
 ARG RUST_TOOLCHAIN=1.98.0
