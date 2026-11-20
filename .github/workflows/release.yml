@@ -63,8 +63,10 @@ jobs:
         include:
           - platform: linux-x86_64
             runner: ubuntu-24.04
+            build_image_base: quay.io/pypa/manylinux_2_28_x86_64@sha256:d086f64cddcace250ef0f0073583c51b8298159303290a730c9f59bd91edfd2c
           - platform: linux-aarch64
             runner: ubuntu-24.04-arm
+            build_image_base: quay.io/pypa/manylinux_2_28_aarch64@sha256:34a5e614a4eb26f73f8bf44cbbf2acf8011620453d03ea35a58537bb3cde44de
           - platform: macos-aarch64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
@@ -76,13 +78,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        if: runner.os == 'macOS'
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - name: Install the Linux build tools
+      - name: Build the Linux build image (glibc 2.28)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake libclang-dev libvulkan-dev glslc spirv-headers
+          docker build --build-arg BASE="${{ matrix.build_image_base }}" --build-arg RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
+            -t anet-release-build release/linux-build
       - name: Write the release key for this job only
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -91,10 +94,25 @@ jobs:
           key_directory="$RUNNER_TEMP/release-key"
           (umask 077 && mkdir "$key_directory" && printf '%s' "$RELEASE_SIGNING_KEY" >"$key_directory/signing-key.json")
           cp release/public-key.json "$key_directory/public-key.json"
-      - name: Build and sign the release
+      - name: Build and sign the release on macOS
+        if: runner.os == 'macOS'
         run: |
           engine/scripts/release.sh --version "$NUMBER" --key "$RUNNER_TEMP/release-key" \
             --repository "https://github.com/$PUBLIC_REPOSITORY" --out "$RUNNER_TEMP/out/$NAME"
+      - name: Build and sign the release in the Linux build image
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:/source" -v "$RUNNER_TEMP/release-key:/release-key:ro" -v "$RUNNER_TEMP/out:/out" \
+            -w /source anet-release-build \
+            engine/scripts/release.sh --version "$NUMBER" --key /release-key \
+              --repository "https://github.com/$PUBLIC_REPOSITORY" --out "/out/$NAME"
+      - name: The Linux release needs glibc 2.28 at most and starts there
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/out:/out:ro" -v "$GITHUB_WORKSPACE/release/linux-build:/check:ro" \
+            anet-release-build /check/check-glibc.sh "/out/$NAME" 2.28
       - name: Remove the release key
         if: always()
         run: rm -rf "$RUNNER_TEMP/release-key"
