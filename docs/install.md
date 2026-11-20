@@ -18,6 +18,12 @@ Neither is set in `engine/.cargo/config.toml`, because its `[env]` table applies
 
 ## Install at a site
 
+Preview releases are on https://github.com/antinet-ai/anet. Its `install.sh` downloads the release for the machine, checks its SHA-256, its build provenance and its release key, then runs the install below (or an update) on Linux, or installs for the account on macOS:
+
+```bash
+curl -fsSLO https://github.com/antinet-ai/anet/releases/latest/download/install.sh && bash install.sh
+```
+
 From an unpacked signed release, on Linux with systemd:
 
 ```bash
@@ -48,4 +54,4 @@ sudo anet update rollback
 
 ## Releases
 
-`engine/scripts/release.sh` builds and signs an engine release on the build machine (specs/0054).
+`engine/scripts/release.sh` builds and signs an engine release on the build machine (specs/0054), with its archive and checksum for the release page. Public releases are made only by `.github/workflows/release.yml` from a `release-<n>` tag (specs/0079): it builds Linux x86-64 and arm64 and macOS arm64 releases, attests their provenance, publishes them to `antinet-ai/anet` and the SDKs to PyPI (`antinet`), npm (`anet`), NuGet (`Antinet`) and crates.io (`anet-client`) at version `0.<n>.0`.
