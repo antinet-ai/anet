@@ -32,6 +32,9 @@ pub const EXECUTABLES: [&str; 5] = [
     "anet-access",
     "anet-audit",
 ];
+/// The privileged host helper, which only Linux releases carry (specs/0039,
+/// HHL-7).
+pub const LINUX_EXECUTABLES: [&str; 1] = ["anet-host-helper"];
 const SBOM_FILES: [&str; 2] = ["sbom.cdx.json", "sbom.cdx.json.dsse.json"];
 /// The C interface's headers, from `sdk/cpp/include` (specs/0060, RLC-1).
 pub const HEADERS: [&str; 2] = ["anet_client.h", "anet_client.hpp"];
@@ -193,6 +196,12 @@ pub fn release_files(platform: Platform) -> BTreeSet<String> {
         .chain(SBOM_FILES.iter().map(|name| name.to_string()))
         .chain(HEADERS.iter().map(|name| name.to_string()))
         .chain(library_files(platform).iter().map(|name| name.to_string()))
+        .chain(
+            LINUX_EXECUTABLES
+                .iter()
+                .filter(|_| matches!(platform, Platform::LinuxX86_64 | Platform::LinuxAarch64))
+                .map(|name| name.to_string()),
+        )
         .collect()
 }
 

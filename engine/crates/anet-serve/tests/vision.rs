@@ -2733,7 +2733,7 @@ fn listening_sockets(process: u64) -> Vec<String> {
     found
 }
 
-/// VW-2, VW-6, VW-10, VW-12, VW-15: the real `anet-vision` starts under the
+/// VW-2, VW-6, VW-10, VW-12, VW-15, GBR-2: the real `anet-vision` starts under the
 /// service, opens no listener and no watchdog, runs as the service's
 /// account without privileges, and refuses what this spec holds back.
 #[tokio::test(flavor = "multi_thread")]
@@ -2857,9 +2857,48 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
         .await;
     assert_eq!(status, 404);
     assert_eq!(listening_sockets(process), Vec::<String>::new());
+
+    // GBR-2: once the site names GB28181's addresses, the restarted worker
+    // listens on exactly those: SIP and media, each over TCP and UDP.
+    let (status, value, _) = client
+        .send(
+            "PUT",
+            "/v1/vision/listeners",
+            Some(&admin),
+            json_body(
+                r#"{"gb28181":{"sip_address":"127.0.0.1:15060","media_address":"127.0.0.1:19000"},"responder_interface":null}"#,
+            ),
+        )
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let expected = [
+        "tcp local 0100007F:3AD4 remote 00000000:0000",
+        "tcp local 0100007F:4A38 remote 00000000:0000",
+        "udp local 0100007F:3AD4 remote 00000000:0000",
+        "udp local 0100007F:4A38 remote 00000000:0000",
+    ];
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let started = site.events_named(&running.log, "vision_worker_started");
+        if started.len() == 2 {
+            let restarted = started[1]["fields"]["process"].as_u64().unwrap();
+            let mut sockets = listening_sockets(restarted);
+            sockets.sort();
+            if sockets == expected {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the restarted worker listens on {sockets:?}"
+            );
+        }
+        assert!(Instant::now() < deadline, "the worker was not restarted");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
     let log = Arc::clone(&running.log);
     running.stop().await;
-    assert_eq!(site.events_named(&log, "vision_worker_stopped").len(), 1);
+    assert_eq!(site.events_named(&log, "vision_worker_stopped").len(), 2);
 
     // VEG-6, VEV-1: the keys that seal the worker's credentials and media
     // are in no file it wrote or was installed with, in either form.
