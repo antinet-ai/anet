@@ -24,6 +24,7 @@
 #include "util/FileUtil.h"
 #include "util/HandedModels.h"
 #include "util/JsonStructUtil.h"
+#include "util/Listeners.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
 #include "util/SealedMedia.h"
@@ -248,6 +249,8 @@ ServiceChannel::ServiceChannel(int fd, ChannelSettings settings, ProcessIdentity
 
 ServiceChannel::~ServiceChannel() {
     util::egress::SetSink(nullptr);
+    util::host::Install(nullptr);
+    EndHostWaits();
     stopping_.store(true, std::memory_order_release);
     if (watch_thread_.joinable()) {
         watch_thread_.join();
@@ -283,13 +286,15 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
     std::uint64_t piece_bytes = 0;
     std::set<util::egress::Kind> egress;
     std::string discovery_interface;
+    util::listeners::Set listeners;
+    std::string openvino_device;
     std::string secret_key;
     std::string media_key;
     std::uint64_t retention_days = 0;
     try {
         if (packet.request != kUnsolicitedRequest ||
             !HasOnlyKeys(hello, {"type", "version", "service", "piece_bytes", "egress", "discovery_interface",
-                                 "secret_key", "media_key", "retention_days"}) ||
+                                 "listeners", "openvino_device", "secret_key", "media_key", "retention_days"}) ||
             TextField(hello, "type") != "hello") {
             throw std::invalid_argument("the first message is not a greeting");
         }
@@ -324,6 +329,19 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
         if (!interface_name.is_null()) {
             discovery_interface = TextField(hello, "discovery_interface");
         }
+        // The listeners the site switched on (specs/0044, GBR-2).
+        listeners      = util::listeners::Parse(hello.at("listeners"));
+        // The OpenVINO device (specs/0037, OVN-3); a build without OpenVINO
+        // runs on the CPU only and says so rather than ignore the choice.
+        openvino_device = TextField(hello, "openvino_device");
+        if (openvino_device != "cpu" && openvino_device != "gpu" && openvino_device != "npu") {
+            throw std::invalid_argument("the OpenVINO device is not cpu, gpu or npu");
+        }
+#ifndef ANET_VISION_NN_USE_OPENVINO_BACKEND
+        if (openvino_device != "cpu") {
+            throw std::invalid_argument("this worker is not built with OpenVINO and runs on the CPU only");
+        }
+#endif
         secret_key     = KeyField(hello, "secret_key");
         media_key      = KeyField(hello, "media_key");
         retention_days = NumberField(hello, "retention_days");
@@ -354,6 +372,8 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
     std::unique_ptr<ServiceChannel> channel(new ServiceChannel(fd, settings, service, descriptor));
     channel->piece_bytes_ = piece_bytes;
     util::egress::Configure(std::move(egress), std::move(discovery_interface));
+    util::listeners::Configure(std::move(listeners));
+    util::listeners::SetOpenvinoDevice(openvino_device);
     util::secrets::Install(secret_key);
     util::media::InstallKey(media_key);
     util::media::SetRetentionDays(retention_days);
@@ -364,6 +384,9 @@ std::unique_ptr<ServiceChannel> ServiceChannel::Attach(int fd, ChannelSettings s
         reporting->SendMessage(
             kUnsolicitedRequest,
             Json{{"type", "egress"}, {"kind", kind}, {"host", host}, {"uses", uses}}.dump());
+    });
+    util::host::Install([reporting](const Json& change, std::optional<std::uint64_t> serving) {
+        return reporting->AskHost(change, serving);
     });
     channel->SendMessage(
         kUnsolicitedRequest,
@@ -541,6 +564,7 @@ void ServiceChannel::RequestStop() {
     shutdown(fd_, SHUT_RD);
     { std::lock_guard<std::mutex> lock(streams_mutex_); }
     streams_changed_.notify_all();
+    EndHostWaits();
 }
 
 void ServiceChannel::ReceiveStreamControl(std::uint64_t request, const std::string& type,
@@ -607,6 +631,15 @@ bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
         if (type == "shutdown" && packet.request == kUnsolicitedRequest && HasOnlyKeys(message, {"type"})) {
             orderly = true;
             break;
+        }
+        if (type == "host_done" && packet.request == kUnsolicitedRequest && packet.parts.empty()) {
+            try {
+                ReceiveHostDone(message);
+            } catch (const std::exception& error) {
+                LOG_ERRO("The service sent a host answer that cannot be read: {}", error.what());
+                break;
+            }
+            continue;
         }
         if ((type == "credit" || type == "cancel") && packet.request != kUnsolicitedRequest &&
             packet.parts.empty()) {
@@ -689,6 +722,8 @@ bool ServiceChannel::Serve(const DispatcherFactory& make_dispatcher) {
         }
     }
 
+    // No answer can arrive any more for a host change still waiting.
+    EndHostWaits();
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         jobs_closed_ = true;
@@ -731,7 +766,65 @@ void ServiceChannel::RunJobs(IRequestDispatcher& dispatcher) {
     }
 }
 
+util::host::Outcome ServiceChannel::AskHost(const Json& change, std::optional<std::uint64_t> serving) {
+    // The service answers within its own 30-second deadline for the helper;
+    // a little more covers the channel both ways.
+    constexpr auto kAnswerDeadline = std::chrono::seconds(40);
+    std::uint64_t ticket = 0;
+    {
+        std::lock_guard<std::mutex> lock(host_mutex_);
+        if (host_closed_) {
+            return {false, "the service channel is closing"};
+        }
+        ticket = next_host_ticket_++;
+        host_waits_[ticket];
+    }
+    SendMessage(kUnsolicitedRequest, Json{{"type", "host"},
+                                          {"ticket", ticket},
+                                          {"serving", serving ? Json(*serving) : Json(nullptr)},
+                                          {"change", change}}
+                                         .dump());
+    std::unique_lock<std::mutex> lock(host_mutex_);
+    const bool answered = host_answered_.wait_for(
+        lock, kAnswerDeadline, [this, ticket] { return host_closed_ || host_waits_.at(ticket).has_value(); });
+    auto outcome = host_waits_.at(ticket);
+    host_waits_.erase(ticket);
+    if (outcome) {
+        return *outcome;
+    }
+    return {false, answered ? "the service channel closed before the host change was answered"
+                            : "the service did not answer the host change"};
+}
+
+void ServiceChannel::ReceiveHostDone(const Json& message) {
+    if (!HasOnlyKeys(message, {"type", "ticket", "error"})) {
+        throw std::invalid_argument("the host answer has unknown fields");
+    }
+    const auto ticket = NumberField(message, "ticket");
+    const auto& error = message.at("error");
+    if (!error.is_null() && !error.is_string()) {
+        throw std::invalid_argument("the host answer's error is not text");
+    }
+    std::lock_guard<std::mutex> lock(host_mutex_);
+    const auto wait = host_waits_.find(ticket);
+    if (wait == host_waits_.end() || wait->second) {
+        throw std::invalid_argument("the host answer names no change that waits");
+    }
+    wait->second = error.is_null() ? util::host::Outcome{true, ""}
+                                   : util::host::Outcome{false, error.get<std::string>()};
+    host_answered_.notify_all();
+}
+
+void ServiceChannel::EndHostWaits() {
+    std::lock_guard<std::mutex> lock(host_mutex_);
+    host_closed_ = true;
+    host_answered_.notify_all();
+}
+
 void ServiceChannel::Handle(IRequestDispatcher& dispatcher, Job& job) {
+    // A host change made while serving this request is recorded against its
+    // caller by the service (specs/0039, HHL-5).
+    util::host::ServingScope serving(job.request);
     if (job.live) {
         HandleLive(job);
     } else if (job.media) {

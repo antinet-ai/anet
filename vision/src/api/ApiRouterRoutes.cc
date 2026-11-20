@@ -16,6 +16,7 @@
 #include "nlohmann/json.hpp"
 #include "service/detail/ServiceRegistry.h"
 #include "util/Egress.h"
+#include "util/Listeners.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
 #include "util/RefusedFeatures.h"
@@ -38,23 +39,20 @@ namespace {
             {"/gtw/vision/system/downloadmodelauthorizationrequest", refused::kModelProtectionProvisioning},
             {"/gtw/vision/system/upgrade", refused::kUpgrades},
             {"/gtw/vision/system/checkupgradespace", refused::kUpgrades},
-            {"/gtw/vision/camera/gb28181manage", refused::kNetworkFeatures},
             {"/gtw/vision/livestream/streamkeepalive", refused::kLiveStreamControl},
             {"/gtw/vision/livestream/streamstop", refused::kLiveStreamControl},
-            {"/gtw/vision/network/modifynetcard", refused::kHostChanges},
-            {"/gtw/vision/network/modifynetdns", refused::kHostChanges},
             {"/gtw/vision/system/ntpdate", refused::kHostChanges},
-            {"/gtw/vision/system/modifytime", refused::kHostChanges},
-            {"/gtw/vision/system/resetsystem", refused::kHostChanges},
-            {"/gtw/vision/system/modifydevrestartparam", refused::kHostChanges},
-            {"/gtw/vision/system/resetdevrestartparam", refused::kHostChanges},
-            {"/gtw/vision/system/modifyrunmodeparam", refused::kHostChanges},
         };
         const auto it = kRefused.find(route);
-        if (it == kRefused.end()) {
-            return std::nullopt;
+        if (it != kRefused.end()) {
+            return it->second;
         }
-        return it->second;
+        // GB28181 answers only while the site has named its addresses
+        // (specs/0044, GBR-2).
+        if (route == "/gtw/vision/camera/gb28181manage" && !util::listeners::Gb28181Addresses()) {
+            return refused::kGb28181Off;
+        }
+        return std::nullopt;
     }
 
     /// Routes whose only work is an outbound connection, refused with the
@@ -351,6 +349,16 @@ void ApiRouter::RegisterLinkageRoutes() {
 void ApiRouter::RegisterLiveStreamRoutes() {
     // ── Live Stream ──────────────────────────────────────────────────────
     ROUTE("/gtw/vision/LiveStream/", kAuth, live_stream_handler_, LiveStream, RequestLiveStream);
+    // Keep-alive and stop went with the pushed stream (specs/0043); they stay
+    // registered so the console is answered with RefusalFor's reason rather
+    // than an unknown route.
+    for (const char* path : {"/gtw/vision/LiveStream/StreamKeepAlive", "/gtw/vision/LiveStream/StreamStop"}) {
+        url_map_[util::ToLower(path)] = {
+            kAuth, [](const std::string& /*jsonStr*/, std::error_condition& errc) {
+                errc = util::ErrorEnum::RefusedUntilLaterSpec;
+                return detail::ErroResult(std::string(refused::kLiveStreamControl).c_str(), errc);
+            }};
+    }
 }
 
 void ApiRouter::RegisterOnboardingRoutes() {

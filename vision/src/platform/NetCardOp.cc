@@ -10,56 +10,36 @@
 #include <sstream>
 #include <vector>
 
-#include "platform/NetCardOpInternal.h"
-#include "platform/NetworkManagerConfig.h"
-#include "util/Exec.h"
-#include "util/FileUtil.h"
-#include "util/FormatString.h"
+#include "util/HostChanges.h"
 #include "util/Log.h"
-#include "util/RefusedFeatures.h"
 
 namespace anet::vision::platform {
 
-// Forward declarations — defined in NetCardOpConfig.cc
-NetCardOpResult NetCardEffect(const NetCardInfo& info);
-
-namespace internal = anet::vision::platform::internal;
+std::optional<int> SubnetMaskToCIDR(const std::string& subnet_mask);
 
 NetCardOpResult DoNetCard(const NetCardInfo& info) {
-    if (!anet::vision::refused::kHostChangesAllowed) {
-        LOG_ERRO("Network configuration of {} refused. {}", info.eth_name,
-                 anet::vision::refused::kHostChanges);
-        return {anet::vision::util::ErrorEnum::RefusedUntilLaterSpec,
-                std::string(anet::vision::refused::kHostChanges), ""};
-    }
-#ifdef ANET_VISION_NN_USE_RKNN_BACKEND
-    if (!internal::ApplyNetworkManagerCard(info)) {
-        return {anet::vision::util::ErrorEnum::Failed, "NetworkManager configuration failed", ""};
-    }
-    return {};
-#elif !defined(ANET_VISION_NN_USE_SOPHON_BACKEND)
-    LOG_WARN("{}", "Network card configuration is not supported on x86 platform.");
-    return NetCardOpResult{anet::vision::util::ErrorEnum::OperationNotSupport, "Not supported on x86", ""};
-#else
-    auto real_net = GetIpInfo(info.eth_name);
-    if ((info.is_dhcp_change) || (real_net.dhcp != info.dhcp) || (real_net.ip_addr != info.ip_addr) ||
-        (real_net.net_mask != info.net_mask) || (real_net.gateway != info.gateway)) {
-        if (info.is_dhcp_change) {
-            LOG_INFO("NetCard:{} DHCP Change To {}", real_net.eth_name, info.dhcp ? "OPEN" : "CLOSE");
-        } else {
-            LOG_INFO("NetCard:{} IP/Mask/Gateway Change From {}/{}/{} To {}/{}/{}", real_net.eth_name,
-                     real_net.ip_addr, real_net.net_mask, real_net.gateway, info.ip_addr, info.net_mask,
-                     info.gateway);
+    // The address is changed by the privileged host helper, asked through the
+    // service, which records who asked (specs/0039, HHL-6).
+    nlohmann::json change{{"change", "address"}, {"interface", info.eth_name}, {"dhcp", info.dhcp != 0},
+                          {"address", nullptr},  {"prefix", nullptr},          {"gateway", nullptr}};
+    if (!info.dhcp) {
+        const auto prefix = SubnetMaskToCIDR(info.net_mask);
+        if (!prefix) {
+            return {anet::vision::util::ErrorEnum::InvalidParam, "the subnet mask is not contiguous", ""};
         }
-
-        auto res = NetCardEffect(info);
-        LOG_INFO("NetCardEffect done, code:{} msg:{} result:{}", static_cast<int>(res.error_code),
-                 res.message, res.result_data);
-        return res;
+        change["address"] = info.ip_addr;
+        change["prefix"]  = *prefix;
+        if (!info.gateway.empty()) {
+            change["gateway"] = info.gateway;
+        }
     }
-
-    return NetCardOpResult{anet::vision::util::ErrorEnum::Success, {}, {}};
-#endif
+    const auto outcome = anet::vision::util::host::Ask(change);
+    if (!outcome.done) {
+        LOG_ERRO("Network configuration of {} was not made: {}", info.eth_name, outcome.error);
+        return {anet::vision::util::ErrorEnum::Failed, outcome.error, ""};
+    }
+    LOG_INFO("Network configuration of {} made by the host helper", info.eth_name);
+    return {};
 }
 
 // Convert subnet mask (e.g., "255.255.255.0") to CIDR prefix length (e.g., 24).
@@ -80,126 +60,6 @@ std::optional<int> SubnetMaskToCIDR(const std::string& subnet_mask) {
     }
 
     return cidr;
-}
-
-bool DoNetplanFailSafeFile() {
-    if (!internal::EnsureNetplanFailSafeBak()) {
-        return false;
-    }
-
-    if (!internal::CopyFileWithLog(internal::kNetplanFailSafeBak, internal::kNetplanFailSafeFile)) {
-        return false;
-    }
-
-    std::string cmd_result;
-    auto ret = anet::vision::util::Exec({"chmod", "600", internal::kNetplanFailSafeFile}, cmd_result);
-    LOG_INFO("Exec [chmod 600 {}] Get [{}] Ret:{}", internal::kNetplanFailSafeFile, cmd_result, ret);
-    if (ret != 0 || !cmd_result.empty()) {
-        return false;
-    }
-
-    internal::RemoveOldNetcfgYamlFiles();
-
-    LOG_INFO("{}", "Executing Netplan Apply With Failsafe Config");
-    ret = anet::vision::util::Exec(std::vector<std::string>{"netplan", "apply"}, cmd_result);
-    LOG_INFO("Do [netplan apply] Get [{}] Ret:{}", cmd_result, ret);
-    if (ret) {
-        return false;
-    }
-
-    return true;
-}
-
-// YAML indentation constants for netplan config generation
-namespace {
-    constexpr const char* kIndent2  = "  ";
-    constexpr const char* kIndent4  = "    ";
-    constexpr const char* kIndent6  = "      ";
-    constexpr const char* kIndent8  = "        ";
-    constexpr const char* kIndent10 = "          ";
-}  // namespace
-
-bool ModifyNetCfg(const NetCardInfo& main, const NetCardInfo& sub) {
-    std::string netplan_info;
-    netplan_info.append("network:\n");
-    netplan_info.append(kIndent2).append("version: 2\n");
-    netplan_info.append(kIndent2).append("renderer: networkd\n");
-    netplan_info.append(kIndent2).append("ethernets:\n");
-
-    // eth0
-    netplan_info.append(kIndent4).append(main.eth_name).append(":\n");
-    if (main.dhcp) {
-        netplan_info.append(kIndent6).append("dhcp4: yes\n");
-        netplan_info.append(kIndent6).append("addresses: []\n");
-        netplan_info.append(kIndent6).append("optional: yes\n");
-        netplan_info.append(kIndent6).append("dhcp-identifier: mac\n");
-    } else {
-        auto cidr = SubnetMaskToCIDR(main.net_mask);
-        if (!cidr) {
-            LOG_WARN("Invalid main subnet mask: {}", main.net_mask);
-            return false;
-        }
-        netplan_info.append(kIndent6).append("dhcp4: no\n");
-        netplan_info.append(kIndent6)
-            .append("addresses: [")
-            .append(main.ip_addr)
-            .append("/")
-            .append(std::to_string(*cidr))
-            .append("]\n");
-        if (!main.gateway.empty()) {
-            netplan_info.append(kIndent6).append("routes:\n");
-            netplan_info.append(kIndent8).append("- to: default\n");
-            netplan_info.append(kIndent10).append("via: ").append(main.gateway).append("\n");
-            if (!internal::IsSameIpv4Subnet(main.ip_addr, main.gateway, main.net_mask)) {
-                netplan_info.append(kIndent10).append("on-link: true\n");
-            }
-        }
-        netplan_info.append(kIndent6).append("optional: yes\n");
-
-        if (!main.dnss.empty()) {
-            netplan_info.append(kIndent6).append("nameservers:\n");
-            netplan_info.append(kIndent8).append("addresses: [");
-            for (size_t i = 0; i < main.dnss.size(); i++) {
-                if (i > 0) {
-                    netplan_info.append(", ");
-                }
-                netplan_info.append(main.dnss[i]);
-            }
-            netplan_info.append("]\n");
-        }
-    }
-
-    // eth1
-    netplan_info.append(kIndent4).append(sub.eth_name).append(":\n");
-    if (sub.dhcp) {
-        netplan_info.append(kIndent6).append("dhcp4: yes\n");
-        netplan_info.append(kIndent6).append("addresses: []\n");
-        netplan_info.append(kIndent6).append("optional: yes\n");
-        netplan_info.append(kIndent6).append("dhcp-identifier: mac\n");
-    } else {
-        auto cidr = SubnetMaskToCIDR(sub.net_mask);
-        if (!cidr) {
-            LOG_WARN("Invalid sub subnet mask: {}", sub.net_mask);
-            return false;
-        }
-        netplan_info.append(kIndent6).append("dhcp4: no\n");
-        netplan_info.append(kIndent6)
-            .append("addresses: [")
-            .append(sub.ip_addr)
-            .append("/")
-            .append(std::to_string(*cidr))
-            .append("]\n");
-        netplan_info.append(kIndent6).append("optional: yes\n");
-    }
-
-    if (!anet::vision::util::WriteFile(internal::kNetplanConfigFile, netplan_info)) {
-        LOG_WARN("Write {} With {} Failed", internal::kNetplanConfigFile, netplan_info);
-        return false;
-    }
-    std::string cmd_result;
-    auto ret = anet::vision::util::Exec({"chmod", "600", internal::kNetplanConfigFile}, cmd_result);
-    LOG_INFO("Exec [chmod 600 {}] Get [{}] Ret:{}", internal::kNetplanConfigFile, cmd_result, ret);
-    return true;
 }
 
 }  // namespace anet::vision::platform

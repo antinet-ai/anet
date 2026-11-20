@@ -218,6 +218,38 @@ impl VisionEgress {
     }
 }
 
+/// The addresses GB28181 listens on when the site switches it on (specs/0044,
+/// GBR-1): SIP on TCP and UDP at one, camera media on TCP and UDP at the
+/// other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionGb28181Listeners {
+    pub sip_address: std::net::SocketAddrV4,
+    pub media_address: std::net::SocketAddrV4,
+}
+
+impl VisionGb28181Listeners {
+    fn is_valid(&self) -> bool {
+        let named = |address: &std::net::SocketAddrV4| {
+            !address.ip().is_unspecified() && address.port() >= 1024
+        };
+        named(&self.sip_address)
+            && named(&self.media_address)
+            && self.sip_address != self.media_address
+    }
+}
+
+/// The OpenVINO device an OpenVINO vision build runs its networks on
+/// (specs/0037, OVN-3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisionOpenvinoDevice {
+    #[default]
+    Cpu,
+    Gpu,
+    Npu,
+}
+
 /// The device the service loads language models on (specs/0015, SRV-16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -353,6 +385,16 @@ pub struct ServeSettings {
     pub vision_egress: Vec<VisionEgress>,
     #[serde(default)]
     pub vision_discovery_interface: Option<String>,
+    /// The listeners the vision worker opens only when the site names them
+    /// (specs/0044, GBR-1): GB28181's two addresses and the interface the
+    /// discovery responder answers on.
+    #[serde(default)]
+    pub vision_gb28181: Option<VisionGb28181Listeners>,
+    #[serde(default)]
+    pub vision_responder_interface: Option<String>,
+    /// The device an OpenVINO vision build runs on (specs/0037, OVN-3).
+    #[serde(default)]
+    pub vision_openvino_device: VisionOpenvinoDevice,
     /// The connections the network listener holds at once (specs/0035,
     /// NET-4).
     #[serde(default = "max_network_connections_default")]
@@ -708,6 +750,17 @@ impl ServeSettings {
             .is_some_and(|name| !is_interface_name(name))
         {
             "the discovery interface must be 1 to 15 letters, digits, '.', '-' or '_'"
+        } else if self
+            .vision_gb28181
+            .is_some_and(|listeners| !listeners.is_valid())
+        {
+            "the GB28181 addresses must each name an IPv4 address other than 0.0.0.0 with a port from 1024, and differ"
+        } else if self
+            .vision_responder_interface
+            .as_deref()
+            .is_some_and(|name| !is_interface_name(name))
+        {
+            "the responder interface must be 1 to 15 letters, digits, '.', '-' or '_'"
         } else if self.max_network_connections == 0
             || self.max_network_connections > Self::MAX_NETWORK_CONNECTIONS
         {
@@ -803,6 +856,9 @@ impl Default for ServeSettings {
             vision_stream_idle_seconds: vision_stream_idle_seconds_default(),
             vision_egress: Vec::new(),
             vision_discovery_interface: None,
+            vision_gb28181: None,
+            vision_responder_interface: None,
+            vision_openvino_device: VisionOpenvinoDevice::Cpu,
             max_network_connections: max_network_connections_default(),
             sequences_per_model: sequences_per_model_default(),
             cached_prefixes_per_model: cached_prefixes_per_model_default(),
@@ -1063,6 +1119,13 @@ mod priority_and_store_tests {
 mod vision_bound_tests {
     use super::ServeSettings;
 
+    fn gb28181(sip: &str, media: &str) -> super::VisionGb28181Listeners {
+        super::VisionGb28181Listeners {
+            sip_address: sip.parse().unwrap(),
+            media_address: media.parse().unwrap(),
+        }
+    }
+
     #[test]
     fn vision_bounds_default_and_are_validated() {
         let mut written = serde_json::to_value(ServeSettings::default()).unwrap();
@@ -1082,6 +1145,9 @@ mod vision_bound_tests {
             "vision_stream_idle_seconds",
             "vision_egress",
             "vision_discovery_interface",
+            "vision_gb28181",
+            "vision_responder_interface",
+            "vision_openvino_device",
         ] {
             written.as_object_mut().unwrap().remove(field);
         }
@@ -1101,9 +1167,15 @@ mod vision_bound_tests {
         assert_eq!(older.vision_stream_idle_seconds, 30);
         assert!(older.vision_egress.is_empty());
         assert_eq!(older.vision_discovery_interface, None);
+        assert_eq!(older.vision_gb28181, None);
+        assert_eq!(older.vision_responder_interface, None);
+        assert_eq!(
+            older.vision_openvino_device,
+            super::VisionOpenvinoDevice::Cpu
+        );
         assert!(older.validate().is_ok());
 
-        let refused: [fn(&mut ServeSettings); 22] = [
+        let refused: [fn(&mut ServeSettings); 28] = [
             |settings| settings.vision_max_body_bytes = 0,
             |settings| settings.vision_max_upload_bytes = ServeSettings::MAX_REQUEST_BYTES + 1,
             |settings| settings.vision_max_answer_bytes = 0,
@@ -1141,6 +1213,12 @@ mod vision_bound_tests {
             },
             |settings| settings.vision_discovery_interface = Some("eth0;rm".to_string()),
             |settings| settings.vision_discovery_interface = Some("a".repeat(16)),
+            |settings| settings.vision_gb28181 = Some(gb28181("0.0.0.0:5060", "10.0.0.2:9000")),
+            |settings| settings.vision_gb28181 = Some(gb28181("10.0.0.2:5060", "10.0.0.2:80")),
+            |settings| settings.vision_gb28181 = Some(gb28181("10.0.0.2:5060", "10.0.0.2:5060")),
+            |settings| settings.vision_gb28181 = Some(gb28181("10.0.0.2:5060", "0.0.0.0:9000")),
+            |settings| settings.vision_responder_interface = Some("eth0;rm".to_string()),
+            |settings| settings.vision_responder_interface = Some(String::new()),
         ];
         let mut unknown = serde_json::to_value(ServeSettings::default()).unwrap();
         unknown["vision_egress"] = serde_json::json!(["telnet"]);

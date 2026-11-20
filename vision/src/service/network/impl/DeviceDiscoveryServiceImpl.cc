@@ -57,8 +57,12 @@ enum class DiscoveryError {
     Socket_BindFailed
 };
 
-DeviceDiscoveryServiceImpl::DeviceDiscoveryServiceImpl(const std::string& ip, int port)
-    : multicast_ip_(ip), multicast_port_(port), probe_queue_("discovery probe") {
+DeviceDiscoveryServiceImpl::DeviceDiscoveryServiceImpl(std::string interface_name, const std::string& ip,
+                                                       int port)
+    : interface_name_(std::move(interface_name)),
+      multicast_ip_(ip),
+      multicast_port_(port),
+      probe_queue_("discovery probe") {
     probe_queue_.SetProcessor([this](DiscoveryProbeRecv&& data) { HandleProbe(std::move(data)); });
 }
 
@@ -166,12 +170,15 @@ int DeviceDiscoveryServiceImpl::InitMulticast() {
         return fail(DiscoveryError::Socket_SetoptFailed);
     }
 
-    // Set receive address
+    // Bound to the group, so the port receives the group's datagrams and no
+    // unicast addressed to the machine.
     struct sockaddr_in recvAddr;
     memset(&recvAddr, 0, sizeof(recvAddr));
-    recvAddr.sin_family      = AF_INET;
-    recvAddr.sin_addr.s_addr = htonl(INADDR_ANY);
-    recvAddr.sin_port        = htons(multicast_port_);
+    recvAddr.sin_family = AF_INET;
+    if (inet_pton(AF_INET, multicast_ip_.c_str(), &recvAddr.sin_addr) != 1) {
+        return fail(DiscoveryError::Socket_BindFailed);
+    }
+    recvAddr.sin_port = htons(multicast_port_);
     if (bind(socket_fd_, reinterpret_cast<struct sockaddr*>(&recvAddr), sizeof(recvAddr)) < 0) {
         LOG_WARN("bind failed, errno {}, errorMsg {}", errno, strerror(errno));
         return fail(DiscoveryError::Socket_BindFailed);
@@ -193,39 +200,36 @@ bool DeviceDiscoveryServiceImpl::JoinMulticastGroup() {
         LOG_WARN("invalid multicast address {}", multicast_ip_);
         return false;
     }
-
-    if (AddMulticastMembership(group_address.s_addr, htonl(INADDR_ANY))) {
-        return true;
+    // Only the interface the site named joins the group and answers.
+    interface_address_.clear();
+    for (const auto& net_card : ServiceRegistry::Instance().Get<INetworkConfig>().GetCardRealInfos()) {
+        if (net_card.eth_name == interface_name_) {
+            interface_address_ = net_card.ip_addr;
+        }
     }
-
-    const int default_interface_error = errno;
-    LOG_WARN("IP_ADD_MEMBERSHIP with default interface failed, errno {}, errorMsg {}; trying main interface",
-             default_interface_error, strerror(default_interface_error));
-
-    auto net_card_list = ServiceRegistry::Instance().Get<INetworkConfig>().GetCardRealInfos();
-    for (const auto& net_card : net_card_list) {
-        if (!net_card.is_main) {
-            continue;
-        }
-
-        struct in_addr interface_address;
-        if (inet_pton(AF_INET, net_card.ip_addr.c_str(), &interface_address) != 1) {
-            LOG_WARN("invalid main interface address {}", net_card.ip_addr);
-            return false;
-        }
-
-        LOG_INFO("IP_ADD_MEMBERSHIP with main interface {}", net_card.ip_addr);
-        if (!AddMulticastMembership(group_address.s_addr, interface_address.s_addr)) {
-            const int interface_error = errno;
-            LOG_WARN("IP_ADD_MEMBERSHIP with main interface failed, errno {}, errorMsg {}", interface_error,
-                     strerror(interface_error));
-            return false;
-        }
-        return true;
+    struct in_addr interface_address;
+    if (interface_address_.empty() ||
+        inet_pton(AF_INET, interface_address_.c_str(), &interface_address) != 1) {
+        LOG_WARN("the discovery interface {} has no IPv4 address", interface_name_);
+        return false;
     }
-
-    LOG_WARN("{}", "cannot find main network interface for multicast membership");
-    return false;
+    if (setsockopt(socket_fd_, IPPROTO_IP, IP_MULTICAST_IF, &interface_address, sizeof(interface_address)) <
+        0) {
+        LOG_WARN("IP_MULTICAST_IF on {} failed, errno {}", interface_name_, errno);
+        return false;
+    }
+#ifdef IP_MULTICAST_ALL
+    // Linux otherwise delivers every group joined by any socket on the port.
+    int multicast_all = 0;
+    if (setsockopt(socket_fd_, IPPROTO_IP, IP_MULTICAST_ALL, &multicast_all, sizeof(multicast_all)) < 0) {
+        return false;
+    }
+#endif
+    if (!AddMulticastMembership(group_address.s_addr, interface_address.s_addr)) {
+        LOG_WARN("IP_ADD_MEMBERSHIP on {} failed, errno {}", interface_name_, errno);
+        return false;
+    }
+    return true;
 }
 
 bool DeviceDiscoveryServiceImpl::AddMulticastMembership(uint32_t group_address, uint32_t interface_address) {
@@ -326,28 +330,22 @@ DeviceDiscoveryServiceImpl::ReceiveLoopExit DeviceDiscoveryServiceImpl::RecvLoop
                 _j.get_to(vagueMsg);
             };
         } catch (const std::exception& e) {
-            LOG_WARN("loadjson error, msg {}, len: {}, catch {}", message, bytes, e.what());
+            // Anyone on the network can send here; malformed datagrams are
+            // not worth a warning each.
+            LOG_DEBUG("discovery datagram is not JSON, len: {}, catch {}", bytes, e.what());
             continue;
         }
 
-        LOG_INFO("receive multicast msg cmd: {}, type: {}, reqId: {} From:{}", vagueMsg.cmd, vagueMsg.type,
-                 vagueMsg.reqId, platform::GetIPString(peeraddr.sin_addr.s_addr));
+        LOG_DEBUG("receive multicast msg cmd: {}, type: {}, reqId: {} From:{}", vagueMsg.cmd, vagueMsg.type,
+                  vagueMsg.reqId, platform::GetIPString(peeraddr.sin_addr.s_addr));
 
-        if ("req" == vagueMsg.type && detail::IsProductionDiscoveryCommandAllowed(vagueMsg.cmd)) {
-            LOG_INFO("receive multicast probe detail: {}, len: {}", message, bytes);
-            vagueMsg.from = platform::GetIPString(peeraddr.sin_addr.s_addr);
+        // Only a probe is answered, and at a bounded rate; every other
+        // command is ignored (GBR-8).
+        const auto sender = platform::GetIPString(peeraddr.sin_addr.s_addr);
+        if ("req" == vagueMsg.type && detail::IsProductionDiscoveryCommandAllowed(vagueMsg.cmd) &&
+            rate_limit_.Admit(sender, std::chrono::steady_clock::now())) {
+            vagueMsg.from = sender;
             probe_queue_.Insert(vagueMsg);
-        } else if ("req" == vagueMsg.type &&
-                   detail::IsProductionDiscoveryCommandAuthenticationRequired(vagueMsg.cmd)) {
-            LOG_WARN("Reject unauthenticated production discovery command: {}", vagueMsg.cmd);
-            nlohmann::json response{{"cmd", vagueMsg.cmd},
-                                    {"type", "ack"},
-                                    {"reqId", vagueMsg.reqId},
-                                    {"resCode", static_cast<int>(util::ErrorEnum::AuthFailed)},
-                                    {"resMsg", "authentication_required"}};
-            SendMessage(response.dump(), platform::GetIPString(peeraddr.sin_addr.s_addr));
-        } else if ("req" == vagueMsg.type) {
-            LOG_WARN("Ignore unknown production discovery command: {}", vagueMsg.cmd);
         }
     }
     return ReceiveLoopExit::kStopped;

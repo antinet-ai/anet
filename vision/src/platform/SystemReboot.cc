@@ -7,24 +7,23 @@
 #include <filesystem>
 #include <thread>
 
-#include "util/Exec.h"
+#include "util/HostChanges.h"
 #include "util/Log.h"
-#include "util/RefusedFeatures.h"
 #include "util/TimingConstants.h"
 
 namespace {
 
 constexpr char kModelAuthorizationDirectory[] = "model-guard";
 
-// Execute an immediate system reboot via the `reboot` command.
-void ImmReboot() {
-    if (!anet::vision::platform::SupportsSystemReboot()) {
-        LOG_WARN("{}", "System reboot is disabled on the current backend.");
-        return;
-    }
+// Asks the privileged host helper, through the service, to reboot the box
+// (specs/0039, HHL-6); the service records who asked.
+void ImmReboot(const std::string& reason) {
     sync();
-    std::string out;
-    anet::vision::util::Exec(std::vector<std::string>{"reboot"}, out);
+    const auto outcome =
+        anet::vision::util::host::Ask({{"change", "reboot"}, {"reason", reason.substr(0, 64)}});
+    if (!outcome.done) {
+        LOG_ERRO("Reboot for \"{}\" was not done: {}", reason, outcome.error);
+    }
 }
 
 }  // namespace
@@ -55,49 +54,34 @@ void RebootManager::JoinPendingLocked() {
 }
 
 void RebootManager::Reboot(const std::string& reason) {
-    if (!anet::vision::refused::kHostChangesAllowed) {
-        LOG_ERRO("Reboot for \"{}\" refused. {}", reason, anet::vision::refused::kHostChanges);
-        return;
-    }
     LOG_INFO("REBOOT:{}", reason);
     sync();
     anet::vision::log::FlushLog();
 
     std::lock_guard<std::mutex> lock(mtx_);
     JoinPendingLocked();
-    thread_ = std::thread([]() {
+    thread_ = std::thread([reason]() {
         std::this_thread::sleep_for(anet::vision::timing::kRebootGracePeriod);
-        ImmReboot();
+        ImmReboot(reason);
     });
 }
 
 void RebootManager::Reset(const std::string& reason, const std::string& baseDir) {
-    if (!anet::vision::refused::kHostChangesAllowed) {
-        LOG_ERRO("Reset for \"{}\" refused. {}", reason, anet::vision::refused::kHostChanges);
-        return;
-    }
     LOG_INFO("ResetSystem:{}", reason);
     sync();
     anet::vision::log::FlushLog();
 
     std::lock_guard<std::mutex> lock(mtx_);
     JoinPendingLocked();
-    thread_ = std::thread([baseDir]() {
+    thread_ = std::thread([baseDir, reason]() {
         std::this_thread::sleep_for(anet::vision::timing::kServiceReadyDelay);
-        if (!SupportsSystemReboot()) {
-            LOG_WARN(
-                "System reset (clear base dir and reboot) is disabled on the current backend. "
-                "Base dir: {}",
-                baseDir);
-            return;
-        }
         LOG_INFO("Clearing factory-resettable data in: {}", baseDir);
         const auto ec = ClearFactoryResetData(baseDir);
         if (ec) {
             LOG_ERRO("Failed to clear resettable data in {}: {}", baseDir, ec.message());
         }
 
-        ImmReboot();
+        ImmReboot(reason);
     });
 }
 

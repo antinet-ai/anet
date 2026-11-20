@@ -17,6 +17,12 @@ if(ANET_VISION_TARGET_ARCH STREQUAL "aarch64")
     list(APPEND MP4V2_CONFIGURE_ARGS --host=aarch64-linux-gnu)
 endif()
 
+# mp4v2's bundled config.guess predates arm64 and cannot name an arm64 build
+# machine, so the build type is given from the host CMake runs on.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND MP4V2_CONFIGURE_ARGS --build=${CMAKE_HOST_SYSTEM_PROCESSOR}-linux-gnu)
+endif()
+
 ExternalProject_Add(
     mp4v2_external
 

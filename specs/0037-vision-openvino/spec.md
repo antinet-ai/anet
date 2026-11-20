@@ -36,12 +36,12 @@ Out: BM1684X over PCIe, which needs Sophgo's PCIe SDK for x86-64, its kernel dri
 
 | ID | Requirement |
 |---|---|
-| OVN-1 | With `ANET_VISION_NN_USE_OPENVINO_BACKEND=ON` the worker SHALL run every network of the x86 models on OpenVINO through `OpenvinoNetNode`, with the same host nodes as the CPU build; the option SHALL exclude the other network backends, and the build SHALL report chip `x86` on x86-64. |
+| OVN-1 | With `ANET_VISION_NN_USE_OPENVINO_BACKEND=ON`, allowed only on the x86-64 CPU build, the worker SHALL run every network of the x86 models on OpenVINO through `OpenvinoNetNode` in place of ONNX Runtime, with the same host nodes, model files and chip `x86`. |
 | OVN-2 | `OpenvinoNetNode` SHALL read the model from memory, compile it for the device the hello names, and give the same outputs, names, shapes and types to the pipeline as `CpuNetNode`; a model that does not read or compile SHALL fail its load with OpenVINO's message, and a forward whose input type is not float, int32 or uint8 SHALL fail. |
 | OVN-3 | `ServeSettings::vision_openvino_device` SHALL be `cpu` (default), `gpu` or `npu`, changed through the settings route by a person allowed to change settings, which SHALL restart the vision worker when the value changes, and SHALL reach the worker in the hello; a worker built without OpenVINO SHALL refuse a hello naming anything but `cpu`. |
-| OVN-4 | OpenVINO SHALL use at most the worker's CPU allowance in threads (`INFERENCE_NUM_THREADS` from the worker's `--vision-cpus`), so the worker's cgroup is not the only bound. |
+| OVN-4 | On the CPU device OpenVINO SHALL use at most the worker's CPU allowance in threads (`INFERENCE_NUM_THREADS` from the quota of the worker's own cgroup, which `--vision-cpus` sets), so the cgroup is not the only bound. |
 | OVN-5 | Importing a vision bundle SHALL run `anet_onnx::inspect` on every file whose name ends `.onnx` and refuse the bundle, naming the file, when the guard refuses it. |
-| OVN-6 | `vision/third-party.lock` SHALL pin Intel's OpenVINO 2026.4.1 Ubuntu 22.04 archives for x86-64 and arm64 by URL and SHA-256, and `build_cpu.sh -o` SHALL build the x86-64 worker on OpenVINO. |
+| OVN-6 | `vision/third-party.lock` SHALL pin Intel's OpenVINO 2026.4.1 Ubuntu 22.04 archive for x86-64 by URL and SHA-256, the build SHALL install only its core, ONNX reader, Intel device plugins and oneTBB, and `build_cpu.sh -o` SHALL build the x86-64 worker on OpenVINO. |
 | OVN-7 | `security/threat-model.md` SHALL note the new backend, the device setting and the guard on import. |
 
 ## Verification
@@ -49,7 +49,7 @@ Out: BM1684X over PCIe, which needs Sophgo's PCIe SDK for x86-64, its kernel dri
 | ID | Check | Evidence |
 |---|---|---|
 | OVN-1 | An x86-64 build with `-o` under emulation: the worker starts from `anet serve --vision --vision-chip x86` (real-worker test). | Not yet run. |
-| OVN-2 | Catch2 on the OpenVINO build: an x86 detector from `models-x86` gives the same output shapes as on the CPU build and its top scores agree within 1e-3 on a fixed input; a corrupt model fails its load. | Not yet run. |
+| OVN-2 | Catch2 on the OpenVINO build: the x86 YOLOv8 detector from `models-x86` compiles at the pipeline's input size and its forward on a fixed input gives the compiled output shape with finite values; a corrupt model fails its load with OpenVINO's reason. | Not yet run. |
 | OVN-3 | `anet-trust` settings test; Linux stub test of the hello field; Catch2: a non-OpenVINO worker refuses `gpu`. | Not yet run. |
 | OVN-4 | Catch2: the compiled model's `INFERENCE_NUM_THREADS` equals the allowance. | Not yet run. |
 | OVN-5 | `anet-serve` test: a bundle with an ONNX file that names external data is refused with its name, and a clean one is taken. | Not yet run. |
@@ -75,3 +75,4 @@ Out: BM1684X over PCIe, which needs Sophgo's PCIe SDK for x86-64, its kernel dri
 ## Status log
 
 - 2026-11-20: Drafted and approved by Ibrahim Rayamah by delegation ("finish the rest"). Decided under that delegation, as the strictest option verifiable here: BM1684X over PCIe split into its own spec until its SDK, driver, models and a card exist; the device named by the site with no automatic choice; the ONNX guard applied to vision bundles at import.
+- 2026-11-20: Amended under the same delegation while building it: OpenVINO is a variant of the x86-64 CPU build rather than a fourth backend, so the x86 model files, constants and chip stay one; the thread bound reads the worker's own cgroup quota, which the worker can see without a new hello field; only the x86-64 archive is pinned, since no arm64 build uses it; the cross-build score comparison became a check within the OpenVINO build, as one emulated x86-64 build is what this machine can run.

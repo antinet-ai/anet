@@ -15,7 +15,6 @@
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
-#include "util/RefusedFeatures.h"
 #include "util/SafeParse.h"
 #include "util/TimingConstants.h"
 
@@ -323,7 +322,9 @@ void NetworkConfigServiceImpl::ApplyCardInfoAsync(const platform::NetCardInfo& i
 }
 
 bool NetworkConfigServiceImpl::SetDnss(std::vector<std::string> dnss) {
-    platform::DnsEffect(dnss);
+    if (platform::DnsEffect(dnss).error_code != util::ErrorEnum::Success) {
+        return false;
+    }
     UpdateNetDnsCfg(dnss);
     return true;
 }
@@ -335,22 +336,8 @@ void NetworkConfigServiceImpl::Init() {
     return;
 #endif
     LoadCfg();
-    if (!refused::kHostChangesAllowed) {
-        LOG_WARN("The stored network configuration is not applied at start. {}", refused::kHostChanges);
-        return;
-    }
-    platform::DnsEffect(GetCfgDns());
-    int ret_code = 0;
-
-#ifdef DO_NETCARD_ALL
-    ret_code = DoNetCards(GetCardInfo(true), GetCardInfo(false));
-    LOG_INFO("Network Init DoNetCards Ret {}", ret_code);
-#else
-    auto res_main = platform::DoNetCard(GetCardInfo(true));
-    ret_code      = static_cast<int>(res_main.error_code);
-    auto res_sub  = platform::DoNetCard(GetCardInfo(false));
-    ret_code      = static_cast<int>(res_sub.error_code);
-#endif
+    // The host keeps its own network configuration across restarts; the
+    // worker changes it only when the console asks (specs/0039).
 }
 
 std::vector<NetCardView> NetworkConfigServiceImpl::GetNetCards() {

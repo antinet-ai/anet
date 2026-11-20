@@ -21,6 +21,20 @@ bool RtpReorder::Header(const std::string& packet, uint32_t& ssrc, uint16_t& seq
     ssrc     = (uint32_t(p[8]) << 24) | (uint32_t(p[9]) << 16) | (uint32_t(p[10]) << 8) | p[11];
     return ssrc != 0;
 }
+bool RtpReorder::Payload(const std::string& packet, size_t& offset, size_t& size) {
+    uint32_t ssrc;
+    uint16_t sequence;
+    if (!Header(packet, ssrc, sequence))
+        return false;
+    const auto* p = reinterpret_cast<const unsigned char*>(packet.data());
+    size_t header = 12 + 4 * (p[0] & 15);
+    if (p[0] & 16)
+        header += 4 + 4 * ((p[header + 2] << 8) | p[header + 3]);
+    const size_t padding = p[0] & 32 ? p[packet.size() - 1] : 0;
+    offset               = header;
+    size                 = packet.size() - header - padding;
+    return true;
+}
 bool RtpReorder::Push(std::string packet, Time now) {
     uint32_t ssrc;
     uint16_t sequence;

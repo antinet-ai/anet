@@ -158,6 +158,8 @@ pub enum ServeError {
     VisionTimeout { seconds: u32 },
     #[error("{0}")]
     VisionEgressRefused(String),
+    #[error("{0}")]
+    VisionListenersRefused(String),
     #[error("The network listener cannot be opened: {0}")]
     NetworkConfig(String),
     #[error("No such console file")]
@@ -236,7 +238,8 @@ impl ServeError {
             | ServeError::TypedImportRefused(_)
             | ServeError::ModelImportRefused(_)
             | ServeError::VisionModelsRefused(_)
-            | ServeError::VisionEgressRefused(_) => 400,
+            | ServeError::VisionEgressRefused(_)
+            | ServeError::VisionListenersRefused(_) => 400,
             ServeError::UnknownModel(_)
             | ServeError::UnknownTask(_)
             | ServeError::TaskNotReady { .. }
@@ -406,6 +409,7 @@ impl ServeError {
             ServeError::VisionModelsRefused(_) => "vision_models_refused",
             ServeError::VisionModelsStale => "vision_models_stale",
             ServeError::VisionEgressRefused(_) => "vision_egress_refused",
+            ServeError::VisionListenersRefused(_) => "vision_listeners_refused",
         }
     }
 }

@@ -61,10 +61,10 @@ camera::MsgGb28181ManageSend MessageCameraHandler::Handle(camera::MsgGb28181Mana
         response.resData = {{"success", false}, {"error", "invalid_parameter"}};
     } catch (const std::exception& error) {
         static const std::set<std::string> errors{
-            "invalid_parameter",    "password_required", "device_offline",      "channel_not_found",
-            "duplicate_channel_id", "duplicate_source",  "channel_save_failed", "busy",
-            "device_limit",         "storage_error",     "listen_failed",       "realm_in_use",
-            "service_unavailable"};
+            "invalid_parameter",     "password_required",  "device_offline",      "channel_not_found",
+            "duplicate_channel_id",  "duplicate_source",   "channel_save_failed", "busy",
+            "device_limit",          "storage_error",      "listen_failed",       "realm_in_use",
+            "listeners_set_by_site", "service_unavailable"};
         response.resData = {{"success", false},
                             {"error", errors.count(error.what()) ? error.what() : "service_unavailable"}};
     }

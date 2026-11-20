@@ -246,6 +246,9 @@ mod on_disk {
         assert_eq!(first, again);
     }
 
+    /// A named change made to an unpacked tree.
+    type TreeChange = (&'static str, fn(&std::path::Path));
+
     #[test]
     fn every_change_to_the_unpacked_tree_is_found() {
         let work = tempfile::tempdir().unwrap();
@@ -253,7 +256,7 @@ mod on_disk {
         sample_tree(&source);
         let mut archive = Vec::new();
         write_archive(&source, &mut archive).unwrap();
-        let changes: [(&str, fn(&std::path::Path)); 5] = [
+        let changes: [TreeChange; 5] = [
             ("bytes", |root| {
                 std::fs::write(root.join("lib/libz.so.1"), vec![8u8; 1500]).unwrap()
             }),

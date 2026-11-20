@@ -1,10 +1,11 @@
 """Exercise the real reset implementation without ever executing a reboot.
 
-A reset changes the host, so every backend refuses it until specs/0039 (specs/0031, VW-15):
-nothing is cleared and no reboot runs.
+A reset clears the worker's resettable data, keeps the model-protection
+directory and then asks the service for one reboot through the host helper
+(specs/0039, HHL-6); the worker runs no reboot command itself.
 
 Run with Python 3 and a C++17 compiler (CXX may select the compiler).
-Only OS execution, logging and delays are stubbed; reset and filesystem logic
+Only the host-change request, logging and delays are stubbed; reset and filesystem logic
 are compiled from src/platform/SystemReboot.cc for each supported backend.
 """
 
@@ -50,17 +51,17 @@ constexpr auto kRebootGracePeriod = std::chrono::milliseconds(0);
             harness = root / "reset_test.cc"
             harness.write_text(r'''
 #include "platform/SystemReboot.h"
-#include "util/Exec.h"
+#include "util/HostChanges.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 namespace fs = std::filesystem;
 int reboot_calls = 0;
-namespace anet::vision::util {
-int Exec(const std::vector<std::string>& argv, std::string&) {
-    if (argv != std::vector<std::string>{"reboot"}) return 127;
+namespace anet::vision::util::host {
+Outcome Ask(const nlohmann::json& change) {
+    if (change.at("change") != "reboot" || change.at("reason") != "backend regression") return {false, "unexpected"};
     ++reboot_calls;
-    return 0;
+    return {true, ""};
 }
 }
 int main(int argc, char** argv) {
@@ -77,7 +78,7 @@ int main(int argc, char** argv) {
     const bool cleared = !fs::exists(root / "conf");
     std::string authorization;
     std::ifstream(root / "model-guard" / "certificate") >> authorization;
-    if (cleared || reboot_calls != 0 || authorization != "authorization") {
+    if (!cleared || reboot_calls != 1 || authorization != "authorization") {
         std::cerr << "cleared=" << cleared << " reboot_calls=" << reboot_calls << '\n';
         return 1;
     }
@@ -88,13 +89,14 @@ int main(int argc, char** argv) {
                     binary = root / (backend + (".exe" if os.name == "nt" else ""))
                     command = [compiler, "-std=c++17", "-pthread",
                                f"-DANET_VISION_NN_USE_{backend}_BACKEND", "-I", str(root),
-                               "-I", str(ROOT / "src"),
+                               "-I", str(ROOT / "src"), "-I", str(ROOT / "3rd/include"),
                                str(ROOT / "src/platform/SystemReboot.cc"),
                                str(harness), "-o", str(binary)]
                     if Path(compiler).name.lower() in ("cl", "cl.exe"):
                         command = [compiler, "/nologo", "/std:c++17", "/EHsc",
                                    f"/DANET_VISION_NN_USE_{backend}_BACKEND",
                                    "/I" + str(root), "/I" + str(ROOT / "src"),
+                                   "/I" + str(ROOT / "3rd/include"),
                                    str(ROOT / "src/platform/SystemReboot.cc"),
                                    str(harness), "/Fe:" + str(binary)]
                     build = subprocess.run(command, cwd=root, capture_output=True, text=True,

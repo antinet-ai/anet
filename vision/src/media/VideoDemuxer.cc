@@ -6,6 +6,7 @@
 
 #include "media/FileDemuxStrategy.h"
 #include "media/NetworkDemuxStrategy.h"
+#include "media/PsDemuxStrategy.h"
 #include "media/RtspDemuxStrategy.h"
 #include "media/UsbDemuxStrategy.h"
 #include "util/Egress.h"
@@ -141,6 +142,9 @@ namespace media {
         if (file.compare(0, 7, "rtmp://") == 0) {
             return std::make_unique<NetworkDemuxStrategy>(pullTimeoutSec);
         }
+        if (file.compare(0, 10, "gb28181://") == 0) {
+            return std::make_unique<PsDemuxStrategy>(pullTimeoutSec);
+        }
         // Local file / HTTP file
         return std::make_unique<FileDemuxStrategy>();
     }
@@ -152,7 +156,9 @@ namespace media {
             CloseStream();
             return util::ErrorEnum::DemuxOpenStreamFail;
         }
-        if (filename_.find("://") != std::string::npos &&
+        // A GB28181 camera's media arrives at the worker's own receiver; the
+        // connection the camera is asked for is counted where SIP sends it.
+        if (filename_.find("://") != std::string::npos && filename_.rfind("gb28181://", 0) != 0 &&
             !util::egress::Permit(util::egress::Kind::kCamera, util::egress::HostOf(filename_))) {
             return util::ErrorEnum::DemuxOpenStreamFail;
         }

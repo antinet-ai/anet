@@ -13,6 +13,9 @@ class RtpReorder {
 public:
     using Time = std::chrono::steady_clock::time_point;
     static bool Header(const std::string& packet, uint32_t& ssrc, uint16_t& sequence);
+    /// Where the payload of a packet that passed `Header` starts and how long
+    /// it is, after the header, its extension and its padding.
+    static bool Payload(const std::string& packet, size_t& offset, size_t& size);
     bool Push(std::string packet, Time now);
     std::vector<std::string> Pop(Time now);
 

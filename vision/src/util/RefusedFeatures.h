@@ -19,13 +19,13 @@ inline constexpr std::string_view kUpgrades =
 inline constexpr bool kHostChangesAllowed = false;
 
 inline constexpr std::string_view kHostChanges =
-    "Refused: anet-vision runs under the engine's account and changes nothing on the host; "
-    "network, time, reboot, reset, restart schedule, run mode, watchdog and alarm outputs come back "
-    "through the privileged helper of specs/0039";
+    "Refused: anet-vision changes the host only through the privileged host helper of specs/0039, "
+    "which makes address, DNS, clock, reboot and alarm output changes; NTP synchronisation and the "
+    "hardware watchdog belong to the host's own services";
 
-inline constexpr std::string_view kNetworkFeatures =
-    "Refused: GB28181 needs a network listener and the site's choice, which specs/0044 adds through "
-    "anet-serve";
+inline constexpr std::string_view kGb28181Off =
+    "Refused: GB28181 is not switched on; a site admin names its SIP and media addresses with "
+    "`anet vision listeners gb28181 <sip ip:port> <media ip:port>` (specs/0044)";
 
 inline constexpr std::string_view kLiveStreamControl =
     "Refused: a live view streams through /v1/vision/live for as long as its connection stays open; "

@@ -16,12 +16,14 @@
 #include <set>
 #include <thread>
 
+#include "media/PsStreamHub.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/gb28181/impl/GbConfigStore.h"
+#include "service/gb28181/impl/GbMediaReceiver.h"
 #include "service/gb28181/impl/GbSipDatagram.h"
 #include "service/gb28181/impl/GbSipProtocol.h"
-#include "service/gb28181/impl/GbUdpMediaBridge.h"
-#include "service/network/IHttpClient.h"
+#include "util/Egress.h"
+#include "util/Listeners.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
 #include "util/ProcessShutdown.h"
@@ -32,7 +34,8 @@ namespace {
     using Clock = std::chrono::steady_clock;
     using Time  = Clock::time_point;
     using namespace std::chrono_literals;
-    constexpr const char* kMediaApi = "http://127.0.0.1:1985/gb/v1/publish/";
+    // A stream nobody reads is ended after this (specs/0044, GBR-5).
+    constexpr auto kReaderlessLimit = std::chrono::seconds(30);
     std::string Field(const Json& input, const char* key, const std::string& fallback = "",
                       size_t limit = 256) {
         const auto value = input.value(key, fallback);
@@ -41,7 +44,7 @@ namespace {
             throw std::runtime_error("invalid_parameter");
         return value;
     }
-    int Listener(int port, bool udp = false) {
+    int Listener(const util::listeners::Address& bound, bool udp = false) {
         const int fd = socket(AF_INET, (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (fd < 0)
             throw std::runtime_error("listen_failed");
@@ -53,10 +56,10 @@ namespace {
             throw std::runtime_error("listen_failed");
         }
         sockaddr_in address{};
-        address.sin_family      = AF_INET;
-        address.sin_port        = htons(port);
-        address.sin_addr.s_addr = INADDR_ANY;
-        if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) || (!udp && listen(fd, 32))) {
+        address.sin_family = AF_INET;
+        address.sin_port   = htons(bound.port);
+        if (inet_pton(AF_INET, bound.ip.c_str(), &address.sin_addr) != 1 ||
+            bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) || (!udp && listen(fd, 32))) {
             close(fd);
             throw std::runtime_error("listen_failed");
         }
@@ -109,6 +112,7 @@ struct Gb28181ManagementImpl::Impl {
         std::string device, id, ssrc, call, from, to, uri, branch, cseq, ack, state{"idle"}, error;
         Time retry{}, started{}, wanted{}, lastMedia{};
         bool allocated{false}, established{false}, udp{false};
+        std::shared_ptr<media::PsStream> ps;
     };
     struct Command {
         Json input;
@@ -123,18 +127,18 @@ struct Gb28181ManagementImpl::Impl {
     std::atomic<bool> running_{false};
     std::thread worker_;
     std::unique_ptr<gb::ConfigStore> store_;
-    IHttpClient* http_{nullptr};  // Registered before this service; outlives its joined worker.
-    Json config_{{"enabled", false},         {"platformId", "34020000002000000001"},
-                 {"realm", "3402000000"},    {"address", ""},
-                 {"sipPort", 5060},          {"heartbeatTimeout", 180},
+    // The site's addresses from the hello; the service starts only with them.
+    util::listeners::Gb28181 addresses_;
+    Json config_{{"platformId", "34020000002000000001"},
+                 {"realm", "3402000000"},
+                 {"heartbeatTimeout", 180},
                  {"devices", Json::object()}};
     std::map<int, Connection> connections_;
     std::map<std::string, Device> devices_;
     std::map<std::string, Stream> streams_;
-    std::deque<Json> releases_;
-    int listener_{-1}, udpListener_{-1}, sequence_{1}, mediaPort_{9001}, udpMediaPort_{0};
-    std::unique_ptr<gb::UdpMediaBridge> udpMedia_;
-    Time nextMediaCheck_{};
+    int listener_{-1}, udpListener_{-1}, sequence_{1};
+    std::unique_ptr<gb::MediaReceiver> media_;
+    Time nextSnapshot_{};
     std::string serviceError_;
 
     ~Impl() {
@@ -142,16 +146,8 @@ struct Gb28181ManagementImpl::Impl {
         if (worker_.joinable())
             worker_.join();
     }
-    Json Media(const Json& input) {
-        const auto response = http_->Post(kMediaApi, input.dump(), "application/json", 1, 1);
-        const auto result   = Json::parse(response.body, nullptr, false);
-        if (response.statusCode != 200 || !result.is_object() || result.value("code", -1) != 0)
-            throw std::runtime_error("media_unavailable");
-        return result;
-    }
-    std::string Address(int fd) const {
-        const auto configured = config_.value("address", "");
-        return configured.empty() ? connections_.at(fd).local : configured;
+    std::string SipAddress() const {
+        return addresses_.sip.Text();
     }
     bool Online(const Device& device) const {
         return device.fd >= 0 && connections_.count(device.fd) && Clock::now() < device.expires &&
@@ -184,6 +180,11 @@ struct Gb28181ManagementImpl::Impl {
         if (!connections_.count(fd))
             return;
         auto& connection = connections_.at(fd);
+        // A request the platform starts goes to the address the device
+        // registered from and counts as a camera connection (GBR-7).
+        if (message.rfind("SIP/2.0 ", 0) != 0 &&
+            !util::egress::Permit(util::egress::Kind::kCamera, connection.peer))
+            return;
         if (connection.udp) {
             const auto parsed = gb::SipDatagram::Parse(message);
             connection.datagram.Sent(parsed, message, Clock::now());
@@ -202,7 +203,7 @@ struct Gb28181ManagementImpl::Impl {
                         const std::string& to, const std::string& call, const std::string& cseq,
                         const std::string& branch, const std::string& body = "",
                         const std::string& content = "", const std::string& extra = "") {
-        const auto address = Address(fd) + ":" + std::to_string(config_.value("sipPort", 5060));
+        const auto address = SipAddress();
         const bool udp     = connections_.at(fd).udp;
         return method + " " + uri + " SIP/2.0\r\nVia: SIP/2.0/" + (udp ? "UDP " : "TCP ") + address +
                ";branch=" + branch + ";rport\r\nFrom: " + from + "\r\nTo: " + to + "\r\nCall-ID: " + call +
@@ -245,8 +246,10 @@ struct Gb28181ManagementImpl::Impl {
                                  gb::CatalogQuery(id, device.sn), "Application/MANSCDP+xml"));
     }
     void StopStream(Stream& stream, bool sendBye = true) {
-        if (stream.udp && udpMedia_ && !stream.ssrc.empty())
-            udpMedia_->Remove(std::stoul(stream.ssrc));
+        if (media_ && !stream.ssrc.empty())
+            media_->Forget(std::stoul(stream.ssrc));
+        media::PsStreamHub::Instance().Finish(stream.id, stream.ps);
+        stream.ps.reset();
         const auto device = devices_.find(stream.device);
         if (sendBye && device != devices_.end() && connections_.count(device->second.fd) &&
             !stream.call.empty()) {
@@ -262,12 +265,6 @@ struct Gb28181ManagementImpl::Impl {
                 // A full signaling queue or failed socket must not prevent media
                 // lease cleanup when a device goes offline or changes transport.
             }
-        }
-        if (stream.allocated) {
-            // Release in the event loop, one request at a time. A failed media
-            // server must not multiply config-save/shutdown latency by channel count.
-            if (releases_.size() < 512)
-                releases_.push_back({{"action", "release"}, {"id", stream.id}, {"ssrc", stream.ssrc}});
         }
         stream.allocated   = false;
         stream.established = false;
@@ -516,36 +513,25 @@ struct Gb28181ManagementImpl::Impl {
         }
         stream.device = owner;
         stream.udp    = config_["devices"][owner].value("mediaTransport", "tcp") == "udp";
-        // Decimal 10-digit live SSRC (leading 0), randomized; SRS rejects collisions.
-        stream.ssrc = "0" + config_.value("realm", "3402000000").substr(3, 5) +
-                      std::to_string(1000 + (std::stoul(gb::RandomHex(4), nullptr, 16) % 9000));
-        const auto allocation = Media({{"id", stream.id}, {"ssrc", stream.ssrc}});
-        const auto port       = allocation.value("port", 0);
-        if (!allocation.value("is_tcp", false) || port < 1 || port > 65535 ||
-            !allocation.value("managed", false))
-            throw std::runtime_error("media_unavailable");
-        stream.allocated = true;
+        // Decimal 10-digit live SSRC (leading 0), randomized and unique among
+        // this platform's streams, which is how the receiver tells them apart.
+        do {
+            stream.ssrc = "0" + config_.value("realm", "3402000000").substr(3, 5) +
+                          std::to_string(1000 + (std::stoul(gb::RandomHex(4), nullptr, 16) % 9000));
+        } while (std::any_of(streams_.begin(), streams_.end(), [&](const auto& other) {
+            return &other.second != &stream && other.second.allocated && other.second.ssrc == stream.ssrc;
+        }));
+        if (!media_)
+            throw std::runtime_error("listen_failed");
+        stream.ps = media::PsStreamHub::Instance().Begin(stream.id);
         try {
-            if (stream.udp) {
-                if (!udpMedia_) {
-                    udpMedia_     = std::make_unique<gb::UdpMediaBridge>(port);
-                    udpMediaPort_ = port;
-                }
-                if (udpMediaPort_ != port)
-                    throw std::runtime_error("media_unavailable");
-                udpMedia_->Add(std::stoul(stream.ssrc), device.ip);
-            }
+            media_->Expect(std::stoul(stream.ssrc), device.ip, stream.udp, stream.ps);
         } catch (...) {
-            StopStream(stream, false);
+            media::PsStreamHub::Instance().Finish(stream.id, stream.ps);
+            stream.ps.reset();
             throw;
         }
-        // Allocation performs I/O. Shutdown may have begun while it was in
-        // flight; release the resource without starting a new SIP dialog.
-        if (util::ProcessShutdown::Requested()) {
-            StopStream(stream, false);
-            return;
-        }
-        mediaPort_       = port;
+        stream.allocated = true;
         stream.call      = gb::RandomHex();
         stream.from      = From();
         stream.to        = To(stream.id);
@@ -558,8 +544,8 @@ struct Gb28181ManagementImpl::Impl {
         stream.error.clear();
         Queue(device.fd, Request(device.fd, "INVITE", stream.uri, stream.from, stream.to, stream.call,
                                  stream.cseq, stream.branch,
-                                 gb::Offer(config_.value("platformId", ""), Address(device.fd), port,
-                                           stream.ssrc, stream.udp),
+                                 gb::Offer(config_.value("platformId", ""), addresses_.media.ip,
+                                           addresses_.media.port, stream.ssrc, stream.udp),
                                  "application/sdp",
                                  "Subject: " + stream.id + ":" + stream.ssrc + "," +
                                      config_.value("platformId", "") + ":0\r\n"));
@@ -571,7 +557,8 @@ struct Gb28181ManagementImpl::Impl {
         snapshot["tcpListening"] = listener_ >= 0;
         snapshot["udpListening"] = udpListener_ >= 0;
         snapshot["error"]        = serviceError_;
-        snapshot["mediaPort"]    = mediaPort_;
+        snapshot["sipAddress"]   = addresses_.sip.Text();
+        snapshot["mediaAddress"] = addresses_.media.Text();
         snapshot["devices"]      = Json::array();
         for (const auto& item : config_["devices"].items()) {
             Json row = item.value();
@@ -612,65 +599,29 @@ struct Gb28181ManagementImpl::Impl {
     Json Apply(const Json& request) {
         const auto action = Field(request, "action");
         if (action == "savePlatform") {
+            // Where GB28181 listens is the site's choice, made through the
+            // service (specs/0044, GBR-2); the console sets identity only.
+            for (const auto* key : {"enabled", "sipPort", "address", "mediaPort"})
+                if (request.contains(key))
+                    throw std::runtime_error("listeners_set_by_site");
             auto candidate          = config_;
             candidate["platformId"] = Field(request, "platformId", config_["platformId"]);
             candidate["realm"]      = Field(request, "realm", config_["realm"]);
-            candidate["address"]    = Field(request, "address", config_["address"]);
-            candidate["enabled"]    = request.value("enabled", config_.value("enabled", false));
-            candidate["sipPort"]    = request.value("sipPort", config_.value("sipPort", 5060));
             candidate["heartbeatTimeout"] =
                 request.value("heartbeatTimeout", config_.value("heartbeatTimeout", 180));
-            const auto realm   = candidate["realm"].get<std::string>();
-            const auto address = candidate["address"].get<std::string>();
-            const int port = candidate["sipPort"], heartbeat = candidate["heartbeatTimeout"];
+            const auto realm    = candidate["realm"].get<std::string>();
+            const int heartbeat = candidate["heartbeatTimeout"];
             if (!gb::IsId(candidate["platformId"]) || realm.size() != 10 ||
                 !std::all_of(realm.begin(), realm.end(), [](char c) { return c >= '0' && c <= '9'; }) ||
-                (!address.empty() && !gb::IsIpv4(address)) || port < 1024 || port > 65535 ||
-                std::set<int>{1936, 1985, 8000, 9000, 9001, 18088}.count(port) || heartbeat < 15 ||
-                heartbeat > 3600)
+                heartbeat < 15 || heartbeat > 3600)
                 throw std::runtime_error("invalid_parameter");
             if (candidate["realm"] != config_["realm"] && !config_["devices"].empty())
                 throw std::runtime_error("realm_in_use");
-            const bool reopen = candidate["enabled"] != config_["enabled"] ||
-                                candidate["sipPort"] != config_["sipPort"] || listener_ < 0 ||
-                                udpListener_ < 0;
-            int nextListener    = listener_;
-            int nextUdpListener = udpListener_;
-            if (reopen) {
-                nextListener = candidate.value("enabled", false) ? Listener(port) : -1;
-                try {
-                    nextUdpListener = candidate.value("enabled", false) ? Listener(port, true) : -1;
-                } catch (...) {
-                    if (nextListener >= 0)
-                        close(nextListener);
-                    throw;
-                }
-            }
-            try {
-                store_->Save(candidate);
-            } catch (...) {
-                if (reopen && nextListener >= 0)
-                    close(nextListener);
-                if (reopen && nextUdpListener >= 0)
-                    close(nextUdpListener);
-                throw;
-            }
-            // Address/identity changes also invalidate existing dialogs.
+            store_->Save(candidate);
+            // Identity changes invalidate existing dialogs.
             while (!connections_.empty())
                 Drop(connections_.begin()->first);
-            if (reopen) {
-                if (listener_ >= 0)
-                    close(listener_);
-                listener_ = nextListener;
-                if (udpListener_ >= 0)
-                    close(udpListener_);
-                udpListener_ = nextUdpListener;
-            }
             config_ = std::move(candidate);
-            if (!config_.value("enabled", false)) {
-                udpMedia_.reset();
-                udpMediaPort_ = 0;
-            }
             serviceError_.clear();
         } else if (action == "saveDevice") {
             const auto id = Field(request, "id");
@@ -786,7 +737,8 @@ struct Gb28181ManagementImpl::Impl {
                 device.error = "catalog_timeout";
             }
         }
-        // At most one new media allocation per tick; a stalled SRS cannot fan out blocking work.
+        // At most one new INVITE per tick, so a site with many channels does
+        // not start them all in one burst.
         bool attempted = false;
         for (auto it = streams_.begin(); it != streams_.end();) {
             auto& stream = it->second;
@@ -800,10 +752,27 @@ struct Gb28181ManagementImpl::Impl {
                     stream.state = "stream_failed";
                 }
             }
-            if (now - stream.wanted > 120s) {
+            const auto readerless = stream.ps ? stream.ps->ReaderlessSince() : std::nullopt;
+            if (now - stream.wanted > 120s ||
+                (stream.established && readerless && now - *readerless > kReaderlessLimit)) {
                 StopStream(stream);
                 it = streams_.erase(it);
                 continue;
+            }
+            if (stream.ps) {
+                if (const auto last = stream.ps->LastPush(); last && stream.established) {
+                    stream.lastMedia = *last;
+                    stream.state     = "receiving";
+                    stream.error.clear();
+                }
+                // A reader that falls behind ends the stream whole; it is
+                // invited again rather than trimmed (GBR-5).
+                if (stream.ps->Overflowed()) {
+                    stream.error = "reader_behind";
+                    StopStream(stream);
+                    stream.state = "stream_failed";
+                    stream.retry = now;
+                }
             }
             if (stream.allocated && ((stream.state == "inviting" && now - stream.started > 15s) ||
                                      (stream.established && now - stream.lastMedia > 20s))) {
@@ -811,7 +780,7 @@ struct Gb28181ManagementImpl::Impl {
                 StopStream(stream);
                 stream.state = "stream_failed";
             }
-            if (!stream.allocated && now >= stream.retry && !attempted && config_.value("enabled", false) &&
+            if (!stream.allocated && now >= stream.retry && !attempted &&
                 !util::ProcessShutdown::Requested()) {
                 attempted    = true;
                 stream.retry = now + 10s;
@@ -824,36 +793,8 @@ struct Gb28181ManagementImpl::Impl {
             }
             ++it;
         }
-        if (!releases_.empty()) {
-            auto release = std::move(releases_.front());
-            releases_.pop_front();
-            try {
-                Media(release);
-            } catch (...) { /* SRS's bounded lease is the fallback. */
-            }
-        }
-        if (now >= nextMediaCheck_) {
-            nextMediaCheck_ = now + 3s;
-            try {
-                const auto response =
-                    http_->Get("http://127.0.0.1:1985/api/v1/streams/?start=0&count=1000", 1, 1);
-                const auto body = Json::parse(response.body, nullptr, false);
-                if (body.is_object() && body.value("code", -1) == 0 && body.contains("streams") &&
-                    body["streams"].is_array())
-                    for (const auto& item : body["streams"]) {
-                        const auto id = item.value("name", "");
-                        if (item.value("app", "") == "live" && streams_.count(id) &&
-                            item.contains("publish") && item["publish"].value("active", false)) {
-                            auto& stream = streams_.at(id);
-                            if (stream.allocated && stream.established) {
-                                stream.lastMedia = now;
-                                stream.state     = "receiving";
-                                stream.error.clear();
-                            }
-                        }
-                    }
-            } catch (...) { /* A failed observation never becomes a false success. */
-            }
+        if (now >= nextSnapshot_) {
+            nextSnapshot_ = now + 3s;
             PublishSnapshot();
         }
     }
@@ -1034,17 +975,9 @@ struct Gb28181ManagementImpl::Impl {
         }
         while (!connections_.empty())
             Drop(connections_.begin()->first);
-        udpMedia_.reset();
-        // Bound shutdown work. Remaining orphan sessions expire in SRS itself.
-        for (int count = 0; count < 4 && !releases_.empty(); ++count) {
-            auto release = std::move(releases_.front());
-            releases_.pop_front();
-            try {
-                Media(release);
-            } catch (...) {
-                break;
-            }
-        }
+        for (auto& item : streams_)
+            StopStream(item.second, false);
+        media_.reset();
         if (listener_ >= 0) {
             close(listener_);
             listener_ = -1;
@@ -1066,8 +999,13 @@ struct Gb28181ManagementImpl::Impl {
 Gb28181ManagementImpl::Gb28181ManagementImpl() : impl_(std::make_unique<Impl>()) {}
 Gb28181ManagementImpl::~Gb28181ManagementImpl() = default;
 void Gb28181ManagementImpl::Init() {
-    auto& state       = *impl_;
-    state.http_       = &ServiceRegistry::Instance().Get<IHttpClient>();
+    auto& state          = *impl_;
+    const auto addresses = util::listeners::Gb28181Addresses();
+    if (!addresses) {
+        LOG_INFO("{}", "GB28181 is not switched on by the site; it opens no port");
+        return;
+    }
+    state.addresses_  = *addresses;
     state.store_      = std::make_unique<gb::ConfigStore>(path::GetCfgPath("gb28181"));
     const auto config = state.store_->Load();
     if (!config.empty()) {
@@ -1078,16 +1016,21 @@ void Gb28181ManagementImpl::Init() {
     }
     for (const auto& item : state.config_["devices"].items())
         state.devices_.emplace(item.key(), Impl::Device{});
-    if (state.config_.value("enabled", false)) {
-        try {
-            state.listener_    = Listener(state.config_.value("sipPort", 5060));
-            state.udpListener_ = Listener(state.config_.value("sipPort", 5060), true);
-        } catch (...) {
-            if (state.listener_ >= 0)
-                close(state.listener_);
-            state.listener_     = -1;
-            state.serviceError_ = "listen_failed";
-        }
+    try {
+        state.listener_    = Listener(state.addresses_.sip);
+        state.udpListener_ = Listener(state.addresses_.sip, true);
+        state.media_       = std::make_unique<gb::MediaReceiver>(state.addresses_.media);
+    } catch (const std::exception& error) {
+        if (state.listener_ >= 0)
+            close(state.listener_);
+        if (state.udpListener_ >= 0)
+            close(state.udpListener_);
+        state.listener_    = -1;
+        state.udpListener_ = -1;
+        state.media_.reset();
+        state.serviceError_ = "listen_failed";
+        LOG_ERRO("GB28181 cannot listen on SIP {} and media {}: {}", state.addresses_.sip.Text(),
+                 state.addresses_.media.Text(), error.what());
     }
     state.PublishSnapshot();
     state.running_ = true;

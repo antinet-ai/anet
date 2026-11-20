@@ -88,9 +88,13 @@ static constexpr const char* kNewDirPrefix = "prod_X86_";
 static constexpr const char* kPlatformDirRegex = "prod_[A-Z0-9]+_([0-9]+)_.*";
 
 /// Engine type identifier reported to frontend / device info API.
+#ifdef ANET_VISION_NN_USE_OPENVINO_BACKEND
+static constexpr const char* kBackendType = "OPENVINO";
+#else
 static constexpr const char* kBackendType = "ONNX_RUNTIME";
-static constexpr const char* kEngineType  = "X86";
-static constexpr bool kSupportsRkllm      = false;
+#endif
+static constexpr const char* kEngineType = "X86";
+static constexpr bool kSupportsRkllm     = false;
 
 /// Model binary file extension for CPU backend (.onnx used directly).
 static constexpr const char* kModelFileExt = ".onnx";

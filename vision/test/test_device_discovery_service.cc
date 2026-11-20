@@ -41,32 +41,49 @@ TEST_CASE("DeviceDiscoveryService: classify receive errors", "[device-discovery]
     REQUIRE(ClassifyMulticastReceiveError(ENETDOWN) == MulticastReceiveAction::kRestartSocket);
 }
 
-TEST_CASE("DeviceDiscoveryService: production protocol is probe only", "[device-discovery]") {
+TEST_CASE("DeviceDiscoveryService: only a probe is answered, at a bounded rate", "[device-discovery]") {
     using anet::vision::service::detail::IsProductionDiscoveryCommandAllowed;
-    using anet::vision::service::detail::IsProductionDiscoveryCommandAuthenticationRequired;
+    using anet::vision::service::detail::ProbeRateLimit;
 
     REQUIRE(IsProductionDiscoveryCommandAllowed("probe"));
-    REQUIRE_FALSE(IsProductionDiscoveryCommandAuthenticationRequired("probe"));
-    REQUIRE_FALSE(IsProductionDiscoveryCommandAllowed("modifyNetCard"));
-    REQUIRE_FALSE(IsProductionDiscoveryCommandAllowed("writeHWInfo"));
-    REQUIRE_FALSE(IsProductionDiscoveryCommandAllowed("modifyAuthCode"));
-    REQUIRE_FALSE(IsProductionDiscoveryCommandAllowed("queryAuthMessage"));
-    REQUIRE_FALSE(IsProductionDiscoveryCommandAllowed(""));
-    REQUIRE(IsProductionDiscoveryCommandAuthenticationRequired("modifyNetCard"));
-    REQUIRE(IsProductionDiscoveryCommandAuthenticationRequired("writeHWInfo"));
-    REQUIRE(IsProductionDiscoveryCommandAuthenticationRequired("modifyAuthCode"));
-    REQUIRE(IsProductionDiscoveryCommandAuthenticationRequired("queryAuthMessage"));
-    REQUIRE_FALSE(IsProductionDiscoveryCommandAuthenticationRequired("unknown"));
+    for (const auto* command : {"modifyNetCard", "writeHWInfo", "modifyAuthCode", "queryAuthMessage", ""})
+        REQUIRE_FALSE(IsProductionDiscoveryCommandAllowed(command));
+
+    ProbeRateLimit limit;
+    const auto start = ProbeRateLimit::Clock::now();
+    CHECK(limit.Admit("192.0.2.1", start));
+    CHECK_FALSE(limit.Admit("192.0.2.1", start + std::chrono::milliseconds(999)));
+    CHECK(limit.Admit("192.0.2.1", start + std::chrono::milliseconds(1000)));
+    const auto later = start + std::chrono::seconds(5);
+    for (std::size_t sender = 0; sender < ProbeRateLimit::kAnswersPerSecond; ++sender)
+        CHECK(limit.Admit("198.51.100." + std::to_string(sender), later));
+    CHECK_FALSE(limit.Admit("203.0.113.1", later + std::chrono::milliseconds(10)));
+    CHECK(limit.Admit("203.0.113.1", later + std::chrono::seconds(1)));
+}
+
+TEST_CASE("DeviceDiscoveryService: the probe answer names only the interface, model and version",
+          "[device-discovery]") {
+    const auto answer =
+        anet::vision::service::detail::ProbeAnswer("request-7", "eth0", "192.0.2.10", "Box 9", "1.2.3");
+    CHECK(answer.at("reqId") == "request-7");
+    CHECK(answer.at("type") == "ack");
+    const auto& cards = answer.at("resData").at("netCardList");
+    REQUIRE(cards.size() == 1);
+    CHECK(cards[0] == nlohmann::json{{"ethName", "eth0"}, {"ipAddr", "192.0.2.10"}});
+    const auto text = answer.dump();
+    for (const auto* absent : {"deviceSn", "netMask", "gateway", "dhcp", "mainCard"})
+        CHECK(text.find(absent) == std::string::npos);
+    CHECK(answer.at("resData").at("devInfoList").size() == 2);
 }
 
 TEST_CASE("DeviceDiscoveryService: lifecycle safety", "[device-discovery]") {
     SECTION("Stop before Start is safe") {
-        anet::vision::service::DeviceDiscoveryServiceImpl sut("239.255.0.0", 46000);
+        anet::vision::service::DeviceDiscoveryServiceImpl sut("eth0", "239.255.0.0", 46000);
         sut.Stop();  // Must not crash
     }
 
     SECTION("Double Stop is safe") {
-        anet::vision::service::DeviceDiscoveryServiceImpl sut("239.255.0.0", 46000);
+        anet::vision::service::DeviceDiscoveryServiceImpl sut("eth0", "239.255.0.0", 46000);
         sut.Stop();
         sut.Stop();  // Must not crash
     }
@@ -80,7 +97,7 @@ TEST_CASE("DeviceDiscoveryService: Start then Stop", "[device-discovery]") {
     // environment-dependent branch inside the mock contract.
     ALLOW_CALL(networkSvc, GetCardRealInfos()).RETURN(std::vector<anet::vision::platform::NetCardInfo>{});
 
-    anet::vision::service::DeviceDiscoveryServiceImpl sut("239.255.0.0", 46000);
+    anet::vision::service::DeviceDiscoveryServiceImpl sut("eth0", "239.255.0.0", 46000);
     REQUIRE_NOTHROW(sut.Start());
     REQUIRE_NOTHROW(sut.Stop());
 }

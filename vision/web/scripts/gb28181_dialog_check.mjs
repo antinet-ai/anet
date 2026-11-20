@@ -11,16 +11,17 @@ assert.deepEqual(errors, [])
 const script = compileScript(descriptor, { id: 'gb-test' })
 const access = await readFile(new URL('../src/views/gam/taskManager/components/gb28181Access.js', import.meta.url), 'utf8')
 const device = { id: '34020000001110000001', username: 'auth-account', hasPassword: true, online: true, state: 'registered', channels: [{ id: '34020000001320000001', name: 'Entrance', added: false, state: 'idle', error: '' }] }
-const config = { enabled: true, listening: true, platformId: '34020000002000000001', realm: '3402000000', address: '', sipPort: 5060, heartbeatTimeout: 180, devices: [device] }
+const config = { listening: true, platformId: '34020000002000000001', realm: '3402000000', heartbeatTimeout: 180, sipAddress: '192.0.2.10:5060', mediaAddress: '192.0.2.10:9000', devices: [device] }
 
-async function dialog(handler = () => config, network = async () => ({ resData: { netCardList: [] } })) {
-  const calls = [], events = [], timers = [], networkCalls = []
+async function dialog(handler = () => config) {
+  const calls = [], events = [], timers = [], otherCalls = []
   const context = vm.createContext({ console, window: { location: { hostname: '192.0.2.10' } }, setInterval: fn => { timers.push(fn); return timers.length }, clearInterval() {} })
   const mocks = {
     vue, '@/i18n': { t: (key, values) => values ? `${key}:${values.code}` : key },
+    '@/utils/apiError': { normalizeApiError: error => ({ message: error?.resMsg?.[0]?.msgText || '' }) },
     'element-plus': { ElMessageBox: { confirm: async () => {} } },
     '@/utils/request': { request: async request => {
-      if (request.url === '/gtw/vision/network/QueryNetCard') { networkCalls.push(request); return network() }
+      if (request.url !== '/gtw/vision/Camera/Gb28181Manage') { otherCalls.push(request); return {} }
       calls.push(request.data); return { resData: { success: true, ...await handler(request.data) } }
     } }
   }
@@ -37,55 +38,24 @@ async function dialog(handler = () => config, network = async () => ({ resData: 
   const module = new vm.SourceTextModule(script.content, { context }); await module.link(linker); await module.evaluate()
   const scope = vue.effectScope()
   const state = scope.run(() => module.namespace.default.setup({}, { expose() {}, emit: event => events.push(event) }))
-  return { state, calls, events, timers, networkCalls, stop: () => scope.stop() }
+  return { state, calls, events, timers, otherCalls, stop: () => scope.stop() }
 }
 
-const networkFixture = async () => ({ resData: { netCardList: [
-  { ipAddr: '192.0.2.10', ethName: 'eth0' }, { ipAddr: '192.0.2.10', ethName: 'eth1' },
-  { ipAddr: '192.0.2.11', ethName: 'eth2' }, { ipAddr: '0.0.0.0' }, { ipAddr: '127.0.0.1' },
-  { ipAddr: '224.0.0.1' }, { ipAddr: '256.1.1.1' }, { ipAddr: '::1' }, { ipAddr: '' }
-] } })
-test('GB automatic addressing stays automatic and offers only actual usable interfaces', async () => {
-  const d = await dialog(undefined, networkFixture); await d.state.open()
-  assert.equal(d.state.platform.address, ''); assert.equal(d.state.addressChoice.value, 'auto')
-  assert.match(descriptor.template.content, /<el-option value="auto"/)
-  assert.equal(d.state.addresses.value.length, 2)
-  assert.equal(d.state.addresses.value[0].name, 'eth0 / eth1')
-  assert.match(d.state.addressLabel(d.state.addresses.value[0]), /gbAccess.loginAddress/)
-  assert.doesNotMatch(d.state.addressLabel(d.state.addresses.value[1]), /gbAccess.loginAddress/)
-  assert.equal(d.networkCalls[0].method, 'get')
-  d.state.addressChoice.value = '192.0.2.11'; d.state.chooseAddress('192.0.2.11')
-  await d.state.refresh(); assert.equal(d.state.platform.address, '192.0.2.11')
+test('GB shows the addresses the site set and saves only the platform identity', async () => {
+  const d = await dialog(); await d.state.open()
+  assert.equal(d.state.sipAddress.value, '192.0.2.10:5060'); assert.equal(d.state.mediaAddress.value, '192.0.2.10:9000')
+  assert.doesNotMatch(descriptor.template.content, /el-switch|sipPort|QueryNetCard/)
   await d.state.savePlatform()
   const save = d.calls.find(c => c.action === 'savePlatform')
-  assert.equal(save.address, '192.0.2.11'); assert.equal(Object.hasOwn(save, 'addressChoice'), false)
-  d.state.addressChoice.value = 'auto'; d.state.chooseAddress('auto'); await d.state.savePlatform()
-  assert.equal(d.calls.filter(c => c.action === 'savePlatform').at(-1).address, '')
+  assert.deepEqual(Object.keys(save).sort(), ['action', 'heartbeatTimeout', 'platformId', 'realm'])
+  assert.equal(d.otherCalls.length, 0)
   d.state.close(); d.stop()
 })
-test('GB preserves existing custom addresses and supports explicit automatic reset', async () => {
-  const d = await dialog(() => ({ ...config, address: '198.51.100.8' }), networkFixture); await d.state.open()
-  assert.equal(d.state.addressChoice.value, 'manual'); assert.equal(d.state.addressAdvanced.value[0], 'address')
-  await d.state.savePlatform(); assert.equal(d.calls.find(c => c.action === 'savePlatform').address, '198.51.100.8')
-  d.state.enableManualAddress(false); await d.state.savePlatform()
-  assert.equal(d.calls.filter(c => c.action === 'savePlatform').at(-1).address, '')
-  d.state.close(); d.stop()
-})
-test('GB interface failures do not overwrite saved settings or block valid saves', async () => {
-  const d = await dialog(() => ({ ...config, address: '192.0.2.10' }), async () => { throw new Error('offline') }); await d.state.open()
-  assert.equal(d.state.ready.value, true); assert.equal(d.state.addressWarning.value, 'gbAccess.addressLoadFailed')
-  assert.equal(d.state.addresses.value.length, 0); assert.equal(d.state.platform.address, '192.0.2.10')
-  await d.state.savePlatform(); assert.equal(d.calls.find(c => c.action === 'savePlatform').address, '192.0.2.10')
-  d.state.close(); d.stop()
-})
-test('GB manual addresses require one usable IPv4 address', async () => {
-  const d = await dialog(); await d.state.open(); d.state.enableManualAddress(true)
-  for (const value of ['', '127.0.0.1', '0.0.0.0', '224.1.1.1', '255.255.255.255', '01.2.3.4', 'host.local', '192.0.2.10:5060', '192.0.2.10,192.0.2.11']) {
-    d.state.platform.address = value; await d.state.savePlatform(); assert.equal(d.state.message.value, 'gbAccess.invalidAddress')
-  }
-  assert.equal(d.calls.length, 1)
-  d.state.platform.address = '192.0.2.10'; await d.state.savePlatform()
-  assert.equal(d.calls.find(c => c.action === 'savePlatform').address, '192.0.2.10')
+test('GB switched off by the site shows the service refusal and blocks writes', async () => {
+  const refusal = 'Refused: GB28181 is not switched on; a site admin names its SIP and media addresses with `anet vision listeners gb28181 <sip ip:port> <media ip:port>` (specs/0044)'
+  const d = await dialog(() => { throw { resCode: 0, resMsg: [{ msgText: refusal }] } }); await d.state.open()
+  assert.equal(d.state.ready.value, false); assert.equal(d.state.message.value, refusal)
+  await d.state.savePlatform(); assert.equal(d.calls.length, 1)
   d.state.close(); d.stop()
 })
 test('GB page loads configuration and does not authenticate devices during list refresh', async () => {
@@ -94,8 +64,8 @@ test('GB page loads configuration and does not authenticate devices during list 
   assert.deepEqual(d.calls.map(c => c.action), ['list']); assert.equal(d.state.tab.value, 'devices')
   d.state.close(); d.stop()
 })
-test('GB disabled platform opens settings and unavailable load blocks writes', async () => {
-  let d = await dialog(() => ({ ...config, listening: false, enabled: false })); await d.state.open()
+test('GB platform that is not listening opens settings and unavailable load blocks writes', async () => {
+  let d = await dialog(() => ({ ...config, listening: false })); await d.state.open()
   assert.equal(d.state.tab.value, 'platform'); d.state.close(); d.stop()
   d = await dialog(() => { throw new Error('service_unavailable') }); await d.state.open(); await d.state.savePlatform()
   assert.equal(d.state.ready.value, false); assert.equal(d.calls.length, 1); d.state.close(); d.stop()

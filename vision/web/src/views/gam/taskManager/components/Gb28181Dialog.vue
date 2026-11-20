@@ -5,32 +5,15 @@
       <el-tab-pane :label="t('gbAccess.platformTab')" name="platform">
         <el-form label-position="top" :disabled="busy || !ready" class="gb-platform-form">
           <div class="gb-service-row">
-            <el-form-item :label="t('gbAccess.enabled')" class="gb-enable"><el-switch v-model="platform.enabled" :aria-label="t('gbAccess.enabled')" /></el-form-item>
             <span v-if="ready" class="gb-state" :class="listening ? 'gb-state--success' : 'gb-state--muted'"><i aria-hidden="true" />{{ listening ? t('gbAccess.listening') : t('gbAccess.notListening') }}</span>
           </div>
           <el-alert v-if="serviceError" :title="errorText(serviceError)" type="error" :closable="false" show-icon class="gb-message" />
           <div class="gb-form-grid">
             <el-form-item :label="t('gbAccess.platformId')"><el-input v-model.trim="platform.platformId" maxlength="20" class="gb-code-input" /></el-form-item>
             <el-form-item :label="t('gbAccess.realm')"><el-input v-model.trim="platform.realm" maxlength="10" class="gb-code-input" /></el-form-item>
-            <el-form-item class="gb-span-all">
-              <template #label><span class="gb-label-help">{{ t('gbAccess.address') }}<el-tooltip :content="t('gbAccess.addressTip')" placement="top" :show-after="200"><button type="button" class="gb-help" :aria-label="t('gbAccess.addressTip')">?</button></el-tooltip></span></template>
-              <div class="gb-address">
-                <el-select v-model="addressChoice" :loading="addressLoading" @change="chooseAddress">
-                  <el-option value="auto" :label="t('gbAccess.autoAddress')" />
-                  <el-option v-for="item in addresses" :key="item.address" :value="item.address" :label="addressLabel(item)" />
-                  <el-option v-if="addressChoice === 'manual'" value="manual" :label="t('gbAccess.manualAddress')" />
-                </el-select>
-                <el-alert v-if="addressWarning" :title="addressWarning" type="warning" :closable="false" class="gb-inline-alert" />
-                <el-collapse v-model="addressAdvanced" class="gb-advanced">
-                  <el-collapse-item :title="t('gbAccess.addressAdvanced')" name="address">
-                    <el-checkbox :model-value="addressChoice === 'manual'" @change="enableManualAddress">{{ t('gbAccess.manualAddress') }}</el-checkbox>
-                    <el-input v-if="addressChoice === 'manual'" v-model.trim="platform.address" :placeholder="t('gbAccess.manualAddressPlaceholder')" />
-                    <p class="gb-hint">{{ t('gbAccess.manualAddressTip') }}</p>
-                  </el-collapse-item>
-                </el-collapse>
-              </div>
-            </el-form-item>
-            <el-form-item :label="t('gbAccess.sipPort')"><el-input-number v-model="platform.sipPort" :min="1024" :max="65535" :precision="0" /></el-form-item>
+            <el-form-item :label="t('gbAccess.sipAddress')"><span class="gb-code">{{ sipAddress }}</span></el-form-item>
+            <el-form-item :label="t('gbAccess.mediaAddress')"><span class="gb-code">{{ mediaAddress }}</span></el-form-item>
+            <p class="gb-hint gb-span-all">{{ t('gbAccess.addressesTip') }}</p>
             <el-form-item :label="t('gbAccess.heartbeatSetting')"><el-input-number v-model="platform.heartbeatTimeout" :min="15" :max="3600" :precision="0" /></el-form-item>
           </div>
         </el-form>
@@ -94,41 +77,25 @@
 import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { request } from '@/utils/request'
+import { normalizeApiError } from '@/utils/apiError'
 import { t } from '@/i18n'
-import { deviceRequest, errorText, isServerAddress, mergeDevices, serverAddresses, stateText } from './gb28181Access.js'
+import { deviceRequest, errorText, mergeDevices, stateText } from './gb28181Access.js'
 const emit = defineEmits(['saved'])
 const visible = ref(false), busy = ref(false), ready = ref(false), tab = ref('devices'), devices = ref([])
 const deviceEditor = ref(null), deviceEditorVisible = ref(false), deviceAdvanced = ref([]), expandedDevices = ref([])
 const message = ref(''), messageType = ref('info'), listening = ref(false), serviceError = ref(''), editing = ref(false)
-const platform = reactive({ enabled: false, platformId: '', realm: '', address: '', sipPort: 5060, heartbeatTimeout: 180 })
+const platform = reactive({ platformId: '', realm: '', heartbeatTimeout: 180 })
+const sipAddress = ref(''), mediaAddress = ref('')
 const deviceForm = reactive({ id: '', username: '', password: '', hasPassword: false, allowUnauthenticated: false, mediaTransport: 'tcp' })
-const browserHost = window.location.hostname
-const addresses = ref([]), addressChoice = ref('auto'), addressLoading = ref(false), addressWarning = ref(''), addressAdvanced = ref([])
 let timer, generation = 0, refreshing = false
-function addressLabel(item) { return `${item.address}${item.name ? ` (${item.name})` : ''}${item.address === browserHost ? ` — ${t('gbAccess.loginAddress')}` : ''}` }
-function chooseAddress(value) { platform.address = value === 'manual' ? platform.address : value === 'auto' ? '' : value }
-function enableManualAddress(enabled) {
-  addressChoice.value = enabled ? 'manual' : 'auto'
-  if (!enabled) platform.address = ''
-}
-async function loadAddresses() {
-  const token = generation
-  addressLoading.value = true
-  try {
-    const result = await request({ url: '/gtw/vision/network/QueryNetCard', method: 'get', timeout: 10000 })
-    if (token !== generation) return
-    if (!Array.isArray(result.resData?.netCardList)) throw new Error('network_unavailable')
-    addresses.value = serverAddresses(result.resData.netCardList)
-    if (!addresses.value.length) addressWarning.value = t('gbAccess.noAddresses')
-  } catch { if (token === generation) addressWarning.value = t('gbAccess.addressLoadFailed') }
-  finally { if (token === generation) addressLoading.value = false }
-}
 async function api(data) {
   const response = await request({ url: '/gtw/vision/Camera/Gb28181Manage', method: 'post', data, timeout: 30000 })
   if (!response.resData?.success) throw new Error(response.resData?.error || 'service_unavailable')
   return response.resData
 }
-function fail(error) { messageType.value = 'error'; message.value = errorText(error.message) }
+// An Error carries one of the platform's codes; anything else is the
+// service's own answer, such as its refusal while GB28181 is switched off.
+function fail(error) { messageType.value = 'error'; message.value = error instanceof Error ? errorText(error.message) : normalizeApiError(error).message || errorText('') }
 function resetDevice() { deviceEditorVisible.value = false; deviceAdvanced.value = []; editing.value = false; Object.assign(deviceForm, { id: '', username: '', password: '', hasPassword: false, allowUnauthenticated: false, mediaTransport: 'tcp' }) }
 function revealDeviceEditor() { nextTick(() => deviceEditor.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })) }
 function startDevice() { resetDevice(); deviceEditorVisible.value = true; revealDeviceEditor() }
@@ -147,6 +114,7 @@ async function refresh(loadPlatform = false) {
     const result = await api({ action: 'list' })
     if (token !== generation) return
     if (loadPlatform === true) for (const key of Object.keys(platform)) platform[key] = result[key]
+    sipAddress.value = result.sipAddress; mediaAddress.value = result.mediaAddress
     devices.value = mergeDevices(devices.value, result.devices)
     listening.value = result.listening; serviceError.value = result.error; ready.value = true
   } catch (error) { if (token === generation) fail(error) }
@@ -154,14 +122,11 @@ async function refresh(loadPlatform = false) {
 }
 async function open() {
   ++generation; refreshing = false; visible.value = true; ready.value = false; message.value = ''; devices.value = []; expandedDevices.value = []; resetDevice()
-  addresses.value = []; addressWarning.value = ''; addressChoice.value = 'auto'; addressAdvanced.value = []
   const token = generation
   tab.value = 'devices'; busy.value = true
   try {
-    await Promise.all([refresh(true), loadAddresses()])
+    await refresh(true)
     if (token !== generation) return
-    addressChoice.value = !platform.address ? 'auto' : addresses.value.some(item => item.address === platform.address) ? platform.address : 'manual'
-    if (addressChoice.value === 'manual') addressAdvanced.value = ['address']
     if (!listening.value) tab.value = 'platform'
   }
   finally { if (token === generation) busy.value = false }
@@ -184,9 +149,6 @@ async function perform(data, after = () => {}) {
 }
 async function savePlatform() {
   if (busy.value || !ready.value) return
-  if ((addressChoice.value === 'manual' && !platform.address) || (platform.address && !isServerAddress(platform.address))) {
-    messageType.value = 'error'; message.value = t('gbAccess.invalidAddress'); return
-  }
   await perform({ action: 'savePlatform', ...platform })
 }
 async function saveDevice() {
@@ -212,9 +174,6 @@ defineExpose({ open })
 .gb-tabs :deep(.el-tabs__item) { font-size: 14px; }
 .gb-message { margin-bottom: 14px; }
 .gb-service-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 0 16px; margin-bottom: 16px; border-bottom: 1px solid var(--border-light); }
-.gb-enable.el-form-item { display: flex; align-items: center; gap: 12px; margin-bottom: 0; }
-.gb-enable :deep(.el-form-item__label) { margin: 0; height: auto; line-height: 32px; }
-.gb-enable :deep(.el-form-item__content) { flex: none; }
 .gb-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
 .gb-form-grid :deep(.el-form-item) { min-width: 0; margin-bottom: 16px; }
 .gb-form-grid :deep(.el-form-item__label) { height: auto; margin-bottom: 6px; padding: 0; color: var(--text-secondary); font-size: 13px; line-height: 20px; }
@@ -222,11 +181,9 @@ defineExpose({ open })
 .gb-span-all { grid-column: 1 / -1; }
 .gb-code, .gb-code-input :deep(input) { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .gb-code { font-size: 12px; white-space: nowrap; color: var(--text-primary); }
-.gb-label-help, .gb-channel-heading { display: flex; align-items: center; gap: 8px; }
+.gb-channel-heading { display: flex; align-items: center; gap: 8px; }
 .gb-help { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 1px solid var(--border-color); border-radius: 50%; background: transparent; color: var(--text-secondary); font-family: inherit; font-size: 11px; line-height: 1; cursor: help; padding: 0; flex-shrink: 0; }
 .gb-help:hover, .gb-help:focus-visible { color: var(--primary-color); border-color: var(--primary-color); }
-.gb-address { width: 100%; }
-.gb-inline-alert { margin-top: 8px; }
 .gb-advanced { margin-top: 8px; border-bottom: 0; }
 .gb-advanced :deep(.el-collapse-item__header) { height: 36px; color: var(--text-secondary); font-size: 12px; background: transparent; }
 .gb-advanced :deep(.el-collapse-item__wrap) { background: transparent; }

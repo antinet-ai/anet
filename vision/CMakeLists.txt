@@ -103,6 +103,7 @@ endif()
 option(ANET_VISION_NN_USE_SOPHON_BACKEND "Enable Sophon TPU backend" ON)
 option(ANET_VISION_NN_USE_CPU_BACKEND "Enable CPU inference backend (ONNX Runtime)" OFF)
 option(ANET_VISION_NN_USE_RKNN_BACKEND "Enable Rockchip RKNN backend" OFF)
+option(ANET_VISION_NN_USE_OPENVINO_BACKEND "Run the CPU build's networks on OpenVINO instead of ONNX Runtime (specs/0037)" OFF)
 
 set(_anet_vision_nn_backend_count 0)
 foreach(_nn_backend_option
@@ -116,6 +117,9 @@ endforeach()
 if(NOT _anet_vision_nn_backend_count EQUAL 1)
     message(FATAL_ERROR "Exactly one NN backend must be enabled: Sophon, CPU, or RKNN")
 endif()
+if(ANET_VISION_NN_USE_OPENVINO_BACKEND AND NOT (ANET_VISION_NN_USE_CPU_BACKEND AND ANET_VISION_TARGET_ARCH STREQUAL "x86_64"))
+    message(FATAL_ERROR "OpenVINO runs the networks of the x86-64 CPU build only")
+endif()
 
 # The selected inference backend is a build-wide compile contract. Business,
 # API, and utility OBJECT libraries include the same backend-aware headers as
@@ -128,6 +132,9 @@ elseif(ANET_VISION_NN_USE_CPU_BACKEND)
         ANET_VISION_NN_USE_CPU_BACKEND
         ANET_VISION_NN_USE_HOST_BACKEND
         ANET_VISION_NN_USE_ONNX_BACKEND)
+    if(ANET_VISION_NN_USE_OPENVINO_BACKEND)
+        add_compile_definitions(ANET_VISION_NN_USE_OPENVINO_BACKEND)
+    endif()
 elseif(ANET_VISION_NN_USE_RKNN_BACKEND)
     add_compile_definitions(
         ANET_VISION_NN_USE_RKNN_BACKEND
@@ -487,7 +494,9 @@ include(cmake/tokenizers.cmake)
 if(ANET_VISION_NN_USE_SOPHON_BACKEND)
     include(cmake/device.cmake)
 endif()
-if(ANET_VISION_NN_USE_CPU_BACKEND)
+if(ANET_VISION_NN_USE_CPU_BACKEND AND ANET_VISION_NN_USE_OPENVINO_BACKEND)
+    include(cmake/openvino.cmake)
+elseif(ANET_VISION_NN_USE_CPU_BACKEND)
     include(cmake/onnxruntime.cmake)
 endif()
 if(ANET_VISION_NN_USE_RKNN_BACKEND)
@@ -498,7 +507,6 @@ if(ANET_VISION_MEDIA_USE_ROCKCHIP_BACKEND)
     include(cmake/rockchip_media.cmake)
 endif()
 include(cmake/pcap.cmake)
-include(cmake/srs.cmake)
 #Header - only third - party libraries
 add_library(nlohmann INTERFACE)
 target_include_directories(nlohmann SYSTEM INTERFACE ${CMAKE_SOURCE_DIR}/3rd/include)
@@ -605,7 +613,9 @@ set(COMMON_LIBS
 if(ANET_VISION_NN_USE_SOPHON_BACKEND)
     list(APPEND COMMON_LIBS bmlib bmrt bmcv bmvd bmvenc)
 endif()
-if(ANET_VISION_NN_USE_CPU_BACKEND)
+if(ANET_VISION_NN_USE_CPU_BACKEND AND ANET_VISION_NN_USE_OPENVINO_BACKEND)
+    list(APPEND COMMON_LIBS openvino)
+elseif(ANET_VISION_NN_USE_CPU_BACKEND)
     list(APPEND COMMON_LIBS onnxruntime)
 endif()
 if(ANET_VISION_NN_USE_RKNN_BACKEND)
@@ -825,6 +835,10 @@ anet_vision_install_runtime_license(libuuid
     "${CMAKE_CURRENT_SOURCE_DIR}/3rd/libuuid-1.0.3/COPYING")
 anet_vision_install_runtime_license(mp4v2
     "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mp4v2-2.0.0/COPYING")
+if(ANET_VISION_NN_USE_OPENVINO_BACKEND)
+    anet_vision_install_runtime_license(openvino
+        "${CMAKE_CURRENT_SOURCE_DIR}/3rd/openvino-2026.4.1-x86_64/docs/licensing/LICENSE")
+endif()
 anet_vision_install_runtime_license(onnxruntime
     "${CMAKE_CURRENT_SOURCE_DIR}/3rd/onnxruntime-linux-x64-1.26.0/LICENSE")
 anet_vision_install_runtime_license(onnxruntime
@@ -835,8 +849,6 @@ anet_vision_install_runtime_license(paho-mqtt-c
     "${CMAKE_CURRENT_SOURCE_DIR}/3rd/paho.mqtt.c-1.3.15/LICENSE")
 anet_vision_install_runtime_license(paho-mqtt-c
     "${CMAKE_CURRENT_SOURCE_DIR}/3rd/paho.mqtt.c-1.3.15/NOTICE")
-anet_vision_install_runtime_license(srs
-    "${CMAKE_CURRENT_SOURCE_DIR}/3rd/srs-6.0-r0/LICENSE")
 anet_vision_install_runtime_license(sqlitecpp
     "${CMAKE_CURRENT_SOURCE_DIR}/3rd/SQLiteCpp-3.3.3/LICENSE.txt")
 anet_vision_install_runtime_license(tokenizers-cpp

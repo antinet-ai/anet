@@ -51,7 +51,6 @@ REQUIRED_LICENSE_FILES = {
     "share/licenses/third-party/openssl/LICENSE.txt",
     "share/licenses/third-party/paho-mqtt-c/LICENSE",
     "share/licenses/third-party/paho-mqtt-c/NOTICE",
-    "share/licenses/third-party/srs/LICENSE",
     "share/licenses/third-party/sqlitecpp/LICENSE.txt",
     "share/licenses/third-party/tokenizers-cpp/LICENSE",
     "share/licenses/third-party/usockets/LICENSE",

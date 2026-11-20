@@ -11,6 +11,7 @@ name = "anet"
 path = "src/main.rs"
 
 [dependencies]
+anet-host-helper = { path = "../anet-host-helper" }
 anet-access = { path = "../anet-access" }
 anet-client = { path = "../anet-client" }
 anet-records = { path = "../anet-records" }
@@ -32,6 +33,7 @@ tracing-subscriber = "0.3.19"
 zeroize = "1.8.1"
 
 [target.'cfg(unix)'.dependencies]
+libc = "0.2.186"
 rustix = { version = "1.1.4", default-features = false, features = ["termios", "std"] }
 
 [target.'cfg(windows)'.dependencies]

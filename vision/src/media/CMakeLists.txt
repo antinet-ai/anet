@@ -13,6 +13,8 @@ set(MEDIA_COMMON_SRC
     PixelFormat.h
     PixelFormatUtils.cc          PixelFormatUtils.h
     PreviewPipelineMetrics.cc    PreviewPipelineMetrics.h
+    PsDemuxStrategy.cc           PsDemuxStrategy.h
+    PsStreamHub.cc               PsStreamHub.h
     RtspDemuxStrategy.cc         RtspDemuxStrategy.h
     UsbDemuxStrategy.cc          UsbDemuxStrategy.h
     VideoCodecType.h

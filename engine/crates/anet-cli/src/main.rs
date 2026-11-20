@@ -8,6 +8,7 @@ mod release;
 #[cfg(any(target_os = "linux", windows))]
 mod service;
 mod setup;
+mod vision_listeners;
 
 use anet_access::terminal;
 use anet_client::{AnetError, ChatRequest, Client, ConnectOptions, Message};
@@ -23,6 +24,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   anet setup [--home <dir>] [--admin <name>]
   anet service install [--admin <name>] [--memory-mib <n>] [--threads <n>]
+              [--with-host-helper [--host-network nmcli|netplan --host-interface <name>...]
+               [--host-time] [--host-reboot] [--host-output <pin>...]]
   anet service uninstall
   anet update <release folder>
   anet update rollback
@@ -32,7 +35,7 @@ const USAGE: &str = "usage:
              [--memory-mib <n>] [--threads <n>] [--worker <anet-worker file> [--worker-cgroup <dir>]]
              [--vision <anet-vision file> --vision-data <dir> --vision-install <dir>
               --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
-              --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86>]
+              --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86> [--host-helper <socket>]]
              [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--console <dir>]]
              [--typed-runner <anet-typed file>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
@@ -43,6 +46,7 @@ const USAGE: &str = "usage:
   anet vision import <signed vision bundle directory> [--as <person>] [--socket <path>]
   anet vision models [activate <bundle digest>...] [--as <person>] [--socket <path>]
   anet vision egress [set <kind>...|interface <name>|interface none] [--as <person>] [--socket <path>]
+  anet vision listeners [gb28181 <sip ip:port> <media ip:port>|gb28181 off|responder <interface>|responder off] [--as <person>] [--socket <path>]
   anet typed import <model directory> --name <name> --version <n> [--description <text>]
              [--as <person>] [--socket <path>]
   anet typed list|load <name>|unload <name> [--as <person>] [--socket <path>]
@@ -232,6 +236,13 @@ struct Options {
     vision_cpus: Option<f64>,
     vision_cgroup: Option<PathBuf>,
     vision_chip: Option<anet_trust::VisionChip>,
+    host_helper: Option<PathBuf>,
+    with_host_helper: bool,
+    host_network: Option<String>,
+    host_interfaces: Vec<String>,
+    host_time: bool,
+    host_reboot: bool,
+    host_outputs: Vec<u32>,
     listen: Option<std::net::SocketAddr>,
     tls_certificate: Option<PathBuf>,
     tls_key: Option<PathBuf>,
@@ -327,6 +338,17 @@ impl Options {
                 "--vision-cgroup" => {
                     options.vision_cgroup = Some(PathBuf::from(value("--vision-cgroup")?))
                 }
+                "--host-helper" => {
+                    options.host_helper = Some(PathBuf::from(value("--host-helper")?))
+                }
+                "--with-host-helper" => options.with_host_helper = true,
+                "--host-network" => options.host_network = Some(value("--host-network")?),
+                "--host-interface" => options.host_interfaces.push(value("--host-interface")?),
+                "--host-time" => options.host_time = true,
+                "--host-reboot" => options.host_reboot = true,
+                "--host-output" => options
+                    .host_outputs
+                    .push(parse_number("--host-output", &value("--host-output")?)?),
                 "--vision-chip" => {
                     let name = value("--vision-chip")?;
                     options.vision_chip =
@@ -675,7 +697,44 @@ async fn service_command(arguments: &[String]) -> Result<(), CliError> {
                 memory_mib: options.memory_mib.unwrap_or(DEFAULT_MEMORY_MIB),
                 threads,
             };
-            Ok(service::install(budget, options.admin.as_deref()).await?)
+            let named = options.host_network.is_some()
+                || !options.host_interfaces.is_empty()
+                || options.host_time
+                || options.host_reboot
+                || !options.host_outputs.is_empty();
+            if named && !options.with_host_helper {
+                return Err(CliError::Usage(
+                    "--host-network, --host-interface, --host-time, --host-reboot and --host-output need --with-host-helper".to_string(),
+                ));
+            }
+            #[cfg(target_os = "linux")]
+            let choice = service::host_helper::HostHelperChoice {
+                network: options.host_network.clone(),
+                interfaces: options.host_interfaces.clone(),
+                time: options.host_time,
+                reboot: options.host_reboot,
+                outputs: options.host_outputs.clone(),
+            };
+            // The choice is checked before anything is installed.
+            #[cfg(target_os = "linux")]
+            if options.with_host_helper {
+                choice.config()?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            if options.with_host_helper {
+                return Err(CliError::Usage(
+                    "--with-host-helper is for Linux, where the vision tier runs".to_string(),
+                ));
+            }
+            service::install(budget, options.admin.as_deref()).await?;
+            #[cfg(target_os = "linux")]
+            if options.with_host_helper {
+                service::host_helper::install(
+                    &choice,
+                    &std::path::Path::new(service::INSTALL_PREFIX).join("current"),
+                )?;
+            }
+            Ok(())
         }
         Some((command, rest)) if command == "uninstall" && rest.is_empty() => {
             Ok(service::uninstall()?)
@@ -722,6 +781,7 @@ fn vision_config(options: &Options) -> Result<Option<VisionConfig>, CliError> {
             ("--vision-cpus", options.vision_cpus.is_some()),
             ("--vision-cgroup", options.vision_cgroup.is_some()),
             ("--vision-chip", options.vision_chip.is_some()),
+            ("--host-helper", options.host_helper.is_some()),
         ];
         if let Some((flag, _)) = named.iter().find(|(_, given)| *given) {
             return Err(CliError::Usage(format!("{flag} needs --vision")));
@@ -742,6 +802,7 @@ fn vision_config(options: &Options) -> Result<Option<VisionConfig>, CliError> {
             .required(&options.vision_cgroup, "--vision-cgroup")?
             .clone(),
         chip: *options.required(&options.vision_chip, "--vision-chip")?,
+        host_helper: options.host_helper.clone(),
     }))
 }
 
@@ -823,8 +884,15 @@ async fn vision(arguments: &[String]) -> Result<(), CliError> {
         ["egress", "interface", name] => {
             vision_egress(&options, EgressChange::Interface(Some(name))).await
         }
+        ["listeners", words @ ..] => match vision_listeners::ListenersChange::parse(words) {
+            Some(change) => vision_listeners::vision_listeners(&options, change).await,
+            None => Err(CliError::Usage(
+                "anet vision listeners takes nothing, `gb28181 <sip ip:port> <media ip:port>`, `gb28181 off`, `responder <interface>` or `responder off`"
+                    .to_string(),
+            )),
+        },
         _ => Err(CliError::Usage(
-            "anet vision takes `import <bundle directory>`, `models`, `models activate <digest>...`, `egress`, `egress set <kind>...` or `egress interface <name>|none`"
+            "anet vision takes `import <bundle directory>`, `models`, `models activate <digest>...`, `egress`, `egress set <kind>...`, `egress interface <name>|none` or `listeners ...`"
                 .to_string(),
         )),
     }

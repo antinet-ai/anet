@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef ANET_VISION_NN_USE_CPU_BACKEND
+#if defined(ANET_VISION_NN_USE_CPU_BACKEND) && !defined(ANET_VISION_NN_USE_OPENVINO_BACKEND)
 
 #include <memory>
 #include <string>
@@ -50,4 +50,4 @@ private:
 
 }  // namespace anet::vision::nn
 
-#endif  // ANET_VISION_NN_USE_CPU_BACKEND
+#endif  // ANET_VISION_NN_USE_CPU_BACKEND && !ANET_VISION_NN_USE_OPENVINO_BACKEND

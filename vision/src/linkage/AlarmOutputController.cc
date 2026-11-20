@@ -9,18 +9,12 @@
 #include <stdexcept>
 #include <utility>
 
-#ifdef __linux__
-#include <fcntl.h>
-#include <unistd.h>
-#endif
-
 #include "util/FileUtil.h"
+#include "util/HostChanges.h"
 #include "util/Log.h"
-#include "util/RefusedFeatures.h"
 
 namespace anet::vision::linkage {
 namespace {
-#ifdef __linux__
     std::string ReadAttribute(const std::string& path) {
         std::ifstream input(path);
         std::string value;
@@ -28,13 +22,13 @@ namespace {
         return value;
     }
 
-    class LinuxAlarmOutputPin : public AlarmOutputPin {
+    // Drives a board's output pin through the privileged host helper, asked
+    // through the service, which records the change (specs/0039, HHL-6).
+    // The worker only reads the pin's direction and polarity.
+    class HelperAlarmOutputPin : public AlarmOutputPin {
     public:
-        LinuxAlarmOutputPin(int fd, std::string path, bool active_low)
-            : fd_(fd), path_(std::move(path)), active_low_(active_low) {}
-        ~LinuxAlarmOutputPin() override {
-            close(fd_);
-        }
+        HelperAlarmOutputPin(unsigned pin, std::string path, bool active_low)
+            : pin_(pin), path_(std::move(path)), active_low_(active_low) {}
         bool SetActive(bool active) override {
             // Keep the board's export, direction and active_low settings intact.
             const auto inverted = ReadAttribute(path_ + "/active_low");
@@ -42,39 +36,28 @@ namespace {
                 return false;
             }
             const bool physical_high = active != active_low_;
-            const char value         = (physical_high != (inverted == "1")) ? '1' : '0';
-            return lseek(fd_, 0, SEEK_SET) >= 0 && write(fd_, &value, 1) == 1;
+            const bool value_high    = physical_high != (inverted == "1");
+            const auto outcome =
+                anet::vision::util::host::Ask({{"change", "output"}, {"pin", pin_}, {"high", value_high}});
+            if (!outcome.done) {
+                LOG_ERRO("AlarmOut GPIO {} was not set: {}", pin_, outcome.error);
+            }
+            return outcome.done;
         }
 
     private:
-        int fd_;
+        unsigned pin_;
         std::string path_;
         bool active_low_;
     };
-#endif
 
     std::unique_ptr<AlarmOutputPin> OpenPin(const AlarmOutputChannel& channel) {
-        if (!anet::vision::refused::kHostChangesAllowed) {
-            LOG_ERRO("AlarmOut {}: driving GPIO {} refused. {}", channel.id, channel.gpio,
-                     anet::vision::refused::kHostChanges);
-            return nullptr;
-        }
-#ifdef __linux__
         const auto path = "/sys/class/gpio/gpio" + std::to_string(channel.gpio);
         if (ReadAttribute(path + "/direction") != "out") {
             LOG_ERRO("AlarmOut {}: board GPIO is not exported as an output", channel.id);
             return nullptr;
         }
-        const int fd = open((path + "/value").c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0) {
-            LOG_ERRO("AlarmOut {}: cannot open GPIO value: {}", channel.id, std::strerror(errno));
-            return nullptr;
-        }
-        return std::make_unique<LinuxAlarmOutputPin>(fd, path, channel.active_low);
-#else
-        LOG_ERRO("AlarmOut {}: Linux GPIO support is unavailable", channel.id);
-        return nullptr;
-#endif
+        return std::make_unique<HelperAlarmOutputPin>(channel.gpio, path, channel.active_low);
     }
 }  // namespace
 

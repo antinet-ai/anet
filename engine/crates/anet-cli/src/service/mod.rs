@@ -4,6 +4,8 @@
 //! the service manager starts it with `anet serve`.
 
 #[cfg(target_os = "linux")]
+pub mod host_helper;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub mod notify;
@@ -27,6 +29,9 @@ use std::time::Duration;
 
 /// The service's name and its account's (SVC-2, SVC-13).
 pub const ACCOUNT: &str = "anet";
+/// Where releases are installed on Linux (specs/0053).
+#[cfg(target_os = "linux")]
+pub const INSTALL_PREFIX: &str = unit::PREFIX;
 
 /// Memory the service needs outside its model budget (SVC-15): measured
 /// as the peak of an idle service with a typed runner and no model, then
@@ -63,6 +68,9 @@ pub enum ServiceError {
     #[cfg(target_os = "linux")]
     #[error("An account or group {name} exists but {reason}; remove or fix it, then install again")]
     AccountMismatch { name: String, reason: String },
+    #[cfg(target_os = "linux")]
+    #[error("The host helper cannot be installed: {0}")]
+    HostHelper(String),
     #[error("`{command}` failed: {detail}")]
     Command { command: String, detail: String },
     #[error(

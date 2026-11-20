@@ -99,6 +99,10 @@ echo "release.sh: building release $version for $platform from $commit" >&2
     cd "$engine"
     ANET_RELEASE_KEYS="$public_key_path" cargo build --release --locked \
         -p anet-cli -p anet-serve -p anet-access -p anet-audit -p anet-sbom -p anet-sign -p anet-client-c
+    # The privileged host helper of specs/0039 runs on Linux only.
+    case "$platform" in
+        linux-*) cargo build --release --locked -p anet-host-helper ;;
+    esac
 )
 (
     cd "$typed"
@@ -112,6 +116,9 @@ for executable in anet anet-worker anet-access anet-audit; do
     cp "$engine_target/release/$executable$suffix" "$staging/"
 done
 cp "$typed_target/release/anet-typed$suffix" "$staging/"
+case "$platform" in
+    linux-*) cp "$engine_target/release/anet-host-helper" "$staging/" ;;
+esac
 for library in $libraries; do
     cp "$engine_target/release/$library" "$staging/"
 done

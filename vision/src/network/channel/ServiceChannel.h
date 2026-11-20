@@ -19,6 +19,7 @@
 #include "network/channel/ProcessIdentity.h"
 #include "nlohmann/json.hpp"
 #include "util/HandedModels.h"
+#include "util/HostChanges.h"
 #include "util/IRequestDispatcher.h"
 #include "util/SealedMedia.h"
 
@@ -108,6 +109,11 @@ private:
     void StreamFile(std::uint64_t request, int fd, std::uint64_t offset, std::uint64_t length,
                     util::media::Reader* sealed);
     void ReceiveStreamControl(std::uint64_t request, const std::string& type, const nlohmann::json& message);
+    // Host changes go to the service and wait for its answer (specs/0039,
+    // HHL-6).
+    util::host::Outcome AskHost(const nlohmann::json& change, std::optional<std::uint64_t> serving);
+    void ReceiveHostDone(const nlohmann::json& message);
+    void EndHostWaits();
 
     int fd_;
     ChannelSettings settings_;
@@ -123,6 +129,11 @@ private:
     std::vector<util::HandedModel> models_;
     std::uint64_t piece_bytes_{0};
     std::mutex streams_mutex_;
+    std::mutex host_mutex_;
+    std::condition_variable host_answered_;
+    std::map<std::uint64_t, std::optional<util::host::Outcome>> host_waits_;
+    std::uint64_t next_host_ticket_{1};
+    bool host_closed_{false};
     std::condition_variable streams_changed_;
     std::map<std::uint64_t, Stream> streams_;
     std::size_t running_streams_{0};

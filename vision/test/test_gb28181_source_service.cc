@@ -1,53 +1,17 @@
 #include <string>
-#include <utility>
-#include <vector>
 
 #include "catch_amalgamated.hpp"
-#include "service/detail/ServiceRegistry.h"
+#include "media/PsStreamHub.h"
 #include "service/gb28181/impl/Gb28181SourceServiceImpl.h"
-#include "service/network/IHttpClient.h"
 
-namespace {
-
-class StubHttpClient final : public anet::vision::service::IHttpClient {
-public:
-    anet::vision::service::HttpResponse response;
-    std::string last_url;
-    int get_calls{0};
-
-    anet::vision::service::HttpResponse Get(const std::string& url, long, long,
-                                     const std::vector<std::pair<std::string, std::string>>&) override {
-        last_url = url;
-        ++get_calls;
-        return response;
-    }
-
-    anet::vision::service::HttpResponse Post(const std::string&, const std::string&, const std::string&, long, long,
-                                      const std::vector<std::pair<std::string, std::string>>&) override {
-        return {};
-    }
-};
-
-class ScopedHttpClientRegistration {
-public:
-    explicit ScopedHttpClientRegistration(StubHttpClient& client) {
-        anet::vision::service::ServiceRegistry::Instance().Set<anet::vision::service::IHttpClient>(&client);
-    }
-    ~ScopedHttpClientRegistration() {
-        anet::vision::service::ServiceRegistry::Instance().Set<anet::vision::service::IHttpClient>(nullptr);
-    }
-};
-
-}  // namespace
-
-TEST_CASE("GB28181 source resolves device identity to local SRS media", "[gb28181]") {
+TEST_CASE("GB28181 source resolves a channel identity to the worker's own stream", "[gb28181]") {
     anet::vision::service::Gb28181SourceServiceImpl service;
     anet::vision::service::Gb28181Source source;
 
     REQUIRE(service.Resolve("34020000001320000001", source));
     CHECK(source.deviceId == "34020000001320000001");
     CHECK(source.logicalUrl == "gb28181://34020000001320000001");
-    CHECK(source.mediaUrl == "rtmp://127.0.0.1:1936/live/34020000001320000001");
+    CHECK(source.mediaUrl == "gb28181://34020000001320000001");
 
     anet::vision::service::Gb28181Source canonical;
     REQUIRE(service.Resolve(source.logicalUrl, canonical));
@@ -63,35 +27,16 @@ TEST_CASE("GB28181 source resolves device identity to local SRS media", "[gb2818
     CHECK(service.Resolve("34020000001310000001", source));
 }
 
-TEST_CASE("GB28181 source reports only active SRS live publishers", "[gb28181]") {
-    StubHttpClient http;
-    ScopedHttpClientRegistration registration(http);
-    http.response = {
-        200,
-        R"({"code":0,"streams":[{"name":"34020000001320000001","app":"live","publish":{"active":true}},{"name":"34020000001320000002","app":"live","publish":{"active":false}},{"name":"34020000001320000003","app":"archive","publish":{"active":true}}]})"};
-
+TEST_CASE("GB28181 source is active only while its stream receives bytes", "[gb28181]") {
+    const std::string id = "34020000001320000077";
+    auto& hub            = anet::vision::media::PsStreamHub::Instance();
     anet::vision::service::Gb28181SourceServiceImpl service;
-    CHECK(service.IsStreamActive("gb28181://34020000001320000001"));
-    CHECK_FALSE(service.IsStreamActive("34020000001320000002"));
-    CHECK_FALSE(service.IsStreamActive("34020000001320000003"));
-    CHECK(http.get_calls == 1);
-    CHECK(http.last_url == "http://127.0.0.1:1985/api/v1/streams/?start=0&count=1000");
-}
-
-TEST_CASE("GB28181 source treats invalid SRS responses as offline", "[gb28181]") {
-    StubHttpClient http;
-    ScopedHttpClientRegistration registration(http);
-
-    SECTION("non-success HTTP status") {
-        http.response = {503, {}};
-    }
-    SECTION("malformed JSON") {
-        http.response = {200, "not-json"};
-    }
-    SECTION("SRS error code") {
-        http.response = {200, R"({"code":100,"streams":[]})"};
-    }
-
-    anet::vision::service::Gb28181SourceServiceImpl service;
-    CHECK_FALSE(service.IsStreamActive("34020000001320000001"));
+    CHECK_FALSE(service.IsStreamActive(id));
+    const auto stream = hub.Begin(id);
+    CHECK_FALSE(service.IsStreamActive("gb28181://" + id));
+    const std::uint8_t pack[] = {0, 0, 1, 0xba};
+    REQUIRE(stream->Push(pack, sizeof(pack)));
+    CHECK(service.IsStreamActive("gb28181://" + id));
+    hub.Finish(id, stream);
+    CHECK_FALSE(service.IsStreamActive(id));
 }

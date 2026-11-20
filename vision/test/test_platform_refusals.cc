@@ -5,13 +5,13 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "catch_amalgamated.hpp"
-#include "linkage/AlarmOutputController.h"
 #include "nlohmann/json.hpp"
 #include "platform/NetCardOp.h"
 #include "platform/SystemReboot.h"
@@ -19,6 +19,7 @@
 #include "platform/WatchDog.h"
 #include "service/event/impl/ChannelEventNotifierImpl.h"
 #include "util/ErrorCode.h"
+#include "util/HostChanges.h"
 #include "util/RefusedFeatures.h"
 #include "util/UuidUtil.h"
 
@@ -45,53 +46,84 @@ platform::NetCardInfo StaticCard(const char* name) {
 
 }  // namespace
 
-TEST_CASE("Host-changing platform functions are refused until specs/0039", "[platform][refused]") {
-    REQUIRE_FALSE(refused::kHostChangesAllowed);
-    REQUIRE(std::string(refused::kHostChanges).find("specs/0039") != std::string::npos);
+TEST_CASE("Host-changing platform functions ask the service and change nothing themselves",
+          "[platform][host-helper]") {
+    std::vector<nlohmann::json> asked;
+    std::vector<std::optional<std::uint64_t>> serving;
+    bool answer_done = true;
+    util::host::Install([&](const nlohmann::json& change, std::optional<std::uint64_t> request) {
+        asked.push_back(change);
+        serving.push_back(request);
+        return answer_done ? util::host::Outcome{true, ""} : util::host::Outcome{false, "not allowed here"};
+    });
+    struct Uninstall {
+        ~Uninstall() {
+            util::host::Install(nullptr);
+        }
+    } uninstall;
 
-    SECTION("network cards") {
-        const auto result = platform::DoNetCard(StaticCard(platform::kNetworkMainEthName));
-        REQUIRE(result.error_code == util::ErrorEnum::RefusedUntilLaterSpec);
-        REQUIRE(result.message == refused::kHostChanges);
-        REQUIRE(platform::DoNetCards(StaticCard(platform::kNetworkMainEthName),
-                                     StaticCard(platform::kNetworkSubEthName)) == -1);
-    }
-
-    SECTION("name servers") {
+    SECTION("network cards and name servers") {
         const fs::path resolver = "/etc/resolv.conf";
         const auto before       = ReadWhole(resolver);
-        platform::DnsEffect({"192.0.2.53", "192.0.2.54"});
+        {
+            util::host::ServingScope scope(42);
+            REQUIRE(platform::DoNetCard(StaticCard(platform::kNetworkMainEthName)).error_code ==
+                    util::ErrorEnum::Success);
+        }
+        REQUIRE(asked.back() == nlohmann::json{{"change", "address"},
+                                               {"interface", "eth0"},
+                                               {"dhcp", false},
+                                               {"address", "192.0.2.10"},
+                                               {"prefix", 24},
+                                               {"gateway", "192.0.2.1"}});
+        REQUIRE(serving.back() == std::optional<std::uint64_t>(42));
+        REQUIRE(platform::DnsEffect({"192.0.2.53", "192.0.2.54"}).error_code == util::ErrorEnum::Success);
+        REQUIRE(asked.back() == nlohmann::json{{"change", "dns"},
+                                               {"interface", "eth0"},
+                                               {"servers", {"192.0.2.53", "192.0.2.54"}}});
+        REQUIRE_FALSE(serving.back().has_value());
         REQUIRE(ReadWhole(resolver) == before);
+
+        answer_done       = false;
+        const auto result = platform::DoNetCard(StaticCard(platform::kNetworkMainEthName));
+        REQUIRE(result.error_code == util::ErrorEnum::Failed);
+        REQUIRE(result.message == "not allowed here");
+        auto broken      = StaticCard(platform::kNetworkMainEthName);
+        broken.net_mask  = "255.0.255.0";
+        const auto count = asked.size();
+        REQUIRE(platform::DoNetCard(broken).error_code == util::ErrorEnum::InvalidParam);
+        REQUIRE(asked.size() == count);
     }
 
     SECTION("system time") {
         const auto before = std::time(nullptr);
-        REQUIRE(platform::SetSystemTime(0) == util::ErrorEnum::RefusedUntilLaterSpec);
+        REQUIRE(platform::SetSystemTime(1'800'000'000'123) == util::ErrorEnum::Success);
+        REQUIRE(asked.back() == nlohmann::json{{"change", "time"}, {"unix_seconds", 1'800'000'000}});
         REQUIRE(std::time(nullptr) >= before);
+        REQUIRE(std::time(nullptr) < 1'800'000'000);
     }
 
     SECTION("reboot and factory reset") {
         const auto base = fs::temp_directory_path() / ("anet-vision-reset-" + util::GenerateUUID());
         fs::create_directories(base / "data");
-        std::ofstream(base / "data" / "kept.txt") << "kept";
+        fs::create_directories(base / "model-guard");
+        std::ofstream(base / "data" / "cleared.txt") << "cleared";
+        std::ofstream(base / "model-guard" / "kept.txt") << "kept";
         {
             platform::RebootManager manager;
-            manager.Reboot("test");
-            manager.Reset("test", base.string());
+            manager.Reset("factory reset", base.string());
         }
-        REQUIRE(ReadWhole(base / "data" / "kept.txt") == "kept");
+        REQUIRE_FALSE(fs::exists(base / "data"));
+        REQUIRE(ReadWhole(base / "model-guard" / "kept.txt") == "kept");
+        REQUIRE(asked.back() == nlohmann::json{{"change", "reboot"}, {"reason", "factory reset"}});
         fs::remove_all(base);
     }
 
-    SECTION("hardware watchdog") {
+    SECTION("the hardware watchdog stays the host's") {
+        REQUIRE_FALSE(refused::kHostChangesAllowed);
         platform::WatchDog watchdog;
         REQUIRE_FALSE(watchdog.Start());
-    }
-
-    SECTION("alarm output pins") {
-        linkage::AlarmOutputController controller({linkage::AlarmOutputChannel{1, 17, false}});
-        REQUIRE_FALSE(controller.Pulse(1, std::chrono::milliseconds(10)));
-        controller.Stop();
+        REQUIRE(asked.empty());
     }
 }
 

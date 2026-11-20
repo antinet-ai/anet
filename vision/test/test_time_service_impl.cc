@@ -16,12 +16,14 @@
 #include <fstream>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "service/system/impl/TimeServiceImpl.h"
 #include "support/ScopedPathOverride.h"
+#include "util/HostChanges.h"
 #include "util/PathUtil.h"
 #include "util/TimeUtil.h"
 
@@ -206,6 +208,21 @@ TEST_CASE("TimeServiceImpl: rejects invalid NTP configuration at service boundar
     REQUIRE(timeSvc.SyncNtp(ntpCfg, 96) == anet::vision::util::ErrorEnum::InvalidParam);
 }
 
+namespace {
+// Answers every host change as the helper does for a change the site has not
+// allowed.
+struct RefusingHost {
+    RefusingHost() {
+        anet::vision::util::host::Install([](const nlohmann::json&, std::optional<std::uint64_t>) {
+            return anet::vision::util::host::Outcome{false, "the site has not allowed clock changes"};
+        });
+    }
+    ~RefusingHost() {
+        anet::vision::util::host::Install(nullptr);
+    }
+};
+}  // namespace
+
 TEST_CASE("TimeServiceImpl: SetTime commits configuration only when the clock update succeeds",
           "[time][service]") {
     TimeServiceTestConfig cfg;
@@ -221,10 +238,12 @@ TEST_CASE("TimeServiceImpl: SetTime commits configuration only when the clock up
         ntpCfg.interval = 60;
         timeSvc.SyncNtp(ntpCfg, 75);
 
-        // The clock is a host change, refused until specs/0039 (specs/0031, VW-15), so nothing is committed.
+        // The clock is a host change the service passes to the host helper
+        // (specs/0039); refused there, nothing is committed.
+        RefusingHost host;
         const auto timestamp = anet::vision::util::GetMilliseconds();
         auto result          = timeSvc.SetTime(timestamp, 75);
-        REQUIRE(result == anet::vision::util::ErrorEnum::RefusedUntilLaterSpec);
+        REQUIRE(result == anet::vision::util::ErrorEnum::Failed);
 
         std::vector<anet::vision::service::TimeZoneItem> zones;
         auto status = timeSvc.GetTimeStatus(zones);
@@ -232,9 +251,10 @@ TEST_CASE("TimeServiceImpl: SetTime commits configuration only when the clock up
     }
 
     SECTION("SetTime rolls back timezone ID when the platform rejects the clock update") {
+        RefusingHost host;
         const auto timestamp = anet::vision::util::GetMilliseconds();
         auto result          = timeSvc.SetTime(timestamp, 81);
-        REQUIRE(result == anet::vision::util::ErrorEnum::RefusedUntilLaterSpec);
+        REQUIRE(result == anet::vision::util::ErrorEnum::Failed);
 
         std::vector<anet::vision::service::TimeZoneItem> zones;
         auto status = timeSvc.GetTimeStatus(zones);

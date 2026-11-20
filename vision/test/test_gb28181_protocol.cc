@@ -125,7 +125,7 @@ TEST_CASE("GB offers only PS video over camera-active TCP", "[gb28181][gb-manage
     CHECK_FALSE(AcceptsOffer("m=video 0 TCP/RTP/AVP 96\r\na=rtpmap:96 PS/90000\r\n"));
     CHECK_FALSE(AcceptsOffer("m=video 19000 TCP/RTP/AVP 96\r\na=rtpmap:96 PS/90000\r\na=setup:passive\r\n"));
 }
-TEST_CASE("GB credential persistence is encrypted and fails closed on a missing key",
+TEST_CASE("GB settings are sealed under the site-derived key with no key file beside them",
           "[gb28181][gb-managed]") {
     const auto directory = std::filesystem::temp_directory_path() / ("anet-vision-gb-store-" + RandomHex());
     struct Cleanup {
@@ -136,16 +136,28 @@ TEST_CASE("GB credential persistence is encrypted and fails closed on a missing 
     } cleanup{directory};
     ConfigStore store(directory.string());
     CHECK(store.Load().empty());
-    const nlohmann::json config{{"secret", "fixture-private-value"}, {"enabled", true}};
+    const nlohmann::json config{{"devices", {{"34020000001320000001", {{"ha1", "fixture-private-value"}}}}}};
     store.Save(config);
+    CHECK_FALSE(std::filesystem::exists(directory / "key"));
     std::ifstream input(directory / "settings.json");
     const std::string bytes{std::istreambuf_iterator<char>(input), {}};
     CHECK(bytes.find("fixture-private-value") == std::string::npos);
+    CHECK(bytes.find("anet-secret:v1:") != std::string::npos);
     ConfigStore restarted(directory.string());
     CHECK(restarted.Load() == config);
+    {
+        std::ofstream key(directory / "key");
+        key << "a key stored beside the data";
+    }
+    ConfigStore imported(directory.string());
+    CHECK_THROWS_WITH(imported.Load(), Catch::Matchers::ContainsSubstring("sealed without the site key"));
     std::filesystem::remove(directory / "key");
-    ConfigStore broken(directory.string());
-    CHECK_THROWS(broken.Load());
+    {
+        std::ofstream plain(directory / "settings.json");
+        plain << R"({"version":1,"nonce":"AAAA","data":"AAAA"})";
+    }
+    ConfigStore unsealed(directory.string());
+    CHECK_THROWS_WITH(unsealed.Load(), Catch::Matchers::ContainsSubstring("is not sealed settings"));
     anet::vision::camera::MsgGb28181ManageRecv request;
     nlohmann::json{{"password", "fixture-private-value"}}.get_to(request);
     CHECK(nlohmann::json(request).dump().find("fixture-private-value") == std::string::npos);

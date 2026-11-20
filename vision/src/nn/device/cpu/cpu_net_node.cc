@@ -1,4 +1,4 @@
-#ifdef ANET_VISION_NN_USE_CPU_BACKEND
+#if defined(ANET_VISION_NN_USE_CPU_BACKEND) && !defined(ANET_VISION_NN_USE_OPENVINO_BACKEND)
 
 #include "nn/device/cpu/cpu_net_node.h"
 
@@ -375,4 +375,4 @@ Status CpuNetNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
 
 }  // namespace anet::vision::nn
 
-#endif  // ANET_VISION_NN_USE_CPU_BACKEND
+#endif  // ANET_VISION_NN_USE_CPU_BACKEND && !ANET_VISION_NN_USE_OPENVINO_BACKEND

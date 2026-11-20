@@ -10,6 +10,7 @@
 
 #include "service/network/DeviceDiscoveryTypes.h"
 #include "service/network/IDeviceDiscoveryService.h"
+#include "service/network/impl/DeviceDiscoveryReceivePolicy.h"
 #include "util/AsyncQueue.h"
 
 namespace anet::vision::service {
@@ -19,7 +20,9 @@ public:
     DeviceDiscoveryServiceImpl(const DeviceDiscoveryServiceImpl&)            = delete;
     DeviceDiscoveryServiceImpl& operator=(const DeviceDiscoveryServiceImpl&) = delete;
 
-    explicit DeviceDiscoveryServiceImpl(const std::string& multicast_ip = "239.255.0.0",
+    /// Answers on `interface_name` only (specs/0044, GBR-8).
+    explicit DeviceDiscoveryServiceImpl(std::string interface_name,
+                                        const std::string& multicast_ip = "239.255.0.0",
                                         int multicast_port              = 46000);
     ~DeviceDiscoveryServiceImpl() override;
 
@@ -51,6 +54,9 @@ private:
 
     std::atomic<bool> inited_{false};
     std::atomic<bool> stop_{false};
+    std::string interface_name_;
+    std::string interface_address_;
+    detail::ProbeRateLimit rate_limit_;
     std::string multicast_ip_;
     int multicast_port_;
     int socket_fd_{-1};

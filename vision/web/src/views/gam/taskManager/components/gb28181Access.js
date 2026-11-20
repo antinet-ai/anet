@@ -1,22 +1,5 @@
 import { t } from '@/i18n'
 
-export function isServerAddress(value) {
-  if (typeof value !== 'string' || !/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(value)) return false
-  const parts = value.split('.').map(Number)
-  return parts.every(part => part <= 255) && parts[0] > 0 && parts[0] < 224 && parts[0] !== 127
-}
-export function serverAddresses(cards) {
-  const addresses = new Map()
-  for (const card of cards) {
-    const address = card?.ipAddr?.trim()
-    if (!isServerAddress(address)) continue
-    const names = addresses.get(address) || new Set()
-    if (card.ethName) names.add(card.ethName)
-    addresses.set(address, names)
-  }
-  return [...addresses].map(([address, names]) => ({ address, name: [...names].join(' / ') }))
-}
-
 export function errorText(code = '') {
   const labels = {
     invalid_parameter: t('gbAccess.invalidParameter'), password_required: t('gbAccess.passwordRequired'),
@@ -26,8 +9,8 @@ export function errorText(code = '') {
     busy: t('gbAccess.busy'), device_limit: t('gbAccess.limit'), storage_error: t('gbAccess.storageError'),
     listen_failed: t('gbAccess.listenFailed'), realm_in_use: t('gbAccess.realmInUse'),
     catalog_timeout: t('gbAccess.catalogTimeout'), catalog_invalid: t('gbAccess.catalogInvalid'),
-    media_unavailable: t('gbAccess.mediaUnavailable'), media_timeout: t('gbAccess.mediaTimeout'),
-    udp_media_listen_failed: t('gbAccess.udpMediaListenFailed'),
+    media_timeout: t('gbAccess.mediaTimeout'), reader_behind: t('gbAccess.readerBehind'),
+    listeners_set_by_site: t('gbAccess.listenersSetBySite'),
     invite_timeout: t('gbAccess.inviteTimeout'), unsupported_transport: t('gbAccess.transportError'),
     connection_closed: t('gbAccess.connectionClosed'), registration_or_heartbeat_timeout: t('gbAccess.heartbeatTimeout'),
     invalid_sip: t('gbAccess.protocolError')

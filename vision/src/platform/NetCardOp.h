@@ -41,7 +41,7 @@ NetCardOpResult DoNetCard(const NetCardInfo& info);
 int DoNetCards(const NetCardInfo& main, const NetCardInfo& sub);
 
 // Set DNS
-void DnsEffect(const std::vector<std::string>& dns_servers);
+NetCardOpResult DnsEffect(const std::vector<std::string>& dns_servers);
 
 // Get network interface info
 std::vector<NetCardInfo> GetIpInfos();

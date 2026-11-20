@@ -3,6 +3,8 @@ add_library(anet_vision_util OBJECT
     BoundedProcess.cc    BoundedProcess.h
     CipherUtil.cc        CipherUtil.h
     Egress.cc            Egress.h
+    Listeners.cc         Listeners.h
+    HostChanges.cc       HostChanges.h
     SecretBox.cc         SecretBox.h
     SealedMedia.cc       SealedMedia.h
     DateTimeFormat.cc    DateTimeFormat.h

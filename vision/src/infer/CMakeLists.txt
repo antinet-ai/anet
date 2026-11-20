@@ -30,7 +30,7 @@ if(ANET_VISION_NN_USE_SOPHON_BACKEND)
     target_link_libraries(anet_vision_infer PRIVATE bmlib bmcv)
 endif()
 
-if(ANET_VISION_NN_USE_CPU_BACKEND)
+if(ANET_VISION_NN_USE_CPU_BACKEND AND NOT ANET_VISION_NN_USE_OPENVINO_BACKEND)
     target_link_libraries(anet_vision_infer PRIVATE onnxruntime)
 endif()
 

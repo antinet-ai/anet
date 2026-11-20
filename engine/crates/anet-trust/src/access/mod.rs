@@ -27,7 +27,7 @@ pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYP
 pub use roles::{PrincipalKind, ProgramPurpose, Role};
 pub use sessions::{
     ServeDevice, ServePriority, ServeSettings, Session, SessionEndReason, SessionId, Settings,
-    TaskDevice, TaskSettings, VisionEgress,
+    TaskDevice, TaskSettings, VisionEgress, VisionGb28181Listeners, VisionOpenvinoDevice,
 };
 
 use crate::digest::Sha256Digest;

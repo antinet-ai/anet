@@ -4,7 +4,7 @@
 |---|---|
 | Status | Approved |
 | Implements | The last part of the specs/0031 Scope item "the console, live view and GB28181 through `anet-serve` over TLS, and the discovery responder as a site choice", after specs/0035, 0042 and 0043. AGENTS.md section 2 (open only the local ports that are needed and only when the site switches them on; log security events; encrypt stored records), section 7 (keep what is sent to the network to what is needed) |
-| Affects | `anet-trust` (`access/sessions.rs`: the listener settings; `security_log.rs`: an event kind); `anet-serve` (`api/vision_listeners.rs`: `GET` and `PUT /v1/vision/listeners`; `vision/protocol.rs` and `vision/supervisor.rs`: the hello); `anet-cli` (`anet vision listeners`); `vision/src` (`service/gb28181`: listeners from the hello, an RTP and PS receiver in place of the removed media server, sealed settings, SIP counted as camera connections; `media`: a demuxer for `gb28181://`; `service/network`: the responder from the hello; `api`: the route no longer refused); `vision/web` (the GB28181 dialog); `vision/cmake/mp4v2.cmake` (the build type given, so the worker this spec is tested with builds natively on arm64); tests; `security/threat-model.md`; `TODO.md` |
+| Affects | `anet-trust` (`access/sessions.rs`: the listener settings; `security_log.rs`: an event kind); `anet-serve` (`api/vision_listeners.rs`: `GET` and `PUT /v1/vision/listeners`; `vision/protocol.rs` and `vision/supervisor.rs`: the hello); `anet-cli` (`anet vision listeners`); `vision/src` (`service/gb28181`: listeners from the hello, an RTP and PS receiver in place of the removed media server, sealed settings, SIP counted as camera connections; `media`: a demuxer for `gb28181://`; `service/network`: the responder from the hello; `api`: the route no longer refused); `vision/web` (the GB28181 dialog); `vision/cmake/mp4v2.cmake` (the build type given, so the worker this spec is tested with builds natively on arm64); `vision/cmake/srs.cmake` and the SRS patches and their tests (removed); tests; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-20 ("finish the rest") |
 
 ## Problem and outcome
@@ -38,17 +38,18 @@ Out: GB28181 audio and talkback (the SRS audio path is gone and nothing replaces
 
 | ID | Requirement |
 |---|---|
-| GBR-1 | `GET /v1/vision/listeners` and `PUT /v1/vision/listeners` with `ManageVisionSystem` SHALL read and set `{gb28181: {sip_address, media_address} or null, discovery_interface: name or null}`; both are null by default. A `PUT` SHALL refuse an address that is not `IPv4:port` with a port from 1024 to 65535 or whose IP is `0.0.0.0`, equal SIP and media addresses, and an interface name that is not 1 to 15 letters, digits, `.`, `_` or `-`; it SHALL record a `vision_listeners_changed` security event with the person and the values before and after, and restart the worker. The general settings route SHALL refuse a change to these values. `anet vision listeners` SHALL read them and `anet vision listeners gb28181 <sip> <media>`, `gb28181 off`, `responder <interface>` and `responder off` SHALL set them. |
+| GBR-1 | `GET /v1/vision/listeners` and `PUT /v1/vision/listeners` with `ManageVisionSystem` SHALL read and set `{gb28181: {sip_address, media_address} or null, responder_interface: name or null}`; both are null by default. A `PUT` SHALL refuse an address that is not `IPv4:port` with a port from 1024 to 65535 or whose IP is `0.0.0.0`, equal SIP and media addresses, and an interface name that is not 1 to 15 letters, digits, `.`, `_` or `-`; it SHALL record a `vision_listeners_changed` security event with the person and the values before and after, and restart the worker. The general settings route SHALL refuse a change to these values. `anet vision listeners` SHALL read them and `anet vision listeners gb28181 <sip> <media>`, `gb28181 off`, `responder <interface>` and `responder off` SHALL set them. |
 | GBR-2 | The hello SHALL carry `listeners` with these values. The worker SHALL open SIP on TCP and UDP at `sip_address` and media on TCP and UDP at `media_address` only when `gb28181` is given, and SHALL open no other listening socket for GB28181; with `null` it SHALL open none and the route SHALL answer that GB28181 is not switched on. The console's `enabled` and `sipPort` fields SHALL no longer open or move a port: the dialog's answer reports the addresses from the hello. |
 | GBR-3 | The SDP offer SHALL name the media address. Media SHALL be accepted only for a stream the platform invited: over UDP from the inviting device's address with the stream's SSRC; over TCP from a connection from that address whose first RFC 4571 packet carries the stream's SSRC, at most one connection per stream; anything else is dropped and its TCP connection closed. RTP SHALL be reordered within the existing window and its PS payload passed in order to that stream's queue. |
 | GBR-4 | A camera with a `gb28181://<20-digit id>` URL SHALL be decoded from its stream's queue with FFmpeg's MPEG-PS demuxer through a custom read in the worker; no loopback port, HTTP call or media server SHALL be involved. |
 | GBR-5 | IF a stream's queue holds more than 4 MiB unread, THEN the stream SHALL be ended with BYE and invited again, rather than drop bytes within it; a read SHALL wait at most the camera's pull timeout and then fail as a stalled source; a stream SHALL be ended with BYE when its last reader has gone for 30 seconds. |
 | GBR-6 | GB28181 settings, device passwords' HA1 values included, SHALL be stored sealed with `util::secrets`; no key file SHALL be written beside them, and a store sealed otherwise SHALL be refused with an error naming the file. |
 | GBR-7 | Every SIP request the platform sends to a device SHALL go only to the address that device registered from, and SHALL count as a camera connection with `util::egress::Permit(kCamera, ip)`. |
-| GBR-8 | With `discovery_interface` given, the responder SHALL bind UDP 46000, join 239.255.0.0 on that interface only and answer only `probe`, with that interface's name and address, the device model and the software version, at most one answer per sender per second and 20 per second in all; every other command SHALL be ignored. With `null` it SHALL not start. |
+| GBR-8 | With `responder_interface` given, the responder SHALL bind UDP 46000, join 239.255.0.0 on that interface only and answer only `probe`, with that interface's name and address, the device model and the software version, at most one answer per sender per second and 20 per second in all; every other command SHALL be ignored. With `null` it SHALL not start. |
 | GBR-9 | The console's GB28181 dialog SHALL show the addresses from the answer, offer no port or enable field, and show the service's message when GB28181 is not switched on. |
 | GBR-10 | `security/threat-model.md` SHALL describe both listeners, their bounds and their records. |
 | GBR-11 | On a Linux build machine, mp4v2's `configure` SHALL be given the build type from the host CMake runs on, so the worker builds on an arm64 machine as well as under emulation. |
+| GBR-12 | The worker's build SHALL no longer build or install the SRS media server, its GB28181 patches or their tests, since nothing runs it. |
 
 ## Verification
 
@@ -65,6 +66,7 @@ Out: GB28181 audio and talkback (the SRS audio path is gone and nothing replaces
 | GBR-9 | `npm test` with the dialog check. | Not yet run. |
 | GBR-10 | The threat model's diff. | Not yet run. |
 | GBR-11 | A clean native arm64 build of the RV1126B worker and its tests. | Not yet run. |
+| GBR-12 | The install tree of a clean build holds no `srs` binary or `srs_conf`. | Not yet run. |
 
 ## Design
 
@@ -82,8 +84,10 @@ Out: GB28181 audio and talkback (the SRS audio path is gone and nothing replaces
 
 ## Risks and open questions
 
-1. **Real devices.** No GB28181 camera or NVR is available here; the protocol is tested against recorded messages and a synthetic PS stream, and a real device check is owed (TODO.md, on-device checks).
+1. **What is left of the standalone runtime.** The imported scripts that started nginx, SRS and the worker by themselves (`run_start.sh`, `runtime_supervisor.py`, `stop.sh`, the Docker health check, the `srs.conf` template) are no longer how the worker runs since specs/0031, and SRS's source stays in `third-party.lock` because the FFmpeg licence file is read from it. Both are recorded in TODO.md for the next spec rather than widened into this one.
+2. **Real devices.** No GB28181 camera or NVR is available here; the protocol is tested against recorded messages and a synthetic PS stream, and a real device check is owed (TODO.md, on-device checks).
 
 ## Status log
 
 - 2026-11-20: Drafted and approved by Ibrahim Rayamah by delegation ("finish the rest"). Decided under that delegation, as the strictest option verifiable here: one named IPv4 address per listener rather than all addresses; passive media only, from the inviting device's address and SSRC; a stream that falls behind is ended rather than trimmed; the responder answers the probe only, with the minimum fields, rate-limited; settings sealed under the site-derived key.
+- 2026-11-20: Amended under the same delegation before any code was committed: the `listeners` field is named `responder_interface` beside the ONVIF `discovery_interface` it would otherwise be confused with, and GBR-12 removes the SRS build, since it is the media server GB28181 no longer needs and nothing else starts.

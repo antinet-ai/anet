@@ -78,7 +78,9 @@
 #include "service/modelguard/impl/ModelAuthorizationServiceImpl.h"
 #include "service/network/IMqttLifecycle.h"
 #include "service/network/INetworkConfig.h"
+#include "service/network/IDeviceDiscoveryService.h"
 #include "service/network/impl/ClientMessageServiceImpl.h"
+#include "service/network/impl/DeviceDiscoveryServiceImpl.h"
 #include "service/network/impl/HttpClientImpl.h"
 #include "service/network/impl/MqttLifecycleServiceImpl.h"
 #include "service/network/impl/NetworkConfigServiceImpl.h"
@@ -111,6 +113,7 @@
 #include "service/task/impl/ScheduleServiceImpl.h"
 #include "service/task/impl/TaskServiceImpl.h"
 #include "util/EnvUtil.h"
+#include "util/Listeners.h"
 #include "util/Log.h"
 #include "util/NnBackendConstants.h"
 #include "util/PathUtil.h"
@@ -182,6 +185,12 @@ static void RegisterInfrastructureServices(EventSink event_sink) {
     registry.Register<anet::vision::service::IGb28181SourceService>(
         std::make_unique<anet::vision::service::Gb28181SourceServiceImpl>());
     registry.Register<anet::vision::service::IOnvifService>(std::make_unique<anet::vision::service::OnvifServiceImpl>());
+    // The discovery responder exists only when the site named its interface
+    // (specs/0044, GBR-8).
+    if (const auto responder = anet::vision::util::listeners::ResponderInterface(); !responder.empty()) {
+        registry.Register<anet::vision::service::IDeviceDiscoveryService>(
+            std::make_unique<anet::vision::service::DeviceDiscoveryServiceImpl>(responder));
+    }
 }
 
 static void RegisterBusinessServices() {
@@ -314,7 +323,15 @@ static void RegisterBusinessServices() {
 
 static void InitializeServices() {
     auto& registry = anet::vision::service::ServiceRegistry::Instance();
-    LOG_WARN("{}", "GB28181 is not started, whatever its stored configuration says, until specs/0035");
+    // GB28181 listens only on the addresses the site named (specs/0044, GBR-2).
+    try {
+        registry.Get<anet::vision::service::IGb28181Management>().Init();
+    } catch (const std::exception& error) {
+        LOG_ERRO("GB28181 cannot start: {}", error.what());
+    }
+    if (registry.Has<anet::vision::service::IDeviceDiscoveryService>()) {
+        registry.Get<anet::vision::service::IDeviceDiscoveryService>().Start();
+    }
     try {
         registry.Get<anet::vision::service::IOnvifService>().Init();
     } catch (const std::exception&) {
@@ -419,6 +436,10 @@ static void StopExternalComponents() {
     if (registry.Has<anet::vision::service::IEventNotifier>()) {
         stop("event channel",
              [&registry]() { registry.Get<anet::vision::service::IEventNotifier>().ShutdownWebSocket(); });
+    }
+    if (registry.Has<anet::vision::service::IDeviceDiscoveryService>()) {
+        stop("discovery responder",
+             [&registry]() { registry.Get<anet::vision::service::IDeviceDiscoveryService>().Stop(); });
     }
     if (registry.Has<anet::vision::service::IStorageCleanService>()) {
         stop("storage cleaner",

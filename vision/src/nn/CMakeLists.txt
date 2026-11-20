@@ -43,6 +43,13 @@ if(ANET_VISION_NN_USE_CPU_BACKEND OR ANET_VISION_NN_USE_RKNN_BACKEND)
     list(APPEND NN_ALL_SRC ${NN_CPU_SRC} ${NN_HOST_SRC})
 endif()
 
+if(ANET_VISION_NN_USE_OPENVINO_BACKEND)
+    file(GLOB_RECURSE NN_OPENVINO_SRC
+        "${NN_DIR}/device/openvino/*.h" "${NN_DIR}/device/openvino/*.cc"
+    )
+    list(APPEND NN_ALL_SRC ${NN_OPENVINO_SRC})
+endif()
+
 if(ANET_VISION_NN_USE_RKNN_BACKEND)
     file(GLOB_RECURSE NN_RKNN_SRC
         "${NN_DIR}/device/rknn/*.h" "${NN_DIR}/device/rknn/*.cc"
@@ -78,7 +85,9 @@ target_link_libraries(anet_vision_nn PRIVATE eigen3 anet_vision_common tokenizer
 if(ANET_VISION_NN_USE_SOPHON_BACKEND)
     target_link_libraries(anet_vision_nn PRIVATE bmlib bmrt bmcv bmmodel bmvd bmvenc)
 endif()
-if(ANET_VISION_NN_USE_CPU_BACKEND)
+if(ANET_VISION_NN_USE_CPU_BACKEND AND ANET_VISION_NN_USE_OPENVINO_BACKEND)
+    target_link_libraries(anet_vision_nn PRIVATE openvino)
+elseif(ANET_VISION_NN_USE_CPU_BACKEND)
     target_link_libraries(anet_vision_nn PRIVATE onnxruntime)
 endif()
 if(ANET_VISION_NN_USE_RKNN_BACKEND)

@@ -91,6 +91,7 @@ pub async fn install(budget: Budget, admin: Option<&str>) -> Result<(), ServiceE
 pub fn uninstall() -> Result<(), ServiceError> {
     require_administrator("anet service uninstall")?;
     require_installed()?;
+    super::host_helper::uninstall()?;
     run_command("systemctl", &["disable", "--now", UNIT_NAME])?;
     std::fs::remove_file(UNIT_PATH).map_err(io_error("remove", Path::new(UNIT_PATH)))?;
     run_command("systemctl", &["daemon-reload"])?;

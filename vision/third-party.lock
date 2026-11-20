@@ -149,6 +149,22 @@
       "note": "Fetched for every target: its licence text ships in every package."
     },
     {
+      "name": "openvino",
+      "version": "2026.4.1",
+      "licence": "Apache-2.0",
+      "kind": "binary",
+      "origin": "upstream",
+      "url": "https://storage.openvinotoolkit.org/repositories/openvino/packages/2026.4.1/linux/openvino_toolkit_ubuntu22_2026.4.1.22982.07f9c262b05_x86_64.tgz",
+      "sha256": "e2541afe65a81d5aabe981f9a86ad2c7efe557922b71e5649b6aafffec7c982b",
+      "unpack": "tar",
+      "destination": "3rd/openvino-2026.4.1-x86_64",
+      "strip": 1,
+      "targets": [
+        "x86-64"
+      ],
+      "note": "Intel's Ubuntu 22.04 runtime for the x86-64 OpenVINO build (specs/0037); its SHA-256 is Intel's own .sha256 beside the archive."
+    },
+    {
       "name": "openssl",
       "version": "3.5.3",
       "licence": "Apache-2.0",

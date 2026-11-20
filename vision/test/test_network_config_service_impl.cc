@@ -1,4 +1,5 @@
 #include "catch_amalgamated.hpp"
+#include "nlohmann/json.hpp"
 #include "util/PathUtil.h"
 /*
  * test_network_config_service_impl.cc — NetworkConfigServiceImpl unit tests
@@ -8,12 +9,14 @@
  */
 #include <chrono>
 #include <filesystem>
+#include <optional>
 
 #include "mock/MockDeviceInfoService.h"
 #include "service/network/impl/NetworkConfigServiceImpl.h"
 #include "support/MockDefaults.h"
 #include "support/ScopedPathOverride.h"
 #include "support/ScopedServiceOverride.h"
+#include "util/HostChanges.h"
 
 using namespace anet::vision::service;
 
@@ -59,9 +62,25 @@ TEST_CASE("NetworkConfigServiceImpl: SetDnss and verify", "[network-config]") {
 
     NetworkConfigServiceImpl sut;
 
+    // DNS is a host change made by the host helper through the service
+    // (specs/0039); here the service answers that it was done.
+    std::vector<nlohmann::json> asked;
+    anet::vision::util::host::Install([&](const nlohmann::json& change, std::optional<std::uint64_t>) {
+        asked.push_back(change);
+        return anet::vision::util::host::Outcome{true, ""};
+    });
+    struct Uninstall {
+        ~Uninstall() {
+            anet::vision::util::host::Install(nullptr);
+        }
+    } uninstall;
+
     std::vector<std::string> newDns = {"8.8.8.8", "8.8.4.4"};
     auto result                     = sut.SetDnss(newDns);
     REQUIRE(result == true);
+    REQUIRE(!asked.empty());
+    CHECK(asked.back()["change"] == "dns");
+    CHECK(asked.back()["servers"] == nlohmann::json(newDns));
 
     auto dns = sut.GetCfgDns();
     REQUIRE(dns.size() >= 2);

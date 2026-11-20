@@ -211,6 +211,8 @@ Json Hello(std::uint32_t process_id, std::uint64_t creation_stamp, std::uint64_t
             {"piece_bytes", piece_bytes},
             {"egress", Json::array()},
             {"discovery_interface", nullptr},
+            {"listeners", {{"gb28181", nullptr}, {"responder_interface", nullptr}}},
+            {"openvino_device", "cpu"},
             {"secret_key", std::string(64, 'a')},
             // The hex of the media key test_main installs, so a forked worker
             // opens what the test sealed.
@@ -596,11 +598,20 @@ TEST_CASE("The worker refuses a channel whose greeting is missing or wrong", "[s
         }
     }
     SECTION("the greeting names an unknown outbound kind or a short key") {
-        for (const auto& [field, value] :
-             std::vector<std::pair<std::string, Json>>{{"egress", Json::array({"telnet"})},
-                                                       {"egress", Json::array({"camera"})},
-                                                       {"secret_key", std::string(62, 'a')},
-                                                       {"secret_key", std::string(64, 'G')}}) {
+        for (const auto& [field, value] : std::vector<std::pair<std::string, Json>>{
+                 {"egress", Json::array({"telnet"})},
+                 {"egress", Json::array({"camera"})},
+                 {"secret_key", std::string(62, 'a')},
+                 {"secret_key", std::string(64, 'G')},
+                 {"openvino_device", "auto"},
+#ifndef ANET_VISION_NN_USE_OPENVINO_BACKEND
+                 // OVN-3: a build without OpenVINO runs on the CPU only.
+                 {"openvino_device", "gpu"},
+#endif
+                 {"listeners", Json{{"gb28181", nullptr}}},
+                 {"listeners",
+                  Json{{"gb28181", {{"sip_address", "0.0.0.0:5060"}, {"media_address", "10.0.0.2:9000"}}},
+                       {"responder_interface", nullptr}}}}) {
             SocketPair other;
             auto hello   = Hello(parent, *parent_stamp);
             hello[field] = value;

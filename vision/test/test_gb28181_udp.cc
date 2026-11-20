@@ -4,9 +4,10 @@
 #include <unistd.h>
 
 #include "catch_amalgamated.hpp"
+#include "media/PsStreamHub.h"
+#include "service/gb28181/impl/GbMediaReceiver.h"
 #include "service/gb28181/impl/GbRtpReorder.h"
 #include "service/gb28181/impl/GbSipDatagram.h"
-#include "service/gb28181/impl/GbUdpMediaBridge.h"
 
 using namespace std::chrono_literals;
 namespace gb = anet::vision::service::gb;
@@ -107,56 +108,105 @@ TEST_CASE("GB RTP reorder handles duplicates gaps and sequence wrap with bounded
         queue.Push(Rtp(index), now);
     CHECK(queue.Pop(now + 1s).size() <= 64);
 }
-TEST_CASE("GB managed UDP ingress feeds only allocated RTP into loopback RFC4571", "[gb28181][gb-udp]") {
-    Socket listener(SOCK_STREAM), sender(SOCK_DGRAM), foreign(SOCK_DGRAM);
+namespace {
+sockaddr_in Loopback(const char* ip = "127.0.0.1", uint16_t port = 0) {
     sockaddr_in address{};
-    address.sin_family      = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    REQUIRE(bind(listener.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
-    REQUIRE(listen(listener.fd, 4) == 0);
+    address.sin_family = AF_INET;
+    address.sin_port   = htons(port);
+    REQUIRE(inet_pton(AF_INET, ip, &address.sin_addr) == 1);
+    return address;
+}
+uint16_t FreeMediaPort() {
+    Socket probe(SOCK_STREAM);
+    auto address = Loopback();
+    REQUIRE(bind(probe.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
     socklen_t size = sizeof(address);
-    REQUIRE(getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &size) == 0);
-    gb::UdpMediaBridge bridge(ntohs(address.sin_port));
-    bridge.Add(1234, "127.0.0.1");
-    CHECK_THROWS(bridge.Add(1234, "127.0.0.1"));
-    pollfd ready{listener.fd, POLLIN, 0};
-    REQUIRE(poll(&ready, 1, 2000) == 1);
-    const int client = accept(listener.fd, nullptr, nullptr);
-    REQUIRE(client >= 0);
-    struct Cleanup {
-        int fd;
-        ~Cleanup() {
-            close(fd);
-        }
-    } cleanup{client};
-    sockaddr_in foreignAddress{};
-    foreignAddress.sin_family = AF_INET;
-    REQUIRE(inet_pton(AF_INET, "127.0.0.2", &foreignAddress.sin_addr) == 1);
-    REQUIRE(bind(foreign.fd, reinterpret_cast<sockaddr*>(&foreignAddress), sizeof(foreignAddress)) == 0);
-    const auto foreignPacket = Rtp(100);
-    REQUIRE(sendto(foreign.fd, foreignPacket.data(), foreignPacket.size(), 0,
-                   reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 20);
-    for (auto packet : {Rtp(0, 9999), Rtp(1), Rtp(3), Rtp(2), Rtp(2)})
-        REQUIRE(sendto(sender.fd, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr*>(&address),
-                       sizeof(address)) == 20);
+    REQUIRE(getsockname(probe.fd, reinterpret_cast<sockaddr*>(&address), &size) == 0);
+    return ntohs(address.sin_port);
+}
+std::string Payload(const std::string& packet) {
+    return packet.substr(12);
+}
+std::string ReadAll(anet::vision::media::PsStream& stream, size_t wanted) {
     std::string output;
     const auto deadline = std::chrono::steady_clock::now() + 2s;
-    while (output.size() < 66 && std::chrono::steady_clock::now() < deadline) {
-        ready = {client, POLLIN, 0};
-        if (poll(&ready, 1, 100) <= 0)
-            continue;
-        char buffer[1000];
-        const auto count = recv(client, buffer, sizeof(buffer), 0);
-        REQUIRE(count > 0);
-        output.append(buffer, count);
+    while (output.size() < wanted && std::chrono::steady_clock::now() < deadline) {
+        std::uint8_t buffer[1000];
+        const int count = stream.Read(buffer, sizeof(buffer), 100ms);
+        if (count > 0)
+            output.append(reinterpret_cast<char*>(buffer), count);
     }
-    std::string expected;
-    for (int sequence : {1, 2, 3})
-        expected += std::string("\0\24", 2) + Rtp(sequence);
-    CHECK(output == expected);
-    bridge.Remove(1234);
-    ready = {client, POLLIN, 0};
-    REQUIRE(poll(&ready, 1, 2000) > 0);
+    return output;
+}
+std::string Framed(const std::string& packet) {
+    return std::string(1, char(packet.size() >> 8)) + char(packet.size() & 255) + packet;
+}
+bool ClosedByPeer(int fd) {
+    pollfd ready{fd, POLLIN, 0};
+    if (poll(&ready, 1, 2000) <= 0)
+        return false;
     char byte;
-    CHECK(recv(client, &byte, 1, 0) == 0);
+    return recv(fd, &byte, 1, 0) <= 0;
+}
+}  // namespace
+TEST_CASE("GB media over UDP is taken only from the inviting address with its SSRC, in order",
+          "[gb28181][gb-udp][gb-media]") {
+    const anet::vision::util::listeners::Address bound{"127.0.0.1", FreeMediaPort()};
+    gb::MediaReceiver receiver(bound);
+    auto stream = std::make_shared<anet::vision::media::PsStream>(4096);
+    receiver.Expect(1234, "127.0.0.1", true, stream);
+    CHECK_THROWS(receiver.Expect(1234, "127.0.0.1", true, stream));
+    Socket sender(SOCK_DGRAM), foreign(SOCK_DGRAM);
+    auto foreignAddress = Loopback("127.0.0.2");
+    REQUIRE(bind(foreign.fd, reinterpret_cast<sockaddr*>(&foreignAddress), sizeof(foreignAddress)) == 0);
+    auto target              = Loopback("127.0.0.1", bound.port);
+    const auto foreignPacket = Rtp(100);
+    REQUIRE(sendto(foreign.fd, foreignPacket.data(), foreignPacket.size(), 0,
+                   reinterpret_cast<sockaddr*>(&target), sizeof(target)) == 20);
+    for (auto packet : {Rtp(0, 9999), Rtp(1), Rtp(3), Rtp(2), Rtp(2)})
+        REQUIRE(sendto(sender.fd, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr*>(&target),
+                       sizeof(target)) == 20);
+    CHECK(ReadAll(*stream, 24) == Payload(Rtp(1)) + Payload(Rtp(2)) + Payload(Rtp(3)));
+    receiver.Forget(1234);
+    const auto late = Rtp(4);
+    REQUIRE(sendto(sender.fd, late.data(), late.size(), 0, reinterpret_cast<sockaddr*>(&target),
+                   sizeof(target)) == 20);
+    std::uint8_t byte;
+    CHECK(stream->Read(&byte, 1, 300ms) == -1);
+}
+TEST_CASE("GB media over TCP takes one connection per stream from the inviting address",
+          "[gb28181][gb-udp][gb-media]") {
+    const anet::vision::util::listeners::Address bound{"127.0.0.1", FreeMediaPort()};
+    gb::MediaReceiver receiver(bound);
+    auto stream = std::make_shared<anet::vision::media::PsStream>(4096);
+    receiver.Expect(1234, "127.0.0.1", false, stream);
+    auto target = Loopback("127.0.0.1", bound.port);
+
+    Socket foreign(SOCK_STREAM);
+    auto foreignAddress = Loopback("127.0.0.2");
+    REQUIRE(bind(foreign.fd, reinterpret_cast<sockaddr*>(&foreignAddress), sizeof(foreignAddress)) == 0);
+    REQUIRE(connect(foreign.fd, reinterpret_cast<sockaddr*>(&target), sizeof(target)) == 0);
+    CHECK(ClosedByPeer(foreign.fd));
+
+    Socket wrong(SOCK_STREAM);
+    REQUIRE(connect(wrong.fd, reinterpret_cast<sockaddr*>(&target), sizeof(target)) == 0);
+    const auto wrongFrame = Framed(Rtp(1, 9999));
+    REQUIRE(send(wrong.fd, wrongFrame.data(), wrongFrame.size(), MSG_NOSIGNAL) > 0);
+    CHECK(ClosedByPeer(wrong.fd));
+
+    Socket camera(SOCK_STREAM);
+    REQUIRE(connect(camera.fd, reinterpret_cast<sockaddr*>(&target), sizeof(target)) == 0);
+    const auto frames = Framed(Rtp(1)) + Framed(Rtp(2));
+    REQUIRE(send(camera.fd, frames.data(), frames.size(), MSG_NOSIGNAL) ==
+            static_cast<ssize_t>(frames.size()));
+    CHECK(ReadAll(*stream, 16) == Payload(Rtp(1)) + Payload(Rtp(2)));
+
+    Socket second(SOCK_STREAM);
+    REQUIRE(connect(second.fd, reinterpret_cast<sockaddr*>(&target), sizeof(target)) == 0);
+    const auto secondFrame = Framed(Rtp(3));
+    REQUIRE(send(second.fd, secondFrame.data(), secondFrame.size(), MSG_NOSIGNAL) > 0);
+    CHECK(ClosedByPeer(second.fd));
+
+    receiver.Forget(1234);
+    CHECK(ClosedByPeer(camera.fd));
 }

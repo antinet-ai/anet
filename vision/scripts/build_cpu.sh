@@ -7,11 +7,15 @@ export LC_ALL=C.UTF-8
 # ── Parse options ──
 RESOURCE_DIR=""
 DEV_MODE=OFF
-while getopts "m:t" opt; do
+OPENVINO=OFF
+BUILD_TESTS_FLAG=OFF
+while getopts "m:toT" opt; do
     case $opt in
         m) RESOURCE_DIR="$OPTARG" ;;
         t) DEV_MODE=ON ;;
-        *) echo "Usage: $0 [-m <resource_repo_path>] [-t (enable dev mode)]"; exit 1 ;;
+        o) OPENVINO=ON ;;
+        T) BUILD_TESTS_FLAG=ON ;;
+        *) echo "Usage: $0 [-m <resource_repo_path>] [-t (enable dev mode)] [-o (OpenVINO instead of ONNX Runtime)] [-T (build tests)]"; exit 1 ;;
     esac
 done
 
@@ -77,7 +81,7 @@ fi
 cd ${BUILD_DIR}
 
 echo "Dev mode: ${DEV_MODE}"
-echo "Backend: CPU (ONNX Runtime)"
+if [ "${OPENVINO}" = "ON" ]; then echo "Backend: CPU (OpenVINO)"; else echo "Backend: CPU (ONNX Runtime)"; fi
 echo "Resource dir: ${RESOURCE_DIR}"
 echo "Parallel build jobs: ${BUILD_JOBS}"
 echo "Requires: pkg-config and openh264 development package (for x86 realtime OSD H264 encoding)"
@@ -88,9 +92,10 @@ cmake   -DCMAKE_BUILD_TYPE=Release \
         -DANET_VISION_TARGET_ARCH=x86_64 \
         -DANET_VISION_NN_USE_SOPHON_BACKEND=OFF \
         -DANET_VISION_NN_USE_CPU_BACKEND=ON \
+        -DANET_VISION_NN_USE_OPENVINO_BACKEND=${OPENVINO} \
         -DANET_VISION_MEDIA_USE_SOPHON_BACKEND=OFF \
         -DANET_VISION_MEDIA_USE_CPU_BACKEND=ON \
-        -DBUILD_TESTS=OFF \
+        -DBUILD_TESTS=${BUILD_TESTS_FLAG} \
         -DANET_VISION_DEV_MODE=${DEV_MODE} \
         -DRESOURCE_DIR="${RESOURCE_DIR}" \
         ..
@@ -105,6 +110,9 @@ cmake --build . --target install -j"${BUILD_JOBS}"
 # shellcheck source=source_record.sh
 source "${PROJECT_ROOT_PATH}/scripts/source_record.sh"
 write_source_record "${INSTALL_DIR}" x86-64 "${PROJECT_ROOT_PATH}"
+if [ "${BUILD_TESTS_FLAG}" = "ON" ]; then
+    cmake --build . --target anet-vision-tests -j"${BUILD_JOBS}"
+fi
 
 echo "Packaging..."
 cmake --build . --target package_all

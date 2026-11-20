@@ -12,7 +12,10 @@
 #include "service/detail/ServiceRegistry.h"
 #include "service/gb28181/impl/Gb28181ManagementImpl.h"
 #include "service/gb28181/impl/GbSipProtocol.h"
-#include "service/network/IHttpClient.h"
+#include "media/PsStreamHub.h"
+#include "support/ScopedEgress.h"
+#include "util/Egress.h"
+#include "util/Listeners.h"
 #include "util/PathUtil.h"
 
 namespace {
@@ -30,47 +33,6 @@ struct Root {
     ~Root() {
         anet::vision::path::OverrideRootPathForTest(previous, previousApp);
         std::filesystem::remove_all(root);
-    }
-};
-class Media final : public anet::vision::service::IHttpClient {
-public:
-    std::mutex mtx;
-    std::condition_variable changed;
-    std::vector<Json> calls;
-    int port{19001};
-    bool available{true}, publishing{false};
-    void SetState(bool online, bool active) {
-        std::lock_guard<std::mutex> lock(mtx);
-        available  = online;
-        publishing = active;
-    }
-    anet::vision::service::HttpResponse Get(const std::string&, long, long,
-                                     const std::vector<std::pair<std::string, std::string>>&) override {
-        std::lock_guard<std::mutex> lock(mtx);
-        if (!available)
-            return {503, ""};
-        Json streams = Json::array();
-        if (publishing)
-            streams.push_back({{"name", channelId}, {"app", "live"}, {"publish", {{"active", true}}}});
-        return {200, Json{{"code", 0}, {"streams", streams}}.dump()};
-    }
-    anet::vision::service::HttpResponse Post(const std::string&, const std::string& body, const std::string&, long,
-                                      long,
-                                      const std::vector<std::pair<std::string, std::string>>&) override {
-        std::lock_guard<std::mutex> lock(mtx);
-        calls.push_back(Json::parse(body));
-        changed.notify_all();
-        if (!available)
-            return {503, ""};
-        return {200, Json{{"code", 0}, {"port", port}, {"is_tcp", true}, {"managed", true}}.dump()};
-    }
-};
-struct Registration {
-    explicit Registration(Media& media) {
-        anet::vision::service::ServiceRegistry::Instance().Set<anet::vision::service::IHttpClient>(&media);
-    }
-    ~Registration() {
-        anet::vision::service::ServiceRegistry::Instance().Set<anet::vision::service::IHttpClient>(nullptr);
     }
 };
 int FreePort() {
@@ -122,6 +84,67 @@ public:
         return message;
     }
 };
+// The site's GB28181 addresses for one test, as the hello would hand them.
+struct Listening {
+    int sip{FreePort()};
+    int media{FreePort()};
+    Listening() {
+        anet::vision::util::listeners::Set set;
+        set.gb28181 = anet::vision::util::listeners::Gb28181{
+            {"127.0.0.1", static_cast<std::uint16_t>(sip)}, {"127.0.0.1", static_cast<std::uint16_t>(media)}};
+        anet::vision::util::listeners::Configure(set);
+    }
+    ~Listening() {
+        anet::vision::util::listeners::Configure({});
+    }
+};
+std::string Ssrc(const gb::Message& invite) {
+    const auto start = invite.body.find("y=");
+    REQUIRE(start != std::string::npos);
+    return invite.body.substr(start + 2, invite.body.find_first_of("\r\n", start) - start - 2);
+}
+std::string Rtp(uint16_t sequence, uint32_t ssrc, size_t payload = 8) {
+    std::string packet(12 + payload, '\0');
+    packet[0] = char(0x80);
+    packet[1] = 96;
+    packet[2] = char(sequence >> 8);
+    packet[3] = char(sequence & 255);
+    for (int index = 0; index < 4; ++index)
+        packet[8 + index] = char(ssrc >> (24 - index * 8));
+    packet[12] = char(0xba);
+    return packet;
+}
+// Sends RTP from a camera the way its SDP answer said: RFC 4571 over TCP to
+// the media address, or plain UDP.
+class MediaSender {
+public:
+    int fd{-1};
+    MediaSender(int port, bool udp) {
+        fd = socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0);
+        REQUIRE(fd >= 0);
+        sockaddr_in address{};
+        address.sin_family      = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port        = htons(port);
+        REQUIRE(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+        udp_ = udp;
+    }
+    ~MediaSender() {
+        close(fd);
+    }
+    void Send(const std::string& packet) {
+        REQUIRE(TrySend(packet));
+    }
+    // False once the receiver has closed the connection.
+    bool TrySend(const std::string& packet) {
+        const auto wire =
+            udp_ ? packet : std::string(1, char(packet.size() >> 8)) + char(packet.size() & 255) + packet;
+        return send(fd, wire.data(), wire.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(wire.size());
+    }
+
+private:
+    bool udp_{false};
+};
 std::string Packet(const std::string& method, const std::string& body = "", const std::string& extra = "",
                    const std::string& id = deviceId) {
     return method +
@@ -155,12 +178,15 @@ TEST_CASE("Managed GB challenges registration then catalogs and invites a distin
           "[gb28181][gb-managed]") {
     const bool udpMedia = GENERATE(false, true);
     Root root;
-    Media media;
-    Registration registration(media);
+    Listening listening;
+    anet::vision::test::ScopedEgress egress({});
     anet::vision::service::Gb28181ManagementImpl service;
     service.Init();
-    const int port = FreePort();
-    service.Execute({{"action", "savePlatform"}, {"enabled", true}, {"sipPort", port}});
+    const int port = listening.sip;
+    CHECK_THROWS_WITH(service.Execute({{"action", "savePlatform"}, {"enabled", true}, {"sipPort", 5060}}),
+                      "listeners_set_by_site");
+    CHECK(service.Execute({{"action", "list"}})["sipAddress"] == "127.0.0.1:" + std::to_string(listening.sip));
+    CHECK(service.Execute({{"action", "list"}})["mediaAddress"] == "127.0.0.1:" + std::to_string(listening.media));
     CHECK_THROWS(service.Execute({{"action", "saveDevice"}, {"id", deviceId}}));
     service.Execute({{"action", "saveDevice"},
                      {"id", deviceId},
@@ -203,7 +229,9 @@ TEST_CASE("Managed GB challenges registration then catalogs and invites a distin
     REQUIRE(invite.method == "INVITE");
     CHECK(gb::User(invite.uri) == channelId);
     CHECK(gb::User(invite.Header("to")) == channelId);
-    CHECK(invite.body.find(udpMedia ? "19001 RTP/AVP 96" : "19001 TCP/RTP/AVP 96") != std::string::npos);
+    const auto mediaPort = std::to_string(listening.media);
+    CHECK(invite.body.find("c=IN IP4 127.0.0.1") != std::string::npos);
+    CHECK(invite.body.find(mediaPort + (udpMedia ? " RTP/AVP 96" : " TCP/RTP/AVP 96")) != std::string::npos);
     CHECK((invite.body.find("a=setup:passive") != std::string::npos) == !udpMedia);
     auto answer           = gb::Response(invite, 200, "Content-Type: application/sdp\r\n");
     const std::string sdp = "v=0\r\nm=video 19002 " + std::string(udpMedia ? "RTP/AVP" : "TCP/RTP/AVP") +
@@ -216,21 +244,27 @@ TEST_CASE("Managed GB challenges registration then catalogs and invites a distin
     CHECK(ack.Header("call-id") == invite.Header("call-id"));
     camera.Send(answer);
     CHECK(camera.Read().method == "ACK");
-    service.Execute({{"action", "savePlatform"}, {"enabled", false}});
-    std::unique_lock<std::mutex> lock(media.mtx);
-    REQUIRE(media.changed.wait_for(lock, std::chrono::seconds(3), [&] { return media.calls.size() >= 2; }));
-    REQUIRE(media.calls.size() >= 2);
-    CHECK(media.calls.front()["id"] == channelId);
-    CHECK(media.calls.back()["action"] == "release");
+    // Uses within the report interval are counted and reported together.
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    anet::vision::util::egress::FlushDue();
+    CHECK(std::count_if(egress.reports.begin(), egress.reports.end(), [](const auto& report) {
+              return std::get<0>(report) == "camera" && std::get<1>(report) == "127.0.0.1";
+          }) >= 1);
+    // The invited camera's RTP reaches the channel's stream as PS bytes.
+    const auto stream = anet::vision::media::PsStreamHub::Instance().Current(channelId);
+    REQUIRE(stream);
+    MediaSender sender(listening.media, udpMedia);
+    sender.Send(Rtp(1, static_cast<uint32_t>(std::stoul(Ssrc(invite)))));
+    std::uint8_t bytes[16];
+    CHECK(stream->Read(bytes, sizeof(bytes), std::chrono::seconds(2)) == 8);
+    CHECK(bytes[0] == 0xba);
 }
 TEST_CASE("Managed GB rejects unlisted devices even in compatibility mode", "[gb28181][gb-managed]") {
     Root root;
-    Media media;
-    Registration registration(media);
+    Listening listening;
     anet::vision::service::Gb28181ManagementImpl service;
     service.Init();
-    const int port = FreePort();
-    service.Execute({{"action", "savePlatform"}, {"enabled", true}, {"sipPort", port}});
+    const int port = listening.sip;
     service.Execute({{"action", "saveDevice"}, {"id", deviceId}, {"allowUnauthenticated", true}});
     Camera camera(port);
     camera.Send(Packet("REGISTER", "", "", "34020000001110000009"));
@@ -246,12 +280,10 @@ TEST_CASE("Managed GB rejects unlisted devices even in compatibility mode", "[gb
 TEST_CASE("Managed GB restores an established stream after media service loss without reregistering",
           "[gb28181][gb-managed][gb-recovery]") {
     Root root;
-    Media media;
-    Registration registration(media);
+    Listening listening;
     anet::vision::service::Gb28181ManagementImpl service;
     service.Init();
-    const int port = FreePort();
-    service.Execute({{"action", "savePlatform"}, {"enabled", true}, {"sipPort", port}});
+    const int port = listening.sip;
     service.Execute({{"action", "saveDevice"}, {"id", deviceId}, {"allowUnauthenticated", true}});
     Camera camera(port);
     camera.Send(Packet("REGISTER"));
@@ -285,33 +317,69 @@ TEST_CASE("Managed GB restores an established stream after media service loss wi
     service.Ensure(channelId);
     const auto initialInvite = camera.Read();
     accept(initialInvite);
-    media.SetState(true, true);
-    REQUIRE(waitState("receiving", 6));
-    media.SetState(false, false);
+    {
+        MediaSender sender(listening.media, false);
+        sender.Send(Rtp(1, static_cast<uint32_t>(std::stoul(Ssrc(initialInvite)))));
+        REQUIRE(waitState("receiving", 6));
+    }
+    // The camera falls silent: the stream times out, ends with BYE and is
+    // invited again on the same registration.
     REQUIRE(waitState("stream_failed", 30));
     CHECK(service.Execute({{"action", "list"}})["devices"][0]["online"] == true);
-    media.SetState(true, false);
     auto recovered = camera.Read(15);
     if (recovered.method == "BYE")
         recovered = camera.Read(15);
     REQUIRE(recovered.method == "INVITE");
     CHECK(recovered.Header("call-id") != initialInvite.Header("call-id"));
     accept(recovered);
-    media.SetState(true, true);
+    MediaSender sender(listening.media, false);
+    sender.Send(Rtp(1, static_cast<uint32_t>(std::stoul(Ssrc(recovered)))));
     CHECK(waitState("receiving", 6));
-    service.Execute({{"action", "savePlatform"}, {"enabled", false}});
+}
+
+TEST_CASE("Managed GB ends a stream whose reader falls behind and invites it again", "[gb28181][gb-managed]") {
+    Root root;
+    Listening listening;
+    anet::vision::service::Gb28181ManagementImpl service;
+    service.Init();
+    service.Execute({{"action", "saveDevice"}, {"id", deviceId}, {"allowUnauthenticated", true}});
+    Camera camera(listening.sip);
+    camera.Send(Packet("REGISTER"));
+    REQUIRE(camera.Read().status == 200);
+    const auto query = camera.Read();
+    const auto start = query.body.find("<SN>") + 4;
+    camera.Send(Packet("MESSAGE", Catalog(query.body.substr(start, query.body.find("</SN>") - start), channelId)));
+    REQUIRE(camera.Read().status == 200);
+    service.Ensure(channelId);
+    const auto invite = camera.Read();
+    REQUIRE(invite.method == "INVITE");
+    const std::string sdp = "v=0\r\nm=video 19002 TCP/RTP/AVP 96\r\na=rtpmap:96 PS/90000\r\na=sendonly\r\n";
+    auto answer           = gb::Response(invite, 200, "Content-Type: application/sdp\r\n");
+    answer.replace(answer.find("Content-Length: 0"), 17, "Content-Length: " + std::to_string(sdp.size()));
+    camera.Send(answer + sdp);
+    REQUIRE(camera.Read().method == "ACK");
+    // Nobody reads the stream; more than its capacity arrives.
+    MediaSender sender(listening.media, false);
+    const auto ssrc = static_cast<uint32_t>(std::stoul(Ssrc(invite)));
+    // The receiver closes the connection once the stream has ended.
+    for (uint16_t sequence = 0; sequence < 80 && sender.TrySend(Rtp(sequence, ssrc, 60000)); ++sequence) {
+    }
+    const auto bye = camera.Read(10);
+    CHECK(bye.method == "BYE");
+    CHECK(bye.Header("call-id") == invite.Header("call-id"));
+    const auto again = camera.Read(15);
+    CHECK(again.method == "INVITE");
+    CHECK(again.Header("call-id") != invite.Header("call-id"));
 }
 
 TEST_CASE("Managed GB completes mixed paged catalogs but exposes and invites only video",
           "[gb28181][gb-managed]") {
     const bool udp = GENERATE(false, true);
     Root root;
-    Media media;
-    Registration registration(media);
+    Listening listening;
     anet::vision::service::Gb28181ManagementImpl service;
     service.Init();
-    const int port = FreePort();
-    service.Execute({{"action", "savePlatform"}, {"enabled", true}, {"sipPort", port}});
+    const int port = listening.sip;
     service.Execute({{"action", "saveDevice"}, {"id", deviceId}, {"allowUnauthenticated", true}});
     Camera camera(port, udp);
     auto packet = [&](const std::string& method, const std::string& body, int sequence) {
@@ -365,13 +433,6 @@ TEST_CASE("Managed GB completes mixed paged catalogs but exposes and invites onl
     const auto invite = camera.Read();
     CHECK(invite.method == "INVITE");
     CHECK(gb::User(invite.uri) == channelId);
-    {
-        std::lock_guard<std::mutex> lock(media.mtx);
-        for (const auto& call : media.calls)
-            if (call.contains("id"))
-                CHECK(call["id"] == channelId);
-    }
-    service.Execute({{"action", "savePlatform"}, {"enabled", false}});
 }
 
 namespace {
@@ -390,13 +451,10 @@ TEST_CASE(
     "[gb28181][gb-managed][gb-udp]") {
     const bool udpMedia = GENERATE(false, true);
     Root root;
-    Media media;
-    media.port = FreePort();
-    Registration registration(media);
+    Listening listening;
     anet::vision::service::Gb28181ManagementImpl service;
     service.Init();
-    const int port = FreePort();
-    service.Execute({{"action", "savePlatform"}, {"enabled", true}, {"sipPort", port}});
+    const int port = listening.sip;
     service.Execute({{"action", "saveDevice"},
                      {"id", deviceId},
                      {"username", "auth-account"},
@@ -451,24 +509,34 @@ TEST_CASE(
     CHECK(camera.Read().method == "ACK");
     // A broken unrelated datagram must not drop the registered camera.
     camera.Send("not sip");
-    service.Execute({{"action", "savePlatform"}, {"enabled", false}});
-    CHECK(service.Execute({{"action", "list"}})["listening"] == false);
+    // The listed state is republished every three seconds.
+    std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+    CHECK(service.Execute({{"action", "list"}})["devices"][0]["online"] == true);
 }
 
-TEST_CASE("Managed GB rolls back dual listener setup if UDP port is occupied",
+TEST_CASE("Managed GB opens nothing unless the site named its addresses, and reports a port it cannot take",
           "[gb28181][gb-managed][gb-udp]") {
     Root root;
-    Media media;
-    Registration registration(media);
-    anet::vision::service::Gb28181ManagementImpl service;
-    service.Init();
+    {
+        anet::vision::util::listeners::Configure({});
+        anet::vision::service::Gb28181ManagementImpl service;
+        service.Init();
+        CHECK_THROWS_WITH(service.Execute({{"action", "list"}}), "service_unavailable");
+    }
+    Listening listening;
     Camera existing(FreePort(), true);
     sockaddr_in endpoint{};
     socklen_t size = sizeof(endpoint);
     REQUIRE(getsockname(existing.fd, reinterpret_cast<sockaddr*>(&endpoint), &size) == 0);
-    CHECK_THROWS(service.Execute(
-        {{"action", "savePlatform"}, {"enabled", true}, {"sipPort", ntohs(endpoint.sin_port)}}));
-    CHECK(service.Execute({{"action", "list"}})["enabled"] == false);
+    anet::vision::util::listeners::Set taken;
+    taken.gb28181 = anet::vision::util::listeners::Gb28181{
+        {"127.0.0.1", ntohs(endpoint.sin_port)}, {"127.0.0.1", static_cast<std::uint16_t>(listening.media)}};
+    anet::vision::util::listeners::Configure(taken);
+    anet::vision::service::Gb28181ManagementImpl service;
+    service.Init();
+    const auto state = service.Execute({{"action", "list"}});
+    CHECK(state["listening"] == false);
+    CHECK(state["error"] == "listen_failed");
     CHECK_THROWS(service.Execute({{"action", "saveDevice"},
                                   {"id", deviceId},
                                   {"allowUnauthenticated", true},
