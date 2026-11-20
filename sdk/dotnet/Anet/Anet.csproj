@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <PackageId>Anet</PackageId>
+    <PackageId>Antinet</PackageId>
     <Version>0.1.0</Version>
     <Description>The local Antinet service from .NET: Microsoft.Extensions.AI and the OpenAI client over its pipe or socket, the decision loop and typed decisions</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

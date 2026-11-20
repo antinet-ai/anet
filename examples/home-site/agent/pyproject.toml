@@ -4,14 +4,14 @@ version = "0.1.0"
 description = "The home example's agent: reads a camera and a power plug and sends their data through the local anet service"
 requires-python = ">=3.11"
 dependencies = [
-    "anet",
+    "antinet",
     "fastapi>=0.115,<1",
     "tapo>=0.8,<1",
     "uvicorn>=0.32,<1",
 ]
 
 [tool.uv.sources]
-anet = { path = "../../../sdk/python" }
+antinet = { path = "../../../sdk/python" }
 
 [dependency-groups]
 dev = ["pytest>=8.4"]

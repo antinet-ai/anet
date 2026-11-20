@@ -1,0 +1,279 @@
+# Builds, signs and publishes one preview release of the engine and its SDKs
+# (specs/0079). A tag release-<n> starts it; the jobs that touch the release
+# key or publish wait for approval in the environment `release`.
+name: release
+
+on:
+  push:
+    tags:
+      - "release-*"
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  PUBLIC_REPOSITORY: antinet-ai/anet
+  SOURCE_REPOSITORY: antinet-ai/antinet
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      number: ${{ steps.tag.outputs.number }}
+      sdk_version: ${{ steps.tag.outputs.sdk_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: tag
+        name: Read the release number from the tag
+        run: |
+          number="${GITHUB_REF_NAME#release-}"
+          case "$number" in
+            '' | *[!0-9]* | 0*) echo "::error::$GITHUB_REF_NAME is not release-<positive whole number>"; exit 1 ;;
+          esac
+          echo "number=$number" >>"$GITHUB_OUTPUT"
+          echo "sdk_version=0.$number.0" >>"$GITHUB_OUTPUT"
+      - name: Every action is pinned by commit
+        run: |
+          unpinned="$(grep -nE '^\s*-?\s*uses:' .github/workflows/release.yml | grep -vE 'uses: [^@ ]+@[0-9a-f]{40}( |$)' || true)"
+          if [ -n "$unpinned" ]; then
+            echo "::error::actions not pinned by commit:"; echo "$unpinned"; exit 1
+          fi
+      - name: The release public key is committed
+        run: |
+          [ -f release/public-key.json ] || { echo "::error::release/public-key.json is missing; make the release key first (specs/0079)"; exit 1; }
+
+  build:
+    needs: prepare
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - platform: macos-aarch64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+      NAME: anet-${{ needs.prepare.outputs.number }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install the Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libclang-dev libvulkan-dev glslc spirv-headers
+      - name: Write the release key for this job only
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo "::error::the environment has no RELEASE_SIGNING_KEY"; exit 1; }
+          key_directory="$RUNNER_TEMP/release-key"
+          (umask 077 && mkdir "$key_directory" && printf '%s' "$RELEASE_SIGNING_KEY" >"$key_directory/signing-key.json")
+          cp release/public-key.json "$key_directory/public-key.json"
+      - name: Build and sign the release
+        run: |
+          engine/scripts/release.sh --version "$NUMBER" --key "$RUNNER_TEMP/release-key" \
+            --repository "https://github.com/$PUBLIC_REPOSITORY" --out "$RUNNER_TEMP/out/$NAME"
+      - name: Remove the release key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/release-key"
+      - id: check
+        name: The release verifies against the key compiled into it
+        run: |
+          printed="$("$RUNNER_TEMP/out/$NAME/anet" version)"
+          echo "$printed"
+          echo "$printed" | grep -qx "release $NUMBER (.*)" || { echo "::error::the release does not verify as release $NUMBER"; exit 1; }
+          release_key="$(echo "$printed" | sed -n 's/^release key //p')"
+          case "$release_key" in
+            ed25519:*' 'ml-dsa-65:*) ;;
+            *) echo "::error::the release carries no release key: $release_key"; exit 1 ;;
+          esac
+          printf '%s\n' "$release_key" >"$RUNNER_TEMP/out/$NAME.release-key"
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz
+      - name: Check the provenance of the archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          gh attestation verify "$RUNNER_TEMP/out/$NAME.tar.gz" --repo "$SOURCE_REPOSITORY"
+          cp "$BUNDLE" "$RUNNER_TEMP/out/$NAME.tar.gz.sigstore.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz.sha256
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz.sigstore.json
+            ${{ runner.temp }}/out/${{ env.NAME }}.release-key
+
+  publish:
+    needs: [prepare, build]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: anet-${{ needs.prepare.outputs.number }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      - name: Assemble the release page
+        run: |
+          assets="$RUNNER_TEMP/assets"
+          release_key="$(cat "$assets/anet-$NUMBER-linux-x86_64.release-key")"
+          for platform in linux-x86_64 linux-aarch64 macos-aarch64; do
+            name="anet-$NUMBER-$platform.tar.gz"
+            for file in "$name" "$name.sha256" "$name.sigstore.json"; do
+              [ -f "$assets/$file" ] || { echo "::error::$file is missing"; exit 1; }
+            done
+            (cd "$assets" && sha256sum -c "$name.sha256")
+            cat "$assets/$name.sha256" >>"$assets/SHA256SUMS"
+            [ "$(cat "$assets/anet-$NUMBER-$platform.release-key")" = "$release_key" ] ||
+              { echo "::error::the $platform release carries another release key"; exit 1; }
+            rm "$assets/anet-$NUMBER-$platform.release-key"
+          done
+          release/public/stamp-install.sh release/public/install.sh "$release_key" "$assets/install.sh"
+          release/public/release-notes.sh "$NUMBER" "$GITHUB_SHA" "$release_key" >"$RUNNER_TEMP/notes.md"
+      - name: Publish to the public repository
+        env:
+          GH_TOKEN: ${{ secrets.PUBLIC_REPOSITORY_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::the environment has no PUBLIC_REPOSITORY_TOKEN"; exit 1; }
+          public="$RUNNER_TEMP/public"
+          gh repo clone "$PUBLIC_REPOSITORY" "$public" -- --depth 1
+          cp release/public/README.md "$public/README.md"
+          cp "$RUNNER_TEMP/assets/install.sh" "$public/install.sh"
+          git -C "$public" add README.md install.sh
+          if ! git -C "$public" diff --cached --quiet; then
+            git -C "$public" -c user.name="antinet release" -c user.email="release@users.noreply.github.com" \
+              commit -m "release $NUMBER"
+            git -C "$public" push origin HEAD
+          fi
+          cd "$RUNNER_TEMP/assets"
+          gh release create "release-$NUMBER" --repo "$PUBLIC_REPOSITORY" --target "$(git -C "$public" rev-parse HEAD)" \
+            --prerelease --title "anet $NUMBER (preview)" --notes-file "$RUNNER_TEMP/notes.md" \
+            anet-"$NUMBER"-* SHA256SUMS install.sh
+
+  python:
+    needs: [prepare, publish]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Build the wheel and source archive
+        working-directory: sdk/python
+        run: |
+          uv version "${{ needs.prepare.outputs.sdk_version }}" --frozen
+          uv build
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: sdk/python/dist
+
+  node:
+    needs: [prepare, publish]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Publish with provenance
+        working-directory: sdk/node
+        run: |
+          npm version "${{ needs.prepare.outputs.sdk_version }}" --no-git-tag-version
+          npm ci
+          npm publish --provenance --access public
+
+  dotnet:
+    needs: [prepare, publish]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: sdk/dotnet/global.json
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Pack and push
+        working-directory: sdk/dotnet
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet pack Anet/Anet.csproj -c Release -p:Version="${{ needs.prepare.outputs.sdk_version }}" -o "$RUNNER_TEMP/nupkg"
+          dotnet nuget push "$RUNNER_TEMP/nupkg/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+
+  rust:
+    needs: [prepare, publish]
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish anet-client
+        working-directory: engine/crates/anet-client
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          sed -i 's/^version = ".*"$/version = "${{ needs.prepare.outputs.sdk_version }}"/' Cargo.toml
+          cargo publish --allow-dirty
