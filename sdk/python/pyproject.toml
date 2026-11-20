@@ -1,5 +1,5 @@
 [project]
-name = "anet"
+name = "antinet"
 version = "0.1.0"
 description = "The local Antinet service from Python: the OpenAI SDK and LangChain over its socket or pipe, the decision loop and typed decisions"
 requires-python = ">=3.11"
@@ -15,6 +15,11 @@ dev = ["pytest>=8.4"]
 [build-system]
 requires = ["uv_build>=0.11.6,<0.12"]
 build-backend = "uv_build"
+
+# The distribution is "antinet" on PyPI, where "anet" belongs to someone
+# else; code still imports anet (specs/0079).
+[tool.uv.build-backend]
+module-name = "anet"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
