@@ -10,10 +10,18 @@ if(NOT EXISTS ${OPENVINO_LIB_DIR}/libopenvino.so)
     message(FATAL_ERROR "The OpenVINO runtime is not in ${OPENVINO_ROOT_DIR}; run scripts/fetch-third-party")
 endif()
 
+# libopenvino needs oneTBB from the same archive; it is named to the linker
+# here because the archive's libraries carry no path to find it themselves.
+add_library(openvino_tbb SHARED IMPORTED)
+set_target_properties(openvino_tbb PROPERTIES
+    IMPORTED_LOCATION ${OPENVINO_TBB_LIB_DIR}/libtbb.so
+)
+
 add_library(openvino SHARED IMPORTED)
 set_target_properties(openvino PROPERTIES
     IMPORTED_LOCATION ${OPENVINO_LIB_DIR}/libopenvino.so
     INTERFACE_INCLUDE_DIRECTORIES "${OPENVINO_ROOT_DIR}/include"
+    INTERFACE_LINK_LIBRARIES openvino_tbb
 )
 
 # OpenVINO finds its plugins and the ONNX reader beside libopenvino, by their

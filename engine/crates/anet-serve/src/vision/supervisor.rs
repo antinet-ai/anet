@@ -614,7 +614,7 @@ impl Connection {
             .spawn(move || {
                 let outcome = match &connection.host_helper {
                     None => Err(format!(
-                        "the host helper is not installed; a site admin installs it with `anet service install --host-helper` (specs/0039), so {} stays refused",
+                        "the host helper is not in use; a site admin installs it with `anet service install --with-host-helper` and gives the vision service `--host-helper <socket>` (specs/0039), so {} stays refused",
                         change.name()
                     )),
                     Some(socket) => anet_host_helper::client::request(socket, &change, HOST_CHANGE_DEADLINE)
