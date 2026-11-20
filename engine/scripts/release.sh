@@ -151,4 +151,5 @@ fi
 
 mv "$staging" "$out"
 trap - EXIT
+"$repository_root/engine/scripts/release-archive.sh" "$out" "anet-$version-$platform" "$(dirname "$out")"
 echo "release.sh: release $version for $platform is in $out" >&2
