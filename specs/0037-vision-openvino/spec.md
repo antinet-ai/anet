@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The OpenVINO half of the specs/0031 item "0037 BM1684X over PCIe and OpenVINO". AGENTS.md section 2 (verify every model before loading it; cap CPU and memory), the hardware floor (an x86-64 box with no accelerator is the minimum, and Intel iGPUs and NPUs are what most such boxes carry) |
 | Affects | `vision/CMakeLists.txt`, `vision/cmake/openvino.cmake`, `vision/third-party.lock` (the OpenVINO runtime archives); `vision/src/nn` (an OpenVINO net node, its device type and node creator); `vision/src/network/channel/ServiceChannel` and `util` (the device from the hello); `vision/scripts/build_cpu.sh` (`-o`); `anet-trust` (`ServeSettings::vision_openvino_device`); `anet-serve` (the hello field; the ONNX guard on vision bundle files); tests; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-20 ("finish the rest") |
@@ -48,13 +48,13 @@ Out: BM1684X over PCIe, which needs Sophgo's PCIe SDK for x86-64, its kernel dri
 
 | ID | Check | Evidence |
 |---|---|---|
-| OVN-1 | An x86-64 build with `-o` under emulation: the worker starts from `anet serve --vision --vision-chip x86` (real-worker test). | Not yet run. |
-| OVN-2 | Catch2 on the OpenVINO build: the x86 YOLOv8 detector from `models-x86` compiles at the pipeline's input size and its forward on a fixed input gives the compiled output shape with finite values; a corrupt model fails its load with OpenVINO's reason. | Not yet run. |
-| OVN-3 | `anet-trust` settings test; Linux stub test of the hello field; Catch2: a non-OpenVINO worker refuses `gpu`. | Not yet run. |
-| OVN-4 | Catch2: the compiled model's `INFERENCE_NUM_THREADS` equals the allowance. | Not yet run. |
-| OVN-5 | `anet-serve` test: a bundle with an ONNX file that names external data is refused with its name, and a clean one is taken. | Not yet run. |
-| OVN-6 | The lock's digests match Intel's `.sha256` files; the fetch script fetches them. | Not yet run. |
-| OVN-7 | The threat model's diff. | Not yet run. |
+| OVN-1 | An x86-64 build with `-o` under emulation: the worker starts from `anet serve --vision --vision-chip x86` (real-worker test). | Built 2026-11-21 under x86-64 emulation (`anet-vision-build-x86-64`, `-DANET_VISION_NN_USE_OPENVINO_BACKEND=ON`): the worker and the Catch2 suite link against OpenVINO and oneTBB. Found and fixed here: `libopenvino.so` needs oneTBB, which the CMake glue did not give the linker. The start under `anet serve --vision --vision-chip x86` could not run under emulation, whose kernel layer lacks `pidfd_open` (ENOSYS), which the worker needs to watch its parent; it is owed on an x86 machine (TODO.md). |
+| OVN-2 | Catch2 on the OpenVINO build: the x86 YOLOv8 detector from `models-x86` compiles at the pipeline's input size and its forward on a fixed input gives the compiled output shape with finite values; a corrupt model fails its load with OpenVINO's reason. | Same build, 30 cases of `[openvino],[listeners],[platform],[gb28181]` passed: "An x86 detector runs on OpenVINO's CPU device within the worker's allowance" (the YOLOv8 x86 detector compiles at the pipeline size and gives finite outputs of the compiled shape), "A model OpenVINO cannot read fails its load with OpenVINO's reason" and "The site's device choice maps to OpenVINO's device names". |
+| OVN-3 | `anet-trust` settings test; Linux stub test of the hello field; Catch2: a non-OpenVINO worker refuses `gpu`. | `anet-trust` access tests 14 passed on Linux 2026-11-21; the Linux stub test sees `openvino_device` `cpu` in the hello; Catch2 `[service-channel]` on the arm64 build (not OpenVINO) passed, with the refusal of `gpu`. |
+| OVN-4 | Catch2: the compiled model's `INFERENCE_NUM_THREADS` equals the allowance. | Same OpenVINO run: the detector case checks the compiled model's `INFERENCE_NUM_THREADS` equals `CpuAllowance()`. |
+| OVN-5 | `anet-serve` test: a bundle with an ONNX file that names external data is refused with its name, and a clean one is taken. | Run on Linux arm64 2026-11-21: `vision_onnx_files_are_guarded_at_import` passed: a bundle whose ONNX file names external data is refused with its name, and a clean one is taken. |
+| OVN-6 | The lock's digests match Intel's `.sha256` files; the fetch script fetches them. | Checked 2026-11-21: Intel's `.sha256` beside the archive reads `e2541afe…7c982b`, the lock's digest, and `fetch-third-party --item openvino` fetched and checked it. |
+| OVN-7 | The threat model's diff. | The threat model's OVN rows, committed in a0e8dfc. |
 
 ## Design
 
@@ -76,3 +76,4 @@ Out: BM1684X over PCIe, which needs Sophgo's PCIe SDK for x86-64, its kernel dri
 
 - 2026-11-20: Drafted and approved by Ibrahim Rayamah by delegation ("finish the rest"). Decided under that delegation, as the strictest option verifiable here: BM1684X over PCIe split into its own spec until its SDK, driver, models and a card exist; the device named by the site with no automatic choice; the ONNX guard applied to vision bundles at import.
 - 2026-11-20: Amended under the same delegation while building it: OpenVINO is a variant of the x86-64 CPU build rather than a fourth backend, so the x86 model files, constants and chip stay one; the thread bound reads the worker's own cgroup quota, which the worker can see without a new hello field; only the x86-64 archive is pinned, since no arm64 build uses it; the cross-build score comparison became a check within the OpenVINO build, as one emulated x86-64 build is what this machine can run.
+- 2026-11-21: Implemented. Evidence as above. Owed in TODO.md: the worker's start under `anet serve` on an x86 machine (emulation lacks `pidfd_open`), and the GPU and NPU devices on an Intel box.

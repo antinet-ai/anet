@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The host changes refused since specs/0033 (network, time, reboot, reset, restart schedule, run mode, alarm outputs), brought back through a separate root process. AGENTS.md section 2 (each program has only the permissions it needs; log security events; secure defaults), section 6 (Antinet never triggers machine actions by itself: the alarm outputs stay the site's wiring and choice) |
 | Affects | New crate `engine/crates/anet-host-helper` (the helper binary and its request types); `anet-serve` (`vision/protocol.rs`: the host messages; `vision/supervisor.rs`: forwarding to the helper and recording; `config.rs`: `--host-helper`); `anet-cli` (`serve --host-helper`; `service install --host-helper`, the helper's unit and configuration); `anet-trust` (`security_log.rs`: an event kind); `vision/src` (`platform`: network, time, reboot and alarm outputs asking the service instead of the host; `network/channel/ServiceChannel`: the host messages; `util/RefusedFeatures.h`); tests; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-20 ("finish the rest") |
@@ -49,14 +49,14 @@ Out: the worker's own account (Context); the watchdog, which belongs to the serv
 
 | ID | Check | Evidence |
 |---|---|---|
-| HHL-1 | Linux test as root: a peer of another uid is closed; the socket's and directory's modes. | Not yet run. |
-| HHL-2 | Unit tests of the parser: each refusal, unknown fields, oversize. | Not yet run. |
-| HHL-3 | Unit tests: a change the configuration does not allow is refused; a configuration writable by others is refused. | Not yet run. |
-| HHL-4 | Linux test in a container with stand-in `nmcli`, `netplan`, `ip`, `date`, `hwclock` and `systemctl` programs that record their arguments and a stand-in pin directory: the argument lists, the netplan file and the pin's value. | Not yet run. |
-| HHL-5 | Linux stub test: a host request through the service reaches a stand-in helper, is recorded with person and outcome, and is refused without `--host-helper`. | Not yet run. |
-| HHL-6 | Catch2: each platform call sends its `host` message and runs nothing; the routes answer through the service. | Not yet run. |
-| HHL-7 | The systemd end-to-end check: `install --host-helper` starts both units, the configuration holds only what was named, uninstall removes both. | Not yet run. |
-| HHL-8 | The threat model's diff. | Not yet run. |
+| HHL-1 | Linux test as root: a peer of another uid is closed; the socket's and directory's modes. | Run 2026-11-21 in the systemd container (`anet-systemd`, Debian 12) from a signed release built by `release.sh`: `host-helper.sh` passed: the helper runs as root; the socket is root:anet 0660 in a root:anet 0750 folder; an account outside the group cannot connect, and one inside the group but not `anet` is closed unanswered. `only_the_engine_account_is_served` passed on Linux. |
+| HHL-2 | Unit tests of the parser: each refusal, unknown fields, oversize. | `requests_are_parsed_and_checked_before_anything_runs` passed on Linux 2026-11-21 (`anet-host-helper`, 4 of 4); the systemd run refuses an unknown field. |
+| HHL-3 | Unit tests: a change the configuration does not allow is refused; a configuration writable by others is refused. | `changes_the_site_did_not_allow_are_refused` passed; in the systemd run a reboot and pin 4 are refused with their reason by a configuration that names only pin 17. |
+| HHL-4 | Linux test in a container with stand-in `nmcli`, `netplan`, `ip`, `date`, `hwclock` and `systemctl` programs that record their arguments and a stand-in pin directory: the argument lists, the netplan file and the pin's value. | `changes_run_their_fixed_programs_with_checked_arguments` passed on Linux against stand-in `nmcli`, `netplan`, `ip`, `date`, `hwclock` and `systemctl` and a stand-in pin directory; in the systemd run the allowed pin reaches its `gpio17/value` path and the journal holds each request. |
+| HHL-5 | Linux stub test: a host request through the service reaches a stand-in helper, is recorded with person and outcome, and is refused without `--host-helper`. | Run on Linux arm64 container (`anet-linux-build`, privileged, own cgroup), 2026-11-21: `a_host_change_reaches_the_helper_and_is_recorded` passed: with `--host-helper` a console clock change reaches a stand-in helper as `{"change":"time","unix_seconds":1800000000}` and is recorded done with the person who asked; `the_real_worker_listens_on_nothing_and_refuses_what_waits` records the same change refused, naming `--with-host-helper`, without a helper. |
+| HHL-6 | Catch2: each platform call sends its `host` message and runs nothing; the routes answer through the service. | Run on the native arm64 RV1126B build (`anet-vision-native-arm64`), 2026-11-21: `[platform][host-helper]`, `[time]` and `[network-config]` passed: each platform call sends its `host` message, runs nothing, and a refusal commits nothing; the routes are no longer refused by name (`[ApiRouter]`). |
+| HHL-7 | The systemd end-to-end check: `install --host-helper` starts both units, the configuration holds only what was named, uninstall removes both. | Same systemd run: an install naming a network kind the helper refuses changes nothing; `--with-host-helper --host-output 17` starts both units, names `--host-helper /run/anet-host-helper/socket`, and writes a root 0644 configuration with only pin 17; `anet service uninstall` stops and removes the helper. Found and fixed here: the release check listed a Linux release's files without `anet-host-helper`, so a release carrying it was refused. |
+| HHL-8 | The threat model's diff. | The threat model's helper rows and attack surface 22, committed in a0e8dfc. |
 
 ## Design
 
@@ -78,3 +78,4 @@ Out: the worker's own account (Context); the watchdog, which belongs to the serv
 
 - 2026-11-20: Drafted and approved by Ibrahim Rayamah by delegation ("finish the rest"). Decided under that delegation, as the strictest option verifiable here: typed changes only, each allowed by a root-owned file written at install; the service, not the worker, talks to the helper and records every change; the worker's own account deferred because both ways to start it under another account widen what a compromise reaches; watchdog and NTP left to the host.
 - 2026-11-20: Amended under the same delegation while building it: the install option is `--with-host-helper`, since `--host-helper <socket>` is the service's; a DNS change names its interface, which both `nmcli` and `netplan` need; the installed engine's unit does not start the vision tier yet (found here and recorded in TODO.md), so install names the `--host-helper` flag for whoever starts `anet serve --vision` rather than writing it into that unit.
+- 2026-11-21: Implemented. Evidence as above. Owed in TODO.md: the commands on a real Rockchip board and an Ubuntu box.

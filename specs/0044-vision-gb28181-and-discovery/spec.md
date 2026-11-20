@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The last part of the specs/0031 Scope item "the console, live view and GB28181 through `anet-serve` over TLS, and the discovery responder as a site choice", after specs/0035, 0042 and 0043. AGENTS.md section 2 (open only the local ports that are needed and only when the site switches them on; log security events; encrypt stored records), section 7 (keep what is sent to the network to what is needed) |
 | Affects | `anet-trust` (`access/sessions.rs`: the listener settings; `security_log.rs`: an event kind); `anet-serve` (`api/vision_listeners.rs`: `GET` and `PUT /v1/vision/listeners`; `vision/protocol.rs` and `vision/supervisor.rs`: the hello); `anet-cli` (`anet vision listeners`); `vision/src` (`service/gb28181`: listeners from the hello, an RTP and PS receiver in place of the removed media server, sealed settings, SIP counted as camera connections; `media`: a demuxer for `gb28181://`; `service/network`: the responder from the hello; `api`: the route no longer refused); `vision/web` (the GB28181 dialog); `vision/cmake/mp4v2.cmake` (the build type given, so the worker this spec is tested with builds natively on arm64); `vision/cmake/srs.cmake` and the SRS patches and their tests (removed); tests; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah by delegation, 2026-11-20 ("finish the rest") |
@@ -55,18 +55,18 @@ Out: GB28181 audio and talkback (the SRS audio path is gone and nothing replaces
 
 | ID | Check | Evidence |
 |---|---|---|
-| GBR-1 | `anet-serve` tests of the route: default nulls, each refusal, the record, the restart, the general route's refusal; `anet-cli` parse tests. | Not yet run. |
-| GBR-2 | Linux stub test: the hello's `listeners` field; real-worker test: with nothing named it listens on nothing; with addresses named it listens on exactly those four sockets. Catch2: with no addresses the route answers the refusal. | Not yet run. |
-| GBR-3 | Catch2: UDP from another address, a wrong SSRC, and a second TCP connection are dropped; out-of-order RTP arrives in order. | Not yet run. |
-| GBR-4 | Catch2: a PS stream fed through the receiver is opened by the `gb28181://` demuxer and yields H.264 packets with keyframes. | Not yet run. |
-| GBR-5 | Catch2: a full queue ends the stream with BYE; a read with nothing arriving fails after the timeout. | Not yet run. |
-| GBR-6 | Catch2: the stored file opens only under the hello's key, holds no HA1 in clear, and no key file exists; an old-format store is refused. | Not yet run. |
-| GBR-7 | Catch2: a request to a device goes to its registered address and is counted as a camera use. | Not yet run. |
-| GBR-8 | Catch2: a probe on the named interface is answered with only the listed fields; other commands and a second probe within a second are not answered. | Not yet run. |
-| GBR-9 | `npm test` with the dialog check. | Not yet run. |
-| GBR-10 | The threat model's diff. | Not yet run. |
-| GBR-11 | A clean native arm64 build of the RV1126B worker and its tests. | Not yet run. |
-| GBR-12 | The install tree of a clean build holds no `srs` binary or `srs_conf`. | Not yet run. |
+| GBR-1 | `anet-serve` tests of the route: default nulls, each refusal, the record, the restart, the general route's refusal; `anet-cli` parse tests. | Run on Linux arm64 container (`anet-linux-build`, privileged, own cgroup), 2026-11-21: `listeners_are_opened_only_by_the_site_and_recorded` passed: nulls by default, 403 for an engineer, each refusal (0.0.0.0, equal addresses, a port below 1024, a name with `;`, an unknown field) answers 400 and records nothing, one change records `vision_listeners_changed` with before and after and restarts the worker, and the settings route refuses the fields (`vision_listeners_refused`). `anet-cli` unit tests 23 passed on Linux, with the `vision listeners` parse test. |
+| GBR-2 | Linux stub test: the hello's `listeners` field; real-worker test: with nothing named it listens on nothing; with addresses named it listens on exactly those four sockets. Catch2: with no addresses the route answers the refusal. | Same run: the stub sees the hello's `listeners`; `the_real_worker_listens_on_nothing_and_refuses_what_waits` passed: with nothing named the worker holds no listening socket, and once 127.0.0.1:15060 and 127.0.0.1:19000 are named the restarted worker holds exactly four, TCP and UDP on each. Catch2 "Managed GB opens nothing unless the site named its addresses, and reports a port it cannot take" and the route refusal in `[ApiRouter]` passed. |
+| GBR-3 | Catch2: UDP from another address, a wrong SSRC, and a second TCP connection are dropped; out-of-order RTP arrives in order. | Run on the native arm64 RV1126B build (`anet-vision-native-arm64`), 2026-11-21: "GB media over UDP is taken only from the inviting address with its SSRC, in order" and "GB media over TCP takes one connection per stream from the inviting address" passed, three runs in a row. Found and fixed here: the receiver checked arrivals against a lease snapshot taken before it waited, so a camera connecting within a millisecond of its invitation was turned away, and a packet read against an old snapshot could reach a stream after `Forget`; the snapshot is now taken after the wait and delivery checks the lease under its lock. |
+| GBR-4 | Catch2: a PS stream fed through the receiver is opened by the `gb28181://` demuxer and yields H.264 packets with keyframes. | Same run: "A PS stream fed through the receiver's queue is demuxed as H.264" passed. |
+| GBR-5 | Catch2: a full queue ends the stream with BYE; a read with nothing arriving fails after the timeout. | Same run: "A PS stream ends whole when its reader falls behind", "Managed GB ends a stream whose reader falls behind and invites it again" (BYE, then a new INVITE) and "Opening a GB28181 camera with no media fails after the pull timeout" passed. |
+| GBR-6 | Catch2: the stored file opens only under the hello's key, holds no HA1 in clear, and no key file exists; an old-format store is refused. | Same run: "GB settings are sealed under the site-derived key with no key file beside them" passed. |
+| GBR-7 | Catch2: a request to a device goes to its registered address and is counted as a camera use. | Same run: "Managed GB challenges registration then catalogs and invites a distinct video channel" passed over TCP and UDP media, with the INVITE sent to the registered address and reported as a `camera` use of 127.0.0.1. |
+| GBR-8 | Catch2: a probe on the named interface is answered with only the listed fields; other commands and a second probe within a second are not answered. | Same run: "only a probe is answered, at a bounded rate" and "the probe answer names only the interface, model and version" passed with the rest of `[device-discovery]`. |
+| GBR-9 | `npm test` with the dialog check. | Run 2026-11-20 on macOS: `npm test` 79 of 79, with `gb28181_dialog_check`; `npm run build` and the locale check passed. |
+| GBR-10 | The threat model's diff. | The threat model's rows for 0044 and attack surface 21, committed in a0e8dfc. |
+| GBR-11 | A clean native arm64 build of the RV1126B worker and its tests. | Built on the native arm64 RV1126B build (`anet-vision-native-arm64`), 2026-11-21: the third-party tree from clean (mp4v2 configured with `--build`), then the worker, the console and the Catch2 suite. |
+| GBR-12 | The install tree of a clean build holds no `srs` binary or `srs_conf`. | Same build: `build_rknn/install/bin` holds `anet-vision`, `nginx_conf` and `version.txt`; no `srs` and no `srs_conf`. |
 
 ## Design
 
@@ -91,3 +91,4 @@ Out: GB28181 audio and talkback (the SRS audio path is gone and nothing replaces
 
 - 2026-11-20: Drafted and approved by Ibrahim Rayamah by delegation ("finish the rest"). Decided under that delegation, as the strictest option verifiable here: one named IPv4 address per listener rather than all addresses; passive media only, from the inviting device's address and SSRC; a stream that falls behind is ended rather than trimmed; the responder answers the probe only, with the minimum fields, rate-limited; settings sealed under the site-derived key.
 - 2026-11-20: Amended under the same delegation before any code was committed: the `listeners` field is named `responder_interface` beside the ONVIF `discovery_interface` it would otherwise be confused with, and GBR-12 removes the SRS build, since it is the media server GB28181 no longer needs and nothing else starts.
+- 2026-11-21: Implemented. Evidence as above. Owed on hardware, in TODO.md: a real GB28181 camera and NVR on a board, and fuzz targets for the network parsers.

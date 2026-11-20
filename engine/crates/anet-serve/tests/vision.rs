@@ -3747,6 +3747,28 @@ async fn live_views_stream_through_the_service() {
         .as_u64()
         .unwrap();
 
+    // A person without ViewVision is refused before the worker hears of it.
+    let mut security_client = running.client().await;
+    let body = serde_json::json!({
+        "name": anet_test_support::SECURITY_ADMIN,
+        "password": anet_test_support::SECURITY_ADMIN_PASSWORD,
+    })
+    .to_string();
+    let (status, value, _) = security_client
+        .send("POST", "/v1/login", None, json_body(&body))
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let security_admin = value["token"].as_str().unwrap().to_string();
+    let (status, value, _) = security_client
+        .send(
+            "GET",
+            "/v1/vision/live/cam/77777.flv",
+            Some(&security_admin),
+            None,
+        )
+        .await;
+    assert_eq!(status, 403, "{value}");
+
     for malformed in [
         "/v1/vision/live/cam/77777",
         "/v1/vision/live/cam/.flv",
