@@ -272,6 +272,15 @@ async fn import_steps(
                 .map(|error| error.to_string())
         } else if listed.name == VISION_CHANGE_REPORT_FILE && std::str::from_utf8(&kept).is_err() {
             Some(format!("{VISION_CHANGE_REPORT_FILE} is not UTF-8 text"))
+        } else if listed.name.ends_with(".onnx") {
+            // An ONNX file may name data outside itself, which a runtime
+            // would read from wherever it runs; none is stored (specs/0037,
+            // OVN-5).
+            let bytes = tokio::task::block_in_place(|| std::fs::read(&path))
+                .map_err(ServeError::io("read", &path))?;
+            anet_onnx::inspect(&bytes)
+                .err()
+                .map(|error| format!("{}: {error}", listed.name))
         } else {
             None
         };

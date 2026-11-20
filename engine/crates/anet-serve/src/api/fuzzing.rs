@@ -66,6 +66,7 @@ pub fn administration_bodies(body: &[u8]) {
     #[cfg(unix)]
     {
         let _ = parse_body::<super::vision_egress::VisionEgressSet>(body, &SETTINGS);
+        let _ = parse_body::<super::vision_listeners::VisionListenersSet>(body, &SETTINGS);
         let _ = parse_body::<super::vision_models::ChangeVisionModels>(body, &SETTINGS);
     }
 }

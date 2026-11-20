@@ -254,6 +254,10 @@ pub enum SecurityEventKind {
     VisionModelsChanged,
     /// The vision worker's outbound connection kinds changed (specs/0033).
     VisionEgressChanged,
+    /// The listeners the vision worker opens changed (specs/0044).
+    VisionListenersChanged,
+    /// A host change the vision worker asked for (specs/0039).
+    VisionHostChange,
     /// Uses of one outbound connection kind to one host (specs/0033).
     VisionEgress,
     /// The network listener opened (specs/0035, NET-5).
@@ -322,6 +326,8 @@ impl SecurityEventKind {
             Self::VisionBundleImportRefused => "vision_bundle_import_refused",
             Self::VisionModelsChanged => "vision_models_changed",
             Self::VisionEgressChanged => "vision_egress_changed",
+            Self::VisionListenersChanged => "vision_listeners_changed",
+            Self::VisionHostChange => "vision_host_change",
             Self::VisionEgress => "vision_egress",
             Self::NetworkListenerStarted => "network_listener_started",
             Self::TypedRunnerOverBudget => "typed_runner_over_budget",
@@ -384,6 +390,8 @@ impl SecurityEventKind {
             | Self::VisionWorkerExited
             | Self::VisionWorkerStartRefused
             | Self::VisionEgressChanged
+            | Self::VisionListenersChanged
+            | Self::VisionHostChange
             | Self::VisionEgress
             | Self::NetworkListenerStarted => EventCategory::Serve,
             Self::VisionBundleImportRefused => EventCategory::Store,
@@ -432,6 +440,8 @@ impl SecurityEventKind {
             | Self::VisionWorkerStopped
             | Self::VisionModelsChanged
             | Self::VisionEgressChanged
+            | Self::VisionListenersChanged
+            | Self::VisionHostChange
             | Self::VisionEgress
             | Self::NetworkListenerStarted => EventOutcome::Success,
             Self::StoreOpenRefused
@@ -519,6 +529,8 @@ impl SecurityEventKind {
             Self::VisionEgressChanged => {
                 "Changed the outbound connections the vision worker may open"
             }
+            Self::VisionListenersChanged => "Changed the listeners the vision worker may open",
+            Self::VisionHostChange => "The vision worker asked for a host change",
             Self::VisionEgress => "The vision worker opened outbound connections",
             Self::NetworkListenerStarted => "Opened the network listener over TLS",
             Self::TypedRunnerOverBudget => {

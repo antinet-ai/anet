@@ -390,10 +390,21 @@ pub async fn write_settings(
     super::vision_models::refuse_active_set_change(&current, &settings.serve)?;
     #[cfg(unix)]
     super::vision_egress::refuse_egress_change(&current, &settings.serve)?;
+    #[cfg(unix)]
+    super::vision_listeners::refuse_listeners_change(&current, &settings.serve)?;
+    #[cfg(unix)]
+    let openvino_device_changed =
+        current.vision_openvino_device != settings.serve.vision_openvino_device;
     state
         .access
         .set_settings(&session, settings)
         .map_err(|error| state.settle(&connection, error.into()))?;
+    // The worker reads its OpenVINO device in the hello (specs/0037, OVN-3);
+    // a service without the vision tier has no worker to restart.
+    #[cfg(unix)]
+    if openvino_device_changed && let Ok(vision) = state.vision() {
+        vision.restart_with_new_settings();
+    }
     Ok(Json(state.access.settings()))
 }
 

@@ -22,7 +22,7 @@ pub use access::{
     AccessConfig, AccessControl, Action, Binding, Clock, Password, PeerAccount, PeerIdentity,
     Permit, PrincipalKind, ProgramPurpose, Resource, Role, ServeDevice, ServePriority,
     ServeSettings, Session, SessionId, Settings, SystemClock, TaskDevice, TaskSettings,
-    VisionEgress,
+    VisionEgress, VisionGb28181Listeners, VisionOpenvinoDevice,
 };
 pub use bundle::VerifiedBundle;
 pub use digest::Sha256Digest;

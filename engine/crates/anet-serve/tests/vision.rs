@@ -63,6 +63,8 @@ fn stub_vision_worker() {
         piece_bytes,
         egress,
         discovery_interface,
+        listeners,
+        openvino_device,
         secret_key,
         media_key,
         retention_days,
@@ -74,6 +76,8 @@ fn stub_vision_worker() {
     let hello_seen = serde_json::json!({
         "egress": egress,
         "discovery_interface": discovery_interface,
+        "listeners": listeners,
+        "openvino_device": openvino_device,
         "secret_key_hex_bytes": secret_key.len(),
         "media_key_differs": media_key.len() == 64 && media_key != secret_key,
         "retention_days": retention_days,
@@ -757,6 +761,7 @@ impl Site {
                 cpu_cores: 1.0,
                 cgroup_directory: cgroup_directory(),
                 chip: anet_trust::VisionChip::Rv1126b,
+                host_helper: None,
             },
             store_root,
             access_directory,
@@ -1817,6 +1822,163 @@ async fn alarms_are_recorded_as_decisions_and_acted_on() {
     running.stop().await;
 }
 
+/// GBR-1, GBR-2: the listeners are read and changed only through their
+/// route by a ConfigureAdmin, checked, recorded and handed to a restarted
+/// worker in its hello; they are off by default.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn listeners_are_opened_only_by_the_site_and_recorded() {
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    let mut engineer_client = running.client().await;
+    let engineer = engineer_client.login("engineer").await;
+
+    let off = serde_json::json!({"gb28181": null, "responder_interface": null});
+    let (status, value, _) = client
+        .send("GET", "/v1/vision/listeners", Some(&admin), None)
+        .await;
+    assert_eq!((status, &value), (200, &off), "{value}");
+    let (_, echo, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(echo["hello"]["listeners"], off);
+    assert_eq!(echo["hello"]["openvino_device"], "cpu");
+
+    let wanted = r#"{"gb28181":{"sip_address":"10.0.0.2:5060","media_address":"10.0.0.2:9000"},"responder_interface":"eth0"}"#;
+    let (status, _, _) = engineer_client
+        .send(
+            "PUT",
+            "/v1/vision/listeners",
+            Some(&engineer),
+            json_body(wanted),
+        )
+        .await;
+    assert_eq!(status, 403);
+    for refused in [
+        r#"{"gb28181":{"sip_address":"0.0.0.0:5060","media_address":"10.0.0.2:9000"},"responder_interface":null}"#,
+        r#"{"gb28181":{"sip_address":"10.0.0.2:5060","media_address":"10.0.0.2:5060"},"responder_interface":null}"#,
+        r#"{"gb28181":{"sip_address":"10.0.0.2:80","media_address":"10.0.0.2:9000"},"responder_interface":null}"#,
+        r#"{"gb28181":null,"responder_interface":"eth0;rm"}"#,
+        r#"{"gb28181":null,"responder_interface":null,"port":5060}"#,
+    ] {
+        let (status, value, _) = client
+            .send(
+                "PUT",
+                "/v1/vision/listeners",
+                Some(&admin),
+                json_body(refused),
+            )
+            .await;
+        assert_eq!(status, 400, "{refused}: {value}");
+    }
+    assert!(
+        site.events_named(&running.log, "vision_listeners_changed")
+            .is_empty()
+    );
+    let (status, value, _) = client
+        .send(
+            "PUT",
+            "/v1/vision/listeners",
+            Some(&admin),
+            json_body(wanted),
+        )
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let changed = site.events_named(&running.log, "vision_listeners_changed");
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0]["fields"]["before"], "gb28181 off, responder off");
+    assert_eq!(
+        changed[0]["fields"]["after"],
+        "gb28181 sip 10.0.0.2:5060 media 10.0.0.2:9000, responder eth0"
+    );
+
+    let mut settings = client
+        .send("GET", "/v1/settings", Some(&admin), None)
+        .await
+        .1;
+    settings["serve"]["vision_gb28181"] = serde_json::Value::Null;
+    let (status, value, _) = client
+        .send(
+            "PUT",
+            "/v1/settings",
+            Some(&admin),
+            json_body(&settings.to_string()),
+        )
+        .await;
+    assert_eq!(
+        (status, value["error"]["type"].as_str()),
+        (400, Some("vision_listeners_refused"))
+    );
+
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let (status, echo, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/event/page",
+            Some(&admin),
+            json_body("{}"),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        echo["hello"]["listeners"],
+        serde_json::from_str::<serde_json::Value>(wanted).unwrap()
+    );
+    running.stop().await;
+}
+
+/// OVN-5: an ONNX file of a vision bundle that keeps data outside itself is
+/// refused at import with its name; a clean one is taken.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn vision_onnx_files_are_guarded_at_import() {
+    let mut site = Site::with_stub("normal", |_| {});
+    site.vision.chip = anet_trust::VisionChip::X86;
+    let x86: Chip<'static> = ("x86", "X86", ".onnx");
+    let sources = tempfile::tempdir().unwrap();
+    // A ModelProto whose graph is empty, and one whose only initializer has
+    // data_location EXTERNAL.
+    let clean = vision_bundle(
+        sources.path(),
+        "clean",
+        &site.vendor,
+        "7982161",
+        x86,
+        1,
+        &[0x3A, 0x00],
+    );
+    let external = vision_bundle(
+        sources.path(),
+        "external",
+        &site.vendor,
+        "7982161",
+        x86,
+        2,
+        &[0x3A, 0x04, 0x2A, 0x02, 0x70, 0x01],
+    );
+    let running = Running::start(&site).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+    let (body, envelope_bytes) = import_body(&external);
+    let (status, value) = client.import(&admin, body, envelope_bytes).await;
+    assert_eq!(status, 400, "{value}");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("model.onnx"), "{message}");
+    assert!(message.contains("outside the file"), "{message}");
+    let (body, envelope_bytes) = import_body(&clean);
+    let (status, value) = client.import(&admin, body, envelope_bytes).await;
+    assert_eq!(status, 200, "{value}");
+    running.stop().await;
+}
+
 /// VEG-1, VEG-2, VEG-4, VEG-6: the outbound set is read and changed only
 /// through its route by a ConfigureAdmin, recorded, handed to a restarted
 /// worker with the secrets key, and the worker's reports of uses are
@@ -2626,9 +2788,7 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
     assert!(value.get("resCode").is_some(), "{value}");
 
     for (route, spec) in [
-        ("network/modifynetcard", "specs/0039"),
-        ("system/modifytime", "specs/0039"),
-        ("system/resetsystem", "specs/0039"),
+        ("system/ntpdate", "specs/0039"),
         ("camera/gb28181manage", "specs/0044"),
         ("livestream/streamkeepalive", "specs/0043"),
         ("livestream/streamstop", "specs/0043"),
@@ -2649,6 +2809,35 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
         assert_eq!(value["resCode"], 0, "{route}: {value}");
         assert!(value.to_string().contains(spec), "{route}: {value}");
     }
+    // HHL-5, HHL-6: a clock change reaches the service as a host change on
+    // behalf of the person who asked, and without a helper it is refused and
+    // recorded; the worker changes nothing itself.
+    let (status, value, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/system/modifytime",
+            Some(&admin),
+            json_body(r#"{"timestamp":1800000000000,"timeZoneId":75}"#),
+        )
+        .await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["resCode"], 0, "{value}");
+    let changes = site.events_named(&running.log, "vision_host_change");
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    let fields = &changes[0]["fields"];
+    assert_eq!(fields["change"], "time");
+    assert_eq!(fields["outcome"], "refused");
+    assert!(
+        fields["reason"]
+            .as_str()
+            .unwrap()
+            .contains("anet service install --host-helper")
+    );
+    let principal = fields["principal"].as_str().unwrap();
+    assert!(
+        principal != "worker" && !principal.is_empty(),
+        "{principal}"
+    );
     let (status, _, _) = client
         .send(
             "POST",

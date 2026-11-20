@@ -4,7 +4,7 @@ use super::events::EventHub;
 use super::protocol::{
     ANSWER_STATUSES, MAX_EGRESS_HOST_BYTES, Received, UNSOLICITED_REQUEST, VISION_PACKET_LIMITS,
     VISION_PROTOCOL_VERSION, VisionServiceMessage, VisionWorkerMessage, WireAnswerRange,
-    WireFailure, WireModelRefusal,
+    WireFailure, WireListeners, WireModelRefusal,
 };
 use super::stream::StreamState;
 use crate::errors::ServeError;
@@ -30,6 +30,7 @@ use tokio::sync::oneshot;
 
 const SOURCE: &str = env!("CARGO_PKG_NAME");
 const STARTED_DEADLINE: Duration = Duration::from_secs(10);
+const HOST_CHANGE_DEADLINE: Duration = Duration::from_secs(30);
 const READY_DEADLINE: Duration = Duration::from_secs(120);
 const MODELS_DEADLINE: Duration = Duration::from_secs(30);
 const ORDERLY_EXIT_DEADLINE: Duration = Duration::from_secs(30);
@@ -229,6 +230,9 @@ enum Startup {
 struct Waiting {
     answers: HashMap<u64, AnswerSender>,
     abandoned: HashSet<u64>,
+    /// Who sent each request still being served, for the record of a host
+    /// change the worker makes while serving it (specs/0039, HHL-5).
+    callers: HashMap<u64, String>,
 }
 
 pub(crate) struct Connection {
@@ -248,6 +252,7 @@ pub(crate) struct Connection {
     events: Arc<EventHub>,
     decisions: DecisionSource,
     shared: Arc<Shared>,
+    host_helper: Option<std::path::PathBuf>,
 }
 
 impl Connection {
@@ -381,6 +386,11 @@ impl Connection {
                 VisionWorkerMessage::Egress { kind, host, uses } => {
                     self.record_egress(&kind, &host, uses)
                 }
+                VisionWorkerMessage::Host {
+                    ticket,
+                    serving,
+                    change,
+                } => self.host_change(ticket, serving, change),
                 VisionWorkerMessage::Answer { .. }
                 | VisionWorkerMessage::AnswerStart { .. }
                 | VisionWorkerMessage::AnswerPiece {}
@@ -447,11 +457,13 @@ impl Connection {
             | VisionWorkerMessage::ModelsRefused { .. }
             | VisionWorkerMessage::Ready {}
             | VisionWorkerMessage::Event {}
+            | VisionWorkerMessage::Host { .. }
             | VisionWorkerMessage::Egress { .. } => {
                 return Err(format!("a start-up or event message for request {request}"));
             }
         };
         let mut waiting = lock(&self.waiting);
+        waiting.callers.remove(&request);
         match waiting.answers.remove(&request) {
             Some(sender) => {
                 drop(waiting);
@@ -507,6 +519,7 @@ impl Connection {
     /// left in the meantime drops it, which cancels the stream.
     fn hand_over(self: &Arc<Self>, request: u64, answer: Answer) -> Result<(), String> {
         let mut waiting = lock(&self.waiting);
+        waiting.callers.remove(&request);
         match waiting.answers.remove(&request) {
             Some(sender) => {
                 drop(waiting);
@@ -575,6 +588,69 @@ impl Connection {
     /// Records the worker's report of outbound uses (specs/0033, VEG-4). A
     /// kind the site did not switch on was refused by the worker's gate, so
     /// its report breaks the protocol.
+    /// Forwards a host change to the helper off the reader's thread, records
+    /// it with who asked and how it went, and answers the worker (specs/0039,
+    /// HHL-5). A change claimed for a request the service is not serving
+    /// ends the worker.
+    fn host_change(
+        self: &Arc<Self>,
+        ticket: u64,
+        serving: Option<u64>,
+        change: anet_host_helper::HostChange,
+    ) -> Result<(), String> {
+        let asked_by = match serving {
+            None => "worker".to_string(),
+            Some(request) => lock(&self.waiting)
+                .callers
+                .get(&request)
+                .cloned()
+                .ok_or_else(|| {
+                    format!("a host change for request {request}, which is not being served")
+                })?,
+        };
+        let connection = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("anet-vision-host-change".to_string())
+            .spawn(move || {
+                let outcome = match &connection.host_helper {
+                    None => Err(format!(
+                        "the host helper is not installed; a site admin installs it with `anet service install --host-helper` (specs/0039), so {} stays refused",
+                        change.name()
+                    )),
+                    Some(socket) => anet_host_helper::client::request(socket, &change, HOST_CHANGE_DEADLINE)
+                        .map_err(|error| error.to_string()),
+                };
+                let values = serde_json::to_string(&change)
+                    .map_err(|error| format!("the change could not be written: {error}"));
+                let recorded = values.and_then(|values| {
+                    let mut event = SecurityEvent::new(SecurityEventKind::VisionHostChange, SOURCE)
+                        .field("change", change.name())
+                        .field("values", values)
+                        .field("principal", asked_by.as_str())
+                        .field("outcome", if outcome.is_ok() { "done" } else { "refused" });
+                    if let Err(reason) = &outcome {
+                        event = event.field("reason", reason.as_str());
+                    }
+                    connection
+                        .log
+                        .record(event)
+                        .map_err(|error| format!("the host change could not be recorded: {error}"))
+                });
+                let answer = VisionServiceMessage::HostDone {
+                    ticket,
+                    error: match (&recorded, &outcome) {
+                        (Err(reason), _) | (Ok(_), Err(reason)) => Some(reason.clone()),
+                        (Ok(_), Ok(())) => None,
+                    },
+                };
+                if let Err(reason) = connection.send_unsolicited(&answer) {
+                    connection.fail(&reason);
+                }
+            })
+            .map_err(|error| format!("the host change could not be started: {error}"))?;
+        Ok(())
+    }
+
     fn record_egress(&self, kind: &str, host: &str, uses: u64) -> Result<(), String> {
         let allowed = self.access.settings().serve.vision_egress;
         let known = kind == "camera" || allowed.iter().any(|allowed| allowed.name() == kind);
@@ -877,7 +953,13 @@ impl VisionWorker {
         let connection = self.serving()?;
         let request = connection.next_request.fetch_add(1, Ordering::SeqCst);
         let (sender, receiver) = oneshot::channel();
-        lock(&connection.waiting).answers.insert(request, sender);
+        {
+            let mut waiting = lock(&connection.waiting);
+            waiting.answers.insert(request, sender);
+            if let VisionServiceMessage::Request { caller, .. } = &message {
+                waiting.callers.insert(request, caller.id.clone());
+            }
+        }
         let mut guard = WaitGuard {
             connection: Arc::clone(&connection),
             request,
@@ -1161,6 +1243,7 @@ impl VisionWorker {
                 runtime_digest: executable_digest,
             },
             shared: Arc::clone(&self.shared),
+            host_helper: self.config.host_helper.clone(),
         });
         let reading = Arc::clone(&connection);
         if let Err(error) = std::thread::Builder::new()
@@ -1254,6 +1337,11 @@ impl VisionWorker {
             piece_bytes: connection.piece_bytes,
             egress: settings.vision_egress,
             discovery_interface: settings.vision_discovery_interface,
+            listeners: WireListeners {
+                gb28181: settings.vision_gb28181,
+                responder_interface: settings.vision_responder_interface,
+            },
+            openvino_device: settings.vision_openvino_device,
             secret_key: secret_key.to_string(),
             media_key: media_key.to_string(),
             retention_days: settings.records_retention_days,

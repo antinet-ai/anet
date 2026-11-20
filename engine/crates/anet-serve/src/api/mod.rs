@@ -24,6 +24,8 @@ pub mod vision;
 #[cfg(unix)]
 mod vision_egress;
 #[cfg(unix)]
+mod vision_listeners;
+#[cfg(unix)]
 mod vision_models;
 
 use crate::decisions::Tasks;
@@ -392,6 +394,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/vision/egress",
             get(vision_egress::read_egress).put(vision_egress::change_egress),
+        )
+        .route(
+            "/v1/vision/listeners",
+            get(vision_listeners::read_listeners).put(vision_listeners::change_listeners),
         );
     router
         .layer(axum::middleware::from_fn_with_state(

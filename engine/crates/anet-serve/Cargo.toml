@@ -15,7 +15,9 @@ anet-decide = { path = "../anet-decide" }
 anet-explain = { path = "../anet-explain" }
 anet-gguf = { path = "../anet-gguf" }
 anet-media = { path = "../anet-media" }
+anet-onnx = { path = "../anet-onnx" }
 anet-host = { path = "../anet-host" }
+anet-host-helper = { path = "../anet-host-helper" }
 anet-pipeline = { path = "../anet-pipeline" }
 anet-records = { path = "../anet-records" }
 anet-trust = { path = "../anet-trust" }

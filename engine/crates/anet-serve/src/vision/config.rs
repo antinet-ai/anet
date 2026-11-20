@@ -13,6 +13,9 @@ pub struct VisionConfig {
     /// bundles for it are imported, activated or handed over (specs/0032,
     /// VMT-4).
     pub chip: anet_trust::VisionChip,
+    /// The privileged host helper's socket (specs/0039, HHL-5); without it
+    /// every host change the worker asks for is refused.
+    pub host_helper: Option<PathBuf>,
 }
 
 enum Expected {
@@ -148,6 +151,7 @@ mod tests {
             cpu_cores: 1.0,
             cgroup_directory: root.join("cgroup"),
             chip: anet_trust::VisionChip::Rv1126b,
+            host_helper: None,
         }
     }
 
@@ -208,6 +212,7 @@ mod tests {
             cpu_cores: 1.0,
             cgroup_directory: "/sys/fs/cgroup/anet".into(),
             chip: anet_trust::VisionChip::X86,
+            host_helper: None,
         };
         let error = config.check().unwrap_err().to_string();
         assert!(error.contains("Linux only"), "{error}");

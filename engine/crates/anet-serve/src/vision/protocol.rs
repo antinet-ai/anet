@@ -95,6 +95,13 @@ impl MediaDirectory {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireListeners {
+    pub gb28181: Option<anet_trust::VisionGb28181Listeners>,
+    pub responder_interface: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VisionServiceMessage {
     Hello {
@@ -106,6 +113,10 @@ pub enum VisionServiceMessage {
         /// credentials, as hex (VEG-6).
         egress: Vec<anet_trust::VisionEgress>,
         discovery_interface: Option<String>,
+        /// The listeners the site switched on (specs/0044, GBR-2).
+        listeners: WireListeners,
+        /// The OpenVINO device (specs/0037, OVN-3).
+        openvino_device: anet_trust::VisionOpenvinoDevice,
         secret_key: String,
         /// The key that seals alarm pictures and clips, as hex, and how long
         /// they are kept (specs/0040, VEV-1).
@@ -131,6 +142,12 @@ pub enum VisionServiceMessage {
         pieces: u32,
     },
     Cancel {},
+    /// The outcome of the worker's host change with this ticket (specs/0039,
+    /// HHL-5): no error when it was made.
+    HostDone {
+        ticket: u64,
+        error: Option<String>,
+    },
     /// One active vision bundle, followed by its two files (specs/0032,
     /// VMT-8).
     Model {
@@ -213,6 +230,14 @@ pub enum VisionWorkerMessage {
         reason: WireLiveEnd,
     },
     Event {},
+    /// A host change the worker asks for while serving request `serving`,
+    /// or on its own (a scheduled restart, an alarm output); answered by
+    /// `HostDone` with the same ticket (specs/0039, HHL-6).
+    Host {
+        ticket: u64,
+        serving: Option<u64>,
+        change: anet_host_helper::HostChange,
+    },
     /// Uses of one outbound kind to one host since the last report
     /// (specs/0033, VEG-4).
     Egress {
