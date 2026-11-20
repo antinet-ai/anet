@@ -1,0 +1,124 @@
+# 0079 Public preview releases
+
+| Field | Value |
+|---|---|
+| Status | Approved |
+| Implements | TODO.md follow-ups of specs/0054 (make the release key on the controlled build machine), 0055 (publish the Python wheel with each release), 0056 and 0057 (publish to npm and NuGet with each release) and 0006 (run `anet-sbom` on the controlled build machine). AGENTS.md section 1 (only a controlled build machine makes releases and every release is signed; evidence is kept) and section 2 (a CycloneDX SBOM per release; five years of security updates need an update path) |
+| Affects | `.github/workflows/release.yml` (new) in `antinet-ai/antinet`; the new public repository `antinet-ai/anet` (release pages, `install.sh`, `README.md`); `engine/scripts/release.sh` (an archive and its checksum beside the folder); `sdk/python/pyproject.toml`, `sdk/dotnet/Anet/Anet.csproj`, `engine/crates/anet-client/Cargo.toml` (published names and versions); `security/threat-model.md`; `TODO.md`; `README.md` |
+| Approved by | Ibrahim Rayamah, 2026-11-21 |
+
+## Problem and outcome
+
+Nobody outside this repository can run anet today. The repository is private, nothing is on crates.io, PyPI, npm or NuGet, and a signed release exists only as a folder `release.sh` leaves on a developer's disk. A site that wants to try Antinet on its own, a vendor that wants to embed it, and roomnet (built on anet) all stop at the first step. An outsider who clones roomnet gets an authentication error from `uv sync` and `cargo build`, because both reach into the private repository.
+
+Outcome:
+- Anyone can install a signed anet preview on Linux (x86-64, arm64) or macOS (arm64) with one command, from a public page, without access to the source.
+- Before running anything, they can check that the archive is the one Antinet's release workflow built, and an air-gapped site can make the same check on a connected machine before carrying the archive in.
+- `pip install antinet`, `npm install anet`, `dotnet add package Antinet` and `cargo add anet-client` fetch the SDKs, at the version that matches the release.
+- Every release has its SBOM, its build provenance and its source commit on the public page.
+
+## Intent
+
+Antinet's release workflow builds, signs and publishes each preview release of the engine and its SDKs to a public repository and to the public registries, with build provenance that anyone can check, on a connected machine or offline.
+
+## Context
+
+- **Decided by Ibrahim Rayamah, 2026-11-21:**
+  - Releases go to a new public repository, `antinet-ai/anet`, that holds only release pages, the install script and its README. The source stays private.
+  - GitHub Actions is the controlled build machine. The release signing key sits in a protected environment that runs only after he approves each release.
+  - The SDKs publish as `antinet` on PyPI and `Antinet` on NuGet (imports stay `anet`), `anet` on npm and `anet-client` on crates.io.
+  - The first releases are previews, published now on the platforms already verified, with the gates of TODO.md ("Release gates") owed for 1.0.
+- **Measured 2026-11-21:** PyPI `anet` and NuGet `Anet` belong to other people; PyPI `antinet`, npm `anet`, crates.io `anet` and `anet-client` are free. The organisation's only public repository is `.github`.
+- **Read from source, 2026-11-21:**
+  - `engine/scripts/release.sh` (specs/0054, 0060, 0036) builds and signs one release folder for the machine it runs on, for `linux-x86_64`, `linux-aarch64`, `macos-aarch64` and `windows-x86_64`, refuses a dirty tree, and needs `--key` (the key folder of `anet-sign keygen`) and `--repository`.
+  - `anet-explain` builds llama.cpp with OpenMP, so the Linux release needs `libgomp.so.1` (specs/0054 status log).
+  - `anet service install` and `anet update` exist on Linux and Windows only. On macOS, `anet serve` verifies the release folder it starts from (REL-9) and runs in the foreground.
+  - `anet-client` depends only on crates.io crates and is marked `publish = false`. The Python, Node and .NET SDKs are pure in their languages and talk to the service over its socket or pipe.
+  - The organisation already runs workflows for the vision tier (`.github/workflows/vision-*.yml`).
+- **Cited:** GitHub artifact attestations (`actions/attest-build-provenance`) sign SLSA build provenance with Sigstore, and `gh attestation verify <file> --repo <owner/repo>` checks it; `gh attestation download` saves the bundle so the check can later run with `--bundle` and a trusted root fetched in advance (`gh attestation trusted-root`), which is how an air-gapped site checks it. PyPI, npm, crates.io and NuGet each accept trusted publishing from a GitHub Actions workflow over OIDC, with no long-lived token. GitHub hosts `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15` (arm64) runners.
+
+## Scope
+
+In:
+- The release workflow in `antinet-ai/antinet`, its protected environment and the release key's place in it.
+- The archive per platform, its checksum file and its build provenance.
+- The public repository's release page, `install.sh` and README.
+- Publishing the four SDKs at the release's version.
+- The preview's platforms: `linux-x86_64`, `linux-aarch64`, `macos-aarch64`.
+
+Out:
+- `windows-x86_64` releases, added when the Windows pass of specs/0053 and 0054 has run (TODO.md).
+- The vision tier in public releases (`release.sh --vision`), which waits for 0044 and its build images in the registry.
+- Runtime bundles (OpenVINO, ONNX Runtime) and models. A self-serve site signs them with its own vendor key, as `examples/home-site/setup-site.sh` does; shipping signed ones is its own spec.
+- A way to withdraw a bad release (specs/0054, out).
+- The gates of TODO.md "Release gates", owed for 1.0.
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| PUB-1 | WHEN a tag `release-<n>` (a positive whole number) is pushed to `antinet-ai/antinet`, the workflow `release.yml` SHALL run `engine/scripts/release.sh --version <n>` from that tag's commit on one native runner per preview platform (`ubuntu-24.04` for `linux-x86_64`, `ubuntu-24.04-arm` for `linux-aarch64`, `macos-15` for `macos-aarch64`), with `--repository https://github.com/antinet-ai/anet`. |
+| PUB-2 | The platform jobs SHALL run in the GitHub environment `release`, which SHALL require Ibrahim Rayamah's approval and accept only `release-*` tags. The release signing key SHALL exist only as that environment's secret and be written to a file under the runner's temporary folder, readable by the job's user only, for the run of `release.sh`, and removed when the job ends. The workflow SHALL use no other secret on those jobs, and SHALL pin every third-party action by commit. |
+| PUB-3 | `release.sh` SHALL, beside the release folder, write `anet-<n>-<platform>.tar.gz` holding that folder as `anet-<n>-<platform>/` with every file's mode kept, and `anet-<n>-<platform>.tar.gz.sha256` in the `sha256sum` format. |
+| PUB-4 | Each platform job SHALL attest the build provenance of its archive with `actions/attest-build-provenance`, and SHALL check its own archive with `gh attestation verify` before it uploads it. |
+| PUB-5 | WHEN every platform job has succeeded, a publish job SHALL create the release `anet <n> (preview)` in `antinet-ai/anet`, marked as a prerelease, with the three archives, their checksum files, a `SHA256SUMS` file covering all three, each archive's attestation bundle, `install.sh`, and notes that name the source commit, the release key ids and the command that checks an archive. IF any platform job failed, THEN nothing SHALL be published. |
+| PUB-6 | `install.sh` SHALL detect the platform, download the archive and its checksum from the release page (the latest preview, or the release named by `--release <n>`), check the SHA-256, and check the provenance with `gh attestation verify --repo antinet-ai/antinet`. IF `gh` is not installed, THEN it SHALL refuse and print the command to check the archive by hand, unless run with `--no-provenance`, which it SHALL name in its output as an unchecked install. WITH `--archive <file> --bundle <file>`, it SHALL install from local files, for sites with no network, checking the provenance with `gh attestation verify --bundle` and a trusted root saved beside them. |
+| PUB-7 | After unpacking, `install.sh` SHALL compare the key ids that the unpacked `anet version` prints with the release key ids written into `install.sh` itself. IF they differ, THEN it SHALL remove what it unpacked and refuse. |
+| PUB-8 | WHERE the platform is Linux, `install.sh` SHALL refuse when `libgomp.so.1` is not found and name the package that provides it on Debian, Ubuntu, Fedora and RHEL, then run `sudo ./anet service install` from the unpacked release (specs/0053). WHERE the platform is macOS, it SHALL unpack into `~/.anet/releases/<n>`, point `~/.anet/current` at it and link `~/.local/bin/anet` to `~/.anet/current/anet`, and print how to run `anet setup` and `anet serve`. |
+| PUB-9 | WHEN the release is published, a job SHALL publish the SDKs at version `0.<n>.0` from the same commit, each by trusted publishing from the environment `release` with no stored registry token: `antinet` to PyPI (import name `anet`), `anet` to npm with provenance, `Antinet` to NuGet, and `anet-client` to crates.io. IF a version is already on a registry, THEN that registry's step SHALL fail rather than overwrite it. |
+| PUB-10 | The README of `antinet-ai/anet` SHALL say that the releases are previews, list the release key ids, give the install command for each platform, the command that checks an archive by hand, the offline install, and the SDK install commands. It SHALL hold no source code. |
+| PUB-11 | `security/threat-model.md` SHALL describe the release workflow, the environment and its key, the public repository, `install.sh`, the registries and what each check does and does not prove. TODO.md SHALL record the release key's creation, the registry accounts and what this spec leaves out. |
+
+## Verification
+
+| ID | Check | Evidence |
+|---|---|---|
+| PUB-1 | A dry run of `release.yml` with a test key in a test environment, on a tag `release-1` pushed to a fork, builds three archives. | Owed. |
+| PUB-2 | The environment's settings (reviewer, tag rule) read back with `gh api`; the workflow file's action references are all 40-character commits (a check in the workflow's own lint step); a job's log shows no key material. | Owed. |
+| PUB-3 | Unit check in `release.sh`'s test: the archive unpacks to the folder, every file's mode is kept, the folder passes REL-3, and `sha256sum -c` passes. | Owed. |
+| PUB-4 | The dry run's `gh attestation verify` step passes, and the same check on a changed archive fails. | Owed. |
+| PUB-5 | The dry run publishes a prerelease to a test public repository with every listed file; a run with one platform job forced to fail publishes nothing. | Owed. |
+| PUB-6 | `install.sh` against the test release on Debian 12 (x86-64 and arm64 containers) and on this Mac: an install passes; a changed archive is refused by its checksum; a checksum changed to match is refused by provenance; no `gh` is refused with the hand command; `--archive --bundle` installs offline with the network cut. | Owed. |
+| PUB-7 | `install.sh` with an archive built against another key (made by the test) is refused and leaves nothing unpacked. | Owed. |
+| PUB-8 | A Debian 12 container without `libgomp1` is refused with the package name; with it, the service answers `GET /health` after the install (systemd container of specs/0053). On the Mac, `anet version` from `~/.local/bin` prints the release. | Owed. |
+| PUB-9 | The first real release's registry pages show `0.<n>.0` with a provenance or trusted-publisher mark; a rerun of the step fails on the existing version. Before that, `uv build`, `npm pack`, `dotnet pack` and `cargo publish --dry-run` pass locally with the new names. | Owed. |
+| PUB-10 | The README's diff, and its commands run as written in PUB-6. | Owed. |
+| PUB-11 | The threat model's and TODO.md's diffs. | Owed. |
+
+## Design
+
+**Two repositories.** The private `antinet-ai/antinet` builds and signs; the public `antinet-ai/anet` only receives. The publish job pushes to the public repository with a fine-grained token limited to that repository's releases and contents. Attestations name the private repository as their source, so the check is `gh attestation verify --repo antinet-ai/antinet`, which needs no read access to it: the attestation is public through the public repository's release assets and Sigstore's log.
+
+**What each check proves.**
+- The SHA-256 proves the download is the file the release page lists. It protects against a broken or swapped mirror, nothing more.
+- The provenance proves the archive was built by `release.yml` in `antinet-ai/antinet` from the named commit. This is the check that ties a stranger's download to Antinet.
+- The key id comparison proves the binary carries the release key the install script pins, so a later `anet update` accepts only releases signed by that key (specs/0054). It cannot prove anything on its own, since a forged binary could print any ids; it matters together with the provenance.
+- From then on, the installed engine checks each update itself (REL-3), and `anet serve` checks its own folder at every start (REL-9).
+
+**The key in the environment.** The user chose GitHub Actions. The key never touches a developer machine after its creation, and it is released only to a job that runs on a `release-*` tag after his approval. The alternative, building on runners and signing afterwards on an offline machine, keeps the key off GitHub entirely; it was not chosen because the macOS and Linux builds would then need a second, manual step per release, and because `release.sh` signs the SBOM and the folder together. Moving the signing step offline later changes only where `release.sh`'s signing half runs, so it is reversible.
+
+**Release numbers and versions.** Releases keep the whole number `release.sh` takes (anti-rollback compares it). The SDKs take `0.<n>.0`, so `antinet 0.4.0` goes with release 4 and a reader can match them without a table. At 1.0 this mapping is revisited.
+
+**The macOS layout.** macOS has no service install (specs/0053). A per-user folder under `~/.anet` needs no root, and `anet serve` still refuses a changed release folder at start (REL-9). `anet update` stays refused on macOS, so the preview updates there by running `install.sh` again.
+
+**libgomp.** Linking OpenMP statically is possible but changes the build of every crate that uses llama.cpp and is not measured. The preview keeps the dynamic library and checks for it at install. Static linking stays open in TODO.md.
+
+**Alternatives considered:**
+- *Making `antinet-ai/antinet` public.* Not chosen by the user.
+- *Our own build machine.* Not chosen by the user; it would need one machine per platform.
+- *minisign or GPG signatures on the archives.* Not chosen: they would add a second key to keep, while the provenance already binds the archive to the workflow and the release key already binds every later update.
+- *Homebrew, apt and rpm packages.* Not now; specs/0054 left packages out, and `install.sh` covers the preview.
+
+**Reversible:** the names of the public repository and the archives, the version mapping, moving the signing offline, and adding Windows and the vision tier.
+
+## Risks and open questions
+
+- The release key does not exist yet. He makes it on a machine he controls with `anet-sign keygen`, stores `signing-key.json` as the environment's secret and deletes the local copy, and puts `public-key.json` and its key ids in the workflow and in `install.sh`. That is his step, as are creating the public repository, the environment, the publish token and the four registry accounts with their trusted publishers.
+- A GitHub organisation owner can change the environment's rules. The approval rule protects against a stray tag, not against an owner.
+- The previews ship with the release gates open (inference speed, the threat findings, the x86 and Windows runs, the security contact). The README says so.
+- Linux x86-64 has had no native run of the service and releases yet (TODO.md "Not yet verified"); the first `ubuntu-24.04` release run and PUB-8's container check are that run.
+
+## Status log
+
+- 2026-11-21: Drafted from the decisions of 2026-11-21 (public releases repository, GitHub Actions as the build machine, registry names, previews now) and a reading of `release.sh`, the release module and the SDK manifests.
+- 2026-11-21: Approved by Ibrahim Rayamah ("Approve, build it").
