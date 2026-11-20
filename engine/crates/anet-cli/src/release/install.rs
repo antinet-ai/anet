@@ -3,7 +3,8 @@
 //! `<prefix>/release-state.json` the highest one ever installed.
 
 use super::{
-    EXECUTABLES, Release, ReleaseError, VISION_ARCHIVE, VISION_FOLDER, check_file, io_error,
+    EXECUTABLES, LINUX_EXECUTABLES, Release, ReleaseError, VISION_ARCHIVE, VISION_FOLDER,
+    check_file, io_error,
 };
 use anet_trust::{ENVELOPE_FILE_NAME, Sha256Digest};
 use serde::{Deserialize, Serialize};
@@ -179,7 +180,7 @@ fn unpack_vision(partial: &Path) -> Result<(), ReleaseError> {
 
 fn is_executable(name: &str) -> bool {
     let stem = name.strip_suffix(".exe").unwrap_or(name);
-    EXECUTABLES.contains(&stem)
+    EXECUTABLES.contains(&stem) || LINUX_EXECUTABLES.contains(&stem)
 }
 
 #[cfg(unix)]

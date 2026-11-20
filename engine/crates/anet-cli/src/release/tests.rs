@@ -96,12 +96,14 @@ fn a_release_lists_its_platforms_files() {
     assert!(linux.contains("sbom.cdx.json.dsse.json"));
     assert!(linux.contains("libanet_client.so"));
     assert!(linux.contains("anet_client.h") && linux.contains("anet_client.hpp"));
-    assert_eq!(linux.len(), 10);
+    assert!(linux.contains("anet-host-helper"));
+    assert_eq!(linux.len(), 11);
     let windows = release_files(Platform::WindowsX86_64);
     assert!(windows.contains("anet.exe") && windows.contains("anet-audit.exe"));
     assert!(windows.contains("sbom.cdx.json"));
     assert!(windows.contains("anet_client.dll") && windows.contains("anet_client.dll.lib"));
     assert_eq!(windows.len(), 11);
+    assert!(!windows.contains("anet-host-helper.exe") && !windows.contains("anet-host-helper"));
     assert!(release_files(Platform::MacosAarch64).contains("libanet_client.dylib"));
     assert_eq!(role(Platform::LinuxAarch64), "engine-linux-aarch64");
 }
