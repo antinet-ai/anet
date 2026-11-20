@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Checks install.sh (specs/0079 PUB-6, PUB-7, PUB-12) against a real signed
+# release archive for this machine, in a throwaway home folder:
+#
+#   release/public/test-install.sh <anet-<n>-<platform>.tar.gz>
+#
+# The archive's .sha256 must lie beside it. The provenance itself needs a
+# release made by the workflow, so this checks its refusals only.
+set -euo pipefail
+
+[ $# -eq 1 ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+here="$(cd "$(dirname "$0")" && pwd)"
+source_archive="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+name="$(basename "$source_archive" .tar.gz)"
+number="$(printf '%s' "$name" | cut -d- -f2)"
+
+work="$(mktemp -d)"
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+mkdir "$work/carried"
+cp "$source_archive" "$source_archive.sha256" "$work/carried/"
+archive="$work/carried/$name.tar.gz"
+
+release_key="$(mkdir "$work/peek" && tar -C "$work/peek" -xzf "$archive" && "$work/peek/$name/anet" version | sed -n 's/^release key //p')"
+[ -n "$release_key" ] || fail "the archive's engine prints no release key"
+
+"$here/stamp-install.sh" "$here/install.sh" "$release_key" "$work/install.sh"
+other_key="ed25519:$(printf '0%.0s' $(seq 64)) ml-dsa-65:$(printf '0%.0s' $(seq 64))"
+"$here/stamp-install.sh" "$here/install.sh" "$other_key" "$work/install-other-key.sh"
+
+run() {
+    local home="$1"
+    shift
+    HOME="$home" bash "$@"
+}
+refused() {
+    local reason="$1"
+    shift
+    if run "$work/home-refused" "$@" >"$work/out" 2>&1; then
+        cat "$work/out" >&2
+        fail "$reason was installed"
+    fi
+    [ ! -e "$work/home-refused/.local/share/anet" ] || fail "$reason left an install behind"
+}
+mkdir "$work/home-refused"
+
+# An unstamped copy refuses before anything else.
+refused "an install from an unstamped script" "$here/install.sh" --archive "$archive" --no-provenance
+grep -q "carries no release key" "$work/out" || fail "the unstamped refusal does not say why"
+
+# An offline install that checks provenance needs the bundle and the root.
+refused "an offline install without its bundle" "$work/install.sh" --archive "$archive"
+grep -q -- "--bundle" "$work/out" || fail "the missing bundle is not named"
+
+# A provenance bundle that does not belong to the archive is refused.
+if command -v gh >/dev/null; then
+    printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}' >"$work/carried/not-a-bundle.json"
+    printf '{}' >"$work/carried/trusted-root.jsonl"
+    refused "an archive with a foreign provenance bundle" "$work/install.sh" --archive "$archive" \
+        --bundle "$work/carried/not-a-bundle.json" --trusted-root "$work/carried/trusted-root.jsonl"
+    grep -q "was not built by" "$work/out" || fail "the provenance refusal does not say why"
+fi
+
+# A changed archive fails its checksum.
+cp "$archive" "$work/carried/changed.tar.gz"
+printf 'x' >>"$archive"
+refused "a changed archive" "$work/install.sh" --archive "$archive" --no-provenance
+grep -q "does not match its SHA-256" "$work/out" || fail "the checksum refusal does not say why"
+cp "$work/carried/changed.tar.gz" "$archive"
+
+# A release whose engine carries another key than the pinned one is refused.
+refused "a release with another key" "$work/install-other-key.sh" --archive "$archive" --no-provenance
+grep -q "another release key" "$work/out" || fail "the key refusal does not say why"
+
+# An archive holding a path outside its folder is refused before unpacking.
+mkdir -p "$work/evil/$name"
+printf 'x' >"$work/evil/escape"
+(cd "$work/evil" && tar -czf "$work/carried/evil.tar.gz" "$name" escape)
+cp "$work/carried/evil.tar.gz" "$archive"
+(cd "$work/carried" && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi >"$name.tar.gz.sha256")
+refused "an archive with a second top-level entry" "$work/install.sh" --archive "$archive" --no-provenance
+grep -q "does not hold only" "$work/out" || fail "the layout refusal does not say why"
+cp "$source_archive" "$archive"
+cp "$source_archive.sha256" "$archive.sha256"
+
+# The unchecked install says so and installs for the account on macOS.
+case "$(uname -s)" in
+    Darwin)
+        mkdir "$work/home"
+        run "$work/home" "$work/install.sh" --archive "$archive" --no-provenance >"$work/out" 2>&1 ||
+            { cat "$work/out" >&2; fail "the install failed"; }
+        grep -q "UNCHECKED INSTALL" "$work/out" || fail "an unchecked install does not say so"
+        "$work/home/.local/bin/anet" version | grep -qx "release $number (.*)" || fail "the linked anet is not release $number"
+        [ "$(readlink "$work/home/.local/share/anet/current")" = "$work/home/.local/share/anet/releases/$number" ] ||
+            fail "current does not point at release $number"
+        run "$work/home" "$work/install.sh" --archive "$archive" --no-provenance >"$work/out" 2>&1 &&
+            fail "a second install of the same release was not refused"
+        grep -q "already exists" "$work/out" || fail "the second install's refusal does not say why"
+        ;;
+esac
+echo "install.sh: ALL CHECKS PASSED"
