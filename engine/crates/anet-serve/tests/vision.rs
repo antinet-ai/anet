@@ -2831,7 +2831,7 @@ async fn the_real_worker_listens_on_nothing_and_refuses_what_waits() {
         fields["reason"]
             .as_str()
             .unwrap()
-            .contains("anet service install --host-helper")
+            .contains("anet service install --with-host-helper")
     );
     let principal = fields["principal"].as_str().unwrap();
     assert!(
@@ -3469,6 +3469,64 @@ async fn a_refused_start_keeps_the_worker_down_until_the_set_changes() {
     let (status, value) = client.activate(&admin, &[&digest], &[]).await;
     assert_eq!(status, 200, "{value}");
     running.wait_until_serving(Duration::from_secs(20)).await;
+    running.stop().await;
+}
+
+/// HHL-5, HHL-6: with `--host-helper`, a clock change asked through the
+/// console reaches the helper as a typed change and is recorded as done with
+/// the person who asked; the worker changes nothing itself.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP and ANET_TEST_VISION_INSTALL"]
+async fn a_host_change_reaches_the_helper_and_is_recorded() {
+    use std::io::{Read, Write};
+    let install = PathBuf::from(
+        std::env::var_os("ANET_TEST_VISION_INSTALL").expect("needs ANET_TEST_VISION_INSTALL"),
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let helper_directory = workspace.path().join("helper");
+    std::fs::create_dir(&helper_directory).unwrap();
+    let helper_socket = helper_directory.join("socket");
+    let listener = std::os::unix::net::UnixListener::bind(&helper_socket).unwrap();
+    let (received_sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        stream.read_to_end(&mut request).unwrap();
+        stream.write_all(br#"{"ok":true,"error":null}"#).unwrap();
+        received_sender.send(request).unwrap();
+    });
+    let mut site = Site::prepare(workspace, install.join("bin/anet-vision"), install, |_| {});
+    site.vision.host_helper = Some(helper_socket);
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(120)).await;
+    let mut client = running.client().await;
+    let admin = client.login("configure-admin").await;
+
+    let (status, value, _) = client
+        .send(
+            "POST",
+            "/v1/vision/api/system/modifytime",
+            Some(&admin),
+            json_body(r#"{"timestamp":1800000000000,"timeZoneId":75}"#),
+        )
+        .await;
+    assert_eq!(status, 200, "{value}");
+    let request = received.recv_timeout(Duration::from_secs(30)).unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
+    assert_eq!(
+        request,
+        serde_json::json!({"change": "time", "unix_seconds": 1_800_000_000})
+    );
+    let changes = site.events_named(&running.log, "vision_host_change");
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    let fields = &changes[0]["fields"];
+    assert_eq!(fields["change"], "time");
+    assert_eq!(fields["outcome"], "done");
+    let principal = fields["principal"].as_str().unwrap();
+    assert!(
+        principal != "worker" && !principal.is_empty(),
+        "{principal}"
+    );
     running.stop().await;
 }
 
