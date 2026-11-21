@@ -54,4 +54,4 @@ sudo anet update rollback
 
 ## Releases
 
-`engine/scripts/release.sh` builds and signs an engine release on the build machine (specs/0054), with its archive and checksum for the release page. Public releases are made only by `.github/workflows/release.yml` from a `release-<n>` tag (specs/0079): it builds Linux x86-64 and arm64 and macOS arm64 releases, attests their provenance, publishes them to `antinet-ai/anet` and the SDKs to PyPI (`antinet`), npm (`anet`), NuGet (`Antinet`) and crates.io (`anet-client`) at version `0.<n>.0`.
+`engine/scripts/release.sh` builds and signs an engine release on the build machine (specs/0054), with its archive and checksum for the release page. Public releases are made only by `.github/workflows/release.yml` from a `release-<n>` tag (specs/0079): it builds Linux x86-64 and arm64 and macOS arm64 releases, attests their provenance, publishes them to `antinet-ai/anet` and the SDKs to PyPI (`antinet`), npm (`antinet`), NuGet (`Antinet`) and crates.io (`anet-client`) at version `0.<n>.0`.

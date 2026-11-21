@@ -2,7 +2,7 @@
  * The local Antinet service from Node (specs/0056).
  *
  * ```ts
- * import { connect } from "anet";
+ * import { connect } from "antinet";
  * const client = connect();
  * const reply = await client.openai().chat.completions.create({ model: "qwen3", messages });
  * const decision = await client.decide("inspection", item);
