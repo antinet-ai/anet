@@ -25,6 +25,8 @@ pub enum EntryFormat {
     Ir,
     /// A single `.onnx` file with the weights inside (FMT-1).
     Onnx,
+    /// A tree ensemble in the engine's tree library's file format (specs/0081 TRE-3).
+    Trees,
 }
 
 impl EntryFormat {
@@ -33,6 +35,8 @@ impl EntryFormat {
             Some(Self::Ir)
         } else if entry.ends_with(".onnx") {
             Some(Self::Onnx)
+        } else if entry.ends_with(".trees") {
+            Some(Self::Trees)
         } else {
             None
         }
@@ -42,6 +46,7 @@ impl EntryFormat {
         match self {
             Self::Ir => "ir",
             Self::Onnx => "onnx",
+            Self::Trees => "trees",
         }
     }
 }
@@ -120,16 +125,16 @@ enum ModelSource {
 /// What the worker reports once its model is compiled and warmed up: the
 /// port descriptions, the private memory the load took (SEN-15) and the
 /// precision the compiled model reported (DEV-3).
-struct Ports {
-    inputs: Vec<TensorSpec>,
-    outputs: Vec<TensorSpec>,
-    memory_measured: u64,
-    precision: String,
+pub(crate) struct Ports {
+    pub(crate) inputs: Vec<TensorSpec>,
+    pub(crate) outputs: Vec<TensorSpec>,
+    pub(crate) memory_measured: u64,
+    pub(crate) precision: String,
 }
 
-struct InferenceRequest {
-    inputs: Vec<NamedTensor>,
-    reply: mpsc::Sender<Result<Vec<NamedTensor>, InferError>>,
+pub(crate) struct InferenceRequest {
+    pub(crate) inputs: Vec<NamedTensor>,
+    pub(crate) reply: mpsc::Sender<Result<Vec<NamedTensor>, InferError>>,
 }
 
 /// The threads a CPU decision model may use under `budget`: the budget's
@@ -173,7 +178,9 @@ pub struct DecisionModel {
     memory_allowance: u64,
     requests: Option<mpsc::Sender<InferenceRequest>>,
     worker: Option<JoinHandle<()>>,
-    _runtime: Arc<DecisionRuntime>,
+    /// The OpenVINO runtime an IR or ONNX model runs on; `None` for a tree model, which runs on
+    /// the engine's own tree library (specs/0081 TRE-7).
+    runtime: Option<Arc<DecisionRuntime>>,
     _memory: MemoryReservation,
 }
 
@@ -189,6 +196,53 @@ impl DecisionModel {
     pub fn load(
         session: &Session,
         runtime: &Arc<DecisionRuntime>,
+        bundle: VerifiedBundle,
+        threads: NonZeroU32,
+        memory_bytes: u64,
+        shapes: &[InputShape],
+        device: Device,
+        budget: &Arc<EngineBudget>,
+    ) -> Result<Self, LoadDecisionModelError> {
+        Self::load_recorded(
+            session,
+            Some(runtime),
+            bundle,
+            threads,
+            memory_bytes,
+            shapes,
+            device,
+            budget,
+        )
+    }
+
+    /// Loads a verified tree-ensemble bundle (a `.trees` entry) with no OpenVINO runtime, which
+    /// tree models never need (specs/0081 TRE-7). Any other entry is refused, naming the runtime
+    /// it needs. The same checks, records and worker apply as for `load`.
+    pub fn load_trees(
+        session: &Session,
+        bundle: VerifiedBundle,
+        threads: NonZeroU32,
+        memory_bytes: u64,
+        shapes: &[InputShape],
+        device: Device,
+        budget: &Arc<EngineBudget>,
+    ) -> Result<Self, LoadDecisionModelError> {
+        Self::load_recorded(
+            session,
+            None,
+            bundle,
+            threads,
+            memory_bytes,
+            shapes,
+            device,
+            budget,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_recorded(
+        session: &Session,
+        runtime: Option<&Arc<DecisionRuntime>>,
         bundle: VerifiedBundle,
         threads: NonZeroU32,
         memory_bytes: u64,
@@ -220,10 +274,13 @@ impl DecisionModel {
                         .field("format", model.format.as_str())
                         .field("device", device.as_str())
                         .field("precision", model.precision.as_str())
-                        .field("runtime", runtime.bundle_digest())
+                        .field("runtime", model.runtime_digest())
                         .field("threads", u64::from(threads.get()))
                         .field("memory_measured", model.memory_measured)
                         .field("memory_allowance", model.memory_allowance);
+                if model.runtime.is_none() {
+                    event = event.field("runtime_name", crate::trees::runtime_name());
+                }
                 if let Some(header) = model.onnx_header {
                     event = with_onnx_header(event, header);
                 }
@@ -248,7 +305,7 @@ impl DecisionModel {
     }
 
     fn load_unrecorded(
-        runtime: &Arc<DecisionRuntime>,
+        runtime: Option<&Arc<DecisionRuntime>>,
         bundle: VerifiedBundle,
         threads: NonZeroU32,
         memory_bytes: u64,
@@ -269,6 +326,20 @@ impl DecisionModel {
             LoadDecisionModelError::EntryFormatNotSupported {
                 entry: entry_name.clone(),
             }
+        })?;
+        if format == EntryFormat::Trees {
+            return Self::load_trees_unrecorded(
+                bundle,
+                &entry_name,
+                threads,
+                memory_bytes,
+                shapes,
+                device,
+                budget,
+            );
+        }
+        let runtime = runtime.ok_or(LoadDecisionModelError::RuntimeNeeded {
+            format: format.as_str(),
         })?;
         let file_size = |name: &str| {
             bundle
@@ -303,6 +374,7 @@ impl DecisionModel {
                 (Some(weights_name), floor)
             }
             EntryFormat::Onnx => (None, entry_size.saturating_mul(3)),
+            EntryFormat::Trees => unreachable!("tree entries return above"),
         };
         budget.check_threads(threads)?;
         if device == Device::Cpu {
@@ -390,7 +462,92 @@ impl DecisionModel {
             memory_allowance: memory_bytes,
             requests: Some(request_sender),
             worker: Some(worker),
-            _runtime: Arc::clone(runtime),
+            runtime: Some(Arc::clone(runtime)),
+            _memory: memory,
+        })
+    }
+
+    /// TRE-6 and TRE-7: a tree model runs on the CPU, reads its entry from the verified bundle
+    /// into memory, and is loaded, checked and warmed up on its own worker. The floor is the file
+    /// twice, the engine's copy and the model the library builds from it.
+    #[allow(clippy::too_many_arguments)]
+    fn load_trees_unrecorded(
+        bundle: VerifiedBundle,
+        entry_name: &str,
+        threads: NonZeroU32,
+        memory_bytes: u64,
+        shapes: &[InputShape],
+        device: Device,
+        budget: &Arc<EngineBudget>,
+    ) -> Result<Self, LoadDecisionModelError> {
+        if device != Device::Cpu {
+            return Err(LoadDecisionModelError::TreesNeedTheCpu { device });
+        }
+        let entry_size = bundle
+            .files()
+            .iter()
+            .find(|file| file.name == entry_name)
+            .map(|file| file.size)
+            .ok_or_else(|| LoadDecisionModelError::EntryNotListed {
+                name: entry_name.to_string(),
+            })?;
+        budget.check_threads(threads)?;
+        check_physical_cores(threads, anet_host::physical_cores()?)?;
+        let floor = entry_size.saturating_mul(2);
+        if memory_bytes < floor {
+            return Err(LoadDecisionModelError::AllowanceBelowFloor {
+                allowance: memory_bytes,
+                floor,
+            });
+        }
+        let memory = budget.reserve(memory_bytes, "A decision model")?;
+        let bytes = bundle.read_file(entry_name)?;
+        let declared_shapes = shapes.to_vec();
+        let (setup_sender, setup_receiver) = mpsc::channel::<Result<Ports, WorkerSetupError>>();
+        let (request_sender, request_receiver) = mpsc::channel::<InferenceRequest>();
+        let priority = budget.compute_priority();
+        let worker = std::thread::Builder::new()
+            .name(format!("anet-decide {}", bundle.digest()))
+            .spawn(move || {
+                crate::trees::run_worker(
+                    priority,
+                    memory_bytes,
+                    bytes,
+                    &declared_shapes,
+                    &setup_sender,
+                    &request_receiver,
+                );
+            })
+            .map_err(|source| {
+                LoadDecisionModelError::Worker(WorkerSetupError::IdleClass(source))
+            })?;
+        let ports = match setup_receiver.recv() {
+            Ok(Ok(ports)) => ports,
+            Ok(Err(error)) => {
+                drop(request_sender);
+                let _ = worker.join();
+                return Err(error.into());
+            }
+            Err(_) => {
+                let _ = worker.join();
+                return Err(LoadDecisionModelError::WorkerGone);
+            }
+        };
+        Ok(Self {
+            digest: bundle.digest(),
+            role: bundle.role(),
+            version: bundle.version(),
+            format: EntryFormat::Trees,
+            onnx_header: None,
+            device,
+            precision: ports.precision,
+            inputs: ports.inputs,
+            outputs: ports.outputs,
+            memory_measured: ports.memory_measured,
+            memory_allowance: memory_bytes,
+            requests: Some(request_sender),
+            worker: Some(worker),
+            runtime: None,
             _memory: memory,
         })
     }
@@ -428,9 +585,13 @@ impl DecisionModel {
         self.version
     }
 
-    /// The digest of the runtime bundle the model runs on.
+    /// The digest of the runtime bundle the model runs on; for a tree model, the digest of the
+    /// built-in tree library's name and version (specs/0081 TRE-7).
     pub fn runtime_digest(&self) -> Sha256Digest {
-        self._runtime.bundle_digest()
+        match &self.runtime {
+            Some(runtime) => runtime.bundle_digest(),
+            None => crate::trees::runtime_digest(),
+        }
     }
 
     /// The private memory the process gained over compiling the model and
@@ -717,7 +878,7 @@ fn set_up(
     let warm_up_inputs: Vec<NamedTensor> = compiled.inputs.iter().map(zero_tensor).collect();
     compiled
         .run(&warm_up_inputs)
-        .map_err(WorkerSetupError::WarmUp)?;
+        .map_err(binary_convolution_or_warm_up)?;
     let memory_after =
         anet_host::private_memory_bytes().map_err(WorkerSetupError::PrivateMemory)?;
     let memory_measured = memory_after.saturating_sub(memory_before);
@@ -728,6 +889,22 @@ fn set_up(
         });
     }
     Ok((compiled, memory_measured, precision))
+}
+
+/// The CPU plugin turns a two-level `FakeQuantize` into its binary convolution, whose kernel
+/// exists only for x86 (SSE4.1, AVX2, AVX-512). On arm64 the compile succeeds and the first
+/// inference fails converting to 1-bit with "cpu_convert can't convert from: f32 precision to:
+/// u1" (OpenVINO 2026.4.1, measured 2026-11-21), so the warm-up names that limit rather than the
+/// plugin's internal message (specs/0081 TRE-12).
+fn binary_convolution_or_warm_up(error: InferError) -> WorkerSetupError {
+    let no_binary_kernel = cfg!(target_arch = "aarch64")
+        && matches!(&error, InferError::Inference(_))
+        && error.to_string().contains("to: u1");
+    if no_binary_kernel {
+        WorkerSetupError::BinaryConvolutionUnsupported
+    } else {
+        WorkerSetupError::WarmUp(error)
+    }
 }
 
 /// The name of the first input or output whose shape is still dynamic
@@ -769,6 +946,7 @@ fn zero_tensor(port: &TensorSpec) -> NamedTensor {
         shape: port.shape.clone(),
         value: match port.kind {
             ElementKind::F32 => TensorValue::F32(vec![0.0; count]),
+            ElementKind::F64 => TensorValue::F64(vec![0.0; count]),
             ElementKind::I32 => TensorValue::I32(vec![0; count]),
             ElementKind::I64 => TensorValue::I64(vec![0; count]),
         },

@@ -7,7 +7,7 @@
 use crate::api::stream::Generation;
 use crate::engine::{CompletionOptions, Conversation, Engine};
 use crate::errors::ServeError;
-use anet_decide::{DecisionModel, DecisionRuntime, Device, InputShape};
+use anet_decide::{DecisionModel, DecisionRuntime, Device, EntryFormat, InputShape};
 use anet_explain::EngineBudget;
 use anet_explain::sampler_config::{SampleStep, SamplerPresets};
 use anet_pipeline::{
@@ -436,21 +436,30 @@ impl Tasks {
             .clone()
             .ok_or_else(|| not_ready("no explanation model is set".to_string()))?;
         let bundles = parts.store.list(parts.session)?;
-        let runtime = match DecisionRuntime::loaded() {
-            Some(runtime) => runtime,
-            None => {
-                let bundle = highest_bundle(&bundles, ModelRole::is_inference_runtime)
-                    .ok_or_else(|| not_ready("the store holds no runtime bundle".to_string()))?;
-                DecisionRuntime::load(
-                    parts.session,
-                    parts.store.verified_bundle(bundle.digest)?,
-                    parts.budget,
-                )
-                .map_err(ServeError::RuntimeLoad)?
-            }
-        };
         let model_bundle = highest_bundle(&bundles, |role| role.as_str() == name)
             .ok_or_else(|| not_ready(format!("the store holds no bundle of role {name}")))?;
+        // A tree model runs on the engine's own tree library, so its task needs no OpenVINO
+        // runtime bundle in the store (specs/0081 TRE-7).
+        let runtime =
+            if EntryFormat::from_entry_name(&model_bundle.entry) == Some(EntryFormat::Trees) {
+                None
+            } else {
+                Some(match DecisionRuntime::loaded() {
+                    Some(runtime) => runtime,
+                    None => {
+                        let bundle = highest_bundle(&bundles, ModelRole::is_inference_runtime)
+                            .ok_or_else(|| {
+                                not_ready("the store holds no runtime bundle".to_string())
+                            })?;
+                        DecisionRuntime::load(
+                            parts.session,
+                            parts.store.verified_bundle(bundle.digest)?,
+                            parts.budget,
+                        )
+                        .map_err(ServeError::RuntimeLoad)?
+                    }
+                })
+            };
         let task = (registration.build)(&task_settings.config)
             .map_err(|error| not_ready(format!("its settings do not build the task: {error}")))?;
         let device = device_for(task_settings.device);
@@ -461,19 +470,29 @@ impl Tasks {
                 .map_err(ServeError::DecisionModelLoad)?,
             _ => parts.budget.threads(),
         };
-        let model = Arc::new(
-            DecisionModel::load(
+        let verified_model = parts.store.verified_bundle(model_bundle.digest)?;
+        let loaded = match &runtime {
+            Some(runtime) => DecisionModel::load(
                 parts.session,
-                &runtime,
-                parts.store.verified_bundle(model_bundle.digest)?,
+                runtime,
+                verified_model,
                 threads,
                 task_settings.model_allowance_bytes,
                 &task.input_shapes(),
                 device,
                 parts.budget,
-            )
-            .map_err(ServeError::DecisionModelLoad)?,
-        );
+            ),
+            None => DecisionModel::load_trees(
+                parts.session,
+                verified_model,
+                threads,
+                task_settings.model_allowance_bytes,
+                &task.input_shapes(),
+                device,
+                parts.budget,
+            ),
+        };
+        let model = Arc::new(loaded.map_err(ServeError::DecisionModelLoad)?);
         let explanation_info = parts
             .engine
             .load(parts.session, &explanation_model)
@@ -516,7 +535,7 @@ impl Tasks {
             name: name.to_string(),
             model_digest: model.digest(),
             model_version: model.version(),
-            runtime_digest: runtime.bundle_digest(),
+            runtime_digest: model.runtime_digest(),
             explanation_model: explanation_model.clone(),
             threshold: task_settings.threshold,
             pipeline,

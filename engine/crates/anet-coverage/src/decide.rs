@@ -35,12 +35,13 @@ const INFERENCE_LIMIT_MS: f64 = 1000.0;
 enum ModelInput {
     Onnx(PathBuf),
     Ir { directory: PathBuf },
+    Trees(PathBuf),
 }
 
 impl ModelInput {
     fn name(&self) -> String {
         match self {
-            Self::Onnx(file) => file
+            Self::Onnx(file) | Self::Trees(file) => file
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "model".to_string()),
@@ -54,6 +55,7 @@ impl ModelInput {
     fn files(&self) -> Vec<(String, PathBuf)> {
         match self {
             Self::Onnx(file) => vec![(format!("{}.onnx", self.name()), file.clone())],
+            Self::Trees(file) => vec![(format!("{}.trees", self.name()), file.clone())],
             Self::Ir { directory } => vec![
                 ("model.xml".to_string(), directory.join("model.xml")),
                 ("model.bin".to_string(), directory.join("model.bin")),
@@ -64,13 +66,16 @@ impl ModelInput {
     fn entry(&self) -> String {
         match self {
             Self::Onnx(_) => format!("{}.onnx", self.name()),
+            Self::Trees(_) => format!("{}.trees", self.name()),
             Self::Ir { .. } => "model.xml".to_string(),
         }
     }
 
     fn shapes_file(&self) -> PathBuf {
         match self {
-            Self::Onnx(file) => file.with_file_name(format!("{}.shapes.json", self.name())),
+            Self::Onnx(file) | Self::Trees(file) => {
+                file.with_file_name(format!("{}.shapes.json", self.name()))
+            }
             Self::Ir { directory } => directory.join("model.shapes.json"),
         }
     }
@@ -227,7 +232,7 @@ fn parse(arguments: &[String]) -> Result<Options, CoverageError> {
     })
 }
 
-/// Every `.onnx` file and every directory holding `model.xml` under the
+/// Every `.onnx` and `.trees` file and every directory holding `model.xml` under the
 /// inputs, directories walked to any depth.
 fn model_inputs(inputs: &[PathBuf]) -> Result<Vec<ModelInput>, CoverageError> {
     let mut models = Vec::new();
@@ -256,6 +261,11 @@ fn collect_models(path: &Path, models: &mut Vec<ModelInput>) -> Result<(), Cover
         .is_some_and(|extension| extension == "onnx")
     {
         models.push(ModelInput::Onnx(path.to_path_buf()));
+    } else if path
+        .extension()
+        .is_some_and(|extension| extension == "trees")
+    {
+        models.push(ModelInput::Trees(path.to_path_buf()));
     }
     Ok(())
 }
@@ -427,7 +437,7 @@ pub fn run(arguments: &[String]) -> Result<bool, CoverageError> {
         let name = model.name();
         eprintln!("anet-coverage decide: {name}");
         let path = match &model {
-            ModelInput::Onnx(file) => file.clone(),
+            ModelInput::Onnx(file) | ModelInput::Trees(file) => file.clone(),
             ModelInput::Ir { directory } => directory.clone(),
         };
         let status = std::process::Command::new(&executable)
@@ -494,6 +504,7 @@ fn empty_record(model: &ModelInput, options: &Options, openvino_build: String) -
         format: match model {
             ModelInput::Onnx(_) => EntryFormat::Onnx.as_str().to_string(),
             ModelInput::Ir { .. } => EntryFormat::Ir.as_str().to_string(),
+            ModelInput::Trees(_) => EntryFormat::Trees.as_str().to_string(),
         },
         files: Vec::new(),
         recorded_at: chrono::Utc::now().to_rfc3339(),
@@ -597,16 +608,29 @@ fn cover(
         detail: error.to_string(),
     })?;
     let started = Instant::now();
-    let loaded = DecisionModel::load(
-        &site.fixture.product,
-        &site.runtime,
-        bundle,
-        threads,
-        options.allowance_bytes,
-        &shapes,
-        options.device,
-        &site.budget,
-    );
+    // A tree model loads with no OpenVINO runtime (specs/0081 TRE-7), so the coverage run proves
+    // that path rather than handing it the runtime the other formats need.
+    let loaded = match model {
+        ModelInput::Trees(_) => DecisionModel::load_trees(
+            &site.fixture.product,
+            bundle,
+            threads,
+            options.allowance_bytes,
+            &shapes,
+            options.device,
+            &site.budget,
+        ),
+        ModelInput::Onnx(_) | ModelInput::Ir { .. } => DecisionModel::load(
+            &site.fixture.product,
+            &site.runtime,
+            bundle,
+            threads,
+            options.allowance_bytes,
+            &shapes,
+            options.device,
+            &site.budget,
+        ),
+    };
     let load_ms = milliseconds(started);
     let loaded = match loaded {
         Ok(loaded) => loaded,
@@ -739,6 +763,7 @@ fn zero_tensor(port: &TensorSpec) -> NamedTensor {
         shape: port.shape.clone(),
         value: match port.kind {
             ElementKind::F32 => TensorValue::F32(vec![0.0; count]),
+            ElementKind::F64 => TensorValue::F64(vec![0.0; count]),
             ElementKind::I32 => TensorValue::I32(vec![0; count]),
             ElementKind::I64 => TensorValue::I64(vec![0; count]),
         },
@@ -768,6 +793,11 @@ fn fixed_tensor(port: &TensorSpec) -> NamedTensor {
             ElementKind::F32 => TensorValue::F32(
                 (0..count)
                     .map(|_| (next() >> 40) as f32 / (1u64 << 24) as f32)
+                    .collect(),
+            ),
+            ElementKind::F64 => TensorValue::F64(
+                (0..count)
+                    .map(|_| (next() >> 11) as f64 / (1u64 << 53) as f64)
                     .collect(),
             ),
             ElementKind::I32 => {

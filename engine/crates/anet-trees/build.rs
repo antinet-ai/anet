@@ -44,6 +44,15 @@ fn main() {
         .include(library.join("include"))
         .include(&generated_include)
         .warnings(false);
+    // cargo-fuzz instruments only the Rust code; the library's C++ is where a bad model file
+    // would do harm, so a fuzzing build instruments it for coverage and AddressSanitizer too.
+    // It needs a clang with the libFuzzer instrumentation (CXX=<llvm>/bin/clang++).
+    if std::env::var_os("CARGO_CFG_FUZZING").is_some() {
+        build
+            .flag("-fsanitize=fuzzer-no-link")
+            .flag("-fsanitize=address")
+            .flag("-fno-omit-frame-pointer");
+    }
     for source in RUNTIME_SOURCES {
         let path = library.join(source);
         println!("cargo:rerun-if-changed={}", path.display());

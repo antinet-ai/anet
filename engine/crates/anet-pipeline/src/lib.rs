@@ -475,6 +475,11 @@ pub fn input_digest(tensors: &[NamedTensor]) -> Sha256Digest {
                     bytes.extend_from_slice(&value.to_ne_bytes());
                 }
             }
+            TensorValue::F64(values) => {
+                for value in values {
+                    bytes.extend_from_slice(&value.to_ne_bytes());
+                }
+            }
             TensorValue::I32(values) => {
                 for value in values {
                     bytes.extend_from_slice(&value.to_ne_bytes());
@@ -494,6 +499,7 @@ pub fn input_digest(tensors: &[NamedTensor]) -> Sha256Digest {
 fn kind_name(kind: ElementKind) -> &'static str {
     match kind {
         ElementKind::F32 => "f32",
+        ElementKind::F64 => "f64",
         ElementKind::I32 => "i32",
         ElementKind::I64 => "i64",
     }

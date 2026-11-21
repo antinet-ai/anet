@@ -96,7 +96,9 @@ pub enum LoadDecisionModelError {
         "Bundle holds a {role} {kind:?}, but only base models of an application role can be loaded here, not the explanation model or the runtime"
     )]
     NotADecisionBundle { role: ModelRole, kind: BundleKind },
-    #[error("The bundle's entry {entry} must end in .xml (IR) or .onnx (ONNX)")]
+    #[error(
+        "The bundle's entry {entry} must end in .xml (IR), .onnx (ONNX) or .trees (tree ensemble)"
+    )]
     EntryFormatNotSupported { entry: String },
     #[error("The bundle lists no weights file {name} next to its entry")]
     WeightsNotListed { name: String },
@@ -126,6 +128,12 @@ pub enum LoadDecisionModelError {
     Worker(#[from] WorkerSetupError),
     #[error("The model's worker ended before it reported its setup")]
     WorkerGone,
+    #[error("A {format} model runs on the OpenVINO runtime, and none was given to the load")]
+    RuntimeNeeded { format: &'static str },
+    #[error(
+        "Tree models run on the CPU in this release, and the task names {device}; trees on GPUs and NPUs belong to those targets' own specs (specs/0081, TRE-6)"
+    )]
+    TreesNeedTheCpu { device: Device },
     #[error(
         "The security log could not record the model load, so the model was not handed out: {0}"
     )]
@@ -142,6 +150,20 @@ pub enum LoadDecisionModelError {
 pub enum WorkerSetupError {
     #[error("Could not enter the idle scheduling class: {0}")]
     IdleClass(#[source] std::io::Error),
+    #[error(
+        "The model uses a binary convolution (1-bit activations and weights), which OpenVINO's CPU plugin runs only on x86 CPUs; this CPU has no kernel for it (specs/0081, TRE-12)"
+    )]
+    BinaryConvolutionUnsupported,
+    #[error(transparent)]
+    Trees(#[from] anet_trees::TreesError),
+    #[error(
+        "A tree model takes one input, features of [rows, {num_feature}] with at least one row, and the task declares {name} with shape {shape:?}"
+    )]
+    TreesShape {
+        name: String,
+        shape: Vec<usize>,
+        num_feature: u32,
+    },
     #[error("Could not create the OpenVINO core from the runtime's plugin registry: {0}")]
     Core(#[source] ApiError),
     #[error("Could not place the weights in a tensor: {0}")]
@@ -251,4 +273,6 @@ pub enum InferError {
     },
     #[error("The model's worker has ended")]
     WorkerGone,
+    #[error(transparent)]
+    Trees(#[from] anet_trees::TreesError),
 }
