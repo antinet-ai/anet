@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Checks install.sh (specs/0079 PUB-6, PUB-7, PUB-12) against a real signed
+# Checks install.sh (specs/0079 PUB-7, PUB-12, PUB-17) against a real signed
 # release archive for this machine, in a throwaway home folder:
 #
 #   release/public/test-install.sh <anet-<n>-<platform>.tar.gz>
 #
 # The archive's .sha256 must lie beside it. The provenance itself needs a
-# release made by the workflow, so this checks its refusals only.
+# release signed by the workflow, so this checks its refusals only.
 set -euo pipefail
 
 [ $# -eq 1 ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -53,13 +53,13 @@ grep -q "carries no release key" "$work/out" || fail "the unstamped refusal does
 refused "an offline install without its bundle" "$work/install.sh" --archive "$archive"
 grep -q -- "--bundle" "$work/out" || fail "the missing bundle is not named"
 
-# A provenance bundle that does not belong to the archive is refused.
-if command -v gh >/dev/null; then
+# A Sigstore bundle that does not belong to the archive is refused.
+if command -v cosign >/dev/null; then
     printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}' >"$work/carried/not-a-bundle.json"
     printf '{}' >"$work/carried/trusted-root.jsonl"
     refused "an archive with a foreign provenance bundle" "$work/install.sh" --archive "$archive" \
         --bundle "$work/carried/not-a-bundle.json" --trusted-root "$work/carried/trusted-root.jsonl"
-    grep -q "was not built by" "$work/out" || fail "the provenance refusal does not say why"
+    grep -q "was not signed by" "$work/out" || fail "the signature refusal does not say why"
 fi
 
 # A changed archive fails its checksum.

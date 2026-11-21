@@ -22,7 +22,9 @@ Check an archive by hand:
 
 \`\`\`bash
 sha256sum -c anet-$number-<platform>.tar.gz.sha256
-gh attestation verify anet-$number-<platform>.tar.gz --repo antinet-ai/antinet
+cosign verify-blob anet-$number-<platform>.tar.gz --bundle anet-$number-<platform>.tar.gz.sigstore.json \\
+  --certificate-identity https://github.com/antinet-ai/antinet/.github/workflows/release.yml@refs/tags/release-$number \\
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 \`\`\`
 
 SDKs at this release: \`pip install antinet==0.$number.0\`, \`npm install antinet@0.$number.0\`, \`dotnet add package Antinet --version 0.$number.0\`, \`cargo add anet-client@0.$number.0\`.
