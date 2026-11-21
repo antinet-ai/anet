@@ -51,5 +51,10 @@
     "@types/node": "22.20.5",
     "openai": "7.57.0",
     "typescript": "7.0.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/antinet-ai/antinet.git",
+    "directory": "sdk/node"
   }
 }
