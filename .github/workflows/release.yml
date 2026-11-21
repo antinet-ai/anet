@@ -63,10 +63,10 @@ jobs:
         include:
           - platform: linux-x86_64
             runner: ubuntu-24.04
-            build_image_base: quay.io/pypa/manylinux_2_28_x86_64@sha256:d086f64cddcace250ef0f0073583c51b8298159303290a730c9f59bd91edfd2c
+            build_image_base: quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650
           - platform: linux-aarch64
             runner: ubuntu-24.04-arm
-            build_image_base: quay.io/pypa/manylinux_2_28_aarch64@sha256:34a5e614a4eb26f73f8bf44cbbf2acf8011620453d03ea35a58537bb3cde44de
+            build_image_base: quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb
           - platform: macos-aarch64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
@@ -81,7 +81,7 @@ jobs:
         if: runner.os == 'macOS'
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - name: Build the Linux build image (glibc 2.28)
+      - name: Build the Linux build image (glibc 2.34)
         if: runner.os == 'Linux'
         run: |
           docker build --build-arg BASE="${{ matrix.build_image_base }}" --build-arg RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
@@ -108,11 +108,11 @@ jobs:
             -w /source anet-release-build \
             engine/scripts/release.sh --version "$NUMBER" --key /release-key \
               --repository "https://github.com/$PUBLIC_REPOSITORY" --out "/out/$NAME"
-      - name: The Linux release needs glibc 2.28 at most and starts there
+      - name: The Linux release needs glibc 2.34 at most and starts there
         if: runner.os == 'Linux'
         run: |
           docker run --rm -v "$RUNNER_TEMP/out:/out:ro" -v "$GITHUB_WORKSPACE/release/linux-build:/check:ro" \
-            anet-release-build /check/check-glibc.sh "/out/$NAME" 2.28
+            anet-release-build /check/check-glibc.sh "/out/$NAME" 2.34
       - name: Remove the release key
         if: always()
         run: rm -rf "$RUNNER_TEMP/release-key"

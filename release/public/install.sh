@@ -65,6 +65,10 @@ library_is_installed() {
     return 1
 }
 if [ "${platform%%-*}" = linux ]; then
+    glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p')"
+    [ -n "$glibc" ] || fail "this Linux has no glibc; the releases need glibc 2.34 or later"
+    [ "$(printf '%s\n2.34\n' "$glibc" | sort -V | head -n 1)" = 2.34 ] ||
+        fail "this Linux has glibc $glibc; the releases need 2.34 or later (RHEL 9, Debian 12, Ubuntu 22.04 and later)"
     missing=""
     library_is_installed libgomp.so.1 || missing="$missing libgomp.so.1 (Debian and Ubuntu: libgomp1; Fedora and RHEL: libgomp)"
     library_is_installed libvulkan.so.1 || missing="$missing libvulkan.so.1 (Debian and Ubuntu: libvulkan1; Fedora and RHEL: vulkan-loader)"
