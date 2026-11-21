@@ -108,6 +108,18 @@ Do these first, in this order, before anything else in this file. Antinet is mod
   - ONNX done 2026-11-08 (specs/0024): single-file `.onnx` entries load through the verified-buffer path on the bundled ONNX frontend, behind the `anet-onnx` guard that refuses external data (OpenVINO resolves it against the working directory when given bytes); task-declared static shapes; both readers fuzzed; `anet-coverage decide` with records across image, audio, text and time-series models. Still to do, each its own spec: the conversion tool (safetensors to GGUF or IR, signed, with provenance); the devices and the NPU language-model path below.
   - Conversion tool done 2026-11-08 (specs/0027): `tools/anet-convert-gguf` (llama.cpp's converter at the engine's pinned commit, fetched by digest; quantization and the parity check through the `anet-convert` crate on the engine's own llama.cpp) and `tools/anet-convert-decide` (Hugging Face classifiers and encoders to IR or single-file ONNX at f32 with static shapes); both compare with the source checkpoint, write `provenance.json` and sign with `anet-sign` only when parity holds.
 
+## Hardware coverage (specs/0080)
+
+Every target runs every model family the matrix in specs/0080 marks ✓ or ◐ for it (HWC-2); a family is left out only for a physical limit stated with figures. Each device class gets its own sub-engine cloned from its specialist project, and `engine/` is the one for computers (HWC-11). Wave 1, in order:
+
+- [ ] **Every family on the CPU first.** The CPU is "Have", but no RNN (LSTM, GRU), no BNN, no tree ensemble and no language model above 7B has run there. Load and answer each on x86-64 and arm64 and record it (HWC-3).
+- [ ] **NVIDIA GPUs and data-center GPUs (`engine/`).** All ten families: llama.cpp's CUDA build for language and vision-language models, and the NVIDIA specialist for Tr, MLP, CNN, RNN, BNN and encoders, picked by research in the spec. LLM-L is limited by VRAM.
+- [ ] **Jetson Orin Nano, Orin NX, AGX Orin and Thor (`engine/`).** The same CUDA path on Linux arm64, all ten families: LLM-M only at the 8B edge on Orin Nano 8 GB, LLM-L only on AGX Orin 64 GB and Thor.
+- [ ] **Intel iGPU, Arc and Core Ultra NPU (`engine/`).** Run the specs/0025 checks on an Intel machine first. Then add the families 0025 left out: LLM-S, LLM-M (static shapes and INT4 on the NPU), VLM, and Tr through tensor ops on the NPU.
+- [ ] **AMD Ryzen AI NPU (`engine/`).** MLP, CNN, encoders, LLM-S, LLM-M up to 7B and VLM, with RNN, BNN and Tr within the NPU's limits.
+- [ ] **Plug-in accelerators: Hailo-8/8L, Hailo-10H and Axelera Metis (new sub-engine).** Hailo-8: MLP, CNN, encoders within limits, RNN and BNN within limits; no language models (no DRAM). Hailo-10H and Metis add LLM-S, LLM-M within limits and VLM (Metis VLM still `?`).
+- [ ] **Arm Ethos-U55, U65, U85 and ST STM32N6 (`micro/`).** Tr, MLP, CNN, RNN and BNN within limits, and encoders within limits; LLM-S only on Ethos-U85 with external DRAM.
+
 ## Gaps between the plan and the code
 
 - [x] **Relicense Quaynor to Apache-2.0.**
