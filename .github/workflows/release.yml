@@ -1,6 +1,8 @@
 # Builds, signs and publishes one preview release of the engine and its SDKs
-# (specs/0079). A tag release-<n> starts it; the jobs that touch the release
-# key or publish wait for approval in the environment `release`.
+# (specs/0079). A tag release-<n> starts it. Only repository administrators
+# may push such a tag (the ruleset "release tags"), and the jobs that touch
+# the release key or publish run in the environment `release`, which accepts
+# release-* tags only.
 name: release
 
 on:
