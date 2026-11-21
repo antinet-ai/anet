@@ -78,6 +78,7 @@ Waves:
 - **3:** on a customer's request.
 - **Watch:** not buildable yet.
 - **Closed:** the device runs only its vendor's own models, so Antinet cannot run there.
+- **Dropped:** the device takes our models, but its runtime and compiler are closed, so there is no specialist to clone (HWC-11).
 - **Factory only:** the supply chain rules it out for defense.
 
 | Group | Target | Tr | MLP | CNN | RNN | BNN | Enc | LLM-S | LLM-M | LLM-L | VLM | Antinet today | Wave |
@@ -104,7 +105,7 @@ Waves:
 | Built-in NPU | Sophgo BM1688 / CV186X | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ? | ✗ | ◐ | Vision built (0030), VLMs included; not yet run on the board | 2, factory only |
 | Plug-in accelerator | Hailo-8 / 8L | ✗ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ no DRAM | ✗ | ✗ | ✗ | None | 1 |
 | Plug-in accelerator | Hailo-10H | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✗ vendor list stops at 4B | ✗ | ✓ | None | 1 |
-| Plug-in accelerator | Axelera Metis | ◐ | ✓ | ✓ | ◐ | ◐ | ◐ | ✓ | ◐ 8B, 4k context | ✗ | ? | None | 1 |
+| Plug-in accelerator | Axelera Metis | ◐ | ✓ | ✓ | ◐ | ◐ | ◐ | ✓ | ◐ 8B, 4k context | ✗ | ? | None | Dropped |
 | Plug-in accelerator | Google Coral Edge TPU | ✗ | ✓ | ◐ | ✗ | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3, legacy |
 | Plug-in accelerator | DeepX DX-M1 | ✗ | ✓ | ✓ | ◐ | ◐ | ? | ✗ | ✗ | ✗ | ✗ | None | 3 |
 | Plug-in accelerator | MemryX MX3 | ✗ | ✓ | ✓ | ◐ | ◐ | ? | ✗ no DRAM | ✗ | ✗ | ✗ | None | 3 |
@@ -254,6 +255,7 @@ Research of 2026-11-21, for the language-model, VLM and Closed cells:
 
 ## Status log
 
+- 2026-11-21: Axelera Metis dropped by Ibrahim Rayamah: its runtime and compiler are closed binaries, so no specialist can be cloned under HWC-11. The new wave "Dropped" records it.
 - 2026-11-21: Specialist research (HWC-9). Cells changed, with sources:
   - Intel NPU LLM-L ✗ → ◐: Qwen3-30B-A3B and Gemma4-26B-A4B MoE models on the NPU in OpenVINO 2026.4 (https://docs.openvino.ai/releasenotes).
   - AMD NPU LLM-M → ◐ up to 27B at 4k context, LLM-L ✗ → ◐ for 35B-A3B MoE (https://github.com/ROCm/FastFlowLM/blob/main/src/model_list.json).
