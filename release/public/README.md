@@ -2,7 +2,7 @@
 
 anet is Antinet's engine: edge AI and ML infrastructure that runs language models, decision models and time-series models on machines a site owns, with nothing sent off the machine. It runs as a local service with OpenAI- and Anthropic-compatible APIs.
 
-**These releases are previews.** They run on Linux (x86-64, arm64) and macOS (Apple silicon). Windows, the vision tier and signed model bundles come later.
+**These releases are previews.** They run on Linux (x86-64, arm64) with glibc 2.34 or later (RHEL 9, Debian 12, Ubuntu 22.04 and later) and macOS (Apple silicon). Windows, the vision tier and signed model bundles come later.
 
 This repository holds the signed releases and the install script only.
 
