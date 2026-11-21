@@ -1,0 +1,17 @@
+[project]
+name = "anet-convert-trees"
+version = "0.1.0"
+description = "Converts XGBoost and LightGBM models to the engine's tree-ensemble file with a parity check and provenance (specs/0081)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "treelite==4.8.1",
+    "xgboost==3.2.0",
+    "lightgbm==4.6.0",
+    "numpy==2.5.4",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]

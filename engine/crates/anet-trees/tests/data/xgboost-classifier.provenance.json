@@ -1,0 +1,22 @@
+{
+  "source": {
+    "file": "xgboost-classifier.json",
+    "sha256": "a517ace5990b5ba68f1183ffca27ebc2831c8bb8c4c0172aa39dd02b1505cc30"
+  },
+  "framework": "xgboost",
+  "framework_version": "3.2.0",
+  "tree_library_version": "4.8.1",
+  "output": {
+    "file": "xgboost-classifier.trees",
+    "sha256": "89606acfe3c9b269236cb824a6957e0fc327a25abda0555f0e202cda850d93c4"
+  },
+  "parity": {
+    "sample_sha256": "d7a665a6af66f12e72dfa0e99f7266be96af4d6f7f8fad2e695d6800552653a4",
+    "rows": 8,
+    "outputs_per_row": 1,
+    "max_absolute_difference": 0.0,
+    "max_relative_difference": 0.0,
+    "relative_tolerance": 1e-05,
+    "absolute_tolerance": 1e-06
+  }
+}
