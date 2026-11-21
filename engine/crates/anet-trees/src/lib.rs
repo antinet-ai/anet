@@ -64,17 +64,14 @@ pub enum TreesError {
     Refused(String),
     #[error("the tree model's prediction failed: {0}")]
     Prediction(String),
-    #[error(
-        "the input holds {actual} values, and {rows} rows of {num_feature} features need {expected}"
-    )]
+    #[error("the input holds {actual} values, which is not {rows} rows of {num_feature} features")]
     InputLength {
         actual: usize,
         rows: u64,
-        num_feature: i32,
-        expected: u128,
+        num_feature: u32,
     },
-    #[error("{rows} rows of this model need {outputs} outputs, more than this machine can address")]
-    OutputTooLarge { rows: u64, outputs: u128 },
+    #[error("{rows} rows of {outputs_per_row} outputs each are more than this machine can address")]
+    OutputTooLarge { rows: u64, outputs_per_row: u64 },
     #[error("this model computes in {model}, and the input is {input}")]
     ElementType { model: Precision, input: Precision },
 }
@@ -230,19 +227,22 @@ impl TreeModel {
     }
 
     fn output_len(&self, input_len: usize, rows: u64) -> Result<usize, TreesError> {
-        let expected = u128::from(rows) * u128::from(self.shape.num_feature);
-        if u128::try_from(input_len).ok() != Some(expected) {
+        let expected = rows.checked_mul(u64::from(self.shape.num_feature));
+        if expected.and_then(|count| usize::try_from(count).ok()) != Some(input_len) {
             return Err(TreesError::InputLength {
                 actual: input_len,
                 rows,
-                num_feature: i32::try_from(self.shape.num_feature).unwrap_or(i32::MAX),
-                expected,
+                num_feature: self.shape.num_feature,
             });
         }
-        let outputs = u128::from(rows)
-            * u128::from(self.shape.num_target)
-            * u128::from(self.shape.max_num_class);
-        usize::try_from(outputs).map_err(|_| TreesError::OutputTooLarge { rows, outputs })
+        let outputs_per_row =
+            u64::from(self.shape.num_target) * u64::from(self.shape.max_num_class);
+        rows.checked_mul(outputs_per_row)
+            .and_then(|outputs| usize::try_from(outputs).ok())
+            .ok_or(TreesError::OutputTooLarge {
+                rows,
+                outputs_per_row,
+            })
     }
 }
 

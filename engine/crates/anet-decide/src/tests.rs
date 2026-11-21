@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 
+mod families;
+mod trees;
+
 const OPENVINO_DIR_VARIABLE: &str = "ANET_TEST_OPENVINO_DIR";
 
 fn openvino_dir() -> PathBuf {

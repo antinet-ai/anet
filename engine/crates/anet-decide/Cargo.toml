@@ -4,11 +4,12 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "The anet decision runtime: signed OpenVINO models for alarm decisions and sensor patterns, run through a signed runtime"
+description = "The anet decision runtime: signed OpenVINO IR and ONNX models, run through a signed runtime, and signed tree-ensemble models, run on the engine's own tree library"
 
 [dependencies]
 anet-host = { path = "../anet-host" }
 anet-onnx = { path = "../anet-onnx" }
+anet-trees = { path = "../anet-trees" }
 anet-trust = { path = "../anet-trust" }
 libloading = "0.8.9"
 # Pinned exactly: the bindings are generated for one OpenVINO release and the

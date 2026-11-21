@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-3 and HWC-11 for the two CPU rows of the coverage matrix; TODO.md "Hardware coverage (specs/0080)", item "Every family on the CPU first" |
 | Affects | New `engine/trees/` (an imported tree-ensemble library, renamed as Antinet's); new crate `engine/crates/anet-trees`; `anet-decide` (a third entry format and a second backend); `anet-coverage` (tree records); new `engine/crates/anet-trees/fuzz`; new `tools/anet-convert-trees`; `engine/Cargo.toml`; `security/threat-model.md`; `TODO.md`; `specs/0080` and AGENTS.md (the "Antinet today" cells of the CPU rows) |
 | Approved by | Ibrahim Rayamah, 2026-11-21, by delegation ("start work, start cloning … and do the todos too") |
@@ -86,20 +86,20 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| TRE-1 | `vision/scripts/check-names --names engine/trees/names.json engine/trees` passes. The import's file list matches the tag apart from renames. | Owed. |
-| TRE-2 | `cargo build -p anet-trees` with the network blocked. `grep` finds no `mdspan` or `rapidjson` in the compiled files. | Owed. |
-| TRE-3 | Unit test: entry names map to formats. | Owed. |
-| TRE-4 | One unit test per refusal, on a valid model changed by the test, plus a valid model that loads. | Owed. |
-| TRE-5 | Unit test: predictions on a converted model equal the library's Python predictions written by the conversion tool. | Owed. |
-| TRE-6 | Unit test: `gpu` and `npu` are refused with the message. | Owed. |
-| TRE-7 | Unit tests: the security event's fields; a load with no OpenVINO runtime imported; the allowance refusal. | Owed. |
-| TRE-8 | `cargo fuzz run trees_load` for the recorded time, plus its corpus replay as a regression test. | Owed. |
-| TRE-9 | `uv run --locked pytest` in the tool: each source format converts and passes parity; a model changed after conversion fails parity; a pickle is refused. | Owed. |
-| TRE-10 | The three records. | Owed. |
-| TRE-11 | The two records. | Owed. |
-| TRE-12 | The arm64 refusal test on this Mac. The x86-64 record is owed to an x86 machine (Docker Desktop or the codespace). | Owed. |
-| TRE-13 | The record. | Owed. |
-| TRE-14 | `diff` of the two matrix copies; review of the threat model. | Owed. |
+| TRE-1 | `vision/scripts/check-names --names engine/trees/names.json engine/trees` passes. The import's file list matches the tag apart from renames. | Run 2026-11-21: `vision/scripts/check-names --names engine/trees/names.json engine/trees` reports 0 files; the same digests find 163 files in the upstream checkout, so the check bites. The import (commit 87b7f2e) keeps the upstream tree apart from its CI files, renamed by a table kept outside the repository. |
+| TRE-2 | `cargo build -p anet-trees` with the network blocked. `grep` finds no `mdspan` or `rapidjson` in the compiled files. | Run 2026-11-21: `cargo build -p anet-trees` builds eleven runtime sources with the `cc` crate and a version header generated from `cmake/version.h.in`; no compiled file includes `mdspan` or RapidJSON (the predictor's views were replaced; the configuration parser and the importers are not compiled). |
+| TRE-3 | Unit test: entry names map to formats. | Run 2026-11-21: `anet-decide` test `tests::trees::a_trees_entry_is_its_own_format` passes. |
+| TRE-4 | One unit test per refusal, on a valid model changed by the test, plus a valid model that loads. | Run 2026-11-21: `cargo test -p anet-trees`, 13 tests pass, among them a refusal for every prefix of a model file (every 97th length), a byte after the last tree, another version, a flag holding 2, a tree count and an array length beyond the file, num_feature 0, a split on feature 1000, a child link outside the tree and back to the root, a target outside the model, and an unknown post-processor. |
+| TRE-5 | Unit test: predictions on a converted model equal the library's Python predictions written by the conversion tool. | Run 2026-11-21: the three fixtures predict what the library's Python package predicted on eight rows with missing values (f32 within 1e-6, f64 within 1e-12), in `anet-trees` and through `DecisionModel::infer` (`tests::trees::a_tree_model_loads_without_a_runtime_and_answers_the_reference`). |
+| TRE-6 | Unit test: `gpu` and `npu` are refused with the message. | Run 2026-11-21: `tests::trees::a_tree_model_on_another_device_is_refused` passes for `gpu` and `npu`. |
+| TRE-7 | Unit tests: the security event's fields; a load with no OpenVINO runtime imported; the allowance refusal. | Run 2026-11-21: `tests::trees` (7 tests) pass with no OpenVINO archive set: a load through `DecisionModel::load_trees` with no runtime, a `model_loaded` record with format `trees`, device `cpu`, precision `f32`, `runtime_name` `anet-trees 4.8.1` and the runtime digest, a `model_load_refused` record for a damaged file, the allowance floor, and an IR bundle refused for want of a runtime. `anet-serve` loads a tree task without loading the OpenVINO runtime. The whole `anet-decide` suite with the OpenVINO archive: 53 of 53 pass. |
+| TRE-8 | `cargo fuzz run trees_load` for the recorded time, plus its corpus replay as a regression test. | Run 2026-11-21 on this Mac: `cargo +nightly fuzz run trees_load` with the library's C++ built for libFuzzer coverage and AddressSanitizer (`CXX` set to Homebrew's clang; `build.rs` adds the flags when cargo-fuzz builds), seeded with the three fixtures, `-max_total_time=1200 -rss_limit_mb=2048 -timeout=10`: 8,541,584 inputs, no crash, hang, leak report or sanitizer report, 1,248 coverage edges, corpus of 406. The fixed regression inputs are the refusal tests of TRE-4, which run in every `cargo test`. |
+| TRE-9 | `uv run --locked pytest` in the tool: each source format converts and passes parity; a model changed after conversion fails parity; a pickle is refused. | Run 2026-11-21: `uv run --locked pytest` in `tools/anet-convert-trees`, 6 pass: XGBoost JSON and UBJSON and a LightGBM three-class model convert with parity, a changed conversion fails parity, a pickle is refused by name and by content, and an output not ending in `.trees` is refused. |
+| TRE-10 | The three records. | Run 2026-11-21 on this Mac (`results/`): `xgboost-classifier` (f32), `lightgbm-regressor` (f64) and `lightgbm-random-forest` (f64) load in 29 to 57 ms, answer deterministically and in under 0.1 ms per row, through `load_trees` with no runtime. |
+| TRE-11 | The two records. | Run 2026-11-21 on this Mac (`results/`): `lstm-classifier` and `gru-classifier` (opset 21, 32 steps of 8 features into 3 classes) load and answer deterministically through the engine; OpenVINO 2026.4.1 differs from the ONNX reference evaluator by 1.2e-7 and 1.5e-8 (`*.parity.json`, written by `tools/anet-convert-decide/make_family_models.py`). |
+| TRE-12 | The arm64 refusal test on this Mac. The x86-64 record is owed to an x86 machine (Docker Desktop or the codespace). | Run 2026-11-21 on this Mac (arm64): `tests::families::a_binary_convolution_loads_on_x86_and_is_refused_by_name_on_arm64` passes: the load is refused with `BinaryConvolutionUnsupported` at its warm-up, before any caller's inference. The x86-64 record is owed to an x86 machine (TODO.md). |
+| TRE-13 | The record. | Run 2026-11-21 on this Mac (Apple M4, 16 GB, four threads; `results/language/`): Qwen3-14B Q4_K_M (14.8B parameters, SHA-256 915913e2…, from `bartowski/Qwen_Qwen3-14B-GGUF`) passes all 13 checks with repacking off (`--no-repack`): reservation 10.45 GB, which covers llama.cpp's own total, schema answer valid, control tokens refused. With repacking on, the reservation is 18.1 GB and the 16 GiB budget refuses it, as it should on this machine. Speed is 0.04 tokens per second with a 30 s first token, because the weights page on a 16 GB machine: LLM-M on the CPU stays ◐ (RAM) in the matrix. The file was deleted after the run. |
+| TRE-14 | `diff` of the two matrix copies; review of the threat model. | Done 2026-11-21: the ARM64 CPU row of specs/0080 and AGENTS.md lists trees, CNN, RNN, encoders and language models up to 14B, with binary nets refused; the two matrix copies compared with `diff -B`, no difference. `security/threat-model.md` lists `.trees` files among the bundle files and adds a parsing-attack row for them. |
 
 ## Design
 
@@ -127,4 +127,5 @@ Out of scope:
 
 ## Status log
 
+- 2026-11-21: Implemented. Workspace run with every test setting (specs/README): 776 of 777 tests pass. The one failure, `anet-serve` `the_decision_loop_runs_over_the_socket`, predates this spec (commit 2f836b3 made the sensor task refuse a sensor with no floor, and the test was not updated) and is recorded in TODO.md. In the first run the timing test `a_long_prompt_arriving_mid_answer_is_read_in_chunks_between_the_answers_tokens` also failed while the fuzz run held the CPU, and passed alone; the two typed tests failed only because the runner had been built without `runtime-from-bundle`, and passed once it was rebuilt that way. Owed to an x86 machine and recorded in TODO.md: the binary convolution record (TRE-12). Decisions made while implementing: tree models load through `DecisionModel::load_trees`, which takes no runtime, and the service picks it from the bundle's entry name; the runtime digest of a tree model is the SHA-256 of `anet-trees <version>`, so the decision records keep their shape; f64 joins the decision tensor types for f64 tree models.
 - 2026-11-21: Drafted and approved by delegation ("start work, start cloning … and do the todos too").

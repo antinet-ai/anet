@@ -1,0 +1,6 @@
+{
+  "openvino": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "max_absolute_difference": NaN,
+  "tolerance": 0.001,
+  "note": "no binary convolution kernel on this CPU: Exception from src/inference/src/cpp/infer_request.cpp:224:\nException from src/plugins/intel_cpu/src/graph.cpp:1628:\nNode signed_f32_u1 of type Convert\nCheck 'ctx.converted' failed at src/plugins/intel_cpu/src/nodes/common/cpu_convert.cpp:1208:\ncpu_convert can't convert from: f32 precision to: u1\n\n\n"
+}

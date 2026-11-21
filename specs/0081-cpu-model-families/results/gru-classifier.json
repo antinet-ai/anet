@@ -1,0 +1,81 @@
+{
+  "name": "gru-classifier",
+  "format": "onnx",
+  "files": [
+    {
+      "name": "gru-classifier.onnx",
+      "bytes": 10452,
+      "sha256": "067018ecd159cb835b4193175f5b7141a37ad121ae3e6bd95396f3f330991dc4"
+    }
+  ],
+  "recorded_at": "2026-11-21T21:35:42.670078+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": "f32",
+  "onnx_ir_version": 13,
+  "onnx_producer": null,
+  "onnx_opsets": {
+    "": 21
+  },
+  "declared_shapes": {},
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "series",
+      "kind": "f32",
+      "shape": [
+        32,
+        1,
+        8
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "scores",
+      "kind": "f32",
+      "shape": [
+        1,
+        3
+      ]
+    }
+  ],
+  "allowance_bytes": 268435456,
+  "memory_measured_bytes": 7061672,
+  "private_growth_bytes": 7094440,
+  "load_ms": 1320.873958,
+  "zero_inference_ms": 0.21204199999999998,
+  "fixed_inference_ms": 0.124125,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "1 inputs, 1 outputs, 7061672 bytes measured against 268435456 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "0.1 ms on 4 threads"
+    }
+  ]
+}

@@ -84,7 +84,7 @@ Waves:
 | Group | Target | Tr | MLP | CNN | RNN | BNN | Enc | LLM-S | LLM-M | LLM-L | VLM | Antinet today | Wave |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | CPU | x86-64 industrial PC | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ RAM | ◐ RAM, slow | ✓ | Decision models, LLMs, VLMs, vision | Have |
-| CPU | ARM64 board or industrial PC | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ | ✗ | ◐ | Decision models, LLMs (linux-aarch64 release) | Have |
+| CPU | ARM64 board or industrial PC | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ | ✗ | ◐ | Trees, CNN, RNN, encoders, LLMs up to 14B (0081 records on macOS arm64); binary nets refused, no arm64 kernel | Have |
 | GPU | NVIDIA workstation GPU | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ VRAM | ✓ | LLMs over Vulkan (GTX 1650, specs/0004); no CUDA | 1 |
 | GPU | Jetson Orin Nano 8 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ 8B edge | ✗ | ✓ | None | 1 |
 | GPU | Jetson Orin NX 16 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | None | 1 |
@@ -255,6 +255,7 @@ Research of 2026-11-21, for the language-model, VLM and Closed cells:
 
 ## Status log
 
+- 2026-11-21: ARM64 CPU row's "Antinet today" updated from the specs/0081 records (trees, LSTM and GRU, a 14B language model, the binary convolution refused).
 - 2026-11-21: Axelera Metis dropped by Ibrahim Rayamah: its runtime and compiler are closed binaries, so no specialist can be cloned under HWC-11. The new wave "Dropped" records it.
 - 2026-11-21: Specialist research (HWC-9). Cells changed, with sources:
   - Intel NPU LLM-L ✗ → ◐: Qwen3-30B-A3B and Gemma4-26B-A4B MoE models on the NPU in OpenVINO 2026.4 (https://docs.openvino.ai/releasenotes).

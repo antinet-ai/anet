@@ -1,0 +1,79 @@
+{
+  "name": "xgboost-classifier",
+  "format": "trees",
+  "files": [
+    {
+      "name": "xgboost-classifier.trees",
+      "bytes": 19861,
+      "sha256": "89606acfe3c9b269236cb824a6957e0fc327a25abda0555f0e202cda850d93c4"
+    }
+  ],
+  "recorded_at": "2026-11-21T21:35:55.240112+00:00",
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "openvino_build": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "device": "cpu",
+  "precision": "f32",
+  "onnx_ir_version": null,
+  "onnx_producer": null,
+  "onnx_opsets": {},
+  "declared_shapes": {},
+  "loaded": true,
+  "refused_by": null,
+  "load_error": null,
+  "inputs": [
+    {
+      "name": "features",
+      "kind": "f32",
+      "shape": [
+        1,
+        6
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "scores",
+      "kind": "f32",
+      "shape": [
+        1,
+        1,
+        1
+      ]
+    }
+  ],
+  "allowance_bytes": 268435456,
+  "memory_measured_bytes": 81920,
+  "private_growth_bytes": 131072,
+  "load_ms": 56.956832999999996,
+  "zero_inference_ms": 0.045459,
+  "fixed_inference_ms": 0.024125,
+  "deterministic": true,
+  "checks": [
+    {
+      "name": "loads",
+      "passed": true,
+      "detail": "1 inputs, 1 outputs, 81920 bytes measured against 268435456 allowed"
+    },
+    {
+      "name": "ports static",
+      "passed": true,
+      "detail": "every input and output has a static shape"
+    },
+    {
+      "name": "infers",
+      "passed": true,
+      "detail": "zero and fixed inputs answered, 1 outputs"
+    },
+    {
+      "name": "deterministic",
+      "passed": true,
+      "detail": "two inferences on the same inputs gave identical outputs"
+    },
+    {
+      "name": "inference under one second",
+      "passed": true,
+      "detail": "0.0 ms on 4 threads"
+    }
+  ]
+}

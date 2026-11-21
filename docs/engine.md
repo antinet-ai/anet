@@ -18,8 +18,9 @@ anet is a Rust workspace in [`engine/`](../engine/); its crates are in `engine/c
 | `anet-engine` | Scheduling of requests onto a model's steps, the prefix cache and drafted tokens |
 | `anet-media` | Image and WAV decoding for the chat runtime, in Rust (specs/0026) |
 | `anet-gguf` | GGUF header reader, fuzzed, behind the memory estimate (specs/0022) |
-| `anet-decide` | Decision models on OpenVINO: IR and ONNX, on the CPU, GPU or NPU a task names |
+| `anet-decide` | Decision models: IR and ONNX on OpenVINO, on the CPU, GPU or NPU a task names, and tree ensembles on the engine's tree library, on the CPU (specs/0081) |
 | `anet-onnx` | Guard that refuses ONNX files with external data before the reader sees them (specs/0024) |
+| `anet-trees` | Tree-ensemble models on the CPU: builds the engine's tree library (`engine/trees`), reads a `.trees` file from memory through a bounded reader, checks it and predicts (specs/0081) |
 
 `engine/patches/llama-cpp-2` is a patched `llama-cpp-2`, kept until upstream releases the fix.
 

@@ -6,6 +6,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElementKind {
     F32,
+    F64,
     I32,
     I64,
 }
@@ -23,7 +24,7 @@ impl ElementKind {
     pub fn byte_width(self) -> usize {
         match self {
             Self::F32 | Self::I32 => 4,
-            Self::I64 => 8,
+            Self::F64 | Self::I64 => 8,
         }
     }
 }
@@ -32,6 +33,7 @@ impl fmt::Display for ElementKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::F32 => "f32",
+            Self::F64 => "f64",
             Self::I32 => "i32",
             Self::I64 => "i64",
         })
@@ -41,6 +43,7 @@ impl fmt::Display for ElementKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TensorValue {
     F32(Vec<f32>),
+    F64(Vec<f64>),
     I32(Vec<i32>),
     I64(Vec<i64>),
 }
@@ -49,6 +52,7 @@ impl TensorValue {
     pub fn kind(&self) -> ElementKind {
         match self {
             Self::F32(_) => ElementKind::F32,
+            Self::F64(_) => ElementKind::F64,
             Self::I32(_) => ElementKind::I32,
             Self::I64(_) => ElementKind::I64,
         }
@@ -57,6 +61,7 @@ impl TensorValue {
     pub fn len(&self) -> usize {
         match self {
             Self::F32(values) => values.len(),
+            Self::F64(values) => values.len(),
             Self::I32(values) => values.len(),
             Self::I64(values) => values.len(),
         }
@@ -69,6 +74,7 @@ impl TensorValue {
     fn write_native_bytes(&self, destination: &mut [u8]) {
         match self {
             Self::F32(values) => write_each(destination, values, |value| value.to_ne_bytes()),
+            Self::F64(values) => write_each(destination, values, |value| value.to_ne_bytes()),
             Self::I32(values) => write_each(destination, values, |value| value.to_ne_bytes()),
             Self::I64(values) => write_each(destination, values, |value| value.to_ne_bytes()),
         }
@@ -77,6 +83,7 @@ impl TensorValue {
     fn from_native_bytes(kind: ElementKind, bytes: &[u8]) -> Self {
         match kind {
             ElementKind::F32 => Self::F32(read_each(bytes, f32::from_ne_bytes)),
+            ElementKind::F64 => Self::F64(read_each(bytes, f64::from_ne_bytes)),
             ElementKind::I32 => Self::I32(read_each(bytes, i32::from_ne_bytes)),
             ElementKind::I64 => Self::I64(read_each(bytes, i64::from_ne_bytes)),
         }

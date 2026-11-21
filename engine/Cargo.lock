@@ -183,6 +183,7 @@ dependencies = [
  "anet-host",
  "anet-onnx",
  "anet-test-support",
+ "anet-trees",
  "anet-trust",
  "libc",
  "libloading",
