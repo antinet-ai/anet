@@ -91,8 +91,8 @@ Waves:
 | GPU | Jetson Thor T4000 / T5000 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | None | 1 |
 | GPU | Intel iGPU / Arc | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✓ | Decision models built (0025), not yet run on Intel hardware | 1 |
 | GPU | AMD Radeon | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ | ✓ | None | 2 |
-| Built-in NPU | Intel Core Ultra NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ static, INT4 | ✗ | ◐ | Decision models built (0025), not yet run on Intel hardware | 1 |
-| Built-in NPU | AMD Ryzen AI NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ ≤7B | ✗ | ◐ | None | 1 |
+| Built-in NPU | Intel Core Ultra NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ static, INT4 | ◐ 26–30B MoE | ◐ | Decision models built (0025), not yet run on Intel hardware | 1 |
+| Built-in NPU | AMD Ryzen AI NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ ≤27B, 4k context | ◐ 35B MoE | ◐ | None | 1 |
 | Built-in NPU | Qualcomm Snapdragon X | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ fixed context | ✗ | ✓ | None | 2 |
 | Built-in NPU | Qualcomm QCS6490 | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ◐ 1B | ✗ | ✗ | ? | None | 2 |
 | Built-in NPU | Apple Neural Engine | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ◐ | ◐ | ✗ | ? | None | 3 |
@@ -103,8 +103,8 @@ Waves:
 | Built-in NPU | Sophgo BM1684X | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✓ | ◐ multi-chip | ✓ | None | 3, factory only |
 | Built-in NPU | Sophgo BM1688 / CV186X | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ? | ✗ | ◐ | Vision built (0030), VLMs included; not yet run on the board | 2, factory only |
 | Plug-in accelerator | Hailo-8 / 8L | ✗ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ no DRAM | ✗ | ✗ | ✗ | None | 1 |
-| Plug-in accelerator | Hailo-10H | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ | ✗ | ✓ | None | 1 |
-| Plug-in accelerator | Axelera Metis | ◐ | ✓ | ✓ | ◐ | ◐ | ◐ | ✓ | ◐ 8B, 1k context | ✗ | ? | None | 1 |
+| Plug-in accelerator | Hailo-10H | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✗ vendor list stops at 4B | ✗ | ✓ | None | 1 |
+| Plug-in accelerator | Axelera Metis | ◐ | ✓ | ✓ | ◐ | ◐ | ◐ | ✓ | ◐ 8B, 4k context | ✗ | ? | None | 1 |
 | Plug-in accelerator | Google Coral Edge TPU | ✗ | ✓ | ◐ | ✗ | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3, legacy |
 | Plug-in accelerator | DeepX DX-M1 | ✗ | ✓ | ✓ | ◐ | ◐ | ? | ✗ | ✗ | ✗ | ✗ | None | 3 |
 | Plug-in accelerator | MemryX MX3 | ✗ | ✓ | ✓ | ◐ | ◐ | ? | ✗ no DRAM | ✗ | ✗ | ✗ | None | 3 |
@@ -146,7 +146,7 @@ Waves:
 
 Notes on reading the matrix:
 - **Trees ◐ on NPUs:** a tree ensemble can be compiled into tensor operations and run there. No NPU vendor confirms this. The host CPU always runs trees.
-- **LLM-L ✗ on PC NPUs:** these NPUs share system memory. The limit today is the vendors' toolchains, which stop near 8B, not the silicon.
+- **LLM-L on PC NPUs:** these NPUs share system memory, so the limit is the vendors' toolchains, not the silicon. Intel and AMD now run 26–35B mixture-of-experts models with few active parameters; dense models stop near 8B on Intel and 27B on AMD.
 - **FPGA cells:** they assume the vendor's AI toolchain. Custom logic can run more, at much higher engineering cost.
 - **BNN ◐:** no vendor lists binary nets directly. The mark is inferred from int8 and int4 support.
 - **"Factory only":** Sophgo is on the US Entity List, and the EU has a high-risk-supplier proposal pending.
@@ -254,6 +254,11 @@ Research of 2026-11-21, for the language-model, VLM and Closed cells:
 
 ## Status log
 
+- 2026-11-21: Specialist research (HWC-9). Cells changed, with sources:
+  - Intel NPU LLM-L ✗ → ◐: Qwen3-30B-A3B and Gemma4-26B-A4B MoE models on the NPU in OpenVINO 2026.4 (https://docs.openvino.ai/releasenotes).
+  - AMD NPU LLM-M → ◐ up to 27B at 4k context, LLM-L ✗ → ◐ for 35B-A3B MoE (https://github.com/ROCm/FastFlowLM/blob/main/src/model_list.json).
+  - Hailo-10H LLM-M ◐ → ✗: the vendor's model list stops at 4B and customers cannot compile their own language models (https://github.com/hailo-ai/hailo_model_zoo_genai, https://community.hailo.ai/t/is-there-a-documented-flow-for-compiling-a-custom-fine-tuned-llm-to-the-hailo-10h-llm-pipeline/19497).
+  - Axelera Metis LLM-M context 1k → 4k (https://docs.axelera.ai/sdk/release-notes/).
 - 2026-11-21: Approved by Ibrahim Rayamah, who added that `engine/` is the computer sub-engine and the largest, since llama.cpp is built for computers; Jetson and NVIDIA GPUs therefore go into `engine/`. Wave-1 items added to TODO.md (HWC-10).
 - 2026-11-21: Ibrahim Rayamah decided the architecture: one sub-engine per device class, cloned from that class's specialist project, behind the one Antinet service; no cover-all runtime. Design rewritten and HWC-11 added.
 - 2026-11-21: Drafted at Ibrahim Rayamah's request. Matrix cells checked against vendor documentation the same day. The draft table had several cells wrong, now corrected: Sophgo BM1684X runs 7–14B and multi-chip 32B models, Axelera runs language models up to 8B, the i.MX 95 NPU runs only a 0.5B language model, Kria's DPU is CNN-only and deprecated, and Bosch BHI260AP and Rockwell LogixAI are closed.
