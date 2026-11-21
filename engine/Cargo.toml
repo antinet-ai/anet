@@ -24,6 +24,7 @@ members = [
     "crates/anet-media",
     "crates/anet-sign",
     "crates/anet-test-support",
+    "crates/anet-trees",
     "crates/anet-trust",
     "crates/anet-worker-channel",
 ]

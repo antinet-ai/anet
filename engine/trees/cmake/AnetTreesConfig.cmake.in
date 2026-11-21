@@ -1,0 +1,14 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+set(USE_OPENMP @USE_OPENMP@)
+if(USE_OPENMP)
+  find_dependency(OpenMP)
+endif()
+
+if(NOT TARGET anet_trees::anet_trees)
+  include(${CMAKE_CURRENT_LIST_DIR}/AnetTreesTargets.cmake)
+endif()
+
+message(STATUS "Found AnetTrees (found version \"${AnetTrees_VERSION}\")")
