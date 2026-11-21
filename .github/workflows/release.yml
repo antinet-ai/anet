@@ -121,7 +121,13 @@ jobs:
       - id: check
         name: The release verifies against the key compiled into it
         run: |
-          printed="$("$RUNNER_TEMP/out/$NAME/anet" version)"
+          # On Linux the release runs in the build image, which has the
+          # libraries it needs (libgomp, libvulkan); the runner may not.
+          if [ "$RUNNER_OS" = Linux ]; then
+            printed="$(docker run --rm -v "$RUNNER_TEMP/out:/out:ro" anet-release-build "/out/$NAME/anet" version)"
+          else
+            printed="$("$RUNNER_TEMP/out/$NAME/anet" version)"
+          fi
           echo "$printed"
           echo "$printed" | grep -qx "release $NUMBER (.*)" || { echo "::error::the release does not verify as release $NUMBER"; exit 1; }
           release_key="$(echo "$printed" | sed -n 's/^release key //p')"
@@ -191,6 +197,7 @@ jobs:
         run: |
           [ -n "$GH_TOKEN" ] || { echo "::error::the environment has no PUBLIC_REPOSITORY_TOKEN"; exit 1; }
           public="$RUNNER_TEMP/public"
+          gh auth setup-git
           gh repo clone "$PUBLIC_REPOSITORY" "$public" -- --depth 1
           cp release/public/README.md "$public/README.md"
           cp "$RUNNER_TEMP/assets/install.sh" "$public/install.sh"
@@ -244,7 +251,7 @@ jobs:
       - name: Publish with provenance
         working-directory: sdk/node
         run: |
-          npm version "${{ needs.prepare.outputs.sdk_version }}" --no-git-tag-version
+          npm version "${{ needs.prepare.outputs.sdk_version }}" --no-git-tag-version --allow-same-version
           npm ci
           npm publish --provenance --access public
 
