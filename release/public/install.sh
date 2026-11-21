@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Installs a signed anet preview release (specs/0079 PUB-6 to PUB-8).
+# Installs a signed anet preview release (specs/0079 PUB-7, PUB-12, PUB-17).
 #
 #   install.sh [--release <n>] [--no-provenance]
 #   install.sh --archive <anet-<n>-<platform>.tar.gz> --bundle <its .sigstore.json> --trusted-root <file>
 #
 # Downloads the archive for this machine from the public release page, checks
-# its SHA-256 and its build provenance, checks that the engine carries the
-# release key pinned below, then installs it: on Linux as the system service
-# (or as an update of the installed one), on macOS for this account.
+# its SHA-256 and its Sigstore signature (made by Antinet's release workflow),
+# checks that the engine carries the release key pinned below, then installs
+# it: on Linux as the system service (or as an update of the installed one),
+# on macOS for this account.
 #
-# --archive installs from files carried in, for a site with no network. Make
-# the trusted root on a connected machine with `gh attestation trusted-root`.
+# --archive installs from files carried in, for a site with no network. Save
+# Sigstore's trusted root on a connected machine with `cosign initialize`, then
+# copy ~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json.
 set -euo pipefail
 
 # Written by the release workflow from the key compiled into the release.
@@ -20,7 +22,7 @@ public_repository="antinet-ai/anet"
 source_repository="antinet-ai/antinet"
 
 usage() {
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 fail() {
@@ -88,7 +90,7 @@ if [ -n "$archive" ]; then
     cp "$archive" "$archive.sha256" "$work/"
     if [ "$check_provenance" = yes ]; then
         [ -n "$bundle" ] && [ -f "$bundle" ] || fail "an offline install needs --bundle <$file_name.sigstore.json>"
-        [ -n "$trusted_root" ] && [ -f "$trusted_root" ] || fail "an offline install needs --trusted-root <file from gh attestation trusted-root>"
+        [ -n "$trusted_root" ] && [ -f "$trusted_root" ] || fail "an offline install needs --trusted-root <Sigstore's trusted_root.json>"
     fi
 else
     command -v curl >/dev/null || fail "curl is needed to download the release"
@@ -110,16 +112,21 @@ fi
 expected="$(cut -d' ' -f1 "$work/$file_name.sha256")"
 [ "$(sha256_of "$work/$file_name")" = "$expected" ] || fail "$file_name does not match its SHA-256; do not install it"
 
+# The signing certificate must name the release workflow of the source
+# repository at this release's own tag.
+workflow_identity="https://github.com/$source_repository/.github/workflows/release.yml@refs/tags/release-$release"
 if [ "$check_provenance" = yes ]; then
-    command -v gh >/dev/null || fail "gh (https://cli.github.com) is needed to check that $file_name was built by Antinet's release workflow. Check it by hand with
-  gh attestation verify $file_name --repo $source_repository
+    command -v cosign >/dev/null || fail "cosign (https://docs.sigstore.dev/cosign/system_config/installation/) is needed to check that $file_name was signed by Antinet's release workflow. Check it by hand with
+  cosign verify-blob $file_name --bundle $file_name.sigstore.json --certificate-identity $workflow_identity --certificate-oidc-issuer https://token.actions.githubusercontent.com
 or run install.sh with --no-provenance to install it unchecked"
-    verify=(gh attestation verify "$work/$file_name" --repo "$source_repository" --bundle "$bundle")
-    [ -n "$trusted_root" ] && verify+=(--custom-trusted-root "$trusted_root")
-    "${verify[@]}" >/dev/null || fail "$file_name was not built by $source_repository's release workflow; do not install it"
-    echo "install.sh: $file_name was built by $source_repository's release workflow" >&2
+    verify=(cosign verify-blob "$work/$file_name" --bundle "$bundle"
+        --certificate-identity "$workflow_identity"
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com)
+    [ -n "$trusted_root" ] && verify+=(--trusted-root "$trusted_root")
+    "${verify[@]}" >/dev/null 2>&1 || fail "$file_name was not signed by $source_repository's release workflow for release $release; do not install it"
+    echo "install.sh: $file_name was signed by $source_repository's release workflow for release $release" >&2
 else
-    echo "install.sh: UNCHECKED INSTALL: the build provenance of $file_name was not checked" >&2
+    echo "install.sh: UNCHECKED INSTALL: the signature of $file_name was not checked" >&2
 fi
 
 # The archive must hold exactly one folder of plain relative paths.
