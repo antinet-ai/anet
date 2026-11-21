@@ -4,6 +4,7 @@
     <Version>0.1.0</Version>
     <Description>The local Antinet service from .NET: Microsoft.Extensions.AI and the OpenAI client over its pipe or socket, the decision loop and typed decisions</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="OpenAI" Version="2.15.0" />

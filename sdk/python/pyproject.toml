@@ -3,6 +3,8 @@ name = "antinet"
 version = "0.1.0"
 description = "The local Antinet service from Python: the OpenAI SDK and LangChain over its socket or pipe, the decision loop and typed decisions"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = ["httpx>=0.28.1,<0.29"]
 
 [project.optional-dependencies]
