@@ -1,5 +1,5 @@
 {
-  "name": "anet",
+  "name": "antinet",
   "version": "0.1.0",
   "description": "The local Antinet service from Node: the OpenAI client and LangChain.js over its socket or pipe, the decision loop and typed decisions",
   "type": "module",

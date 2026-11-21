@@ -25,7 +25,7 @@ sha256sum -c anet-$number-<platform>.tar.gz.sha256
 gh attestation verify anet-$number-<platform>.tar.gz --repo antinet-ai/antinet
 \`\`\`
 
-SDKs at this release: \`pip install antinet==0.$number.0\`, \`npm install anet@0.$number.0\`, \`dotnet add package Antinet --version 0.$number.0\`, \`cargo add anet-client@0.$number.0\`.
+SDKs at this release: \`pip install antinet==0.$number.0\`, \`npm install antinet@0.$number.0\`, \`dotnet add package Antinet --version 0.$number.0\`, \`cargo add anet-client@0.$number.0\`.
 
 This is a preview: Windows, the vision tier and signed model bundles are not in it yet.
 NOTES

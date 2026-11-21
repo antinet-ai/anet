@@ -7,7 +7,7 @@
  * binding, structured output and streaming are LangChain's own code:
  *
  * ```ts
- * import { ChatAnet, AnetEmbeddings } from "anet/langchain";
+ * import { ChatAnet, AnetEmbeddings } from "antinet/langchain";
  * const chat = new ChatAnet({ model: "qwen3" });
  * const vectors = await new AnetEmbeddings({ model: "bge-small" }).embedDocuments(["pump", "valve"]);
  * ```
