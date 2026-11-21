@@ -97,6 +97,10 @@ typed_target="${CARGO_TARGET_DIR:-$typed/target}"
 echo "release.sh: building release $version for $platform from $commit" >&2
 (
     cd "$engine"
+    # anet-sbom reads the whole locked graph with `cargo metadata --offline`,
+    # which needs every locked crate present, also those only other platforms
+    # build; a fresh build machine has only what it compiled.
+    cargo fetch --locked
     ANET_RELEASE_KEYS="$public_key_path" cargo build --release --locked \
         -p anet-cli -p anet-serve -p anet-access -p anet-audit -p anet-sbom -p anet-sign -p anet-client-c
     # The privileged host helper of specs/0039 runs on Linux only.
