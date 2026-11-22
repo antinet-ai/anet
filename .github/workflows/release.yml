@@ -211,9 +211,10 @@ jobs:
       - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
         with:
           cosign-release: v3.1.4
-      - name: Sign and check each model archive with Sigstore
+      - name: Sign and check each model archive and the models key with Sigstore
         run: |
-          for archive in "$RUNNER_TEMP"/models/anet-models-*.tar.gz; do
+          cp release/models-public-key.json "$RUNNER_TEMP/models/antinet-models-key.json"
+          for archive in "$RUNNER_TEMP"/models/anet-models-*.tar.gz "$RUNNER_TEMP/models/antinet-models-key.json"; do
             cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
             cosign verify-blob "$archive" --bundle "$archive.sigstore.json" \
               --certificate-identity "https://github.com/$SOURCE_REPOSITORY/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
@@ -223,7 +224,10 @@ jobs:
         with:
           name: anet-models-${{ needs.prepare.outputs.number }}
           if-no-files-found: error
-          path: ${{ runner.temp }}/models/anet-models-*
+          path: |
+            ${{ runner.temp }}/models/anet-models-*
+            ${{ runner.temp }}/models/antinet-models-key.json
+            ${{ runner.temp }}/models/antinet-models-key.json.sigstore.json
 
   publish:
     needs: [prepare, build, models]
@@ -272,7 +276,11 @@ jobs:
             (cd "$assets" && sha256sum -c "$archive.sha256")
             cat "$assets/$archive.sha256" >>"$assets/SHA256SUMS"
           done
-          cp release/models-public-key.json "$assets/antinet-models-key.json"
+          for file in antinet-models-key.json antinet-models-key.json.sigstore.json; do
+            [ -f "$assets/$file" ] || { echo "::error::$file is missing"; exit 1; }
+          done
+          cmp -s release/models-public-key.json "$assets/antinet-models-key.json" ||
+            { echo "::error::the signed models key is not the committed one"; exit 1; }
           release/public/stamp-install.sh release/public/install.sh "$release_key" "$assets/install.sh"
           release/public/release-notes.sh "$NUMBER" "$GITHUB_SHA" "$release_key" >"$RUNNER_TEMP/notes.md"
       - name: Publish to the public repository
@@ -294,7 +302,7 @@ jobs:
           cd "$RUNNER_TEMP/assets"
           gh release create "release-$NUMBER" --repo "$PUBLIC_REPOSITORY" --target "$(git -C "$public" rev-parse HEAD)" \
             --prerelease --title "anet $NUMBER (preview)" --notes-file "$RUNNER_TEMP/notes.md" \
-            anet-"$NUMBER"-* anet-sign-"$NUMBER"-* anet-models-"$NUMBER"-* antinet-models-key.json SHA256SUMS install.sh
+            anet-"$NUMBER"-* anet-sign-"$NUMBER"-* anet-models-"$NUMBER"-* antinet-models-key.json antinet-models-key.json.sigstore.json SHA256SUMS install.sh
 
   python:
     needs: [prepare, publish]

@@ -4,7 +4,7 @@
 |---|---|
 | Status | Approved |
 | Implements | The gap that roomnet hit after release 1 (specs/0079): an outsider can install anet but cannot put a decision model on a site without a source checkout. AGENTS.md section 1 (only the controlled build machine makes releases, every release is signed) and section 2 (verify every model's signature before loading, log every model change) |
-| Affects | `engine/crates/anet-serve` (new route `POST /v1/bundles`, a shared signed-bundle reader used by it and by `POST /v1/vision/bundles`, new errors); `engine/crates/anet-trust` (a new security event kind); `engine/crates/anet-cli` (`anet import <bundle directory>`); `engine/scripts/release.sh` (`anet-sign` in the archive); new `tools/anet-detector-export`; new `release/models/build-models.sh`; `.github/workflows/release.yml` (a `models` job, model assets on the release page); `release/public/release-notes.sh`, `release/public/README.md`; `security/threat-model.md`; `TODO.md` |
+| Affects | `engine/crates/anet-serve` (new route `POST /v1/bundles`, a shared signed-bundle reader used by it and by `POST /v1/vision/bundles`, new errors); `engine/crates/anet-cli` (`anet import <bundle directory>`); `engine/scripts/release.sh` and `release-archive.sh` (`anet-sign` as its own archive beside the release); new `release/models/check-key.sh`; new `tools/anet-detector-export`; new `release/models/build-models.sh`; `.github/workflows/release.yml` (a `models` job, model assets on the release page); `release/public/release-notes.sh`, `release/public/README.md`; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-22, by delegation ("write the spec and do it now") |
 
 ## Problem and outcome
@@ -19,7 +19,7 @@ Outcome:
 - `anet import <bundle directory>` puts any signed, non-vision bundle into a running site, as an Engineer, through the service, with the import logged. No source checkout and no stopped service.
 - Each release page carries the OpenVINO runtime bundle for each platform, the sensor-pattern model and an object detector, signed on the build machine with Antinet's models key, each with a SHA-256 and a Sigstore signature, and the models public key.
 - A site that wants them starts `anet serve --vendor-keys antinet-models-key.json=inference-runtime,sensor-pattern,object-detection` and imports them. A site that does not pass that key trusts none of them.
-- `anet-sign` is in every archive, for sites and vendors signing their own models.
+- `anet-sign` is on every release page, beside the archive, for sites and vendors signing their own models.
 
 ## Intent
 
@@ -62,27 +62,31 @@ Out:
 | PSM-5 | WHILE another model import (`POST /v1/models/import` or `POST /v1/bundles`) is running, the service SHALL refuse a second one as busy. |
 | PSM-6 | The vision route SHALL keep its behaviour, errors and security events of specs/0032 and read its body through the same shared reader as PSM-1. |
 | PSM-7 | WHEN `anet import` is given a directory holding a bundle envelope, the CLI SHALL send the envelope and the listed files to `POST /v1/bundles` and print the digest, role, version, signer and outcome; given a file, it SHALL keep the GGUF import of specs/0067. |
-| PSM-8 | Every release archive SHALL contain `anet-sign`. |
+| PSM-8 | Withdrawn 2026-11-22 (status log): every release archive SHALL contain `anet-sign`. Replaced by PSM-13. |
 | PSM-9 | The release workflow SHALL build, on the build machine, the OpenVINO 2026.4.1 runtime bundle for each release platform, the sensor-pattern bundle and the object-detection bundle, from inputs whose SHA-256 values are pinned in `release/models/build-models.sh`, and SHALL stop with an error if any input's SHA-256 differs. |
 | PSM-10 | The release workflow SHALL sign those bundles with the models key from the release environment's `MODELS_SIGNING_KEY` secret, at the release number as the bundle version, and SHALL stop with an error if the secret is missing or its public half differs from the committed `release/models-public-key.json`. |
 | PSM-11 | The release page SHALL carry each model bundle as `anet-models-<n>-<name>.tar.gz` with its `.sha256` and Sigstore bundle, listed in `SHA256SUMS`, and the models public key as `antinet-models-key.json`; the release notes SHALL give the `--vendor-keys` value and the import commands. |
 | PSM-12 | The detector export SHALL refuse weights whose SHA-256 differs from the pinned value and SHALL check that the exported ONNX file has one input `[1, 3, 640, 640]` and one output `[1, 84, anchors]`, with outputs matching the PyTorch model within a stated tolerance on fixed inputs. |
+| PSM-13 | Each release page SHALL carry `anet-sign` for each release platform as `anet-sign-<n>-<platform>.tar.gz`, beside the release archive and outside its folder, with its `.sha256` and Sigstore bundle, listed in `SHA256SUMS`. |
+| PSM-14 | The release page SHALL carry a Sigstore bundle of `antinet-models-key.json` from the release workflow, and the workflow SHALL stop if that file differs from the committed `release/models-public-key.json`. |
+| PSM-15 | The detector bundle SHALL carry `labels.json` with one label per class, in output order, each of 1 to 64 bytes with no spaces, as the object-detection task takes them. |
 
 ## Verification
 
 | ID | Check | Evidence |
 |---|---|---|
-| PSM-1 | `anet-serve` test `tests/bundles.rs`: a vendor-signed decision bundle imports over the socket, a second send answers `already_imported`, the store lists it | Pending |
-| PSM-2 | Same test file: an Operator session is refused with 403 and the store is unchanged | Pending |
-| PSM-3 | Same test file: unknown signer, role outside the anchor, wrong file length, extra bytes, ONNX with external data, over the size limit; each refused with its reason, a `bundle_import_refused` event, no staging left | Pending |
-| PSM-4 | Same test file: a vision-role bundle is refused naming `anet vision import` | Pending |
-| PSM-5 | Unit check that both import handlers take the one `model_import` lock | Pending |
-| PSM-6 | `anet-serve` `tests/vision.rs` passes unchanged | Pending |
-| PSM-7 | `anet-cli` test: `anet import <bundle dir>` against a running test service imports the bundle | Pending |
-| PSM-8 | `release.sh` run here: the archive lists `anet-sign` | Pending |
-| PSM-9, PSM-10 | `release/models/build-models.sh` run here with a throwaway key: three runtime bundles, the sensor bundle and the detector bundle verify with `anet-sign verify`; a changed pinned hash stops the script; the first workflow run on a release tag | Pending |
-| PSM-11 | The workflow's publish step on the next release tag; `install.sh`-style check of a model asset with `cosign verify-blob` | Pending |
-| PSM-12 | `tools/anet-detector-export` pytest and a run producing the detector bundle that the service imports and the object-detection task answers with | Pending |
+| PSM-1 | `anet-serve` test `tests/bundles.rs`: a vendor-signed decision bundle imports over the socket, a second send answers `already_imported`, the import is recorded | Run 2026-11-22 on macOS, `signed_bundles_are_imported_over_the_service_and_refusals_recorded`: passes; the Engineer's import answers role, version 1, signer `vendor`, `already_imported: false`, the repeat `true` with the same digest, and `bundle_imported` names the digest. On a real site the same day (`anet setup`, `anet serve --vendor-keys`, the bundles from `build-models.sh` with a throwaway models key): the three bundles imported over the service with `anet import <dir>` and a repeat answered `was already imported` |
+| PSM-2 | Same test file: an Operator session is refused with 403 | Run 2026-11-22: 403 |
+| PSM-3 | Same test file: unknown signer, role outside the anchor, short body, extra bytes, ONNX with external data, over the size limit; each refused with its reason, a `bundle_import_refused` event, no staging left, and the refused detector imports as new afterwards | Run 2026-11-22: unknown signer 400 from the envelope alone (no file bytes sent), role outside the limited anchor refused by the store, short body 400 ("ended"), long body 400 ("longer"), external ONNX data 400 naming `model.onnx`, bound of 16 bytes 413; at least six `bundle_import_refused` records, three naming `object-detection`; the staging folder empty; the detector then imports with `already_imported: false` |
+| PSM-4 | Same test file: a vision-role bundle is refused naming `anet vision import` | Run 2026-11-22: 400 with that reason |
+| PSM-5 | Both import handlers take the one `model_import` lock | Read in the code 2026-11-22: `api/bundles.rs` and `api/model_import.rs` both `try_lock` `state.model_import` and answer `ModelImportBusy`; not driven by a test, as VMT-5's lock is not |
+| PSM-6 | `anet-serve` `tests/vision.rs` passes unchanged | Owed: the suite is Linux-only and runs in the cgroup container; the run of 2026-11-22 was stopped before its tests when the Mac had 4 GB free and a cold build would have grown Docker's disk (TODO.md). The route compiles and passes clippy on macOS, where the vision module is built |
+| PSM-7 | `anet-cli` test: `anet import <bundle dir>` against a running test service imports the bundle | Run 2026-11-22 on macOS, `list_status_run_and_import_work_over_the_socket`: prints `sensor-pattern v1 from vendor imported`, then `was already imported`; `--version` with a directory is refused. The first run found `block_in_place` panicking on the test's current-thread runtime, which a product embedding the service may use; the reader now blocks in place only on a multi-threaded runtime |
+| PSM-8 | Withdrawn | — |
+| PSM-9, PSM-10 | `release/models/build-models.sh` run here with a throwaway key; `check-key.sh`; the first workflow run on a release tag | Run 2026-11-22 on macOS: the script downloaded every input, the hashes matched their pins, and it wrote the five archives (runtime linux-x86_64 93 MB, linux-aarch64 20 MB, macos-aarch64 19 MB, sensor-pattern 4.3 MB, object-detection 8.9 MB); the macOS runtime, sensor and detector bundles imported into a real site and both tasks loaded on them (PSM-12). `check-key.sh` passed for the matching key and stopped for the release key. `actionlint` passes on the workflow. Owed: the workflow run |
+| PSM-11, PSM-13, PSM-14 | The workflow's publish step on the next release tag; a model asset, an `anet-sign` archive and the models key checked with `cosign verify-blob` | `engine/scripts/test-release-archive.sh` passes with the tool-archive case (run 2026-11-22). Owed: the release run |
+| PSM-12 | `tools/anet-detector-export` pytest and a run producing the detector bundle that the service imports and the object-detection task answers with | Run 2026-11-22: pytest 4 passed (`ANET_TEST_DETECTOR_WEIGHTS`); the export answers `[1, 84, 8400]` and differs from PyTorch by at most 3.1e-5 relative on OpenVINO CPU f32. On the real site, the imported bundle answered the maker's sample street photo with `bus 0.910` and three `person` boxes (0.888, 0.838, 0.831) |
+| PSM-15 | Pytest and the real site | Run 2026-11-22: the first site run refused the published `labels.json` ("traffic light" holds a space); the export now writes `traffic-light` and checks every label, pytest checks it, and the task loaded with the file as published |
 
 ## Design
 
@@ -106,6 +110,7 @@ Out:
 
 ## Risks and open questions
 
+- `anet-sign` ships beside the release, not in it (PSM-13): an installed engine checks that a release folder holds exactly its listed files, so release 1's `anet update` would refuse a release 2 that added a file.
 - The models key does not exist yet. Making it and storing it is the user's step, as the release key was. The models job fails until it is there, and the rest of the release is unaffected because the models job runs beside the platform builds.
 - The Linux runtime bundles need glibc 2.35 (Ubuntu 22 builds), while anet itself needs 2.34. A site on glibc 2.34 gets a load error naming the missing symbol from the runtime. Recorded in TODO.md.
 - The release run itself (PSM-9 to PSM-11) can only be verified by a release tag, which the user approves.
@@ -113,3 +118,4 @@ Out:
 ## Status log
 
 - 2026-11-22: Drafted and approved by delegation ("write the spec and do it now") after the roomnet review showed outsiders stop at decision models.
+- 2026-11-22: Changed during implementation, by the same delegation: PSM-8 withdrawn and replaced by PSM-13, because the release check (specs/0060 RLC-1) lists a release's files exactly and release 1 would refuse an update holding `anet-sign`; PSM-14 added when the roomnet setup showed the models key was the one page file without a signature; PSM-15 added when the first real-site run refused the published labels. The route records refusals as the existing `bundle_import_refused` event, so `anet-trust` is unchanged.
