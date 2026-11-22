@@ -29,5 +29,14 @@ cosign verify-blob anet-$number-<platform>.tar.gz --bundle anet-$number-<platfor
 
 SDKs at this release: \`pip install antinet==0.$number.0\`, \`npm install antinet@0.$number.0\`, \`dotnet add package Antinet --version 0.$number.0\`, \`cargo add anet-client@0.$number.0\`.
 
-This is a preview: Windows, the vision tier and signed model bundles are not in it yet.
+Signed models (\`anet-models-$number-*.tar.gz\`), signed with the models key in \`antinet-models-key.json\`: the OpenVINO runtime for each platform, the sensor-pattern scorer and the object detector. A site trusts them only when it names the key, and imports them into a running service as an Engineer:
+
+\`\`\`bash
+anet serve --vendor-keys antinet-models-key.json=inference-runtime,sensor-pattern,object-detection
+tar -xzf anet-models-$number-sensor-pattern.tar.gz && anet import anet-models-$number-sensor-pattern --as <engineer>
+\`\`\`
+
+\`anet-sign-$number-<platform>.tar.gz\` holds \`anet-sign\`, for signing your own models.
+
+This is a preview: Windows and the vision tier are not in it yet.
 NOTES

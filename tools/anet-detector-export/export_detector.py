@@ -35,6 +35,7 @@ INPUT_SIDE = 640
 INPUT_NAME = "images"
 OUTPUT_NAME = "output0"
 CLASS_COUNT = 80
+MAX_LABEL_BYTES = 64
 BOX_VALUES = 4
 ONNX_FILE = "model.onnx"
 LABELS_FILE = "labels.json"
@@ -83,9 +84,14 @@ def load_detector(weights: Path) -> tuple[torch.nn.Module, list[str]]:
     heads[0].format = "onnx"
     heads[0].dynamic = False
     names = network.names
-    labels = [names[index] for index in range(len(names))]
+    # The object-detection task takes labels of 1 to 64 bytes with no
+    # spaces, so "traffic light" is written "traffic-light".
+    labels = [names[index].replace(" ", "-") for index in range(len(names))]
     if len(labels) != CLASS_COUNT:
         raise ExportError(f"the network names {len(labels)} classes, not {CLASS_COUNT}")
+    for label in labels:
+        if not 1 <= len(label.encode()) <= MAX_LABEL_BYTES or any(character.isspace() for character in label):
+            raise ExportError(f"label {label!r} is not 1 to {MAX_LABEL_BYTES} bytes with no spaces")
     return network, labels
 
 

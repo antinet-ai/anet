@@ -19,3 +19,4 @@ __pycache__/
 /examples/home-site/import/target/
 /examples/home-site/web/node_modules/
 /examples/home-site/web/.next/
+/tools/anet-detector-export/.venv/
