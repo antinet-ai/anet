@@ -52,7 +52,7 @@ pub(super) async fn read_listeners(
     headers: HeaderMap,
 ) -> Result<Json<VisionListenersSet>, ApiError> {
     state.vision()?;
-    state.vision_session(&connection, &headers, Action::ManageVisionSystem)?;
+    state.authorized_session(&connection, &headers, Action::ManageVisionSystem)?;
     Ok(Json(VisionListenersSet::of(&state.settings())))
 }
 
@@ -63,7 +63,7 @@ pub(super) async fn change_listeners(
     body: Bytes,
 ) -> Result<Json<VisionListenersSet>, ApiError> {
     let vision = Arc::clone(state.vision()?);
-    let session = state.vision_session(&connection, &headers, Action::ManageVisionSystem)?;
+    let session = state.authorized_session(&connection, &headers, Action::ManageVisionSystem)?;
     let requested: VisionListenersSet = parse_body(&body, &state.settings())?;
     let _changing = vision.models_lock.lock().await;
     let mut site_settings = state.access.settings();

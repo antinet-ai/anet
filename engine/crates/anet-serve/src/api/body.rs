@@ -14,7 +14,7 @@ use tokio_stream::StreamExt;
 /// The most an import's JSON description may hold.
 const MAX_IMPORT_DESCRIPTION_BYTES: u64 = 64 << 10;
 /// How long an import waits for the next part of its body.
-const IMPORT_PIECE_WAIT: Duration = Duration::from_secs(60);
+pub(super) const IMPORT_PIECE_WAIT: Duration = Duration::from_secs(60);
 
 /// The start of an import body: a JSON description, whose length the header
 /// `length_header` gives, of the files whose bytes follow it (specs/0047

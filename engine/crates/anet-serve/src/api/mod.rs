@@ -5,6 +5,7 @@
 
 mod body;
 pub mod bounds;
+mod bundles;
 mod console;
 pub mod embeddings;
 #[cfg(fuzzing)]
@@ -14,6 +15,7 @@ pub mod messages;
 mod model_import;
 pub mod records;
 pub mod responses;
+mod signed_bundle;
 pub mod stream;
 pub mod tasks;
 pub mod tools;
@@ -146,6 +148,20 @@ impl AppState {
     ) -> Result<Session, ServeError> {
         let token = session_token(connection, headers)?;
         self.sessions.authenticate(connection, token.as_deref())
+    }
+
+    /// The caller's session, once it is permitted `action` on the engine.
+    fn authorized_session(
+        &self,
+        connection: &ConnectionInfo,
+        headers: &HeaderMap,
+        action: Action,
+    ) -> Result<Session, ServeError> {
+        let session = self.authenticate(connection, headers)?;
+        self.access
+            .authorize(&session, action, Resource::Engine)
+            .map_err(|error| self.settle(connection, error.into()))?;
+        Ok(session)
     }
 
     fn settle(&self, connection: &ConnectionInfo, error: ServeError) -> ServeError {
@@ -362,6 +378,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/typed/import",
             post(typed::import).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/v1/bundles",
+            post(bundles::import).layer(DefaultBodyLimit::disable()),
         )
         .route(
             "/v1/settings",

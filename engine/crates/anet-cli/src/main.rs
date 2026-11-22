@@ -43,6 +43,7 @@ const USAGE: &str = "usage:
   anet status [--as <person>] [--socket <path>]
   anet import <gguf file> --name <name> --version <n> [--role explanation|embedding] [--projector <mmproj gguf>]
              [--as <person>] [--socket <path>]
+  anet import <signed bundle directory> [--as <person>] [--socket <path>]
   anet vision import <signed vision bundle directory> [--as <person>] [--socket <path>]
   anet vision models [activate <bundle digest>...] [--as <person>] [--socket <path>]
   anet vision egress [set <kind>...|interface <name>|interface none] [--as <person>] [--socket <path>]
@@ -75,7 +76,9 @@ it is built for; all seven are required together.
 `--typed-runner` runs each loaded typed-decision model in a runner process
 started from that executable. `anet typed import` sends a directory holding one
 .onnx graph, its weight files, tokenizer.json, decision.json and, optionally,
-calibration.json; the service signs it with the site key.
+calibration.json; the service signs it with the site key. `anet import` given
+a directory sends a bundle already signed by a key the site trusts, such as a
+model from the release page, as it is.
 `--vendor-keys` trusts a vendor's public key for the roles after `=`: role
 names, prefixes such as `vision-*`, or `*` for every role, comma-separated.
 `--records` names the decision records stream when the folders are given one
@@ -898,9 +901,18 @@ async fn vision(arguments: &[String]) -> Result<(), CliError> {
     }
 }
 
-/// Sends a signed vision bundle as the service reads it: the envelope, then
-/// each file in the order its manifest lists them (specs/0032, VMT-5).
 async fn vision_import(options: &Options, directory: &Path) -> Result<(), CliError> {
+    send_signed_bundle(options, directory, "/v1/vision/bundles").await
+}
+
+/// Sends a signed bundle as the service reads it: the envelope, then each
+/// file in the order its manifest lists them (specs/0032 VMT-5, specs/0086
+/// PSM-7).
+async fn send_signed_bundle(
+    options: &Options,
+    directory: &Path,
+    route: &str,
+) -> Result<(), CliError> {
     let envelope_path = directory.join(anet_trust::ENVELOPE_FILE_NAME);
     let envelope = std::fs::read(&envelope_path).map_err(io_error("read", &envelope_path))?;
     let manifest = anet_trust::envelope::unverified_manifest(&envelope).map_err(|error| {
@@ -928,7 +940,7 @@ async fn vision_import(options: &Options, directory: &Path) -> Result<(), CliErr
     let answer = client
         .request_bytes(
             "POST",
-            "/v1/vision/bundles",
+            route,
             &[
                 ("content-type", "application/octet-stream"),
                 ("x-anet-envelope-bytes", &envelope_bytes),
@@ -1043,10 +1055,23 @@ async fn vision_egress(options: &Options, change: EgressChange<'_>) -> Result<()
 
 async fn import(arguments: &[String]) -> Result<(), CliError> {
     let options = Options::parse(arguments)?;
-    let file = options
-        .positional
-        .first()
-        .ok_or_else(|| CliError::Usage("the model file is required".to_string()))?;
+    let file = options.positional.first().ok_or_else(|| {
+        CliError::Usage("the model file or bundle directory is required".to_string())
+    })?;
+    // A directory is a bundle someone already signed, such as a model from
+    // the release page; a file is a GGUF the service signs (PSM-7).
+    if Path::new(file).is_dir() {
+        if options.name.is_some()
+            || options.version.is_some()
+            || options.role.is_some()
+            || options.projector.is_some()
+        {
+            return Err(CliError::Usage(
+                "a signed bundle carries its own name, version and role; --name, --version, --role and --projector are for a GGUF file".to_string(),
+            ));
+        }
+        return send_signed_bundle(&options, Path::new(file), "/v1/bundles").await;
+    }
     let name = options.required(&options.name, "--name")?;
     let version = *options.required(&options.version, "--version")?;
     let import = anet_client::ModelImport {

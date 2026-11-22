@@ -3,41 +3,30 @@
 //! itself, so they answer whatever state the vision worker is in, and a
 //! site whose active bundle broke can always see it and roll back.
 
-use super::body::{BodyReader, create_staged_file};
+use super::signed_bundle::{
+    BundleChecks, BundleRead, ImportedBundle, RefusedBundle, import_signed_bundle, record_refusal,
+};
 use super::{ApiError, AppState, parse_body};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use crate::vision::supervisor::VisionWorker;
-use anet_trust::envelope::MAX_ENVELOPE_BYTES;
 use anet_trust::vision::{
     VISION_CHANGE_REPORT_FILE, VISION_CONFIG_FILE, VisionBundleFiles, VisionRole,
     check_vision_bundle, check_vision_config, check_vision_manifest,
 };
 use anet_trust::{
-    Action, CheckedManifest, ENVELOPE_FILE_NAME, SecurityEvent, SecurityEventKind, ServeSettings,
-    Session, Sha256Digest,
+    Action, CheckedManifest, SecurityEvent, SecurityEventKind, ServeSettings, Session, Sha256Digest,
 };
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 const SOURCE: &str = env!("CARGO_PKG_NAME");
-pub(crate) const ENVELOPE_BYTES_HEADER: &str = "x-anet-envelope-bytes";
-
-#[derive(Debug, Serialize)]
-pub struct ImportedBundle {
-    pub digest: String,
-    pub role: String,
-    pub version: u64,
-    pub signer: String,
-    pub already_imported: bool,
-}
 
 #[derive(Debug, Serialize)]
 pub struct VisionModels {
@@ -65,64 +54,6 @@ pub struct ChangeVisionModels {
     /// The active set the caller read; a change against any other is stale.
     pub current: Vec<Sha256Digest>,
     pub active: Vec<Sha256Digest>,
-}
-
-/// What is known of a bundle whose import was refused, for the record.
-#[derive(Default)]
-struct RefusedBundle {
-    signer: Option<String>,
-    role: Option<String>,
-    version: Option<u64>,
-}
-
-struct ImportRefusal {
-    error: ServeError,
-    bundle: RefusedBundle,
-    /// The store records its own refusals; everything before it is
-    /// recorded here.
-    recorded_by_store: bool,
-}
-
-impl ImportRefusal {
-    fn before_store(error: ServeError, bundle: RefusedBundle) -> Box<Self> {
-        Box::new(Self {
-            error,
-            bundle,
-            recorded_by_store: false,
-        })
-    }
-}
-
-impl From<ServeError> for Box<ImportRefusal> {
-    fn from(error: ServeError) -> Self {
-        ImportRefusal::before_store(error, RefusedBundle::default())
-    }
-}
-
-fn known(checked: &CheckedManifest) -> RefusedBundle {
-    RefusedBundle {
-        signer: Some(checked.signer.clone()),
-        role: Some(checked.manifest.role.to_string()),
-        version: Some(checked.manifest.version),
-    }
-}
-
-fn envelope_length(headers: &HeaderMap) -> Result<u64, ServeError> {
-    let length = headers
-        .get(ENVELOPE_BYTES_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|text| text.parse::<u64>().ok())
-        .ok_or_else(|| {
-            ServeError::VisionBundleRefused(format!(
-                "the {ENVELOPE_BYTES_HEADER} header must give the envelope's length in bytes"
-            ))
-        })?;
-    if length == 0 || length > MAX_ENVELOPE_BYTES {
-        return Err(ServeError::VisionBundleRefused(format!(
-            "the envelope must be between 1 byte and {MAX_ENVELOPE_BYTES} bytes, not {length}"
-        )));
-    }
-    Ok(length)
 }
 
 /// A vision bundle's files checked for this machine: the shape, the chip
@@ -167,156 +98,47 @@ fn free_bytes(directory: &Path) -> Result<u64, ServeError> {
     Ok(widen(status.f_bavail).saturating_mul(widen(status.f_frsize)))
 }
 
-async fn import_steps(
-    state: &AppState,
-    vision: &VisionWorker,
-    session: &Session,
-    headers: &HeaderMap,
-    body: Body,
-    settings: &ServeSettings,
-    staging: &Path,
-) -> Result<ImportedBundle, Box<ImportRefusal>> {
-    let envelope_bytes = envelope_length(headers)?;
-    let mut reader = BodyReader {
-        refuse: ServeError::VisionBundleRefused,
-        stream: body.into_data_stream(),
-        pending: Bytes::new(),
-        wait: Duration::from_secs(u64::from(settings.vision_request_seconds)),
-    };
-    let mut envelope = Vec::with_capacity(envelope_bytes as usize);
-    reader
-        .read_exact(envelope_bytes, "the envelope", |piece| {
-            envelope.extend_from_slice(piece);
-            Ok(())
-        })
-        .await?;
-    let store = Arc::clone(&state.store);
-    let envelope_for_check = envelope.clone();
-    let checked =
-        tokio::task::spawn_blocking(move || store.check_envelope_bytes(&envelope_for_check))
-            .await
-            .map_err(|error| ServeError::Engine(format!("the envelope check failed: {error}")))?
-            .map_err(|error| ServeError::VisionBundleRefused(error.to_string()))?;
-    let files = check_for_machine(&checked, vision)
-        .map_err(|error| ImportRefusal::before_store(error, known(&checked)))?;
-    let total = checked
-        .manifest
-        .files
-        .iter()
-        .fold(envelope_bytes, |sum, file| sum.saturating_add(file.size));
-    if total > settings.vision_max_import_bytes {
-        return Err(ImportRefusal::before_store(
-            ServeError::VisionBundleTooLarge {
-                limit: settings.vision_max_import_bytes,
-            },
-            known(&checked),
-        ));
+/// The vision route's checks on a signed bundle: the shape, the chip, the
+/// free space and the config (VMT-2, VMT-4, VMT-5).
+struct VisionBundle<'a> {
+    vision: &'a VisionWorker,
+}
+
+impl BundleChecks for VisionBundle<'_> {
+    fn check_manifest(&self, checked: &CheckedManifest) -> Result<(), ServeError> {
+        check_for_machine(checked, self.vision).map(|_| ())
     }
-    let imported = |already_imported| ImportedBundle {
-        digest: checked.digest.to_string(),
-        role: checked.manifest.role.to_string(),
-        version: checked.manifest.version,
-        signer: checked.signer.clone(),
-        already_imported,
-    };
-    if state
-        .store
-        .contains(checked.digest)
-        .map_err(|error| ImportRefusal::before_store(error.into(), known(&checked)))?
-    {
-        // The rest of the body is read, bounded by the signed sizes and
-        // written nowhere, so the sender finishes its request and sees the
-        // answer instead of a connection cut while it was still sending.
-        for listed in &checked.manifest.files {
-            reader
-                .read_exact(listed.size, &listed.name, |_| Ok(()))
-                .await
-                .map_err(|error| ImportRefusal::before_store(error, known(&checked)))?;
+
+    fn keeps(&self, name: &str) -> bool {
+        name == VISION_CONFIG_FILE || name == VISION_CHANGE_REPORT_FILE
+    }
+
+    fn check_content(&self, checked: &CheckedManifest, name: &str, bytes: &[u8]) -> Option<String> {
+        if name == VISION_CONFIG_FILE {
+            let files = match check_for_machine(checked, self.vision) {
+                Ok(files) => files,
+                Err(error) => return Some(error.to_string()),
+            };
+            return check_vision_config(&files, bytes)
+                .err()
+                .map(|error| error.to_string());
         }
-        reader
-            .expect_end()
-            .await
-            .map_err(|error| ImportRefusal::before_store(error, known(&checked)))?;
-        return Ok(imported(true));
+        if std::str::from_utf8(bytes).is_err() {
+            return Some(format!("{VISION_CHANGE_REPORT_FILE} is not UTF-8 text"));
+        }
+        None
     }
-    let available = free_bytes(staging)?;
-    if total > available {
-        return Err(ImportRefusal::before_store(
-            ServeError::VisionImportNoSpace {
-                needed: total,
+
+    fn before_staging(&self, total_bytes: u64, staging: &Path) -> Result<(), ServeError> {
+        let available = free_bytes(staging)?;
+        if total_bytes > available {
+            return Err(ServeError::VisionImportNoSpace {
+                needed: total_bytes,
                 available,
-            },
-            known(&checked),
-        ));
-    }
-
-    for listed in &checked.manifest.files {
-        let path = staging.join(&listed.name);
-        let mut file = tokio::task::block_in_place(|| create_staged_file(&path))?;
-        let mut kept = Vec::new();
-        let keep = listed.name == VISION_CONFIG_FILE || listed.name == VISION_CHANGE_REPORT_FILE;
-        reader
-            .read_exact(listed.size, &listed.name, |piece| {
-                if keep {
-                    kept.extend_from_slice(piece);
-                }
-                tokio::task::block_in_place(|| file.write_all(piece))
-                    .map_err(ServeError::io("write", &path))
-            })
-            .await
-            .map_err(|error| ImportRefusal::before_store(error, known(&checked)))?;
-        tokio::task::block_in_place(|| file.sync_all()).map_err(ServeError::io("sync", &path))?;
-        let content_refused = if listed.name == VISION_CONFIG_FILE {
-            check_vision_config(&files, &kept)
-                .err()
-                .map(|error| error.to_string())
-        } else if listed.name == VISION_CHANGE_REPORT_FILE && std::str::from_utf8(&kept).is_err() {
-            Some(format!("{VISION_CHANGE_REPORT_FILE} is not UTF-8 text"))
-        } else if listed.name.ends_with(".onnx") {
-            // An ONNX file may name data outside itself, which a runtime
-            // would read from wherever it runs; none is stored (specs/0037,
-            // OVN-5).
-            let bytes = tokio::task::block_in_place(|| std::fs::read(&path))
-                .map_err(ServeError::io("read", &path))?;
-            anet_onnx::inspect(&bytes)
-                .err()
-                .map(|error| format!("{}: {error}", listed.name))
-        } else {
-            None
-        };
-        if let Some(reason) = content_refused {
-            return Err(ImportRefusal::before_store(
-                ServeError::VisionBundleRefused(reason),
-                known(&checked),
-            ));
+            });
         }
+        Ok(())
     }
-    reader
-        .expect_end()
-        .await
-        .map_err(|error| ImportRefusal::before_store(error, known(&checked)))?;
-    let envelope_path = staging.join(ENVELOPE_FILE_NAME);
-    tokio::task::block_in_place(|| {
-        let mut file = create_staged_file(&envelope_path)?;
-        file.write_all(&envelope)
-            .and_then(|()| file.sync_all())
-            .map_err(ServeError::io("write", &envelope_path))
-    })?;
-
-    let store = Arc::clone(&state.store);
-    let session = session.clone();
-    let source = staging.to_path_buf();
-    tokio::task::spawn_blocking(move || store.import(&session, &source))
-        .await
-        .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
-        .map_err(|error| {
-            Box::new(ImportRefusal {
-                error: error.into(),
-                bundle: known(&checked),
-                recorded_by_store: true,
-            })
-        })?;
-    Ok(imported(false))
 }
 
 pub(super) async fn import_bundle(
@@ -326,51 +148,30 @@ pub(super) async fn import_bundle(
     body: Body,
 ) -> Result<Json<ImportedBundle>, ApiError> {
     let vision = Arc::clone(state.vision()?);
-    let session = state.vision_session(&connection, &headers, Action::ImportBundle)?;
-    let principal = state.access.pseudonym(session.principal())?;
-    let record_refusal = |reason: &ServeError, bundle: &RefusedBundle| -> Result<(), ServeError> {
-        let mut event = SecurityEvent::new(SecurityEventKind::VisionBundleImportRefused, SOURCE)
-            .field("principal", principal.clone())
-            .display_field("reason", reason);
-        if let Some(signer) = &bundle.signer {
-            event = event.field("signer", signer.as_str());
-        }
-        if let Some(role) = &bundle.role {
-            event = event.field("role", role.as_str());
-        }
-        if let Some(version) = bundle.version {
-            event = event.field("version", version);
-        }
-        state.log.record(event)?;
-        Ok(())
-    };
+    let session = state.authorized_session(&connection, &headers, Action::ImportBundle)?;
     let Ok(_import) = vision.import_lock.try_lock() else {
-        record_refusal(&ServeError::VisionImportBusy, &RefusedBundle::default())?;
+        let principal = state.access.pseudonym(session.principal())?;
+        record_refusal(
+            &state,
+            SecurityEventKind::VisionBundleImportRefused,
+            &principal,
+            &ServeError::VisionImportBusy,
+            &RefusedBundle::default(),
+        )?;
         return Err(ServeError::VisionImportBusy.into());
     };
     let settings = state.settings();
-    let staging = crate::service::private_subdirectory(&state.import_directory)?;
-    let outcome = import_steps(
-        &state, &vision, &session, &headers, body, &settings, &staging,
-    )
-    .await;
-    let removed = tokio::task::block_in_place(|| std::fs::remove_dir_all(&staging))
-        .map_err(ServeError::io("remove", &staging));
-    match outcome {
-        Ok(imported) => {
-            removed?;
-            Ok(Json(imported))
-        }
-        Err(refusal) => {
-            if !refusal.recorded_by_store {
-                record_refusal(&refusal.error, &refusal.bundle)?;
-            }
-            if let Err(error) = removed {
-                tracing::error!(%error, "the refused import's staging directory could not be removed");
-            }
-            Err(state.settle(&connection, refusal.error).into())
-        }
-    }
+    let read = BundleRead {
+        refused: ServeError::VisionBundleRefused,
+        too_large: |limit| ServeError::VisionBundleTooLarge { limit },
+        max_bytes: settings.vision_max_import_bytes,
+        wait: Duration::from_secs(u64::from(settings.vision_request_seconds)),
+        checks: &VisionBundle { vision: &vision },
+        refusal_event: SecurityEventKind::VisionBundleImportRefused,
+    };
+    let imported =
+        import_signed_bundle(&state, &connection, &session, &headers, body, read).await?;
+    Ok(Json(imported))
 }
 
 fn vision_models(
@@ -419,7 +220,7 @@ pub(super) async fn list_models(
     headers: HeaderMap,
 ) -> Result<Json<VisionModels>, ApiError> {
     let vision = Arc::clone(state.vision()?);
-    let session = state.vision_session(&connection, &headers, Action::ViewVision)?;
+    let session = state.authorized_session(&connection, &headers, Action::ViewVision)?;
     let state_for_task = state.clone();
     let listed =
         tokio::task::spawn_blocking(move || vision_models(&state_for_task, &vision, &session))
@@ -520,7 +321,7 @@ pub(super) async fn change_models(
     body: Bytes,
 ) -> Result<Json<VisionModels>, ApiError> {
     let vision = Arc::clone(state.vision()?);
-    let session = state.vision_session(&connection, &headers, Action::ManageVisionSystem)?;
+    let session = state.authorized_session(&connection, &headers, Action::ManageVisionSystem)?;
     let settings = state.settings();
     let request: ChangeVisionModels = parse_body(&body, &settings)?;
     let _changing = vision.models_lock.lock().await;

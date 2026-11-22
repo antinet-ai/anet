@@ -33,19 +33,6 @@ impl AppState {
         self.vision.as_ref().ok_or(ServeError::VisionNotConfigured)
     }
 
-    pub(super) fn vision_session(
-        &self,
-        connection: &ConnectionInfo,
-        headers: &HeaderMap,
-        action: Action,
-    ) -> Result<Session, ServeError> {
-        let session = self.authenticate(connection, headers)?;
-        self.access
-            .authorize(&session, action, Resource::Engine)
-            .map_err(|error| self.settle(connection, error.into()))?;
-        Ok(session)
-    }
-
     fn vision_caller(&self, session: &Session) -> Result<WireCaller, ServeError> {
         Ok(WireCaller {
             id: self.access.pseudonym(session.principal())?,
@@ -307,7 +294,7 @@ pub(super) async fn api_request(
         }
         .into());
     }
-    let session = state.vision_session(&connection, &headers, route.action)?;
+    let session = state.authorized_session(&connection, &headers, route.action)?;
     let settings = state.settings();
     let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
     let kind = body_kind(&route, &headers, &settings)?;
@@ -434,7 +421,8 @@ pub(super) async fn media(
     state.authenticate(&connection, &headers)?;
     let (directory, below) =
         routes::media_path(&path).ok_or_else(|| ServeError::VisionMediaUnknown(path.clone()))?;
-    let session = state.vision_session(&connection, &headers, routes::media_action(directory))?;
+    let session =
+        state.authorized_session(&connection, &headers, routes::media_action(directory))?;
     let settings = state.settings();
     let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
     let permit = vision.stream_permit()?;
@@ -512,7 +500,7 @@ pub(super) async fn live(
 ) -> Result<Response, ApiError> {
     let vision = Arc::clone(state.vision()?);
     state.authenticate(&connection, &headers)?;
-    let session = state.vision_session(&connection, &headers, Action::ViewVision)?;
+    let session = state.authorized_session(&connection, &headers, Action::ViewVision)?;
     let (channel, algorithm) = live_target(&channel, &file)
         .ok_or_else(|| ServeError::VisionLiveUnknown(format!("{channel}/{file}")))?;
     let settings = state.settings();
@@ -606,7 +594,7 @@ pub(super) async fn events(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let vision = Arc::clone(state.vision()?);
-    state.vision_session(&connection, &headers, Action::ViewVision)?;
+    state.authorized_session(&connection, &headers, Action::ViewVision)?;
     vision.serving()?;
     let mut stream = vision
         .events()
