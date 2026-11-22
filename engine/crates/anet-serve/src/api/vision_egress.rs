@@ -46,7 +46,7 @@ pub(super) async fn read_egress(
     headers: HeaderMap,
 ) -> Result<Json<VisionEgressSet>, ApiError> {
     state.vision()?;
-    state.vision_session(&connection, &headers, Action::ManageVisionSystem)?;
+    state.authorized_session(&connection, &headers, Action::ManageVisionSystem)?;
     Ok(Json(VisionEgressSet::of(&state.settings())))
 }
 
@@ -57,7 +57,7 @@ pub(super) async fn change_egress(
     body: Bytes,
 ) -> Result<Json<VisionEgressSet>, ApiError> {
     let vision = Arc::clone(state.vision()?);
-    let session = state.vision_session(&connection, &headers, Action::ManageVisionSystem)?;
+    let session = state.authorized_session(&connection, &headers, Action::ManageVisionSystem)?;
     let requested: VisionEgressSet = parse_body(&body, &state.settings())?;
     let _changing = vision.models_lock.lock().await;
     let mut site_settings = state.access.settings();

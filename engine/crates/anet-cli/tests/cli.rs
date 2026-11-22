@@ -126,6 +126,61 @@ async fn list_status_run_and_import_work_over_the_socket() {
     assert!(ok, "{stderr}");
     assert!(stdout.contains("site-model"), "{stdout}");
 
+    // specs/0086 PSM-7: a directory is a bundle the vendor signed, sent as
+    // it is; a second send finds it already imported.
+    let bundle = site.workspace.path().join("sensor-bundle");
+    anet_test_support::private_directory(&bundle);
+    std::fs::write(bundle.join("model.xml"), b"<net/>").unwrap();
+    std::fs::write(bundle.join("model.bin"), [1u8, 2, 3, 4]).unwrap();
+    anet_trust::sign::sign_bundle_directory(
+        &bundle,
+        &anet_trust::sign::BundleSpec {
+            role: anet_trust::ModelRole::new("sensor-pattern".to_string()).unwrap(),
+            kind: anet_trust::BundleKind::Base,
+            version: 1,
+            base_bundle: None,
+            entry: "model.xml".to_string(),
+        },
+        &site.vendor_keys,
+    )
+    .unwrap();
+    let import_bundle = || {
+        run_in_background(
+            vec![
+                "import".into(),
+                bundle.to_string_lossy().into_owned(),
+                "--as".into(),
+                "engineer".into(),
+            ],
+            Some(format!("{PERSON_PASSWORD}\n")),
+        )
+    };
+    let (ok, stdout, stderr) = import_bundle().await.unwrap();
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("sensor-pattern v1 from vendor imported"),
+        "{stdout}"
+    );
+    let (ok, stdout, stderr) = import_bundle().await.unwrap();
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("was already imported"), "{stdout}");
+    let (ok, _, stderr) = run_in_background(
+        vec![
+            "import".into(),
+            bundle.to_string_lossy().into_owned(),
+            "--version".into(),
+            "2".into(),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!ok);
+    assert!(
+        stderr.contains("carries its own name, version and role"),
+        "{stderr}"
+    );
+
     let _ = shutdown_tx.send(());
     service_task.await.unwrap().unwrap();
 }

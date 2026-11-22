@@ -128,6 +128,10 @@ pub enum ServeError {
     ModelImportRefused(String),
     #[error("Another model is being imported; try again when it is done")]
     ModelImportBusy,
+    #[error("The bundle is refused: {0}")]
+    BundleRefused(String),
+    #[error("The bundle is over {limit} bytes")]
+    BundleTooLarge { limit: u64 },
     #[error("Typed-decision model {0:?} is not loaded")]
     TypedModelNotLoaded(String),
     #[error("{message}")]
@@ -237,6 +241,7 @@ impl ServeError {
             | ServeError::VisionBundleRefused(_)
             | ServeError::TypedImportRefused(_)
             | ServeError::ModelImportRefused(_)
+            | ServeError::BundleRefused(_)
             | ServeError::VisionModelsRefused(_)
             | ServeError::VisionEgressRefused(_)
             | ServeError::VisionListenersRefused(_) => 400,
@@ -254,7 +259,9 @@ impl ServeError {
             | ServeError::TypedRefused { .. }
             | ServeError::TypedStateTruncated(_)
             | ServeError::TypedInputTooLong(_) => 422,
-            ServeError::VisionBodyTooLarge { .. } | ServeError::VisionBundleTooLarge { .. } => 413,
+            ServeError::VisionBodyTooLarge { .. }
+            | ServeError::VisionBundleTooLarge { .. }
+            | ServeError::BundleTooLarge { .. } => 413,
             ServeError::VisionImportNoSpace { .. } => 507,
             ServeError::VisionContentType(_) => 415,
             ServeError::VisionAnswerTooLarge { .. } => 502,
@@ -383,6 +390,8 @@ impl ServeError {
             ServeError::TypedImportRefused(_) => "typed_import_refused",
             ServeError::ModelImportRefused(_) => "model_import_refused",
             ServeError::ModelImportBusy => "model_import_in_progress",
+            ServeError::BundleRefused(_) => "bundle_refused",
+            ServeError::BundleTooLarge { .. } => "body_too_large",
             ServeError::TypedModelNotLoaded(_) => "model_not_loaded",
             ServeError::TypedRefused { .. } => "typed_refused",
             ServeError::TypedStateTruncated(_) => "state_truncated",
