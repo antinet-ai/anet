@@ -156,4 +156,14 @@ fi
 mv "$staging" "$out"
 trap - EXIT
 "$repository_root/engine/scripts/release-archive.sh" "$out" "anet-$version-$platform" "$(dirname "$out")"
+# anet-sign goes beside the release, not in it: an installed engine checks
+# that a release folder holds exactly its listed files, so a new file there
+# would make every older engine refuse the update (specs/0086 PSM-8).
+tool_name="anet-sign-$version-$platform"
+tool_folder="$(mktemp -d "$(dirname "$out")/.tool-XXXXXX")"
+trap 'rm -rf "$tool_folder"' EXIT
+cp "$engine_target/release/anet-sign$suffix" "$tool_folder/"
+"$repository_root/engine/scripts/release-archive.sh" "$tool_folder" "$tool_name" "$(dirname "$out")" tool
+rm -rf "$tool_folder"
+trap - EXIT
 echo "release.sh: release $version for $platform is in $out" >&2

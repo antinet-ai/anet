@@ -1,0 +1,21 @@
+[project]
+name = "anet-detector-export"
+version = "0.1.0"
+description = "Exports the public object detector to ONNX for the anet object-detection task, from pinned weights, with a parity check and provenance (specs/0086)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "ultralytics==8.4.216",
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "onnx==1.20.0",
+    "onnxscript==0.6.2",
+    "onnx-ir==0.1.16",
+    "openvino==2026.4.1",
+    "numpy==2.5.4",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
