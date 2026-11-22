@@ -1,0 +1,99 @@
+# 0085 NVIDIA GPUs: the engine with llama.cpp's CUDA backend
+
+| Field | Value |
+|---|---|
+| Status | Approved |
+| Implements | specs/0080 HWC-2, HWC-5 and HWC-11 for the NVIDIA workstation GPU and NVIDIA data-center GPU rows (wave 1), language and vision-language models; TODO.md "Hardware coverage (specs/0080)", item "NVIDIA GPUs and data-center GPUs" |
+| Affects | `engine/crates/anet-explain` (a `cuda` feature, the GPU choice), `engine/crates/anet-serve` and `engine/crates/anet-cli` (the feature passed on), new `release/linux-build/cuda.Dockerfile`, new `engine/scripts/build-cuda`, `security/threat-model.md`, `TODO.md` |
+| Approved by | Ibrahim Rayamah, 2026-11-22 ("we need all as long as we can rename to ours, test and build … continue") |
+
+## Problem and outcome
+
+Industrial sites with workstations or racks carry NVIDIA GPUs, and the matrix of specs/0080 marks every family as runnable there. Antinet reaches an NVIDIA GPU only through llama.cpp's Vulkan backend (specs/0004), which leaves NVIDIA's own kernels, cuBLAS and tensor cores unused. llama.cpp's CUDA backend is the specialist for language and vision-language models on NVIDIA GPUs (research of 2026-11-21, TODO.md), and the engine's llama.cpp binding already carries it behind a build switch.
+
+This spec is the first of three:
+- **This spec:** `anet` builds with llama.cpp's CUDA backend for Linux x86-64 and arm64 (data-center Grace and Blackwell systems), from a pinned CUDA toolkit, and answers with it.
+- **The next spec:** signed CUDA releases, with installs and updates that keep a site on the CUDA build, and the CUDA libraries in the SBOM.
+- **A later spec:** Jetson, whose CUDA comes with JetPack.
+
+Outcome:
+- One command builds a CUDA `anet` for each platform.
+- The CUDA build prefers the CUDA device over the same GPU seen through Vulkan.
+- The CUDA build needs only NVIDIA's driver on the site.
+
+## Intent
+
+Build the engine with llama.cpp's CUDA backend and prove it builds, links only the driver, and answers.
+
+## Context
+
+- **Decided by Ibrahim Rayamah:**
+  - 2026-11-21: llama.cpp's CUDA build is the specialist for language models on NVIDIA GPUs (TODO.md).
+  - 2026-11-22: whether a target can be run here is no reason to skip it.
+- **Read from source, 2026-11-22:**
+  - **Binding:** the pinned `llama-cpp-sys-2` 0.1.154 has a `cuda` feature. It switches on `GGML_CUDA` (NCCL off) and on Linux links the CUDA runtime, cuBLAS and cuBLASLt statically, so the only CUDA library left to load at run time is the driver's `libcuda.so.1`.
+  - **Architectures:** the binding sets none, so CMake takes them from the `CUDAARCHS` environment variable.
+  - **Engine:** `anet-explain` picks its GPU from llama.cpp's device list (`memory::select_best_gpu`) by type and free memory. It never names a backend, so a CUDA device is used like a Vulkan one. On Linux the engine is always built with Vulkan, so a CUDA build lists each NVIDIA GPU twice.
+- **Read from NVIDIA's repositories, 2026-11-22:**
+  - **Packages:** the RHEL 9 repositories for `x86_64` and `sbsa` (arm64 servers) carry CUDA 13.4.3 (compiler and runtime 13.4.92, cuBLAS 13.8.0.4).
+  - **Signing key:** `D42D0685.pub`, SHA-256 27e46a2d…, fingerprint 610C 7B14 E068 A878 070D A4E9 9CD0 A493 D42D 0685.
+- **Release image:** `release/linux-build/Dockerfile` (specs/0079) is AlmaLinux 9 (manylinux_2_34) with GCC 14 and the Vulkan headers. RHEL 9 is the platform those CUDA repositories serve.
+
+## Scope
+
+In scope:
+- The `cuda` feature.
+- The GPU choice when a GPU is listed under two backends.
+- The CUDA build image and build script for `linux-x86_64` and `linux-aarch64`.
+- A check that the binary links no CUDA library but the driver.
+- An answer from the CUDA build.
+- The threat model entry.
+
+Out of scope:
+- Signed CUDA releases, install and update (the next spec).
+- Jetson (a later spec).
+- Windows.
+- vLLM and the other NVIDIA specialists of TODO.md (their own specs).
+- The run on an NVIDIA GPU: there is none here, so it is owed to TODO.md.
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| CUD-1 | `anet-explain` SHALL have a `cuda` feature that builds llama.cpp with its CUDA backend, passed on by `anet-serve` and `anet-cli` as their own `cuda` features. WHERE the feature is off, the build SHALL be unchanged. |
+| CUD-2 | WHEN the engine chooses a GPU, it SHALL prefer a discrete GPU, then a device of the CUDA backend over a device of another backend, then the device with the most free memory. |
+| CUD-3 | `release/linux-build/cuda.Dockerfile` SHALL extend the release build image with CUDA 13.4.3's compiler, runtime and cuBLAS development packages at pinned versions, from NVIDIA's RHEL 9 repository for the image's architecture. It SHALL refuse a repository key whose SHA-256 differs from the pinned one, and it SHALL install with package signatures checked. |
+| CUD-4 | `engine/scripts/build-cuda <linux-x86_64|linux-aarch64> <output>` SHALL build `anet` with the `cuda` feature in that image for the pinned architectures Turing to Blackwell (`CUDAARCHS` 75, 80, 86, 89, 90, 100, 120 and 121, plus PTX for 120). It SHALL write the executable and its SHA-256 to the output folder. IF the executable needs any CUDA library other than `libcuda.so.1`, THEN it SHALL fail naming it. |
+| CUD-5 | The CUDA-built engine SHALL answer a prompt with the engine's Qwen3-0.6B test model, through `anet-explain`'s model tests, on a machine with no NVIDIA GPU (the toolkit's driver stub in place of the driver). |
+| CUD-6 | `security/threat-model.md` SHALL list the CUDA toolkit as a pinned build input and NVIDIA's driver as site software that runs the CUDA build's GPU code. |
+
+## Verification
+
+| ID | Check | Evidence |
+|---|---|---|
+| CUD-1 | `cargo check -p anet-cli` without the feature on this Mac; the CUDA build of CUD-4. | |
+| CUD-2 | A unit test of the GPU order. | |
+| CUD-3 | The image builds for arm64; a changed key digest stops it. | |
+| CUD-4 | `build-cuda linux-aarch64` (native) and `build-cuda linux-x86_64` (emulated); the needed-library check. | |
+| CUD-5 | `anet-explain`'s model tests with `--features cuda` in the image, with the driver stub. | |
+| CUD-6 | Review. | |
+
+## Design
+
+**Both backends in the CUDA build.** On Linux the engine depends on llama.cpp with Vulkan for every x86-64 and arm64 build, and cargo cannot switch a dependency feature off. The CUDA build therefore carries both backends. It lists each NVIDIA GPU twice, and CUD-2 makes it take the CUDA one. A machine whose GPU is not NVIDIA's still runs through Vulkan.
+
+**Static CUDA libraries.** The binding links the CUDA runtime and cuBLAS statically, so a site installs only NVIDIA's driver, which it needs for any GPU work. The executable grows by the size of cuBLAS; no CUDA library version can differ between the build and the site.
+
+**The architectures.** 75 to 121 cover Turing (T4, RTX 20) through Blackwell (B200, RTX 50, GB10), which CUDA 13 supports. PTX for 120 lets a newer GPU compile the kernels at load time.
+
+**The test without a GPU.** The toolkit's driver stub satisfies the loader, and llama.cpp then finds no CUDA device, so the model runs on the CPU. That proves the CUDA build links, starts and answers. Only a GPU can prove the CUDA kernels.
+
+## Risks and open questions
+
+- **GPU unproven here:** the CUDA kernels run only on an NVIDIA GPU. That run is owed.
+- **Build time:** the CUDA kernels for nine targets take long to compile, and longer under x86-64 emulation.
+- **Executable size:** the static cuBLAS adds several hundred megabytes to `anet`. The next spec decides whether a release ships it that way.
+
+## Status log
+
+- 2026-11-22: Drafted and approved by Ibrahim Rayamah's instruction of that day.
