@@ -40,6 +40,8 @@ def test_the_export_writes_the_graph_labels_and_provenance(exported):
     labels = json.loads((exported / "labels.json").read_text())
     assert len(labels) == tool.CLASS_COUNT
     assert labels[0] == "person"
+    assert "traffic-light" in labels
+    assert all(" " not in label for label in labels)
     provenance = json.loads((exported / "provenance.json").read_text())
     assert provenance["weights"]["sha256"] == tool.WEIGHTS_SHA256
     assert provenance["onnx_sha256"] == tool.file_sha256(exported / "model.onnx")
