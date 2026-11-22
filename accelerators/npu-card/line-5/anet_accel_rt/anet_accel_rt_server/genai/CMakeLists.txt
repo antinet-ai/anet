@@ -1,0 +1,24 @@
+cmake_minimum_required(VERSION 3.5.0)
+
+set(ANET_ACCEL_RT_GENAI_SERVER_COMPONENTS_SOURCES "")
+
+add_subdirectory(llm)
+add_subdirectory(vlm)
+add_subdirectory(speech2text)
+
+list(APPEND ANET_ACCEL_RT_GENAI_SERVER_COMPONENTS_SOURCES
+    ${ANET_ACCEL_RT_TOKENIZER_DIR}/anet_accel_tokenizer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/inference_manager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/resource_arrivals.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/llm/llm_server.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vlm/vlm_server.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/genai_server.cpp
+)
+
+set(ANET_ACCEL_RT_GENAI_SOURCES
+    ${ANET_ACCEL_RT_GENAI_SERVER_COMPONENTS_SOURCES}
+    ${ANET_ACCEL_RT_GENAI_SPEECH2TEXT_COMPONENTS_SOURCES}
+    PARENT_SCOPE
+)
+
+set(ANET_ACCEL_RT_GENAI_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR} PARENT_SCOPE)

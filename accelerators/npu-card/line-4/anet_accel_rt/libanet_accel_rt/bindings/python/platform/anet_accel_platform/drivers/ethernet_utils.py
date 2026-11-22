@@ -1,0 +1,1 @@
+from anet_accel_platform.pyanet_accel_rt.ethernet_utils import * # noqa F401

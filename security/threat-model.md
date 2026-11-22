@@ -233,13 +233,13 @@ What a compromised worker can still do under the engine's account: read and writ
 | An unsigned or replaced model is loaded on the node | Not controlled yet: signed device bundles are specs/0072 | specs/0072 | Not controlled |
 | A node's results reach the site's records without authentication | Not controlled yet: the device gateway is specs/0073 | specs/0073 | Not controlled |
 
-### The Hailo accelerator sub-engine (specs/0082)
+### The NPU card sub-engine (specs/0082)
 
-`accelerators/hailo/` holds Hailo's runtime, imported whole in two lines (`runtime-5` for Hailo-10H, `runtime-4` for Hailo-8 and 8L) and kept under the vendor's names, because on Hailo-10H the host library speaks a protocol to a server inside Hailo's firmware. The runtime reaches the card over PCIe through Hailo's GPL kernel driver, and the card runs Hailo's binary firmware; neither is in the repository.
+`accelerators/npu-card/` holds the runtime for Hailo's M.2 and PCIe NPU cards, imported whole in two lines (`line-5` for Hailo-10H, `line-4` for Hailo-8 and 8L) and renamed as Antinet's (`libanet_accel_rt`); only the paths the closed kernel driver creates are kept byte for byte. The runtime reaches the card over PCIe through Hailo's GPL kernel driver, and the card runs Hailo's binary firmware; neither is in the repository.
 
 | Threat | Control | IDs | Shown on |
 |---|---|---|---|
-| A changed external source enters the runtime build | Every external is pinned by SHA-256 in `accelerators/third-party.lock` and refused on a mismatch by the same fetcher as `micro/`; the build runs with `--network none` in an image pinned by digest, with CMake's downloads switched off | HLO-2, HLO-3, HLO-4 | Linux arm64 and x86-64 in Docker |
+| A changed external source enters the runtime build | Every external is pinned by SHA-256 in `accelerators/third-party.lock` and refused on a mismatch by the same fetcher as `micro/`; the build runs with `--network none` in an image pinned by digest, with CMake's downloads switched off | HLO-2, HLO-3, HLO-7 | Linux arm64 and x86-64 in Docker |
 | The driver or firmware on the machine is not the one the runtime was built for | Not controlled yet: they are installed by the site from Hailo's packages; the next spec pins their versions and records them in the SBOM | specs/0082, next spec | Not controlled |
 | An unsigned or replaced compiled model (`.hef`) is sent to the card | Not controlled yet: the runtime is not reachable from `anet` until the next spec makes it a worker that loads only verified bundles | next spec | Not controlled |
 

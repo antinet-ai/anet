@@ -1,0 +1,1 @@
+from anet_accel_platform.pyanet_accel_rt.power_measurement import *  # noqa F401

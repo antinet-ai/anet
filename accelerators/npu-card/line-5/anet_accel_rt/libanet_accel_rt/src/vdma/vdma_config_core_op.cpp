@@ -1,0 +1,368 @@
+/**
+ * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
+ * Distributed under the MIT license (https://opensource.org/licenses/MIT)
+ **/
+
+#include "utils/profiler/tracer_macros.hpp"
+#include "vdma/vdma_config_core_op.hpp"
+#include "network_group/network_group_internal.hpp"
+#include "net_flow/pipeline/vstream_internal.hpp"
+#include "device_common/control.hpp"
+
+#include <algorithm>
+
+namespace anet_accel_rt
+{
+
+
+Expected<std::shared_ptr<VdmaConfigCoreOp>> VdmaConfigCoreOp::create_shared(ActiveCoreOpHolder &active_core_op_holder,
+        const ConfigureNetworkParams &config_params,
+        std::shared_ptr<ResourcesManager> resources_manager,
+        std::shared_ptr<CacheManager> cache_manager,
+        std::shared_ptr<CoreOpMetadata> metadata)
+{
+    auto status = ANET_ACCEL_UNINITIALIZED;
+
+    auto core_op = make_shared_nothrow<VdmaConfigCoreOp>(active_core_op_holder, config_params, std::move(resources_manager), cache_manager,
+        metadata, status);
+    CHECK_NOT_NULL(core_op, ANET_ACCEL_OUT_OF_HOST_MEMORY);
+    CHECK_SUCCESS(status);
+
+    return core_op;
+}
+
+VdmaConfigCoreOp::~VdmaConfigCoreOp()
+{
+    (void)shutdown_impl();
+}
+
+VdmaConfigCoreOp::VdmaConfigCoreOp(ActiveCoreOpHolder &active_core_op_holder, const ConfigureNetworkParams &config_params,
+                                   std::shared_ptr<ResourcesManager> &&resources_manager, std::shared_ptr<CacheManager> cache_manager,
+                                   std::shared_ptr<CoreOpMetadata> metadata, anet_accel_status &status) :
+    CoreOp(config_params, metadata, active_core_op_holder, status),
+    m_resources_manager(std::move(resources_manager)),
+    m_cache_manager(cache_manager)
+{}
+
+
+anet_accel_status VdmaConfigCoreOp::cancel_pending_transfers()
+{
+    // Best effort
+    auto status = ANET_ACCEL_SUCCESS;
+    auto deactivate_status = ANET_ACCEL_UNINITIALIZED;
+    for (const auto &name_pair : m_input_streams) {
+        deactivate_status = name_pair.second->cancel_pending_transfers();
+        if (ANET_ACCEL_SUCCESS != deactivate_status) {
+            LOGGER__ERROR("Failed to cancel pending transfers for input stream {}", name_pair.first);
+            status = deactivate_status;
+        }
+    }
+    for (const auto &name_pair : m_output_streams) {
+        deactivate_status = name_pair.second->cancel_pending_transfers();
+        if (ANET_ACCEL_SUCCESS != deactivate_status) {
+            LOGGER__ERROR("Failed to cancel pending transfers for output stream {}", name_pair.first);
+            status = deactivate_status;
+        }
+    }
+
+    return status;
+}
+
+anet_accel_status VdmaConfigCoreOp::activate_impl(uint16_t dynamic_batch_size)
+{
+    auto start_time = std::chrono::steady_clock::now();
+    if (CONTROL_PROTOCOL__IGNORE_DYNAMIC_BATCH_SIZE != dynamic_batch_size) {
+        CHECK(dynamic_batch_size <= get_smallest_configured_batch_size(get_config_params()),
+            ANET_ACCEL_INVALID_ARGUMENT, "Batch size given is {} although max is {}", dynamic_batch_size,
+            get_smallest_configured_batch_size(get_config_params()));
+    }
+
+    auto status = m_resources_manager->enable_state_machine(dynamic_batch_size);
+    CHECK_SUCCESS(status, "Failed to activate state-machine");
+
+    CHECK_SUCCESS(activate_host_resources(), "Failed to activate host resources");
+
+    //TODO: HRT-13019 - Unite with the calculation in core_op.cpp
+    const auto elapsed_time_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start_time).count();
+    TRACE(ActivateCoreOpTrace, std::string(m_resources_manager->get_dev_id()), vdevice_core_op_handle(), elapsed_time_ms, dynamic_batch_size);
+
+    return ANET_ACCEL_SUCCESS;
+}
+
+anet_accel_status VdmaConfigCoreOp::deactivate_impl()
+{
+    auto start_time = std::chrono::steady_clock::now();
+
+    auto status = deactivate_host_resources();
+    CHECK_SUCCESS(status);
+
+    status = m_resources_manager->reset_state_machine();
+    CHECK_SUCCESS(status, "Failed to reset context switch state machine");
+
+    // After the state machine has been reset the vdma channels are no longer active, so we
+    // can cancel pending transfers, thus allowing vdma buffers linked to said transfers to be freed
+    status = cancel_pending_transfers();
+    CHECK_SUCCESS(status, "Failed to cancel pending transfers");
+
+    //TODO: HRT-13019 - Unite with the calculation in core_op.cpp
+    const auto elapsed_time_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start_time).count();
+    TRACE(DeactivateCoreOpTrace, std::string(m_resources_manager->get_dev_id()), vdevice_core_op_handle(), elapsed_time_ms);
+
+    return ANET_ACCEL_SUCCESS;
+}
+
+anet_accel_status VdmaConfigCoreOp::shutdown()
+{
+    return shutdown_impl();
+}
+
+anet_accel_status VdmaConfigCoreOp::shutdown_impl()
+{
+    anet_accel_status status = ANET_ACCEL_SUCCESS; // Success oriented
+
+    if (m_is_shutdown.exchange(true)) {
+        return ANET_ACCEL_SUCCESS;
+    }
+
+    auto abort_status = abort_low_level_streams();
+    if (ANET_ACCEL_SUCCESS != abort_status) {
+        LOGGER__ERROR("Failed abort low level streams {}", abort_status);
+        status = abort_status;
+    }
+
+    // On VdmaConfigCoreOp, shutdown is the same as deactivate. In the future, we can release the resources inside
+    // the resource manager and free space in the firmware SRAM
+    auto deactivate_status = deactivate_impl();
+    if (ANET_ACCEL_SUCCESS != deactivate_status) {
+        LOGGER__ERROR("Failed deactivate core op with status {}", deactivate_status);
+        status = deactivate_status;
+    }
+
+    return status;
+}
+
+anet_accel_status VdmaConfigCoreOp::activate_host_resources()
+{
+    CHECK_SUCCESS(m_resources_manager->start_vdma_interrupts_dispatcher(), "Failed to start vdma interrupts");
+    CHECK_SUCCESS(activate_low_level_streams(), "Failed to activate low level streams");
+    return ANET_ACCEL_SUCCESS;
+}
+
+anet_accel_status VdmaConfigCoreOp::deactivate_host_resources()
+{
+    CHECK_SUCCESS(deactivate_low_level_streams(), "Failed to deactivate low level streams");
+    CHECK_SUCCESS(m_resources_manager->stop_vdma_interrupts_dispatcher(), "Failed to stop vdma interrupts");
+    return ANET_ACCEL_SUCCESS;
+}
+
+Expected<anet_accel_stream_interface_t> VdmaConfigCoreOp::get_default_streams_interface()
+{
+    return m_resources_manager->get_default_streams_interface();
+}
+
+bool VdmaConfigCoreOp::is_scheduled() const
+{
+    // Scheduler allowed only when working with VDevice and scheduler enabled.
+    return false;
+}
+
+anet_accel_status VdmaConfigCoreOp::set_scheduler_timeout(const std::chrono::milliseconds &/*timeout*/, const std::string &/*network_name*/)
+{
+    LOGGER__ERROR("Setting scheduler's timeout is only allowed when working with VDevice and scheduler enabled");
+    return ANET_ACCEL_INVALID_OPERATION;
+}
+
+anet_accel_status VdmaConfigCoreOp::set_scheduler_threshold(uint32_t /*threshold*/, const std::string &/*network_name*/)
+{
+    LOGGER__ERROR("Setting scheduler's threshold is only allowed when working with VDevice and scheduler enabled");
+    return ANET_ACCEL_INVALID_OPERATION;
+}
+
+anet_accel_status VdmaConfigCoreOp::set_scheduler_priority(uint8_t /*priority*/, const std::string &/*network_name*/)
+{
+    LOGGER__ERROR("Setting scheduler's priority is only allowed when working with VDevice and scheduler enabled");
+    return ANET_ACCEL_INVALID_OPERATION;
+}
+
+anet_accel_status VdmaConfigCoreOp::prepare_transfers(std::unordered_map<std::string, TransferRequest> &transfers)
+{
+    for (auto &input : m_input_streams) {
+        auto transfer = transfers.find(input.second->name());
+        CHECK(transfer != transfers.end(), ANET_ACCEL_INTERNAL_FAILURE, "Invalid stream {}", input.second->name());
+        if (transfer->second.transfer_buffers.size() > 1) {
+            break;
+        }
+        CHECK_SUCCESS(input.second->prepare_transfer(TransferRequest{transfer->second}));
+    }
+
+    for (auto &output : m_output_streams) {
+        auto transfer = transfers.find(output.second->name());
+        CHECK(transfer != transfers.end(), ANET_ACCEL_INTERNAL_FAILURE, "Invalid stream {}", output.second->name());
+        if (transfer->second.transfer_buffers.size() > 1) {
+            break;
+        }
+        CHECK_SUCCESS(output.second->prepare_transfer(TransferRequest{transfer->second}));
+    }
+
+    return ANET_ACCEL_SUCCESS;
+}
+
+anet_accel_status VdmaConfigCoreOp::cancel_prepared_transfers()
+{
+    auto status = ANET_ACCEL_SUCCESS;
+    auto deactivate_status = ANET_ACCEL_UNINITIALIZED;
+    for (const auto &name_pair : m_input_streams) {
+        deactivate_status = name_pair.second->cancel_prepared_transfers();
+        if (ANET_ACCEL_SUCCESS != deactivate_status) {
+            LOGGER__ERROR("Failed to cancel pending transfers for input stream {}", name_pair.first);
+            status = deactivate_status;
+        }
+    }
+    for (const auto &name_pair : m_output_streams) {
+        deactivate_status = name_pair.second->cancel_prepared_transfers();
+        if (ANET_ACCEL_SUCCESS != deactivate_status) {
+            LOGGER__ERROR("Failed to cancel pending transfers for output stream {}", name_pair.first);
+            status = deactivate_status;
+        }
+    }
+
+    return status;
+}
+
+Expected<std::shared_ptr<LatencyMetersMap>> VdmaConfigCoreOp::get_latency_meters()
+{
+    auto latency_meters = m_resources_manager->get_latency_meters();
+    auto res = make_shared_nothrow<LatencyMetersMap>(latency_meters);
+    CHECK_NOT_NULL_AS_EXPECTED(res, ANET_ACCEL_OUT_OF_HOST_MEMORY);
+
+    return res;
+}
+
+Expected<vdma::BoundaryChannelPtr> VdmaConfigCoreOp::get_boundary_vdma_channel_by_stream_name(const std::string &stream_name)
+{
+    return m_resources_manager->get_boundary_vdma_channel_by_stream_name(stream_name);
+}
+
+Expected<HwInferResults> VdmaConfigCoreOp::run_hw_infer_estimator()
+{
+    return m_resources_manager->run_hw_only_infer();
+}
+
+Expected<Buffer> VdmaConfigCoreOp::get_intermediate_buffer(const IntermediateBufferKey &key)
+{
+    return m_resources_manager->read_intermediate_buffer(key);
+}
+
+bool VdmaConfigCoreOp::has_caches() const
+{
+    const auto cache_buffers = m_cache_manager->get_cache_buffers(name());
+    return cache_buffers && !(cache_buffers->get()).empty();
+}
+
+// TODO: HRT-20895 - drop the core-op-wide cache length getters, or change to per cache-id
+Expected<uint32_t> VdmaConfigCoreOp::get_cache_length_impl(std::function<size_t(const CacheBuffer&)> length_getter,
+    const std::string &length_type) const
+{
+    TRY(const auto cache_buffers, m_cache_manager->get_cache_buffers(name()));
+    const auto &cache_buffers_map = cache_buffers.get();
+    CHECK(!cache_buffers_map.empty(), ANET_ACCEL_INVALID_OPERATION, "No caches in core-op");
+
+    const auto lower_cache_id = [](const auto &lhs, const auto &rhs) { return lhs.first < rhs.first; };
+    const auto &reference_cache = *std::min_element(cache_buffers_map.begin(), cache_buffers_map.end(),
+        lower_cache_id);
+    const auto reference_length = length_getter(reference_cache.second);
+
+    for (const auto &cache_buffer_id_pair : cache_buffers_map) {
+        const auto curr_length = length_getter(cache_buffer_id_pair.second);
+        CHECK(reference_length == curr_length, ANET_ACCEL_INVALID_OPERATION,
+            "The caches of this core-op don't share a single {} length: cache_id {} has {}, cache_id {} has {}",
+            length_type, reference_cache.first, reference_length, cache_buffer_id_pair.first, curr_length);
+    }
+
+    return static_cast<uint32_t>(reference_length);
+}
+
+Expected<uint32_t> VdmaConfigCoreOp::get_cache_length() const
+{
+    return get_cache_length_impl([](const CacheBuffer &buffer) { return buffer.cache_length(); }, "cache");
+}
+
+Expected<uint32_t> VdmaConfigCoreOp::get_cache_read_length() const
+{
+    return get_cache_length_impl([](const CacheBuffer &buffer) { return buffer.input_length(); }, "input");
+}
+
+Expected<uint32_t> VdmaConfigCoreOp::get_cache_write_length() const
+{
+    return get_cache_length_impl([](const CacheBuffer &buffer) { return buffer.output_length(); }, "output");
+}
+
+Expected<uint32_t> VdmaConfigCoreOp::get_cache_entry_size(uint32_t cache_id) const
+{
+    TRY(const auto cache_buffers, m_cache_manager->get_cache_buffers(name()));
+    auto cache_buffer_it = cache_buffers.get().find(cache_id);
+    CHECK(cache_buffer_it != cache_buffers.get().end(), ANET_ACCEL_INVALID_ARGUMENT, "Cache buffer with id {} not found", cache_id);
+    return cache_buffer_it->second.entry_size();
+}
+
+anet_accel_status VdmaConfigCoreOp::init_cache(uint32_t read_offset)
+{
+    CHECK(has_caches(), ANET_ACCEL_INVALID_OPERATION, "No caches in core-op");
+    return m_cache_manager->init_caches(read_offset);
+}
+
+anet_accel_status VdmaConfigCoreOp::update_cache_offset(int32_t offset_delta_entries)
+{
+    CHECK(has_caches(), ANET_ACCEL_INVALID_OPERATION, "No caches in core-op");
+
+    // TODO: figure out how to do this s.t. it'll work with the sched (HRT-14287)
+    // auto status = wait_for_activation(std::chrono::milliseconds(0));
+    // CHECK_SUCCESS(status, "Core op must be activated before updating cache offset");
+
+    // Update the offsets in the cache manager
+    const auto check_cache_snapshots = is_env_variable_on(ANET_ACCEL_RT_CHECK_CACHE_UPDATE_ENV_VAR);
+    const auto require_cache_changes_env = is_env_variable_on(ANET_ACCEL_RT_REQUIRE_CACHE_CHANGES_ENV_VAR);
+    // Create callback that signals the firmware when cache update completes
+
+    auto status = m_cache_manager->update_cache_offset(offset_delta_entries, check_cache_snapshots, require_cache_changes_env);
+    CHECK_SUCCESS(status);
+
+    // Signal to the fw that the cache offset has been updated
+    status = Control::context_switch_signal_cache_updated(m_resources_manager->get_device());
+    CHECK_SUCCESS(status);
+
+    return ANET_ACCEL_SUCCESS;
+}
+
+Expected<std::vector<uint32_t>> VdmaConfigCoreOp::get_cache_ids() const
+{
+    TRY(const auto cache_buffers, m_cache_manager->get_cache_buffers(name()));
+
+    std::vector<uint32_t> result;
+    result.reserve(cache_buffers.get().size());
+    for (const auto &id_buffer_pair : cache_buffers.get()) {
+        result.emplace_back(id_buffer_pair.first);
+    }
+
+    return result;
+}
+
+Expected<Buffer> VdmaConfigCoreOp::read_cache_buffer(uint32_t cache_id)
+{
+    TRY(const auto cache_buffers, m_cache_manager->get_cache_buffers(name()));
+    auto cache_buffer_it = cache_buffers.get().find(cache_id);
+    CHECK(cache_buffer_it != cache_buffers.get().end(), ANET_ACCEL_INVALID_ARGUMENT, "Cache buffer with id {} not found", cache_id);
+    return cache_buffer_it->second.read_cache();
+}
+
+anet_accel_status VdmaConfigCoreOp::write_cache_buffer(uint32_t cache_id, MemoryView buffer)
+{
+    TRY(const auto cache_buffers, m_cache_manager->get_cache_buffers(name()));
+    auto cache_buffer_it = cache_buffers.get().find(cache_id);
+    CHECK(cache_buffer_it != cache_buffers.get().end(), ANET_ACCEL_INVALID_ARGUMENT, "Cache buffer with id {} not found", cache_id);
+    return cache_buffer_it->second.write_cache(buffer);
+}
+
+} /* namespace anet_accel_rt */

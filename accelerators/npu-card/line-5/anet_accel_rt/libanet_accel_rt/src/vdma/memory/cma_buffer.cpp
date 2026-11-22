@@ -1,0 +1,61 @@
+/**
+ * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
+ * Distributed under the MIT license (https://opensource.org/licenses/MIT)
+ **/
+/**
+ * @file cma_buffer.cpp
+ * @brief Contiguous physical VDMA-buffer allocated via CMA.
+ **/
+
+#include "cma_buffer.hpp"
+
+namespace anet_accel_rt {
+namespace vdma {
+
+Expected<CmaBuffer> CmaBuffer::create(size_t size, AnetAccelRTDriver &driver)
+{
+    auto descs_params = driver.get_continuous_desc_params();
+    const auto min_size = descs_params.min_page_size * descs_params.min_descs_count;
+    if (size < min_size) {
+        LOGGER__ERROR("continuous memory size ({}) must be larger/equal to {}.", size, min_size);
+        return make_unexpected(ANET_ACCEL_INTERNAL_FAILURE);
+    }
+
+    auto result = driver.vdma_continuous_buffer_alloc(size);
+    CHECK_EXPECTED_WITH_ACCEPTABLE_STATUS(ANET_ACCEL_RESOURCE_EXHAUSTED, result);
+
+    return CmaBuffer(driver, result.release());
+}
+
+CmaBuffer::~CmaBuffer()
+{
+    if (AnetAccelRTDriver::INVALID_DRIVER_BUFFER_HANDLE_VALUE != m_buffer_info.handle) {
+        auto status = m_driver.vdma_continuous_buffer_free(m_buffer_info);
+        if (ANET_ACCEL_SUCCESS != status) {
+            LOGGER__ERROR("Failed free continuous buffer, {}", status);
+        }
+    }
+}
+
+anet_accel_status CmaBuffer::read(void *buf_dst, size_t count, size_t offset)
+{
+    CHECK((count + offset) <= m_buffer_info.size, ANET_ACCEL_INSUFFICIENT_BUFFER,
+        "Requested size {} from offset {} is more than the buffer size {}", count, offset, m_buffer_info.size);
+    // We use dma coherent mmap, so no need to sync the buffer after the memcpy.
+    const auto src_address = reinterpret_cast<uint8_t*>(m_buffer_info.user_address) + offset;
+    memcpy(buf_dst, src_address, count);
+    return ANET_ACCEL_SUCCESS;
+}
+
+anet_accel_status CmaBuffer::write(const void *buf_src, size_t count, size_t offset)
+{
+    CHECK((count + offset) <= m_buffer_info.size, ANET_ACCEL_INSUFFICIENT_BUFFER,
+        "Requested size {} from offset {} is more than the buffer size {}", count, offset, m_buffer_info.size);
+    // We use dma coherent mmap, so no need to sync the buffer after the memcpy.
+    const auto dst_address = reinterpret_cast<uint8_t*>(m_buffer_info.user_address) + offset;
+    memcpy(dst_address, buf_src, count);
+    return ANET_ACCEL_SUCCESS;
+}
+
+}; /* namespace vdma */
+}; /* namespace anet_accel_rt */

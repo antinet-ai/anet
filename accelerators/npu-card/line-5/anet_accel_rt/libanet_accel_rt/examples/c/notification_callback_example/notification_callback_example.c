@@ -1,0 +1,77 @@
+/**
+ * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
+ * Distributed under the MIT license (https://opensource.org/licenses/MIT)
+ **/
+/**
+ * @file notification_callback_example.c
+ * This example demonstrates the basic usage of notification callbacks.
+ * The program creates a device and then sets and removes a notification callback on it.
+ * In this example the notification is ANET_ACCEL_NOTIFICATION_ID_HEALTH_MONITOR_OVERCURRENT_ALARM and the callback is a simple print function.
+ **/
+
+#include "common.h"
+#include "anet_accel_thread.h"
+#include "anet_accel/anet_accel_rt.h"
+
+#define DEVICE_IDS_COUNT (16)
+
+void sleep_seconds(uint32_t duration_seconds)
+{
+#if defined(__unix__)
+    sleep(duration_seconds);
+#else
+    Sleep(duration_seconds);
+#endif
+}
+
+void callback(anet_accel_device device, const anet_accel_notification_t *notification, void *opaque)
+{
+    anet_accel_device_id_t device_id = {0};
+    anet_accel_status status = anet_accel_get_device_id(device, &device_id);
+    if (ANET_ACCEL_SUCCESS != status){
+        printf("Couldn't get device id\n");
+        return;
+    }
+    printf("got a notification with notification id %d - Overcurrent Alarm\n", notification->id);
+    printf("device id: %s\n", device_id.id);
+    if(NULL == opaque)
+        printf("User defined data is null\n");
+}
+
+int main()
+{
+    anet_accel_device_id_t device_ids[DEVICE_IDS_COUNT];
+    size_t actual_devices_count = DEVICE_IDS_COUNT;
+    anet_accel_status status = ANET_ACCEL_UNINITIALIZED;
+    anet_accel_device device = NULL;
+
+    // Scan to find a device
+    status = anet_accel_scan_devices(NULL, device_ids, &actual_devices_count);
+    REQUIRE_SUCCESS(status, l_exit, "Failed to scan devices");
+    REQUIRE_ACTION(1 <= actual_devices_count, status = ANET_ACCEL_INVALID_OPERATION, l_exit,
+        "Failed to find a connected anet_accel device.");
+
+    // Create the device
+    status = anet_accel_create_device_by_id(&(device_ids[0]), &device);
+    REQUIRE_SUCCESS(status, l_exit, "Failed to create device");
+
+    // Set the callback function to the notification id ANET_ACCEL_NOTIFICATION_ID_HEALTH_MONITOR_OVERCURRENT_ALARM
+    anet_accel_notification_callback callback_func = &callback;
+    status = anet_accel_set_notification_callback(device, callback_func, ANET_ACCEL_NOTIFICATION_ID_HEALTH_MONITOR_OVERCURRENT_ALARM, NULL);
+    REQUIRE_SUCCESS(status, l_release_device, "Failed to set notification callback");
+
+    // In this part of the program - in case of ANET_ACCEL_NOTIFICATION_ID_HEALTH_MONITOR_OVERCURRENT_ALARM notification, the callback function will be called.
+    printf("Notification callback has been set - ");
+    printf("in case of overcurrent alarm notification, an overcurrent alarm message will be printed\n");
+    sleep_seconds(2);
+
+    // Remove the callback notification
+    status = anet_accel_remove_notification_callback(device, ANET_ACCEL_NOTIFICATION_ID_HEALTH_MONITOR_OVERCURRENT_ALARM);
+    REQUIRE_SUCCESS(status, l_release_device, "Failed to remove notification callback");
+    printf("Notification callback has been removed\n");
+
+l_release_device:
+    (void) anet_accel_release_device(device);
+l_exit:
+    return (int)status;
+}

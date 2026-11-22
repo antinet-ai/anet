@@ -1,0 +1,10 @@
+@PACKAGE_INIT@
+
+if(TARGET libanet_accel_rt)
+    if(${AnetAccelRT_FIND_VERSION} VERSION_EQUAL "${ANET_ACCEL_RT_MAJOR_VERSION}.${ANET_ACCEL_RT_MINOR_VERSION}.${ANET_ACCEL_RT_REVISION_VERSION}")
+        add_library(AnetAccelRT::libanet_accel_rt ALIAS libanet_accel_rt)
+    endif()
+else()
+    include("${CMAKE_CURRENT_LIST_DIR}/AnetAccelRTTargets.cmake")
+    check_required_components(AnetAccelRT)
+endif()

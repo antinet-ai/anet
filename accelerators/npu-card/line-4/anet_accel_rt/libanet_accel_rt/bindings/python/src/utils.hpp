@@ -1,0 +1,94 @@
+/**
+ * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
+ * Distributed under the MIT license (https://opensource.org/licenses/MIT)
+ **/
+
+#pragma once
+
+#include <pybind11/pybind11.h>
+#include <string>
+#include <exception>
+
+namespace py = pybind11;
+
+
+class AnetAccelRTException : public std::runtime_error {
+    public:
+        explicit AnetAccelRTException(const std::string &what) : std::runtime_error(what) {}
+};
+
+class AnetAccelRTCustomException : public AnetAccelRTException {
+    public:
+        explicit AnetAccelRTCustomException(const std::string &what) : AnetAccelRTException(what) {}
+};
+
+class AnetAccelRTStatusException : public AnetAccelRTException {
+    public:
+        explicit AnetAccelRTStatusException(const std::string &what) : AnetAccelRTException(what) {}
+};
+    
+
+#define EXIT_WITH_ERROR(__message)                                                  \
+        throw AnetAccelRTCustomException(std::string(__message));
+
+#define THROW_STATUS_ERROR(__status)                                                \
+    do {                                                                            \
+        throw AnetAccelRTStatusException(std::to_string((__status)));                   \
+    } while (0)
+
+#define VALIDATE_STATUS(__status)                                                   \
+    do {                                                                            \
+        if (ANET_ACCEL_SUCCESS != (__status)) {                                          \
+            THROW_STATUS_ERROR((__status));                                         \
+        }                                                                           \
+    } while (0)
+
+#define VALIDATE_NOT_NULL(__ptr, __status)                                          \
+    do {                                                                            \
+        if (nullptr == (__ptr)) {                                                   \
+            throw AnetAccelRTStatusException(std::to_string(__status));                 \
+        }                                                                           \
+    } while (0)
+
+#define VALIDATE_EXPECTED(__expected)                                               \
+    do {                                                                            \
+        const auto &expected_object = (__expected);                                 \
+        if (!expected_object) {                                                     \
+            throw AnetAccelRTStatusException(std::to_string(expected_object.status())); \
+        }                                                                           \
+    } while (0)
+
+#define UNION_PROPERTY(__union_type, __field_type, __field_name)                    \
+    .def_property(#__field_name,                                                    \
+        [](__union_type& self) -> const __field_type&                               \
+        {                                                                           \
+            return self.__field_name;                                               \
+        },                                                                          \
+        nullptr)
+
+#define STREAM_PARAMETERS_UNION_PROPERTY(__property_name, __property_type, __interface_value, __direction_value) \
+    .def_property(#__property_name,                                                                               \
+        [](anet_accel_stream_parameters_t& self) -> const __property_type&                                             \
+        {                                                                                                         \
+            if (__interface_value != self.stream_interface) {                                                     \
+                std::cerr << "Stream params interface is not " << __interface_value << ".";                       \
+                THROW_STATUS_ERROR(ANET_ACCEL_INVALID_OPERATION);                                                      \
+            }                                                                                                     \
+            if (__direction_value != self.direction) {                                                            \
+                std::cerr << "Stream params direction is not " << __direction_value << ".";                       \
+                THROW_STATUS_ERROR(ANET_ACCEL_INVALID_OPERATION);                                                      \
+            }                                                                                                     \
+            return self.__property_name;                                                                          \
+        },                                                                                                        \
+        [](anet_accel_stream_parameters_t& self, const __property_type& value)                                         \
+        {                                                                                                         \
+            if (__interface_value != self.stream_interface) {                                                     \
+                std::cerr << "Stream params interface is not " << __interface_value << ".";                       \
+                THROW_STATUS_ERROR(ANET_ACCEL_INVALID_OPERATION);                                                      \
+            }                                                                                                     \
+            if (__direction_value != self.direction) {                                                            \
+                std::cerr << "Stream params direction is not " << __direction_value << ".";                       \
+                THROW_STATUS_ERROR(ANET_ACCEL_INVALID_OPERATION);                                                      \
+            }                                                                                                     \
+            self.__property_name = value;                                                                         \
+        })

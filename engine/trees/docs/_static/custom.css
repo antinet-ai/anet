@@ -1,0 +1,13 @@
+@import url('theme.css');
+
+.red {
+  color: red;
+}
+
+.wy-side-nav-search div.version {
+  color: #FFFFFF;
+}
+
+.wy-table-responsive table td,.wy-table-responsive table th {
+    white-space: normal;
+}
