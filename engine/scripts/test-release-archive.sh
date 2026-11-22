@@ -2,6 +2,7 @@
 # Checks release-archive.sh (specs/0079 PUB-3): the archive unpacks to the
 # release folder under its public name with every byte and mode kept, its
 # checksum file passes, and a second run or a changed archive is refused.
+# A tool folder (specs/0086 PSM-8) packs without a release signature.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -50,5 +51,17 @@ fi
 rm "$release/bundle.dsse.json"
 if "$here/release-archive.sh" "$release" other "$work/out" 2>/dev/null; then
     fail "an unsigned folder was packed"
+fi
+tool="$work/tool"
+mkdir "$tool"
+printf '#!/bin/sh\necho sign\n' >"$tool/anet-sign"
+chmod 0755 "$tool/anet-sign"
+"$here/release-archive.sh" "$tool" anet-sign-7-linux-x86_64 "$work/out" tool
+mkdir "$work/tool-unpacked"
+tar -C "$work/tool-unpacked" -xzf "$work/out/anet-sign-7-linux-x86_64.tar.gz"
+cmp -s "$tool/anet-sign" "$work/tool-unpacked/anet-sign-7-linux-x86_64/anet-sign" || fail "the tool changed in its archive"
+[ "$(mode_of "$work/tool-unpacked/anet-sign-7-linux-x86_64/anet-sign")" = 755 ] || fail "the tool lost its mode"
+if "$here/release-archive.sh" "$tool" other "$work/out" unknown 2>/dev/null; then
+    fail "an unknown kind was packed"
 fi
 echo "release archive: ALL CHECKS PASSED"
