@@ -1,0 +1,213 @@
+// Copyright (C) 2025-2026 Intel Corporation
+// SPDX-License-Identifier: Apache-2.0
+//
+
+/**
+ * @brief This is a header file for Anet LM C API, which is a C wrapper for ov::anet_lm::VLMPipeline class.
+ *
+ * @file vlm_pipeline.h
+ */
+
+#pragma once
+#include "chat_history.h"
+#include "generation_config.h"
+#include "perf_metrics.h"
+#include "openvino/c/ov_common.h"
+#include "openvino/c/ov_tensor.h"
+#include "anet_lm/c/visibility.h"
+
+/**
+ * @struct anet_lm_vlm_decoded_results
+ * @brief type define anet_lm_vlm_decoded_results from anet_lm_vlm_decoded_results_opaque
+ */
+typedef struct anet_lm_vlm_decoded_results_opaque anet_lm_vlm_decoded_results;
+
+/**
+ * @brief Create VLMDecodedResults
+ * @param results A pointer to the newly created anet_lm_vlm_decoded_results.
+ * @return ov_status_e A status code, return OK(0) if successful.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_decoded_results_create(anet_lm_vlm_decoded_results** results);
+
+/**
+ * @brief Release the memory allocated by anet_lm_vlm_decoded_results.
+ * @param results A pointer to the anet_lm_vlm_decoded_results to free memory.
+ */
+ANET_LM_C_EXPORTS void anet_lm_vlm_decoded_results_free(anet_lm_vlm_decoded_results* results);
+
+/**
+ * @brief Get performance metrics from anet_lm_vlm_decoded_results.
+ * @param results A pointer to the anet_lm_vlm_decoded_results instance.
+ * @param metrics A pointer to the newly created anet_lm_perf_metrics.
+ * @return ov_status_e A status code, return OK(0) if successful.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_decoded_results_get_perf_metrics(const anet_lm_vlm_decoded_results* results,
+                                                                                   anet_lm_perf_metrics** metrics);
+
+/**
+ * @brief Release the memory allocated by anet_lm_perf_metrics.
+ * @param metrics A pointer to the anet_lm_perf_metrics to free memory.
+ */
+ANET_LM_C_EXPORTS void anet_lm_vlm_decoded_results_perf_metrics_free(anet_lm_perf_metrics* metrics);
+
+/**
+ * @brief Get string result from anet_lm_vlm_decoded_results.
+ * @param results A pointer to the anet_lm_vlm_decoded_results instance.
+ * @param output A pointer to the pre-allocated output string buffer. It can be set to NULL, in which case the
+ * *output_size will provide the needed buffer size. The user should then allocate the required buffer size and call
+ * this function again to obtain the entire output.
+ * @param output_size A Pointer to the size of the output string from the results, including the null terminator. If
+ * output is not NULL, *output_size should be greater than or equal to the result string size; otherwise, the function
+ * will return OUT_OF_BOUNDS(-6).
+ * @return ov_status_e A status code, return OK(0) if successful.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_decoded_results_get_string(const anet_lm_vlm_decoded_results* results,
+                                                                             char* output,
+                                                                             size_t* output_size);
+
+/**
+ * @struct anet_lm_vlm_pipeline
+ * @brief type define anet_lm_vlm_pipeline from anet_lm_vlm_pipeline_opaque
+ */
+typedef struct anet_lm_vlm_pipeline_opaque anet_lm_vlm_pipeline;
+
+/**
+ * @brief Construct anet_lm_vlm_pipeline.
+ *
+ * Initializes a anet_lm_vlm_pipeline instance from the specified model directory and device. Optional property
+ * parameters can be passed as key-value pairs.
+ *
+ * @param models_path Path to the directory containing the model files.
+ * @param device Name of a device to load a model to.
+ * @param property_args_size How many properties args will be passed, each property contains 2 args: key and value.
+ * @param pipe A pointer to the newly created anet_lm_vlm_pipeline.
+ * @param ... property parameter: Optional pack of pairs: <char* property_key, char* property_value> relevant only
+ * @return ov_status_e A status code, return OK(0) if successful.
+ *
+ * @example
+ * Example with no properties:
+ * anet_lm_vlm_pipeline_create(model_path, "CPU", 0, &pipe);
+ *
+ * Example with properties:
+ * anet_lm_vlm_pipeline_create(model_path, "GPU", 2, &pipe,
+ *                             "CACHE_DIR", "cache_dir");
+ * Note: If the property value is not a string, please pass it as a string
+ * Example:
+ * anet_lm_vlm_pipeline_create(model_path, "NPU", 6, &pipeline, "MAX_PROMPT_LEN", "128", "MIN_RESPONSE_LEN",
+ *                             "64", "CACHE_DIR", "cache_dir")
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_pipeline_create(const char* models_path,
+                                                                  const char* device,
+                                                                  const size_t property_args_size,
+                                                                  anet_lm_vlm_pipeline** pipe,
+                                                                  ...);
+
+/**
+ * @brief Release the memory allocated by anet_lm_vlm_pipeline.
+ * @param pipe A pointer to the anet_lm_vlm_pipeline to free memory.
+ */
+ANET_LM_C_EXPORTS void anet_lm_vlm_pipeline_free(anet_lm_vlm_pipeline* pipe);
+
+#ifndef ANET_LM_STREAMING_STATUS_DEFINED
+#define ANET_LM_STREAMING_STATUS_DEFINED
+typedef enum {
+    ANET_LM_STREAMING_STATUS_RUNNING = 0,  // Continue to run inference
+    ANET_LM_STREAMING_STATUS_STOP =
+        1,  // Stop generation, keep history as is, KV cache includes last request and generated tokens
+    ANET_LM_STREAMING_STATUS_CANCEL = 2  // Stop generate, drop last prompt and all generated tokens from history, KV
+                                           // cache includes history but last step
+} anet_lm_streaming_status_e;
+
+#endif // ANET_LM_STREAMING_STATUS_DEFINED
+
+#ifndef ANET_LM_STREAMER_CALLBACK_DEFINED
+#define ANET_LM_STREAMER_CALLBACK_DEFINED
+/**
+ * @brief Structure for streamer callback functions with arguments.
+ *
+ * The callback function takes two parameters:
+ * - `const char* str`: A constant string extracted from the decoded result for processing
+ * - `void* args`: A pointer to additional arguments, allowing flexible data passing.
+ */
+typedef struct {
+    anet_lm_streaming_status_e(
+        OPENVINO_C_API_CALLBACK* callback_func)(const char* str, void* args);  //!< Pointer to the callback function
+    void* args;  //!< Pointer to the arguments passed to the callback function
+} streamer_callback;
+#endif // ANET_LM_STREAMER_CALLBACK_DEFINED
+
+/**
+ * @brief Generate results by anet_lm_vlm_pipeline with text and image inputs
+ * @param pipe A pointer to the anet_lm_vlm_pipeline instance.
+ * @param text_inputs A pointer to the input text string.
+ * @param rgbs A pointer to the array of ov_tensor_t containing image data. May be NULL only when num_images == 0.
+ * When num_images > 0, rgbs must be non-NULL and each rgbs[i] must be non-NULL.
+ * @param num_images Number of images in the rgbs array.
+ * @param config A pointer to the anet_lm_generation_config, the pointer can be NULL.
+ * @param streamer A pointer to the stream callback. Set to NULL if no callback is needed. Either this or results must
+ * be non-NULL.
+ * @param results A pointer to the anet_lm_vlm_decoded_results, which retrieves the results of the generation. Either this
+ * or streamer must be non-NULL.
+ * @return Status code of the operation: OK(0) for success.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_pipeline_generate(anet_lm_vlm_pipeline* pipe,
+                                                                    const char* text_inputs,
+                                                                    const ov_tensor_t** rgbs,
+                                                                    size_t num_images,
+                                                                    const anet_lm_generation_config* config,
+                                                                    const streamer_callback* streamer,
+                                                                    anet_lm_vlm_decoded_results** results);
+
+/**
+ * @brief Generate results by anet_lm_vlm_pipeline with chat history and optional image inputs.
+ * @param pipe A pointer to the anet_lm_vlm_pipeline instance.
+ * @param history A pointer to the anet_lm_chat_history instance.
+ * @param rgbs A pointer to the array of ov_tensor_t containing image data associated with the last user message.
+ * May be NULL only when num_images == 0. When num_images > 0, rgbs must be non-NULL and each rgbs[i] must be non-NULL.
+ * @param num_images Number of images in the rgbs array.
+ * @param config A pointer to the anet_lm_generation_config, the pointer can be NULL.
+ * @param streamer A pointer to the stream callback. Set to NULL if no callback is needed. Either this or results must
+ * be non-NULL.
+ * @param results A pointer to the anet_lm_vlm_decoded_results, which retrieves the results of the generation. Either this
+ * or streamer must be non-NULL.
+ * @return Status code of the operation: OK(0) for success.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_pipeline_generate_with_history(anet_lm_vlm_pipeline* pipe,
+                                                                                 const anet_lm_chat_history* history,
+                                                                                 const ov_tensor_t** rgbs,
+                                                                                 size_t num_images,
+                                                                                 const anet_lm_generation_config* config,
+                                                                                 const streamer_callback* streamer,
+                                                                                 anet_lm_vlm_decoded_results** results);
+
+/**
+ * @brief Start chat with keeping history in kv cache.
+ * @param pipe A pointer to the anet_lm_vlm_pipeline instance.
+ * @return Status code of the operation: OK(0) for success.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_pipeline_start_chat(anet_lm_vlm_pipeline* pipe);
+
+/**
+ * @brief Finish chat and clear kv cache.
+ * @param pipe A pointer to the anet_lm_vlm_pipeline instance.
+ * @return Status code of the operation: OK(0) for success.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_pipeline_finish_chat(anet_lm_vlm_pipeline* pipe);
+
+/**
+ * @brief Get the GenerationConfig from anet_lm_vlm_pipeline.
+ * @param pipe A pointer to the anet_lm_vlm_pipeline instance.
+ * @param config A pointer to the newly created anet_lm_generation_config.
+ * @return Status code of the operation: OK(0) for success.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_pipeline_get_generation_config(const anet_lm_vlm_pipeline* pipe,
+                                                                                 anet_lm_generation_config** config);
+
+/**
+ * @brief Set the GenerationConfig to anet_lm_vlm_pipeline.
+ * @param pipe A pointer to the anet_lm_vlm_pipeline instance.
+ * @param config A pointer to the anet_lm_generation_config instance.
+ * @return Status code of the operation: OK(0) for success.
+ */
+ANET_LM_C_EXPORTS ov_status_e anet_lm_vlm_pipeline_set_generation_config(anet_lm_vlm_pipeline* pipe,
+                                                                                 anet_lm_generation_config* config);

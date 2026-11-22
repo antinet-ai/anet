@@ -1,0 +1,771 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# Copyright (C) 2018-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+"""
+Quick sanity-check CLI for a single HuggingFace tokenizer.
+
+Usage:
+    check_tokenizer <hf_repo_id> [options]
+
+Steps performed:
+[1] Load the HF tokenizer
+[2] Convert it to OpenVINO (tokenizer + detokenizer)
+[3] Run the full test-string suite and compare outputs
+[4] Run anet_lm.Tokenizer encode/decode checks (only if anet_lm is installed)
+[5] Compare HuggingFace and anet_lm chat-template output and tokenization for the same histories
+[6] Run anet_lm.Tokenizer padding + pair-input checks (only if anet_lm is installed)
+    — reported as errors for tokenizers-backend tokenizers, warnings otherwise
+
+On success each step prints a single ✓ line.
+On failure the step prints ✗ plus the relevant context (exception, failing
+strings with expected/actual output diff).
+"""
+
+import argparse
+import sys
+import textwrap
+import traceback
+from typing import Optional
+
+import numpy as np
+
+from anet_lm_tokenizers._testing_data import ALL_TEST_STRINGS, CHAT_HISTORIES
+from anet_lm_tokenizers.cli_tools.convert_tokenizer import check_positive_int
+
+
+# ── test strings ─────────────────────────────────────────────────────────────
+
+# Subset used for batch-padding and pair-input checks in step 6
+PADDING_BATCH = [
+    "What is OpenVINO?",
+    "Multiline\nstring!\nWow!",
+    "Eng, but with d1gits: 123; 0987654321, stop.0987654321 - eng, but with d1gits: 123",
+    "Тестовая строка!",
+    "😀",
+]
+PAIR_INPUTS = [
+    ["What is OpenVINO?", "It is an inference toolkit."],
+    ["Hello world", "Goodbye world, this is a longer second string."],
+    ["Eng... test, string?!", "測試字符串"],
+]
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+GREEN = "\033[92m"
+RED = "\033[91m"
+YELLOW = "\033[93m"
+RESET = "\033[0m"
+BOLD = "\033[1m"
+
+
+def _ok(msg: str) -> None:
+    print(f"  {GREEN}✓{RESET}  {msg}")
+
+
+def _warn(msg: str) -> None:
+    print(f"  {YELLOW}⚠{RESET}  {msg}")
+
+
+def _fail(msg: str) -> None:
+    print(f"  {RED}✗{RESET}  {msg}", file=sys.stderr)
+
+
+def _step(n: int, total: int, msg: str) -> None:
+    print(f"\n{BOLD}[{n}/{total}]{RESET} {msg}")
+
+
+def _truncate(s: str, max_len: int = 80) -> str:
+    s = repr(s)
+    return s if len(s) <= max_len else s[: max_len - 3] + "..."
+
+
+def _array_summary(arr) -> str:
+    flat = arr.reshape(-1).tolist()
+    if len(flat) <= 12:
+        values = str(flat)
+    else:
+        values = str(flat[:6]) + " ... " + str(flat[-3:])
+    return f"shape={arr.shape}, values={values}"
+
+
+def _compare_outputs(hf_out: dict, ov_out, skip_missing: bool = False) -> list[str]:
+    """
+    Return a list of mismatch descriptions, empty list means all match.
+    ov_out can be an OVDict (keyed by tensor name) or a plain dict.
+    """
+    issues = []
+    for key, hf_val in hf_out.items():
+        try:
+            ov_val = ov_out[key]  # OVDict supports lookup by tensor name
+        except (KeyError, RuntimeError):
+            if skip_missing:
+                continue
+            issues.append(f"output key '{key}' missing from OV result")
+            continue
+        if ov_val.shape != hf_val.shape:
+            issues.append(
+                f"shape mismatch for '{key}': HF {hf_val.shape} vs OV {ov_val.shape}\n"
+                f"    HF: {_array_summary(hf_val)}\n"
+                f"    OV: {_array_summary(ov_val)}"
+            )
+        elif not np.all(ov_val == hf_val):
+            issues.append(
+                f"value mismatch for '{key}':\n"
+                f"    HF: {_array_summary(hf_val)}\n"
+                f"    OV: {_array_summary(ov_val)}"
+            )
+    return issues
+
+
+# ── main steps ────────────────────────────────────────────────────────────────
+
+def step_load_tokenizer(repo_id: str, use_fast: bool, trust_remote_code: bool, subfolder: Optional[str] = None):
+    """Step 1 – load the HF tokenizer."""
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        repo_id,
+        use_fast=use_fast,
+        trust_remote_code=trust_remote_code,
+        subfolder=subfolder,
+    )
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+        tokenizer.pad_token_id = tokenizer.eos_token_id or 0
+
+    cls_name = type(tokenizer).__name__
+    _ok(f"Loaded  {BOLD}{repo_id}{RESET}  →  {cls_name}")
+    return tokenizer
+
+
+def step_convert(
+    hf_tokenizer,
+    with_detokenizer: bool,
+    use_sentencepiece_backend: bool,
+    use_max_padding: bool,
+    max_length: Optional[int],
+    truncation: bool,
+):
+    """Step 2 – convert to OpenVINO."""
+    from openvino import Core
+
+    from anet_lm_tokenizers import convert_tokenizer
+
+    result = convert_tokenizer(
+        hf_tokenizer,
+        with_detokenizer=with_detokenizer,
+        use_sentencepiece_backend=use_sentencepiece_backend,
+        use_max_padding=use_max_padding,
+        max_length=max_length,
+        truncation=truncation,
+    )
+
+    core = Core()
+    if with_detokenizer:
+        ov_tok_model, ov_detok_model = result
+        ov_tok = core.compile_model(ov_tok_model)
+        ov_detok = core.compile_model(ov_detok_model)
+        _ok("Converted tokenizer + detokenizer")
+        return ov_tok, ov_detok
+    else:
+        ov_tok = core.compile_model(result)
+        _ok("Converted tokenizer")
+        return ov_tok, None
+
+
+def step_test_tokenizer(
+    hf_tokenizer,
+    ov_tokenizer,
+    ov_detokenizer: Optional[object],
+    add_special_tokens: bool,
+    skip_special_tokens: bool,
+    skip_missing_outputs: bool,
+    use_max_padding: bool,
+    max_length: Optional[int],
+    truncation: bool,
+) -> int:
+    """
+    Step 3 – run the test suite.
+
+    Returns the number of failing strings (0 = all good).
+    """
+    failures: list[tuple[str, list[str]]] = []
+
+    for test_str in ALL_TEST_STRINGS:
+        input_list = [test_str]
+
+        # ── tokenizer comparison ─────────────────────────────────────────────
+        hf_out = hf_tokenizer(
+            input_list,
+            return_tensors="np",
+            padding="max_length" if use_max_padding else "longest",
+            truncation=truncation,
+            max_length=max_length,
+            add_special_tokens=add_special_tokens,
+        )
+        ov_out = ov_tokenizer(input_list)
+
+        issues = _compare_outputs(dict(hf_out), ov_out, skip_missing=skip_missing_outputs)
+
+        # ── detokenizer comparison ───────────────────────────────────────────
+        if ov_detokenizer is not None:
+            token_ids = hf_out["input_ids"]
+            hf_decoded = hf_tokenizer.batch_decode(
+                token_ids, skip_special_tokens=skip_special_tokens
+            )
+            ov_decoded = ov_detokenizer(token_ids.astype("int32"))["string_output"].tolist()
+            if hf_decoded != ov_decoded:
+                issues.append(
+                    f"detokenizer mismatch:\n"
+                    f"    HF: {hf_decoded}\n"
+                    f"    OV: {ov_decoded}"
+                )
+
+        if issues:
+            failures.append((test_str, issues))
+
+    total = len(ALL_TEST_STRINGS)
+    passed = total - len(failures)
+
+    if not failures:
+        _ok(f"All {total} strings matched")
+    else:
+        _fail(f"{passed}/{total} strings matched — {len(failures)} failed")
+        for test_str, issues in failures:
+            print(f"\n  {YELLOW}Input:{RESET} {_truncate(test_str)}", file=sys.stderr)
+            for issue in issues:
+                indented = textwrap.indent(issue, "    ")
+                print(f"{RED}{indented}{RESET}", file=sys.stderr)
+
+    return len(failures)
+
+
+# ── anet_lm step ───────────────────────────────────────────────────────
+
+def _is_tokenizers_backend(hf_tokenizer) -> bool:
+    """Return True when the HF tokenizer is built on the `tokenizers` library."""
+    try:
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+        return isinstance(hf_tokenizer, TokenizersBackend)
+    except ImportError:
+        pass
+    try:
+        from transformers import PreTrainedTokenizerFast
+        return isinstance(hf_tokenizer, PreTrainedTokenizerFast)
+    except ImportError:
+        return False
+
+
+def _has_anet_lm() -> bool:
+    try:
+        import anet_lm  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def step_test_anet_lm(
+    hf_tokenizer,
+    saved_dir: str,
+    skip_missing_outputs: bool,
+    use_max_padding: bool,
+    max_length: Optional[int],
+    truncation: bool,
+) -> int:
+    """
+    Step 4 – load anet_lm.Tokenizer from *saved_dir* and verify that
+    encode / decode results match HuggingFace on the standard test strings.
+
+    Mirrors test_encode, test_decode, and test_special_tokens from
+    anet_lm tokenizers tests.
+
+    Returns the number of failing strings (0 = all good).
+    """
+    from anet_lm import Tokenizer as AnetLmTokenizer
+
+    anet_lm_tok = AnetLmTokenizer(saved_dir)
+    failures: list[tuple[str, list[str]]] = []
+
+    for test_str in ALL_TEST_STRINGS:
+        issues: list[str] = []
+
+        # ── encode with / without special tokens (test_encode + test_special_tokens) ──
+        for add_spec in (True, False):
+            hf_ids = hf_tokenizer(
+                [test_str],
+                return_tensors="np",
+                add_special_tokens=add_spec,
+                padding="max_length" if use_max_padding else "longest",
+                truncation=truncation,
+                max_length=max_length,
+            )["input_ids"][0]
+            anet_lm_ids = anet_lm_tok.encode(test_str, add_special_tokens=add_spec).input_ids.data[0]
+            if not np.array_equal(hf_ids, anet_lm_ids):
+                issues.append(
+                    f"encode mismatch (add_special_tokens={add_spec}):\n"
+                    f"    HF:    {_array_summary(hf_ids)}\n"
+                    f"    AnetLm: {_array_summary(anet_lm_ids)}"
+                )
+
+        # ── decode with skip / keep special tokens (test_decode + test_special_tokens) ──
+        hf_with_special = hf_tokenizer(
+            [test_str],
+            return_tensors="np",
+            add_special_tokens=True,
+            padding="max_length" if use_max_padding else "longest",
+            truncation=truncation,
+            max_length=max_length,
+        )["input_ids"]
+        for skip_spec in (True, False):
+            hf_decoded = hf_tokenizer.decode(hf_with_special[0], skip_special_tokens=skip_spec)
+            anet_lm_decoded = anet_lm_tok.decode(hf_with_special, skip_special_tokens=skip_spec)[0]
+            if hf_decoded != anet_lm_decoded:
+                issues.append(
+                    f"decode mismatch (skip_special_tokens={skip_spec}):\n"
+                    f"    HF:    {repr(hf_decoded)}\n"
+                    f"    AnetLm: {repr(anet_lm_decoded)}"
+                )
+
+        if issues:
+            failures.append((test_str, issues))
+
+    total = len(ALL_TEST_STRINGS)
+    passed = total - len(failures)
+
+    if not failures:
+        _ok(f"All {total} strings matched")
+    else:
+        _fail(f"{passed}/{total} strings matched — {len(failures)} failed")
+        for test_str, issues in failures:
+            print(f"\n  {YELLOW}Input:{RESET} {_truncate(test_str)}", file=sys.stderr)
+            for issue in issues:
+                indented = textwrap.indent(issue, "    ")
+                print(f"{RED}{indented}{RESET}", file=sys.stderr)
+
+    return len(failures)
+
+
+def step_test_anet_lm_chat_history(hf_tokenizer, saved_dir: str) -> int:
+    """
+    Step 5 – apply the HF and AnetLm chat templates to the same multi-turn
+    history and compare the rendered prompts and their token IDs.
+
+    Returns the number of mismatches (0 = all good or no chat template).
+    """
+    from anet_lm import ChatHistory
+    from anet_lm import Tokenizer as AnetLmTokenizer
+
+    if hf_tokenizer.chat_template is None:
+        _ok("Skipped (tokenizer has no chat template)")
+        return 0
+
+    anet_lm_tok = AnetLmTokenizer(saved_dir)
+    failures: list[tuple[int, bool, str]] = []
+
+    for history_index, messages in enumerate(CHAT_HISTORIES):
+        chat_history = ChatHistory(messages)
+        for add_generation_prompt in (False, True):
+            try:
+                hf_prompt = hf_tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=add_generation_prompt,
+                )
+                anet_lm_prompt = anet_lm_tok.apply_chat_template(
+                    chat_history,
+                    add_generation_prompt=add_generation_prompt,
+                )
+                if hf_prompt != anet_lm_prompt:
+                    failures.append((
+                        history_index,
+                        add_generation_prompt,
+                        f"chat template mismatch:\n"
+                        f"    HF:    {hf_prompt!r}\n"
+                        f"    AnetLm: {anet_lm_prompt!r}",
+                    ))
+
+                hf_ids = hf_tokenizer(
+                    hf_prompt,
+                    add_special_tokens=False,
+                    return_tensors="np",
+                )["input_ids"][0]
+                anet_lm_ids = anet_lm_tok.encode(
+                    anet_lm_prompt,
+                    add_special_tokens=False,
+                ).input_ids.data[0]
+                if not np.array_equal(hf_ids, anet_lm_ids):
+                    failures.append((
+                        history_index,
+                        add_generation_prompt,
+                        f"chat tokenization mismatch:\n"
+                        f"    HF:    {_array_summary(hf_ids)}\n"
+                        f"    AnetLm: {_array_summary(anet_lm_ids)}",
+                    ))
+            except Exception as exc:
+                failures.append((
+                    history_index,
+                    add_generation_prompt,
+                    f"raised {type(exc).__name__}: {exc}",
+                ))
+
+    if not failures:
+        _ok(
+            f"All {len(CHAT_HISTORIES)} chat histories matched with and without generation prompt"
+        )
+    else:
+        _fail(f"{len(failures)} chat history check(s) failed")
+        for history_index, add_generation_prompt, detail in failures:
+            print(
+                f"\n  {YELLOW}Case:{RESET} history={history_index}, "
+                f"add_generation_prompt={add_generation_prompt}",
+                file=sys.stderr,
+            )
+            indented = textwrap.indent(detail, "    ")
+            print(f"{RED}{indented}{RESET}", file=sys.stderr)
+
+    return len(failures)
+
+
+def step_test_anet_lm_advanced(
+    hf_tokenizer,
+    saved_dir: str,
+    strict: bool = False,
+    use_max_padding: bool = False,
+    truncation: bool = False,
+    max_length: Optional[int] = None,
+) -> int:
+    """
+    Step 6 – check batch padding and pair-input behaviour via
+    anet_lm.Tokenizer.
+
+    When *strict* is False (default) issues are reported as warnings (⚠) and
+    do NOT affect the exit code.  When *strict* is True (tokenizers-backend
+    tokenizers) issues are reported as errors (✗) and DO affect the exit code.
+
+    Mirrors test_padding and test_two_inputs_* from anet_lm tokenizer tests.
+
+    Returns the number of issue items (0 = all good).
+    """
+    from anet_lm import Tokenizer as AnetLmTokenizer
+
+    anet_lm_tok = AnetLmTokenizer(saved_dir)
+    warnings_list: list[tuple[str, str]] = []
+
+    # ── Batch padding ─────────────────────────────────────────────────────────
+    # Mirrors test_padding: varying add_special_tokens, max_length, padding_side.
+    padding_cases = [
+        # (label,                        add_spec, max_len, pad_to_max, pad_side)
+        ("batch/longest/add_special",    True,     None,   None,       None),
+        ("batch/longest/no_special",     False,    None,   None,       None),
+        ("batch/max_length=32",          True,     32,     True,       None),
+        ("batch/padding_side=left",      True,     None,   None,       "left"),
+        ("batch/padding_side=right",     True,     None,   None,       "right"),
+    ]
+    for label, add_spec, max_len, pad_to_max, pad_side in padding_cases:
+        hf_params: dict = {
+            "return_tensors": "np",
+            "add_special_tokens": add_spec,
+            "padding": "max_length" if pad_to_max or use_max_padding else "longest",
+            "truncation": max_len is not None or truncation,
+        }
+        ov_params: dict = {"add_special_tokens": add_spec}
+        if max_len is not None:
+            hf_params["max_length"] = max_len
+            ov_params["max_length"] = max_len
+            ov_params["pad_to_max_length"] = True
+        elif truncation and max_length is not None:
+            hf_params["max_length"] = max_length
+        if pad_side is not None:
+            hf_params["padding_side"] = pad_side
+            ov_params["padding_side"] = pad_side
+        try:
+            hf_res = hf_tokenizer(PADDING_BATCH, **hf_params)["input_ids"]
+            anet_lm_res = anet_lm_tok.encode(PADDING_BATCH, **ov_params).input_ids.data
+            if not np.array_equal(hf_res, anet_lm_res):
+                warnings_list.append((
+                    label,
+                    f"padding mismatch:\n"
+                    f"    HF:    {_array_summary(hf_res)}\n"
+                    f"    AnetLm: {_array_summary(anet_lm_res)}",
+                ))
+        except Exception as exc:
+            warnings_list.append((label, f"raised {type(exc).__name__}: {exc}"))
+
+    # ── Pair inputs ───────────────────────────────────────────────────────────
+    # Mirrors test_two_inputs_string_list_of_lists: add_second_input is a AnetLm
+    # load-time property, no extra conversion required.
+    try:
+        anet_lm_pair_tok = AnetLmTokenizer(saved_dir, {"add_second_input": True})
+
+        for first, second in PAIR_INPUTS:
+            label = f"pair/{first[:30]!r}"
+            try:
+                pair_hf = hf_tokenizer(
+                    [[first, second]],
+                    return_tensors="np",
+                    padding="max_length" if use_max_padding else "longest",
+                    truncation=truncation,
+                    max_length=max_length,
+                )["input_ids"]
+                pair_anet_lm = anet_lm_pair_tok.encode([[first, second]]).input_ids.data
+                if not np.array_equal(pair_hf, pair_anet_lm):
+                    warnings_list.append((
+                        label,
+                        f"pair encode mismatch:\n"
+                        f"    HF:    {_array_summary(pair_hf)}\n"
+                        f"    AnetLm: {_array_summary(pair_anet_lm)}",
+                    ))
+            except Exception as exc:
+                warnings_list.append((label, f"raised {type(exc).__name__}: {exc}"))
+    except Exception as exc:
+        warnings_list.append((
+            "pair_input_init",
+            f"Could not load AnetLm Tokenizer with add_second_input=True: {type(exc).__name__}: {exc}",
+        ))
+
+    if not warnings_list:
+        _ok("No issues")
+    elif strict:
+        _fail(f"{len(warnings_list)} failure(s)")
+        for label, detail in warnings_list:
+            print(f"\n  {YELLOW}Case:{RESET} {label}", file=sys.stderr)
+            indented = textwrap.indent(detail, "    ")
+            print(f"{RED}{indented}{RESET}", file=sys.stderr)
+    else:
+        _warn(f"{len(warnings_list)} warning(s)")
+        for label, detail in warnings_list:
+            print(f"\n  {YELLOW}Case:{RESET} {label}", file=sys.stderr)
+            indented = textwrap.indent(detail, "    ")
+            print(f"{YELLOW}{indented}{RESET}", file=sys.stderr)
+
+    return len(warnings_list)
+
+
+# ── CLI entry point ───────────────────────────────────────────────────────────
+
+def _configure_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("repo_id", help="HuggingFace model id or local path to a tokenizer directory.")
+    parser.add_argument(
+        "--subfolder",
+        default="",
+        help="Tokenizer subfolder inside a HuggingFace repo or local model directory.",
+    )
+    parser.add_argument(
+        "--use-fast-false",
+        "--use_fast_false",
+        action="store_true",
+        default=False,
+        help="Pass use_fast=False to AutoTokenizer.from_pretrained (legacy tokenizer).",
+    )
+    parser.add_argument(
+        "--trust-remote-code",
+        "--trust_remote_code",
+        action="store_true",
+        default=False,
+        help="Pass trust_remote_code=True to AutoTokenizer.from_pretrained.",
+    )
+    parser.add_argument(
+        "--no-detokenizer",
+        "--no_detokenizer",
+        action="store_true",
+        default=False,
+        help="Skip detokenizer conversion and testing.",
+    )
+    parser.add_argument(
+        "--use-sentencepiece-backend",
+        "--use_sentencepiece_backend",
+        action="store_true",
+        default=False,
+        help="Use the SentencePiece backend during conversion.",
+    )
+    parser.add_argument(
+        "--no-special-tokens",
+        "--no_special_tokens",
+        action="store_true",
+        default=False,
+        help="Encode test strings without special tokens.",
+    )
+    parser.add_argument(
+        "--no-skip-special-tokens",
+        "--no_skip_special_tokens",
+        dest="skip_special_tokens",
+        action="store_false",
+        default=True,
+        help="Decode test tokens with skip_special_tokens=False (default is True, matching the OV detokenizer default).",
+    )
+    parser.add_argument(
+        "--skip-missing-outputs",
+        "--skip_missing_outputs",
+        action="store_true",
+        default=False,
+        help="Ignore HF outputs that are absent in the OV result (e.g. token_type_ids).",
+    )
+
+    parser.add_argument(
+        "--max-length",
+        "--max_length",
+        type=check_positive_int,
+        default=None,
+        help="Set max_length for tokenizer conversion and HF truncation checks (default: None).",
+    )
+    parser.add_argument(
+        "--truncation",
+        action="store_true",
+        default=False,
+        help="Enable truncation during conversion and HuggingFace reference checks (default: False).",
+    )
+    parser.add_argument(
+        "--use-max-padding",
+        "--use_max_padding",
+        action="store_true",
+        default=False,
+        help=(
+            "Pad tokenizer outputs to max_length, or tokenizer.model_max_length when max_length is not set, "
+            "during conversion and HuggingFace reference checks."
+        ),
+    )
+
+
+def run(args) -> None:
+    has_anet_lm = _has_anet_lm()
+    total_steps = 6 if has_anet_lm else 3
+    exit_code = 0
+
+    # ── Step 1 ────────────────────────────────────────────────────────────────
+    _step(1, total_steps, f"Loading HF tokenizer  '{args.repo_id}'")
+    try:
+        hf_tokenizer = step_load_tokenizer(
+            repo_id=args.repo_id,
+            use_fast=not args.use_fast_false,
+            trust_remote_code=args.trust_remote_code,
+            subfolder=args.subfolder,
+        )
+    except Exception:
+        _fail("Failed to load tokenizer:")
+        traceback.print_exc(file=sys.stderr)
+        sys.exit(1)
+
+    # ── Step 2 ────────────────────────────────────────────────────────────────
+    _step(2, total_steps, "Converting to OpenVINO")
+    saved_dir = None
+    try:
+        ov_tokenizer, ov_detokenizer = step_convert(
+            hf_tokenizer=hf_tokenizer,
+            with_detokenizer=not args.no_detokenizer,
+            use_sentencepiece_backend=args.use_sentencepiece_backend,
+            use_max_padding=args.use_max_padding,
+            max_length=args.max_length,
+            truncation=args.truncation,
+        )
+        if has_anet_lm:
+            import tempfile
+
+            from openvino import save_model
+
+            from anet_lm_tokenizers import convert_tokenizer
+
+            saved_dir = tempfile.mkdtemp(prefix="check_tokenizer_")
+            ov_tok_model, ov_detok_model = convert_tokenizer(
+                hf_tokenizer,
+                with_detokenizer=True,
+                use_sentencepiece_backend=args.use_sentencepiece_backend,
+                use_max_padding=args.use_max_padding,
+                max_length=args.max_length,
+                truncation=args.truncation,
+            )
+            save_model(ov_tok_model, f"{saved_dir}/openvino_tokenizer.xml")
+            save_model(ov_detok_model, f"{saved_dir}/openvino_detokenizer.xml")
+    except Exception:
+        _fail("Conversion failed:")
+        traceback.print_exc(file=sys.stderr)
+        sys.exit(1)
+
+    # ── Step 3 ────────────────────────────────────────────────────────────────
+    n_strings = len(ALL_TEST_STRINGS)
+    _step(3, total_steps, f"Testing against {n_strings} strings")
+    try:
+        n_failures = step_test_tokenizer(
+            hf_tokenizer=hf_tokenizer,
+            ov_tokenizer=ov_tokenizer,
+            ov_detokenizer=ov_detokenizer,
+            add_special_tokens=not args.no_special_tokens,
+            skip_special_tokens=args.skip_special_tokens,  # True by default
+            skip_missing_outputs=args.skip_missing_outputs,
+            use_max_padding=args.use_max_padding,
+            max_length=args.max_length,
+            truncation=args.truncation,
+        )
+        if n_failures:
+            exit_code = 1
+    except Exception:
+        _fail("Testing raised an unexpected exception:")
+        traceback.print_exc(file=sys.stderr)
+        exit_code = 1
+
+    # ── Step 4 (optional) ─────────────────────────────────────────────────────
+    if has_anet_lm and saved_dir is not None:
+        _step(4, total_steps, "Testing via anet_lm.Tokenizer (encode + decode + special tokens)")
+        try:
+            n_anet_lm_failures = step_test_anet_lm(
+                hf_tokenizer=hf_tokenizer,
+                saved_dir=saved_dir,
+                skip_missing_outputs=args.skip_missing_outputs,
+                use_max_padding=args.use_max_padding,
+                max_length=args.max_length,
+                truncation=args.truncation,
+            )
+            if n_anet_lm_failures:
+                exit_code = 1
+        except Exception:
+            _fail("AnetLm testing raised an unexpected exception:")
+            traceback.print_exc(file=sys.stderr)
+            exit_code = 1
+
+    # ── Step 5 (optional) ────────────────────────────────────────────────────
+    if has_anet_lm and saved_dir is not None:
+        _step(5, total_steps, "Testing HF vs Anet LM chat history + tokenization")
+        try:
+            n_chat_failures = step_test_anet_lm_chat_history(
+                hf_tokenizer=hf_tokenizer,
+                saved_dir=saved_dir,
+            )
+            if n_chat_failures:
+                exit_code = 1
+        except Exception:
+            _fail("AnetLm chat history testing raised an unexpected exception:")
+            traceback.print_exc(file=sys.stderr)
+            exit_code = 1
+
+    # ── Step 6 (optional, warnings or errors depending on backend) ────────────
+    if has_anet_lm and saved_dir is not None:
+        strict_advanced = _is_tokenizers_backend(hf_tokenizer)
+        label = "errors" if strict_advanced else "warnings only"
+        _step(6, total_steps, f"Testing anet_lm.Tokenizer padding + pair inputs ({label})")
+        try:
+            n_advanced = step_test_anet_lm_advanced(
+                hf_tokenizer=hf_tokenizer,
+                saved_dir=saved_dir,
+                strict=strict_advanced,
+                use_max_padding=args.use_max_padding,
+                truncation=args.truncation,
+                max_length=args.max_length,
+            )
+            if strict_advanced and n_advanced:
+                exit_code = 1
+        except Exception:
+            if strict_advanced:
+                _fail("Advanced AnetLm testing raised an unexpected exception:")
+                exit_code = 1
+            else:
+                _warn("Advanced AnetLm testing raised an unexpected exception:")
+            traceback.print_exc(file=sys.stderr)
+    elif not has_anet_lm:
+        print("\n  (skipping steps 4-6 — anet_lm not installed)")
+
+    if saved_dir is not None:
+        import shutil
+        shutil.rmtree(saved_dir, ignore_errors=True)
+
+    print()
+    sys.exit(exit_code)

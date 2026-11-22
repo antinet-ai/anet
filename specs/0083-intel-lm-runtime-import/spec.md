@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-5 and HWC-11 for the Intel iGPU/Arc and Core Ultra NPU rows (wave 1), language and vision-language models; TODO.md "Hardware coverage (specs/0080)", item "Intel iGPU, Arc and Core Ultra NPU" |
 | Affects | New `engine/lm/` (the imported language-model runtime and its tokenizer library, renamed), `engine/lm/third-party.lock`, `engine/lm/scripts/fetch-third-party`, `engine/lm/scripts/build-lm`, `engine/lm/scripts/smoke-test`, `engine/lm/names.json`; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-22 ("we need all as long as we can rename to ours, test and build … continue") |
@@ -73,11 +73,11 @@ Not built:
 
 | ID | Check | Evidence |
 |---|---|---|
-| LMI-1 | The name check passes on `engine/lm` and finds the upstream tag; the kept strings are allowed in `names.json`. | Owed. |
-| LMI-2 | The fetch fills `vendor/lm`; a changed digest is refused. | Owed. |
-| LMI-3 | Both platforms build with `--network none`; a missing external stops the script, naming it. | Owed. |
-| LMI-4 | The smoke test on `linux-aarch64` with Qwen3-0.6B (Q4_K_M, the engine's test model). `linux-x86_64` under emulation. | Owed. |
-| LMI-5 | Review. | Owed. |
+| LMI-1 | The name check passes on `engine/lm` and finds the upstream tag; the kept strings are allowed in `names.json`. | Run 2026-11-22: `vision/scripts/check-names --names engine/lm/names.json engine/lm` reports 0 files; the same digests find 1,020 files in the upstream tag. 1,182 files imported; the documentation site, READMEs, CI files, the third-party notices file and `.gitmodules` are left out. Kept: `openvino_genai_version`, `openvino_tokenizers_version`. |
+| LMI-2 | The fetch fills `vendor/lm`; a changed digest is refused. | Run 2026-11-22: `engine/lm/scripts/fetch-third-party` installed the eight externals into `vendor/lm`; the five with digests published upstream matched them. A lock entry for minja with its digest set to zeros was refused ("SHA-256 mismatch") and nothing was installed. |
+| LMI-3 | Both platforms build with `--network none`; a missing external stops the script, naming it. | Run 2026-11-22 on this Mac (Docker Desktop, x86-64 under emulation), `--network none`, four jobs (twelve ran out of the 8 GB the build machine has): linux-aarch64 `libanet_lm.so.2026.4.1.0` 3cbd7985…, `libanet_lm_c.so.2026.4.1.0` 52ad56ed…, `libanet_lm_tokenizers.so` b49485a8…, the same digests in three builds; linux-x86_64 52813b40…, 1aa0e954…, a37f202d…, the same in two builds. With `vendor/lm/pcre2` moved aside the script stopped with "not fetched: pcre2". The x86-64 archive is OpenVINO's `openvino_toolkit_ubuntu22_2026.4.1.22982.07f9c262b05_x86_64.tgz`, checked against Intel's published SHA-256 (e2541afe…). |
+| LMI-4 | The smoke test on `linux-aarch64` with Qwen3-0.6B (Q4_K_M, the engine's test model). `linux-x86_64` under emulation. | Run 2026-11-22: `smoke-test linux-aarch64` and `smoke-test linux-x86_64` with the engine's Qwen3-0.6B Q4_K_M: both answered "Okay, the user is asking for the capital of France in one word. … The capital is Paris" and exited 0. Found on the way and recorded in TODO.md: the GGUF reader opens the model read-write, so the test reads a copy; on arm64 the CPU plugin cannot build the matrix multiply at its default f16 precision, so the test runs in f32 with dynamic quantization off. A C++ probe with the same settings had SmolLM2-135M (f16 GGUF) answer "The capital of France is Paris." |
+| LMI-5 | Review. | Done 2026-11-22: `security/threat-model.md` section "The Intel language-model runtime (specs/0083)". |
 
 ## Design
 
@@ -96,4 +96,5 @@ Not built:
 
 ## Status log
 
+- 2026-11-22: Implemented. The GPU and NPU runs and the backend inside `anet` are the next spec; the two findings are in TODO.md.
 - 2026-11-22: Drafted and approved by Ibrahim Rayamah's instruction of that day.

@@ -1,0 +1,1007 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+
+import os
+import pytest
+import sys
+from pathlib import Path
+
+from test_utils import run_sample
+from data.models import GGUF_MODEL_LIST
+from utils.hugging_face import download_gguf_model
+from utils.constants import get_ov_cache_converted_models_dir
+from utils.kokoro_test_assets import prepare_tiny_kokoro_model_path
+from utils.kokoro_test_assets import prepare_tiny_kokoro_ov_path
+from conftest import SAMPLES_PY_DIR, convert_model, download_test_content
+
+convert_draft_model = convert_model
+download_mask_image = download_test_content
+
+image_generation_prompt = \
+   "side profile centered painted portrait, Gandhi rolling a blunt, "\
+   "Gloomhaven, matte painting concept art, art nouveau, "\
+   "8K HD Resolution, beautifully background"
+image_generation_json = [
+    {"steps": 30, "width": 64, "height": 128, "guidance_scale": 1.0, "prompt": image_generation_prompt},
+    {"steps": 4, "width": 64, "height": 32, "guidance_scale": 7.0, "prompt": image_generation_prompt}
+]
+image_generation_inpainting_json = [
+    {
+        "steps": 30,
+        "width": 64,
+        "height": 128,
+        "guidance_scale": 1.0,
+        "strength": "0.8",
+        "media": "overture-creations.png",
+        "prompt": image_generation_prompt,
+        "mask_image": "overture-creations-mask.png",
+    }
+]
+image_generation_i2i_json = [
+    {
+        "steps": 30,
+        "width": 64,
+        "height": 128,
+        "guidance_scale": 1.0,
+        "strength": "0.8",
+        "media": "cat.png",
+        "prompt": "cat wizard, gandalf, lord of the rings, detailed, fantasy, cute, adorable, Pixar, Disney, 8k",
+    }
+]
+video_generation_json = [
+    {
+        "num_steps": "25",
+        "width": 256,
+        "height": 256,
+        "guidance_scale": 3.0,
+        "prompt": "A cat plays with ball on the christmas tree.",
+        "negative_prompt": "worst quality, inconsistent motion, blurry, jittery, distorted",
+        "num_frames": 9,
+        "frame_rate": 25,
+    }
+]
+llm_chat_json = [
+    {
+        "prompt": ["Tell me the plot of Mulan.", "Who is the main character?"],
+    }
+]
+
+
+@pytest.fixture(scope="module")
+def tiny_kokoro_ov_path() -> Path:
+    converted_models_dir = get_ov_cache_converted_models_dir()
+    tiny_kokoro_model_path = prepare_tiny_kokoro_model_path(converted_models_dir)
+    return prepare_tiny_kokoro_ov_path(converted_models_dir, tiny_kokoro_model_path)
+
+
+@pytest.fixture(scope="module")
+def tiny_kokoro_speaker_embedding_file_path(tiny_kokoro_ov_path: Path) -> str:
+    voice_bin_path = tiny_kokoro_ov_path / "voices" / "tiny_voice.bin"
+    if not voice_bin_path.exists():
+        raise FileNotFoundError(f"Missing tiny Kokoro speaker embedding file at {voice_bin_path}")
+    return str(voice_bin_path)
+
+
+class TestBenchmarkLLM:
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("download_model, sample_args", [
+        pytest.param("tiny-dummy-qwen2", ["-d", "cpu", "-n", "1", "-f", "pt", "-ic", "20"]),
+    ], indirect=["download_model"])
+    def test_python_tool_llm_benchmark_download_model(self, download_model, sample_args):
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [sys.executable, benchmark_script, "-m" , download_model] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize(
+        "convert_model, sample_args",
+        [
+            pytest.param("tiny-random-qwen2", ["-d", "cpu", "-n", "1", "-ic", "10", "--optimum"]),
+            pytest.param("tiny-random-qwen2", ["-d", "cpu", "-n", "1", "-ic", "10", "--optimum", "--num_beams", "2"]),
+            pytest.param("tiny-random-qwen2", ["-d", "cpu", "-n", "1", "-ic", "20", "--max_ngram_size", "3", "--num_assistant_tokens", "5", "-p", "'Why is the Sun yellow?'"]),
+            pytest.param("tiny-random-llava", [ "-ic", "4", "-pf", SAMPLES_PY_DIR / "llm_bench/prompts/llava-1.5-7b.jsonl"]),
+            pytest.param("tiny-random-llava", [ "-ic", "4", "--optimum", "-pf", SAMPLES_PY_DIR / "llm_bench/prompts/llava-1.5-7b.jsonl"]),
+            pytest.param("tiny-random-latent-consistency", [ "-d", "cpu", "-n", "1", "--num_steps", "4", "--static_reshape", "-p", "'an astronaut riding a horse on mars'"]),
+            pytest.param("tiny-random-latent-consistency", [ "-d", "cpu", "-n", "1", "--num_steps", "4", "--static_reshape", "-p", "'an astronaut riding a horse on mars'", "--optimum"]),
+        ], indirect=["convert_model"])
+    def test_python_tool_llm_benchmark_convert_model(self, convert_model, sample_args):
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [sys.executable, benchmark_script, "-m" , convert_model] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize(
+        "convert_model, sample_args",
+        [
+            pytest.param("tiny-random-llava", [ "-ic", "20", "--prompt", "'What is unusual on this image?'"]),
+            pytest.param("tiny-random-llava", [ "-ic", "20", "--optimum", "--prompt", "'What is unusual on this image?'"]),
+        ], indirect=["convert_model"])
+    @pytest.mark.parametrize("download_test_content", ["cat"], indirect=True)
+    def test_python_tool_llm_benchmark_convert_model_media(self, convert_model, download_test_content, sample_args):
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [sys.executable, benchmark_script, "-m" , convert_model, "--media", download_test_content]
+        benchmark_py_command += sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize(
+        "convert_model, convert_draft_model, sample_args",
+        [
+            pytest.param("tiny-random-qwen2", "tiny-random-qwen2-int8", ["-d", "cpu", "--draft_device", "cpu", "-n", "1", "--assistant_confidence_threshold", "0.4", "-ic", "20"]),
+            pytest.param("tiny-random-qwen2", "tiny-random-qwen2-int8", ["-d", "cpu", "--draft_device", "cpu", "-n", "1", "--num_assistant_tokens", "5", "-ic", "20"]),
+        ],
+        indirect=["convert_model", "convert_draft_model"],
+    )
+    @pytest.mark.parametrize("prompt", ["'Why is the Sun yellow?'"])
+    def test_python_tool_llm_benchmark_speculative(self, convert_model, convert_draft_model, prompt, sample_args):
+        """
+        Test Speculative Decoding via AnetLm
+        """
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [sys.executable, benchmark_script, "-m" , convert_model, "--draft_model", convert_draft_model, "-p", prompt] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize(
+        "convert_model, convert_draft_model, sd_sample_args",
+        [
+            pytest.param("tiny-random-qwen3-layer10", "tiny-random-qwen3-eagle3", {"num_assistant_tokens": 5}),
+            pytest.param(
+                "tiny-random-qwen3-layer10",
+                "tiny-random-qwen3-eagle3",
+                {"num_assistant_tokens": 10, "branching_factor": 4, "tree_depth": 3},
+            ),
+        ],
+        indirect=["convert_model", "convert_draft_model"],
+    )
+    def test_python_tool_llm_benchmark_sd_generation_config(
+        self, convert_model, convert_draft_model, sd_sample_args, tmp_path
+    ):
+        """
+        Test --sd_generation_config JSON file parsing for Speculative Decoding.
+        Verifies that JSON config is parsed and applied with EAGLE3 draft model.
+        """
+        import json
+
+        config_path = tmp_path / "sd_config.json"
+        with open(config_path, "w") as f:
+            json.dump(sd_sample_args, f)
+
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "--draft_model",
+            convert_draft_model,
+            "-p",
+            "Why is the Sun yellow?",
+            "-d",
+            "cpu",
+            "--draft_device",
+            "cpu",
+            "-n",
+            "1",
+            "-ic",
+            "20",
+            "--sd_generation_config",
+            str(config_path),
+        ]
+        result = run_sample(benchmark_py_command)
+        assert "Speculative Decoding is activated" in result.stdout, (
+            "Expected log message `Speculative Decoding is activated`not found in output"
+        )
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize(
+        "convert_model, convert_draft_model",
+        [
+            pytest.param("tiny-random-qwen3-layer10", "tiny-random-qwen3-eagle3"),
+        ],
+        indirect=["convert_model", "convert_draft_model"],
+    )
+    def test_python_tool_llm_benchmark_sd_generation_config_json_string(self, convert_model, convert_draft_model):
+        """
+        Test --sd_generation_config with a JSON string argument (no filesystem I/O).
+        """
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "--draft_model",
+            convert_draft_model,
+            "-p",
+            "Why is the Sun yellow?",
+            "-d",
+            "cpu",
+            "--draft_device",
+            "cpu",
+            "-n",
+            "1",
+            "-ic",
+            "20",
+            "--sd_generation_config",
+            '{"num_assistant_tokens": 6, "branching_factor": 2, "tree_depth": 3}',
+        ]
+        result = run_sample(benchmark_py_command)
+        assert "Speculative Decoding is activated" in result.stdout, (
+            "Expected log message `Speculative Decoding is activated`not found in output"
+        )
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "--num_steps", "4", "--optimum"],
+            ["-d", "cpu", "-n", "1", "--num_steps", "4"],
+        ],
+    )
+    @pytest.mark.parametrize("convert_model", ["tiny-random-latent-consistency"], indirect=True)
+    @pytest.mark.parametrize(
+        "generate_llm_bench_input_generation_jsonl", [("image_generation.jsonl", image_generation_json)], indirect=True
+    )
+    def test_python_tool_llm_benchmark_jsonl(
+        self, convert_model, generate_llm_bench_input_generation_jsonl, sample_args
+    ):
+        """
+        Test Speculative Decoding via AnetLm with JSONL input
+        """
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "-pf",
+            generate_llm_bench_input_generation_jsonl,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("sample_args", [["-d", "cpu", "-n", "1", "--num_steps", "4"], ["-d", "cpu", "-n", "1", "--num_steps", "4", "--empty_lora"]])
+    @pytest.mark.parametrize("convert_model", ["tiny-random-latent-consistency"], indirect=True)
+    @pytest.mark.parametrize("download_model", ["tiny-random-latent-consistency-lora"], indirect=True)
+    @pytest.mark.parametrize(
+        "generate_llm_bench_input_generation_jsonl", [("image_generation.jsonl", image_generation_json)], indirect=True
+    )
+    def test_python_tool_llm_benchmark_jsonl_lora(
+        self, request, convert_model, download_model, generate_llm_bench_input_generation_jsonl, sample_args
+    ):
+        model_name = request.node.callspec.params["download_model"]
+
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "-pf",
+            generate_llm_bench_input_generation_jsonl,
+            "--lora",
+            f"{download_model}/{model_name}.safetensors",
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("sample_args", [["-d", "cpu", "-n", "1", "--num_steps", "4", "--task", "inpainting"]])
+    @pytest.mark.parametrize("convert_model", ["tiny-random-latent-consistency"], indirect=True)
+    @pytest.mark.parametrize("download_test_content", ["overture-creations.png"], indirect=True)
+    @pytest.mark.parametrize("download_mask_image", ["overture-creations-mask.png"], indirect=True)
+    @pytest.mark.parametrize(
+        "generate_llm_bench_input_generation_jsonl",
+        [("image_generation_inpainting.jsonl", image_generation_inpainting_json)],
+        indirect=True,
+    )
+    def test_python_tool_llm_benchmark_inpainting(
+        self,
+        convert_model,
+        download_test_content,
+        download_mask_image,
+        generate_llm_bench_input_generation_jsonl,
+        sample_args,
+    ):
+        # to use the relative media and mask_image paths
+        os.chdir(os.path.dirname(download_test_content))
+
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "-pf",
+            generate_llm_bench_input_generation_jsonl,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("sample_args", [["-d", "cpu", "-n", "1", "--num_steps", "4", "--task", "image-to-image"]])
+    @pytest.mark.parametrize("convert_model", ["tiny-random-latent-consistency"], indirect=True)
+    @pytest.mark.parametrize("download_test_content", ["cat.png"], indirect=True)
+    @pytest.mark.parametrize(
+        "generate_llm_bench_input_generation_jsonl",
+        [("image_generation_i2i.jsonl", image_generation_i2i_json)],
+        indirect=True,
+    )
+    def test_python_tool_llm_benchmark_i2i(
+        self, convert_model, download_test_content, generate_llm_bench_input_generation_jsonl, sample_args
+    ):
+        # to use the relative media and mask_image paths
+        os.chdir(os.path.dirname(download_test_content))
+
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "-pf",
+            generate_llm_bench_input_generation_jsonl,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("sample_args", [
+        ["-d", "cpu", "-n", "1", "-p", "'Why is the Sun yellow?'"],
+        ["-d", "cpu", "-n", "1", "-p", "'Why is the Sun yellow?'", "--optimum"]])
+    @pytest.mark.parametrize("convert_model", ["tiny-random-SpeechT5ForTextToSpeech"], indirect=True)
+    @pytest.mark.parametrize("download_test_content", ["cmu_us_awb_arctic-wav-arctic_a0001.bin"], indirect=True)
+    def test_python_tool_llm_benchmark_tts(self, convert_model, download_test_content, sample_args):
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m", convert_model,
+            "--speaker_embeddings", download_test_content
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.speech_generation
+    @pytest.mark.parametrize(
+        "sample_args, use_explicit_speaker_embedding",
+        [
+            (
+                [
+                    "-d",
+                    "cpu",
+                    "-n",
+                    "1",
+                    "--task",
+                    "text_to_speech",
+                    "--anet_lm",
+                    "--speech_language",
+                    "en-us",
+                    "--prompt",
+                    "Why is the Sun yellow?",
+                ],
+                True,
+            ),
+            (
+                [
+                    "-d",
+                    "cpu",
+                    "-n",
+                    "1",
+                    "--task",
+                    "text_to_speech",
+                    "--anet_lm",
+                    "--speech_voice",
+                    "tiny_voice",
+                    "--speech_language",
+                    "en-us",
+                    "--prompt",
+                    "Why is the Sun yellow?",
+                ],
+                False,
+            ),
+            (
+                [
+                    "-d",
+                    "cpu",
+                    "-n",
+                    "1",
+                    "--task",
+                    "text_to_speech",
+                    "--optimum",
+                    "--speech_voice",
+                    "tiny_voice",
+                    "--speech_language",
+                    "en-us",
+                    "--prompt",
+                    "Why is the Sun yellow?",
+                ],
+                False,
+            ),
+        ],
+    )
+    def test_python_tool_llm_benchmark_tts_kokoro(
+        self,
+        tiny_kokoro_ov_path: Path,
+        tiny_kokoro_speaker_embedding_file_path: str,
+        sample_args,
+        use_explicit_speaker_embedding,
+    ):
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            str(tiny_kokoro_ov_path),
+        ]
+        if use_explicit_speaker_embedding:
+            benchmark_py_command += [
+                "--speaker_embeddings",
+                tiny_kokoro_speaker_embedding_file_path,
+            ]
+        benchmark_py_command += sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.transformers_lower_v5(
+        reason="KeyError: 'num_frames' with optimum-intel 423b423 and transformers>=5.0, CVS-185784"
+    )
+    @pytest.mark.parametrize("sample_args", [["-d", "cpu", "-n", "1"], ["-d", "cpu", "-n", "1", "--optimum"]])
+    @pytest.mark.parametrize("media_file", ["3283_1447_000000.flac"])
+    @pytest.mark.parametrize("convert_model", ["WhisperTiny"], indirect=True)
+    @pytest.mark.parametrize("download_test_content", ["3283_1447_000.tar.gz"], indirect=True)
+    def test_python_tool_llm_benchmark_optimum_asr(self, convert_model, download_test_content, media_file, sample_args):
+        media_path = Path(download_test_content) / media_file
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m", convert_model,
+            "--media", media_path,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("convert_model", ["bge-small-en-v1.5"], indirect=True)
+    @pytest.mark.parametrize("sample_args", [
+        ["-d", "cpu", "-n", "2", "--task", "text_embed"],
+        ["-d", "cpu", "-n", "2", "--embedding_max_length", "128", "--embedding_normalize", "--embedding_pooling", "mean", "--task", "text_embed"], 
+        ["-d", "cpu", "-n", "2", "--optimum", "--task", "text_embed"],
+        ["-d", "cpu", "-n", "1", "--embedding_max_length", "128", "--embedding_normalize", "--embedding_pooling", "mean", "--optimum", "--task", "text_embed"],
+    ])
+    def test_python_tool_llm_benchmark_text_embeddings(self, convert_model, sample_args):
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m", convert_model,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("convert_model", ["Qwen3-Embedding-0.6B"], indirect=True)
+    @pytest.mark.parametrize("sample_args", [
+        ["-d", "cpu", "-n", "2", "--task", "text_embed", "--embedding_padding_side", "left", "--embedding_pooling", "last_token"],
+        ["-d", "cpu", "-n", "2", "--task", "text_embed", "--embedding_padding_side", "left", "--embedding_pooling", "last_token", "--optimum"],
+    ])
+    def test_python_tool_llm_benchmark_text_embeddings_qwen3(self, convert_model, sample_args):
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m", convert_model,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("convert_model", ["tiny-random-qwen3-vl-embedding"], indirect=True)
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "--task", "text_embed"],
+            ["-d", "cpu", "-n", "1", "--task", "text_embed", "--optimum"],
+        ],
+    )
+    def test_python_tool_llm_benchmark_qwen3_vl_embedding_text(self, convert_model, sample_args):
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("convert_model", ["tiny-random-qwen3-vl-embedding"], indirect=True)
+    @pytest.mark.parametrize("download_test_content", ["cat.png"], indirect=True)
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "--task", "text_embed", "--prompt", "Represent this image"],
+            ["-d", "cpu", "-n", "1", "--task", "text_embed", "--prompt", "Represent this image", "--optimum"],
+            ["-d", "cpu", "-n", "1", "--task", "text_embed", "--prompt", "Represent this image", "-bs", "2"],
+            # media-only: no --prompt, embedding is computed for the image alone
+            ["-d", "cpu", "-n", "1", "--task", "text_embed"],
+            ["-d", "cpu", "-n", "1", "--task", "text_embed", "--optimum"],
+        ],
+    )
+    def test_python_tool_llm_benchmark_qwen3_vl_embedding_image(
+        self, convert_model, download_test_content, sample_args
+    ):
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "--media",
+            download_test_content,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("convert_model", ["tiny-random-qwen3-vl-embedding"], indirect=True)
+    @pytest.mark.parametrize("download_test_content", ["video0.mp4"], indirect=True)
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "--task", "text_embed", "-vf", "8", "--prompt", "Represent this video"],
+            [
+                "-d",
+                "cpu",
+                "-n",
+                "1",
+                "--task",
+                "text_embed",
+                "-vf",
+                "8",
+                "--prompt",
+                "Represent this video",
+                "--optimum",
+            ],
+            # media-only: no --prompt, embedding is computed for the video alone
+            ["-d", "cpu", "-n", "1", "--task", "text_embed", "-vf", "8"],
+        ],
+    )
+    def test_python_tool_llm_benchmark_qwen3_vl_embedding_video(
+        self, convert_model, download_test_content, sample_args
+    ):
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "--video",
+            download_test_content,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("convert_model", ["ms-marco-TinyBERT-L2-v2"], indirect=True)
+    @pytest.mark.parametrize("sample_args", [
+        ["-d", "cpu", "-n", "2", "--task", "text_rerank"],
+        ["-d", "cpu", "-n", "2", "--reranking_max_length", "10", "--reranking_top_n", "1", "--task", "text_rerank"],
+        ["-d", "cpu", "-n", "2", "--optimum", "--task", "text_rerank"],
+        ["-d", "cpu", "-n", "1", "--reranking_max_length", "10", "--reranking_top_n", "1", "--optimum", "--task", "text_rerank"]
+    ])
+    def test_python_tool_llm_benchmark_text_reranking(self, convert_model, sample_args):
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m", convert_model,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("model_id", ["Qwen/Qwen3-Reranker-0.6B"])
+    @pytest.mark.parametrize("sample_args", [
+        ["-d", "cpu", "-n", "1", "--task", "text_rerank", "--optimum"],
+    ])
+    def test_python_tool_llm_benchmark_text_reranking_qwen3(self, model_id, sample_args):
+        from utils.hugging_face import download_and_convert_model
+        model_schema = download_and_convert_model(model_id)
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m", model_schema.models_path
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize("sample_args", [
+        ["-d", "cpu", "-n", "1"],
+        ["-d", "cpu", "-n", "1", "-f", "pt"],
+    ])
+    def test_python_tool_llm_benchmark_gguf_format(self, sample_args):
+        benchmark_script = SAMPLES_PY_DIR / 'llm_bench/benchmark.py'
+        gguf_model = GGUF_MODEL_LIST[0]
+        gguf_full_path = download_gguf_model(gguf_model["gguf_model_id"], gguf_model["gguf_filename"])
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m", gguf_full_path,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+
+    @pytest.mark.samples
+    @pytest.mark.transformers_lower_v5(
+        reason="llava-next-video hasn't supported by optimum-intel 423b423 with transformers>=5.0 yet"
+    )
+    @pytest.mark.parametrize("download_test_content", ["video0.mp4"], indirect=True)
+    @pytest.mark.parametrize("convert_model, sample_args", [
+        pytest.param("tiny-random-llava-next-video", ["-d", "cpu", "-n", "1", "--anet_lm", "-vf", "5"]),
+        pytest.param("tiny-random-llava-next-video", ["-d", "cpu", "-n", "1", "--anet_lm", "-vf", "-3"]),
+        pytest.param("tiny-random-llava-next-video", ["-d", "cpu", "-n", "1", "--optimum", "-vf", "5"]),
+    ], indirect=["convert_model"])
+    def test_python_tool_llm_benchmark_video_prompts(self, download_test_content, convert_model, sample_args):
+        benchmark_script = os.path.join(SAMPLES_PY_DIR, 'llm_bench/benchmark.py')
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m", convert_model,
+            "--video", download_test_content,
+            "--prompt", "What_is_presented_in_the_video?"
+        ]
+        benchmark_py_command.extend(sample_args)
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize(
+        "convert_model, sample_args",
+        [
+            pytest.param(
+                "tiny-random-ltx-video",
+                [
+                    "-d",
+                    "cpu",
+                    "-n",
+                    "1",
+                    "--optimum",
+                    "--num_steps",
+                    "5",
+                    "--num_frames",
+                    "9",
+                    "--frame_rate",
+                    "25",
+                    "--width",
+                    "256",
+                    "--height",
+                    "256",
+                ],
+            ),
+            pytest.param(
+                "tiny-random-ltx-video",
+                [
+                    "-d",
+                    "cpu",
+                    "-n",
+                    "1",
+                    "--anet_lm",
+                    "--num_steps",
+                    "5",
+                    "--num_frames",
+                    "9",
+                    "--width",
+                    "256",
+                    "--height",
+                    "256",
+                ],
+            ),
+            pytest.param(
+                "tiny-random-ltx-video",
+                [
+                    "-d",
+                    "cpu",
+                    "-n",
+                    "1",
+                    "--anet_lm",
+                    "--static_reshape",
+                    "--num_steps",
+                    "4",
+                    "--num_frames",
+                    "9",
+                    "--width",
+                    "256",
+                    "--height",
+                    "256",
+                ],
+            ),
+        ],
+        indirect=["convert_model"],
+    )
+    def test_python_tool_llm_benchmark_video_gen(self, convert_model, sample_args):
+        benchmark_script = os.path.join(SAMPLES_PY_DIR, "llm_bench/benchmark.py")
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "--prompt",
+            "A cat is playing with a ball on a Christmas tree.",
+            "--negative_prompt",
+            "worst quality, inconsistent motion, blurry, jittery, distorted",
+        ]
+        benchmark_py_command.extend(sample_args)
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "--num_steps", "4", "--task", "text-to-video", "--optimum"],
+            ["-d", "cpu", "-n", "1", "--num_steps", "4", "--task", "text-to-video", "--anet_lm"],
+        ],
+    )
+    @pytest.mark.parametrize("convert_model", ["tiny-random-ltx-video"], indirect=True)
+    @pytest.mark.parametrize(
+        "generate_llm_bench_input_generation_jsonl", [("video_generation.jsonl", video_generation_json)], indirect=True
+    )
+    def test_python_tool_llm_benchmark_video_gen_json(
+        self, convert_model, generate_llm_bench_input_generation_jsonl, sample_args
+    ):
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "-pf",
+            generate_llm_bench_input_generation_jsonl,
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.transformers_higher_v5_1
+    @pytest.mark.parametrize("download_test_content", ["cat.png"], indirect=True)
+    @pytest.mark.parametrize("convert_model", ["tiny-random-qwen3-omni"], indirect=True)
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "-ic", "4", "--task", "visual_text_gen", "--optimum"],
+            ["-d", "cpu", "-n", "1", "-ic", "4", "--task", "visual_text_gen", "--anet_lm"],
+        ],
+    )
+    def test_python_tool_llm_benchmark_qwen3_omni_visual_text_gen(
+        self, download_test_content, convert_model, sample_args
+    ):
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "--media",
+            download_test_content,
+            "--prompt",
+            "What animal is in this image?",
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.transformers_higher_v5_1
+    @pytest.mark.parametrize("download_test_content", ["how_are_you_doing_today.wav"], indirect=True)
+    @pytest.mark.parametrize("convert_model", ["tiny-random-qwen3-omni"], indirect=True)
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "-ic", "4", "--task", "speech_to_text", "--optimum"],
+            pytest.param(
+                ["-d", "cpu", "-n", "1", "-ic", "4", "--task", "speech_to_text", "--anet_lm"],
+                marks=pytest.mark.xfail(
+                    reason=(
+                        "tiny-random-qwen3-omni + AnetLm: OmniPipeline aborts with "
+                        "'Audio token count mismatch: placed 0 embeddings but encoder "
+                        "produced N tokens' because the prompt has no <|AUDIO|> "
+                        "placeholders after the fixture's chat_template."
+                    ),
+                ),
+            ),
+        ],
+    )
+    def test_python_tool_llm_benchmark_qwen3_omni_speech_to_text(
+        self, download_test_content, convert_model, sample_args
+    ):
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "--media",
+            download_test_content,
+            "--prompt",
+            "Transcribe this audio.",
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.transformers_higher_v5_1
+    @pytest.mark.xfail(
+        reason=(
+            "tiny-random-qwen3-omni text_to_speech: the fixture's talker/code2wav "
+            "stack returns no waveform on this checkpoint, so both benchmark paths "
+            "abort with 'Qwen3-Omni text_to_speech: ... did not produce a waveform'."
+        ),
+    )
+    @pytest.mark.parametrize("convert_model", ["tiny-random-qwen3-omni"], indirect=True)
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "-ic", "4", "--task", "text_to_speech", "--optimum"],
+            ["-d", "cpu", "-n", "1", "-ic", "4", "--task", "text_to_speech", "--anet_lm"],
+        ],
+    )
+    def test_python_tool_llm_benchmark_qwen3_omni_text_to_speech(self, convert_model, sample_args):
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "--prompt",
+            "Hello Anet LM",
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.transformers_higher_v5_1
+    @pytest.mark.xfail(
+        reason=(
+            "tiny-random-qwen3-omni: chat_template emits <|image_pad|>, but "
+            "tokenizer_config.image_token and thinker_config.image_token_id are "
+            "<|IMAGE|>, so the processor never expands the image placeholder."
+        ),
+    )
+    @pytest.mark.parametrize("download_test_content", ["cat.png"], indirect=True)
+    @pytest.mark.parametrize("download_model", ["tiny-random-qwen3-omni"], indirect=True)
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            ["-d", "cpu", "-n", "1", "-ic", "4", "-f", "pt", "--task", "visual_text_gen"],
+        ],
+    )
+    def test_python_tool_llm_benchmark_qwen3_omni_moe_pt_visual_text_gen(
+        self, download_test_content, download_model, sample_args
+    ):
+        # PyTorch path loads raw HF weights (not the OpenVINO IR produced by convert_model).
+        # Qwen3OmniMoeForConditionalGeneration is exported by public transformers>=5.1.
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            download_model,
+            "--media",
+            download_test_content,
+            "--prompt",
+            "What animal is in this image?",
+        ] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.parametrize(
+        "sample_args",
+        [
+            [
+                "-d",
+                "cpu",
+                "-n",
+                "1",
+                "-ic",
+                "10",
+                "--task",
+                "text_gen_chat",
+                "--optimum",
+                "-p",
+                "Why the Sun is yellow?",
+                "--chat_iter",
+                "2",
+            ],
+            ["-d", "cpu", "-n", "1", "-ic", "10", "--task", "text_gen_chat", "--optimum"],
+            [
+                "-d",
+                "cpu",
+                "-n",
+                "1",
+                "-ic",
+                "10",
+                "--task",
+                "text_gen_chat",
+                "--anet_lm",
+                "-p",
+                "Why the Sun is yellow?",
+                "--chat_iter",
+                "3",
+            ],
+            ["-d", "cpu", "-n", "1", "-ic", "10", "--task", "text_gen_chat", "--anet_lm"],
+        ],
+    )
+    @pytest.mark.parametrize("convert_model", ["tiny-random-qwen2"], indirect=True)
+    @pytest.mark.parametrize(
+        "generate_llm_bench_input_generation_jsonl", [("llm_chat_json.jsonl", llm_chat_json)], indirect=True
+    )
+    def test_python_tool_llm_benchmark_llm_chat(
+        self, convert_model, generate_llm_bench_input_generation_jsonl, sample_args
+    ):
+        prompt_args = [] if "-p" in sample_args else ["-pf", generate_llm_bench_input_generation_jsonl]
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [sys.executable, benchmark_script, "-m", convert_model, *prompt_args] + sample_args
+        run_sample(benchmark_py_command)
+
+    @pytest.mark.samples
+    @pytest.mark.parametrize(
+        "convert_model, sample_args, prefill_info_log_msg",
+        [
+            pytest.param(
+                "tiny-random-qwen2",
+                ["--num_prefill_tokens", "4"],
+                "Amount of token for prefill is 4tokens. Prompt was trimmed.",
+            ),
+            pytest.param(
+                "tiny-random-qwen2",
+                ["-np", "30"],
+                "The reqested number num_prefill_tokens(30tokens) is larger than the actual number of input tokens in prompt",
+            ),
+            pytest.param(
+                "tiny-random-qwen2",
+                ["--optimum", "-np", "4"],
+                "Amount of token for prefill is 4tokens. Prompt was trimmed.",
+            ),
+            pytest.param(
+                "tiny-random-qwen2",
+                ["--optimum", "--num_prefill_tokens", "30"],
+                "The reqested number num_prefill_tokens(30tokens) is larger than the actual number of input tokens in prompt",
+            ),
+        ],
+        indirect=["convert_model"],
+    )
+    def test_python_tool_llm_benchmark_convert_model(self, convert_model, sample_args, prefill_info_log_msg):
+        # Run Python benchmark
+        benchmark_script = SAMPLES_PY_DIR / "llm_bench/benchmark.py"
+        benchmark_py_command = [
+            sys.executable,
+            benchmark_script,
+            "-m",
+            convert_model,
+            "-d",
+            "cpu",
+            "-n",
+            "1",
+            "-ic",
+            "4",
+            "--task",
+            "text_gen",
+            "-p",
+            "Why is the Sun yellow?",
+        ] + sample_args
+        result = run_sample(benchmark_py_command)
+        assert "Prefill Time: " in result.stdout, "Expected log message `Prefill Time: ` not found in output"
+        assert prefill_info_log_msg in result.stdout, (
+            f"Expected log message `{prefill_info_log_msg}` not found in output"
+        )

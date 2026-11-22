@@ -1,0 +1,72 @@
+// Copyright (C) 2023-2026 Intel Corporation
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "anet_lm/omni/speech_streamer_base.hpp"
+#include "anet_lm/visual_language/pipeline.hpp"
+#include "openvino/runtime/tensor.hpp"
+
+namespace ov {
+namespace anet_lm {
+
+/**
+ * @brief Internal Omni-aware base for `VLMPipeline` implementations.
+ */
+class VLMPipeline::VLMBackend : public ov::anet_lm::VLMPipelineBase {
+    float m_load_time_ms = 0.0f;
+    std::string m_attention_backend;
+
+protected:
+    VLMBackend();
+
+    // Audio streamer extracted from AnyMap, forwarded to speech pipeline
+    OmniSpeechStreamerVariant m_pending_speech_streamer = std::monostate{};
+
+    // RAII guard to reset the audio streamer on scope exit (exception-safe)
+    struct AudioStreamerGuard {
+        OmniSpeechStreamerVariant& streamer_ref;
+        ~AudioStreamerGuard() {
+            streamer_ref = std::monostate{};
+        }
+    };
+
+    GenerationConfig resolve_generation_config(const ov::AnyMap& config_map);
+
+public:
+    ~VLMBackend() override;
+
+    // Bring in the generate() overloads declared on the public abstract base so callers
+    // that hold `VLMPipeline::VLMBackend*` can reach all of them (otherwise the
+    // AnyMap overrides below would hide the inherited ones via name lookup rules).
+    // The videos_metadata-aware overloads and the Omni hooks are declared on VLMPipelineBase.
+    using ov::anet_lm::VLMPipelineBase::generate;
+
+    /// @brief Public-base AnyMap entry — extracts audios/streamer/vision props then delegates.
+    VLMDecodedResults generate(const std::string& prompt, const ov::AnyMap& config_map) override;
+    VLMDecodedResults generate(const ChatHistory& history, const ov::AnyMap& config_map) override;
+
+    /// @brief Activate chat mode (legacy stateful path; deprecated on `VLMPipeline` itself
+    /// but kept on the internal base because OmniPipeline / pipeline_base.cpp still calls
+    /// these to thread through impls).
+    virtual void start_chat(const std::string& system_message) = 0;
+    virtual void finish_chat() = 0;
+
+    void set_attention_backend(const std::string& attention_backend) {
+        m_attention_backend = attention_backend;
+    }
+
+    void set_load_time(float load_time_ms) {
+        m_load_time_ms = load_time_ms;
+    }
+
+    float get_load_time() const {
+        return m_load_time_ms;
+    }
+};
+
+}  // namespace anet_lm
+}  // namespace ov

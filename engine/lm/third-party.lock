@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "name": "nlohmann-json",
+      "version": "3.11.3",
+      "licence": "MIT",
+      "url": "https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.tar.gz",
+      "sha256": "0d8ef5af7f9794e3263480193c491549b2ba6cc74bb018906202ada498a79406",
+      "unpack": "tar",
+      "destination": "nlohmann-json"
+    },
+    {
+      "name": "minja",
+      "version": "3e4c61c6",
+      "licence": "MIT",
+      "url": "https://github.com/google/minja/archive/3e4c61c616eda133cfb1e440fc7a14bf1729bbee.tar.gz",
+      "sha256": "221f8f2279dd2552b20d5f749aab2cf3650dd144bbe013c73752d0cb507e6405",
+      "unpack": "tar",
+      "destination": "minja"
+    },
+    {
+      "name": "safetensors-h",
+      "version": "974a85d7",
+      "licence": "MIT",
+      "url": "https://github.com/hsnyder/safetensors.h/archive/974a85d7dfd6e010558353226638bb26d6b9d756.tar.gz",
+      "sha256": "9aaf5961609601cf9aaa96582a207bce7c6e5fbf57ed2cc669bb7bde6a937d4b",
+      "unpack": "tar",
+      "destination": "safetensors-h"
+    },
+    {
+      "name": "gguflib",
+      "version": "bac796ad",
+      "licence": "MIT",
+      "url": "https://github.com/Lourdle/gguf-tools/archive/bac796ada809ac293e685db59b075971181cb008.zip",
+      "sha256": "4d6eab5055468d222833f3f83fe2f7909ccd06114278c2c0b468570ef002c22d",
+      "unpack": "zip",
+      "destination": "gguflib"
+    },
+    {
+      "name": "xgrammar",
+      "version": "0.1.31",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/mlc-ai/xgrammar/archive/aa44ded202fdaa2cb55f48deb31d17c9822a8a1f.tar.gz",
+      "sha256": "406ee2b61b519ee81be365ba8cc35cadabb46c42fdb7d9cde83f1737fef6d047",
+      "unpack": "tar",
+      "destination": "xgrammar"
+    },
+    {
+      "name": "dlpack",
+      "version": "bbd2f4d3",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/dmlc/dlpack/archive/bbd2f4d32427e548797929af08cfe2a9cbb3cf12.tar.gz",
+      "sha256": "f5dcb30f8a3d1a41d48b5d5b3fe1631dfce11de76f9e7e5bd22c6dc75a758885",
+      "unpack": "tar",
+      "destination": "dlpack"
+    },
+    {
+      "name": "sentencepiece",
+      "version": "0.2.1",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/google/sentencepiece/releases/download/v0.2.1/sentencepiece-0.2.1.tar.gz",
+      "sha256": "8138cec27c2f2282f4a34d9a016e3374cd40e5c6e9cb335063db66a0a3b71fad",
+      "unpack": "tar",
+      "destination": "sentencepiece"
+    },
+    {
+      "name": "pcre2",
+      "version": "10.48",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.48/pcre2-10.48.zip",
+      "sha256": "fdd9ecbf74348e0f1906365dcd922745b6675115b20b3a8cdd0e6c83a6db2da0",
+      "unpack": "zip",
+      "destination": "pcre2"
+    }
+  ]
+}

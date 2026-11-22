@@ -234,6 +234,15 @@ What a compromised worker can still do under the engine's account: read and writ
 | A model's NPU command stream (the `ethos-u` operator Vela writes) drives the Ethos-U to read or write outside the model and arena | The command stream is data the NPU executes with direct memory access, and the driver does not check it; it is trusted only as far as the model is, so signed device bundles (specs/0072) must cover it. Until then NPU models are compiled only on the build machine by the pinned Vela, and the suite compares their answers with the CPU's | ETU-4, ETU-5, ETU-7 | Corstone-300 and Corstone-320 simulators |
 | A node's results reach the site's records without authentication | Not controlled yet: the device gateway is specs/0073 | specs/0073 | Not controlled |
 
+### The Intel language-model runtime (specs/0083)
+
+`engine/lm/` holds the language-model runtime for Intel CPUs, GPUs and NPUs and its tokenizer library, imported whole and renamed as Antinet's (`anet_lm`, `anet_lm_tokenizers`), built against the signed OpenVINO 2026.4.1 runtime. It reads GGUF, OpenVINO IR and tokenizer model files, and parses chat templates and grammars.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A changed external source enters the runtime build | Every external is pinned by SHA-256 in `engine/lm/third-party.lock` and refused on a mismatch; the build runs with `--network none` and CMake's downloads switched off | LMI-2, LMI-3 | Linux arm64 and x86-64 in Docker |
+| A crafted model, tokenizer model or chat template makes the runtime read out of bounds or run code | Not controlled yet: `anet` does not reach this runtime until the next spec, which loads only verified bundles from memory and fuzzes the readers it exposes | next spec | Not controlled |
+
 ### The NPU card sub-engine (specs/0082)
 
 `accelerators/npu-card/` holds the runtime for Hailo's M.2 and PCIe NPU cards, imported whole in two lines (`line-5` for Hailo-10H, `line-4` for Hailo-8 and 8L) and renamed as Antinet's (`libanet_accel_rt`); only the paths the closed kernel driver creates are kept byte for byte. The runtime reaches the card over PCIe through Hailo's GPL kernel driver, and the card runs Hailo's binary firmware; neither is in the repository.

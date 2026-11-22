@@ -1,0 +1,22 @@
+{
+  "forbidden": {
+    "5": [
+      "c46a930815e01956b23cc75677837827d713d6042ca1f0b7f0d706cb70b4a405"
+    ],
+    "19": [
+      "4bb2ed2d9cf0d7aa5aeb846d57f521d96347243844bd6d9ebce896e8d695ebf9",
+      "9150af120ec93ae9f6aba628b6165520d2ce9821823ea92259b152e7659d9d49",
+      "e8307427b83a535cddad3650e1f3fcbf605331e2381e6491bef3d528a35707d6"
+    ]
+  },
+  "allowed": [
+    {
+      "length": 22,
+      "sha256": "e354ee0179924b794a4b7f509067f1fb93eff99c19a02414afe8a8c71de1fae0"
+    },
+    {
+      "length": 27,
+      "sha256": "69696d1ff09ad8dabe44c0da785845d89fb3df46d7c38d4ca16ef034bd9e8860"
+    }
+  ]
+}

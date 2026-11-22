@@ -1,0 +1,1334 @@
+// Copyright (C) 2023-2026 Intel Corporation
+// SPDX-License-Identifier: Apache-2.0
+
+#include <filesystem>
+
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+#include <pybind11/stl_bind.h>
+#include <pybind11/stl/filesystem.h>
+#include <pybind11/functional.h>
+
+#include "anet_lm/image_generation/autoencoder_kl.hpp"
+#include "anet_lm/image_generation/autoencoder_kl_qwen_image.hpp"
+#include "anet_lm/image_generation/clip_text_model.hpp"
+#include "anet_lm/image_generation/clip_text_model_with_projection.hpp"
+#include "anet_lm/image_generation/t5_encoder_model.hpp"
+#include "anet_lm/image_generation/unet2d_condition_model.hpp"
+#include "anet_lm/image_generation/sd3_transformer_2d_model.hpp"
+#include "anet_lm/image_generation/flux_transformer_2d_model.hpp"
+#include "anet_lm/image_generation/flux2_transformer_2d_model.hpp"
+#include "anet_lm/image_generation/qwen3_text_encoder.hpp"
+#include "anet_lm/image_generation/qwen2_5_vl_for_conditional_generation.hpp"
+#include "anet_lm/image_generation/qwen_image_transformer_2d_model.hpp"
+#include "anet_lm/image_generation/zimage_transformer_2d_model.hpp"
+
+#include "tokenizer/tokenizers_path.hpp"
+#include "py_utils.hpp"
+
+namespace py = pybind11;
+namespace pyutils = ov::anet_lm::pybind::utils;
+
+void init_clip_text_model(py::module_& m) {
+    auto clip_text_model = py::class_<ov::anet_lm::CLIPTextModel>(m, "CLIPTextModel", "CLIPTextModel class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModel>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory",
+        R"(
+            CLIPTextModel class
+            root_dir (os.PathLike): Model root directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModel>(root_dir, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            CLIPTextModel class
+            root_dir (os.PathLike): Model root directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::CLIPTextModel& model) {
+            return std::make_unique<ov::anet_lm::CLIPTextModel>(model);
+        }),
+        py::arg("model"), "CLIPText model"
+        R"(
+            CLIPTextModel class
+            model (CLIPTextModel): CLIPText model
+        )");
+
+    py::class_<ov::anet_lm::CLIPTextModel::Config>(clip_text_model, "Config", "This class is used for storing CLIPTextModel config.")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::CLIPTextModel::Config>(config_path);
+        }),
+        py::arg("config_path"))
+        .def_readwrite("max_position_embeddings", &ov::anet_lm::CLIPTextModel::Config::max_position_embeddings)
+        .def_readwrite("num_hidden_layers", &ov::anet_lm::CLIPTextModel::Config::num_hidden_layers);
+
+    clip_text_model.def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::CLIPTextModel::Config& config,
+            const ov::anet_lm::Tokenizer& clip_tokenizer
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModel>(model, weights, config, clip_tokenizer);
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "CLIPTextModel config",
+        py::arg("clip_tokenizer"), "Tokenizer for text encoding",
+        R"(
+            CLIPTextModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (CLIPTextModel.Config): CLIPTextModel configuration.
+            clip_tokenizer (Tokenizer): Tokenizer for text encoding.
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::CLIPTextModel::Config& config,
+            const ov::anet_lm::Tokenizer& clip_tokenizer,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModel>(model, weights, config, clip_tokenizer, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "CLIPTextModel config",
+        py::arg("clip_tokenizer"), "Tokenizer for text encoding",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            CLIPTextModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (CLIPTextModel.Config): CLIPTextModel configuration.
+            clip_tokenizer (Tokenizer): Tokenizer for text encoding.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](
+            const ov::Tensor& blob_tensor,
+            const ov::anet_lm::CLIPTextModel::Config& config,
+            const ov::anet_lm::Tokenizer& clip_tokenizer,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModel>(blob_tensor, config, clip_tokenizer, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("blob_tensor"), "Pre-read compiled model blob tensor",
+        py::arg("config"), "CLIPTextModel config",
+        py::arg("clip_tokenizer"), "Tokenizer for text encoding",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            CLIPTextModel class constructor from blob tensor.
+            blob_tensor (ov.Tensor): Pre-read compiled model blob tensor.
+            config (CLIPTextModel.Config): CLIPTextModel configuration.
+            clip_tokenizer (Tokenizer): Tokenizer for text encoding.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def("get_config", &ov::anet_lm::CLIPTextModel::get_config)
+        .def("reshape", &ov::anet_lm::CLIPTextModel::reshape, py::arg("batch_size"))
+        .def("set_adapters", &ov::anet_lm::CLIPTextModel::set_adapters, py::arg("adapters"))
+        .def("infer", 
+            &ov::anet_lm::CLIPTextModel::infer, 
+            py::call_guard<py::gil_scoped_release>(), 
+            py::arg("pos_prompt"), 
+            py::arg("neg_prompt"), 
+            py::arg("do_classifier_free_guidance"))
+        .def("get_output_tensor", &ov::anet_lm::CLIPTextModel::get_output_tensor, py::arg("idx"))
+        .def(
+            "compile",
+            [](ov::anet_lm::CLIPTextModel& self,
+                const std::string& device,
+                const py::kwargs& kwargs
+            ) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                {
+                    py::gil_scoped_release rel;
+                    self.compile(device,  map);
+                }
+            },
+            py::arg("device"), "device on which inference will be done",
+            R"(
+                Compiles the model.
+                device (str): Device to run the model on (e.g., CPU, GPU).
+                kwargs: Device properties.
+            )")
+        .def(
+            "export_model",
+             &ov::anet_lm::CLIPTextModel::export_model,
+             py::arg("export_path"),
+             R"(
+                Exports compiled model to a specified directory. Can significantly reduce model load time, especially for large models.
+                export_path (os.PathLike): A path to a directory to export compiled model to.
+
+                Use `blob_path` property to load previously exported models.
+            )");
+}
+
+void init_clip_text_model_with_projection(py::module_& m) {
+    py::class_<ov::anet_lm::CLIPTextModelWithProjection, ov::anet_lm::CLIPTextModel>(m, "CLIPTextModelWithProjection", "CLIPTextModelWithProjection class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModelWithProjection>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory",
+        R"(
+            CLIPTextModelWithProjection class
+            root_dir (os.PathLike): Model root directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModelWithProjection>(root_dir, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            CLIPTextModelWithProjection class
+            root_dir (os.PathLike): Model root directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::CLIPTextModelWithProjection& model) {
+            return std::make_unique<ov::anet_lm::CLIPTextModelWithProjection>(model);
+        }),
+        py::arg("model"), "CLIPText model"
+        R"(
+            CLIPTextModelWithProjection class
+            model (CLIPTextModelWithProjection): CLIPText model with projection
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::CLIPTextModelWithProjection::Config& config,
+            const ov::anet_lm::Tokenizer& clip_tokenizer
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModelWithProjection>(model, weights, config, clip_tokenizer);
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "CLIPTextModelWithProjection config",
+        py::arg("clip_tokenizer"), "Tokenizer for text encoding",
+        R"(
+            CLIPTextModelWithProjection class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (CLIPTextModelWithProjection.Config): CLIPTextModelWithProjection configuration.
+            clip_tokenizer (Tokenizer): Tokenizer for text encoding.
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::CLIPTextModelWithProjection::Config& config,
+            const ov::anet_lm::Tokenizer& clip_tokenizer,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModelWithProjection>(model, weights, config, clip_tokenizer, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "CLIPTextModelWithProjection config",
+        py::arg("clip_tokenizer"), "Tokenizer for text encoding",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            CLIPTextModelWithProjection class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (CLIPTextModelWithProjection.Config): CLIPTextModelWithProjection configuration.
+            clip_tokenizer (Tokenizer): Tokenizer for text encoding.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](
+            const ov::Tensor& blob_tensor,
+            const ov::anet_lm::CLIPTextModelWithProjection::Config& config,
+            const ov::anet_lm::Tokenizer& clip_tokenizer,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::CLIPTextModelWithProjection>(blob_tensor, config, clip_tokenizer, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("blob_tensor"), "Pre-read compiled model blob tensor",
+        py::arg("config"), "CLIPTextModelWithProjection config",
+        py::arg("clip_tokenizer"), "Tokenizer for text encoding",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            CLIPTextModelWithProjection class constructor from blob tensor.
+            blob_tensor (ov.Tensor): Pre-read compiled model blob tensor.
+            config (CLIPTextModelWithProjection.Config): CLIPTextModelWithProjection configuration.
+            clip_tokenizer (Tokenizer): Tokenizer for text encoding.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )");
+}
+
+void init_t5_encoder_model(py::module_& m) {
+    auto t5_encoder_model = py::class_<ov::anet_lm::T5EncoderModel>(m, "T5EncoderModel", "T5EncoderModel class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::T5EncoderModel>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory",
+        R"(
+            T5EncoderModel class
+            root_dir (os.PathLike): Model root directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::T5EncoderModel>(root_dir, device,  pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            T5EncoderModel class
+            root_dir (os.PathLike): Model root directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::T5EncoderModel& model) {
+            return std::make_unique<ov::anet_lm::T5EncoderModel>(model);
+        }),
+        py::arg("model"), "T5EncoderModel model"
+        R"(
+            T5EncoderModel class
+            model (T5EncoderModel): T5EncoderModel model
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::Tokenizer& tokenizer
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::T5EncoderModel>(model, weights, tokenizer);
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("tokenizer"), "Tokenizer for text encoding",
+        R"(
+            T5EncoderModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            tokenizer (Tokenizer): Tokenizer for text encoding.
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::Tokenizer& tokenizer,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::T5EncoderModel>(model, weights, tokenizer, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("tokenizer"), "Tokenizer for text encoding",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            T5EncoderModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            tokenizer (Tokenizer): Tokenizer for text encoding.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def("reshape", &ov::anet_lm::T5EncoderModel::reshape, py::arg("batch_size"), py::arg("max_sequence_length"))
+        .def("infer",
+            [](
+                ov::anet_lm::T5EncoderModel& self,
+                const std::string& pos_prompt,
+                const std::string& neg_prompt,
+                bool do_classifier_free_guidance,
+                int max_sequence_length,
+                const py::kwargs& kwargs
+            ) {
+                ov::AnyMap tokenization_params = pyutils::kwargs_to_any_map(kwargs);
+                py::gil_scoped_release rel;
+                return self.infer(
+                    pos_prompt,
+                    neg_prompt,
+                    do_classifier_free_guidance,
+                    max_sequence_length,
+                    tokenization_params
+                );
+            },
+            py::arg("pos_prompt"), 
+            py::arg("neg_prompt"), 
+            py::arg("do_classifier_free_guidance"), 
+            py::arg("max_sequence_length"))
+        .def("get_output_tensor", &ov::anet_lm::T5EncoderModel::get_output_tensor, py::arg("idx"))
+        .def(
+            "compile",
+            [](ov::anet_lm::T5EncoderModel& self,
+                const std::string& device,
+                const py::kwargs& kwargs
+            ) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                {
+                    py::gil_scoped_release rel;
+                    self.compile(device, map);
+                }
+            },
+            py::arg("device"), "device on which inference will be done",
+            R"(
+                Compiles the model.
+                device (str): Device to run the model on (e.g., CPU, GPU).
+                kwargs: Device properties.
+            )");
+}
+
+void init_unet2d_condition_model(py::module_& m) {
+    auto unet2d_condition_model = py::class_<ov::anet_lm::UNet2DConditionModel>(m, "UNet2DConditionModel", "UNet2DConditionModel class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            return std::make_unique<ov::anet_lm::UNet2DConditionModel>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory",
+        R"(
+            UNet2DConditionModel class
+            root_dir (os.PathLike): Model root directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::UNet2DConditionModel>(root_dir, device,  pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            UNet2DConditionModel class
+            root_dir (os.PathLike): Model root directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::UNet2DConditionModel& model) {
+            return std::make_unique<ov::anet_lm::UNet2DConditionModel>(model);
+        }),
+        py::arg("model"), "UNet2DConditionModel model"
+        R"(
+            UNet2DConditionModel class
+            model (UNet2DConditionModel): UNet2DConditionModel model
+        )");
+
+    py::class_<ov::anet_lm::UNet2DConditionModel::Config>(unet2d_condition_model, "Config", "This class is used for storing UNet2DConditionModel config.")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::UNet2DConditionModel::Config>(config_path);
+        }),
+        py::arg("config_path"))
+        .def_readwrite("in_channels", &ov::anet_lm::UNet2DConditionModel::Config::in_channels)
+        .def_readwrite("sample_size", &ov::anet_lm::UNet2DConditionModel::Config::sample_size)
+        .def_readwrite("time_cond_proj_dim", &ov::anet_lm::UNet2DConditionModel::Config::time_cond_proj_dim);
+
+    unet2d_condition_model.def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::UNet2DConditionModel::Config& config,
+            const size_t vae_scale_factor
+        ) {
+            return std::make_unique<ov::anet_lm::UNet2DConditionModel>(model, weights, config, vae_scale_factor);
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "UNet2DConditionModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        R"(
+            UNet2DConditionModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (UNet2DConditionModel.Config): UNet2DConditionModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::UNet2DConditionModel::Config& config,
+            const size_t vae_scale_factor,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::UNet2DConditionModel>(model, weights, config, vae_scale_factor, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "UNet2DConditionModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            UNet2DConditionModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (UNet2DConditionModel.Config): UNet2DConditionModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](
+            const ov::Tensor& blob_tensor,
+            const ov::anet_lm::UNet2DConditionModel::Config& config,
+            const size_t vae_scale_factor,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::UNet2DConditionModel>(blob_tensor, config, vae_scale_factor, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("blob_tensor"), "Pre-read compiled model blob tensor",
+        py::arg("config"), "UNet2DConditionModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            UNet2DConditionModel class constructor from blob tensor.
+            blob_tensor (ov.Tensor): Pre-read compiled model blob tensor.
+            config (UNet2DConditionModel.Config): UNet2DConditionModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def("get_config", &ov::anet_lm::UNet2DConditionModel::get_config)
+        .def("reshape", &ov::anet_lm::UNet2DConditionModel::reshape, py::arg("batch_size"), py::arg("height"), py::arg("width"), py::arg("tokenizer_model_max_length"))
+        .def("set_adapters", &ov::anet_lm::UNet2DConditionModel::set_adapters, py::arg("adapters"))
+        .def("infer", 
+            &ov::anet_lm::UNet2DConditionModel::infer, 
+            py::call_guard<py::gil_scoped_release>(),
+            py::arg("sample"), 
+            py::arg("timestep"))
+        .def("set_hidden_states", &ov::anet_lm::UNet2DConditionModel::set_hidden_states, py::arg("tensor_name"), py::arg("encoder_hidden_states"))
+        .def("do_classifier_free_guidance", &ov::anet_lm::UNet2DConditionModel::do_classifier_free_guidance, py::arg("guidance_scale"))
+        .def(
+            "compile",
+            [](ov::anet_lm::UNet2DConditionModel& self,
+                const std::string& device,
+                const py::kwargs& kwargs
+            ) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                {
+                    py::gil_scoped_release rel;
+                    self.compile(device,  map);
+                }
+            },
+            py::arg("device"), "device on which inference will be done",
+            R"(
+                Compiles the model.
+                device (str): Device to run the model on (e.g., CPU, GPU).
+                kwargs: Device properties.
+            )")
+        .def("export_model", &ov::anet_lm::UNet2DConditionModel::export_model, py::arg("export_path"), R"(
+                Exports compiled model to a specified directory. Can significantly reduce model load time, especially for large models.
+                export_path (os.PathLike): A path to a directory to export compiled model to.
+
+                Use `blob_path` property to load previously exported models.
+            )");
+}
+
+void init_sd3_transformer_2d_model(py::module_& m) {
+    auto sd3_transformer_2d_model = py::class_<ov::anet_lm::SD3Transformer2DModel>(m, "SD3Transformer2DModel", "SD3Transformer2DModel class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            return std::make_unique<ov::anet_lm::SD3Transformer2DModel>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory",
+        R"(
+            SD3Transformer2DModel class
+            root_dir (os.PathLike): Model root directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::SD3Transformer2DModel>(root_dir, device,  pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            SD3Transformer2DModel class
+            root_dir (os.PathLike): Model root directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::SD3Transformer2DModel& model) {
+            return std::make_unique<ov::anet_lm::SD3Transformer2DModel>(model);
+        }),
+        py::arg("model"), "SD3Transformer2DModel model"
+        R"(
+            SD3Transformer2DModel class
+            model (SD3Transformer2DModel): SD3Transformer2DModel model
+        )");
+
+    py::class_<ov::anet_lm::SD3Transformer2DModel::Config>(sd3_transformer_2d_model, "Config", "This class is used for storing SD3Transformer2DModel config.")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::SD3Transformer2DModel::Config>(config_path);
+        }),
+        py::arg("config_path"))
+        .def_readwrite("in_channels", &ov::anet_lm::SD3Transformer2DModel::Config::in_channels)
+        .def_readwrite("sample_size", &ov::anet_lm::SD3Transformer2DModel::Config::sample_size)
+        .def_readwrite("patch_size", &ov::anet_lm::SD3Transformer2DModel::Config::patch_size)
+        .def_readwrite("joint_attention_dim", &ov::anet_lm::SD3Transformer2DModel::Config::joint_attention_dim);
+
+    sd3_transformer_2d_model.def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::SD3Transformer2DModel::Config& config,
+            const size_t vae_scale_factor
+        ) {
+            return std::make_unique<ov::anet_lm::SD3Transformer2DModel>(model, weights, config, vae_scale_factor);
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "SD3Transformer2DModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        R"(
+            SD3Transformer2DModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (SD3Transformer2DModel.Config): SD3Transformer2DModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::SD3Transformer2DModel::Config& config,
+            const size_t vae_scale_factor,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::SD3Transformer2DModel>(model, weights, config, vae_scale_factor, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "SD3Transformer2DModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            SD3Transformer2DModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (SD3Transformer2DModel.Config): SD3Transformer2DModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def("get_config", &ov::anet_lm::SD3Transformer2DModel::get_config)
+        .def("reshape", &ov::anet_lm::SD3Transformer2DModel::reshape, py::arg("batch_size"), py::arg("height"), py::arg("width"), py::arg("tokenizer_model_max_length"))
+        .def("infer", 
+            &ov::anet_lm::SD3Transformer2DModel::infer, 
+            py::call_guard<py::gil_scoped_release>(),
+            py::arg("latent"), 
+            py::arg("timestep"))
+        .def("set_hidden_states", &ov::anet_lm::SD3Transformer2DModel::set_hidden_states, py::arg("tensor_name"), py::arg("encoder_hidden_states"))
+        .def(
+            "compile",
+            [](ov::anet_lm::SD3Transformer2DModel& self,
+                const std::string& device,
+                const py::kwargs& kwargs
+            ) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                {
+                    py::gil_scoped_release rel;
+                    self.compile(device,  map);
+                }
+            },
+            py::arg("device"), "device on which inference will be done",
+            R"(
+                Compiles the model.
+                device (str): Device to run the model on (e.g., CPU, GPU).
+                kwargs: Device properties.
+            )");
+}
+
+void init_flux_transformer_2d_model(py::module_& m) {
+    auto flux_transformer_2d_model = py::class_<ov::anet_lm::FluxTransformer2DModel>(m, "FluxTransformer2DModel", "FluxTransformer2DModel class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            return std::make_unique<ov::anet_lm::FluxTransformer2DModel>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory",
+        R"(
+            FluxTransformer2DModel class
+            root_dir (os.PathLike): Model root directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::FluxTransformer2DModel>(root_dir, device,  pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            FluxTransformer2DModel class
+            root_dir (os.PathLike): Model root directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::FluxTransformer2DModel& model) {
+            return std::make_unique<ov::anet_lm::FluxTransformer2DModel>(model);
+        }),
+        py::arg("model"), "FluxTransformer2DModel model"
+        R"(
+            FluxTransformer2DModel class
+            model (FluxTransformer2DModel): FluxTransformer2DModel model
+        )");
+
+    py::class_<ov::anet_lm::FluxTransformer2DModel::Config>(flux_transformer_2d_model, "Config", "This class is used for storing FluxTransformer2DModel config.")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::FluxTransformer2DModel::Config>(config_path);
+        }),
+        py::arg("config_path"))
+        .def_readwrite("in_channels", &ov::anet_lm::FluxTransformer2DModel::Config::in_channels)
+        .def_readwrite("default_sample_size", &ov::anet_lm::FluxTransformer2DModel::Config::m_default_sample_size);
+
+    flux_transformer_2d_model.def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::FluxTransformer2DModel::Config& config,
+            const size_t vae_scale_factor
+        ) {
+            return std::make_unique<ov::anet_lm::FluxTransformer2DModel>(model, weights, config, vae_scale_factor);
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "FluxTransformer2DModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        R"(
+            FluxTransformer2DModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (FluxTransformer2DModel.Config): FluxTransformer2DModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::FluxTransformer2DModel::Config& config,
+            const size_t vae_scale_factor,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::FluxTransformer2DModel>(model, weights, config, vae_scale_factor, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "FluxTransformer2DModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            FluxTransformer2DModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (FluxTransformer2DModel.Config): FluxTransformer2DModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def("get_config", &ov::anet_lm::FluxTransformer2DModel::get_config)
+        .def("reshape", &ov::anet_lm::FluxTransformer2DModel::reshape, py::arg("batch_size"), py::arg("height"), py::arg("width"), py::arg("tokenizer_model_max_length"))
+        .def("infer", 
+            &ov::anet_lm::FluxTransformer2DModel::infer, 
+            py::call_guard<py::gil_scoped_release>(), 
+            py::arg("latent"), 
+            py::arg("timestep"))
+        .def("set_hidden_states", &ov::anet_lm::FluxTransformer2DModel::set_hidden_states, py::arg("tensor_name"), py::arg("encoder_hidden_states"))
+        .def(
+            "compile",
+            [](ov::anet_lm::FluxTransformer2DModel& self,
+               const std::string& device,
+               const py::kwargs& kwargs
+            ) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                {
+                    py::gil_scoped_release rel;
+                    self.compile(device,  map);
+                }
+            },
+            py::arg("device"), "device on which inference will be done",
+            R"(
+                Compiles the model.
+                device (str): Device to run the model on (e.g., CPU, GPU).
+                kwargs: Device properties.
+            )");
+}
+
+void init_flux2_transformer_2d_model(py::module_& m) {
+    auto flux2_transformer_2d_model = py::class_<ov::anet_lm::Flux2Transformer2DModel>(m, "Flux2Transformer2DModel", "Flux2Transformer2DModel class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            return std::make_unique<ov::anet_lm::Flux2Transformer2DModel>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory",
+        R"(
+            Flux2Transformer2DModel class
+            root_dir (os.PathLike): Model root directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::Flux2Transformer2DModel>(root_dir, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            Flux2Transformer2DModel class
+            root_dir (os.PathLike): Model root directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::Flux2Transformer2DModel& model) {
+            return std::make_unique<ov::anet_lm::Flux2Transformer2DModel>(model);
+        }),
+        py::arg("model"), "Flux2Transformer2DModel model"
+        R"(
+            Flux2Transformer2DModel class
+            model (Flux2Transformer2DModel): Flux2Transformer2DModel model
+        )");
+
+    py::class_<ov::anet_lm::Flux2Transformer2DModel::Config>(flux2_transformer_2d_model, "Config", "This class is used for storing Flux2Transformer2DModel config.")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::Flux2Transformer2DModel::Config>(config_path);
+        }),
+        py::arg("config_path"))
+        .def_readwrite("in_channels", &ov::anet_lm::Flux2Transformer2DModel::Config::in_channels)
+        .def_readwrite("guidance_embeds", &ov::anet_lm::Flux2Transformer2DModel::Config::guidance_embeds)
+        .def_readwrite("default_sample_size", &ov::anet_lm::Flux2Transformer2DModel::Config::default_sample_size);
+
+    flux2_transformer_2d_model.def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::Flux2Transformer2DModel::Config& config,
+            const size_t vae_scale_factor
+        ) {
+            return std::make_unique<ov::anet_lm::Flux2Transformer2DModel>(model, weights, config, vae_scale_factor);
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "Flux2Transformer2DModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        R"(
+            Flux2Transformer2DModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (Flux2Transformer2DModel.Config): Flux2Transformer2DModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+        )")
+        .def(py::init([](
+            const std::string& model,
+            const ov::Tensor& weights,
+            const ov::anet_lm::Flux2Transformer2DModel::Config& config,
+            const size_t vae_scale_factor,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::Flux2Transformer2DModel>(model, weights, config, vae_scale_factor, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("model"), "string with pre-read model",
+        py::arg("weights"), "ov::Tensor with pre-read model weights",
+        py::arg("config"), "Flux2Transformer2DModel config",
+        py::arg("vae_scale_factor"), "VAE scale factor",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            Flux2Transformer2DModel class constructor.
+            model (str): Pre-read model.
+            weights (ov.Tensor): Pre-read model weights tensor.
+            config (Flux2Transformer2DModel.Config): Flux2Transformer2DModel configuration.
+            vae_scale_factor (int): VAE scale factor.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def("get_config", &ov::anet_lm::Flux2Transformer2DModel::get_config)
+        .def("reshape", &ov::anet_lm::Flux2Transformer2DModel::reshape, py::arg("batch_size"), py::arg("height"), py::arg("width"), py::arg("tokenizer_model_max_length"))
+        .def("infer",
+            &ov::anet_lm::Flux2Transformer2DModel::infer,
+            py::call_guard<py::gil_scoped_release>(),
+            py::arg("latent"),
+            py::arg("timestep"))
+        .def("set_hidden_states", &ov::anet_lm::Flux2Transformer2DModel::set_hidden_states, py::arg("tensor_name"), py::arg("encoder_hidden_states"))
+        .def(
+            "compile",
+            [](ov::anet_lm::Flux2Transformer2DModel& self,
+               const std::string& device,
+               const py::kwargs& kwargs
+            ) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                {
+                    py::gil_scoped_release rel;
+                    self.compile(device, map);
+                }
+            },
+            py::arg("device"), "device on which inference will be done",
+            R"(
+                Compiles the model.
+                device (str): Device to run the model on (e.g., CPU, GPU).
+                kwargs: Device properties.
+            )");
+}
+
+void init_zimage_transformer_2d_model(py::module_& m) {
+    auto cls = py::class_<ov::anet_lm::ZImageTransformer2DModel>(m, "ZImageTransformer2DModel", "ZImageTransformer2DModel class.")
+        .def(py::init<const std::filesystem::path&>(), py::arg("root_dir"), "Model root directory")
+        .def(py::init([](const std::filesystem::path& root_dir,
+                         const std::string& device,
+                         const py::kwargs& kwargs) {
+            return std::make_unique<ov::anet_lm::ZImageTransformer2DModel>(root_dir, device, pyutils::kwargs_to_any_map(kwargs));
+        }), py::arg("root_dir"), py::arg("device"), "Device on which inference will be done")
+        .def(py::init<const ov::anet_lm::ZImageTransformer2DModel&>(), py::arg("model"));
+
+    py::class_<ov::anet_lm::ZImageTransformer2DModel::Config>(cls, "Config")
+        .def(py::init<const std::filesystem::path&>(), py::arg("config_path"))
+        .def_readwrite("in_channels", &ov::anet_lm::ZImageTransformer2DModel::Config::in_channels)
+        .def_readwrite("out_channels", &ov::anet_lm::ZImageTransformer2DModel::Config::out_channels)
+        .def_readwrite("sample_size", &ov::anet_lm::ZImageTransformer2DModel::Config::sample_size);
+
+    cls.def(py::init<const std::string&,
+                     const ov::Tensor&,
+                     const ov::anet_lm::ZImageTransformer2DModel::Config&,
+                     size_t>(),
+            py::arg("model"), py::arg("weights"), py::arg("config"), py::arg("vae_scale_factor"))
+        .def(py::init([](const std::string& model,
+                         const ov::Tensor& weights,
+                         const ov::anet_lm::ZImageTransformer2DModel::Config& config,
+                         size_t vae_scale_factor,
+                         const std::string& device,
+                         const py::kwargs& kwargs) {
+            return std::make_unique<ov::anet_lm::ZImageTransformer2DModel>(
+                model, weights, config, vae_scale_factor, device, pyutils::kwargs_to_any_map(kwargs));
+        }), py::arg("model"), py::arg("weights"), py::arg("config"), py::arg("vae_scale_factor"), py::arg("device"))
+        .def("get_config", &ov::anet_lm::ZImageTransformer2DModel::get_config)
+        .def("reshape", &ov::anet_lm::ZImageTransformer2DModel::reshape,
+             py::arg("batch_size"), py::arg("height"), py::arg("width"), py::arg("tokenizer_model_max_length"))
+        .def("step", &ov::anet_lm::ZImageTransformer2DModel::step,
+             py::call_guard<py::gil_scoped_release>(),
+             py::arg("sample"), py::arg("timestep"), py::arg("encoder_hidden_states"))
+        .def("set_hidden_states", &ov::anet_lm::ZImageTransformer2DModel::set_hidden_states,
+             py::arg("tensor_name"), py::arg("encoder_hidden_states"))
+        .def("compile", [](ov::anet_lm::ZImageTransformer2DModel& self,
+                            const std::string& device,
+                            const py::kwargs& kwargs) {
+            const ov::AnyMap properties = pyutils::kwargs_to_any_map(kwargs);
+            py::gil_scoped_release release;
+            self.compile(device, properties);
+        }, py::arg("device"));
+}
+
+void init_qwen3_text_encoder(py::module_& m) {
+    auto qwen3_text_encoder = py::class_<ov::anet_lm::Qwen3TextEncoder>(m, "Qwen3TextEncoder", "Qwen3TextEncoder class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::Qwen3TextEncoder>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory",
+        R"(
+            Qwen3TextEncoder class
+            root_dir (os.PathLike): Model root directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::Qwen3TextEncoder>(root_dir, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            Qwen3TextEncoder class
+            root_dir (os.PathLike): Model root directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::Qwen3TextEncoder& model) {
+            return std::make_unique<ov::anet_lm::Qwen3TextEncoder>(model);
+        }),
+        py::arg("model"), "Qwen3TextEncoder model"
+        R"(
+            Qwen3TextEncoder class
+            model (Qwen3TextEncoder): Qwen3TextEncoder model
+        )");
+
+    py::class_<ov::anet_lm::Qwen3TextEncoder::Config>(qwen3_text_encoder, "Config", "This class is used for storing Qwen3TextEncoder config.")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::Qwen3TextEncoder::Config>(config_path);
+        }),
+        py::arg("config_path"))
+        .def_readwrite("hidden_size", &ov::anet_lm::Qwen3TextEncoder::Config::hidden_size)
+        .def_readwrite("num_hidden_layers", &ov::anet_lm::Qwen3TextEncoder::Config::num_hidden_layers)
+        .def_readwrite("hidden_states_layers", &ov::anet_lm::Qwen3TextEncoder::Config::hidden_states_layers);
+
+    qwen3_text_encoder
+        .def("reshape", &ov::anet_lm::Qwen3TextEncoder::reshape, py::arg("batch_size"), py::arg("max_sequence_length"))
+        .def("infer",
+            [](ov::anet_lm::Qwen3TextEncoder& self,
+               const std::string& pos_prompt,
+               const std::string& neg_prompt,
+               bool do_classifier_free_guidance,
+               int max_sequence_length
+            ) {
+                py::gil_scoped_release rel;
+                return self.infer(pos_prompt, neg_prompt, do_classifier_free_guidance, max_sequence_length);
+            },
+            py::arg("pos_prompt"),
+            py::arg("neg_prompt"),
+            py::arg("do_classifier_free_guidance"),
+            py::arg("max_sequence_length"))
+        .def("get_config", &ov::anet_lm::Qwen3TextEncoder::get_config)
+        .def(
+            "compile",
+            [](ov::anet_lm::Qwen3TextEncoder& self,
+               const std::string& device,
+               const py::kwargs& kwargs
+            ) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                {
+                    py::gil_scoped_release rel;
+                    self.compile(device, map);
+                }
+            },
+            py::arg("device"), "device on which inference will be done",
+            R"(
+                Compiles the model.
+                device (str): Device to run the model on (e.g., CPU, GPU).
+                kwargs: Device properties.
+            )");
+}
+
+void init_autoencoder_kl(py::module_& m) {
+    auto autoencoder_kl = py::class_<ov::anet_lm::AutoencoderKL>(m, "AutoencoderKL", "AutoencoderKL class.")
+        .def(py::init([](const std::filesystem::path& vae_decoder_path) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_decoder_path);
+        }),
+        py::arg("vae_decoder_path"), "VAE decoder directory",
+        R"(
+            AutoencoderKL class initialized only with decoder model.
+            vae_decoder_path (os.PathLike): VAE decoder directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& vae_encoder_path,
+            const std::filesystem::path& vae_decoder_path
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_encoder_path, vae_decoder_path);
+        }),
+        py::arg("vae_encoder_path"), "VAE encoder directory",
+        py::arg("vae_decoder_path"), "VAE decoder directory",
+        R"(
+            AutoencoderKL class initialized with both encoder and decoder models.
+            vae_encoder_path (os.PathLike): VAE encoder directory.
+            vae_decoder_path (os.PathLike): VAE decoder directory.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& vae_decoder_path,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_decoder_path, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("vae_decoder_path"), "Root directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            AutoencoderKL class initialized only with decoder model.
+            vae_decoder_path (os.PathLike): VAE decoder directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](
+            const std::filesystem::path& vae_encoder_path,
+            const std::filesystem::path& vae_decoder_path,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_encoder_path, vae_decoder_path, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("vae_encoder_path"), "VAE encoder directory",
+        py::arg("vae_decoder_path"), "VAE decoder directory",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            AutoencoderKL class initialized with both encoder and decoder models.
+            vae_encoder_path (os.PathLike): VAE encoder directory.
+            vae_decoder_path (os.PathLike): VAE decoder directory.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](const ov::anet_lm::AutoencoderKL& model) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(model);
+        }),
+        py::arg("model"), "AutoencoderKL model"
+        R"(
+            AutoencoderKL class.
+            model (AutoencoderKL): AutoencoderKL model.
+        )");
+
+    py::class_<ov::anet_lm::AutoencoderKL::Config>(autoencoder_kl, "Config", "This class is used for storing AutoencoderKL config.")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL::Config>(config_path);
+        }),
+        py::arg("config_path"))
+        .def_readwrite("in_channels", &ov::anet_lm::AutoencoderKL::Config::in_channels)
+        .def_readwrite("latent_channels", &ov::anet_lm::AutoencoderKL::Config::latent_channels)
+        .def_readwrite("out_channels", &ov::anet_lm::AutoencoderKL::Config::out_channels)
+        .def_readwrite("scaling_factor", &ov::anet_lm::AutoencoderKL::Config::scaling_factor)
+        .def_readwrite("block_out_channels", &ov::anet_lm::AutoencoderKL::Config::block_out_channels);
+
+    autoencoder_kl.def(py::init([](
+            const std::string& vae_decoder_model,
+            const ov::Tensor& vae_decoder_weights,
+            const ov::anet_lm::AutoencoderKL::Config& vae_decoder_config
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_decoder_model, vae_decoder_weights, vae_decoder_config);
+        }),
+        py::arg("vae_decoder_model"), "Serialized VAE decoder model in OpenVINO IR format",
+        py::arg("vae_decoder_weights"), "VAE decoder weights tensor",
+        py::arg("vae_decoder_config"), "VAE decoder config",
+        R"(
+            AutoencoderKL class initialized only with decoder model from string and weights tensor.
+            vae_decoder_model (str): Serialized VAE decoder model in OpenVINO IR format.
+            vae_decoder_weights (ov.Tensor): VAE decoder weights tensor.
+            vae_decoder_config (AutoencoderKL.Config): VAE decoder configuration.
+        )")
+        .def(py::init([](
+            const std::string& vae_encoder_model,
+            const ov::Tensor& vae_encoder_weights,
+            const std::string& vae_decoder_model,
+            const ov::Tensor& vae_decoder_weights,
+            const ov::anet_lm::AutoencoderKL::Config& vae_decoder_config
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_encoder_model, vae_encoder_weights, vae_decoder_model, vae_decoder_weights, vae_decoder_config);
+        }),
+        py::arg("vae_encoder_model"), "Serialized VAE encoder model in OpenVINO IR format",
+        py::arg("vae_encoder_weights"), "VAE encoder weights tensor",
+        py::arg("vae_decoder_model"), "Serialized VAE decoder model in OpenVINO IR format",
+        py::arg("vae_decoder_weights"), "VAE decoder weights tensor",
+        py::arg("vae_decoder_config"), "VAE decoder config",
+        R"(
+            AutoencoderKL class initialized with both encoder and decoder models from string and weights tensors.
+            vae_encoder_model (str): Serialized VAE encoder model in OpenVINO IR format.
+            vae_encoder_weights (ov.Tensor): VAE encoder weights tensor.
+            vae_decoder_model (str): Serialized VAE decoder model in OpenVINO IR format.
+            vae_decoder_weights (ov.Tensor): VAE decoder weights tensor.
+            vae_decoder_config (AutoencoderKL.Config): VAE decoder configuration.
+        )")
+        .def(py::init([](
+            const std::string& vae_decoder_model,
+            const ov::Tensor& vae_decoder_weights,
+            const ov::anet_lm::AutoencoderKL::Config& vae_decoder_config,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_decoder_model, vae_decoder_weights, vae_decoder_config, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("vae_decoder_model"), "Serialized VAE decoder model in OpenVINO IR format",
+        py::arg("vae_decoder_weights"), "VAE decoder weights tensor",
+        py::arg("vae_decoder_config"), "VAE decoder config",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            AutoencoderKL class initialized only with decoder model from string and weights tensor with device and properties.
+            vae_decoder_model (str): Serialized VAE decoder model in OpenVINO IR format.
+            vae_decoder_weights (ov.Tensor): VAE decoder weights tensor.
+            vae_decoder_config (AutoencoderKL.Config): VAE decoder configuration.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](
+            const std::string& vae_encoder_model,
+            const ov::Tensor& vae_encoder_weights,
+            const std::string& vae_decoder_model,
+            const ov::Tensor& vae_decoder_weights,
+            const ov::anet_lm::AutoencoderKL::Config& vae_decoder_config,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_encoder_model, vae_encoder_weights, vae_decoder_model, vae_decoder_weights, vae_decoder_config, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("vae_encoder_model"), "Serialized VAE encoder model in OpenVINO IR format",
+        py::arg("vae_encoder_weights"), "VAE encoder weights tensor",
+        py::arg("vae_decoder_model"), "Serialized VAE decoder model in OpenVINO IR format",
+        py::arg("vae_decoder_weights"), "VAE decoder weights tensor",
+        py::arg("vae_decoder_config"), "VAE decoder config",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            AutoencoderKL class initialized with both encoder and decoder models from string and weights tensors with device and properties.
+            vae_encoder_model (str): Serialized VAE encoder model in OpenVINO IR format.
+            vae_encoder_weights (ov.Tensor): VAE encoder weights tensor.
+            vae_decoder_model (str): Serialized VAE decoder model in OpenVINO IR format.
+            vae_decoder_weights (ov.Tensor): VAE decoder weights tensor.
+            vae_decoder_config (AutoencoderKL.Config): VAE decoder configuration.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](
+            const ov::Tensor& vae_decoder_blob_tensor,
+            const ov::anet_lm::AutoencoderKL::Config& vae_decoder_config,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_decoder_blob_tensor, vae_decoder_config, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("vae_decoder_blob_tensor"), "Pre-read compiled VAE decoder model blob tensor",
+        py::arg("vae_decoder_config"), "VAE decoder config",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            AutoencoderKL class initialized only with decoder model from blob tensor.
+            vae_decoder_blob_tensor (ov.Tensor): Pre-read compiled VAE decoder model blob tensor.
+            vae_decoder_config (AutoencoderKL.Config): VAE decoder configuration.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def(py::init([](
+            const ov::Tensor& vae_encoder_blob_tensor,
+            const ov::Tensor& vae_decoder_blob_tensor,
+            const ov::anet_lm::AutoencoderKL::Config& vae_decoder_config,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::AutoencoderKL>(vae_encoder_blob_tensor, vae_decoder_blob_tensor, vae_decoder_config, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("vae_encoder_blob_tensor"), "Pre-read compiled VAE encoder model blob tensor",
+        py::arg("vae_decoder_blob_tensor"), "Pre-read compiled VAE decoder model blob tensor",
+        py::arg("vae_decoder_config"), "VAE decoder config",
+        py::arg("device"), "Device on which inference will be done",
+        R"(
+            AutoencoderKL class initialized with both encoder and decoder models from blob tensors.
+            vae_encoder_blob_tensor (ov.Tensor): Pre-read compiled VAE encoder model blob tensor.
+            vae_decoder_blob_tensor (ov.Tensor): Pre-read compiled VAE decoder model blob tensor.
+            vae_decoder_config (AutoencoderKL.Config): VAE decoder configuration.
+            device (str): Device on which inference will be done.
+            kwargs: Device properties.
+        )")
+        .def("reshape", &ov::anet_lm::AutoencoderKL::reshape, py::arg("batch_size"), py::arg("height"), py::arg("width"))
+        .def(
+            "compile",
+            [](ov::anet_lm::AutoencoderKL& self,
+                const std::string& device,
+                const py::kwargs& kwargs
+            ) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                {
+                    py::gil_scoped_release rel;
+                    self.compile(device,  map);
+                }
+            },
+            py::arg("device"), "device on which inference will be done",
+            R"(
+                Compiles the model.
+                device (str): Device to run the model on (e.g., CPU, GPU).
+                kwargs: Device properties.
+            )")
+        .def("decode", &ov::anet_lm::AutoencoderKL::decode, py::call_guard<py::gil_scoped_release>(), py::arg("latent"))
+        .def("encode", static_cast<ov::Tensor (ov::anet_lm::AutoencoderKL::*)(ov::Tensor, std::shared_ptr<ov::anet_lm::Generator>)>(&ov::anet_lm::AutoencoderKL::encode), py::call_guard<py::gil_scoped_release>(), py::arg("image"), py::arg("generator"))
+        .def("encode", static_cast<ov::Tensor (ov::anet_lm::AutoencoderKL::*)(ov::Tensor)>(&ov::anet_lm::AutoencoderKL::encode), py::call_guard<py::gil_scoped_release>(), py::arg("image"))
+        .def("get_config", &ov::anet_lm::AutoencoderKL::get_config)
+        .def("get_vae_scale_factor", &ov::anet_lm::AutoencoderKL::get_vae_scale_factor)
+        .def("export_model",
+            &ov::anet_lm::AutoencoderKL::export_model,
+            py::arg("export_path"),
+            R"(
+                Exports compiled models to a specified directory. Can significantly reduce model load time, especially for large models.
+                export_path (os.PathLike): A path to a directory to export compiled models to.
+
+                Use `blob_path` property to load previously exported models.
+            )"
+        );
+}
+
+void init_qwen2_5_vl(py::module_& m) {
+    auto cls = py::class_<ov::anet_lm::Qwen2_5_VLForConditionalGeneration>(m, "Qwen2_5_VLForConditionalGeneration", "Qwen2_5_VLForConditionalGeneration class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::Qwen2_5_VLForConditionalGeneration>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            ScopedVar env_manager(pyutils::anet_lm_tokenizers_module_path());
+            return std::make_unique<ov::anet_lm::Qwen2_5_VLForConditionalGeneration>(root_dir, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done");
+
+    py::class_<ov::anet_lm::Qwen2_5_VLForConditionalGeneration::Config>(cls, "Config")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::Qwen2_5_VLForConditionalGeneration::Config>(config_path);
+        }), py::arg("config_path"))
+        .def_readwrite("hidden_size", &ov::anet_lm::Qwen2_5_VLForConditionalGeneration::Config::hidden_size);
+
+    cls.def("reshape", &ov::anet_lm::Qwen2_5_VLForConditionalGeneration::reshape, py::arg("batch_size"), py::arg("max_sequence_length"))
+        .def("infer",
+            [](ov::anet_lm::Qwen2_5_VLForConditionalGeneration& self, const std::string& pos_prompt, const std::string& neg_prompt, bool do_classifier_free_guidance, int max_sequence_length) {
+                py::gil_scoped_release rel;
+                return self.infer(pos_prompt, neg_prompt, do_classifier_free_guidance, max_sequence_length);
+            },
+            py::arg("pos_prompt"), py::arg("neg_prompt"), py::arg("do_classifier_free_guidance"), py::arg("max_sequence_length"))
+        .def("get_encoder_attention_mask", &ov::anet_lm::Qwen2_5_VLForConditionalGeneration::get_encoder_attention_mask)
+        .def("get_config", &ov::anet_lm::Qwen2_5_VLForConditionalGeneration::get_config)
+        .def("compile",
+            [](ov::anet_lm::Qwen2_5_VLForConditionalGeneration& self, const std::string& device, const py::kwargs& kwargs) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                py::gil_scoped_release rel;
+                self.compile(device, map);
+            },
+            py::arg("device"));
+}
+
+void init_qwen_image_transformer_2d_model(py::module_& m) {
+    auto cls = py::class_<ov::anet_lm::QwenImageTransformer2DModel>(m, "QwenImageTransformer2DModel", "QwenImageTransformer2DModel class.")
+        .def(py::init([](const std::filesystem::path& root_dir) {
+            return std::make_unique<ov::anet_lm::QwenImageTransformer2DModel>(root_dir);
+        }),
+        py::arg("root_dir"), "Model root directory")
+        .def(py::init([](
+            const std::filesystem::path& root_dir,
+            const std::string& device,
+            const py::kwargs& kwargs
+        ) {
+            return std::make_unique<ov::anet_lm::QwenImageTransformer2DModel>(root_dir, device, pyutils::kwargs_to_any_map(kwargs));
+        }),
+        py::arg("root_dir"), "Model root directory",
+        py::arg("device"), "Device on which inference will be done");
+
+    py::class_<ov::anet_lm::QwenImageTransformer2DModel::Config>(cls, "Config")
+        .def(py::init([](const std::filesystem::path& config_path) {
+            return std::make_unique<ov::anet_lm::QwenImageTransformer2DModel::Config>(config_path);
+        }), py::arg("config_path"))
+        .def_readwrite("in_channels", &ov::anet_lm::QwenImageTransformer2DModel::Config::in_channels)
+        .def_readwrite("guidance_embeds", &ov::anet_lm::QwenImageTransformer2DModel::Config::guidance_embeds)
+        .def_readwrite("default_sample_size", &ov::anet_lm::QwenImageTransformer2DModel::Config::default_sample_size);
+
+    cls.def("get_config", &ov::anet_lm::QwenImageTransformer2DModel::get_config)
+        .def("reshape", &ov::anet_lm::QwenImageTransformer2DModel::reshape, py::arg("batch_size"), py::arg("height"), py::arg("width"), py::arg("tokenizer_model_max_length"))
+        .def("infer", &ov::anet_lm::QwenImageTransformer2DModel::infer, py::call_guard<py::gil_scoped_release>(), py::arg("latent"), py::arg("timestep"))
+        .def("set_hidden_states", &ov::anet_lm::QwenImageTransformer2DModel::set_hidden_states, py::arg("tensor_name"), py::arg("tensor"))
+        .def("compile",
+            [](ov::anet_lm::QwenImageTransformer2DModel& self, const std::string& device, const py::kwargs& kwargs) {
+                auto map = pyutils::kwargs_to_any_map(kwargs);
+                py::gil_scoped_release rel;
+                self.compile(device, map);
+            },
+            py::arg("device"));
+}
