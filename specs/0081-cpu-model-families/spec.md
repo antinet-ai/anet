@@ -25,8 +25,8 @@ Trees run on the CPU through a cloned specialist tree library under `engine/tree
 
 ## Context
 
-- **Decided by Ibrahim Rayamah, 2026-11-21:** clone the specialist for each class (HWC-11). Treelite was picked for trees on the CPU by the research of that day (TODO.md, specs/0080 status log).
-- **Read from source, Treelite 4.8.1** (`dmlc/treelite`, tag 4.8.1, commit 79c2fe214fd0619e39ee6b915a64c49389e625c5, Apache-2.0, 833 stars, maintained by the RAPIDS team at NVIDIA; cuML and Triton use it):
+- **Decided by Ibrahim Rayamah, 2026-11-21:** clone the specialist for each class (HWC-11). The tree library was picked for trees on the CPU by the research of that day (TODO.md, specs/0080 status log).
+- **Read from source, The tree library 4.8.1** (the upstream repository's tag 4.8.1, commit 79c2fe214fd0619e39ee6b915a64c49389e625c5, Apache-2.0, 833 stars, maintained by the RAPIDS team at NVIDIA; cuML and Triton use it):
   - About 12,000 lines of C++17 in `src/` and `include/`.
   - The runtime part is:
     - the model (`tree.h`, `detail/tree.h`, `contiguous_array`);
@@ -34,7 +34,7 @@ Trees run on the CPU through a cloned specialist tree library under `engine/tree
     - the predictor GTIL (`gtil/predict.cc`, `gtil/postprocessor.cc`).
   - The importers (XGBoost JSON/UBJSON, LightGBM, scikit-learn) and the model builder are build-machine work.
   - External headers: the predictor uses `mdspan`, and the GTIL configuration parser uses RapidJSON. Nothing else in the runtime part needs a third-party library.
-  - Loading from memory: `TreeliteDeserializeModelFromBytes`, through `DeserializeFromStream` on an in-memory stream.
+  - Loading from memory: the library's deserialize-from-bytes call, through `DeserializeFromStream` on an in-memory stream.
   - **No validation.** The deserializer checks the header and version but not that child indices are in range, that the trees are acyclic, or that split feature indices fit `num_feature`. A crafted file can make the predictor read out of bounds or loop forever.
   - It has no fuzz harness and no published advisories.
 - **Read from source, Antinet:**
@@ -50,7 +50,7 @@ Trees run on the CPU through a cloned specialist tree library under `engine/tree
 ## Scope
 
 In scope:
-- The import of Treelite under `engine/trees/`.
+- The import of the tree library under `engine/trees/`.
 - The `anet-trees` crate.
 - The trees entry format and backend in `anet-decide`.
 - The fuzz target.
@@ -67,7 +67,7 @@ Out of scope:
 
 | ID | Requirement |
 |---|---|
-| TRE-1 | Treelite 4.8.1 (commit 79c2fe21) SHALL be imported whole under `engine/trees/`, renamed as Antinet's tree library, with no upstream project name left in any file or path, as checked by `vision/scripts/check-names --names engine/trees/names.json engine/trees`. |
+| TRE-1 | The tree library 4.8.1 (commit 79c2fe21) SHALL be imported whole under `engine/trees/`, renamed as Antinet's tree library, with no upstream project name left in any file or path, as checked by `vision/scripts/check-names --names engine/trees/names.json engine/trees`. |
 | TRE-2 | The crate `anet-trees` SHALL compile only the runtime part of `engine/trees/` (model, binary serializer, predictor and the validation of TRE-4) with no network access and no header outside the repository. The predictor's `mdspan` views SHALL be replaced by plain index arithmetic, and the configuration parser that needs RapidJSON SHALL be left out of the build. |
 | TRE-3 | A decision bundle whose entry ends in `.trees` SHALL be a tree-ensemble model in the library's binary checkpoint format. `EntryFormat` SHALL report it as `trees`. |
 | TRE-4 | WHEN a trees bundle is loaded, `anet-trees` SHALL read it from the verified bytes in memory, never from a path. It SHALL then validate the whole model before any prediction, and IF any of the following holds, THEN it SHALL refuse the model with an error that names the tree, the node and the failed check: <br>• a child index outside the tree; <br>• a node reachable twice, or a depth above 512; <br>• a split feature index not below `num_feature`; <br>• a leaf vector whose size does not match the model's targets and classes; <br>• `num_feature`, `num_target` or a class count of zero or above 1,048,576; <br>• bytes left over after the model; <br>• a header version other than the imported library's. |
@@ -111,13 +111,13 @@ Out of scope:
 
 **Alternatives considered:**
 - *ONNX tree operators on ONNX Runtime.* Rejected: ONNX Runtime is a general runtime, not the tree specialist (HWC-11), and its source was pulled from GitHub on 2026-11-17.
-- *XGBoost's and LightGBM's own libraries.* Rejected: each reads only its own format and brings its training code. Treelite reads both and only predicts.
+- *XGBoost's and LightGBM's own libraries.* Rejected: each reads only its own format and brings its training code. The tree library reads both and only predicts.
 - *Compiling trees to C source (TL2cgen, m2cgen).* Rejected: TL2cgen is archived, m2cgen is stale, and compiled code cannot be loaded as a signed data file.
 - *Hummingbird (trees to tensors) on OpenVINO.* Kept for NPUs and GPUs later. On the CPU it is slower than direct traversal and adds a conversion step.
 
 **Trade-offs:**
-- The predictor is Treelite's reference predictor (GTIL), not a compiled one. Its speed is unmeasured and will be recorded with the coverage records.
-- Fixes to Treelite are taken by hand each release, as for `micro/`.
+- The predictor is the tree library's reference predictor, not a compiled one. Its speed is unmeasured and will be recorded with the coverage records.
+- Fixes to the tree library are taken by hand each release, as for `micro/`.
 
 ## Risks and open questions
 
