@@ -32,6 +32,7 @@ cc_library(
         "corstone_syscalls.cc",
         "corstone_system.c",
     ],
+    hdrs = ["corstone_platform.h"],
     additional_linker_inputs = [":corstone300.ld"],
     linkopts = [
         "-Wl,-u,__VECTOR_TABLE",

@@ -36,6 +36,27 @@ elseif(NOT ANET_MICRO_KERNELS STREQUAL "reference")
   message(FATAL_ERROR "ANET_MICRO_KERNELS must be reference or cmsis_nn")
 endif()
 
+# An NPU the device image drives (specs/0074, ETU-2): Arm's Ethos-U driver is built for the
+# configuration named here and the runtime's Ethos-U kernel runs the operator Vela writes. Empty
+# leaves the build as it was, with the operator registered but empty.
+set(ANET_MICRO_NPU "" CACHE STRING "NPU of the device image: empty, ethos-u55-128 or ethos-u85-256")
+set_property(CACHE ANET_MICRO_NPU PROPERTY STRINGS "" ethos-u55-128 ethos-u85-256)
+if(ANET_MICRO_NPU)
+  if(NOT ANET_MICRO_NPU MATCHES "^(ethos-u55-128|ethos-u85-256)$")
+    message(FATAL_ERROR "ANET_MICRO_NPU must be empty, ethos-u55-128 or ethos-u85-256, not ${ANET_MICRO_NPU}")
+  endif()
+  if(NOT ANET_MICRO_DEVICE)
+    message(FATAL_ERROR "ANET_MICRO_NPU needs a device build: use a target's toolchain file")
+  endif()
+  if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/ethos-u-core-driver")
+    message(FATAL_ERROR "ethos-u-core-driver is missing: run micro/scripts/fetch-third-party")
+  endif()
+  set(ETHOSU_TARGET_NPU_CONFIG "${ANET_MICRO_NPU}" CACHE STRING "" FORCE)
+  set(ETHOSU_LOG_SEVERITY "warning" CACHE STRING "" FORCE)
+  add_subdirectory("${ANET_MICRO_THIRD_PARTY}/ethos-u-core-driver" ethos-u-core-driver EXCLUDE_FROM_ALL SYSTEM)
+  set(ANET_MICRO_RUNTIME_CO_PROCESSOR "ethos_u" CACHE STRING "" FORCE)
+endif()
+
 set(ANET_MICRO_RUNTIME_FLATBUFFERS_DIR "${ANET_MICRO_THIRD_PARTY}/flatbuffers" CACHE PATH "" FORCE)
 set(ANET_MICRO_RUNTIME_KISSFFT_DIR "${ANET_MICRO_THIRD_PARTY}/kissfft" CACHE PATH "" FORCE)
 set(ANET_MICRO_RUNTIME_ENABLE_SIGNAL ON CACHE BOOL "" FORCE)

@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "corstone_platform.h"
+
 #define SYSTEM_CLOCK 25000000U
 uint32_t SystemCoreClock = SYSTEM_CLOCK;
 
@@ -27,10 +29,10 @@ void EthosU_IRQHandler(void) {
 void SystemCoreClockUpdate(void) { SystemCoreClock = SYSTEM_CLOCK; }
 
 void SystemInit(void) {
-  // 1. Set Vector Table Offset Register (VTOR) to ITCM base address
-  // (0x00000000)
+  // 1. Point the Vector Table Offset Register at the image's vector table (ITCM at 0 on
+  // Corstone-300, the boot ROM on Corstone-320).
   volatile uint32_t* const SCB_VTOR = (volatile uint32_t*)0xE000ED08;
-  *SCB_VTOR = 0x00000000UL;
+  *SCB_VTOR = (uint32_t)__VECTOR_TABLE;
 
   // 2. Enable FPU (CP10, CP11) and MVE/Helium (CP0..CP3) completely in CPACR
   // and NSACR
@@ -60,26 +62,31 @@ void SystemInit(void) {
   *PMU_CNTENSET = (1UL << 31);           // CCNTR_ENABLE
   __asm__ volatile("dsb\nisb" : : : "memory");
 
-  // 6. Enable CMSDK APB UART0 Transmit (CTRL at 0x49303008 = Bit 0 TXEN) right
-  // at system init
-  volatile uint32_t* const UART0_CTRL = (volatile uint32_t*)0x49303008;
+  // 6. Enable CMSDK APB UART0 Transmit (CTRL = base + 8, bit 0 TXEN) right at system init
+  // The baud divisor (base + 0x10) is set first, as Arm's reference platform does: the
+  // Corstone-320 simulator's UART sends nothing until it is.
+  volatile uint32_t* const UART0_BAUDDIV = (volatile uint32_t*)(ANET_CORSTONE_UART0_BASE + 0x10U);
+  volatile uint32_t* const UART0_CTRL = (volatile uint32_t*)(ANET_CORSTONE_UART0_BASE + 0x8U);
+  *UART0_BAUDDIV = SYSTEM_CLOCK / 115200U;
   *UART0_CTRL = 0x01UL;
   SystemCoreClock = SYSTEM_CLOCK;
 }
 
 __attribute__((constructor)) void CorstoneHardwareInit(void) {
+#if !defined(ANET_MICRO_DEVICE_WITHOUT_STDIO)
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
+#endif
 #if __has_include(<ethosu_driver.h>)
-  if (ethosu_init(&ethosu_drv_instance, /*base_address=*/(void*)0x48102000,
+  if (ethosu_init(&ethosu_drv_instance, /*base_address=*/(void*)ANET_CORSTONE_NPU_BASE,
                   /*fast_memory=*/(void*)0, /*fast_memory_size=*/0,
                   /*secure=*/1, /*privileged=*/1) != 0) {
     corstone_uart_puts("FATAL: ethosu_init failed\r\n");
     _exit(1);
   }
 
-  // Enable NVIC IRQ 56 (Ethos-U55 NPU completion interrupt) in ISER[1] bit 24
-  volatile uint32_t* const NVIC_ISER1 = (volatile uint32_t*)0xE000E104;
-  *NVIC_ISER1 = (1UL << (56 - 32));
+  // Enable the NPU's completion interrupt in its NVIC set-enable register.
+  volatile uint32_t* const NVIC_ISER = (volatile uint32_t*)0xE000E100;
+  NVIC_ISER[ANET_CORSTONE_NPU_IRQ / 32] = (1UL << (ANET_CORSTONE_NPU_IRQ % 32));
 #endif
 }

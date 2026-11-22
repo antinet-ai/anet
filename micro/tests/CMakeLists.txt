@@ -4,6 +4,12 @@ set(EMBEDDED_ASSETS
   "anet_test_person_image|${RUNTIME_EXAMPLES}/examples/person_detection/testdata/person.bmp"
   "anet_test_no_person_image|${RUNTIME_EXAMPLES}/examples/person_detection/testdata/no_person.bmp")
 
+# The NPU model for the device's configuration, compiled on the build machine (specs/0074, ETU-4).
+if(ANET_MICRO_NPU)
+  list(APPEND EMBEDDED_ASSETS
+    "anet_test_person_npu_model|${CMAKE_CURRENT_SOURCE_DIR}/npu/person_detect.${ANET_MICRO_NPU}.tflite")
+endif()
+
 set(embedded_sources "")
 foreach(asset IN LISTS EMBEDDED_ASSETS)
   string(REPLACE "|" ";" asset_parts "${asset}")
@@ -30,6 +36,11 @@ add_executable(anet_micro_tests
 target_include_directories(anet_micro_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(anet_micro_tests PRIVATE anet_micro)
 target_compile_options(anet_micro_tests PRIVATE ${ANET_MICRO_WARNINGS})
+
+if(ANET_MICRO_NPU)
+  target_sources(anet_micro_tests PRIVATE test_npu.cc)
+  target_compile_definitions(anet_micro_tests PRIVATE ANET_MICRO_NPU_TESTS)
+endif()
 
 if(ANET_MICRO_DEVICE)
   target_compile_definitions(anet_micro_tests PRIVATE ANET_MICRO_DEVICE)

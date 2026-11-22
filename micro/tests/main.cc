@@ -29,6 +29,9 @@ const TestCase kTests[] = {
     {"subgraph calls deeper than the limit are refused", SubgraphCallsDeeperThanTheLimitAreRefused},
     {"too many subgraphs are refused", TooManySubgraphsAreRefused},
     {"subgraph calls at the limit load and run", SubgraphCallsAtTheLimitLoadAndRun},
+#if defined(ANET_MICRO_NPU_TESTS)
+    {"the npu model answers as the cpu model does", TheNpuModelAnswersAsTheCpuModelDoes},
+#endif
 #if !defined(ANET_MICRO_DEVICE)
     {"a missing custom operator is named", AMissingCustomOperatorIsNamed},
     {"an operator tensor index out of range is refused", AnOperatorTensorIndexOutOfRangeIsRefused},

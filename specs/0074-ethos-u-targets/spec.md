@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-5 and HWC-11 for the Arm Ethos-U55/U65 and Ethos-U85 rows (wave 1); TODO.md "Hardware coverage (specs/0080)", item "Arm Ethos-U55, U65, U85 and ST STM32N6", and "Microcontroller tier" 0074 (more targets) |
 | Affects | `micro/third-party.lock` (the Ethos-U driver), `micro/CMakeLists.txt`, `micro/src/operators.cc`, new `micro/targets/corstone-300-u55/` and `micro/targets/corstone-320-u85/`, new `micro/docker/npu.Dockerfile`, new `micro/scripts/run-npu-suite`, new `micro/tools/npu-compile/` (pinned Vela), new `micro/tests/test_npu.cc` and its compiled models, `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-21, by delegation ("start work … and do the todos too"); Arm's FVP end-user licence accepted for the Corstone simulators by Ibrahim Rayamah, 2026-11-22 |
@@ -73,13 +73,13 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| ETU-1 | `fetch-third-party` installs the driver; the digest matches. | Owed. |
-| ETU-2 | Host build without `ANET_MICRO_NPU`: the existing suite passes unchanged; device builds with each NPU link. | Owed. |
-| ETU-3 | The suite's marker on both simulators; the heap trap still stops a run that allocates. | Owed. |
-| ETU-4 | `uv run --locked` in the tool reproduces the committed models byte for byte. | Owed. |
-| ETU-5 | The suite on Corstone-300 and Corstone-320, plus a planted mismatch that fails. | Owed. |
-| ETU-6 | The image built natively on arm64; the suite run with `--network none`. | Owed. |
-| ETU-7 | Review. | Owed. |
+| ETU-1 | `fetch-third-party` installs the driver; the digest matches. | Run 2026-11-22: `micro/scripts/fetch-third-party --item ethos-u-core-driver` installed tag 26.08 (archive SHA-256 e300ca07…, matching the lock and Arm's GitLab archive). |
+| ETU-2 | Host build without `ANET_MICRO_NPU`: the existing suite passes unchanged; device builds with each NPU link. | Run 2026-11-22: the host build without `ANET_MICRO_NPU` passes 44 of 44 tests on this Mac, and the AN547 device image (QEMU target of specs/0069) still links with GCC 15.2; both NPU device builds link the driver and run the suite (ETU-5). Found on the way: GCC 15 gives a C-linkage declaration inside an unnamed namespace that namespace's name, so `test_subgraph_calls.cc` now declares the stack symbols at file scope. |
+| ETU-3 | The suite's marker on both simulators; the heap trap still stops a run that allocates. | Run 2026-11-22: both targets print the suite and the end marker `__ANET_MICRO_RUNTIME_EXIT_CODE=0__`; the heap trap stopped the first Corstone-300 run on the driver's heap semaphore (`ethosu_semaphore_create` calls `malloc`), which `ethos-u-common/npu_semaphores.c` now replaces with a fixed pool of four. Corstone-300 uses the imported Corstone start-up and UART; on Corstone-320 the image's UART writes reach the bus (traced) but none of the simulator's four UARTs shows them, so that target writes and ends through semihosting. |
+| ETU-4 | `uv run --locked` in the tool reproduces the committed models byte for byte. | Run 2026-11-22: `uv run --locked python -I compile_npu_models.py` in `micro/tools/npu-compile` (Vela 5.2.0) wrote `person_detect.ethos-u55-128.tflite` (7342c3ec…) and `person_detect.ethos-u85-256.tflite` (08bcb939…); a second run gave identical files and provenance. |
+| ETU-5 | The suite on Corstone-300 and Corstone-320, plus a planted mismatch that fails. | Run 2026-11-22: `run-npu-suite corstone-300-u55`: 20 of 20, the NPU's scores equal the CPU's on both images (-113/113 and 57/-57); `run-npu-suite corstone-320-u85`: 20 of 20, the same equal scores. Planted on Corstone-300: a negative bound fails at the comparison, and the CPU model standing in for the NPU model fails at the NPU-operator check, each 19 of 20. |
+| ETU-6 | The image built natively on arm64; the suite run with `--network none`. | Run 2026-11-22 on this Mac: the image built natively for arm64 (Ubuntu 24.04 per-platform digest, Arm GNU Toolchain 15.2.rel1 and both simulators checked by SHA-256 against the downloads, whose MD5s match Arm's published ones); both suites built and ran with `--network none`. The x86-64 image is owed to an x86 machine. |
+| ETU-7 | Review. | Done 2026-11-22: `security/threat-model.md`, microcontroller tier, the NPU command stream row. |
 
 ## Design
 
@@ -100,4 +100,5 @@ Out of scope:
 
 ## Status log
 
+- 2026-11-22: Implemented on both simulators. Decisions while implementing: the imported Corstone files take the platform's UART, NPU base and interrupt as settings (defaults are Corstone-300's), the two targets share `ethos-u-common/corstone.cmake`, and Corstone-320 writes through semihosting. Owed (TODO.md): boards (Alif, Renesas or Infineon on U55; a U85 part), the x86-64 image run, Ethos-U65.
 - 2026-11-22: Drafted and approved by delegation; the FVP licence acceptance approved by Ibrahim Rayamah the same day.

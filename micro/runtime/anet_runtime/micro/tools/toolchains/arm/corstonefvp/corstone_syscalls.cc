@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "corstone_platform.h"
+
 namespace {
 constexpr uint64_t kSystemClockHz = 25000000ULL;
 constexpr uint64_t kCyclesPerUs = kSystemClockHz / 1000000ULL;
@@ -19,16 +21,24 @@ extern uint8_t __HeapLimit[];
 extern void _start(void);
 
 __attribute__((target("general-regs-only"))) void corstone_uart_putc(char c) {
+#if defined(ANET_CORSTONE_SEMIHOSTING)
+  // A platform whose UART output the simulator does not show writes through the debugger's
+  // semihosting console instead (SYS_WRITEC, 0x03).
+  register uint32_t operation __asm__("r0") = 0x03U;
+  register const char* argument __asm__("r1") = &c;
+  __asm__ volatile("bkpt 0xAB" : "+r"(operation) : "r"(argument) : "memory");
+#else
   volatile uint32_t* const UART0_DATA =
-      reinterpret_cast<volatile uint32_t*>(0x49303000);
+      reinterpret_cast<volatile uint32_t*>(ANET_CORSTONE_UART0_BASE);
   volatile uint32_t* const UART0_STATE =
-      reinterpret_cast<volatile uint32_t*>(0x49303004);
+      reinterpret_cast<volatile uint32_t*>(ANET_CORSTONE_UART0_BASE + 0x4U);
   volatile uint32_t* const UART0_CTRL =
-      reinterpret_cast<volatile uint32_t*>(0x49303008);
+      reinterpret_cast<volatile uint32_t*>(ANET_CORSTONE_UART0_BASE + 0x8U);
   *UART0_CTRL |= 0x01U;
   while ((*UART0_STATE & 1U) != 0U) {
   }
   *UART0_DATA = static_cast<uint32_t>(static_cast<uint8_t>(c));
+#endif
 }
 
 __attribute__((target("general-regs-only"))) void corstone_uart_puts(
@@ -105,7 +115,14 @@ __attribute__((noreturn, target("general-regs-only"))) void _exit(int status) {
   corstone_uart_puts("\r\n__ANET_MICRO_RUNTIME_EXIT_CODE=");
   corstone_uart_put_dec(status);
   corstone_uart_puts("__\r\n");
+#if defined(ANET_CORSTONE_SEMIHOSTING)
+  // Stops the simulator through semihosting (SYS_EXIT, ADP_Stopped_ApplicationExit).
+  register uint32_t operation __asm__("r0") = 0x18U;
+  register uint32_t reason __asm__("r1") = 0x20026U;
+  __asm__ volatile("bkpt 0xAB" : "+r"(operation) : "r"(reason) : "memory");
+#else
   corstone_uart_putc('\x04');  // EOT triggers shutdown when shutdown_on_eot=1
+#endif
   for (;;) {
     __asm__ volatile("wfi");
   }

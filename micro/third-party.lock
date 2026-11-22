@@ -36,6 +36,15 @@
       "sha256": "7d1de644243e370e8d1d798a0dfa8c8d67ab1121082816fbfe75bdb2183aac54",
       "unpack": "zip",
       "destination": "cmsis-core"
+    },
+    {
+      "name": "ethos-u-core-driver",
+      "version": "26.08",
+      "licence": "Apache-2.0",
+      "url": "https://gitlab.arm.com/artificial-intelligence/ethos-u/ethos-u-core-driver/-/archive/26.08/ethos-u-core-driver-26.08.tar.gz",
+      "sha256": "e300ca07fca91044b7d303e17f440484787f800f65bf5e5807ca89b851f6bf66",
+      "unpack": "tar",
+      "destination": "ethos-u-core-driver"
     }
   ]
 }

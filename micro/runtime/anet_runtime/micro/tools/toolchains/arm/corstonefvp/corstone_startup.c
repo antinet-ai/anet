@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "corstone_platform.h"
+
 extern uint32_t __INITIAL_SP;
 extern uint32_t __STACK_LIMIT;
 
@@ -41,9 +43,8 @@ const VECTOR_TABLE_Type __VECTOR_TABLE[80] = {
     0,               /*     Reserved */
     Default_Handler, /*  -2 PendSV Handler */
     Default_Handler, /*  -1 SysTick Handler */
-    [16 ... 71] = Default_Handler,
-    [16 + 56] = EthosU_IRQHandler, /*  56 Ethos-U55 NPU Interrupt */
-    [73 ... 79] = Default_Handler,
+    [16 ... 79] = Default_Handler,
+    [16 + ANET_CORSTONE_NPU_IRQ] = EthosU_IRQHandler, /* The NPU's interrupt */
 };
 
 /* Uses only general-purpose registers and raw polling UART0 (never stdio or

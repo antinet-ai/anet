@@ -30,6 +30,10 @@ void SubgraphCallsDeeperThanTheLimitAreRefused();
 void TooManySubgraphsAreRefused();
 void SubgraphCallsAtTheLimitLoadAndRun();
 
+#if defined(ANET_MICRO_NPU_TESTS)
+void TheNpuModelAnswersAsTheCpuModelDoes();
+#endif
+
 #if !defined(ANET_MICRO_DEVICE)
 void AMissingCustomOperatorIsNamed();
 void AnOperatorTensorIndexOutOfRangeIsRefused();

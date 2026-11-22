@@ -116,8 +116,8 @@ Waves:
 | DSP | TI TDA4 / AM62A / AM68A | ✓ᶜ | ✓ | ✓ | ◐ | ◐ | ◐ | ◐ᶜ | ✗ | ✗ | ✗ | None | 2 |
 | DSP | Cadence / CEVA NPU IP (inside other chips) | ◐ | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ᵛ | ✗ | ✗ | ✗ | None | 3 |
 | MCU | Cortex-M without NPU | ✓ | ✓ | ◐ | ◐ | ✓ | ◐ tiny | ✗ | ✗ | ✗ | ✗ | Micro tier on Cortex-M55, run under QEMU (0069) | Have |
-| MCU | Arm Ethos-U55 / U65 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | None | 1 |
-| MCU | Arm Ethos-U85 | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ small | ◐ 1.1B, external DRAM | ✗ | ✗ | ✗ | None | 1 |
+| MCU | Arm Ethos-U55 / U65 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | Simulator only (0074): a Vela-compiled CNN on the Corstone-300 Ethos-U55; no board yet | 1 |
+| MCU | Arm Ethos-U85 | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ small | ◐ 1.1B, external DRAM | ✗ | ✗ | ✗ | Simulator only (0074): a Vela-compiled CNN on the Corstone-320 Ethos-U85; no board yet | 1 |
 | MCU | ST STM32N6 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | None | 1 |
 | MCU | NXP MCX N | ✓ | ✓ | ◐ | ✓ LSTM | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 2 |
 | MCU | ADI MAX78000 / 78002 | ✓ | ✓ | ◐ | ◐ | ◐ binary weights | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3 |
@@ -255,6 +255,7 @@ Research of 2026-11-21, for the language-model, VLM and Closed cells:
 
 ## Status log
 
+- 2026-11-22: Ethos-U55 and Ethos-U85 rows: "Antinet today" records the specs/0074 simulator runs, marked simulator only, since no board has run them (HWC-3).
 - 2026-11-21: ARM64 CPU row's "Antinet today" updated from the specs/0081 records (trees, LSTM and GRU, a 14B language model, the binary convolution refused).
 - 2026-11-21: Axelera Metis dropped by Ibrahim Rayamah: its runtime and compiler are closed binaries, so no specialist can be cloned under HWC-11. The new wave "Dropped" records it.
 - 2026-11-21: Specialist research (HWC-9). Cells changed, with sources:
