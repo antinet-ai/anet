@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved (revision 2) |
+| Status | Implemented (revision 2) |
 | Implements | specs/0080 HWC-11 and HWC-5 for the plug-in accelerator class, wave 1: Hailo-8, Hailo-8L and Hailo-10H; TODO.md "Hardware coverage (specs/0080)", item "Plug-in accelerators" |
 | Affects | New top-level `accelerators/` (revision 2: `npu-card/line-5`, `npu-card/line-4`, `npu-card/names.json`, `third-party.lock`, `scripts/fetch-third-party`, `docker/build.Dockerfile`, `scripts/build-npu-card`); `.gitignore`; `security/threat-model.md`; `TODO.md` |
 | Approved by | Revision 1: Ibrahim Rayamah, 2026-11-21, by delegation ("start work, start cloning … and do the todos too"). Revision 2: Ibrahim Rayamah, 2026-11-22 ("every cloned thing becomes ours officially, we change the names, everything, and make it ours") |
@@ -80,8 +80,8 @@ Out of scope, not ours to build:
 | HLO-3 | A build with one external removed fails naming it. | Run 2026-11-21: with `vendor/accelerators/hailo-4/xxhash-src` moved aside, `build-hailo runtime-4 linux-x86_64` stopped before Docker with "not fetched: hailo-4-xxhash". Every build runs CMake with `FETCHCONTENT_FULLY_DISCONNECTED=ON`. |
 | HLO-4 | The four builds (two lines, two platforms) with `--network none`; their digests are recorded. | Run 2026-11-21 on this Mac (Docker Desktop, arm64 host, x86-64 under emulation), each with `--network none`, GCC 13.3 on Ubuntu 24.04 pinned by per-platform manifest digest: the 5.5.0 runtime library linux-aarch64 37c3372c…, linux-x86_64 2e63a1c3…; the 4.24.0 runtime library linux-aarch64 1fa504ff…, linux-x86_64 5c1367a4…. The two arm64 builds were run twice and gave the same digests. Found on the way: the legacy Docker builder ignores `--platform` when the base is named by its multi-platform index and builds the host's architecture, so the base is now pinned by each platform's manifest digest. |
 | HLO-5 | Review. | Done 2026-11-21: `security/threat-model.md` section "The Hailo accelerator sub-engine (specs/0082)". |
-| HLO-6 | The name check passes on the import and finds the upstream tags; the kept strings are listed. | Owed. |
-| HLO-7 | The four builds with `--network none`. | Owed. |
+| HLO-6 | The name check passes on the import and finds the upstream tags; the kept strings are listed. | Run 2026-11-22: `vision/scripts/check-names --names accelerators/npu-card/names.json accelerators/npu-card` reports 0 files; the same digests find 834 files in the upstream 5.5.0 tag. The kept strings, allowed in `names.json`: `/sys/class/hailo1x`, `/sys/class/hailo1x_integrated`, `/sys/class/hailo_chardev`, `/dev/hailo_pci_ep`, `/dev/hailo_integrated_nnc`, `/dev/ffs-hailo`, `/dev/dma_heap/hailo_media_buf`, `/proc/device-tree/hailo_pci_ep_driver` and the device-node prefix `"hailo"`. `strings` on the built libraries finds the vendor's name only in those paths. The upstream READMEs, acknowledgements and documentation are left out of the import. |
+| HLO-7 | The four builds with `--network none`. | Run 2026-11-22 on this Mac (Docker Desktop, x86-64 under emulation), each with `--network none`: `libanet_accel_rt.so.5.5.0` linux-aarch64 71e98530…, linux-x86_64 afc3f158…; `libanet_accel_rt.so.4.24.0` linux-aarch64 666c1a9c…, linux-x86_64 90b35da3…. |
 
 ## Design
 
@@ -106,6 +106,7 @@ Out of scope, not ours to build:
 
 ## Status log
 
+- 2026-11-22: Revision 2 implemented: the renamed import builds offline for both lines and platforms (HLO-6, HLO-7). HLO-2, HLO-3 and HLO-5 evidence carries over, with the lock's lines and items renamed `npu-card-5` and `npu-card-4`.
 - 2026-11-22: Revision 2, by Ibrahim Rayamah's instruction: the import is renamed as Antinet's in full (HLO-6, HLO-7 replace HLO-1, HLO-4), with only the driver's strings kept.
 - 2026-11-21: Implemented. The runtime is not yet reachable from `anet`; the worker, signed `.hef` bundles and the device runs are the next spec.
 - 2026-11-21: Drafted and approved by delegation.
