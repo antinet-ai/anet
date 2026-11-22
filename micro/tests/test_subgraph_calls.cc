@@ -9,6 +9,14 @@
 #include "subgraph_calls.h"
 #include "test_list.h"
 
+#if defined(ANET_MICRO_DEVICE)
+// The stack's ends from the device's linker script. Declared at file scope: GCC 15 gives a
+// C-linkage declaration inside an unnamed namespace that namespace's name, so the linker would
+// look for a symbol the script does not define.
+extern "C" uint32_t __stack_limit;
+extern "C" uint32_t __stack_top;
+#endif
+
 namespace anet_micro_test {
 namespace {
 
@@ -152,8 +160,6 @@ anet_micro_status LoadBuilt(size_t size) {
 }
 
 #if defined(ANET_MICRO_DEVICE)
-extern "C" uint32_t __stack_limit;
-extern "C" uint32_t __stack_top;
 constexpr uint32_t kStackPaint = 0x5AC3C35Au;
 
 // Fills the unused stack below the current frame with a pattern, so the deepest point a run

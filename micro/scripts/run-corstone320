@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Runs a Cortex-M85 image on Arm's Corstone-320 simulator with its Ethos-U85 (specs/0074, ETU-6).
+# The simulator's exit status does not carry the image's, so the image prints
+# __ANET_MICRO_RUNTIME_EXIT_CODE=<n>__ on the semihosting console before it stops the simulator, and this runner fails when the marker is missing or not zero.
+#
+# Usage: FVP_BIN=<FVP_Corstone_SSE-320> [ETHOSU_NUM_MACS=256] run-corstone320 <image.elf>
+set -euo pipefail
+
+image="${1:?an ELF image}"
+simulator="${FVP_BIN:?FVP_BIN must name the FVP_Corstone_SSE-320 executable}"
+macs="${ETHOSU_NUM_MACS:-256}"
+timeout_seconds="${FVP_TIMEOUT_SEC:-300}"
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+
+set +e
+timeout -k 10 "$((timeout_seconds + 5))" "$simulator" \
+  -C mps4_board.subsystem.ethosu.num_macs="$macs" \
+  -C mps4_board.visualisation.disable-visualisation=1 \
+  -C vis_hdlcd.disable_visualisation=1 \
+  -C mps4_board.telnetterminal0.start_telnet=0 \
+  -C mps4_board.uart0.out_file=- \
+  -C mps4_board.uart0.unbuffered_output=1 \
+  -C mps4_board.uart0.shutdown_on_eot=1 \
+  -C mps4_board.subsystem.cpu0.semihosting-enable=1 \
+  --timelimit "$timeout_seconds" \
+  --stat \
+  -a "$image" 2>&1 | tee "$log"
+simulator_status="${PIPESTATUS[0]}"
+set -e
+
+marker="$(grep -aoE '__ANET_MICRO_RUNTIME_EXIT_CODE=-?[0-9]+__' "$log" | tail -n 1 || true)"
+if [ -z "$marker" ]; then
+  echo "run-corstone320: the image printed no exit marker (simulator status $simulator_status)" >&2
+  exit 1
+fi
+code="${marker#__ANET_MICRO_RUNTIME_EXIT_CODE=}"
+code="${code%__}"
+if [ "$code" -ne 0 ]; then
+  echo "run-corstone320: the image exited with $code" >&2
+  exit 1
+fi

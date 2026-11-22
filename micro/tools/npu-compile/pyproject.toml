@@ -1,0 +1,8 @@
+[project]
+name = "anet-micro-npu-compile"
+version = "0.1.0"
+description = "Compiles the micro tier's NPU test models with a pinned Vela for Ethos-U55 and Ethos-U85 (specs/0074 ETU-4)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "ethos-u-vela==5.2.0",
+]
