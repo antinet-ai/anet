@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented |
+| Status | Approved (revision 2) |
 | Implements | specs/0080 HWC-11 and HWC-5 for the plug-in accelerator class, wave 1: Hailo-8, Hailo-8L and Hailo-10H; TODO.md "Hardware coverage (specs/0080)", item "Plug-in accelerators" |
-| Affects | New top-level `accelerators/` (`hailo/runtime-5`, `hailo/runtime-4`, `third-party.lock`, `scripts/fetch-third-party`, `docker/build.Dockerfile`, `scripts/build-hailo`); `.gitignore`; `security/threat-model.md`; `TODO.md` |
-| Approved by | Ibrahim Rayamah, 2026-11-21, by delegation ("start work, start cloning … and do the todos too") |
+| Affects | New top-level `accelerators/` (revision 2: `npu-card/line-5`, `npu-card/line-4`, `npu-card/names.json`, `third-party.lock`, `scripts/fetch-third-party`, `docker/build.Dockerfile`, `scripts/build-npu-card`); `.gitignore`; `security/threat-model.md`; `TODO.md` |
+| Approved by | Revision 1: Ibrahim Rayamah, 2026-11-21, by delegation ("start work, start cloning … and do the todos too"). Revision 2: Ibrahim Rayamah, 2026-11-22 ("every cloned thing becomes ours officially, we change the names, everything, and make it ours") |
 
 ## Problem and outcome
 
@@ -63,11 +63,13 @@ Out of scope, not ours to build:
 
 | ID | Requirement |
 |---|---|
-| HLO-1 | HailoRT v5.5.0 (commit e7727f74) and v4.24.0 (commit 63adffec) SHALL be imported whole under `accelerators/hailo/runtime-5` and `accelerators/hailo/runtime-4`, apart from their CI files and the repository images. |
+| HLO-1 | Withdrawn 2026-11-22 and replaced by HLO-6: the import kept the vendor's names. Was: HailoRT v5.5.0 (commit e7727f74) and v4.24.0 (commit 63adffec) SHALL be imported whole under `accelerators/hailo/runtime-5` and `accelerators/hailo/runtime-4`, apart from their CI files and the repository images. |
 | HLO-2 | `accelerators/third-party.lock` SHALL pin every external the two runtime libraries need, each by URL and SHA-256 of a source archive of the commit the upstream build names. `accelerators/scripts/fetch-third-party` SHALL download and check each into `vendor/accelerators/<line>/<name>-src`. IF a digest differs, THEN it SHALL stop and remove what it wrote. |
 | HLO-3 | The build SHALL take each external from `vendor/accelerators` with CMake's network access turned off (`FETCHCONTENT_FULLY_DISCONNECTED`), and SHALL fail, naming the missing external, when one has not been fetched. |
-| HLO-4 | `accelerators/scripts/build-hailo <line> <platform>` SHALL build the runtime library of `runtime-5` or `runtime-4` for `linux-aarch64` or `linux-x86_64`, inside the image of `accelerators/docker/build.Dockerfile` pinned by digest, run with `--network none`. It SHALL write the library and a SHA-256 of it to an output folder. |
+| HLO-4 | Withdrawn 2026-11-22 and replaced by HLO-7, for the renamed paths. Was: `accelerators/scripts/build-hailo <line> <platform>` SHALL build the runtime library of `runtime-5` or `runtime-4` for `linux-aarch64` or `linux-x86_64`, inside the image of `accelerators/docker/build.Dockerfile` pinned by digest, run with `--network none`. It SHALL write the library and a SHA-256 of it to an output folder. |
 | HLO-5 | `security/threat-model.md` SHALL list the Hailo runtime as imported code that reaches a device over PCIe, with the firmware and the kernel driver as pinned vendor binaries outside the repository. |
+| HLO-6 | HailoRT v5.5.0 (commit e7727f74) and v4.24.0 (commit 63adffec) SHALL be imported whole under `accelerators/npu-card/line-5` and `accelerators/npu-card/line-4`, apart from their CI files and the repository image, renamed as Antinet's: every identifier, file name, folder, library, namespace, macro, environment variable and document SHALL use Antinet's names (`anet_accel_rt`, `anet_accel`, `AnetAccel`), with no spelling of the vendor's or the runtime's name, as checked by `vision/scripts/check-names --names accelerators/npu-card/names.json accelerators/npu-card`. The only strings kept are those a closed driver or firmware must see unchanged, each allowed in the name check: the kernel driver's device-node prefix and its `/dev`, `/sys/class` and `/proc/device-tree` paths. |
+| HLO-7 | `accelerators/scripts/build-npu-card <line-5|line-4> <platform>` SHALL build the renamed runtime library (`libanet_accel_rt`) for `linux-aarch64` or `linux-x86_64`, inside the image of `accelerators/docker/build.Dockerfile` pinned by per-platform digest, run with `--network none`, and write the library and its SHA-256 to an output folder. |
 
 ## Verification
 
@@ -78,13 +80,16 @@ Out of scope, not ours to build:
 | HLO-3 | A build with one external removed fails naming it. | Run 2026-11-21: with `vendor/accelerators/hailo-4/xxhash-src` moved aside, `build-hailo runtime-4 linux-x86_64` stopped before Docker with "not fetched: hailo-4-xxhash". Every build runs CMake with `FETCHCONTENT_FULLY_DISCONNECTED=ON`. |
 | HLO-4 | The four builds (two lines, two platforms) with `--network none`; their digests are recorded. | Run 2026-11-21 on this Mac (Docker Desktop, arm64 host, x86-64 under emulation), each with `--network none`, GCC 13.3 on Ubuntu 24.04 pinned by per-platform manifest digest: `libhailort.so.5.5.0` linux-aarch64 37c3372c…, linux-x86_64 2e63a1c3…; `libhailort.so.4.24.0` linux-aarch64 1fa504ff…, linux-x86_64 5c1367a4…. The two arm64 builds were run twice and gave the same digests. Found on the way: the legacy Docker builder ignores `--platform` when the base is named by its multi-platform index and builds the host's architecture, so the base is now pinned by each platform's manifest digest. |
 | HLO-5 | Review. | Done 2026-11-21: `security/threat-model.md` section "The Hailo accelerator sub-engine (specs/0082)". |
+| HLO-6 | The name check passes on the import and finds the upstream tags; the kept strings are listed. | Owed. |
+| HLO-7 | The four builds with `--network none`. | Owed. |
 
 ## Design
 
-**The vendor's names are kept.** `vision/` renamed the codebase it took in but kept the names of the vendor SDKs it uses (the Sophgo and Rockchip libraries). HailoRT is in that position: it is the vendor's own device SDK.
+**Revision 1 kept the vendor's names (withdrawn in revision 2).** `vision/` renamed the codebase it took in but kept the names of the vendor SDKs it uses (the Sophgo and Rockchip libraries). HailoRT is in that position: it is the vendor's own device SDK.
 - On Hailo-10H, its host library speaks a protocol to a server inside Hailo's firmware, and the names in that protocol are strings in this source. Renaming them cannot be checked without a device, and a wrong rename would only show as a card that stops answering.
-- So the import keeps HailoRT's names. Antinet's names are on everything it adds around the runtime: the worker, the bundle roles and the build scripts.
-- This choice can be reversed once a device run can prove a rename safe.
+- Revision 1 therefore kept HailoRT's names. Ibrahim Rayamah overruled this on 2026-11-22: a cloned codebase becomes Antinet's in full.
+
+**Revision 2: renamed, with the driver's strings kept.** Every name is Antinet's. What must not change is what crosses into closed code: the paths the GPL kernel driver creates (`/sys/class/hailo1x`, `/sys/class/hailo1x_integrated`, `/sys/class/hailo_chardev`, `/dev/hailo_pci_ep`, `/dev/hailo_integrated_nnc`, `/dev/ffs-hailo`, `/dev/dma_heap/hailo_media_buf`, `/proc/device-tree/hailo_pci_ep_driver`) and its device-node prefix `"hailo"`. Those are kept byte for byte and allowed in the name check, as `micro/` keeps `TFL3` and `.tflite`. The host-to-card protocol carries numeric message and opcode values, not names, so renaming identifiers leaves it unchanged; a device run will confirm this (next spec). The `.hef` extension is the compiled model's file format, kept like `.tflite`.
 
 **Why two lines.** Hailo-8/8L (on the market since 2020 and in industrial boxes now) is supported only by the 4.x line, and Hailo-10H only by 5.x. Both are wave 1.
 
@@ -92,7 +97,6 @@ Out of scope, not ours to build:
 
 **Alternatives considered:**
 - *Only the 5.x line.* Rejected: it drops Hailo-8, which is in industrial boxes today.
-- *Renaming the runtime.* Rejected for now; see above.
 - *Using Hailo's prebuilt packages.* Rejected: HWC-11 asks for the source as ours, and the prebuilt packages could not take the edits the next spec needs (loading from verified buffers).
 
 ## Risks and open questions
@@ -102,5 +106,6 @@ Out of scope, not ours to build:
 
 ## Status log
 
+- 2026-11-22: Revision 2, by Ibrahim Rayamah's instruction: the import is renamed as Antinet's in full (HLO-6, HLO-7 replace HLO-1, HLO-4), with only the driver's strings kept.
 - 2026-11-21: Implemented. The runtime is not yet reachable from `anet`; the worker, signed `.hef` bundles and the device runs are the next spec.
 - 2026-11-21: Drafted and approved by delegation.
