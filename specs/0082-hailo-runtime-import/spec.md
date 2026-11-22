@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-11 and HWC-5 for the plug-in accelerator class, wave 1: Hailo-8, Hailo-8L and Hailo-10H; TODO.md "Hardware coverage (specs/0080)", item "Plug-in accelerators" |
 | Affects | New top-level `accelerators/` (`hailo/runtime-5`, `hailo/runtime-4`, `third-party.lock`, `scripts/fetch-third-party`, `docker/build.Dockerfile`, `scripts/build-hailo`); `.gitignore`; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-21, by delegation ("start work, start cloning … and do the todos too") |
@@ -73,11 +73,11 @@ Out of scope, not ours to build:
 
 | ID | Check | Evidence |
 |---|---|---|
-| HLO-1 | `diff -r` of each import against its tag shows only the excluded files. | Owed. |
-| HLO-2 | `fetch-third-party` fills `vendor/accelerators`; a lock entry with a changed digest stops it. | Owed. |
-| HLO-3 | A build with one external removed fails naming it. | Owed. |
-| HLO-4 | The four builds (two lines, two platforms) with `--network none`; their digests are recorded. | Owed. |
-| HLO-5 | Review. | Owed. |
+| HLO-1 | `diff -r` of each import against its tag shows only the excluded files. | Run 2026-11-21: `diff -rq` of each import against its tag shows only the repository image `.hailort.jpg` (excluded) and `hailort/CMakeLists.txt`, where `HAILO_EXTERNAL_DIR` became a cache path so the build can point at the fetched sources (HLO-3). |
+| HLO-2 | `fetch-third-party` fills `vendor/accelerators`; a lock entry with a changed digest stops it. | Run 2026-11-21: `accelerators/scripts/fetch-third-party` filled `vendor/accelerators/hailo-5` (10 items) and `hailo-4` (8 items), every archive matching its lock digest; the 4.x line pins different commits of CLI11 and of the nlohmann/json copy, and the lock follows each line's own pins. A lock entry with its digest changed to zeros stopped with "SHA-256 mismatch" and left nothing installed. |
+| HLO-3 | A build with one external removed fails naming it. | Run 2026-11-21: with `vendor/accelerators/hailo-4/xxhash-src` moved aside, `build-hailo runtime-4 linux-x86_64` stopped before Docker with "not fetched: hailo-4-xxhash". Every build runs CMake with `FETCHCONTENT_FULLY_DISCONNECTED=ON`. |
+| HLO-4 | The four builds (two lines, two platforms) with `--network none`; their digests are recorded. | Run 2026-11-21 on this Mac (Docker Desktop, arm64 host, x86-64 under emulation), each with `--network none`, GCC 13.3 on Ubuntu 24.04 pinned by per-platform manifest digest: `libhailort.so.5.5.0` linux-aarch64 37c3372c…, linux-x86_64 2e63a1c3…; `libhailort.so.4.24.0` linux-aarch64 1fa504ff…, linux-x86_64 5c1367a4…. The two arm64 builds were run twice and gave the same digests. Found on the way: the legacy Docker builder ignores `--platform` when the base is named by its multi-platform index and builds the host's architecture, so the base is now pinned by each platform's manifest digest. |
+| HLO-5 | Review. | Done 2026-11-21: `security/threat-model.md` section "The Hailo accelerator sub-engine (specs/0082)". |
 
 ## Design
 
@@ -102,4 +102,5 @@ Out of scope, not ours to build:
 
 ## Status log
 
+- 2026-11-21: Implemented. The runtime is not yet reachable from `anet`; the worker, signed `.hef` bundles and the device runs are the next spec.
 - 2026-11-21: Drafted and approved by delegation.

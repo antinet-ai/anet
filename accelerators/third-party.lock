@@ -1,0 +1,185 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "name": "hailo-5-cli11",
+      "version": "2.2.0-hailo",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/hailo-ai/CLI11/archive/242adfdb23957d30e3e56831e474020d0ac6c86c.tar.gz",
+      "sha256": "754a6e3eeddccc908a334230afa2a2a01aabe82243293a58515bce2c5bd39005",
+      "unpack": "tar",
+      "destination": "cli11-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-dotwriter",
+      "version": "master e5fa8f28",
+      "licence": "MIT",
+      "url": "https://github.com/hailo-ai/DotWriter/archive/e5fa8f281adca10dd342b1d32e981499b8681daf.tar.gz",
+      "sha256": "911e1eeb20485d3563d54215ec8cc9ac5e529a1773adbdbf5aed3d7dfd1f8052",
+      "unpack": "tar",
+      "destination": "dotwriter-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-eigen",
+      "version": "3.4.0",
+      "licence": "MPL-2.0",
+      "url": "https://gitlab.com/libeigen/eigen/-/archive/3147391d946bb4b6c68edd901f2add6ac1f31f8c/eigen-3147391d946bb4b6c68edd901f2add6ac1f31f8c.tar.gz",
+      "sha256": "0c8c490764f9c2a793133491adca0cd073b73e0bde965c68cbe58d91b5ed4261",
+      "unpack": "tar",
+      "destination": "eigen-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-json",
+      "version": "3.11.3",
+      "licence": "MIT",
+      "url": "https://github.com/nlohmann/json/archive/9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03.tar.gz",
+      "sha256": "0dbc5e40a01ff142e7e68c03e85247a4dcede2f592d12d3677dee3664d17975a",
+      "unpack": "tar",
+      "destination": "json-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-minja",
+      "version": "main 58568621",
+      "licence": "MIT",
+      "url": "https://github.com/google/minja/archive/58568621432715b0ed38efd16238b0e7ff36c3ba.tar.gz",
+      "sha256": "e90c389912efeedeb8016a450fc6aad50989d1d95cc1704b9a7700d99d3048a3",
+      "unpack": "tar",
+      "destination": "minja-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-protobuf",
+      "version": "21.12",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/protocolbuffers/protobuf/archive/f0dc78d7e6e331b8c6bb2d5283e06aa26883ca7c.tar.gz",
+      "sha256": "d594b561fb41bf243233d8f411c7f2b7d913e5c9c1be4ca439baf7e48384c893",
+      "unpack": "tar",
+      "destination": "protobuf-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-readerwriterqueue",
+      "version": "1.0.3",
+      "licence": "BSD-2-Clause",
+      "url": "https://github.com/cameron314/readerwriterqueue/archive/435e36540e306cac40fcfeab8cc0a22d48464509.tar.gz",
+      "sha256": "0a15f844f129ac585d751534e4eb1498fcbb890ed9cd08f5041573495b46a4b1",
+      "unpack": "tar",
+      "destination": "readerwriterqueue-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-spdlog",
+      "version": "1.14.1",
+      "licence": "MIT",
+      "url": "https://github.com/gabime/spdlog/archive/27cb4c76708608465c413f6d0e6b8d99a4d84302.tar.gz",
+      "sha256": "7d512b37019b61646cd6fd1e48f52a3cf3e098f36b33ba9c059fe51301ff40b3",
+      "unpack": "tar",
+      "destination": "spdlog-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-tl-expected",
+      "version": "1.3.1",
+      "licence": "CC0-1.0",
+      "url": "https://github.com/TartanLlama/expected/archive/1770e3559f2f6ea4a5fb4f577ad22aeb30fbd8e4.tar.gz",
+      "sha256": "8e6655be615ab8dd3a52745d54c8e88258e58a5c0efe4c4133072abe82414885",
+      "unpack": "tar",
+      "destination": "tl-expected-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-5-xxhash",
+      "version": "0.8.2",
+      "licence": "BSD-2-Clause",
+      "url": "https://github.com/Cyan4973/xxHash/archive/bbb27a5efb85b92a0486cf361a8635715a53f6ba.tar.gz",
+      "sha256": "716fbe4fc85ecd36488afbbc635b59b5ab6aba5ed3b69d4a32a46eae5a453d38",
+      "unpack": "tar",
+      "destination": "xxhash-src",
+      "line": "hailo-5"
+    },
+    {
+      "name": "hailo-4-cli11",
+      "version": "2.2.0-hailo (4.x pin)",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/hailo-ai/CLI11/archive/ae78ac41cf225706e83f57da45117e3e90d4a5b4.tar.gz",
+      "sha256": "12e815f9fa9fd21c9743af2280a5b77d20713ea36095da0e76f12a32f02bf92b",
+      "unpack": "tar",
+      "destination": "cli11-src",
+      "line": "hailo-4"
+    },
+    {
+      "name": "hailo-4-dotwriter",
+      "version": "master e5fa8f28",
+      "licence": "MIT",
+      "url": "https://github.com/hailo-ai/DotWriter/archive/e5fa8f281adca10dd342b1d32e981499b8681daf.tar.gz",
+      "sha256": "911e1eeb20485d3563d54215ec8cc9ac5e529a1773adbdbf5aed3d7dfd1f8052",
+      "unpack": "tar",
+      "destination": "dotwriter-src",
+      "line": "hailo-4"
+    },
+    {
+      "name": "hailo-4-eigen",
+      "version": "3.4.0",
+      "licence": "MPL-2.0",
+      "url": "https://gitlab.com/libeigen/eigen/-/archive/3147391d946bb4b6c68edd901f2add6ac1f31f8c/eigen-3147391d946bb4b6c68edd901f2add6ac1f31f8c.tar.gz",
+      "sha256": "0c8c490764f9c2a793133491adca0cd073b73e0bde965c68cbe58d91b5ed4261",
+      "unpack": "tar",
+      "destination": "eigen-src",
+      "line": "hailo-4"
+    },
+    {
+      "name": "hailo-4-json",
+      "version": "3.11.3 FetchContent copy",
+      "licence": "MIT",
+      "url": "https://github.com/ArthurSonzogni/nlohmann_json_cmake_fetchcontent/archive/391786c6c3abdd3eeb993a3154f1f2a4cfe137a0.tar.gz",
+      "sha256": "614ffcc9812aa2d2cbe0d602e258c2fe7d06eddd68dec0c51039f3f210a33ac6",
+      "unpack": "tar",
+      "destination": "json-src",
+      "line": "hailo-4"
+    },
+    {
+      "name": "hailo-4-protobuf",
+      "version": "21.12",
+      "licence": "BSD-3-Clause",
+      "url": "https://github.com/protocolbuffers/protobuf/archive/f0dc78d7e6e331b8c6bb2d5283e06aa26883ca7c.tar.gz",
+      "sha256": "d594b561fb41bf243233d8f411c7f2b7d913e5c9c1be4ca439baf7e48384c893",
+      "unpack": "tar",
+      "destination": "protobuf-src",
+      "line": "hailo-4"
+    },
+    {
+      "name": "hailo-4-readerwriterqueue",
+      "version": "1.0.3",
+      "licence": "BSD-2-Clause",
+      "url": "https://github.com/cameron314/readerwriterqueue/archive/435e36540e306cac40fcfeab8cc0a22d48464509.tar.gz",
+      "sha256": "0a15f844f129ac585d751534e4eb1498fcbb890ed9cd08f5041573495b46a4b1",
+      "unpack": "tar",
+      "destination": "readerwriterqueue-src",
+      "line": "hailo-4"
+    },
+    {
+      "name": "hailo-4-spdlog",
+      "version": "1.14.1",
+      "licence": "MIT",
+      "url": "https://github.com/gabime/spdlog/archive/27cb4c76708608465c413f6d0e6b8d99a4d84302.tar.gz",
+      "sha256": "7d512b37019b61646cd6fd1e48f52a3cf3e098f36b33ba9c059fe51301ff40b3",
+      "unpack": "tar",
+      "destination": "spdlog-src",
+      "line": "hailo-4"
+    },
+    {
+      "name": "hailo-4-xxhash",
+      "version": "0.8.2",
+      "licence": "BSD-2-Clause",
+      "url": "https://github.com/Cyan4973/xxHash/archive/bbb27a5efb85b92a0486cf361a8635715a53f6ba.tar.gz",
+      "sha256": "716fbe4fc85ecd36488afbbc635b59b5ab6aba5ed3b69d4a32a46eae5a453d38",
+      "unpack": "tar",
+      "destination": "xxhash-src",
+      "line": "hailo-4"
+    }
+  ]
+}

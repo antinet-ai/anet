@@ -233,6 +233,16 @@ What a compromised worker can still do under the engine's account: read and writ
 | An unsigned or replaced model is loaded on the node | Not controlled yet: signed device bundles are specs/0072 | specs/0072 | Not controlled |
 | A node's results reach the site's records without authentication | Not controlled yet: the device gateway is specs/0073 | specs/0073 | Not controlled |
 
+### The Hailo accelerator sub-engine (specs/0082)
+
+`accelerators/hailo/` holds Hailo's runtime, imported whole in two lines (`runtime-5` for Hailo-10H, `runtime-4` for Hailo-8 and 8L) and kept under the vendor's names, because on Hailo-10H the host library speaks a protocol to a server inside Hailo's firmware. The runtime reaches the card over PCIe through Hailo's GPL kernel driver, and the card runs Hailo's binary firmware; neither is in the repository.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A changed external source enters the runtime build | Every external is pinned by SHA-256 in `accelerators/third-party.lock` and refused on a mismatch by the same fetcher as `micro/`; the build runs with `--network none` in an image pinned by digest, with CMake's downloads switched off | HLO-2, HLO-3, HLO-4 | Linux arm64 and x86-64 in Docker |
+| The driver or firmware on the machine is not the one the runtime was built for | Not controlled yet: they are installed by the site from Hailo's packages; the next spec pins their versions and records them in the SBOM | specs/0082, next spec | Not controlled |
+| An unsigned or replaced compiled model (`.hef`) is sent to the card | Not controlled yet: the runtime is not reachable from `anet` until the next spec makes it a worker that loads only verified bundles | next spec | Not controlled |
+
 ### The typed-decision runtime (specs/0046)
 
 `typed/` holds `anet-typed`, a Rust runtime for decision models that answer typed questions, imported whole by specs/0046. Since specs/0047 the service serves its models from signed bundles through the runner, under the service's sessions, roles, queues and records (ways in 12 and 13). Its own daemon, its automatic start, the MCP server over HTTP and the self-update remain a development component: they refuse to run without `ANET_TYPED_DEVELOPMENT=1` (TYP-8), and nothing under `typed/` is in a release while the runner's build downloads ONNX Runtime (TYP-9, MVP item 4).

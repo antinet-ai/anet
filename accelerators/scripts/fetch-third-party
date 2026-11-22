@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Fetches every item of accelerators/third-party.lock into vendor/accelerators/<line>/ (specs/0082 HLO-2).
+
+The download, digest check, unpacking and staging are the micro tier's fetcher, run once per
+runtime line with that line's items, so both tiers refuse a changed archive the same way.
+
+Usage: accelerators/scripts/fetch-third-party
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ACCELERATORS_ROOT = Path(__file__).resolve().parent.parent
+REPOSITORY_ROOT = ACCELERATORS_ROOT.parent
+FETCHER = REPOSITORY_ROOT / "micro" / "scripts" / "fetch-third-party"
+OUTPUT_ROOT = REPOSITORY_ROOT / "vendor" / "accelerators"
+
+
+def main() -> int:
+    lock = json.loads((ACCELERATORS_ROOT / "third-party.lock").read_text(encoding="utf-8"))
+    lines = sorted({item["line"] for item in lock["items"]})
+    for line in lines:
+        items = [{key: value for key, value in item.items() if key != "line"} for item in lock["items"] if item["line"] == line]
+        with tempfile.TemporaryDirectory() as scratch:
+            line_lock = Path(scratch) / "third-party.lock"
+            line_lock.write_text(json.dumps({"schema": lock["schema"], "items": items}), encoding="utf-8")
+            output = OUTPUT_ROOT / line
+            output.mkdir(parents=True, exist_ok=True)
+            status = subprocess.run(
+                [sys.executable, "-I", str(FETCHER), "--lock", str(line_lock), "--output", str(output)],
+                check=False,
+            ).returncode
+        if status != 0:
+            print(f"fetch-third-party: {line} failed", file=sys.stderr)
+            return status
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
