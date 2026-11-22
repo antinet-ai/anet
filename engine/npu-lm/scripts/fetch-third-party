@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Fetches every item of engine/npu-lm/third-party.lock into vendor/npu-lm/ with the micro tier's
+fetcher, which checks each archive's SHA-256 and installs nothing that differs, then vendors the
+tokenizer library's Rust crates from engine/npu-lm/tokenizers-Cargo.lock into
+vendor/npu-lm/cargo-crates with `cargo vendor --locked`, which refuses a crate whose checksum
+differs from the lock (specs/0084 NLI-2).
+
+Usage: engine/npu-lm/scripts/fetch-third-party
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+NPU_LM_ROOT = Path(__file__).resolve().parent.parent
+REPOSITORY_ROOT = NPU_LM_ROOT.parent.parent
+FETCHER = REPOSITORY_ROOT / "micro" / "scripts" / "fetch-third-party"
+VENDOR_ROOT = REPOSITORY_ROOT / "vendor" / "npu-lm"
+TOKENIZER_CRATE_LOCK = NPU_LM_ROOT / "tokenizers-Cargo.lock"
+TOKENIZER_RUST_FOLDER = VENDOR_ROOT / "tokenizers-cpp" / "rust"
+CRATES_FOLDER = VENDOR_ROOT / "cargo-crates"
+
+
+def fetch_archives() -> None:
+    command = [sys.executable, "-I", str(FETCHER), "--lock", str(NPU_LM_ROOT / "third-party.lock"),
+               "--output", str(VENDOR_ROOT)]
+    subprocess.run(command, check=True)
+
+
+def vendor_tokenizer_crates() -> None:
+    if shutil.which("cargo") is None:
+        raise SystemExit("fetch-third-party: cargo is not on PATH; it vendors the tokenizer crates")
+    shutil.copyfile(TOKENIZER_CRATE_LOCK, TOKENIZER_RUST_FOLDER / "Cargo.lock")
+    if CRATES_FOLDER.exists():
+        shutil.rmtree(CRATES_FOLDER)
+    command = ["cargo", "vendor", "--quiet", "--locked", "--versioned-dirs",
+               "--manifest-path", str(TOKENIZER_RUST_FOLDER / "Cargo.toml"), str(CRATES_FOLDER)]
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+    print(f"fetch-third-party: vendored the tokenizer crates into {CRATES_FOLDER}")
+
+
+if __name__ == "__main__":
+    fetch_archives()
+    vendor_tokenizer_crates()

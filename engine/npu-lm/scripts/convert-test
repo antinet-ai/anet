@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Converts the engine's Qwen3-0.6B GGUF test model to the NPU weight format twice in the locked
+# converter environment and fails unless both runs write the same non-empty files
+# (specs/0084 NLI-4).
+#
+# Usage: engine/npu-lm/scripts/convert-test [<GGUF model>]
+set -euo pipefail
+
+repository="$(cd "$(dirname "$0")/../../.." && pwd)"
+converter="$repository/engine/npu-lm/dev-kit/q4nx_converter"
+model="${1:-$repository/models/bench/qwen3-0.6b-Q4_K_M.gguf}"
+if [ ! -f "$model" ]; then
+  echo "convert-test: the GGUF model $model does not exist" >&2
+  exit 1
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+for run in first second; do
+  # The converter imports its own package from its folder, so it runs from there.
+  (cd "$converter" && uv run --locked python convert.py -i "$model" -o "$work/$run" >"$work/$run.log" 2>&1) \
+    || { echo "convert-test: the $run conversion failed" >&2; tail -20 "$work/$run.log" >&2; exit 1; }
+done
+
+for file in model.q4nx tokenizer.json; do
+  for run in first second; do
+    if [ ! -s "$work/$run/$file" ]; then
+      echo "convert-test: the $run conversion wrote no $file" >&2
+      exit 1
+    fi
+  done
+  if ! cmp -s "$work/first/$file" "$work/second/$file"; then
+    echo "convert-test: the two conversions wrote different $file" >&2
+    exit 1
+  fi
+  echo "convert-test: $file $(stat -f %z "$work/first/$file" 2>/dev/null || stat -c %s "$work/first/$file") bytes, $(shasum -a 256 "$work/first/$file" | cut -d' ' -f1), identical in both runs"
+done

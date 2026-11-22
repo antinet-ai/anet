@@ -243,6 +243,16 @@ What a compromised worker can still do under the engine's account: read and writ
 | A changed external source enters the runtime build | Every external is pinned by SHA-256 in `engine/lm/third-party.lock` and refused on a mismatch; the build runs with `--network none` and CMake's downloads switched off | LMI-2, LMI-3 | Linux arm64 and x86-64 in Docker |
 | A crafted model, tokenizer model or chat template makes the runtime read out of bounds or run code | Not controlled yet: `anet` does not reach this runtime until the next spec, which loads only verified bundles from memory and fuzzes the readers it exposes | next spec | Not controlled |
 
+### The AMD NPU language-model runtime (specs/0084)
+
+`engine/npu-lm/` holds the language-model runtime for AMD Ryzen AI NPUs, its NPU engine libraries, the sources of its NPU kernels, its launch library and its GGUF-to-Q4NX weight converter, imported whole and renamed as Antinet's (`anet_npu_lm`). It reads GGUF, Q4NX and tokenizer files and parses chat templates and grammars; the kernels it loads are programs the NPU executes. The upstream tree's prebuilt engine libraries and kernels are left out, and Antinet builds both from source. As imported, its command line and server carry a model downloader and an update check that reach the internet; neither is built.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A changed external source or crate enters the build | Every external is pinned by SHA-256 in `engine/npu-lm/third-party.lock` and refused on a mismatch; the tokenizer crates are vendored with `cargo vendor --locked` from `engine/npu-lm/tokenizers-Cargo.lock`; the build runs with `--network none` in an image pinned by digest, with XRT and the compilers at pinned package versions | NLI-2, NLI-3 | Linux x86-64 in Docker (emulated) |
+| The downloader or update check reaches the internet from a site | Not built: only the engine libraries and the NPU-free unit tests are built; the next spec removes both before the runtime itself is built | NLI-3, next spec | Linux x86-64 in Docker (emulated) |
+| A crafted model or tokenizer file makes the runtime read out of bounds, or a replaced kernel runs on the NPU | Not controlled yet: `anet` does not reach this runtime until the next spec, which loads only verified bundles, kernels included, and fuzzes the readers it exposes | next spec | Not controlled |
+
 ### The NPU card sub-engine (specs/0082)
 
 `accelerators/npu-card/` holds the runtime for Hailo's M.2 and PCIe NPU cards, imported whole in two lines (`line-5` for Hailo-10H, `line-4` for Hailo-8 and 8L) and renamed as Antinet's (`libanet_accel_rt`); only the paths the closed kernel driver creates are kept byte for byte. The runtime reaches the card over PCIe through Hailo's GPL kernel driver, and the card runs Hailo's binary firmware; neither is in the repository.
