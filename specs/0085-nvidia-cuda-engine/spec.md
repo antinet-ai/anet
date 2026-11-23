@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-5 and HWC-11 for the NVIDIA workstation GPU and NVIDIA data-center GPU rows (wave 1), language and vision-language models; TODO.md "Hardware coverage (specs/0080)", item "NVIDIA GPUs and data-center GPUs" |
 | Affects | `engine/crates/anet-explain` (a `cuda` feature, the GPU choice), `engine/crates/anet-serve` and `engine/crates/anet-cli` (the feature passed on), new `release/linux-build/cuda.Dockerfile`, new `engine/scripts/build-cuda`, `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-22 ("we need all as long as we can rename to ours, test and build … continue") |
@@ -74,7 +74,7 @@ Out of scope:
 | CUD-1 | `cargo check -p anet-cli` without the feature on this Mac; the CUDA build of CUD-4. | 2026-11-22: `cargo check -p anet-cli` passed on macOS arm64 with the feature off. The CUDA build of CUD-4 compiled llama.cpp's CUDA backend through `anet-cli/cuda` and `anet-serve/cuda` five times (2026-11-22 and 23). |
 | CUD-2 | A unit test of the GPU order. | 2026-11-22: `memory::tests` (`the_cuda_device_wins_over_the_same_gpu_through_vulkan`, `a_discrete_gpu_wins_over_an_integrated_cuda_device`, `among_cuda_devices_the_most_free_memory_wins`) pass on macOS arm64, and again with `--features cuda` in the CUD-5 run. |
 | CUD-3 | The image builds for arm64; a changed key digest stops it. | 2026-11-22: `anet-cuda-build:0085-linux-aarch64` builds from NVIDIA's `sbsa` repository with the pinned packages, signatures checked (8.5 GB). With one digit of `CUDA_KEY_SHA256` changed, the build stopped at `sha256sum -c` ("FAILED") before the key was imported. |
-| CUD-4 | `build-cuda linux-aarch64` (native) and `build-cuda linux-x86_64` (emulated); the needed-library check. | 2026-11-22 and 23, `linux-aarch64` on an M4 in Docker: four full builds of 53 to 69 min each ("Finished `release` profile … in 53m 36s"), `anet` 871.6 MB and `anet-worker` 847.5 MB; both pass the needed-library check, whose only CUDA entry is `libcuda.so.1`. A rebuild from the kept target volume took 9.6 s. `linux-x86_64`: see the status log. |
+| CUD-4 | `build-cuda linux-aarch64` (native) and `build-cuda linux-x86_64` (emulated); the needed-library check. | 2026-11-22 and 23, `linux-aarch64` on an M4 in Docker: four full builds of 53 to 69 min each ("Finished `release` profile … in 53m 36s"), `anet` 871.6 MB and `anet-worker` 847.5 MB; both pass the needed-library check, whose only CUDA entry is `libcuda.so.1`. A rebuild from the kept target volume took 9.6 s. 2026-11-23, `linux-x86_64` under emulation on the same Mac with `ANET_CUDA_BUILD_JOBS=3`: `anet` 803.0 MB (eb866de7…) and `anet-worker` 777.7 MB (f74e84bb…) pass the needed-library check; the CUDA kernels took about 2 h 20 min of the first run. |
 | CUD-5 | `anet-explain`'s model tests with `--features cuda` in the image, with the driver stub. | 2026-11-23: `build-cuda linux-aarch64 <out> <Qwen3-0.6B Q4_K_M> <bge-small-en-v1.5 q8_0> <gemma-3-270m-it Q4_K_M>`: `cargo test --release -p anet-explain --features cuda --lib` passed 99 of 99 in 245 s. llama.cpp logged "failed to initialize CUDA: CUDA driver is a stub library" and answered on the CPU, as designed. |
 | CUD-6 | Review. | 2026-11-23: `security/threat-model.md` section "The CUDA build of the engine (specs/0085)" lists the pinned toolkit (CUD-3), the driver-only link (CUD-4) and the site's driver as not yet controlled (next spec). |
 
@@ -103,3 +103,5 @@ Out of scope:
   - **Size:** each executable carries its own static cuBLAS (about 800 MB each). Every test executable would too, so CUD-5 runs the library tests only, the ones that load models. The next spec decides the shipped shape (one executable for both roles, or cuBLAS as a shared library in the signed release).
   - **Test models:** the library tests also load the embedding and sliding-window test models, and import each model into a store beside it, so `build-cuda` takes all three models and copies them to a writable folder.
   - **Build cache:** the cargo target folder lives in the Docker volume `anet-cuda-target-<platform>` (8.7 GB for arm64).
+- 2026-11-23: The first x86-64 run under emulation ran out of memory after 2 h 20 min: the compiler was killed on one of llama.cpp's generated Vulkan shader sources while CUDA kernels compiled beside it in Docker's 8 GB VM. `build-cuda` takes `ANET_CUDA_BUILD_JOBS` to limit the jobs, and the run resumed from the target volume. A second run failed because the repository changed under it mid-build; the third passed.
+- 2026-11-23: Implemented. The run on an NVIDIA GPU is owed to TODO.md.

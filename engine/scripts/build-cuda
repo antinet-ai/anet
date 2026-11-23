@@ -8,6 +8,10 @@
 #
 # Usage: engine/scripts/build-cuda <linux-x86_64|linux-aarch64> <output folder>
 #          [<chat model> <embedding model> <sliding-window model>]
+#
+# ANET_CUDA_BUILD_JOBS limits the parallel compile jobs; under x86-64 emulation in Docker's 8 GB
+# VM the default ran the compiler out of memory on llama.cpp's generated Vulkan shader sources
+# (seen 2026-11-23), and 3 jobs fit.
 set -euo pipefail
 
 platform="${1:?linux-x86_64 or linux-aarch64}"
@@ -62,7 +66,12 @@ docker run --rm --platform "$docker_platform" -v "$target_volume:/tmp/target" "$
 # The crates come from the network with the locked digests, as in a release build.
 # The binding gives CMake -fPIC for C and C++ only; without it for nvcc's host code the final link
 # of the position-independent `anet` fails on a relocation against `stderr` (seen 2026-11-22).
+jobs_setting=()
+if [ -n "${ANET_CUDA_BUILD_JOBS:-}" ]; then
+  jobs_setting=(-e "CARGO_BUILD_JOBS=$ANET_CUDA_BUILD_JOBS" -e "CMAKE_BUILD_PARALLEL_LEVEL=$ANET_CUDA_BUILD_JOBS")
+fi
 docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  ${jobs_setting[@]+"${jobs_setting[@]}"} \
   -e "CUDAARCHS=$cuda_architectures" -e "CUDAFLAGS=-Xcompiler=-fPIC" -e "RUN_TESTS=${test_models[*]:+yes}" \
   -e CARGO_TARGET_DIR=/tmp/target -e CARGO_HOME=/tmp/cargo-home \
   -v "$repository:/source:ro" \
