@@ -226,14 +226,33 @@ pub fn run() -> Result<(), WorkerError> {
                 owner,
                 messages,
                 template_settings,
+                tools,
                 settings,
             } => (
-                worker.generate(request, &owner, &messages, &template_settings, &settings)?,
+                worker.generate(
+                    request,
+                    Generation {
+                        owner,
+                        messages,
+                        template_settings,
+                        tools,
+                        settings,
+                    },
+                )?,
                 Vec::new(),
             ),
         };
         worker.reply(request, &reply, blobs)?;
     }
+}
+
+/// One `Generate` as the worker reads it.
+pub(crate) struct Generation {
+    pub(crate) owner: String,
+    pub(crate) messages: Vec<String>,
+    pub(crate) template_settings: std::collections::BTreeMap<String, bool>,
+    pub(crate) tools: Vec<String>,
+    pub(crate) settings: crate::protocol::GenerationSettings,
 }
 
 pub(crate) fn refused(refusal: Refusal) -> FromWorker {
@@ -393,10 +412,7 @@ impl Worker {
     fn generate(
         &mut self,
         request: u64,
-        owner: &str,
-        messages: &[String],
-        template_settings: &std::collections::BTreeMap<String, bool>,
-        settings: &crate::protocol::GenerationSettings,
+        generation: Generation,
     ) -> Result<FromWorker, WorkerError> {
         let Some(language) = self.language.as_mut() else {
             return Ok(refused(refusal(
@@ -404,27 +420,17 @@ impl Worker {
                 "an answer was asked before a language model",
             )));
         };
-        if let Err(reason) = settings.check() {
+        if let Err(reason) = generation.settings.check() {
             return Ok(refused(refusal(RefusalCode::InvalidInput, reason)));
         }
-        language.generate(
-            &mut self.writer,
-            request,
-            owner,
-            messages,
-            template_settings,
-            settings,
-        )
+        language.generate(&mut self.writer, request, generation)
     }
 
     #[cfg(not(card_language_models))]
     fn generate(
         &mut self,
         _request: u64,
-        _owner: &str,
-        _messages: &[String],
-        _template_settings: &std::collections::BTreeMap<String, bool>,
-        _settings: &crate::protocol::GenerationSettings,
+        _generation: Generation,
     ) -> Result<FromWorker, WorkerError> {
         Ok(refused(refusal(
             RefusalCode::OutOfOrder,

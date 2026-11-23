@@ -4,7 +4,9 @@
 //! bookkeeping stay one.
 
 use super::CardWorkers;
-use crate::engine::{ChatModel, ModelInfo, ModelRuntime, RunningCompletion, RuntimeModel};
+use crate::engine::{
+    ChatModel, ModelInfo, ModelRuntime, RunningCompletion, RuntimeModel, TemplateTools,
+};
 use crate::errors::ServeError;
 use anet_explain::EngineBudget;
 use anet_explain::chat::CompletionRequest;
@@ -84,6 +86,17 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
             Self::Base(chat) => chat.ensure_ready(),
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Self::Card(chat) => chat.ensure_ready(),
+        }
+    }
+    fn complete_with_tools(
+        &self,
+        request: CompletionRequest,
+        tools: TemplateTools,
+    ) -> Result<RunningCompletion, ServeError> {
+        match self {
+            Self::Base(chat) => chat.complete_with_tools(request, tools),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Card(chat) => chat.complete_with_tools(request, tools),
         }
     }
 }

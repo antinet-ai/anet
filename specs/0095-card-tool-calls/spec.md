@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2 for the Hailo-10H row, LLM-S; the item specs/0094 left out of scope |
 | Affects | `engine/crates/anet-serve` (the conversation as the model's template reads it, the chat model's tool path, the card chat model), `engine/crates/anet-npu-card` (protocol version 4, the worker and the bridge), `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23 ("finish everything") |
@@ -48,13 +48,13 @@ Out of scope: forcing a call on the card (`tool_choice` required or named is pas
 
 | ID | Check | Evidence |
 |---|---|---|
-| CTC-1 | Unit test of the template conversation: a system message, a user message, an assistant message with two calls (string arguments read as objects), two tool results; no engine tool text. | |
-| CTC-2 | Linux test with the stub worker: the worker received the tools and the template conversation; a response format is still refused. | |
-| CTC-3 | Linux test with the stub worker: a call on `/v1/chat/completions`, `/v1/messages` and `/v1/responses` comes back in each route's shape; a call to an unknown tool is answered as an error. | |
-| CTC-4 | Worker unit test of the continuation decision with tools. | |
-| CTC-5 | Protocol unit tests; the line-5 worker builds. | |
-| CTC-6 | The existing tool tests of `anet-serve` (`tools::tests`, `bounds` tests) pass unchanged. | |
-| CTC-7 | Review. | |
+| CTC-1 | Unit test of the template conversation: a system message, a user message, an assistant message with two calls (string arguments read as objects), two tool results; no engine tool text. | 2026-11-23: `api::bounds::tests::tools_render_into_the_conversation` checks the template conversation (system, user, an assistant call with object arguments, two tool results, the tool definition) beside the engine's own rendering, and none without tools. Passed on macOS and Linux arm64. |
+| CTC-2 | Linux test with the stub worker: the worker received the tools and the template conversation; a response format is still refused. | 2026-11-23, Linux arm64 in Docker: `the_card_calls_tools_on_every_route`: the stub worker received the tool definitions and, on the follow-up, the template conversation with the call and its `tool` result; `what_the_card_cannot_do_is_refused_before_the_worker_is_asked` still refuses a response format. Passed. |
+| CTC-3 | Linux test with the stub worker: a call on `/v1/chat/completions`, `/v1/messages` and `/v1/responses` comes back in each route's shape; a call to an unknown tool is answered as an error. | 2026-11-23: the same test: the call comes back as `tool_calls` with `finish_reason` `tool_calls` (chat completions), `tool_use` (Messages) and `function_call` (Responses), with the card's 9 tokens as the completion count; a call to a tool the request did not give is answered as an error naming the schema mismatch. Passed. |
+| CTC-4 | Worker unit test of the continuation decision with tools. | 2026-11-23: `answer::tests::only_the_same_owner_settings_and_tools_may_continue` (macOS and Linux arm64). Passed. |
+| CTC-5 | Protocol unit tests; the line-5 worker builds. | 2026-11-23: `protocol::tests` round-trip `Generate` with tools and `Generated` with calls; the line-5 worker (calls through the chat library) and the line-4 worker build. Passed. |
+| CTC-6 | The existing tool tests of `anet-serve` (`tools::tests`, `bounds` tests) pass unchanged. | 2026-11-23: the 75 `anet-serve` library tests, including `tools::tests` and the bounds tests, pass unchanged on macOS and Linux arm64. |
+| CTC-7 | Review. | 2026-11-23: `security/threat-model.md`, two rows under "Language models on the card behind the chat routes". Reviewed. |
 
 ## Design
 
@@ -72,3 +72,4 @@ Out of scope: forcing a call on the card (`tool_choice` required or named is pas
 ## Status log
 
 - 2026-11-23: Drafted and approved by Ibrahim Rayamah's instruction of that day ("finish everything").
+- 2026-11-23: Implemented; evidence above. Owed: a call made by a real model on a Hailo-10H.

@@ -1,20 +1,19 @@
 //! The card worker's language model (specs/0092, specs/0094): the model loaded on the card from the
 //! sealed copy, kept mapped for as long as the model lives, and one answer at a time sent back as
 //! the prompt's counts, then pieces. A conversation continues on the card only for the same owner
-//! with the same template settings.
+//! with the same template settings and tools.
 
-use crate::answer::{PendingText, may_continue};
-use crate::bridge::{AnswerSink, BridgeError, LanguageModel};
-use crate::protocol::{FromWorker, GenerationSettings};
-use crate::worker::{Mapping, WorkerError, refusal, refused};
+use crate::answer::{ConversationKey, PendingText, may_continue};
+use crate::bridge::{AnswerPrompt, AnswerSink, BridgeError, LanguageModel};
+use crate::protocol::FromWorker;
+use crate::worker::{Generation, Mapping, WorkerError, refusal, refused};
 use anet_worker_channel::framing::{Packet, ProtocolError};
 use anet_worker_channel::transport::ChannelWriter;
-use std::collections::BTreeMap;
 
 pub(crate) struct LoadedLanguage {
     model: LanguageModel,
-    /// Who asked the last answer, and with which template settings; `None` before the first.
-    last: Option<(String, BTreeMap<String, bool>)>,
+    /// What the last completed answer belonged to; `None` before the first.
+    last: Option<ConversationKey>,
     _mapping: Mapping,
 }
 
@@ -75,14 +74,16 @@ impl LoadedLanguage {
         &mut self,
         writer: &mut ChannelWriter,
         request: u64,
-        owner: &str,
-        messages: &[String],
-        template_settings: &BTreeMap<String, bool>,
-        settings: &GenerationSettings,
+        generation: Generation,
     ) -> Result<FromWorker, WorkerError> {
-        let template_json = serde_json::to_string(template_settings)
+        let template_json = serde_json::to_string(&generation.template_settings)
             .map_err(|error| WorkerError::Protocol(ProtocolError::Json(error)))?;
-        let fresh = !may_continue(self.last.as_ref(), owner, template_settings);
+        let key = ConversationKey {
+            owner: generation.owner,
+            template_settings: generation.template_settings,
+            tools: generation.tools,
+        };
+        let fresh = !may_continue(self.last.as_ref(), &key);
         // Whatever happens next, the card's context is no longer one this owner may continue
         // unless the answer completes.
         self.last = None;
@@ -92,9 +93,14 @@ impl LoadedLanguage {
             pending: PendingText::default(),
             failure: None,
         };
+        let prompt = AnswerPrompt {
+            messages: &generation.messages,
+            tools: &key.tools,
+            template_settings_json: &template_json,
+        };
         let generated = self
             .model
-            .generate(messages, &template_json, fresh, settings, &mut sink);
+            .generate(&prompt, fresh, &generation.settings, &mut sink);
         if let Some(error) = sink.failure.take() {
             return Err(error);
         }
@@ -103,9 +109,13 @@ impl LoadedLanguage {
             send(writer, request, &FromWorker::Piece { text: rest })?;
         }
         Ok(match generated {
-            Ok((end, pieces)) => {
-                self.last = Some((owner.to_string(), template_settings.clone()));
-                FromWorker::Generated { end, pieces }
+            Ok((end, pieces, tool_calls)) => {
+                self.last = Some(key);
+                FromWorker::Generated {
+                    end,
+                    pieces,
+                    tool_calls,
+                }
             }
             Err(BridgeError::Refused { code, message }) => refused(refusal(code, message)),
             Err(BridgeError::Failed(message)) => FromWorker::Failed { message },

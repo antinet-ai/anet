@@ -244,7 +244,7 @@ impl Drop for CardModel {
 #[cfg(card_language_models)]
 mod language {
     use super::{BridgeError, MESSAGE_BYTES, OK, error_from, take_json};
-    use crate::protocol::{GenerationEnd, GenerationSettings};
+    use crate::protocol::{GeneratedCall, GenerationEnd, GenerationSettings};
     use serde::Deserialize;
     use std::ffi::{CString, c_char, c_int, c_void};
 
@@ -291,6 +291,8 @@ mod language {
             model: *mut RawLanguageModel,
             messages: *const *const c_char,
             message_count: usize,
+            tools: *const *const c_char,
+            tool_count: usize,
             template_settings_json: *const c_char,
             fresh: c_int,
             settings: *const RawGenerationSettings,
@@ -299,6 +301,7 @@ mod language {
             context: *mut c_void,
             end: *mut c_int,
             pieces: *mut u32,
+            tool_calls_json: *mut *mut c_char,
             message: *mut c_char,
             message_size: usize,
         ) -> c_int;
@@ -338,6 +341,14 @@ mod language {
     pub trait AnswerSink {
         fn prompted(&mut self, prompt_tokens: u32, cached_tokens: u32) -> bool;
         fn piece(&mut self, bytes: &[u8]) -> bool;
+    }
+
+    /// What one answer reads: the chat messages and the tools as JSON for the model's template,
+    /// and the template settings as a JSON object.
+    pub struct AnswerPrompt<'a> {
+        pub messages: &'a [String],
+        pub tools: &'a [String],
+        pub template_settings_json: &'a str,
     }
 
     /// A language model loaded on the card.
@@ -393,24 +404,34 @@ mod language {
             Ok(Self { raw })
         }
 
-        /// One answer; `fresh` clears the card's context and sets the template settings first.
+        /// One answer and the tool calls parsed from it; `fresh` clears the card's context and
+        /// sets the template settings first.
         pub fn generate(
             &mut self,
-            messages: &[String],
-            template_settings_json: &str,
+            prompt: &AnswerPrompt<'_>,
             fresh: bool,
             settings: &GenerationSettings,
             sink: &mut dyn AnswerSink,
-        ) -> Result<(GenerationEnd, u32), BridgeError> {
+        ) -> Result<(GenerationEnd, u32, Vec<GeneratedCall>), BridgeError> {
             let to_c = |text: &str| {
-                CString::new(text)
-                    .map_err(|_| BridgeError::Failed("a chat message holds a NUL byte".to_string()))
+                CString::new(text).map_err(|_| {
+                    BridgeError::Failed("a chat message or tool holds a NUL byte".to_string())
+                })
             };
-            let owned = messages
+            let owned = prompt
+                .messages
                 .iter()
                 .map(|message| to_c(message))
                 .collect::<Result<Vec<_>, _>>()?;
             let pointers: Vec<*const c_char> = owned.iter().map(|text| text.as_ptr()).collect();
+            let owned_tools = prompt
+                .tools
+                .iter()
+                .map(|tool| to_c(tool))
+                .collect::<Result<Vec<_>, _>>()?;
+            let tool_pointers: Vec<*const c_char> =
+                owned_tools.iter().map(|text| text.as_ptr()).collect();
+            let template_settings_json = prompt.template_settings_json;
             let template = to_c(template_settings_json)?;
             let raw_settings = RawGenerationSettings {
                 max_tokens: settings.max_tokens,
@@ -424,6 +445,7 @@ mod language {
             };
             let mut end: c_int = 0;
             let mut pieces: u32 = 0;
+            let mut tool_calls: *mut c_char = std::ptr::null_mut();
             let mut message = [0 as c_char; MESSAGE_BYTES];
             let mut sink = sink;
             let context: *mut &mut dyn AnswerSink = &mut sink;
@@ -434,6 +456,8 @@ mod language {
                     self.raw,
                     pointers.as_ptr(),
                     pointers.len(),
+                    tool_pointers.as_ptr(),
+                    tool_pointers.len(),
                     template.as_ptr(),
                     c_int::from(fresh),
                     &raw_settings,
@@ -442,6 +466,7 @@ mod language {
                     context.cast(),
                     &mut end,
                     &mut pieces,
+                    &mut tool_calls,
                     message.as_mut_ptr(),
                     MESSAGE_BYTES,
                 )
@@ -454,7 +479,7 @@ mod language {
                 END_FINISHED => GenerationEnd::Finished,
                 _ => GenerationEnd::Aborted,
             };
-            Ok((end, pieces))
+            Ok((end, pieces, take_json(tool_calls)?))
         }
     }
 
@@ -467,4 +492,4 @@ mod language {
 }
 
 #[cfg(card_language_models)]
-pub use language::{AnswerSink, LanguageModel, describe as describe_language};
+pub use language::{AnswerPrompt, AnswerSink, LanguageModel, describe as describe_language};

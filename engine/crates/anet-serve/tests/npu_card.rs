@@ -343,6 +343,7 @@ fn a_language_model_without_a_card_is_read_then_refused() {
         owner: "vendor-product\n1".to_string(),
         messages: vec![r#"{"role":"user","content":"Name one pump."}"#.to_string()],
         template_settings: Default::default(),
+        tools: Vec::new(),
         settings: GenerationSettings {
             max_tokens: 16,
             temperature: 0.0,

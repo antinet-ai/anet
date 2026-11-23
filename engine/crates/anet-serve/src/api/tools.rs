@@ -346,21 +346,21 @@ pub fn tool_system_text(plan: &ToolPlan) -> String {
     )
 }
 
-/// The content an assistant message with `tool_calls` is rendered as
-/// (VEN-14): the same JSON the model writes, so the history reads as its
-/// own earlier answers.
-pub fn render_tool_calls(
-    index: usize,
-    content: &Value,
-    tool_calls: &Value,
-) -> Result<String, ServeError> {
+/// One call of an assistant message's `tool_calls`, read and checked.
+struct HistoryCall {
+    id: String,
+    name: String,
+    arguments: Value,
+}
+
+fn read_history_calls(index: usize, tool_calls: &Value) -> Result<Vec<HistoryCall>, ServeError> {
     let calls = tool_calls.as_array().ok_or_else(|| {
         bound(
             "messages",
             format!("message {index}: tool_calls is an array"),
         )
     })?;
-    let mut rendered = Vec::with_capacity(calls.len());
+    let mut read = Vec::with_capacity(calls.len());
     for (position, call) in calls.iter().enumerate() {
         let id = call.get("id").and_then(Value::as_str).ok_or_else(|| {
             bound(
@@ -402,8 +402,27 @@ pub fn render_tool_calls(
                 ),
             )
         })?;
-        rendered.push(json!({ "id": id, "name": name, "arguments": arguments }));
+        read.push(HistoryCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            arguments,
+        });
     }
+    Ok(read)
+}
+
+/// The content an assistant message with `tool_calls` is rendered as
+/// (VEN-14): the same JSON the model writes, so the history reads as its
+/// own earlier answers.
+pub fn render_tool_calls(
+    index: usize,
+    content: &Value,
+    tool_calls: &Value,
+) -> Result<String, ServeError> {
+    let rendered: Vec<Value> = read_history_calls(index, tool_calls)?
+        .into_iter()
+        .map(|call| json!({ "id": call.id, "name": call.name, "arguments": call.arguments }))
+        .collect();
     let mut object = serde_json::Map::new();
     match content {
         Value::Null => {}
@@ -420,6 +439,40 @@ pub fn render_tool_calls(
     object.insert("tool_calls".to_string(), Value::Array(rendered));
     serde_json::to_string(&Value::Object(object))
         .map_err(|error| bound("messages", error.to_string()))
+}
+
+/// An assistant message with `tool_calls` as a chat template reads it
+/// (specs/0095, CTC-1): the arguments as an object, not a string.
+pub fn template_assistant_calls(
+    index: usize,
+    content: Option<&str>,
+    tool_calls: &Value,
+) -> Result<Value, ServeError> {
+    let calls: Vec<Value> = read_history_calls(index, tool_calls)?
+        .into_iter()
+        .map(|call| {
+            json!({
+                "id": call.id,
+                "type": "function",
+                "function": { "name": call.name, "arguments": call.arguments }
+            })
+        })
+        .collect();
+    Ok(json!({ "role": "assistant", "content": content, "tool_calls": calls }))
+}
+
+/// The tools as a chat template reads them (specs/0095, CTC-1).
+pub fn template_tool_definitions(plan: &ToolPlan) -> Vec<Value> {
+    plan.tools
+        .iter()
+        .map(|tool| {
+            let mut function = json!({ "name": tool.name, "parameters": tool.parameters });
+            if let Some(description) = &tool.description {
+                function["description"] = Value::String(description.clone());
+            }
+            json!({ "type": "function", "function": function })
+        })
+        .collect()
 }
 
 /// One `tool` message's content, as the user message it is rendered in.

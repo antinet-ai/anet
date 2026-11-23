@@ -15,6 +15,8 @@
 #include "generation_context/generation_context.hpp"
 #include "generation_stream/generation_stream.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <exception>
 #include <memory>
 #include <optional>
@@ -138,12 +140,15 @@ extern "C" int anet_card_lm_open(const void *bytes, size_t size, anet_card_langu
 }
 
 extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char *const *messages,
-                                     size_t message_count, const char *template_settings_json,
+                                     size_t message_count, const char *const *tools,
+                                     size_t tool_count, const char *template_settings_json,
                                      int fresh, const anet_card_generation_settings *settings,
                                      anet_card_piece_fn on_piece, anet_card_prompted_fn on_prompted,
-                                     void *context, int *end, uint32_t *pieces, char *message,
-                                     size_t message_size) {
+                                     void *context, int *end, uint32_t *pieces,
+                                     char **tool_calls_json, char *message, size_t message_size) {
     *pieces = 0;
+    *tool_calls_json = nullptr;
+    nlohmann::json calls = nlohmann::json::array();
     try {
         auto handle = model->context.lock();
         if (fresh != 0) {
@@ -155,12 +160,15 @@ extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char
         if (code != ANET_CARD_OK) {
             return code;
         }
+        const bool tools_requested = tool_count > 0;
         const anet_card_chat::Generation generation{MODEL_NAME, model->model,
-            std::vector<std::string>(messages, messages + message_count), params, std::nullopt, {}};
+            std::vector<std::string>(messages, messages + message_count), params, std::nullopt,
+            std::vector<std::string>(tools, tools + tool_count)};
         auto completion = handle->generate_one(generation);
         const auto eos_token = handle->get_generation_recovery_sequence();
         const auto &parser = handle->tool_call_parser();
-        anet_card_chat::GenerationStream stream(std::move(handle), std::move(completion), eos_token, parser, false);
+        anet_card_chat::GenerationStream stream(std::move(handle), std::move(completion), eos_token, parser,
+                                                tools_requested);
 
         bool prompted = false;
         bool stopped = false;
@@ -184,6 +192,10 @@ extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char
             }
             if (event.kind == anet_card_chat::GenerationEvent::Kind::FINAL) {
                 *pieces = static_cast<uint32_t>(event.tokens);
+                // specs/0095 CTC-3: the calls the library parsed from the whole answer.
+                for (const auto &call : event.tool_calls) {
+                    calls.push_back({{"name", call.name}, {"arguments", call.arguments.dump()}});
+                }
                 if (stopped) {
                     *end = ANET_CARD_END_ABORTED;
                 } else if (event.finished_reason == anet_card_chat::GenerationContext::GenerationFinishedReason::LENGTH) {
@@ -198,6 +210,10 @@ extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char
     } catch (const std::exception &error) {
         return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
                     std::string("the answer failed: ") + error.what());
+    }
+    *tool_calls_json = copy_out(calls.dump());
+    if (*tool_calls_json == nullptr) {
+        return fail(ANET_CARD_RUNTIME_ERROR, message, message_size, "out of memory");
     }
     return ANET_CARD_OK;
 }
