@@ -127,6 +127,40 @@ impl SamplerConfig {
         self
     }
 
+    /// The settings a runtime without the engine's sampler chain can apply, such as the NPU card's
+    /// (specs/0094 CCR-3), and the names of the steps it cannot, which the caller refuses
+    /// (CCR-5) rather than ignores.
+    pub fn plain_settings(&self) -> PlainSamplerSettings {
+        let mut settings = PlainSamplerSettings {
+            greedy: matches!(self.sample_step, Some(SampleStep::Greedy)),
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            seed: self.seed,
+            unsupported: Vec::new(),
+        };
+        for step in &self.steps {
+            match step {
+                ShiftStep::TopK { top_k } => settings.top_k = Some(*top_k),
+                ShiftStep::TopP { top_p, .. } => settings.top_p = Some(*top_p),
+                ShiftStep::Temperature { temperature } => settings.temperature = Some(*temperature),
+                ShiftStep::Grammar { .. } => settings.unsupported.push("grammar"),
+                ShiftStep::MinP { .. } => settings.unsupported.push("min_p"),
+                ShiftStep::XTC { .. } => settings.unsupported.push("xtc"),
+                ShiftStep::TypicalP { .. } => settings.unsupported.push("typical_p"),
+                ShiftStep::DRY { .. } => settings.unsupported.push("dry"),
+                ShiftStep::Penalties { .. } => settings.unsupported.push("penalties"),
+            }
+        }
+        match self.sample_step {
+            Some(SampleStep::MirostatV1 { .. }) | Some(SampleStep::MirostatV2 { .. }) => {
+                settings.unsupported.push("mirostat")
+            }
+            Some(SampleStep::Dist) | Some(SampleStep::Greedy) | None => {}
+        }
+        settings
+    }
+
     /// Whether asking the grammar about the chain's choice first gives the
     /// same answers as masking the vocabulary before the chain: always for
     /// a greedy choice over steps that only rescale logits, and for a
@@ -287,6 +321,18 @@ impl Default for SamplerConfig {
     }
 }
 
+/// What `SamplerConfig::plain_settings` reads from a chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlainSamplerSettings {
+    pub greedy: bool,
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub top_k: Option<i32>,
+    pub seed: u32,
+    /// The steps of the chain a plain runtime cannot apply.
+    pub unsupported: Vec<&'static str>,
+}
+
 /// ----- Sampler Methods -----
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -360,6 +406,35 @@ pub enum SampleStep {
     Greedy,
     MirostatV1 { tau: f32, eta: f32, m: i32 },
     MirostatV2 { tau: f32, eta: f32 },
+}
+
+#[cfg(test)]
+mod plain_settings_tests {
+    use super::*;
+
+    /// specs/0094 CCR-3 and CCR-5.
+    #[test]
+    fn a_chain_is_read_as_plain_settings_and_its_other_steps_named() {
+        let sampled = SamplerConfig::new()
+            .shift(ShiftStep::TopK { top_k: 40 })
+            .shift(ShiftStep::TopP {
+                min_keep: 1,
+                top_p: 0.9,
+            })
+            .shift(ShiftStep::Temperature { temperature: 0.7 })
+            .with_seed(7)
+            .sample(SampleStep::Dist);
+        let settings = sampled.plain_settings();
+        assert!(!settings.greedy);
+        assert_eq!(settings.top_k, Some(40));
+        assert_eq!(settings.top_p, Some(0.9));
+        assert_eq!(settings.temperature, Some(0.7));
+        assert_eq!(settings.seed, 7);
+        assert!(settings.unsupported.is_empty());
+        assert!(SamplerPresets::greedy().plain_settings().greedy);
+        let constrained = SamplerPresets::json().sample(SampleStep::Greedy);
+        assert_eq!(constrained.plain_settings().unsupported, vec!["grammar"]);
+    }
 }
 
 #[cfg(test)]

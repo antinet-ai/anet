@@ -40,8 +40,15 @@ mod runtime {
         build.cpp(true).std("c++17").file("bridge/bridge.cc");
         // Language models run on the cards of runtime line 5 only (specs/0092).
         if line == "5" {
-            build.file("bridge/language.cc");
+            build.file("bridge/language.cc").flag("-isystem").flag(
+                include
+                    .join("card_chat")
+                    .to_str()
+                    .expect("the runtime path is UTF-8"),
+            );
             println!("cargo:rustc-cfg=card_language_models");
+            // The card chat library of specs/0093, built beside the runtime by build-npu-card-worker.
+            println!("cargo:rustc-link-lib=static=anet-card-chat");
         }
         build
             .include("bridge")

@@ -223,11 +223,12 @@ pub fn run() -> Result<(), WorkerError> {
                 }
             }
             ToWorker::Generate {
+                owner,
                 messages,
                 template_settings,
                 settings,
             } => (
-                worker.generate(request, &messages, &template_settings, &settings)?,
+                worker.generate(request, &owner, &messages, &template_settings, &settings)?,
                 Vec::new(),
             ),
         };
@@ -356,7 +357,7 @@ impl Worker {
                 ),
             ));
         }
-        let (model, card) = bridge::LanguageModel::open(mapping.bytes()).map_err(|error| {
+        let model = bridge::LanguageModel::open(mapping.bytes()).map_err(|error| {
             bridge_refusal(
                 error,
                 &format!(
@@ -366,7 +367,7 @@ impl Worker {
             )
         })?;
         let loaded = FromWorker::LanguageModelLoaded {
-            card,
+            card: self.cards.join(", "),
             resources: description.resources,
         };
         self.language = Some(crate::language::LoadedLanguage::new(model, mapping));
@@ -392,6 +393,7 @@ impl Worker {
     fn generate(
         &mut self,
         request: u64,
+        owner: &str,
         messages: &[String],
         template_settings: &std::collections::BTreeMap<String, bool>,
         settings: &crate::protocol::GenerationSettings,
@@ -408,6 +410,7 @@ impl Worker {
         language.generate(
             &mut self.writer,
             request,
+            owner,
             messages,
             template_settings,
             settings,
@@ -418,6 +421,7 @@ impl Worker {
     fn generate(
         &mut self,
         _request: u64,
+        _owner: &str,
         _messages: &[String],
         _template_settings: &std::collections::BTreeMap<String, bool>,
         _settings: &crate::protocol::GenerationSettings,

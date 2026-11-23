@@ -3,7 +3,11 @@
 //! and its memory and CPU capped in a control group of its own. The service greets the worker,
 //! hands it the verified model as the sealed copy it hashed, and then asks one inference at a
 //! time. A worker that fails or breaks the protocol leaves the model unusable until its task is
-//! loaded again.
+//! loaded again. Language models on the card answer through `chat` (specs/0094).
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod chat;
+pub mod runtime;
 
 use crate::errors::ServeError;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -43,7 +47,7 @@ pub struct NpuCardConfig {
 #[derive(Debug, Clone)]
 pub struct CardWorkers {
     config: NpuCardConfig,
-    digest: Sha256Digest,
+    pub(crate) digest: Sha256Digest,
 }
 
 impl CardWorkers {
@@ -206,28 +210,7 @@ impl CardWorker {
     /// NPC-8: the verified entry as the sealed copy the store hashed, with its size.
     fn load(&mut self, entry: &str) -> Result<Loaded, ElsewhereError> {
         use std::os::fd::AsFd;
-        if !self.bundle.is_sealed_in_memory() {
-            return Err(failed(
-                "cannot be handed the model: the bundle's files are not sealed copies",
-            ));
-        }
-        let size = self
-            .bundle
-            .files()
-            .iter()
-            .find(|file| file.name == entry)
-            .map(|file| file.size)
-            .ok_or_else(|| {
-                failed(format!(
-                    "cannot be handed {entry}: the bundle lists no such file"
-                ))
-            })?;
-        let file = self
-            .bundle
-            .file_handle(entry)
-            .ok_or_else(|| failed(format!("cannot be handed {entry}: no sealed copy is held")))?
-            .try_clone()
-            .map_err(|error| failed(format!("cannot be handed {entry}: {error}")))?;
+        let (size, file) = self.sealed_entry(entry)?;
         let message = ToWorker::Model {
             name: entry.to_string(),
             bytes: size,
@@ -259,12 +242,46 @@ impl CardWorker {
         }
     }
 
+    /// CCR-2: the verified language model as the sealed copy, loaded on the card.
+    fn load_language(&mut self, entry: &str) -> Result<(), ElsewhereError> {
+        use std::os::fd::AsFd;
+        let (size, file) = self.sealed_entry(entry)?;
+        let message = ToWorker::LanguageModel {
+            name: entry.to_string(),
+            bytes: size,
+            file: anet_worker_channel::framing::WireFile::Descriptor { index: 0 },
+        };
+        match self.ask(&message, Vec::new(), &[file.as_fd()])? {
+            (FromWorker::LanguageModelLoaded { .. }, _) => Ok(()),
+            (FromWorker::Refused { code, message }, _) => Err(ElsewhereError::Refused {
+                code: code.to_string(),
+                message,
+            }),
+            (FromWorker::Failed { message }, _) => Err(failed(format!("failed: {message}"))),
+            (other, _) => Err(failed(format!(
+                "answered the language model with {}",
+                describe(&other)
+            ))),
+        }
+    }
+
     fn ask(
         &mut self,
         message: &ToWorker,
         blobs: Vec<Vec<u8>>,
         descriptors: &[crate::worker::transport::SentDescriptor<'_>],
     ) -> Result<(FromWorker, Vec<Vec<u8>>), ElsewhereError> {
+        let request = self.send(message, blobs, descriptors)?;
+        self.receive(request)
+    }
+
+    /// Sends one message and answers its request number.
+    fn send(
+        &mut self,
+        message: &ToWorker,
+        blobs: Vec<Vec<u8>>,
+        descriptors: &[crate::worker::transport::SentDescriptor<'_>],
+    ) -> Result<u64, ElsewhereError> {
         let request = self.next_request;
         self.next_request += 1;
         let packet = crate::worker::protocol::Packet::message(request, message, blobs)
@@ -272,6 +289,11 @@ impl CardWorker {
         self.writer
             .send(&packet, descriptors)
             .map_err(|error| failed(format!("channel failed: {error}")))?;
+        Ok(request)
+    }
+
+    /// The next message, which must answer `request`.
+    fn receive(&mut self, request: u64) -> Result<(FromWorker, Vec<Vec<u8>>), ElsewhereError> {
         let received = self
             .reader
             .receive(&CARD_PACKET_LIMITS)
@@ -290,6 +312,33 @@ impl CardWorker {
             .parse::<FromWorker>()
             .map_err(|error| failed(format!("answered what does not parse: {error}")))?;
         Ok((reply, received.packet.blobs))
+    }
+
+    /// NPC-8 and CCR-2: the bundle's entry as the sealed copy the store hashed, with its size.
+    fn sealed_entry(&self, entry: &str) -> Result<(u64, std::fs::File), ElsewhereError> {
+        if !self.bundle.is_sealed_in_memory() {
+            return Err(failed(
+                "cannot be handed the model: the bundle's files are not sealed copies",
+            ));
+        }
+        let size = self
+            .bundle
+            .files()
+            .iter()
+            .find(|file| file.name == entry)
+            .map(|file| file.size)
+            .ok_or_else(|| {
+                failed(format!(
+                    "cannot be handed {entry}: the bundle lists no such file"
+                ))
+            })?;
+        let file = self
+            .bundle
+            .file_handle(entry)
+            .ok_or_else(|| failed(format!("cannot be handed {entry}: no sealed copy is held")))?
+            .try_clone()
+            .map_err(|error| failed(format!("cannot be handed {entry}: {error}")))?;
+        Ok((size, file))
     }
 
     fn infer_once(&mut self, inputs: &[NamedTensor]) -> Result<Vec<NamedTensor>, InferError> {
@@ -426,6 +475,7 @@ fn describe(message: &FromWorker) -> String {
         FromWorker::Refused { code, message } => format!("a refusal ({code}): {message}"),
         FromWorker::Inferred { .. } => "an inference".to_string(),
         FromWorker::LanguageModelLoaded { .. } => "a loaded language model".to_string(),
+        FromWorker::Prompted { .. } => "the counts of a prompt".to_string(),
         FromWorker::Piece { .. } => "a piece of an answer".to_string(),
         FromWorker::Generated { .. } => "the end of an answer".to_string(),
         FromWorker::Failed { message } => format!("a failure: {message}"),

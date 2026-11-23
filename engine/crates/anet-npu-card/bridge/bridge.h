@@ -60,7 +60,9 @@ typedef struct {
     /* 0 means greedy decoding; above 0, sampling at that temperature. */
     float temperature;
     float top_p;
+    int has_top_p;
     uint32_t top_k;
+    int has_top_k;
     uint32_t seed;
     int has_seed;
 } anet_card_generation_settings;
@@ -68,23 +70,28 @@ typedef struct {
 /* Receives one generated token's text; a nonzero return stops the generation. */
 typedef int (*anet_card_piece_fn)(void *context, const char *text, size_t length);
 
+/* Receives, once per answer, the tokens the prompt added to the card's context and the tokens kept
+ * from the conversation before it; a nonzero return stops the generation. */
+typedef int (*anet_card_prompted_fn)(void *context, uint32_t prompt_tokens, uint32_t cached_tokens);
+
 /* Reads a compiled language model from memory without a card: a JSON object with `resources` (the
  * embedded resources found among the tokenizer and the configuration), `chunks` and `bytes`. */
 int anet_card_lm_describe(const void *bytes, size_t size, char **description_json, char *message,
                           size_t message_size);
 
-/* Loads the model on the first card, sent from this memory; the memory must stay valid until this
- * returns. `card_json` receives the card's architecture as a JSON string. */
+/* Loads the model on the card through the chat library, sent from this memory, which must stay
+ * valid for as long as the model lives. */
 int anet_card_lm_open(const void *bytes, size_t size, anet_card_language_model **model,
-                      char **card_json, char *message, size_t message_size);
+                      char *message, size_t message_size);
 
-/* One answer to `message_count` chat messages, each a JSON object with role and content, on a
- * cleared context with the given template settings (a JSON object). */
+/* One answer to `message_count` chat messages, each a JSON object with role and content. With
+ * `fresh` nonzero the card's context is cleared and the template settings (a JSON object) set
+ * first; otherwise the chat library continues the conversation when the messages extend it. */
 int anet_card_lm_generate(anet_card_language_model *model, const char *const *messages,
-                          size_t message_count, const char *template_settings_json,
+                          size_t message_count, const char *template_settings_json, int fresh,
                           const anet_card_generation_settings *settings, anet_card_piece_fn on_piece,
-                          void *context, int *end, uint32_t *pieces, char *message,
-                          size_t message_size);
+                          anet_card_prompted_fn on_prompted, void *context, int *end,
+                          uint32_t *pieces, char *message, size_t message_size);
 
 void anet_card_lm_close(anet_card_language_model *model);
 
