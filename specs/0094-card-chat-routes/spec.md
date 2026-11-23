@@ -46,7 +46,8 @@ Out of scope: tool calls on the card through its own template (the chat library 
 | CCR-4 | The worker SHALL continue a conversation on the card only WHEN the request's owner and template settings equal the previous request's and its messages extend the previous conversation, as the chat library's rule says; otherwise it SHALL clear the context first. |
 | CCR-5 | IF a request to a card chat model carries a grammar (tools or a response format) or media, or asks for a token count, THEN it SHALL be refused naming the card, before the worker is asked. |
 | CCR-6 | IF the card worker fails or exits during an answer, THEN the answer SHALL end with the worker named, and the next request SHALL load the model again. |
-| CCR-7 | The worker protocol SHALL be version 3: `Generate` carries the owner; `Prompted`, sent before the first piece, carries the prompt and cached token counts. |
+| CCR-7 | Withdrawn 2026-11-23, replaced by CCR-9: the counts cannot wait for `Generated`, because a streamed answer reports them when it starts. |
+| CCR-9 | The worker protocol SHALL be version 3: `Generate` carries the owner; `Prompted`, sent before the first piece, carries the prompt and cached token counts. |
 | CCR-8 | `security/threat-model.md` SHALL record the per-owner continuation and the refusals. |
 
 ## Verification
@@ -59,7 +60,8 @@ Out of scope: tool calls on the card through its own template (the chat library 
 | CCR-4 | Worker unit test of the continuation decision with owners and template settings; the chat library's rule tests (specs/0093). | 2026-11-23: `answer::tests::only_the_same_owner_with_the_same_settings_may_continue` (macOS and Linux); the route test shows one caller's six requests carry one owner; the chat library's rule tests of specs/0093. Passed. |
 | CCR-5 | Tests: a tools request, a response-format request and a count on a card model are refused before the worker is asked. | 2026-11-23: `what_the_card_cannot_do_is_refused_before_the_worker_is_asked`: tools and a response format on chat completions and a count on `/v1/messages/count_tokens` answered 400 naming the NPU card, and the stub recorded no generation. Passed. |
 | CCR-6 | Stub worker that exits mid-answer: the answer fails naming the worker, the next request succeeds. | 2026-11-23: `a_worker_that_dies_mid_answer_is_started_again`: the stub exits after its first piece, the answer fails naming the NPU card worker, the next request is answered by a new worker. Passed. |
-| CCR-7 | Protocol unit tests. | 2026-11-23: `protocol::tests` round-trip `Generate` with its owner and `Prompted`; the line-5 worker and the service build against version 3. Passed. |
+| CCR-7 | Withdrawn. | — |
+| CCR-9 | Protocol unit tests. | 2026-11-23: `protocol::tests` round-trip `Generate` with its owner and `Prompted`; the line-5 worker and the service build against version 3. Passed. |
 | CCR-8 | Review. | 2026-11-23: `security/threat-model.md` section "Language models on the card behind the chat routes" and the chat library's continuation row. Reviewed. |
 
 ## Design
@@ -78,5 +80,5 @@ Out of scope: tool calls on the card through its own template (the chat library 
 ## Status log
 
 - 2026-11-23: Drafted and approved by Ibrahim Rayamah's instruction of that day.
-- 2026-11-23: CCR-7 corrected while building: the counts travel in `Prompted` before the first piece, not in `Generated`, because a streamed answer reports them when it starts.
+- 2026-11-23: CCR-7 withdrawn while building and replaced by CCR-9: the counts travel in `Prompted` before the first piece, not in `Generated`, because a streamed answer reports them when it starts.
 - 2026-11-23: Implemented; evidence above. Owed: the answer on a Hailo-10H.
