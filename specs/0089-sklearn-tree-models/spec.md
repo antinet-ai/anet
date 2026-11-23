@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | TODO.md "Every family on the CPU first (specs/0081)", the owed scikit-learn models; specs/0080 HWC-2 for the Tr column on every CPU row |
 | Affects | `tools/anet-convert-trees` (the `sklearn` framework, its pinned packages, tests, fixtures), `engine/crates/anet-trees` (two fixtures and their test), `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23, by delegation ("finish your duties, there are many stuff to do") |
@@ -61,13 +61,13 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| SKL-1 | Test: a skops file holding an estimator wrapped in a type outside the list is refused, naming it. | |
-| SKL-2 | Test: a skops file of a supported type that is not a tree ensemble (a linear model, made trusted by the test's own list) is refused by class. | |
-| SKL-3 | Tests: each of the nine estimators converts within the tolerances. | |
-| SKL-4 | Test reads the provenance fields. | |
-| SKL-5 | The existing pickle test, now also for `--framework sklearn`. | |
-| SKL-6 | `make_fixtures.py` run; `cargo test -p anet-trees`. | |
-| SKL-7 | Review. | |
+| SKL-1 | Test: a skops file holding an estimator wrapped in a type outside the list is refused, naming it. | 2026-11-23, macOS arm64: `test_a_type_outside_the_list_is_refused_before_anything_is_built` refuses a `Pipeline` of a `StandardScaler` and a random forest, naming both types, and writes no output. |
+| SKL-2 | Test: a skops file of a supported type that is not a tree ensemble (a linear model, made trusted by the test's own list) is refused by class. | 2026-11-23: `test_an_estimator_that_is_not_a_tree_ensemble_is_refused_by_class` refuses a `LinearRegression` by class; `test_a_model_not_saved_with_skops_is_refused` refuses another suffix and a zip without a schema. |
+| SKL-3 | Tests: each of the nine estimators converts within the tolerances. | 2026-11-23: `test_each_tree_ensemble_converts_with_parity`, 11 cases (the nine estimators, with binary and three-class variants of both boosting classifiers), on rows with 5% missing values except plain gradient boosting, which takes none; all within 1e-5 relative or 1e-6 absolute. |
+| SKL-4 | Test reads the provenance fields. | 2026-11-23: `test_the_provenance_names_the_framework_and_the_types_used` reads `sklearn`, 1.9.1, skops 0.16.0, the estimator class and the types the file used, all within the trusted list. |
+| SKL-5 | The existing pickle test, now also for `--framework sklearn`. | 2026-11-23: `test_pickles_are_refused_for_scikit_learn_too` refuses a `.joblib` pickle by name and a pickle named `.skops` by content; the TRE-9 pickle test still passes. `uv run --locked pytest`: 22 passed. |
+| SKL-6 | `make_fixtures.py` run; `cargo test -p anet-trees`. | 2026-11-23: `make_fixtures.py` wrote `sklearn-random-forest-classifier` (three classes, largest difference 2.8e-17) and `sklearn-hist-gradient-boosting-regressor`, and rewrote the three specs/0081 fixtures byte for byte; `cargo test -p anet-trees` passed 13 of 13 with all five fixtures predicting what the library's Python package predicted. |
+| SKL-7 | Review. | 2026-11-23: `security/threat-model.md`, the row "Code run on the build machine through a scikit-learn model file". |
 
 ## Design
 
@@ -85,3 +85,4 @@ Out of scope:
 ## Status log
 
 - 2026-11-23: Drafted and approved under Ibrahim Rayamah's instruction of that day.
+- 2026-11-23: Implemented; every check run. The trusted list holds the types read from the nine estimators' files saved with scikit-learn 1.9.1 and skops 0.16.0, plus numpy's common scalar types.

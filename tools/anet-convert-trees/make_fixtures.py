@@ -1,4 +1,4 @@
-"""Writes the tree models the engine's tests load (specs/0081 TRE-4, TRE-5, TRE-10).
+"""Writes the tree models the engine's tests load (specs/0081 TRE-4, TRE-5, TRE-10; specs/0089 SKL-6).
 
 Each model is trained here on seeded data, converted with convert_trees.py, and written with its
 sample rows and the library's own predictions on them, so the engine's predictions can be compared
@@ -16,8 +16,10 @@ from pathlib import Path
 
 import lightgbm
 import numpy as np
+import skops.io
 import treelite
 import xgboost
+from sklearn import ensemble
 
 from convert_trees import convert
 
@@ -100,10 +102,34 @@ def write_models(directory: Path, scratch: Path) -> None:
     )
     forest.save_model(str(scratch / "lightgbm-random-forest.txt"))
 
+    rows_sklearn_forest, target_sklearn_forest = data(4)
+    three_classes = np.digitize(target_sklearn_forest, np.quantile(target_sklearn_forest, [0.33, 0.66]))
+    sklearn_forest = ensemble.RandomForestClassifier(n_estimators=10, max_depth=6, random_state=4)
+    skops.io.dump(sklearn_forest.fit(rows_sklearn_forest, three_classes), scratch / "sklearn-random-forest-classifier.skops")
+
+    rows_sklearn_boosting, target_sklearn_boosting = data(5)
+    sklearn_boosting = ensemble.HistGradientBoostingRegressor(max_iter=15, max_leaf_nodes=15, random_state=5)
+    skops.io.dump(
+        sklearn_boosting.fit(rows_sklearn_boosting, target_sklearn_boosting),
+        scratch / "sklearn-hist-gradient-boosting-regressor.skops",
+    )
+
     cases = [
         ("xgboost-classifier", scratch / "xgboost-classifier.json", "xgboost", rows),
         ("lightgbm-regressor", scratch / "lightgbm-regressor.txt", "lightgbm", rows_regression),
         ("lightgbm-random-forest", scratch / "lightgbm-random-forest.txt", "lightgbm", rows_forest),
+        (
+            "sklearn-random-forest-classifier",
+            scratch / "sklearn-random-forest-classifier.skops",
+            "sklearn",
+            rows_sklearn_forest,
+        ),
+        (
+            "sklearn-hist-gradient-boosting-regressor",
+            scratch / "sklearn-hist-gradient-boosting-regressor.skops",
+            "sklearn",
+            rows_sklearn_boosting,
+        ),
     ]
     for name, source, framework, training in cases:
         sample_rows = sample(training)
