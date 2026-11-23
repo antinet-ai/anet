@@ -2,7 +2,15 @@
 all-features = true
 
 [advisories]
-ignore = []
+ignore = [
+    # specs/0098: chrono is unmaintained (a notice, no flaw reported). The
+    # policy engine's core needs it through its default `datetime` feature,
+    # which cedar-policy 4.14 turns on whatever this workspace sets, so no
+    # change here removes it. Delete this entry once the policy engine no
+    # longer depends on chrono and the engine's own crates have moved to a
+    # maintained time crate (TODO.md).
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; the policy engine needs it (specs/0098)" },
+]
 
 [licenses]
 allow = [
