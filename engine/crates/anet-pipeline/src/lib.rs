@@ -213,7 +213,17 @@ pub enum PipelineError {
         "Decision {decision} was recorded as sent to a person, but the explanation worker is gone and nothing was written for it"
     )]
     ExplanationLost { decision: DecisionId },
+    #[error("The explanation limit must be at least 1")]
+    ExplanationLimitZero,
+    #[error(
+        "Decision {decision} was recorded as sent to a person, but its explanation was refused: {limit} explanations were already waiting"
+    )]
+    ExplanationQueueFull { decision: DecisionId, limit: usize },
 }
+
+/// How many explanations a pipeline holds waiting to be written, besides the one being written
+/// (specs/0090 EQB-1): a couple of minutes of backlog on the floor machine.
+pub const DEFAULT_EXPLANATION_LIMIT: usize = 32;
 
 /// One explanation the worker writes and records: the decision it is for,
 /// the decision's time, and where the outcome goes.
@@ -233,8 +243,12 @@ pub struct Pipeline<T: Task> {
     /// One decision at a time, so the records hold them in the order they
     /// ran and explanations are queued in that order (PIP-6, EXP-2).
     run: Mutex<()>,
-    /// `None` only while dropping, so the worker sees the queue close.
-    explanation_queue: Option<mpsc::Sender<ExplanationJob>>,
+    /// `None` only while dropping, so the worker sees the queue close. Bounded by
+    /// `explanation_limit` (specs/0090).
+    explanation_queue: Option<mpsc::SyncSender<ExplanationJob>>,
+    explanation_limit: usize,
+    explainer_identity: ExplainerIdentity,
+    explainer_generation: GenerationFacts,
     explanation_worker: Option<JoinHandle<()>>,
 }
 
@@ -257,6 +271,28 @@ impl<T: Task> Pipeline<T> {
         records: Arc<DecisionRecords>,
         threshold: f64,
     ) -> Result<Self, PipelineError> {
+        Self::with_explanation_limit(
+            task,
+            model,
+            explainer,
+            records,
+            threshold,
+            DEFAULT_EXPLANATION_LIMIT,
+        )
+    }
+
+    /// `new` with at most `explanation_limit` explanations waiting (specs/0090 EQB-1).
+    pub fn with_explanation_limit(
+        task: T,
+        model: Arc<DecisionModel>,
+        explainer: Arc<dyn Explainer>,
+        records: Arc<DecisionRecords>,
+        threshold: f64,
+        explanation_limit: usize,
+    ) -> Result<Self, PipelineError> {
+        if explanation_limit == 0 {
+            return Err(PipelineError::ExplanationLimitZero);
+        }
         if model.role().as_str() != task.name() {
             return Err(PipelineError::RoleMismatch {
                 task: task.name().to_string(),
@@ -266,7 +302,9 @@ impl<T: Task> Pipeline<T> {
         if !(0.0..=1.0).contains(&threshold) {
             return Err(PipelineError::ThresholdOutOfRange(threshold));
         }
-        let (explanation_queue, jobs) = mpsc::channel();
+        let (explanation_queue, jobs) = mpsc::sync_channel(explanation_limit);
+        let explainer_identity = explainer.identity();
+        let explainer_generation = explainer.generation();
         let worker_records = Arc::clone(&records);
         let explanation_worker = std::thread::Builder::new()
             .name(format!("anet-pipeline explanations for {}", task.name()))
@@ -279,6 +317,9 @@ impl<T: Task> Pipeline<T> {
             threshold,
             run: Mutex::new(()),
             explanation_queue: Some(explanation_queue),
+            explanation_limit,
+            explainer_identity,
+            explainer_generation,
             explanation_worker: Some(explanation_worker),
         })
     }
@@ -347,7 +388,8 @@ impl<T: Task> Pipeline<T> {
 
     /// Hands the job to the worker while the run lock is held, so the
     /// queue order is the record order (EXP-2). A worker that is gone
-    /// leaves the handle to report the loss.
+    /// leaves the handle to report the loss. A full queue refuses the
+    /// explanation and records the refusal now (specs/0090 EQB-2).
     fn queue_explanation(
         &self,
         decision: DecisionId,
@@ -364,9 +406,13 @@ impl<T: Task> Pipeline<T> {
             reply,
         };
         if let Some(queue) = &self.explanation_queue {
-            // A failed send means the worker thread has ended; the job's
-            // reply sender is dropped with the job, so `wait` sees it.
-            let _ = queue.send(job);
+            match queue.try_send(job) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(job)) => self.refuse_explanation(job),
+                // The worker thread has ended; the job's reply sender is
+                // dropped with the job, so `wait` sees the loss.
+                Err(mpsc::TrySendError::Disconnected(_)) => {}
+            }
         }
         PendingExplanation {
             decision,
@@ -374,6 +420,31 @@ impl<T: Task> Pipeline<T> {
             access: Arc::clone(self.records.access()),
             outcome,
         }
+    }
+
+    /// EQB-2 and EQB-3: the refused explanation's record, written now, and
+    /// the handle's answer.
+    fn refuse_explanation(&self, job: ExplanationJob) {
+        let refusal = PipelineError::ExplanationQueueFull {
+            decision: job.decision,
+            limit: self.explanation_limit,
+        };
+        let record = ExplanationRecord {
+            decision: job.decision,
+            time: job.time,
+            explainer_digest: self.explainer_identity.digest,
+            explainer_version: self.explainer_identity.version,
+            generation: Some(self.explainer_generation),
+            outcome: ExplanationOutcome::Failed {
+                error: refusal.to_string(),
+            },
+        };
+        let outcome = match self.records.record_explanation(record) {
+            Err(error) => Err(PipelineError::Records(error)),
+            Ok(()) => Err(refusal),
+        };
+        // The product may have dropped the handle; the record is what matters.
+        let _ = job.reply.send(outcome);
     }
 
     /// Records what a person did with a decision (PIP-5). The operator is

@@ -744,6 +744,114 @@ fn a_dropped_pipeline_finishes_its_queue() {
     explanation.wait(&shared_loop().access.operator).unwrap();
 }
 
+/// specs/0090 EQB-1: a pipeline with no room for an explanation is refused,
+/// and the default room is 32.
+#[test]
+fn a_zero_explanation_limit_is_refused() {
+    let the_loop = shared_loop();
+    let error = Pipeline::with_explanation_limit(
+        ScoredSum::new(),
+        Arc::clone(&the_loop.model),
+        Arc::new(Stand::new(false)),
+        Arc::clone(&the_loop.records),
+        0.8,
+        0,
+    )
+    .expect_err("refused");
+    assert!(
+        matches!(error, PipelineError::ExplanationLimitZero),
+        "{error}"
+    );
+    assert_eq!(anet_pipeline::DEFAULT_EXPLANATION_LIMIT, 32);
+}
+
+/// specs/0090 EQB-2 to EQB-4: with the explainer held and room for two,
+/// every decision is still recorded and returned, the explanations beyond
+/// the room are refused at once and recorded as failed with the queue
+/// named, and the accepted ones are written in decision order once the
+/// explainer goes on.
+#[test]
+fn explanations_beyond_the_limit_are_refused_and_recorded() {
+    const LIMIT: usize = 2;
+    const DECISIONS: usize = 6;
+    let the_loop = shared_loop();
+    let (stand, open) = Stand::gated();
+    let pipeline = Pipeline::with_explanation_limit(
+        ScoredSum::new(),
+        Arc::clone(&the_loop.model),
+        Arc::new(stand),
+        Arc::clone(&the_loop.records),
+        0.8,
+        LIMIT,
+    )
+    .unwrap();
+    let decisions: Vec<Decision> = (0..DECISIONS)
+        .map(|index| {
+            pipeline
+                .decide(
+                    &shared_loop().access.product,
+                    &case(&format!("flood-{index}"), 0.3),
+                    at(16),
+                )
+                .unwrap()
+        })
+        .collect();
+    let mut accepted = Vec::new();
+    let mut refused = Vec::new();
+    for decision in decisions {
+        let id = decision.id;
+        assert!(decision_record(id).decision.sent_to_person);
+        match explanation_record(&the_loop.records, id) {
+            // Recorded before `decide` returned: a refusal.
+            Some(record) => {
+                let ExplanationOutcome::Failed { error } = &record.outcome else {
+                    panic!("decision {id}: a refused explanation is recorded as failed");
+                };
+                assert!(
+                    error.contains("2 explanations were already waiting"),
+                    "{error}"
+                );
+                let answer = pending(decision)
+                    .wait(&shared_loop().access.operator)
+                    .expect_err("refused");
+                assert!(
+                    matches!(answer, PipelineError::ExplanationQueueFull { decision, limit: LIMIT } if decision == id),
+                    "{answer}"
+                );
+                refused.push(id);
+            }
+            None => accepted.push((id, pending(decision))),
+        }
+    }
+    // One explanation is being written and at most LIMIT wait.
+    assert!(accepted.len() <= LIMIT + 1, "{} accepted", accepted.len());
+    assert!(
+        refused.len() >= DECISIONS - LIMIT - 1,
+        "{} refused",
+        refused.len()
+    );
+    for _ in &accepted {
+        open.send(()).unwrap();
+    }
+    let accepted_ids: Vec<DecisionId> = accepted.iter().map(|(id, _)| *id).collect();
+    for (_, handle) in accepted {
+        handle.wait(&shared_loop().access.operator).unwrap();
+    }
+    let written: Vec<DecisionId> = all_records(&the_loop.records)
+        .into_iter()
+        .filter_map(|record| match record {
+            ReadRecord::Explanation { record, .. }
+                if accepted_ids.contains(&record.decision)
+                    && matches!(record.outcome, ExplanationOutcome::Written { .. }) =>
+            {
+                Some(record.decision)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(written, accepted_ids);
+}
+
 /// EXP-3: a records stream that cannot append the explanation reports the
 /// records error through the handle, not the text.
 #[test]
