@@ -2,9 +2,10 @@
 //! (REL-5): `<prefix>/releases/<number>` holds each release, and
 //! `<prefix>/release-state.json` the highest one ever installed.
 
+#[cfg(unix)]
+use super::VISION_FOLDER;
 use super::{
-    EXECUTABLES, LINUX_EXECUTABLES, Release, ReleaseError, VISION_ARCHIVE, VISION_FOLDER,
-    check_file, io_error,
+    EXECUTABLES, LINUX_EXECUTABLES, Release, ReleaseError, VISION_ARCHIVE, check_file, io_error,
 };
 use anet_trust::{ENVELOPE_FILE_NAME, Sha256Digest};
 use serde::{Deserialize, Serialize};

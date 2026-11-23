@@ -90,6 +90,15 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
 /// The vision tier's install tree as the archive an engine release carries
 /// (specs/0036, VRL-3). The archive is a new file; one that fails is removed,
 /// so nothing half written is left to be signed.
+#[cfg(not(unix))]
+fn write_vision_archive(_install_directory: &Path, _archive: &Path) -> Result<(), CliError> {
+    Err(CliError::Usage(
+        "vision-archive runs on Linux and macOS only: the vision tier is built and installed there"
+            .to_string(),
+    ))
+}
+
+#[cfg(unix)]
 fn write_vision_archive(install_directory: &Path, archive: &Path) -> Result<(), CliError> {
     let file = fs::OpenOptions::new()
         .write(true)

@@ -231,7 +231,7 @@
           "xunit.v3.runner.common": "[4.0.3]"
         }
       },
-      "anet": {
+      "Antinet": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.AI.OpenAI": "[11.0.0, )",
