@@ -4,14 +4,17 @@
 //! is capped in a group of its own. The tests of the real worker also need
 //! `ANET_TEST_NPU_CARD_WORKER` (the built `anet-npu-card`, its runtime library beside it) and
 //! `ANET_TEST_NPU_CARD_MODEL` (a compiled model for that worker's runtime line); the machine has
-//! no card, so the real worker's loads end in a refusal. The test of a worker that dies runs this
-//! test binary again as `stub_npu_card_worker`, speaking the real protocol.
+//! no card, so the real worker's loads end in a refusal. The language-model test (specs/0092) also
+//! needs `ANET_TEST_NPU_CARD_LANGUAGE_MODEL`, a compiled language model for runtime line 5. The test
+//! of a worker that dies runs this test binary again as `stub_npu_card_worker`, speaking the real
+//! protocol.
 #![cfg(target_os = "linux")]
 
 use anet_decide::errors::{InferError, LoadDecisionModelError};
 use anet_decide::{DecisionModel, Device, NamedTensor, TensorValue};
 use anet_npu_card::protocol::{
-    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, FromWorker, RefusalCode, StreamDescription, ToWorker,
+    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, FromWorker, GenerationSettings, RefusalCode,
+    StreamDescription, ToWorker,
 };
 use anet_serve::NpuCardConfig;
 use anet_serve::npu_card::CardWorkers;
@@ -31,6 +34,7 @@ use std::sync::Arc;
 const CGROUP_VARIABLE: &str = "ANET_TEST_NPU_CARD_CGROUP";
 const WORKER_VARIABLE: &str = "ANET_TEST_NPU_CARD_WORKER";
 const MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_MODEL";
+const LANGUAGE_MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_LANGUAGE_MODEL";
 const STUB_VARIABLE: &str = "ANET_NPU_CARD_STUB";
 const NEEDS: &str =
     "needs ANET_TEST_NPU_CARD_CGROUP, ANET_TEST_NPU_CARD_WORKER and ANET_TEST_NPU_CARD_MODEL";
@@ -87,6 +91,13 @@ fn stub_npu_card_worker() {
                 );
             }
             ToWorker::Infer { .. } => std::process::exit(3),
+            ToWorker::LanguageModel { .. } | ToWorker::Generate { .. } => reply(
+                request,
+                &FromWorker::Refused {
+                    code: RefusalCode::UnsupportedModel,
+                    message: "the stub runs decision models only".to_string(),
+                },
+            ),
             ToWorker::Shutdown => std::process::exit(0),
         }
     }
@@ -269,35 +280,8 @@ fn bytes_that_are_not_a_compiled_model_are_refused() {
 #[ignore = "needs ANET_TEST_NPU_CARD_CGROUP, ANET_TEST_NPU_CARD_WORKER and ANET_TEST_NPU_CARD_MODEL"]
 fn the_worker_takes_only_a_sealed_file_of_the_named_size() {
     let model = std::fs::read(variable(MODEL_VARIABLE)).expect(NEEDS);
-    let (mut reader, mut writer, worker_end) = service_channel().unwrap();
-    let mut child = Command::new(variable(WORKER_VARIABLE))
-        .env_clear()
-        .env("ANET_ACCEL_RT_LOGGER_PATH", "NONE")
-        .current_dir("/")
-        .stdin(Stdio::from(worker_end))
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut ask = |request: u64, message: &ToWorker, file: Option<&OwnedFd>| -> FromWorker {
-        let descriptors: Vec<_> = file.iter().map(|file| file.as_fd()).collect();
-        writer
-            .send(
-                &Packet::message(request, message, Vec::new()).unwrap(),
-                &descriptors,
-            )
-            .unwrap();
-        let received = reader.receive(&CARD_PACKET_LIMITS).unwrap();
-        assert_eq!(received.packet.request, request);
-        received.packet.parse().unwrap()
-    };
-    let started = ask(
-        1,
-        &ToWorker::Hello {
-            version: CARD_PROTOCOL_VERSION,
-        },
-        None,
-    );
-    assert!(matches!(started, FromWorker::Started { cards, .. } if cards.is_empty()));
+    let mut worker = RawWorker::start();
+    assert!(worker.cards.is_empty());
     let model_message = |bytes: usize| ToWorker::Model {
         name: "model.hef".to_string(),
         bytes: bytes as u64,
@@ -307,7 +291,7 @@ fn the_worker_takes_only_a_sealed_file_of_the_named_size() {
     let plain = tempfile::tempfile().unwrap();
     std::io::Write::write_all(&mut &plain, &model).unwrap();
     let plain = OwnedFd::from(plain);
-    let answer = ask(2, &model_message(model.len()), Some(&plain));
+    let answer = worker.ask(&model_message(model.len()), Some(&plain));
     assert!(
         matches!(
             &answer,
@@ -320,13 +304,13 @@ fn the_worker_takes_only_a_sealed_file_of_the_named_size() {
     );
 
     let sealed = sealed_copy(&model);
-    let answer = ask(3, &model_message(model.len() + 1), Some(&sealed));
+    let answer = worker.ask(&model_message(model.len() + 1), Some(&sealed));
     assert!(
         matches!(&answer, FromWorker::Refused { code: RefusalCode::NotSealed, message } if message.contains("bytes")),
         "{answer:?}"
     );
 
-    let answer = ask(4, &model_message(model.len()), Some(&sealed));
+    let answer = worker.ask(&model_message(model.len()), Some(&sealed));
     assert!(
         matches!(
             &answer,
@@ -337,13 +321,165 @@ fn the_worker_takes_only_a_sealed_file_of_the_named_size() {
         ),
         "{answer:?}"
     );
-    writer
-        .send(
-            &Packet::message(5, &ToWorker::Shutdown, Vec::new()).unwrap(),
-            &[],
-        )
-        .unwrap();
-    assert!(child.wait().unwrap().success());
+    worker.shut_down();
+}
+
+/// specs/0092 CLM-4 and CLM-5: an answer before a model is out of order; a decision model or junk
+/// handed as a language model is not a compiled language model; the real language model is read
+/// from sealed memory, its tokenizer and configuration named, and refused for want of a card. A
+/// worker built for runtime line 4 runs no language models.
+#[test]
+#[ignore = "needs ANET_TEST_NPU_CARD_WORKER, ANET_TEST_NPU_CARD_MODEL and ANET_TEST_NPU_CARD_LANGUAGE_MODEL"]
+fn a_language_model_without_a_card_is_read_then_refused() {
+    let language_model = std::fs::read(variable(LANGUAGE_MODEL_VARIABLE)).expect(NEEDS);
+    let decision_model = std::fs::read(variable(MODEL_VARIABLE)).expect(NEEDS);
+    let mut worker = RawWorker::start();
+    let language_message = |bytes: usize| ToWorker::LanguageModel {
+        name: "model.hef".to_string(),
+        bytes: bytes as u64,
+        file: WireFile::Descriptor { index: 0 },
+    };
+    let generate = ToWorker::Generate {
+        messages: vec![r#"{"role":"user","content":"Name one pump."}"#.to_string()],
+        template_settings: Default::default(),
+        settings: GenerationSettings {
+            max_tokens: 16,
+            temperature: 0.0,
+            top_p: 1.0,
+            top_k: 1,
+            seed: None,
+        },
+    };
+    let answer = worker.ask(&generate, None);
+    assert!(
+        matches!(
+            &answer,
+            FromWorker::Refused {
+                code: RefusalCode::OutOfOrder,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    let sealed = sealed_copy(&language_model);
+    let answer = worker.ask(&language_message(language_model.len()), Some(&sealed));
+    if worker.line == 4 {
+        assert!(
+            matches!(
+                &answer,
+                FromWorker::Refused {
+                    code: RefusalCode::UnsupportedModel,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        worker.shut_down();
+        return;
+    }
+    let FromWorker::Refused {
+        code: RefusalCode::NoCard,
+        message,
+    } = &answer
+    else {
+        panic!("a language model with no card is refused no-card: {answer:?}");
+    };
+    assert!(message.contains("tokenizer.json"), "{message}");
+    assert!(message.contains("-config.json"), "{message}");
+    for (what, bytes) in [
+        ("a decision model", decision_model.as_slice()),
+        ("junk", &[0x5a_u8; 4096][..]),
+    ] {
+        let sealed = sealed_copy(bytes);
+        let answer = worker.ask(&language_message(bytes.len()), Some(&sealed));
+        assert!(
+            matches!(
+                &answer,
+                FromWorker::Refused {
+                    code: RefusalCode::NotACompiledModel,
+                    ..
+                }
+            ),
+            "{what}: {answer:?}"
+        );
+    }
+    worker.shut_down();
+}
+
+/// The real worker started as the service starts it, asked over the channel directly.
+struct RawWorker {
+    reader: anet_worker_channel::transport::ChannelReader,
+    writer: anet_worker_channel::transport::ChannelWriter,
+    child: std::process::Child,
+    next_request: u64,
+    line: u32,
+    cards: Vec<String>,
+}
+
+impl RawWorker {
+    fn start() -> Self {
+        let (reader, writer, worker_end) = service_channel().unwrap();
+        let child = Command::new(variable(WORKER_VARIABLE))
+            .env_clear()
+            .env("ANET_ACCEL_RT_LOGGER_PATH", "NONE")
+            .current_dir("/")
+            .stdin(Stdio::from(worker_end))
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut worker = Self {
+            reader,
+            writer,
+            child,
+            next_request: 1,
+            line: 0,
+            cards: Vec::new(),
+        };
+        match worker.ask(
+            &ToWorker::Hello {
+                version: CARD_PROTOCOL_VERSION,
+            },
+            None,
+        ) {
+            FromWorker::Started { line, cards, .. } => {
+                worker.line = line;
+                worker.cards = cards;
+            }
+            other => panic!("the worker answered its greeting with {other:?}"),
+        }
+        worker
+    }
+
+    fn ask(&mut self, message: &ToWorker, file: Option<&OwnedFd>) -> FromWorker {
+        let request = self.next_request;
+        self.next_request += 1;
+        let descriptors: Vec<_> = file.iter().map(|file| file.as_fd()).collect();
+        self.writer
+            .send(
+                &Packet::message(request, message, Vec::new()).unwrap(),
+                &descriptors,
+            )
+            .unwrap();
+        let received = match self.reader.receive(&CARD_PACKET_LIMITS) {
+            Ok(received) => received,
+            Err(error) => panic!(
+                "the worker gave no answer ({error}) and ended with {:?}",
+                self.child.wait()
+            ),
+        };
+        assert_eq!(received.packet.request, request);
+        received.packet.parse().unwrap()
+    }
+
+    fn shut_down(mut self) {
+        self.writer
+            .send(
+                &Packet::message(self.next_request, &ToWorker::Shutdown, Vec::new()).unwrap(),
+                &[],
+            )
+            .unwrap();
+        assert!(self.child.wait().unwrap().success());
+    }
 }
 
 /// An in-memory file holding `bytes`, carrying every seal.

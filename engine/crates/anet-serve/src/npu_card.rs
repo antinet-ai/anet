@@ -425,6 +425,9 @@ fn describe(message: &FromWorker) -> String {
         FromWorker::Loaded { .. } => "a loaded model".to_string(),
         FromWorker::Refused { code, message } => format!("a refusal ({code}): {message}"),
         FromWorker::Inferred { .. } => "an inference".to_string(),
+        FromWorker::LanguageModelLoaded { .. } => "a loaded language model".to_string(),
+        FromWorker::Piece { .. } => "a piece of an answer".to_string(),
+        FromWorker::Generated { .. } => "the end of an answer".to_string(),
         FromWorker::Failed { message } => format!("a failure: {message}"),
     }
 }

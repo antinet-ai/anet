@@ -1,12 +1,15 @@
-//! The card worker's protocol, version 1 (specs/0088 NPC-1). The service greets the worker, hands
-//! it one compiled model as a sealed descriptor, then asks one inference at a time; the worker
-//! answers each in order. Tensors travel as binary parts of little-endian float32 values, in the
-//! order the message names them.
+//! The card worker's protocol, version 2 (specs/0088 NPC-1, specs/0092 CLM-3). The service greets
+//! the worker, hands it one compiled model as a sealed descriptor, a decision model or a language
+//! model, then asks one inference or one answer at a time; the worker answers each in order.
+//! Tensors travel as binary parts of little-endian float32 values, in the order the message names
+//! them. An answer travels as `Piece` messages, one per generated token, then `Generated`, all
+//! with the request number of its `Generate`.
 
 use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-pub const CARD_PROTOCOL_VERSION: u32 = 1;
+pub const CARD_PROTOCOL_VERSION: u32 = 2;
 
 /// The most one packet may hold either way. A compiled model arrives as a descriptor, not as
 /// bytes, so only tensors fill packets: 64 MiB is a 2048 × 2048 image of four float channels.
@@ -32,6 +35,8 @@ pub enum RefusalCode {
     InvalidInput,
     /// A message that does not fit the worker's state, such as an inference before a model.
     OutOfOrder,
+    /// A model kind the worker's runtime line does not run, such as a language model on line 4.
+    UnsupportedModel,
 }
 
 impl RefusalCode {
@@ -43,6 +48,7 @@ impl RefusalCode {
             Self::WrongArchitecture => "wrong-architecture",
             Self::InvalidInput => "invalid-input",
             Self::OutOfOrder => "out-of-order",
+            Self::UnsupportedModel => "unsupported-model",
         }
     }
 }
@@ -84,7 +90,65 @@ pub enum ToWorker {
     Infer {
         inputs: Vec<String>,
     },
+    /// A compiled language model, as a sealed descriptor of `bytes` bytes (specs/0092 CLM-4).
+    LanguageModel {
+        name: String,
+        bytes: u64,
+        file: WireFile,
+    },
+    /// One answer to the chat messages, each a JSON object with a role and content, on a cleared
+    /// context (CLM-5).
+    Generate {
+        messages: Vec<String>,
+        template_settings: BTreeMap<String, bool>,
+        settings: GenerationSettings,
+    },
     Shutdown,
+}
+
+/// How one answer is sampled. A temperature of 0 is greedy decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationSettings {
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub top_p: f32,
+    pub top_k: u32,
+    pub seed: Option<u32>,
+}
+
+impl GenerationSettings {
+    /// CLM-5: the values the card runtime takes, checked before the card is asked.
+    pub fn check(&self) -> Result<(), String> {
+        if self.max_tokens == 0 {
+            return Err("max_tokens must be at least 1".to_string());
+        }
+        if !self.temperature.is_finite() || self.temperature < 0.0 {
+            return Err(format!(
+                "temperature {} must be 0 (greedy) or above",
+                self.temperature
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.top_p) {
+            return Err(format!("top_p {} must be between 0 and 1", self.top_p));
+        }
+        if self.top_k == 0 {
+            return Err("top_k must be at least 1".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// How an answer ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GenerationEnd {
+    /// The answer reached `max_tokens`.
+    MaxTokens,
+    /// The model ended its answer.
+    Finished,
+    /// The answer was stopped before either.
+    Aborted,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,6 +177,21 @@ pub enum FromWorker {
     /// One binary part per output, in the order of `outputs`.
     Inferred {
         outputs: Vec<String>,
+    },
+    /// The language model is on the card; `resources` are the embedded tokenizer and configuration
+    /// read from the model without a card.
+    LanguageModelLoaded {
+        card: String,
+        resources: Vec<String>,
+    },
+    /// One generated token's text.
+    Piece {
+        text: String,
+    },
+    /// The answer ended, after `pieces` tokens.
+    Generated {
+        end: GenerationEnd,
+        pieces: u32,
     },
     /// The runtime failed; the worker may not be usable any more.
     Failed {
@@ -157,6 +236,16 @@ mod tests {
         round_trip_to_worker(ToWorker::Infer {
             inputs: vec!["input_layer1".to_string()],
         });
+        round_trip_to_worker(ToWorker::LanguageModel {
+            name: "model.hef".to_string(),
+            bytes: 1_349_337_790,
+            file: WireFile::Descriptor { index: 0 },
+        });
+        round_trip_to_worker(ToWorker::Generate {
+            messages: vec![r#"{"role":"user","content":"Name one pump."}"#.to_string()],
+            template_settings: [("enable_thinking".to_string(), false)].into(),
+            settings: settings(),
+        });
         round_trip_to_worker(ToWorker::Shutdown);
         round_trip_from_worker(FromWorker::Started {
             version: CARD_PROTOCOL_VERSION,
@@ -177,6 +266,7 @@ mod tests {
             RefusalCode::WrongArchitecture,
             RefusalCode::InvalidInput,
             RefusalCode::OutOfOrder,
+            RefusalCode::UnsupportedModel,
         ] {
             round_trip_from_worker(FromWorker::Refused {
                 code,
@@ -186,9 +276,49 @@ mod tests {
         round_trip_from_worker(FromWorker::Inferred {
             outputs: vec!["fc1".to_string()],
         });
+        round_trip_from_worker(FromWorker::LanguageModelLoaded {
+            card: "CARD10H".to_string(),
+            resources: vec!["tokenizer.json".to_string()],
+        });
+        round_trip_from_worker(FromWorker::Piece {
+            text: " pump".to_string(),
+        });
+        for end in [
+            GenerationEnd::MaxTokens,
+            GenerationEnd::Finished,
+            GenerationEnd::Aborted,
+        ] {
+            round_trip_from_worker(FromWorker::Generated { end, pieces: 3 });
+        }
         round_trip_from_worker(FromWorker::Failed {
             message: "the card stopped".to_string(),
         });
+    }
+
+    fn settings() -> GenerationSettings {
+        GenerationSettings {
+            max_tokens: 64,
+            temperature: 0.0,
+            top_p: 0.95,
+            top_k: 40,
+            seed: Some(7),
+        }
+    }
+
+    /// specs/0092 CLM-5.
+    #[test]
+    fn generation_settings_outside_the_runtimes_ranges_are_refused() {
+        assert_eq!(settings().check(), Ok(()));
+        let refused = |change: fn(&mut GenerationSettings)| {
+            let mut changed = settings();
+            change(&mut changed);
+            changed.check().unwrap_err()
+        };
+        assert!(refused(|s| s.max_tokens = 0).contains("max_tokens"));
+        assert!(refused(|s| s.temperature = -0.5).contains("temperature"));
+        assert!(refused(|s| s.temperature = f32::NAN).contains("temperature"));
+        assert!(refused(|s| s.top_p = 1.5).contains("top_p"));
+        assert!(refused(|s| s.top_k = 0).contains("top_k"));
     }
 
     #[test]

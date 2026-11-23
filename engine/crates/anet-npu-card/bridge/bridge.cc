@@ -2,6 +2,7 @@
 // Built by the crate's build script against one runtime line, named by ANET_NPU_CARD_LINE.
 
 #include "bridge.h"
+#include "helpers.hpp"
 
 #include "anet_accel/anet_accel_rt.h"
 #include "anet_accel/anet_accel_rt_common.hpp"
@@ -25,6 +26,7 @@
 #endif
 
 using namespace anet_accel_rt;
+using namespace anet_card;
 
 struct anet_card_model {
     std::unique_ptr<VDevice> device;
@@ -40,53 +42,6 @@ namespace {
 
 // One inference waits at most this long for the card.
 constexpr std::chrono::milliseconds RUN_TIMEOUT(10000);
-
-int fail(int code, char *message, size_t message_size, const std::string &text) {
-    if (message != nullptr && message_size > 0) {
-        std::snprintf(message, message_size, "%s", text.c_str());
-    }
-    return code;
-}
-
-std::string status_text(anet_accel_status status) {
-    const char *text = anet_accel_get_status_message(status);
-    return std::string(text != nullptr ? text : "unknown status") + " (status " +
-           std::to_string(static_cast<int>(status)) + ")";
-}
-
-void append_json_string(std::string &out, const std::string &value) {
-    out.push_back('"');
-    for (unsigned char character : value) {
-        switch (character) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (character < 0x20) {
-                char escaped[8];
-                std::snprintf(escaped, sizeof(escaped), "\\u%04x", character);
-                out += escaped;
-            } else {
-                out.push_back(static_cast<char>(character));
-            }
-        }
-    }
-    out.push_back('"');
-}
-
-char *copy_out(const std::string &value) {
-    char *copy = static_cast<char *>(std::malloc(value.size() + 1));
-    if (copy != nullptr) {
-        std::memcpy(copy, value.c_str(), value.size() + 1);
-    }
-    return copy;
-}
-
-std::string architecture_name(anet_accel_device_architecture_t architecture) {
-    return AnetAccelRTCommon::get_device_arch_str(architecture);
-}
 
 Expected<std::vector<anet_accel_device_architecture_t>> compiled_for(const Hef &hef) {
 #if ANET_NPU_CARD_LINE == 5
