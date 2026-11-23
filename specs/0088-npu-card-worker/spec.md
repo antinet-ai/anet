@@ -1,0 +1,118 @@
+# 0088 NPU cards: decision models on the card through a capped worker of `anet`
+
+| Field | Value |
+|---|---|
+| Status | Approved |
+| Implements | specs/0080 HWC-2, HWC-4, HWC-5 and HWC-11 for the plug-in accelerator rows Hailo-8/8L and Hailo-10H (wave 1), families MLP, CNN, RNN, BNN and encoders; TODO.md "Hardware coverage (specs/0080)", item "Plug-in accelerators", the step after specs/0082 |
+| Affects | New crate `engine/crates/anet-npu-card` (protocol, worker executable `anet-npu-card`, C++ bridge to the card runtime); `engine/crates/anet-decide` (the `.hef` entry format, the `npu-card` device, a decision model served by another process); `engine/crates/anet-trust` (`TaskDevice::NpuCard`); `engine/crates/anet-serve` (the worker's start, cap and handover, `--npu-card-worker`); new `accelerators/scripts/build-npu-card-worker`; `security/threat-model.md`; `TODO.md` |
+| Approved by | Ibrahim Rayamah, 2026-11-23, by delegation ("finish your duties, there are many stuff to do"; "we need all as long as we can rename to ours, test and build") |
+
+## Problem and outcome
+
+A factory with a Hailo M.2 or PCIe card in its industrial PC, or a box that ships with one, cannot run any model on that card through Antinet. specs/0082 brought the card runtime into `accelerators/npu-card/` and builds its library offline, but nothing in `anet` can start it, hand it a model or ask it a question. The card's models stay on the vendor's own tools, outside Antinet's signing, logging and caps.
+
+This spec is the first of two:
+- **This spec:** decision models compiled for the card (`.hef`) run on it as decision tasks of `anet`, through a capped worker that loads only verified, signed model files from sealed memory.
+- **The next spec:** language and vision-language models on Hailo-10H. Its language-model loader takes a file path only (read 2026-11-23), so it needs a loader edit of its own.
+
+Outcome:
+- A site with a card sets a decision task's device to `npu-card` and imports a signed bundle whose entry is a `.hef`. The task then answers from the card, with every load and decision logged like any other.
+- One command builds the worker for each runtime line (Hailo-8/8L on line 4, Hailo-10H on line 5) and each Linux platform.
+- On a machine without a card, the worker starts, reads the compiled model from sealed memory and refuses the load with the reason named.
+
+## Intent
+
+Make the card a device of `anet`'s decision tasks, through a capped worker process that reads models only from verified sealed memory.
+
+## Context
+
+- **Decided by Ibrahim Rayamah:**
+  - 2026-11-21: one sub-engine per vendor in this class, the vendor's card runtime forked (TODO.md).
+  - 2026-11-22: every cloned thing becomes Antinet's, renamed; whether a target can run here is no reason to skip it.
+- **Read from source, 2026-11-23:**
+  - **Both runtime lines** (`accelerators/npu-card/line-4`, `line-5`) have the same C++ inference API: `VDevice::create()`, `VDevice::create_infer_model(const MemoryView hef_buffer, name)`, `InferModel::configure()`, `ConfiguredInferModel::run(bindings, timeout)`, and `InferModel::InferStream::set_format_type` for float32 user buffers, which the runtime quantizes and dequantizes on the host. `Hef::create(const MemoryView&)` parses a compiled model without a card and lists its inputs and outputs.
+  - **The C API** has the older configure and stream calls, which line 5 does not document for Hailo-10H. The C++ inference API is the one both lines document for both cards.
+  - **The genai loaders** (`LLMParams`, `VLMParams`, `Speech2TextParams`) take a path only: out of scope here.
+  - **`anet-decide`:** `DecisionModel` is a concrete type that sends requests to its own worker thread. Its backends are OpenVINO (IR, ONNX) and the engine's tree library. `Device` is `Cpu`, `Gpu` or `Npu`, mapped to OpenVINO names. `EntryFormat::from_entry_name` picks the format from the entry's extension. Inputs and outputs are `NamedTensor` values checked against the model's ports.
+  - **Workers in `anet-serve`:** the language-model worker (specs/0028), the vision worker (specs/0031) and the typed runner (specs/0047) each have their own supervisor and protocol. They share `anet-worker-channel` (16-byte frame header, JSON body plus binary parts, descriptors over `SCM_RIGHTS`), `worker::cap::apply` (cgroup on Linux) and sealed in-memory copies of verified bundle files (`VerifiedBundle`).
+  - **Build images:** the card runtime builds in Ubuntu 24.04 (specs/0082, glibc 2.39). `anet` releases build in AlmaLinux 9 (specs/0079, glibc 2.34, GCC 14, Rust 1.98, CMake).
+  - **Names:** the runtime is renamed to `libanet_accel_rt`, with the kernel driver's paths kept (specs/0082 revision 2).
+- **Read from the vendor's public model store, 2026-11-23:** ResNet-18 compiled for Hailo-8 (store v2.18.0, 11,517,253 bytes, SHA-256 49d77f78…) and for Hailo-10H (store v5.5.0, 8,383,232 bytes, SHA-256 73c940c9…). Both files start with the magic `\x01HEF`, versions 2 and 3. They are test inputs only and are not committed (`models/` stays out of git).
+
+## Scope
+
+In scope:
+- The worker executable and its C++ bridge, built against each runtime line.
+- The protocol between `anet` and the worker.
+- The `.hef` format and the `npu-card` device in `anet-decide` and the task settings.
+- The worker's start, cap, handover and supervision in `anet-serve`.
+- The build script, the threat-model entry and the TODO entries.
+
+Out of scope:
+- Language and vision-language models on Hailo-10H (the next spec).
+- Trees on the card (the matrix marks them ✗ on Hailo-8, and ◐ through tensor ops on Hailo-10H, which no vendor confirms).
+- The model compiler, which is closed and runs on the build machine (HWC-5). This spec runs models it already compiled.
+- The kernel driver and firmware, which the site installs from the vendor. Their versions in the SBOM belong to the release spec that ships the worker.
+- Windows.
+- The run on a card: there is none here, so it is owed to TODO.md.
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| NPC-1 | The crate `anet-npu-card` SHALL define the worker protocol, version 1, as serde types that refuse unknown fields, carried over `anet-worker-channel`. Service to worker: `Hello`, `Model` (with one sealed descriptor), `Infer` (inputs as binary parts), `Shutdown`. Worker to service: `Started` (protocol version, runtime line, the cards found with their architecture), `Loaded` (the model's inputs and outputs with shape and element type, its architecture), `Refused` (a reason code and a message), `Inferred` (outputs as binary parts), `Failed`. |
+| NPC-2 | WHERE its `runtime` feature is on, the crate SHALL build the executable `anet-npu-card`, linked to one runtime line's `libanet_accel_rt` through a C++ bridge that uses the runtime's buffer-loading inference API. WHERE the feature is off, the crate SHALL build without the runtime and the executable SHALL not exist. |
+| NPC-3 | The worker SHALL take a compiled model only as a descriptor of sealed memory, checking all four seals and the size the service named, and SHALL refuse anything else before the runtime reads it. |
+| NPC-4 | WHEN the worker receives a model, it SHALL parse it from memory and, IF the bytes are not a compiled model, THEN it SHALL refuse with the code `not-a-compiled-model`. IF no card is present, THEN it SHALL refuse with `no-card`. IF the model's architecture does not match the card's, THEN it SHALL refuse with `wrong-architecture`, naming both. |
+| NPC-5 | WHEN the worker answers an `Infer`, it SHALL feed and read every stream as float32 user buffers, so the runtime does the quantization, and SHALL refuse an input whose name, element count or type does not match the model's. |
+| NPC-6 | `anet-decide` SHALL accept a `.hef` entry only on the device `npu-card`, and SHALL refuse a `.hef` on any other device and any other entry format on `npu-card`, naming both. A decision model on `npu-card` SHALL keep the existing tensor contract (`NamedTensor`, every input once, outputs in port order). |
+| NPC-7 | The task settings SHALL accept the device `npu-card` (`TaskDevice::NpuCard`). |
+| NPC-8 | WHEN a task on `npu-card` loads, `anet serve` SHALL start the executable named by `--npu-card-worker`, with the environment cleared, no new privileges, and its memory and CPU capped in its own control group. It SHALL check the worker's `Started` before handing it the verified `.hef` as a sealed descriptor. IF `--npu-card-worker` is not given, THEN the load SHALL be refused naming the option. |
+| NPC-9 | Every load and every refused load on `npu-card` SHALL write the security event `anet-decide` writes for other devices, with the device `npu-card`, the card's architecture, the model's digest and version, and the worker executable's SHA-256 as the runtime. |
+| NPC-10 | IF the worker exits or breaks the protocol, THEN the decision in flight and every later one on that model SHALL fail with a typed error naming the worker, and the task SHALL be loadable again. |
+| NPC-11 | `accelerators/scripts/build-npu-card-worker <line-4|line-5> <linux-aarch64|linux-x86_64> <output>` SHALL build the runtime library and `anet-npu-card` in the release build image (glibc 2.34), from the repository, the pinned externals and the locked crates, and write both with their SHA-256. |
+| NPC-12 | `security/threat-model.md` SHALL list the worker as a trust boundary: the compiled model and the runtime run outside `anet`'s process, under its cap, and the kernel driver and firmware are site software. |
+
+## Verification
+
+| ID | Check | Evidence |
+|---|---|---|
+| NPC-1 | Unit tests of the protocol: a round trip of each message, an unknown field refused. | |
+| NPC-2 | `cargo check -p anet-npu-card` on this Mac (feature off); `build-npu-card-worker` for both lines on `linux-aarch64` (feature on). | |
+| NPC-3 | A worker test with an unsealed descriptor and one whose size differs. | |
+| NPC-4 | The built worker of each line in Docker, with no card: the matching test model is refused `no-card`; random bytes are refused `not-a-compiled-model`. | |
+| NPC-5 | Unit test of the input check in the bridge's caller. The run on a card is owed. | |
+| NPC-6 | `anet-decide` unit tests of the format and device pairs. | |
+| NPC-7 | `anet-trust` settings round trip. | |
+| NPC-8 | `anet-serve` Linux test with the real worker under a delegated cgroup: the task on `npu-card` reaches the worker and is refused `no-card`; the load without `--npu-card-worker` is refused naming it. | |
+| NPC-9 | The same test reads the refused load's security event. | |
+| NPC-10 | `anet-serve` test with a worker that exits after `Started`. | |
+| NPC-11 | The build script on `linux-aarch64` for both lines; `linux-x86_64` under emulation. | |
+| NPC-12 | Review. | |
+
+## Design
+
+**A Rust worker with a C++ bridge.** The worker is Rust, so it reuses `anet-worker-channel`'s framing, the descriptor checks and the protocol types `anet-serve` uses, with no second implementation of the channel in C++. The runtime's documented API for both cards is C++, so a small C++ file (`bridge.cc`, built by the crate's build script with the `cc` crate) wraps it in a C interface: open a model from a buffer, describe its streams, run once, close. The alternative, the runtime's C API, is smaller to bind but uses calls that line 5 does not document for Hailo-10H. A C++ worker like `vision/` was the other alternative; it would repeat the channel code that the Rust crate shares.
+
+**One crate, two lines.** The bridge compiles against the headers and library of the line the build script names. The line is a build fact, reported in `Started`, so a worker built for line 4 on a Hailo-10H machine reports no usable card.
+
+**Sealed memory, never a path.** The service hands the worker the same sealed in-memory copy it verified, as the typed runner and the vision worker are handed theirs. The worker maps it and passes the runtime a `MemoryView` of the mapping, which the runtime copies.
+
+**A decision model served by another process.** `DecisionModel` keeps its worker thread. On `npu-card`, that thread owns the link to the worker process instead of an OpenVINO model. `anet-decide` stays free of process code: it defines what a model served elsewhere must do (describe ports, infer), and `anet-serve` gives it the process. The tensor contract does not change, so tasks and the pipeline need no change.
+
+**Float32 at the boundary.** Compiled models take quantized integers. The runtime quantizes float32 user buffers with the scales stored in the model, so tasks feed the same float32 tensors on every device. Feeding the integers directly would save host work but move the scales into every task.
+
+**Built in the release image.** The worker runs on sites where `anet` runs, so it builds with `anet`'s glibc floor (2.34) instead of specs/0082's Ubuntu image (2.39). specs/0082's offline library build stays as the check that the import builds alone.
+
+**Reversible choices.** The protocol is versioned. The bridge's C interface is internal to the crate. The device name `npu-card` names the class, not a vendor.
+
+## Risks and open questions
+
+- **No card here:** nothing in this spec proves a model runs on a card. The runs on a Hailo-8 and a Hailo-10H are owed.
+- **Hailo-10H transport:** line 5 may reach a Hailo-10H through a service on the card rather than directly. Only a run on the card shows whether the worker needs more from the site.
+- **Memory:** the worker's cap is the compiled model's size twice (the sealed copy and the runtime's copy) plus a fixed allowance, to be measured on a card.
+- **Fuzzing:** the runtime parses the compiled model, which is signed and verified first. A fuzz target for that parser is not in this spec.
+
+## Status log
+
+- 2026-11-23: Drafted and approved under Ibrahim Rayamah's instruction of that day.
