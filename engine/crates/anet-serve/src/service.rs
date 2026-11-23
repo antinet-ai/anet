@@ -431,6 +431,23 @@ async fn keep_alive_loop(state: AppState) {
     }
 }
 
+/// The address of a too-long socket path is refused before the system is
+/// asked (`InvalidInput`), so only that case names the length; any other
+/// refusal, such as `EPERM` from a sandbox, is named as it came (specs/0087 SOK-1).
+#[cfg(unix)]
+fn socket_bind_error(path: &Path, error: std::io::Error) -> std::io::Error {
+    let message = if error.kind() == std::io::ErrorKind::InvalidInput {
+        format!(
+            "could not bind {} ({error}); the path is {} bytes, and a Unix socket path must stay under about 100 bytes",
+            path.display(),
+            path.as_os_str().len()
+        )
+    } else {
+        format!("could not bind {} ({error})", path.display())
+    };
+    std::io::Error::new(error.kind(), message)
+}
+
 #[cfg(unix)]
 fn bind(
     path: &Path,
@@ -446,15 +463,8 @@ fn bind(
         None => anet_trust::store::open_private_directory(directory)?,
     };
     remove_stale_socket(path)?;
-    let listener = tokio::net::UnixListener::bind(path).map_err(|error| {
-        ServeError::Listener(std::io::Error::new(
-            error.kind(),
-            format!(
-                "could not bind {} ({error}); a Unix socket path must stay under about 100 bytes",
-                path.display()
-            ),
-        ))
-    })?;
+    let listener = tokio::net::UnixListener::bind(path)
+        .map_err(|error| ServeError::Listener(socket_bind_error(path, error)))?;
     let mode = match socket_group {
         Some(group) => {
             std::os::unix::fs::chown(path, None, Some(group))
@@ -647,5 +657,37 @@ fn create_directory(path: &Path, may_exist: bool) -> Result<(), ServeError> {
         Ok(()) => Ok(()),
         Err(error) if may_exist && error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(source) => Err(ServeError::io("create", path)(source)),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::socket_bind_error;
+    use std::path::Path;
+
+    #[tokio::test]
+    async fn a_too_long_socket_path_names_its_length() {
+        let path_text = format!("/tmp/{}.sock", "s".repeat(200));
+        let path = Path::new(&path_text);
+        let error = tokio::net::UnixListener::bind(path).unwrap_err();
+        let named = socket_bind_error(path, error);
+        assert_eq!(named.kind(), std::io::ErrorKind::InvalidInput);
+        let message = named.to_string();
+        assert!(message.contains("the path is 210 bytes"), "{message}");
+        assert!(message.contains("about 100 bytes"), "{message}");
+    }
+
+    #[test]
+    fn a_refused_socket_is_named_without_the_length_hint() {
+        let path = Path::new("/site/run/anet.sock");
+        let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let named = socket_bind_error(path, refused);
+        assert_eq!(named.kind(), std::io::ErrorKind::PermissionDenied);
+        let message = named.to_string();
+        assert!(
+            message.starts_with("could not bind /site/run/anet.sock ("),
+            "{message}"
+        );
+        assert!(!message.contains("bytes"), "{message}");
     }
 }
