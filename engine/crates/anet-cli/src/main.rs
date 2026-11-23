@@ -37,7 +37,7 @@ const USAGE: &str = "usage:
               --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
               --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86> [--host-helper <socket>]]
              [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--console <dir>]]
-             [--typed-runner <anet-typed file>]
+             [--typed-runner <anet-typed file>] [--npu-card-worker <anet-npu-card file> --npu-card-cgroup <dir>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
@@ -74,7 +74,10 @@ with its data directory, its install directory, a memory cap in bytes, a CPU
 cap in cores, the delegated cgroup directory it is capped under and the chip
 it is built for; all seven are required together.
 `--typed-runner` runs each loaded typed-decision model in a runner process
-started from that executable. `anet typed import` sends a directory holding one
+started from that executable. `--npu-card-worker` runs each task model compiled
+for an NPU card (Linux) in a card worker started from that executable, capped
+under a group of its own in the delegated cgroup directory `--npu-card-cgroup`;
+the task's settings name the device `npu-card`. `anet typed import` sends a directory holding one
 .onnx graph, its weight files, tokenizer.json, decision.json and, optionally,
 calibration.json; the service signs it with the site key. `anet import` given
 a directory sends a bundle already signed by a key the site trusts, such as a
@@ -251,6 +254,8 @@ struct Options {
     tls_key: Option<PathBuf>,
     console: Option<PathBuf>,
     typed_runner: Option<PathBuf>,
+    npu_card_worker: Option<PathBuf>,
+    npu_card_cgroup: Option<PathBuf>,
     description: Option<String>,
     home: Option<PathBuf>,
     admin: Option<String>,
@@ -318,6 +323,12 @@ impl Options {
                 "--console" => options.console = Some(PathBuf::from(value("--console")?)),
                 "--typed-runner" => {
                     options.typed_runner = Some(PathBuf::from(value("--typed-runner")?))
+                }
+                "--npu-card-worker" => {
+                    options.npu_card_worker = Some(PathBuf::from(value("--npu-card-worker")?))
+                }
+                "--npu-card-cgroup" => {
+                    options.npu_card_cgroup = Some(PathBuf::from(value("--npu-card-cgroup")?))
                 }
                 "--description" => options.description = Some(value("--description")?),
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
@@ -605,6 +616,25 @@ async fn serve_until(
         }
         (None, None) => None,
     };
+    // specs/0088 NPC-8: every card worker is capped in a group of its own, so the worker needs the
+    // delegated cgroup directory.
+    let npu_card = match (&options.npu_card_worker, &options.npu_card_cgroup) {
+        (Some(executable), Some(cgroup_directory)) => Some(anet_serve::NpuCardConfig {
+            executable: executable.clone(),
+            cgroup_directory: cgroup_directory.clone(),
+        }),
+        (Some(_), None) => {
+            return Err(CliError::Usage(
+                "--npu-card-worker needs --npu-card-cgroup".to_string(),
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(CliError::Usage(
+                "--npu-card-cgroup needs --npu-card-worker".to_string(),
+            ));
+        }
+        (None, None) => None,
+    };
     let config = ServeConfig {
         listener_path: options.socket(),
         store_root: folders.store,
@@ -626,6 +656,7 @@ async fn serve_until(
         network: network_config(&options)?,
         console: options.console.clone(),
         typed_runner: options.typed_runner.clone(),
+        npu_card,
         socket_group: options.socket_group.clone(),
         release,
     };

@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 
 mod families;
+mod npu_card;
 mod trees;
 
 const OPENVINO_DIR_VARIABLE: &str = "ANET_TEST_OPENVINO_DIR";

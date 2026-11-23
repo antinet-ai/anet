@@ -1192,7 +1192,7 @@ impl VisionWorker {
             .stdin(Stdio::from(worker_end))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
-        forbid_new_privileges(&mut command);
+        crate::worker::forbid_new_privileges(&mut command);
         let mut child = command
             .spawn()
             .map_err(|error| start_failed("the executable could not be run", &error))?;
@@ -1537,22 +1537,6 @@ impl Drop for WaitGuard {
         }
     }
 }
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn forbid_new_privileges(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn forbid_new_privileges(_command: &mut Command) {}
 
 fn end_unstarted(child: &mut Child) {
     if let Err(error) = child.kill() {

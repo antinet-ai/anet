@@ -4,6 +4,7 @@
 //! its code executes; tree-ensemble models run on the engine's own tree library. One runtime is loaded per process; each model runs on
 //! its own worker in the idle scheduling class within the engine budget.
 
+pub mod elsewhere;
 pub mod errors;
 #[cfg(feature = "fuzz-harness")]
 pub mod harness;

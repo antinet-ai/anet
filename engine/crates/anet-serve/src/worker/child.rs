@@ -651,9 +651,7 @@ impl HandedFile {
     /// verified.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn receive(file: &WireFile, descriptors: &[ReceivedDescriptor]) -> Result<Self, String> {
-        use std::os::fd::AsRawFd;
-        const ALL_SEALS: libc::c_int =
-            libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+        use std::os::fd::{AsFd, AsRawFd};
         let WireFile::Descriptor { index } = file else {
             return Err(
                 "on Linux the worker takes a model only as a sealed descriptor".to_string(),
@@ -662,16 +660,8 @@ impl HandedFile {
         let descriptor = descriptors
             .get(*index as usize)
             .ok_or_else(|| format!("descriptor {index} did not arrive with the load"))?;
-        let seals = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GET_SEALS) };
-        if seals < 0 {
-            return Err(format!(
-                "descriptor {index} is not a sealable in-memory file: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        if seals & ALL_SEALS != ALL_SEALS {
-            return Err(format!("descriptor {index} is not sealed against change"));
-        }
+        anet_worker_channel::sealed::check_sealed(descriptor.as_fd())
+            .map_err(|error| format!("descriptor {index} {error}"))?;
         let owned = descriptor
             .try_clone()
             .map_err(|error| format!("descriptor {index} could not be kept: {error}"))?;

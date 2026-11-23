@@ -37,6 +37,7 @@ pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         network: None,
         console: None,
         typed_runner: None,
+        npu_card: None,
         socket_group: None,
         release: None,
     }

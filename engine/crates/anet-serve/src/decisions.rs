@@ -330,6 +330,8 @@ pub struct Tasks {
     loaded: Mutex<HashMap<String, Arc<LoadedTask>>>,
     /// Held for the whole of a load, so two loads of one task load it once.
     loading: Mutex<()>,
+    /// The NPU card worker, for models compiled for a card (specs/0088).
+    card_workers: Option<crate::npu_card::CardWorkers>,
 }
 
 /// One registered task as `GET /v1/tasks` lists it (VEN-2).
@@ -345,8 +347,13 @@ pub struct TaskListing {
 }
 
 impl Tasks {
-    pub fn new(registry: TaskRegistry, records: Option<Arc<DecisionRecords>>) -> Self {
+    pub(crate) fn new(
+        registry: TaskRegistry,
+        records: Option<Arc<DecisionRecords>>,
+        card_workers: Option<crate::npu_card::CardWorkers>,
+    ) -> Self {
         Self {
+            card_workers,
             registry: registry
                 .into_iter()
                 .map(|registration| (registration.name, registration))
@@ -438,28 +445,29 @@ impl Tasks {
         let bundles = parts.store.list(parts.session)?;
         let model_bundle = highest_bundle(&bundles, |role| role.as_str() == name)
             .ok_or_else(|| not_ready(format!("the store holds no bundle of role {name}")))?;
-        // A tree model runs on the engine's own tree library, so its task needs no OpenVINO
-        // runtime bundle in the store (specs/0081 TRE-7).
-        let runtime =
-            if EntryFormat::from_entry_name(&model_bundle.entry) == Some(EntryFormat::Trees) {
-                None
-            } else {
-                Some(match DecisionRuntime::loaded() {
-                    Some(runtime) => runtime,
-                    None => {
-                        let bundle = highest_bundle(&bundles, ModelRole::is_inference_runtime)
-                            .ok_or_else(|| {
-                                not_ready("the store holds no runtime bundle".to_string())
-                            })?;
-                        DecisionRuntime::load(
-                            parts.session,
-                            parts.store.verified_bundle(bundle.digest)?,
-                            parts.budget,
-                        )
-                        .map_err(ServeError::RuntimeLoad)?
-                    }
-                })
-            };
+        // A tree model runs on the engine's own tree library, and a model compiled for an NPU
+        // card in the card worker, so neither task needs an OpenVINO runtime bundle in the store
+        // (specs/0081 TRE-7, specs/0088).
+        let entry_format = EntryFormat::from_entry_name(&model_bundle.entry);
+        let runtime = if matches!(entry_format, Some(EntryFormat::Trees | EntryFormat::Hef)) {
+            None
+        } else {
+            Some(match DecisionRuntime::loaded() {
+                Some(runtime) => runtime,
+                None => {
+                    let bundle = highest_bundle(&bundles, ModelRole::is_inference_runtime)
+                        .ok_or_else(|| {
+                            not_ready("the store holds no runtime bundle".to_string())
+                        })?;
+                    DecisionRuntime::load(
+                        parts.session,
+                        parts.store.verified_bundle(bundle.digest)?,
+                        parts.budget,
+                    )
+                    .map_err(ServeError::RuntimeLoad)?
+                }
+            })
+        };
         let task = (registration.build)(&task_settings.config)
             .map_err(|error| not_ready(format!("its settings do not build the task: {error}")))?;
         let device = device_for(task_settings.device);
@@ -472,6 +480,22 @@ impl Tasks {
         };
         let verified_model = parts.store.verified_bundle(model_bundle.digest)?;
         let loaded = match &runtime {
+            None if entry_format == Some(EntryFormat::Hef) => {
+                let card_workers = self.card_workers.as_ref().ok_or_else(|| {
+                    not_ready(
+                        "its model is compiled for an NPU card, and the service was started without --npu-card-worker"
+                            .to_string(),
+                    )
+                })?;
+                DecisionModel::load_elsewhere(
+                    parts.session,
+                    card_workers,
+                    verified_model,
+                    task_settings.model_allowance_bytes,
+                    device,
+                    parts.budget,
+                )
+            }
             Some(runtime) => DecisionModel::load(
                 parts.session,
                 runtime,
@@ -754,5 +778,6 @@ fn device_for(device: TaskDevice) -> Device {
         TaskDevice::Cpu => Device::Cpu,
         TaskDevice::Gpu => Device::Gpu,
         TaskDevice::Npu => Device::Npu,
+        TaskDevice::NpuCard => Device::NpuCard,
     }
 }

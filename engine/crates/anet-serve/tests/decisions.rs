@@ -90,6 +90,50 @@ async fn the_decision_loop_runs_over_the_socket() {
     });
 }
 
+/// specs/0088 NPC-8: a task whose model is compiled for an NPU card is refused at its load,
+/// naming the option, when the service was started without the card worker, and no OpenVINO
+/// runtime is loaded for it.
+#[tokio::test]
+async fn a_card_model_without_the_card_worker_is_refused() {
+    let signals = signals();
+    let site = DecisionSite::prepare(|_| {});
+    let source = common::site_directory(&site.site, "card-model-source");
+    std::fs::write(source.join("model.hef"), b"compiled for an NPU card").unwrap();
+    common::import_bundle(
+        &site.site,
+        &source,
+        &anet_trust::sign::BundleSpec {
+            role: anet_trust::ModelRole::new(TASK_NAME).unwrap(),
+            kind: anet_trust::BundleKind::Base,
+            version: 2,
+            base_bundle: None,
+            entry: "model.hef".to_string(),
+        },
+    );
+    let running = Running::start(site.config()).await;
+    put_settings(&running, |settings| {
+        settings["serve"]["explanation_model"] = serde_json::json!(EXPLANATION_MODEL);
+        settings["tasks"][TASK_NAME] = task_settings(&signals.reference, THRESHOLD);
+        settings["tasks"][TASK_NAME]["device"] = serde_json::json!("npu-card");
+    })
+    .await;
+    let mut product = running.connect().await;
+    let (status, body) = product
+        .request("POST", &format!("/v1/tasks/{TASK_NAME}/load"), None)
+        .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["type"], "task_not_ready", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--npu-card-worker"),
+        "{body}"
+    );
+    assert!(events_named(&site.site, &running.log, "runtime_loaded").is_empty());
+    running.stop().await;
+}
+
 /// VEN-1, VEN-2, VEN-3, VEN-11, VEN-29: the listing before and after the
 /// settings, the loads and their refusals, the pinned explanation model,
 /// the settings route, the unload.
