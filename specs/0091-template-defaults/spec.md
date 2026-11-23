@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | TODO.md ".NET callers cannot switch a model's thinking off (found 2026-11-16 in specs/0057)" |
 | Affects | `engine/crates/anet-trust` (`ServeSettings.template_defaults` and its checks), `engine/crates/anet-serve` (`api/bounds.rs`, where a request's template settings are bounded), their tests, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23, by delegation ("finish your duties, there are many stuff to do") |
@@ -45,10 +45,10 @@ Out of scope: template settings other than booleans (the request field takes boo
 
 | ID | Check | Evidence |
 |---|---|---|
-| TPD-1 | `anet-trust` test: settings without the field open with an empty map; the field round-trips. | |
-| TPD-2 | `anet-trust` test: each bound refused. | |
-| TPD-3 | `anet-serve` unit tests of the merge; a model test on the test model: a request without the field, with the default `enable_thinking: false`, reads the same prompt tokens as one that sends `false`, and fewer than one that sends `true`. | |
-| TPD-4 | `anet-serve` unit test. | |
+| TPD-1 | `anet-trust` test: settings without the field open with an empty map; the field round-trips. | 2026-11-23, macOS arm64: `template_defaults_open_round_trip_and_are_bounded` passed; `cargo test -p anet-trust --lib` 93 of 93. |
+| TPD-2 | `anet-trust` test: each bound refused. | 2026-11-23: the same test refuses 65 models, an empty and a 129-byte model name, 17 settings and a 65-byte setting name, each with its reason. |
+| TPD-3 | `anet-serve` unit tests of the merge; a model test on the test model: a request without the field, with the default `enable_thinking: false`, reads the same prompt tokens as one that sends `false`, and fewer than one that sends `true`. | 2026-11-23: `the_sites_template_settings_apply_per_model_and_yield_to_the_request` (applied, overridden one by one, absent for another model) and `tests/model.rs` `the_sites_template_settings_apply_to_requests_without_them` on Qwen3 0.6B passed. The request without the field read as many prompt tokens as the one sending `false`; the one sending `true` read fewer, the template's empty thinking block left out. The spec's "fewer than one that sends `true`" had the direction backwards; the test asserts what the template does. `cargo clippy -p anet-trust -p anet-serve --all-targets -D warnings` clean. |
+| TPD-4 | `anet-serve` unit test. | 2026-11-23: the same unit test sends 15 settings to a model with 2 defaults and is refused naming `chat_template_kwargs`. |
 
 ## Design
 
@@ -63,3 +63,4 @@ None.
 ## Status log
 
 - 2026-11-23: Drafted and approved under Ibrahim Rayamah's instruction of that day.
+- 2026-11-23: Implemented; every check run. The verification text said the request sending `true` reads more prompt tokens; the template adds tokens when thinking is off, so it reads fewer, and the test asserts that.

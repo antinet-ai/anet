@@ -112,7 +112,10 @@ pub fn bound_request(
         Some(value) => value,
     };
     let stop = bound_stop(request.stop)?;
-    let template_variables = bound_template_variables(request.chat_template_kwargs)?;
+    let template_variables = with_template_defaults(
+        bound_template_variables(request.chat_template_kwargs)?,
+        settings.template_defaults.get(&model),
+    )?;
     let grammar = match &tool_plan {
         Some(plan) => Some(GrammarSource::JsonSchema(plan.schema.clone())),
         None => bound_response_format(request.response_format, settings)?,
@@ -558,6 +561,32 @@ fn bound_template_variables(
     Ok(Some(bounded))
 }
 
+/// TPD-3 and TPD-4 (specs/0091): the site's template settings for the
+/// model, each overridden by the request's own setting of that name, within
+/// the request bound.
+fn with_template_defaults(
+    requested: Option<HashMap<String, bool>>,
+    defaults: Option<&std::collections::BTreeMap<String, bool>>,
+) -> Result<Option<HashMap<String, bool>>, ServeError> {
+    let Some(defaults) = defaults.filter(|defaults| !defaults.is_empty()) else {
+        return Ok(requested);
+    };
+    let mut merged: HashMap<String, bool> = defaults
+        .iter()
+        .map(|(name, value)| (name.clone(), *value))
+        .collect();
+    merged.extend(requested.unwrap_or_default());
+    if merged.len() > MAX_TEMPLATE_VARIABLES {
+        return Err(bound(
+            "chat_template_kwargs",
+            format!(
+                "with the site's template settings for this model there would be more than {MAX_TEMPLATE_VARIABLES} variables"
+            ),
+        ));
+    }
+    Ok(Some(merged))
+}
+
 /// The grammar a response format asks for: none for text, any JSON object
 /// for `json_object`, the schema itself for `json_schema`. A schema with
 /// a keyword or format the grammar engine does not enforce is refused by
@@ -668,6 +697,53 @@ mod tests {
             tool_choice: None,
             parallel_tool_calls: None,
         }
+    }
+
+    /// specs/0091 TPD-3 and TPD-4.
+    #[test]
+    fn the_sites_template_settings_apply_per_model_and_yield_to_the_request() {
+        let mut settings = ServeSettings::default();
+        settings.template_defaults.insert(
+            "assistant".to_string(),
+            [
+                ("enable_thinking".to_string(), false),
+                ("brief".to_string(), true),
+            ]
+            .into(),
+        );
+        let variables = |model: &str, sent: Option<Vec<(&str, bool)>>| {
+            let mut asked = request(vec![("user", "x")]);
+            asked.model = Some(model.to_string());
+            asked.chat_template_kwargs = sent.map(|sent| {
+                sent.into_iter()
+                    .map(|(name, value)| (name.to_string(), serde_json::Value::Bool(value)))
+                    .collect()
+            });
+            bound_request(asked, &settings).map(|bounded| bounded.options.template_variables)
+        };
+        let applied = variables("assistant", None).unwrap().unwrap();
+        assert_eq!(applied.get("enable_thinking"), Some(&false));
+        assert_eq!(applied.get("brief"), Some(&true));
+        let overridden = variables("assistant", Some(vec![("enable_thinking", true)]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(overridden.get("enable_thinking"), Some(&true));
+        assert_eq!(overridden.get("brief"), Some(&true));
+        assert_eq!(variables("other-model", None).unwrap(), None);
+        let sent: Vec<(String, bool)> = (0..15).map(|index| (format!("v{index}"), true)).collect();
+        let error = variables(
+            "assistant",
+            Some(
+                sent.iter()
+                    .map(|(name, value)| (name.as_str(), *value))
+                    .collect(),
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("chat_template_kwargs"),
+            "{error}"
+        );
     }
 
     #[test]

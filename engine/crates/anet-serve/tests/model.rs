@@ -110,6 +110,48 @@ fn chat(messages: serde_json::Value, max_tokens: u32) -> serde_json::Value {
     })
 }
 
+/// specs/0091 TPD-3: the site's template settings for the model apply to a
+/// request that sends none. The test model's template appends an empty
+/// thinking block when thinking is off, so the prompt shows which applied.
+#[tokio::test]
+async fn the_sites_template_settings_apply_to_requests_without_them() {
+    let site = Site::prepare(|fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.template_defaults.insert(
+            MODEL_NAME.to_string(),
+            [("enable_thinking".to_string(), false)].into(),
+        );
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let running = Running::start(&site, 16 << 30).await;
+    let prompt_tokens = |kwargs: Option<serde_json::Value>| {
+        let mut body = serde_json::json!({
+            "model": MODEL_NAME,
+            "messages": [{ "role": "user", "content": "Name one pump." }],
+            "max_tokens": 1,
+            "temperature": 0
+        });
+        if let Some(kwargs) = kwargs {
+            body["chat_template_kwargs"] = kwargs;
+        }
+        let socket_path = site.socket_path.clone();
+        async move {
+            let (status, answer) = post(&socket_path, "/v1/chat/completions", body).await;
+            assert_eq!(status, 200, "{answer}");
+            answer["usage"]["prompt_tokens"].as_u64().unwrap()
+        }
+    };
+    let by_default = prompt_tokens(None).await;
+    let sent_off = prompt_tokens(Some(serde_json::json!({ "enable_thinking": false }))).await;
+    let sent_on = prompt_tokens(Some(serde_json::json!({ "enable_thinking": true }))).await;
+    assert_eq!(by_default, sent_off);
+    assert!(sent_on < sent_off, "{sent_on} against {sent_off}");
+    running.stop().await;
+}
+
 #[tokio::test]
 async fn loads_lazily_answers_and_reuses_the_prefix() {
     let site = Site::prepare(|_| {});
