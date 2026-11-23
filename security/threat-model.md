@@ -287,6 +287,16 @@ With the `cuda` feature, `anet` and `anet-worker` carry llama.cpp's CUDA backend
 | The card runs a language model other than the one the worker was handed, such as a copy left on the card (specs/0092) | A language model given to the runtime from memory is always sent from that memory, chunk by chunk; the runtime does not ask the card whether it holds a copy of the same path and hash, and sends no path | CLM-1, CLM-6 | Linux arm64 in Docker (the send itself needs a card) |
 | A generation's text breaks the channel, or a slow card blocks the service | The worker sends each token's text as its own message of valid UTF-8, holding back a character cut between tokens; an answer ends at its token limit or the model's end, and each token waits at most two minutes for the card | CLM-5 | Linux arm64 in Docker |
 
+### The card's chat library (specs/0093)
+
+`accelerators/npu-card/chat/` is the vendor's chat server for the card, imported and renamed as Antinet's library (`anet-card-chat`) with its HTTP server, model store and downloads removed. It runs inside the card worker: it renders the model's chat template and parses tool calls out of what the model writes, both with the minja template engine and a JSON library, and it continues a conversation on the card when a request only adds messages.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A listening port or a download enters the worker with the import | The HTTP server (upstream default `0.0.0.0:8000`), the model store, the downloads from the vendor's host and their HTTP and TLS externals are not imported; the library has no socket or network code, and its build fetches nothing and runs with the network cut off | CCI-2, CCI-4 | Linux arm64 in Docker |
+| Crafted model output or a crafted chat template reaches the parser | The template comes from the signed model; the output is the model's own. The parser returns anything that does not parse as a tool call as content and never throws on it. No fuzz target covers it yet | CCI-5 | Linux arm64 in Docker (tests); fuzzing not done |
+| A conversation continued on the card leaks between callers | Not controlled by this library: the next spec continues a conversation only for the same principal, as the engine's prefix cache does | next spec | Not controlled |
+
 ### The typed-decision runtime (specs/0046)
 
 `typed/` holds `anet-typed`, a Rust runtime for decision models that answer typed questions, imported whole by specs/0046. Since specs/0047 the service serves its models from signed bundles through the runner, under the service's sessions, roles, queues and records (ways in 12 and 13). Its own daemon, its automatic start, the MCP server over HTTP and the self-update remain a development component: they refuse to run without `ANET_TYPED_DEVELOPMENT=1` (TYP-8), and nothing under `typed/` is in a release while the runner's build downloads ONNX Runtime (TYP-9, MVP item 4).

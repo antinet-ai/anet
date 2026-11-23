@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-11 for the Hailo-10H row, LLM-S: the specialist for chat on the card; the step after specs/0092 |
 | Affects | New `accelerators/npu-card/chat/` (the imported library, renamed), `accelerators/npu-card/names.json`, `accelerators/third-party.lock`, `accelerators/scripts/build-npu-card-chat`, `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23 ("go ahead, copy hailo-ollama") |
@@ -55,12 +55,12 @@ Out of scope: using the library from the card worker and `anet serve` (the next 
 
 | ID | Check | Evidence |
 |---|---|---|
-| CCI-1 | `check-names` on `accelerators/npu-card` reports 0 files; the same names find the upstream tree. | |
-| CCI-2 | `grep` of the import for socket, listen, connect, http, ssl and the vendor host finds nothing; the CMake files fetch nothing. | |
-| CCI-3 | The library builds with no oatpp header. | |
-| CCI-4 | `build-npu-card-chat linux-aarch64` with `--network none`. | |
-| CCI-5 | The tests run in that build. | |
-| CCI-6 | Review. | |
+| CCI-1 | `check-names` on `accelerators/npu-card` reports 0 files; the same names find the upstream tree. | 2026-11-23: `vision/scripts/check-names --names accelerators/npu-card/names.json accelerators/npu-card` reports 0 files; on the upstream `src` tree the same names find 38. Ten upstream files kept (generation context, deconfigure, tool-call parser, the generation callback as `generation_stream`, JSON helpers, configuration) and the third-party guard header; renamed by a script kept outside the repository. |
+| CCI-2 | `grep` of the import for socket, listen, connect, http, ssl and the vendor host finds nothing; the CMake files fetch nothing. | 2026-11-23: the grep finds only the licence URL in the third-party guard header; the library's `CMakeLists.txt` takes the runtime and the externals as paths and has no FetchContent. The server app, the CLI, the Ollama routes, the pull and write-file callbacks, the model store, the SHA-256 check of downloads, the HTTP message types, the manifests and the oatpp, oatpp-openssl and eventpp externals are not imported. |
+| CCI-3 | The library builds with no oatpp header. | 2026-11-23: it builds with no HTTP framework present; `GenerationStream::next` gives `PIECE` and `FINAL` events (the final one with the parsed tool calls, the reason and the token count), and the library logs through `log_info` to standard error. |
+| CCI-4 | `build-npu-card-chat linux-aarch64` with `--network none`. | 2026-11-23: built runtime line 5 and the library in `anet-release-build:linux-aarch64` with the network cut off, against the pinned JSON 3.11.3 and minja of `npu-card-5`, with no compiler warning (`libanet-card-chat.a` a1a21019…). |
+| CCI-5 | The tests run in that build. | 2026-11-23: `anet-card-chat-tests` passed 11 of 11 on the chat template read from Llama 3.2 1B for Hailo-10H: six continuation cases, the template probed as taking tools, plain text as content, a tool call parsed with its arguments, a cut tool call refused. |
+| CCI-6 | Review. | 2026-11-23: `security/threat-model.md`, section "The card's chat library (specs/0093)". |
 
 ## Design
 
@@ -77,3 +77,9 @@ Out of scope: using the library from the card worker and `anet serve` (the next 
 ## Status log
 
 - 2026-11-23: Drafted and approved by Ibrahim Rayamah's instruction of that day ("go ahead, copy hailo-ollama").
+- 2026-11-23: Edits made while importing, as Antinet's code:
+  - **Models from memory.** `GenerationContext` loads a model from a memory view through specs/0092's `set_model_buffer`, never from a path.
+  - **No guess on tool support.** Upstream treated a chat template it could not probe as taking tools; the library now refuses such a model.
+  - **The continuation rule as a function.** `GenerationContext::continuation_messages` holds upstream's rule unchanged, so it can be tested without a card.
+  - **JSON 3.11.3.** Upstream pins the JSON library at 3.12.0; the library builds and passes on the 3.11.3 already pinned for runtime line 5, so no second version is pinned.
+- 2026-11-23: Implemented.
