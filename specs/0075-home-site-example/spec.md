@@ -104,3 +104,4 @@ Out:
 - 2026-11-18: Draft.
 - 2026-11-18: Changed to a detector on the decision loop and approved by Ibrahim Rayamah for the demo.
 - 2026-11-19: HOME-14 (tracked kinds) and HOME-15 (every frame, in arrival order) added on Ibrahim Rayamah's direction, after measuring the camera's timestamps.
+- 2026-11-23: `examples/home-site` removed from this repository. The example lives on as roomnet (`github.com/iBz-04/roomnet`, folder `app/`), which installs anet, `anet-sign` and the signed models from the public release page (specs/0079, specs/0086) and needs no checkout of this repository. Owed checks of this spec move with it.
