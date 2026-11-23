@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | TODO.md "The explanation queue has no bound (found 2026-11-19)"; AGENTS.md section 2 (cap the engine's memory) |
 | Affects | `engine/crates/anet-pipeline` (the queue, a new error), its tests, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23, by delegation ("finish your duties, there are many stuff to do") |
@@ -43,10 +43,10 @@ Out of scope: coalescing several decisions into one explanation, priorities betw
 
 | ID | Check | Evidence |
 |---|---|---|
-| EQB-1 | Test: a limit of zero is refused; the default is 32. | |
-| EQB-2 | Test: with a limit of 2 and the explainer held, six unsure decisions are all recorded, at least three explanations are refused at once and recorded as failed with the queue named. | |
-| EQB-3 | The same test reads the refused handles' errors. | |
-| EQB-4 | The same test opens the explainer and every accepted explanation is written, in decision order; the specs/0012 tests still pass. | |
+| EQB-1 | Test: a limit of zero is refused; the default is 32. | 2026-11-23, macOS arm64: `a_zero_explanation_limit_is_refused` passed (`ExplanationLimitZero`, `DEFAULT_EXPLANATION_LIMIT` 32). The queue is a `sync_channel` of the limit, filled with `try_send`. |
+| EQB-2 | Test: with a limit of 2 and the explainer held, six unsure decisions are all recorded, at least three explanations are refused at once and recorded as failed with the queue named. | 2026-11-23: `explanations_beyond_the_limit_are_refused_and_recorded` passed: all six decisions recorded as sent to a person; every refused one already had its `Failed` explanation record, naming "2 explanations were already waiting", when `decide` returned. |
+| EQB-3 | The same test reads the refused handles' errors. | 2026-11-23: each refused handle yielded `ExplanationQueueFull` with its decision and the limit 2. The records-error path reuses the worker's mapping; no test of its own. |
+| EQB-4 | The same test opens the explainer and every accepted explanation is written, in decision order; the specs/0012 tests still pass. | 2026-11-23: the accepted explanations were written in decision order; `cargo test -p anet-pipeline` passed 12 of 12 pipeline tests and 5 of 5 explainer tests with `ANET_TEST_OPENVINO_DIR` and `TEST_MODEL`; `cargo clippy -p anet-pipeline --all-targets -D warnings` clean. |
 
 ## Design
 
@@ -63,3 +63,4 @@ Out of scope: coalescing several decisions into one explanation, priorities betw
 ## Status log
 
 - 2026-11-23: Drafted and approved under Ibrahim Rayamah's instruction of that day.
+- 2026-11-23: Implemented; every check run.
