@@ -42,10 +42,19 @@ fn select_best_gpu() -> Option<anet_lm::LmBackendDevice> {
                     | anet_lm::LmBackendDeviceType::IntegratedGpu
             )
         })
-        .max_by_key(|d| {
-            let is_gpu = matches!(d.device_type, anet_lm::LmBackendDeviceType::Gpu);
-            (is_gpu, device_free(d))
-        })
+        .max_by_key(gpu_preference)
+}
+
+/// The backend name the runtime registers for NVIDIA GPUs.
+const CUDA_BACKEND: &str = "CUDA";
+
+/// Orders GPUs for `select_best_gpu` (specs/0085, CUD-2): a discrete GPU
+/// first, then a CUDA device, then the most free memory. A CUDA build also
+/// carries the Vulkan backend, which lists the same NVIDIA GPU a second time.
+fn gpu_preference(d: &anet_lm::LmBackendDevice) -> (bool, bool, u64) {
+    let is_discrete = matches!(d.device_type, anet_lm::LmBackendDeviceType::Gpu);
+    let is_cuda = d.backend == CUDA_BACKEND;
+    (is_discrete, is_cuda, device_free(d))
 }
 
 fn find_device(device_index: usize) -> Option<anet_lm::LmBackendDevice> {
@@ -129,4 +138,62 @@ pub(crate) fn plan_shared_context(
     let (plan, _) = plan_context(n_ctx, n_ubatch, placement, shape)?;
     let memory = shared_context_memory(shape, n_ctx, n_ubatch, sequence_count)?;
     Ok((plan, memory))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gpu_preference;
+    use anet_lm::{LmBackendDevice, LmBackendDeviceType};
+
+    fn device(
+        index: usize,
+        backend: &str,
+        kind: LmBackendDeviceType,
+        free: usize,
+    ) -> LmBackendDevice {
+        LmBackendDevice {
+            index,
+            name: format!("{backend}{index}"),
+            description: "test device".to_string(),
+            backend: backend.to_string(),
+            memory_total: 16 << 30,
+            memory_free: free,
+            device_type: kind,
+        }
+    }
+
+    fn preferred(devices: &[LmBackendDevice]) -> usize {
+        devices
+            .iter()
+            .max_by_key(|d| gpu_preference(d))
+            .map(|d| d.index)
+            .expect("at least one device")
+    }
+
+    #[test]
+    fn the_cuda_device_wins_over_the_same_gpu_through_vulkan() {
+        let devices = [
+            device(0, "Vulkan", LmBackendDeviceType::Gpu, 12 << 30),
+            device(1, "CUDA", LmBackendDeviceType::Gpu, 11 << 30),
+        ];
+        assert_eq!(preferred(&devices), 1);
+    }
+
+    #[test]
+    fn a_discrete_gpu_wins_over_an_integrated_cuda_device() {
+        let devices = [
+            device(0, "CUDA", LmBackendDeviceType::IntegratedGpu, 15 << 30),
+            device(1, "Vulkan", LmBackendDeviceType::Gpu, 4 << 30),
+        ];
+        assert_eq!(preferred(&devices), 1);
+    }
+
+    #[test]
+    fn among_cuda_devices_the_most_free_memory_wins() {
+        let devices = [
+            device(0, "CUDA", LmBackendDeviceType::Gpu, 6 << 30),
+            device(1, "CUDA", LmBackendDeviceType::Gpu, 10 << 30),
+        ];
+        assert_eq!(preferred(&devices), 1);
+    }
 }

@@ -6,6 +6,10 @@ rust-version = "1.95"
 publish = false
 description = "Local GGUF inference for the anet engine: chat with streaming"
 
+[features]
+# The runtime with its CUDA backend for NVIDIA GPUs (specs/0085, CUD-1).
+cuda = ["anet-lm/cuda"]
+
 [dependencies]
 anet-engine = { path = "../anet-engine" }
 anet-gguf = { path = "../anet-gguf" }

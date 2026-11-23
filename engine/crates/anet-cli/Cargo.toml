@@ -6,6 +6,9 @@ rust-version = "1.95"
 publish = false
 description = "The anet command line: setup, serve, run, list, status and import over the local service"
 
+[features]
+cuda = ["anet-serve/cuda"]
+
 [[bin]]
 name = "anet"
 path = "src/main.rs"

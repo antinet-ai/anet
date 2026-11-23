@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Builds `anet` and its model worker `anet-worker` with the runtime's CUDA backend for Linux
+# (specs/0085 CUD-4), in the release build image extended with CUDA 13.4.3, and fails if either
+# executable needs a CUDA library other than the driver's libcuda.so.1. Given the three GGUF test
+# models of anet-explain's library tests (a chat model, an embedding model and a model with
+# sliding-window layers), it then runs those tests with the CUDA backend, with the toolkit's driver
+# stub standing in for NVIDIA's driver (CUD-5).
+#
+# Usage: engine/scripts/build-cuda <linux-x86_64|linux-aarch64> <output folder>
+#          [<chat model> <embedding model> <sliding-window model>]
+set -euo pipefail
+
+platform="${1:?linux-x86_64 or linux-aarch64}"
+output="${2:?an output folder}"
+test_models=("${@:3}")
+repository="$(cd "$(dirname "$0")/../.." && pwd)"
+case "$platform" in
+  linux-x86_64)
+    docker_platform="linux/amd64"
+    base="quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650"
+    cuda_repository_arch="x86_64" ;;
+  linux-aarch64)
+    docker_platform="linux/arm64"
+    base="quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb"
+    cuda_repository_arch="sbsa" ;;
+  *) echo "build-cuda: unknown platform $platform; expected linux-x86_64 or linux-aarch64" >&2; exit 2 ;;
+esac
+if [ "${#test_models[@]}" -ne 0 ] && [ "${#test_models[@]}" -ne 3 ]; then
+  echo "build-cuda: give all three test models (chat, embedding, sliding-window) or none" >&2
+  exit 2
+fi
+for test_model in ${test_models[@]+"${test_models[@]}"}; do
+  if [ ! -f "$test_model" ]; then
+    echo "build-cuda: the test model $test_model does not exist" >&2
+    exit 1
+  fi
+done
+
+release_image="anet-release-build:${platform}"
+cuda_image="anet-cuda-build:0085-${platform}"
+docker build --platform "$docker_platform" --build-arg "BASE=$base" -t "$release_image" \
+  "$repository/release/linux-build" >/dev/null
+docker build --platform "$docker_platform" --build-arg "RELEASE_IMAGE=$release_image" \
+  --build-arg "CUDA_REPOSITORY_ARCH=$cuda_repository_arch" -t "$cuda_image" \
+  -f "$repository/release/linux-build/cuda.Dockerfile" "$repository/release/linux-build" >/dev/null
+
+# Turing (75) to Blackwell (121), with PTX for 120 so a newer GPU compiles the kernels at load time.
+cuda_architectures="75-real;80-real;86-real;89-real;90-real;100-real;120;121-real"
+mkdir -p "$output"
+model_mounts=()
+model_names=(chat embedding sliding-window)
+for index in ${test_models[@]+"${!test_models[@]}"}; do
+  test_model="${test_models[$index]}"
+  model_mounts+=(-v "$(cd "$(dirname "$test_model")" && pwd)/$(basename "$test_model"):/test-models/${model_names[$index]}.gguf:ro")
+done
+# The CUDA kernels take about 50 minutes to compile on an M4, so the cargo target folder lives in a
+# named volume and a rerun builds only what changed. `docker volume rm` it to start clean.
+target_volume="anet-cuda-target-${platform}"
+docker volume create "$target_volume" >/dev/null
+docker run --rm --platform "$docker_platform" -v "$target_volume:/tmp/target" "$cuda_image" \
+  chown "$(id -u):$(id -g)" /tmp/target
+# The crates come from the network with the locked digests, as in a release build.
+# The binding gives CMake -fPIC for C and C++ only; without it for nvcc's host code the final link
+# of the position-independent `anet` fails on a relocation against `stderr` (seen 2026-11-22).
+docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e "CUDAARCHS=$cuda_architectures" -e "CUDAFLAGS=-Xcompiler=-fPIC" -e "RUN_TESTS=${test_models[*]:+yes}" \
+  -e CARGO_TARGET_DIR=/tmp/target -e CARGO_HOME=/tmp/cargo-home \
+  -v "$repository:/source:ro" \
+  -v "$target_volume:/tmp/target" \
+  -v "$(cd "$output" && pwd):/out" \
+  ${model_mounts[@]+"${model_mounts[@]}"} \
+  -w /source/engine "$cuda_image" bash -c '
+    set -euo pipefail
+    cargo build --release --locked -p anet-cli -p anet-serve --features anet-cli/cuda,anet-serve/cuda \
+      --bin anet --bin anet-worker
+    for executable in anet anet-worker; do
+      needed="$(readelf -d "/tmp/target/release/$executable" | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p")"
+      extra="$(printf "%s\n" "$needed" | grep -E "^lib(cu|nv)" | grep -vx "libcuda.so.1" || true)"
+      if [ -n "$extra" ]; then
+        echo "build-cuda: $executable needs CUDA libraries besides the driver: $(echo $extra)" >&2
+        exit 1
+      fi
+      printf "%s\n" "$needed" | grep -qx "libcuda.so.1" \
+        || { echo "build-cuda: $executable does not link the CUDA driver; the CUDA backend is missing" >&2; exit 1; }
+      cp "/tmp/target/release/$executable" /out/
+    done
+    (cd /out && sha256sum anet anet-worker | tee SHA256SUMS)
+    if [ -n "$RUN_TESTS" ]; then
+      # The driver stub lets the executables load where no NVIDIA driver is installed; the runtime then
+      # finds no CUDA device, and the model runs on the CPU. The model tests are in the library; each
+      # further test executable would carry its own copy of cuBLAS. The tests import each model into
+      # a store beside it, so the models are copied to a writable folder first.
+      mkdir -p /tmp/driver-stub /tmp/test-models
+      ln -s "$CUDA_PATH/lib64/stubs/libcuda.so" /tmp/driver-stub/libcuda.so.1
+      cp /test-models/*.gguf /tmp/test-models/
+      LD_LIBRARY_PATH=/tmp/driver-stub TEST_MODEL=/tmp/test-models/chat.gguf \
+        ANET_TEST_EMBEDDING_MODEL=/tmp/test-models/embedding.gguf \
+        ANET_TEST_SLIDING_WINDOW_MODEL=/tmp/test-models/sliding-window.gguf \
+        cargo test --release --locked -p anet-explain --features cuda --lib
+    fi
+  '
