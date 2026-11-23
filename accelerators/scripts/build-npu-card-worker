@@ -71,6 +71,22 @@ docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME
     if [ "$soname" != "$(basename "$library")" ]; then
       ln -s "$(basename "$library")" "/tmp/runtime/lib/$soname"
     fi
+    # Line 5 runs language models through the card chat library (specs/0094), built here from the
+    # repository against the runtime just built, with its headers installed beside the runtime.
+    if [ "$LINE" = "line-5" ]; then
+      cmake -S /source/accelerators/npu-card/chat -B /tmp/chat-build -G "Unix Makefiles" \
+        -DCMAKE_BUILD_TYPE=Release -DANET_CARD_CHAT_RUNTIME=/tmp/runtime \
+        -DANET_CARD_CHAT_JSON_DIR=/tmp/externals/json-src -DANET_CARD_CHAT_MINJA_DIR=/tmp/externals/minja-src \
+        >/tmp/chat-configure.log 2>&1 || { tail -40 /tmp/chat-configure.log; exit 1; }
+      cmake --build /tmp/chat-build --target anet-card-chat -j "$(nproc)" >/tmp/chat-build.log 2>&1 \
+        || { tail -40 /tmp/chat-build.log; exit 1; }
+      cp /tmp/chat-build/libanet-card-chat.a /tmp/runtime/lib/
+      mkdir -p /tmp/runtime/include/card_chat
+      cp -r /source/accelerators/npu-card/chat/src/. /tmp/runtime/include/card_chat/
+      cp -r /source/accelerators/npu-card/chat/thirdparty/libguarded/include/libguarded /tmp/runtime/include/
+      cp -r /tmp/externals/json-src/include/nlohmann /tmp/runtime/include/
+      cp -r /tmp/externals/minja-src/include/minja /tmp/runtime/include/
+    fi
     ANET_NPU_CARD_RUNTIME=/tmp/runtime ANET_NPU_CARD_LINE="$LINE_NUMBER" \
       cargo build --release --locked -p anet-npu-card --features runtime --bin anet-npu-card
     needed="$(readelf -d /tmp/target/release/anet-npu-card | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p")"

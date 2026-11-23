@@ -134,6 +134,27 @@ anet_accel_rt::genai::LLMGeneratorCompletion GenerationContext::generate_one(con
     return generator_completion;
 }
 
+void GenerationContext::start_fresh(const std::string &template_settings_json)
+{
+    if (!m_llm) {
+        throw anet_accel_rt::anet_accel_rt_error(ANET_ACCEL_UNINITIALIZED, "LLM not loaded");
+    }
+    clear_llm_context();
+    m_conversation_history.clear();
+    const auto status = (*m_llm)->set_chat_template_kwargs(template_settings_json);
+    if (status != ANET_ACCEL_SUCCESS) {
+        throw anet_accel_rt::anet_accel_rt_error(status, "Failed to set the template settings");
+    }
+}
+
+size_t GenerationContext::context_usage()
+{
+    if (!m_llm) {
+        throw anet_accel_rt::anet_accel_rt_error(ANET_ACCEL_UNINITIALIZED, "LLM not loaded");
+    }
+    return (*m_llm)->get_context_usage_size().expect("Failed to read the context usage");
+}
+
 std::optional<std::vector<std::string>> GenerationContext::continuation_messages(
     const std::vector<std::string> &history, const std::vector<std::string> &prompt, bool has_tools)
 {

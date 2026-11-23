@@ -340,13 +340,14 @@ fn a_language_model_without_a_card_is_read_then_refused() {
         file: WireFile::Descriptor { index: 0 },
     };
     let generate = ToWorker::Generate {
+        owner: "vendor-product\n1".to_string(),
         messages: vec![r#"{"role":"user","content":"Name one pump."}"#.to_string()],
         template_settings: Default::default(),
         settings: GenerationSettings {
             max_tokens: 16,
             temperature: 0.0,
-            top_p: 1.0,
-            top_k: 1,
+            top_p: Some(1.0),
+            top_k: Some(1),
             seed: None,
         },
     };

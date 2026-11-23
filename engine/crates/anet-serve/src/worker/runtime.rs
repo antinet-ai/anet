@@ -13,6 +13,8 @@ use crate::engine::{
     RunningCompletion, RuntimeModel, compute_device,
 };
 use crate::errors::ServeError;
+use crate::npu_card::CardWorkers;
+use crate::npu_card::runtime::WithCard;
 use anet_explain::chat::CompletionRequest;
 use anet_explain::embed::Embedding;
 use anet_explain::errors::LoadModelError;
@@ -27,16 +29,18 @@ use anet_trust::{
 };
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-/// The engine whose language models live in a worker process.
-pub type WorkerEngine = ManagedEngine<WorkerRuntime>;
+/// The engine whose language models live in a worker process, with the NPU
+/// card's beside them (specs/0094).
+pub type WorkerEngine = ManagedEngine<WithCard<WorkerRuntime>>;
 
-impl ManagedEngine<WorkerRuntime> {
+impl ManagedEngine<WithCard<WorkerRuntime>> {
     pub fn with_worker(
         store: Arc<ModelStore>,
         access: Arc<AccessControl>,
         log: Arc<SecurityLog>,
         budget: Arc<EngineBudget>,
         config: WorkerConfig,
+        card_workers: Option<CardWorkers>,
     ) -> Result<Self, ServeError> {
         let supervisor = Arc::new(Supervisor::new(
             config,
@@ -45,9 +49,10 @@ impl ManagedEngine<WorkerRuntime> {
         )?);
         let runtime = WorkerRuntime {
             store: Arc::clone(&store),
-            budget,
+            budget: Arc::clone(&budget),
             supervisor,
         };
+        let runtime = WithCard::new(runtime, card_workers, Arc::clone(&store), budget);
         Ok(Self::with_runtime(store, access, log, runtime))
     }
 }

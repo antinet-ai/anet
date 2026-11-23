@@ -7,6 +7,8 @@
 
 use crate::cache_owners::CacheOwners;
 use crate::errors::ServeError;
+use crate::npu_card::CardWorkers;
+use crate::npu_card::runtime::WithCard;
 use crate::worker::protocol::{WireEngineSettings, WirePriority, prefix_store_megabytes_for};
 use anet_explain::EngineBudget;
 use anet_explain::chat::{Completion, CompletionRequest, MediaItem, Message};
@@ -50,6 +52,9 @@ pub struct ModelInfo {
     /// for its stored prefixes, counted in `estimated_bytes`; 0 for an
     /// embedding model (specs/0077, EFM-10).
     pub prefix_store_megabytes: u32,
+    /// The entry is compiled for an NPU card and loads through the card
+    /// worker (specs/0094, CCR-1).
+    pub runs_on_card: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -509,19 +514,23 @@ pub struct ManagedEngine<R: ModelRuntime> {
     cache_owners: Arc<CacheOwners>,
 }
 
-pub type InProcessEngine = ManagedEngine<InProcessRuntime>;
+/// The engine whose language models live in this process, with the NPU
+/// card's beside them (specs/0094).
+pub type InProcessEngine = ManagedEngine<WithCard<InProcessRuntime>>;
 
-impl ManagedEngine<InProcessRuntime> {
+impl ManagedEngine<WithCard<InProcessRuntime>> {
     pub fn new(
         store: Arc<ModelStore>,
         access: Arc<AccessControl>,
         log: Arc<SecurityLog>,
         budget: Arc<EngineBudget>,
+        card_workers: Option<CardWorkers>,
     ) -> Self {
         let runtime = InProcessRuntime {
             store: Arc::clone(&store),
-            budget,
+            budget: Arc::clone(&budget),
         };
+        let runtime = WithCard::new(runtime, card_workers, Arc::clone(&store), budget);
         Self::with_runtime(store, access, log, runtime)
     }
 }
@@ -610,6 +619,9 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         summary: BundleSummary,
         loaded: bool,
     ) -> Result<ModelInfo, ServeError> {
+        if runs_on_card(&summary.entry) {
+            return Ok(card_model_info(name, summary, loaded));
+        }
         let settings = self.access.settings().serve;
         let repack = matches!(settings.device, ServeDevice::Cpu) && settings.repack;
         // A chat model's context has a sequence for every request it
@@ -662,6 +674,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             loaded,
             media,
             prefix_store_megabytes,
+            runs_on_card: false,
         })
     }
 
@@ -713,6 +726,32 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     }
 }
 
+fn runs_on_card(entry: &str) -> bool {
+    matches!(
+        anet_decide::model::EntryFormat::from_entry_name(entry),
+        Some(anet_decide::model::EntryFormat::Hef)
+    )
+}
+
+/// A model compiled for an NPU card has no GGUF header to estimate from: its
+/// host memory is the sealed copy the worker maps and the runtime's own copy
+/// while it sends the model to the card, so twice the entry (CCR-1).
+fn card_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelInfo {
+    ModelInfo {
+        name: name.to_string(),
+        role: summary.role,
+        digest: summary.digest,
+        version: summary.version,
+        signer: summary.signer,
+        bytes: summary.bytes,
+        estimated_bytes: summary.bytes.saturating_mul(2),
+        loaded,
+        media: Vec::new(),
+        prefix_store_megabytes: 0,
+        runs_on_card: true,
+    }
+}
+
 /// The media a projector's header says it reads (specs/0026, VIS-8).
 fn projector_media(path: &Path) -> Result<Vec<&'static str>, anet_gguf::GgufError> {
     let header = anet_gguf::read(path)?;
@@ -736,15 +775,24 @@ pub fn model_name(entry: &str) -> String {
 }
 
 impl<R: ModelRuntime> Engine for ManagedEngine<R> {
+    /// One bundle whose entry cannot be read is left out of the list and
+    /// logged, so it does not hide the others (CCR-1); loading it by name
+    /// still answers its error.
     fn models(&self, session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
         let loaded = self.lock_loaded();
-        self.catalogue(session)?
-            .into_iter()
-            .map(|(name, summary)| {
-                let is_loaded = loaded.contains_key(&name);
-                self.info_of(&name, summary, is_loaded)
-            })
-            .collect()
+        let mut models = Vec::new();
+        for (name, summary) in self.catalogue(session)? {
+            let is_loaded = loaded.contains_key(&name);
+            let digest = summary.digest;
+            match self.info_of(&name, summary, is_loaded) {
+                Ok(info) => models.push(info),
+                Err(error @ ServeError::Estimate { .. }) => {
+                    tracing::warn!(model = %name, bundle = %digest, %error, "model left out of the list");
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(models)
     }
 
     fn load(&self, session: &Session, name: &str) -> Result<ModelInfo, ServeError> {

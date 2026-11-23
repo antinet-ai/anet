@@ -2,6 +2,11 @@
 //! each other, the check of the tensors that cross between them, and, with the `runtime`
 //! feature, the worker itself, built against one line of the card runtime.
 
+#[cfg(any(
+    test,
+    all(feature = "runtime", target_os = "linux", card_language_models)
+))]
+mod answer;
 pub mod protocol;
 pub mod streams;
 

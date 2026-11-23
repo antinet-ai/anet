@@ -112,6 +112,9 @@ pub enum ServeError {
     WorkerLoad(String),
     #[error("The worker process that held the model is gone: {0}")]
     WorkerExited(String),
+    /// The NPU card worker refused a model, such as for want of a card (specs/0094 CCR-2).
+    #[error("The NPU card refused the model ({code}): {message}")]
+    CardRefused { code: String, message: String },
     #[error("The vision worker cannot be used as configured: {0}")]
     VisionConfig(String),
     #[error("The vision worker could not be started: {0}")]
@@ -284,6 +287,7 @@ impl ServeError {
             ))
             | ServeError::DecisionModelLoad(LoadDecisionModelError::RefusedElsewhere { .. })
             | ServeError::WorkerExited(_)
+            | ServeError::CardRefused { .. }
             | ServeError::VisionNotConfigured
             | ServeError::TypedNotConfigured
             | ServeError::TypedRunnerFailed { .. }
@@ -380,6 +384,7 @@ impl ServeError {
             ServeError::WorkerCap { .. } => "worker_cap",
             ServeError::WorkerLoad(_) => "load",
             ServeError::WorkerExited(_) => "worker_exited",
+            ServeError::CardRefused { .. } => "card_refused",
             ServeError::VisionConfig(_) => "vision_config",
             ServeError::NetworkConfig(_) => "network_config",
             ServeError::ConsoleUnknown => "unknown_console_file",

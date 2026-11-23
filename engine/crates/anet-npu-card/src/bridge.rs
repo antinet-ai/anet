@@ -240,10 +240,7 @@ impl Drop for CardModel {
     }
 }
 
-#[cfg(card_language_models)]
-pub use language::LanguageModel;
-
-/// Language models on the card (specs/0092), on runtime line 5 only.
+/// Language models on the card (specs/0092, specs/0094), on runtime line 5 only.
 #[cfg(card_language_models)]
 mod language {
     use super::{BridgeError, MESSAGE_BYTES, OK, error_from, take_json};
@@ -264,12 +261,15 @@ mod language {
         max_tokens: u32,
         temperature: f32,
         top_p: f32,
+        has_top_p: c_int,
         top_k: u32,
+        has_top_k: c_int,
         seed: u32,
         has_seed: c_int,
     }
 
     type PieceCallback = unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> c_int;
+    type PromptedCallback = unsafe extern "C" fn(*mut c_void, u32, u32) -> c_int;
 
     unsafe extern "C" {
         fn anet_card_lm_describe(
@@ -283,7 +283,6 @@ mod language {
             bytes: *const c_void,
             size: usize,
             model: *mut *mut RawLanguageModel,
-            card_json: *mut *mut c_char,
             message: *mut c_char,
             message_size: usize,
         ) -> c_int;
@@ -293,8 +292,10 @@ mod language {
             messages: *const *const c_char,
             message_count: usize,
             template_settings_json: *const c_char,
+            fresh: c_int,
             settings: *const RawGenerationSettings,
             on_piece: PieceCallback,
+            on_prompted: PromptedCallback,
             context: *mut c_void,
             end: *mut c_int,
             pieces: *mut u32,
@@ -332,39 +333,56 @@ mod language {
         take_json(description)
     }
 
+    /// What one answer reports as it runs: the prompt's counts once, then each piece's bytes; false
+    /// from either stops the answer.
+    pub trait AnswerSink {
+        fn prompted(&mut self, prompt_tokens: u32, cached_tokens: u32) -> bool;
+        fn piece(&mut self, bytes: &[u8]) -> bool;
+    }
+
     /// A language model loaded on the card.
     pub struct LanguageModel {
         raw: *mut RawLanguageModel,
     }
-
-    /// The closure a generation hands each piece to; false stops the generation.
-    type OnPiece<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
 
     unsafe extern "C" fn forward_piece(
         context: *mut c_void,
         text: *const c_char,
         length: usize,
     ) -> c_int {
-        // SAFETY: `context` is the `&mut OnPiece` `generate` passed, alive for the whole call, and
-        // `text` holds `length` bytes for the duration of this callback.
-        let on_piece = unsafe { &mut *context.cast::<OnPiece<'_>>() };
+        // SAFETY: `context` is the `&mut &mut dyn AnswerSink` `generate` passed, alive for the
+        // whole call, and `text` holds `length` bytes for the duration of this callback.
+        let sink = unsafe { &mut *context.cast::<&mut dyn AnswerSink>() };
         let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), length) };
-        if on_piece(bytes) { 0 } else { 1 }
+        if sink.piece(bytes) { 0 } else { 1 }
+    }
+
+    unsafe extern "C" fn forward_prompted(
+        context: *mut c_void,
+        prompt_tokens: u32,
+        cached_tokens: u32,
+    ) -> c_int {
+        // SAFETY: as for `forward_piece`.
+        let sink = unsafe { &mut *context.cast::<&mut dyn AnswerSink>() };
+        if sink.prompted(prompt_tokens, cached_tokens) {
+            0
+        } else {
+            1
+        }
     }
 
     impl LanguageModel {
-        /// Loads the model on the first card from `bytes`, which the runtime sends from memory.
-        pub fn open(bytes: &[u8]) -> Result<(Self, String), BridgeError> {
+        /// Loads the model on the card from `bytes`, which must stay mapped while the model lives.
+        pub fn open(bytes: &[u8]) -> Result<Self, BridgeError> {
             let mut message = [0 as c_char; MESSAGE_BYTES];
             let mut raw: *mut RawLanguageModel = std::ptr::null_mut();
-            let mut card: *mut c_char = std::ptr::null_mut();
-            // SAFETY: the bytes outlive the call, and the out-pointers are valid for it.
+            // SAFETY: the bytes outlive the model (the worker keeps the mapping with it), and the
+            // out-pointers are valid for the call.
             let code = unsafe {
                 anet_card_lm_open(
                     bytes.as_ptr().cast(),
                     bytes.len(),
                     &mut raw,
-                    &mut card,
                     message.as_mut_ptr(),
                     MESSAGE_BYTES,
                 )
@@ -372,18 +390,17 @@ mod language {
             if code != OK {
                 return Err(error_from(code, &message));
             }
-            let model = Self { raw };
-            let card: String = take_json(card)?;
-            Ok((model, card))
+            Ok(Self { raw })
         }
 
-        /// One answer; `on_piece` gets each token's bytes and returns false to stop.
+        /// One answer; `fresh` clears the card's context and sets the template settings first.
         pub fn generate(
             &mut self,
             messages: &[String],
             template_settings_json: &str,
+            fresh: bool,
             settings: &GenerationSettings,
-            mut on_piece: OnPiece<'_>,
+            sink: &mut dyn AnswerSink,
         ) -> Result<(GenerationEnd, u32), BridgeError> {
             let to_c = |text: &str| {
                 CString::new(text)
@@ -398,25 +415,30 @@ mod language {
             let raw_settings = RawGenerationSettings {
                 max_tokens: settings.max_tokens,
                 temperature: settings.temperature,
-                top_p: settings.top_p,
-                top_k: settings.top_k,
+                top_p: settings.top_p.unwrap_or(0.0),
+                has_top_p: c_int::from(settings.top_p.is_some()),
+                top_k: settings.top_k.unwrap_or(0),
+                has_top_k: c_int::from(settings.top_k.is_some()),
                 seed: settings.seed.unwrap_or(0),
                 has_seed: c_int::from(settings.seed.is_some()),
             };
             let mut end: c_int = 0;
             let mut pieces: u32 = 0;
             let mut message = [0 as c_char; MESSAGE_BYTES];
-            let context: *mut OnPiece<'_> = &mut on_piece;
-            // SAFETY: every pointer outlives the call; `context` points at `on_piece`, which the
-            // callback borrows only while the call runs.
+            let mut sink = sink;
+            let context: *mut &mut dyn AnswerSink = &mut sink;
+            // SAFETY: every pointer outlives the call; `context` points at `sink`, which the
+            // callbacks borrow only while the call runs.
             let code = unsafe {
                 anet_card_lm_generate(
                     self.raw,
                     pointers.as_ptr(),
                     pointers.len(),
                     template.as_ptr(),
+                    c_int::from(fresh),
                     &raw_settings,
                     forward_piece,
+                    forward_prompted,
                     context.cast(),
                     &mut end,
                     &mut pieces,
@@ -442,9 +464,7 @@ mod language {
             unsafe { anet_card_lm_close(self.raw) };
         }
     }
-
-    pub(crate) use describe as describe_language;
 }
 
 #[cfg(card_language_models)]
-pub(crate) use language::describe_language;
+pub use language::{AnswerSink, LanguageModel, describe as describe_language};

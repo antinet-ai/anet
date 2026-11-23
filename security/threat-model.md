@@ -295,7 +295,20 @@ With the `cuda` feature, `anet` and `anet-worker` carry llama.cpp's CUDA backend
 |---|---|---|---|
 | A listening port or a download enters the worker with the import | The HTTP server (upstream default `0.0.0.0:8000`), the model store, the downloads from the vendor's host and their HTTP and TLS externals are not imported; the library has no socket or network code, and its build fetches nothing and runs with the network cut off | CCI-2, CCI-4 | Linux arm64 in Docker |
 | Crafted model output or a crafted chat template reaches the parser | The template comes from the signed model; the output is the model's own. The parser returns anything that does not parse as a tool call as content and never throws on it. No fuzz target covers it yet | CCI-5 | Linux arm64 in Docker (tests); fuzzing not done |
-| A conversation continued on the card leaks between callers | Not controlled by this library: the next spec continues a conversation only for the same principal, as the engine's prefix cache does | next spec | Not controlled |
+| A conversation continued on the card leaks between callers | The library continues whenever the messages extend the last conversation; the worker lets it only for the same caller (specs/0094) | CCR-4 | Linux arm64 in Docker |
+
+### Language models on the card behind the chat routes (specs/0094)
+
+`anet serve --npu-card-worker` lists a language-model bundle whose entry is compiled for the card and answers the chat routes from it through a card worker of its own, started, sealed and capped as for a decision model. The service sends the worker the conversation as chat messages, the caller's cache owner, the template settings and the sampling settings, and reads back the prompt's counts, pieces of text and the answer's end.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| One caller's conversation is continued for another, or a caller reads another's context on the card | The worker clears the card's context unless the request's cache owner and template settings equal the previous answer's, which completed; the owner is the engine's per-principal cache owner (specs/0063 PCH-8), so a continuation never crosses principals | CCR-4 | Linux arm64 in Docker (stub worker; worker unit test) |
+| A request asks the card for constrained output (tools, a response format) and gets unconstrained text treated as conforming | The card has no grammar: a request whose sampler needs one, or that carries media, is refused naming the card before the worker is asked, as is a token count | CCR-5 | Linux arm64 in Docker (stub worker) |
+| A card bundle, or any unreadable bundle, hides the model list from every caller | A `.hef` entry is listed without reading it as GGUF; a bundle whose estimate cannot be read is left out of the list with a warning, and loading it by name still answers its error | CCR-1 | Linux arm64 in Docker |
+| A card language model loads unrecorded or over the engine's budget | The load is authorized as a language-model load, reserves twice the entry from the engine's budget (a refusal makes room as for any model) and writes `model_loaded` or `model_load_refused` with the device `npu-card` and the worker's SHA-256 | CCR-2 | Linux arm64 in Docker |
+| A worker that fails mid-answer leaves the model stuck or the answer silently cut | The answer ends with the worker named; the failed worker is dropped and the next request starts and loads a new one | CCR-6 | Linux arm64 in Docker (stub worker) |
+| A caller that stops listening leaves the card busy | The card finishes the answer, bounded by the request's token limit; nothing more is sent, and the next request waits in the engine's queue | CCR-3 | Linux arm64 in Docker (stub worker) |
 
 ### The typed-decision runtime (specs/0046)
 

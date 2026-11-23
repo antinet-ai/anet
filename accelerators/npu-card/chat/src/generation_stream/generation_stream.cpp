@@ -67,6 +67,16 @@ std::string GenerationStream::take_streamable_text()
     return streamable;
 }
 
+size_t GenerationStream::context_usage() { return m_generation_context->context_usage(); }
+
+void GenerationStream::abort()
+{
+    const auto status = m_generator_completion.abort();
+    if (status != ANET_ACCEL_SUCCESS) {
+        throw anet_accel_rt::anet_accel_rt_error(status, "Failed to stop the generation");
+    }
+}
+
 bool GenerationStream::next(GenerationEvent &event)
 {
     using GenerationStatus = anet_accel_rt::genai::LLMGeneratorCompletion::Status;

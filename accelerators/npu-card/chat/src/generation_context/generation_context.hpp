@@ -77,6 +77,13 @@ public:
     // the whole prompt is sent (specs/0093 CCI-5).
     static std::optional<std::vector<std::string>> continuation_messages(const std::vector<std::string> &history,
         const std::vector<std::string> &prompt, bool has_tools);
+
+    // Starts the next request from a cleared context with these template settings (a JSON
+    // object): the caller decides when a conversation may not continue (specs/0094 CCR-4).
+    void start_fresh(const std::string &template_settings_json);
+
+    // The tokens the card's context holds (specs/0094 CCR-3).
+    size_t context_usage();
     void reset();
 
     ExpiryWaitStatus wait_expiry(std::unique_lock<std::mutex> &lock);

@@ -1,15 +1,15 @@
-//! The card worker's protocol, version 2 (specs/0088 NPC-1, specs/0092 CLM-3). The service greets
+//! The card worker's protocol, version 3 (specs/0088 NPC-1, specs/0092 CLM-3, specs/0094 CCR-7). The service greets
 //! the worker, hands it one compiled model as a sealed descriptor, a decision model or a language
 //! model, then asks one inference or one answer at a time; the worker answers each in order.
 //! Tensors travel as binary parts of little-endian float32 values, in the order the message names
-//! them. An answer travels as `Piece` messages, one per generated token, then `Generated`, all
-//! with the request number of its `Generate`.
+//! them. An answer travels as `Prompted` (once the prompt is read), `Piece` messages, then
+//! `Generated`, all with the request number of its `Generate`.
 
 use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const CARD_PROTOCOL_VERSION: u32 = 2;
+pub const CARD_PROTOCOL_VERSION: u32 = 3;
 
 /// The most one packet may hold either way. A compiled model arrives as a descriptor, not as
 /// bytes, so only tensors fill packets: 64 MiB is a 2048 × 2048 image of four float channels.
@@ -99,6 +99,8 @@ pub enum ToWorker {
     /// One answer to the chat messages, each a JSON object with a role and content, on a cleared
     /// context (CLM-5).
     Generate {
+        /// Who asks: a conversation continues on the card only for the same owner (CCR-4).
+        owner: String,
         messages: Vec<String>,
         template_settings: BTreeMap<String, bool>,
         settings: GenerationSettings,
@@ -112,8 +114,9 @@ pub enum ToWorker {
 pub struct GenerationSettings {
     pub max_tokens: u32,
     pub temperature: f32,
-    pub top_p: f32,
-    pub top_k: u32,
+    /// Left to the model's own default when not given.
+    pub top_p: Option<f32>,
+    pub top_k: Option<u32>,
     pub seed: Option<u32>,
 }
 
@@ -129,10 +132,12 @@ impl GenerationSettings {
                 self.temperature
             ));
         }
-        if !(0.0..=1.0).contains(&self.top_p) {
-            return Err(format!("top_p {} must be between 0 and 1", self.top_p));
+        if let Some(top_p) = self.top_p
+            && !(0.0..=1.0).contains(&top_p)
+        {
+            return Err(format!("top_p {top_p} must be between 0 and 1"));
         }
-        if self.top_k == 0 {
+        if self.top_k == Some(0) {
             return Err("top_k must be at least 1".to_string());
         }
         Ok(())
@@ -183,6 +188,12 @@ pub enum FromWorker {
     LanguageModelLoaded {
         card: String,
         resources: Vec<String>,
+    },
+    /// The prompt is read: the tokens it added to the card's context, and the tokens kept from the
+    /// conversation before it (specs/0094 CCR-3).
+    Prompted {
+        prompt_tokens: u32,
+        cached_tokens: u32,
     },
     /// One generated token's text.
     Piece {
@@ -242,6 +253,7 @@ mod tests {
             file: WireFile::Descriptor { index: 0 },
         });
         round_trip_to_worker(ToWorker::Generate {
+            owner: "vendor-product\n1".to_string(),
             messages: vec![r#"{"role":"user","content":"Name one pump."}"#.to_string()],
             template_settings: [("enable_thinking".to_string(), false)].into(),
             settings: settings(),
@@ -280,6 +292,10 @@ mod tests {
             card: "CARD10H".to_string(),
             resources: vec!["tokenizer.json".to_string()],
         });
+        round_trip_from_worker(FromWorker::Prompted {
+            prompt_tokens: 12,
+            cached_tokens: 30,
+        });
         round_trip_from_worker(FromWorker::Piece {
             text: " pump".to_string(),
         });
@@ -299,8 +315,8 @@ mod tests {
         GenerationSettings {
             max_tokens: 64,
             temperature: 0.0,
-            top_p: 0.95,
-            top_k: 40,
+            top_p: Some(0.95),
+            top_k: Some(40),
             seed: Some(7),
         }
     }
@@ -317,8 +333,8 @@ mod tests {
         assert!(refused(|s| s.max_tokens = 0).contains("max_tokens"));
         assert!(refused(|s| s.temperature = -0.5).contains("temperature"));
         assert!(refused(|s| s.temperature = f32::NAN).contains("temperature"));
-        assert!(refused(|s| s.top_p = 1.5).contains("top_p"));
-        assert!(refused(|s| s.top_k = 0).contains("top_k"));
+        assert!(refused(|s| s.top_p = Some(1.5)).contains("top_p"));
+        assert!(refused(|s| s.top_k = Some(0)).contains("top_k"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
-// Language models on the card (specs/0092): read from memory without a card, loaded on the card
-// from that memory through the runtime's buffer loading, and asked one answer at a time on a
-// cleared context. Built against runtime line 5 only, the line whose card runs language models.
+// Language models on the card (specs/0092, specs/0094): read from memory without a card, loaded on
+// the card from that memory, and answered through the card's chat library (specs/0093), which
+// continues a conversation on the card when the worker allows it. Built against runtime line 5
+// only, the line whose card runs language models.
 
 #include "bridge.h"
 #include "helpers.hpp"
@@ -9,22 +10,25 @@
 #include "anet_accel/expected.hpp"
 #include "anet_accel/genai/llm/llm.hpp"
 #include "anet_accel/hef.hpp"
-#include "anet_accel/vdevice.hpp"
 #include "anet_accel_genai/constants.hpp"
 
-#include <chrono>
+#include "generation_context/generation_context.hpp"
+#include "generation_stream/generation_stream.hpp"
+
+#include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
 
 using namespace anet_accel_rt;
-using namespace anet_accel_rt::genai;
 using namespace anet_card;
 
 struct anet_card_language_model {
-    std::shared_ptr<VDevice> device;
-    std::unique_ptr<LLM> llm;
+    // The memory the model was loaded from, which the worker keeps mapped for the model's life.
+    MemoryView model;
+    anet_card_chat::SyncGenerationContext context;
 };
 
 namespace {
@@ -34,18 +38,48 @@ namespace {
 const std::string &TOKENIZER_RESOURCE = genai::TOKENIZER;
 const std::string &CONFIGURATION_RESOURCE = genai::ANET_ACCEL_CONFIG_JSON;
 
-// One token waits at most this long for the card.
-constexpr std::chrono::milliseconds PIECE_TIMEOUT(120000);
+// The name the chat library keeps for the loaded model; the worker holds one model.
+const std::string MODEL_NAME = "model";
 
 MemoryView view_of(const void *bytes, size_t size) {
     // The runtime takes a non-const view and only reads through it.
     return MemoryView(const_cast<void *>(bytes), size);
 }
 
-int setting_failed(anet_accel_status status, const std::string &what, char *message,
-                   size_t message_size) {
-    int code = status == ANET_ACCEL_INVALID_ARGUMENT ? ANET_CARD_INVALID_INPUT : ANET_CARD_RUNTIME_ERROR;
+int status_failed(anet_accel_status status, const std::string &what, char *message,
+                  size_t message_size) {
+    int code = ANET_CARD_RUNTIME_ERROR;
+    if (status == ANET_ACCEL_INVALID_ARGUMENT) {
+        code = ANET_CARD_INVALID_INPUT;
+    } else if (status == ANET_ACCEL_HEF_NOT_COMPATIBLE_WITH_DEVICE) {
+        code = ANET_CARD_WRONG_ARCHITECTURE;
+    }
     return fail(code, message, message_size, what + ": " + status_text(status));
+}
+
+int settings_into(genai::LLMGeneratorParams &params, const anet_card_generation_settings *settings,
+                  char *message, size_t message_size) {
+    bool sample = settings->temperature > 0.0f;
+    anet_accel_status status = params.set_do_sample(sample);
+    if (status == ANET_ACCEL_SUCCESS && sample) {
+        status = params.set_temperature(settings->temperature);
+    }
+    if (status == ANET_ACCEL_SUCCESS && settings->has_top_p != 0) {
+        status = params.set_top_p(settings->top_p);
+    }
+    if (status == ANET_ACCEL_SUCCESS && settings->has_top_k != 0) {
+        status = params.set_top_k(settings->top_k);
+    }
+    if (status == ANET_ACCEL_SUCCESS) {
+        status = params.set_max_generated_tokens(settings->max_tokens);
+    }
+    if (status == ANET_ACCEL_SUCCESS && settings->has_seed != 0) {
+        status = params.set_seed(settings->seed);
+    }
+    if (status != ANET_ACCEL_SUCCESS) {
+        return status_failed(status, "the generation settings", message, message_size);
+    }
+    return ANET_CARD_OK;
 }
 
 } // namespace
@@ -86,44 +120,18 @@ extern "C" int anet_card_lm_describe(const void *bytes, size_t size, char **desc
 }
 
 extern "C" int anet_card_lm_open(const void *bytes, size_t size, anet_card_language_model **model,
-                                 char **card_json, char *message, size_t message_size) {
-    auto device = VDevice::create_shared();
-    if (!device) {
-        return fail(ANET_CARD_NO_CARD, message, message_size,
-                    "no card could be opened: " + status_text(device.status()));
-    }
-    auto physical = device.value()->get_physical_devices();
-    if (!physical || physical.value().empty()) {
-        return fail(ANET_CARD_NO_CARD, message, message_size, "the opened device holds no card");
-    }
-    auto architecture = physical.value().front().get().get_architecture();
-    if (!architecture) {
-        return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
-                    "the card's architecture is unknown: " + status_text(architecture.status()));
-    }
-    LLMParams params;
-    anet_accel_status status = params.set_model_buffer(view_of(bytes, size));
-    if (status != ANET_ACCEL_SUCCESS) {
-        return fail(ANET_CARD_NOT_A_COMPILED_MODEL, message, message_size,
-                    "the model cannot be given: " + status_text(status));
-    }
-    auto llm = LLM::create(device.value(), params);
-    if (!llm) {
-        int code = llm.status() == ANET_ACCEL_HEF_NOT_COMPATIBLE_WITH_DEVICE
-                       ? ANET_CARD_WRONG_ARCHITECTURE
-                       : ANET_CARD_RUNTIME_ERROR;
-        return fail(code, message, message_size,
-                    "the language model does not load on the card (" +
-                        architecture_name(architecture.value()) + "): " + status_text(llm.status()));
-    }
+                                 char *message, size_t message_size) {
     auto handle = std::make_unique<anet_card_language_model>();
-    handle->device = device.release();
-    handle->llm = std::make_unique<LLM>(llm.release());
-    std::string card;
-    append_json_string(card, architecture_name(architecture.value()));
-    *card_json = copy_out(card);
-    if (*card_json == nullptr) {
-        return fail(ANET_CARD_RUNTIME_ERROR, message, message_size, "out of memory");
+    handle->model = view_of(bytes, size);
+    try {
+        // The chat library sends the model from this memory, never from a copy on the card.
+        handle->context.lock()->load_model(MODEL_NAME, handle->model, std::nullopt);
+    } catch (const anet_accel_rt_error &error) {
+        return status_failed(error.status(), "the language model does not load on the card", message,
+                             message_size);
+    } catch (const std::exception &error) {
+        return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
+                    std::string("the language model does not load on the card: ") + error.what());
     }
     *model = handle.release();
     return ANET_CARD_OK;
@@ -131,79 +139,65 @@ extern "C" int anet_card_lm_open(const void *bytes, size_t size, anet_card_langu
 
 extern "C" int anet_card_lm_generate(anet_card_language_model *model, const char *const *messages,
                                      size_t message_count, const char *template_settings_json,
-                                     const anet_card_generation_settings *settings,
-                                     anet_card_piece_fn on_piece, void *context, int *end,
-                                     uint32_t *pieces, char *message, size_t message_size) {
+                                     int fresh, const anet_card_generation_settings *settings,
+                                     anet_card_piece_fn on_piece, anet_card_prompted_fn on_prompted,
+                                     void *context, int *end, uint32_t *pieces, char *message,
+                                     size_t message_size) {
     *pieces = 0;
-    LLM &llm = *model->llm;
-    // Each answer starts from a cleared context: the service sends the whole conversation each time.
-    anet_accel_status status = llm.clear_context();
-    if (status != ANET_ACCEL_SUCCESS) {
-        return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
-                    "the context could not be cleared: " + status_text(status));
-    }
-    status = llm.set_chat_template_kwargs(template_settings_json);
-    if (status != ANET_ACCEL_SUCCESS) {
-        return setting_failed(status, "the template settings", message, message_size);
-    }
-    auto params = llm.create_generator_params();
-    if (!params) {
-        return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
-                    "the generation settings could not be read: " + status_text(params.status()));
-    }
-    bool sample = settings->temperature > 0.0f;
-    status = params.value().set_do_sample(sample);
-    if (status == ANET_ACCEL_SUCCESS && sample) {
-        status = params.value().set_temperature(settings->temperature);
-    }
-    if (status == ANET_ACCEL_SUCCESS) {
-        status = params.value().set_top_p(settings->top_p);
-    }
-    if (status == ANET_ACCEL_SUCCESS) {
-        status = params.value().set_top_k(settings->top_k);
-    }
-    if (status == ANET_ACCEL_SUCCESS) {
-        status = params.value().set_max_generated_tokens(settings->max_tokens);
-    }
-    if (status == ANET_ACCEL_SUCCESS && settings->has_seed != 0) {
-        status = params.value().set_seed(settings->seed);
-    }
-    if (status != ANET_ACCEL_SUCCESS) {
-        return setting_failed(status, "the generation settings", message, message_size);
-    }
-    auto generator = llm.create_generator(params.value());
-    if (!generator) {
-        return setting_failed(generator.status(), "the generator", message, message_size);
-    }
-    std::vector<std::string> prompt(messages, messages + message_count);
-    status = generator.value().write(prompt);
-    if (status != ANET_ACCEL_SUCCESS) {
-        return setting_failed(status, "the chat messages", message, message_size);
-    }
-    auto completion = generator.value().generate();
-    if (!completion) {
-        return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
-                    "the generation did not start: " + status_text(completion.status()));
-    }
-    while (completion.value().generation_status() == LLMGeneratorCompletion::Status::GENERATING) {
-        auto piece = completion.value().read(PIECE_TIMEOUT);
-        if (!piece) {
-            return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
-                        "the generation failed: " + status_text(piece.status()));
+    try {
+        auto handle = model->context.lock();
+        if (fresh != 0) {
+            handle->start_fresh(template_settings_json);
         }
-        *pieces += 1;
-        if (on_piece(context, piece.value().data(), piece.value().size()) != 0) {
-            status = completion.value().abort();
-            if (status != ANET_ACCEL_SUCCESS) {
-                return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
-                            "the generation could not be stopped: " + status_text(status));
+        const size_t before = handle->context_usage();
+        auto params = handle->create_generator_params();
+        int code = settings_into(params, settings, message, message_size);
+        if (code != ANET_CARD_OK) {
+            return code;
+        }
+        const anet_card_chat::Generation generation{MODEL_NAME, model->model,
+            std::vector<std::string>(messages, messages + message_count), params, std::nullopt, {}};
+        auto completion = handle->generate_one(generation);
+        const auto eos_token = handle->get_generation_recovery_sequence();
+        const auto &parser = handle->tool_call_parser();
+        anet_card_chat::GenerationStream stream(std::move(handle), std::move(completion), eos_token, parser, false);
+
+        bool prompted = false;
+        bool stopped = false;
+        anet_card_chat::GenerationEvent event;
+        while (stream.next(event)) {
+            if (!prompted) {
+                // Once the first tokens are out the prompt is read: what the context gained beyond
+                // the tokens generated is the prompt (specs/0094 CCR-3).
+                const size_t usage = stream.context_usage();
+                const size_t prompt = usage - before - static_cast<size_t>(event.tokens);
+                if (on_prompted(context, static_cast<uint32_t>(prompt), static_cast<uint32_t>(before)) != 0) {
+                    stream.abort();
+                    stopped = true;
+                }
+                prompted = true;
+            }
+            if (!stopped && !event.text.empty() &&
+                on_piece(context, event.text.data(), event.text.size()) != 0) {
+                stream.abort();
+                stopped = true;
+            }
+            if (event.kind == anet_card_chat::GenerationEvent::Kind::FINAL) {
+                *pieces = static_cast<uint32_t>(event.tokens);
+                if (stopped) {
+                    *end = ANET_CARD_END_ABORTED;
+                } else if (event.finished_reason == anet_card_chat::GenerationContext::GenerationFinishedReason::LENGTH) {
+                    *end = ANET_CARD_END_MAX_TOKENS;
+                } else {
+                    *end = ANET_CARD_END_LOGICAL;
+                }
             }
         }
-    }
-    switch (completion.value().generation_status()) {
-    case LLMGeneratorCompletion::Status::MAX_TOKENS_REACHED: *end = ANET_CARD_END_MAX_TOKENS; break;
-    case LLMGeneratorCompletion::Status::LOGICAL_END_OF_GENERATION: *end = ANET_CARD_END_LOGICAL; break;
-    default: *end = ANET_CARD_END_ABORTED; break;
+    } catch (const anet_accel_rt_error &error) {
+        return status_failed(error.status(), "the answer failed", message, message_size);
+    } catch (const std::exception &error) {
+        return fail(ANET_CARD_RUNTIME_ERROR, message, message_size,
+                    std::string("the answer failed: ") + error.what());
     }
     return ANET_CARD_OK;
 }

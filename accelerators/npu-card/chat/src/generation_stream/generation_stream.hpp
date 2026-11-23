@@ -52,6 +52,12 @@ public:
     // The next event; false once the final event was given.
     bool next(GenerationEvent &event);
 
+    // The tokens the card's context holds now.
+    size_t context_usage();
+
+    // Stops the generation on the card; the next event is the final one.
+    void abort();
+
 private:
     // Returns the portion of m_pending_text that is safe to stream now, holding back the trailing
     // bytes that could still be the start of a tool-call prefix. Once the prefix is seen, all

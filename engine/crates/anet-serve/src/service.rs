@@ -9,6 +9,7 @@ use crate::decisions::Tasks;
 use crate::engine::{Engine, InProcessEngine, UnloadReason};
 use crate::errors::ServeError;
 use crate::listener::{PeerListener, TlsListener};
+use crate::npu_card::CardWorkers;
 use crate::peer::ConnectionInfo;
 use crate::scheduler::ModelQueues;
 use crate::sessions::ConnectionSessions;
@@ -49,6 +50,9 @@ pub struct EngineParts {
     pub access: Arc<AccessControl>,
     pub log: Arc<SecurityLog>,
     pub budget: Arc<EngineBudget>,
+    /// The card worker `--npu-card-worker` names, for language models on
+    /// the card (specs/0094).
+    pub card_workers: Option<CardWorkers>,
 }
 
 impl Service {
@@ -60,6 +64,7 @@ impl Service {
                     parts.access,
                     parts.log,
                     parts.budget,
+                    parts.card_workers,
                 ));
                 Ok(engine)
             }),
@@ -70,6 +75,7 @@ impl Service {
                     parts.log,
                     parts.budget,
                     worker,
+                    parts.card_workers,
                 )?);
                 Ok(engine)
             }),
@@ -113,11 +119,16 @@ impl Service {
         )?);
         let budget = EngineBudget::new(config.memory_bytes, config.threads)
             .map_err(|error| ServeError::Engine(error.to_string()))?;
+        let card_workers = match config.npu_card {
+            Some(npu_card) => Some(CardWorkers::new(npu_card)?),
+            None => None,
+        };
         let engine = make_engine(EngineParts {
             store: Arc::clone(&store),
             access: Arc::clone(&access),
             log: Arc::clone(&log),
             budget: Arc::clone(&budget),
+            card_workers: card_workers.clone(),
         })?;
         let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
         let import_directory = config.store_root.join(IMPORTS_DIRECTORY);
@@ -134,10 +145,6 @@ impl Service {
         let vision = open_vision(config.vision, &store, &log, &access, records.clone())?;
         #[cfg(not(unix))]
         open_vision(config.vision, &store, &log, &access)?;
-        let card_workers = match config.npu_card {
-            Some(npu_card) => Some(crate::npu_card::CardWorkers::new(npu_card)?),
-            None => None,
-        };
         let tasks = Arc::new(Tasks::new(config.tasks, records, card_workers));
         // The network listener's identity is checked before anything listens
         // (specs/0035, NET-2).
