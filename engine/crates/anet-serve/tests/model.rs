@@ -1457,10 +1457,8 @@ async fn responses_function_calls_on_the_test_model() {
 /// answers, the stream, a function call, a structured answer, a refusal
 /// and both counts over the socket. Ignored because it runs `uv`, which
 /// fetches the locked packages on its first run; run it with `--ignored`.
-/// Unix only: the script reaches the service through httpx's Unix socket
-/// transport. On Windows the OpenAI SDK reads the pipe through the anet
-/// Python SDK's own tests (specs/0055).
-#[cfg(unix)]
+/// On Windows the script reaches the named pipe through a network backend of
+/// its own for each of `httpx` and `httpx2`.
 #[tokio::test]
 #[ignore]
 async fn the_official_sdks_read_the_answers() {
