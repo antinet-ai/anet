@@ -1,0 +1,137 @@
+{
+  "tool": "anet-convert-decide",
+  "python": "3.12.16",
+  "versions": {
+    "annotated-doc": "0.0.5",
+    "anyio": "4.16.0",
+    "click": "8.5.1",
+    "colorama": "0.4.6",
+    "filelock": "4.2.9",
+    "fsspec": "2026.9.0",
+    "h11": "0.16.0",
+    "hf-xet": "1.8.0",
+    "httpcore2": "2.16.0",
+    "httpx2": "2.16.0",
+    "huggingface_hub": "2.4.0",
+    "idna": "3.20",
+    "iniconfig": "2.3.1",
+    "Jinja2": "3.1.6",
+    "markdown-it-py": "4.2.0",
+    "MarkupSafe": "3.0.4",
+    "mdurl": "0.1.2",
+    "ml_dtypes": "0.6.0",
+    "mpmath": "1.3.0",
+    "networkx": "3.7",
+    "numpy": "2.5.4",
+    "onnx": "1.20.0",
+    "onnx-ir": "0.1.16",
+    "onnxscript": "0.6.2",
+    "openvino": "2026.4.1",
+    "openvino-telemetry": "2025.2.0",
+    "packaging": "26.3",
+    "pillow": "13.0.0",
+    "pluggy": "1.7.0",
+    "protobuf": "7.36.2",
+    "Pygments": "2.21.0",
+    "pytest": "9.2.0",
+    "PyYAML": "6.0.3",
+    "regex": "2026.11.7",
+    "rich": "15.0.0",
+    "safetensors": "0.8.0",
+    "setuptools": "81.0.0",
+    "shellingham": "1.5.4",
+    "sympy": "1.14.0",
+    "tokenizers": "0.23.3",
+    "torch": "2.11.0",
+    "tqdm": "4.70.1",
+    "transformers": "5.22.1",
+    "truststore": "0.10.5",
+    "typer": "0.28.0",
+    "typing_extensions": "4.16.0"
+  },
+  "checkpoint": {
+    "directory": "C:\\am\\convert\\distilbert--distilbert-base-uncased-finetuned-sst-2-english",
+    "repository": null,
+    "commit": "714eb0fa89d2f80546fda750413ed43d93601a13",
+    "commit_source": "download metadata",
+    "files": {
+      "config.json": "582122c8f414793d131e10022ce9ba04e3811a9da6389137ee2f18665b4f4d15",
+      "model.safetensors": "7c3919835e442510166d267fe7cbe847e0c51cd26d9ba07b89a57b952b49b8aa",
+      "onnx/added_tokens.json": "909e96cb32d92ce728a01bc99850cbba26196d74115c17ebeb019275412588f2",
+      "onnx/config.json": "59025ec3116b09d2815c6b10b10dd6bb1caaab2a75d679cf6ebc36efd934f67d",
+      "onnx/special_tokens_map.json": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3",
+      "onnx/tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+      "onnx/tokenizer_config.json": "da2086ab4da2a7931ddd70653b999177663ea2dc39b37801af31322ccf3db645",
+      "onnx/vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+      "tokenizer_config.json": "5ab9097b4149371c5fd52b2d6e26cb6f9c07c0d19fcfdda895b1adad6b57c3e0",
+      "vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+    }
+  },
+  "task": "text-classification",
+  "format": "ir",
+  "entry": "model.xml",
+  "conversion_path": "openvino.convert_model trace",
+  "trace_failure": null,
+  "attention_implementation": "sdpa",
+  "declared_shapes": {
+    "input_ids": [
+      1,
+      128
+    ],
+    "attention_mask": [
+      1,
+      128
+    ]
+  },
+  "ports": {
+    "inputs": [
+      {
+        "name": "input_ids",
+        "shape": [
+          1,
+          128
+        ],
+        "element_type": "i64"
+      },
+      {
+        "name": "attention_mask",
+        "shape": [
+          1,
+          128
+        ],
+        "element_type": "i64"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "logits",
+        "shape": [
+          1,
+          2
+        ],
+        "element_type": "f32"
+      }
+    ]
+  },
+  "parity": {
+    "device": "CPU",
+    "precision": "f32",
+    "inputs": 6,
+    "bound": {
+      "absolute": 0.0001,
+      "relative": 0.0001,
+      "rule": "abs(diff) <= absolute + relative * abs(pytorch)"
+    },
+    "outputs": {
+      "logits": {
+        "worst_absolute_difference": 2.86102294921875e-06,
+        "worst_fraction_of_bound": 0.011421315241679926,
+        "worst_input_index": 3
+      }
+    },
+    "predicted_class_agreement": {
+      "agreeing": 6,
+      "compared": 6
+    }
+  }
+}
