@@ -466,6 +466,9 @@ public:
     };
     static Expected<HefParseForTransferResult> parse_hef_for_transfer(const std::string &file_path,
         const std::unordered_set<std::string> &local_resources);
+    // The same parse over a compiled model held in memory (specs/0092 CLM-2).
+    static Expected<HefParseForTransferResult> parse_hef_for_transfer(const MemoryView &hef_buffer,
+        const std::unordered_set<std::string> &local_resources);
 
     ~Hef();
     Hef(Hef &&);

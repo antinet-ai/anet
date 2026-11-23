@@ -199,9 +199,18 @@ Expected<bool> FileReader::good() const
 
 BufferReader::BufferReader(const MemoryView &memview) : m_memview(memview) {}
 
+// The bounds below are checked in every build: a model in memory is read only within its bytes,
+// whatever lengths and offsets it claims (specs/0092; the asserts they replace are compiled out of
+// release builds, and a crafted file read out of bounds).
+static bool within(size_t offset, size_t size, size_t limit)
+{
+    return (size <= limit) && (offset <= limit - size);
+}
+
 anet_accel_status BufferReader::read(uint8_t *buffer, size_t n)
 {
-    assert(m_seek_offset + n <= m_memview.size());
+    CHECK(within(m_seek_offset, n, m_memview.size()), ANET_ACCEL_INVALID_HEF,
+        "Reading {} bytes at offset {} goes beyond the {} bytes in memory", n, m_seek_offset, m_memview.size());
     memcpy(buffer, m_memview.data() + m_seek_offset, n);
     m_seek_offset += n;
     return ANET_ACCEL_SUCCESS;
@@ -209,13 +218,18 @@ anet_accel_status BufferReader::read(uint8_t *buffer, size_t n)
 
 anet_accel_status BufferReader::read_from_offset(uint64_t offset, MemoryView dst, size_t size)
 {
+    CHECK(within(offset, size, m_memview.size()), ANET_ACCEL_INVALID_HEF,
+        "Reading {} bytes at offset {} goes beyond the {} bytes in memory", size, offset, m_memview.size());
+    CHECK(size <= dst.size(), ANET_ACCEL_INSUFFICIENT_BUFFER,
+        "Reading {} bytes into a buffer of {}", size, dst.size());
     memcpy(dst.data(), m_memview.data() + offset, size);
     return ANET_ACCEL_SUCCESS;
 }
 
 Expected<MemoryView> BufferReader::read_from_offset_as_memview(uint64_t offset, size_t size)
 {
-    assert(m_memview.data() + offset + size <= m_memview.data() + m_memview.size());
+    CHECK_AS_EXPECTED(within(offset, size, m_memview.size()), ANET_ACCEL_INVALID_HEF,
+        "Viewing {} bytes at offset {} goes beyond the {} bytes in memory", size, offset, m_memview.size());
     return MemoryView((m_memview.data() + offset), size);
 }
 
@@ -233,7 +247,8 @@ bool BufferReader::is_open() const
 
 anet_accel_status BufferReader::seek(size_t position)
 {
-    assert(position < m_memview.size());
+    CHECK(position < m_memview.size(), ANET_ACCEL_INVALID_HEF,
+        "Seeking to offset {} beyond the {} bytes in memory", position, m_memview.size());
     m_seek_offset = position;
     return ANET_ACCEL_SUCCESS;
 }

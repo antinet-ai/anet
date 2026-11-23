@@ -12,6 +12,7 @@
 #define _ANET_ACCEL_GENAI_LLM_HPP_
 
 #include "anet_accel/expected.hpp"
+#include "anet_accel/buffer.hpp"
 #include "anet_accel/vdevice.hpp"
 #include "anet_accel/genai/common.hpp"
 #include "anet_accel/anet_accel_rt_common.hpp"
@@ -52,6 +53,22 @@ public:
     anet_accel_status set_model(const std::string &hef_path, const std::string &lora_name="");
 
     /**
+     * Sets the LLM model as a compiled model held in memory (specs/0092 CLM-1). The memory must stay
+     * valid until LLM::create returns. A model given this way is always sent to the device from this
+     * memory, never loaded from a copy the device already holds.
+     *
+     * @param[in] hef_buffer      The compiled model's bytes.
+     *
+     * @return Upon success, returns ::ANET_ACCEL_SUCCESS. Otherwise, returns a ::anet_accel_status error.
+     */
+    anet_accel_status set_model_buffer(const MemoryView &hef_buffer);
+
+    /**
+     * @return The compiled model held in memory, empty when the model is given by path.
+     */
+    const MemoryView& hef_buffer() const;
+
+    /**
      * @return The Hef path of the LLM model.
      */
     const std::string& hef() const;
@@ -77,6 +94,7 @@ public:
 
 private:
     std::string m_hef_path;
+    MemoryView m_hef_buffer;
     std::string m_lora;
     bool m_optimize_memory_on_device;
 };

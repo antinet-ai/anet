@@ -13,6 +13,7 @@
 #include "common/thread_safe_queue.hpp"
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -127,12 +128,39 @@ anet_accel_status SessionWrapper::close()
 anet_accel_status SessionWrapper::send_file_chunked(const std::string &file_path, size_t file_size_to_send, uint64_t offset, std::chrono::milliseconds timeout)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
-    TimeoutGuard timeout_guard(timeout);
 
     std::ifstream file(file_path, std::ios::binary);
     CHECK(file.is_open(), ANET_ACCEL_OPEN_FILE_FAILURE, "Failed to open file: {}", file_path);
     file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
     CHECK(file.good(), ANET_ACCEL_FILE_OPERATION_FAILURE, "Failed to seek to offset {} in file: {}", offset, file_path);
+
+    // Chunks are filled in order, so the file is read straight through from `offset`.
+    return send_chunked(file_size_to_send, file_path,
+        [&file, &file_path](uint8_t *destination, size_t size, uint64_t) -> anet_accel_status {
+            file.read(reinterpret_cast<char*>(destination), static_cast<std::streamsize>(size));
+            CHECK(static_cast<size_t>(file.gcount()) == size, ANET_ACCEL_FILE_OPERATION_FAILURE,
+                "Failed to read a chunk from file {}", file_path);
+            return ANET_ACCEL_SUCCESS;
+        }, timeout);
+}
+
+anet_accel_status SessionWrapper::send_buffer_chunked(const MemoryView &data, std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    return send_chunked(data.size(), "a model held in memory",
+        [&data](uint8_t *destination, size_t size, uint64_t offset) -> anet_accel_status {
+            CHECK(offset + size <= data.size(), ANET_ACCEL_INVALID_ARGUMENT,
+                "A chunk at offset {} of {} bytes lies beyond the {} bytes held", offset, size, data.size());
+            std::memcpy(destination, data.data() + offset, size);
+            return ANET_ACCEL_SUCCESS;
+        }, timeout);
+}
+
+anet_accel_status SessionWrapper::send_chunked(size_t file_size_to_send, const std::string &file_path,
+    const std::function<anet_accel_status(uint8_t *destination, size_t size, uint64_t offset)> &fill,
+    std::chrono::milliseconds timeout)
+{
+    TimeoutGuard timeout_guard(timeout);
 
     // Calculate number of chunks
     size_t chunk_size = CHUNKED_TRANSFER_CHUNK_SIZE;
@@ -159,9 +187,8 @@ anet_accel_status SessionWrapper::send_file_chunked(const std::string &file_path
 
         TRY(auto current_buffer, buffer_queue->dequeue(timeout_guard.get_remaining_timeout()));
 
-        file.read(reinterpret_cast<char*>(current_buffer->data()), current_chunk_size);
-        CHECK(static_cast<size_t>(file.gcount()) == current_chunk_size, ANET_ACCEL_FILE_OPERATION_FAILURE,
-            "Failed to read chunk {} from file {}", chunk_index, file_path);
+        CHECK_SUCCESS(fill(current_buffer->data(), current_chunk_size, chunk_offset),
+            "Failed to fill chunk {} of {}", chunk_index, file_path);
 
         CHECK_SUCCESS(m_session->wait_for_write_async_ready(current_chunk_size, timeout_guard.get_remaining_timeout()));
         CHECK_SUCCESS(m_session->write_async(current_buffer->data(), current_chunk_size,
@@ -192,7 +219,6 @@ anet_accel_status SessionWrapper::send_file_chunked(const std::string &file_path
     CHECK_SUCCESS(m_session->read(&ack, sizeof(ack), timeout_guard.get_remaining_timeout()));
     CHECK(ack == 1, ANET_ACCEL_INTERNAL_FAILURE, "Server failed to receive file chunks");
 
-    file.close();
     return ANET_ACCEL_SUCCESS;
 }
 

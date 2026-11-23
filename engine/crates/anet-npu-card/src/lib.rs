@@ -7,5 +7,7 @@ pub mod streams;
 
 #[cfg(all(feature = "runtime", target_os = "linux"))]
 mod bridge;
+#[cfg(all(feature = "runtime", target_os = "linux", card_language_models))]
+mod language;
 #[cfg(all(feature = "runtime", target_os = "linux"))]
 pub mod worker;

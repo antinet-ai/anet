@@ -27,12 +27,12 @@ pub enum WorkerError {
 }
 
 /// A refusal sent back to the service, which leaves the worker usable.
-struct Refusal {
+pub(crate) struct Refusal {
     code: RefusalCode,
     message: String,
 }
 
-fn refusal(code: RefusalCode, message: impl Into<String>) -> Refusal {
+pub(crate) fn refusal(code: RefusalCode, message: impl Into<String>) -> Refusal {
     Refusal {
         code,
         message: message.into(),
@@ -40,7 +40,7 @@ fn refusal(code: RefusalCode, message: impl Into<String>) -> Refusal {
 }
 
 /// A sealed in-memory file mapped read-only, for as long as the model on the card lives.
-struct Mapping {
+pub(crate) struct Mapping {
     address: *mut libc::c_void,
     length: usize,
     _file: ReceivedDescriptor,
@@ -131,6 +131,27 @@ struct Worker {
     cards: Vec<String>,
     scan_failure: Option<String>,
     model: Option<LoadedModel>,
+    /// A worker holds a decision model or a language model, never both (specs/0092 CLM-3).
+    #[cfg(card_language_models)]
+    language: Option<crate::language::LoadedLanguage>,
+}
+
+impl Worker {
+    fn holds_a_model(&self) -> bool {
+        #[cfg(card_language_models)]
+        let holds_language = self.language.is_some();
+        #[cfg(not(card_language_models))]
+        let holds_language = false;
+        self.model.is_some() || holds_language
+    }
+
+    /// Why no card can take a model: the scan's failure, or that none was found.
+    fn no_card_reason(&self) -> String {
+        match &self.scan_failure {
+            Some(failure) => failure.clone(),
+            None => "no card is present".to_string(),
+        }
+    }
 }
 
 /// Serves the service until it says to stop or closes the channel.
@@ -156,6 +177,8 @@ pub fn run() -> Result<(), WorkerError> {
         cards,
         scan_failure,
         model: None,
+        #[cfg(card_language_models)]
+        language: None,
     };
     let started = FromWorker::Started {
         version: CARD_PROTOCOL_VERSION,
@@ -193,12 +216,26 @@ pub fn run() -> Result<(), WorkerError> {
                 Ok(answer) => answer,
                 Err(refusal) => (refused(refusal), Vec::new()),
             },
+            ToWorker::LanguageModel { name, bytes, file } => {
+                match worker.load_language(&name, bytes, &file, received.descriptors) {
+                    Ok(loaded) => (loaded, Vec::new()),
+                    Err(refusal) => (refused(refusal), Vec::new()),
+                }
+            }
+            ToWorker::Generate {
+                messages,
+                template_settings,
+                settings,
+            } => (
+                worker.generate(request, &messages, &template_settings, &settings)?,
+                Vec::new(),
+            ),
         };
         worker.reply(request, &reply, blobs)?;
     }
 }
 
-fn refused(refusal: Refusal) -> FromWorker {
+pub(crate) fn refused(refusal: Refusal) -> FromWorker {
     FromWorker::Refused {
         code: refusal.code,
         message: refusal.message,
@@ -226,35 +263,11 @@ impl Worker {
         file: &WireFile,
         descriptors: Vec<ReceivedDescriptor>,
     ) -> Result<FromWorker, Refusal> {
-        if self.model.is_some() {
-            return Err(refusal(
-                RefusalCode::OutOfOrder,
-                "the worker already holds a model",
-            ));
-        }
-        let WireFile::Descriptor { index } = file else {
-            return Err(refusal(
-                RefusalCode::NotSealed,
-                "the worker takes a model only as a sealed descriptor",
-            ));
-        };
-        let descriptor = descriptors
-            .into_iter()
-            .nth(*index as usize)
-            .ok_or_else(|| {
-                refusal(
-                    RefusalCode::NotSealed,
-                    format!("descriptor {index} did not arrive with the model"),
-                )
-            })?;
-        let mapping = map_sealed(descriptor, bytes)?;
+        let mapping = self.take_sealed(bytes, file, descriptors)?;
         let description = bridge::describe(mapping.bytes())
             .map_err(|error| bridge_refusal(error, &format!("{name} could not be read")))?;
         if self.cards.is_empty() {
-            let reason = match &self.scan_failure {
-                Some(failure) => failure.clone(),
-                None => "no card is present".to_string(),
-            };
+            let reason = self.no_card_reason();
             return Err(refusal(
                 RefusalCode::NoCard,
                 format!(
@@ -286,6 +299,133 @@ impl Worker {
             _mapping: mapping,
         });
         Ok(loaded)
+    }
+
+    /// NPC-3 and CLM-4: one model per worker, handed as a sealed descriptor of the size named.
+    fn take_sealed(
+        &self,
+        bytes: u64,
+        file: &WireFile,
+        descriptors: Vec<ReceivedDescriptor>,
+    ) -> Result<Mapping, Refusal> {
+        if self.holds_a_model() {
+            return Err(refusal(
+                RefusalCode::OutOfOrder,
+                "the worker already holds a model",
+            ));
+        }
+        let WireFile::Descriptor { index } = file else {
+            return Err(refusal(
+                RefusalCode::NotSealed,
+                "the worker takes a model only as a sealed descriptor",
+            ));
+        };
+        let descriptor = descriptors
+            .into_iter()
+            .nth(*index as usize)
+            .ok_or_else(|| {
+                refusal(
+                    RefusalCode::NotSealed,
+                    format!("descriptor {index} did not arrive with the model"),
+                )
+            })?;
+        map_sealed(descriptor, bytes)
+    }
+
+    /// CLM-4: the language model is read from memory before the card is asked.
+    #[cfg(card_language_models)]
+    fn load_language(
+        &mut self,
+        name: &str,
+        bytes: u64,
+        file: &WireFile,
+        descriptors: Vec<ReceivedDescriptor>,
+    ) -> Result<FromWorker, Refusal> {
+        let mapping = self.take_sealed(bytes, file, descriptors)?;
+        let description = bridge::describe_language(mapping.bytes())
+            .map_err(|error| bridge_refusal(error, &format!("{name} could not be read")))?;
+        if self.cards.is_empty() {
+            return Err(refusal(
+                RefusalCode::NoCard,
+                format!(
+                    "{name} (a language model carrying {}, {} bytes in {} chunks) has no card to run on: {} (runtime line {LINE})",
+                    description.resources.join(", "),
+                    description.bytes,
+                    description.chunks,
+                    self.no_card_reason()
+                ),
+            ));
+        }
+        let (model, card) = bridge::LanguageModel::open(mapping.bytes()).map_err(|error| {
+            bridge_refusal(
+                error,
+                &format!(
+                    "{name} does not load on the card ({})",
+                    self.cards.join(", ")
+                ),
+            )
+        })?;
+        let loaded = FromWorker::LanguageModelLoaded {
+            card,
+            resources: description.resources,
+        };
+        self.language = Some(crate::language::LoadedLanguage::new(model, mapping));
+        Ok(loaded)
+    }
+
+    #[cfg(not(card_language_models))]
+    fn load_language(
+        &mut self,
+        name: &str,
+        _bytes: u64,
+        _file: &WireFile,
+        _descriptors: Vec<ReceivedDescriptor>,
+    ) -> Result<FromWorker, Refusal> {
+        Err(refusal(
+            RefusalCode::UnsupportedModel,
+            format!("{name}: the worker built for runtime line {LINE} runs no language models"),
+        ))
+    }
+
+    /// CLM-5: the pieces of the answer go out as they come; the returned message ends it.
+    #[cfg(card_language_models)]
+    fn generate(
+        &mut self,
+        request: u64,
+        messages: &[String],
+        template_settings: &std::collections::BTreeMap<String, bool>,
+        settings: &crate::protocol::GenerationSettings,
+    ) -> Result<FromWorker, WorkerError> {
+        let Some(language) = self.language.as_mut() else {
+            return Ok(refused(refusal(
+                RefusalCode::OutOfOrder,
+                "an answer was asked before a language model",
+            )));
+        };
+        if let Err(reason) = settings.check() {
+            return Ok(refused(refusal(RefusalCode::InvalidInput, reason)));
+        }
+        language.generate(
+            &mut self.writer,
+            request,
+            messages,
+            template_settings,
+            settings,
+        )
+    }
+
+    #[cfg(not(card_language_models))]
+    fn generate(
+        &mut self,
+        _request: u64,
+        _messages: &[String],
+        _template_settings: &std::collections::BTreeMap<String, bool>,
+        _settings: &crate::protocol::GenerationSettings,
+    ) -> Result<FromWorker, WorkerError> {
+        Ok(refused(refusal(
+            RefusalCode::OutOfOrder,
+            "an answer was asked before a language model",
+        )))
     }
 
     /// NPC-5: every input stream once, in the model's order, one float32 frame each.

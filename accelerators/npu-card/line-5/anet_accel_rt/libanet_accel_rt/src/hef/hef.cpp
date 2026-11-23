@@ -4325,13 +4325,20 @@ Expected<std::string> Hef::hash(const std::string &hef_path)
 Expected<Hef::HefParseForTransferResult> Hef::parse_hef_for_transfer(const std::string &file_path,
     const std::unordered_set<std::string> &local_resources)
 {
-    return Hef::Impl::parse_hef_for_transfer(file_path, local_resources);
+    TRY(auto hef_reader, SeekableBytesReader::create_reader(file_path));
+    return Hef::Impl::parse_hef_for_transfer(hef_reader, local_resources);
 }
 
-Expected<Hef::HefParseForTransferResult> Hef::Impl::parse_hef_for_transfer(const std::string &file_path,
+Expected<Hef::HefParseForTransferResult> Hef::parse_hef_for_transfer(const MemoryView &hef_buffer,
     const std::unordered_set<std::string> &local_resources)
 {
-    TRY(auto hef_reader, SeekableBytesReader::create_reader(file_path));
+    TRY(auto hef_reader, SeekableBytesReader::create_reader(hef_buffer));
+    return Hef::Impl::parse_hef_for_transfer(hef_reader, local_resources);
+}
+
+Expected<Hef::HefParseForTransferResult> Hef::Impl::parse_hef_for_transfer(std::shared_ptr<SeekableBytesReader> hef_reader,
+    const std::unordered_set<std::string> &local_resources)
+{
     CHECK_SUCCESS(hef_reader->open());
 
     // Read and parse the HEF header and proto to extract external resources

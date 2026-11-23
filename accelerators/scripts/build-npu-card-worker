@@ -59,6 +59,12 @@ docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME
     [ -n "$library" ] || { echo "build-npu-card-worker: the runtime library was not built" >&2; exit 1; }
     mkdir -p /tmp/runtime/lib
     cp -r "/source/accelerators/npu-card/$LINE/anet_accel_rt/libanet_accel_rt/include" /tmp/runtime/include
+    # The names of the resources a compiled language model embeds (specs/0092), read by the bridge
+    # from the runtime itself so the two never differ.
+    if [ -f "/source/accelerators/npu-card/$LINE/anet_accel_rt/common/genai/constants.hpp" ]; then
+      mkdir -p /tmp/runtime/include/anet_accel_genai
+      cp "/source/accelerators/npu-card/$LINE/anet_accel_rt/common/genai/constants.hpp" /tmp/runtime/include/anet_accel_genai/
+    fi
     cp "$library" /tmp/runtime/lib/
     soname="$(readelf -d "$library" | sed -n "s/.*(SONAME).*\[\(.*\)\]/\1/p")"
     ln -s "$(basename "$library")" "/tmp/runtime/lib/libanet_accel_rt.so"

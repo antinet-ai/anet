@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-4 and HWC-11 for the Hailo-10H row, family LLM-S (wave 1); TODO.md "Plug-in accelerators", the next spec named by specs/0088 |
 | Affects | `accelerators/npu-card/line-5` (buffer loading in the language-model runtime: `LLMParams`, `LLM::Impl::create_unique`, `Hef::parse_hef_for_transfer`, `SessionWrapper`), `engine/crates/anet-npu-card` (protocol version 2, the bridge, the worker), `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23 ("Hailo-10H LLMs") |
@@ -63,12 +63,12 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| CLM-1 | The line-5 worker builds with the edited runtime; the run on a card is owed. | |
-| CLM-2 | The worker's describe step parses the test model for transfer from memory and finds its resources; the run on a card is owed for the chunked send. | |
-| CLM-3 | Protocol unit tests: round trip of every message, unknown fields refused. | |
-| CLM-4 | Linux test with the line-5 worker and Llama 3.2 1B for Hailo-10H: refused `no-card`, naming `tokenizer.json` and the configuration; 4,096 bytes of junk refused `not-a-compiled-model`. | |
-| CLM-5 | Unit tests of the request checks; a worker test of `Generate` before a model. | |
-| CLM-6 | Review. | |
+| CLM-1 | The line-5 worker builds with the edited runtime; the run on a card is owed. | 2026-11-23: `build-npu-card-worker line-5 linux-aarch64` builds the runtime with `LLMParams::set_model_buffer` and the in-memory branch of `LLM::Impl::create_unique` (no hash, no ask for a card copy, chunks sent with `send_buffer_chunked`), and the worker with `bridge/language.cc`, without warnings. The run on a Hailo-10H is owed. |
+| CLM-2 | The worker's describe step parses the test model for transfer from memory and finds its resources; the run on a card is owed for the chunked send. | 2026-11-23: the memory overload of `Hef::parse_hef_for_transfer` read Llama 3.2 1B (1,349,337,790 bytes, 1916e37e…) from the worker's sealed mapping and found its tokenizer and configuration. The path form now goes through the same reader-taking `Impl`. `SessionWrapper::send_file_chunked` and `send_buffer_chunked` share one chunk loop. The chunked send runs only against a card: owed. |
+| CLM-3 | Protocol unit tests: round trip of every message, unknown fields refused. | 2026-11-23: `cargo test -p anet-npu-card` passed on macOS arm64 (7) and, with the runtime feature, on Linux arm64 against line 5 (9, adding the two UTF-8 piece tests) and line 4 (7). |
+| CLM-4 | Linux test with the line-5 worker and Llama 3.2 1B for Hailo-10H: refused `no-card`, naming `tokenizer.json` and the configuration; 4,096 bytes of junk refused `not-a-compiled-model`. | 2026-11-23, Linux arm64: `a_language_model_without_a_card_is_read_then_refused` passed against the line-5 worker: the language model refused `no-card` naming both resources, the ResNet-18 decision model and 4,096 bytes of junk handed as language models refused `not-a-compiled-model`. Against the line-4 worker the language model is refused `unsupported-model`. |
+| CLM-5 | Unit tests of the request checks; a worker test of `Generate` before a model. | 2026-11-23: `generation_settings_outside_the_runtimes_ranges_are_refused` (max_tokens 0, negative and NaN temperature, top_p 1.5, top_k 0) and the UTF-8 piece tests pass; `Generate` before a model is refused `out-of-order` on both lines. Generation itself runs only on a card: owed. |
+| CLM-6 | Review. | 2026-11-23: `security/threat-model.md`, two rows under "The NPU card worker": the card's own copy is never used, and the pieces are valid UTF-8 within a per-token wait. |
 
 ## Design
 
@@ -86,3 +86,7 @@ Out of scope:
 ## Status log
 
 - 2026-11-23: Drafted and approved by Ibrahim Rayamah's instruction of that day ("Hailo-10H LLMs").
+- 2026-11-23: Two findings while building, both fixed here:
+  - **A format name broken by the rename (specs/0082 revision 2).** The rename turned the configuration's resource name inside compiled language models into `anet_accel-config.json`; the vendor's compiler writes `hailo-config.json`, so no language model would have loaded. The name is part of the model format and is kept byte for byte, like the driver's paths, and allowed in `accelerators/npu-card/names.json`. The bridge reads the resource names from the runtime's own `constants.hpp`, which `build-npu-card-worker` installs beside the headers.
+  - **Reads outside a buffer.** The runtime's memory reader (`BufferReader`, both lines) checked its bounds with `assert`, which release builds drop. The 4,096 bytes of junk claimed a 1.5 GB header and crashed the worker. The bounds are now checked in every build and refused as an invalid model.
+- 2026-11-23: Implemented. Loading and generating on a Hailo-10H are owed to TODO.md.

@@ -457,7 +457,7 @@ public:
     StatusEventPtr ccws_ready_event() const;
 
     // Parses HEF file once and returns both chunk-to-send as offsets and local external resources as buffers
-    static Expected<Hef::HefParseForTransferResult> parse_hef_for_transfer(const std::string &file_path,
+    static Expected<Hef::HefParseForTransferResult> parse_hef_for_transfer(std::shared_ptr<SeekableBytesReader> hef_reader,
         const std::unordered_set<std::string> &local_resources);
 
 private:
