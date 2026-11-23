@@ -15,8 +15,4 @@ __pycache__/
 /sdk/node/dist/
 /sdk/dotnet/**/bin/
 /sdk/dotnet/**/obj/
-/examples/home-site/site/
-/examples/home-site/import/target/
-/examples/home-site/web/node_modules/
-/examples/home-site/web/.next/
 /tools/anet-detector-export/.venv/
