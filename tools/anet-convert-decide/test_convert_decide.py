@@ -5,6 +5,7 @@ distilbert-base-uncased-finetuned-sst-2-english checkpoint directory."""
 import copy
 import base64
 import hashlib
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -171,7 +172,9 @@ def test_conversion_signs_model_shapes_and_complete_provenance(tmp_path, signing
     for entry in manifest["files"]:
         assert entry["sha256"] == tool.sha256_of(output / entry["name"])
     assert record["checkpoint"]["commit"] is not None
-    assert record["versions"]["torch"] == torch.__version__
+    # The package metadata, which the tool records, not `torch.__version__`:
+    # the CPU wheels for Windows and Linux report "2.11.0+cpu" there.
+    assert record["versions"]["torch"] == importlib.metadata.version("torch")
     assert "sympy" in record["versions"]
     assert record["parity"]["outputs"]["logits"]["worst_fraction_of_bound"] <= 1.0
 

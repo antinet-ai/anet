@@ -1,7 +1,9 @@
 //! `anet-host-helper`: run as root by its own unit (specs/0039, HHL-1).
 
-use anet_host_helper::apply::Programs;
-use anet_host_helper::{CONFIG, HelperConfig, HelperError, SOCKET};
+use anet_host_helper::HelperError;
+#[cfg(unix)]
+use anet_host_helper::{CONFIG, HelperConfig, SOCKET, apply::Programs};
+#[cfg(unix)]
 use std::path::Path;
 use std::process::ExitCode;
 
