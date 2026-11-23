@@ -9,7 +9,7 @@ use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const CARD_PROTOCOL_VERSION: u32 = 3;
+pub const CARD_PROTOCOL_VERSION: u32 = 4;
 
 /// The most one packet may hold either way. A compiled model arrives as a descriptor, not as
 /// bytes, so only tensors fill packets: 64 MiB is a 2048 × 2048 image of four float channels.
@@ -103,6 +103,9 @@ pub enum ToWorker {
         owner: String,
         messages: Vec<String>,
         template_settings: BTreeMap<String, bool>,
+        /// Each tool's definition as a JSON object for the model's chat template; empty without
+        /// tools (specs/0095 CTC-2).
+        tools: Vec<String>,
         settings: GenerationSettings,
     },
     Shutdown,
@@ -142,6 +145,14 @@ impl GenerationSettings {
         }
         Ok(())
     }
+}
+
+/// One tool call the model made: the tool's name and its arguments as a JSON object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedCall {
+    pub name: String,
+    pub arguments: String,
 }
 
 /// How an answer ended.
@@ -199,10 +210,12 @@ pub enum FromWorker {
     Piece {
         text: String,
     },
-    /// The answer ended, after `pieces` tokens.
+    /// The answer ended, after `pieces` tokens, with the tool calls the chat library parsed from
+    /// it (specs/0095 CTC-3).
     Generated {
         end: GenerationEnd,
         pieces: u32,
+        tool_calls: Vec<GeneratedCall>,
     },
     /// The runtime failed; the worker may not be usable any more.
     Failed {
@@ -256,6 +269,7 @@ mod tests {
             owner: "vendor-product\n1".to_string(),
             messages: vec![r#"{"role":"user","content":"Name one pump."}"#.to_string()],
             template_settings: [("enable_thinking".to_string(), false)].into(),
+            tools: vec![r#"{"type":"function","function":{"name":"read_tag"}}"#.to_string()],
             settings: settings(),
         });
         round_trip_to_worker(ToWorker::Shutdown);
@@ -304,7 +318,14 @@ mod tests {
             GenerationEnd::Finished,
             GenerationEnd::Aborted,
         ] {
-            round_trip_from_worker(FromWorker::Generated { end, pieces: 3 });
+            round_trip_from_worker(FromWorker::Generated {
+                end,
+                pieces: 3,
+                tool_calls: vec![GeneratedCall {
+                    name: "read_tag".to_string(),
+                    arguments: r#"{"tag":"PT-101"}"#.to_string(),
+                }],
+            });
         }
         round_trip_from_worker(FromWorker::Failed {
             message: "the card stopped".to_string(),

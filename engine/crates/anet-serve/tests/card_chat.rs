@@ -10,7 +10,7 @@
 mod common;
 
 use anet_npu_card::protocol::{
-    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, FromWorker, GenerationEnd, ToWorker,
+    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, FromWorker, GeneratedCall, GenerationEnd, ToWorker,
 };
 use anet_serve::NpuCardConfig;
 use anet_serve::worker::protocol::Packet;
@@ -38,6 +38,9 @@ const ANSWER: &str = "Check the valve.";
 const PROMPT_TOKENS_PER_MESSAGE: u32 = 11;
 /// The user message on which the stub exits after its first piece, as a failing worker would.
 const DIE: &str = "die";
+/// The user messages on which the stub, given tools, calls `read_tag`, or a tool it was not given.
+const READ_TAG: &str = "Read PT-101.";
+const CALL_A_STRANGER: &str = "Open every valve.";
 
 fn variable(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
@@ -83,12 +86,14 @@ fn stub_card_chat_worker() {
                 owner,
                 messages,
                 template_settings,
+                tools,
                 settings,
             } => {
                 let record = serde_json::json!({
                     "owner": owner,
                     "messages": messages,
                     "template_settings": template_settings,
+                    "tools": tools,
                     "settings": settings,
                 });
                 let mut file = std::fs::OpenOptions::new()
@@ -106,6 +111,29 @@ fn stub_card_chat_worker() {
                         cached_tokens: 0,
                     },
                 );
+                // A model that calls a tool writes no content the chat library lets through.
+                let call = |name: &str| {
+                    vec![GeneratedCall {
+                        name: name.to_string(),
+                        arguments: r#"{"tag":"PT-101"}"#.to_string(),
+                    }]
+                };
+                let tool_calls = match last["content"].as_str() {
+                    Some(READ_TAG) if !tools.is_empty() => call("read_tag"),
+                    Some(CALL_A_STRANGER) if !tools.is_empty() => call("open_every_valve"),
+                    _ => Vec::new(),
+                };
+                if !tool_calls.is_empty() {
+                    reply(
+                        request,
+                        &FromWorker::Generated {
+                            end: GenerationEnd::Finished,
+                            pieces: 9,
+                            tool_calls,
+                        },
+                    );
+                    continue;
+                }
                 for (index, piece) in PIECES.iter().enumerate() {
                     if index == 1 && last["content"] == DIE {
                         std::process::exit(3);
@@ -122,6 +150,7 @@ fn stub_card_chat_worker() {
                     &FromWorker::Generated {
                         end: GenerationEnd::Finished,
                         pieces: PIECES.len() as u32,
+                        tool_calls: Vec::new(),
                     },
                 );
             }
@@ -394,8 +423,8 @@ async fn the_card_answers_on_every_chat_route() {
     running.stop().await;
 }
 
-/// CCR-5: tools, a response format and a count are refused naming the card before the worker is
-/// asked to generate.
+/// CCR-5: a response format and a count are refused naming the card before the worker is asked
+/// to generate.
 #[tokio::test]
 #[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
 async fn what_the_card_cannot_do_is_refused_before_the_worker_is_asked() {
@@ -405,23 +434,13 @@ async fn what_the_card_cannot_do_is_refused_before_the_worker_is_asked() {
     let running = start(&site, Some(stub_executable(&directory, &asked_path))).await;
     let mut connection = running.connect().await;
 
-    let mut with_tools = chat_body("Open the valve.");
-    with_tools["tools"] = serde_json::json!([{
-        "type": "function",
-        "function": {
-            "name": "open_valve",
-            "parameters": { "type": "object", "properties": {} }
-        }
-    }]);
     let mut with_format = chat_body("Name the valve.");
     with_format["response_format"] = serde_json::json!({ "type": "json_object" });
-    for body in [with_tools, with_format] {
-        let (status, answer) = connection
-            .request("POST", "/v1/chat/completions", Some(body))
-            .await;
-        assert_eq!(status, 400, "{answer}");
-        assert!(error_message(&answer).contains("NPU card"), "{answer}");
-    }
+    let (status, answer) = connection
+        .request("POST", "/v1/chat/completions", Some(with_format))
+        .await;
+    assert_eq!(status, 400, "{answer}");
+    assert!(error_message(&answer).contains("NPU card"), "{answer}");
     let (status, answer) = connection
         .request(
             "POST",
@@ -490,5 +509,129 @@ async fn the_real_worker_without_a_card_is_answered_503() {
         .await;
     assert_eq!(status, 503, "{body}");
     assert_eq!(body["error"]["type"], "card_refused", "{body}");
+    running.stop().await;
+}
+
+fn read_tag_tool() -> serde_json::Value {
+    serde_json::json!([{
+        "type": "function",
+        "function": {
+            "name": "read_tag",
+            "description": "The current value of a plant tag",
+            "parameters": {
+                "type": "object",
+                "properties": { "tag": { "type": "string" } },
+                "required": ["tag"]
+            }
+        }
+    }])
+}
+
+/// specs/0095 CTC-2 and CTC-3: the card's call comes back in each route's shape; the next request
+/// carries the call and its result to the worker in the template's shape, with the tools.
+#[tokio::test]
+#[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
+async fn the_card_calls_tools_on_every_route() {
+    let site = card_site();
+    let directory = common::site_directory(&site, "stub");
+    let asked_path = directory.join("asked.jsonl");
+    let running = start(&site, Some(stub_executable(&directory, &asked_path))).await;
+    let mut connection = running.connect().await;
+
+    let mut ask = chat_body(READ_TAG);
+    ask["tools"] = read_tag_tool();
+    let (status, body) = connection
+        .request("POST", "/v1/chat/completions", Some(ask))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let choice = &body["choices"][0];
+    assert_eq!(choice["finish_reason"], "tool_calls", "{body}");
+    let call = &choice["message"]["tool_calls"][0];
+    assert_eq!(call["function"]["name"], "read_tag");
+    let arguments: serde_json::Value =
+        serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments, serde_json::json!({ "tag": "PT-101" }));
+    assert_eq!(body["usage"]["completion_tokens"], 9);
+    let asked_first = asked(&asked_path).pop().unwrap();
+    assert_eq!(
+        asked_first["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| serde_json::from_str::<serde_json::Value>(tool.as_str().unwrap()).unwrap())
+            .collect::<Vec<_>>(),
+        read_tag_tool().as_array().unwrap().clone()
+    );
+
+    let mut follow_up = chat_body(READ_TAG);
+    follow_up["tools"] = read_tag_tool();
+    follow_up["messages"] = serde_json::json!([
+        { "role": "user", "content": READ_TAG },
+        { "role": "assistant", "content": null, "tool_calls": [call] },
+        { "role": "tool", "tool_call_id": call["id"], "content": "4.2 bar" }
+    ]);
+    let (status, body) = connection
+        .request("POST", "/v1/chat/completions", Some(follow_up))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["choices"][0]["message"]["content"], ANSWER);
+    let sent: Vec<serde_json::Value> = asked(&asked_path).pop().unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| serde_json::from_str(message.as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[1]["tool_calls"][0]["function"]["name"], "read_tag");
+    assert_eq!(
+        sent[1]["tool_calls"][0]["function"]["arguments"],
+        serde_json::json!({ "tag": "PT-101" })
+    );
+    assert_eq!(sent[2]["role"], "tool");
+    assert_eq!(sent[2]["tool_call_id"], call["id"]);
+    assert_eq!(sent[2]["content"], "4.2 bar");
+
+    let mut messages = messages_body(READ_TAG);
+    messages["tools"] = serde_json::json!([{
+        "name": "read_tag",
+        "description": "The current value of a plant tag",
+        "input_schema": read_tag_tool()[0]["function"]["parameters"]
+    }]);
+    let (status, body) = connection
+        .request("POST", "/v1/messages", Some(messages))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stop_reason"], "tool_use", "{body}");
+    let block = &body["content"][0];
+    assert_eq!(block["type"], "tool_use");
+    assert_eq!(block["name"], "read_tag");
+    assert_eq!(block["input"], serde_json::json!({ "tag": "PT-101" }));
+
+    let mut responses = responses_body(READ_TAG);
+    responses["tools"] = serde_json::json!([{
+        "type": "function",
+        "name": "read_tag",
+        "description": "The current value of a plant tag",
+        "parameters": read_tag_tool()[0]["function"]["parameters"]
+    }]);
+    let (status, body) = connection
+        .request("POST", "/v1/responses", Some(responses))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let item = &body["output"][0];
+    assert_eq!(item["type"], "function_call", "{body}");
+    assert_eq!(item["name"], "read_tag");
+
+    // A call to a tool the request did not give is refused, never passed on (CTC-3).
+    let mut stranger = chat_body(CALL_A_STRANGER);
+    stranger["tools"] = read_tag_tool();
+    let (status, body) = connection
+        .request("POST", "/v1/chat/completions", Some(stranger))
+        .await;
+    assert_ne!(status, 200, "{body}");
+    assert!(
+        error_message(&body).contains("does not match its schema"),
+        "{body}"
+    );
     running.stop().await;
 }

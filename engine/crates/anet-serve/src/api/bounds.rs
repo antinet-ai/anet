@@ -6,7 +6,7 @@
 
 use super::tools::{self, ToolPlan, ToolResponse};
 use super::types::{ApiMessage, ChatCompletionRequest, StopSpec};
-use crate::engine::{CompletionOptions, Conversation};
+use crate::engine::{CompletionOptions, Conversation, TemplateTools};
 use crate::errors::ServeError;
 use anet_explain::chat::Message;
 use anet_explain::chat::{MediaItem, MediaKind};
@@ -420,6 +420,14 @@ fn bound_messages(
     let mut system_prompt = None;
     let mut history: Vec<Message> = Vec::with_capacity(messages.len());
     let mut media = MediaCollector::new(settings);
+    // With tools, the same conversation as a chat template reads it (specs/0095, CTC-1).
+    let mut template: Option<Vec<serde_json::Value>> =
+        tool_plan.map(|_| Vec::with_capacity(messages.len()));
+    let mut add_to_template = |message: serde_json::Value| {
+        if let Some(template) = template.as_mut() {
+            template.push(message);
+        }
+    };
     // Consecutive tool messages are one user message (VEN-14).
     let mut tool_responses: Vec<ToolResponse> = Vec::new();
     let flush_responses =
@@ -436,7 +444,9 @@ fn bound_messages(
         }
         match message.role.as_str() {
             "system" if index == 0 => {
-                system_prompt = Some(string_content(index, message.content)?);
+                let content = string_content(index, message.content)?;
+                add_to_template(serde_json::json!({ "role": "system", "content": content }));
+                system_prompt = Some(content);
             }
             "system" => {
                 return Err(bound(
@@ -444,16 +454,33 @@ fn bound_messages(
                     "a system message is allowed only as the first message",
                 ));
             }
-            "user" => history.push(Message::new_user(
-                media.user_content(index, message.content)?,
-            )),
+            "user" => {
+                let content = media.user_content(index, message.content)?;
+                add_to_template(serde_json::json!({ "role": "user", "content": content }));
+                history.push(Message::new_user(content));
+            }
             "assistant" => {
                 let content = match message.tool_calls {
-                    Some(calls) => without_nul(
-                        index,
-                        tools::render_tool_calls(index, &message.content, &calls)?,
-                    )?,
-                    None => string_content(index, message.content)?,
+                    Some(calls) => {
+                        // Rendering checks the content is a string or null.
+                        let rendered = without_nul(
+                            index,
+                            tools::render_tool_calls(index, &message.content, &calls)?,
+                        )?;
+                        add_to_template(tools::template_assistant_calls(
+                            index,
+                            message.content.as_str(),
+                            &calls,
+                        )?);
+                        rendered
+                    }
+                    None => {
+                        let content = string_content(index, message.content)?;
+                        add_to_template(
+                            serde_json::json!({ "role": "assistant", "content": content }),
+                        );
+                        content
+                    }
                 };
                 history.push(Message::new_assistant(content));
             }
@@ -461,9 +488,15 @@ fn bound_messages(
                 let tool_call_id = message.tool_call_id.ok_or_else(|| {
                     bound("messages", format!("message {index} needs a tool_call_id"))
                 })?;
+                let content = string_content(index, message.content)?;
+                add_to_template(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": tool_call_id,
+                    "content": content
+                }));
                 tool_responses.push(ToolResponse {
                     tool_call_id,
-                    content: string_content(index, message.content)?,
+                    content,
                     is_error: message.is_error,
                 });
             }
@@ -495,11 +528,19 @@ fn bound_messages(
             ));
         }
     };
+    let template_tools = match (template, tool_plan) {
+        (Some(messages), Some(plan)) => Some(TemplateTools {
+            messages,
+            tools: tools::template_tool_definitions(plan),
+        }),
+        _ => None,
+    };
     Ok(Conversation {
         system_prompt,
         history,
         user_message,
         media: media.items,
+        template_tools,
     })
 }
 
@@ -932,6 +973,33 @@ mod tests {
         );
         assert!(bounded.tool_plan.is_some());
         assert!(format!("{:?}", bounded.options.sampler).contains("Grammar"));
+        // specs/0095 CTC-1: the same conversation as a chat template reads it.
+        let template = bounded.conversation.template_tools.unwrap();
+        assert_eq!(
+            template.messages,
+            [
+                serde_json::json!({ "role": "system", "content": "be brief" }),
+                serde_json::json!({ "role": "user", "content": "Weather in Paris?" }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_a",
+                        "type": "function",
+                        "function": { "name": "get_weather", "arguments": { "city": "Paris" } }
+                    }]
+                }),
+                serde_json::json!({ "role": "tool", "tool_call_id": "call_a", "content": "21 C" }),
+                serde_json::json!({ "role": "tool", "tool_call_id": "call_b", "content": "sunny" }),
+            ]
+        );
+        assert_eq!(
+            template.tools,
+            [serde_json::json!({
+                "type": "function",
+                "function": { "name": "get_weather", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } }
+            })]
+        );
 
         let mut none = request(vec![("system", "be brief"), ("user", "hi")]);
         none.tools = Some(tools);
@@ -942,6 +1010,7 @@ mod tests {
             Some("be brief")
         );
         assert!(bounded.tool_plan.is_none());
+        assert!(bounded.conversation.template_tools.is_none());
         assert!(!format!("{:?}", bounded.options.sampler).contains("Grammar"));
     }
 }

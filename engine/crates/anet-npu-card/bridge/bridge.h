@@ -84,14 +84,19 @@ int anet_card_lm_describe(const void *bytes, size_t size, char **description_jso
 int anet_card_lm_open(const void *bytes, size_t size, anet_card_language_model **model,
                       char *message, size_t message_size);
 
-/* One answer to `message_count` chat messages, each a JSON object with role and content. With
- * `fresh` nonzero the card's context is cleared and the template settings (a JSON object) set
- * first; otherwise the chat library continues the conversation when the messages extend it. */
+/* One answer to `message_count` chat messages, each a JSON object in the chat template's shape,
+ * with `tool_count` tool definitions (JSON objects) for the template. With `fresh` nonzero the
+ * card's context is cleared and the template settings (a JSON object) set first; otherwise the
+ * chat library continues the conversation when the messages extend it. On success
+ * `tool_calls_json` is a JSON array of the calls the library parsed, each with `name` and
+ * `arguments` (a JSON text), to be freed with anet_card_free_string. */
 int anet_card_lm_generate(anet_card_language_model *model, const char *const *messages,
-                          size_t message_count, const char *template_settings_json, int fresh,
+                          size_t message_count, const char *const *tools, size_t tool_count,
+                          const char *template_settings_json, int fresh,
                           const anet_card_generation_settings *settings, anet_card_piece_fn on_piece,
                           anet_card_prompted_fn on_prompted, void *context, int *end,
-                          uint32_t *pieces, char *message, size_t message_size);
+                          uint32_t *pieces, char **tool_calls_json, char *message,
+                          size_t message_size);
 
 void anet_card_lm_close(anet_card_language_model *model);
 

@@ -718,6 +718,7 @@ impl Explainer for EngineExplainer {
                     history: Vec::new(),
                     user_message: explanation_user_message(request),
                     media: Vec::new(),
+                    template_tools: None,
                 },
                 CompletionOptions {
                     max_tokens: self.cap,

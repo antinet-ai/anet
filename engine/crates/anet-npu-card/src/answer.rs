@@ -3,16 +3,19 @@
 
 use std::collections::BTreeMap;
 
-/// CCR-4: a conversation may continue on the card only for the owner and the template settings of
-/// the answer before it; the chat library then continues only when the messages extend it.
-pub(crate) fn may_continue(
-    last: Option<&(String, BTreeMap<String, bool>)>,
-    owner: &str,
-    template_settings: &BTreeMap<String, bool>,
-) -> bool {
-    last.is_some_and(|(last_owner, last_settings)| {
-        last_owner == owner && last_settings == template_settings
-    })
+/// What a conversation on the card belongs to: who asked, with which template settings and which
+/// tools (specs/0094 CCR-4, specs/0095 CTC-4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConversationKey {
+    pub(crate) owner: String,
+    pub(crate) template_settings: BTreeMap<String, bool>,
+    pub(crate) tools: Vec<String>,
+}
+
+/// A conversation may continue on the card only for the key of the answer before it; the chat
+/// library then continues only when the messages extend it.
+pub(crate) fn may_continue(last: Option<&ConversationKey>, next: &ConversationKey) -> bool {
+    last == Some(next)
 }
 
 /// Bytes of generated text not yet sent: a token can end inside a multi-byte character, whose rest
@@ -47,30 +50,41 @@ impl PendingText {
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingText, may_continue};
-    use std::collections::BTreeMap;
+    use super::{ConversationKey, PendingText, may_continue};
 
-    /// specs/0094 CCR-4.
+    fn key(owner: &str, thinking: Option<bool>, tools: &[&str]) -> ConversationKey {
+        ConversationKey {
+            owner: owner.to_string(),
+            template_settings: thinking
+                .map(|value| ("enable_thinking".to_string(), value))
+                .into_iter()
+                .collect(),
+            tools: tools.iter().map(|tool| tool.to_string()).collect(),
+        }
+    }
+
+    /// specs/0094 CCR-4 and specs/0095 CTC-4.
     #[test]
-    fn only_the_same_owner_with_the_same_settings_may_continue() {
-        let thinking_off: BTreeMap<String, bool> = [("enable_thinking".to_string(), false)].into();
-        let last = ("vendor-product\n1".to_string(), thinking_off.clone());
-        assert!(!may_continue(None, "vendor-product\n1", &thinking_off));
-        assert!(may_continue(
-            Some(&last),
-            "vendor-product\n1",
-            &thinking_off
-        ));
-        assert!(!may_continue(Some(&last), "operator\n1", &thinking_off));
+    fn only_the_same_owner_settings_and_tools_may_continue() {
+        let read_tag = r#"{"type":"function","function":{"name":"read_tag"}}"#;
+        let last = key("vendor-product\n1", Some(false), &[read_tag]);
+        assert!(!may_continue(None, &last));
+        assert!(may_continue(Some(&last), &last.clone()));
         assert!(!may_continue(
             Some(&last),
-            "vendor-product\n2",
-            &thinking_off
+            &key("operator\n1", Some(false), &[read_tag])
         ));
         assert!(!may_continue(
             Some(&last),
-            "vendor-product\n1",
-            &BTreeMap::new()
+            &key("vendor-product\n2", Some(false), &[read_tag])
+        ));
+        assert!(!may_continue(
+            Some(&last),
+            &key("vendor-product\n1", None, &[read_tag])
+        ));
+        assert!(!may_continue(
+            Some(&last),
+            &key("vendor-product\n1", Some(false), &[])
         ));
     }
 

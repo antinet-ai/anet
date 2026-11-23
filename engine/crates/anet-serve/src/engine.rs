@@ -85,6 +85,20 @@ pub struct Conversation {
     /// The media behind the markers in the messages, in marker order
     /// (specs/0026, VIS-3).
     pub media: Vec<MediaItem>,
+    /// With tools in effect, the conversation as the model's own chat
+    /// template takes it (specs/0095, CTC-1).
+    pub template_tools: Option<TemplateTools>,
+}
+
+/// A request with tools as a chat template reads it (specs/0095, CTC-1):
+/// every message in the OpenAI shape, with calls as `tool_calls` and their
+/// results as `tool` messages, and each tool's definition. A runtime that
+/// takes tools as a grammar has them already in the system prompt and the
+/// sampler, and does not read this.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateTools {
+    pub messages: Vec<serde_json::Value>,
+    pub tools: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -272,6 +286,18 @@ pub trait ChatModel: Send + Sync + 'static {
     /// (specs/0028, WRK-10). Blocking, like a load.
     fn ensure_ready(&self) -> Result<(), ServeError> {
         Ok(())
+    }
+
+    /// A request with tools in effect (specs/0095, CTC-6): a runtime that
+    /// renders tools with the model's own template reads `tools`; one that
+    /// takes them as a grammar finds them in `request` already.
+    fn complete_with_tools(
+        &self,
+        request: CompletionRequest,
+        tools: TemplateTools,
+    ) -> Result<RunningCompletion, ServeError> {
+        drop(tools);
+        self.complete(request)
     }
 }
 
@@ -919,13 +945,18 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         &self,
         session: &Session,
         name: &str,
-        conversation: Conversation,
+        mut conversation: Conversation,
         options: CompletionOptions,
     ) -> Result<CompletionHandle, ServeError> {
         let (chat, in_flight) = self.chat_model(name, options.keep_alive_seconds)?;
         let owner = session.cache_owner();
         let owner_completion = self.cache_owners.begin_completion(&owner);
-        let running = chat.complete(completion_request(conversation, options, &owner))?;
+        let template_tools = conversation.template_tools.take();
+        let request = completion_request(conversation, options, &owner);
+        let running = match template_tools {
+            Some(tools) => chat.complete_with_tools(request, tools)?,
+            None => chat.complete(request)?,
+        };
         let handle = CompletionHandle::new(
             running.completion,
             running.stop,

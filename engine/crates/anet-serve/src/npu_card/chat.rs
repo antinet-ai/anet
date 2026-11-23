@@ -5,7 +5,7 @@
 //! without generating) is refused before the worker is asked.
 
 use super::{CardWorker, CardWorkers, failed};
-use crate::engine::{ChatModel, RunningCompletion};
+use crate::engine::{ChatModel, RunningCompletion, TemplateTools};
 use crate::errors::ServeError;
 use anet_decide::elsewhere::ElsewhereError;
 use anet_explain::MemoryReservation;
@@ -14,7 +14,9 @@ use anet_explain::chat::{
 };
 use anet_explain::errors::{GenerationFailure, RequestError};
 use anet_explain::llm::WriteOutput;
-use anet_npu_card::protocol::{FromWorker, GenerationEnd, GenerationSettings, ToWorker};
+use anet_npu_card::protocol::{
+    FromWorker, GeneratedCall, GenerationEnd, GenerationSettings, ToWorker,
+};
 use anet_trust::{ModelStore, Sha256Digest};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -108,15 +110,28 @@ fn chat_message(role: &str, content: &str) -> String {
     serde_json::json!({ "role": role, "content": content }).to_string()
 }
 
-/// CCR-3 and CCR-5: the request as the card worker takes it, or what the card cannot do.
-fn generate_message(request: &CompletionRequest) -> Result<ToWorker, ServeError> {
+/// The sampling step the engine builds from a request's tools, which the card leaves out: its
+/// chat library reads the calls in the model's own format instead (specs/0095 CTC-2).
+const GRAMMAR_STEP: &str = "grammar";
+
+/// CCR-3, CCR-5 and specs/0095 CTC-2: the request as the card worker takes it, or what the card
+/// cannot do. With `tools`, the API checks the calls against the same schema the grammar holds
+/// (CTC-3).
+fn generate_message(
+    request: &CompletionRequest,
+    tools: Option<&TemplateTools>,
+) -> Result<ToWorker, ServeError> {
     if !request.media.is_empty() {
         return Err(not_on_the_card("read images or audio"));
     }
     let sampler = request.sampler_config.plain_settings();
-    if let Some(step) = sampler.unsupported.first() {
+    let unsupported = sampler
+        .unsupported
+        .iter()
+        .find(|step| !(tools.is_some() && **step == GRAMMAR_STEP));
+    if let Some(step) = unsupported {
         return Err(not_on_the_card(&format!(
-            "apply the sampling step {step}, which tools and response formats need"
+            "apply the sampling step {step}, which response formats need"
         )));
     }
     let max_tokens = request
@@ -140,14 +155,27 @@ fn generate_message(request: &CompletionRequest) -> Result<ToWorker, ServeError>
         })?),
         None => None,
     };
-    let mut messages = Vec::with_capacity(request.history.len() + 2);
-    if let Some(system) = &request.system_prompt {
-        messages.push(chat_message("system", system));
-    }
-    for Message::Message { role, content } in &request.history {
-        messages.push(chat_message(role_name(role), content));
-    }
-    messages.push(chat_message("user", &request.user_message));
+    let (messages, tool_definitions) = match tools {
+        Some(tools) => (
+            tools
+                .messages
+                .iter()
+                .map(|message| message.to_string())
+                .collect(),
+            tools.tools.iter().map(|tool| tool.to_string()).collect(),
+        ),
+        None => {
+            let mut messages = Vec::with_capacity(request.history.len() + 2);
+            if let Some(system) = &request.system_prompt {
+                messages.push(chat_message("system", system));
+            }
+            for Message::Message { role, content } in &request.history {
+                messages.push(chat_message(role_name(role), content));
+            }
+            messages.push(chat_message("user", &request.user_message));
+            (messages, Vec::new())
+        }
+    };
     let template_settings: BTreeMap<String, bool> = request
         .template_variables
         .iter()
@@ -169,13 +197,40 @@ fn generate_message(request: &CompletionRequest) -> Result<ToWorker, ServeError>
         owner: request.owner.clone(),
         messages,
         template_settings,
+        tools: tool_definitions,
         settings,
     })
 }
 
-impl ChatModel for CardChatModel {
-    fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
-        let message = generate_message(&request)?;
+/// specs/0095 CTC-3: the card's answer in the engine's tool answer format, so the API checks it
+/// against the request's tools as it checks a GGUF model's.
+fn tool_answer_text(content: &str, calls: &[GeneratedCall]) -> Result<String, ElsewhereError> {
+    let answer = if calls.is_empty() {
+        serde_json::json!({ "response": content })
+    } else {
+        let mut parsed = Vec::with_capacity(calls.len());
+        for call in calls {
+            let arguments: serde_json::Value =
+                serde_json::from_str(&call.arguments).map_err(|error| {
+                    failed(format!(
+                        "returned arguments for {:?} that are not JSON: {error}",
+                        call.name
+                    ))
+                })?;
+            parsed.push(serde_json::json!({ "name": call.name, "arguments": arguments }));
+        }
+        serde_json::json!({ "tool_calls": parsed })
+    };
+    Ok(answer.to_string())
+}
+
+impl CardChatModel {
+    fn answer(
+        &self,
+        request: CompletionRequest,
+        tools: Option<TemplateTools>,
+    ) -> Result<RunningCompletion, ServeError> {
+        let message = generate_message(&request, tools.as_ref())?;
         let (started_sender, started) = tokio::sync::oneshot::channel();
         let (tokens, stream) = tokio::sync::mpsc::unbounded_channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -183,6 +238,7 @@ impl ChatModel for CardChatModel {
             worker: Arc::clone(&self.worker),
             reload: Arc::clone(&self.reload),
             message,
+            with_tools: tools.is_some(),
             started: Some(started_sender),
             tokens,
             stopped: Arc::clone(&stopped),
@@ -201,6 +257,20 @@ impl ChatModel for CardChatModel {
             stop: Box::new(move || stopped.store(true, Ordering::SeqCst)),
             failure: None,
         })
+    }
+}
+
+impl ChatModel for CardChatModel {
+    fn complete(&self, request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
+        self.answer(request, None)
+    }
+
+    fn complete_with_tools(
+        &self,
+        request: CompletionRequest,
+        tools: TemplateTools,
+    ) -> Result<RunningCompletion, ServeError> {
+        self.answer(request, Some(tools))
     }
 
     fn count(&self, _request: CompletionRequest) -> Result<usize, ServeError> {
@@ -229,6 +299,8 @@ struct Answer {
     worker: Arc<Mutex<Option<CardWorker>>>,
     reload: Arc<dyn Fn() -> Result<CardWorker, ElsewhereError> + Send + Sync>,
     message: ToWorker,
+    /// With tools the answer goes back whole in the engine's tool answer format (CTC-3).
+    with_tools: bool,
     started: Option<tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>>,
     tokens: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     /// Set when the caller stops listening: the card finishes the answer, which is bounded by its
@@ -262,6 +334,8 @@ impl Answer {
     fn converse(&mut self, worker: &mut CardWorker) -> Result<(), ElsewhereError> {
         let request = worker.send(&self.message, Vec::new(), &[])?;
         let mut text = String::new();
+        // The API counts the answer's tokens by the tokens it is handed.
+        let mut tokens_sent: u32 = 0;
         loop {
             let (reply, _) = worker.receive(request)?;
             match reply {
@@ -279,17 +353,29 @@ impl Answer {
                 }
                 FromWorker::Piece { text: piece } => {
                     text.push_str(&piece);
-                    if !self.stopped.load(Ordering::SeqCst) {
-                        let _ = self.tokens.send(WriteOutput::Token(piece));
+                    if !self.with_tools {
+                        self.send_token(piece, &mut tokens_sent);
                     }
                 }
-                FromWorker::Generated { end, .. } => {
-                    let done = match end {
-                        GenerationEnd::MaxTokens
-                        | GenerationEnd::Finished
-                        | GenerationEnd::Aborted => WriteOutput::Done(text),
+                FromWorker::Generated {
+                    end,
+                    pieces,
+                    tool_calls,
+                } => {
+                    // A capped answer is handed on as written, which the API reports as cut at its
+                    // limit; a finished one with tools in the engine's tool answer format.
+                    let text = if self.with_tools && end != GenerationEnd::MaxTokens {
+                        tool_answer_text(&text, &tool_calls)?
+                    } else {
+                        text
                     };
-                    let _ = self.tokens.send(done);
+                    if self.with_tools {
+                        self.send_token(text.clone(), &mut tokens_sent);
+                    }
+                    while tokens_sent < pieces {
+                        self.send_token(String::new(), &mut tokens_sent);
+                    }
+                    let _ = self.tokens.send(WriteOutput::Done(text));
                     return Ok(());
                 }
                 FromWorker::Refused { code, message } => {
@@ -317,6 +403,13 @@ impl Answer {
                     )));
                 }
             }
+        }
+    }
+
+    fn send_token(&self, text: String, tokens_sent: &mut u32) {
+        *tokens_sent = tokens_sent.saturating_add(1);
+        if !self.stopped.load(Ordering::SeqCst) {
+            let _ = self.tokens.send(WriteOutput::Token(text));
         }
     }
 
