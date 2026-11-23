@@ -304,7 +304,19 @@ fn peak_resident_bytes() -> Result<u64, String> {
             std::io::Error::last_os_error()
         ));
     }
-    Ok(counters.PeakWorkingSetSize as u64)
+    Ok(windows_peak(
+        counters.PeakWorkingSetSize as u64,
+        counters.PeakPagefileUsage as u64,
+    ))
+}
+
+/// The peak a reservation must cover on Windows: the larger of the peak working set and the peak
+/// commit (`PeakPagefileUsage`, the private bytes a job object's memory limit counts). The working
+/// set alone left memory out: Largha read 511 MiB there, under its own 550 MiB of weights,
+/// because Windows trims pages from it while committed memory stays charged (found 2026-11-17).
+#[cfg(any(windows, test))]
+fn windows_peak(peak_working_set: u64, peak_commit: u64) -> u64 {
+    peak_working_set.max(peak_commit)
 }
 
 /// Loads ONNX Runtime from the handed library before any model (TRF-3).
@@ -497,6 +509,12 @@ mod tests {
     fn the_peak_memory_is_read() {
         let peak = peak_resident_bytes().unwrap();
         assert!(peak > 1 << 20, "{peak}");
+    }
+
+    #[test]
+    fn the_windows_peak_covers_both_the_working_set_and_the_commit() {
+        assert_eq!(windows_peak(511 << 20, 1_400 << 20), 1_400 << 20);
+        assert_eq!(windows_peak(900 << 20, 600 << 20), 900 << 20);
     }
 
     #[cfg(not(feature = "runtime-from-bundle"))]

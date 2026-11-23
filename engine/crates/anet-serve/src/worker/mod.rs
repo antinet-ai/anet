@@ -31,5 +31,5 @@ pub(crate) fn forbid_new_privileges(command: &mut std::process::Command) {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 pub(crate) fn forbid_new_privileges(_command: &mut std::process::Command) {}

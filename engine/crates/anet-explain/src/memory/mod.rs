@@ -32,7 +32,7 @@ fn device_free(d: &llama_cpp_2::LlamaBackendDevice) -> u64 {
     memory_free.min(memory_total)
 }
 
-fn select_best_gpu() -> Option<llama_cpp_2::LlamaBackendDevice> {
+pub(crate) fn select_best_gpu() -> Option<llama_cpp_2::LlamaBackendDevice> {
     llama_cpp_2::list_llama_ggml_backend_devices()
         .into_iter()
         .filter(|d| {

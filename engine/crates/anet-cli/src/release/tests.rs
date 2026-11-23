@@ -306,6 +306,7 @@ fn older_and_reused_releases_are_refused() {
 }
 
 /// A Linux release carrying `archive` as its vision tier (specs/0036).
+#[cfg(unix)]
 fn signed_with_vision(role: &str, version: u64, archive: &[u8]) -> Signed {
     let names: Vec<String> = release_files(PLATFORM).into_iter().collect();
     let release = signed_with(&names, role, BundleKind::Base, version);

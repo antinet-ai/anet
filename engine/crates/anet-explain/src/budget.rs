@@ -144,21 +144,10 @@ mod tests {
         }
 
         /// The GPU llama.cpp would offload to, with its free memory, as
-        /// `plan_gpu_offload` chooses it.
+        /// `plan_gpu_offload` chooses it (in a CUDA build, the CUDA device,
+        /// not the same GPU through Vulkan; specs/0085 CUD-2).
         fn chosen_gpu() -> Option<llama_cpp_2::LlamaBackendDevice> {
-            llama_cpp_2::list_llama_ggml_backend_devices()
-                .into_iter()
-                .filter(|d| {
-                    matches!(
-                        d.device_type,
-                        llama_cpp_2::LlamaBackendDeviceType::Gpu
-                            | llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu
-                    )
-                })
-                .max_by_key(|d| {
-                    let is_gpu = matches!(d.device_type, llama_cpp_2::LlamaBackendDeviceType::Gpu);
-                    (is_gpu, d.memory_free.min(d.memory_total))
-                })
+            crate::memory::select_best_gpu()
         }
 
         /// A GPU load (specs/0004, the GPU factor of one; TODO.md "GPU
@@ -312,6 +301,52 @@ mod tests {
                 anet_host::private_memory_bytes().unwrap()
             );
             println!("reserved_after_drop={}", budget.reserved_bytes());
+
+            // A second load in the same process. The backend and the driver
+            // set up their own state on the first load and keep it after the
+            // drop, so the second load's growth is the model's share alone
+            // (TODO.md "GPU memory peak": the driver's share measured apart).
+            let private_second_before = anet_host::private_memory_bytes().unwrap();
+            let peak_second = Arc::new(AtomicU64::new(private_second_before));
+            let sampling_second = Arc::new(AtomicBool::new(true));
+            let sampler_second = {
+                let (peak_second, sampling_second) =
+                    (Arc::clone(&peak_second), Arc::clone(&sampling_second));
+                std::thread::spawn(move || {
+                    while sampling_second.load(Ordering::Relaxed) {
+                        if let Ok(bytes) = anet_host::private_memory_bytes() {
+                            peak_second.fetch_max(bytes, Ordering::Relaxed);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                })
+            };
+            let second_bundle = test_store
+                .store
+                .verified_bundle(test_store.digest)
+                .expect("Failed to verify the test bundle");
+            let second = get_model(
+                &test_store.access.product,
+                second_bundle,
+                ComputeDevice::Gpu,
+                test_thread_count(),
+                &budget,
+            )
+            .expect("Failed to load the test model on the GPU a second time");
+            let private_second_loaded = anet_host::private_memory_bytes().unwrap();
+            sampling_second.store(false, Ordering::Relaxed);
+            sampler_second.join().unwrap();
+            drop(second);
+            println!("private_second_before={private_second_before}");
+            println!(
+                "private_second_peak={}",
+                peak_second.load(Ordering::Relaxed)
+            );
+            println!("private_second_loaded={private_second_loaded}");
+            println!(
+                "private_second_after_drop={}",
+                anet_host::private_memory_bytes().unwrap()
+            );
 
             println!("private_before={private_before}");
             println!("private_peak={}", peak_private.load(Ordering::Relaxed));

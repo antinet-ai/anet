@@ -119,3 +119,4 @@ Out:
 
 - 2026-11-22: Drafted and approved by delegation ("write the spec and do it now") after the roomnet review showed outsiders stop at decision models.
 - 2026-11-22: Changed during implementation, by the same delegation: PSM-8 withdrawn and replaced by PSM-13, because the release check (specs/0060 RLC-1) lists a release's files exactly and release 1 would refuse an update holding `anet-sign`; PSM-14 added when the roomnet setup showed the models key was the one page file without a signature; PSM-15 added when the first real-site run refused the published labels. The route records refusals as the existing `bundle_import_refused` event, so `anet-trust` is unchanged.
+- 2026-11-23: `POST /v1/bundles` on Windows: `cargo test -p anet-serve --test bundles` passed 1 of 1 on the Windows box, over the named pipe.

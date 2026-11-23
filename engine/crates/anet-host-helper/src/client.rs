@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Sends one change and waits up to `deadline` for its answer.
-#[cfg(unix)]
 pub fn request(socket: &Path, change: &HostChange, deadline: Duration) -> Result<(), HelperError> {
     let connection =
         |error: std::io::Error| HelperError::Connection(format!("{}: {error}", socket.display()));

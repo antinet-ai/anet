@@ -5,6 +5,7 @@
 
 pub mod apply;
 pub mod change;
+#[cfg(unix)]
 pub mod client;
 pub mod config;
 #[cfg(unix)]
