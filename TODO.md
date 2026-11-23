@@ -345,7 +345,8 @@ Every target runs every model family the matrix in specs/0080 marks ✓ or ◐ f
 
 ## Threat model findings (specs/0019, not yet fixed)
 
-- [ ] **`cargo deny check advisories` fails on `chrono` (found 2026-11-23 in specs/0097).** RUSTSEC-2026-0543 marks `chrono` unmaintained; it reaches the engine through `anet-trust`, `anet-typed-api` and `cedar-policy-core`. Bans, licences and sources pass. Next spec: decide the replacement (or a reviewed exception in `deny.toml` naming the advisory) and rerun the check.
+- [x] **`cargo deny check advisories` fails on `chrono` (found 2026-11-23 in specs/0097).** RUSTSEC-2026-0543 marks `chrono` unmaintained. Fixed 2026-11-24 (specs/0098): excepted by ID in `deny.toml` with its reason, because `cedar-policy` 4.14 turns on its core's `datetime` feature, which needs `chrono`, whatever the workspace sets.
+- [ ] **Move off `chrono` (specs/0098).** Once the policy engine no longer needs `chrono` (watch `cedar-policy` releases for a core dependency without default features, or ask upstream), move the 12 engine crates to `jiff`, showing the security log's and the records' timestamp formats unchanged byte for byte, and delete the exception in `deny.toml`.
 
 - [x] **The Windows lint of `anet-serve` fails on the vision tier's dead code (found 2026-11-16 in specs/0053).** Fixed 2026-11-17: `vision::events`, `vision::route_table` and `vision::routes` and the two install-path methods of `VisionConfig` are compiled on Unix only, and `ServiceError::AccountMismatch` on Linux only; `cargo clippy --workspace --all-targets -- -D warnings` passes natively on Windows.
 

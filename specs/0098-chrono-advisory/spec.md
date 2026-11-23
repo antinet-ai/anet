@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0019 (threat model findings); the finding recorded by specs/0097 |
 | Affects | `engine/deny.toml`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-24 ("finish everything") |
@@ -41,9 +41,9 @@ Out of scope: migrating the engine's 12 crates to `jiff` now (the exception woul
 
 | ID | Check | Evidence |
 |---|---|---|
-| CHA-1 | Review of `deny.toml`. | |
-| CHA-2 | `cargo deny check` passes; the exception list holds this ID only. | |
-| CHA-3 | Review of `TODO.md`. | |
+| CHA-1 | Review of `deny.toml`. | 2026-11-24: `deny.toml` excepts `RUSTSEC-2026-0543` with the reason and the removal condition beside it. Reviewed. |
+| CHA-2 | `cargo deny check` passes; the exception list holds this ID only. | 2026-11-24: `cargo deny check`: advisories, bans, licences and sources ok; the `ignore` list holds this ID only. Passed. |
+| CHA-3 | Review of `TODO.md`. | 2026-11-24: TODO.md "Move off `chrono` (specs/0098)" under the threat model findings. Reviewed. |
 
 ## Design
 
@@ -58,3 +58,4 @@ Out of scope: migrating the engine's 12 crates to `jiff` now (the exception woul
 ## Status log
 
 - 2026-11-24: Drafted and approved by Ibrahim Rayamah's instruction of 2026-11-23 ("finish everything").
+- 2026-11-24: Implemented; evidence above.
