@@ -1,11 +1,13 @@
-"""Converts an XGBoost or LightGBM model into the engine's tree-ensemble file (specs/0081 TRE-9).
+"""Converts an XGBoost, LightGBM or scikit-learn model into the engine's tree-ensemble file
+(specs/0081 TRE-9, specs/0089).
 
 The conversion runs on the build machine. It checks that the converted file predicts what the
 source framework predicts on the given sample rows, then writes the `.trees` file and a provenance
-file beside it. Pickles are refused: loading one runs code from the file.
+file beside it. Pickles are refused: loading one runs code from the file. scikit-learn models come
+as skops files, built only from a fixed list of trusted types (sklearn_source.py).
 
 Usage:
-    uv run --locked python convert_trees.py --source <model> --framework xgboost|lightgbm \
+    uv run --locked python convert_trees.py --source <model> --framework xgboost|lightgbm|sklearn \
         --sample <rows.npy> --out <model.trees>
 """
 
@@ -16,11 +18,15 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import lightgbm
 import numpy as np
 import treelite
+import treelite.sklearn
 import xgboost
+
+import sklearn_source
 
 RELATIVE_TOLERANCE = 1e-5
 ABSOLUTE_TOLERANCE = 1e-6
@@ -58,21 +64,49 @@ def xgboost_format(source: Path) -> str:
     raise ConversionError(f"{source}: an XGBoost model must be saved as .json or .ubj")
 
 
-def load_into_library(source: Path, framework: str) -> treelite.Model:
-    if framework == "xgboost":
-        return treelite.frontend.load_xgboost_model(str(source), format_choice=xgboost_format(source))
-    if framework == "lightgbm":
-        return treelite.frontend.load_lightgbm_model(str(source))
-    raise ConversionError(f"unknown framework {framework!r}; expected xgboost or lightgbm")
+@dataclass(frozen=True)
+class SourceModel:
+    """A model read from its framework's file: the tree library's copy, the framework's own
+    predictions, and what the provenance records about the framework."""
+
+    library_model: treelite.Model
+    predict: Callable[[np.ndarray], np.ndarray]
+    framework_fields: dict[str, object]
 
 
-def framework_predictions(source: Path, framework: str, rows: np.ndarray) -> np.ndarray:
+def read_source(source: Path, framework: str, trusted_types: frozenset[str]) -> SourceModel:
     if framework == "xgboost":
+        model = treelite.frontend.load_xgboost_model(str(source), format_choice=xgboost_format(source))
         booster = xgboost.Booster()
         booster.load_model(str(source))
-        return np.asarray(booster.predict(xgboost.DMatrix(rows)), dtype=np.float64)
-    booster = lightgbm.Booster(model_file=str(source))
-    return np.asarray(booster.predict(rows), dtype=np.float64)
+        return SourceModel(
+            model,
+            lambda rows: np.asarray(booster.predict(xgboost.DMatrix(rows)), dtype=np.float64),
+            {"framework_version": xgboost.__version__},
+        )
+    if framework == "lightgbm":
+        model = treelite.frontend.load_lightgbm_model(str(source))
+        booster = lightgbm.Booster(model_file=str(source))
+        return SourceModel(
+            model,
+            lambda rows: np.asarray(booster.predict(rows), dtype=np.float64),
+            {"framework_version": lightgbm.__version__},
+        )
+    if framework == "sklearn":
+        try:
+            loaded = sklearn_source.load(source, trusted_types)
+        except sklearn_source.SklearnSourceError as error:
+            raise ConversionError(str(error)) from error
+        return SourceModel(
+            treelite.sklearn.import_model(loaded.estimator),
+            loaded.predictions,
+            {
+                **sklearn_source.versions(),
+                "estimator": loaded.estimator_type,
+                "trusted_types": list(loaded.file_types),
+            },
+        )
+    raise ConversionError(f"unknown framework {framework!r}; expected xgboost, lightgbm or sklearn")
 
 
 def compare(expected: np.ndarray, actual: np.ndarray) -> ParityFigures:
@@ -102,26 +136,33 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def convert(source: Path, framework: str, sample: Path, out: Path) -> ParityFigures:
+def convert(
+    source: Path,
+    framework: str,
+    sample: Path,
+    out: Path,
+    trusted_types: frozenset[str] = sklearn_source.TRUSTED_TYPES,
+) -> ParityFigures:
     refuse_pickle(source)
     if out.suffix != ".trees":
         raise ConversionError(f"{out} must end in .trees, the entry name the engine reads as a tree model")
     rows = np.load(sample, allow_pickle=False)
     if rows.ndim != 2 or rows.shape[0] == 0:
         raise ConversionError(f"{sample} must hold a non-empty two-dimensional array of rows")
-    model = load_into_library(source, framework)
+    read = read_source(source, framework, trusted_types)
+    model = read.library_model
     if rows.shape[1] != model.num_feature:
         raise ConversionError(f"{sample} has {rows.shape[1]} features per row and the model {model.num_feature}")
     file_bytes = model.serialize_bytes()
     reloaded = treelite.Model.deserialize_bytes(file_bytes)
     threshold_dtype = np.float64 if reloaded.input_type == "float64" else np.float32
     converted = treelite.gtil.predict(reloaded, rows.astype(threshold_dtype), pred_margin=False)
-    figures = compare(framework_predictions(source, framework, rows), np.asarray(converted, dtype=np.float64))
+    figures = compare(read.predict(rows), np.asarray(converted, dtype=np.float64))
     out.write_bytes(file_bytes)
     provenance = {
         "source": {"file": source.name, "sha256": sha256(source)},
         "framework": framework,
-        "framework_version": xgboost.__version__ if framework == "xgboost" else lightgbm.__version__,
+        **read.framework_fields,
         "tree_library_version": treelite.__version__,
         "output": {"file": out.name, "sha256": sha256(out)},
         "parity": {
@@ -141,7 +182,7 @@ def convert(source: Path, framework: str, sample: Path, out: Path) -> ParityFigu
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--framework", choices=["xgboost", "lightgbm"], required=True)
+    parser.add_argument("--framework", choices=["xgboost", "lightgbm", "sklearn"], required=True)
     parser.add_argument("--sample", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()

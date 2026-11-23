@@ -1,14 +1,17 @@
-//! TRE-4 and TRE-5: the models written by tools/anet-convert-trees/make_fixtures.py load and
+//! TRE-4 and TRE-5 (specs/0081), SKL-6 (specs/0089): the models written by
+//! tools/anet-convert-trees/make_fixtures.py load and
 //! predict what the library's Python package predicted, and every kind of damage the model check
 //! guards against is refused with a message naming it.
 
 use super::*;
 use std::path::PathBuf;
 
-const MODELS: [&str; 3] = [
+const MODELS: [&str; 5] = [
     "xgboost-classifier",
     "lightgbm-regressor",
     "lightgbm-random-forest",
+    "sklearn-random-forest-classifier",
+    "sklearn-hist-gradient-boosting-regressor",
 ];
 
 fn data_path(name: &str) -> PathBuf {

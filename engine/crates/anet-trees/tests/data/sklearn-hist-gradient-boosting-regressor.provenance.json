@@ -1,0 +1,40 @@
+{
+  "source": {
+    "file": "sklearn-hist-gradient-boosting-regressor.skops",
+    "sha256": "ef19b9763ff08903d1f16011c33721f825075b56bb8d44aec36a982613fad41d"
+  },
+  "framework": "sklearn",
+  "framework_version": "1.9.1",
+  "skops_version": "0.16.0",
+  "estimator": "sklearn.ensemble._hist_gradient_boosting.gradient_boosting.HistGradientBoostingRegressor",
+  "trusted_types": [
+    "builtins.dict",
+    "builtins.list",
+    "builtins.str",
+    "builtins.tuple",
+    "numpy.ndarray",
+    "numpy.random._generator.Generator",
+    "numpy.uint64",
+    "sklearn._loss._loss.CyHalfSquaredError",
+    "sklearn._loss.link.IdentityLink",
+    "sklearn._loss.link.Interval",
+    "sklearn._loss.loss.HalfSquaredError",
+    "sklearn.ensemble._hist_gradient_boosting.binning._BinMapper",
+    "sklearn.ensemble._hist_gradient_boosting.gradient_boosting.HistGradientBoostingRegressor",
+    "sklearn.ensemble._hist_gradient_boosting.predictor.TreePredictor"
+  ],
+  "tree_library_version": "4.8.1",
+  "output": {
+    "file": "sklearn-hist-gradient-boosting-regressor.trees",
+    "sha256": "8edb8e9699ba7a9279d36db01620ee0bedc746759ca5e0244504bc966bf58afb"
+  },
+  "parity": {
+    "sample_sha256": "52c31d6d594bd354f33144cad30df065538cee76d4f641ecde23989cc65777a7",
+    "rows": 8,
+    "outputs_per_row": 1,
+    "max_absolute_difference": 6.661338147750939e-16,
+    "max_relative_difference": 5.18815034325387e-16,
+    "relative_tolerance": 1e-05,
+    "absolute_tolerance": 1e-06
+  }
+}
