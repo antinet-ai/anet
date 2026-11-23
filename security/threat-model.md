@@ -243,6 +243,16 @@ What a compromised worker can still do under the engine's account: read and writ
 | A changed external source enters the runtime build | Every external is pinned by SHA-256 in `engine/lm/third-party.lock` and refused on a mismatch; the build runs with `--network none` and CMake's downloads switched off | LMI-2, LMI-3 | Linux arm64 and x86-64 in Docker |
 | A crafted model, tokenizer model or chat template makes the runtime read out of bounds or run code | Not controlled yet: `anet` does not reach this runtime until the next spec, which loads only verified bundles from memory and fuzzes the readers it exposes | next spec | Not controlled |
 
+### The CUDA build of the engine (specs/0085)
+
+With the `cuda` feature, `anet` and `anet-worker` carry llama.cpp's CUDA backend for NVIDIA GPUs, with the CUDA runtime and cuBLAS linked statically from CUDA 13.4.3. On the site the only CUDA code loaded is NVIDIA's driver (`libcuda.so.1`), which the site installs and which runs the backend's kernels on the GPU.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A changed CUDA toolkit enters the build | The build image takes NVIDIA's repository key only at its pinned SHA-256, installs with package signatures checked, and pins every CUDA package by version | CUD-3 | Linux arm64 in Docker |
+| A CUDA library the site does not control is loaded at run time | The build fails if `anet` or `anet-worker` needs any CUDA library but the driver | CUD-4 | Linux arm64 in Docker |
+| The driver on the site is not one the build supports, or is replaced | Not controlled yet: the driver is the site's; the next spec records the minimum driver version with the CUDA release and in the SBOM | next spec | Not controlled |
+
 ### The AMD NPU language-model runtime (specs/0084)
 
 `engine/npu-lm/` holds the language-model runtime for AMD Ryzen AI NPUs, its NPU engine libraries, the sources of its NPU kernels, its launch library and its GGUF-to-Q4NX weight converter, imported whole and renamed as Antinet's (`anet_npu_lm`). It reads GGUF, Q4NX and tokenizer files and parses chat templates and grammars; the kernels it loads are programs the NPU executes. The upstream tree's prebuilt engine libraries and kernels are left out, and Antinet builds both from source. As imported, its command line and server carry a model downloader and an update check that reach the internet; neither is built.

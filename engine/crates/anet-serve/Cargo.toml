@@ -6,6 +6,9 @@ rust-version = "1.95"
 publish = false
 description = "The anet engine as a local service: an authenticated socket or named pipe, an OpenAI-style chat API, model loading under the budget, and the import of site-signed models"
 
+[features]
+cuda = ["anet-explain/cuda"]
+
 [[bin]]
 name = "anet-worker"
 path = "src/bin/anet-worker.rs"

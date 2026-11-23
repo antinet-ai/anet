@@ -63,7 +63,7 @@ Out of scope:
 | CUD-1 | `anet-explain` SHALL have a `cuda` feature that builds llama.cpp with its CUDA backend, passed on by `anet-serve` and `anet-cli` as their own `cuda` features. WHERE the feature is off, the build SHALL be unchanged. |
 | CUD-2 | WHEN the engine chooses a GPU, it SHALL prefer a discrete GPU, then a device of the CUDA backend over a device of another backend, then the device with the most free memory. |
 | CUD-3 | `release/linux-build/cuda.Dockerfile` SHALL extend the release build image with CUDA 13.4.3's compiler, runtime and cuBLAS development packages at pinned versions, from NVIDIA's RHEL 9 repository for the image's architecture. It SHALL refuse a repository key whose SHA-256 differs from the pinned one, and it SHALL install with package signatures checked. |
-| CUD-4 | `engine/scripts/build-cuda <linux-x86_64|linux-aarch64> <output>` SHALL build `anet` with the `cuda` feature in that image for the pinned architectures Turing to Blackwell (`CUDAARCHS` 75, 80, 86, 89, 90, 100, 120 and 121, plus PTX for 120). It SHALL write the executable and its SHA-256 to the output folder. IF the executable needs any CUDA library other than `libcuda.so.1`, THEN it SHALL fail naming it. |
+| CUD-4 | `engine/scripts/build-cuda <linux-x86_64|linux-aarch64> <output>` SHALL build `anet` and its model worker `anet-worker` with the `cuda` feature in that image for the pinned architectures Turing to Blackwell (`CUDAARCHS` 75, 80, 86, 89, 90, 100, 120 and 121, plus PTX for 120). It SHALL write both executables and their SHA-256 to the output folder. IF either executable needs any CUDA library other than `libcuda.so.1`, THEN it SHALL fail naming it. |
 | CUD-5 | The CUDA-built engine SHALL answer a prompt with the engine's Qwen3-0.6B test model, through `anet-explain`'s model tests, on a machine with no NVIDIA GPU (the toolkit's driver stub in place of the driver). |
 | CUD-6 | `security/threat-model.md` SHALL list the CUDA toolkit as a pinned build input and NVIDIA's driver as site software that runs the CUDA build's GPU code. |
 
@@ -71,12 +71,12 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| CUD-1 | `cargo check -p anet-cli` without the feature on this Mac; the CUDA build of CUD-4. | |
-| CUD-2 | A unit test of the GPU order. | |
-| CUD-3 | The image builds for arm64; a changed key digest stops it. | |
-| CUD-4 | `build-cuda linux-aarch64` (native) and `build-cuda linux-x86_64` (emulated); the needed-library check. | |
-| CUD-5 | `anet-explain`'s model tests with `--features cuda` in the image, with the driver stub. | |
-| CUD-6 | Review. | |
+| CUD-1 | `cargo check -p anet-cli` without the feature on this Mac; the CUDA build of CUD-4. | 2026-11-22: `cargo check -p anet-cli` passed on macOS arm64 with the feature off. The CUDA build of CUD-4 compiled llama.cpp's CUDA backend through `anet-cli/cuda` and `anet-serve/cuda` five times (2026-11-22 and 23). |
+| CUD-2 | A unit test of the GPU order. | 2026-11-22: `memory::tests` (`the_cuda_device_wins_over_the_same_gpu_through_vulkan`, `a_discrete_gpu_wins_over_an_integrated_cuda_device`, `among_cuda_devices_the_most_free_memory_wins`) pass on macOS arm64, and again with `--features cuda` in the CUD-5 run. |
+| CUD-3 | The image builds for arm64; a changed key digest stops it. | 2026-11-22: `anet-cuda-build:0085-linux-aarch64` builds from NVIDIA's `sbsa` repository with the pinned packages, signatures checked (8.5 GB). With one digit of `CUDA_KEY_SHA256` changed, the build stopped at `sha256sum -c` ("FAILED") before the key was imported. |
+| CUD-4 | `build-cuda linux-aarch64` (native) and `build-cuda linux-x86_64` (emulated); the needed-library check. | 2026-11-22 and 23, `linux-aarch64` on an M4 in Docker: four full builds of 53 to 69 min each ("Finished `release` profile … in 53m 36s"), `anet` 871.6 MB and `anet-worker` 847.5 MB; both pass the needed-library check, whose only CUDA entry is `libcuda.so.1`. A rebuild from the kept target volume took 9.6 s. `linux-x86_64`: see the status log. |
+| CUD-5 | `anet-explain`'s model tests with `--features cuda` in the image, with the driver stub. | 2026-11-23: `build-cuda linux-aarch64 <out> <Qwen3-0.6B Q4_K_M> <bge-small-en-v1.5 q8_0> <gemma-3-270m-it Q4_K_M>`: `cargo test --release -p anet-explain --features cuda --lib` passed 99 of 99 in 245 s. llama.cpp logged "failed to initialize CUDA: CUDA driver is a stub library" and answered on the CPU, as designed. |
+| CUD-6 | Review. | 2026-11-23: `security/threat-model.md` section "The CUDA build of the engine (specs/0085)" lists the pinned toolkit (CUD-3), the driver-only link (CUD-4) and the site's driver as not yet controlled (next spec). |
 
 ## Design
 
@@ -97,3 +97,9 @@ Out of scope:
 ## Status log
 
 - 2026-11-22: Drafted and approved by Ibrahim Rayamah's instruction of that day.
+- 2026-11-22: The first link of `anet` failed on a relocation against `stderr`: the binding passes `-fPIC` to CMake for C and C++ only, so nvcc's host code was not position-independent. `build-cuda` sets `CUDAFLAGS=-Xcompiler=-fPIC`.
+- 2026-11-23: Findings of the arm64 runs:
+  - **Not reproducible:** the four builds gave four different `anet` digests (c1c9d357…, 404ddd72…, 812cab61…, e4852579…) from the same source and image. The next spec, which signs CUDA releases, must find the cause or record the build as unreproducible.
+  - **Size:** each executable carries its own static cuBLAS (about 800 MB each). Every test executable would too, so CUD-5 runs the library tests only, the ones that load models. The next spec decides the shipped shape (one executable for both roles, or cuBLAS as a shared library in the signed release).
+  - **Test models:** the library tests also load the embedding and sliding-window test models, and import each model into a store beside it, so `build-cuda` takes all three models and copies them to a writable folder.
+  - **Build cache:** the cargo target folder lives in the Docker volume `anet-cuda-target-<platform>` (8.7 GB for arm64).
