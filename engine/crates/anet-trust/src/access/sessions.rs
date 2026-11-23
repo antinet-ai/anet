@@ -441,6 +441,11 @@ pub struct ServeSettings {
     /// budget leaves after the model (specs/0077, EFM-10).
     #[serde(default)]
     pub prefix_store_megabytes: Option<u32>,
+    /// Chat template settings per model name, such as `enable_thinking`,
+    /// applied to every chat request to that model and overridden one by
+    /// one by the settings a request sends (specs/0091, TPD-1).
+    #[serde(default)]
+    pub template_defaults: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
 fn draft_tokens_default() -> u32 {
@@ -623,6 +628,10 @@ impl ServeSettings {
     pub const MAX_PREFIX_STORE_MEGABYTES: u32 = 65_536;
     pub const MIN_PROMPT_CHUNK_TOKENS: u32 = 16;
     pub const MAX_DRAFT_TOKENS: u32 = 32;
+    pub const MAX_TEMPLATE_DEFAULT_MODELS: usize = 64;
+    pub const MAX_TEMPLATE_MODEL_NAME_BYTES: usize = 128;
+    pub const MAX_TEMPLATE_SETTINGS: usize = 16;
+    pub const MAX_TEMPLATE_SETTING_NAME_BYTES: usize = 64;
 
     pub fn validate(&self) -> Result<(), AccessError> {
         let reason = if self.max_request_bytes == 0
@@ -788,10 +797,36 @@ impl ServeSettings {
             .is_some_and(|megabytes| megabytes > Self::MAX_PREFIX_STORE_MEGABYTES)
         {
             "the prefix store must be at most 65536 megabytes"
+        } else if let Some(reason) = self.template_defaults_refusal() {
+            reason
         } else {
             return Ok(());
         };
         Err(AccessError::Settings { reason })
+    }
+}
+
+impl ServeSettings {
+    /// TPD-2: the bounds of the per-model template settings.
+    fn template_defaults_refusal(&self) -> Option<&'static str> {
+        if self.template_defaults.len() > Self::MAX_TEMPLATE_DEFAULT_MODELS {
+            return Some("template settings may be given for at most 64 models");
+        }
+        for (model, settings) in &self.template_defaults {
+            if model.is_empty() || model.len() > Self::MAX_TEMPLATE_MODEL_NAME_BYTES {
+                return Some("a model with template settings is named in 1 to 128 bytes");
+            }
+            if settings.len() > Self::MAX_TEMPLATE_SETTINGS {
+                return Some("a model takes at most 16 template settings");
+            }
+            if settings
+                .keys()
+                .any(|name| name.is_empty() || name.len() > Self::MAX_TEMPLATE_SETTING_NAME_BYTES)
+            {
+                return Some("a template setting is named in 1 to 64 bytes");
+            }
+        }
+        None
     }
 }
 
@@ -872,6 +907,7 @@ impl Default for ServeSettings {
             draft_tokens: draft_tokens_default(),
             compute_priority: ServePriority::default(),
             prefix_store_megabytes: None,
+            template_defaults: BTreeMap::new(),
         }
     }
 }
@@ -1085,6 +1121,7 @@ mod task_device_tests {
 #[cfg(test)]
 mod priority_and_store_tests {
     use super::{ServePriority, ServeSettings};
+    use std::collections::BTreeMap;
 
     /// specs/0065, PRI-1 and HPS-2: settings written before the priority
     /// and the store's limit existed mean the idle class and the default
@@ -1110,6 +1147,72 @@ mod priority_and_store_tests {
 
         written["compute_priority"] = "realtime".into();
         assert!(serde_json::from_value::<ServeSettings>(written).is_err());
+    }
+
+    /// specs/0091 TPD-1 and TPD-2.
+    #[test]
+    fn template_defaults_open_round_trip_and_are_bounded() {
+        let mut written = serde_json::to_value(ServeSettings::default()).unwrap();
+        written.as_object_mut().unwrap().remove("template_defaults");
+        let opened: ServeSettings = serde_json::from_value(written).unwrap();
+        assert!(opened.template_defaults.is_empty());
+
+        let thinking_off: BTreeMap<String, bool> = [("enable_thinking".to_string(), false)].into();
+        let mut settings = ServeSettings::default();
+        settings
+            .template_defaults
+            .insert("assistant".to_string(), thinking_off.clone());
+        settings.validate().unwrap();
+        let round_trip: ServeSettings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(round_trip.template_defaults, settings.template_defaults);
+
+        let refused = |change: &dyn Fn(&mut ServeSettings)| {
+            let mut changed = settings.clone();
+            change(&mut changed);
+            changed.validate().unwrap_err().to_string()
+        };
+        let too_many_models = refused(&|changed| {
+            for index in 0..=ServeSettings::MAX_TEMPLATE_DEFAULT_MODELS {
+                changed
+                    .template_defaults
+                    .insert(format!("model-{index}"), thinking_off.clone());
+            }
+        });
+        assert!(
+            too_many_models.contains("at most 64 models"),
+            "{too_many_models}"
+        );
+        let empty_name = refused(&|changed| {
+            changed
+                .template_defaults
+                .insert(String::new(), thinking_off.clone());
+        });
+        assert!(empty_name.contains("1 to 128 bytes"), "{empty_name}");
+        let long_name = refused(&|changed| {
+            changed
+                .template_defaults
+                .insert("m".repeat(129), thinking_off.clone());
+        });
+        assert!(long_name.contains("1 to 128 bytes"), "{long_name}");
+        let too_many_settings = refused(&|changed| {
+            let many = (0..=ServeSettings::MAX_TEMPLATE_SETTINGS)
+                .map(|index| (format!("setting_{index}"), true))
+                .collect();
+            changed
+                .template_defaults
+                .insert("assistant".to_string(), many);
+        });
+        assert!(
+            too_many_settings.contains("at most 16"),
+            "{too_many_settings}"
+        );
+        let long_setting = refused(&|changed| {
+            changed
+                .template_defaults
+                .insert("assistant".to_string(), [("s".repeat(65), true)].into());
+        });
+        assert!(long_setting.contains("1 to 64 bytes"), "{long_setting}");
     }
 
     #[test]
