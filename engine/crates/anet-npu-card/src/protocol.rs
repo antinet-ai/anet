@@ -9,7 +9,7 @@ use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const CARD_PROTOCOL_VERSION: u32 = 4;
+pub const CARD_PROTOCOL_VERSION: u32 = 5;
 
 /// The most one packet may hold either way. A compiled model arrives as a descriptor, not as
 /// bytes, so only tensors fill packets: 64 MiB is a 2048 × 2048 image of four float channels.
@@ -96,8 +96,9 @@ pub enum ToWorker {
         bytes: u64,
         file: WireFile,
     },
-    /// One answer to the chat messages, each a JSON object with a role and content, on a cleared
-    /// context (CLM-5).
+    /// One answer to the chat messages, each a JSON object with a role and content (CLM-5). For a
+    /// vision-language model the packet's binary parts are one frame per image part, in order
+    /// (specs/0096 CVL-5).
     Generate {
         /// Who asks: a conversation continues on the card only for the same owner (CCR-4).
         owner: String,
@@ -144,6 +145,22 @@ impl GenerationSettings {
             return Err("top_k must be at least 1".to_string());
         }
         Ok(())
+    }
+}
+
+/// The size a vision-language model takes each image at: packed 8-bit RGB, row by row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Frame {
+    pub const CHANNELS: u64 = 3;
+
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height) * Self::CHANNELS
     }
 }
 
@@ -199,6 +216,9 @@ pub enum FromWorker {
     LanguageModelLoaded {
         card: String,
         resources: Vec<String>,
+        /// The frame each image is given in, for a vision-language model (specs/0096 CVL-2);
+        /// `None` for a text model.
+        frame: Option<Frame>,
     },
     /// The prompt is read: the tokens it added to the card's context, and the tokens kept from the
     /// conversation before it (specs/0094 CCR-3).
@@ -305,6 +325,15 @@ mod tests {
         round_trip_from_worker(FromWorker::LanguageModelLoaded {
             card: "CARD10H".to_string(),
             resources: vec!["tokenizer.json".to_string()],
+            frame: None,
+        });
+        round_trip_from_worker(FromWorker::LanguageModelLoaded {
+            card: "CARD10H".to_string(),
+            resources: vec!["tokenizer.json".to_string()],
+            frame: Some(Frame {
+                width: 336,
+                height: 336,
+            }),
         });
         round_trip_from_worker(FromWorker::Prompted {
             prompt_tokens: 12,

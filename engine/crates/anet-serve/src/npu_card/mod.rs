@@ -243,7 +243,11 @@ impl CardWorker {
     }
 
     /// CCR-2: the verified language model as the sealed copy, loaded on the card.
-    fn load_language(&mut self, entry: &str) -> Result<(), ElsewhereError> {
+    /// Loads the language model; a vision-language model reports its frame (specs/0096 CVL-2).
+    fn load_language(
+        &mut self,
+        entry: &str,
+    ) -> Result<Option<anet_npu_card::protocol::Frame>, ElsewhereError> {
         use std::os::fd::AsFd;
         let (size, file) = self.sealed_entry(entry)?;
         let message = ToWorker::LanguageModel {
@@ -252,7 +256,7 @@ impl CardWorker {
             file: anet_worker_channel::framing::WireFile::Descriptor { index: 0 },
         };
         match self.ask(&message, Vec::new(), &[file.as_fd()])? {
-            (FromWorker::LanguageModelLoaded { .. }, _) => Ok(()),
+            (FromWorker::LanguageModelLoaded { frame, .. }, _) => Ok(frame),
             (FromWorker::Refused { code, message }, _) => Err(ElsewhereError::Refused {
                 code: code.to_string(),
                 message,

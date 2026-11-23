@@ -133,7 +133,7 @@ struct Worker {
     model: Option<LoadedModel>,
     /// A worker holds a decision model or a language model, never both (specs/0092 CLM-3).
     #[cfg(card_language_models)]
-    language: Option<crate::language::LoadedLanguage>,
+    language: Option<crate::language::LanguageOnCard>,
 }
 
 impl Worker {
@@ -237,6 +237,7 @@ pub fn run() -> Result<(), WorkerError> {
                         template_settings,
                         tools,
                         settings,
+                        frames: received.packet.blobs,
                     },
                 )?,
                 Vec::new(),
@@ -253,6 +254,8 @@ pub(crate) struct Generation {
     pub(crate) template_settings: std::collections::BTreeMap<String, bool>,
     pub(crate) tools: Vec<String>,
     pub(crate) settings: crate::protocol::GenerationSettings,
+    /// One packed RGB frame per image part, for a vision-language model (specs/0096 CVL-5).
+    pub(crate) frames: Vec<Vec<u8>>,
 }
 
 pub(crate) fn refused(refusal: Refusal) -> FromWorker {
@@ -368,7 +371,12 @@ impl Worker {
             return Err(refusal(
                 RefusalCode::NoCard,
                 format!(
-                    "{name} (a language model carrying {}, {} bytes in {} chunks) has no card to run on: {} (runtime line {LINE})",
+                    "{name} (a {} carrying {}, {} bytes in {} chunks) has no card to run on: {} (runtime line {LINE})",
+                    if description.vision {
+                        "vision-language model"
+                    } else {
+                        "language model"
+                    },
                     description.resources.join(", "),
                     description.bytes,
                     description.chunks,
@@ -376,7 +384,7 @@ impl Worker {
                 ),
             ));
         }
-        let model = bridge::LanguageModel::open(mapping.bytes()).map_err(|error| {
+        let does_not_load = |error| {
             bridge_refusal(
                 error,
                 &format!(
@@ -384,12 +392,32 @@ impl Worker {
                     self.cards.join(", ")
                 ),
             )
-        })?;
+        };
+        // specs/0096 CVL-2: a vision-language model runs on the runtime's own vision path.
+        let (language, frame) = if description.vision {
+            let model = bridge::VisionModel::open(mapping.bytes()).map_err(does_not_load)?;
+            let frame = model.frame();
+            (
+                crate::language::LanguageOnCard::Vision(crate::language::LoadedVision::new(
+                    model, mapping,
+                )),
+                Some(frame),
+            )
+        } else {
+            let model = bridge::LanguageModel::open(mapping.bytes()).map_err(does_not_load)?;
+            (
+                crate::language::LanguageOnCard::Text(crate::language::LoadedLanguage::new(
+                    model, mapping,
+                )),
+                None,
+            )
+        };
         let loaded = FromWorker::LanguageModelLoaded {
             card: self.cards.join(", "),
             resources: description.resources,
+            frame,
         };
-        self.language = Some(crate::language::LoadedLanguage::new(model, mapping));
+        self.language = Some(language);
         Ok(loaded)
     }
 

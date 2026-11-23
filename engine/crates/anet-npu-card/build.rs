@@ -19,6 +19,8 @@ mod runtime {
         println!("cargo:rerun-if-changed=bridge/bridge.h");
         println!("cargo:rerun-if-changed=bridge/helpers.hpp");
         println!("cargo:rerun-if-changed=bridge/language.cc");
+        println!("cargo:rerun-if-changed=bridge/language_helpers.hpp");
+        println!("cargo:rerun-if-changed=bridge/vision.cc");
         let runtime = PathBuf::from(
             std::env::var_os("ANET_NPU_CARD_RUNTIME")
                 .expect("set ANET_NPU_CARD_RUNTIME to the built card runtime (include/ and lib/)"),
@@ -40,12 +42,16 @@ mod runtime {
         build.cpp(true).std("c++17").file("bridge/bridge.cc");
         // Language models run on the cards of runtime line 5 only (specs/0092).
         if line == "5" {
-            build.file("bridge/language.cc").flag("-isystem").flag(
-                include
-                    .join("card_chat")
-                    .to_str()
-                    .expect("the runtime path is UTF-8"),
-            );
+            build
+                .file("bridge/language.cc")
+                .file("bridge/vision.cc")
+                .flag("-isystem")
+                .flag(
+                    include
+                        .join("card_chat")
+                        .to_str()
+                        .expect("the runtime path is UTF-8"),
+                );
             println!("cargo:rustc-cfg=card_language_models");
             // The card chat library of specs/0093, built beside the runtime by build-npu-card-worker.
             println!("cargo:rustc-link-lib=static=anet-card-chat");

@@ -100,6 +100,32 @@ int anet_card_lm_generate(anet_card_language_model *model, const char *const *me
 
 void anet_card_lm_close(anet_card_language_model *model);
 
+/* A vision-language model on the card (specs/0096), and the frame each image must be given in:
+ * `width` by `height` pixels of three 8-bit channels, packed row by row. */
+typedef struct anet_card_vision_model anet_card_vision_model;
+
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+} anet_card_frame;
+
+/* Loads the vision-language model on the card, sent from this memory, which must stay valid for as
+ * long as the model lives. A model whose frame is not three 8-bit channels is refused as invalid
+ * input. */
+int anet_card_vlm_open(const void *bytes, size_t size, anet_card_vision_model **model,
+                       anet_card_frame *frame, char *message, size_t message_size);
+
+/* One answer, on a cleared context, to `message_count` chat messages (JSON objects whose content
+ * lists text and image parts) with one frame of the model's size per image part, in order. */
+int anet_card_vlm_generate(anet_card_vision_model *model, const char *const *messages,
+                           size_t message_count, const void *const *frames, size_t frame_count,
+                           const anet_card_generation_settings *settings,
+                           anet_card_piece_fn on_piece, anet_card_prompted_fn on_prompted,
+                           void *context, int *end, uint32_t *pieces, char *message,
+                           size_t message_size);
+
+void anet_card_vlm_close(anet_card_vision_model *model);
+
 void anet_card_free_string(char *string);
 
 #ifdef __cplusplus

@@ -35,6 +35,8 @@ const CGROUP_VARIABLE: &str = "ANET_TEST_NPU_CARD_CGROUP";
 const WORKER_VARIABLE: &str = "ANET_TEST_NPU_CARD_WORKER";
 const MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_MODEL";
 const LANGUAGE_MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_LANGUAGE_MODEL";
+/// Optional: a vision-language model for runtime line 5 (specs/0096).
+const VISION_MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_VISION_MODEL";
 const STUB_VARIABLE: &str = "ANET_NPU_CARD_STUB";
 const NEEDS: &str =
     "needs ANET_TEST_NPU_CARD_CGROUP, ANET_TEST_NPU_CARD_WORKER and ANET_TEST_NPU_CARD_MODEL";
@@ -388,6 +390,24 @@ fn a_language_model_without_a_card_is_read_then_refused() {
     };
     assert!(message.contains("tokenizer.json"), "{message}");
     assert!(message.contains("-config.json"), "{message}");
+    assert!(message.contains("(a language model"), "{message}");
+    drop(sealed);
+    drop(language_model);
+    // specs/0096 CVL-2: a vision-language model is recognised from its own configuration.
+    if let Some(vision) = std::env::var_os(VISION_MODEL_VARIABLE) {
+        let mut file = std::fs::File::open(vision).expect("the vision-language model opens");
+        let size = file.metadata().unwrap().len() as usize;
+        let sealed = sealed_copy_from(&mut file);
+        let answer = worker.ask(&language_message(size), Some(&sealed));
+        let FromWorker::Refused {
+            code: RefusalCode::NoCard,
+            message,
+        } = &answer
+        else {
+            panic!("a vision-language model with no card is refused no-card: {answer:?}");
+        };
+        assert!(message.contains("(a vision-language model"), "{message}");
+    }
     for (what, bytes) in [
         ("a decision model", decision_model.as_slice()),
         ("junk", &[0x5a_u8; 4096][..]),
@@ -486,6 +506,11 @@ impl RawWorker {
 
 /// An in-memory file holding `bytes`, carrying every seal.
 fn sealed_copy(bytes: &[u8]) -> OwnedFd {
+    sealed_copy_from(&mut &bytes[..])
+}
+
+/// A sealed copy filled from `source` without holding it in memory first (a model of gigabytes).
+fn sealed_copy_from(source: &mut dyn std::io::Read) -> OwnedFd {
     // SAFETY: memfd_create with a NUL-terminated name; the descriptor is owned below.
     let raw = unsafe {
         libc::memfd_create(
@@ -496,7 +521,7 @@ fn sealed_copy(bytes: &[u8]) -> OwnedFd {
     assert!(raw >= 0, "{}", std::io::Error::last_os_error());
     // SAFETY: memfd_create returned a new descriptor that nothing else owns.
     let file = unsafe { OwnedFd::from_raw_fd(raw) };
-    std::io::Write::write_all(&mut std::fs::File::from(file.try_clone().unwrap()), bytes).unwrap();
+    std::io::copy(source, &mut std::fs::File::from(file.try_clone().unwrap())).unwrap();
     let seals = libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
     // SAFETY: F_ADD_SEALS on the descriptor this test owns.
     assert_eq!(

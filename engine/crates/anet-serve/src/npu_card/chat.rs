@@ -14,8 +14,9 @@ use anet_explain::chat::{
 };
 use anet_explain::errors::{GenerationFailure, RequestError};
 use anet_explain::llm::WriteOutput;
+use anet_explain::tokenizer::{MediaItem, MediaKind, Tokenizer};
 use anet_npu_card::protocol::{
-    FromWorker, GeneratedCall, GenerationEnd, GenerationSettings, ToWorker,
+    Frame, FromWorker, GeneratedCall, GenerationEnd, GenerationSettings, ToWorker,
 };
 use anet_trust::{ModelStore, Sha256Digest};
 use std::collections::BTreeMap;
@@ -30,6 +31,8 @@ pub struct CardChatModel {
     reload: Arc<dyn Fn() -> Result<CardWorker, ElsewhereError> + Send + Sync>,
     /// The worker executable's SHA-256, recorded as the model's runtime.
     runtime_digest: Sha256Digest,
+    /// The frame a vision-language model takes images at; `None` for a text model (specs/0096).
+    frame: Option<Frame>,
     _reservation: MemoryReservation,
 }
 
@@ -50,13 +53,23 @@ impl CardChatModel {
     ) -> Result<Self, ServeError> {
         let runtime_digest = source.runtime_digest;
         let source = Arc::new(source);
+        let (worker, frame) = start_language_worker(&source).map_err(card_error)?;
         let reload_source = Arc::clone(&source);
-        let reload = Arc::new(move || start_language_worker(&reload_source));
-        let worker = reload().map_err(card_error)?;
+        // A worker started again must load the same kind of model at the same frame.
+        let reload = Arc::new(move || {
+            let (worker, reloaded) = start_language_worker(&reload_source)?;
+            if reloaded != frame {
+                return Err(failed(format!(
+                    "loaded the model again with the frame {reloaded:?} instead of {frame:?}"
+                )));
+            }
+            Ok(worker)
+        });
         Ok(Self {
             worker: Arc::new(Mutex::new(Some(worker))),
             reload,
             runtime_digest,
+            frame,
             _reservation: reservation,
         })
     }
@@ -66,7 +79,9 @@ impl CardChatModel {
     }
 }
 
-fn start_language_worker(source: &CardModelSource) -> Result<CardWorker, ElsewhereError> {
+fn start_language_worker(
+    source: &CardModelSource,
+) -> Result<(CardWorker, Option<Frame>), ElsewhereError> {
     let bundle = source
         .store
         .verified_bundle(source.digest)
@@ -78,8 +93,8 @@ fn start_language_worker(source: &CardModelSource) -> Result<CardWorker, Elsewhe
         bundle,
         source.memory_bytes,
     )?;
-    worker.load_language(&entry)?;
-    Ok(worker)
+    let frame = worker.load_language(&entry)?;
+    Ok((worker, frame))
 }
 
 /// A refusal by the card worker (no card, the wrong card) is the machine's state, answered 503;
@@ -120,10 +135,18 @@ const GRAMMAR_STEP: &str = "grammar";
 fn generate_message(
     request: &CompletionRequest,
     tools: Option<&TemplateTools>,
-) -> Result<ToWorker, ServeError> {
-    if !request.media.is_empty() {
-        return Err(not_on_the_card("read images or audio"));
-    }
+    frame: Option<Frame>,
+) -> Result<(ToWorker, Vec<Vec<u8>>), ServeError> {
+    let frames = match frame {
+        None if !request.media.is_empty() => {
+            return Err(not_on_the_card("read images or audio with a text model"));
+        }
+        None => Vec::new(),
+        Some(_) if tools.is_some() => {
+            return Err(not_on_the_card("call tools with a vision-language model"));
+        }
+        Some(frame) => card_frames(&request.media, frame)?,
+    };
     let sampler = request.sampler_config.plain_settings();
     let unsupported = sampler
         .unsupported
@@ -165,14 +188,19 @@ fn generate_message(
             tools.tools.iter().map(|tool| tool.to_string()).collect(),
         ),
         None => {
+            // A vision-language model reads each message as text and image parts (CVL-3).
+            let message = |role: &str, content: &str| match frame {
+                Some(_) => vision_message(role, content),
+                None => chat_message(role, content),
+            };
             let mut messages = Vec::with_capacity(request.history.len() + 2);
             if let Some(system) = &request.system_prompt {
-                messages.push(chat_message("system", system));
+                messages.push(message("system", system));
             }
             for Message::Message { role, content } in &request.history {
-                messages.push(chat_message(role_name(role), content));
+                messages.push(message(role_name(role), content));
             }
-            messages.push(chat_message("user", &request.user_message));
+            messages.push(message("user", &request.user_message));
             (messages, Vec::new())
         }
     };
@@ -193,13 +221,54 @@ fn generate_message(
         field: "model",
         reason,
     })?;
-    Ok(ToWorker::Generate {
-        owner: request.owner.clone(),
-        messages,
-        template_settings,
-        tools: tool_definitions,
-        settings,
-    })
+    Ok((
+        ToWorker::Generate {
+            owner: request.owner.clone(),
+            messages,
+            template_settings,
+            tools: tool_definitions,
+            settings,
+        },
+        frames,
+    ))
+}
+
+/// A message whose content is split at each medium's marker into text and image parts, in the
+/// order the media were given (specs/0096 CVL-3).
+fn vision_message(role: &str, content: &str) -> String {
+    let mut parts = Vec::new();
+    for (index, text) in content.split(Tokenizer::media_marker()).enumerate() {
+        if index > 0 {
+            parts.push(serde_json::json!({ "type": "image" }));
+        }
+        if !text.is_empty() {
+            parts.push(serde_json::json!({ "type": "text", "text": text }));
+        }
+    }
+    serde_json::json!({ "role": role, "content": parts }).to_string()
+}
+
+/// Each image resized to the model's frame (CVL-3); audio is refused (CVL-4).
+fn card_frames(media: &[MediaItem], frame: Frame) -> Result<Vec<Vec<u8>>, ServeError> {
+    media
+        .iter()
+        .map(|item| match &item.kind {
+            MediaKind::Image { width, height, rgb } => {
+                let image = anet_media::DecodedImage {
+                    width: *width,
+                    height: *height,
+                    rgb: rgb.clone(),
+                };
+                anet_media::resize_rgb(&image, frame.width, frame.height)
+                    .map(|resized| resized.rgb)
+                    .map_err(|error| ServeError::Bound {
+                        field: "messages",
+                        reason: error.to_string(),
+                    })
+            }
+            MediaKind::Audio { .. } => Err(not_on_the_card("read audio")),
+        })
+        .collect()
 }
 
 /// specs/0095 CTC-3: the card's answer in the engine's tool answer format, so the API checks it
@@ -230,7 +299,7 @@ impl CardChatModel {
         request: CompletionRequest,
         tools: Option<TemplateTools>,
     ) -> Result<RunningCompletion, ServeError> {
-        let message = generate_message(&request, tools.as_ref())?;
+        let (message, frames) = generate_message(&request, tools.as_ref(), self.frame)?;
         let (started_sender, started) = tokio::sync::oneshot::channel();
         let (tokens, stream) = tokio::sync::mpsc::unbounded_channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -238,6 +307,7 @@ impl CardChatModel {
             worker: Arc::clone(&self.worker),
             reload: Arc::clone(&self.reload),
             message,
+            frames,
             with_tools: tools.is_some(),
             started: Some(started_sender),
             tokens,
@@ -299,6 +369,8 @@ struct Answer {
     worker: Arc<Mutex<Option<CardWorker>>>,
     reload: Arc<dyn Fn() -> Result<CardWorker, ElsewhereError> + Send + Sync>,
     message: ToWorker,
+    /// One frame per image, for a vision-language model.
+    frames: Vec<Vec<u8>>,
     /// With tools the answer goes back whole in the engine's tool answer format (CTC-3).
     with_tools: bool,
     started: Option<tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>>,
@@ -332,7 +404,7 @@ impl Answer {
     }
 
     fn converse(&mut self, worker: &mut CardWorker) -> Result<(), ElsewhereError> {
-        let request = worker.send(&self.message, Vec::new(), &[])?;
+        let request = worker.send(&self.message, std::mem::take(&mut self.frames), &[])?;
         let mut text = String::new();
         // The API counts the answer's tokens by the tokens it is handed.
         let mut tokens_sent: u32 = 0;
