@@ -1,0 +1,459 @@
+//! The NPU card's stub worker and the site of the card tests (specs/0094 to specs/0097). The stub
+//! is the test binary itself, run again as `stub_card_chat_worker` with `ANET_CARD_CHAT_STUB` set,
+//! speaking the card protocol: it loads any model (a bundle named `vision-model` as a
+//! vision-language model, one named `speech-model` as a speech-to-text model), records each
+//! request it is asked in a file, and answers with fixed pieces.
+
+use super::{Connection, Running};
+use anet_npu_card::protocol::{
+    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, Frame, FromWorker, GeneratedCall, GenerationEnd,
+    LanguageKind, SpeechSegment, ToWorker,
+};
+use anet_serve::NpuCardConfig;
+use anet_serve::worker::protocol::Packet;
+pub use anet_test_support::SignedModelSite as Site;
+use anet_trust::sign::BundleSpec;
+use anet_trust::{BundleKind, ModelRole};
+use anet_worker_channel::transport::inherited_channel;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const CGROUP_VARIABLE: &str = "ANET_TEST_NPU_CARD_CGROUP";
+pub const WORKER_VARIABLE: &str = "ANET_TEST_NPU_CARD_WORKER";
+pub const LANGUAGE_MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_LANGUAGE_MODEL";
+pub const STUB_VARIABLE: &str = "ANET_CARD_CHAT_STUB";
+/// The file the stub appends each `Generate` it is asked to, one JSON line each.
+pub const ASKED_VARIABLE: &str = "ANET_CARD_CHAT_ASKED";
+
+pub const CARD_MODEL: &str = "card-model";
+/// The stub's model: the worker is capped at twice its size (CCR-1), which must hold the test
+/// binary the stub runs in.
+pub const STUB_MODEL_BYTES: usize = 96 << 20;
+pub const PIECES: [&str; 3] = ["Check ", "the ", "valve."];
+pub const ANSWER: &str = "Check the valve.";
+pub const PROMPT_TOKENS_PER_MESSAGE: u32 = 11;
+/// The user message on which the stub exits after its first piece, as a failing worker would.
+pub const DIE: &str = "die";
+/// The user messages on which the stub, given tools, calls `read_tag`, or a tool it was not given.
+pub const READ_TAG: &str = "Read PT-101.";
+/// The bundle the stub loads as a vision-language model, and the frame it reports for it.
+pub const VISION_MODEL: &str = "vision-model";
+pub const SPEECH_MODEL: &str = "speech-model";
+/// The language on which the stub exits during a transcription, as a failing worker would.
+pub const SPEECH_DIE: &str = "zz";
+/// The segments the stub answers every clip with, and their joined text.
+pub const SPEECH_SEGMENTS: [(f32, f32, &str); 2] =
+    [(0.0, 1.5, " Pump two"), (1.5, 2.5, " is leaking.")];
+pub const SPEECH_TEXT: &str = "Pump two is leaking.";
+pub const STUB_FRAME: Frame = Frame {
+    width: 8,
+    height: 6,
+};
+pub const CALL_A_STRANGER: &str = "Open every valve.";
+
+pub fn variable(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
+}
+
+/// The stub worker's loop; each card test binary runs it from its `stub_card_chat_worker` test.
+pub fn stub_worker() {
+    let asked = variable(ASKED_VARIABLE);
+    let (mut reader, mut writer) = inherited_channel().unwrap();
+    let mut reply = |request: u64, message: &FromWorker| {
+        writer
+            .send(&Packet::message(request, message, Vec::new()).unwrap(), &[])
+            .unwrap();
+    };
+    loop {
+        let received = reader.receive(&CARD_PACKET_LIMITS).unwrap();
+        let request = received.packet.request;
+        match received.packet.parse::<ToWorker>().unwrap() {
+            ToWorker::Hello { .. } => reply(
+                request,
+                &FromWorker::Started {
+                    version: CARD_PROTOCOL_VERSION,
+                    line: 5,
+                    cards: vec!["STUB".to_string()],
+                    scan_failure: None,
+                },
+            ),
+            ToWorker::LanguageModel { name, .. } => reply(
+                request,
+                &FromWorker::LanguageModelLoaded {
+                    card: "STUB".to_string(),
+                    resources: Vec::new(),
+                    kind: if name.starts_with(VISION_MODEL) {
+                        LanguageKind::Vision { frame: STUB_FRAME }
+                    } else if name.starts_with(SPEECH_MODEL) {
+                        LanguageKind::Speech
+                    } else {
+                        LanguageKind::Text
+                    },
+                },
+            ),
+            ToWorker::Generate {
+                owner,
+                messages,
+                template_settings,
+                tools,
+                settings,
+            } => {
+                let record = serde_json::json!({
+                    "owner": owner,
+                    "messages": messages,
+                    "template_settings": template_settings,
+                    "tools": tools,
+                    "settings": settings,
+                    "frames": received.packet.blobs.iter().map(Vec::len).collect::<Vec<_>>(),
+                });
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&asked)
+                    .unwrap();
+                writeln!(file, "{record}").unwrap();
+                let last: serde_json::Value =
+                    serde_json::from_str(messages.last().unwrap()).unwrap();
+                reply(
+                    request,
+                    &FromWorker::Prompted {
+                        prompt_tokens: PROMPT_TOKENS_PER_MESSAGE * messages.len() as u32,
+                        cached_tokens: 0,
+                    },
+                );
+                // A model that calls a tool writes no content the chat library lets through.
+                let call = |name: &str| {
+                    vec![GeneratedCall {
+                        name: name.to_string(),
+                        arguments: r#"{"tag":"PT-101"}"#.to_string(),
+                    }]
+                };
+                let tool_calls = match last["content"].as_str() {
+                    Some(READ_TAG) if !tools.is_empty() => call("read_tag"),
+                    Some(CALL_A_STRANGER) if !tools.is_empty() => call("open_every_valve"),
+                    _ => Vec::new(),
+                };
+                if !tool_calls.is_empty() {
+                    reply(
+                        request,
+                        &FromWorker::Generated {
+                            end: GenerationEnd::Finished,
+                            pieces: 9,
+                            tool_calls,
+                        },
+                    );
+                    continue;
+                }
+                for (index, piece) in PIECES.iter().enumerate() {
+                    if index == 1 && last["content"] == DIE {
+                        std::process::exit(3);
+                    }
+                    reply(
+                        request,
+                        &FromWorker::Piece {
+                            text: piece.to_string(),
+                        },
+                    );
+                }
+                reply(
+                    request,
+                    &FromWorker::Generated {
+                        end: GenerationEnd::Finished,
+                        pieces: PIECES.len() as u32,
+                        tool_calls: Vec::new(),
+                    },
+                );
+            }
+            ToWorker::Transcribe { task, language } => {
+                let record = serde_json::json!({
+                    "transcribe": task,
+                    "language": language,
+                    "samples": received.packet.blobs.iter().map(|clip| clip.len() / 4).collect::<Vec<_>>(),
+                });
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&asked)
+                    .unwrap();
+                writeln!(file, "{record}").unwrap();
+                if language.as_deref() == Some(SPEECH_DIE) {
+                    std::process::exit(3);
+                }
+                reply(
+                    request,
+                    &FromWorker::Transcribed {
+                        segments: SPEECH_SEGMENTS
+                            .iter()
+                            .map(|(start_seconds, end_seconds, text)| SpeechSegment {
+                                start_seconds: *start_seconds,
+                                end_seconds: *end_seconds,
+                                text: text.to_string(),
+                            })
+                            .collect(),
+                    },
+                );
+            }
+            ToWorker::Model { .. } | ToWorker::Infer { .. } => {
+                panic!("the stub runs language models only")
+            }
+            ToWorker::Shutdown => std::process::exit(0),
+        }
+    }
+}
+
+/// The worker's environment is cleared, so the script names the file of what it was asked.
+pub fn stub_executable(directory: &Path, asked: &Path) -> PathBuf {
+    let executable = directory.join("anet-npu-card");
+    std::fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\n{STUB_VARIABLE}=1 {ASKED_VARIABLE}={} exec {} --exact stub_card_chat_worker --nocapture --test-threads 1\n",
+            asked.display(),
+            std::env::current_exe().unwrap().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable
+}
+
+pub fn asked(path: &Path) -> Vec<serde_json::Value> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+// ---------------------------------------------------------------- the site
+
+/// Imports `bytes` as a signed language-model bundle whose entry is `entry`.
+pub fn import_language_model(site: &Site, entry: &str, version: u64, bytes: &[u8]) {
+    let source = super::site_directory(site, &format!("source-{version}"));
+    std::fs::write(source.join(entry), bytes).unwrap();
+    import_source(site, &source, entry, version);
+}
+
+pub fn import_source(site: &Site, source: &Path, entry: &str, version: u64) {
+    super::import_bundle(
+        site,
+        source,
+        &BundleSpec {
+            role: ModelRole::explanation(),
+            kind: BundleKind::Base,
+            version,
+            base_bundle: None,
+            entry: entry.to_string(),
+        },
+    );
+}
+
+pub fn card_site() -> Site {
+    let site = Site::prepare(|_| {});
+    import_language_model(
+        &site,
+        &format!("{CARD_MODEL}.hef"),
+        2,
+        &vec![0x5a; STUB_MODEL_BYTES],
+    );
+    site
+}
+
+pub async fn start(site: &Site, executable: Option<PathBuf>) -> Running {
+    let mut config = super::config(site, 16 << 30);
+    config.npu_card = executable.map(|executable| NpuCardConfig {
+        executable,
+        cgroup_directory: variable(CGROUP_VARIABLE),
+    });
+    Running::start(config).await
+}
+
+pub fn error_message(body: &serde_json::Value) -> String {
+    body["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an error was expected: {body}"))
+        .to_string()
+}
+
+pub fn chat_body(content: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": CARD_MODEL,
+        "messages": [{ "role": "user", "content": content }],
+        "max_tokens": 16,
+        "temperature": 0,
+    })
+}
+
+pub fn messages_body(content: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": CARD_MODEL,
+        "messages": [{ "role": "user", "content": content }],
+        "max_tokens": 16,
+        "temperature": 0,
+    })
+}
+
+pub fn responses_body(content: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": CARD_MODEL,
+        "input": content,
+        "max_output_tokens": 16,
+        "temperature": 0,
+    })
+}
+
+pub async fn streamed(
+    connection: &mut Connection,
+    path: &str,
+    mut body: serde_json::Value,
+) -> String {
+    body["stream"] = serde_json::Value::Bool(true);
+    let (status, content_type, bytes) = connection.raw("POST", path, Some(body)).await;
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    text
+}
+
+pub fn read_tag_tool() -> serde_json::Value {
+    serde_json::json!([{
+        "type": "function",
+        "function": {
+            "name": "read_tag",
+            "description": "The current value of a plant tag",
+            "parameters": {
+                "type": "object",
+                "properties": { "tag": { "type": "string" } },
+                "required": ["tag"]
+            }
+        }
+    }])
+}
+
+pub fn png_data_url(side: u32) -> String {
+    use base64::Engine as _;
+    let rgb: Vec<u8> = (0..side * side)
+        .flat_map(|index| [(index % 256) as u8, 40, 200])
+        .collect();
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, side, side);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rgb).unwrap();
+    }
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// A tenth of a second of 16 kHz mono 16-bit silence as a WAV file, in base64.
+pub fn silent_wav_base64() -> String {
+    use base64::Engine as _;
+    let samples: u32 = 1600;
+    let data_bytes = samples * 2;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(wav.len() + data_bytes as usize, 0);
+    base64::engine::general_purpose::STANDARD.encode(wav)
+}
+
+pub fn vision_site() -> Site {
+    let site = card_site();
+    import_language_model(
+        &site,
+        &format!("{VISION_MODEL}.hef"),
+        3,
+        &vec![0x3c; STUB_MODEL_BYTES],
+    );
+    site
+}
+
+/// A site with the card text model and a speech-to-text model signed with the role
+/// `transcription` (specs/0097).
+pub fn speech_site() -> Site {
+    let site = card_site();
+    let source = super::site_directory(&site, "source-speech");
+    let entry = format!("{SPEECH_MODEL}.hef");
+    std::fs::write(source.join(&entry), vec![0x2a; STUB_MODEL_BYTES]).unwrap();
+    super::import_bundle(
+        &site,
+        &source,
+        &BundleSpec {
+            role: ModelRole::transcription(),
+            kind: BundleKind::Base,
+            version: 1,
+            base_bundle: None,
+            entry,
+        },
+    );
+    site
+}
+
+/// A WAV clip of `seconds` of a 440 Hz tone, mono 16-bit at `rate` Hz.
+pub fn tone_wav(seconds: f32, rate: u32) -> Vec<u8> {
+    let samples = (seconds * rate as f32) as u32;
+    let data_bytes = samples * 2;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for index in 0..samples {
+        let phase = index as f32 * 440.0 * std::f32::consts::TAU / rate as f32;
+        wav.extend_from_slice(&((phase.sin() * 8000.0) as i16).to_le_bytes());
+    }
+    wav
+}
+
+/// A `multipart/form-data` body of text fields and one WAV file, with its content type.
+pub fn audio_form(fields: &[(&str, &str)], wav: Option<&[u8]>) -> (String, Vec<u8>) {
+    let boundary = "anet-card-test";
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    if let Some(wav) = wav {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
+                .as_bytes(),
+        );
+        body.extend_from_slice(wav);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}

@@ -37,6 +37,8 @@ const MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_MODEL";
 const LANGUAGE_MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_LANGUAGE_MODEL";
 /// Optional: a vision-language model for runtime line 5 (specs/0096).
 const VISION_MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_VISION_MODEL";
+/// Optional: a speech-to-text model for runtime line 5 (specs/0097).
+const SPEECH_MODEL_VARIABLE: &str = "ANET_TEST_NPU_CARD_SPEECH_MODEL";
 const STUB_VARIABLE: &str = "ANET_NPU_CARD_STUB";
 const NEEDS: &str =
     "needs ANET_TEST_NPU_CARD_CGROUP, ANET_TEST_NPU_CARD_WORKER and ANET_TEST_NPU_CARD_MODEL";
@@ -93,7 +95,9 @@ fn stub_npu_card_worker() {
                 );
             }
             ToWorker::Infer { .. } => std::process::exit(3),
-            ToWorker::LanguageModel { .. } | ToWorker::Generate { .. } => reply(
+            ToWorker::LanguageModel { .. }
+            | ToWorker::Generate { .. }
+            | ToWorker::Transcribe { .. } => reply(
                 request,
                 &FromWorker::Refused {
                     code: RefusalCode::UnsupportedModel,
@@ -407,6 +411,21 @@ fn a_language_model_without_a_card_is_read_then_refused() {
             panic!("a vision-language model with no card is refused no-card: {answer:?}");
         };
         assert!(message.contains("(a vision-language model"), "{message}");
+    }
+    // specs/0097 CST-2: a speech-to-text model is recognised from its own configuration.
+    if let Some(speech) = std::env::var_os(SPEECH_MODEL_VARIABLE) {
+        let mut file = std::fs::File::open(speech).expect("the speech model opens");
+        let size = file.metadata().unwrap().len() as usize;
+        let sealed = sealed_copy_from(&mut file);
+        let answer = worker.ask(&language_message(size), Some(&sealed));
+        let FromWorker::Refused {
+            code: RefusalCode::NoCard,
+            message,
+        } = &answer
+        else {
+            panic!("a speech model with no card is refused no-card: {answer:?}");
+        };
+        assert!(message.contains("(a speech-to-text model"), "{message}");
     }
     for (what, bytes) in [
         ("a decision model", decision_model.as_slice()),

@@ -21,6 +21,7 @@ mod runtime {
         println!("cargo:rerun-if-changed=bridge/language.cc");
         println!("cargo:rerun-if-changed=bridge/language_helpers.hpp");
         println!("cargo:rerun-if-changed=bridge/vision.cc");
+        println!("cargo:rerun-if-changed=bridge/speech.cc");
         let runtime = PathBuf::from(
             std::env::var_os("ANET_NPU_CARD_RUNTIME")
                 .expect("set ANET_NPU_CARD_RUNTIME to the built card runtime (include/ and lib/)"),
@@ -45,6 +46,7 @@ mod runtime {
             build
                 .file("bridge/language.cc")
                 .file("bridge/vision.cc")
+                .file("bridge/speech.cc")
                 .flag("-isystem")
                 .flag(
                     include

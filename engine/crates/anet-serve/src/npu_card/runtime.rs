@@ -13,9 +13,6 @@ use anet_explain::chat::CompletionRequest;
 use anet_trust::{ModelStore, ServeSettings, Session};
 use std::sync::Arc;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const SOURCE: &str = env!("CARGO_PKG_NAME");
-
 /// `R` with the card's language models beside it.
 pub struct WithCard<R> {
     inner: R,
@@ -150,7 +147,6 @@ impl<R: ModelRuntime> WithCard<R> {
         use super::chat::{CardChatModel, CardModelSource};
         use anet_explain::errors::LoadModelError;
         use anet_explain::llm::authorize_load;
-        use anet_trust::{SecurityEvent, SecurityEventKind};
         let workers = self.card_workers(info)?.clone();
         let bundle = self.store.verified_bundle(info.digest)?;
         authorize_load(session, &bundle)?;
@@ -169,21 +165,13 @@ impl<R: ModelRuntime> WithCard<R> {
             memory_bytes: info.estimated_bytes,
         };
         let loaded = CardChatModel::load(source, reservation);
-        let kind = if loaded.is_ok() {
-            SecurityEventKind::ModelLoaded
-        } else {
-            SecurityEventKind::ModelLoadRefused
-        };
-        let event = SecurityEvent::new(kind, SOURCE)
-            .field("bundle", info.digest)
-            .field("role", info.role.as_str())
-            .field("version", info.version)
-            .field("device", "npu-card");
-        let event = match &loaded {
-            Ok(model) => event.field("runtime", model.runtime_digest()),
-            Err(error) => event.display_field("error", error),
-        };
-        security_log.record(event)?;
+        super::record_card_load(
+            &security_log,
+            info.digest,
+            &info.role,
+            info.version,
+            loaded.as_ref().map(CardChatModel::runtime_digest),
+        )?;
         Ok(RuntimeModel::Chat(Arc::new(MixedChat::Card(loaded?))))
     }
 
