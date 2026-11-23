@@ -61,6 +61,7 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
         network: None,
         console: None,
         typed_runner: None,
+        npu_card: None,
         socket_group: None,
         release: None,
     };

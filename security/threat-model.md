@@ -271,7 +271,18 @@ With the `cuda` feature, `anet` and `anet-worker` carry llama.cpp's CUDA backend
 |---|---|---|---|
 | A changed external source enters the runtime build | Every external is pinned by SHA-256 in `accelerators/third-party.lock` and refused on a mismatch by the same fetcher as `micro/`; the build runs with `--network none` in an image pinned by digest, with CMake's downloads switched off | HLO-2, HLO-3, HLO-7 | Linux arm64 and x86-64 in Docker |
 | The driver or firmware on the machine is not the one the runtime was built for | Not controlled yet: they are installed by the site from Hailo's packages; the next spec pins their versions and records them in the SBOM | specs/0082, next spec | Not controlled |
-| An unsigned or replaced compiled model (`.hef`) is sent to the card | Not controlled yet: the runtime is not reachable from `anet` until the next spec makes it a worker that loads only verified bundles | next spec | Not controlled |
+| An unsigned or replaced compiled model (`.hef`) is sent to the card | A compiled model reaches the card only through the card worker of specs/0088, which takes it only as the sealed copy of a verified bundle | NPC-3, NPC-6, NPC-8 | Linux arm64 in Docker |
+
+### The NPU card worker (specs/0088)
+
+`anet serve --npu-card-worker` runs each task model compiled for an NPU card in a process of its own, `anet-npu-card`, built against one runtime line. The compiled model, the runtime library and the runtime's parsing of the model run there, outside `anet`'s process; the card itself runs the model under the vendor's driver and firmware, which are site software. The trust boundary is the worker channel: the service hands the worker one sealed descriptor and float32 tensors, and reads back only typed messages and float32 tensors it checks against the model's streams.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| The worker is handed a file that changes after it was verified | The worker refuses any descriptor that does not carry all four seals or whose size differs from what the service named, before the runtime reads it | NPC-3 | Linux arm64 in Docker |
+| A flaw in the runtime's model parser or the card driver is reached through a crafted model | The model is signed and verified before it is handed over; the parser runs in the worker with the environment cleared, no new privileges, and memory and CPU capped in a control group of its own, so a fault ends the worker, not the service. No fuzz target covers the parser yet | NPC-6, NPC-8 | Linux arm64 in Docker |
+| A broken or hostile worker answers wrong-sized or out-of-order data | The service checks every answer's request number, message type and tensor sizes against the model's streams; any mismatch fails the decision with the worker named, and the model stays unusable until its task loads again | NPC-1, NPC-5, NPC-10 | Linux arm64 in Docker |
+| A model runs on the card unrecorded, or under a runtime other than the one configured | Every load and refused load writes the decision model's security event with the device `npu-card`, the card's architecture and the worker executable's SHA-256, taken when the service starts. An executable replaced while the service runs is not detected; it lies in the installed release, which only the release's own update replaces | NPC-9 | Linux arm64 in Docker |
 
 ### The typed-decision runtime (specs/0046)
 

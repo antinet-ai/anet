@@ -27,6 +27,7 @@ async fn list_status_run_and_import_work_over_the_socket() {
         network: None,
         console: None,
         typed_runner: None,
+        npu_card: None,
         socket_group: None,
         release: None,
     })

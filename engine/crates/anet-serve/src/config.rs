@@ -43,6 +43,9 @@ pub struct ServeConfig {
     /// The typed-decision runner executable (specs/0047, TSV-5); without it
     /// the typed models are listed but cannot be loaded.
     pub typed_runner: Option<PathBuf>,
+    /// The NPU card worker and the cgroup directory each of its processes is capped under
+    /// (specs/0088, NPC-8); without it a task whose model is compiled for a card cannot load.
+    pub npu_card: Option<crate::npu_card::NpuCardConfig>,
     /// The group whose members may open the socket (Unix, specs/0053,
     /// SVC-9); without one the socket is the engine account's alone.
     pub socket_group: Option<String>,

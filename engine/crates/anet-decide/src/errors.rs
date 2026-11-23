@@ -97,7 +97,7 @@ pub enum LoadDecisionModelError {
     )]
     NotADecisionBundle { role: ModelRole, kind: BundleKind },
     #[error(
-        "The bundle's entry {entry} must end in .xml (IR), .onnx (ONNX) or .trees (tree ensemble)"
+        "The bundle's entry {entry} must end in .xml (IR), .onnx (ONNX), .trees (tree ensemble) or .hef (compiled for an NPU card)"
     )]
     EntryFormatNotSupported { entry: String },
     #[error("The bundle lists no weights file {name} next to its entry")]
@@ -134,6 +134,19 @@ pub enum LoadDecisionModelError {
         "Tree models run on the CPU in this release, and the task names {device}; trees on GPUs and NPUs belong to those targets' own specs (specs/0081, TRE-6)"
     )]
     TreesNeedTheCpu { device: Device },
+    #[error(
+        "A model compiled for an NPU card (.hef) runs only on the device npu-card, and the task names {device} (specs/0088, NPC-6)"
+    )]
+    CompiledModelNeedsTheCard { device: Device },
+    #[error(
+        "The device npu-card runs only models compiled for the card (.hef), and the bundle's entry is {format} (specs/0088, NPC-6)"
+    )]
+    CardTakesCompiledModels { format: &'static str },
+    /// The process that would hold the model refused it, naming its reason (specs/0088 NPC-4).
+    #[error("The model's process refused the model ({code}): {message}")]
+    RefusedElsewhere { code: String, message: String },
+    #[error("The model's process could not be started or failed: {0}")]
+    FailedElsewhere(String),
     #[error(
         "The security log could not record the model load, so the model was not handed out: {0}"
     )]
@@ -275,4 +288,11 @@ pub enum InferError {
     WorkerGone,
     #[error(transparent)]
     Trees(#[from] anet_trees::TreesError),
+    /// The process that holds the model refused the inference, naming its reason (specs/0088).
+    #[error("The model's process refused the inference ({code}): {message}")]
+    RefusedElsewhere { code: String, message: String },
+    /// The process that holds the model failed or broke its protocol; the model is unusable and
+    /// its task must be loaded again (specs/0088 NPC-10).
+    #[error("The model's process failed: {0}")]
+    FailedElsewhere(String),
 }

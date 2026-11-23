@@ -77,18 +77,18 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| NPC-1 | Unit tests of the protocol: a round trip of each message, an unknown field refused. | |
-| NPC-2 | `cargo check -p anet-npu-card` on this Mac (feature off); `build-npu-card-worker` for both lines on `linux-aarch64` (feature on). | |
-| NPC-3 | A worker test with an unsealed descriptor and one whose size differs. | |
-| NPC-4 | The built worker of each line in Docker, with no card: the matching test model is refused `no-card`; random bytes are refused `not-a-compiled-model`. | |
-| NPC-5 | Unit test of the input check in the bridge's caller. The run on a card is owed. | |
-| NPC-6 | `anet-decide` unit tests of the format and device pairs. | |
-| NPC-7 | `anet-trust` settings round trip. | |
-| NPC-8 | `anet-serve` Linux test with the real worker under a delegated cgroup: the task on `npu-card` reaches the worker and is refused `no-card`; the load without `--npu-card-worker` is refused naming it. | |
-| NPC-9 | The same test reads the refused load's security event. | |
-| NPC-10 | `anet-serve` test with a worker that exits after `Started`. | |
+| NPC-1 | Unit tests of the protocol: a round trip of each message, an unknown field refused. | 2026-11-23: `cargo test -p anet-npu-card` passed 6 of 6 on macOS arm64 and on Linux arm64 (`every_message_comes_back_as_sent`, `refusal_codes_are_written_as_named`, `an_unknown_field_is_refused`, and the three stream checks). |
+| NPC-2 | `cargo check -p anet-npu-card` on this Mac (feature off); `build-npu-card-worker` for both lines on `linux-aarch64` (feature on). | 2026-11-23: the crate builds and its tests pass on macOS arm64 with the feature off, where no worker executable exists. `build-npu-card-worker` built `anet-npu-card` against line 4 (needs `libanet_accel_rt.so.4.24.0`) and line 5 (needs `libanet_accel_rt.so.5.5.0`) for `linux-aarch64`, each with RUNPATH `$ORIGIN` and no compiler warnings. `cargo clippy -p anet-npu-card --features runtime --all-targets -D warnings` clean on Linux arm64 against line 4. |
+| NPC-3 | A worker test with an unsealed descriptor and one whose size differs. | 2026-11-23: `the_worker_takes_only_a_sealed_file_of_the_named_size` passed against the line-4 and line-5 workers on Linux arm64: a plain file is refused `not-sealed`, a sealed copy named one byte larger is refused `not-sealed` naming the sizes, and the same sealed copy at its true size reaches the card check (`no-card`). |
+| NPC-4 | The built worker of each line in Docker, with no card: the matching test model is refused `no-card`; random bytes are refused `not-a-compiled-model`. | 2026-11-23, Linux arm64 in Docker, no card: the line-4 worker with ResNet-18 for Hailo-8 (49d77f78…) and the line-5 worker with ResNet-18 for Hailo-10H (73c940c9…) each parsed the model from sealed memory and refused it `no-card`, naming the architectures it was compiled for (`a_compiled_model_without_a_card_is_refused_and_recorded`); 4,096 bytes of 0x5a were refused `not-a-compiled-model` after the runtime reported "Unsupported hef version" (`bytes_that_are_not_a_compiled_model_are_refused`). The `wrong-architecture` refusal needs a card: owed. |
+| NPC-5 | Unit test of the input check in the bridge's caller. The run on a card is owed. | 2026-11-23: `streams::tests::each_mismatch_is_named` and `matching_tensors_pass` (count, name, order, size); the bridge also refuses any buffer that is not one whole frame of the configured model before the runtime reads it. The float32 run on a card is owed. |
+| NPC-6 | `anet-decide` unit tests of the format and device pairs. | 2026-11-23, macOS arm64: `cargo test -p anet-decide --lib npu_card` passed 6 of 6: `a_hef_entry_is_its_own_format`, `a_compiled_model_loads_on_the_card_and_answers_through_its_process` (the contract is checked before the process is asked), `a_refusal_of_the_process_is_named`, `a_compiled_model_on_another_device_is_refused` (CPU, GPU, NPU, through both loaders), `the_card_takes_only_compiled_models` (a tree model on `npu-card`, through both loaders), `an_allowance_below_two_files_is_refused_before_the_process_starts`. |
+| NPC-7 | `anet-trust` settings round trip. | 2026-11-23: `a_task_without_a_device_means_the_cpu` now also reads and writes `"npu-card"`; passed on macOS arm64. |
+| NPC-8 | `anet-serve` Linux test with the real worker under a delegated cgroup: the task on `npu-card` reaches the worker and is refused `no-card`; the load without `--npu-card-worker` is refused naming it. | 2026-11-23, Linux arm64 in a privileged container with a delegated cgroup: `tests/npu_card.rs` started each line's real worker through `CardWorkers` (environment cleared but for the runtime's log switch, no new privileges, a group of its own with `memory.max` and `cpu.max`) and was refused `no-card`. On macOS arm64, `tests/decisions.rs` `a_card_model_without_the_card_worker_is_refused` (a `.hef` bundle for the sensor task on `npu-card`, the service started without the option) is answered 404 `task_not_ready` naming `--npu-card-worker`, with no OpenVINO runtime loaded. |
+| NPC-9 | The same test reads the refused load's security event. | 2026-11-23: `a_compiled_model_without_a_card_is_refused_and_recorded` read the `model_load_refused` event carrying the bundle digest, the device `npu-card` and the `no-card` refusal; `a_worker_that_dies_…` reads two `model_loaded` events. |
+| NPC-10 | `anet-serve` test with a worker that exits after `Started`. | 2026-11-23, Linux arm64: `a_worker_that_dies_fails_its_decisions_and_the_model_loads_again` (a stub worker that exits at its first inference) passed: that decision and the next fail with the worker named and "must be loaded again", and the model then loads again. |
 | NPC-11 | The build script on `linux-aarch64` for both lines; `linux-x86_64` under emulation. | |
-| NPC-12 | Review. | |
+| NPC-12 | Review. | 2026-11-23: `security/threat-model.md` section "The NPU card worker (specs/0088)", and the specs/0082 row on unsigned models now controlled. |
 
 ## Design
 
@@ -116,3 +116,9 @@ Out of scope:
 ## Status log
 
 - 2026-11-23: Drafted and approved under Ibrahim Rayamah's instruction of that day.
+- 2026-11-23: Decisions made while building:
+  - **The cgroup directory:** NPC-8 caps each worker in a group of its own, so `anet serve` takes `--npu-card-cgroup <dir>` with `--npu-card-worker`, each refused without the other. The CPU cap is one core.
+  - **One environment variable:** the card runtime writes a log file into its working directory unless `ANET_ACCEL_RT_LOGGER_PATH` is `NONE`, so the worker starts with that one variable and in `/`. The runtime's messages go to standard error, which the service passes on. Seen in the first Linux run, where the read-only working directory made the runtime print "Failed checking path . access permissions".
+  - **Shared code:** the sealed-descriptor check moved into `anet-worker-channel` (`sealed::check_sealed`), used by the language-model worker and the card worker; `forbid_new_privileges` moved from the vision supervisor into `worker`, used by both.
+  - **The runtime build on AlmaLinux:** the runtime's nested protobuf build installs its CMake files under `lib64` on RHEL-family systems, where the runtime looks under `lib`; both lines' `cmake/external/protobuf.cmake` now pass `-DCMAKE_INSTALL_LIBDIR=lib`. CMake 4 in the release image also needs `CMAKE_POLICY_VERSION_MINIMUM=3.5` for the pinned externals.
+  - **Reproducible:** two builds of the line-4 worker gave the same `anet-npu-card` digest (33f05277…).

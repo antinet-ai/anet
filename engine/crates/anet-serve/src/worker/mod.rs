@@ -13,3 +13,23 @@ pub(crate) mod transport;
 
 pub use runtime::{WorkerEngine, WorkerModel, WorkerRuntime};
 pub use supervisor::WorkerConfig;
+
+/// Starts a worker so that nothing it runs can gain privileges, such as through a set-user-ID
+/// file (specs/0031; specs/0088 NPC-8).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn forbid_new_privileges(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure runs in the child between fork and exec and calls only prctl, which is
+    // async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) fn forbid_new_privileges(_command: &mut std::process::Command) {}

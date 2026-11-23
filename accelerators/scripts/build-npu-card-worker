@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Builds the NPU card worker `anet-npu-card` and the card runtime library it links, for one runtime
+# line and one Linux platform (specs/0088 NPC-11), in the release build image of specs/0079
+# (glibc 2.34), so the worker runs wherever `anet` runs. The runtime builds from the repository and
+# the pinned externals of vendor/accelerators/; the crates come from the network with the locked
+# digests, as in a release build. Writes both files and their SHA-256 to the output folder.
+#
+# Usage: accelerators/scripts/build-npu-card-worker <line-4|line-5> <linux-aarch64|linux-x86_64> <output folder>
+set -euo pipefail
+
+line="${1:?line-4 or line-5}"
+platform="${2:?linux-aarch64 or linux-x86_64}"
+output="${3:?an output folder}"
+
+repository="$(cd "$(dirname "$0")/../.." && pwd)"
+case "$line" in
+  line-4) externals="npu-card-4"; line_number=4 ;;
+  line-5) externals="npu-card-5"; line_number=5 ;;
+  *) echo "build-npu-card-worker: unknown line $line; expected line-4 or line-5" >&2; exit 2 ;;
+esac
+case "$platform" in
+  linux-x86_64)
+    docker_platform="linux/amd64"
+    base="quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650" ;;
+  linux-aarch64)
+    docker_platform="linux/arm64"
+    base="quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb" ;;
+  *) echo "build-npu-card-worker: unknown platform $platform; expected linux-aarch64 or linux-x86_64" >&2; exit 2 ;;
+esac
+if [ ! -d "$repository/vendor/accelerators/$externals" ]; then
+  echo "build-npu-card-worker: vendor/accelerators/$externals is not fetched (run accelerators/scripts/fetch-third-party)" >&2
+  exit 1
+fi
+
+release_image="anet-release-build:${platform}"
+docker build --platform "$docker_platform" --build-arg "BASE=$base" -t "$release_image" \
+  "$repository/release/linux-build" >/dev/null
+mkdir -p "$output"
+docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e "LINE=$line" -e "LINE_NUMBER=$line_number" \
+  -e CARGO_TARGET_DIR=/tmp/target -e CARGO_HOME=/tmp/cargo-home \
+  -v "$repository:/source:ro" \
+  -v "$repository/vendor/accelerators/$externals:/externals-source:ro" \
+  -v "$(cd "$output" && pwd):/out" \
+  -w /source/engine "$release_image" bash -c '
+    set -euo pipefail
+    # The runtime build compiles protobuf inside the externals folder, so it works on a copy.
+    cp -r /externals-source /tmp/externals
+    # CMake 4 refuses projects that ask for compatibility with releases before 3.5, which some of
+    # the pinned externals do; the policy floor keeps their builds as they were.
+    cmake -S "/source/accelerators/npu-card/$LINE" -B /tmp/runtime-build -G "Unix Makefiles" \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DANET_ACCEL_BUILD_TOOLS=OFF -DANET_ACCEL_EXTERNAL_DIR=/tmp/externals \
+      -DFETCHCONTENT_FULLY_DISCONNECTED=ON >/tmp/configure.log 2>&1 \
+      || { tail -60 /tmp/configure.log; exit 1; }
+    cmake --build /tmp/runtime-build --target libanet_accel_rt -j "$(nproc)" >/tmp/build.log 2>&1 \
+      || { tail -60 /tmp/build.log; exit 1; }
+    library="$(find /tmp/runtime-build -name "libanet_accel_rt.so.*" -type f | head -1)"
+    [ -n "$library" ] || { echo "build-npu-card-worker: the runtime library was not built" >&2; exit 1; }
+    mkdir -p /tmp/runtime/lib
+    cp -r "/source/accelerators/npu-card/$LINE/anet_accel_rt/libanet_accel_rt/include" /tmp/runtime/include
+    cp "$library" /tmp/runtime/lib/
+    soname="$(readelf -d "$library" | sed -n "s/.*(SONAME).*\[\(.*\)\]/\1/p")"
+    ln -s "$(basename "$library")" "/tmp/runtime/lib/libanet_accel_rt.so"
+    if [ "$soname" != "$(basename "$library")" ]; then
+      ln -s "$(basename "$library")" "/tmp/runtime/lib/$soname"
+    fi
+    ANET_NPU_CARD_RUNTIME=/tmp/runtime ANET_NPU_CARD_LINE="$LINE_NUMBER" \
+      cargo build --release --locked -p anet-npu-card --features runtime --bin anet-npu-card
+    needed="$(readelf -d /tmp/target/release/anet-npu-card | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p")"
+    printf "%s\n" "$needed" | grep -qx "$soname" \
+      || { echo "build-npu-card-worker: anet-npu-card does not link $soname" >&2; exit 1; }
+    cp /tmp/target/release/anet-npu-card /out/
+    cp "$library" "/out/$soname"
+    (cd /out && sha256sum anet-npu-card "$soname" | tee SHA256SUMS)
+  '

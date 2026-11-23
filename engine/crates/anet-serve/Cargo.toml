@@ -18,6 +18,7 @@ anet-decide = { path = "../anet-decide" }
 anet-explain = { path = "../anet-explain" }
 anet-gguf = { path = "../anet-gguf" }
 anet-media = { path = "../anet-media" }
+anet-npu-card = { path = "../anet-npu-card" }
 anet-onnx = { path = "../anet-onnx" }
 anet-host = { path = "../anet-host" }
 anet-host-helper = { path = "../anet-host-helper" }

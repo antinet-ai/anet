@@ -2,6 +2,7 @@
 //! memory, compiled for the CPU and run on its own worker in the idle class
 //! (DEC-6 to DEC-13, specs/0024 FMT-1 to FMT-8).
 
+use crate::elsewhere::{ElsewhereError, ElsewhereRuntime, StartElsewhere};
 use crate::errors::{InferError, LoadDecisionModelError, WorkerSetupError};
 use crate::openvino::{CompiledModel, Core, InferRequest, Model, Tensor};
 use crate::runtime::{DecisionRuntime, record_refusal};
@@ -27,6 +28,8 @@ pub enum EntryFormat {
     Onnx,
     /// A tree ensemble in the engine's tree library's file format (specs/0081 TRE-3).
     Trees,
+    /// A model compiled for an NPU card, run by the card worker (specs/0088 NPC-6).
+    Hef,
 }
 
 impl EntryFormat {
@@ -37,6 +40,8 @@ impl EntryFormat {
             Some(Self::Onnx)
         } else if entry.ends_with(".trees") {
             Some(Self::Trees)
+        } else if entry.ends_with(".hef") {
+            Some(Self::Hef)
         } else {
             None
         }
@@ -47,6 +52,7 @@ impl EntryFormat {
             Self::Ir => "ir",
             Self::Onnx => "onnx",
             Self::Trees => "trees",
+            Self::Hef => "hef",
         }
     }
 }
@@ -57,15 +63,18 @@ pub enum Device {
     Cpu,
     Gpu,
     Npu,
+    /// A plug-in NPU card, reached through the card worker process (specs/0088).
+    NpuCard,
 }
 
 impl Device {
-    /// OpenVINO's name for the device.
-    pub fn as_openvino(self) -> &'static str {
+    /// OpenVINO's name for the device; `None` for the NPU card, which OpenVINO does not drive.
+    pub fn as_openvino(self) -> Option<&'static str> {
         match self {
-            Self::Cpu => "CPU",
-            Self::Gpu => "GPU",
-            Self::Npu => "NPU",
+            Self::Cpu => Some("CPU"),
+            Self::Gpu => Some("GPU"),
+            Self::Npu => Some("NPU"),
+            Self::NpuCard => None,
         }
     }
 
@@ -74,6 +83,7 @@ impl Device {
             Self::Cpu => "cpu",
             Self::Gpu => "gpu",
             Self::Npu => "npu",
+            Self::NpuCard => "npu-card",
         }
     }
 
@@ -81,7 +91,9 @@ impl Device {
     /// with more than one device of a kind lists them numbered, `GPU.0` and
     /// `GPU.1`, and not the bare name, which the compile still accepts.
     pub(crate) fn is_among(self, available: &[String]) -> bool {
-        let name = self.as_openvino();
+        let Some(name) = self.as_openvino() else {
+            return false;
+        };
         available.iter().any(|listed| {
             listed == name
                 || listed
@@ -179,8 +191,10 @@ pub struct DecisionModel {
     requests: Option<mpsc::Sender<InferenceRequest>>,
     worker: Option<JoinHandle<()>>,
     /// The OpenVINO runtime an IR or ONNX model runs on; `None` for a tree model, which runs on
-    /// the engine's own tree library (specs/0081 TRE-7).
+    /// the engine's own tree library (specs/0081 TRE-7), and for a model in another process.
     runtime: Option<Arc<DecisionRuntime>>,
+    /// The process a compiled card model runs in (specs/0088).
+    elsewhere: Option<ElsewhereRuntime>,
     _memory: MemoryReservation,
 }
 
@@ -205,7 +219,7 @@ impl DecisionModel {
     ) -> Result<Self, LoadDecisionModelError> {
         Self::load_recorded(
             session,
-            Some(runtime),
+            Backend::InProcess(Some(runtime)),
             bundle,
             threads,
             memory_bytes,
@@ -229,7 +243,7 @@ impl DecisionModel {
     ) -> Result<Self, LoadDecisionModelError> {
         Self::load_recorded(
             session,
-            None,
+            Backend::InProcess(None),
             bundle,
             threads,
             memory_bytes,
@@ -239,10 +253,34 @@ impl DecisionModel {
         )
     }
 
+    /// Loads a verified bundle whose entry is compiled for an NPU card (`.hef`) on the device
+    /// `npu-card`, in the process `starter` starts (specs/0088 NPC-6 to NPC-9). Any other entry or
+    /// device is refused, naming both. The same records and the same worker thread apply as for
+    /// `load`, and the process's executable is recorded as the runtime.
+    pub fn load_elsewhere(
+        session: &Session,
+        starter: &dyn StartElsewhere,
+        bundle: VerifiedBundle,
+        memory_bytes: u64,
+        device: Device,
+        budget: &Arc<EngineBudget>,
+    ) -> Result<Self, LoadDecisionModelError> {
+        Self::load_recorded(
+            session,
+            Backend::Elsewhere(starter),
+            bundle,
+            NonZeroU32::MIN,
+            memory_bytes,
+            &[],
+            device,
+            budget,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn load_recorded(
         session: &Session,
-        runtime: Option<&Arc<DecisionRuntime>>,
+        backend: Backend<'_>,
         bundle: VerifiedBundle,
         threads: NonZeroU32,
         memory_bytes: u64,
@@ -257,15 +295,21 @@ impl DecisionModel {
         let role = bundle.role();
         let format = EntryFormat::from_entry_name(bundle.entry_name());
         let security_log = Arc::clone(bundle.security_log());
-        match Self::load_unrecorded(
-            runtime,
-            bundle,
-            threads,
-            memory_bytes,
-            shapes,
-            device,
-            budget,
-        ) {
+        let loaded = match backend {
+            Backend::InProcess(runtime) => Self::load_unrecorded(
+                runtime,
+                bundle,
+                threads,
+                memory_bytes,
+                shapes,
+                device,
+                budget,
+            ),
+            Backend::Elsewhere(starter) => {
+                Self::load_elsewhere_unrecorded(starter, bundle, memory_bytes, device, budget)
+            }
+        };
+        match loaded {
             Ok(model) => {
                 let mut event =
                     SecurityEvent::new(SecurityEventKind::ModelLoaded, SECURITY_EVENT_SOURCE)
@@ -278,8 +322,17 @@ impl DecisionModel {
                         .field("threads", u64::from(threads.get()))
                         .field("memory_measured", model.memory_measured)
                         .field("memory_allowance", model.memory_allowance);
-                if model.runtime.is_none() {
-                    event = event.field("runtime_name", crate::trees::runtime_name());
+                match (&model.runtime, &model.elsewhere) {
+                    (Some(_), _) => {}
+                    (None, Some(elsewhere)) => {
+                        event = event
+                            .field("runtime_name", elsewhere.name.as_str())
+                            .field("target", elsewhere.target.as_str())
+                            .field("version", model.version);
+                    }
+                    (None, None) => {
+                        event = event.field("runtime_name", crate::trees::runtime_name());
+                    }
                 }
                 if let Some(header) = model.onnx_header {
                     event = with_onnx_header(event, header);
@@ -327,6 +380,14 @@ impl DecisionModel {
                 entry: entry_name.clone(),
             }
         })?;
+        if format == EntryFormat::Hef {
+            return Err(LoadDecisionModelError::CompiledModelNeedsTheCard { device });
+        }
+        if device == Device::NpuCard {
+            return Err(LoadDecisionModelError::CardTakesCompiledModels {
+                format: format.as_str(),
+            });
+        }
         if format == EntryFormat::Trees {
             return Self::load_trees_unrecorded(
                 bundle,
@@ -374,7 +435,9 @@ impl DecisionModel {
                 (Some(weights_name), floor)
             }
             EntryFormat::Onnx => (None, entry_size.saturating_mul(3)),
-            EntryFormat::Trees => unreachable!("tree entries return above"),
+            EntryFormat::Trees | EntryFormat::Hef => {
+                unreachable!("tree and compiled-card entries return above")
+            }
         };
         budget.check_threads(threads)?;
         if device == Device::Cpu {
@@ -463,6 +526,7 @@ impl DecisionModel {
             requests: Some(request_sender),
             worker: Some(worker),
             runtime: Some(Arc::clone(runtime)),
+            elsewhere: None,
             _memory: memory,
         })
     }
@@ -548,6 +612,7 @@ impl DecisionModel {
             requests: Some(request_sender),
             worker: Some(worker),
             runtime: None,
+            elsewhere: None,
             _memory: memory,
         })
     }
@@ -588,10 +653,19 @@ impl DecisionModel {
     /// The digest of the runtime bundle the model runs on; for a tree model, the digest of the
     /// built-in tree library's name and version (specs/0081 TRE-7).
     pub fn runtime_digest(&self) -> Sha256Digest {
-        match &self.runtime {
-            Some(runtime) => runtime.bundle_digest(),
-            None => crate::trees::runtime_digest(),
+        match (&self.runtime, &self.elsewhere) {
+            (Some(runtime), _) => runtime.bundle_digest(),
+            (None, Some(elsewhere)) => elsewhere.digest,
+            (None, None) => crate::trees::runtime_digest(),
         }
+    }
+
+    /// The hardware a model in another process runs on, such as the card's architecture
+    /// (specs/0088 NPC-9); `None` for a model in this process.
+    pub fn target(&self) -> Option<&str> {
+        self.elsewhere
+            .as_ref()
+            .map(|elsewhere| elsewhere.target.as_str())
     }
 
     /// The private memory the process gained over compiling the model and
@@ -654,6 +728,130 @@ impl DecisionModel {
             .send(request)
             .map_err(|_| InferError::WorkerGone)?;
         reply_receiver.recv().map_err(|_| InferError::WorkerGone)?
+    }
+}
+
+/// Where a decision model runs: in this process, on OpenVINO or the tree library, or in a
+/// process `anet-serve` starts for it (specs/0088).
+enum Backend<'starter> {
+    InProcess(Option<&'starter Arc<DecisionRuntime>>),
+    Elsewhere(&'starter dyn StartElsewhere),
+}
+
+impl DecisionModel {
+    /// NPC-6: a `.hef` on `npu-card` only. The floor is the file twice, the sealed copy the
+    /// process maps and the copy the card runtime keeps.
+    fn load_elsewhere_unrecorded(
+        starter: &dyn StartElsewhere,
+        bundle: VerifiedBundle,
+        memory_bytes: u64,
+        device: Device,
+        budget: &Arc<EngineBudget>,
+    ) -> Result<Self, LoadDecisionModelError> {
+        let role = bundle.role();
+        let is_decision_role = !role.is_language_model() && !role.is_inference_runtime();
+        if !is_decision_role || bundle.kind() != BundleKind::Base {
+            return Err(LoadDecisionModelError::NotADecisionBundle {
+                role: bundle.role(),
+                kind: bundle.kind(),
+            });
+        }
+        let entry_name = bundle.entry_name().to_string();
+        let format = EntryFormat::from_entry_name(&entry_name).ok_or_else(|| {
+            LoadDecisionModelError::EntryFormatNotSupported {
+                entry: entry_name.clone(),
+            }
+        })?;
+        if format != EntryFormat::Hef {
+            return Err(LoadDecisionModelError::CardTakesCompiledModels {
+                format: format.as_str(),
+            });
+        }
+        if device != Device::NpuCard {
+            return Err(LoadDecisionModelError::CompiledModelNeedsTheCard { device });
+        }
+        let entry_size = bundle
+            .files()
+            .iter()
+            .find(|file| file.name == entry_name)
+            .map(|file| file.size)
+            .ok_or_else(|| LoadDecisionModelError::EntryNotListed {
+                name: entry_name.clone(),
+            })?;
+        let floor = entry_size.saturating_mul(2);
+        if memory_bytes < floor {
+            return Err(LoadDecisionModelError::AllowanceBelowFloor {
+                allowance: memory_bytes,
+                floor,
+            });
+        }
+        let memory = budget.reserve(memory_bytes, "A decision model")?;
+        let digest = bundle.digest();
+        let role = bundle.role();
+        let version = bundle.version();
+        let started =
+            starter
+                .start(bundle, &entry_name, memory_bytes)
+                .map_err(|error| match error {
+                    ElsewhereError::Refused { code, message } => {
+                        LoadDecisionModelError::RefusedElsewhere { code, message }
+                    }
+                    ElsewhereError::Failed(message) => {
+                        LoadDecisionModelError::FailedElsewhere(message)
+                    }
+                })?;
+        let ports = Ports {
+            inputs: started.inputs,
+            outputs: started.outputs,
+            memory_measured: 0,
+            precision: started.precision,
+        };
+        let elsewhere = ElsewhereRuntime {
+            name: started.runtime_name,
+            digest: started.runtime_digest,
+            target: started.target,
+        };
+        let model = started.model;
+        let (setup_sender, setup_receiver) = mpsc::channel::<Result<Ports, WorkerSetupError>>();
+        let (request_sender, request_receiver) = mpsc::channel::<InferenceRequest>();
+        let worker = std::thread::Builder::new()
+            .name(format!("anet-decide {digest}"))
+            .spawn(move || {
+                crate::elsewhere::run_worker(model, ports, &setup_sender, &request_receiver);
+            })
+            .map_err(|source| {
+                LoadDecisionModelError::Worker(WorkerSetupError::IdleClass(source))
+            })?;
+        let ports = match setup_receiver.recv() {
+            Ok(Ok(ports)) => ports,
+            Ok(Err(error)) => {
+                drop(request_sender);
+                let _ = worker.join();
+                return Err(error.into());
+            }
+            Err(_) => {
+                let _ = worker.join();
+                return Err(LoadDecisionModelError::WorkerGone);
+            }
+        };
+        Ok(Self {
+            digest,
+            role,
+            version,
+            format,
+            onnx_header: None,
+            device,
+            precision: ports.precision,
+            inputs: ports.inputs,
+            outputs: ports.outputs,
+            memory_measured: ports.memory_measured,
+            memory_allowance: memory_bytes,
+            requests: Some(request_sender),
+            worker: Some(worker),
+            runtime: None,
+            elsewhere: Some(elsewhere),
+            _memory: memory,
+        })
     }
 }
 
@@ -828,9 +1026,16 @@ fn set_up(
         ],
         Device::Gpu => vec![(PINNING_KEY, "NO"), (PRECISION_KEY, PRECISION)],
         Device::Npu => vec![(PRECISION_KEY, PRECISION)],
+        Device::NpuCard => Vec::new(),
     };
+    let device_name = device
+        .as_openvino()
+        .ok_or_else(|| WorkerSetupError::DeviceNotAvailable {
+            device,
+            available: available.clone(),
+        })?;
     let compiled = core
-        .compile(&model, device.as_openvino(), &properties)
+        .compile(&model, device_name, &properties)
         .map_err(|source| WorkerSetupError::Compile { device, source })?;
 
     if device == Device::Cpu {

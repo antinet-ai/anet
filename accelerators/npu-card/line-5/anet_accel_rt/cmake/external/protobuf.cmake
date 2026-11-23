@@ -27,6 +27,9 @@ if(NOT protobuf_POPULATED)
             CONFIGURE_ARGS
                 -DCMAKE_BUILD_TYPE=${TOOL_BUILD_TYPE}
                 -DCMAKE_INSTALL_PREFIX=${PROTOBUF_INSTALL_DIR}
+                # RHEL-family systems install to lib64 by default; the include below reads lib
+                # (specs/0088, the release build image is AlmaLinux 9).
+                -DCMAKE_INSTALL_LIBDIR=lib
 
                 -Dprotobuf_BUILD_TESTS:BOOL=OFF
                 -Dprotobuf_WITH_ZLIB:BOOL=OFF

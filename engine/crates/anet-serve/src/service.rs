@@ -134,7 +134,11 @@ impl Service {
         let vision = open_vision(config.vision, &store, &log, &access, records.clone())?;
         #[cfg(not(unix))]
         open_vision(config.vision, &store, &log, &access)?;
-        let tasks = Arc::new(Tasks::new(config.tasks, records));
+        let card_workers = match config.npu_card {
+            Some(npu_card) => Some(crate::npu_card::CardWorkers::new(npu_card)?),
+            None => None,
+        };
+        let tasks = Arc::new(Tasks::new(config.tasks, records, card_workers));
         // The network listener's identity is checked before anything listens
         // (specs/0035, NET-2).
         let network = match config.network {

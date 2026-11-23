@@ -282,6 +282,7 @@ impl ServeError {
             | ServeError::DecisionModelLoad(LoadDecisionModelError::Worker(
                 WorkerSetupError::DeviceNotAvailable { .. },
             ))
+            | ServeError::DecisionModelLoad(LoadDecisionModelError::RefusedElsewhere { .. })
             | ServeError::WorkerExited(_)
             | ServeError::VisionNotConfigured
             | ServeError::TypedNotConfigured

@@ -176,6 +176,9 @@ pub enum TaskDevice {
     Cpu,
     Gpu,
     Npu,
+    /// A plug-in NPU card, reached through the card worker (specs/0088 NPC-7).
+    #[serde(rename = "npu-card")]
+    NpuCard,
 }
 
 impl TaskDevice {
@@ -184,6 +187,7 @@ impl TaskDevice {
             Self::Cpu => "cpu",
             Self::Gpu => "gpu",
             Self::Npu => "npu",
+            Self::NpuCard => "npu-card",
         }
     }
 }
@@ -1064,6 +1068,13 @@ mod task_device_tests {
         assert_eq!(with.device, TaskDevice::Npu);
         let written = serde_json::to_value(&with).unwrap();
         assert_eq!(written["device"], "npu");
+        let card: TaskSettings = serde_json::from_str(
+            r#"{"threshold":0.5,"model_allowance_bytes":1,"device":"npu-card","config":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(card.device, TaskDevice::NpuCard);
+        assert_eq!(serde_json::to_value(&card).unwrap()["device"], "npu-card");
+        assert_eq!(TaskDevice::NpuCard.as_str(), "npu-card");
         let unknown: Result<TaskSettings, _> = serde_json::from_str(
             r#"{"threshold":0.5,"model_allowance_bytes":1,"device":"tpu","config":{}}"#,
         );
