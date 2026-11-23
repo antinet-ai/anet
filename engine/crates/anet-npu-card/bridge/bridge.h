@@ -126,6 +126,23 @@ int anet_card_vlm_generate(anet_card_vision_model *model, const char *const *mes
 
 void anet_card_vlm_close(anet_card_vision_model *model);
 
+/* A speech-to-text model on the card (specs/0097). */
+typedef struct anet_card_speech_model anet_card_speech_model;
+
+/* Loads the speech model on the card, sent from this memory, which must stay valid for as long as
+ * the model lives. */
+int anet_card_stt_open(const void *bytes, size_t size, anet_card_speech_model **model,
+                       char *message, size_t message_size);
+
+/* The segments of one clip of `sample_count` samples (float32, mono, 16 kHz) as a JSON array of
+ * objects with `start_seconds`, `end_seconds` and `text`, to be freed with anet_card_free_string.
+ * With `translate` nonzero the text is in English; `language` may be NULL to detect it. */
+int anet_card_stt_transcribe(anet_card_speech_model *model, const float *samples,
+                             size_t sample_count, int translate, const char *language,
+                             char **segments_json, char *message, size_t message_size);
+
+void anet_card_stt_close(anet_card_speech_model *model);
+
 void anet_card_free_string(char *string);
 
 #ifdef __cplusplus

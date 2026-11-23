@@ -35,6 +35,19 @@ anet_accel_status Speech2TextParams::set_model(std::string_view hef_path)
     return ANET_ACCEL_SUCCESS;
 }
 
+anet_accel_status Speech2TextParams::set_model_buffer(const MemoryView &hef_buffer)
+{
+    CHECK(!hef_buffer.empty(), ANET_ACCEL_INVALID_ARGUMENT, "The model buffer is empty.");
+    m_hef_path.clear();
+    m_hef_buffer = hef_buffer;
+    return ANET_ACCEL_SUCCESS;
+}
+
+const MemoryView& Speech2TextParams::hef_buffer() const
+{
+    return m_hef_buffer;
+}
+
 std::string_view Speech2TextParams::hef() const
 {
     return m_hef_path;
@@ -135,14 +148,23 @@ Speech2Text::Impl::~Impl()
 
 Expected<std::unique_ptr<Speech2Text::Impl>> Speech2Text::Impl::create_unique(std::shared_ptr<anet_accel_rt::VDevice> vdevice, const Speech2TextParams &speech2text_params)
 {
-    CHECK(!speech2text_params.hef().empty(), ANET_ACCEL_INVALID_OPERATION, "Failed to create Speech2Text. HEF was not set.");
+    // A model held in memory is sent from that memory, never read from a file (specs/0097 CST-1).
+    const bool is_in_memory = !speech2text_params.hef_buffer().empty();
+    CHECK(is_in_memory || !speech2text_params.hef().empty(), ANET_ACCEL_INVALID_OPERATION, "Failed to create Speech2Text. HEF was not set.");
 
     auto vdevice_params = vdevice->get_params();
     TRY(auto session_wrapper, GenAICommon::create_session_wrapper(vdevice, DEFAULT_SPEECH2TEXT_CONNECTION_PORT));
 
     TRY(auto create_speech2text_request, Speech2TextCreateSerializer::serialize_request(vdevice_params));
     std::vector<MemoryView> write_buffers = { MemoryView(create_speech2text_request) };
-    TRY(auto hef_data, read_binary_file(std::string(speech2text_params.hef()), BufferStorageParams::create_dma()));
+    const auto model_bytes = [&]() -> Expected<Buffer> {
+        if (is_in_memory) {
+            const auto &hef_buffer = speech2text_params.hef_buffer();
+            return Buffer::create(hef_buffer.data(), hef_buffer.size(), BufferStorageParams::create_dma());
+        }
+        return read_binary_file(std::string(speech2text_params.hef()), BufferStorageParams::create_dma());
+    };
+    TRY(auto hef_data, model_bytes());
     write_buffers.push_back(MemoryView(hef_data));
     TRY(auto create_speech2text_reply, session_wrapper->execute(write_buffers));
     TRY(auto default_generator_params, Speech2TextCreateSerializer::deserialize_reply(MemoryView(*create_speech2text_reply)));

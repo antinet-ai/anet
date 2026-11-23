@@ -3,10 +3,13 @@
 //! the prompt's counts, then pieces. A conversation continues on the card only for the same owner
 //! with the same template settings and tools.
 
+use crate::answer::samples_of;
 use crate::answer::{ConversationKey, PendingText, may_continue};
-use crate::bridge::{AnswerPrompt, AnswerSink, BridgeError, LanguageModel, VisionModel};
-use crate::protocol::FromWorker;
+use crate::bridge::{
+    AnswerPrompt, AnswerSink, BridgeError, LanguageModel, SpeechModel, VisionModel,
+};
 use crate::protocol::RefusalCode;
+use crate::protocol::{FromWorker, SpeechTask};
 use crate::worker::{Generation, Mapping, WorkerError, refusal, refused};
 use anet_worker_channel::framing::{Packet, ProtocolError};
 use anet_worker_channel::transport::ChannelWriter;
@@ -16,6 +19,7 @@ use anet_worker_channel::transport::ChannelWriter;
 pub(crate) enum LanguageOnCard {
     Text(LoadedLanguage),
     Vision(LoadedVision),
+    Speech(LoadedSpeech),
 }
 
 impl LanguageOnCard {
@@ -36,6 +40,44 @@ impl LanguageOnCard {
                 language.generate(writer, request, generation)
             }
             Self::Vision(vision) => vision.generate(writer, request, generation),
+            // specs/0097 CST-2: a speech model is never asked to chat.
+            Self::Speech(_) => Ok(refused(refusal(
+                RefusalCode::InvalidInput,
+                "a speech-to-text model answers transcriptions, not chat",
+            ))),
+        }
+    }
+}
+
+/// A speech-to-text model on the card (specs/0097).
+pub(crate) struct LoadedSpeech {
+    model: SpeechModel,
+    _mapping: Mapping,
+}
+
+impl LoadedSpeech {
+    pub(crate) fn new(model: SpeechModel, mapping: Mapping) -> Self {
+        Self {
+            model,
+            _mapping: mapping,
+        }
+    }
+
+    /// CST-6: `clip` is float32 samples, little-endian, which must lie in [-1, 1].
+    pub(crate) fn transcribe(
+        &mut self,
+        clip: &[u8],
+        task: SpeechTask,
+        language: Option<&str>,
+    ) -> FromWorker {
+        let samples = match samples_of(clip) {
+            Ok(samples) => samples,
+            Err(reason) => return refused(refusal(RefusalCode::InvalidInput, reason)),
+        };
+        match self.model.transcribe(&samples, task, language) {
+            Ok(segments) => FromWorker::Transcribed { segments },
+            Err(BridgeError::Refused { code, message }) => refused(refusal(code, message)),
+            Err(BridgeError::Failed(message)) => FromWorker::Failed { message },
         }
     }
 }

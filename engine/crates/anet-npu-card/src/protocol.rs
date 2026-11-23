@@ -9,7 +9,7 @@ use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const CARD_PROTOCOL_VERSION: u32 = 5;
+pub const CARD_PROTOCOL_VERSION: u32 = 6;
 
 /// The most one packet may hold either way. A compiled model arrives as a descriptor, not as
 /// bytes, so only tensors fill packets: 64 MiB is a 2048 × 2048 image of four float channels.
@@ -109,7 +109,48 @@ pub enum ToWorker {
         tools: Vec<String>,
         settings: GenerationSettings,
     },
+    /// The speech in the packet's one binary part, PCM float32 little-endian, mono, at 16 kHz, as
+    /// text (specs/0097 CST-6).
+    Transcribe {
+        task: SpeechTask,
+        /// The spoken language as a code (`en`, `de`); `None` lets the model detect it.
+        language: Option<String>,
+    },
     Shutdown,
+}
+
+/// What a speech-to-text model is asked to write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpeechTask {
+    /// The words in the language spoken.
+    Transcribe,
+    /// The words in English.
+    Translate,
+}
+
+/// The rate, in samples a second, a speech-to-text model on the card takes.
+pub const SPEECH_SAMPLE_RATE: u32 = 16_000;
+
+/// One stretch of speech and its text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeechSegment {
+    pub start_seconds: f32,
+    pub end_seconds: f32,
+    pub text: String,
+}
+
+/// The kind of language model a worker loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum LanguageKind {
+    /// Chat on text (specs/0094).
+    Text,
+    /// Chat on text and images, each given at `frame` (specs/0096).
+    Vision { frame: Frame },
+    /// Speech to text (specs/0097).
+    Speech,
 }
 
 /// How one answer is sampled. A temperature of 0 is greedy decoding.
@@ -216,9 +257,8 @@ pub enum FromWorker {
     LanguageModelLoaded {
         card: String,
         resources: Vec<String>,
-        /// The frame each image is given in, for a vision-language model (specs/0096 CVL-2);
-        /// `None` for a text model.
-        frame: Option<Frame>,
+        /// What the model is, read from its own configuration (specs/0096 CVL-2, specs/0097 CST-2).
+        kind: LanguageKind,
     },
     /// The prompt is read: the tokens it added to the card's context, and the tokens kept from the
     /// conversation before it (specs/0094 CCR-3).
@@ -229,6 +269,10 @@ pub enum FromWorker {
     /// One generated token's text.
     Piece {
         text: String,
+    },
+    /// The speech, as segments of text with their start and end in seconds (specs/0097 CST-6).
+    Transcribed {
+        segments: Vec<SpeechSegment>,
     },
     /// The answer ended, after `pieces` tokens, with the tool calls the chat library parsed from
     /// it (specs/0095 CTC-3).
@@ -292,6 +336,12 @@ mod tests {
             tools: vec![r#"{"type":"function","function":{"name":"read_tag"}}"#.to_string()],
             settings: settings(),
         });
+        for task in [SpeechTask::Transcribe, SpeechTask::Translate] {
+            round_trip_to_worker(ToWorker::Transcribe {
+                task,
+                language: Some("de".to_string()),
+            });
+        }
         round_trip_to_worker(ToWorker::Shutdown);
         round_trip_from_worker(FromWorker::Started {
             version: CARD_PROTOCOL_VERSION,
@@ -325,15 +375,29 @@ mod tests {
         round_trip_from_worker(FromWorker::LanguageModelLoaded {
             card: "CARD10H".to_string(),
             resources: vec!["tokenizer.json".to_string()],
-            frame: None,
+            kind: LanguageKind::Text,
         });
         round_trip_from_worker(FromWorker::LanguageModelLoaded {
             card: "CARD10H".to_string(),
             resources: vec!["tokenizer.json".to_string()],
-            frame: Some(Frame {
-                width: 336,
-                height: 336,
-            }),
+            kind: LanguageKind::Vision {
+                frame: Frame {
+                    width: 336,
+                    height: 336,
+                },
+            },
+        });
+        round_trip_from_worker(FromWorker::LanguageModelLoaded {
+            card: "CARD10H".to_string(),
+            resources: vec!["tokenizer.json".to_string()],
+            kind: LanguageKind::Speech,
+        });
+        round_trip_from_worker(FromWorker::Transcribed {
+            segments: vec![SpeechSegment {
+                start_seconds: 0.0,
+                end_seconds: 2.5,
+                text: " Pump two is leaking.".to_string(),
+            }],
         });
         round_trip_from_worker(FromWorker::Prompted {
             prompt_tokens: 12,

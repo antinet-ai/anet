@@ -4,6 +4,8 @@
 //! import of further signed bundles into the site.
 #![allow(dead_code)]
 
+#[cfg(target_os = "linux")]
+pub mod card;
 pub mod embedding_site;
 pub mod sdk;
 
@@ -196,14 +198,14 @@ impl Connection {
     }
 
     /// A request with a body of bytes and extra headers; the answer's
-    /// status, headers and JSON body.
-    pub async fn bytes(
+    /// status, headers and body as it came.
+    pub async fn raw_bytes(
         &mut self,
         method: &str,
         path: &str,
         headers: &[(&str, String)],
         body: Vec<u8>,
-    ) -> (u16, hyper::HeaderMap, serde_json::Value) {
+    ) -> (u16, hyper::HeaderMap, Bytes) {
         let mut request = hyper::Request::builder()
             .method(method)
             .uri(path)
@@ -222,6 +224,19 @@ impl Connection {
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, body)
+    }
+
+    /// A request with a body of bytes and extra headers; the answer's
+    /// status, headers and JSON body.
+    pub async fn bytes(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+    ) -> (u16, hyper::HeaderMap, serde_json::Value) {
+        let (status, headers, body) = self.raw_bytes(method, path, headers, body).await;
         let value = if body.is_empty() {
             serde_json::Value::Null
         } else {

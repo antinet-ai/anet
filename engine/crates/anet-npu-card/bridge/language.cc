@@ -80,7 +80,11 @@ extern "C" int anet_card_lm_describe(const void *bytes, size_t size, char **desc
                     "the compiled model's " + CONFIGURATION_RESOURCE + " is not a JSON object");
     }
     const bool vision = config_json.contains("image_pad");
+    // specs/0097 CST-2: a speech-to-text model's configuration names its mel bins and task tokens.
+    const bool speech =
+        config_json.contains("num_mel_bins") && config_json.contains("task_transcribe_token_id");
     std::string out = "{\"vision\":" + std::string(vision ? "true" : "false") +
+                      ",\"speech\":" + std::string(speech ? "true" : "false") +
                       ",\"resources\":[" + found + "],\"chunks\":" +
                       std::to_string(parsed.value().chunks.size()) +
                       ",\"bytes\":" + std::to_string(parsed.value().total_hef_size) + "}";

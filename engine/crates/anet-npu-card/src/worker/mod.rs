@@ -11,6 +11,11 @@ use anet_worker_channel::framing::{Packet, ProtocolError, WireFile};
 use anet_worker_channel::transport::{ChannelReader, ChannelWriter, ReceivedDescriptor};
 use std::os::fd::{AsFd, AsRawFd};
 
+mod language;
+
+#[cfg(card_language_models)]
+pub(crate) use language::Generation;
+
 /// The runtime line this worker is built against, from the build script.
 const LINE: &str = env!("ANET_NPU_CARD_LINE");
 
@@ -222,6 +227,11 @@ pub fn run() -> Result<(), WorkerError> {
                     Err(refusal) => (refused(refusal), Vec::new()),
                 }
             }
+            ToWorker::Transcribe { task, language } => (
+                worker.transcribe(task, language.as_deref(), &received.packet.blobs),
+                Vec::new(),
+            ),
+            #[cfg(card_language_models)]
             ToWorker::Generate {
                 owner,
                 messages,
@@ -242,20 +252,17 @@ pub fn run() -> Result<(), WorkerError> {
                 )?,
                 Vec::new(),
             ),
+            #[cfg(not(card_language_models))]
+            ToWorker::Generate { .. } => (
+                refused(refusal(
+                    RefusalCode::OutOfOrder,
+                    "an answer was asked before a language model",
+                )),
+                Vec::new(),
+            ),
         };
         worker.reply(request, &reply, blobs)?;
     }
-}
-
-/// One `Generate` as the worker reads it.
-pub(crate) struct Generation {
-    pub(crate) owner: String,
-    pub(crate) messages: Vec<String>,
-    pub(crate) template_settings: std::collections::BTreeMap<String, bool>,
-    pub(crate) tools: Vec<String>,
-    pub(crate) settings: crate::protocol::GenerationSettings,
-    /// One packed RGB frame per image part, for a vision-language model (specs/0096 CVL-5).
-    pub(crate) frames: Vec<Vec<u8>>,
 }
 
 pub(crate) fn refused(refusal: Refusal) -> FromWorker {
@@ -353,117 +360,6 @@ impl Worker {
                 )
             })?;
         map_sealed(descriptor, bytes)
-    }
-
-    /// CLM-4: the language model is read from memory before the card is asked.
-    #[cfg(card_language_models)]
-    fn load_language(
-        &mut self,
-        name: &str,
-        bytes: u64,
-        file: &WireFile,
-        descriptors: Vec<ReceivedDescriptor>,
-    ) -> Result<FromWorker, Refusal> {
-        let mapping = self.take_sealed(bytes, file, descriptors)?;
-        let description = bridge::describe_language(mapping.bytes())
-            .map_err(|error| bridge_refusal(error, &format!("{name} could not be read")))?;
-        if self.cards.is_empty() {
-            return Err(refusal(
-                RefusalCode::NoCard,
-                format!(
-                    "{name} (a {} carrying {}, {} bytes in {} chunks) has no card to run on: {} (runtime line {LINE})",
-                    if description.vision {
-                        "vision-language model"
-                    } else {
-                        "language model"
-                    },
-                    description.resources.join(", "),
-                    description.bytes,
-                    description.chunks,
-                    self.no_card_reason()
-                ),
-            ));
-        }
-        let does_not_load = |error| {
-            bridge_refusal(
-                error,
-                &format!(
-                    "{name} does not load on the card ({})",
-                    self.cards.join(", ")
-                ),
-            )
-        };
-        // specs/0096 CVL-2: a vision-language model runs on the runtime's own vision path.
-        let (language, frame) = if description.vision {
-            let model = bridge::VisionModel::open(mapping.bytes()).map_err(does_not_load)?;
-            let frame = model.frame();
-            (
-                crate::language::LanguageOnCard::Vision(crate::language::LoadedVision::new(
-                    model, mapping,
-                )),
-                Some(frame),
-            )
-        } else {
-            let model = bridge::LanguageModel::open(mapping.bytes()).map_err(does_not_load)?;
-            (
-                crate::language::LanguageOnCard::Text(crate::language::LoadedLanguage::new(
-                    model, mapping,
-                )),
-                None,
-            )
-        };
-        let loaded = FromWorker::LanguageModelLoaded {
-            card: self.cards.join(", "),
-            resources: description.resources,
-            frame,
-        };
-        self.language = Some(language);
-        Ok(loaded)
-    }
-
-    #[cfg(not(card_language_models))]
-    fn load_language(
-        &mut self,
-        name: &str,
-        _bytes: u64,
-        _file: &WireFile,
-        _descriptors: Vec<ReceivedDescriptor>,
-    ) -> Result<FromWorker, Refusal> {
-        Err(refusal(
-            RefusalCode::UnsupportedModel,
-            format!("{name}: the worker built for runtime line {LINE} runs no language models"),
-        ))
-    }
-
-    /// CLM-5: the pieces of the answer go out as they come; the returned message ends it.
-    #[cfg(card_language_models)]
-    fn generate(
-        &mut self,
-        request: u64,
-        generation: Generation,
-    ) -> Result<FromWorker, WorkerError> {
-        let Some(language) = self.language.as_mut() else {
-            return Ok(refused(refusal(
-                RefusalCode::OutOfOrder,
-                "an answer was asked before a language model",
-            )));
-        };
-        if let Err(reason) = generation.settings.check() {
-            return Ok(refused(refusal(RefusalCode::InvalidInput, reason)));
-        }
-        language.generate(&mut self.writer, request, generation)
-    }
-
-    #[cfg(not(card_language_models))]
-    fn generate(
-        &mut self,
-        _request: u64,
-        _generation: Generation,
-    ) -> Result<FromWorker, WorkerError> {
-        Ok(refused(refusal(
-            RefusalCode::OutOfOrder,
-            "an answer was asked before a language model",
-        )))
     }
 
     /// NPC-5: every input stream once, in the model's order, one float32 frame each.

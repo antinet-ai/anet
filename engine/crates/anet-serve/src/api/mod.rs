@@ -3,6 +3,7 @@
 //! checked under the rules and answered in the OpenAI chat-completions
 //! shape or, on `/v1/messages`, the Anthropic Messages shape.
 
+mod audio;
 mod body;
 pub mod bounds;
 mod bundles;
@@ -76,6 +77,8 @@ pub struct AppState {
     pub console: Option<PathBuf>,
     /// The typed-decision models (specs/0047).
     pub typed: Arc<crate::typed::TypedModels>,
+    /// The speech-to-text models (specs/0097).
+    pub transcriptions: Arc<crate::transcription::Transcriptions>,
     /// One language or embedding model import at a time (specs/0067, TMF-8).
     model_import: Arc<tokio::sync::Mutex<()>>,
     in_flight: Arc<Mutex<HashMap<SessionId, u32>>>,
@@ -101,6 +104,13 @@ impl AppState {
             Arc::clone(&log),
             Arc::clone(&budget),
         ));
+        let transcriptions = Arc::new(crate::transcription::Transcriptions::new(
+            Arc::clone(&store),
+            Arc::clone(&access),
+            Arc::clone(&log),
+            Arc::clone(&budget),
+            None,
+        ));
         Self {
             engine,
             queues,
@@ -110,6 +120,7 @@ impl AppState {
             store,
             budget,
             tasks,
+            transcriptions,
             import_directory,
             started: Instant::now(),
             #[cfg(unix)]
@@ -127,6 +138,16 @@ impl AppState {
 
     pub(crate) fn with_typed(self, typed: Arc<crate::typed::TypedModels>) -> Self {
         Self { typed, ..self }
+    }
+
+    pub(crate) fn with_transcriptions(
+        self,
+        transcriptions: Arc<crate::transcription::Transcriptions>,
+    ) -> Self {
+        Self {
+            transcriptions,
+            ..self
+        }
     }
 
     #[cfg(unix)]
@@ -358,6 +379,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/responses", post(responses::create))
         .route("/v1/responses/input_tokens", post(responses::input_tokens))
         .route("/v1/embeddings", post(embeddings::embeddings))
+        .route("/v1/audio/transcriptions", post(audio::transcriptions))
+        .route("/v1/audio/translations", post(audio::translations))
         .route("/v1/tasks", get(tasks::list_tasks))
         .route("/v1/tasks/{task}/load", post(tasks::load_task))
         .route("/v1/tasks/{task}/unload", post(tasks::unload_task))

@@ -108,6 +108,7 @@ impl Service {
                     ModelRole::explanation(),
                     ModelRole::embedding(),
                     ModelRole::typed_decision(),
+                    ModelRole::transcription(),
                 ])?,
             )?);
         }
@@ -145,7 +146,7 @@ impl Service {
         let vision = open_vision(config.vision, &store, &log, &access, records.clone())?;
         #[cfg(not(unix))]
         open_vision(config.vision, &store, &log, &access)?;
-        let tasks = Arc::new(Tasks::new(config.tasks, records, card_workers));
+        let tasks = Arc::new(Tasks::new(config.tasks, records, card_workers.clone()));
         // The network listener's identity is checked before anything listens
         // (specs/0035, NET-2).
         let network = match config.network {
@@ -185,6 +186,14 @@ impl Service {
             tasks,
         );
         let state = state.with_typed(typed);
+        let transcriptions = Arc::new(crate::transcription::Transcriptions::new(
+            Arc::clone(&state.store),
+            Arc::clone(&state.access),
+            Arc::clone(&state.log),
+            Arc::clone(&state.budget),
+            card_workers.clone(),
+        ));
+        let state = state.with_transcriptions(transcriptions);
         #[cfg(unix)]
         let state = state.with_vision(vision);
         let state = state.with_console(config.console);

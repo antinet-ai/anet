@@ -36,6 +36,8 @@ impl ModelRole {
     pub const INFERENCE_RUNTIME: &'static str = "inference-runtime";
     /// A model that turns text into vectors (specs/0023, VEN-20).
     pub const EMBEDDING: &'static str = "embedding";
+    /// A model that turns speech into text (specs/0097).
+    pub const TRANSCRIPTION: &'static str = "transcription";
 
     pub fn new(name: impl Into<String>) -> Result<Self, ManifestError> {
         let name = name.into();
@@ -65,6 +67,10 @@ impl ModelRole {
         Self(Self::EMBEDDING.to_string())
     }
 
+    pub fn transcription() -> Self {
+        Self(Self::TRANSCRIPTION.to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -79,6 +85,10 @@ impl ModelRole {
 
     pub fn is_embedding(&self) -> bool {
         self.0 == Self::EMBEDDING
+    }
+
+    pub fn is_transcription(&self) -> bool {
+        self.0 == Self::TRANSCRIPTION
     }
 
     /// Whether the chat runtime loads bundles of this role: explanation
