@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-4, HWC-5 and HWC-11 for the plug-in accelerator rows Hailo-8/8L and Hailo-10H (wave 1), families MLP, CNN, RNN, BNN and encoders; TODO.md "Hardware coverage (specs/0080)", item "Plug-in accelerators", the step after specs/0082 |
 | Affects | New crate `engine/crates/anet-npu-card` (protocol, worker executable `anet-npu-card`, C++ bridge to the card runtime); `engine/crates/anet-decide` (the `.hef` entry format, the `npu-card` device, a decision model served by another process); `engine/crates/anet-trust` (`TaskDevice::NpuCard`); `engine/crates/anet-serve` (the worker's start, cap and handover, `--npu-card-worker`); new `accelerators/scripts/build-npu-card-worker`; `security/threat-model.md`; `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23, by delegation ("finish your duties, there are many stuff to do"; "we need all as long as we can rename to ours, test and build") |
@@ -87,7 +87,7 @@ Out of scope:
 | NPC-8 | `anet-serve` Linux test with the real worker under a delegated cgroup: the task on `npu-card` reaches the worker and is refused `no-card`; the load without `--npu-card-worker` is refused naming it. | 2026-11-23, Linux arm64 in a privileged container with a delegated cgroup: `tests/npu_card.rs` started each line's real worker through `CardWorkers` (environment cleared but for the runtime's log switch, no new privileges, a group of its own with `memory.max` and `cpu.max`) and was refused `no-card`. On macOS arm64, `tests/decisions.rs` `a_card_model_without_the_card_worker_is_refused` (a `.hef` bundle for the sensor task on `npu-card`, the service started without the option) is answered 404 `task_not_ready` naming `--npu-card-worker`, with no OpenVINO runtime loaded. |
 | NPC-9 | The same test reads the refused load's security event. | 2026-11-23: `a_compiled_model_without_a_card_is_refused_and_recorded` read the `model_load_refused` event carrying the bundle digest, the device `npu-card` and the `no-card` refusal; `a_worker_that_dies_…` reads two `model_loaded` events. |
 | NPC-10 | `anet-serve` test with a worker that exits after `Started`. | 2026-11-23, Linux arm64: `a_worker_that_dies_fails_its_decisions_and_the_model_loads_again` (a stub worker that exits at its first inference) passed: that decision and the next fail with the worker named and "must be loaded again", and the model then loads again. |
-| NPC-11 | The build script on `linux-aarch64` for both lines; `linux-x86_64` under emulation. | |
+| NPC-11 | The build script on `linux-aarch64` for both lines; `linux-x86_64` under emulation. | 2026-11-23: `build-npu-card-worker` built both lines for `linux-aarch64` (line 4: `anet-npu-card` 33f05277…, twice the same; line 5: 029a429a…) and, under emulation, for `linux-x86_64` (line 4: 7c842c30…, `libanet_accel_rt.so.4.24.0`; line 5: 1bf9c04c…, `libanet_accel_rt.so.5.5.0`), about 7 minutes each. |
 | NPC-12 | Review. | 2026-11-23: `security/threat-model.md` section "The NPU card worker (specs/0088)", and the specs/0082 row on unsigned models now controlled. |
 
 ## Design
@@ -122,3 +122,5 @@ Out of scope:
   - **Shared code:** the sealed-descriptor check moved into `anet-worker-channel` (`sealed::check_sealed`), used by the language-model worker and the card worker; `forbid_new_privileges` moved from the vision supervisor into `worker`, used by both.
   - **The runtime build on AlmaLinux:** the runtime's nested protobuf build installs its CMake files under `lib64` on RHEL-family systems, where the runtime looks under `lib`; both lines' `cmake/external/protobuf.cmake` now pass `-DCMAKE_INSTALL_LIBDIR=lib`. CMake 4 in the release image also needs `CMAKE_POLICY_VERSION_MINIMUM=3.5` for the pinned externals.
   - **Reproducible:** two builds of the line-4 worker gave the same `anet-npu-card` digest (33f05277…).
+- 2026-11-23: The workspace check of specs/README.md for a new crate: `cargo test --workspace --no-fail-fast` with every test setting on macOS arm64 (debug info and incremental builds off for disk), 83 test binaries, 805 passed, 0 failed, 11 ignored, in 42 minutes.
+- 2026-11-23: Implemented. The runs on a Hailo-8 and a Hailo-10H are owed to TODO.md.
