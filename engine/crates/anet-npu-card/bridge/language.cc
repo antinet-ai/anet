@@ -5,6 +5,7 @@
 
 #include "bridge.h"
 #include "helpers.hpp"
+#include "language_helpers.hpp"
 
 #include "anet_accel/buffer.hpp"
 #include "anet_accel/expected.hpp"
@@ -43,47 +44,6 @@ const std::string &CONFIGURATION_RESOURCE = genai::ANET_ACCEL_CONFIG_JSON;
 // The name the chat library keeps for the loaded model; the worker holds one model.
 const std::string MODEL_NAME = "model";
 
-MemoryView view_of(const void *bytes, size_t size) {
-    // The runtime takes a non-const view and only reads through it.
-    return MemoryView(const_cast<void *>(bytes), size);
-}
-
-int status_failed(anet_accel_status status, const std::string &what, char *message,
-                  size_t message_size) {
-    int code = ANET_CARD_RUNTIME_ERROR;
-    if (status == ANET_ACCEL_INVALID_ARGUMENT) {
-        code = ANET_CARD_INVALID_INPUT;
-    } else if (status == ANET_ACCEL_HEF_NOT_COMPATIBLE_WITH_DEVICE) {
-        code = ANET_CARD_WRONG_ARCHITECTURE;
-    }
-    return fail(code, message, message_size, what + ": " + status_text(status));
-}
-
-int settings_into(genai::LLMGeneratorParams &params, const anet_card_generation_settings *settings,
-                  char *message, size_t message_size) {
-    bool sample = settings->temperature > 0.0f;
-    anet_accel_status status = params.set_do_sample(sample);
-    if (status == ANET_ACCEL_SUCCESS && sample) {
-        status = params.set_temperature(settings->temperature);
-    }
-    if (status == ANET_ACCEL_SUCCESS && settings->has_top_p != 0) {
-        status = params.set_top_p(settings->top_p);
-    }
-    if (status == ANET_ACCEL_SUCCESS && settings->has_top_k != 0) {
-        status = params.set_top_k(settings->top_k);
-    }
-    if (status == ANET_ACCEL_SUCCESS) {
-        status = params.set_max_generated_tokens(settings->max_tokens);
-    }
-    if (status == ANET_ACCEL_SUCCESS && settings->has_seed != 0) {
-        status = params.set_seed(settings->seed);
-    }
-    if (status != ANET_ACCEL_SUCCESS) {
-        return status_failed(status, "the generation settings", message, message_size);
-    }
-    return ANET_CARD_OK;
-}
-
 } // namespace
 
 extern "C" int anet_card_lm_describe(const void *bytes, size_t size, char **description_json,
@@ -111,7 +71,17 @@ extern "C" int anet_card_lm_describe(const void *bytes, size_t size, char **desc
                     "the compiled model carries no " + missing +
                         ", which a language model holds; it is not a language model");
     }
-    std::string out = "{\"resources\":[" + found + "],\"chunks\":" +
+    // specs/0096 CVL-2: a vision-language model's configuration names its image pad token.
+    const auto &config = parsed.value().local_resources_buffers.at(CONFIGURATION_RESOURCE);
+    const auto config_json = nlohmann::json::parse(config->data(), config->data() + config->size(),
+                                                   nullptr, /*allow_exceptions=*/false);
+    if (config_json.is_discarded() || !config_json.is_object()) {
+        return fail(ANET_CARD_NOT_A_COMPILED_MODEL, message, message_size,
+                    "the compiled model's " + CONFIGURATION_RESOURCE + " is not a JSON object");
+    }
+    const bool vision = config_json.contains("image_pad");
+    std::string out = "{\"vision\":" + std::string(vision ? "true" : "false") +
+                      ",\"resources\":[" + found + "],\"chunks\":" +
                       std::to_string(parsed.value().chunks.size()) +
                       ",\"bytes\":" + std::to_string(parsed.value().total_hef_size) + "}";
     *description_json = copy_out(out);

@@ -1,14 +1,101 @@
-//! The card worker's language model (specs/0092, specs/0094): the model loaded on the card from the
+//! The card worker's language model (specs/0092, specs/0094, specs/0096): the model loaded on the card from the
 //! sealed copy, kept mapped for as long as the model lives, and one answer at a time sent back as
 //! the prompt's counts, then pieces. A conversation continues on the card only for the same owner
 //! with the same template settings and tools.
 
 use crate::answer::{ConversationKey, PendingText, may_continue};
-use crate::bridge::{AnswerPrompt, AnswerSink, BridgeError, LanguageModel};
+use crate::bridge::{AnswerPrompt, AnswerSink, BridgeError, LanguageModel, VisionModel};
 use crate::protocol::FromWorker;
+use crate::protocol::RefusalCode;
 use crate::worker::{Generation, Mapping, WorkerError, refusal, refused};
 use anet_worker_channel::framing::{Packet, ProtocolError};
 use anet_worker_channel::transport::ChannelWriter;
+
+/// The language model a worker holds: a text model through the chat library, or a
+/// vision-language model through the runtime's vision path (specs/0096).
+pub(crate) enum LanguageOnCard {
+    Text(LoadedLanguage),
+    Vision(LoadedVision),
+}
+
+impl LanguageOnCard {
+    pub(crate) fn generate(
+        &mut self,
+        writer: &mut ChannelWriter,
+        request: u64,
+        generation: Generation,
+    ) -> Result<FromWorker, WorkerError> {
+        match self {
+            Self::Text(language) => {
+                if !generation.frames.is_empty() {
+                    return Ok(refused(refusal(
+                        RefusalCode::InvalidInput,
+                        "a text model takes no images",
+                    )));
+                }
+                language.generate(writer, request, generation)
+            }
+            Self::Vision(vision) => vision.generate(writer, request, generation),
+        }
+    }
+}
+
+/// A vision-language model on the card; every answer starts from a cleared context (specs/0096).
+pub(crate) struct LoadedVision {
+    model: VisionModel,
+    _mapping: Mapping,
+}
+
+impl LoadedVision {
+    pub(crate) fn new(model: VisionModel, mapping: Mapping) -> Self {
+        Self {
+            model,
+            _mapping: mapping,
+        }
+    }
+
+    fn generate(
+        &mut self,
+        writer: &mut ChannelWriter,
+        request: u64,
+        generation: Generation,
+    ) -> Result<FromWorker, WorkerError> {
+        if !generation.tools.is_empty() {
+            return Ok(refused(refusal(
+                RefusalCode::InvalidInput,
+                "a vision-language model on the card takes no tools",
+            )));
+        }
+        let mut sink = ChannelSink {
+            writer,
+            request,
+            pending: PendingText::default(),
+            failure: None,
+        };
+        let generated = self.model.generate(
+            &generation.messages,
+            &generation.frames,
+            &generation.settings,
+            &mut sink,
+        );
+        if let Some(error) = sink.failure.take() {
+            return Err(error);
+        }
+        let rest = sink.pending.take_rest();
+        if !rest.is_empty() {
+            send(writer, request, &FromWorker::Piece { text: rest })?;
+        }
+        Ok(match generated {
+            Ok((end, pieces)) => FromWorker::Generated {
+                end,
+                pieces,
+                tool_calls: Vec::new(),
+            },
+            Err(BridgeError::Refused { code, message }) => refused(refusal(code, message)),
+            Err(BridgeError::Failed(message)) => FromWorker::Failed { message },
+        })
+    }
+}
 
 pub(crate) struct LoadedLanguage {
     model: LanguageModel,
@@ -70,7 +157,7 @@ impl LoadedLanguage {
         }
     }
 
-    pub(crate) fn generate(
+    fn generate(
         &mut self,
         writer: &mut ChannelWriter,
         request: u64,

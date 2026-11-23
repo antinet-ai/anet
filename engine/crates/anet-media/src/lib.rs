@@ -1,11 +1,16 @@
 //! Decodes the media a chat request carries (specs/0026, VIS-2): PNG and
-//! JPEG into packed RGB8, WAV into f32 mono samples. Only Rust decoders
+//! JPEG into packed RGB8, WAV into f32 mono samples, and packed RGB8 resized to a model's frame
+//! (specs/0096). Only Rust decoders
 //! are used (`png`, `zune-jpeg`, `hound`), so the C parsers compiled into
 //! llama.cpp's multimodal library are never given outside bytes. Every
 //! decoder reads the header first and the stated size is checked against
 //! the site's bounds before any pixel or sample is read, so a small file
 //! that claims a huge image or a long clip is refused without the
 //! allocation it asks for.
+
+mod resize;
+
+pub use resize::resize_rgb;
 
 use std::io::Cursor;
 
@@ -88,6 +93,8 @@ pub enum MediaError {
     WrongSampleRate { found: u32, required: u32 },
     #[error("The WAV clip lasts {seconds} seconds, above the bound of {max_seconds} seconds")]
     AudioTooLong { seconds: f64, max_seconds: f64 },
+    #[error("The image could not be resized: {reason}")]
+    Resize { reason: String },
 }
 
 /// Names the format the first bytes announce, without reading further.

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2 for the Hailo-10H row, VLM |
 | Affects | `accelerators/npu-card/line-5` (the runtime's vision-language model loads from memory), `engine/crates/anet-npu-card` (protocol version 5, the worker and the bridge), `engine/crates/anet-media` (resizing), `engine/crates/anet-serve` (the card chat model's images), `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23 ("finish everything") |
@@ -59,12 +59,12 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| CVL-1 | The line-5 worker builds against the changed runtime; the real worker loads Qwen2-VL-2B from the sealed copy as far as the card (no card here: refused `no-card`). | |
-| CVL-2 | Bridge describe on Qwen2-VL-2B reports a vision model and on Llama 3.2 1B a text model (Linux, real files). | |
-| CVL-3 | Unit test of the resize (sizes, corners, a uniform image stays uniform); Linux test with the stub worker reporting a frame: the worker receives the frames at that size and the image part in place, and the answer comes back on the three routes. | |
-| CVL-4 | Stub tests: audio and tools to the vision model, and images to a text model, are refused before the worker is asked; a frame that is not RGB8 refuses the load. | |
-| CVL-5 | Protocol unit tests. | |
-| CVL-6 | Review. | |
+| CVL-1 | The line-5 worker builds against the changed runtime; the real worker loads Qwen2-VL-2B from the sealed copy as far as the card (no card here: refused `no-card`). | 2026-11-23: the line-5 worker builds against the changed runtime (`VLMParams::set_model_buffer`, `VLM::create` from memory, the flag initialised); the real worker reads Qwen2-VL-2B-Instruct (2.98 GiB, `ca662f61…`) from the sealed copy and refuses it `no-card` before the card is asked. The send itself is owed on a Hailo-10H. |
+| CVL-2 | Bridge describe on Qwen2-VL-2B reports a vision model and on Llama 3.2 1B a text model (Linux, real files). | 2026-11-23, Linux arm64 in Docker: `a_language_model_without_a_card_is_read_then_refused` with the real line-5 worker: Llama 3.2 1B is reported as a language model and Qwen2-VL-2B as a vision-language model, from their embedded configurations. Passed. |
+| CVL-3 | Unit test of the resize (sizes, corners, a uniform image stays uniform); Linux test with the stub worker reporting a frame: the worker receives the frames at that size and the image part in place, and the answer comes back on the three routes. | 2026-11-23: `resize::tests` (three, macOS and Linux); `the_card_vision_model_reads_images_as_frames` with the stub worker reporting an 8×6 frame: two 40×40 images reach the worker as two frames of 144 bytes with the text part and two image parts in order, and the answer comes back on chat completions (whole and streamed), Messages and Responses. Passed. |
+| CVL-4 | Stub tests: audio and tools to the vision model, and images to a text model, are refused before the worker is asked; a frame that is not RGB8 refuses the load. | 2026-11-23: the same test: tools and audio to the vision model and an image to the text model are answered 400 naming the NPU card, and the stub recorded no generation for them. The refusal of a frame that is not packed RGB8 is in `anet_card_vlm_open` and needs a card to reach. Passed. |
+| CVL-5 | Protocol unit tests. | 2026-11-23: `protocol::tests` round-trip `LanguageModelLoaded` with and without a frame; the line-5 and line-4 workers build. Passed. |
+| CVL-6 | Review. | 2026-11-23: `security/threat-model.md`, three rows under "Language models on the card behind the chat routes". Reviewed. |
 
 ## Design
 
@@ -82,3 +82,4 @@ Out of scope:
 ## Status log
 
 - 2026-11-23: Drafted and approved by Ibrahim Rayamah's instruction of that day ("finish everything").
+- 2026-11-23: Implemented; evidence above. Owed on a Hailo-10H: the load from memory, an answer on an image, and the frame refusal.

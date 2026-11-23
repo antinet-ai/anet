@@ -46,6 +46,19 @@ anet_accel_status VLMParams::set_model(const std::string &hef_path)
     return ANET_ACCEL_SUCCESS;
 }
 
+anet_accel_status VLMParams::set_model_buffer(const MemoryView &hef_buffer)
+{
+    CHECK(!hef_buffer.empty(), ANET_ACCEL_INVALID_ARGUMENT, "The model buffer is empty.");
+    m_hef_path.clear();
+    m_hef_buffer = hef_buffer;
+    return ANET_ACCEL_SUCCESS;
+}
+
+const MemoryView& VLMParams::hef_buffer() const
+{
+    return m_hef_buffer;
+}
+
 const std::string& VLMParams::hef() const
 {
     return m_hef_path;
@@ -73,9 +86,17 @@ Expected<VLM> VLM::create(std::shared_ptr<anet_accel_rt::VDevice> vdevice, const
 
 Expected<std::unique_ptr<VLM::Impl>> VLM::Impl::create_unique(std::shared_ptr<anet_accel_rt::VDevice> vdevice, const VLMParams &vlm_params)
 {
-    CHECK(!vlm_params.hef().empty(), ANET_ACCEL_INVALID_OPERATION, "Failed to create VLM. HEF was not set.");
+    // A model held in memory is always sent from that memory, never matched to a copy the device
+    // already holds (specs/0096 CVL-1).
+    const bool is_in_memory = !vlm_params.hef_buffer().empty();
+    CHECK(is_in_memory || !vlm_params.hef().empty(), ANET_ACCEL_INVALID_OPERATION, "Failed to create VLM. HEF was not set.");
+    CHECK(!(is_in_memory && vlm_params.optimize_memory_on_device()), ANET_ACCEL_INVALID_OPERATION,
+        "Failed to create VLM. 'optimize_memory_on_device' is not supported for a model held in memory.");
 
-    TRY(auto hef_hash, Hef::hash(vlm_params.hef()));
+    std::string hef_hash;
+    if (!is_in_memory) {
+        TRY(hef_hash, Hef::hash(vlm_params.hef()));
+    }
 
     auto vdevice_params = vdevice->get_params();
     TRY(auto session_wrapper, GenAICommon::create_session_wrapper(vdevice, DEFAULT_VLM_CONNECTION_PORT));
@@ -89,14 +110,17 @@ Expected<std::unique_ptr<VLM::Impl>> VLM::Impl::create_unique(std::shared_ptr<an
 
     // Translate vlm_params.hef() to an absolute path if it is not already
     std::string hef_path = vlm_params.hef();
-    if (!std::filesystem::path(hef_path).is_absolute()) {
+    if (!is_in_memory && !std::filesystem::path(hef_path).is_absolute()) {
         hef_path = std::filesystem::absolute(hef_path).string();
     }
 
     // Check if HEF exists on the server
-    TRY(auto check_hef_exists_on_server_request, GenAICheckHefExistsSerializer::serialize_request(hef_path, hef_hash));
-    TRY(auto check_hef_exists_on_server_reply, session_wrapper->execute(MemoryView(check_hef_exists_on_server_request)));
-    TRY(auto hef_exists, GenAICheckHefExistsSerializer::deserialize_reply(MemoryView(*check_hef_exists_on_server_reply)));
+    bool hef_exists = false;
+    if (!is_in_memory) {
+        TRY(auto check_hef_exists_on_server_request, GenAICheckHefExistsSerializer::serialize_request(hef_path, hef_hash));
+        TRY(auto check_hef_exists_on_server_reply, session_wrapper->execute(MemoryView(check_hef_exists_on_server_request)));
+        TRY(hef_exists, GenAICheckHefExistsSerializer::deserialize_reply(MemoryView(*check_hef_exists_on_server_reply)));
+    }
     CHECK_AS_EXPECTED(!(hef_exists && vlm_params.optimize_memory_on_device()), ANET_ACCEL_INVALID_OPERATION,
         "Failed to create VLM. When 'optimize_memory_on_device' is set to true, the HEF must not exist on the server.");
 
@@ -124,9 +148,14 @@ Expected<std::unique_ptr<VLM::Impl>> VLM::Impl::create_unique(std::shared_ptr<an
 
         // Parse HEF once to get both chunk offsets and buffers of local_resources
         // local_resources will be in local_resources_buffers but not in chunks
-        TRY(auto parse_result, Hef::parse_hef_for_transfer(hef_path, local_resources));
-        CHECK_SUCCESS(GenAICommon::validate_kept_resources_found(hef_path, local_resources,
-            parse_result.local_resources_buffers));
+        Hef::HefParseForTransferResult parse_result;
+        if (is_in_memory) {
+            TRY(parse_result, Hef::parse_hef_for_transfer(vlm_params.hef_buffer(), local_resources));
+        } else {
+            TRY(parse_result, Hef::parse_hef_for_transfer(hef_path, local_resources));
+        }
+        CHECK_SUCCESS(GenAICommon::validate_kept_resources_found(is_in_memory ? "a model held in memory" : hef_path,
+            local_resources, parse_result.local_resources_buffers));
 
         // Create request with chunks info for chunked transfer
         TRY(create_vlm_request, VLMCreateSerializer::serialize_request(vdevice_params, "", parse_result.chunks, parse_result.total_hef_size, vlm_params.optimize_memory_on_device()));
@@ -136,7 +165,16 @@ Expected<std::unique_ptr<VLM::Impl>> VLM::Impl::create_unique(std::shared_ptr<an
         LOGGER__INFO("Sending {} HEF chunks to server", parse_result.chunks.size());
         for (const auto &chunk : parse_result.chunks) {
             LOGGER__DEBUG("Sending HEF chunk '{}' (offset: {}, size: {} bytes)", chunk.name, chunk.offset, chunk.size);
-            CHECK_SUCCESS(session_wrapper->send_file_chunked(hef_path, chunk.size, chunk.offset));
+            if (is_in_memory) {
+                const auto &hef_buffer = vlm_params.hef_buffer();
+                CHECK(chunk.offset + chunk.size <= hef_buffer.size(), ANET_ACCEL_INVALID_HEF,
+                    "HEF chunk '{}' at offset {} of {} bytes lies beyond the model's {} bytes",
+                    chunk.name, chunk.offset, chunk.size, hef_buffer.size());
+                CHECK_SUCCESS(session_wrapper->send_buffer_chunked(
+                    MemoryView(const_cast<uint8_t*>(hef_buffer.data()) + chunk.offset, chunk.size)));
+            } else {
+                CHECK_SUCCESS(session_wrapper->send_file_chunked(hef_path, chunk.size, chunk.offset));
+            }
         }
 
 #ifdef ANET_ACCEL_CLIENT_TOKENIZER_ENABLED

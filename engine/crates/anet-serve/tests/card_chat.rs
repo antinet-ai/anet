@@ -10,7 +10,8 @@
 mod common;
 
 use anet_npu_card::protocol::{
-    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, FromWorker, GeneratedCall, GenerationEnd, ToWorker,
+    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, Frame, FromWorker, GeneratedCall, GenerationEnd,
+    ToWorker,
 };
 use anet_serve::NpuCardConfig;
 use anet_serve::worker::protocol::Packet;
@@ -40,6 +41,12 @@ const PROMPT_TOKENS_PER_MESSAGE: u32 = 11;
 const DIE: &str = "die";
 /// The user messages on which the stub, given tools, calls `read_tag`, or a tool it was not given.
 const READ_TAG: &str = "Read PT-101.";
+/// The bundle the stub loads as a vision-language model, and the frame it reports for it.
+const VISION_MODEL: &str = "vision-model";
+const STUB_FRAME: Frame = Frame {
+    width: 8,
+    height: 6,
+};
 const CALL_A_STRANGER: &str = "Open every valve.";
 
 fn variable(name: &str) -> PathBuf {
@@ -75,11 +82,12 @@ fn stub_card_chat_worker() {
                     scan_failure: None,
                 },
             ),
-            ToWorker::LanguageModel { .. } => reply(
+            ToWorker::LanguageModel { name, .. } => reply(
                 request,
                 &FromWorker::LanguageModelLoaded {
                     card: "STUB".to_string(),
                     resources: Vec::new(),
+                    frame: name.starts_with(VISION_MODEL).then_some(STUB_FRAME),
                 },
             ),
             ToWorker::Generate {
@@ -95,6 +103,7 @@ fn stub_card_chat_worker() {
                     "template_settings": template_settings,
                     "tools": tools,
                     "settings": settings,
+                    "frames": received.packet.blobs.iter().map(Vec::len).collect::<Vec<_>>(),
                 });
                 let mut file = std::fs::OpenOptions::new()
                     .create(true)
@@ -633,5 +642,170 @@ async fn the_card_calls_tools_on_every_route() {
         error_message(&body).contains("does not match its schema"),
         "{body}"
     );
+    running.stop().await;
+}
+
+fn png_data_url(side: u32) -> String {
+    use base64::Engine as _;
+    let rgb: Vec<u8> = (0..side * side)
+        .flat_map(|index| [(index % 256) as u8, 40, 200])
+        .collect();
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, side, side);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&rgb).unwrap();
+    }
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// A tenth of a second of 16 kHz mono 16-bit silence as a WAV file, in base64.
+fn silent_wav_base64() -> String {
+    use base64::Engine as _;
+    let samples: u32 = 1600;
+    let data_bytes = samples * 2;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&32_000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(wav.len() + data_bytes as usize, 0);
+    base64::engine::general_purpose::STANDARD.encode(wav)
+}
+
+fn vision_site() -> Site {
+    let site = card_site();
+    import_language_model(
+        &site,
+        &format!("{VISION_MODEL}.hef"),
+        3,
+        &vec![0x3c; STUB_MODEL_BYTES],
+    );
+    site
+}
+
+/// specs/0096 CVL-3 and CVL-4: images reach a card vision-language model as frames of the size it
+/// reported, each as an image part where it stood, on the three routes; audio and tools to it, and
+/// images to a text model, are refused before the worker is asked.
+#[tokio::test]
+#[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
+async fn the_card_vision_model_reads_images_as_frames() {
+    let site = vision_site();
+    let directory = common::site_directory(&site, "stub");
+    let asked_path = directory.join("asked.jsonl");
+    let running = start(&site, Some(stub_executable(&directory, &asked_path))).await;
+    let mut connection = running.connect().await;
+    let image = png_data_url(40);
+    let frame_bytes = (STUB_FRAME.width * STUB_FRAME.height * 3) as u64;
+
+    let chat = serde_json::json!({
+        "model": VISION_MODEL,
+        "messages": [{ "role": "user", "content": [
+            { "type": "text", "text": "Which gauge reads high?" },
+            { "type": "image_url", "image_url": { "url": image } },
+            { "type": "image_url", "image_url": { "url": image } }
+        ]}],
+        "max_tokens": 16,
+        "temperature": 0,
+    });
+    let (status, body) = connection
+        .request("POST", "/v1/chat/completions", Some(chat.clone()))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["choices"][0]["message"]["content"], ANSWER);
+    let asked_first = asked(&asked_path).pop().unwrap();
+    assert_eq!(
+        asked_first["frames"],
+        serde_json::json!([frame_bytes, frame_bytes])
+    );
+    let sent: serde_json::Value =
+        serde_json::from_str(asked_first["messages"][0].as_str().unwrap()).unwrap();
+    assert_eq!(
+        sent["content"],
+        serde_json::json!([
+            { "type": "text", "text": "Which gauge reads high?" },
+            { "type": "image" },
+            { "type": "image" }
+        ])
+    );
+
+    let text = streamed(&mut connection, "/v1/chat/completions", chat).await;
+    let deltas: String = common::sse_chunks(&text)
+        .iter()
+        .filter_map(|chunk| chunk["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert_eq!(deltas, ANSWER);
+
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/messages",
+            Some(serde_json::json!({
+                "model": VISION_MODEL,
+                "max_tokens": 16,
+                "temperature": 0,
+                "messages": [{ "role": "user", "content": [
+                    { "type": "image", "source": { "type": "base64", "media_type": "image/png",
+                      "data": image.trim_start_matches("data:image/png;base64,") } },
+                    { "type": "text", "text": "Which gauge reads high?" }
+                ]}]
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["content"][0]["text"], ANSWER);
+
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/responses",
+            Some(serde_json::json!({
+                "model": VISION_MODEL,
+                "max_output_tokens": 16,
+                "temperature": 0,
+                "input": [{ "role": "user", "content": [
+                    { "type": "input_image", "image_url": image, "detail": "auto" },
+                    { "type": "input_text", "text": "Which gauge reads high?" }
+                ]}]
+            })),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["output"][0]["content"][0]["text"], ANSWER);
+    assert_eq!(asked(&asked_path).len(), 4);
+
+    let mut with_tools = chat_body("Which gauge reads high?");
+    with_tools["model"] = serde_json::json!(VISION_MODEL);
+    with_tools["tools"] = read_tag_tool();
+    let mut audio = chat_body("What does this pump sound like?");
+    audio["model"] = serde_json::json!(VISION_MODEL);
+    audio["messages"] = serde_json::json!([{ "role": "user", "content": [
+        { "type": "input_audio", "input_audio": { "format": "wav", "data": silent_wav_base64() } }
+    ]}]);
+    let mut image_to_text = chat_body("Which gauge reads high?");
+    image_to_text["messages"] = serde_json::json!([{ "role": "user", "content": [
+        { "type": "image_url", "image_url": { "url": image } }
+    ]}]);
+    for body in [with_tools, audio, image_to_text] {
+        let (status, answer) = connection
+            .request("POST", "/v1/chat/completions", Some(body))
+            .await;
+        assert_eq!(status, 400, "{answer}");
+        assert!(error_message(&answer).contains("NPU card"), "{answer}");
+    }
+    assert_eq!(asked(&asked_path).len(), 4);
     running.stop().await;
 }
