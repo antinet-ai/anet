@@ -32,7 +32,7 @@ fn device_free(d: &anet_lm::LmBackendDevice) -> u64 {
     memory_free.min(memory_total)
 }
 
-fn select_best_gpu() -> Option<anet_lm::LmBackendDevice> {
+pub(crate) fn select_best_gpu() -> Option<anet_lm::LmBackendDevice> {
     anet_lm::list_runtime_backend_devices()
         .into_iter()
         .filter(|d| {

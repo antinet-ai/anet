@@ -1307,3 +1307,47 @@ async fn a_worker_that_raises_its_priority_class_is_ended() {
     assert_eq!(state["reserved_bytes"], 0);
     running.stop().await;
 }
+
+/// specs/0077 EFM-12 on Windows: before each load the worker is put in the
+/// class the site's `compute_priority` names, the normal class for `normal`
+/// and the idle class for `idle`, and a later load follows a changed setting.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_worker_class_follows_the_compute_priority_setting() {
+    use windows_sys::Win32::System::Threading::{IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
+    let site = Site::prepare(|_| {});
+    let running = Running::start(worker_config(&site, LARGE_BUDGET)).await;
+    let mut admin = running.connect().await;
+    admin.login("configure-admin").await;
+    let mut control = running.connect().await;
+    let load = serde_json::json!({ "model": MODEL_NAME });
+    for (priority, class) in [
+        ("normal", NORMAL_PRIORITY_CLASS),
+        ("idle", IDLE_PRIORITY_CLASS),
+        ("normal", NORMAL_PRIORITY_CLASS),
+    ] {
+        let (status, mut settings) = admin.request("GET", "/v1/settings", None).await;
+        assert_eq!(status, 200, "{settings}");
+        settings["serve"]["compute_priority"] = serde_json::json!(priority);
+        let (status, body) = admin.request("PUT", "/v1/settings", Some(settings)).await;
+        assert_eq!(status, 200, "{body}");
+        let (status, body) = control
+            .request("POST", "/v1/models/load", Some(load.clone()))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        // An unload ends the worker, so each load starts one in the idle
+        // class and moves it to the setting's class before loading.
+        let started = events_named(&site, &running.log, "worker_started").len();
+        let worker = started_worker(&site, &running, started - 1);
+        assert_eq!(
+            priority_class(worker.process_id()),
+            class,
+            "the worker is not in the class {priority} names"
+        );
+        let (status, body) = control
+            .request("POST", "/v1/models/unload", Some(load.clone()))
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    running.stop().await;
+}

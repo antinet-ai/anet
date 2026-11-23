@@ -759,3 +759,75 @@ fn security_log_creates_every_file_with_the_protected_dacl() {
     }
     assert_eq!(files, 4, "two record files, the key state and the lock");
 }
+
+// specs/0067 TMF-12: a vendor public key file may be read by anyone and
+// changed only by SYSTEM, Administrators and the engine's account.
+
+const EVERYONE_SID: &str = "S-1-1-0";
+const KEY_FILE_LIMIT: u64 = 1 << 16;
+
+/// A key file in a folder only the trusted accounts may change, with `extra`
+/// entries appended to the file's own protected DACL.
+fn vendor_key_file(site: &Site, extra: &str) -> PathBuf {
+    let folder = site.workspace.path().join("vendor-keys");
+    if !folder.exists() {
+        create_store_root(&folder, &site.account).unwrap();
+    }
+    let file = folder.join("keys.json");
+    fs::write(&file, br#"{"keys":[]}"#).unwrap();
+    set_dacl(&file, &site.store_file_dacl(extra));
+    file
+}
+
+#[test]
+fn a_vendor_key_file_that_anyone_may_read_is_read() {
+    let site = Site::new();
+    let file = vendor_key_file(&site, "(A;;FR;;;BU)(A;;FR;;;WD)");
+    let bytes = anet_trust::protected_file::read_protected_file(&file, KEY_FILE_LIMIT).unwrap();
+    assert_eq!(bytes, br#"{"keys":[]}"#);
+}
+
+#[test]
+fn a_vendor_key_file_that_users_or_everyone_may_change_is_refused() {
+    let site = Site::new();
+    for (extra, refused_sid) in [
+        ("(A;;FW;;;BU)", USERS_SID),
+        ("(A;;FA;;;WD)", EVERYONE_SID),
+        ("(A;;0x40000;;;BU)", USERS_SID),
+        ("(A;;GW;;;WD)", EVERYONE_SID),
+    ] {
+        let file = vendor_key_file(&site, extra);
+        let result = anet_trust::protected_file::read_protected_file(&file, KEY_FILE_LIMIT);
+        assert!(
+            matches!(&result, Err(StoreError::WritableByOtherAccount { sid, .. }) if sid == refused_sid),
+            "{extra} gave {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_vendor_key_file_in_a_folder_users_may_change_is_refused() {
+    let site = Site::new();
+    let file = vendor_key_file(&site, "");
+    let folder = file.parent().unwrap();
+    set_dacl(folder, &site.store_directory_dacl(true, "(A;OICI;FA;;;BU)"));
+    let result = anet_trust::protected_file::read_protected_file(&file, KEY_FILE_LIMIT);
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+#[ignore = "needs SeCreateSymbolicLinkPrivilege or Developer Mode"]
+fn a_vendor_key_file_that_is_a_symbolic_link_is_refused() {
+    let site = Site::new();
+    let real = vendor_key_file(&site, "");
+    let link = real.with_file_name("linked-keys.json");
+    std::os::windows::fs::symlink_file(&real, &link).unwrap();
+    let result = anet_trust::protected_file::read_protected_file(&link, KEY_FILE_LIMIT);
+    assert!(
+        matches!(
+            result,
+            Err(StoreError::NotAnOrdinaryFile(_) | StoreError::ReparsePoint(_))
+        ),
+        "{result:?}"
+    );
+}

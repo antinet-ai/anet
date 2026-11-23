@@ -16,6 +16,20 @@ Build from a shell where the Visual Studio 2022 Build Tools environment is loade
 
 Neither is set in `engine/.cargo/config.toml`, because its `[env]` table applies to every platform and a macOS or Linux machine without Ninja would then fail to build. Clone with `git config core.autocrlf false` (or `git clone -c core.autocrlf=false`) when the checkout holds model files, because Git for Windows' default changes their bytes and their digests with them.
 
+#### With NVIDIA's CUDA backend
+
+`engine/scripts/build-cuda` builds the CUDA engine for Linux only (specs/0085). On Windows a developer build with the runtime's CUDA backend needs no CUDA installer: take the compiler, runtime and cuBLAS from NVIDIA's redistributable archives (`https://developer.download.nvidia.com/compute/cuda/redist/`, the `windows-x86_64` archives of `cuda_nvcc`, `cuda_cudart`, `cuda_crt`, `cccl`, `libnvvm`, `libcublas`, `cuda_nvrtc` and `cuda_profiler_api` named in `redistrib_<version>.json`, each checked against the SHA-256 the manifest lists), unpack them into one folder, and in the same shell as above:
+
+```bat
+set CUDA_PATH=<the folder>
+set CUDACXX=%CUDA_PATH%\bin\nvcc.exe
+set PATH=%CUDA_PATH%\bin;%CUDA_PATH%\bin\x64;%PATH%
+set CUDAARCHS=75-real
+cargo build --release -p anet-cli -p anet-serve --features anet-cli/cuda,anet-serve/cuda --bin anet --bin anet-worker
+```
+
+`CUDAARCHS` names the GPU generations to compile for (75 is Turing); one generation compiles in about 15 minutes, every generation of specs/0085 takes hours. Unlike the Linux build, the Windows build links cuBLAS as a DLL, so `cublas64_13.dll` and `cublasLt64_13.dll` from `%CUDA_PATH%\bin\x64` must be on the path or beside the executable when it runs; the CUDA runtime is linked statically and NVIDIA's driver is found at run time.
+
 ## Install at a site
 
 Preview releases are on https://github.com/antinet-ai/anet. Its `install.sh` downloads the release for the machine, checks its SHA-256, its build provenance and its release key, then runs the install below (or an update) on Linux, or installs for the account on macOS:
