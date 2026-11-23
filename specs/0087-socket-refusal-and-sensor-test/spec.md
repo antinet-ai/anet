@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | TODO.md "A refused socket blamed the path length (found 2026-11-19)" and "The sensor socket test sends a sensor with no reference floor (found 2026-11-21)" |
 | Affects | `engine/crates/anet-serve/src/service.rs` (the bind error), `engine/crates/anet-serve/tests/decisions.rs` (the explainer phase), `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-23, by delegation ("finish your duties, there are many stuff to do") |
@@ -48,8 +48,8 @@ Out of scope: the floor rule itself (specs/0078 kept it on purpose), and the soc
 
 | ID | Check | Evidence |
 |---|---|---|
-| SOK-1 | Unit tests `a_too_long_socket_path_names_its_length` (a real bind of a 210-byte path) and `a_refused_socket_is_named_without_the_length_hint`. | |
-| SOK-2 | `cargo test -p anet-serve --test decisions` with the decision-site settings of the workspace suite. | |
+| SOK-1 | Unit tests `a_too_long_socket_path_names_its_length` (a real bind of a 210-byte path) and `a_refused_socket_is_named_without_the_length_hint`. | 2026-11-23, macOS arm64: `cargo test -p anet-serve --lib socket` passed both (2 of 2). |
+| SOK-2 | `cargo test -p anet-serve --test decisions` with the decision-site settings of the workspace suite. | 2026-11-23, macOS arm64, with `TEST_MODEL`, `ANET_TEST_OPENVINO_DIR`, `ANET_TEST_SENSOR_MODEL_DIR` and `ANET_TEST_EMBEDDING_MODEL` set: `the_decision_loop_runs_over_the_socket` passed (106 s), its explainer phase refused at the 512-token context. `cargo clippy -p anet-serve --all-targets -- -D warnings` clean. |
 
 ## Design
 
@@ -64,3 +64,4 @@ None.
 ## Status log
 
 - 2026-11-23: Drafted and approved under Ibrahim Rayamah's instruction of that day.
+- 2026-11-23: Implemented; both checks run.

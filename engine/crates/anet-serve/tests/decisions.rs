@@ -697,9 +697,18 @@ async fn the_engine_explainer_refuses_what_does_not_fit_and_waits_its_turn(
     running: &Running,
 ) {
     let _ = site;
+    let long_sensor = "valve ".repeat(300);
     put_settings(running, |settings| {
         settings["serve"]["explanation_context_tokens"] = serde_json::json!(512);
         settings["serve"]["max_explanation_tokens"] = serde_json::json!(500);
+        settings["tasks"][TASK_NAME]["config"]["floors"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "sensor": long_sensor,
+                "reference": signals.reference,
+                "scale": 1.0
+            }));
     })
     .await;
     let mut product = running.connect().await;
@@ -711,7 +720,6 @@ async fn the_engine_explainer_refuses_what_does_not_fit_and_waits_its_turn(
         .request("POST", &format!("/v1/tasks/{TASK_NAME}/load"), None)
         .await;
     assert_eq!(status, 200, "{body}");
-    let long_sensor = "valve ".repeat(300);
     let (status, decided) = decide(&mut product, case(&long_sensor, 1, &signals.normal)).await;
     assert_eq!(status, 200, "{decided}");
     assert_eq!(decided["route"], "to_person");
