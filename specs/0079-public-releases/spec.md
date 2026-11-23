@@ -95,7 +95,7 @@ Out:
 | PUB-12 | On the Mac, `test-install.sh` installs into a throwaway home: `~/.local/bin/anet version` prints release 1, `current` points at `releases/1`, and a second install of release 1 is refused. A Debian 12 container without `libgomp1` or `libvulkan1` is refused with the package names; with it, the service answers `GET /health` after the install (systemd container of specs/0053). On the Mac, `anet version` from `~/.local/bin` prints the release. | Measured 2026-11-21 on Ubuntu 24.04 arm64 (Docker): `release.sh`'s Linux build of `anet-cli` with the distro's Vulkan headers (1.3.275) and `glslc` finishes, and `ldd anet` lists `libvulkan.so.1` and `libgomp.so.1`. The install runs are owed. |
 | PUB-9 | Withdrawn; see PUB-15. |
 | PUB-15 | Withdrawn; see PUB-18. | — |
-| PUB-18 | The registry pages show `0.<n>.0` published by the workflow; a rerun of a step fails on the existing version. | Release 2 (2026-11-22): `antinet` 0.2.0 on PyPI and `anet-client` 0.2.0 on crates.io, NuGet's job succeeded; npm refused `--provenance` from the private repository (status log). Owed: npm 0.2.0, and npm by the workflow on the next release |
+| PUB-18 | The registry pages show `0.<n>.0` published by the workflow; a rerun of a step fails on the existing version. | Release 2 (2026-11-22): `antinet` 0.2.0 on PyPI and `anet-client` 0.2.0 on crates.io, NuGet's job succeeded; npm refused `--provenance` from the private repository (status log), so `antinet` 0.2.0 was published to npm by hand by Ibrahim Rayamah on 2026-11-23 from the `release-2` SDK source. Owed: npm by the workflow on the next release |
 | PUB-10 | The README's diff, and its commands run as written in PUB-6. | Owed. |
 | PUB-11 | The threat model's and TODO.md's diffs. | Owed. |
 
