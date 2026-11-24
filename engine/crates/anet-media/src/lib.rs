@@ -1,15 +1,17 @@
-//! Decodes the media a chat request carries (specs/0026, VIS-2): PNG and
-//! JPEG into packed RGB8, WAV into f32 mono samples, and packed RGB8 resized to a model's frame
-//! (specs/0096). Only Rust decoders
-//! are used (`png`, `zune-jpeg`, `hound`), so the C parsers compiled into
+//! Decodes the media a request carries (specs/0026, VIS-2): PNG and
+//! JPEG into packed RGB8, audio clips into f32 mono samples (specs/0099), and packed RGB8 resized
+//! to a model's frame (specs/0096). Only Rust decoders
+//! are used (`png`, `zune-jpeg`, `symphonia`), so the C parsers compiled into
 //! llama.cpp's multimodal library are never given outside bytes. Every
 //! decoder reads the header first and the stated size is checked against
 //! the site's bounds before any pixel or sample is read, so a small file
 //! that claims a huge image or a long clip is refused without the
 //! allocation it asks for.
 
+mod audio;
 mod resize;
 
+pub use audio::{decode_audio, resample_mono};
 pub use resize::resize_rgb;
 
 use std::io::Cursor;
@@ -32,7 +34,6 @@ const PNG_BYTES_PER_PIXEL_ALLOWANCE: u64 = 16;
 /// buffer, palettes, an ICC profile) on top of the per-pixel allowance.
 const PNG_FIXED_ALLOCATION_ALLOWANCE: u64 = 4 * 1024 * 1024;
 const RGB_BYTES_PER_PIXEL: usize = 3;
-const PCM_16_BIT_FULL_SCALE: f32 = 32768.0;
 
 /// An image as packed 8-bit RGB, row-major, `width * height * 3` bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,9 +64,6 @@ pub struct ImageBounds {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioBounds {
     pub max_seconds: f64,
-    /// The rate the model's projector takes; `None` leaves the rate to the
-    /// caller, who learns it from the loaded model.
-    pub required_sample_rate: Option<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,21 +78,22 @@ pub enum MediaError {
         height: u32,
         max_pixels: u64,
     },
-    #[error("The WAV clip could not be decoded: {reason}")]
-    Wav { reason: String },
-    #[error(
-        "The WAV clip stores {bits}-bit {} samples; only 16-bit PCM and 32-bit float are supported",
-        if *float { "float" } else { "integer" }
-    )]
-    UnsupportedWavEncoding { bits: u16, float: bool },
-    #[error("The WAV clip has {channels} channels; only mono and stereo are supported")]
-    UnsupportedChannels { channels: u16 },
-    #[error("The WAV clip is sampled at {found} Hz but the model needs {required} Hz")]
-    WrongSampleRate { found: u32, required: u32 },
-    #[error("The WAV clip lasts {seconds} seconds, above the bound of {max_seconds} seconds")]
+    #[error("The audio is in no supported format; send {supported}")]
+    UnknownAudioFormat { supported: &'static str },
+    #[error("The audio is encoded as {codec}, which is not supported")]
+    UnsupportedAudioCodec { codec: String },
+    #[error("The audio could not be decoded: {reason}")]
+    Audio { reason: String },
+    #[error("The audio has {channels} channels; at most {max} are supported")]
+    UnsupportedChannels { channels: usize, max: usize },
+    #[error("The audio is sampled at {rate} Hz; rates from 1 Hz to {max} Hz are supported")]
+    UnsupportedSampleRate { rate: u32, max: u32 },
+    #[error("The audio lasts {seconds} seconds, above the bound of {max_seconds} seconds")]
     AudioTooLong { seconds: f64, max_seconds: f64 },
     #[error("The image could not be resized: {reason}")]
     Resize { reason: String },
+    #[error("The audio could not be resampled: {reason}")]
+    Resample { reason: String },
 }
 
 /// Names the format the first bytes announce, without reading further.
@@ -252,106 +251,5 @@ fn png_error(error: png::DecodingError) -> MediaError {
 fn jpeg_error(error: zune_jpeg::errors::DecodeErrors) -> MediaError {
     MediaError::Image {
         reason: format!("JPEG: {error}"),
-    }
-}
-
-/// Decodes a WAV clip of 16-bit PCM or 32-bit float samples, mono or
-/// stereo, into mono f32 samples. Stereo is downmixed by averaging the two
-/// channels. The clip must already be at `required_sample_rate` when one is
-/// given; nothing
-/// is resampled. The encoding, channels, rate and duration are checked
-/// from the header before any sample is read.
-pub fn decode_wav(bytes: &[u8], bounds: &AudioBounds) -> Result<DecodedAudio, MediaError> {
-    let mut reader = hound::WavReader::new(Cursor::new(bytes)).map_err(wav_error)?;
-    let spec = reader.spec();
-    let is_float = spec.sample_format == hound::SampleFormat::Float;
-    match (spec.bits_per_sample, is_float) {
-        (16, false) | (32, true) => {}
-        (bits, float) => return Err(MediaError::UnsupportedWavEncoding { bits, float }),
-    }
-    if spec.channels != 1 && spec.channels != 2 {
-        return Err(MediaError::UnsupportedChannels {
-            channels: spec.channels,
-        });
-    }
-    if spec.sample_rate == 0 {
-        return Err(MediaError::Wav {
-            reason: "the header states a sample rate of 0 Hz".to_owned(),
-        });
-    }
-    if let Some(required) = bounds.required_sample_rate
-        && spec.sample_rate != required
-    {
-        return Err(MediaError::WrongSampleRate {
-            found: spec.sample_rate,
-            required,
-        });
-    }
-    let frames = reader.duration();
-    let seconds = f64::from(frames) / f64::from(spec.sample_rate);
-    if seconds > bounds.max_seconds {
-        return Err(MediaError::AudioTooLong {
-            seconds,
-            max_seconds: bounds.max_seconds,
-        });
-    }
-
-    let interleaved: Vec<f32> = if is_float {
-        reader
-            .samples::<f32>()
-            .map(|sample| sample.map_err(wav_error).and_then(check_float_sample))
-            .collect::<Result<_, _>>()?
-    } else {
-        reader
-            .samples::<i16>()
-            .map(|sample| sample.map_err(wav_error).map(pcm_16_to_f32))
-            .collect::<Result<_, _>>()?
-    };
-    let expected_len = (frames as usize).saturating_mul(usize::from(spec.channels));
-    if interleaved.len() != expected_len {
-        return Err(MediaError::Wav {
-            reason: format!(
-                "the header states {expected_len} samples but {} were read",
-                interleaved.len()
-            ),
-        });
-    }
-
-    let samples = if spec.channels == 2 {
-        downmix_stereo(&interleaved)
-    } else {
-        interleaved
-    };
-    Ok(DecodedAudio {
-        sample_rate: spec.sample_rate,
-        samples,
-    })
-}
-
-fn pcm_16_to_f32(sample: i16) -> f32 {
-    f32::from(sample) / PCM_16_BIT_FULL_SCALE
-}
-
-fn check_float_sample(sample: f32) -> Result<f32, MediaError> {
-    if !(-1.0..=1.0).contains(&sample) {
-        return Err(MediaError::Wav {
-            reason: format!("a float sample is {sample}, outside [-1, 1]"),
-        });
-    }
-    Ok(sample)
-}
-
-fn downmix_stereo(interleaved: &[f32]) -> Vec<f32> {
-    interleaved
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|[left, right]| (left + right) / 2.0)
-        .collect()
-}
-
-fn wav_error(error: hound::Error) -> MediaError {
-    MediaError::Wav {
-        reason: format!("WAV: {error}"),
     }
 }

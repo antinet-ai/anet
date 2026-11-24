@@ -2,7 +2,7 @@
 //! loaded on its first clip under the engine's budget and kept until the service stops. Today the
 //! only speech runtime is the NPU card's.
 
-use crate::engine::model_name;
+use crate::engine::{ModelInfo, card_listing, model_name, runs_on_card};
 use crate::errors::ServeError;
 use crate::npu_card::CardWorkers;
 use anet_explain::EngineBudget;
@@ -86,6 +86,41 @@ impl Transcriptions {
             .authorize(session, Action::Chat, Resource::Model(name))?;
         let model = self.model(session, name)?;
         model.transcribe(samples, task, language)
+    }
+
+    /// SPL-5: the speech models by name, the highest version of each, as `/v1/models` lists them.
+    /// A bundle whose entry is not a speech model compiled for the card, the only speech runtime,
+    /// is left out with a warning, as its load would be refused.
+    pub fn models(&self, session: &Session) -> Result<Vec<ModelInfo>, ServeError> {
+        let mut by_name: HashMap<String, anet_trust::BundleSummary> = HashMap::new();
+        for summary in self.store.list(session)? {
+            if !summary.role.is_transcription() || summary.kind != BundleKind::Base {
+                continue;
+            }
+            let name = model_name(&summary.entry);
+            match by_name.get(&name) {
+                Some(existing) if existing.version >= summary.version => {}
+                _ => {
+                    by_name.insert(name, summary);
+                }
+            }
+        }
+        let loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries: Vec<(String, anet_trust::BundleSummary)> = by_name.into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut models = Vec::new();
+        for (name, summary) in entries {
+            match speech_kind(&summary) {
+                Ok(()) => {
+                    let is_loaded = loaded.contains_key(&name);
+                    models.push(card_listing(&name, summary, is_loaded, vec!["audio"]));
+                }
+                Err(reason) => {
+                    tracing::warn!(model = %name, bundle = %summary.digest, %reason, "model left out of the list");
+                }
+            }
+        }
+        Ok(models)
     }
 
     fn model(&self, session: &Session, name: &str) -> Result<Arc<SpeechModel>, ServeError> {
@@ -177,5 +212,21 @@ impl Transcriptions {
             "model {:?} is a speech-to-text model, which runs on an NPU card, which this service runs on Linux only",
             model_name(&summary.entry)
         )))
+    }
+}
+
+fn speech_kind(summary: &anet_trust::BundleSummary) -> Result<(), String> {
+    if !runs_on_card(&summary.entry) {
+        return Err(
+            "a speech-to-text model runs on an NPU card, and its entry is not compiled for one"
+                .to_string(),
+        );
+    }
+    match anet_npu_card::compiled::compiled_kind(&summary.entry_path) {
+        Ok(anet_npu_card::compiled::CompiledKind::Speech) => Ok(()),
+        Ok(kind) => Err(format!(
+            "the compiled model is a {kind:?} model, not a speech-to-text model"
+        )),
+        Err(error) => Err(error.to_string()),
     }
 }

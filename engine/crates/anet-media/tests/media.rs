@@ -1,19 +1,12 @@
-use std::io::Cursor;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anet_media::{
-    AudioBounds, DecodedAudio, DecodedImage, ImageBounds, ImageFormat, MediaError, decode_image,
-    decode_wav, detect_image_format,
+    DecodedImage, ImageBounds, ImageFormat, MediaError, decode_image, detect_image_format,
 };
 
-const SAMPLE_RATE: u32 = 16_000;
 const IMAGE_BOUNDS: ImageBounds = ImageBounds {
     max_pixels: 4_000_000,
-};
-const AUDIO_BOUNDS: AudioBounds = AudioBounds {
-    max_seconds: 30.0,
-    required_sample_rate: Some(SAMPLE_RATE),
 };
 const JPEG_TOLERANCE: u8 = 8;
 
@@ -77,56 +70,6 @@ fn gray_jpeg_8x8() -> Vec<u8> {
         .encode(&pixels, 8, 8, jpeg_encoder::ColorType::Luma)
         .expect("JPEG encode");
     bytes
-}
-
-fn wav_spec(channels: u16, sample_rate: u32, bits: u16, float: bool) -> hound::WavSpec {
-    hound::WavSpec {
-        channels,
-        sample_rate,
-        bits_per_sample: bits,
-        sample_format: if float {
-            hound::SampleFormat::Float
-        } else {
-            hound::SampleFormat::Int
-        },
-    }
-}
-
-fn pcm_16_samples(count: usize) -> Vec<i16> {
-    (0..count).map(|index| (index as i16 - 8) * 500).collect()
-}
-
-fn encode_wav_i16(spec: hound::WavSpec, samples: &[i16]) -> Vec<u8> {
-    let mut cursor = Cursor::new(Vec::new());
-    let mut writer = hound::WavWriter::new(&mut cursor, spec).expect("WAV header");
-    for sample in samples {
-        writer.write_sample(*sample).expect("WAV sample");
-    }
-    writer.finalize().expect("WAV finalize");
-    cursor.into_inner()
-}
-
-fn encode_wav_f32(spec: hound::WavSpec, samples: &[f32]) -> Vec<u8> {
-    let mut cursor = Cursor::new(Vec::new());
-    let mut writer = hound::WavWriter::new(&mut cursor, spec).expect("WAV header");
-    for sample in samples {
-        writer.write_sample(*sample).expect("WAV sample");
-    }
-    writer.finalize().expect("WAV finalize");
-    cursor.into_inner()
-}
-
-fn wav_16_mono() -> Vec<u8> {
-    encode_wav_i16(wav_spec(1, SAMPLE_RATE, 16, false), &pcm_16_samples(16))
-}
-
-fn wav_16_stereo() -> Vec<u8> {
-    encode_wav_i16(wav_spec(2, SAMPLE_RATE, 16, false), &pcm_16_samples(32))
-}
-
-fn wav_f32_mono() -> Vec<u8> {
-    let samples: Vec<f32> = (0..16).map(|index| (index as f32 - 8.0) / 8.0).collect();
-    encode_wav_f32(wav_spec(1, SAMPLE_RATE, 32, true), &samples)
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -197,14 +140,6 @@ fn assert_pixel_within(found: [u8; 3], expected: [u8; 3], tolerance: u8) {
     }
 }
 
-fn assert_samples_equal(decoded: &DecodedAudio, expected: &[f32]) {
-    assert_eq!(decoded.sample_rate, SAMPLE_RATE);
-    assert_eq!(decoded.samples.len(), expected.len());
-    for (index, (found, wanted)) in decoded.samples.iter().zip(expected).enumerate() {
-        assert_eq!(found, wanted, "sample {index}");
-    }
-}
-
 #[test]
 fn detects_png_and_jpeg_by_magic_bytes() {
     assert!(matches!(
@@ -262,35 +197,6 @@ fn decodes_grayscale_jpeg_as_rgb() {
     assert_eq!(image.rgb.len(), 8 * 8 * 3);
     let gray = (8 * 3 + 5) * 4;
     assert_pixel_within(pixel_at(&image, 5, 3), [gray, gray, gray], JPEG_TOLERANCE);
-}
-
-#[test]
-fn decodes_16_bit_mono_wav() {
-    let decoded = decode_wav(&wav_16_mono(), &AUDIO_BOUNDS).expect("16-bit mono");
-    let expected: Vec<f32> = pcm_16_samples(16)
-        .iter()
-        .map(|sample| f32::from(*sample) / 32768.0)
-        .collect();
-    assert_samples_equal(&decoded, &expected);
-}
-
-#[test]
-fn decodes_16_bit_stereo_wav_by_averaging() {
-    let decoded = decode_wav(&wav_16_stereo(), &AUDIO_BOUNDS).expect("16-bit stereo");
-    let expected: Vec<f32> = pcm_16_samples(32)
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|[left, right]| (f32::from(*left) / 32768.0 + f32::from(*right) / 32768.0) / 2.0)
-        .collect();
-    assert_samples_equal(&decoded, &expected);
-}
-
-#[test]
-fn decodes_32_bit_float_wav() {
-    let decoded = decode_wav(&wav_f32_mono(), &AUDIO_BOUNDS).expect("32-bit float");
-    let expected: Vec<f32> = (0..16).map(|index| (index as f32 - 8.0) / 8.0).collect();
-    assert_samples_equal(&decoded, &expected);
 }
 
 #[test]
@@ -416,98 +322,6 @@ fn refuses_bytes_of_no_known_image_format() {
     ));
 }
 
-#[test]
-fn refuses_24_bit_wav() {
-    let samples: Vec<i32> = (0..16).map(|index| index * 1000).collect();
-    let mut cursor = Cursor::new(Vec::new());
-    let mut writer =
-        hound::WavWriter::new(&mut cursor, wav_spec(1, SAMPLE_RATE, 24, false)).expect("header");
-    for sample in samples {
-        writer.write_sample(sample).expect("sample");
-    }
-    writer.finalize().expect("finalize");
-    let error = decode_wav(&cursor.into_inner(), &AUDIO_BOUNDS).expect_err("24-bit");
-    assert!(matches!(
-        error,
-        MediaError::UnsupportedWavEncoding {
-            bits: 24,
-            float: false
-        }
-    ));
-}
-
-#[test]
-fn refuses_three_channel_wav() {
-    let wav = encode_wav_i16(wav_spec(3, SAMPLE_RATE, 16, false), &pcm_16_samples(48));
-    let error = decode_wav(&wav, &AUDIO_BOUNDS).expect_err("3 channels");
-    assert!(matches!(
-        error,
-        MediaError::UnsupportedChannels { channels: 3 }
-    ));
-}
-
-#[test]
-fn refuses_wav_at_another_sample_rate() {
-    let wav = encode_wav_i16(wav_spec(1, 44_100, 16, false), &pcm_16_samples(16));
-    let error = decode_wav(&wav, &AUDIO_BOUNDS).expect_err("44100 Hz");
-    assert!(matches!(
-        error,
-        MediaError::WrongSampleRate {
-            found: 44_100,
-            required: 16_000
-        }
-    ));
-}
-
-#[test]
-fn refuses_wav_above_seconds_bound_without_reading_samples() {
-    let bounds = AudioBounds {
-        max_seconds: 0.5,
-        required_sample_rate: Some(SAMPLE_RATE),
-    };
-    let one_second = vec![0i16; SAMPLE_RATE as usize];
-    let wav = encode_wav_i16(wav_spec(1, SAMPLE_RATE, 16, false), &one_second);
-    let error = decode_wav(&wav, &bounds).expect_err("one second over half");
-    assert!(matches!(
-        error,
-        MediaError::AudioTooLong {
-            seconds,
-            max_seconds
-        } if seconds == 1.0 && max_seconds == 0.5
-    ));
-}
-
-#[test]
-fn refuses_float_wav_sample_outside_unit_range() {
-    let wav = encode_wav_f32(wav_spec(1, SAMPLE_RATE, 32, true), &[0.0, 0.5, 1.5, -0.25]);
-    let error = decode_wav(&wav, &AUDIO_BOUNDS).expect_err("1.5");
-    assert!(matches!(error, MediaError::Wav { .. }), "{error}");
-}
-
-#[test]
-fn refuses_truncated_wav() {
-    let wav = wav_16_mono();
-    let error = decode_wav(&wav[..wav.len() - 7], &AUDIO_BOUNDS).expect_err("truncated WAV");
-    assert!(matches!(error, MediaError::Wav { .. }), "{error}");
-    let error = decode_wav(&wav[..20], &AUDIO_BOUNDS).expect_err("header cut");
-    assert!(matches!(error, MediaError::Wav { .. }), "{error}");
-}
-
-#[test]
-fn refuses_bytes_that_are_not_wav() {
-    let random: Vec<u8> = (0..256u32)
-        .map(|index| (index.wrapping_mul(2_654_435_761) >> 13) as u8)
-        .collect();
-    assert!(matches!(
-        decode_wav(&random, &AUDIO_BOUNDS),
-        Err(MediaError::Wav { .. })
-    ));
-    assert!(matches!(
-        decode_wav(&[], &AUDIO_BOUNDS),
-        Err(MediaError::Wav { .. })
-    ));
-}
-
 /// Writes the fixtures above into the fuzz seed corpus when asked, so the
 /// seeds in version control are exactly what these tests decode. Run with
 /// `ANET_MEDIA_WRITE_SEEDS=1 cargo test -p anet-media write_fuzz_seeds`.
@@ -531,21 +345,5 @@ fn write_fuzz_seeds() {
     ];
     for (name, bytes) in image_seeds {
         std::fs::write(seeds.join("decode_image").join(name), bytes).expect("write image seed");
-    }
-    let wav_seeds: [(&str, Vec<u8>); 5] = [
-        ("pcm16_mono.wav", wav_16_mono()),
-        ("pcm16_stereo.wav", wav_16_stereo()),
-        ("float32_mono.wav", wav_f32_mono()),
-        (
-            "pcm16_44100.wav",
-            encode_wav_i16(wav_spec(1, 44_100, 16, false), &pcm_16_samples(16)),
-        ),
-        (
-            "pcm16_three_channels.wav",
-            encode_wav_i16(wav_spec(3, SAMPLE_RATE, 16, false), &pcm_16_samples(48)),
-        ),
-    ];
-    for (name, bytes) in wav_seeds {
-        std::fs::write(seeds.join("decode_wav").join(name), bytes).expect("write wav seed");
     }
 }

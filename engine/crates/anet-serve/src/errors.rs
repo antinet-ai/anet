@@ -37,6 +37,8 @@ pub enum ServeError {
         #[source]
         error: anet_explain::errors::MemoryError,
     },
+    #[error("Model {model:?} is compiled for an NPU card and cannot be listed: {reason}")]
+    CompiledModel { model: String, reason: String },
     #[error("Model {0:?} is busy and its queue is full")]
     QueueFull(String),
     #[error("The session already has its limit of {0} requests in flight")]
@@ -311,6 +313,7 @@ impl ServeError {
             | ServeError::Key(_)
             | ServeError::Load(_)
             | ServeError::Estimate { .. }
+            | ServeError::CompiledModel { .. }
             | ServeError::Worker(_)
             | ServeError::Engine(_)
             | ServeError::Embed(_)
@@ -357,6 +360,7 @@ impl ServeError {
             ServeError::Key(_) => "key",
             ServeError::Load(_) => "load",
             ServeError::Estimate { .. } => "estimate",
+            ServeError::CompiledModel { .. } => "compiled_model",
             ServeError::Worker(_) => "worker",
             ServeError::Engine(_) => "engine",
             ServeError::ModelRole { .. } => "model_role",

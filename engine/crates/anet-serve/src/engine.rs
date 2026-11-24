@@ -18,6 +18,7 @@ use anet_explain::errors::{EmbedError, LoadModelError, RequestError};
 use anet_explain::llm::{ComputeDevice, get_model};
 use anet_explain::memory::LoadEstimate;
 use anet_explain::sampler_config::SamplerConfig;
+use anet_npu_card::compiled::CompiledKind;
 use anet_trust::{
     AccessControl, BundleSummary, ModelRole, ModelStore, SecurityEvent, SecurityEventKind,
     SecurityLog, ServeDevice, ServeSettings, Session, Sha256Digest,
@@ -646,7 +647,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         loaded: bool,
     ) -> Result<ModelInfo, ServeError> {
         if runs_on_card(&summary.entry) {
-            return Ok(card_model_info(name, summary, loaded));
+            return card_model_info(name, summary, loaded);
         }
         let settings = self.access.settings().serve;
         let repack = matches!(settings.device, ServeDevice::Cpu) && settings.repack;
@@ -752,7 +753,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     }
 }
 
-fn runs_on_card(entry: &str) -> bool {
+pub(crate) fn runs_on_card(entry: &str) -> bool {
     matches!(
         anet_decide::model::EntryFormat::from_entry_name(entry),
         Some(anet_decide::model::EntryFormat::Hef)
@@ -761,8 +762,39 @@ fn runs_on_card(entry: &str) -> bool {
 
 /// A model compiled for an NPU card has no GGUF header to estimate from: its
 /// host memory is the sealed copy the worker maps and the runtime's own copy
-/// while it sends the model to the card, so twice the entry (CCR-1).
-fn card_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelInfo {
+/// while it sends the model to the card, so twice the entry (CCR-1). What it
+/// reads comes from its embedded configuration (specs/0099 SPL-6); a speech
+/// model signed with a chat role is refused here, as its load would be.
+fn card_model_info(
+    name: &str,
+    summary: BundleSummary,
+    loaded: bool,
+) -> Result<ModelInfo, ServeError> {
+    let compiled_model = |reason: String| ServeError::CompiledModel {
+        model: name.to_string(),
+        reason,
+    };
+    let kind = anet_npu_card::compiled::compiled_kind(&summary.entry_path)
+        .map_err(|error| compiled_model(error.to_string()))?;
+    let media = match kind {
+        CompiledKind::Text => Vec::new(),
+        CompiledKind::Vision => vec!["vision"],
+        CompiledKind::Speech => {
+            return Err(compiled_model(
+                "it is a speech-to-text model, which takes the role transcription".to_string(),
+            ));
+        }
+    };
+    Ok(card_listing(name, summary, loaded, media))
+}
+
+/// The listing of a bundle whose entry runs on the card, reserving twice the entry.
+pub(crate) fn card_listing(
+    name: &str,
+    summary: BundleSummary,
+    loaded: bool,
+    media: Vec<&'static str>,
+) -> ModelInfo {
     ModelInfo {
         name: name.to_string(),
         role: summary.role,
@@ -772,7 +804,7 @@ fn card_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelInf
         bytes: summary.bytes,
         estimated_bytes: summary.bytes.saturating_mul(2),
         loaded,
-        media: Vec::new(),
+        media,
         prefix_store_megabytes: 0,
         runs_on_card: true,
     }
@@ -812,7 +844,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             let digest = summary.digest;
             match self.info_of(&name, summary, is_loaded) {
                 Ok(info) => models.push(info),
-                Err(error @ ServeError::Estimate { .. }) => {
+                Err(error @ (ServeError::Estimate { .. } | ServeError::CompiledModel { .. })) => {
                     tracing::warn!(model = %name, bundle = %digest, %error, "model left out of the list");
                 }
                 Err(error) => return Err(error),
