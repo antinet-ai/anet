@@ -1,6 +1,6 @@
 import { request } from '@/utils/request'
 export default {
-  // 算法管理分页列表
+  // Paged list for algorithm management
   algorithmInquire: data => {
     return request({
       url: '/gtw/vision/algorithm/page',
@@ -8,7 +8,7 @@ export default {
       data
     })
   },
-  // 编排动作
+  // Orchestration actions
   atomicActionList: (data) => {
     return request({
       url: '/gtw/vision/atomic/action/list',
@@ -16,7 +16,7 @@ export default {
       data
     })
   },
-  // 查询原子模型列表接口
+  // Query the atomic model list
   atomicModelList: (data) => {
     return request({
       url: '/gtw/vision/atomic/model/list',
@@ -24,7 +24,7 @@ export default {
       data
     })
   },
-  // 编排算法详情接口
+  // Orchestrated algorithm details
   algorithmLayoutDetail: (data) => {
     return request({
       url: '/gtw/vision/algorithm/layout/detail',
@@ -32,7 +32,7 @@ export default {
       data
     })
   },
-  // 保存编排算法
+  // Save an orchestrated algorithm
   saveAlgorithmLayout: (data) => {
     return request({
       url: '/gtw/vision/algorithm/layout/save',
@@ -40,7 +40,7 @@ export default {
       data
     })
   },
-  // 列表查询场景算法接口
+  // List scene algorithms
   algorithmLayoutList: (data) => {
     return request({
       url: '/gtw/vision/algorithm/layout/list',
@@ -48,7 +48,7 @@ export default {
       data
     })
   },
-  // 添加场景算法接口
+  // Add a scene algorithm
   addAlgorithmLayout: (data) => {
     return request({
       url: '/gtw/vision/algorithm/add',
@@ -70,11 +70,11 @@ export default {
       data
     })
   },
-  // 导出编排算法
+  // Export an orchestrated algorithm
   exportAlgorithmLayout: () => {
     return '/gtw/vision/algorithm/layout/export'
   },
-  //分页查询原子模型接口 
+  // Paged query of atomic models
   getAtomicModelPage: (data) => {
     return request({
       url: '/gtw/vision/atomic/model/page',
@@ -92,7 +92,7 @@ export default {
   exportSingleAlg: () => {
     return '/gtw/vision/algorithm/layout/exportSingleAlg'
   },
-  // 创建图片分析任务
+  // Create an image analysis task
   pTaskCreate: data => {
     return request({
       url: '/gtw/vision/visionhost/PTaskCreate',
@@ -101,7 +101,7 @@ export default {
       timeout: 120000
     })
   },
-  // 取消图片分析任务
+  // Cancel an image analysis task
   pTaskCancle: data => {
     return request({
       url: '/gtw/vision/visionhost/PTaskCancle',
@@ -110,7 +110,7 @@ export default {
       timeout: 30000
     })
   },
-  // 图片分析接口
+  // Image analysis
   imageAnalysis: data => {
     return request({
       url: '/gtw/vision/visionhost/PTaskDetectPic',
@@ -119,7 +119,7 @@ export default {
       timeout: 60000
     })
   },
-  // 查询原子模型配置接口
+  // Query atomic model configuration
   getModelConfig: (data) => {
     return request({
       url: '/gtw/vision/atomic/model/getConfig',
@@ -127,7 +127,7 @@ export default {
       data
     })
   },
-  // 保存原子模型配置接口
+  // Save atomic model configuration
   saveModelConfig: (data) => {
     return request({
       url: '/gtw/vision/atomic/model/saveConfig',
@@ -135,11 +135,11 @@ export default {
       data
     })
   },
-  // 导出原子模型配置接口
+  // Export atomic model configuration
   exportModelConfig: () => {
     return '/gtw/vision/atomic/model/exportConfig'
   },
-  // 上传原子模型配置接口
+  // Upload atomic model configuration
   uploadAtomicModelTemp: (data) => {
     return request({
       url: '/gtw/vision/atomic/model/uploadTemp',
@@ -163,7 +163,7 @@ export default {
       silentError: true
     })
   },
-  // 添加原子模型接口
+  // Add an atomic model
   addAtomicModel: (data) => {
     return request({
       url: '/gtw/vision/atomic/model/add',
@@ -171,7 +171,7 @@ export default {
       data
     })
   },
-  // 导入模型接口
+  // Import a model
   importModel: (data) => {
     return request({
       url: '/gtw/vision/atomic/model/importModel',

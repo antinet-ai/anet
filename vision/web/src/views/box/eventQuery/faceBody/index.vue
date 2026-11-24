@@ -16,7 +16,7 @@
         </div>
       </div>
 
-      <!-- 列表视图 -->
+      <!-- List view -->
       <el-table ref="eventTableRef" :data="tableData" row-key="id" :header-cell-style="{ background: 'var(--theme-surface-soft, #fafafa)' }" style="width: 100%" :height="tableHeight"
         @selection-change="handleSelectionChange">
         <el-table-column type="selection" min-width="55" :selectable="() => !deleting"></el-table-column>
@@ -112,7 +112,7 @@
         </el-table-column>
       </el-table>
 
-      <!-- 分页 -->
+      <!-- Pagination -->
       <div class="pagination-container">
         <el-pagination @size-change="handleSizeChange" @current-change="handleCurrentChange"
           :disabled="deleting" :current-page="pageData.pageNum" :page-sizes="[10, 20, 50, 100]" :page-size="pageData.pageSize"
@@ -144,7 +144,7 @@ import { useEventRecordPage } from '../useEventRecordPage'
 
 const { proxy } = getCurrentInstance()
 
-const runMode = ref(0) // 0 单机版 1 联网版
+const runMode = ref(0) // 0 standalone, 1 networked
 const errorImageUrl = new URL('@/assets/error-image.png', import.meta.url).href
 const tableContainerRef = ref(null)
 const rawAlgorithmList = ref([])
@@ -256,13 +256,13 @@ const currentEvent = ref(null)
 const downloadName = ref('')
 
 const algorithmCategoryList = [
-  { label: '人脸人体', value: '1' },
-  { label: '检测/分析', value: '2' },
-  { label: '检测/分析', value: '3' },
-  { label: '计数统计', value: '8' },
-  { label: '计数统计', value: '9' },
-  { label: '车辆分析', value: '10' },
-  { label: '计数统计', value: '11' }
+  { labelI18nKey: 'event.categoryFaceBody', value: '1' },
+  { labelI18nKey: 'event.categoryDetection', value: '2' },
+  { labelI18nKey: 'event.categoryDetection', value: '3' },
+  { labelI18nKey: 'event.categoryCounting', value: '8' },
+  { labelI18nKey: 'event.categoryCounting', value: '9' },
+  { labelI18nKey: 'event.categoryVehicle', value: '10' },
+  { labelI18nKey: 'event.categoryCounting', value: '11' }
 ]
 
 // Date format helper
@@ -272,7 +272,7 @@ const dateFormat = (value) => {
 }
 
 // Methods
-// 更新算法下拉列表选项
+// Refresh the algorithm dropdown options
 const updateAlgorithmOptions = () => {
   const newAlgorithmList = []
   rawAlgorithmList.value.forEach((item) => {
@@ -303,12 +303,12 @@ const getAlgorithmInfo = () => {
   })
 }
 
-// 监听语言切换，更新下拉列表名称
+// Refresh dropdown labels when the language changes
 watch(currentLocale, () => {
   updateAlgorithmOptions()
 })
 
-// 获取通道列表
+// Fetch the channel list
 const getChannelList = () => {
   proxy.$API.getChannelList({ pageNum: 1, pageSize: 1000 }).then((res) => {
     const { resData } = res
@@ -423,7 +423,7 @@ const downloadFile = async (fileUrl) => {
 }
 
 const onCheckVideo = (detail, type) => {
-  // type 1  播放   2  下载
+  // type 1 = play, 2 = download
   var video = document.createElement('video')
   video.src = detail.video
   video.onerror = function () {
@@ -477,7 +477,7 @@ const returnBaseInfo = (objProperty, key) => {
 }
 
 const handleImageClick = (row, type) => {
-  // 只有当图片加载成功时才显示预览
+  // Show the preview only when the image loaded
   if (!row[`${type}ImageError`]) {
     let imageUrl
     if (type === 'lib') {

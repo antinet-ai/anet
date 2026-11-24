@@ -1,6 +1,6 @@
 <template>
   <el-dialog class="dialogtype ui-admin-dialog" :title="title" v-model="dialogVisible" @close="handleClose" width="560px" center>
-    <!-- 人员新增 -->
+    <!-- Add person -->
     <div>
       <el-form class="form-wrap" :model="ruleFormData" :rules="rules" ref="ruleForm" :label-width="currentLocale === 'en-US' ? '160px' : '125px'">
         <el-form-item prop="photo" :label="t('basePic.photo')">
@@ -16,8 +16,8 @@
           <miniInput class="mv-el-input" v-model="ruleFormData.serialNumber" :placeholder="t('placeholder.enter')" />
         </el-form-item>
 
-        <!-- <el-form-item label="脸库：" prop="faceLibId">
-          <el-select clearable multiple v-model="ruleForm.faceLibId" placeholder="请选择" size="small">
+        <!-- <el-form-item label="Face library:" prop="faceLibId">
+          <el-select clearable multiple v-model="ruleForm.faceLibId" placeholder="Please select" size="small">
             <el-option v-for="item in selectList" :key="item.id" :label="item.name" :value="item.id"></el-option>
           </el-select>
         </el-form-item> -->
@@ -85,7 +85,7 @@ import miniInput from '@/components/miniInput.vue'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { uploadFileInChunks, UploadPurpose } from '@/utils/chunkUpload'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'InfoCreate'
 })
@@ -181,7 +181,7 @@ function validatePersonID(rule, value, callback) {
     var len = 0
     for (var i = 0; i < value.length; i++) {
       var c = value.charCodeAt(i)
-      //单字节加1
+      // Single-byte characters count as 1
       if ((c >= 0x0001 && c <= 0x007e) || (0xff60 <= c && c <= 0xff9f)) {
         len++
       } else {

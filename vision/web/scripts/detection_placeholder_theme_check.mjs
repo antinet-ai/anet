@@ -44,7 +44,7 @@ for (const initialMode of ['loading', 'failed', 'photo']) {
       console: {
         log() {},
         error(message) {
-          assert.equal(message, '绘制图片失败:')
+          assert.equal(message, 'Failed to draw image:')
           expectedDrawErrors++
         }
       },

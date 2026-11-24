@@ -106,11 +106,11 @@ TEST_CASE("OCR CTC decoder rejects invalid tensors and character-table mismatche
 }
 
 TEST_CASE("OCR CTC decoder supports configured Unicode and trailing tokens", "[ocr]") {
-    const std::vector<std::string> words = {"blank", "京", "A", " "};
+    const std::vector<std::string> words = {"blank", "Ω", "A", " "};
     const OcrCtcConfig ctc_config{0, 4};
     const std::vector<float> logits = {
-        0.0F, 9.0F, 0.0F, 0.0F,  // 京
-        0.0F, 9.0F, 0.0F, 0.0F,  // repeated 京
+        0.0F, 9.0F, 0.0F, 0.0F,  // Ω
+        0.0F, 9.0F, 0.0F, 0.0F,  // repeated Ω
         9.0F, 0.0F, 0.0F, 0.0F,  // blank
         0.0F, 0.0F, 0.0F, 9.0F   // configured trailing space
     };
@@ -118,7 +118,7 @@ TEST_CASE("OCR CTC decoder supports configured Unicode and trailing tokens", "[o
 
     auto status = DecodeOcrCtc(logits.data(), 1, 4, 4, words, ctc_config, output);
     REQUIRE(static_cast<bool>(status));
-    REQUIRE(AsString(output[0]) == "京 ");
+    REQUIRE(AsString(output[0]) == "Ω ");
 }
 
 }  // namespace anet::vision::nn

@@ -15,14 +15,14 @@
     </div>
     <div v-else class="condition-row" @mouseenter="mouseenterHandle($event, condition)" @mouseleave="mouseleaveHandle($event, condition)">
       <div class="condition-item">
-        <!-- 左边树 -->
+        <!-- Left tree -->
         <tree-select :model-value="condition.keyL" class="condition-select" :data="leftData" @update:model-value="handleKeyChange"></tree-select>
-        <!-- 条件 -->
+        <!-- Conditions -->
         <el-select v-model="condition.type" class="operation-select" :placeholder="t('validate.pleaseSelect', { name: '' })" filterable size="small">
           <el-option v-for="obj in getOperations(condition.rightType)" :key="obj.value" :label="obj.label" :value="obj.value">
           </el-option>
         </el-select>
-        <!-- 右边关联结构 -->
+        <!-- Right-hand association structure -->
         <template v-if="condition.keyL">
           <el-switch v-if="condition.rightType === 'switch'" v-model="condition.keyR" active-value="1" inactive-value="0" size="small"></el-switch>
           <el-select
@@ -176,7 +176,7 @@ const handleLeftData = () => {
         item.labelList.forEach((obj) => {
           children.push({
             id: `aiOut.${obj.class_name}.threshold`,
-            label: `${obj.nameCN}（${obj.class_name}）`,
+            label: `${obj.nameCN} (${obj.class_name})`,
             children: [],
             type: 'select'
           })
@@ -185,7 +185,7 @@ const handleLeftData = () => {
 
       children.length &&
         leftData.value[0].children.push({
-          label: `${item.atomicName}（${item.atomicCode}）`,
+          label: `${item.atomicName} (${item.atomicCode})`,
           id: index,
           children: children
         })
@@ -193,7 +193,7 @@ const handleLeftData = () => {
       if (item?.categoriesLabelList?.length > 0) {
         const categoriesChildren = []
         children.forEach((obj) => {
-          const labelCode = obj.label.match(/（(.+?)）/)?.[1] || ''
+          const labelCode = obj.label.match(/\(([^()]+)\)$/)?.[1] || ''
           categoriesChildren.push({
             id: `aiOut.attr.${labelCode}`,
             label: obj.label,
@@ -211,7 +211,7 @@ const handleLeftData = () => {
         })
         categoriesChildren.length &&
           categoriesLabelListArr.value.push({
-            label: `${item.atomicName}（${item.atomicCode}）`,
+            label: `${item.atomicName} (${item.atomicCode})`,
             id: index,
             children: categoriesChildren
           })
@@ -380,8 +380,8 @@ const onClick = (obj) => {
   height: 0;
   border-top: 5px solid transparent;
   border-bottom: 5px solid transparent;
-  border-right: 5px solid var(--primary-color); /* 可以根据需要设置三角形的颜色 */
-  margin-left: 5px; /* 可以根据需要调整三角形与按钮之间的距离 */
+  border-right: 5px solid var(--primary-color); /* Triangle colour; adjust as needed */
+  margin-left: 5px; /* Gap between the triangle and the button; adjust as needed */
 }
 
 .tool-buttons {

@@ -1,6 +1,6 @@
 interface:
-  display_name: "AnetVision 全量测试"
-  short_description: "逐条执行客户旅程用例，复用设备资源，输出通过与未通过原因并支持断点续测"
-  default_prompt: "使用 $anetvision-full-test，按完整用例库测试我指定的 AnetVision 设备，并输出逐用例报告。"
+  display_name: "AnetVision full test"
+  short_description: "Run customer journey cases one by one, reuse device resources, report pass and failure reasons, and resume after interruption"
+  default_prompt: "Use $anetvision-full-test to test the AnetVision device I specify against the full casebook and produce a per-case report."
 policy:
   allow_implicit_invocation: true

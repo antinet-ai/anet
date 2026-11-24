@@ -380,7 +380,7 @@ TEST_CASE("Sophon CPU OSD composites lines and text in complete sessions", "[.de
             fixture.Video().OSDDrawLines(alarms, {255, 107, 107}, 2);
             for (int i = 0; i < boxCount; ++i) {
                 const int x = 250 + i * 280;
-                fixture.Video().OSDDrawTextEx(x, 310, "人员 92.0%", {235, 240, 249}, 19, {5, 8, 22}, 199,
+                fixture.Video().OSDDrawTextEx(x, 310, "Person 92.0%", {235, 240, 249}, 19, {5, 8, 22}, 199,
                                               true, 4);
                 fixture.Video().OSDDrawTextEx(x, 345, "160x260 px", {220, 231, 255}, 19, {5, 8, 22}, 199,
                                               true, 4);

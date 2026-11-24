@@ -179,7 +179,8 @@ System::MsgQueryMqttAdapterParamSend MessageSystemHandler::Handle(
 }
 
 /**
- * 设置单机模式 MQTT 参数；端口越界时在进入服务层前返回可定位到字段的错误信息。
+ * Sets the standalone-mode MQTT parameters. An out-of-range port is rejected before the service layer
+ * with an error that names the field.
  */
 System::MsgSetMqttAdapterParamSend MessageSystemHandler::Handle(System::MsgSetMqttAdapterParamRecv&& data,
                                                                 std::error_condition& errc) {

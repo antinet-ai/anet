@@ -235,7 +235,7 @@ const performLiveStreamRequest = async (session, generation, reason) => {
     }
 
     const candidateSession = buildStreamSession(session, stream)
-    console.log('视频预览地址==>', candidateSession.sourceUrl, '--------')
+    console.log('Video preview URL ==>', candidateSession.sourceUrl, '--------')
     playerWasReplaced = true
     await playVideo(candidateSession)
 
@@ -497,7 +497,7 @@ const playFlv = (url, session, attempt) => {
     _onCanPlay = onCanPlay
     videoEl.addEventListener('canplay', onCanPlay)
 
-    // 追帧：延迟超过 3s 时跳到最新帧
+    // Catch up: jump to the newest frame when latency exceeds 3s
     chaseFrameTimer.value = setInterval(() => {
       if (!videoEl.buffered.length) return
       const end = videoEl.buffered.end(0)

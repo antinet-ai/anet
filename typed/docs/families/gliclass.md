@@ -45,7 +45,7 @@ code path.
   verbatim. It rebuilds the normalizer in Python: `Replace(\s{2,}|[\n\r\t] → " ")`, NFC, right
   strip. The file instead uses `Strip` plus the sentencepiece `Precompiled` charsmap.
 - As a result, characters the sentencepiece charsmap would fold tokenize differently. For example,
-  a full-width `，` becomes `[UNK]` instead of `,`. In typed-decisions the affected characters are
+  a full-width comma (U+FF0C) becomes `[UNK]` instead of `,`. In typed-decisions the affected characters are
   `‑` (U+2011), U+202F, `’`, `–`, `—` and `…`.
 - That hit 31 of 882 case-set rows (the zh state) and **70 of the 400 typed-decisions states**.
 - The checkpoint was trained under transformers 4.57.3, which loaded the file as is.

@@ -1,124 +1,123 @@
 ---
-title: x86 环境下 YOLOv8 猫狗检测 ONNX 模型导入与运行
-description: 在 x86 Docker 环境中，完成 YOLOv8 猫狗检测 ONNX 模型的上传、任务编排与效果验证的完整社区操作案例。
+title: Import & Run YOLOv8 Cat/Dog Detection ONNX Model on x86 Platform
+description: Complete community tutorial covering ONNX model upload, task orchestration and result verification for YOLOv8 cat/dog detection under AnetVision x86 Docker environment.
 ---
 
-# x86 Docker 环境 YOLOv8 猫狗检测 ONNX 模型部署案例
+# YOLOv8 Cat \& Dog Detection ONNX Model Deployment Guide for x86 Docker
 
-## 摘要
+## Overview
 
-- 案例名称：x86 环境下导入 YOLOv8 猫狗检测 ONNX 模型并完成推理验证
+- Case Name: Import and run YOLOv8 cat/dog detection ONNX model for inference on x86 platform
 
-- 贡献者：luwenxiang
+- Contributor: luwenxiang
 
-- 目标用户：使用 x86 平台部署 AnetVision、需要快速上手 ONNX 模型导入与视觉任务编排的开发者与使用者
+- Target Audience: Developers and operators deploying AnetVision on x86 hardware who want a quick start to ONNX model import and vision task orchestration
 
-- 本案例演示内容：完整演示在 AnetVision 的 x86 Docker 环境中，上传 YOLOv8 猫狗检测 ONNX 模型、配置模型参数、创建并编排检测任务、绑定视频源、查看实时推理结果的全流程操作
+- Case Scope: This guide walks through the full workflow on AnetVision x86 Docker: uploading YOLOv8 cat/dog ONNX model, modifying model config, creating \& arranging detection tasks, binding video streams, and viewing real\-time inference outputs
 
-- 关联 issue 或 discussion：暂无
+- Related issue or discussion: N/A
 
-## 状态
+## Status
 
-|字段|值|
+|Field|Value|
 |---|---|
-|审核状态|Proposed|
-|AnetVision 版本|v1\.0\.0 — First Stable Release|
-|平台|x86 Docker|
-|运行后端|AnetVision|
-|最近验证时间|2026/7/10 10:00|
+|Review Status|Proposed|
+|AnetVision Version|v1\.0\.0 — First Stable Release|
+|Platform|x86 Docker|
+|Inference Backend|AnetVision|
+|Last Verified Date|2026/7/10 10:00|
 
-## 素材与许可
+## Assets \& Licenses
 
-|素材|来源|许可或授权|仓库处理方式|
+|Asset|Source|License Terms|Repository Handling|
 |---|---|---|---|
-|模型|YOLOv8 官方预训练模型导出 / 自定义训练导出|AGPL\-3\.0（Ultralytics 原生许可）|[yolov8_for_catdog](https://github.com/luwenxiang/yolov8forcatdog)|
-|视频或图片|猫狗检测示例测试视频|自定义 / 公共领域素材|[yolov8_for_catdog](https://github.com/luwenxiang/yolov8forcatdog)|
-|截图|贡献者提供|CC BY 4\.0|脱敏后入库|
+|Model|Exported from official YOLOv8 pre\-trained weights / custom training|AGPL\-3\.0 \(Ultralytics native license\)|[yolov8\_for\_catdog](https://github.com/luwenxiang/yolov8forcatdog)|
+|Test Video \& Images|Custom cat/dog test footage / public domain materials|Custom / Public Domain|[yolov8\_for\_catdog](https://github.com/luwenxiang/yolov8forcatdog)|
+|Screenshots|Provided by contributor|CC BY 4\.0|Upload after desensitization|
 
-## 环境
+## Environment Specifications
 
-|项目|值|
+|Item|Details|
 |---|---|
-|操作系统|x86\_64 架构 Linux（ubuntu-22.04.2）|
-|Docker 版本|29.1.3|
-|Docker Compose 版本|v5.1.4|
-|CPU / NPU / GPU|x86\_64 通用 CPU|
-|浏览器|推荐 Chrome / Edge 最新稳定版|
+|OS|x86\_64 Linux \(Ubuntu 22\.04\.2\)|
+|Docker Version|29\.1\.3|
+|Docker Compose Version|v5\.1\.4|
+|CPU/NPU/GPU|Generic x86\_64 CPU|
+|Browser Recommendation|Latest stable Chrome / Edge|
 
-## 模型元数据
+## Model Metadata
 
-|项目|值|
+|Item|Details|
 |---|---|
-|模型文件| best\.onnx                                                   |
-|模型类型|YOLOv8 目标检测|
-|输入尺寸|320 × 320|
-|标签 / 类别|cat、dog（共 2 类）|
-|预处理|RGB 色彩空间、像素值归一化至 \[0,1\]|
-|输出 / 后处理|输出检测框坐标、置信度、类别 ID，经 NMS 非极大值抑制过滤后输出最终检测结果|
+|Model File|best\.onnx|
+|Model Type|YOLOv8 Object Detection|
+|Input Resolution|320 × 320|
+|Classes / Labels|cat, dog \(2 classes total\)|
+|Preprocessing|RGB color space, pixel value normalized to \[0,1\]|
+|Output \& Post\-processing|Raw bounding box coordinates, confidence scores, class IDs; final detection results filtered via NMS \(Non\-Maximum Suppression\)|
 
-## 操作流程
+## Step\-by\-Step Operation Workflow
 
-本案例完整复现步骤如下：
+Follow these steps to reproduce the full case:
 
-1. 准备模型和标签
-提前下载 YOLOv8 猫狗检测 ONNX 模型，确认类别标签为`cat`、`dog`。
+1. Prepare Model \& Labels
+Download the pre\-exported YOLOv8 cat/dog ONNX model and confirm target labels are `cat` and `dog`\.
 
-2. 在 AnetVision 中导入并配置模型
+2. Import and Configure Model in AnetVision
 
-    1. 点击左侧导航栏「模型仓库」功能，点击右上角「添加模型」按钮，按指引上传 ONNX 模型文件并完成基础配置。
+    1. Navigate to **Models** on the left sidebar, click the **Add Model** button at the top\-right, then upload the ONNX model file and complete basic configuration as prompted\.
 
-       ![](../../assets/community/yolov8catdog-x86/zh/upload-model.webp)
+       ![](../../assets/community/yolov8catdog-x86/upload-model.webp)
 
-    2. 在对应模型条目下点击「配置」按钮，修改模型类别为猫狗检测对应的标签，完成后保存配置。
+    2. Click the **Config** button under the target model entry, update category labels for cat/dog detection, then save changes\.
 
-       ![](../../assets/community/yolov8catdog-x86/zh/click-config.webp)
+       ![](../../assets/community/yolov8catdog-x86/click-config.webp)
 
-       ![](../../assets/community/yolov8catdog-x86/zh/update-categories.webp)
+       ![](../../assets/community/yolov8catdog-x86/update-categories.webp)
 
-3. 创建并编排检测任务
+3. Create \& Orchestrate Detection Task
 
-    1. 点击左侧导航栏「场景任务」功能，点击右上角「新建任务」按钮，创建猫狗检测任务（命名为`catdog-det`）。
+    1. Go to the **Task** menu on the left sidebar, click **Create Task** in the top\-right corner, and create a detection task named `catdog-det`\.
 
-       ![](../../assets/community/yolov8catdog-x86/zh/create-task.webp)
+       ![](../../assets/community/yolov8catdog-x86/create-task.webp)
 
-    2. 在对应任务条目下点击「算法编排」按钮，完成算法编排后保存配置。
+    2. Click **Arrange Algorithm** on the new task entry, complete algorithm pipeline arrangement and save the configuration\.
 
-       ![](../../assets/community/yolov8catdog-x86/zh/arrange-task.webp)
+       ![](../../assets/community/yolov8catdog-x86/arrange-task.webp)
 
-4. 上传视频并绑定检测任务
+4. Upload Test Video \& Bind Detection Task
 
-    1. 点击左侧导航栏「视频接入」功能，点击右上角「新增」按钮，上传用于测试的猫狗检测视频。
+    1. Open the **Video** tab on the left sidebar, click the top\-right **Add** button to upload your cat/dog test video\.
 
-       ![](../../assets/community/yolov8catdog-x86/zh/upload-video.webp)
+       ![](../../assets/community/yolov8catdog-x86/upload-video.webp)
 
-    2. 在对应视频条目下点击「场景任务分配」按钮，左侧选择已创建的`catdog-det`任务，点击右上角「新增区域」添加检测区域，开启对应服务。
+    2. Click **Allocate Task** on the uploaded video entry\. Select the `catdog-det` task from the left panel, hit **Add Area** to draw detection zones, then enable the service\.
 
-       ![](../../assets/community/yolov8catdog-x86/zh/allocate-task.webp)
+       ![](../../assets/community/yolov8catdog-x86/allocate-task.webp)
 
-5. 验证实时推理结果
-    点击左侧导航栏「实时展示」按钮，点击左上角摄像头图标，双击选择`catdogvideo`视频通道，在页面上方「算法叠加」下拉框中选择`catdog-det`任务，即可查看实时检测效果。
+5. Verify Real\-Time Inference Results
+  Click the **Live** tab on the left sidebar, tap the camera icon at top\-left, double\-click to select the `catdogvideo` stream channel\. In the **Algorithm Overlay** dropdown at the top\-middle of the page, pick the `catdog-det` task to view live detection visualization\.
 
-  ![](../../assets/community/yolov8catdog-x86/zh/live-result.webp)
+  ![](../../assets/community/yolov8catdog-x86/live-result.webp)
 
-## 验证
+## Verification Checklist
 
-|检查项|结果|证据|
+|Check Item|Result|Evidence|
 |---|---|---|
-|模型成功导入|通过|[模型上传截图](../../assets/community/yolov8catdog-x86/zh/upload-model.webp)|
-|标签显示正确|通过|[类别配置截图](../../assets/community/yolov8catdog-x86/zh/update-categories.webp)|
-|实时 OSD 符合预期|通过|[实时结果截图](../../assets/community/yolov8catdog-x86/zh/live-result.webp)|
+|Model imported successfully|Passed|[Model upload screenshot](../../assets/community/yolov8catdog-x86/upload-model.webp)|
+|Class labels displayed correctly|Passed|[Category configuration screenshot](../../assets/community/yolov8catdog-x86/update-categories.webp)|
+|Real\-time OSD overlay works as expected|Passed|[Live result screenshot](../../assets/community/yolov8catdog-x86/live-result.webp)|
 
-## 已知限制
+## Known Limitations
 
-- 本案例仅在 x86 Docker 环境下完成验证，其他硬件平台与部署方式需另行适配
+- This case is only validated under x86 Docker environment; adaptation is required for other hardware platforms and deployment modes\.
 
-- 仅验证 YOLOv8 系列目标检测 ONNX 模型，其他结构、类型的 ONNX 模型需根据实际情况调整配置
+- Only YOLOv8 object detection ONNX models are tested\. Configuration adjustments are necessary for ONNX models with other architectures or task types\.
 
-- 本案例未包含事件记录 payload 或事件中心截图；如果工作流依赖告警记录，请单独验证事件输出
+- Event record payloads are not included in this case; verify Event Center output separately if your workflow depends on alarm records\.
 
+## References
 
-## 参考
+- Official Ultralytics YOLOv8 Documentation
 
-- Ultralytics YOLOv8 官方文档
-
-- AnetVision 官方模型移植通用教程
+- AnetVision Official General Model Porting Tutorial

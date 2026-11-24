@@ -1,6 +1,6 @@
 #include "catch_amalgamated.hpp"
 /*
- * test_alg_channel_mng.cc - AlgChannelMng 单元测试
+ * test_alg_channel_mng.cc - AlgChannelMng unit tests
  */
 #include "flow/channel/AlgChannelMng.h"
 

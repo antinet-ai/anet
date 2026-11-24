@@ -17,33 +17,17 @@ const importLocale = async (name) => {
   return module.default
 }
 
-const [zhCN, enUS] = await Promise.all([
-  importLocale('zh-CN'),
-  importLocale('en-US')
-])
+const enUS = await importLocale('en-US')
 
-const zhKeys = new Set(flattenKeys(zhCN))
 const enKeys = new Set(flattenKeys(enUS))
-const missingInZh = [...enKeys].filter(key => !zhKeys.has(key))
-const missingInEn = [...zhKeys].filter(key => !enKeys.has(key))
 const shortKeys = [...enKeys].filter(key => key.startsWith('short.'))
 const orphanShortKeys = shortKeys
   .map(key => key.slice('short.'.length))
   .filter(key => !enKeys.has(key))
 
-if (missingInZh.length || missingInEn.length || orphanShortKeys.length) {
-  if (missingInZh.length) {
-    console.error('Missing zh-CN locale keys:')
-    missingInZh.forEach(key => console.error(`- ${key}`))
-  }
-  if (missingInEn.length) {
-    console.error('Missing en-US locale keys:')
-    missingInEn.forEach(key => console.error(`- ${key}`))
-  }
-  if (orphanShortKeys.length) {
-    console.error('Short locale keys without full keys:')
-    orphanShortKeys.forEach(key => console.error(`- short.${key} -> ${key}`))
-  }
+if (orphanShortKeys.length) {
+  console.error('Short locale keys without full keys:')
+  orphanShortKeys.forEach(key => console.error(`- short.${key} -> ${key}`))
   process.exit(1)
 }
 
@@ -75,11 +59,8 @@ for (const file of collectFiles(srcDir)) {
       while ((match = pattern.exec(lines[i])) !== null) {
         const key = match[1]
         checkedKeys.add(key)
-        for (const [locale, keys] of [['zh-CN', zhKeys], ['en-US', enKeys]]) {
-          const id = `${key}|${locale}`
-          if (!keys.has(key) && !missingUsedKeys.has(id)) {
-            missingUsedKeys.set(id, { key, locale, file: relPath, line: i + 1 })
-          }
+        if (!enKeys.has(key) && !missingUsedKeys.has(key)) {
+          missingUsedKeys.set(key, { key, file: relPath, line: i + 1 })
         }
       }
     }
@@ -89,7 +70,7 @@ for (const file of collectFiles(srcDir)) {
 if (missingUsedKeys.size) {
   console.error(`Missing i18n keys (${missingUsedKeys.size} issue(s)):`)
   for (const error of missingUsedKeys.values()) {
-    console.error(`  [${error.locale}] ${error.key}  (${error.file}:${error.line})`)
+    console.error(`  ${error.key}  (${error.file}:${error.line})`)
   }
   process.exit(1)
 }

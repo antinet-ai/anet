@@ -84,7 +84,7 @@ class AudioPillarContractTest(unittest.TestCase):
 
     def test_text_speech_is_validated_and_recorded(self) -> None:
         payload = {
-            "text": "发现人员闯入",
+            "text": "Intruder detected",
             "vcn": "xiaoyan",
             "speed": 45,
             "volume": 70,

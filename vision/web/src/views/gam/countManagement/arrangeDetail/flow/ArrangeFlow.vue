@@ -81,7 +81,7 @@ import { collectFlowData, collectMetaDataParams, createNodeState, updateAtomicLi
 import { t } from '@/i18n'
 
 import '@vue-flow/core/dist/style.css'
-// theme-default.css 已移除 — 其默认阴影/边框样式由自定义CSS接管
+// theme-default.css was removed; custom CSS takes over its default shadow and border styles
 
 import CustomFormNode from './CustomFormNode.vue'
 import StartNode from './StartNode.vue'
@@ -199,7 +199,7 @@ const getNodeDimensions = (node) => {
 }
 
 const getLayoutSpacing = () => {
-  // 依据当前节点最大尺寸动态计算间距，避免展开后遮挡
+  // Compute spacing from the largest current node size so expanded nodes do not overlap
   let maxW = 0
   let maxH = 0
   nodes.value.filter((node) => !isStageGroupNode(node)).forEach((n) => {
@@ -207,7 +207,7 @@ const getLayoutSpacing = () => {
     if (d.width > maxW) maxW = d.width
     if (d.height > maxH) maxH = d.height
   })
-  // LR 布局下：nodesep 控制纵向间距，ranksep 控制横向间距
+  // In the LR layout, nodesep sets vertical spacing and ranksep sets horizontal spacing
   return getFlowLayoutSpacing({ width: maxW, height: maxH })
 }
 
@@ -326,7 +326,7 @@ const applyLayout = () => {
   }
 }
 
-// ---- 浮动配置面板状态 ----
+// ---- Floating config panel state ----
 const detailPanelRef = ref(null)
 const detailPanelNodeId = ref(null)
 const panelDocked = ref(true)
@@ -363,7 +363,7 @@ onBeforeUnmount(() => toolbarObserver?.disconnect())
 const zoomIn = () => flowInstance.value?.zoomIn({ duration: 200 })
 const zoomOut = () => flowInstance.value?.zoomOut({ duration: 200 })
 
-/** VueFlow 视口移动/缩放时更新坐标 */
+/** Update coordinates when the VueFlow viewport moves or zooms */
 const handleViewportMove = (payload) => {
   const transform = payload?.flowTransform || payload
   if (transform && [transform.x, transform.y, transform.zoom].every(Number.isFinite)) {
@@ -371,7 +371,7 @@ const handleViewportMove = (payload) => {
   }
 }
 
-/** 收集当前面板配置并写回节点 data */
+/** Collect the current panel config and write it back to the node data */
 const updateNodeConfig = (nodeId, config) => {
   const nextNodes = replaceNodeConfig(nodes.value, nodeId, config)
   nodes.value = nextNodes
@@ -387,24 +387,24 @@ const collectCurrentPanelConfig = () => {
   updateNodeConfig(detailPanelNodeId.value, config)
 }
 
-/** 打开浮动面板 */
+/** Open the floating panel */
 const openDetailPanel = (nodeId) => {
   const node = nodes.value.find((n) => n.id === nodeId)
   if (!node || isStageGroupNode(node) || node.type === 'start' || node.type === 'end') return
 
-  // 如果已有面板打开，先保存当前配置
+  // If a panel is already open, save its config first
   if (detailPanelNodeId.value && detailPanelNodeId.value !== nodeId) {
     collectCurrentPanelConfig()
   }
 
   detailPanelNodeId.value = nodeId
 
-  // 重置拖拽偏移（切换节点时复位）
+  // Reset the drag offset (when switching nodes)
   nextTick(() => {
     detailPanelRef.value?.resetDragOffset?.()
   })
 
-  // 标记选中态
+  // Mark as selected
   markNodeSelected(nodeId)
 
   // After reserving the dock, keep the selected card readable in the remaining canvas.
@@ -428,7 +428,7 @@ const togglePanelMode = () => {
   })
 }
 
-/** 标记节点选中态 */
+/** Mark a node as selected */
 const markNodeSelected = (id) => {
   const updated = nodes.value.map((n) => {
     if (isStageGroupNode(n)) return n
@@ -445,7 +445,7 @@ const markNodeSelected = (id) => {
   nodes.value = updated
 }
 
-/** 清除所有节点选中态 */
+/** Clear the selected state of all nodes */
 const clearNodeSelected = () => {
   const updated = nodes.value.map((n) => {
     if (isStageGroupNode(n)) return n
@@ -556,7 +556,7 @@ const handleAddComponentDialogOpen = ({ edgeId, x, y } = {}) => {
   closeDetailPanel()
 }
 
-// 实时同步 atomicList：来自节点表单的更新
+// Sync atomicList in real time from node form updates
 const handleAtomicUpdate = (payload) => {
   atomicList.value = updateAtomicList(atomicList.value, payload)
 }
@@ -607,7 +607,7 @@ const getNodeTypeForAction = (action) => {
 }
 
 const getActionStage = (actionId = '') => {
-  // 输入处理
+  // Input processing
   if (actionId === 'BA_00001') {
     return {
       key: 'input',
@@ -618,7 +618,7 @@ const getActionStage = (actionId = '') => {
       color: 'var(--flow-stage-input)'
     }
   }
-  // 模型推理 (AA/DA/PA/PDA 前缀 + BA_00009混合目标关联)
+  // Model inference (AA/DA/PA/PDA prefixes, plus BA_00009 mixed target association)
   if (/^(AA|DA|PA|PDA)_/.test(actionId) || actionId === 'BA_00009') {
     return {
       key: 'detect',
@@ -629,7 +629,7 @@ const getActionStage = (actionId = '') => {
       color: 'var(--flow-stage-model)'
     }
   }
-  // 告警输出 (事件上报/抓拍/特征上报)
+  // Alert output (event report, capture, feature report)
   if (['BA_00004', 'BA_00006', 'BA_10004'].includes(actionId)) {
     return {
       key: 'output',
@@ -640,7 +640,7 @@ const getActionStage = (actionId = '') => {
       color: 'var(--flow-stage-output)'
     }
   }
-  // 规则判断 (默认 — 筛选/灵敏度/判断类)
+  // Rule evaluation (default: filter, sensitivity and evaluation nodes)
   return {
     key: 'rule',
     title: t('glossary.ruleJudgment'),
@@ -798,7 +798,7 @@ const addComponentFromDialog = (type, label, action) => {
     }
   }
 
-  // 方式一：直接通过 v-model 维护的 nodes/edges 数组更新（更直观、更稳定）
+  // Approach one: update the nodes/edges arrays kept by v-model directly (clearer and more stable)
   const newNode = {
     id: newNodeId,
     type,
@@ -862,7 +862,7 @@ const rebuildFlowGraph = () => {
         newInputParamConfig = action.inputParamConfig
       }
     }
-    // 用 actionList 中的标准名称覆盖 workflow 中可能过时的 actionName
+    // Replace a possibly outdated actionName in the workflow with the standard name from actionList
     const canonicalName = actionMap.get(item.actionId)?.actionName || item.actionName
     return {
       id: String(item.flowActionId),
@@ -888,7 +888,7 @@ const rebuildFlowGraph = () => {
   })
   commitGraph(createFlowGraph(items, dataNodes, generateActionId, Date.now()))
 
-  // 渲染完成后居中显示
+  // Centre the view after rendering
   requestAnimationFrame(() => {
     columnCenterX.value = {}
     applyLayout()
@@ -901,7 +901,7 @@ const saveMetaDataParams = () => {
 }
 
 const saveFlowData = () => {
-  // 先收集当前浮动面板的配置（如果有打开的面板）
+  // First collect the config of the floating panel, if one is open
   collectCurrentPanelConfig()
   const { items, atomicCollected } = collectFlowData(nodes.value, edges.value)
   // Algorithm templates keep canonical action names from the action catalog.
@@ -1197,9 +1197,9 @@ watch(
 }
 </style>
 
-<!-- 非 scoped：移除 theme-default 后的节点/连接点基本样式 -->
+<!-- Not scoped: base node and handle styles that replace theme-default -->
 <style>
-/* 节点 wrapper 清除所有装饰 */
+/* Clear all decoration from the node wrapper */
 .vue-flow__node {
   box-shadow: none !important;
   border-radius: 0 !important;
@@ -1215,7 +1215,7 @@ watch(
   outline: none !important;
 }
 
-/* 连接锚点 handle 基本样式（原 theme-default 提供） */
+/* Base handle styles (previously provided by theme-default) */
 .vue-flow__handle {
   width: 6px;
   height: 6px;
@@ -1228,7 +1228,7 @@ watch(
   background: var(--primary-color);
 }
 
-/* 连线基本样式 */
+/* Base edge styles */
 .vue-flow__edge-path {
   stroke: var(--flow-edge, #b1b1b7);
   stroke-width: 1.25;

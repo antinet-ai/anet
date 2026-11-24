@@ -40,8 +40,8 @@ const visibleActions = new Set([
 export const formatBytes = value => {
   const bytes = Number(value)
   if (!Number.isFinite(bytes) || bytes < 0) return ''
-  // Product UI uses KB/MB/GB labels for binary multiples; keep this aligned
-  // with docs/i18n/GLOSSARY.md rather than exposing IEC labels in one toast.
+  // Product UI uses KB/MB/GB labels for binary multiples everywhere; keep
+  // this aligned with the rest of the UI rather than exposing IEC labels in one toast.
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let amount = bytes
   let unit = 0

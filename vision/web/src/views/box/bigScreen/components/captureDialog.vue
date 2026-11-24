@@ -11,7 +11,7 @@
           </span>
         </div>
 
-        <!-- 人脸比对-->
+        <!-- Face comparison -->
         <template v-if="checkObj(recognitionData)">
           <div class="info-item">
             <span class="info-item-title">
@@ -76,7 +76,7 @@
           </div>
         </template>
 
-        <!-- 全景照 -->
+        <!-- Panoramic photo -->
         <div class="info-item-big" v-if="detailData.fullPicture">
           <span class="info-item-title">
             {{ t('event.fullImage') }}{{ localeColon }}
@@ -90,7 +90,7 @@
           </el-image>
         </div>
 
-        <!-- 人脸检测 -->
+        <!-- Face detection -->
         <template v-else-if="checkObj(faceData)">
           <div class="info-item">
             <span class="info-item-title">
@@ -106,7 +106,7 @@
           </div>
         </template>
 
-        <!-- 人体检测 -->
+        <!-- Body detection -->
         <template v-if="checkObj(bodyData)">
           <div class="info-item">
             <span class="info-item-title">
@@ -122,7 +122,7 @@
           </div>
         </template>
 
-        <!-- 所属通道 -->
+        <!-- Channel -->
         <div class="info-item">
           <span class="info-item-title">
             {{ t('field.channelName') }}{{ localeColon }}
@@ -132,7 +132,7 @@
           </span>
         </div>
 
-        <!-- 告警时间 -->
+        <!-- Alarm time -->
         <div class="info-item">
           <span class="info-item-title">
             {{ t('event.captureTime') }}{{ localeColon }}

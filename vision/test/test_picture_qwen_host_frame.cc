@@ -38,7 +38,7 @@ public:
 class PictureLlm final : public anet::vision::service::ILlmInferService {
 public:
     int calls{0};
-    std::string reply{"是"};
+    std::string reply{"yes"};
     bool EnsureInit(const std::string&) override {
         return true;
     }
@@ -113,20 +113,20 @@ TEST_CASE("Picture Qwen accepts host-backed frames and rejects failed transfers"
         CHECK(llm.calls == 1);
         REQUIRE(data->chanDataDetect.detRet);
         REQUIRE(data->chanDataDetect.detRet->targets.size() == 1);
-        CHECK(data->chanDataDetect.detRet->targets.front().classifyRst.front().label == "是");
+        CHECK(data->chanDataDetect.detRet->targets.front().classifyRst.front().label == "yes");
         REQUIRE(data->vlmResults.size() == 1);
-        CHECK(data->vlmResults.front().answer == "是");
+        CHECK(data->vlmResults.front().answer == "yes");
         CHECK(data->vlmResults.front().nodeId == "vlm");
         CHECK(data->vlmResults.front().modelCode == "picture-model");
         CHECK(data->vlmResults.front().durationMs >= 0);
     }
     SECTION("Negative and ambiguous replies are not positive decisions") {
-        llm.reply = "否";
+        llm.reply = "no";
         REQUIRE(worker.HandPic(data) == anet::vision::util::ErrorEnum::Success);
         CHECK(data->pictureDecision == "not_matched");
         CHECK_FALSE(data->chanDataDetect.detRet->targets.front().bLogicResult);
         REQUIRE(data->vlmResults.size() == 1);
-        CHECK(data->vlmResults.front().answer == "否");
+        CHECK(data->vlmResults.front().answer == "no");
         CHECK(data->vlmResults.front().decision == "not_matched");
         llm.reply = "uncertain";
         REQUIRE(worker.HandPic(data) == anet::vision::util::ErrorEnum::Success);

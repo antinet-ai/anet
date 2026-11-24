@@ -3,7 +3,7 @@
     <div class="container">
       <div class="wrap-left">
         <div class="cardleft">
-          <!-- 摄像机列表 -->
+          <!-- Camera list -->
           <div class="select-area" :class="{ 'expanded': cameraDrawerVisible }">
             <div v-if="cameraDrawerVisible" class="camera-list-wrap">
               <div class="title">
@@ -281,7 +281,7 @@ const pointsToRadio = (blocks) => {
 }
 
 const setBlockListDefault = () => {
-  // 生成一个单例默认坐标数组
+  // Build a single default coordinate array
   const radius = 100
   let defaultPos = []
   if (isRect.value) {
@@ -359,7 +359,7 @@ const setBlockListDefault = () => {
   }
 }
 
-// 预览
+// Preview
 .empty-camera-icon { width: 72px; height: 72px; color: var(--text-secondary); }
 .nodataImg {
   width: 684px;

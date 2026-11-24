@@ -1,8 +1,8 @@
 export const getDefaultPoints = function (width, height, type, isFullScreen, edgeWidth) {
   let points = []
-  const space = 10  // 是否需要边界间隔
-  let rectHeight = edgeWidth ? edgeWidth : 200  // 四边形、六边形 高
-  if (type === 'quadrilateral') { // 四边形  兼容老四边形数据  逆时针
+  const space = 10  // Margin from the image edge
+  let rectHeight = edgeWidth ? edgeWidth : 200  // Height of the quadrilateral or hexagon
+  if (type === 'quadrilateral') { // Quadrilateral, compatible with old quadrilateral data, counter-clockwise
     points = [
       {
         x: isFullScreen ? space : (width / 2.0 - (rectHeight - space * 2) / 2.0),
@@ -21,7 +21,7 @@ export const getDefaultPoints = function (width, height, type, isFullScreen, edg
         y: isFullScreen ? space : (height / 2.0 - (rectHeight - space * 2) / 2.0),
       }
     ]
-  } else if (type === 'hexagon') { // 多边形  顺时针
+  } else if (type === 'hexagon') { // Polygon, clockwise
     points = [
       {
         x: isFullScreen ? space : (width / 2.0 - (rectHeight - space * 2) / 2.0),

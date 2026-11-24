@@ -1,6 +1,6 @@
 #include "catch_amalgamated.hpp"
 /*
- * test_alg_distributor.cc - AlgDataQueueDistributor 单元测试
+ * test_alg_distributor.cc - AlgDataQueueDistributor unit tests
  */
 #include "flow/common/AlgDataQueueDistributor.h"
 #include "mem/AllocatorCpu.h"

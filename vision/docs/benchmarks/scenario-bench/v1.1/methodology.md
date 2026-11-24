@@ -2,7 +2,7 @@
 
 ## How to read the reports
 
-AnetVision 1.1 publishes three related evidence sets: small-model short-run capacity tests, one controlled 72-hour fixed-profile observation, and validated VLM short-run performance. Each result is bound to the recorded source, model, input, platform, gate, and duration. The four platform case files, `results/dual-cv-72h.json`, and `results/vlm-observations.json` are the canonical facts; aggregate indexes, matrices, and bilingual pages are generated from them.
+AnetVision 1.1 publishes three related evidence sets: small-model short-run capacity tests, one controlled 72-hour fixed-profile observation, and validated VLM short-run performance. Each result is bound to the recorded source, model, input, platform, gate, and duration. The four platform case files, `results/dual-cv-72h.json`, and `results/vlm-observations.json` are the canonical facts; aggregate indexes, matrices, and report pages are generated from them.
 
 BM1688, CV186X, RK3576, and RV1126B form the AnetVision 1.1 release-platform report. The no-safety-helmet workflow contains one detector followed by one classifier. A concurrent mixed-workload channel therefore contains two business tasks across three model stages: one person detector plus the detector-and-classifier helmet-analysis pipeline.
 
@@ -118,7 +118,7 @@ These are exact short-run boundaries for this protocol, not maximum-capacity cer
 5. When the private 72-hour source is available, use its archived run-specific verifier to check its hashes and semantics without copying raw evidence into the repository.
 6. Run `npm run benchmarks:v1.1:validate` to check case semantics, public scrub, links, deterministic report generation, and checksums.
 7. When the private VLM source is available, run `npm run benchmarks:v1.1:verify-vlm-private -- --evidence-root <private-run-root> --canonical docs/benchmarks/scenario-bench/v1.1/results/vlm-observations.json`.
-8. Run the documentation build to generate bilingual HTML, aggregate indexes, matrices, and the built-output checksum inventory.
+8. Run the documentation build to generate the HTML reports, aggregate indexes, matrices, and the built-output checksum inventory.
 
 When the separately held small-model evidence archive is available, pass it to the validator with `--archive <path>`. That optional check verifies the archive hash and compares all 49 canonical small-model cases with their original frozen summaries. The archive is prepared but not published. VLM and 72-hour raw runs remain separate private evidence referenced by source hashes.
 

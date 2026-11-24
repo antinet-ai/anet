@@ -39,7 +39,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <!-- 分页 -->
+      <!-- Pagination -->
       <div class="pagination-container">
         <el-pagination  @current-change="handleCurrentChange" :page-sizes="[10, 20, 50]" @size-change="handleSizeChange" :current-page="pageData.pageNum" :page-size="pageData.pageSize" :total="pageData.total" layout="total, sizes, prev, pager, next, jumper"></el-pagination>
       </div>
@@ -82,9 +82,9 @@ import moment from 'moment'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { uploadFileInChunks, UploadPurpose } from '@/utils/chunkUpload'
 
-// Resolve default audio display name from backend Chinese
+// Resolve the default audio display name sent by the backend
 const AUDIO_NAME_MAP = {
-  '默认': 'boxOther.defaultAudio'
+  'Default': 'boxOther.defaultAudio'
 }
 const resolveAudioName = (row) => {
   const name = row.fileName || row.name || ''
@@ -92,7 +92,7 @@ const resolveAudioName = (row) => {
   return key ? t(key) : name
 }
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'AudioManagement'
 })
@@ -106,7 +106,7 @@ const audioRef = ref(null)
 const audio = ref(null)
 
 // Reactive data
-const runMode = ref(0) // 0 单机版 1 联网版
+const runMode = ref(0) // 0 standalone, 1 networked
 const tableData = ref([])
 const multipleSelections = ref([])
 

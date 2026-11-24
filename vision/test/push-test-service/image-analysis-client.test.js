@@ -53,7 +53,7 @@ before(async () => {
       return sendJson(res, {
         resCode: 1,
         resMsg: [],
-        resData: { total: 1, rows: [{ algorithmId: '7602', algorithmName: '人脸图片分析' }] },
+        resData: { total: 1, rows: [{ algorithmId: '7602', algorithmName: 'Face Image Analysis' }] },
       });
     }
     if (req.url === '/gtw/vision/visionhost/PTaskCreate') {

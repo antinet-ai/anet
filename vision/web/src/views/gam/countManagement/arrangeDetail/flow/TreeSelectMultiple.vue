@@ -153,13 +153,13 @@ const handleRemoveTag = (tag) => {
   font-weight: 400;
 }
 
-// 限制文字长度并不换行的样式
+// Limit text length without wrapping
 .el-select {
   :deep(.el-select__tags-text) {
-    white-space: nowrap; // 不换行
-    overflow: hidden; // 超出部分隐藏
-    text-overflow: ellipsis; // 显示省略号
-    max-width: 65px; // 限制最大宽度，可以根据需要调整
+    white-space: nowrap; // No wrapping
+    overflow: hidden; // Hide overflow
+    text-overflow: ellipsis; // Show an ellipsis
+    max-width: 65px; // Maximum width; adjust as needed
   }
 }
 </style>

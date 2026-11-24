@@ -199,21 +199,21 @@ def sub_card(payload: dict[str, Any]) -> dict[str, Any]:
 def validate_ipv4(value: str, field: str, required: bool = True) -> None:
     if not value:
         if required:
-            raise ValueError(f"{field}不能为空")
+            raise ValueError(f"{field} must not be empty")
         return
     try:
         ipaddress.IPv4Address(value)
     except ipaddress.AddressValueError as exc:
-        raise ValueError(f"{field}不是合法 IPv4 地址") from exc
+        raise ValueError(f"{field} is not a valid IPv4 address") from exc
 
 
 def validate_static_network(ip: str, mask: str, gateway: str) -> None:
     validate_ipv4(ip, "IP")
-    validate_ipv4(mask, "子网掩码")
-    validate_ipv4(gateway, "网关", required=False)
+    validate_ipv4(mask, "Subnet mask")
+    validate_ipv4(gateway, "Gateway", required=False)
     network = ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
     if gateway and ipaddress.IPv4Address(gateway) not in network:
-        raise ValueError("网关必须和 IP 在同一网段")
+        raise ValueError("Gateway must be on the same subnet as the IP")
 
 
 class SearchWorker(QObject):
@@ -292,7 +292,7 @@ class ModifyWorker(QObject):
             if replies:
                 self.finished.emit(replies[0])
             else:
-                self.failed.emit("未收到 modifyNetCard 响应。请检查设备日志、Windows 防火墙和 UDP 46000。")
+                self.failed.emit("No modifyNetCard response received. Check the device log, the Windows firewall and UDP 46000.")
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -300,7 +300,7 @@ class ModifyWorker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("设备搜索与网络配置工具")
+        self.setWindowTitle("Device Search and Network Configuration Tool")
         self.resize(1180, 760)
         self.devices: dict[str, dict[str, Any]] = {}
         self.current_device: dict[str, Any] | None = None
@@ -308,39 +308,39 @@ class MainWindow(QMainWindow):
         self.worker: QObject | None = None
 
         self.interface_combo = QComboBox()
-        self.refresh_interfaces_button = QPushButton("刷新网卡")
-        self.search_button = QPushButton("组播搜索")
+        self.refresh_interfaces_button = QPushButton("Refresh Interfaces")
+        self.search_button = QPushButton("Multicast Search")
         self.target_ip_edit = QLineEdit()
-        self.target_ip_edit.setPlaceholderText("可选：指定设备 IP 单播探测")
-        self.probe_ip_button = QPushButton("指定 IP 探测")
+        self.target_ip_edit.setPlaceholderText("Optional: device IP for a unicast probe")
+        self.probe_ip_button = QPushButton("Probe IP")
         self.timeout_spin = QSpinBox()
         self.timeout_spin.setRange(1, 30)
         self.timeout_spin.setValue(5)
 
         self.device_table = QTableWidget(0, 7)
-        self.device_table.setHorizontalHeaderLabels(["IP", "SN", "型号", "版本", "WAN", "LAN", "更新时间"])
+        self.device_table.setHorizontalHeaderLabels(["IP", "SN", "Model", "Version", "WAN", "LAN", "Updated"])
         self.device_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.device_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.device_table.setEditTriggers(QTableWidget.NoEditTriggers)
 
-        self.selected_label = QLabel("未选择设备")
+        self.selected_label = QLabel("No device selected")
         self.password_edit = QLineEdit()
         self.password_edit.setEchoMode(QLineEdit.Password)
-        self.password_edit.setPlaceholderText("管理员密码或密码 MD5")
-        self.password_md5_check = QCheckBox("输入为明文，发送 MD5 大写")
+        self.password_edit.setPlaceholderText("Admin password or password MD5")
+        self.password_md5_check = QCheckBox("Input is plain text; send uppercase MD5")
         self.password_md5_check.setChecked(True)
 
         self.wan_radio = QRadioButton("WAN / eth0")
         self.wan_radio.setChecked(True)
-        self.lan_radio = QRadioButton("LAN / eth1（旧协议暂不建议修改）")
+        self.lan_radio = QRadioButton("LAN / eth1 (not recommended with the legacy protocol)")
         self.lan_radio.setEnabled(False)
-        self.dhcp_check = QCheckBox("启用 DHCP")
+        self.dhcp_check = QCheckBox("Enable DHCP")
         self.ip_edit = QLineEdit()
         self.mask_edit = QLineEdit()
         self.gateway_edit = QLineEdit()
         self.dns1_edit = QLineEdit()
         self.dns2_edit = QLineEdit()
-        self.apply_button = QPushButton("应用到选中设备")
+        self.apply_button = QPushButton("Apply to Selected Device")
         self.apply_button.setEnabled(False)
 
         self.log_text = QTextEdit()
@@ -356,10 +356,10 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(root)
 
         top = QHBoxLayout()
-        top.addWidget(QLabel("本机网卡"))
+        top.addWidget(QLabel("Local interface"))
         top.addWidget(self.interface_combo, 2)
         top.addWidget(self.refresh_interfaces_button)
-        top.addWidget(QLabel("超时(s)"))
+        top.addWidget(QLabel("Timeout (s)"))
         top.addWidget(self.timeout_spin)
         top.addWidget(self.search_button)
         top.addWidget(self.target_ip_edit, 1)
@@ -368,7 +368,7 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(self.device_table, 3)
 
-        config_group = QGroupBox("网络配置（当前设备端旧协议：仅建议修改 WAN / eth0）")
+        config_group = QGroupBox("Network configuration (legacy protocol: change WAN / eth0 only)")
         grid = QGridLayout(config_group)
         grid.addWidget(self.selected_label, 0, 0, 1, 4)
         grid.addWidget(self.wan_radio, 1, 0)
@@ -377,13 +377,13 @@ class MainWindow(QMainWindow):
 
         form = QFormLayout()
         form.addRow("IP", self.ip_edit)
-        form.addRow("子网掩码", self.mask_edit)
-        form.addRow("网关", self.gateway_edit)
+        form.addRow("Subnet mask", self.mask_edit)
+        form.addRow("Gateway", self.gateway_edit)
         form.addRow("DNS1", self.dns1_edit)
         form.addRow("DNS2", self.dns2_edit)
 
         auth_form = QFormLayout()
-        auth_form.addRow("管理员密码", self.password_edit)
+        auth_form.addRow("Admin password", self.password_edit)
         auth_form.addRow("", self.password_md5_check)
         auth_form.addRow("", self.apply_button)
 
@@ -407,7 +407,7 @@ class MainWindow(QMainWindow):
             interfaces = [LocalInterface("default", "0.0.0.0")]
         for item in interfaces:
             self.interface_combo.addItem(item.label, item.ip)
-        self.log(f"加载本机网卡 {len(interfaces)} 个")
+        self.log(f"Loaded {len(interfaces)} local interfaces")
 
     def selected_interface_ip(self) -> str:
         return str(self.interface_combo.currentData() or "0.0.0.0")
@@ -418,11 +418,11 @@ class MainWindow(QMainWindow):
             try:
                 ipaddress.IPv4Address(target_ip)
             except ipaddress.AddressValueError:
-                QMessageBox.warning(self, "参数错误", "指定设备 IP 不是合法 IPv4 地址")
+                QMessageBox.warning(self, "Invalid parameter", "The device IP is not a valid IPv4 address")
                 return
 
         self.set_busy(True)
-        self.log(f"开始搜索，网卡={self.selected_interface_ip()} target={target_ip or DEFAULT_GROUP}")
+        self.log(f"Search started, interface={self.selected_interface_ip()} target={target_ip or DEFAULT_GROUP}")
         worker = SearchWorker(
             interface_ip=self.selected_interface_ip(),
             group=DEFAULT_GROUP,
@@ -436,7 +436,7 @@ class MainWindow(QMainWindow):
         self.set_busy(False)
         self.devices.update(devices)
         self.render_devices()
-        self.log(f"搜索完成，新增/更新 {len(devices)} 台设备")
+        self.log(f"Search finished, {len(devices)} devices added or updated")
 
     def render_devices(self) -> None:
         self.device_table.setRowCount(0)
@@ -469,7 +469,7 @@ class MainWindow(QMainWindow):
             return
         wan = main_card(self.current_device)
         self.selected_label.setText(
-            f"当前设备：{self.current_device.get('_peerIp', '')}  "
+            f"Current device: {self.current_device.get('_peerIp', '')}  "
             f"SN={device_info_value(self.current_device, 'deviceSn') or '-'}"
         )
         self.dhcp_check.setChecked(bool(wan.get("dhcp")))
@@ -489,10 +489,10 @@ class MainWindow(QMainWindow):
 
     def apply_network(self) -> None:
         if not self.current_device:
-            QMessageBox.warning(self, "未选择设备", "请先选择一台设备")
+            QMessageBox.warning(self, "No device selected", "Select a device first")
             return
         if not self.password_edit.text().strip():
-            QMessageBox.warning(self, "缺少密码", "请输入管理员密码或密码 MD5")
+            QMessageBox.warning(self, "Password missing", "Enter the admin password or password MD5")
             return
 
         dhcp = 1 if self.dhcp_check.isChecked() else 0
@@ -502,13 +502,13 @@ class MainWindow(QMainWindow):
                 validate_ipv4(self.dns1_edit.text().strip(), "DNS1", required=False)
                 validate_ipv4(self.dns2_edit.text().strip(), "DNS2", required=False)
             except ValueError as exc:
-                QMessageBox.warning(self, "网络参数错误", str(exc))
+                QMessageBox.warning(self, "Invalid network settings", str(exc))
                 return
 
         device_ip = str(self.current_device.get("_peerIp", ""))
         device_sn = device_info_value(self.current_device, "deviceSn")
         if not device_ip or not device_sn:
-            QMessageBox.warning(self, "设备信息不完整", "缺少设备 IP 或 SN，无法发送修改请求")
+            QMessageBox.warning(self, "Incomplete device information", "The device IP or SN is missing, so the change request cannot be sent")
             return
 
         net_card = {
@@ -525,13 +525,13 @@ class MainWindow(QMainWindow):
 
         if QMessageBox.question(
             self,
-            "确认修改",
-            "将使用旧搜索协议修改 WAN/eth0。配置错误可能导致设备临时失联，确认继续？",
+            "Confirm Change",
+            "This changes WAN/eth0 over the legacy search protocol. A wrong setting can leave the device unreachable for a while. Continue?",
         ) != QMessageBox.Yes:
             return
 
         self.set_busy(True)
-        self.log(f"发送 modifyNetCard 到 {device_ip}，SN={device_sn}")
+        self.log(f"Sending modifyNetCard to {device_ip}, SN={device_sn}")
         worker = ModifyWorker(
             interface_ip=self.selected_interface_ip(),
             group=DEFAULT_GROUP,
@@ -549,11 +549,11 @@ class MainWindow(QMainWindow):
         self.set_busy(False)
         code = payload.get("resCode")
         msg = payload.get("resMsg", "")
-        self.log(f"modifyNetCard 响应：resCode={code} resMsg={msg}")
+        self.log(f"modifyNetCard response: resCode={code} resMsg={msg}")
         if code == 0:
-            QMessageBox.information(self, "已发送", "设备已响应成功。请等待网络切换后用新 IP 重新搜索。")
+            QMessageBox.information(self, "Sent", "The device responded successfully. Wait for the network to switch, then search again with the new IP.")
         else:
-            QMessageBox.warning(self, "修改失败", f"resCode={code}\n{msg}")
+            QMessageBox.warning(self, "Change failed", f"resCode={code}\n{msg}")
 
     def run_worker(self, worker: QObject, method: Any, finished_slot: Any) -> None:
         thread = QThread(self)
@@ -573,8 +573,8 @@ class MainWindow(QMainWindow):
 
     def on_worker_failed(self, message: str) -> None:
         self.set_busy(False)
-        self.log(f"操作失败：{message}")
-        QMessageBox.warning(self, "操作失败", message)
+        self.log(f"Operation failed: {message}")
+        QMessageBox.warning(self, "Operation failed", message)
 
     def set_busy(self, busy: bool) -> None:
         self.search_button.setEnabled(not busy)

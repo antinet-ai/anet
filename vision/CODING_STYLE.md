@@ -1,58 +1,58 @@
-# AnetVision C++ 编码规范
+# AnetVision C++ Coding Standard
 
-> 本规范基于 [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html)，并结合项目实际情况进行了简化适配。
-> 适用 C++17 标准。
+> This standard is based on the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html), simplified and adapted to this project.
+> It applies to the C++17 standard.
 
 ---
 
-## 1. 文件与目录
+## 1. Files and Directories
 
-### 1.1 文件命名
+### 1.1 File Naming
 
-- 头文件使用 `.h` 后缀，源文件使用 `.cc` 后缀
-- 使用 **PascalCase**：`VideoDecoder.h`、`StreamViewer.cc`
-- 文件名应与其主要类名一致
+- Header files use the `.h` suffix; source files use the `.cc` suffix
+- Use **PascalCase**: `VideoDecoder.h`, `StreamViewer.cc`
+- A file name should match the name of its main class
 
-### 1.2 头文件保护
+### 1.2 Header Guards
 
-- 统一使用 `#pragma once`
+- Always use `#pragma once`
 
-### 1.3 Include 顺序
+### 1.3 Include Order
 
-按以下顺序排列，各组之间空一行：
+Order includes as follows, with a blank line between groups:
 
 ```cpp
-// 1. 对应的头文件
+// 1. The corresponding header
 #include "media/VideoDecoder.h"
 
-// 2. C/C++ 标准库
+// 2. C/C++ standard library
 #include <chrono>
 #include <memory>
 #include <string>
 
-// 3. 第三方库
+// 3. Third-party libraries
 #include "bmcv_api_ext.h"
 
-// 4. 项目内其他模块
+// 4. Other modules in this project
 #include "mem/DeviceContext.h"
 #include "util/MVLogFormat.h"
 ```
 
-### 1.4 不要在头文件中使用 `using namespace`
+### 1.4 Do Not Use `using namespace` in Headers
 
 ```cpp
-// ❌ Bad — 污染 include 该头文件的所有翻译单元
+// ❌ Bad — pollutes every translation unit that includes this header
 using namespace MVAD;
 
-// ✅ Good — 在 .cc 中使用，或使用完整限定名
+// ✅ Good — use it in a .cc file, or use fully qualified names
 ```
 
-### 1.5 声明与实现分离
+### 1.5 Separate Declaration from Implementation
 
-头文件（`.h`）只放声明，实现放在对应的源文件（`.cc`）中：
+Headers (`.h`) contain only declarations; implementations go in the corresponding source file (`.cc`):
 
 ```cpp
-// ❌ Bad — 在头文件中内联实现
+// ❌ Bad — implementation inlined in the header
 class DurationStat {
 public:
     void BeginSample() {
@@ -61,45 +61,45 @@ public:
     }
 };
 
-// ✅ Good — 头文件只声明
+// ✅ Good — the header only declares
 class DurationStat {
 public:
     void BeginSample();
 };
 
-// ✅ Good — 实现放在 .cc 中
+// ✅ Good — the implementation lives in the .cc file
 void DurationStat::BeginSample() {
     auto idx = index_.load(std::memory_order_relaxed);
     samples_[idx].start_time = Clock::now();
 }
 ```
 
-**例外**：模板类/函数、`= default`/`= delete` 声明、以及单行 trivial getter 可以保留在头文件中。
+**Exceptions**: template classes and functions, `= default`/`= delete` declarations, and trivial one-line getters may stay in the header.
 
 ---
 
-## 2. 命名规则
+## 2. Naming Rules
 
-### 2.1 总览
+### 2.1 Overview
 
-| 类型 | 风格 | 示例 |
+| Kind | Style | Example |
 | ------ | ------ | ------ |
-| 命名空间 | `snake_case` | `anet::vision::media` |
-| 类/结构体 | `PascalCase` | `VideoDecoder`, `DurationStat` |
-| 函数/方法 | `PascalCase` | `SendPacket()`, `GetFrame()` |
-| 类成员变量 | `snake_case_` (带下划线后缀) | `frame_index_`, `codec_type_` |
-| 结构体成员 | `snake_case` (无后缀) | `frame_index`, `codec_type` |
-| 局部变量 | `snake_case` | `frame_count`, `ret` |
-| 常量/constexpr | `k` + `PascalCase` | `kMaxCacheSize`, `kDefaultFps` |
-| 枚举值 | `k` + `PascalCase` | `kStreamEnd`, `kEmptyFrame` |
-| 宏 (尽量避免) | `UPPER_SNAKE_CASE` | `MLOG_INFO` |
-| 模板参数 | `PascalCase` | `DataType`, `QueueType` |
+| Namespace | `snake_case` | `anet::vision::media` |
+| Class/struct | `PascalCase` | `VideoDecoder`, `DurationStat` |
+| Function/method | `PascalCase` | `SendPacket()`, `GetFrame()` |
+| Class member variable | `snake_case_` (trailing underscore) | `frame_index_`, `codec_type_` |
+| Struct member | `snake_case` (no suffix) | `frame_index`, `codec_type` |
+| Local variable | `snake_case` | `frame_count`, `ret` |
+| Constant/constexpr | `k` + `PascalCase` | `kMaxCacheSize`, `kDefaultFps` |
+| Enumerator | `k` + `PascalCase` | `kStreamEnd`, `kEmptyFrame` |
+| Macro (avoid where possible) | `UPPER_SNAKE_CASE` | `MLOG_INFO` |
+| Template parameter | `PascalCase` | `DataType`, `QueueType` |
 
-### 2.2 成员变量
+### 2.2 Member Variables
 
-根据所属类型是 `class` 还是 `struct` 进行区分：
+Members are named according to whether the owning type is a `class` or a `struct`:
 
-- **类 (`class`)**：用于封装具有内部状态的对象。成员变量统一添加下划线后缀 `_`，不使用 `m_` 前缀（匈牙利命名法）：
+- **Class (`class`)**: used for objects that encapsulate internal state. Member variables always take a trailing underscore `_` and never the `m_` prefix (Hungarian notation):
 
 ```cpp
 // ❌ Bad
@@ -113,7 +113,7 @@ std::string name_;
 int index_;
 ```
 
-- **结构体 (`struct`)**：仅用于包含被动数据（所有成员均为 `public`）。成员变量使用普通 `snake_case`，**不带尾部下划线**：
+- **Struct (`struct`)**: used only for passive data (all members `public`). Member variables use plain `snake_case` **without a trailing underscore**:
 
 ```cpp
 // ✅ Good
@@ -123,9 +123,9 @@ struct Point {
 };
 ```
 
-### 2.3 布尔变量和方法
+### 2.3 Boolean Variables and Methods
 
-布尔变量使用 `is_`/`has_`/`should_` 等前缀；与之对应的查询方法同理：
+Boolean variables use prefixes such as `is_`/`has_`/`should_`; the matching query methods follow the same pattern:
 
 ```cpp
 bool is_opened_;
@@ -137,34 +137,34 @@ bool HasKeyFrame() const;
 
 ---
 
-## 3. 命名空间
+## 3. Namespaces
 
-### 3.1 统一使用 `anet_vision` 作为顶层命名空间
+### 3.1 Use `anet_vision` as the Top-Level Namespace
 
-所有新代码必须放在 `anet::vision::` 下，按模块划分子命名空间：
+All new code must live under `anet::vision::`, with a sub-namespace per module:
 
-| 模块 | 命名空间 |
+| Module | Namespace |
 | ------ | ---------- |
-| 媒体 | `anet::vision::media` |
-| 流程 | `anet::vision::flow` |
-| 推理 | `anet::vision::infer` |
-| 工具 | `anet::vision::util` |
-| 联动 | `anet::vision::linkage` |
-| 内存 | `anet::vision::mem` |
-| 网络 | `anet::vision::network` |
-| 应用 | `anet::vision::app` |
-| 数据库 | `anet::vision::db` |
-| 平台 | `anet::vision::platform` |
+| Media | `anet::vision::media` |
+| Flow | `anet::vision::flow` |
+| Inference | `anet::vision::infer` |
+| Utilities | `anet::vision::util` |
+| Linkage | `anet::vision::linkage` |
+| Memory | `anet::vision::mem` |
+| Network | `anet::vision::network` |
+| Application | `anet::vision::app` |
+| Database | `anet::vision::db` |
+| Platform | `anet::vision::platform` |
 
-> 遗留的 `MVAD`、`MVC`、`MVAL` 命名空间已完全清除，新代码禁止使用。
+> The legacy `MVAD`, `MVC` and `MVAL` namespaces have been removed entirely; new code must not use them.
 
-### 3.2 类型别名放在命名空间内
+### 3.2 Put Type Aliases Inside a Namespace
 
 ```cpp
-// ❌ Bad — 全局命名空间中的 using
+// ❌ Bad — using in the global namespace
 using VideoFramePtr = std::shared_ptr<anet::vision::media::VideoFrame>;
 
-// ✅ Good — 放在 namespace 内部
+// ✅ Good — inside the namespace
 namespace anet::vision::media {
 using VideoFramePtr = std::shared_ptr<VideoFrame>;
 }
@@ -172,18 +172,18 @@ using VideoFramePtr = std::shared_ptr<VideoFrame>;
 
 ---
 
-## 4. 类设计
+## 4. Class Design
 
-### 4.1 构造与析构
+### 4.1 Construction and Destruction
 
-- 使用 `= default` / `= delete` 显式声明特殊成员函数
-- 不可拷贝的类使用 `= delete` 显式声明
-- 析构函数中不要调用虚函数
+- Declare special member functions explicitly with `= default` / `= delete`
+- Declare non-copyable classes explicitly with `= delete`
+- Do not call virtual functions from a destructor
 
-### 4.2 虚函数
+### 4.2 Virtual Functions
 
-- 基类析构函数必须声明为 `virtual`
-- 派生类 override 时使用 `override` 关键字，不重复写 `virtual`
+- Base class destructors must be declared `virtual`
+- Overrides in derived classes use the `override` keyword and do not repeat `virtual`
 
 ```cpp
 // ❌ Bad
@@ -193,47 +193,47 @@ virtual bool Open() override;
 bool Open() override;
 ```
 
-### 4.3 成员声明顺序
+### 4.3 Member Declaration Order
 
 ```cpp
 public → protected → private
 ```
 
-每个访问控制块内，按顺序排列：
+Within each access block, order members as follows:
 
-1. 类型别名 / 嵌套类型
-2. 构造函数 / 析构函数
-3. 方法
-4. 数据成员
+1. Type aliases / nested types
+2. Constructors / destructor
+3. Methods
+4. Data members
 
 ---
 
-## 5. 函数
+## 5. Functions
 
-### 5.1 参数传递
+### 5.1 Parameter Passing
 
-| 场景 | 方式 | 示例 |
+| Case | Approach | Example |
 | ------ | ------ | ------ |
-| 只读小类型 (int, bool, ptr) | 值传递 | `int count` |
-| 只读大类型 | `const&` | `const std::string& name` |
-| 需要获取所有权 | 值传递 + `std::move` | `std::string name` → `name_ = std::move(name)` |
-| 输出参数 (尽量避免) | 指针 | `bool Get(Result* out)` |
-| 仅使用对象 (不涉权) | `const T&` 或 `T*` | `const VideoFrame& frame` |
-| 共享所有权 | 值传递 + `std::move` | `VideoFramePtr frame` → `frame_ = std::move(frame)` |
-| 转移所有权 | `unique_ptr<T>` | `std::unique_ptr<Decoder> decoder` |
+| Read-only small type (int, bool, ptr) | By value | `int count` |
+| Read-only large type | `const&` | `const std::string& name` |
+| Takes ownership | By value + `std::move` | `std::string name` → `name_ = std::move(name)` |
+| Output parameter (avoid where possible) | Pointer | `bool Get(Result* out)` |
+| Uses the object only (no ownership) | `const T&` or `T*` | `const VideoFrame& frame` |
+| Shared ownership | By value + `std::move` | `VideoFramePtr frame` → `frame_ = std::move(frame)` |
+| Transfers ownership | `unique_ptr<T>` | `std::unique_ptr<Decoder> decoder` |
 
 ```cpp
-// ❌ Bad — 大型对象值传递导致不必要的拷贝
+// ❌ Bad — passing a large object by value makes an unnecessary copy
 VideoFramePtr DecodeJpeg(const std::vector<uint8_t> data);
 
 // ✅ Good
 VideoFramePtr DecodeJpeg(const std::vector<uint8_t>& data);
 ```
 
-### 5.2 const 正确性
+### 5.2 Const Correctness
 
-- 所有不修改对象状态的方法必须声明为 `const`
-- getter 方法必须是 `const`
+- Every method that does not modify object state must be declared `const`
+- Getters must be `const`
 
 ```cpp
 // ❌ Bad
@@ -245,36 +245,36 @@ size_t GetWidth() const;
 bool IsOpened() const;
 ```
 
-### 5.3 返回值
+### 5.3 Return Values
 
-- 不要在 `void` 函数末尾写 `return;`
-- 优先返回值而非输出参数
+- Do not write `return;` at the end of a `void` function
+- Prefer return values over output parameters
 
 ---
 
-## 6. 内存与资源管理
+## 6. Memory and Resource Management
 
-### 6.1 禁止裸 new/delete 和 malloc/free
+### 6.1 No Raw new/delete or malloc/free
 
-优先使用 RAII 和智能指针：
+Prefer RAII and smart pointers:
 
 ```cpp
 // ❌ Bad
 BMVidFrame* frame = (BMVidFrame*)malloc(sizeof(BMVidFrame));
-// ... 容易忘记 free
+// ... easy to forget the free
 
 // ✅ Good
 auto frame = std::make_unique<BMVidFrame>();
 ```
 
-如需与 C API 交互，封装自定义 deleter：
+When interacting with a C API, wrap it with a custom deleter:
 
 ```cpp
 auto handle = std::unique_ptr<BMVidFrame, decltype(&free)>(
     static_cast<BMVidFrame*>(malloc(sizeof(BMVidFrame))), free);
 ```
 
-### 6.2 禁止 C 风格强制类型转换
+### 6.2 No C-Style Casts
 
 ```cpp
 // ❌ Bad
@@ -283,36 +283,36 @@ aclRegCommand((char*)"setll", ...);
 
 // ✅ Good
 frame = static_cast<BMVidFrame*>(malloc(sizeof(BMVidFrame)));
-// 或更好：使用 const_cast（仅在确实需要去 const 时）
+// Or better: use const_cast (only when removing const is truly required)
 ```
 
 ---
 
-## 7. 线程安全
+## 7. Thread Safety
 
-### 7.1 共享状态使用原子类型或加锁
+### 7.1 Use Atomics or Locks for Shared State
 
-跨线程读写的 flag 必须使用 `std::atomic`：
+Flags read and written across threads must use `std::atomic`:
 
 ```cpp
-// ❌ Bad — 在多线程中读写普通 bool
+// ❌ Bad — reading and writing a plain bool from multiple threads
 bool stop_ = true;
 
 // ✅ Good
 std::atomic<bool> stop_{true};
 ```
 
-### 7.2 锁的使用
+### 7.2 Using Locks
 
-- 优先使用 `std::lock_guard` / `std::scoped_lock`
-- 使用 `std::unique_lock` 仅在需要条件变量或手动 unlock 时
-- 持锁时间尽量短，不要在锁内执行 IO 或耗时操作
+- Prefer `std::lock_guard` / `std::scoped_lock`
+- Use `std::unique_lock` only when a condition variable or a manual unlock is needed
+- Hold locks as briefly as possible; do not perform IO or slow operations while holding a lock
 
 ---
 
-## 8. 常量
+## 8. Constants
 
-### 8.1 使用 constexpr 代替 #define
+### 8.1 Use constexpr Instead of #define
 
 ```cpp
 // ❌ Bad
@@ -326,9 +326,9 @@ constexpr int kDurationStatMaxSize     = 3000;
 constexpr int kH264NalSps              = 7;
 ```
 
-### 8.2 魔数
+### 8.2 Magic Numbers
 
-不允许在代码中直接使用未命名的数字常量：
+Unnamed numeric constants must not appear directly in code:
 
 ```cpp
 // ❌ Bad
@@ -342,36 +342,36 @@ constexpr auto kCloseWaitDuration  = std::chrono::milliseconds(100);
 
 ---
 
-## 9. 注释
+## 9. Comments
 
-### 9.1 语言
+### 9.1 Language
 
-所有注释统一使用 **英文**。
+All comments are written in **English** only.
 
-### 9.2 文件头
+### 9.2 File Header
 
-使用简洁的文件头，不使用 `@Author`/`@Date` 等信息（交给 git 管理）：
+Use a short file header without `@Author`/`@Date` fields (git tracks those):
 
 ```cpp
 // Brief description of what this file/class does.
 // More details if needed.
 ```
 
-### 9.3 注释风格
+### 9.3 Comment Style
 
-- 行尾注释用 `//`，与代码之间空两格
-- 多行注释优先使用多个 `//` 而非 `/* */`
-- 不要提交被注释掉的代码，用 git 历史管理旧代码
-- TODO 格式：`// TODO(author): description`
+- End-of-line comments use `//`, separated from the code by two spaces
+- For multi-line comments, prefer several `//` lines over `/* */`
+- Do not commit commented-out code; git history keeps old code
+- TODO format: `// TODO(author): description`
 
 ```cpp
-// ❌ Bad — 注释掉的代码
+// ❌ Bad — commented-out code
 // if (m_isNetwork) {
 //     m_fmtCtx->use_wallclock_as_timestamps = 1;
 // }
 
-// ❌ Bad — 中英混用
-// 循环播放的  需要是点播文件
+// ❌ Bad — fragmentary, unclear comments
+// loop play  must be vod file
 // find stream...
 
 // ✅ Good
@@ -380,32 +380,32 @@ constexpr auto kCloseWaitDuration  = std::chrono::milliseconds(100);
 
 ---
 
-## 10. 错误处理
+## 10. Error Handling
 
-### 10.1 日志级别
+### 10.1 Log Levels
 
-| Level | 场景 |
+| Level | Use |
 | ------- | ------ |
-| `MLOG_DEBUG` | 开发调试信息，生产环境不输出 |
-| `MLOG_INFO` | 正常运行节点（启动、关闭、配置变更） |
-| `MLOG_WARN` | 可恢复的异常情况 |
-| `MLOG_ERRO` | 不可恢复的错误 |
+| `MLOG_DEBUG` | Development and debugging information; not emitted in production |
+| `MLOG_INFO` | Normal lifecycle events (startup, shutdown, configuration changes) |
+| `MLOG_WARN` | Recoverable abnormal conditions |
+| `MLOG_ERRO` | Unrecoverable errors |
 
-### 10.2 返回值 vs 异常
+### 10.2 Return Values vs Exceptions
 
-- 性能敏感的热路径使用返回值（`bool`、`ErrorEnum`、`std::optional`）
-- 构造阶段的不可恢复错误可使用异常
-- 捕获异常时使用 `const std::exception&`
+- Performance-sensitive hot paths use return values (`bool`, `ErrorEnum`, `std::optional`)
+- Unrecoverable errors during construction may use exceptions
+- Catch exceptions as `const std::exception&`
 
 ---
 
-## 11. 现代 C++ 实践
+## 11. Modern C++ Practices
 
-| 规则 | 说明 |
+| Rule | Description |
 | ------ | ------ |
-| 使用 `auto` | 类型明显时使用 `auto`，但不要滥用导致可读性下降 |
-| 使用 `nullptr` | 禁止使用 `NULL` 或 `0` 表示空指针 |
-| 使用范围 for | `for (const auto& item : container)` |
-| 使用 `enum class` | 禁止使用无作用域的 `enum` |
-| 初始化 | 优先使用花括号初始化 `int count{0};` |
-| 使用 `[[nodiscard]]` | 在返回值必须被检查的函数上标注 |
+| Use `auto` | Use `auto` when the type is obvious, but do not overuse it at the cost of readability |
+| Use `nullptr` | Never use `NULL` or `0` for a null pointer |
+| Use range-based for | `for (const auto& item : container)` |
+| Use `enum class` | Never use unscoped `enum` |
+| Initialization | Prefer brace initialization: `int count{0};` |
+| Use `[[nodiscard]]` | Mark functions whose return value must be checked |

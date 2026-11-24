@@ -12,9 +12,9 @@ from .scoring import score_results
 GRADE_RULE = 'explicit-level-labels-v2; remove full labelled safety/risk level clauses, grade/level labels, bracketed Roman labels; accept I-IV, 1-4, one-four; retain unlabelled numbers and pronoun I'
 _LEVEL = r'(?:IV|III|II|I|[1-4]|one|two|three|four)'
 GRADE_PATTERN = re.compile(
-    rf'\b(?:the\s+)?(?:safety|risk)\s*[_ -]?\s*level\s*(?:(?:is|was)\s*|[:=：-]\s*)?'
-    rf'(?:(?:grade|level)\s*[:=：-]?\s*)?{_LEVEL}\b'
-    rf'|\b(?:grade|level)\s*[:=：-]?\s*{_LEVEL}\b'
+    rf'\b(?:the\s+)?(?:safety|risk)\s*[_ -]?\s*level\s*(?:(?:is|was)\s*|[:=\uff1a-]\s*)?'
+    rf'(?:(?:grade|level)\s*[:=\uff1a-]?\s*)?{_LEVEL}\b'
+    rf'|\b(?:grade|level)\s*[:=\uff1a-]?\s*{_LEVEL}\b'
     r'|[\[(]\s*(?:IV|III|II|I)\s*[\])]', re.IGNORECASE)
 
 

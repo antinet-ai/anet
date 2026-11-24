@@ -118,11 +118,11 @@ TEST_CASE("LimitedType/String: comparison operators", "[limited-type]") {
 TEST_CASE("LimitedType/String: UTF-8 length counting", "[limited-type]") {
     // Chinese chars count as 1 character each in UTF-8 length
     SECTION("Chinese characters within range") {
-        REQUIRE_NOTHROW(String<1, 5>("你好"));  // 2 UTF-8 chars
+        REQUIRE_NOTHROW(String<1, 5>("€€"));  // 2 UTF-8 chars
     }
 
     SECTION("Mixed ASCII and Chinese") {
-        REQUIRE_NOTHROW(String<1, 10>("hi你好"));  // 4 UTF-8 chars
+        REQUIRE_NOTHROW(String<1, 10>("hi€€"));  // 4 UTF-8 chars
     }
 }
 

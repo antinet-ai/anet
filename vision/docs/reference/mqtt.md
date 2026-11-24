@@ -1,56 +1,56 @@
 ---
-title: MQTT 接入参考
-description: 当前 MQTT topic、外层消息结构、注册、心跳、下发请求和响应格式说明。
+title: MQTT Reference
+description: Current MQTT topics, message envelope, registration, heartbeat, downstream requests, and response formats.
 prev:
-  text: 字段级 API 参考
+  text: API Fields
   link: /reference/api-fields
 next:
-  text: HTTP Webhook 参考
+  text: HTTP Webhook Reference
   link: /reference/webhook
 ---
 
-# MQTT 接入参考
+# MQTT Reference
 
-当前 MQTT 实现位于：
+The current MQTT implementation is located at:
 
 ```text
 src/network/mqtt
 src/service/network/impl/MqttLifecycleServiceImpl.cc
 ```
 
-运行时打包的 HTML 参考位于：
+The HTML reference packaged at runtime is located at:
 
 ```text
 data/Interface/mqtt_v1.0.html
 ```
 
-## Topic
+## Topics
 
-| 方向 | Topic | 说明 |
+| Direction | Topic | Description |
 | --- | --- | --- |
-| 设备 -> 平台 | `/d2p/visionbox` | 注册消息和普通响应 |
-| 设备 -> 平台 | `/d2p/visionbox/heartbeat` | 心跳消息 |
-| 平台 -> 设备 | `/p2d/visionbox/{deviceSn}` | 平台下发业务请求 |
-| 平台 -> 设备 | `/p2d/visionbox/heartbeat/{deviceSn}` | 平台心跳相关下发 |
+| Device -> Platform | `/d2p/visionbox` | Registration messages and normal responses. |
+| Device -> Platform | `/d2p/visionbox/heartbeat` | Heartbeat messages. |
+| Platform -> Device | `/p2d/visionbox/{deviceSn}` | Platform downstream business requests. |
+| Platform -> Device | `/p2d/visionbox/heartbeat/{deviceSn}` | Platform heartbeat-related downstream messages. |
 
-设备连接后会先订阅平台到设备的两个 topic，然后向 `/d2p/visionbox` 发送注册消息。注册成功后每 30 秒向 `/d2p/visionbox/heartbeat` 发送一次心跳。
+After connecting, the device first subscribes to the two platform-to-device topics, then sends a registration message to `/d2p/visionbox`. After successful registration, it sends a heartbeat to `/d2p/visionbox/heartbeat` every 30 seconds.
 
-## 连接参数
+## Connection Parameters
 
-系统配置字段见[字段级 API 参考](api-fields.md#mqtt-参数)。
+System configuration fields are described in [API Fields](api-fields.md#mqtt-parameters).
 
-当前实现支持两种认证模式：
+The current implementation supports two authentication modes:
 
-| `authMode` | 行为 |
+| `authMode` | Behavior |
 | --- | --- |
-| `0` | 内置 IoT 认证。`clientId` 使用设备 SN，`username` 为 `visionbox::{deviceSn}`，`authKey` 为 `vision` |
-| 非 `0` | 普通用户名密码认证。使用配置中的 `clientId`、`userName`、`passwd` |
+| `0` | Built-in IoT authentication. `clientId` uses the device SN, `username` is `visionbox::{deviceSn}`, and `authKey` is `vision`. |
+| Non-`0` | Normal username/password authentication. Uses `clientId`, `userName`, and `passwd` from the configuration. |
 
-连接参数中的 `deviceType` 固定为 `box`。
+`deviceType` in the connection parameters is fixed to `box`.
 
-## 外层消息结构
+## Message Envelope
 
-MQTT 外层消息由 `head` 和 `body` 组成：
+An MQTT envelope consists of `head` and `body`:
 
 ```json
 {
@@ -64,17 +64,17 @@ MQTT 外层消息由 `head` 和 `body` 组成：
 }
 ```
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 | --- | --- | --- |
-| `head.requestId` | string | 请求 ID。响应会复用该值 |
-| `head.action` | string | 业务接口路径，例如 `/gtw/vision/System/QueryDeviceInfo` |
-| `head.deviceSn` | string | 设备 SN。设备会拒绝 SN 不匹配的消息 |
-| `head.msgType` | string | `register`、`heartbeat`、`request` 或 `response` |
-| `body` | string | JSON 字符串。下发请求时需要把业务 JSON `JSON.stringify` 后放入该字段 |
+| `head.requestId` | string | Request ID. The response reuses this value. |
+| `head.action` | string | Business interface path, for example `/gtw/vision/System/QueryDeviceInfo`. |
+| `head.deviceSn` | string | Device SN. The device rejects messages whose SN does not match. |
+| `head.msgType` | string | `register`, `heartbeat`, `request`, or `response`. |
+| `body` | string | JSON string. For downstream requests, the business JSON must be `JSON.stringify`-d and placed in this field. |
 
-## 注册消息
+## Registration Message
 
-设备向 `/d2p/visionbox` 发送：
+The device sends to `/d2p/visionbox`:
 
 ```json
 {
@@ -95,18 +95,18 @@ MQTT 外层消息由 `head` 和 `body` 组成：
 }
 ```
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 | --- | --- | --- |
-| `body.devId` | string | 设备 ID，当前使用设备 SN |
-| `body.supplier` | string | 供应商，默认 `VISION` |
-| `body.visionHostVersion` | string | AI Host 版本 |
-| `body.engineType` | string | 引擎类型 |
-| `body.deviceModel` | string | 设备型号 |
-| `body.devType` | number | 设备类型，当前盒子使用 `2` |
+| `body.devId` | string | Device ID; currently the device SN. |
+| `body.supplier` | string | Supplier; defaults to `VISION`. |
+| `body.visionHostVersion` | string | AI Host version. |
+| `body.engineType` | string | Engine type. |
+| `body.deviceModel` | string | Device model. |
+| `body.devType` | number | Device type; the box currently uses `2`. |
 
-## 心跳消息
+## Heartbeat Message
 
-设备向 `/d2p/visionbox/heartbeat` 发送：
+The device sends to `/d2p/visionbox/heartbeat`:
 
 ```json
 {
@@ -132,11 +132,11 @@ MQTT 外层消息由 `head` 和 `body` 组成：
 }
 ```
 
-心跳发布 ACK 超时时间为 2000 ms。连续失败达到阈值后会触发重连。
+The heartbeat publish ACK timeout is 2000 ms. Repeated failures beyond a threshold trigger a reconnect.
 
-## 平台下发请求
+## Platform Downstream Requests
 
-平台向 `/p2d/visionbox/{deviceSn}` 下发：
+The platform sends to `/p2d/visionbox/{deviceSn}`:
 
 ```json
 {
@@ -150,17 +150,17 @@ MQTT 外层消息由 `head` 和 `body` 组成：
 }
 ```
 
-设备收到后会：
+After receiving it, the device:
 
-1. 校验 `deviceSn` 是否等于本机 SN。
-2. 校验 `msgType` 是否为 `request`。
-3. 使用 `head.action` 作为 API 路由。
-4. 将 `body` 字符串作为业务 JSON 分发到 `ApiRouter`。
-5. 通过 `/d2p/visionbox` 返回响应。
+1. Validates that `deviceSn` equals the local SN.
+2. Validates that `msgType` is `request`.
+3. Uses `head.action` as the API route.
+4. Dispatches the `body` string as business JSON to the `ApiRouter`.
+5. Returns the response via `/d2p/visionbox`.
 
-## 设备响应
+## Device Response
 
-设备响应外层结构：
+Device response envelope:
 
 ```json
 {
@@ -174,4 +174,4 @@ MQTT 外层消息由 `head` 和 `body` 组成：
 }
 ```
 
-`body` 是业务响应 JSON 字符串，字段结构与 HTTP API 响应保持一致。
+`body` is the business response JSON string; its field structure is consistent with the HTTP API response.

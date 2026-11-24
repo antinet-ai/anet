@@ -102,7 +102,7 @@ encoded_prompts = [
     # This tokens caused error in Meta-Llama-3-8B-Instruct
     [2, 3479, 990, 122, 254, 9, 70, 498, 655],
 
-    # '\n\n# 利用re.sub()方法，�' with UTF8 invalid for "microsoft/phi-1_5"
+    # decodes to a Chinese comment ("Use the re.sub() method,") ending in invalid UTF-8 for "microsoft/phi-1_5"
     [198, 198, 2, 10263, 230, 102, 18796, 101, 260, 13],
     # '룅튜룅튜�' causes error on "openbmb/MiniCPM-o-2_6" / "optimum-intel-internal-testing/tiny-random-minicpmv-2_6"
     [167, 96, 227, 169, 232, 250, 167, 96, 227, 169, 232, 250, 167],

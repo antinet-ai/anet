@@ -1,20 +1,20 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Box 可视化测试平台</title>
+    <title>AI Box Visual Test Platform</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <header>
         <div class="container">
-            <h1>AI Box 可视化测试平台</h1>
+            <h1>AI Box Visual Test Platform</h1>
             <nav>
-                <button class="nav-btn active" data-tab="http-alerts">HTTP 告警可视化</button>
-                <button class="nav-btn" data-tab="image-analysis">图片分析测试</button>
-                <button class="nav-btn" data-tab="mqtt-test">MQTT 接口测试</button>
-                <button class="nav-btn" data-tab="mqtt-auto-test">MQTT 自动化测试</button>
+                <button class="nav-btn active" data-tab="http-alerts">HTTP Alarm View</button>
+                <button class="nav-btn" data-tab="image-analysis">Image Analysis Test</button>
+                <button class="nav-btn" data-tab="mqtt-test">MQTT Interface Test</button>
+                <button class="nav-btn" data-tab="mqtt-auto-test">MQTT Automated Tests</button>
             </nav>
         </div>
     </header>
@@ -23,8 +23,8 @@
         <!-- HTTP Alerts Tab -->
         <section id="http-alerts" class="tab-content active">
             <div class="section-header">
-                <h2>HTTP 实时告警</h2>
-                <button id="clear-alerts" class="btn btn-secondary">清空列表</button>
+                <h2>HTTP Live Alarms</h2>
+                <button id="clear-alerts" class="btn btn-secondary">Clear list</button>
             </div>
             <div id="alerts-list" class="alerts-grid">
                 <!-- Alerts will be injected here -->
@@ -35,57 +35,57 @@
         <section id="image-analysis" class="tab-content">
             <div class="section-header image-analysis-heading">
                 <div>
-                    <h2>图片分析 API 测试</h2>
-                    <p class="text-muted">连接 AnetVision 设备，选择图片分析算法，上传图片并查看检测框、置信度和原始响应。</p>
+                    <h2>Image Analysis API Test</h2>
+                    <p class="text-muted">Connect to an AnetVision device, pick an image analysis algorithm, upload an image and view the detection boxes, confidence and raw response.</p>
                 </div>
-                <span id="image-analysis-connection" class="connection-badge disconnected">未连接</span>
+                <span id="image-analysis-connection" class="connection-badge disconnected">Not connected</span>
             </div>
 
             <div class="image-analysis-layout">
                 <aside class="image-analysis-sidebar">
                     <div class="card">
-                        <h3>1. 连接设备</h3>
+                        <h3>1. Connect device</h3>
                         <div class="form-group">
-                            <label for="image-device-url">设备地址</label>
+                            <label for="image-device-url">Device address</label>
                             <input id="image-device-url" type="url" value="http://127.0.0.1" placeholder="http://192.168.1.100">
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label for="image-account">账号</label>
+                                <label for="image-account">Account</label>
                                 <input id="image-account" type="text" value="admin" autocomplete="username">
                             </div>
                             <div class="form-group">
-                                <label for="image-password">密码</label>
+                                <label for="image-password">Password</label>
                                 <input id="image-password" type="password" autocomplete="current-password">
                             </div>
                         </div>
-                        <button id="image-connect" class="btn btn-primary full-width">连接并加载算法</button>
-                        <p class="security-note">凭据只用于本次测试请求，不写入浏览器存储或测试报告。请仅在可信测试网络使用。</p>
+                        <button id="image-connect" class="btn btn-primary full-width">Connect and load algorithms</button>
+                        <p class="security-note">Credentials are used only for this test request and are never written to browser storage or test reports. Use only on a trusted test network.</p>
                     </div>
 
                     <div class="card">
-                        <h3>2. 选择算法与图片</h3>
+                        <h3>2. Pick algorithm and image</h3>
                         <div class="form-group">
-                            <label for="image-algorithm">图片分析算法</label>
+                            <label for="image-algorithm">Image analysis algorithm</label>
                             <select id="image-algorithm" disabled>
-                                <option value="">请先连接设备</option>
+                                <option value="">Connect a device first</option>
                             </select>
                         </div>
                         <div class="form-group">
-                            <label for="image-task-id">任务 ID</label>
+                            <label for="image-task-id">Task ID</label>
                             <div class="input-action-row">
-                                <input id="image-task-id" type="text" placeholder="自动生成唯一任务 ID">
-                                <button id="image-regenerate-task" class="btn btn-ghost btn-sm" type="button" title="生成新的任务 ID">换一个</button>
+                                <input id="image-task-id" type="text" placeholder="A unique task ID is generated automatically">
+                                <button id="image-regenerate-task" class="btn btn-ghost btn-sm" type="button" title="Generate a new task ID">New ID</button>
                             </div>
                         </div>
                         <div class="form-group">
-                            <label for="image-file">测试图片</label>
+                            <label for="image-file">Test image</label>
                             <input id="image-file" type="file" accept="image/jpeg,image/png,image/bmp">
-                            <p id="image-file-meta" class="text-muted">支持 JPEG、PNG、BMP；设备能力为最终限制。</p>
+                            <p id="image-file-meta" class="text-muted">JPEG, PNG and BMP are supported; the device capability is the final limit.</p>
                         </div>
                         <div class="image-action-row">
-                            <button id="image-run" class="btn btn-primary" disabled>开始分析</button>
-                            <button id="image-release" class="btn btn-secondary" disabled>释放任务</button>
+                            <button id="image-run" class="btn btn-primary" disabled>Start analysis</button>
+                            <button id="image-release" class="btn btn-secondary" disabled>Release task</button>
                         </div>
                     </div>
                 </aside>
@@ -93,39 +93,39 @@
                 <div class="image-analysis-main">
                     <div id="image-analysis-status" class="analysis-status idle">
                         <span class="analysis-status-dot"></span>
-                        <span id="image-analysis-status-text">等待连接设备</span>
+                        <span id="image-analysis-status-text">Waiting for device connection</span>
                     </div>
 
                     <div id="image-analysis-summary" class="image-summary hidden">
-                        <div class="summary-card"><span id="image-target-count" class="summary-num">0</span><span class="summary-label">目标数</span></div>
-                        <div class="summary-card"><span id="image-face-count" class="summary-num">0</span><span class="summary-label">人脸数</span></div>
-                        <div class="summary-card"><span id="image-elapsed" class="summary-num">0 ms</span><span class="summary-label">总耗时</span></div>
-                        <div class="summary-card"><span id="image-chunks" class="summary-num">0</span><span class="summary-label">上传分片</span></div>
+                        <div class="summary-card"><span id="image-target-count" class="summary-num">0</span><span class="summary-label">Targets</span></div>
+                        <div class="summary-card"><span id="image-face-count" class="summary-num">0</span><span class="summary-label">Faces</span></div>
+                        <div class="summary-card"><span id="image-elapsed" class="summary-num">0 ms</span><span class="summary-label">Total time</span></div>
+                        <div class="summary-card"><span id="image-chunks" class="summary-num">0</span><span class="summary-label">Upload chunks</span></div>
                     </div>
 
                     <div class="image-result-grid">
                         <div class="card image-preview-card">
-                            <h3>原图与检测框</h3>
-                            <div id="image-original-empty" class="image-placeholder">选择图片后在此预览</div>
+                            <h3>Original image and detection boxes</h3>
+                            <div id="image-original-empty" class="image-placeholder">Pick an image to preview it here</div>
                             <div id="image-original-stage" class="image-stage hidden">
-                                <img id="image-original-preview" alt="待分析原图">
+                                <img id="image-original-preview" alt="Original image to analyze">
                                 <canvas id="image-overlay-canvas"></canvas>
                             </div>
                         </div>
                         <div class="card image-preview-card">
-                            <h3>设备标注结果</h3>
-                            <div id="image-result-empty" class="image-placeholder">分析完成后显示设备返回的标注图</div>
-                            <img id="image-result-preview" class="result-preview hidden" alt="设备标注结果">
+                            <h3>Device annotated result</h3>
+                            <div id="image-result-empty" class="image-placeholder">The annotated image returned by the device appears after analysis</div>
+                            <img id="image-result-preview" class="result-preview hidden" alt="Device annotated result">
                         </div>
                     </div>
 
                     <div class="card">
-                        <h3>结构化目标</h3>
-                        <div id="image-targets-empty" class="image-placeholder compact">暂无检测结果</div>
+                        <h3>Structured targets</h3>
+                        <div id="image-targets-empty" class="image-placeholder compact">No detection results yet</div>
                         <div id="image-targets-table-wrap" class="table-scroll hidden">
                             <table class="targets-table">
                                 <thead>
-                                    <tr><th>#</th><th>区域</th><th>标签</th><th>置信度</th><th>目标框 (x, y, w, h)</th><th>关键点</th></tr>
+                                    <tr><th>#</th><th>Region</th><th>Label</th><th>Confidence</th><th>Box (x, y, w, h)</th><th>Keypoints</th></tr>
                                 </thead>
                                 <tbody id="image-targets-body"></tbody>
                             </table>
@@ -133,8 +133,8 @@
                     </div>
 
                     <details class="card raw-response-card">
-                        <summary>查看原始 API 响应</summary>
-                        <pre id="image-raw-response">尚未调用图片分析接口。</pre>
+                        <summary>View raw API response</summary>
+                        <pre id="image-raw-response">The image analysis API has not been called yet.</pre>
                     </details>
                 </div>
             </div>
@@ -144,81 +144,81 @@
         <section id="mqtt-test" class="tab-content">
             <div class="mqtt-layout">
                 <div class="mqtt-sidebar">
-                    <h3>在线设备</h3>
+                    <h3>Online devices</h3>
                     <ul id="device-list" class="device-list">
                         <!-- Devices will be injected here -->
                     </ul>
                 </div>
                 <div class="mqtt-main">
                     <div class="card">
-                        <h3>发送 MQTT 指令</h3>
+                        <h3>Send MQTT command</h3>
                         <div class="form-group">
-                            <label for="target-device">目标设备 (SN):</label>
-                            <input type="text" id="target-device" placeholder="选择或输入设备 SN">
+                            <label for="target-device">Target device (SN):</label>
+                            <input type="text" id="target-device" placeholder="Select or enter a device SN">
                         </div>
                         <div class="form-group">
-                            <label for="mqtt-action">业务动作 (Action):</label>
+                            <label for="mqtt-action">Business action (Action):</label>
                             <select id="mqtt-action">
-                                <optgroup label="核心任务">
-                                    <option value="/v1/vision/visionhost/TaskCreate">创建任务 (TaskCreate)</option>
-                                    <option value="/v1/vision/visionhost/TaskCancle">取消任务 (TaskCancle)</option>
-                                    <option value="/v1/vision/visionhost/Info">核心信息 (Info)</option>
+                                <optgroup label="Core tasks">
+                                    <option value="/v1/vision/visionhost/TaskCreate">Create task (TaskCreate)</option>
+                                    <option value="/v1/vision/visionhost/TaskCancle">Cancel task (TaskCancle)</option>
+                                    <option value="/v1/vision/visionhost/Info">Core info (Info)</option>
                                 </optgroup>
-                                <optgroup label="系统">
-                                    <option value="/gtw/vision/System/QueryDeviceInfo">查询设备信息</option>
-                                    <option value="/gtw/vision/System/QueryHardwareResource">查询硬件资源</option>
-                                    <option value="/gtw/vision/System/QueryMqttAdapterParam">查询 MQTT 参数</option>
-                                    <option value="/gtw/vision/System/SetMqttAdapterParam">设置 MQTT 参数</option>
-                                    <option value="/gtw/vision/System/QueryRunModeParam">查询运行模式</option>
-                                    <option value="/gtw/vision/System/ModifyRunModeParam">修改运行模式</option>
-                                    <option value="/gtw/vision/System/QueryIotNetworkParam">查询 IoT 网络参数</option>
-                                    <option value="/gtw/vision/System/ModifyIotNetworkParam">修改 IoT 网络参数</option>
+                                <optgroup label="System">
+                                    <option value="/gtw/vision/System/QueryDeviceInfo">Query device info</option>
+                                    <option value="/gtw/vision/System/QueryHardwareResource">Query hardware resources</option>
+                                    <option value="/gtw/vision/System/QueryMqttAdapterParam">Query MQTT parameters</option>
+                                    <option value="/gtw/vision/System/SetMqttAdapterParam">Set MQTT parameters</option>
+                                    <option value="/gtw/vision/System/QueryRunModeParam">Query run mode</option>
+                                    <option value="/gtw/vision/System/ModifyRunModeParam">Modify run mode</option>
+                                    <option value="/gtw/vision/System/QueryIotNetworkParam">Query IoT network parameters</option>
+                                    <option value="/gtw/vision/System/ModifyIotNetworkParam">Modify IoT network parameters</option>
                                 </optgroup>
-                                <optgroup label="任务配置">
-                                    <option value="/gtw/vision/Task/SaveOrUpdate">保存任务配置并启用</option>
-                                    <option value="/gtw/vision/Task/ModifyParam">修改任务参数</option>
-                                    <option value="/gtw/vision/Task/QueryParam">查询任务参数</option>
-                                    <option value="/gtw/vision/Task/SwitchTask">切换任务状态</option>
-                                    <option value="/gtw/vision/Task/Delete">删除任务配置</option>
-                                    <option value="/gtw/vision/Task/SelectAllAlgorithmInfo">查询通道可配算法</option>
-                                    <option value="/gtw/vision/Task/SelectConfigByAlgorithmId">查询指定算法配置</option>
+                                <optgroup label="Task configuration">
+                                    <option value="/gtw/vision/Task/SaveOrUpdate">Save task configuration and enable</option>
+                                    <option value="/gtw/vision/Task/ModifyParam">Modify task parameters</option>
+                                    <option value="/gtw/vision/Task/QueryParam">Query task parameters</option>
+                                    <option value="/gtw/vision/Task/SwitchTask">Switch task state</option>
+                                    <option value="/gtw/vision/Task/Delete">Delete task configuration</option>
+                                    <option value="/gtw/vision/Task/SelectAllAlgorithmInfo">Query algorithms available to a channel</option>
+                                    <option value="/gtw/vision/Task/SelectConfigByAlgorithmId">Query configuration of an algorithm</option>
                                 </optgroup>
-                                <optgroup label="摄像机">
-                                    <option value="/gtw/vision/Camera/Add">添加通道</option>
-                                    <option value="/gtw/vision/Camera/Update">更新通道</option>
-                                    <option value="/gtw/vision/Camera/Page">分页查询通道</option>
-                                    <option value="/gtw/vision/Camera/Delete">删除通道</option>
-                                    <option value="/gtw/vision/Camera/BatchDelete">批量删除通道</option>
-                                    <option value="/gtw/vision/Camera/GetPicture">通道抓图</option>
-                                    <option value="/gtw/vision/Camera/AddVideo">添加本地视频通道</option>
+                                <optgroup label="Camera">
+                                    <option value="/gtw/vision/Camera/Add">Add channel</option>
+                                    <option value="/gtw/vision/Camera/Update">Update channel</option>
+                                    <option value="/gtw/vision/Camera/Page">Query channels (paged)</option>
+                                    <option value="/gtw/vision/Camera/Delete">Delete channel</option>
+                                    <option value="/gtw/vision/Camera/BatchDelete">Delete channels in batch</option>
+                                    <option value="/gtw/vision/Camera/GetPicture">Capture channel snapshot</option>
+                                    <option value="/gtw/vision/Camera/AddVideo">Add local video channel</option>
                                 </optgroup>
-                                <optgroup label="算法">
-                                    <option value="/gtw/vision/Algorithm/Page">分页查询算法</option>
-                                    <option value="/gtw/vision/Algorithm/Add">添加算法配置</option>
-                                    <option value="/gtw/vision/Algorithm/Update">编辑算法配置</option>
-                                    <option value="/gtw/vision/Algorithm/Delete">删除算法配置</option>
-                                    <option value="/gtw/vision/algorithm/layout/save">保存算法布控</option>
-                                    <option value="/gtw/vision/algorithm/layout/list">查询编排算法列表</option>
-                                    <option value="/gtw/vision/algorithm/layout/detail">查询编排算法详情</option>
-                                    <option value="/gtw/vision/atomic/action/list">查询原子动作列表</option>
+                                <optgroup label="Algorithm">
+                                    <option value="/gtw/vision/Algorithm/Page">Query algorithms (paged)</option>
+                                    <option value="/gtw/vision/Algorithm/Add">Add algorithm configuration</option>
+                                    <option value="/gtw/vision/Algorithm/Update">Edit algorithm configuration</option>
+                                    <option value="/gtw/vision/Algorithm/Delete">Delete algorithm configuration</option>
+                                    <option value="/gtw/vision/algorithm/layout/save">Save algorithm layout</option>
+                                    <option value="/gtw/vision/algorithm/layout/list">Query layout algorithm list</option>
+                                    <option value="/gtw/vision/algorithm/layout/detail">Query layout algorithm details</option>
+                                    <option value="/gtw/vision/atomic/action/list">Query atomic action list</option>
                                 </optgroup>
-                                <option value="custom">自定义...</option>
+                                <option value="custom">Custom...</option>
                             </select>
-                            <input type="text" id="custom-action" class="hidden" placeholder="输入自定义 Action">
+                            <input type="text" id="custom-action" class="hidden" placeholder="Enter a custom Action">
                         </div>
                         <div class="form-group">
-                            <label for="mqtt-payload">指令内容 (JSON Body):</label>
+                            <label for="mqtt-payload">Command body (JSON Body):</label>
                             <textarea id="mqtt-payload" rows="10">{
   "resCode": 1,
   "resMsg": []
 }</textarea>
                         </div>
                         <div id="mqtt-help" class="mqtt-help"></div>
-                        <button id="send-mqtt" class="btn btn-primary">发送指令</button>
+                        <button id="send-mqtt" class="btn btn-primary">Send command</button>
                     </div>
 
                     <div class="card mt-20">
-                        <h3>MQTT 日志</h3>
+                        <h3>MQTT log</h3>
                         <div id="mqtt-logs" class="log-viewer">
                             <!-- Logs will be injected here -->
                         </div>
@@ -227,82 +227,82 @@
             </div>
         </section>
 
-        <!-- MQTT 自动化测试 Tab -->
+        <!-- MQTT Automated Tests Tab -->
         <section id="mqtt-auto-test" class="tab-content">
             <div class="auto-test-layout">
-                <!-- 左侧控制面板 -->
+                <!-- Left control panel -->
                 <div class="auto-test-sidebar">
                     <div class="card">
-                        <h3>⚙️ 测试配置</h3>
+                        <h3>⚙️ Test configuration</h3>
                         <div class="form-group">
-                            <label>目标设备 SN:</label>
+                            <label>Target device SN:</label>
                             <select id="auto-test-sn" style="width:100%;" onchange="onDeviceSnChange()">
-                                <option value="test-device-auto-001">🖥️ 模拟测试设备</option>
+                                <option value="test-device-auto-001">🖥️ Simulated test device</option>
                             </select>
                             <div id="auto-test-device-warning" class="device-warning hidden">
-                                ⚠️ 已选择真实设备 <strong class="warn-device-sn"></strong>，
-                                修改性用例 (🔧) 已自动取消勾选。发送 <code>SetMqttAdapterParam</code> 等指令会<strong>实际修改设备配置</strong>，请谨慎操作！
+                                ⚠️ Real device <strong class="warn-device-sn"></strong> selected;
+                                modifying cases (🔧) have been unchecked automatically. Commands such as <code>SetMqttAdapterParam</code> <strong>really change the device configuration</strong>. Proceed with care!
                             </div>
                             <p class="text-muted" style="font-size:0.7rem;margin-top:4px;">
-                                💡 "模拟测试设备"使用内置模拟器，安全验证协议通路；真实设备仅建议执行 📖 只读查询。
+                                💡 The "Simulated test device" uses the built-in simulator to verify the protocol path safely; on a real device, run only 📖 read-only queries.
                             </p>
                         </div>
                         <div class="form-group">
-                            <label>超时设置 (ms):</label>
+                            <label>Timeout (ms):</label>
                             <input type="number" id="auto-test-timeout" value="5000" min="1000" max="30000" step="500">
                         </div>
                     </div>
 
                     <div class="card">
-                        <h3>📂 测试范围</h3>
+                        <h3>📂 Test scope</h3>
                         <div id="auto-test-categories" class="category-checklist">
-                            <!-- 由 JS 动态填充 -->
+                            <!-- Filled in by JS -->
                         </div>
                         <div style="margin-top: 10px;">
-                            <button id="auto-test-select-all" class="btn btn-sm btn-ghost">全选</button>
-                            <button id="auto-test-deselect-all" class="btn btn-sm btn-ghost">取消全选</button>
+                            <button id="auto-test-select-all" class="btn btn-sm btn-ghost">Select all</button>
+                            <button id="auto-test-deselect-all" class="btn btn-sm btn-ghost">Deselect all</button>
                         </div>
                     </div>
 
                     <div class="card">
                         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                            <button id="auto-test-start" class="btn btn-primary" style="flex: 1;">▶ 开始测试</button>
-                            <button id="auto-test-stop" class="btn btn-danger" style="flex: 1;" disabled>■ 停止</button>
+                            <button id="auto-test-start" class="btn btn-primary" style="flex: 1;">▶ Start tests</button>
+                            <button id="auto-test-stop" class="btn btn-danger" style="flex: 1;" disabled>■ Stop</button>
                         </div>
                     </div>
 
-                    <!-- 历史报告区域 -->
+                    <!-- Report history -->
                     <div class="card">
-                        <h3>📊 历史报告</h3>
+                        <h3>📊 Report history</h3>
                         <div id="auto-test-history" class="history-list">
-                            <p class="text-muted">加载中...</p>
+                            <p class="text-muted">Loading...</p>
                         </div>
                     </div>
                 </div>
 
-                <!-- 右侧执行区 -->
+                <!-- Right execution area -->
                 <div class="auto-test-main">
-                    <!-- 进度条 -->
+                    <!-- Progress bar -->
                     <div id="auto-test-progress-bar" class="progress-bar-container hidden">
                         <div class="progress-bar-inner" style="width: 0%;"></div>
                         <span class="progress-bar-text">0 / 0</span>
                     </div>
 
-                    <!-- 汇总面板 -->
+                    <!-- Summary panel -->
                     <div id="auto-test-summary" class="test-summary hidden">
                         <div class="summary-card summary-pass"><span class="summary-num" id="sum-pass">0</span><span class="summary-label">Pass</span></div>
                         <div class="summary-card summary-fail"><span class="summary-num" id="sum-fail">0</span><span class="summary-label">Fail</span></div>
                         <div class="summary-card summary-timeout"><span class="summary-num" id="sum-timeout">0</span><span class="summary-label">Timeout</span></div>
                         <div class="summary-card summary-warn"><span class="summary-num" id="sum-warn">0</span><span class="summary-label">Warn</span></div>
-                        <div class="summary-card summary-rate"><span class="summary-num" id="sum-rate">0%</span><span class="summary-label">通过率</span></div>
-                        <div class="summary-card summary-elapsed"><span class="summary-num" id="sum-elapsed">0s</span><span class="summary-label">耗时</span></div>
+                        <div class="summary-card summary-rate"><span class="summary-num" id="sum-rate">0%</span><span class="summary-label">Pass rate</span></div>
+                        <div class="summary-card summary-elapsed"><span class="summary-num" id="sum-elapsed">0s</span><span class="summary-label">Elapsed</span></div>
                     </div>
 
-                    <!-- 实时结果列表 -->
+                    <!-- Live results list -->
                     <div class="card">
-                        <h3>📋 测试结果 <span id="auto-test-status" class="text-muted">(待开始)</span></h3>
+                        <h3>📋 Test results <span id="auto-test-status" class="text-muted">(not started)</span></h3>
                         <div id="auto-test-results" class="test-results-list">
-                            <p class="text-muted" id="auto-test-placeholder">点击"开始测试"执行 MQTT 接口自动化验证</p>
+                            <p class="text-muted" id="auto-test-placeholder">Click "Start tests" to run the automated MQTT interface checks</p>
                         </div>
                     </div>
                 </div>

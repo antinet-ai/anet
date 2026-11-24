@@ -3,7 +3,7 @@
     <div class="overview-heading">
       <h1>{{ $t('nav.home') }}</h1>
     </div>
-    <!-- 资源概览条 -->
+    <!-- Resource overview bar -->
     <div class="resource-bar">
       <div class="resource-bar-header">
         <div class="resource-bar-labels">
@@ -47,7 +47,7 @@
       </div>
     </div>
 
-    <!-- 场景任务卡片 -->
+    <!-- Scene task cards -->
     <div class="section-header">
       <div class="section-title">
         {{ $t('home.runningSceneTasks') }}
@@ -84,7 +84,7 @@
           </div>
         </div>
 
-        <!-- 统计信息 -->
+        <!-- Statistics -->
         <div class="task-card-stats">
           <div class="task-stat">
             <div class="task-stat-label">{{ $t('home.todayAlerts') }}</div>
@@ -96,7 +96,7 @@
           </div>
         </div>
 
-        <!-- 通道标签 -->
+        <!-- Channel tags -->
         <div class="task-card-tags" v-if="task.channels && task.channels.length > 0" tabindex="0" :aria-label="$t('home.runningChannels')">
           <span class="task-channel-tag" v-for="ch in task.channels" :key="ch.channelId">
             <span class="tag-dot"></span>
@@ -104,7 +104,7 @@
           </span>
         </div>
 
-        <!-- 操作按钮 -->
+        <!-- Action buttons -->
         <div class="task-card-actions">
           <button class="task-btn task-btn-primary" @click="openRunningView(task)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -116,14 +116,14 @@
         </div>
       </div>
 
-      <!-- 空状态保留创建入口；有任务时创建按钮位于区域标题旁 -->
+      <!-- The empty state keeps the create entry; with tasks, the create button sits beside the section title -->
       <button v-if="taskList.length === 0" class="task-card-new" @click="$router.push('/gam/countManagement')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         <span>{{ $t('home.newSceneTask') }}</span>
       </button>
     </div>
 
-    <!-- 实时事件流 -->
+    <!-- Live event stream -->
     <div class="event-feed">
       <div class="event-feed-header">
         <div class="event-feed-title">
@@ -195,7 +195,7 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount, getCurrentInstance, computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { t, localeColon, currentLocale } from '@/i18n'
+import { t, localeColon } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 import DetailDialog from '../box/eventQuery/components/detailDialog.vue'
 import VideoFrequency from '@/components/videoPlaying265.vue'
@@ -206,13 +206,13 @@ const router = useRouter()
 const DEFAULT_PLATFORM_NAME = computed(() => t('system.defaultPlatformName'))
 
 const normalizePlatformName = (name) => {
-  if (!name || name === '智能终端管理平台' || name === '智能终端管理系统' || name === '智能盒子' || name === '边缘智能中枢') {
+  if (!name || name === 'Edge Intelligence Box' || name === 'Edge Intelligence Hub') {
     return DEFAULT_PLATFORM_NAME.value
   }
   return name
 }
 
-// ─── 资源数据（复用原有 API）───
+// ─── Resource data (reuses the existing API) ───
 const resourceList = ref([])
 const resourceUpdateTime = ref('')
 let resourceTimer = null
@@ -363,18 +363,14 @@ const getResourceLevelInfo = (key, percentage) => {
   return { level: 'limit', text: t('resource.nearLimit') }
 }
 
-const stripCnUnit = (val) => {
-  if (!val || currentLocale.value === 'zh-CN') return val
-  return String(val).replace(/个$/, '')
-}
 
 const getResourceUsedLabel = (item) => {
-  if (item.key === 'packetDiscardUtilization') return t('resource.packetLost', { value: stripCnUnit(item.usedSize) || '--' })
+  if (item.key === 'packetDiscardUtilization') return t('resource.packetLost', { value: item.usedSize || '--' })
   return t('resource.used', { value: item.usedSize || '--' })
 }
 
 const getResourceUnusedLabel = (item) => {
-  if (item.key === 'packetDiscardUtilization') return t('resource.packetKept', { value: stripCnUnit(item.unusedSize) || '--' })
+  if (item.key === 'packetDiscardUtilization') return t('resource.packetKept', { value: item.unusedSize || '--' })
   return t('resource.available', { value: item.unusedSize || '--' })
 }
 
@@ -413,7 +409,7 @@ const formatResourceTime = (date) => {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
-// ─── 任务列表 ───
+// ─── Task list ───
 const taskList = ref([])
 
 const loadTaskList = () => {
@@ -499,7 +495,7 @@ const toggleTask = (taskGroup) => {
   }).catch(() => {})
 }
 
-// ─── 事件流 (server-sent events) ───
+// ─── Event stream (server-sent events) ───
 const recentEvents = ref([])
 const detailDialogVisible = ref(false)
 const detailData = ref({})
@@ -646,7 +642,7 @@ const getLevelText = (evt) => {
   return t('home.alert')
 }
 
-// ─── Favicon & System Config (保留原逻辑) ───
+// ─── Favicon & System Config (original logic kept) ───
 const getSystemConfig = async () => {
   try {
     const res = await proxy.$API.boxGetLogo({})
@@ -671,7 +667,7 @@ const getSystemConfig = async () => {
   } catch {}
 }
 
-// ─── 生命周期 ───
+// ─── Lifecycle ───
 onMounted(() => {
   queryHardwareResource()
   loadTaskList()

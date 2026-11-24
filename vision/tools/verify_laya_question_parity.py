@@ -34,9 +34,9 @@ def cases():
                         ("negative-zh", "区域内是否没有车辆？"),
                         ("short-en", "Fire?")):
         yield {"id": key, "version": 1, "type": "noul", "instructions": prompt}
-    yield {"id": "boolean-labels-zh", "version": 1, "type": "noul",
-           "instructions": "图中是否有人？", "labels": {"true": "是", "false": "否"},
-           "criteria": {"true": "画面中存在人员", "false": "画面中没有人员"}}
+    yield {"id": "boolean-labels-en", "version": 1, "type": "noul",
+           "instructions": "Is there a person in the image?", "labels": {"true": "yes", "false": "no"},
+           "criteria": {"true": "A person is present in the frame", "false": "No person is present in the frame"}}
 
 
 def main():

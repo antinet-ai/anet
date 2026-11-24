@@ -17,7 +17,7 @@ TEST_CASE("Model query exposes complete metadata and stable JSON", "[model-dto]"
             R"({"id":"","name":"","version":"","timestamp":0,"labels":[],"bundleDigest":"","bundleVersion":0,"bundleSigner":""})"));
 
     model.id             = "m1";
-    model.name           = "中文\"模型\\\n";
+    model.name           = "é€\"model\\\n";
     model.version        = "v2";
     model.timestamp      = 5000000000LL;
     model.bundleDigest   = std::string(64, 'a');
@@ -31,7 +31,7 @@ TEST_CASE("Model query exposes complete metadata and stable JSON", "[model-dto]"
     model.labels.push_back(label);
     const nlohmann::json expected = {
         {"id", "m1"},
-        {"name", "中文\"模型\\\n"},
+        {"name", "é€\"model\\\n"},
         {"version", "v2"},
         {"timestamp", 5000000000LL},
         {"labels", {{{"code", "person"}, {"confidenceHigh", 0.75}, {"confidence", 0.5}}}},

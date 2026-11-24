@@ -5,7 +5,7 @@
 <script setup>
 import { computed } from 'vue'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'MiniInput',
   inheritAttrs: false

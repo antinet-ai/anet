@@ -158,9 +158,9 @@ test('final evidence validates v4 summary, persists sanitized admission, and inv
     assert.equal(html.includes('<script>alert(1)</script>'), false);
     assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
     assert.ok(html.includes(`<img class="alarm" src="artifacts/alerts/${HASH_A}.jpg"`));
-    assert.match(html, /执行耗时/);
-    assert.match(html, /1 小时 1 分钟/);
-    assert.match(html, /执行结果<\/b>：<span class="completed">COMPLETED<\/span>/);
+    assert.match(html, /Execution Time/);
+    assert.match(html, /1 h 1 min/);
+    assert.match(html, /Execution outcome<\/b>: <span class="completed">COMPLETED<\/span>/);
     assert.ok(integrity.artifacts.some((item) => item.path === 'summary.json'));
     assert.ok(integrity.artifacts.every((item) => /^[a-f0-9]{64}$/.test(item.sha256)));
     assert.equal(integrity.inputs.suiteSha256, HASH_A);
@@ -215,7 +215,7 @@ test('threshold evidence finalizes without creating an accuracy summary', async 
     const paths = await writer.finalizeDiagnostic({ privateRun: { points: [] }, diagnostic });
     assert.equal(fs.existsSync(path.join(output, 'summary.json')), false);
     assert.equal(fs.existsSync(paths.diagnosticPath), true);
-    assert.match(fs.readFileSync(paths.htmlPath, 'utf8'), /阈值诊断/);
+    assert.match(fs.readFileSync(paths.htmlPath, 'utf8'), /Threshold Diagnostic/);
     const marker = JSON.parse(fs.readFileSync(path.join(output, 'run.partial.json')));
     assert.equal(marker.resultPath, 'threshold-diagnostic.json');
     assert.equal(marker.resultSha256, sha256File(paths.diagnosticPath));

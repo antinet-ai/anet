@@ -160,7 +160,7 @@ export class TaskRunner {
               bottleneckChannels: active.length,
               bottleneckPhase: 'ramp',
               bottleneckSource: 'task-binding',
-              bottleneckReason: `任务绑定失败 (可能达到设备并发授权上限): ${failedIds}`,
+              bottleneckReason: `Task binding failed (the device concurrency licence limit may have been reached): ${failedIds}`,
             };
             return bottleneck;
           }

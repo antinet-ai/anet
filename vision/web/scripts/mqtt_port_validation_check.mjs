@@ -4,14 +4,14 @@ import test from 'node:test'
 const validationModule = await import('../src/utils/networkPortValidation.js').catch(() => ({}))
 const { isValidMqttPort } = validationModule
 
-test('MQTT 端口校验拒绝超出 TCP 端口范围的值', () => {
+test('MQTT port validation rejects values outside the TCP port range', () => {
   assert.equal(typeof isValidMqttPort, 'function')
   assert.equal(isValidMqttPort('0'), false)
   assert.equal(isValidMqttPort('65536'), false)
   assert.equal(isValidMqttPort('-1'), false)
 })
 
-test('MQTT 端口校验接受范围内的十进制整数', () => {
+test('MQTT port validation accepts decimal integers within the range', () => {
   assert.equal(typeof isValidMqttPort, 'function')
   assert.equal(isValidMqttPort('1'), true)
   assert.equal(isValidMqttPort('1883'), true)

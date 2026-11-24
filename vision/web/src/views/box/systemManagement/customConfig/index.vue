@@ -46,7 +46,7 @@ const formData = reactive({
   logoUrl: localStorage.getItem('logoUrl') || ''
 })
 
-// 将图片转换为 Base64
+// Convert an image to Base64
 const handleImageToBase64 = async (imageUrl) => {
   try {
     const response = await fetch(imageUrl)
@@ -64,7 +64,7 @@ const handleImageToBase64 = async (imageUrl) => {
   }
 }
 
-// 修改 favicon
+// Update the favicon
 const changeFavicon = (iconUrl) => {
   const timestamp = new Date().getTime()
   const cacheBustUrl = `${iconUrl}?v=${timestamp}`
@@ -82,7 +82,7 @@ const changeFavicon = (iconUrl) => {
   localStorage.setItem('logoUrl', iconUrl)
 }
 
-// 获取 Logo
+// Fetch the logo
 const getLogo = async () => {
   try {
     const res = await proxy.$API.boxGetLogo({})
@@ -115,7 +115,7 @@ const getLogo = async () => {
   }
 }
 
-// 设置 Logo
+// Set the logo
 const setLogo = () => {
   const params = {
     systemName: formData.systemName,
@@ -133,7 +133,7 @@ const setLogo = () => {
   })
 }
 
-// Logo 文件改变
+// Logo file changed
 const handleLogoChange = (file) => {
   beforeLogoUpload(file.raw).then(() => {
     const reader = new FileReader()
@@ -142,11 +142,11 @@ const handleLogoChange = (file) => {
     }
     reader.readAsDataURL(file.raw)
   }).catch(() => {
-    // 校验失败，不做处理
+    // Validation failed: do nothing
   })
 }
 
-// Logo 上传前校验
+// Validate the logo before upload
 const beforeLogoUpload = (file) => {
   const isValidFormat = ['image/jpeg', 'image/bmp', 'image/png'].includes(file.type)
   
@@ -175,19 +175,19 @@ const beforeLogoUpload = (file) => {
   })
 }
 
-// 保存
+// Save
 const handleSave = () => {
   setLogo()
 }
 
-// 重置
+// Reset
 const handleReset = () => {
   formData.systemName = t('system.defaultPlatformName')
   formData.logoUrl = defaultLogoBase64.value
   setLogo()
 }
 
-// 生命周期
+// Lifecycle
 onMounted(async () => {
   const base64 = await handleImageToBase64(defaultLogo)
   if (base64) {

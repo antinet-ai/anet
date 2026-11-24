@@ -79,7 +79,7 @@ const username = ref('')
 const password = ref('')
 const isLoading = ref(false)
 const platformName = computed(() => {
-  const DEFAULT_PLATFORM_NAMES = ['智能终端管理平台', '智能终端管理系统', '智能盒子', '边缘智能中枢']
+  const DEFAULT_PLATFORM_NAMES = ['Edge Intelligence Box', 'Edge Intelligence Hub']
   const raw = window.getGlobalConfig?.()?.platformName
   if (!raw || DEFAULT_PLATFORM_NAMES.includes(raw)) {
     return t('system.defaultPlatformName')

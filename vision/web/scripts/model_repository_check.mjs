@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { i18n, mountComponent } from './helpers/mount_behavior_component.mjs'
+import { mountComponent } from './helpers/mount_behavior_component.mjs'
 
 // The matching model is beyond both the display page and the API batch size.
 const models = Array.from({ length: 100 }, (_, index) => ({
@@ -10,8 +10,6 @@ models.push({ modelCode: '3000003', modelName: 'MouseDetection', version: 'V6.0.
 models.push({ modelCode: 'custom-abc', modelName: 'Detector 3000003 copy', description: 'Customer supplied description',
   version: 'V2.0.0', isExportable: true })
 const originalModels = JSON.parse(JSON.stringify(models))
-const previousLocale = i18n.currentLocale.value
-i18n.currentLocale.value = 'zh-CN'
 const requests = []
 const page = await mountComponent('views/gam/countManagement/atomicModel/index.vue', {
   mocks: {
@@ -51,20 +49,10 @@ try {
   await tab('glossary.modelTypeDetect')
   assert.equal(cards().length, 2)
   assert.ok(texts().includes('V6.0.1'), 'category cards must retain version metadata')
-  await search('鼠类')
-  assert.equal(cards().length, 1, 'Chinese preset names are searchable beyond the first API batch')
+  await search('rodent')
+  assert.equal(cards().length, 1, 'preset descriptions are searchable beyond the first API batch')
   const cardTitle = () => texts(page.all(n => n.props.class === 'card-title', cards()[0])[0])
-  assert.equal(cardTitle(), '鼠类检测')
-  assert.equal(texts(page.all(n => n.props.class === 'card-subtitle', cards()[0])[0]), 'MouseDetection')
-  i18n.currentLocale.value = 'en-US'
-  await page.settle()
-  assert.equal(cards().length, 1, 'Chinese search remains available after switching the display locale')
   assert.equal(cardTitle(), 'MouseDetection')
-  assert.equal(page.all(n => n.props.class === 'card-subtitle', cards()[0]).length, 0,
-    'English display does not duplicate the original name')
-  i18n.currentLocale.value = 'zh-CN'
-  await page.settle()
-  assert.equal(cardTitle(), '鼠类检测', 'locale changes update existing cards')
   await search('  mousedetection  ')
   assert.equal(cards().length, 1)
   const metadata = page.all(n => n.type === 'dd', cards()[0]).map(n => texts(n))
@@ -75,9 +63,8 @@ try {
   assert.equal(cards().length, 1, 'switching tabs retains the keyword')
   page.all(n => n.type === 'el-button' && texts(n) === 'action.details')[0].props.onClick()
   await page.settle()
-  assert.equal(texts(page.all(n => n.type === 'h3')[0]), '鼠类检测')
-  assert.equal(texts(page.all(n => n.props.class === 'detail-subtitle')[0]), 'MouseDetection')
-  assert.ok(texts().includes('定位图像中的鼠类区域。'))
+  assert.equal(texts(page.all(n => n.type === 'h3')[0]), 'MouseDetection')
+  assert.ok(texts().includes('Locates rodent regions in images.'))
   assert.ok(texts().includes('2026-10-15 12:00:00'))
   assert.ok(texts().includes('1,3,640,640'))
   assert.equal(page.all(n => n.type === 'el-button' && texts(n) === 'action.delete').length, 0,
@@ -92,7 +79,6 @@ try {
   await search('custom-abc')
   assert.equal(cards().length, 1, 'search from a later page resets to page one')
   assert.equal(cardTitle(), 'Detector 3000003 copy', 'imported names are displayed verbatim')
-  assert.equal(page.all(n => n.props.class === 'card-subtitle', cards()[0]).length, 0)
   page.all(n => n.type === 'el-button' && texts(n) === 'action.details')[0].props.onClick()
   await page.settle()
   assert.ok(texts().includes('Customer supplied description'), 'imported descriptions remain visible')
@@ -100,6 +86,5 @@ try {
   assert.deepEqual(models, originalModels, 'localized presentation never changes the source model records')
 } finally {
   page.unmount()
-  i18n.currentLocale.value = previousLocale
 }
-console.log('Model repository localized display, bilingual search, category and raw metadata checks passed')
+console.log('Model repository display, description search, category and raw metadata checks passed')

@@ -5,7 +5,7 @@
     </div>
 
     <div class="node-body nodrag nopan" @click.stop @mousedown.stop>
-      <!-- 配置区 -->
+      <!-- Config area -->
       <div class="config-section">
         <div class="config-title">{{ data?.kind === 'input' ? t('glossary.inputConfig') : t('glossary.outputConfig') }}</div>
         <el-table :data="tableData" border size="small" style="width: 100%" class="custom-table">

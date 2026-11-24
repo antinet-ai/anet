@@ -31,8 +31,8 @@ class TokenizerFixture:
 
 
 def choice():
-    return {"id": "helmet", "version": 1, "type": "choice", "instructions": "帽?",
-            "criteria": {"戴帽": "", "未戴": "", "未知": ""}}
+    return {"id": "helmet", "version": 1, "type": "choice", "instructions": "Helmet?",
+            "criteria": {"helmet on": "", "no helmet": "", "unknown": ""}}
 
 
 def compiler():
@@ -47,7 +47,7 @@ class DynamicQuestionTests(unittest.TestCase):
         reordered["criteria"] = dict(reversed(list(reordered["criteria"].items())))
         b = compiler().compile(reordered)
         edited = copy.deepcopy(original)
-        edited["instructions"] = "无帽?"
+        edited["instructions"] = "No helmet?"
         c = compiler().compile(edited)
         edited["version"] = 2
         d = compiler().compile(edited)
@@ -55,23 +55,23 @@ class DynamicQuestionTests(unittest.TestCase):
         self.assertEqual(b["option_labels"], list(reordered["criteria"]))
 
     def test_boolean_semantics_ignore_dictionary_order(self):
-        q = {"id": "fire", "version": 1, "type": "noul", "instructions": "火?",
-             "criteria": {"true": "是", "false": "否"}, "labels": {"true": "是", "false": "否"}}
+        q = {"id": "fire", "version": 1, "type": "noul", "instructions": "Fire?",
+             "criteria": {"true": "yes", "false": "no"}, "labels": {"true": "yes", "false": "no"}}
         p = compiler().compile(q)
         self.assertEqual(p["option_labels"], ["false", "true"])
-        self.assertEqual(p["rendered_options"], ["否: 否", "是: 是"])
+        self.assertEqual(p["rendered_options"], ["no: no", "yes: yes"])
         self.assertEqual(p["qtype"], 2)
         self.assertEqual(p["temperature"]["value"], 1.25)
 
     def test_overflow_and_reserved_marker_are_errors(self):
-        for change in ({"instructions": "长" * 180}, {"criteria": {"a": "长" * 49, "b": ""}},
+        for change in ({"instructions": "x" * 180}, {"criteria": {"a": "x" * 49, "b": ""}},
                        {"instructions": "<mask>"}, {"version": True}, {"type": "score"}):
             q = choice()
             q.update(change)
             with self.subTest(change=change), self.assertRaises(ValueError):
                 compiler().compile(q)
         with self.assertRaisesRegex(ValueError, "sequence_budget_exceeded"):
-            compiler().compile(choice(), "背景" * 80)
+            compiler().compile(choice(), "bg" * 80)
 
     def test_cache_preserves_options_and_rejects_tampering(self):
         p = compiler().compile(choice())
@@ -105,7 +105,7 @@ class DynamicQuestionTests(unittest.TestCase):
                     np.testing.assert_array_equal(masks[name], old)
 
     def test_prepare_isolated_inputs_and_asset_binding(self):
-        p = compiler().compile(choice(), "背景")
+        p = compiler().compile(choice(), "bg")
         frontend = DynamicImageFrontend(p, p["compiled_sha256"], p["bindings"], CONFIG)
         img = Image.new("RGB", (80, 40), "red")
         a = frontend.prepare(img)

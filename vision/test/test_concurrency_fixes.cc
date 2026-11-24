@@ -18,7 +18,7 @@
 using namespace anet::vision;
 
 // ============================================================
-// TaskServiceImpl: 并发 GetTaskLiveOverviewInfo 调用安全
+// TaskServiceImpl: concurrent GetTaskLiveOverviewInfo calls are safe
 // ============================================================
 
 TEST_CASE("TaskServiceImpl: concurrent GetTaskLiveOverviewInfo is safe", "[TaskService][concurrency]") {
@@ -40,7 +40,7 @@ TEST_CASE("TaskServiceImpl: concurrent GetTaskLiveOverviewInfo is safe", "[TaskS
         });
     }
 
-    // 让并发线程跑一小段时间
+    // Let the concurrent threads run for a short while
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     stop.store(true);
 
@@ -52,7 +52,7 @@ TEST_CASE("TaskServiceImpl: concurrent GetTaskLiveOverviewInfo is safe", "[TaskS
 }
 
 // ============================================================
-// SystemServiceImpl: 并发读写 PictureQuality 安全性
+// SystemServiceImpl: concurrent PictureQuality reads and writes are safe
 // ============================================================
 
 TEST_CASE("SystemServiceImpl: concurrent Get/Set PictureQuality is safe",
@@ -111,7 +111,7 @@ TEST_CASE("SystemServiceImpl: concurrent Get/Set PictureQuality is safe",
 }
 
 // ============================================================
-// SystemServiceImpl: 并发 DebugMode / ActionSwitch
+// SystemServiceImpl: concurrent DebugMode / ActionSwitch
 // ============================================================
 
 TEST_CASE("SystemServiceImpl: concurrent DebugMode/ActionSwitch toggle is safe",
@@ -174,7 +174,7 @@ TEST_CASE("SystemServiceImpl: concurrent DebugMode/ActionSwitch toggle is safe",
 }
 
 // ============================================================
-// ServiceRegistry: 并发 Get 安全性
+// ServiceRegistry: concurrent Get is safe
 // ============================================================
 
 TEST_CASE("ServiceRegistry: concurrent Get is safe", "[ServiceRegistry][concurrency]") {

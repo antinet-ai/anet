@@ -1,36 +1,35 @@
 ---
-title: 社区操作案例
-description: 社区贡献的 AnetVision 真实操作流程和可复现实践。
+title: Community Recipes and Cases
+description: Real-world AnetVision workflows contributed by the community.
 ---
 
-# 社区操作案例
+# Community Recipes and Cases
 
-这里用于收录贡献者、集成商和用户提交的实际操作流程。适合放在这里的内容包括：
+This area is for practical workflows from contributors, integrators, and users. Good candidates include:
 
-- 在 x86 环境导入某个具体 ONNX 模型。
-- 使用公开数据集或演示视频复现某个模型工作流。
-- 将 AnetVision 接入某个具体下游系统。
-- 有助于其他用户避坑的环境、模型或 Pipeline 实践记录。
+- Importing a specific ONNX model on x86.
+- Reproducing a model workflow with a public dataset or demo video.
+- Integrating AnetVision with a specific downstream system.
+- Field notes that help others avoid environment or pipeline pitfalls.
 
-社区案例应范围明确、材料可复现，并且不替代官方教程。
+Community cases should be scoped and reproducible. They should not replace the official tutorials.
 
-## 案例列表
+## Case List
 
-- [x86 环境下 YOLOv8 猫狗检测 ONNX 模型导入与运行](yolov8catdog-x86.md)
+- [Import and run YOLOv8 cat/dog detection ONNX model on x86](yolov8catdog-x86.md)
 
-## 新增案例
+## Add a Case
 
-请从[案例模板](template.md)开始。每个案例使用一组中英文 Markdown 文件：
+Start from the [case template](template.md). Use one Markdown file per case:
 
 ```text
-docs/en/community/cases/<case-slug>.md
 docs/community/cases/<case-slug>.md
 ```
 
-图片和小型辅助素材放在：
+Put images and small supporting assets under:
 
 ```text
 docs/assets/community/<case-slug>/
 ```
 
-除非维护者明确批准，不要把大模型权重、私有链接或私有数据集提交到仓库。
+Large model weights, private links, and private datasets must stay out of the repository unless maintainers explicitly approve them.

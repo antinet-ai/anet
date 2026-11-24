@@ -150,7 +150,7 @@ class JourneyTests(unittest.TestCase):
 
     def test_explanation_preserves_measurement_and_requires_action_and_evidence(self):
         before = j.read(self.run / 'results.json')[self.case['id']]
-        analysis = {'category': '执行覆盖缺口', 'cause': 'No execution evidence; historical stop cause unknown',
+        analysis = {'category': 'Execution coverage gap', 'cause': 'No execution evidence; historical stop cause unknown',
                     'certainty': 'UNKNOWN', 'remaining': 'Perform the three fixture steps',
                     'nextAction': 'Execute fixture step 1', 'owner': 'Codex', 'evidence': ['evidence/check.json']}
         bad = dict(analysis, nextAction='')

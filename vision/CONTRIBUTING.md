@@ -26,10 +26,9 @@ If you are new to the project, start with the smallest path that matches your ch
 
 For a fuller contributor-oriented walkthrough, see:
 
-- [Contributor Guide](docs/en/development/contributing.md)
-- [贡献者上手路径](docs/development/contributing.md)
-- [Build Guide](docs/en/guide/build.md)
-- [CI and Quality Checks](docs/en/development/ci.md)
+- [Contributor Guide](docs/development/contributing.md)
+- [Build Guide](docs/guide/build.md)
+- [CI and Quality Checks](docs/development/ci.md)
 
 ### Suggested Local Workflow
 
@@ -51,7 +50,7 @@ For a fuller contributor-oriented walkthrough, see:
 ## How Can I Contribute?
 
 ### 1. Reporting Bugs
-Before submitting a bug report, please search the GitHub Issues (or Mirror Issues for China users) to ensure the problem hasn't already been reported.
+Before submitting a bug report, please search the GitHub Issues to ensure the problem hasn't already been reported.
 
 When filing an issue, please use our bug report template and include:
 *   **Environment Info**: OS version, CPU/NPU platform (e.g., Sophon BM1688, x86 CPU), SDK version (e.g., Sophon SDK v24.04).

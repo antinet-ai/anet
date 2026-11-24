@@ -62,7 +62,7 @@ int main(int argc, char* argv[]) {
     chat->set_topk(1);
 
     if (short_prompt) {
-        uniformed_input.prompt = "你好，请问法国的首都在哪？";
+        uniformed_input.prompt = "Hello, what is the capital of France?";
         std::cout << "Prompt: " << uniformed_input.prompt << std::endl;
         std::cout << "Response: ";
         chat->start_total_timer();
@@ -72,7 +72,7 @@ int main(int argc, char* argv[]) {
         std::cout << std::endl;
         std::cout << std::endl;
         std::cout << chat->show_profile() << std::endl;
-        uniformed_input.prompt = "它离北京有多远？";
+        uniformed_input.prompt = "How far is it from Beijing?";
         std::cout << "Prompt: " << uniformed_input.prompt << std::endl;
         std::cout << "Response: " << std::endl;
         chat->start_total_timer();
@@ -82,7 +82,7 @@ int main(int argc, char* argv[]) {
         std::cout << std::endl;
         std::cout << chat->show_profile() << std::endl;
 
-        uniformed_input.prompt = "从北京骑自行车去法国的首都可能吗？";
+        uniformed_input.prompt = "Is it possible to cycle from Beijing to the capital of France?";
         std::cout << "Prompt: " << uniformed_input.prompt << std::endl;
         std::cout << "Response: " << std::endl;
         chat->start_total_timer();

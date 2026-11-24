@@ -113,7 +113,7 @@ const displayAlgorithmName = computed(() => {
   return resolveResourceAlgorithmName(baseAlgorithmData.value) || algorithmName.value
 })
 
-// Watch：切换页签时保存离开页签的数据，确保修改保留
+// Watch: when switching tabs, save the data of the tab being left so edits are kept
 watch(
   () => tabActiveName.value,
   (newVal, oldVal) => {
@@ -154,7 +154,7 @@ onMounted(() => {
   showArrangeFlow.value = true
   tabActiveName.value = showArrangeFlow.value ? 'flow' : 'detection'
 
-  // 自动收起侧边栏，增大画布可视范围
+  // Collapse the sidebar automatically to enlarge the visible canvas
   EventBus.$emit('sidebar:collapse')
 
   updateCanvasSize()
@@ -182,7 +182,7 @@ onBeforeUnmount(() => {
     arrangeContentRef.value.__ro.disconnect()
     arrangeContentRef.value.__ro = null
   }
-  // 离开编排页面时恢复侧边栏
+  // Restore the sidebar when leaving the flow page
   EventBus.$emit('sidebar:expand')
 })
 
@@ -314,10 +314,10 @@ const getActionList = (algorithmUsage) => {
   })
 }
 
-// 已移除模板选择与布局列表逻辑（未在页面中使用）
+// Template selection and layout list logic removed (not used on the page)
 
 const saveClick = (type) => {
-  // 先同步三个页签的数据，确保保存时数据最新
+  // Sync the three tabs first so the saved data is current
   handleDetcetionData()
   handleConfigData()
   if (!handleMetaData()) return
@@ -331,7 +331,7 @@ const saveClick = (type) => {
     typeof flowRef.value.saveFlowData === 'function'
       ? flowRef.value.saveFlowData()
       : {}
-  // 覆盖基础信息，确保与当前版本保持一致
+  // Overwrite the basic info so it matches the current version
   params.algorithmId = route.query.algorithmId || params.algorithmId
   params.algorithmCategory =
     algorithmData.value.algorithmCategory || params.algorithmCategory
@@ -349,7 +349,7 @@ const saveClick = (type) => {
     params.atomicList = JSON.parse(algorithmData.value.atomicList)
     params.remark = algorithmData.value.remark
   } else {
-    // 使用最新的 algorithmMetadata 计算结果
+    // Use the latest computed algorithmMetadata
     params.algorithmMetadata = JSON.stringify(algorithmMetadata.value || {})
   }
   console.log(params, '=====params======')
@@ -369,13 +369,13 @@ const saveClick = (type) => {
   })
 }
 
-// 版本弹窗及切换逻辑已移除（页面未使用）
+// Version dialog and switching logic removed (not used on the page)
 
-// 启用/停用版本逻辑已移除（页面未使用）
+// Version enable/disable logic removed (not used on the page)
 
-// 编辑版本信息逻辑已移除（页面未使用）
+// Version info editing logic removed (not used on the page)
 
-// 检测区域保存：从子组件读取并合并到 algorithmMetadata
+// Save detection regions: read from the child component and merge into algorithmMetadata
 const handleDetcetionData = () => {
   if (String(algorithmUsage.value) === '2') {
     algorithmMetadata.value = { params: algorithmMetadata.value?.params || [] }
@@ -417,7 +417,7 @@ const handleDetcetionData = () => {
   }
 }
 
-// 参数配置保存：从子组件读取并合并到 algorithmMetadata
+// Save parameter config: read from the child component and merge into algorithmMetadata
 const handleConfigData = () => {
   if (
     !configRef.value ||
@@ -468,7 +468,7 @@ const handleMetaData = () => {
     combinedResult.params
   )
 
-  // 兼容盒子不支持number类型，暂时未知是否有其他类型
+  // The box does not accept the number type; other types are not known to be affected
   newMetaDataParams.forEach((item) => {
     if (typeof item.defaultValue == 'number') {
       item.defaultValue = item.defaultValue + ''
@@ -523,7 +523,7 @@ const syncMetadata = (val) => {
   return true
 }
 
-// 版本列表相关旧逻辑已移除（页面未使用）
+// Old version list logic removed (not used on the page)
 
 const exportAlgorithmic = () => {
   let i = {

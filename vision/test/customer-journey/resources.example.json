@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "name": "填写一次的本地资源配置",
+  "name": "Local resource configuration, filled in once",
   "resources": {
     "DUT": {
       "status": "missing",
       "host": "",
       "username": "",
       "password": "",
-      "gap": "设备IP、平台用户名和密码。"
+      "gap": "Device IP, platform username and password."
     },
     "VLM-MODEL": {
       "status": "missing",
-      "gap": "目标芯片可运行的视觉语言模型、分词器和设备加载结果。原始 bmodel 不等于可导入包。"
+      "gap": "A vision-language model and tokenizer that run on the target chip, plus the device load result. A raw bmodel is not an importable package."
     },
     "OPENAI-VLM": {
       "status": "missing",
@@ -19,170 +19,170 @@
       "model": "",
       "apiKey": "",
       "endpoint": "/chat/completions",
-      "gap": "事件上报审核所用的OpenAI兼容多模态服务；填写/v1基地址、实际served-model-name及认证，开测验证图像输入。并发限制维护在私有配置。"
+      "gap": "OpenAI-compatible multimodal service used for event report review; fill in the /v1 base URL, the actual served-model-name and authentication, and verify image input before testing. The concurrency limit is kept in the private configuration."
     },
     "DINO-MODEL": {
       "status": "missing",
-      "gap": "目标芯片可运行的视觉检测大模型、词表和设备加载结果。"
+      "gap": "A vision detection model and vocabulary that run on the target chip, plus the device load result."
     },
     "CAM-HK-A": {
       "status": "missing",
       "host": "",
       "username": "",
       "password": "",
-      "gap": "设备地址、账户、协议服务及取流权限。"
+      "gap": "Device address, account, protocol service and stream-pull permission."
     },
     "CAM-DH": {
       "status": "missing",
       "host": "",
       "username": "",
       "password": "",
-      "gap": "设备地址、账户、协议服务及取流权限。"
+      "gap": "Device address, account, protocol service and stream-pull permission."
     },
     "CAM-HK-B": {
       "status": "missing",
       "host": "",
       "username": "",
       "password": "",
-      "gap": "设备地址、账户、协议服务及取流权限。"
+      "gap": "Device address, account, protocol service and stream-pull permission."
     },
     "CAM-UNV": {
       "status": "missing",
       "host": "",
       "username": "",
       "password": "",
-      "gap": "设备地址、账户、协议服务及取流权限。"
+      "gap": "Device address, account, protocol service and stream-pull permission."
     },
     "NVR-A": {
       "status": "missing",
       "host": "",
       "username": "",
       "password": "",
-      "gap": "设备地址、账户、协议服务及取流权限。"
+      "gap": "Device address, account, protocol service and stream-pull permission."
     },
     "FACE-ZIP": {
       "status": "missing",
       "path": "",
-      "gap": "合法人脸照片ZIP。"
+      "gap": "ZIP of valid face photos."
     },
     "FACE-VIDEO": {
       "status": "missing",
       "path": "",
-      "gap": "可解码的人脸视频。"
+      "gap": "Decodable face video."
     },
     "UNIFORM-IMAGE": {
       "status": "missing",
       "path": "",
-      "gap": "工服底库图片。"
+      "gap": "Uniform library images."
     },
     "PEOPLE-MEDIA": {
       "status": "missing",
       "path": "",
-      "gap": "现有行人图片与视频目录。"
+      "gap": "Existing pedestrian image and video directory."
     },
     "IMAGE-MEDIA": {
       "status": "missing",
       "path": "",
-      "gap": "现有图片目录。"
+      "gap": "Existing image directory."
     },
     "AUDIO-FILE": {
       "status": "missing",
       "path": "",
-      "gap": "Codex生成1秒PCM WAV，记录格式与时长。"
+      "gap": "Codex generates a 1-second PCM WAV and records its format and duration."
     },
     "PRECISION-SERVER": {
       "status": "missing",
       "host": "",
       "username": "",
       "password": "",
-      "gap": "SSH地址、登录方式、脚本和样本根路径。"
+      "gap": "SSH address, login method, script and sample root path."
     },
     "GB-SETTINGS": {
       "status": "missing",
-      "gap": "SIP监听端口、realm、认证ID/SIP密码；修复NVR等待注册并提供四通道与画面映射。三台现有注册参数可由Codex读取。"
+      "gap": "SIP listening port, realm, authentication ID / SIP password; fix the NVR waiting for registration and provide the four channels with their image mapping. Codex can read the registration parameters of the three existing devices."
     },
     "ONVIF-SETTINGS": {
       "status": "missing",
-      "gap": "海康B可用ONVIF账户与权限；NVR的ONVIF服务、端口和可查询Profile。无需重复提供已接通设备。"
+      "gap": "A usable ONVIF account and permissions for camera B; the NVR's ONVIF service, port and queryable Profile. Devices already connected need not be provided again."
     },
     "UPGRADE-PACKAGE": {
       "status": "missing",
       "path": "",
-      "gap": "目标芯片兼容升级包、版本与SHA-256、迁移说明。"
+      "gap": "Upgrade package compatible with the target chip, its version and SHA-256, and migration notes."
     },
     "ROLLBACK-PACKAGE": {
       "status": "missing",
       "path": "",
-      "gap": "可回退的当前版本包及校验值。"
+      "gap": "Current-version package for rollback and its checksum."
     },
     "RECOVERY-KIT": {
       "status": "missing",
-      "gap": "可恢复专用测试机、配置备份、备用网口/串口、重刷说明；断电试验还需可控电源/现场人员。明确可影响范围和时间窗口。"
+      "gap": "A recoverable dedicated test unit, configuration backup, spare network/serial port and reflash instructions; power-loss tests also need a controllable power supply or on-site staff. State the allowed impact scope and time window."
     },
     "MODEL-PACKAGES": {
       "status": "missing",
       "path": "",
-      "gap": "目标芯片兼容Open模型包；补齐缺失依赖；DINO/SAM/OCR/VLM配套模型按适用功能提供。"
+      "gap": "Open model package compatible with the target chip; fill in missing dependencies; provide the matching DINO/SAM/OCR/VLM models for the applicable features."
     },
     "PROTECTED-ASSETS": {
       "status": "missing",
       "path": "",
-      "gap": "仅适用Protected模式：证书、授权模型包、授权/失效测试身份；若当前版本不支持，提供依据后记不适用。"
+      "gap": "Protected mode only: certificate, licensed model package, licensed/expired test identities; if the current version does not support it, record Not applicable with supporting evidence."
     },
     "FACE-TRUTH": {
       "status": "missing",
       "path": "",
-      "gap": "照片匿名ID映射、独立同人/陌生人照片、count_indoor时间段到人物ID的标注。"
+      "gap": "Anonymous ID mapping for photos, separate same-person/stranger photos, and labels mapping count_indoor time ranges to person IDs."
     },
     "UNIFORM-TRUTH": {
       "status": "missing",
       "path": "",
-      "gap": "穿/未穿、同服异人、异服同人、遮挡与不同光照样本及逐素材标签。"
+      "gap": "Samples with and without uniform, same uniform on different people, the same person in different clothes, occlusion and different lighting, with per-item labels."
     },
     "SCENARIO-TRUTH": {
       "status": "missing",
       "path": "",
-      "gap": "补齐现有精度集外的区域入侵、聚集、人数/车辆统计、离岗、反光衣、跨线、睡岗、车牌等正负/困难样本；VLM需正例；违停需负例；区域/时间/计数真值。可用统一标注索引。"
+      "gap": "Positive, negative and hard samples beyond the existing accuracy set for region intrusion, gathering, people/vehicle counting, off-post, reflective vest, line crossing, sleeping on duty, licence plates and so on; VLM needs positive examples; illegal parking needs negative examples; area/time/count ground truth. A single label index may be used."
     },
     "ACCEPTANCE": {
       "status": "missing",
-      "gap": "各算法正检/误报/错认门槛、并发路数、FPS、延迟P95、24小时稳定性、恢复时限和允许丢失量。"
+      "gap": "Per-algorithm thresholds for true detection / false alert / misidentification, concurrent channel count, FPS, P95 latency, 24-hour stability, recovery time limit and allowed loss."
     },
     "HTTP-RECEIVER": {
       "status": "missing",
-      "gap": "可记录成功/失败/超时的隔离HTTP接收端。可复用已有测试服务器，需确认接收敏感告警的具体目的地和数据范围。"
+      "gap": "An isolated HTTP receiver that records success/failure/timeout. An existing test server may be reused; confirm the exact destination and data scope for receiving sensitive alerts."
     },
     "MQTT-BROKER": {
       "status": "missing",
-      "gap": "Broker地址、端口、认证、Topic与订阅观测方式，允许断连/恢复的隔离环境。"
+      "gap": "Broker address, port, authentication, topic and how subscriptions are observed, in an isolated environment where disconnect/recovery is allowed."
     },
     "PUSH-AUTHORIZATION": {
       "status": "missing",
-      "gap": "确认允许将测试告警图片和人员信息发送到指定HTTP/MQTT测试目的地。已有明确授权可复用，不重复询问。"
+      "gap": "Confirmation that test alert images and person information may be sent to the specified HTTP/MQTT test destination. An existing explicit authorization may be reused without asking again."
     },
     "AUDIO-HARDWARE": {
       "status": "missing",
-      "gap": "支持的真实网络音柱、协议/地址/账号，以及现场可听确认或录音反馈。"
+      "gap": "A supported real network audio pillar, its protocol/address/account, and on-site audible confirmation or recorded feedback."
     },
     "USB-CAMERA": {
       "status": "missing",
-      "gap": "USB接入为必测：准备已连接的受支持摄像头并核对当前枚举、画面、算法及启停恢复。仅真实不支持的其他平台可凭证据判不适用；不得沿用历史资源不足跳过。"
+      "gap": "USB access is mandatory: prepare a connected, supported camera and check the current enumeration, image, algorithm and start/stop recovery. Only another platform that truly lacks support may be judged Not applicable, with evidence; never skip by reusing an old resource-shortage verdict."
     },
     "OTHER-TARGETS": {
       "status": "missing",
-      "gap": "仅用于跨平台回归：目标芯片/浏览器实机及其安装包；当前设备不能代表其他芯片。"
+      "gap": "Cross-platform regression only: real target-chip devices and browsers with their install packages; the current device does not represent other chips."
     },
     "ACCOUNT-HANDOFF": {
       "status": "missing",
-      "gap": "浏览器修改密码需用户接管输入和提交；已有平台凭据可用于普通登录，无需此项。"
+      "gap": "Changing the password in the browser needs the user to take over input and submission; existing platform credentials can be used for normal login without this item."
     },
     "GENERATED-FIXTURES": {
       "status": "missing",
-      "gap": "Codex在私有目录生成空文件、坏图/坏ZIP、长文件名、短音频、已知结构夹具；不要求用户准备。"
+      "gap": "Codex generates empty files, corrupt images/ZIPs, long file names, short audio and known-structure fixtures in a private directory; the user need not prepare them."
     },
     "MODEL-INVENTORY": {
       "status": "missing",
-      "gap": "Codex读取实际版本、模板、模型、缺失依赖与能力，不沿用上次ID。"
+      "gap": "Codex reads the actual version, templates, models, missing dependencies and capabilities, and does not reuse IDs from the last run."
     }
   }
 }

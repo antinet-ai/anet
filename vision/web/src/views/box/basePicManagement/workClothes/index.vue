@@ -2,7 +2,7 @@
   <div class="people-management ui-admin-page">
     <header class="ui-page-heading"><h1>{{ t('nav.uniformLibrary') }}</h1></header>
     <div class="template-container">
-      <!-- 左侧模板列表 -->
+      <!-- Library list on the left -->
       <div class="template-list">
         <div class="list-header">
           <span class="title">{{ t('basePic.allWorkClothesLibs') }}</span>
@@ -25,7 +25,7 @@
         </div>
       </div>
 
-      <!-- 右侧编辑区域 -->
+      <!-- Edit area on the right -->
       <div class="template-body">
         <div class="search-result-body">
           <div class="search-result-header">
@@ -113,7 +113,7 @@ import InfoCreate from './components/infoCreate.vue'
 import Capture from './components/Capture.vue'
 import { t, currentLocale } from '@/i18n'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'PeopleManagement'
 })
@@ -124,7 +124,7 @@ const { proxy } = getCurrentInstance()
 const personFormRef = ref(null)
 
 // Reactive data
-const runMode = ref(0) // 0 单机版 1 联网版
+const runMode = ref(0) // 0 standalone, 1 networked
 
 const topBarData = reactive({
   formList: [
@@ -179,7 +179,7 @@ const tableData = ref([])
 const faceDialogVisible = ref(false)
 const faceDialogTitle = ref('')
 const isEditLib = ref(false)
-const currenPersonLib = ref({}) // 右侧显示的工服库
+const currenPersonLib = ref({}) // Workwear library shown on the right
 const personLibIdList = ref([])
 const infoCreateTitle = ref('')
 const addPeopleDialogVisible = ref(false)
@@ -233,7 +233,7 @@ function handleSelectPersonLib(item) {
   currenPersonLib.value = item
 }
 
-// 添加
+// Add
 function handleAdd() {
   if (personLibList.value.length >= 100) {
     return proxy.$message.warning(t('basePic.workClothesLibLimitWarning'))
@@ -247,7 +247,7 @@ function handleAdd() {
 }
 
 function handleInput(val, key) {
-  // 使用正则表达式替换非数字字符
+  // Strip non-digit characters with a regular expression
   if (!val) return
   personFormData[key] = val.replace(/[^\d]/g, '')
 }
@@ -290,7 +290,7 @@ function handleDeleteWorkCloth(ids) {
         proxy.$message.success(t('common.operationSucceeded'))
         multipleSelections.value = []
         queryPersonPictures()
-        queryPersonLibInfo()  // 同步刷新左侧工服库列表，更新 personNumber
+        queryPersonLibInfo()  // Refresh the workwear library list on the left to update personNumber
       })
     })
 }
@@ -316,7 +316,7 @@ function updateCapture() {
   queryPersonPictures()
 }
 
-// 删除
+// Delete
 function handleDelete(item) {
   if (item.personNumber) {
     proxy.$confirm(t('basePic.workClothesLibHasItems'), t('common.notice'), {
@@ -334,7 +334,7 @@ function handleDelete(item) {
         proxy.$API.deletePersonLib(params).then(() => {
           proxy.$message.success(t('common.operationSucceeded'))
           queryPersonLibInfo().then(() => {
-            // 删除后选中第一个工服库
+            // After deleting, select the first workwear library
             if (personLibList.value.length > 0) {
               currenPersonLib.value = personLibList.value[0]
             } else {
@@ -350,7 +350,7 @@ function handleBatchRemove() {
   handleDeleteWorkCloth(multipleSelections.value)
 }
 
-// 清空
+// Clear all
 function handleClear() {
   proxy
     .$confirm(t('basePic.clearWorkClothesConfirm'), t('common.notice'), {
@@ -364,12 +364,12 @@ function handleClear() {
       proxy.$API.deleteLibPerson(params).then(() => {
         proxy.$message.success(t('common.operationSucceeded'))
         queryPersonPictures()
-        queryPersonLibInfo()  // 同步刷新左侧工服库列表，更新 personNumber
+        queryPersonLibInfo()  // Refresh the workwear library list on the left to update personNumber
       })
     })
 }
 
-// 编辑
+// Edit
 function handleEdit(item) {
   personFormRef.value && personFormRef.value.resetFields()
   faceDialogTitle.value = t('basePic.editWorkClothesLib')
@@ -391,13 +391,13 @@ function handleGridSelect(checked, item) {
   }
 }
 
-// 分页大小改变
+// Page size changed
 function handleSizeChange(val) {
   pageData.pageSize = val
   queryPersonPictures()
 }
 
-// 页码改变
+// Page number changed
 function handleCurrentChange(val) {
   pageData.pageNum = val
   queryPersonPictures()

@@ -6,7 +6,7 @@
   "reduce": "",
   "models": [
     {
-      "name": "yolo26检测",
+      "name": "YOLO26 Detection",
       "file_name": "",
       "file_md5": "",
       "max_batch": 1,

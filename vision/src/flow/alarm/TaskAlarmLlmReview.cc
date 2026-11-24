@@ -56,13 +56,13 @@ bool TaskAlarm::InitLlmReviewer() {
 
 std::string TaskAlarm::BuildLlmReviewPrompt(const DataAlarmUnit& alarmUnit) {
     std::ostringstream ss;
-    ss << "告警审核。图片为按告警框裁剪后的目标图。";
+    ss << "Alarm review. The image is the target cropped to the alarm box. ";
 
     // Priority: user-defined review content > upstream classify label > algorithm name > generic
     // description (matches Qwen3VLWorker judgement prompt style: answer yes/no only)
     if (!m_param.llmReviewContent.empty()) {
-        ss << "判断图片中是否存在【" << m_param.llmReviewContent
-           << "】目标或对应行为，回答是或者否,不要换行，不要其他内容。";
+        ss << "Determine whether the image contains the target or behavior [" << m_param.llmReviewContent
+           << "]." << kJudgeYesNoInstruction;
     } else {
         std::string label;
         if (!alarmUnit.confidence.empty() && !alarmUnit.confidence[0].label.empty()) {
@@ -72,15 +72,16 @@ std::string TaskAlarm::BuildLlmReviewPrompt(const DataAlarmUnit& alarmUnit) {
         }
 
         if (!label.empty()) {
-            ss << "判断图片中是否存在【" << label
-               << "】目标或对应行为，回答是或者否,不要换行，不要其他内容。";
+            ss << "Determine whether the image contains the target or behavior [" << label << "]."
+               << kJudgeYesNoInstruction;
         } else {
             std::string algName = GetAlgName();
             if (!algName.empty()) {
-                ss << "判断图片中是否存在【" << algName
-                   << "】相关的有效目标或对应行为，回答是或者否,不要换行，不要其他内容。";
+                ss << "Determine whether the image contains a valid target or behavior related to [" << algName
+                   << "]." << kJudgeYesNoInstruction;
             } else {
-                ss << "判断图片中是否存在有效目标或对应行为，回答是或者否,不要换行，不要其他内容。";
+                ss << "Determine whether the image contains a valid target or the corresponding behavior."
+                   << kJudgeYesNoInstruction;
             }
         }
     }
@@ -100,7 +101,7 @@ TaskAlarm::LlmReviewResult TaskAlarm::ParseLlmReviewResult(const std::string& te
             return result;
         case LlmJudgeYesNo::Unknown:
         default:
-            LOG_WARN("{}LLM Review: Unrecognized answer (expected 是/否): {}", kTag, text);
+            LOG_WARN("{}LLM Review: Unrecognized answer (expected yes/no): {}", kTag, text);
             return result;
     }
 }

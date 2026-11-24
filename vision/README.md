@@ -13,7 +13,7 @@ Build and operate video analytics, VLM, and event workflows through a consistent
 [![Runtime](https://img.shields.io/badge/runtime-C%2B%2B17-orange?style=flat-square)](#core-capabilities)
 
 
-[Start Here](#choose-your-starting-point) · [Recent Development](#releases-and-recent-development) · [Quick Start](#quick-start) · [Platforms](#choose-a-platform) · [Validation](#validation) · [Documentation](#documentation-devices-and-community) · [简体中文](README.zh-CN.md)
+[Start Here](#choose-your-starting-point) · [Recent Development](#releases-and-recent-development) · [Quick Start](#quick-start) · [Platforms](#choose-a-platform) · [Validation](#validation) · [Documentation](#documentation-devices-and-community)
 
 </div>
 
@@ -35,7 +35,7 @@ AnetVision goes beyond model serving with a complete application layer for model
 | Customize an object detector from your data | AnetVision Training Skill | Independent project; published **v0.1.0-preview.1**, with later revisions on its `main` |
 | Let an AI assistant query alarms, retrieve images, and request confirmed detection start/stop | AnetVision Connect | Independent local MCP / WorkBuddy integration; **v0.1.0-alpha.1 source preview** |
 
-The training Skill and Connect are installed and released separately. See [Companion Projects](docs/en/guide/companion-projects.md) for prerequisites, validation scope, and version links.
+The training Skill and Connect are installed and released separately. See [Companion Projects](docs/guide/companion-projects.md) for prerequisites, validation scope, and version links.
 
 ## Releases and Recent Development
 
@@ -47,9 +47,9 @@ boundaries and validation results.
 
 **Changes since v1.1.0** include:
 
-- **Video access:** [ONVIF discovery and authenticated access](docs/en/guide/onvif-access.md), plus [GB28181 device management with TCP/UDP signaling and video access](docs/en/guide/gb28181-access.md).
+- **Video access:** [ONVIF discovery and authenticated access](docs/guide/onvif-access.md), plus [GB28181 device management with TCP/UDP signaling and video access](docs/guide/gb28181-access.md).
 - **Models and visual workflows:** YOLO26 and oriented bounding-box (OBB) handling; native BM1688 Laya-V model integration, alarm review, and multi-ROI question configuration for images and video. Implementation and completed validation are described in PR #219.
-- **Platform integration:** [Management APIs](docs/en/reference/management.md) for versioned resource delivery, resumable uploads, task start/stop, and state readback.
+- **Platform integration:** [Management APIs](docs/reference/management.md) for versioned resource delivery, resumable uploads, task start/stop, and state readback.
 - **Alarms and console:** Alarm-record deletion, target labels and measured confidence,
   live overlay diagnostics, and refreshed console layouts and themes.
 - **Deployment and engineering quality:** RK3576 protected-model handling, model-package validation, video-sample event measurement and VLM evaluation tools, and fixes to task recovery, media handling, log retention, and x86 Docker startup. See the [1.2.0 changelog](CHANGELOG.md).
@@ -86,7 +86,7 @@ cd anet-vision
 
 Run all commands below at the repository root on the host. Select one group for your host
 and target chip. Edge-device builds default to Open packages and export artifacts without
-starting the application on the build host. See the [Build Guide](docs/en/guide/build.md) for preparation and full steps.
+starting the application on the build host. See the [Build Guide](docs/guide/build.md) for preparation and full steps.
 
 ### Try locally on x86
 
@@ -110,7 +110,7 @@ Use the Scenario Configuration tutorial to create your first AI detection task.
 
 ### Apple Silicon macOS Preview
 
-Read the [Mac Preview](docs/en/guide/macos-docker-preview.md) requirements and scope first, then run in the Mac terminal:
+Read the [Mac Preview](docs/guide/macos-docker-preview.md) requirements and scope first, then run in the Mac terminal:
 
 ```bash
 ./scripts/macos-docker-preview.sh doctor && ./scripts/macos-docker-preview.sh up
@@ -162,8 +162,8 @@ Output: `build_output/public-runtime/cv186x/`.
 
 Each target directory contains one package, `TARGET_CHIP`, and `SHA256SUMS`. Default Open
 packages use plaintext models without device authorization. Verify through the
-[Build Guide](docs/en/guide/build.md#hand-a-sophon-build-to-the-deployment-workflow), then install through the
-[Deployment Guide](docs/en/guide/deployment.md#ssh-installation-path).
+[Build Guide](docs/guide/build.md#hand-a-sophon-build-to-the-deployment-workflow), then install through the
+[Deployment Guide](docs/guide/deployment.md#ssh-installation-path).
 
 ### Build for Rockchip
 
@@ -193,17 +193,17 @@ ANET_VISION_TARGET_CHIP=rv1126b ./scripts/docker-compose.sh \
 
 Output: `build_output/rv1126b/`. Default `include` automatically generates and verifies the
 model overlay from the platform manifest; no manual preparation is needed. See the
-[Build Guide](docs/en/guide/build.md#rv1126b) for default community-model licenses and usage restrictions.
+[Build Guide](docs/guide/build.md#rv1126b) for default community-model licenses and usage restrictions.
 
 The shared image selects isolated MPP/RGA configurations by chip; only RK3576 packages include
 RKLLM v1.3.0. Both targets export chip markers, media-runtime markers, and checksums.
-Verify through the [Build Guide](docs/en/guide/build.md#rockchip-artifacts), then use the
-[shared installation entry](docs/en/guide/deployment.md#ssh-installation-path).
+Verify through the [Build Guide](docs/guide/build.md#rockchip-artifacts), then use the
+[shared installation entry](docs/guide/deployment.md#ssh-installation-path).
 
 Controlled Protected builds support BM1688, CV186X, and RK3576; RV1126B is currently unsupported.
-See [advanced build options](docs/en/guide/build.md#advanced-build-options) for commands and prerequisites.
-Use [CV186X Quick Start](docs/en/guide/cv186x-quick-start.md) for identity checks and first detection,
-and [RK3576 Integration](docs/en/guide/rk3576-rknn-development.md) for RKNN model and device boundaries.
+See [advanced build options](docs/guide/build.md#advanced-build-options) for commands and prerequisites.
+Use [CV186X Quick Start](docs/guide/cv186x-quick-start.md) for identity checks and first detection,
+and [RK3576 Integration](docs/guide/rk3576-rknn-development.md) for RKNN model and device boundaries.
 
 ## What You Can Build
 
@@ -241,7 +241,7 @@ and [RK3576 Integration](docs/en/guide/rk3576-rknn-development.md) for RKNN mode
 
 Already have a model-porting, integration, or UI task? Give your usual coding agent the business goal, available materials, target device or test environment, and acceptance criteria. The repository provides task entry points, examples, checks, and evidence boundaries so the result can include importable artifacts, scoped code changes, and a verifiable conclusion.
 
-Start with [Agent-Assisted Development](docs/en/development/agent-assisted-development.md), then use the Model Porting Guide or [Contributor Guide](docs/en/development/contributing.md) for the task at hand.
+Start with [Agent-Assisted Development](docs/development/agent-assisted-development.md), then use the Model Porting Guide or [Contributor Guide](docs/development/contributing.md) for the task at hand.
 
 ## Validation
 
@@ -250,7 +250,6 @@ Start with [Agent-Assisted Development](docs/en/development/agent-assisted-devel
 The v1.1 report covers BM1688, CV186X, RK3576, and RV1126B. It includes 49 independent small-model case reports for person detection, no-safety-helmet analysis, and a concurrent mixed workload at 5 FPS per business task, a controlled 72-hour dual-CV configured profile, and validated VLM performance for BM1688, CV186X, and RK3576.
 
 - [English benchmark index](docs/benchmarks/scenario-bench/v1.1/README.md)
-- [中文基准报告索引](docs/benchmarks/scenario-bench/v1.1/README.zh-CN.md)
 - English primary report (rendered documentation site)
 - 72-hour dual-CV report (rendered documentation site)
 - [Methodology and reproduction](docs/benchmarks/scenario-bench/v1.1/methodology.md)
@@ -322,17 +321,17 @@ One build selects one inference backend. Model artifacts are generated for the t
 | Scenario Configuration | Building scene-level workflows |
 | VLM Guide | Prompt-based visual judgment and events |
 | Model Porting Guide | Importing your own model |
-| [Agent-Assisted Development](docs/en/development/agent-assisted-development.md) | Delegating an extension task with verifiable results |
-| [Companion Projects](docs/en/guide/companion-projects.md) | Training Skill and Connect / MCP prerequisites and independent versions |
+| [Agent-Assisted Development](docs/development/agent-assisted-development.md) | Delegating an extension task with verifiable results |
+| [Companion Projects](docs/guide/companion-projects.md) | Training Skill and Connect / MCP prerequisites and independent versions |
 | [Changelog](CHANGELOG.md) | Release history and unreleased main-branch changes |
 | Build Guide | x86, Sophon, and RK3576 build/package paths |
 | API Overview | REST, WebSocket, MQTT, and webhook integration |
 
-Certified devices add preconfigured acceleration, validated commercial model packages, and dedicated deployment support; they do not unlock separate software features. Devices are available in mainland China from the [Taobao store](https://item.taobao.com/item.htm?id=1066672051450); contact <the Antinet maintainers (see SECURITY.md at the repository root)> for other regions or project support.
+Certified devices add preconfigured acceleration, validated commercial model packages, and dedicated deployment support; they do not unlock separate software features. Contact <the Antinet maintainers (see SECURITY.md at the repository root)> for device availability or project support.
 
 Contributions are welcome through scoped bug reports, documentation improvements, scenarios, and integration notes. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
-GitHub Discussions is the official searchable English Q&A and community-support channel for v1.2, and general reproducible defects belong in GitHub Issues. Users in mainland China can use Mirror Issues for repository access, installation, usage, release downloads, and device-adaptation questions. Code changes and pull requests remain on GitHub; report vulnerabilities privately through [SECURITY.md](SECURITY.md). No Discord channel is operated for this release.
+GitHub Discussions is the official searchable English Q&A and community-support channel for v1.2, and general reproducible defects belong in GitHub Issues. Code changes and pull requests remain on GitHub; report vulnerabilities privately through [SECURITY.md](SECURITY.md). No Discord channel is operated for this release.
 
 ## FAQ
 
@@ -375,7 +374,5 @@ AnetVision is licensed under the [Apache License 2.0](LICENSE).
 An open-source project by Antinet AI and the AnetVision contributors.
 
 Turn video AI models into deployable edge applications.
-
-📦 GitHub remains the development and pull-request source of truth. Mirror automatically mirrors the code and provides release access and a Chinese issue channel for users in mainland China. See [MIRRORING.md](MIRRORING.md).
 
 </div>

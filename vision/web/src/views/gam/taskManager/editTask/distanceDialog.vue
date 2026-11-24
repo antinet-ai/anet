@@ -80,7 +80,7 @@ const getImage = () => {
 const initCanvas = () => {
   if (!canvasRef.value || !mapContainer.value) return
 
-  // 设置canvas尺寸
+  // Set the canvas size
   canvasWidth.value = mapContainer.value.clientWidth
   canvasHeight.value = mapContainer.value.clientHeight
   canvasRef.value.width = canvasWidth.value
@@ -88,7 +88,7 @@ const initCanvas = () => {
 
   ctx.value = canvasRef.value.getContext('2d')
 
-  // 绘制初始状态
+  // Draw the initial state
   draw()
 }
 
@@ -97,15 +97,15 @@ const draw = () => {
   const context = ctx.value
   const img = mapImage.value
   
-  // 清空画布
+  // Clear the canvas
   context.clearRect(0, 0, canvasWidth.value, canvasHeight.value)
-  // 绘制背景图
+  // Draw the background image
   context.drawImage(img, 0, 0, canvasWidth.value, canvasHeight.value)
   
-  // 绘制线段
+  // Draw the line segment
   if (points.value.length === 2) {
     const [p1, p2] = points.value
-    // 绘制线段
+    // Draw the line segment
     context.beginPath()
     context.moveTo(p1.x, p1.y)
     context.lineTo(p2.x, p2.y)
@@ -113,15 +113,15 @@ const draw = () => {
     context.lineWidth = 2
     context.stroke()
 
-    // 计算距离
+    // Compute the distance
     const dx = p2.x - p1.x
     const dy = p2.y - p1.y
     pixelDistance.value = Math.sqrt(dx * dx + dy * dy)
 
-    // 计算相对比例 (相对于图片宽度的比例)
+    // Compute the relative ratio (relative to the image width)
     actualDistance.value = (pixelDistance.value / canvasWidth.value).toFixed(2)
 
-    // 绘制距离文字
+    // Draw the distance label
     const midX = (p1.x + p2.x) / 2
     const midY = (p1.y + p2.y) / 2
     context.font = '14px Arial'
@@ -131,7 +131,7 @@ const draw = () => {
     context.fillText(actualDistance.value, midX, midY - 5)
   }
 
-  // 绘制点
+  // Draw the points
   points.value.forEach((point) => {
     context.beginPath()
     context.arc(point.x, point.y, pointRadius.value, 0, Math.PI * 2)
@@ -147,7 +147,7 @@ const handleMouseDown = (e) => {
   const x = e.clientX - rect.left
   const y = e.clientY - rect.top
 
-  // 检查是否点击了已有的点
+  // Check whether an existing point was clicked
   const clickedPoint = points.value.find(
     (point) =>
       Math.sqrt(Math.pow(point.x - x, 2) + Math.pow(point.y - y, 2)) <

@@ -1,174 +1,190 @@
 ---
 title: macOS Docker Preview
-description: 在 Apple Silicon Mac 上通过隔离的 linux/amd64 Docker 环境体验 AnetVision x86 工作流。
+description: Run the AnetVision x86 workflow on Apple Silicon through an isolated linux/amd64 Docker environment.
 prev:
-  text: RK3576 / RKNN 集成
+  text: RK3576 / RKNN Integration
   link: /guide/rk3576-rknn-development
 next:
-  text: 部署指南
+  text: Deployment Guide
   link: /guide/deployment
 ---
 
 # macOS Docker Preview
 
-> **状态：Preview。** 这条路径面向本地开发和单路离线视频体验，不是原生
-> arm64 构建、Sophon 设备仿真或生产部署方案。Apple Silicon 通过 Docker
-> Desktop 运行 `linux/amd64` 镜像，因此首次构建和推理速度都低于原生 x86 Linux。
+> **Status: Preview.** This path targets local development and one offline-video
+> workflow. It is not a native arm64 build, a Sophon device emulator, or a
+> production deployment. Apple Silicon runs a `linux/amd64` image through Docker
+> Desktop, so the first build and inference are slower than native x86 Linux.
 
-## 能做什么
+## What It Covers
 
-Mac Preview 复用 x86 CPU/ONNX Runtime 后端，目标是让开发者在没有边缘设备时完成：
+The Mac Preview reuses the x86 CPU/ONNX Runtime backend. Its target experience is:
 
-- 登录 Web 控制台；
-- 上传本地视频和查看持久化通道；
-- 使用随仓库提供的 x86 ONNX 模型创建任务、设置 ROI 和启停分析；
-- 查看实时 OSD、告警截图和事件记录；
-- 导出非空告警 CSV；
-- 停止并重新启动容器后继续使用原有配置和上传数据。
+- sign in to the web console;
+- upload local video and retain the channel;
+- use the bundled x86 ONNX models to create a task, set an ROI, and start or stop analysis;
+- inspect live OSD, alarm snapshots, and event history;
+- export a non-empty alarm CSV; and
+- stop and restart the container without losing configuration or uploaded data.
 
-它不提供 NPU 性能等价、USB 摄像头直通、局域网设备发现、多路容量结论或本地
-VLM 能力。更完整的能力边界见[验收与边界](#验收与边界)。
+It does not provide NPU performance parity, USB-camera passthrough, LAN device
+discovery, multi-channel capacity evidence, or local VLM support. See
+[Acceptance and Boundaries](#acceptance-and-boundaries) for the complete scope.
 
-## 准备环境
+## Prepare the Environment
 
-当前 Preview 的准入环境是 Apple Silicon Mac 和 Docker Compose V2。建议预留：
+The current admission target is an Apple Silicon Mac with Docker Compose V2.
+Recommended capacity is:
 
-- 至少 20 GiB 可用磁盘空间；
-- 至少 8 GiB Docker 虚拟机内存；
-- Rosetta 2，用于改善 amd64 仿真体验。
+- at least 20 GiB of free disk space;
+- at least 8 GiB assigned to the Docker virtual machine; and
+- Rosetta 2 for a better amd64 emulation experience.
 
-安装和首次启动 Docker Desktop 前，请自行确认并接受其独立的
-[Docker Subscription Service Agreement](https://docs.docker.com/subscription/)。
-[Docker 的 Mac 安装说明](https://docs.docker.com/desktop/setup/install/mac-install/)
-列出了当前支持的 macOS、内存和 Rosetta 要求。
+Before installing or first starting Docker Desktop, review and accept its separate
+[Docker Subscription Service Agreement](https://docs.docker.com/subscription/).
+The current operating-system, memory, and Rosetta requirements are in Docker's
+[Mac installation guide](https://docs.docker.com/desktop/setup/install/mac-install/).
 
-对于这个 amd64 工作负载，Docker Desktop 当前使用 Apple Virtualization
-Framework 并开启 Rosetta 时通常更快。Docker 的
-[设置说明](https://docs.docker.com/desktop/settings-and-maintenance/settings/)
-指出 Rosetta 选项只在 Apple Virtualization Framework 下可用；Docker VMM
-目前不通过 Rosetta 加速 amd64 仿真。这个设置是性能建议，不是 AnetVision
-脚本自动修改的系统配置。
+For this amd64 workload, Docker Desktop is generally faster with Apple
+Virtualization Framework and Rosetta enabled. Docker's current
+[settings reference](https://docs.docker.com/desktop/settings-and-maintenance/settings/)
+states that the Rosetta option is available only with Apple Virtualization
+Framework; Docker VMM does not currently accelerate amd64 emulation through
+Rosetta. This is a performance recommendation, not a system setting changed by
+the AnetVision scripts.
 
-## 启动
+## Start the Preview
 
-在仓库根目录运行只读准入检查：
+Run the read-only admission check from the repository root:
 
 ```bash
 ./scripts/macos-docker-preview.sh doctor
 ```
 
-检查会确认 Apple Silicon、Docker Desktop、Compose 配置、Docker 内存、磁盘、
-Rosetta 和本地端口，但不会安装组件或修改 Docker 设置。通过后启动：
+It checks Apple Silicon, Docker Desktop, Compose configuration, Docker memory,
+disk, Rosetta, and local ports. It does not install components or change Docker
+settings. When it passes, start the Preview:
 
 ```bash
 ./scripts/macos-docker-preview.sh up
 ```
 
-脚本会在镜像缺失时构建 `docker-compose.x86.macos.yml`，已有镜像时则直接复用，
-随后等待 nginx、SRS、`anet-vision` 和 Web 响应全部健康，然后输出：
+The script builds `docker-compose.x86.macos.yml` only when its image is missing,
+otherwise reuses the existing image. It then waits until nginx, SRS,
+`anet-vision`, and the web response are all healthy, then prints:
 
 ```text
 http://127.0.0.1:8080
 ```
 
-首次构建需要下载 amd64 构建镜像和依赖，并在仿真环境内编译，可能明显慢于后续启动。
-Mac Compose 通过摘要固定已验证的 amd64 builder 和 Debian 运行基础镜像，避免标签
-更新让同一候选使用不同基础环境。
-Mac Compose 默认使用一个编译 job，以避开 amd64 仿真下嵌套 GNU Make jobserver 的
-文件描述符兼容问题。`ANET_VISION_X86_BUILD_JOBS` 可以覆盖该值，但提高并行度属于实验性
-调优，应重新完成本页的两轮验收。
+The first run downloads the amd64 builder and dependencies and compiles under
+emulation. It can be substantially slower than later starts.
+The Mac Compose file pins the validated amd64 builder and Debian runtime base by
+digest so a tag update cannot silently change the base environment for the same candidate.
+The Mac Compose file defaults to one build job to avoid nested GNU Make jobserver
+descriptor failures under amd64 emulation. `ANET_VISION_X86_BUILD_JOBS` can override
+that value, but higher parallelism is experimental and requires repeating both
+acceptance runs on this page.
 
-源代码、Dockerfile 或构建资源变化后，显式重建：
+Rebuild explicitly after changing source, the Dockerfile, or build resources:
 
 ```bash
 ./scripts/macos-docker-preview.sh up --build
 ```
 
-普通 `up` 会复用现有镜像，不会因工作区中无关文件变化再次触发耗时构建。
+A normal `up` reuses the existing image and does not turn unrelated workspace
+changes into another long emulated build.
 
-如果 Web 端口 `8080` 已被占用，可以只覆盖 Web 端口：
+If host port `8080` is occupied, override only the web port:
 
 ```bash
 ANET_VISION_X86_WEB_PORT=8280 ./scripts/macos-docker-preview.sh up
 ```
 
-随后访问 `http://127.0.0.1:8280`。流媒体端口 `1936`、`1985` 和 `18088` 保持固定，
-不能用作 Web 端口，因为前端预览链路依赖当前 SRS 端口契约。
+Then open `http://127.0.0.1:8280`. Media ports `1936`, `1985`, and `18088` remain
+fixed and cannot be reused as the web port because the current frontend preview
+path relies on the SRS port contract.
 
-Mac Preview 默认直接通过本机回环端口 `18088` 播放 SRS HTTP-FLV，不先尝试 WebRTC。
-Web 控制台端口即使通过 `ANET_VISION_X86_WEB_PORT` 改为其他值，流媒体端口仍保持 `18088`。
-这样可以避开 Docker Desktop 本地 WebRTC 建连失败后最长十余秒的媒体超时与回退窗口；
-这只是本机 Preview 的确定性设置，不改变其他部署默认采用的 WebRTC 模式。
+The Mac Preview plays SRS HTTP-FLV directly through loopback port `18088` and
+does not try WebRTC first. The media port remains `18088` even when
+`ANET_VISION_X86_WEB_PORT` moves the web console to another port. This avoids the long
+WebRTC media-timeout and fallback window that can occur through Docker Desktop.
+It is a deterministic local Preview setting and does not change the WebRTC
+default used by other deployment paths.
 
-## 日常命令和数据隔离
+## Lifecycle and Isolation
 
 ```bash
-# 查看容器和健康状态
+# Show container and health state.
 ./scripts/macos-docker-preview.sh status
 
-# 查看最近日志；加 --follow 持续跟踪
+# Print recent logs, or follow until interrupted.
 ./scripts/macos-docker-preview.sh logs
 ./scripts/macos-docker-preview.sh logs --follow
 
-# 停止服务，但保留配置、上传文件和模型资源
+# Stop services while preserving settings, uploads, and model resources.
 ./scripts/macos-docker-preview.sh down
 ```
 
-Mac Preview 使用独立的 Compose 项目、容器、镜像、卷和构建输出：
+The Preview has its own Compose project, container, image, volumes, and build output:
 
-| 对象 | 名称或路径 |
+| Object | Name or path |
 | --- | --- |
-| Compose 项目 | `anet-vision-x86-macos-preview` |
-| 容器 | `anet-vision-x86-macos-preview` |
-| 运行数据卷 | `anet-vision-x86-macos-preview-data` |
-| 模型资源卷 | `anet-vision-x86-macos-preview-app-resource` |
-| 发布包输出 | `build_output/macos-x86/` |
+| Compose project | `anet-vision-x86-macos-preview` |
+| Container | `anet-vision-x86-macos-preview` |
+| Runtime data volume | `anet-vision-x86-macos-preview-data` |
+| Model resource volume | `anet-vision-x86-macos-preview-app-resource` |
+| Package output | `build_output/macos-x86/` |
 
-默认 `down` 不删除命名卷，因此不会因为一次普通停止而清空数据。
+The default `down` command does not delete named volumes, so an ordinary stop
+does not erase Preview data.
 
-## 验收与边界
+## Acceptance and Boundaries
 
-发布为社区 Preview 前，至少应在 Apple Silicon Mac 上连续完成两次以下流程，且
-两次之间执行一次 `down` / `up`：
+Before community promotion, run the following workflow two consecutive times on
+an Apple Silicon Mac, with one `down` / `up` cycle between the runs:
 
-1. 容器健康，Web 控制台可以登录；
-2. 上传仓库内 `data/test-video/Safety Helmet.mp4`，刷新后通道仍存在；
-3. 使用随仓库提供的未戴安全帽 ONNX 模型创建任务并设置 ROI；
-4. 启动任务，实时展示出现视频和 OSD；单个已启用任务应直接进入 OSD，不先建立原始流；
-5. 事件中心生成带截图的告警；
-6. 导出的告警 CSV 非空；
-7. 重启后配置、视频和任务仍可使用，容器没有崩溃或异常重启。
+1. The container becomes healthy and the web console accepts a sign-in.
+2. Upload `data/test-video/Safety Helmet.mp4`; the channel remains after refresh.
+3. Create a task with the bundled No Safety Helmet ONNX model and set an ROI.
+4. Start the task and confirm that Live Display shows video and OSD; one enabled
+   task should open its OSD directly without first creating a raw stream.
+5. Confirm that Event Center receives an alarm with a snapshot.
+6. Export a non-empty alarm CSV.
+7. After restart, the configuration, video, and task still work, without a crash or abnormal restart.
 
-验收结论只覆盖实际测试的这一层：
+Conclusions are limited to the layer actually tested:
 
-| 能力 | Mac Preview 结论 |
+| Capability | Mac Preview conclusion |
 | --- | --- |
-| Web 控制台、视频上传、任务、ROI、OSD、告警、CSV | Preview 目标范围，按上面的连续验收记录结论 |
-| x86 ONNX Runtime CPU 推理 | 运行于 `linux/amd64` 仿真，不能代表原生性能 |
-| Sophon / Rockchip NPU、USB 摄像头、局域网发现 | 未覆盖 |
-| 多路性能、长稳、生产部署 | 未覆盖，不能从单路本地视频外推 |
-| Model Guard、Sophon Protected 包、CEMC 模型和设备授权 | 未启用、未验证 |
+| Web console, upload, task, ROI, OSD, alarms, CSV | Preview target; report the result of the consecutive acceptance runs |
+| x86 ONNX Runtime CPU inference | Runs under `linux/amd64` emulation; not native performance evidence |
+| Sophon / Rockchip NPU, USB cameras, LAN discovery | Not covered |
+| Multi-channel performance, soak testing, production deployment | Not covered and cannot be inferred from one local-video run |
+| Model Guard, Sophon Protected packages, CEMC models, device provisioning | Disabled and unverified |
 
-`scripts/build_cpu.sh` 明确关闭 Sophon 后端并启用 CPU 后端，CMake 因此关闭
-Model Guard。Mac Preview 基于 Model Guard 开发分支并不等于在 Mac 上运行了
-Model Guard；CEMC 受保护模型仍属于 Sophon Protected 运行路径。
+`scripts/build_cpu.sh` explicitly disables the Sophon backend and enables the CPU
+backend, so CMake disables Model Guard. Building this Preview from the Model Guard
+development branch does not run Model Guard on the Mac. CEMC protected models
+remain part of the Sophon Protected runtime path.
 
-## 本地安全默认值
+## Local Security Defaults
 
-`docker-compose.x86.macos.yml` 将 Web、RTMP、SRS API 和 HTTP stream 端口
-全部绑定到 `127.0.0.1`，不发布 UDP 设备发现端口、不请求 `NET_ADMIN`，也不映射
-`/dev/video*`。这适合单机开发，但不会让同一局域网的其他主机直接访问。若要开放
-远程访问，需要另行评估身份验证、TLS、防火墙、视频数据和端口暴露；不要直接删除
-回环地址绑定并把 Preview 当成生产配置。
+`docker-compose.x86.macos.yml` binds the web, RTMP, SRS API, and HTTP stream
+ports to `127.0.0.1`. It does not publish UDP discovery, request `NET_ADMIN`, or
+expose `/dev/video*` devices. These defaults fit single-machine development and
+prevent direct access from other LAN hosts. Remote access requires a separate
+review of authentication, TLS, firewall rules, video data, and port exposure. Do
+not remove the loopback bindings and treat this Preview as a production configuration.
 
-## 常见问题
+## Troubleshooting
 
-- `Docker Desktop is not ready`：打开 Docker Desktop，完成首次启动和协议确认，
-  等状态为 Running 后重新执行 `doctor`。
-- 构建很慢：确认 Docker 使用的 VMM 和 Rosetta 设置，并给 Docker 至少 8 GiB
-  内存。amd64 仿真仍然只属于 best-effort Preview。
-- 服务没有变为 healthy：运行 `./scripts/macos-docker-preview.sh logs`，先检查
-  nginx、SRS、`anet-vision` 中第一个失败的进程。
-- Web 端口冲突：设置 `ANET_VISION_X86_WEB_PORT`；其他固定端口冲突需要先停止占用者。
-- 修改源码后需要保留数据并重建：运行 `./scripts/macos-docker-preview.sh up --build`；
-  不要删除两个 Preview 命名卷。仅重启时使用普通 `up`。
+- `Docker Desktop is not ready`: open Docker Desktop, finish first-run setup and
+  agreement acceptance, wait for Running, and rerun `doctor`.
+- Slow builds: inspect Docker's VMM and Rosetta settings and assign at least 8 GiB
+  of memory. amd64 emulation remains a best-effort Preview.
+- The service never becomes healthy: run `./scripts/macos-docker-preview.sh logs`
+  and inspect the first failing process among nginx, SRS, and `anet-vision`.
+- Web-port conflict: set `ANET_VISION_X86_WEB_PORT`; stop the owner of any conflicting fixed media port.
+- Rebuild while preserving data: run `./scripts/macos-docker-preview.sh up --build`
+  and do not delete the two Preview named volumes. Use normal `up` for a restart.

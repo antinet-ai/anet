@@ -29,7 +29,7 @@ TEST_CASE("Algorithm query handlers preserve payloads and isolate errors",
         service::algorithm::LayoutDetailResult payload;
         if (!empty) {
             payload.algorithmCode        = "code";
-            payload.algorithmName        = "算法";
+            payload.algorithmName        = "Algorithm";
             payload.algorithmCategory    = "2";
             payload.algorithmUsage       = "1";
             payload.supplier             = "supplier";
@@ -55,7 +55,7 @@ TEST_CASE("Algorithm query handlers preserve payloads and isolate errors",
     SECTION("layout list forwards filters") {
         service::algorithm::LayoutListResult payload;
         if (!empty) {
-            payload.list = {{"b", "乙", "s2", "2", "d2"}, {"a", "甲", "s1", "1", "d1"}};
+            payload.list = {{"b", "Beta", "s2", "2", "d2"}, {"a", "Alpha", "s1", "1", "d1"}};
         }
         REQUIRE_CALL(algorithms, GetLayoutList("supplier", -1, "/layouts", _))
             .LR_SIDE_EFFECT(_4 = payload)
@@ -72,8 +72,8 @@ TEST_CASE("Algorithm query handlers preserve payloads and isolate errors",
     SECTION("actions forward usage and path") {
         service::algorithm::AtomicActionListResult payload;
         if (!empty) {
-            payload.list = {{"b", "乙", "second", "{\"b\": 2, \"a\":1}", 2, 3},
-                            {"a", "甲", "first", "[]", 1, 4}};
+            payload.list = {{"b", "Beta", "second", "{\"b\": 2, \"a\":1}", 2, 3},
+                            {"a", "Alpha", "first", "[]", 1, 4}};
         }
         REQUIRE_CALL(algorithms, GetAtomicActionList(-1, "/actions", _))
             .LR_SIDE_EFFECT(_3 = payload)

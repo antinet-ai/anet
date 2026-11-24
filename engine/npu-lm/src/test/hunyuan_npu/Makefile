@@ -7,7 +7,7 @@
 #
 # Usage:
 #   make        - Build the test executable
-#   make test   - Build and run the danmaku benchmark against the hunyuan:1.8b tag
+#   make test   - Build and run the live-chat benchmark against the hunyuan:1.8b tag
 #   make clean  - Remove all built files
 #
 # Benchmark knobs (passed through to the executable):

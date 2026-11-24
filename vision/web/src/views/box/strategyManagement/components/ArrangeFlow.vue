@@ -45,7 +45,7 @@
     </main>
 
     <teleport to="body">
-      <el-dialog v-model="addDialogVisible" title="添加组件" width="710px" :close-on-click-modal="true" center :z-index="6000" class="ui-admin-dialog flow-theme">
+      <el-dialog v-model="addDialogVisible" :title="t('action.addComponent')" width="710px" :close-on-click-modal="true" center :z-index="6000" class="ui-admin-dialog flow-theme">
         <div class="component-dialog">
           <ActionView :actionList="actionList" @onAction="addComponentFromAction" />
         </div>
@@ -389,7 +389,7 @@ const handleAddComponentDialogOpen = ({ edgeId, x, y } = {}) => {
   addDialogVisible.value = true
 }
 
-// 实时同步 atomicList：来自节点表单的更新
+// Keep atomicList in sync with updates from the node forms
 const handleAtomicUpdate = (payload) => {
   atomicList.value = updateAtomicList(atomicList.value, payload)
 }
@@ -445,7 +445,7 @@ const addComponentFromAction = (action) => {
     actionName: action?.actionName ?? action?.name ?? ''
   }
   const type = getNodeTypeForAction(normalized)
-  const label = normalized.actionName || '新节点'
+  const label = normalized.actionName || t('glossary.newNode')
   addComponentFromDialog(type, label, normalized)
 }
 
@@ -486,13 +486,13 @@ const addComponentFromDialog = (type, label, action) => {
     }
   }
 
-  // 方式一：直接通过 v-model 维护的 nodes/edges 数组更新（更直观、更稳定）
+  // Update the nodes/edges arrays bound with v-model directly (clearer and more stable)
   const newNode = {
     id: newNodeId,
     type,
     position: { x: addDialogX.value, y: addDialogY.value },
     data: {
-      label: label || '新节点',
+      label: label || t('glossary.newNode'),
       selectValue: '',
       checkedValues: [],
       inputValue: '',
@@ -550,7 +550,7 @@ const rebuildFlowGraph = () => {
       type: makeType(item),
       position: { x: 0, y: 0 },
       data: {
-        label: item.actionName || '节点',
+        label: item.actionName || t('glossary.node'),
         actionId: item.actionId,
         actionName: item.actionName,
         // businessCategory: actionMap.get(item.actionId)?.businessCategory,
@@ -568,7 +568,7 @@ const rebuildFlowGraph = () => {
   })
   commitGraph(createFlowGraph(items, dataNodes, generateActionId, Date.now()))
 
-  // 渲染完成后居中显示
+  // Center the view once rendering finishes
   requestAnimationFrame(() => {
     applyLayout()
   })
@@ -616,7 +616,7 @@ watch(
 )
 
 const branchInputParamConfig = ref(
-  '[{"type":"condition","defaultValue":"","description":"配置条件使其结果为真，并运行下面的动作","failedTip":"请选择","key":"condition","name":"条件配置","level":"1","regexpr":""}]'
+  '[{"type":"condition","defaultValue":"","description":"Configure conditions to evaluate as true and execute the actions below","failedTip":"Please select","key":"condition","name":"Condition Configuration","level":"1","regexpr":""}]'
 )
 watch(
   [() => props.strategyId, () => props.workFlow],

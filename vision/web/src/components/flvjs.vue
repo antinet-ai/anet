@@ -102,7 +102,7 @@ const playFlv = (url) => {
     isShowLoading.value = true
 
     const video = videoRef.value
-    // 切换视频流，先将播放器销毁
+    // Destroy the player before switching streams
     destroyVideo()
     isShowVideo.value = true
     player.value = flvjs.createPlayer(
@@ -119,7 +119,7 @@ const playFlv = (url) => {
     )
     player.value.attachMediaElement(video)
 
-    // 等待媒体数据就绪后再播放，避免 play() 在数据未到达时被 pause() 中断导致 AbortError
+    // Wait for media data before playing, so pause() cannot interrupt a play() that has no data yet and raise AbortError
     _onCanPlay = () => {
       video.removeEventListener('canplay', _onCanPlay)
       _onCanPlay = null
@@ -131,7 +131,7 @@ const playFlv = (url) => {
 
     player.value.load()
 
-    // 追帧：延迟超过3s时跳到最新帧，降低播放端延迟
+    // Catch up: when latency exceeds 3 s, jump to the newest frame to cut playback delay
     if (chaseFrameTimer.value) {
       clearInterval(chaseFrameTimer.value)
     }
@@ -146,7 +146,7 @@ const playFlv = (url) => {
       }
     }, 3000)
 
-    // 通过监听 SCRIPTDATA_ARRIVED 事件，延时隐藏 loading
+    // Hide the loading indicator after a delay once SCRIPTDATA_ARRIVED fires
     player.value.on(flvjs.Events.SCRIPTDATA_ARRIVED, () => {
       setTimeout(() => {
         isShowLoading.value = false
@@ -155,7 +155,7 @@ const playFlv = (url) => {
       player.value.off(flvjs.Events.SCRIPTDATA_ARRIVED, () => {})
     })
 
-    // FLV 错误时指数退避重试
+    // Retry with exponential backoff on FLV errors
     player.value.on(flvjs.Events.ERROR, (e) => {
       console.log('==========FLV ERROR ============', e)
       const maxRetry = 3
@@ -214,7 +214,7 @@ const stopPreview = () => {
   emit('stop')
 }
 
-// 视频预览: the live view lasts as long as the player's connection
+// Video preview: the live view lasts as long as the player's connection
 // (specs/0043), so nothing is kept alive or released here.
 const getrequestLiveStream = async () => {
   const generation = ++requestGeneration
@@ -239,7 +239,7 @@ const getrequestLiveStream = async () => {
   }
 }
 
-// 监听离开或者进入视频区域隐藏或者展示控制栏
+// Hide or show the control bar when the pointer leaves or enters the video
 const handleControls = (flag) => {
   hideControl.value = flag === 'leave'
 }
@@ -294,7 +294,7 @@ watch(() => props.taskType, () => {
 
 // Lifecycle hooks
 onMounted(() => {
-  // 由于全屏状态下无法监听 onkeydown 事件，所以通过 onresize 来监听 ESC 退出全屏事件
+  // onkeydown does not fire in full screen, so onresize is used to detect ESC leaving full screen
   window.onresize = dobounce(() => {
     isFullScreen.value = checkFullScreen()
   })
@@ -353,7 +353,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 控制栏隐藏动画 */
+/* Control bar hide animation */
 .fade-enter-active {
   transition: all 0.1s;
 }

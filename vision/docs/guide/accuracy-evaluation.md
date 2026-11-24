@@ -1,25 +1,26 @@
 ---
-title: 视频样本级算法表现测量
+title: Video-Sample Algorithm Measurement
 ---
 
-# 视频样本级算法表现测量
+# Video-Sample Algorithm Measurement
 
-`anet-vision-accuracy` 的目标很直接：把一组视频样本送入真实 AnetVision 设备，读取持久化告警
-事件，并统计算法在这些样本上的表现。
+`anet-vision-accuracy` has one job: send video samples through a real AnetVision device, read persisted alarm
+events, and measure how the algorithm behaves on those samples.
 
-工具回答的是：
+It reports:
 
-- 正检视频是否至少产生预期数量的事件；
-- 误检视频是否保持在允许的最大事件数以内；
-- 每个算法的正检命中率、误检无告警率和误报率是多少；
-- 不同算法、配置、软件版本或并发下，结果和耗时发生了什么变化。
+- whether a positive video produced the expected minimum number of events;
+- whether a negative video stayed below its allowed maximum;
+- positive-hit, negative-clean, and false-positive rates per algorithm;
+- result and timing changes across algorithms, configurations, software versions, or concurrency.
 
-这是事件级、样本级测量。它没有帧级真值或目标框匹配，因此不计算 Precision、Recall、
-F1、mAP 或 IoU，也不承担产品门禁、批准基线或发布认证。
+This is event-level, sample-level measurement. It has no frame labels or box matching, so it does not
+calculate Precision, Recall, F1, mAP, or IoU. It is not a product gate, approved-baseline, or release
+certification system.
 
-## Suite 与样本
+## Suites and samples
 
-真实 suite、视频和结果保存在仓库外的私有目录：
+Keep real suites, videos, and results in a private directory outside the repository:
 
 ```text
 private-suite/
@@ -30,35 +31,35 @@ private-suite/
 └── videos/
 ```
 
-任务需要设备实际使用的算法 ID、计划 ID，以及以下两种配置来源之一：
+A task names the algorithm ID and schedule ID used by the device, plus one configuration source:
 
-- `taskConfig`：引用导出的配置 JSON；
-- `configSource: device-default`：运行时读取设备默认配置。
+- `taskConfig` references an exported JSON configuration;
+- `configSource: device-default` reads the device default at runtime.
 
-使用本地视频和冻结配置时，配置需要令视频循环播放：
+A frozen local-video configuration must keep the video looping:
 
 ```json
 {"key":"param.videoRepeatCount","value":"0"}
 ```
 
-每个 `cases.jsonl` 行描述一个视频和事件期望：
+Each `cases.jsonl` row identifies a video and its event expectation:
 
 ```json
 {"id":"helmet-positive-0001","task":"no-helmet","file":"videos/no-helmet/positive-0001.mp4","sha256":"<sha256>","expectation":{"minEvents":1},"tags":["warehouse","quick"]}
 ```
 
-误检样本通常使用：
+Negative samples normally use:
 
 ```json
 {"expectation":{"maxEvents":0}}
 ```
 
-case ID 必须唯一，路径必须位于数据根目录内，SHA-256 用于确认运行的确处理了预期文件。
-suite 不需要 gates 或重复策略。旧 suite 中已有的 `gates`、`trials` 和 `critical` 可以暂时
-保留以兼容原数据；`gates`/`trials` 被忽略，`critical` 只作为旧数据的 quick 选样标记，
-不会触发重复测量。
+Case IDs are unique, paths stay under the data root, and SHA-256 binds the run to the intended file.
+The suite needs no gates or repetition policy. Existing `gates`, `trials`, and `critical` fields may
+remain for compatibility with old private data. Gates and trials are ignored; `critical` is only a
+legacy quick-selection marker and never triggers repeated measurement.
 
-## 从旧目录生成草稿
+## Creating a draft from legacy folders
 
 ```bash
 cd tools/scenario-bench
@@ -68,10 +69,11 @@ node src/accuracy-cli.js init-suite \
   --target-chip bm1688
 ```
 
-命令识别“正检/误检”文件名并生成 case 与文件 hash。它不会创建伪 taskConfig，也不会猜测
-算法 ID 或计划 ID；补全这些设备必需值后，将 `suite.draft.yml` 改名为 `suite.yml`。
+The command recognizes positive/negative filename markers and computes sample hashes. It does not
+create fake task configurations or guess algorithm and schedule IDs. Fill in those device-required
+values and rename `suite.draft.yml` to `suite.yml`.
 
-## 运行前检查
+## Preflight
 
 ```bash
 export ANET_VISION_ACCURACY_TOKEN='<short-lived-token>'
@@ -85,21 +87,22 @@ node src/accuracy-cli.js doctor \
   --token-env ANET_VISION_ACCURACY_TOKEN
 ```
 
-也可以使用 `--user <account> --password-stdin`。命令拒绝明文 `--password`。
+The alternative is `--user <account> --password-stdin`. Plaintext `--password` is rejected.
 
-`doctor` 只检查本次实际选中的视频，包括：
+`doctor` checks only the selected videos:
 
-- suite、case/task 引用、相对路径和 SHA-256；
-- ffprobe 能否识别视频流和有限时长；
-- 设备登录、目标芯片、算法和计划；
-- 当前并发所需的上传空间；
-- Event/Page 是否可读；
-- RTSP 模式需要的 ffmpeg、HTTP 源和 MediaMTX。
+- suite references, contained paths, and sample hashes;
+- a valid finite video stream reported by ffprobe;
+- device login, target chip, algorithms, and schedules;
+- upload headroom for the requested concurrency;
+- Event/Page readability;
+- ffmpeg, the HTTP source, and MediaMTX for RTSP mode.
 
-设备上已有的 `acc-*` 临时对象会显示为警告，但不阻止新测量，因为每次 trial 使用唯一名称。
-真正缺失的视频、算法、计划或设备能力会在任何写操作前停止运行。
+Existing `acc-*` temporary objects are warnings, not blockers, because every new trial has a unique
+name. A missing video, algorithm, schedule, or required device capability still stops the run before
+the first write.
 
-## 运行与并发
+## Running and concurrency
 
 ```bash
 node src/accuracy-cli.js run \
@@ -113,44 +116,45 @@ node src/accuracy-cli.js run \
   --output /private/runs/helmet-v1
 ```
 
-规则只有几条：
+The execution rules are deliberately small:
 
-- 每个选中样本取得一个有效 PASS 或 FAIL；
-- 基础设施 ERROR 可以按 suite 默认值重试；
-- 算法 FAIL 是结果数据，不触发第二轮确认；
-- 命中率只统计有效 PASS/FAIL，基础设施 ERROR 单独显示且不进入分母；
-- 完整测量即使含 FAIL 也退出 `0`；
-- 无法完成 trial 或严格清理失败时退出 `2`；
-- CV 默认并发 4，可用 `--concurrency 1|2|4` 显式指定；
-- VLM 始终在全部 CV 结束后串行运行。
+- obtain one valid PASS or FAIL result for each selected sample;
+- retry infrastructure ERROR according to the suite default;
+- do not repeat an algorithm FAIL merely to confirm it;
+- calculate rates from valid PASS/FAIL measurements while reporting infrastructure ERROR separately;
+- return `0` for a complete measurement even when cases FAIL;
+- return `2` when a trial cannot complete or strict per-trial cleanup fails;
+- run CV with a default concurrency of 4; override it with `--concurrency 1|2|4`;
+- run VLM one case at a time after all CV cases finish.
 
-`--profile full` 运行完整选择集。`--profile quick` 选择带 `quick` tag 的代表样本；还可以用
-`--case`、`--task` 或 `--tag` 直接筛选。过滤和并发只是执行选择，不会把结果降级或取消
-某种资格，因为工具没有资格/基线概念。
+`--profile full` runs the complete selection. `--profile quick` selects representative cases tagged
+`quick`; `--case`, `--task`, and `--tag` provide direct filters. Filtering and concurrency do not
+downgrade or disqualify a result because the tool has no eligibility or baseline concept.
 
-提前结束检查由 `defaults.earlyStopPollIntervalSec` 控制，默认 1 秒；suite 中的显式值优先。
+Early-stop polling uses `defaults.earlyStopPollIntervalSec`, which defaults to 1 second.
+An explicit value in the suite takes precedence.
 
-## 单个样本如何测量
+## How one sample is measured
 
-每个 trial：
+Each trial:
 
-1. 再次校验视频 hash；
-2. 上传本地视频或启动唯一 RTSP 流；
-3. 创建唯一 `acc-*` 通道并应用任务配置；
-4. 等待摄像头在线和 Decode/Detector 处理计数前进；
-5. VLM 额外等待任务本地完成计数和直接 Qwen 延时；
-6. 在观察窗口内从 Event/Page 查询持久化事件；
-7. 达到无上限的 `minEvents` 或超过 `maxEvents` 时可提前停止；
-8. 停止任务后分页查询，等待事件 ID 集合收敛并去重；
-9. 按最终事件数判定 PASS/FAIL；
-10. 保存告警图片，并删除本 trial 的任务和通道；
-11. 反查清理结果并写入断点。
+1. Rechecks the video hash.
+2. Uploads the local file or starts a unique RTSP stream.
+3. Creates a unique `acc-*` channel and applies the task configuration.
+4. Waits for the camera and Decode/Detector counters to advance.
+5. For VLM, also waits for a task-local completion counter and direct Qwen latency.
+6. Reads persisted events from Event/Page during the observation window.
+7. Stops early when an unbounded `minEvents` target is reached or `maxEvents` is exceeded.
+8. Stops the task, pages through Event/Page, waits for the event-ID set to settle, and deduplicates it.
+9. Evaluates PASS or FAIL from the final event count.
+10. Saves alarm images and deletes this trial's task and channel.
+11. Verifies cleanup and atomically checkpoints the result.
 
-WebSocket 不作为计数来源。告警事件必须同时符合通道、算法和时间窗口，避免别的任务污染
-结果。每个 trial 的严格清理失败会变成 ERROR；设备上与本 run 无关的旧 `acc-*` 对象不会
-覆盖已经完成的测量。
+WebSocket messages are not a counting source. Events must match the channel, algorithm, and time
+window so unrelated tasks cannot pollute the result. A cleanup failure for this trial becomes ERROR;
+unrelated old `acc-*` objects do not overwrite an otherwise completed measurement.
 
-## 输出和退出结果
+## Output and exit result
 
 ```text
 run-dir/
@@ -162,17 +166,18 @@ run-dir/
 └── artifacts/alerts/
 ```
 
-- `run.private.json` 保存完整 case、trial、事件、实际配置 hash、耗时和清理结果；
-- `summary.json` 保存脱敏后的算法/配置身份、样本状态、micro/macro 指标和 coverage；
-- `report.html` 是离线可读报告；
-- `integrity.json` 保存已生成文件和图片的 hash；
-- `run.partial.json` 支持在相同输入、设备和工具身份下继续未完成 case。
+- `run.private.json` stores complete cases, trials, events, applied configuration hashes, timing, and cleanup;
+- `summary.json` stores sanitized algorithm/config identity, sample status, micro/macro metrics, and coverage;
+- `report.html` is an offline-readable report;
+- `integrity.json` hashes the generated files and images;
+- `run.partial.json` resumes unfinished cases when input, device, and tool identity still match.
 
-原始私有结果和脱敏 summary 会先写入。summary 校验、HTML 或 integrity 生成失败只产生警告，
-不会把已经完成的算法测量改写为失败。摘要不会包含密码、token、设备地址、SN、内部通道
-ID、绝对路径或告警 URL。
+The private result and sanitized summary are written first. Summary validation, HTML rendering, or
+integrity generation failures produce warnings and do not erase a completed algorithm measurement.
+The summary excludes credentials, device address, serial number, internal channel IDs, absolute paths,
+and alarm URLs.
 
-## 比较测量结果
+## Comparing measurements
 
 ```bash
 node src/accuracy-cli.js compare \
@@ -182,19 +187,20 @@ node src/accuracy-cli.js compare \
   --output /private/comparisons/algorithm-and-speed
 ```
 
-比较要求选中的视频样本一致，这保证分母相同。算法 ID、taskConfig hash、并发、软件版本、
-source mode、目标芯片、suite 和工具版本可以不同；这些差异会列在 `contextChanges` 中，而
-不会成为拒绝比较的资格条件。
+Comparison requires the same selected video samples so the denominator is consistent. Algorithm ID,
+taskConfig hash, concurrency, software version, source mode, target chip, suite, and tool version may
+differ. They are listed in `contextChanges` instead of being used as eligibility blockers.
 
-输出包含墙钟耗时、trial 累计工作量、加速比、正检/误检指标百分点变化、每算法变化和全部
-case 状态转换。结果写入 `comparison.json`、`report.html` 和 `integrity.json`。
+The output includes wall time, aggregate trial work, speedup, percentage-point changes in positive and
+negative metrics, per-algorithm deltas, and every case status transition. It writes `comparison.json`,
+`report.html`, and `integrity.json`.
 
-## 阈值诊断与 RTSP
+## Threshold diagnostics and RTSP
 
-`diagnose-threshold` 接受任意已测得的 FAIL case，并只扫描 suite 为该任务明确列出的参数和值。
-每个值运行三个隔离 trial，用于区分稳定通过、稳定失败和波动；它不会自动修改 suite、设备
-默认配置或原测量结果。
+`diagnose-threshold` accepts any previously measured FAIL case and scans only the parameters and values
+explicitly listed by its suite task. It runs three isolated trials per value to distinguish stable pass,
+stable fail, and variation. It never updates the suite, device defaults, or the original result.
 
-`local` 直接上传原视频，是默认测量路径。`rtsp-deterministic` 使用 HTTP → ffmpeg →
-MediaMTX → 设备 RTSP，用于观察摄取链路影响。两种 source mode 都能参与比较，报告会明确
-显示差异。
+`local` uploads the original video directly and is the default measurement path. Optional
+`rtsp-deterministic` uses HTTP → ffmpeg → MediaMTX → device RTSP to expose ingestion effects. Both source
+modes can be compared; the report makes the difference explicit.

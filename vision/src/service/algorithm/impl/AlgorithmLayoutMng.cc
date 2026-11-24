@@ -425,7 +425,7 @@ anet::vision::util::ErrorEnum AlgorithmLayoutMng::LayoutSave(const algorithm::La
             static_cast<uint64_t>(anet::vision::util::GetCurrentDateTime().ToTimeStamp()) * 1000;
         versionList.push_back(newVersion);
     }
-    if (req.configVersionName == "默认")
+    if (req.configVersionName == "Default")
         doc["confVersionId"] = req.confVersionId;
     ret = anet::vision::util::JsonFileUtil::WriteJsonFile(layoutFilePath, doc);
     if (ret != anet::vision::util::ErrorEnum::Success)

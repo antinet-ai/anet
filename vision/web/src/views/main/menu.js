@@ -1,5 +1,5 @@
 export default [
-  // ── 核心（无标题） ──────────────
+  // ── Core (no heading) ──────────────
   {
     index: '/home',
     titleKey: 'nav.home',
@@ -7,7 +7,7 @@ export default [
     section: 'core',
   },
 
-  // ── 分析展示 ──────────────────
+  // ── Analysis and display ──────────
   {
     index: '/bigScreen/warnningScreen',
     titleKey: 'nav.liveDisplay',
@@ -21,7 +21,7 @@ export default [
     section: 'display',
   },
 
-  // ── 任务配置 ──────────────────
+  // ── Task configuration ────────────
   {
     index: '/videoAccess',
     titleKey: 'nav.videoAccess',
@@ -59,7 +59,7 @@ export default [
     ]
   },
 
-  // ── 资源 ──────────────────────
+  // ── Resources ─────────────────────
   {
     index: '/gam/atomicModel',
     titleKey: 'nav.modelRepository',
@@ -89,7 +89,7 @@ export default [
     ]
   },
 
-  // ── 系统 ──────────────────────
+  // ── System ────────────────────────
   {
     index: '/dataDocking/index',
     titleKey: 'nav.dataDocking',

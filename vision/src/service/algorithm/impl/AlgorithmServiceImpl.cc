@@ -277,7 +277,7 @@ anet::vision::util::ErrorEnum AlgorithmServiceImpl::AddFromJson(const std::strin
         newPacket.createTime        = ms_timestamp;
         newPacket.updateTime        = ms_timestamp;
         newPacket.confVersionId     = "default-" + algorithm_code;
-        newPacket.confVersionName   = "默认";
+        newPacket.confVersionName   = "Default";
         newPacket.algorithmMetadata =
             algorithmUsage == 2 ? "{\"params\":[]}" : detail::kDefaultAlgorithmMetadata;
         newPacket.algorithmProcessdata = "[]";

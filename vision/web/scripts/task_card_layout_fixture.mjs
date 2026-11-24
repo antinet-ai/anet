@@ -17,13 +17,13 @@ import Cards from '@/views/gam/countManagement/algorithmicManagement/algorithmic
 import Parameters from '@/views/gam/countManagement/arrangeDetail/flow/ParameterSetting.vue'
 import { i18n, setLocale, elementLocale } from '@/i18n'
 const query = new URLSearchParams(location.search)
-setLocale(query.get('locale') || 'zh-CN')
+setLocale(query.get('locale') || 'en-US')
 const count = Number(query.get('count') || 0)
-const rows = Array.from({length: count}, (_, i) => ({algorithmId: 'fixture-' + i, algorithmName: (query.get('locale') === 'en-US' ? 'Long scenario title ' : '长场景名称') .repeat(12), remark: 'Long description 长说明 '.repeat(24), algorithmCategory: '2', algorithmUsage: '1', supplier: 'fixture', models: []}))
+const rows = Array.from({length: count}, (_, i) => ({algorithmId: 'fixture-' + i, algorithmName: 'Long scenario title '.repeat(12), remark: 'Long description '.repeat(24), algorithmCategory: '2', algorithmUsage: '1', supplier: 'fixture', models: []}))
 const parameter = ref()
 const mode = query.get('mode')
 const app = createApp({ render() { return mode === 'parameter' ? h('div', [h(Parameters, {ref: parameter, algorithmMetadata: {params: [{key:'threshold', name: 'Threshold', type:'text', value:'1',level:'2'}]}}), h('button', {id: 'save', onClick() { document.querySelector('#saved').textContent = JSON.stringify(parameter.value.saveParamConfig()) }}, 'Save'), h('output', {id:'saved'})]) : h(Cards) } })
-app.use(ElementPlus, {locale: elementLocale.value}).use(i18n)
+app.use(ElementPlus, {locale: elementLocale}).use(i18n)
 app.config.globalProperties.$API = {algorithmInquire: async () => ({resData: {rows, total: count}}), getChannelList: async () => ({resData: {rows: []}})}
 app.config.globalProperties.$route = {path: '/gam/algorithmicManagement'}
 app.config.globalProperties.$router = {push() { document.body.dataset.clicked = 'true' }}

@@ -1,18 +1,18 @@
-# 网络音柱模拟服务
+# Network Speaker Mock Service
 
-此工具模拟 AnetVision 当前接入的网络音柱 HTTP 协议，用于没有真实音柱时验证软件链路：
+This tool mocks the network speaker HTTP protocol that AnetVision currently integrates with, so the software path can be verified without a real speaker:
 
-- 平台对音柱的在线检测；
-- 音频文件播放命令及音频 URL 可访问性；
-- 文字转语音命令及音量、语速、音色、循环参数；
-- 联动策略触发后是否真正向音柱下发命令；
-- 音柱返回失败时平台的错误处理。
+- the platform's online check of the speaker;
+- audio file playback commands and the reachability of the audio URL;
+- text-to-speech commands with volume, speed, voice and loop parameters;
+- whether a linkage strategy, once triggered, really sends a command to the speaker;
+- the platform's error handling when the speaker returns a failure.
 
-它验证到“音柱收到并接受正确命令”为止，不模拟功放，也不能代替真实设备的出声、音量和音质验收。
+It verifies up to the point where "the speaker received and accepted the correct command". It does not mock the amplifier, and it cannot replace acceptance of sound output, volume and audio quality on a real device.
 
-## 启动
+## Starting
 
-模拟服务必须运行在平台设备可访问的测试机上。平台当前只允许填写 IPv4 地址且请求默认使用 80 端口，所以监听端口必须是 80：
+The mock service must run on a test machine that the platform device can reach. The platform currently accepts only an IPv4 address and sends requests to port 80 by default, so the listening port must be 80:
 
 ```bash
 cd /path/to/anet-vision
@@ -23,49 +23,49 @@ python3 tools/mock_audio_pillar_server.py \
   --log-file /tmp/mock-audio-pillar.jsonl
 ```
 
-Linux 普通用户若无权监听 80 端口，应由测试机管理员授予该端口的运行权限或使用已有的端口转发；工具本身不要求安装第三方 Python 包。不要把该无认证服务暴露到公网。
+If an ordinary Linux user has no permission to listen on port 80, the test machine administrator should grant permission for that port or use an existing port forward; the tool itself needs no third-party Python packages. Never expose this unauthenticated service to the public internet.
 
-先在平台设备所在网络验证可达性，下面的 `TEST_HOST_IP` 替换成运行模拟器的 IPv4 地址：
+First verify reachability from the platform device's network, replacing `TEST_HOST_IP` below with the IPv4 address of the machine running the mock:
 
 ```bash
 curl -sS http://TEST_HOST_IP/v1/check_alive
 curl -sS http://TEST_HOST_IP/__mock__/status
 ```
 
-第一条应返回 `{"code": 200, ...}`，第二条的 `aliveChecks` 应大于 0。
+The first should return `{"code": 200, ...}`, and `aliveChecks` in the second should be greater than 0.
 
-## 平台端到端验收
+## Platform end-to-end acceptance
 
-1. 在“外设管理 → 网络音柱”新增设备，IP 填模拟器所在测试机的 IPv4 地址，网卡选择能到达该测试机的接口。
-2. 刷新音柱列表，确认设备在线。访问 `http://TEST_HOST_IP/__mock__/status`，确认 `aliveChecks` 增加。
-3. 打开音柱测试，先测试文字播放。确认平台提示成功，状态中的 `speechCommands` 增加，`lastSpeech.kind` 为 `text`，参数与页面填写值一致。
-4. 测试音频文件播放。启动参数带有 `--verify-audio-url` 时，模拟器会像真实音柱一样，从平台下发的 URL 拉取一个字节；URL 不可达时返回失败。确认 `lastSpeech.kind` 为 `audio_url` 且 `lastSpeech.audioFetch.ok` 为 `true`。
-5. 在联动策略中选择这个模拟音柱，配置算法告警数据和网络音柱联动，保存并触发一次匹配的算法告警。确认 `speechCommands` 再次增加，且 `lastSpeech.payload` 是联动中配置的内容。
+1. In "Peripheral Management → Network Speaker", add a device: set the IP to the IPv4 address of the test machine running the mock, and pick the network interface that reaches that machine.
+2. Refresh the speaker list and confirm the device is online. Open `http://TEST_HOST_IP/__mock__/status` and confirm `aliveChecks` has increased.
+3. Open the speaker test and test text playback first. Confirm the platform reports success, `speechCommands` in the status has increased, `lastSpeech.kind` is `text`, and the parameters match the values entered on the page.
+4. Test audio file playback. When started with `--verify-audio-url`, the mock fetches one byte from the URL the platform sends, as a real speaker would, and returns a failure if the URL is unreachable. Confirm `lastSpeech.kind` is `audio_url` and `lastSpeech.audioFetch.ok` is `true`.
+5. In a linkage strategy, select this mock speaker, configure the algorithm alarm data and the network speaker linkage, save, and trigger one matching algorithm alarm. Confirm `speechCommands` has increased again and `lastSpeech.payload` is the content configured in the linkage.
 
-查看全部播放命令：
+List all playback commands:
 
 ```bash
 curl -sS http://TEST_HOST_IP/__mock__/events
 ```
 
-清空本轮记录后重新测试：
+Clear this round's records and test again:
 
 ```bash
 curl -sS -X DELETE http://TEST_HOST_IP/__mock__/events
 ```
 
-让下一条播放命令模拟设备内部失败（HTTP 成功但设备业务码为失败）：
+Make the next playback command simulate an internal device failure (HTTP succeeds but the device business code reports failure):
 
 ```bash
 curl -sS -X POST http://TEST_HOST_IP/__mock__/fail-next
 ```
 
-## 自动化契约测试
+## Automated contract tests
 
-在仓库根目录执行：
+From the repository root, run:
 
 ```bash
 python3 test/test_mock_audio_pillar_server.py -v
 ```
 
-测试会使用随机本地端口，不需要管理员权限，也不会访问真实设备。
+The tests use a random local port, need no administrator rights, and never contact a real device.

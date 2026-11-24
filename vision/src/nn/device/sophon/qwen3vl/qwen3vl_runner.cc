@@ -233,7 +233,7 @@ namespace {
         s = out;
         out.clear();
         prev_para.clear();
-        const char sep[] = "。；.";
+        const char sep[] = ".;";
         for (size_t i = 0; i < s.size();) {
             size_t j = s.find_first_of(sep, i);
             if (j == std::string::npos)

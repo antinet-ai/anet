@@ -44,7 +44,7 @@ class PortableResourcesTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_copy_to_new_root_requires_only_root_configuration(self):
-        moved = self.base / 'new machine/中文资源包'
+        moved = self.base / 'new machine/données kit'
         shutil.copytree(self.root, moved)
         shutil.rmtree(self.root)
         repo = self.base / 'new-repo'
@@ -91,7 +91,7 @@ class PortableResourcesTests(unittest.TestCase):
             kit.root_for_run(self.base / 'empty-repo', meta)
 
     def test_portable_run_and_profile_survive_repo_and_kit_move(self):
-        suite_path = REPO / 'test/customer-journey/AnetVision-客户旅程测试用例.xlsx'
+        suite_path = REPO / 'test/customer-journey/AnetVision-Customer-Journey-Test-Cases.xlsx'
         old_repo = self.base / 'old-repo'
         old_run = old_repo / 'output/agent-runs/run'
         with patch.object(journey, 'ROOT', old_repo):

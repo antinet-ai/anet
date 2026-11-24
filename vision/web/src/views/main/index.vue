@@ -32,7 +32,7 @@ const changePwdForm = ref({
 })
 const DEFAULT_PLATFORM_NAME = computed(() => t('system.defaultPlatformName'))
 const normalizePlatformName = (name) => {
-  const defaults = ['智能终端管理平台', '智能终端管理系统', '智能盒子', '边缘智能中枢', 'Edge Intelligence Box', 'Edge Intelligence Hub']
+  const defaults = ['Edge Intelligence Box', 'Edge Intelligence Hub']
   if (!name || defaults.includes(name)) {
     return DEFAULT_PLATFORM_NAME.value
   }
@@ -45,7 +45,7 @@ const rebooting = ref(false)
 const rebootSeconds = ref(60)
 let rebootTimer = null
 
-// 按 section 分组菜单
+// Group menu items by section
 const sectionLabels = { core: '', display: 'nav.sectionDisplay', task: 'nav.sectionTask', resource: 'nav.sectionResource', system: 'nav.sectionSystem' }
 const sectionOrder = ['core', 'display', 'task', 'resource', 'system']
 const sectionedMenu = sectionOrder.map(section => ({
@@ -71,12 +71,12 @@ const menuTitle = (item) => {
   return item.titleKey ? tShort(item.titleKey, 'sidebar.menu') : ''
 }
 
-// 根据当前路由初始化激活菜单和展开的父菜单
+// Set the active menu and expanded parents from the current route
 const initMenuState = () => {
   const currentPath = route.path
   activeMenu.value = currentPath
   
-  // 查找并展开包含当前路由的父菜单
+  // Find and expand the parent menu that contains the current route
   menuData.forEach(item => {
     if (item.children && item.children.length > 0) {
       const hasActiveChild = item.children.some(child => child.index === currentPath)
@@ -87,14 +87,14 @@ const initMenuState = () => {
   })
 }
 
-// 记录进入编排页前侧边栏的原始状态
+// Remember the sidebar state from before entering the orchestration page
 let sidebarStateBeforeArrange = null
 
-// 监听路由变化，同步菜单状态
+// Sync menu state on route changes
 watch(() => route.path, (newPath, oldPath) => {
   activeMenu.value = newPath
   
-  // 自动展开包含当前路由的父菜单
+  // Expand the parent menu that contains the current route
   menuData.forEach(item => {
     if (item.children && item.children.length > 0) {
       const hasActiveChild = item.children.some(child => child.index === newPath)
@@ -104,7 +104,7 @@ watch(() => route.path, (newPath, oldPath) => {
     }
   })
 
-  // 进入编排页面时自动收起侧边栏，增大画幅
+  // Collapse the sidebar on the orchestration page to enlarge the canvas
   const isArrangePage = newPath.includes('/arrangeDetail')
   const wasArrangePage = oldPath && oldPath.includes('/arrangeDetail')
 
@@ -115,23 +115,23 @@ watch(() => route.path, (newPath, oldPath) => {
       EventBus.$emit('layout:resize')
     }
   } else if (!isArrangePage && wasArrangePage && sidebarStateBeforeArrange !== null) {
-    // 离开编排页时恢复侧边栏原始状态
+    // Restore the sidebar state when leaving the orchestration page
     isCollapse.value = sidebarStateBeforeArrange
     sidebarStateBeforeArrange = null
     EventBus.$emit('layout:resize')
   }
 })
 
-// 切换侧边栏折叠状态
+// Toggle sidebar collapse
 const toggleCollapse = () => {
   isCollapse.value = !isCollapse.value
   EventBus.$emit('layout:resize')
 }
 
-// 处理菜单点击
+// Handle menu clicks
 const handleMenuClick = (item) => {
   if (item.children && item.children.length > 0) {
-    // 有子菜单，切换展开/收起
+    // Has children: toggle expanded or collapsed
     const index = openedMenus.value.indexOf(item.index)
     if (index > -1) {
       openedMenus.value.splice(index, 1)
@@ -139,29 +139,29 @@ const handleMenuClick = (item) => {
       openedMenus.value.push(item.index)
     }
   } else {
-    // 无子菜单，直接跳转
+    // No children: navigate directly
     activeMenu.value = item.index
     router.push(item.index)
   }
 }
 
-// 处理子菜单点击
+// Handle submenu clicks
 const handleSubMenuClick = (subItem) => {
   activeMenu.value = subItem.index
   router.push(subItem.index)
 }
 
-// 判断菜单是否展开
+// Whether a menu is expanded
 const isMenuOpen = (index) => {
   return openedMenus.value.includes(index)
 }
 
-// 判断菜单是否激活
+// Whether a menu is active
 const isMenuActive = (index) => {
   return activeMenu.value === index || activeMenu.value.startsWith(index + '/')
 }
 
-// 菜单图标映射到 Element Plus 图标组件
+// Map menu icons to Element Plus icon components
 const iconMap = {
   'el-icon-s-home': House,
   'el-icon-data-board': DataBoard,
@@ -194,19 +194,19 @@ const handleSidebarExpand = () => {
   }
 }
 
-// 组件挂载时初始化菜单状态
+// Initialize menu state on mount
 onMounted(() => {
   initMenuState()
   document.addEventListener('click', handleGlobalClick)
   getSystemConfig()
 
-  // 如果初始路由就是编排页，立即收起侧边栏
+  // If the first route is the orchestration page, collapse the sidebar at once
   if (route.path.includes('/arrangeDetail')) {
     sidebarStateBeforeArrange = false
     isCollapse.value = true
   }
 
-  // 子页面可通过事件控制侧边栏收起/展开
+  // Child pages can collapse or expand the sidebar through events
   EventBus.$on('sidebar:collapse', handleSidebarCollapse)
   EventBus.$on('sidebar:expand', handleSidebarExpand)
 })
@@ -284,7 +284,7 @@ const getSystemConfig = async () => {
       const url = resData.logoUrl
       logoSrc.value = url
       localStorage.setItem('logoUrl', url)
-      // 更新 favicon
+      // Update the favicon
       const ts = Date.now()
       const link = document.querySelector("link[rel*='icon']") || document.createElement('link')
       link.type = 'image/x-icon'
@@ -299,7 +299,7 @@ const getSystemConfig = async () => {
       document.title = name
     }
   } catch (e) {
-    // 忽略获取失败，使用本地缓存或默认值
+    // On a failed fetch, keep the cached or default value
   }
 }
 
@@ -330,7 +330,7 @@ const handleReboot = () => {
 
 <template>
   <div class="main-container">
-    <!-- 侧边栏 -->
+    <!-- Sidebar -->
     <aside class="sidebar" :class="{ 'is-collapse': isCollapse }">
       <div class="sidebar-header">
         <div class="logo">
@@ -349,7 +349,7 @@ const handleReboot = () => {
 
       <nav class="menu-container">
         <template v-for="(group, gi) in sectionedMenu" :key="group.section">
-          <!-- 分区标签 -->
+          <!-- Section label -->
           <div v-if="group.label && !isCollapse" class="menu-section-label">{{ t(group.label) }}</div>
           <div v-if="gi > 0" class="menu-section-divider"></div>
 
@@ -359,7 +359,7 @@ const handleReboot = () => {
               class="menu-item-wrapper"
               :id="'onboarding-menu-' + item.index.replace(/\//g, '-').replace(/^-/, '')"
             >
-              <!-- 主菜单项 -->
+              <!-- Main menu item -->
               <div
                 class="menu-item"
                 :class="{ 
@@ -384,7 +384,7 @@ const handleReboot = () => {
                 </svg>
               </div>
 
-              <!-- 子菜单 -->
+              <!-- Submenu -->
               <transition name="submenu">
                 <div
                   v-if="item.children && item.children.length > 0 && isMenuOpen(item.index) && !isCollapse"
@@ -408,11 +408,10 @@ const handleReboot = () => {
       </nav>
     </aside>
 
-    <!-- 主内容区 -->
+    <!-- Main content -->
     <div class="main-content">
       <header class="main-header">
         <div class="header-left">
-          <!-- <h2 class="page-title">边缘智能中枢</h2> -->
         </div>
         <div class="header-right">
           <ThemeSwitcher />
@@ -420,6 +419,7 @@ const handleReboot = () => {
               <el-icon><SwitchButton /></el-icon>
           </button>
           <el-select
+            v-if="localeOptions.length > 1"
             v-model="currentLanguage"
             class="locale-select"
             size="small"

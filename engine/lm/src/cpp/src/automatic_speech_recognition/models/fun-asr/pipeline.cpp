@@ -16,7 +16,7 @@ struct FunASRTextPrompt {
 FunASRTextPrompt build_text_prompt(const ov::anet_lm::ASRGenerationConfig& config) {
     const std::string language_instruction = config.language.has_value() ? "语音转写成" + *config.language : "语音转写";
 
-    // "\xEF\xBC\x9A" - UTF-8 full-width colon "：". ASCII ":" gives worse accuracy.
+    // "\xEF\xBC\x9A" - UTF-8 full-width colon (U+FF1A). ASCII ":" gives worse accuracy.
     const std::string prefix = "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\n" +
                                language_instruction + "\xEF\xBC\x9A";
     const std::string suffix = "<|im_end|>\n<|im_start|>assistant\n";

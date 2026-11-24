@@ -12,7 +12,7 @@
         :retroDirectType="retroDirectType"></detection-canvas>
     </div>
     <div class="right-config">
-      <!-- 检测线 -->
+      <!-- Detection lines -->
       <div v-if="regionType == 'cordon' || regionType == 'oneWayCordon'" class="area-content">
         <div class="area-top">
           <div>{{ t('glossary.detectionLineList') }}</div>
@@ -44,7 +44,7 @@
         </el-table>
       </div>
 
-      <!-- 检测区域 -->
+      <!-- Detection regions -->
       <div v-else-if="props.config?.taskAreaHeader && props.config.taskAreaHeader.length !== 0" class="area-content">
         <div class="area-top">
           <div>{{ t('glossary.detectionAreaList') }}</div>
@@ -71,7 +71,7 @@
         </el-table>
       </div>
 
-      <!-- 屏蔽区域 -->
+      <!-- Masked regions -->
       <div v-if="props.config?.shieldAreaHeader && props.config.shieldAreaHeader.length !== 0" class="area-content">
         <div class="area-top">
           <div>{{ t('glossary.shieldAreaList') }}</div>
@@ -163,9 +163,9 @@ const visualQuestions = computed(() => questionsFromParams([...(props.config?.vi
 const width = ref(550)
 const height = ref(550 / 1.8)
 const imgSrc = ref('')
-const isLoadingImage = ref(false) // 添加加载状态
-const lastChannelId = ref('') // 缓存上次的channelId
-let imageLoadTimer = null // 防抖定时器
+const isLoadingImage = ref(false) // Loading state
+const lastChannelId = ref('') // Last channelId, cached
+let imageLoadTimer = null // Debounce timer
 const allPoints = ref([])
 const activeIndex = ref(null)
 const shieldActiveIndex = ref(null)
@@ -189,15 +189,15 @@ const retroDirectType = ref(null)
 const isDrawingLine = ref(false)
 const associatedAreaConfig = ref(null)
 const currentAlgorithmCode = ref(props.algorithmCode)
-const tableKey = ref(0) // 用于强制重新渲染表格
+const tableKey = ref(0) // Used to force the table to re-render
 
-// 本地响应式数据，确保表格实时更新
+// Local reactive data so the table updates in real time
 const localTaskAreaRows = ref([])
 
 const canvasRef = ref(null)
 const submitFormRef = ref(null)
 
-// 临时存储当前绘制的检测线名称
+// Name of the detection line currently being drawn
 const currentDrawingLineName = ref('')
 
 const handlePoints = () => {
@@ -255,33 +255,33 @@ const handlePoints = () => {
 }
 
 const reloadImage = () => {
-  getImage(true) // 传递true参数强制刷新
+  getImage(true) // Pass true to force a refresh
 }
 
 const getImage = (forceRefresh = false) => {
-  // 确保channelId存在才获取图片
+  // Fetch the image only when channelId is set
   if (!props.config?.channelId) {
     imgSrc.value = CatchPhoto
     lastChannelId.value = ''
     return
   }
   
-  // 如果channelId没有变化且不是强制刷新，直接返回
+  // Return early if channelId is unchanged and this is not a forced refresh
   if (lastChannelId.value === props.config.channelId && imgSrc.value && !forceRefresh) {
     return
   }
   
-  // 如果正在加载中，避免重复请求
+  // Avoid a duplicate request while loading
   if (isLoadingImage.value) {
     return
   }
   
-  // 清除之前的定时器
+  // Clear the previous timer
   if (imageLoadTimer) {
     clearTimeout(imageLoadTimer)
   }
   
-  // 使用防抖，避免短时间内多次调用
+  // Debounce to avoid several calls in a short time
   imageLoadTimer = setTimeout(() => {
     isLoadingImage.value = true
     lastChannelId.value = props.config.channelId
@@ -294,7 +294,7 @@ const getImage = (forceRefresh = false) => {
     }).finally(() => {
       isLoadingImage.value = false
     })
-  }, forceRefresh ? 0 : 100) // 强制刷新时立即执行，否则延迟100ms
+  }, forceRefresh ? 0 : 100) // Run at once on a forced refresh, otherwise after 100 ms
 }
 
 const changeRetroDirection = () => {
@@ -335,21 +335,21 @@ const shieldHightlight = ({ rowIndex }) => {
   }
 }
 
-// 处理表单数据更新
+// Handle form data updates
 const handleFormUpdate = (newData) => {
-  console.log('表单数据更新:', newData)
+  console.log('Form data updated:', newData)
   if (newData && Array.isArray(newData)) {
-    // 确保响应式更新
+    // Make sure the update is reactive
     addAreaDialogConfig.value = [...newData]
     
-    // 特别记录 name 字段的更新
+    // Log name field updates separately
     const nameItem = newData.find(item => item.key === 'name')
     if (nameItem) {
-      console.log('检测线/区域名称已更新为:', nameItem.value)
+      console.log('Detection line/region name updated to:', nameItem.value)
       
-      // 如果是编辑模式，实时更新显示
+      // In edit mode, update the display in real time
       if (areaDialogMode.value === 'edit-area' && activeIndex.value !== null) {
-        console.log('编辑模式下实时更新名称显示')
+        console.log('Updating the name display in edit mode')
       }
     }
   }
@@ -365,7 +365,7 @@ const addArea = (type) => {
     }
     addAreaDialogConfig.value = (props.config?.shieldAreaHeader || []).map((item) => ({
       ...item,
-      value: item.defaultValue || '' // 确保有默认值
+      value: item.defaultValue || '' // Make sure there is a default value
     }))
   } else {
     if ((props.config?.taskAreaRows?.length || 0) >= (props.config?.maxAreaCount || 0)) {
@@ -373,12 +373,12 @@ const addArea = (type) => {
     }
     addAreaDialogConfig.value = (props.config?.taskAreaHeader || []).map((item) => ({
       ...item,
-      value: item.defaultValue || '' // 确保有默认值
+      value: item.defaultValue || '' // Make sure there is a default value
     }))
   }
-  console.log('addAreaDialogConfig设置为:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
+  console.log('addAreaDialogConfig set to:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
   
-  // 等待下一个tick，确保组件已经渲染
+  // Wait for the next tick so the component has rendered
   nextTick(() => {
     addDialogVisible.value = true
   })
@@ -402,11 +402,11 @@ const handleEdit = (index, type = 'detection') => {
     activeIndex.value = index
     shieldActiveIndex.value = null
     
-    // 检查是否是检测线（通过regionType判断）
+    // Check whether this is a detection line (by regionType)
     const isDetectionLine = props.config?.regionType === 'cordon' || props.config?.regionType === 'oneWayCordon'
     
     if (isDetectionLine) {
-      // 为检测线创建专门的编辑配置
+      // Build a dedicated edit config for the detection line
       const currentRow = props.config?.taskAreaRows?.[index]
       addAreaDialogConfig.value = [
         {
@@ -421,9 +421,9 @@ const handleEdit = (index, type = 'detection') => {
           isColumn: true
         }
       ]
-      console.log('检测线编辑配置:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
+      console.log('Detection line edit config:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
     } else {
-      // 普通检测区域的编辑配置
+      // Edit config for a normal detection region
       addAreaDialogConfig.value = (props.config?.taskAreaHeader || []).map((item) => {
         let obj = { ...item }
         obj.value = props.config?.taskAreaRows?.[index]?.[item.key] || item.defaultValue || ''
@@ -431,9 +431,9 @@ const handleEdit = (index, type = 'detection') => {
       })
     }
   }
-  console.log('编辑时addAreaDialogConfig设置为:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
+  console.log('addAreaDialogConfig set for editing to:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
   
-  // 等待下一个tick，确保数据已经设置
+  // Wait for the next tick so the data has been set
   nextTick(() => {
     addDialogVisible.value = true
   })
@@ -459,51 +459,51 @@ const sureAddClick = async () => {
   if (roi && !roi.valid) return proxy.$message.error(t('visualQuestions.roiInvalid'))
 
   if (areaDialogMode.value === 'add-line') {
-    console.log('当前addAreaDialogConfig:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
+    console.log('Current addAreaDialogConfig:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
     
-    // 第二步：获取检测线的名称并开始绘制
+    // Step two: get the detection line name and start drawing
     const lineName = addAreaDialogConfig.value.find(item => item.key === 'name')?.value || t('glossary.detectionLine')
     
-    console.log('获取到的检测线名称:', lineName)
+    console.log('Detection line name:', lineName)
     
     if (!lineName.trim()) {
       return proxy.$message.error(t('validate.areaNameRequired'))
     }
     
-    // 存储检测线名称，用于完成绘制时使用
+    // Store the detection line name for use when drawing finishes
     currentDrawingLineName.value = lineName.trim()
     
-    // 开始绘制模式
+    // Enter drawing mode
     isDrawingLine.value = true
     activeIndex.value = null
     shieldActiveIndex.value = null
     addDialogVisible.value = false
     
-    // 设置canvas的方向类型并清理之前的绘制状态
+    // Set the canvas direction type and clear the previous drawing state
     await nextTick()
     if (canvasRef.value) {
       canvasRef.value.directionType = props.regionType == 'cordon' ? '1' : '0'
-      // 清理之前的绘制点
+      // Clear the previous drawing points
       if (canvasRef.value.drawingLinePoints) {
-        canvasRef.value.drawingLinePoints.length = 0 // 清空数组但保持引用
-        console.log('已清空之前的绘制点')
+        canvasRef.value.drawingLinePoints.length = 0 // Empty the array but keep the reference
+        console.log('Cleared the previous drawing points')
       }
-      // 清理选中的多边形
+      // Clear the selected polygon
       canvasRef.value.selectedPolygon = null
-      console.log('绘制状态已初始化，方向类型:', canvasRef.value.directionType)
+      console.log('Drawing state initialised, direction type:', canvasRef.value.directionType)
     }
     
-    console.log('开始绘制检测线，名称:', lineName)
+    console.log('Started drawing detection line, name:', lineName)
     return
   }
 
-  // 处理其他类型的区域添加/编辑
+  // Handle adding or editing other region types
   savePointsBeforeChange()
 
-  // 创建config的深拷贝以确保响应式更新
+  // Deep-copy config so the update is reactive
   const updatedConfig = { ...props.config }
   
-  // 确保数组也是深拷贝
+  // Deep-copy the arrays too
   if (updatedConfig.taskAreaRows) {
     updatedConfig.taskAreaRows = updatedConfig.taskAreaRows.map(row => ({ ...row }))
   }
@@ -539,58 +539,58 @@ const sureAddClick = async () => {
   }
   row.params = [...fields].map(([key, value]) => ({ key, value }))
 
-  // 触发更新事件通知父组件
-  console.log('触发config更新:', JSON.parse(JSON.stringify(updatedConfig)))
+  // Emit an update event to the parent
+  console.log('Emitting config update:', JSON.parse(JSON.stringify(updatedConfig)))
   emit('update:config', updatedConfig)
   
-  // 强制重新渲染表格
+  // Force the table to re-render
   tableKey.value++
   
-  // 强制更新表格数据显示
+  // Force the table data display to update
   nextTick(() => {
-    // 触发 handlePoints 重新处理数据
+    // Run handlePoints again to reprocess the data
     handlePoints()
   })
   
-  // 延迟关闭对话框，确保数据更新完成
+  // Close the dialog after a delay so the data update completes
   await nextTick()
   addDialogVisible.value = false
 }
 
-// 保存绘制的检测线数据
+// Save the drawn detection line data
 const saveDrawingLineData = () => {
-  console.log('开始保存绘制数据...')
+  console.log('Saving drawing data...')
   
   if (!canvasRef.value) {
-    console.error('canvasRef 不存在')
+    console.error('canvasRef does not exist')
     proxy.$message.error(t('validate.canvasMissing'))
     return
   }
   
   if (!currentDrawingLineName.value) {
-    console.error('检测线名称为空')
+    console.error('Detection line name is empty')
     proxy.$message.error(t('validate.areaNameEmpty'))
     return
   }
   
-  // 获取canvas中的绘制数据
+  // Get the drawing data from the canvas
   let result
   try {
     result = canvasRef.value.submit()
-    console.log('canvas.submit() 返回的数据:', JSON.parse(JSON.stringify(result)))
+    console.log('canvas.submit() returned:', JSON.parse(JSON.stringify(result)))
   } catch (e) {
-    console.error('调用 canvas.submit() 失败:', e)
+    console.error('canvas.submit() failed:', e)
     proxy.$message.error(t('validate.drawingDataFailed'))
     return
   }
   
   if (!result || result.length === 0) {
-    console.error('submit() 返回空数据')
+    console.error('submit() returned no data')
     proxy.$message.error(t('validate.noDrawingData'))
     return
   }
   
-  // 创建config的深拷贝
+  // Deep-copy config
   const updatedConfig = { ...props.config }
   if (updatedConfig.taskAreaRows) {
     updatedConfig.taskAreaRows = [...updatedConfig.taskAreaRows]
@@ -598,12 +598,12 @@ const saveDrawingLineData = () => {
     updatedConfig.taskAreaRows = []
   }
   
-  // 查找最新绘制的线条数据（通常是最后一个）
+  // Find the most recently drawn line (usually the last one)
   const latestDrawing = result[result.length - 1]
-  console.log('最新的绘制数据:', latestDrawing)
+  console.log('Latest drawing data:', latestDrawing)
   
   if (latestDrawing && latestDrawing.linePoints && latestDrawing.linePoints.length >= 2) {
-    // 创建新的检测线数据
+    // Build the new detection line data
     const newLineArea = {
       name: currentDrawingLineName.value,
       areaId: v4(),
@@ -613,28 +613,28 @@ const saveDrawingLineData = () => {
       index: updatedConfig.taskAreaRows.length
     }
     
-    // 如果有关联区域配置，也添加关联区域
+    // Add the associated region too, if one is configured
     if (latestDrawing.associatedAreas && latestDrawing.associatedAreas.length > 0) {
       newLineArea.associatedAreas = latestDrawing.associatedAreas
     }
     
     updatedConfig.taskAreaRows.push(newLineArea)
     
-    console.log('保存检测线数据:', newLineArea)
-    console.log('更新后的 taskAreaRows:', updatedConfig.taskAreaRows)
+    console.log('Saving detection line data:', newLineArea)
+    console.log('Updated taskAreaRows:', updatedConfig.taskAreaRows)
     
-    // 触发更新事件
+    // Emit the update event
     emit('update:config', updatedConfig)
     
-    // 强制重新渲染表格
+    // Force the table to re-render
     tableKey.value++
     
-    // 清空当前绘制的名称
+    // Clear the name of the current drawing
     currentDrawingLineName.value = ''
     
     proxy.$message.success(t('common.detectionLineSaved', { name: newLineArea.name }))
   } else {
-    console.error('linePoints 数据无效:', latestDrawing?.linePoints)
+    console.error('Invalid linePoints data:', latestDrawing?.linePoints)
     proxy.$message.error(t('validate.invalidLinePoints'))
   }
 }
@@ -642,7 +642,7 @@ const saveDrawingLineData = () => {
 const savePointsBeforeChange = () => {
   const result = canvasRef.value.submit()
   
-  // 创建config的深拷贝
+  // Deep-copy config
   const updatedConfig = { ...props.config }
   if (updatedConfig.taskAreaRows) {
     updatedConfig.taskAreaRows = [...updatedConfig.taskAreaRows]
@@ -702,7 +702,7 @@ const savePointsBeforeChange = () => {
     }
   })
   
-  // 触发更新事件
+  // Emit the update event
   emit('update:config', updatedConfig)
 }
 
@@ -714,7 +714,7 @@ const deleteArea = () => {
   savePointsBeforeChange()
   sureDeleteClick.value = false
   
-  // 创建config的深拷贝
+  // Deep-copy config
   const updatedConfig = { ...props.config }
   
   if (shieldActiveIndex.value !== null) {
@@ -729,11 +729,11 @@ const deleteArea = () => {
     }
   }
   
-  // 触发更新事件
-  console.log('删除后触发config更新:', updatedConfig)
+  // Emit the update event
+  console.log('Emitting config update after delete:', updatedConfig)
   emit('update:config', updatedConfig)
   
-  // 强制重新渲染表格
+  // Force the table to re-render
   tableKey.value++
   
   activeIndex.value = null
@@ -742,13 +742,13 @@ const deleteArea = () => {
 
 const drawLine = () => {
   if (!isDrawingLine.value) {
-    // 开始新的绘制
+    // Start a new drawing
     if ((props.config?.taskAreaRows?.length || 0) >= (props.config?.maxAreaCount || 0)) {
       return proxy.$message.error(t('validate.areaLimitReached'))
     }
     areaDialogMode.value = 'add-line'
     
-    // 创建表单配置
+    // Build the form config
     const formConfig = {
       key: 'name',
       name: t('field.name'),
@@ -757,48 +757,48 @@ const drawLine = () => {
       type: 'text',
       regexpr: '/^\\S{1,32}$/',
       failedTip: t('validate.areaNameMaxNoSpaces'),
-      value: '', // 确保初始值为空字符串
+      value: '', // Start with an empty string
       isColumn: true
     }
     
     addAreaDialogConfig.value = [formConfig]
-    console.log('drawLine设置addAreaDialogConfig:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
+    console.log('drawLine set addAreaDialogConfig:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
     
-    // 等待下一个tick，确保数据已经设置
+    // Wait for the next tick so the data has been set
     nextTick(() => {
       addDialogVisible.value = true
       activeIndex.value = null
     })
   } else {
-    // 完成当前绘制
-    console.log('完成绘制，保存检测线数据')
+    // Finish the current drawing
+    console.log('Drawing finished, saving detection line data')
     
-    // 检查是否有绘制的线条数据
+    // Check whether there is drawn line data
     if (!canvasRef.value) {
       return proxy.$message.error(t('validate.canvasMissing'))
     }
     
     const drawingPoints = canvasRef.value.drawingLinePoints
-    console.log('当前绘制的点数:', drawingPoints?.length)
+    console.log('Points drawn so far:', drawingPoints?.length)
     
     if (!drawingPoints || drawingPoints.length < 2) {
       return proxy.$message.warning(t('validate.drawAtLeastTwoPoints'))
     }
     
-    // 保存当前绘制的线条数据
+    // Save the current line data
     saveDrawingLineData()
     
-    // 结束绘制模式
+    // Leave drawing mode
     isDrawingLine.value = false
     
-    // 设置活动索引为新添加的检测线
+    // Make the new detection line the active one
     nextTick(() => {
       if (activeIndex.value === null) {
         activeIndex.value = (props.config?.taskAreaRows?.length || 1) - 1
       }
     })
     
-    console.log('绘制完成，检测线已保存')
+    console.log('Drawing finished, detection line saved')
   }
 }
 
@@ -826,26 +826,26 @@ const changeDirection = () => {
 
 const deleteDrawingLine = () => {
   if (isDrawingLine.value) {
-    // 清理绘制数据
+    // Clear the drawing data
     if (canvasRef.value) {
       canvasRef.value.drawLineOperation('delete')
       canvasRef.value.drawingLinePoints = []
       canvasRef.value.selectedPolygon = null
     }
     
-    // 结束绘制模式
+    // Leave drawing mode
     isDrawingLine.value = false
     
-    // 清空当前绘制的名称
+    // Clear the name of the current drawing
     currentDrawingLineName.value = ''
     
-    console.log('已取消当前绘制')
+    console.log('Cancelled the current drawing')
   }
 }
 
 onMounted(() => {
   handlePoints()
-  // 只在有channelId时才获取图片
+  // Fetch the image only when there is a channelId
   if (props.config?.channelId) {
     getImage()
   }
@@ -868,7 +868,7 @@ watch(() => props.config, (newVal, oldVal) => {
   }
   associatedAreaConfig.value = newVal?.areasTitle
   
-  // 只在channelId真正发生变化时获取图片
+  // Fetch the image only when channelId actually changes
   if (!oldVal || (newVal.channelId && newVal.channelId !== oldVal.channelId)) {
     getImage()
   }
@@ -893,20 +893,20 @@ watch(() => props.config?.shieldAreaRows, (newVal) => {
   }
 }, { deep: true })
 
-// 监听 addAreaDialogConfig 的变化，用于调试
+// Watch addAreaDialogConfig changes, for debugging
 watch(() => addAreaDialogConfig.value, (newVal) => {
-  console.log('addAreaDialogConfig变化:', JSON.parse(JSON.stringify(newVal)))
-  // 特别关注 name 字段的变化
+  console.log('addAreaDialogConfig changed:', JSON.parse(JSON.stringify(newVal)))
+  // Log name field changes separately
   const nameItem = newVal.find(item => item.key === 'name')
   if (nameItem) {
-    console.log('检测线名称字段变化:', nameItem.value)
+    console.log('Detection line name field changed:', nameItem.value)
   }
 }, { deep: true })
 
-// 监听对话框显示状态，确保数据同步
+// Watch the dialog visibility so the data stays in sync
 watch(() => addDialogVisible.value, (newVal) => {
   if (newVal) {
-    console.log('对话框打开时的addAreaDialogConfig:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
+    console.log('addAreaDialogConfig when the dialog opened:', JSON.parse(JSON.stringify(addAreaDialogConfig.value)))
   }
 })
 </script>

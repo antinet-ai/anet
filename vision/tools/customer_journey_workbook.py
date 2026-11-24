@@ -18,18 +18,18 @@ import zipfile
 
 NS = {'x': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
 REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
-CASE_HEADERS = ['用例ID', '旅程', '模块', '优先级', '测试内容', '前置条件', '资源',
-                '操作步骤', '预期结果', '清理恢复', '取证要求', '执行方式', '回归层级',
-                '适用边界', '来源', '执行状态', '评审意见', '实际结果/证据链接', '缺陷ID',
-                '修订', '资源编号', '执行器', '未通过原因', '失败步骤', '证据链接',
-                '测试版本', '执行时间', '清理结果', '记录来源']
-RESOURCE_HEADERS = ['资源编号', '资源名称', '类型', '准备要求', '提供方', '必填字段', '备注']
-EXTRA_HEADERS = ['用例ID', '检查ID', '检查内容']
+CASE_HEADERS = ['Case ID', 'Journey', 'Module', 'Priority', 'Test item', 'Preconditions', 'Resources',
+                'Steps', 'Expected result', 'Cleanup and restore', 'Evidence required', 'Execution method', 'Regression tier',
+                'Applicability', 'Source', 'Execution status', 'Review comments', 'Actual result / evidence links', 'Defect ID',
+                'Revision', 'Resource IDs', 'Executor', 'Failure reason', 'Failed steps', 'Evidence links',
+                'Tested version', 'Executed at', 'Cleanup result', 'Record source']
+RESOURCE_HEADERS = ['Resource IDs', 'Resource name', 'Type', 'Preparation', 'Provider', 'Required fields', 'Notes']
+EXTRA_HEADERS = ['Case ID', 'Check ID', 'Check']
 MATRIX_HEADERS = {
-    '设备矩阵': ['实例ID', '设备', '协议', '通道或码流', '组合与前置', '关联用例', '完成标志', '执行状态', '说明'],
-    '参数覆盖': ['参数记录ID', '归属类型', '归属ID', '归属名称', '参数键', '参数名称', '资源平台', '默认值', '约束或枚举', '依赖字段', '语义描述', '输入与行为测试', '关联用例', '执行状态', '评审意见'],
-    '组件覆盖': ['组件目录', '组件ID', '组件名称', '资源平台', '关联用例', '组件说明', '逐项验证', '源码依据', '执行状态', '评审意见'],
-    '接口覆盖': ['接口记录ID', '接口路径', '认证声明', '业务模块', '业务用例', '公共契约用例', '操作性质', '注册来源', '执行状态', '评审意见'],
+    'Device Matrix': ['Instance ID', 'Device', 'Protocol', 'Channel or stream', 'Combination and preconditions', 'Linked cases', 'Done when', 'Execution status', 'Description'],
+    'Parameter Coverage': ['Parameter record ID', 'Owner type', 'Owner ID', 'Owner name', 'Parameter key', 'Parameter name', 'Resource platform', 'Default', 'Constraint or enum', 'Depends on', 'Meaning', 'Input and behaviour tests', 'Linked cases', 'Execution status', 'Review comments'],
+    'Component Coverage': ['Component directory', 'Component ID', 'Component name', 'Resource platform', 'Linked cases', 'Component description', 'Item-by-item checks', 'Source reference', 'Execution status', 'Review comments'],
+    'API Coverage': ['API record ID', 'API path', 'Auth declaration', 'Business module', 'Business cases', 'Common contract cases', 'Operation type', 'Registered in', 'Execution status', 'Review comments'],
 }
 
 
@@ -110,75 +110,75 @@ def table(book, sheet, headers, required=True):
 
 
 def identifiers(value):
-    return [s.strip() for s in re.split(r'[;；,，、\n]+', str(value)) if s.strip()]
+    return [s.strip() for s in re.split(r'[;,\n]+', str(value)) if s.strip()]
 
 
 def compile_workbook(path):
     source_hash = sha256(path)
     book = workbook_cells(path)
-    overview = book.get('评审总览', {})
+    overview = book.get('Overview', {})
     settings = {cells.get(1, {}).get('value'): cells.get(2, {}).get('value', '') for cells in overview.values()}
     for row in overview.values():
-        if row.get(1, {}).get('value') in ('用例库版本', '工作簿格式', '文档类型') and row.get(2, {}).get('formula'):
+        if row.get(1, {}).get('value') in ('Casebook version', 'Workbook format', 'Document type') and row.get(2, {}).get('formula'):
             raise ValueError('Workbook settings cannot be formulas')
-    if settings.get('工作簿格式') != 'anetvision-casebook-v1':
+    if settings.get('Workbook format') != 'anetvision-casebook-v1':
         raise ValueError('Unsupported workbook format; use the maintained casebook, not the v0.1 draft')
-    if settings.get('文档类型') != '用例库':
+    if settings.get('Document type') != 'Casebook':
         raise ValueError('Result workbooks cannot be used as the maintained casebook')
-    version = settings.get('用例库版本')
+    version = settings.get('Casebook version')
     if not version or not re.fullmatch(r'\d+\.\d+\.\d+', version):
-        raise ValueError('评审总览: 用例库版本 must be semantic version, e.g. 1.1.0')
+        raise ValueError('Overview: Casebook version must be semantic version, e.g. 1.1.0')
     resources = {}
-    for n, row in table(book, '资源与缺口', RESOURCE_HEADERS):
+    for n, row in table(book, 'Resources and Gaps', RESOURCE_HEADERS):
         rid, title, kind, request, owner, fields, note = row
-        if rid in resources: raise ValueError(f'资源与缺口!A{n}: duplicate resource ID {rid}')
-        if not title or not kind or not request: raise ValueError(f'资源与缺口!row {n}: missing resource definition')
+        if rid in resources: raise ValueError(f'Resources and Gaps!A{n}: duplicate resource ID {rid}')
+        if not title or not kind or not request: raise ValueError(f'Resources and Gaps!row {n}: missing resource definition')
         resource = dict(title=title, kind=kind, request=request, owner=owner)
         if fields: resource['fields'] = identifiers(fields)
         if note: resource['note'] = note
         resources[rid] = resource
     cases = []
     modules = {}
-    for n, row in table(book, '详细用例', CASE_HEADERS):
-        d = dict(zip(CASE_HEADERS, row)); cid = d['用例ID']
-        if not re.fullmatch(r'[A-Z]+-\d+', cid): raise ValueError(f'详细用例!A{n}: invalid case ID {cid}')
-        revision = str(d['修订'])
-        if not re.fullmatch(r'[1-9]\d*', revision): raise ValueError(f'详细用例!T{n}: 修订 must be a positive integer')
-        actions = [re.sub(r'^\d+[.、]\s*', '', s).strip() for s in d['操作步骤'].splitlines() if s.strip()]
-        c = dict(id=cid, revision=int(revision), title=d['测试内容'], module=d['模块'], priority=d['优先级'], journey=d['旅程'],
-                 preconditions=d['前置条件'], requires=identifiers(d['资源编号']), resourceNotes=d['资源'],
+    for n, row in table(book, 'Test Cases', CASE_HEADERS):
+        d = dict(zip(CASE_HEADERS, row)); cid = d['Case ID']
+        if not re.fullmatch(r'[A-Z]+-\d+', cid): raise ValueError(f'Test Cases!A{n}: invalid case ID {cid}')
+        revision = str(d['Revision'])
+        if not re.fullmatch(r'[1-9]\d*', revision): raise ValueError(f'Test Cases!T{n}: Revision must be a positive integer')
+        actions = [re.sub(r'^\d+\.\s*', '', s).strip() for s in d['Steps'].splitlines() if s.strip()]
+        c = dict(id=cid, revision=int(revision), title=d['Test item'], module=d['Module'], priority=d['Priority'], journey=d['Journey'],
+                 preconditions=d['Preconditions'], requires=identifiers(d['Resource IDs']), resourceNotes=d['Resources'],
                  steps=[{'id': f'{cid}.S{i + 1:02}', 'text': text} for i, text in enumerate(actions)],
-                 assertions=[{'id': cid + '.A01', 'text': d['预期结果']}], expected=d['预期结果'], cleanup=d['清理恢复'],
-                 method=d['执行方式'], executor=d['执行器'], applicability=d['适用边界'], source=d['来源'], suite=d['回归层级'],
-                 review=d['评审意见'], evidenceRequirements=d['取证要求'])
-        if c['priority'] not in ('P0', 'P1', 'P2'): raise ValueError(f'详细用例!D{n}: priority must be P0/P1/P2')
+                 assertions=[{'id': cid + '.A01', 'text': d['Expected result']}], expected=d['Expected result'], cleanup=d['Cleanup and restore'],
+                 method=d['Execution method'], executor=d['Executor'], applicability=d['Applicability'], source=d['Source'], suite=d['Regression tier'],
+                 review=d['Review comments'], evidenceRequirements=d['Evidence required'])
+        if c['priority'] not in ('P0', 'P1', 'P2'): raise ValueError(f'Test Cases!D{n}: priority must be P0/P1/P2')
         cases.append(c)
         code = cid.split('-')[0]
-        modules.setdefault(code, {'code': code, 'name': c['module'], 'journey': c['journey'], 'route': '见功能覆盖', 'source': c['source']})
+        modules.setdefault(code, {'code': code, 'name': c['module'], 'journey': c['journey'], 'route': 'See Feature Coverage', 'source': c['source']})
     lookup = {c['id']: c for c in cases}
-    if len(lookup) != len(cases): raise ValueError('详细用例: duplicate case ID')
+    if len(lookup) != len(cases): raise ValueError('Test Cases: duplicate case ID')
     def attach(ids, aid, text, location):
         owners = identifiers(ids)
         if not owners: raise ValueError(f'{location}: missing case reference')
         for cid in owners:
             if cid not in lookup: raise ValueError(f'{location}: unknown case reference {cid}')
             lookup[cid]['assertions'].append({'id': cid + '.' + aid, 'text': text})
-    for n, r in table(book, '设备矩阵', MATRIX_HEADERS['设备矩阵']):
-        attach(r[5], r[0], f'{r[1]} / {r[2]} / {r[3]}：{r[4]}；{r[6]}。{r[8]}', f'设备矩阵!row {n}')
-    for n, r in table(book, '参数覆盖', MATRIX_HEADERS['参数覆盖']):
-        attach(r[12], r[0], f'参数 {r[3]} / {r[4]}（{r[5]}）：{r[11]}。默认值：{r[7]}；约束：{r[8]}；依赖：{r[9]}；语义：{r[10]}；平台：{r[6]}。', f'参数覆盖!row {n}')
-    for n, r in table(book, '组件覆盖', MATRIX_HEADERS['组件覆盖']):
-        attach(r[4], 'COMP-' + r[0] + '-' + r[1], f'{r[0]}/{r[1]} {r[2]}：{r[5]}；{r[6]}；平台：{r[3]}。', f'组件覆盖!row {n}')
-    for n, r in table(book, '接口覆盖', MATRIX_HEADERS['接口覆盖']):
-        attach('API-001', r[0], f'{r[1]}：匿名/登录/失效凭据边界；认证声明：{r[2]}。写操作仅对本轮对象执行。', f'接口覆盖!row {n}')
-        attach('API-002', r[0], f'{r[1]}：按当前契约准备独立合法/缺参/非法类型请求，核对字段与错误；{r[6]}。', f'接口覆盖!row {n}')
-    for n, r in table(book, '补充检查', EXTRA_HEADERS):
-        if not re.fullmatch(r'[A-Za-z0-9_-]+', r[1]) or not r[2]: raise ValueError(f'补充检查!row {n}: invalid check ID/text')
-        attach(r[0], 'EXTRA-' + r[1], r[2], f'补充检查!row {n}')
+    for n, r in table(book, 'Device Matrix', MATRIX_HEADERS['Device Matrix']):
+        attach(r[5], r[0], f'{r[1]} / {r[2]} / {r[3]}: {r[4]}; {r[6]}. {r[8]}', f'Device Matrix!row {n}')
+    for n, r in table(book, 'Parameter Coverage', MATRIX_HEADERS['Parameter Coverage']):
+        attach(r[12], r[0], f'Parameter {r[3]} / {r[4]} ({r[5]}): {r[11]}. Default: {r[7]}; constraint: {r[8]}; depends on: {r[9]}; meaning: {r[10]}; platform: {r[6]}.', f'Parameter Coverage!row {n}')
+    for n, r in table(book, 'Component Coverage', MATRIX_HEADERS['Component Coverage']):
+        attach(r[4], 'COMP-' + r[0] + '-' + r[1], f'{r[0]}/{r[1]} {r[2]}: {r[5]}; {r[6]}; platform: {r[3]}.', f'Component Coverage!row {n}')
+    for n, r in table(book, 'API Coverage', MATRIX_HEADERS['API Coverage']):
+        attach('API-001', r[0], f'{r[1]}: anonymous / logged-in / expired-credential boundaries; auth declaration: {r[2]}. Write operations run only on objects created in this round.', f'API Coverage!row {n}')
+        attach('API-002', r[0], f'{r[1]}: prepare separate valid / missing-parameter / wrong-type requests per the current contract and check fields and errors; {r[6]}.', f'API Coverage!row {n}')
+    for n, r in table(book, 'Extra Checks', EXTRA_HEADERS):
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', r[1]) or not r[2]: raise ValueError(f'Extra Checks!row {n}: invalid check ID/text')
+        attach(r[0], 'EXTRA-' + r[1], r[2], f'Extra Checks!row {n}')
     if sha256(path) != source_hash:
         raise ValueError('Workbook changed during compilation; save it and retry')
-    return dict(schemaVersion=1, version=version, title='AnetVision全量客户旅程用例库',
-                generatedFrom={'workbook': Path(path).name, 'sha256': source_hash, 'doNotEdit': '由XLSX生成；请修改正式工作簿。'},
+    return dict(schemaVersion=1, version=version, title='AnetVision full customer journey casebook',
+                generatedFrom={'workbook': Path(path).name, 'sha256': source_hash, 'doNotEdit': 'Generated from the XLSX; edit the maintained workbook instead.'},
                 resourceDefinitions=resources, modules=list(modules.values()), cases=cases)
 
 

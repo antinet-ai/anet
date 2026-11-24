@@ -38,13 +38,13 @@
         </el-table-column>
       </el-table>
 
-      <!-- 分页 -->
+      <!-- Pagination -->
       <div class="pagination-container">
         <el-pagination  @current-change="handleCurrentChange" :page-sizes="[10, 20, 50]" @size-change="handleSizeChange" :current-page="page.pageNum" :page-size="page.pageSize" :total="page.total" layout="total, sizes, prev, pager, next, jumper"></el-pagination>
       </div>
     </div>
 
-    <!-- 添加/编辑音柱 -->
+    <!-- Add/edit sound column -->
     <el-dialog :title="addDialogTitle" v-model="addDialogVisible" class="dialogtype ui-admin-dialog sound-dialog" center width="560px">
       <div v-if="addDialogVisible">
         <el-form :model="addFormData" ref="formRef" :rules="rules" :label-width="currentLocale === 'en-US' ? '200px' : '150px'" label-position="right">
@@ -135,7 +135,7 @@ import TopBar from '@/components/TopBar.vue'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { resolveI18nConfigItem } from '@/utils/i18nResource'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'SoundManagement'
 })
@@ -199,7 +199,7 @@ const addFormData = reactive({
   devId: ''
 })
 
-// IP 验证函数
+// IP validation
 function validateIP(rule, value, callback) {
   if (value === '' || typeof value === 'undefined' || value == null) {
     callback(new Error(t('boxOther.ipFormatError')))

@@ -15,7 +15,6 @@ const { archivePath } = options;
 
 const requiredSourceFiles = [
   'README.md',
-  'README.zh-CN.md',
   'RELEASE-CHECKLIST.md',
   'LICENSES.md',
   'methodology.md',
@@ -105,7 +104,7 @@ if (options.sourceOnly) {
 } else {
   console.log(
     `Validation passed: ${platformDefinitions.length} manifest-defined platforms, ${totalCases} canonical cases, ` +
-    `${reportCount} generated bilingual reports, validated VLM performance, controlled dual-CV 72-hour evidence, ` +
+    `${reportCount} generated reports, validated VLM performance, controlled dual-CV 72-hour evidence, ` +
     'relative links, public scrub, and source/generated checksums verified.',
   );
 }
@@ -438,7 +437,7 @@ function validateVlmEvidence(manifestValue, definitions) {
   }
   if (value.input?.sha256 !== manifestValue?.dataset?.sha256
       || value.input?.sizeBytes !== manifestValue?.dataset?.sizeBytes
-      || value.prompt?.text !== '判断有没有人') {
+      || value.prompt?.text !== 'Determine whether a person is present') {
     fail(`${label} controlled input or prompt differs from the frozen protocol`);
   }
 
@@ -1094,9 +1093,7 @@ function readArchiveEntry(archive, entry) {
 }
 
 function validateCanonicalSourceLayout(definitions) {
-  for (const relativePath of ['report.html', 'report.zh-CN.html']) {
-    if (fs.existsSync(path.join(root, relativePath))) fail(`generated report must not be tracked in canonical source: ${relativePath}`);
-  }
+  if (fs.existsSync(path.join(root, 'report.html'))) fail('generated report must not be tracked in canonical source: report.html');
   const resultsRoot = path.join(root, 'results');
   if (!fs.existsSync(resultsRoot)) return;
   const allowedRootEntries = new Set([
@@ -1135,27 +1132,23 @@ function validateGeneratedPack(outputRoot, manifestValue, platforms, vlmValue, d
   );
   const expectedReports = [
     'report.html',
-    'report.zh-CN.html',
     'results/dual-cv-72h/report.html',
-    'results/dual-cv-72h/report.zh-CN.html',
   ];
   for (const platform of platforms) {
-    for (const localeSuffix of ['', '.zh-CN']) {
-      expectedReports.push(
-        `results/${platform.platformId}/report${localeSuffix}.html`,
-        `results/${platform.platformId}/cases/report${localeSuffix}.html`,
-        `results/${platform.platformId}/single-workload/report${localeSuffix}.html`,
-        `results/${platform.platformId}/concurrent-mixed/report${localeSuffix}.html`,
-      );
-      if (dualCv72HourByPlatform.has(platform.platformId)) {
-        expectedReports.push(`results/${platform.platformId}/dual-cv-72h/report${localeSuffix}.html`);
-      }
-      if (vlmIds.has(platform.platformId)) {
-        expectedReports.push(`results/${platform.platformId}/vlm-observation/report${localeSuffix}.html`);
-      }
-      for (const benchmarkCase of platform.cases) {
-        expectedReports.push(`results/${platform.platformId}/cases/${benchmarkCase.caseId}/report${localeSuffix}.html`);
-      }
+    expectedReports.push(
+      `results/${platform.platformId}/report.html`,
+      `results/${platform.platformId}/cases/report.html`,
+      `results/${platform.platformId}/single-workload/report.html`,
+      `results/${platform.platformId}/concurrent-mixed/report.html`,
+    );
+    if (dualCv72HourByPlatform.has(platform.platformId)) {
+      expectedReports.push(`results/${platform.platformId}/dual-cv-72h/report.html`);
+    }
+    if (vlmIds.has(platform.platformId)) {
+      expectedReports.push(`results/${platform.platformId}/vlm-observation/report.html`);
+    }
+    for (const benchmarkCase of platform.cases) {
+      expectedReports.push(`results/${platform.platformId}/cases/${benchmarkCase.caseId}/report.html`);
     }
   }
   const actualReports = walk(outputRoot)
@@ -1174,105 +1167,87 @@ function validateGeneratedPack(outputRoot, manifestValue, platforms, vlmValue, d
     const file = path.join(outputRoot, ...report.split('/'));
     if (!fs.existsSync(file)) continue;
     const html = fs.readFileSync(file, 'utf8');
-    const expectedLang = report.endsWith('.zh-CN.html') ? 'zh-CN' : 'en';
     const actualLang = html.match(/<html\b[^>]*\blang=["']([^"']+)["']/i)?.[1];
-    if (actualLang !== expectedLang) fail(`generated report has incorrect lang: ${report}`);
+    if (actualLang !== 'en') fail(`generated report has incorrect lang: ${report}`);
     if (!/<html\b[^>]*>/iu.test(html) || !/<title>[^<]+<\/title>/iu.test(html) || !/<\/html>\s*$/iu.test(html)) {
       fail(`generated report is incomplete: ${report}`);
     }
     if (/\b(?:undefined|NaN)\b|\[object Object\]/.test(html)) fail(`generated report contains an unresolved value: ${report}`);
   }
 
-  for (const rootReport of ['report.html', 'report.zh-CN.html']) {
-    const html = fs.readFileSync(path.join(outputRoot, rootReport), 'utf8');
-    for (const platform of platforms) {
-      if (!html.includes(platform.platform)) fail(`${rootReport} is missing release platform ${platform.platform}`);
-    }
+  const rootReportHtml = fs.readFileSync(path.join(outputRoot, 'report.html'), 'utf8');
+  for (const platform of platforms) {
+    if (!rootReportHtml.includes(platform.platform)) fail(`report.html is missing release platform ${platform.platform}`);
   }
 
-  for (const relative of ['results/dual-cv-72h/report.html', 'results/dual-cv-72h/report.zh-CN.html']) {
-    const html = fs.readFileSync(path.join(outputRoot, ...relative.split('/')), 'utf8');
-    for (const platform of platforms) {
-      if (!html.includes(platform.platform)) fail(`${relative} is missing long-run platform ${platform.platform}`);
-    }
+  const longRunReportHtml = fs.readFileSync(path.join(outputRoot, 'results', 'dual-cv-72h', 'report.html'), 'utf8');
+  for (const platform of platforms) {
+    if (!longRunReportHtml.includes(platform.platform)) fail(`results/dual-cv-72h/report.html is missing long-run platform ${platform.platform}`);
   }
 
   for (const platform of platforms) {
     const observation = dualCv72HourByPlatform.get(platform.platformId);
     if (!observation) continue;
-    for (const localeSuffix of ['', '.zh-CN']) {
-      const relative = `results/${platform.platformId}/dual-cv-72h/report${localeSuffix}.html`;
-      const html = fs.readFileSync(path.join(outputRoot, ...relative.split('/')), 'utf8');
-      if (!html.includes(platform.platform)
-          || !html.includes(String(observation.configuredChannels))
-          || !html.includes(String(observation.samples.observed))
-          || !html.includes(String(observation.fps.minimum))
-          || !html.includes(observation.status)) {
-        fail(`${relative} does not project the canonical platform observation`);
-      }
+    const relative = `results/${platform.platformId}/dual-cv-72h/report.html`;
+    const html = fs.readFileSync(path.join(outputRoot, ...relative.split('/')), 'utf8');
+    if (!html.includes(platform.platform)
+        || !html.includes(String(observation.configuredChannels))
+        || !html.includes(String(observation.samples.observed))
+        || !html.includes(String(observation.fps.minimum))
+        || !html.includes(observation.status)) {
+      fail(`${relative} does not project the canonical platform observation`);
     }
   }
 
   for (const observation of vlmValue?.observations ?? []) {
     const acceptance = vlmValue?.endToEndAcceptance?.platforms?.find((item) => item.platformId === observation.platformId);
     const platform = platforms.find((item) => item.platformId === observation.platformId);
-    for (const localeSuffix of ['', '.zh-CN']) {
-      const relative = `results/${observation.platformId}/vlm-observation/report${localeSuffix}.html`;
-      const html = fs.readFileSync(path.join(outputRoot, ...relative.split('/')), 'utf8');
-      if (!html.includes(platform?.platform)
-          || !html.includes(String(observation.capacityBoundary?.verifiedPassingChannels))
-          || !html.includes(String(observation.capacityBoundary?.firstFailureChannels))
-          || !html.includes(observation.package?.sha256)
-          || !html.includes(observation.modelIdentity?.model?.sha256)
-          || !html.includes(acceptance?.evidenceSha256)
-          || !html.includes(String(acceptance?.evidenceSizeBytes))) {
-        fail(`${relative} does not project the frozen VLM result and end-to-end evidence identity`);
-      }
+    const relative = `results/${observation.platformId}/vlm-observation/report.html`;
+    const html = fs.readFileSync(path.join(outputRoot, ...relative.split('/')), 'utf8');
+    if (!html.includes(platform?.platform)
+        || !html.includes(String(observation.capacityBoundary?.verifiedPassingChannels))
+        || !html.includes(String(observation.capacityBoundary?.firstFailureChannels))
+        || !html.includes(observation.package?.sha256)
+        || !html.includes(observation.modelIdentity?.model?.sha256)
+        || !html.includes(acceptance?.evidenceSha256)
+        || !html.includes(String(acceptance?.evidenceSizeBytes))) {
+      fail(`${relative} does not project the frozen VLM result and end-to-end evidence identity`);
     }
   }
 
-  for (const reportName of ['report.html', 'report.zh-CN.html']) {
-    const file = path.join(outputRoot, reportName);
-    if (!fs.existsSync(file)) continue;
-    const html = fs.readFileSync(file, 'utf8');
-    for (const platform of platforms) {
-      for (const target of [
-        `results/${platform.platformId}/${reportName}`,
-        `results/${platform.platformId}/single-workload/${reportName}`,
-        `results/${platform.platformId}/concurrent-mixed/${reportName}`,
-        `results/${platform.platformId}/cases/${reportName}`,
-        ...(dualCv72HourByPlatform.has(platform.platformId) ? [`results/${platform.platformId}/dual-cv-72h/${reportName}`] : []),
-        ...(vlmIds.has(platform.platformId) ? [`results/${platform.platformId}/vlm-observation/${reportName}`] : []),
-      ]) {
-        if (!reportLinks(html).has(target)) fail(`${reportName}: missing report link ${target}`);
-      }
-    }
-    if (!reportLinks(html).has(`results/dual-cv-72h/${reportName}`)) {
-      fail(`${reportName}: missing multi-platform 72-hour report link`);
+  const reportName = 'report.html';
+  const rootReportLinks = reportLinks(rootReportHtml);
+  for (const platform of platforms) {
+    for (const target of [
+      `results/${platform.platformId}/${reportName}`,
+      `results/${platform.platformId}/single-workload/${reportName}`,
+      `results/${platform.platformId}/concurrent-mixed/${reportName}`,
+      `results/${platform.platformId}/cases/${reportName}`,
+      ...(dualCv72HourByPlatform.has(platform.platformId) ? [`results/${platform.platformId}/dual-cv-72h/${reportName}`] : []),
+      ...(vlmIds.has(platform.platformId) ? [`results/${platform.platformId}/vlm-observation/${reportName}`] : []),
+    ]) {
+      if (!rootReportLinks.has(target)) fail(`${reportName}: missing report link ${target}`);
     }
   }
+  if (!rootReportLinks.has(`results/dual-cv-72h/${reportName}`)) {
+    fail(`${reportName}: missing multi-platform 72-hour report link`);
+  }
 
-  for (const suffix of ['', '.zh-CN']) {
-    const reportName = `report${suffix}.html`;
-    const longRunReport = path.join(outputRoot, 'results', 'dual-cv-72h', reportName);
-    if (fs.existsSync(longRunReport)) {
-      const html = fs.readFileSync(longRunReport, 'utf8');
-      for (const platform of platforms.filter((item) => dualCv72HourByPlatform.has(item.platformId))) {
-        const target = `../${platform.platformId}/dual-cv-72h/${reportName}`;
-        if (!reportLinks(html).has(target)) fail(`results/dual-cv-72h/${reportName}: missing platform link ${target}`);
-      }
-      if (!reportLinks(html).has('../dual-cv-72h.json')) {
-        fail(`results/dual-cv-72h/${reportName}: missing canonical long-run link`);
-      }
-    }
+  const longRunReportLinks = reportLinks(longRunReportHtml);
+  for (const platform of platforms.filter((item) => dualCv72HourByPlatform.has(item.platformId))) {
+    const target = `../${platform.platformId}/dual-cv-72h/${reportName}`;
+    if (!longRunReportLinks.has(target)) fail(`results/dual-cv-72h/${reportName}: missing platform link ${target}`);
+  }
+  if (!longRunReportLinks.has('../dual-cv-72h.json')) {
+    fail(`results/dual-cv-72h/${reportName}: missing canonical long-run link`);
+  }
 
-    for (const platform of platforms.filter((item) => dualCv72HourByPlatform.has(item.platformId))) {
-      const platformOverview = path.join(outputRoot, 'results', platform.platformId, reportName);
-      if (!fs.existsSync(platformOverview)) continue;
-      const html = fs.readFileSync(platformOverview, 'utf8');
-      if (!reportLinks(html).has(`dual-cv-72h/${reportName}`)) {
-        fail(`results/${platform.platformId}/${reportName}: missing 72-hour detail link`);
-      }
+  for (const platform of platforms.filter((item) => dualCv72HourByPlatform.has(item.platformId))) {
+    const platformOverview = path.join(outputRoot, 'results', platform.platformId, reportName);
+    if (!fs.existsSync(platformOverview)) continue;
+    const html = fs.readFileSync(platformOverview, 'utf8');
+    if (!reportLinks(html).has(`dual-cv-72h/${reportName}`)) {
+      fail(`results/${platform.platformId}/${reportName}: missing 72-hour detail link`);
     }
   }
 
@@ -1306,7 +1281,6 @@ function validateGeneratedPack(outputRoot, manifestValue, platforms, vlmValue, d
   const expectedLongRunIndex = {
     canonical: 'dual-cv-72h.json',
     report: 'dual-cv-72h/report.html',
-    reportZhCn: 'dual-cv-72h/report.zh-CN.html',
     claimClass: dualCv72HourValue?.claim?.class,
   };
   if (!deepEqual(index?.longRun, expectedLongRunIndex)) {
@@ -1320,8 +1294,7 @@ function validateGeneratedPack(outputRoot, manifestValue, platforms, vlmValue, d
     const item = indexPlatforms.find((entry) => entry?.platformId === platform.platformId);
     const hasObservation = dualCv72HourByPlatform.has(platform.platformId);
     if (item?.longRunObservation !== (hasObservation ? 'dual-cv-72h.json' : null)
-        || item?.longRunReport !== (hasObservation ? `${platform.platformId}/dual-cv-72h/report.html` : null)
-        || item?.longRunReportZhCn !== (hasObservation ? `${platform.platformId}/dual-cv-72h/report.zh-CN.html` : null)) {
+        || item?.longRunReport !== (hasObservation ? `${platform.platformId}/dual-cv-72h/report.html` : null)) {
       fail(`generated index long-run links differ for ${platform.platformId}`);
     }
   }
@@ -1347,7 +1320,6 @@ function validateGeneratedPack(outputRoot, manifestValue, platforms, vlmValue, d
         publicationPass: observation?.integrity?.publicationPass ?? null,
         status: observation?.status ?? null,
         report: observation ? `${platform.platformId}/dual-cv-72h/report.html` : null,
-        reportZhCn: observation ? `${platform.platformId}/dual-cv-72h/report.zh-CN.html` : null,
       };
     }),
   };
@@ -1369,8 +1341,8 @@ function validatePublicScrub(files, packRoot, label) {
     [/\b[A-Za-z]:[\\/](?![\\/])[^\s<>"']*/g, 'Windows absolute path'],
     [/(?:^|[\s"'(=])\/(?:home|root|Users|data|var|tmp|opt|mnt|srv|etc)\/[^\s<>"')]+/gm, 'Linux absolute path'],
     [/\b(?:linaro|moons|admin123|songyuhang|123456)\b/gi, 'known credential'],
-    [/\b(?:username|user|account|账号|用户名)\b\s*[:=：]\s*["']?(?:admin|root|linaro|moons|songyuhang)\b/gi, 'credential/account value'],
-    [/\b(?:password|passwd|credential|secret|access[_-]?token)\b\s*[:=：]\s*["']?(?!<|\$\{|redacted\b|not-set\b)[A-Za-z0-9@#$%^&*._-]{4,}/gi, 'credential-like value'],
+    [/\b(?:username|user|account)\b\s*[:=]\s*["']?(?:admin|root|linaro|moons|songyuhang)\b/gi, 'credential/account value'],
+    [/\b(?:password|passwd|credential|secret|access[_-]?token)\b\s*[:=]\s*["']?(?!<|\$\{|redacted\b|not-set\b)[A-Za-z0-9@#$%^&*._-]{4,}/gi, 'credential-like value'],
     [/:\/\/[^/\s:@]+:[^@\s/]+@/g, 'credential embedded in URL'],
     [/\b20230808003\b/g, 'device serial number'],
     [/\b(?:5\.10\.4(?:-[a-z0-9-]+)?|6\.1\.118)\b/gi, 'non-public kernel identity'],
@@ -1445,7 +1417,7 @@ function validateJsonReferences(packRoot, file, value, generatedFallbackRoot) {
   const referenceKeys = new Set([
     '$schema', 'manifest', 'releaseManifest', 'environment', 'models', 'dataset', 'card', 'overview',
     'concurrentMixed', 'singleWorkload', 'vlmObservation', 'vlmObservations', 'caseSchema', 'canonicalSmallModelCases',
-    'cases', 'canonical', 'summary', 'report', 'reportZhCn', 'metrics', 'command', 'testLog', 'results',
+    'cases', 'canonical', 'summary', 'report', 'metrics', 'command', 'testLog', 'results',
   ]);
   visit(value, null);
   function visit(node, key) {

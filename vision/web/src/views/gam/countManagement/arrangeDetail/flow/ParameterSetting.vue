@@ -1,6 +1,6 @@
 <template>
   <div class="param-setting-body">
-    <!-- 添加模式切换按钮 -->
+    <!-- Mode toggle button -->
     <div class="mode-switch">
       <el-radio-group v-model="viewMode" size="small">
         <el-radio-button value="simple">{{ t('glossary.simpleMode') }}</el-radio-button>
@@ -15,7 +15,7 @@
         <div class="show-level param-header">{{ t('glossary.displayLevel') }}</div>
       </div>
       <div class="box" :class="{'simple-box': viewMode === 'simple'}" v-for="(item,index) in formData" :key="index" :draggable="!isEditing && !isSelecting" @dragstart="dragstart($event,index)" @dragenter="dragenter($event, index)" @dragover="dragover($event, index)" @mousedown="handleMouseDown" @mouseup="handleMouseUp">
-        <!-- 精简模式下只显示基础信息 -->
+        <!-- Compact mode shows only basic info -->
         <template v-if="viewMode === 'simple'">
           <div class="simple-mode">
             <div class="simple-item">
@@ -71,7 +71,7 @@
           </div>
         </template>
 
-        <!-- 详细模式显示原有内容 -->
+        <!-- Detailed mode shows the full content -->
         <template v-else>
           <el-checkbox v-model="item.checkedClient" :true-value="0" :false-value="2" class="hidden-top">
             {{ t('glossary.notHidden') }}
@@ -81,7 +81,7 @@
           </div>
           <!-- <el-button class="el-icon-close fork" @click="forkClick(item,index)" :disabled="item.level == '2'"></el-button> -->
 
-          <!-- 父组件 -->
+          <!-- Parent component -->
           <div v-if="item.showFather" style="margin-top:10px;">
             <div>
               {{ t('glossary.childShowCondition') }}
@@ -107,7 +107,7 @@
             <el-divider></el-divider>
           </div>
 
-          <!-- 子组件 -->
+          <!-- Child component -->
           <div v-if="item.dependOn && !item.showFather" style="margin-top:10px;">
             <div>
               {{ t('glossary.childShowCondition') }}
@@ -202,7 +202,7 @@
       <div v-if="viewMode === 'simple'" class="simple-tips">
         {{ t('glossary.simpleTip') }}
       </div>
-      <!-- 添加组件 -->
+      <!-- Add component -->
       <div v-if="viewMode==='detail'" class="btn">
         <button type="button" class="add-card" @click="addModule">
           <el-icon class="add-card-icon">
@@ -338,7 +338,7 @@ watch(
   { deep: true }
 )
 
-// 添加标志防止递归更新
+// Flag that prevents recursive updates
 const isUpdatingFormData = ref(false)
 
 watch(
@@ -509,7 +509,7 @@ const init = () => {
           }
         })
         arr1.enumeration = str
-        // 同时设置 options，避免在 watch 中修改
+        // Set options here too, to avoid changing them inside the watch
         arr1.options = item.options
       }
       formData.value.push(arr1)
@@ -1015,7 +1015,7 @@ defineExpose({
   color: var(--primary-color);
 }
 
-/* 非激活态悬停反馈 */
+/* Hover feedback when inactive */
 :deep(.mode-switch
     .el-radio-button:not(.is-active)
     .el-radio-button__inner:hover) {
@@ -1070,7 +1070,7 @@ defineExpose({
   :deep(.el-slider) { width: calc(100% - 16px); margin: 0 8px; }
 
   &.slider-value {
-    padding-top: 8px; // 微调滑块位置
+    padding-top: 8px; // Fine-tune the slider position
   }
 }
 
@@ -1106,7 +1106,7 @@ defineExpose({
   .simple-tips { min-width: 620px; }
 }
 
-// 修改单选按钮组样式
+// Radio button group styles
 :deep(.el-radio-group) {
   .el-radio {
     margin-right: 15px;
@@ -1116,7 +1116,7 @@ defineExpose({
   }
 }
 
-// 详细模式内表单控件主题适配
+// Theme adjustments for form controls in detailed mode
 :deep(.el-input__wrapper),
 :deep(.el-select .el-input__wrapper),
 :deep(.el-textarea__inner) {

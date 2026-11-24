@@ -1,28 +1,28 @@
 # scenario-bench
 
-`scenario-bench` 是 AnetVision 场景任务压测工具。它在控制 PC 上运行，通过设备 HTTP API 完成算法编排导入、视频通道准备、任务绑定、阶梯式并发加压、运行指标采样和报告生成。
+`scenario-bench` is the AnetVision scenario task load-testing tool. It runs on a control PC and uses the device HTTP API to import the algorithm layout, prepare video channels, bind tasks, add concurrent load in steps, sample runtime metrics and write reports.
 
-工具目标是产出可复现、可解释的容量上限结论，例如“某设备、某软件版本、某算法编排、某输入视频下，容量上限为 15 路；16 路因平均丢弃率超过阈值失败”。
+Its goal is a reproducible, explainable capacity-limit conclusion, for example: "for this device, software version, algorithm layout and input video, the capacity limit is 15 channels; 16 channels failed because the average discard rate exceeded the threshold."
 
-设计背景见 [docs/guide/scenario-benchmark-design.md](../../docs/guide/scenario-benchmark-design.md)。
+For the design background see [docs/guide/scenario-benchmark-design.md](../../docs/guide/scenario-benchmark-design.md).
 
-## 环境要求
+## Requirements
 
 - Node.js >= 20
-- 控制 PC 可访问被测设备 Web/API 地址
-- 已在 AnetVision Web 页面完成目标场景任务编排，并导出算法编排模板
-- 场景包中包含导出的算法编排模板和输入视频
+- The control PC can reach the Web/API address of the device under test
+- The target scenario task has been laid out in the AnetVision Web page and its algorithm layout template exported
+- The scenario package contains the exported algorithm layout template and the input video
 
-安装依赖：
+Install dependencies:
 
 ```bash
 cd tools/scenario-bench
 npm install
 ```
 
-## 快速运行
+## Quick start
 
-建议先执行 `doctor`，确认场景包、视频、输出目录和设备登录均正常：
+Run `doctor` first to confirm that the scenario package, video, output directory and device login are all in order:
 
 ```bash
 node src/cli.js doctor \
@@ -33,7 +33,7 @@ node src/cli.js doctor \
   --password admin
 ```
 
-自动化环境推荐通过环境变量传入设备短期 token，避免凭据出现在命令行历史和报告中：
+In automated environments, pass a short-lived device token through an environment variable so credentials stay out of the shell history and the reports:
 
 ```bash
 export ANET_VISION_BENCH_TOKEN='<short-lived-token>'
@@ -43,7 +43,7 @@ node src/cli.js doctor \
   --token-env ANET_VISION_BENCH_TOKEN
 ```
 
-检查通过后运行压测：
+Once the checks pass, run the load test:
 
 ```bash
 node src/cli.js run \
@@ -56,16 +56,16 @@ node src/cli.js run \
   --verbose
 ```
 
-输出目录包含：
+The output directory contains:
 
-| 文件 | 说明 |
+| File | Description |
 | --- | --- |
-| `report.html` | 面向人工阅读的报告，包含容量结论、判定口径、路数结果和阈值明细 |
-| `summary.json` | 机器可读摘要，适合后续做批量汇总或版本对比 |
-| `metrics.json` | 完整采样数据，包含每个 tick 的通道指标和硬件资源 |
-| `metrics.partial.json` | 运行过程中每 30 秒更新的临时采样文件，用于异常中断兜底且不让证据写盘干扰采样周期 |
+| `report.html` | Human-readable report with the capacity conclusion, evaluation criteria, channel results and threshold details |
+| `summary.json` | Machine-readable summary, suited to batch aggregation or version comparison |
+| `metrics.json` | Full sample data, with per-tick channel metrics and hardware resources |
+| `metrics.partial.json` | Temporary sample file updated every 30 seconds during the run; it covers abnormal interruptions without letting evidence writes disturb the sampling period |
 
-长稳任务运行期间可对临时采样做只读检查点审计。检查点不会停止任务，也不会把“尚未跑满时长”误判为通过：
+During a long stability run you can audit the temporary samples at read-only checkpoints. A checkpoint never stops the task, and it never reports "duration not yet reached" as a pass:
 
 ```bash
 node src/cli.js checkpoint \
@@ -84,23 +84,23 @@ node src/cli.js checkpoint \
   --max-rga-bound-requantize-avg-ms 2
 ```
 
-输出结论只有三种：`IN_PROGRESS` 表示时长尚未达到且其余门禁正常（命令退出码 3），`FAIL` 表示连续性、负载、资源或原生媒体链路存在失败（退出码 1），`PASS` 仅在时长达到且全部必需检查通过时产生（命令退出码 0）。`gate-hours` 从首次观测到目标路数、活动路数和唯一通道数均达到配置负载时开始累计；登录、建连和部分路数爬坡只计入 `runAgeSec`，不计入验收使用的 `fullLoadCoverageSec`。审计覆盖采样间断/新鲜度、固定路数、逐通道 FPS 与丢帧、CPU/内存/磁盘、内存池增长、MPP/RGA/RKNN 失败及计数器回退、延迟 Copy-out 记账、OSD/编码/发布帧流和 SRS 发布流；针对原生 RKNN 路径还可要求 MPP DMA-BUF 输入、分类裁剪 DMA-BUF、全部 forward 的 INT8 直绑覆盖和必要符号位变换的平均耗时。输入和候选身份文件的 SHA-256 会写入结果。
+There are only three outcomes: `IN_PROGRESS` means the duration has not been reached and every other gate is fine (exit code 3); `FAIL` means continuity, load, resources or the native media path failed (exit code 1); `PASS` is produced only when the duration is reached and every required check passes (exit code 0). `gate-hours` starts counting from the first observation where the target channel count, active channel count and unique channel count all reach the configured load; login, connection setup and the partial ramp count only toward `runAgeSec`, not toward the `fullLoadCoverageSec` used for acceptance. The audit covers sampling gaps and freshness, a fixed channel count, per-channel FPS and dropped frames, CPU/memory/disk, memory pool growth, MPP/RGA/RKNN failures and counter rollbacks, deferred copy-out accounting, the OSD/encode/publish frame flow and SRS publish streams. For the native RKNN path it can also require MPP DMA-BUF input, classification-crop DMA-BUF, INT8 direct binding on every forward pass and the average time of the required sign-bit conversion. The SHA-256 of the input and candidate identity files is written into the result.
 
-## 创建场景包
+## Creating a scenario package
 
-场景包依赖一个预先导出的算法编排模板。该模板不是工具自动生成的，需要先在 AnetVision Web 页面上完成一次场景任务编排，然后从平台导出。
+A scenario package depends on an algorithm layout template exported beforehand. The tool does not generate this template: lay out the scenario task once in the AnetVision Web page, then export it from the platform.
 
-推荐流程：
+Recommended flow:
 
-1. 在被测设备或同软件版本设备上，通过 Web 页面创建目标场景任务。
-2. 完成算法流程、原子能力、阈值、FPS、告警节点、调度等业务参数配置。
-3. 确认该任务可以在单路视频上正常运行。
-4. 从平台导出算法编排模板，保存为 `algorithm-template.json`。
-5. 使用 `init-scenario` 将模板、输入视频和压测阶梯配置组装成场景包。
+1. On the device under test, or a device with the same software version, create the target scenario task in the Web page.
+2. Configure the algorithm flow, atomic capabilities, thresholds, FPS, alarm nodes, schedule and other business parameters.
+3. Confirm the task runs correctly on a single video channel.
+4. Export the algorithm layout template from the platform and save it as `algorithm-template.json`.
+5. Use `init-scenario` to assemble the template, input video and load steps into a scenario package.
 
-`scenario-bench` 会在压测开始前调用 `algorithm/layout/save`，把这个导出的编排模板导入到本次被测设备上。因此，同一个场景包可以复用于同型号或同软件版本设备的横向对比；但如果算法版本、编排结构或业务参数发生变化，应重新导出模板。
+Before the load test starts, `scenario-bench` calls `algorithm/layout/save` to import this exported layout template into the device under test. The same scenario package can therefore be reused to compare devices of the same model or software version; if the algorithm version, layout structure or business parameters change, export the template again.
 
-可以用 `init-scenario` 从导出的算法模板和视频快速生成场景包：
+`init-scenario` builds a scenario package from the exported algorithm template and a video:
 
 ```bash
 node src/cli.js init-scenario \
@@ -108,32 +108,32 @@ node src/cli.js init-scenario \
   --template C:/path/to/algorithm-template.json \
   --video C:/path/to/input.mp4 \
   --output scenarios/my-scenario \
-  --display-name "未戴安全帽检测 - fps5" \
+  --display-name "No Safety Helmet Detection - fps5" \
   --algorithm-id 99898 \
   --schedule-id e89c6c6385e5454b35cde0d1653vg
 ```
 
-生成后建议立即执行：
+Run this right after generating it:
 
 ```bash
 node src/cli.js doctor --scenario scenarios/my-scenario --output reports/my-scenario
 ```
 
-## 场景包结构
+## Scenario package layout
 
-一个场景包是一个目录，`scenario.yml` 是唯一配置入口。单任务和多任务使用同一套模型：单任务只是 `tasks` 里只有一个元素。
+A scenario package is a directory, and `scenario.yml` is its only configuration entry point. Single-task and multi-task scenarios use the same model: a single task is just a `tasks` list with one element.
 
-| 文件 | 说明 |
+| File | Description |
 | --- | --- |
-| `scenario.yml` | 场景名称、通道池、任务列表、容量扫描范围和阈值 |
-| `algorithm-template.json` 或其他模板 JSON | 从平台导出的算法编排模板；每个 task 可指定自己的模板 |
-| `*.mp4` | local 模式下的本地输入视频 |
+| `scenario.yml` | Scenario name, channel pool, task list, capacity scan range and thresholds |
+| `algorithm-template.json` or another template JSON | Algorithm layout template exported from the platform; each task can name its own template |
+| `*.mp4` | Local input video for `local` mode |
 
-`scenario.yml` 示例：
+`scenario.yml` example:
 
 ```yaml
 name: "no-helmet-99898-fps5"
-displayName: "未戴安全帽检测(算法 99898, fps5)"
+displayName: "No Safety Helmet Detection (algorithm 99898, fps5)"
 sampleIntervalSec: 3
 
 channels:
@@ -145,7 +145,7 @@ channels:
 
 tasks:
   - id: no-helmet
-    displayName: 未戴安全帽检测
+    displayName: No Safety Helmet Detection
     type: cv
     algorithmId: "99898"
     scheduleId: "e89c6c6385e5454b35cde0d1653vg"
@@ -165,46 +165,46 @@ thresholds:
     maxPacketDiscardRate: 0.01
 ```
 
-默认运行模式为 `--profile capacity`，工具会将 `loadProfile` 展开为连续路数扫描。以上配置表示最多扫描到 24 路，实际执行路数为 `1,2,3,...,24`。`holdSec` 使用相邻配置的保持时间；常规场景中保持各项一致即可。若某个 step 省略 `holdSec`，工具会按 workload 类型填默认值：纯 CV 场景 30s，包含 VLM 任务的场景 60s；显式配置始终优先。
+The default run mode is `--profile capacity`: the tool expands `loadProfile` into a contiguous channel scan. The configuration above scans up to 24 channels, running `1,2,3,...,24`. `holdSec` takes the hold time of the neighbouring configured step; in a normal scenario keep them all equal. If a step omits `holdSec`, the tool fills in a default by workload type: 30s for pure CV scenarios and 60s for scenarios with a VLM task. An explicit value always wins.
 
-核心语义：
+Core semantics:
 
-- `channels` 定义通道池和视频源；`repeatCount: 0` 表示 local 视频循环播放。
-- `tasks` 定义可绑定到通道的算法任务，每个任务有自己的算法模板、调度和任务类型。
-- 工具会自动解析模板：存在 `DA_00003`/`PDA_00003` 时识别为可观测的 VLM 任务，
-  无需手工修改 `type`。
-- `BA_00004.enableLlmReview=1` 属于告警节点内部的嵌套审核。当前 RunningDetail 不暴露
-  该内部调用的计数与耗时，因此工具会在运行前明确拒绝这类场景，避免回退到 detector
-  指标后产生看似正常但错误的报告。
-- `bindings` 可选，定义任务与通道的绑定矩阵；省略时所有任务绑定当前阶梯中的全部通道。
-- 单任务、多任务使用同一条执行链路：导入所有任务模板 -> 创建通道池 -> 按阶梯增加通道 -> 按绑定矩阵批量绑定任务 -> 采样 -> 判定 -> 生成报告。
+- `channels` defines the channel pool and video sources; `repeatCount: 0` loops the local video.
+- `tasks` defines the algorithm tasks that can be bound to channels; each task has its own algorithm template, schedule and task type.
+- The tool parses templates automatically: a template with `DA_00003`/`PDA_00003` is recognized as an observable VLM task,
+  with no manual `type` change.
+- `BA_00004.enableLlmReview=1` is a nested review inside the alarm node. RunningDetail does not expose
+  the count or duration of that internal call, so the tool refuses such scenarios before the run instead of falling back to detector
+  metrics and producing a report that looks normal but is wrong.
+- `bindings` is optional and defines the task-to-channel binding matrix; when omitted, every task binds to every channel in the current step.
+- Single-task and multi-task runs share one execution path: import all task templates -> create the channel pool -> add channels step by step -> batch-bind tasks per the binding matrix -> sample -> evaluate -> write the report.
 
-`bindings[].channels` 可以使用：
+`bindings[].channels` accepts:
 
-| 写法 | 含义 |
+| Form | Meaning |
 | --- | --- |
-| `all` | 绑定当前阶梯中的全部通道 |
-| `[1, 2, 3]` | 绑定第 1/2/3 个通道（1-based） |
-| `{ from: 1, to: 8 }` | 绑定第 1 到第 8 个通道 |
+| `all` | Bind every channel in the current step |
+| `[1, 2, 3]` | Bind channels 1, 2 and 3 (1-based) |
+| `{ from: 1, to: 8 }` | Bind channels 1 through 8 |
 
-报告会同时输出整体容量结论和分任务汇总。整体容量仍表示“该 workload 在当前判定阈值下可稳定支撑的最大通道数”；分任务汇总用于定位多任务压测中是哪一个任务先成为瓶颈。
+The report gives both an overall capacity conclusion and a per-task summary. Overall capacity still means "the maximum number of channels this workload sustains stably under the current thresholds"; the per-task summary shows which task becomes the bottleneck first in a multi-task load test.
 
-### 任务策略与 VLM
+### Task strategies and VLM
 
-`tasks[].type` 会选择不同的判定策略：
+`tasks[].type` selects the evaluation strategy:
 
-| type | 策略 | 默认判定口径 |
+| type | Strategy | Default criteria |
 | --- | --- | --- |
-| `cv` | 传统视觉算法 | 检测/关键链路延时、丢弃率；运行期 FPS 熔断使用 1 路基线折半 |
-| `vlm` | 视觉语言模型分析 | 分析 FPS 达标率、采样缺失率、可选端到端延时；运行期不使用基线折半 |
+| `cv` | Classic vision algorithm | Detection/critical path latency and discard rate; the runtime FPS fuse trips at half the 1-channel baseline |
+| `vlm` | Vision-language model analysis | Analysis FPS attainment rate, sample missing rate and optional end-to-end latency; no baseline-halving at runtime |
 
-模板包含 `DA_00003`/`PDA_00003` 时会自动识别为 VLM；若该节点配置了 `fps`，工具会
-自动提取为 `targetFps`。模板没有配置时必须显式给出，例如 0.2fps：
+A template with `DA_00003`/`PDA_00003` is recognized as VLM automatically; if that node configures `fps`, the tool
+extracts it as `targetFps`. When the template has none, give it explicitly, for example 0.2fps:
 
 ```yaml
 tasks:
   - id: vlm
-    displayName: 0.8B VLM 分析
+    displayName: 0.8B VLM analysis
     type: vlm
     algorithmId: "12345"
     scheduleId: "e89c6c6385e5454b35cde0d1653vg"
@@ -220,74 +220,74 @@ thresholds:
       avgDiscardRate: 0.05
 ```
 
-`local` 模式下，直接 VLM 任务会自动把 `targetFps` 注入为 `param.videoReadFps`，
-让 demux 按分析频率取帧，避免 0.1fps 级别的大模型被源视频原生帧率持续推帧压爆。
-VLM 场景省略 `loadProfile[].holdSec` 时默认保持 60s，给模型加载、低频推理完成计数和稳定窗口统计留出足够观察时间；需要压长稳态时仍可显式写成 120s 或更长。
+In `local` mode, a direct VLM task injects `targetFps` as `param.videoReadFps`,
+so demux pulls frames at the analysis rate and a model running at around 0.1fps is not flooded by the source video's native frame rate.
+When a VLM scenario omits `loadProfile[].holdSec`, the hold defaults to 60s, which leaves enough observation time for model loading, low-frequency inference completion counts and stable-window statistics; for longer steady-state runs set 120s or more explicitly.
 
-阈值合并顺序为：策略默认值 -> `thresholds.pass` -> `thresholds.taskTypes.<type>` 或 `thresholds.strategies.<type>` -> `thresholds.tasks.<taskId>`。因此可以在同一个 workload 内让 CV 和 VLM 使用不同规则。VLM 不会继承全局 `maxDetectorLatencyMs`、`maxCriticalPathLatencyMs`、`maxAvgNodeLatencyMs`，端到端延时需要在 `taskTypes.vlm` 或 `tasks.<taskId>` 下显式配置。
+Thresholds merge in this order: strategy defaults -> `thresholds.pass` -> `thresholds.taskTypes.<type>` or `thresholds.strategies.<type>` -> `thresholds.tasks.<taskId>`. CV and VLM can therefore use different rules within one workload. VLM does not inherit the global `maxDetectorLatencyMs`, `maxCriticalPathLatencyMs` or `maxAvgNodeLatencyMs`; configure end-to-end latency explicitly under `taskTypes.vlm` or `tasks.<taskId>`.
 
-## 命令说明
+## Commands
 
 ### `doctor`
 
-用于运行前检查。默认检查本地环境和场景包；如果提供设备参数，则同时检查设备登录和设备信息。
+Pre-run checks. By default it checks the local environment and the scenario package; given device parameters, it also checks device login and device information.
 
 ```bash
 node src/cli.js doctor --scenario <dir> [--output <dir>] [--device <url> --user <u> --password <p>]
 ```
 
-检查项包括：
+Checks include:
 
-- Node.js 版本
-- `scenario.yml`、算法模板和 local 视频文件
-- 算法 ID、目标 FPS、视频模式、并发阶梯
-- `layout/save` payload 可生成
-- local 视频文件存在
-- 输出目录可写
-- 设备登录和设备信息查询
+- Node.js version
+- `scenario.yml`, the algorithm template and the local video files
+- Algorithm ID, target FPS, video mode and concurrency steps
+- The `layout/save` payload can be built
+- The local video files exist
+- The output directory is writable
+- Device login and device information query
 
 ### `run`
 
-执行完整压测。
+Runs the full load test.
 
 ```bash
 node src/cli.js run --device <url> --user <u> --password <p> --scenario <dir> --output <dir> [options]
 ```
 
-常用参数：
+Common options:
 
-| 参数 | 说明 |
+| Option | Description |
 | --- | --- |
-| `--cleanup` | 运行结束后删除本次创建的通道，推荐开启 |
-| `--verbose` | 打印每次采样日志，便于排查 |
-| `--skip-import` | 跳过 `algorithm/layout/save`，仅在设备上已存在对应编排时使用 |
-| `--no-reuse` | 不复用已有 bench 通道，总是新建 |
-| `--profile <mode>` | `capacity` 默认，连续扫描路数上限；`configured` 按 `scenario.yml` 原始配置执行 |
-| `--ramp-batch-size <n>` | 每次 ramp 新增通道数，默认 1 |
-| `--ramp-batch-delay-sec <n>` | ramp 批次间隔，默认 15 秒 |
-| `--token-env <name>` | 从指定环境变量读取短期 token；与 `--user/--password` 二选一 |
-| `--preview <mode>` | `none`、`raw` 或 `algorithm`；默认 `none` |
-| `--preview-streams <n\|all>` | 每阶梯开启预览的通道数；默认全部 |
-| `--preview-clients <n>` | 每路预览的并发解码客户端数；默认 1 |
-| `--media-base <url>` | HTTP-FLV 服务基址；启用预览时必填 |
-| `--srs-api <url>` | SRS API 基址，用于采集发布流和客户端数 |
+| `--cleanup` | Delete the channels created by this run when it ends; recommended |
+| `--verbose` | Log every sample, for troubleshooting |
+| `--skip-import` | Skip `algorithm/layout/save`; use only when the layout already exists on the device |
+| `--no-reuse` | Never reuse existing bench channels; always create new ones |
+| `--profile <mode>` | `capacity` (default) scans channel counts contiguously up to the limit; `configured` runs the steps exactly as written in `scenario.yml` |
+| `--ramp-batch-size <n>` | Channels added per ramp batch, default 1 |
+| `--ramp-batch-delay-sec <n>` | Delay between ramp batches, default 15 seconds |
+| `--token-env <name>` | Read a short-lived token from the named environment variable; use either this or `--user/--password` |
+| `--preview <mode>` | `none`, `raw` or `algorithm`; default `none` |
+| `--preview-streams <n\|all>` | Number of channels per step with preview enabled; default all |
+| `--preview-clients <n>` | Concurrent decoding clients per preview stream; default 1 |
+| `--media-base <url>` | HTTP-FLV service base URL; required when preview is enabled |
+| `--srs-api <url>` | SRS API base URL, used to collect publish stream and client counts |
 
-启用真实预览客户端时，工具会在设备登录、编排导入和通道创建之前执行
-`ffmpeg -version` 预检；专项 `preview` 命令还会同时预检 `ffprobe`。缺失或
-不可执行时会直接失败，避免测试环境问题在设备产生临时配置后才暴露。
+When real preview clients are enabled, the tool runs an `ffmpeg -version` preflight before device login, layout import and channel creation;
+the dedicated `preview` command also preflights `ffprobe`. If either is missing or
+not executable the run fails immediately, so test-environment problems surface before the device holds temporary configuration.
 
-### 预览负载矩阵
+### Preview load matrix
 
-正式验收应至少覆盖以下四种负载，它们分别隔离算法基线、单路媒体开销、随路数增长的媒体开销和同流多客户端分发开销：
+Formal acceptance should cover at least these four loads. They isolate, in turn, the algorithm baseline, the single-channel media cost, the media cost that grows with channel count, and the cost of distributing one stream to several clients:
 
-| 模式 | 参数 | 验证目标 |
+| Mode | Options | What it verifies |
 | --- | --- | --- |
-| A | `--preview none` | 算法容量基线，不引入预览链路 |
-| B | `--preview algorithm --preview-streams 1 --preview-clients 1` | 单路算法预览的解码、OSD、编码、发布开销 |
-| C | `--preview algorithm --preview-streams all --preview-clients 1` | 每路均预览；建议按 1/4/8/目标上限路配置执行 |
-| D | `--preview algorithm --preview-streams 1 --preview-clients 4` | 同一路流的多客户端播放与 SRS 分发能力 |
+| A | `--preview none` | Algorithm capacity baseline, without the preview path |
+| B | `--preview algorithm --preview-streams 1 --preview-clients 1` | Decode, OSD, encode and publish cost of one algorithm preview |
+| C | `--preview algorithm --preview-streams all --preview-clients 1` | Preview on every channel; run at 1/4/8/target-limit channels |
+| D | `--preview algorithm --preview-streams 1 --preview-clients 4` | Multi-client playback of one stream and SRS distribution |
 
-示例：
+Example:
 
 ```bash
 node src/cli.js run \
@@ -306,7 +306,7 @@ node src/cli.js run \
 
 ### `preview`
 
-对一个已运行的确定性测试通道执行媒体专项验收。该命令会真实探测并解码 HTTP-FLV，而不是只检查 API 返回值；覆盖 H.264 编码、分辨率、连续帧和时间戳、算法 OSD 像素差异、同流多客户端、SRS 发布/客户端计数、前端断开/后端停止、资源释放、非法通道/算法，以及可选的同流反复启停。
+Runs the dedicated media acceptance check on a deterministic test channel that is already running. The command really probes and decodes HTTP-FLV instead of only checking API return values. It covers H.264 encoding, resolution, frame and timestamp continuity, algorithm OSD pixel differences, multiple clients on one stream, SRS publish/client counts, front-end disconnect and back-end stop, resource release, invalid channels and algorithms, and optionally repeated start/stop of one stream.
 
 ```bash
 node src/cli.js preview \
@@ -323,114 +323,114 @@ node src/cli.js preview \
   --output reports/preview-validation
 ```
 
-输出包含 `preview-validation.json`、`preview-validation.md` 和原始/算法代表帧 PPM 截图。命令默认完成清理；验收结束后仍应确认 `activePreviewStreams` 和 `activePreviewPublishers` 均回到基线。
+The output contains `preview-validation.json`, `preview-validation.md` and PPM captures of representative raw and algorithm frames. The command cleans up by default; after acceptance, still confirm that `activePreviewStreams` and `activePreviewPublishers` are back at their baseline.
 
 ### `init-scenario`
 
-生成新的场景包。
+Creates a new scenario package.
 
 ```bash
 node src/cli.js init-scenario --name <name> --template <algorithm-template.json> --video <file> [options]
 ```
 
-常用参数：
+Common options:
 
-| 参数 | 说明 |
+| Option | Description |
 | --- | --- |
-| `--output <dir>` | 新场景目录，默认 `scenarios/<name>` |
-| `--display-name <name>` | 报告展示名称 |
-| `--algorithm-id <id>` | 算法 ID；不传时从模板推导 |
-| `--schedule-id <id>` | 调度 ID |
-| `--target-fps <n>` | 当模板无法暴露目标 FPS 时写入 `tasks[].targetFps` |
+| `--output <dir>` | New scenario directory, default `scenarios/<name>` |
+| `--display-name <name>` | Display name in the report |
+| `--algorithm-id <id>` | Algorithm ID; derived from the template when omitted |
+| `--schedule-id <id>` | Schedule ID |
+| `--target-fps <n>` | Written to `tasks[].targetFps` when the template does not expose a target FPS |
 
-`init-scenario` 会识别模板中的直接 VLM 节点（`DA_00003`/`PDA_00003`）：VLM 场景生成 `type: vlm`，默认阶梯保持 60s；其他 CV 场景默认 30s。
+`init-scenario` recognizes direct VLM nodes (`DA_00003`/`PDA_00003`) in the template: a VLM scenario gets `type: vlm` and a default step hold of 60s; other CV scenarios default to 30s.
 
-## 判定口径
+## Evaluation criteria
 
-报告面向“路数上限”输出。默认 `capacity` 模式会从 1 路开始逐路增加并保持采样，直到达到配置上限或触发失败/熔断。
+The report is built around the channel-count limit. The default `capacity` mode starts at 1 channel, adds one channel at a time and holds while sampling, until it reaches the configured limit or a failure or fuse trips.
 
-| 概念 | 含义 |
+| Concept | Meaning |
 | --- | --- |
-| 容量上限 | 最后一个完整执行、且所有报告阈值均 PASS 的连续路数 |
-| 路数 PASS/FAIL | 按 `scenario.yml` 中 `thresholds` 的阈值对某个路数进行判定 |
-| 瓶颈停止 | 运行期保护熔断，用于避免继续加压导致设备不可用 |
-| 基线 FPS | 第 1 阶梯稳定窗口的最低处理 FPS；CV 为检测吞吐，直接 VLM 为推理完成吞吐 |
+| Capacity limit | The last contiguous channel count that ran completely with every report threshold PASS |
+| Channel PASS/FAIL | Verdict for one channel count against the `thresholds` in `scenario.yml` |
+| Bottleneck stop | Runtime protection fuse that stops adding load before the device becomes unusable |
+| Baseline FPS | Minimum processing FPS in the stable window of step 1; detection throughput for CV, inference completion throughput for direct VLM |
 
-例如某次运行中：
+For example, in one run:
 
-- 1-15 路均 PASS
-- 16 路平均丢弃率 `0.0418 > 0.02`，因此 16 路 FAIL
-- 工具停止继续加压
+- 1-15 channels all PASS
+- At 16 channels the average discard rate is `0.0418 > 0.02`, so 16 channels FAIL
+- The tool stops adding load
 
-此时准确结论是“容量上限 15 路”。失败路数及失败原因仍会保留在报告明细中。
+The accurate conclusion is then "capacity limit 15 channels". The failing channel count and its reasons stay in the report details.
 
-如需只按 `scenario.yml` 中列出的阶梯执行，可显式使用 `--profile configured`。此模式只能给出已验证配置点，不能给出连续容量上限。
+To run only the steps listed in `scenario.yml`, use `--profile configured` explicitly. That mode can only report the verified configured points, not a contiguous capacity limit.
 
-## 指标聚合
+## Metric aggregation
 
-每个阶梯会持续采样。为了降低通道刚绑定时的瞬态抖动影响，报告汇总只使用该阶梯后半段采样点作为稳定窗口。
+Each step samples continuously. To reduce transient jitter right after channels are bound, the report summary uses only the samples from the second half of each step as the stable window.
 
-主要指标口径：
+Main metric definitions:
 
-| 指标 | 聚合方式 |
+| Metric | Aggregation |
 | --- | --- |
-| 处理 FPS | CV 任务取检测吞吐；直接 VLM 任务使用稳定窗口累计完成数差分计算推理完成吞吐，避免低频任务被单个采样点 0 FPS 误判 |
-| 检测 FPS | 前置 CV 检测吞吐，仅作诊断参考，不作为 VLM 任务的处理吞吐 |
-| VLM 平均延时 | RunningDetail 中 Qwen3VL 节点的 `durationAvgUs`，换算为毫秒 |
-| 平均丢弃率 | 先计算每个通道稳定窗口平均丢弃率，再对通道取平均；报告 PASS/FAIL 使用该值 |
-| 最差通道丢弃率 | 先计算每个通道稳定窗口平均丢弃率，再取通道间最大值；用于辅助定位单路异常，不作为默认容量判定 |
-| 检测节点延时 | 单通道稳定窗口内取平均，再取通道间最大值 |
-| 关键链路延时 | CV 包含解码、检测、跟踪、分类、判断；直接 VLM 任务额外加入 Qwen3VL 节点平均耗时 |
-| NPU/CPU/内存峰值 | 稳定窗口内硬件资源峰值 |
-| 媒体分阶段耗时 | 按累计计数差分计算预处理、推理、后处理、OSD 和 Publish 耗时 |
-| 首帧耗时 | 预览发布器从启动到首个已发布帧的平均值与最大值 |
-| 预览生命周期 | 活跃预览流/发布器峰值、原始/算法预览峰值、启动/停止/失败计数增量 |
-| SRS 分发 | 活跃发布流和播放客户端峰值 |
+| Processing FPS | Detection throughput for CV tasks; for direct VLM tasks, inference completion throughput from the difference in cumulative completions over the stable window, so a low-frequency task is not misjudged by a single 0 FPS sample |
+| Detection FPS | Upstream CV detection throughput; diagnostic only, never used as the processing throughput of a VLM task |
+| VLM average latency | `durationAvgUs` of the Qwen3VL node in RunningDetail, converted to milliseconds |
+| Average discard rate | Mean discard rate of each channel over its stable window, then averaged across channels; the report PASS/FAIL uses this value |
+| Worst channel discard rate | Mean discard rate of each channel over its stable window, then the maximum across channels; helps locate a single bad channel, not used for the default capacity verdict |
+| Detection node latency | Mean within each channel's stable window, then the maximum across channels |
+| Critical path latency | For CV: decode, detection, tracking, classification and judgment; direct VLM tasks also add the Qwen3VL node's average time |
+| NPU/CPU/memory peak | Hardware resource peak within the stable window |
+| Media stage time | Preprocess, inference, postprocess, OSD and publish time from differences of cumulative counters |
+| First frame time | Average and maximum time from preview publisher start to the first published frame |
+| Preview lifecycle | Peak active preview streams/publishers, peak raw/algorithm previews, and start/stop/failure count deltas |
+| SRS distribution | Peak active publish streams and playback clients |
 
-媒体阶段指标来自 `QueryHardwareResource.resData.accelerator` 的平台中立累计计数。报告按每个稳定窗口的首尾样本做差分，并明确显示无样本值，不会把缺失遥测伪装成 0。启用预览的报告会额外生成媒体阶段表，用于区分算法推理、OSD、发布和 SRS 分发环节。
+Media stage metrics come from the platform-neutral cumulative counters in `QueryHardwareResource.resData.accelerator`. The report takes the difference between the first and last sample of each stable window and shows missing values explicitly; missing telemetry is never disguised as 0. Reports with preview enabled also include a media stage table that separates algorithm inference, OSD, publishing and SRS distribution.
 
-报告 PASS/FAIL 使用 `scenario.yml` 中的 `thresholds`。运行期瓶颈停止使用独立保护规则，典型规则包括：
+The report PASS/FAIL uses the `thresholds` in `scenario.yml`. The runtime bottleneck stop uses separate protection rules; typical rules are:
 
-- 稳定窗口最低 FPS 低于第 1 阶梯基线的 50%
-- 运行期通道平均丢弃率连续采样超过 5%
-- CPU、NPU 或内存连续高位运行
+- Minimum stable-window FPS below 50% of the step-1 baseline
+- Runtime channel average discard rate above 5% for consecutive samples
+- CPU, NPU or memory high for consecutive samples
 
-VLM 模式还执行有效性校验：缺少直接 VLM 节点遥测时，不会继续使用前置 detector
-指标给出 PASS。`BA_00004` 内嵌审核由于平台接口不可观测，ScenarioBench 会直接拒绝
-运行并给出原因。
+VLM mode also validates the data: when direct VLM node telemetry is missing, it does not fall back to the upstream detector
+metrics to report PASS. Because the platform interface cannot observe the review embedded in `BA_00004`, ScenarioBench refuses
+to run such scenarios and states why.
 
-## 输入模式
+## Input modes
 
-当前主要支持 `local` 模式：工具将本地视频上传到设备，再创建本地视频通道。该模式适合作为容量基准，因为输入内容固定，跨版本和跨设备对比更稳定。
+`local` mode is the main supported mode: the tool uploads a local video to the device, then creates a local video channel. It suits capacity benchmarks because the input is fixed, which keeps comparisons across versions and devices stable.
 
-`rtsp-fidelity` 和 `rtsp-deterministic` 是预留模式，适合后续扩展到生产 RTSP 保真或可控 RTSP 推流。
+`rtsp-fidelity` and `rtsp-deterministic` are reserved modes for later extension to production RTSP fidelity or controlled RTSP push streams.
 
-## 编排导入
+## Layout import
 
-默认运行会调用 `algorithm/layout/save` 将 `algorithm-template.json` 导入设备。这个文件应来自 Web 页面中已配置完成的场景任务导出包，包含算法流程、原子能力、节点参数和任务配置等信息。工具不会自动设计或生成算法流程，只负责导入已有编排并对其做并发压测。
+By default a run calls `algorithm/layout/save` to import `algorithm-template.json` into the device. This file should come from the export package of a scenario task already configured in the Web page, and holds the algorithm flow, atomic capabilities, node parameters and task configuration. The tool never designs or generates an algorithm flow; it only imports an existing layout and load-tests it.
 
-工具会对平台导出的模板做必要的 payload 归一化，例如将 `algorithmCategory`、`algorithmUsage` 转为字符串，以适配后端 DTO。
+The tool normalizes the payload of the platform-exported template where needed, for example converting `algorithmCategory` and `algorithmUsage` to strings to match the back-end DTO.
 
-仅当确认设备上已经存在对应算法编排时，才建议使用 `--skip-import`。如果跳过导入但设备上没有对应编排，任务绑定可能失败，采样会缺失有效数据。
+Use `--skip-import` only when you have confirmed that the layout already exists on the device. If the import is skipped and the device has no such layout, task binding may fail and the samples will lack valid data.
 
-## 使用建议
+## Recommendations
 
-- 每次正式压测前先运行 `doctor`。
-- 正式压测建议使用 `--cleanup`，避免通道残留影响后续测试。
-- 不同设备、软件版本、算法模板或输入视频应使用不同输出目录。
-- 对外引用结果时优先使用 `summary.json` 和 `report.html` 首页结论。
-- 如需做版本趋势对比，使用 `summary.json` 汇总，不直接解析 HTML。
+- Run `doctor` before every formal load test.
+- Use `--cleanup` for formal load tests so leftover channels do not affect later tests.
+- Use a separate output directory for each device, software version, algorithm template or input video.
+- When citing results, prefer `summary.json` and the conclusion at the top of `report.html`.
+- For version trend comparisons, aggregate `summary.json`; do not parse the HTML.
 
-## 视频样本级算法表现测量（anet-vision-accuracy，protocol v4）
+## Video sample algorithm measurement (anet-vision-accuracy, protocol v4)
 
-`anet-vision-accuracy` 只做一件事：把视频样本送到真实 AnetVision 设备，按持久化事件统计
-正检命中率、误检无告警率和每个样本的 PASS/FAIL。它不是帧级标注工具，不计算
-Precision、Recall、F1 或 mAP，也不承担产品门禁、批准基线或发布认证。
+`anet-vision-accuracy` does one thing: it sends video samples to a real AnetVision device and, from the persisted events, counts
+the positive hit rate, the negative no-alarm rate and the PASS/FAIL of each sample. It is not a frame-level annotation tool; it does not compute
+Precision, Recall, F1 or mAP, and it does not act as a product gate, baseline approval or release certification.
 
-### 准备 suite
+### Preparing a suite
 
-私有 suite 和视频放在仓库外。仓库只提供
-`accuracy/schema/` 和 `accuracy/examples/` 下的 schema 与脱敏示例。可从旧式目录生成草稿：
+Private suites and videos live outside the repository. The repository only provides
+the schema and anonymized examples under `accuracy/schema/` and `accuracy/examples/`. A draft can be generated from a legacy folder layout:
 
 ```bash
 node src/accuracy-cli.js init-suite \
@@ -439,17 +439,17 @@ node src/accuracy-cli.js init-suite \
   --target-chip bm1688
 ```
 
-草稿不会创建伪 taskConfig，也不会猜算法 ID 或计划 ID。补全这些设备必需值后，把
-`suite.draft.yml` 改名为 `suite.yml`。每个 case 需要相对视频路径、SHA-256 和事件期望：
+The draft never creates fake taskConfig files and never guesses algorithm or schedule IDs. After filling in those device-required values, rename
+`suite.draft.yml` to `suite.yml`. Each case needs a relative video path, a SHA-256 and an event expectation:
 
 ```json
 {"id":"helmet-positive-0001","task":"no-helmet","file":"videos/no-helmet/positive-0001.mp4","sha256":"<sha256>","expectation":{"minEvents":1},"tags":["quick"]}
 ```
 
-正检通常使用 `minEvents: 1`，误检通常使用 `maxEvents: 0`。suite 不需要 gates 或
-trial policy；旧 suite 中这两个字段仍可保留，但运行时忽略。
+Positive samples usually use `minEvents: 1` and negative samples `maxEvents: 0`. A suite needs no gates or
+trial policy; old suites may keep those two fields, but they are ignored at run time.
 
-### 检查与运行
+### Checking and running
 
 ```bash
 export ANET_VISION_ACCURACY_TOKEN='<short-lived-token>'
@@ -474,46 +474,46 @@ node src/accuracy-cli.js run \
   --output /private/runs/helmet-v1
 ```
 
-也可以用 `--user <account> --password-stdin`。命令不接受明文 `--password`。
+`--user <account> --password-stdin` also works. The command does not accept a plain-text `--password`.
 
-`doctor` 只预检实际选中的样本，并检查视频可读性、哈希、设备登录、算法、计划、上传空间
-和 Event/Page。设备上已有的 `acc-*` 对象只产生警告，不阻止使用新唯一通道开始测量。
+`doctor` preflights only the samples actually selected, and checks video readability, hashes, device login, algorithm, schedule, upload space
+and Event/Page. Existing `acc-*` objects on the device only raise a warning and do not stop measurement on new unique channels.
 
-每个样本取得一个有效结果。基础设施 ERROR 可按 suite 默认值重试，但算法 FAIL 不会自动
-再跑第二轮；FAIL 本身就是要统计的数据。命中率只使用有效 PASS/FAIL，ERROR 单独显示。
-完整测量即使含 FAIL 也退出 0，只有无法完成
-测量或 trial 严格清理失败才退出 2。
+Each sample gets one valid result. Infrastructure ERRORs can be retried per the suite default, but an algorithm FAIL is never
+run a second time automatically; the FAIL itself is the data being counted. Hit rates use only valid PASS/FAIL, and ERROR is shown separately.
+A complete measurement exits 0 even with FAILs; it exits 2 only when the measurement cannot be completed
+or strict trial cleanup fails.
 
-`--profile quick` 选择带 `quick` tag 的代表样本，`--profile full` 运行完整选集。
-`--case`、`--task` 和 `--tag` 可直接过滤。并发默认 4，可设为 1、2 或 4；它只并行 CV case，
-VLM 始终等 CV 完成后逐个执行。并发不会改变结果资格，因为工具没有资格/基线概念。
+`--profile quick` selects representative samples tagged `quick`, and `--profile full` runs the full selection.
+`--case`, `--task` and `--tag` filter directly. Concurrency defaults to 4 and can be 1, 2 or 4; it parallelizes only CV cases,
+and VLM always runs one at a time after CV completes. Concurrency never changes result eligibility, because the tool has no eligibility or baseline concept.
 
-trial 使用唯一通道，等待 Decode/Detector readiness，在观察窗口内从 Event/Page 读取事件，
-按通道、算法和时间再次过滤并去重。达到不可逆结论时可提前结束，最终仍等待事件集合收敛。
-每个 trial 都删除自己的任务和通道并反查；该清理失败会使该 case 为 ERROR。
+Each trial uses a unique channel, waits for Decode/Detector readiness and reads events from Event/Page within the observation window,
+then filters again by channel, algorithm and time and removes duplicates. It may finish early once an irreversible conclusion is reached, but still waits for the event set to settle.
+Every trial deletes its own task and channel and checks that they are gone; a cleanup failure makes that case ERROR.
 
-提前结束检查由 `defaults.earlyStopPollIntervalSec` 控制，默认 1 秒；suite 中的显式值优先。
+The early-stop check is controlled by `defaults.earlyStopPollIntervalSec`, default 1 second; an explicit value in the suite takes precedence.
 
-### 结果
+### Results
 
-每次运行输出：
+Each run writes:
 
-| 文件 | 说明 |
+| File | Description |
 | --- | --- |
-| `run.private.json` | 完整 case、trial、事件、实际配置 hash 和清理结果 |
-| `run.partial.json` | 可恢复的限频原子断点；完成后保存结果 hash |
-| `summary.json` | 脱敏后的样本、算法、配置、micro/macro 指标和耗时 |
-| `report.html` | 可离线查看的结果报告 |
-| `integrity.json` | 已生成文件和图片的 hash 清单 |
-| `artifacts/alerts/` | 有告警图片时按内容 hash 保存 |
+| `run.private.json` | Full cases, trials, events, actual configuration hashes and cleanup results |
+| `run.partial.json` | Rate-limited atomic resume checkpoint; holds the result hash once complete |
+| `summary.json` | Anonymized samples, algorithms, configuration, micro/macro metrics and timings |
+| `report.html` | Result report viewable offline |
+| `integrity.json` | Hash list of the generated files and images |
+| `artifacts/alerts/` | Alarm images, stored by content hash when present |
 
-`run.private.json` 和 `summary.json` 先保存。摘要验证、HTML 或 integrity 生成失败只警告，
-不会抹掉已经完成的测量。summary 不包含密码、token、设备地址、SN、内部通道 ID、绝对路径
-或告警 URL。
+`run.private.json` and `summary.json` are saved first. A failure in summary validation, HTML or integrity generation only warns
+and never erases a completed measurement. The summary contains no passwords, tokens, device addresses, serial numbers, internal channel IDs, absolute paths
+or alarm URLs.
 
-### 对比与阈值诊断
+### Comparison and threshold diagnostics
 
-比较同一组选中视频的多次测量：
+Compare several measurements of the same selected videos:
 
 ```bash
 node src/accuracy-cli.js compare \
@@ -523,20 +523,20 @@ node src/accuracy-cli.js compare \
   --output /private/comparisons/algorithm-and-speed
 ```
 
-对比只要求选中的视频样本一致。算法 ID、实际 taskConfig hash、并发、软件版本、source mode、
-目标芯片和工具版本都作为变化维度显示，不作为拒绝比较的资格条件。输出为
-`comparison.json`、`report.html` 和 `integrity.json`。
+Comparison requires only that the selected video samples match. Algorithm ID, actual taskConfig hash, concurrency, software version, source mode,
+target chip and tool version are all shown as dimensions of change, never as grounds to refuse the comparison. The output is
+`comparison.json`, `report.html` and `integrity.json`.
 
-`render` 可从 `summary.json` 离线重绘报告。`diagnose-threshold` 可对任意已测得的 FAIL
-case 扫描 suite 明确列出的阈值；每个值运行三次以显示稳定或波动情况，但不会修改 suite、
-设备默认配置或正式测量结果。
+`render` redraws a report offline from `summary.json`. `diagnose-threshold` scans the thresholds the suite lists explicitly for any measured FAIL
+case; it runs each value three times to show whether it is stable or flaky, but never changes the suite,
+the device default configuration or the formal measurement results.
 
-`local` 直接上传原始视频，是默认路径。`rtsp-deterministic` 是可选的摄取链路专项；
-比较工具会明确显示 source mode 的差异，而不会把它变成产品资格限制。
+`local` uploads the original video directly and is the default path. `rtsp-deterministic` is an optional dedicated check of the ingest path;
+the comparison tool shows source-mode differences explicitly and never turns them into a product eligibility restriction.
 
-## 当前限制
+## Current limitations
 
-- 当前主要验证 `local` 视频模式。
-- 报告为静态 HTML，暂不包含资源曲线图。
-- 事件、MQTT、HTTP 推送等业务闭环校验尚未纳入默认判定。
-- `metrics.json` 体积较大，适合程序分析，不建议人工直接阅读。
+- Mainly `local` video mode has been verified so far.
+- Reports are static HTML and do not yet include resource charts.
+- Business closed-loop checks such as events, MQTT and HTTP push are not yet part of the default verdict.
+- `metrics.json` is large; it suits programmatic analysis rather than direct reading.

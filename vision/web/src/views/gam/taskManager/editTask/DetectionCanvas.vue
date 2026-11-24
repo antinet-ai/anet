@@ -82,7 +82,7 @@ const placeholderColor = (token, lightColor, darkColor) => {
 
 const setDefaultImage = (e) => {
   e.target.src = defaultImage
-  // 设置默认图片后也要重新绘制
+  // Redraw after setting the default image too
   setTimeout(() => {
     drawBackgroundImage()
     redrawCanvas()
@@ -90,7 +90,7 @@ const setDefaultImage = (e) => {
 }
 
 const handleImageLoad = () => {
-  console.log('图片加载完成:', props.imageSrc)
+  console.log('Image loaded:', props.imageSrc)
   initCanvas()
 }
 
@@ -98,7 +98,7 @@ const initCanvas = () => {
   if (!canvasRef.value) return
   const canvas = canvasRef.value
   ctx.value = canvas.getContext('2d')
-  console.log('Canvas初始化:', { width: canvas.width, height: canvas.height })
+  console.log('Canvas initialised:', { width: canvas.width, height: canvas.height })
   drawBackgroundImage()
   redrawCanvas()
 }
@@ -109,17 +109,17 @@ const drawBackgroundImage = () => {
   const canvas = canvasRef.value
   const img = imageRef.value
   
-  // 清除画布
+  // Clear the canvas
   context.clearRect(0, 0, canvas.width, canvas.height)
   
-  // 绘制背景图片
+  // Draw the background image
   if (img.complete && img.naturalWidth > 0) {
     try {
       context.drawImage(img, 0, 0, canvas.width, canvas.height)
       backgroundIsPlaceholder = false
     } catch (error) {
-      console.error('绘制图片失败:', error)
-      // 如果绘制失败，绘制一个占位背景
+      console.error('Failed to draw image:', error)
+      // If drawing fails, draw a placeholder background
       backgroundIsPlaceholder = true
       context.fillStyle = placeholderColor('--bg-secondary', '#f0f0f0', '#282F3B')
       context.fillRect(0, 0, canvas.width, canvas.height)
@@ -129,7 +129,7 @@ const drawBackgroundImage = () => {
       context.fillText(t('common.imageLoadFailed'), canvas.width / 2, canvas.height / 2)
     }
   } else {
-    // 图片未加载完成时显示占位背景
+    // Show a placeholder background while the image is loading
     backgroundIsPlaceholder = true
     context.fillStyle = placeholderColor('--bg-secondary', '#f8f9fa', '#282F3B')
     context.fillRect(0, 0, canvas.width, canvas.height)
@@ -143,7 +143,7 @@ const drawBackgroundImage = () => {
 const redrawCanvas = () => {
   if (!ctx.value || !canvasRef.value) return
   
-  // 先绘制背景图片
+  // Draw the background image first
   drawBackgroundImage()
   
   const context = ctx.value
@@ -622,12 +622,12 @@ onMounted(() => {
 watch(() => appearance.value.resolved, () => {
   if (!backgroundIsPlaceholder) return
   redrawCanvas()
-  // 重绘占位时保留尚未提交的划线及其原始标注颜色。
+  // When redrawing the placeholder, keep uncommitted lines and their original annotation colours.
   drawLineVertexs(drawingLinePoints.value, polygons.value.length)
 }, { flush: 'post' })
 
 watch(() => props.imageSrc, () => {
-  // 当图片源变化时，等待图片加载完成后重新绘制
+  // When the image source changes, redraw once the new image has loaded
   if (imageRef.value) {
     imageRef.value.onload = () => {
       drawBackgroundImage()

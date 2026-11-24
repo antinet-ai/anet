@@ -22,7 +22,6 @@ list(APPEND WEB_SRC_FILES
     ${WEB_SRC_DIR}/scripts/i18n_check_locales.mjs
     ${WEB_SRC_DIR}/scripts/resource_i18n_sync.mjs
     ${WEB_RESOURCE_DIR}/i18n/resource.en-US.json
-    ${WEB_RESOURCE_DIR}/i18n/resource.zh-CN.json
     ${WEB_SRC_DIR}/.npmrc
     ${WEB_SRC_DIR}/index.html
     ${WEB_SRC_DIR}/package-lock.json

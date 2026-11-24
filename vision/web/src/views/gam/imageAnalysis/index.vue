@@ -10,7 +10,7 @@
         <span>{{ $t(step) }}</span>
       </li>
     </ol>
-    <!-- 顶部工具栏 -->
+    <!-- Top toolbar -->
     <div class="toolbar-section">
       <div class="toolbar-left">
         <span class="task-select-label" id="analysis-task-label">{{ $t('event.sceneTask') }}</span>
@@ -92,10 +92,10 @@
     </el-collapse>
     <PairComparisonPanel v-if="pairMode" :files="pairFiles" :result="pairResult" :error="pairError"
       :busy="analyzing" :debug="debugResults" @file-change="handlePairFileChange" />
-    <!-- 内容区域 -->
+    <!-- Content area -->
     <div class="content-section" v-else-if="uploadedFiles.length > 0 || results.length > 0">
       <h2 class="analysis-results-heading">{{ $t('imageAnalysis.results') }}</h2>
-      <!-- 图片预览 / 结果网格 -->
+      <!-- Image preview / result grid -->
       <div class="image-grid">
         <div
           v-for="(item, index) in displayItems"
@@ -110,13 +110,13 @@
           @keydown.space.prevent="openPreview(index)"
         >
           <div class="image-wrapper">
-            <!-- 原始图 -->
+            <!-- Original image -->
             <img
               :src="item.preview"
               class="analysis-image"
               :alt="item.name"
             />
-            <!-- Canvas 叠加层：渲染检测框 -->
+            <!-- Canvas overlay: draws detection boxes -->
             <canvas
               v-if="item.result && getTargetCount(item.result) > 0"
               ref="overlayCanvasRefs"
@@ -133,7 +133,7 @@
               <span v-else class="analysis-status is-pending">{{ $t('imageAnalysis.pending') }}</span>
             </div>
           </div>
-          <!-- 结果信息面板 -->
+          <!-- Result info panel -->
           <div v-if="item.result" class="result-panel">
             <div v-for="output in item.result.outputs || []" :key="output.nodeId" class="result-label">
               {{ output.name || resolveResourceAlgorithmName(selectedAlgorithmInfo) }}: {{ decisionLabel(output.decision) }} ({{ output.matchedCount }})
@@ -141,7 +141,7 @@
             </div>
             <LibraryMatchResults :targets="getTargets(item.result)" />
             <VlmResults :results="item.result.vlmResults" />
-            <!-- 检测类结果 -->
+            <!-- Detection results -->
             <div v-if="getTargetCount(item.result) > 0" class="result-section">
               <div class="result-label">{{ $t('imageAnalysis.detectedTargets') }}</div>
               <div class="result-tags">
@@ -157,7 +157,7 @@
                 </el-tag>
               </div>
             </div>
-            <!-- 无结果 -->
+            <!-- No results -->
             <div v-else-if="!item.result.vlmResults?.length" class="result-section">
               <div class="result-label empty-result">{{ emptyResultLabel(item.result) }}</div>
             </div>
@@ -166,7 +166,7 @@
       </div>
     </div>
 
-    <!-- 空状态 -->
+    <!-- Empty state -->
     <div v-else class="empty-state">
       <el-empty :description="$t('imageAnalysis.emptyDescription')">
         <template #image>
@@ -181,7 +181,7 @@
       </el-empty>
     </div>
 
-    <!-- 大图预览弹窗 -->
+    <!-- Large image preview dialog -->
     <el-dialog
       v-model="previewVisible"
       :title="previewItem?.name || $t('imageAnalysis.imagePreview')"
@@ -351,7 +351,7 @@ const displayItems = computed(() => {
     const res = results.value[idx];
     return {
       name: file.name,
-      // 如果后端分析返回了完整的处理后图片（包含 Mask 叠加和框），则优先展示后端图片
+      // If the backend returned a fully processed image (with mask overlay and boxes), show it in preference
       preview: (res && res.fullPicture) ? res.fullPicture : file.preview,
       file: file.raw,
       analyzing: file.analyzing || false,
@@ -394,7 +394,7 @@ const handleAlgorithmChange = async (val) => {
   pairError.value = null
   results.value = []
   if (taskCreated.value && selectedAlgorithmInfo.value) {
-    // 切换前销毁旧的任务，释放显存
+    // Destroy the old task before switching, to free GPU memory
     const cancelParams = {
       mvDebug: 'AnetVision-Debug',
       taskId: taskId.value,
@@ -435,7 +435,7 @@ const cleanupBackend = async () => {
   }
 }
 
-// 页面离开时，销毁任务释放显存
+// When leaving the page, destroy the task to free GPU memory
 onUnmounted(async () => {
   stopped = true;
   await cleanupBackend()
@@ -479,9 +479,9 @@ const clearAll = () => {
   pairError.value = null
 }
 
-// 确保图片任务已创建并同步最新参数
+// Make sure the image task exists and has the latest parameters
 const ensureTaskCreated = async () => {
-  // 命中缓存则直接复用，避免重复走重模型加载逻辑
+  // Reuse the cached task when it matches, to avoid reloading a heavy model
   if (taskCreated.value) return true
   const alg = selectedAlgorithmInfo.value
   if (!alg) return false
@@ -500,8 +500,8 @@ const ensureTaskCreated = async () => {
     console.error('PTaskCreate failed:', err)
     ElMessage.error(t('imageAnalysis.taskCreateFailed'))
 
-    // 🔥 如果因为模型太大导致加载超过 Axios 前端请求的超时时间，实际上后端可能还在默默拉起它。
-    // 为了防止这个“脱缰”的模型永远锁死在显存里且前端丧失控制权，我们在报错捕获时发送取消令进行兜底清理。
+    // If a large model takes longer to load than the Axios request timeout, the backend may still be starting it.
+    // So that the runaway model does not stay locked in GPU memory beyond the UI's control, send a cancel request when the error is caught.
     try {
       const cancelParams = {
         mvDebug: 'AnetVision-Debug',
@@ -590,13 +590,13 @@ const startAnalysis = async () => {
   analyzing.value = true
   results.value = new Array(uploadedFiles.value.length).fill(null)
 
-  // 1. 确保任务已创建（加载模型、初始化流水线）
+  // 1. Make sure the task exists (load the model, initialise the pipeline)
   if (!await ensureTaskCreated()) {
     analyzing.value = false
     return
   }
 
-  // 2. 逐张分析图片
+  // 2. Analyse the images one by one
   for (let i = 0; i < uploadedFiles.value.length; i++) {
     if (stopped) break
     uploadedFiles.value[i].analyzing = true
@@ -638,7 +638,7 @@ const startAnalysis = async () => {
     }
   }
 
-  // 3. 所有图片分析完成后，主动销毁后端的任务，释放庞大的大模型显存！
+  // 3. After all images are analysed, destroy the backend task to free the large model's GPU memory
   try {
     const cancelParams = {
       mvDebug: 'AnetVision-Debug',
@@ -646,7 +646,7 @@ const startAnalysis = async () => {
       algorithmCode: selectedAlgorithmInfo.value.algorithmId
     }
     await $API.pTaskCancle(cancelParams)
-    taskCreated.value = false // 标记为已销毁，下次再点开始时重新创建
+    taskCreated.value = false // Mark as destroyed; it is created again on the next start
   } catch (err) {
     console.warn('Backend cleanup failed:', err)
   }
@@ -678,9 +678,9 @@ const drawOverlay = (index) => {
   targets.forEach((target, tIdx) => {
     if (!target.box || target.filtered) return
     const color = colors[tIdx % colors.length]
-    // 后端返回的是像素坐标
+    // The backend returns pixel coordinates
     const { x, y, width: bw, height: bh } = target.box
-    // 跳过无效的零尺寸框的矩形绘制（如 Qwen3VL 纯文本结果 box={0,0,0,0}）
+    // Skip drawing invalid zero-size boxes (such as a text-only Qwen3VL result with box={0,0,0,0})
     if (bw > 0 || bh > 0) {
       ctx.strokeStyle = color
       ctx.lineWidth = 2
@@ -705,7 +705,7 @@ const drawOverlay = (index) => {
       ctx.fillText(label, labelX + pad, labelY - 5)
     }
 
-    // 绘制关键点 (绿色圆点)
+    // Draw keypoints (green dots)
     if (target.landmark && target.landmark.length > 0) {
       ctx.fillStyle = '#00ff00'
       target.landmark.forEach(pt => {
@@ -760,7 +760,7 @@ const openPreview = (index) => {
   previewVisible.value = true
 }
 
-// 预览大图中绘制检测框
+// Draw detection boxes in the large preview
 const drawPreviewOverlay = () => {
   const result = previewItem.value?.result
   const targets = getTargets(result)
@@ -773,7 +773,7 @@ const drawPreviewOverlay = () => {
 
     const imgW = imgEl.naturalWidth || imgEl.width
     const imgH = imgEl.naturalHeight || imgEl.height
-    // canvas 内部分辨率与原图一致，确保坐标对齐
+    // The canvas resolution matches the original image so coordinates line up
     canvasEl.width = imgW
     canvasEl.height = imgH
 
@@ -784,7 +784,7 @@ const drawPreviewOverlay = () => {
       if (!target.box || target.filtered) return
       const color = colors[tIdx % colors.length]
       const { x, y, width: bw, height: bh } = target.box
-      // 跳过无效的零尺寸框的矩形绘制（如 Qwen3VL 纯文本结果 box={0,0,0,0}）
+      // Skip drawing invalid zero-size boxes (such as a text-only Qwen3VL result with box={0,0,0,0})
       if (bw > 0 || bh > 0) {
         ctx.strokeStyle = color
         ctx.lineWidth = Math.max(2, Math.round(imgW / 500))
@@ -813,7 +813,7 @@ const drawPreviewOverlay = () => {
         ctx.fillText(label, labelX + pad, labelY - pad - 2)
       }
 
-      // 绘制关键点 (绿色圆点)
+      // Draw keypoints (green dots)
       if (target.landmark && target.landmark.length > 0) {
         const radius = Math.max(3, Math.round(imgW / 300))
         ctx.fillStyle = '#00ff00'

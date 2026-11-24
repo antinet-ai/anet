@@ -86,7 +86,7 @@ run options:
   --media-base <url>    HTTP-FLV base, e.g. http://device:18088
   --srs-api <url>       Optional SRS API base, e.g. http://device:1985
   --ffmpeg <path>       ffmpeg executable, default ffmpeg
-  --lang <code>        Accept-Language, default zh-CN
+  --lang <code>        Accept-Language, default en-US
   --verbose            Print per-sample debug logs
 
 preview options:
@@ -229,7 +229,7 @@ async function runDoctor(args) {
         const client = new AnetVisionClient({
           base: args.device,
           ...auth,
-          lang: args.lang ?? 'zh-CN',
+          lang: args.lang ?? 'en-US',
         });
         await client.login();
         checkLine(true, 'device login', args.device);
@@ -502,7 +502,7 @@ async function runBenchmark(args) {
     client = new AnetVisionClient({
       base: args.device,
       ...auth,
-      lang: args.lang ?? 'zh-CN',
+      lang: args.lang ?? 'en-US',
       signal,
     });
     previewLoad = new PreviewLoad(client, {
@@ -805,7 +805,7 @@ async function runPreviewCommand(args) {
   const client = new AnetVisionClient({
     base: args.device,
     ...auth,
-    lang: args.lang ?? 'zh-CN',
+    lang: args.lang ?? 'en-US',
   });
   await client.login();
   const report = await runPreviewValidation(client, {

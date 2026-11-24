@@ -1,5 +1,5 @@
 /**
- * 校验 MQTT 端口是否为 1 到 65535 范围内的十进制整数，用于网络配置提交前校验。
+ * Check that an MQTT port is a decimal integer from 1 to 65535; used before submitting network settings.
  */
 export const isValidMqttPort = value => {
   const text = String(value ?? '')

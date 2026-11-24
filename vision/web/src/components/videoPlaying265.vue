@@ -26,7 +26,7 @@
     <div ref="wrapRef" class="mini-video-play-wrap" :style="{ height: height + 'px' }">
       <p class="isBoolean" v-if="isBoolean">{{ serviceTitle }}</p>
       
-      <!-- 加载 -->
+      <!-- Loading -->
       <div class="mini-video-play-loading-container" v-if="loading">
         <div class="mini-video-play-loading">
           <div class="mini-video-play-loading-el" data-spin-1>
@@ -50,7 +50,7 @@
         </div>
       </div>
       
-      <!-- 重播按钮 -->
+      <!-- Replay button -->
       <div class="mini-video-play-replay-container" v-if="showReplay">
         <div class="mini-video-play-replay playButton" @click="init">
           <img src="@/assets/play.png" />
@@ -65,7 +65,7 @@
       class="mini-video-play-wrap" 
       :style="{ width: width + 'px', height: height + 'px' }"
     >
-      <!-- 加载 -->
+      <!-- Loading -->
       <div class="mini-video-play-loading-container" v-if="loading">
         <div class="mini-video-play-loading">
           <div class="mini-video-play-loading-el" data-spin-1>
@@ -89,7 +89,7 @@
         </div>
       </div>
       
-      <!-- 重播按钮 -->
+      <!-- Replay button -->
       <div class="mini-video-play-replay-container" v-if="showReplay">
         <div class="mini-video-play-replay" @click="init">
           <img src="@/assets/play.png" />
@@ -105,17 +105,17 @@ import { t } from '@/i18n'
 import { drawAlarmVideoTargetGeometry } from '@/utils/targetGeometry'
 
 const props = defineProps({
-  // 是否使用弹窗
+  // Whether to use a dialog
   useDialog: {
     type: Boolean,
     default: true
   },
-  // 是否显示
+  // Whether it is visible
   visible: {
     type: Boolean,
     default: false
   },
-  // 标题
+  // Title
   title: {
     type: String,
     default: ''
@@ -125,37 +125,37 @@ const props = defineProps({
     type: Boolean,
     default: true
   },
-  // 是否点击遮罩层关闭
+  // Whether clicking the mask closes it
   closable: {
     type: Boolean,
     default: true
   },
-  // 视频容器宽度
+  // Video container width
   width: {
     type: Number,
     default: 800
   },
-  // 视频容器高度
+  // Video container height
   height: {
     type: Number,
     default: 450
   },
-  // 播放的视频url
+  // URL of the video to play
   url: {
     type: String,
     default: ''
   },
-  // 视频叠加结构化数据url
+  // URL of the structured overlay data for the video
   structureDataUrl: {
     type: String,
     default: null
   },
-  // 高空抛物使用的叠加结构化数据
+  // Structured overlay data used by falling-object detection
   highVideoPointList: {
     type: Object,
     default: null
   },
-  // 算法code
+  // Algorithm code
   algorithmCode: {}
 })
 
@@ -178,7 +178,7 @@ const selfVisible = ref(false)
 
 const totalClips = ref(0)
 
-// 初始化
+// Initialize
 const init = () => {
   loading.value = true
   showReplay.value = false
@@ -194,7 +194,7 @@ const init = () => {
   }
 }
 
-// 关闭
+// Close
 const close = (replay = false) => {
   destroyVideo()
   destroyCanvas()
@@ -208,7 +208,7 @@ const close = (replay = false) => {
   showReplay.value = !!replay
 }
 
-// 创建视频元素
+// Create the video element
 const createVideo = () => {
   if (elVideo.value) return
   
@@ -232,7 +232,7 @@ const createVideo = () => {
   elVideo.value.onerror = onError
 }
 
-// 销毁视频元素
+// Destroy the video element
 const destroyVideo = () => {
   if (!elVideo.value) return
   
@@ -248,7 +248,7 @@ const destroyVideo = () => {
   elVideo.value = null
 }
 
-// 创建画布元素
+// Create the canvas element
 const createCanvas = () => {
   if (elCanvas.value) return
   
@@ -267,7 +267,7 @@ const createCanvas = () => {
   }
 }
 
-// 销毁画布元素
+// Destroy the canvas element
 const destroyCanvas = () => {
   if (!elCanvas.value) return
   
@@ -277,17 +277,17 @@ const destroyCanvas = () => {
   elCanvas.value = null
 }
 
-// 弹窗关闭前
+// Before the dialog closes
 const beforeClose = (done) => {
-  console.log('------------视频播放弹窗关闭之前------------')
+  console.log('------------before the video dialog closes------------')
   close()
   emit('update:visible', false)
   done()
 }
 
-// 监听视频加载完成
+// Video finished loading
 const onLoaded = async () => {
-  console.log('------------视频加载完成------------', props.structureDataUrl)
+  console.log('------------video loaded------------', props.structureDataUrl)
   loading.value = false
   
   if (elVideo.value) {
@@ -306,7 +306,7 @@ const onLoaded = async () => {
     
     drawAlarmAreas(ctx)
     
-    // 设置定时器
+    // Start the timer
     currentClip.value = 0
     totalClips.value = Math.floor(25 * duration.value)
     timer.value = setInterval(() => {
@@ -344,18 +344,18 @@ const onLoaded = async () => {
   }
 }
 
-// 监听播放结束
+// Playback ended
 const onEnded = () => {
-  console.log('------------视频播放结束------------')
+  console.log('------------playback ended------------')
   close(true)
 }
 
-// 监听出错
+// Playback error
 const onError = () => {
-  console.log('------------视频播放出错------------')
+  console.log('------------playback error------------')
 }
 
-// 获取规则框数据
+// Get rule region data
 const getAlarmVideoPointList = async () => {
   if (!props.structureDataUrl) return
   
@@ -363,7 +363,7 @@ const getAlarmVideoPointList = async () => {
   alarmVideoPointList.value = data || {}
 }
 
-// 缩放转坐标
+// Convert scaled values to coordinates
 const transScaleToAxis = (point) => {
   const videoSize = getVideoSize()
   const offsetWidth = Math.abs(props.width - videoSize.width) / 2
@@ -377,7 +377,7 @@ const transScaleToAxis = (point) => {
   }
 }
 
-// 获取视频宽高
+// Get the video width and height
 const getVideoSize = () => {
   const res = props.width / props.height
   if (res < videoRatio.value) {
@@ -393,7 +393,7 @@ const getVideoSize = () => {
   }
 }
 
-// 每次清空画布后恢复完整的静态区域和拌线，包括空目标帧。
+// After each canvas clear, redraw every static region and tripwire, including on frames with no targets.
 const drawAlarmAreas = (ctx) => {
   const area = alarmVideoPointList.value.area
   if (!area) return
@@ -407,7 +407,7 @@ const drawAlarmAreas = (ctx) => {
   }
 }
 
-// 区域框
+// Region boxes
 const drawArea = (ctx, areaList, rgb) => {
   ctx.beginPath()
   ctx.lineWidth = 2
@@ -426,7 +426,7 @@ const drawArea = (ctx, areaList, rgb) => {
   ctx.stroke()
 }
 
-// 拌线
+// Tripwires
 const drawPolyline = (points, directionType, ctx, rgb) => {
   ctx.beginPath()
   ctx.strokeStyle = rgb ? `rgb(${rgb})` : '#1890ff'
@@ -444,7 +444,7 @@ const drawPolyline = (points, directionType, ctx, rgb) => {
   ctx.stroke()
 }
 
-// 下载视频文件
+// Download the video file
 const downloadVideo = async () => {
   const fileName = props.title ? props.title + '.mp4' : t('event.downloadFallbackName')
   const blob = await fetchGet(props.url, true)
@@ -459,7 +459,7 @@ const downloadVideo = async () => {
   window.URL.revokeObjectURL(url)
 }
 
-// get请求封装
+// GET request wrapper
 const fetchGet = async (url, isFile) => {
   const res = await fetch(url)
   return isFile ? res.blob() : res.json()
@@ -469,13 +469,13 @@ onBeforeUnmount(() => {
   close()
 })
 
-// 监听 visible 变化
+// Watch visible changes
 watch(() => props.visible, (val) => {
   selfVisible.value = val
-  console.log('------------视频弹窗 visible 变化------------', val)
+  console.log('------------video dialog visible changed------------', val)
   
   if (!val) {
-    // 弹窗关闭时，清理资源
+    // Release resources when the dialog closes
     close()
   }
 })

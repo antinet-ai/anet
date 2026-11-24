@@ -23,7 +23,7 @@ const webRoot = path.resolve(__dirname, '..')
 const visionboxDefault = path.resolve(webRoot, '..', '..', '..', 'visionboxResource')
 const visionboxRoot = process.env.VISIONBOX_RESOURCE_DIR || visionboxDefault
 
-const LOCALES = ['zh-CN', 'en-US']
+const LOCALES = ['en-US']
 
 const sourcePaths = Object.fromEntries(
   LOCALES.map(loc => [loc, path.join(visionboxRoot, 'i18n', `resource.${loc}.json`)])

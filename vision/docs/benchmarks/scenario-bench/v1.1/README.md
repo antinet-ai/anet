@@ -2,7 +2,7 @@
 
 > Person detection, no-safety-helmet analysis, and concurrent mixed-workload results on BM1688, CV186X, RK3576, and RV1126B.
 
-Entry points: English report · 中文报告 · 72-hour report · [methodology](methodology.md) · [canonical case schema](results/cases.schema.json)
+Entry points: English report · 72-hour report · [methodology](methodology.md) · [canonical case schema](results/cases.schema.json)
 
 The HTML reports and aggregate indexes linked from this page are generated during the documentation build. The repository keeps the canonical measurements, not duplicate report payloads.
 
@@ -59,7 +59,7 @@ BM1688 and CV186X use byte-identical detector/classifier artifacts. RK3576 and R
 
 ## Canonical data and generated reports
 
-The 49 small-model cases are stored once in four platform-level canonical JSON files. The 72-hour observation and validated VLM performance each have one additional sanitized canonical file. Each source retains hashes that trace back to its private frozen evidence. Bilingual case pages, platform/workload/long-run summaries, indexes, and matrices are generated from these files; they are not additional evidence copies.
+The 49 small-model cases are stored once in four platform-level canonical JSON files. The 72-hour observation and validated VLM performance each have one additional sanitized canonical file. Each source retains hashes that trace back to its private frozen evidence. Case pages, platform/workload/long-run summaries, indexes, and matrices are generated from these files; they are not additional evidence copies.
 
 | Platform | Canonical cases | Generated overview | Generated case pages | Generated workload reports | 72-hour dual-CV | Validated VLM |
 | --- | --- | --- | --- | --- | --- | --- |

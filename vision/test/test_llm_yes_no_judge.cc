@@ -2,7 +2,7 @@
 /*
  * test_llm_yes_no_judge.cc - LlmYesNoJudge unit tests
  *
- * Tests for StripTrailingJudgePunct, ParseChineseYesNoTrue, ParseJudgeYesNo.
+ * Tests for StripTrailingJudgePunct, ParseYesNoTrue, ParseJudgeYesNo.
  */
 #include "flow/common/LlmYesNoJudge.h"
 
@@ -12,39 +12,24 @@ using namespace anet::vision;
 
 TEST_CASE("StripTrailingJudgePunct: Basic punctuation stripping", "[LlmYesNoJudge]") {
     SECTION("Strip ASCII period") {
-        std::string s = "是.";
+        std::string s = "yes.";
         StripTrailingJudgePunct(s);
-        REQUIRE(s == "是");
+        REQUIRE(s == "yes");
     }
     SECTION("Strip ASCII exclamation") {
-        std::string s = "是!";
+        std::string s = "yes!";
         StripTrailingJudgePunct(s);
-        REQUIRE(s == "是");
-    }
-    SECTION("Strip fullwidth CJK period U+3002") {
-        std::string s = "\xe6\x98\xaf\xe3\x80\x82";  // 是。
-        StripTrailingJudgePunct(s);
-        REQUIRE(s == "\xe6\x98\xaf");  // 是
-    }
-    SECTION("Strip fullwidth exclamation U+FF01") {
-        std::string s = "\xe6\x98\xaf\xef\xbc\x81";  // 是！
-        StripTrailingJudgePunct(s);
-        REQUIRE(s == "\xe6\x98\xaf");  // 是
-    }
-    SECTION("Strip fullwidth question U+FF1F") {
-        std::string s = "\xe6\x98\xaf\xef\xbc\x9f";  // 是？
-        StripTrailingJudgePunct(s);
-        REQUIRE(s == "\xe6\x98\xaf");  // 是
+        REQUIRE(s == "yes");
     }
     SECTION("Multiple trailing punctuation stripped") {
-        std::string s = "是..!";
+        std::string s = "yes..!";
         StripTrailingJudgePunct(s);
-        REQUIRE(s == "是");
+        REQUIRE(s == "yes");
     }
     SECTION("No punctuation — unchanged") {
-        std::string s = "是";
+        std::string s = "yes";
         StripTrailingJudgePunct(s);
-        REQUIRE(s == "是");
+        REQUIRE(s == "yes");
     }
     SECTION("Empty string") {
         std::string s = "";
@@ -53,71 +38,77 @@ TEST_CASE("StripTrailingJudgePunct: Basic punctuation stripping", "[LlmYesNoJudg
     }
 }
 
-// ── ParseChineseYesNoTrue ──
+// ── ParseYesNoTrue ──
 
-TEST_CASE("ParseChineseYesNoTrue: Basic yes/no", "[LlmYesNoJudge]") {
-    SECTION("Simple 是 returns true") {
-        REQUIRE(ParseChineseYesNoTrue("是") == true);
+TEST_CASE("ParseYesNoTrue: Basic yes/no", "[LlmYesNoJudge]") {
+    SECTION("Simple yes returns true") {
+        REQUIRE(ParseYesNoTrue("yes") == true);
     }
-    SECTION("Simple 否 returns false") {
-        REQUIRE(ParseChineseYesNoTrue("否") == false);
+    SECTION("Simple no returns false") {
+        REQUIRE(ParseYesNoTrue("no") == false);
     }
     SECTION("Empty string returns false") {
-        REQUIRE(ParseChineseYesNoTrue("") == false);
+        REQUIRE(ParseYesNoTrue("") == false);
     }
 }
 
-TEST_CASE("ParseChineseYesNoTrue: Negation patterns", "[LlmYesNoJudge]") {
-    SECTION("不是 returns false despite containing 是") {
-        REQUIRE(ParseChineseYesNoTrue("不是") == false);
+TEST_CASE("ParseYesNoTrue: Case-insensitive", "[LlmYesNoJudge]") {
+    SECTION("Yes returns true") {
+        REQUIRE(ParseYesNoTrue("Yes") == true);
     }
-    SECTION("不存在 returns false") {
-        REQUIRE(ParseChineseYesNoTrue("不存在") == false);
+    SECTION("YES returns true") {
+        REQUIRE(ParseYesNoTrue("YES") == true);
     }
-    SECTION("没有 returns false") {
-        REQUIRE(ParseChineseYesNoTrue("没有") == false);
-    }
-    SECTION("是否 (question) returns false") {
-        REQUIRE(ParseChineseYesNoTrue("是否") == false);
+    SECTION("No returns false") {
+        REQUIRE(ParseYesNoTrue("No") == false);
     }
 }
 
-TEST_CASE("ParseChineseYesNoTrue: Ambiguous/mixed returns false", "[LlmYesNoJudge]") {
-    SECTION("Both 是 and 否 present") {
-        // 是 and 否 both present and neither negation pattern
-        REQUIRE(ParseChineseYesNoTrue("是的，但也有否定") == false);
+TEST_CASE("ParseYesNoTrue: Words that only contain yes are not a yes answer", "[LlmYesNoJudge]") {
+    SECTION("yesterday returns false") {
+        REQUIRE(ParseYesNoTrue("yesterday") == false);
+    }
+    SECTION("yes or no (question) returns false") {
+        REQUIRE(ParseYesNoTrue("yes or no") == false);
+    }
+    SECTION("Hedged answer returns false") {
+        REQUIRE(ParseYesNoTrue("yes, but there is also a no") == false);
     }
 }
 
-TEST_CASE("ParseChineseYesNoTrue: Whitespace and backticks stripped", "[LlmYesNoJudge]") {
+TEST_CASE("ParseYesNoTrue: Whitespace and backticks stripped", "[LlmYesNoJudge]") {
     SECTION("Leading/trailing whitespace") {
-        REQUIRE(ParseChineseYesNoTrue("  是  ") == true);
+        REQUIRE(ParseYesNoTrue("  yes  ") == true);
     }
     SECTION("Backticks stripped") {
-        REQUIRE(ParseChineseYesNoTrue("`是`") == true);
+        REQUIRE(ParseYesNoTrue("`yes`") == true);
     }
 }
 
-TEST_CASE("ParseChineseYesNoTrue: With punctuation", "[LlmYesNoJudge]") {
-    SECTION("是。 returns true") {
-        REQUIRE(ParseChineseYesNoTrue("是。") == true);
+TEST_CASE("ParseYesNoTrue: With punctuation", "[LlmYesNoJudge]") {
+    SECTION("Yes. returns true") {
+        REQUIRE(ParseYesNoTrue("Yes.") == true);
     }
-    SECTION("是！ returns true") {
-        REQUIRE(ParseChineseYesNoTrue("是！") == true);
+    SECTION("yes! returns true") {
+        REQUIRE(ParseYesNoTrue("yes!") == true);
     }
-    SECTION("否。 returns false") {
-        REQUIRE(ParseChineseYesNoTrue("否。") == false);
+    SECTION("No. returns false") {
+        REQUIRE(ParseYesNoTrue("No.") == false);
     }
 }
 
 // ── ParseJudgeYesNo ──
 
 TEST_CASE("ParseJudgeYesNo: Plain text", "[LlmYesNoJudge]") {
-    SECTION("是 -> Yes") {
-        REQUIRE(ParseJudgeYesNo("是") == LlmJudgeYesNo::Yes);
+    SECTION("yes -> Yes") {
+        REQUIRE(ParseJudgeYesNo("yes") == LlmJudgeYesNo::Yes);
     }
-    SECTION("否 -> No") {
-        REQUIRE(ParseJudgeYesNo("否") == LlmJudgeYesNo::No);
+    SECTION("no -> No") {
+        REQUIRE(ParseJudgeYesNo("no") == LlmJudgeYesNo::No);
+    }
+    SECTION("Capitalized with period") {
+        REQUIRE(ParseJudgeYesNo("Yes.") == LlmJudgeYesNo::Yes);
+        REQUIRE(ParseJudgeYesNo("No.") == LlmJudgeYesNo::No);
     }
     SECTION("Unrelated text -> Unknown") {
         REQUIRE(ParseJudgeYesNo("hello world") == LlmJudgeYesNo::Unknown);
@@ -128,41 +119,35 @@ TEST_CASE("ParseJudgeYesNo: Plain text", "[LlmYesNoJudge]") {
 }
 
 TEST_CASE("ParseJudgeYesNo: Markdown fenced code block", "[LlmYesNoJudge]") {
-    SECTION("是 inside code block -> Yes") {
-        std::string text = "```\n是\n```";
+    SECTION("yes inside code block -> Yes") {
+        std::string text = "```\nyes\n```";
         REQUIRE(ParseJudgeYesNo(text) == LlmJudgeYesNo::Yes);
     }
-    SECTION("否 inside code block -> No") {
-        std::string text = "```\n否\n```";
+    SECTION("no inside code block -> No") {
+        std::string text = "```\nno\n```";
         REQUIRE(ParseJudgeYesNo(text) == LlmJudgeYesNo::No);
     }
     SECTION("Code block with language tag") {
-        std::string text = "```text\n是\n```";
+        std::string text = "```text\nyes\n```";
         REQUIRE(ParseJudgeYesNo(text) == LlmJudgeYesNo::Yes);
     }
 }
 
 TEST_CASE("ParseJudgeYesNo: Multiline — only first line matters", "[LlmYesNoJudge]") {
-    SECTION("First line 是, second line 否 -> Yes") {
-        REQUIRE(ParseJudgeYesNo("是\n否") == LlmJudgeYesNo::Yes);
+    SECTION("First line yes, second line no -> Yes") {
+        REQUIRE(ParseJudgeYesNo("yes\nno") == LlmJudgeYesNo::Yes);
     }
-    SECTION("First line 否, second line 是 -> No") {
-        REQUIRE(ParseJudgeYesNo("否\n是") == LlmJudgeYesNo::No);
-    }
-}
-
-TEST_CASE("ParseJudgeYesNo: Negation pattern -> No", "[LlmYesNoJudge]") {
-    SECTION("不是 -> No (contains 是 but negation detected)") {
-        REQUIRE(ParseJudgeYesNo("不是") == LlmJudgeYesNo::No);
+    SECTION("First line no, second line yes -> No") {
+        REQUIRE(ParseJudgeYesNo("no\nyes") == LlmJudgeYesNo::No);
     }
 }
 
 TEST_CASE("ParseJudgeYesNo: Descriptive text is Unknown", "[LlmYesNoJudge]") {
-    SECTION("像是 is not a yes answer") {
-        REQUIRE(ParseJudgeYesNo("监控摄像头位于一个明亮的室内空间，看起来像是一个办公区或活动区域。") ==
+    SECTION("A description that mentions yes is not a yes answer") {
+        REQUIRE(ParseJudgeYesNo("The camera faces a bright indoor space; yes, it looks like an office.") ==
                 LlmJudgeYesNo::Unknown);
     }
-    SECTION("是否 in a sentence is not a no answer") {
-        REQUIRE(ParseJudgeYesNo("判断图片中是否存在目标") == LlmJudgeYesNo::Unknown);
+    SECTION("A sentence that mentions no is not a no answer") {
+        REQUIRE(ParseJudgeYesNo("Determine whether there is no target in the image") == LlmJudgeYesNo::Unknown);
     }
 }

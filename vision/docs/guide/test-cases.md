@@ -1,184 +1,185 @@
 ---
-title: 测试范围与测试用例说明书
-description: AnetVision 当前功能、平台、集成、性能和可靠性测试范围，以及可复用的验收用例。
+title: Test Scope and Test Cases
+description: Current functional, platform, integration, performance, and reliability test scope for AnetVision, with reusable acceptance cases.
 prev:
-  text: 架构概览
+  text: Architecture Overview
   link: /guide/architecture
 next: false
 ---
 
-# AnetVision 测试范围与测试用例说明书
+# AnetVision Test Scope and Test Cases
 
-本文为 QA、开发和集成团队提供当前版本的测试基线。测试结论必须绑定软件版本、目标平台、
-模型、输入、配置和执行时长；x86、构建容器或其他芯片上的通过结果不能替代目标设备验收。
+This document defines the current test baseline for QA, development, and integration teams. Every conclusion
+must identify the software version, target platform, model, input, configuration, and duration. A pass on x86,
+in a build container, or on another chip is not target-device acceptance.
 
-## 一、测试范围与证据边界
+## 1. Test Scope and Evidence Boundaries
 
-测试覆盖以下层级：
+Testing covers these layers:
 
-1. **静态与单元测试**：格式、静态分析、DTO、路由、服务和组件级测试。
-2. **容器集成测试**：x86 Docker 下的登录、上传、配置、推理和事件闭环。
-3. **目标平台测试**：在 BM1688、CV186X 或 RK3576 等实际目标上验证目标专用模型、媒体链路和资源行为。
-4. **业务验收**：使用固定正样本、负样本和困难样本验证误报、漏报、事件语义和持续运行。
-5. **发布证据**：冻结候选提交、安装包哈希、目标标记、运行版本和完整测试结果。
+1. **Static and unit testing**: formatting, static analysis, DTO, route, service, and component tests.
+2. **Container integration testing**: the login, upload, configuration, inference, and event loop on x86 Docker.
+3. **Target-platform testing**: target-specific models, media paths, and resource behavior on real BM1688, CV186X, or RK3576 devices.
+4. **Business acceptance**: false positives, misses, event semantics, and sustained operation on fixed positive, negative, and difficult samples.
+5. **Release evidence**: a frozen candidate commit, package digest, target marker, running version, and complete results.
 
-以下边界必须保留：
+Preserve these boundaries:
 
-- 每次构建只选择一个推理后端；ONNX、Sophon `.nn`/`.bmodel` 和 RKNN `.rknn` 产物不能跨后端使用。
-- BM1688、CV186X、RK3576 和 RV1126B 的目标产物不能仅凭文件名互换。
-- Open 包使用明文模型，不需要设备绑定证书；Protected 包的模型保护和设备证书属于独立的分发能力。
-- `ANET_VISION_DEV_MODE` 控制开发日志、看门狗等生产行为，不是 HTTP 登录或设备 SN 鉴权旁路。
-- 实时画面的框和标签由 Pipeline 元数据及渲染器生成；当前动作目录没有独立 OSD 节点。
-- 性能通过点必须来自当前候选的实测报告，不能复用其他版本、模型或平台的固定路数和延迟。
+- Each build selects exactly one inference backend. ONNX, Sophon `.nn`/`.bmodel`, and RKNN `.rknn` artifacts are not cross-backend artifacts.
+- BM1688, CV186X, RK3576, and RV1126B artifacts are not interchangeable based on file names.
+- Open packages use plaintext models and do not require a device-binding certificate. Protected model distribution and its device certificate are separate capabilities.
+- `ANET_VISION_DEV_MODE` controls development logging, watchdog, and related production behavior. It is not an HTTP-login or device-SN authentication bypass.
+- Live boxes and labels are rendered from Pipeline metadata. The current action catalog has no standalone OSD node.
+- Performance gates must come from measurements of the current candidate, not fixed channel or latency values from another release, model, or platform.
 
-## 二、测试环境与物料
+## 2. Test Environments and Materials
 
-### 2.1 平台矩阵
+### 2.1 Platform Matrix
 
-| 平台 | 后端 / 产物 | 适用测试 | 证据边界 |
+| Platform | Backend / artifact | Applicable tests | Evidence boundary |
 | --- | --- | --- | --- |
-| x86 Linux / Windows | ONNX Runtime / `.onnx` | UI、API、流程和 CPU 集成测试 | 不代表 NPU 行为或容量 |
-| Apple Silicon macOS Preview | `linux/amd64` 仿真 / `.onnx` | 单路本地视频体验 | 不是原生 arm64、NPU 或生产性能证据 |
-| Sophon BM1688 | BMRT / 目标专用模型包 | 安装、推理、媒体、容量和稳定性 | 必须使用 BM1688 包和设备 |
-| Sophon CV186X | BMRT / 目标专用模型包 | 安装、推理、媒体、容量和稳定性 | 必须使用 CV186X 包和设备 |
-| Rockchip RK3576 | RKNN Runtime / `.rknn` | RKNN、MPP/RGA、容量和稳定性 | 必须使用 RK3576 包和设备 |
-| Rockchip RV1126B | RKNN Runtime / `.rknn` | 构建与条件性设备验证 | 可部署验收还需要目标模型 overlay |
+| x86 Linux / Windows | ONNX Runtime / `.onnx` | UI, API, workflow, and CPU integration | Does not establish NPU behavior or capacity |
+| Apple Silicon macOS Preview | Emulated `linux/amd64` / `.onnx` | One local-video evaluation path | Not native arm64, NPU, or production performance evidence |
+| Sophon BM1688 | BMRT / target-specific model package | Installation, inference, media, capacity, and stability | Requires a BM1688 package and device |
+| Sophon CV186X | BMRT / target-specific model package | Installation, inference, media, capacity, and stability | Requires a CV186X package and device |
+| Rockchip RK3576 | RKNN Runtime / `.rknn` | RKNN, MPP/RGA, capacity, and stability | Requires an RK3576 package and device |
+| Rockchip RV1126B | RKNN Runtime / `.rknn` | Build and conditional device validation | Deployable acceptance also needs the target model overlay |
 
-实际操作系统、驱动、Runtime、模型和安装包身份必须记录在测试报告中，不能把本表当成版本锁。
+Record the actual OS, driver, runtime, model, and package identity in the report. This table is not a version lock.
 
-### 2.2 测试物料
+### 2.2 Test Materials
 
-- 固定的视频、图片及其 SHA-256；素材必须可合法使用且不含未脱敏客户数据。
-- 模型来源、版本、哈希、输入输出、预处理、后处理和标签顺序。
-- 正样本、负样本和困难样本，以及每个样本的预期结果。
-- 目标芯片、软件版本、安装包哈希、运行时和驱动身份。
-- 需要推送验证时使用隔离的 MQTT Broker 或 HTTP Webhook 接收端。
-- 性能测试使用版本化 ScenarioBench 场景包和明确的门禁配置。
+- Fixed videos and images with SHA-256 values; inputs must be legally usable and free of unsanitized customer data.
+- Model source, version, digest, input/output contract, preprocessing, postprocessing, and label order.
+- Positive, negative, and difficult samples with an expected result for every sample.
+- Target chip, software version, package digest, runtime, and driver identity.
+- An isolated MQTT broker or HTTP webhook receiver for push testing.
+- A versioned ScenarioBench package and explicit gates for performance tests.
 
-## 三、功能与集成测试用例
+## 3. Functional and Integration Test Cases
 
-### 3.1 用户认证、会话与 Onboarding（TC-AUTH）
+### 3.1 Authentication, Sessions, and Onboarding (TC-AUTH)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-AUTH-001` | 首次登录 | 使用 `admin` / `admin` 登录新数据目录 | 登录成功并返回 `mtk`；响应提示必须修改默认密码 |
-| `TC-AUTH-002` | 无效会话 | 不携带或携带无效 `mtk` 调用 `/gtw/vision/System/QueryDeviceInfo` | 返回 HTTP 401 或明确的鉴权失败；不能被误判为路由不存在 |
-| `TC-AUTH-003` | 修改密码和撤销会话 | 登录后修改密码，再使用修改前的所有 token 请求受保护接口 | 密码持久化；该用户旧 token 全部失效；新密码可重新登录 |
-| `TC-AUTH-004` | Onboarding 边界 | 匿名调用 `Status`、`Complete`，再匿名和登录后调用 `Reset` | `Status`/`Complete` 可匿名；`Reset` 必须携带有效 `mtk`；状态可持久化 |
-| `TC-AUTH-005` | Open 模型分发边界 | 在 Open 包查询模型授权状态并运行内置明文模型 | 授权工具显示不支持或不可用不阻塞 Open 模型；应用功能不因设备 SN 被限制 |
-| `TC-AUTH-006` | Protected 证书状态 | 在含 provisioner 的 Protected 包分别测试无证书、错误证书和有效证书 | 返回可解释状态；错误或异机证书不得显示为有效；有效证书与本机绑定 |
+| `TC-AUTH-001` | First login | Sign in to a new data directory with `admin` / `admin` | Login returns an `mtk`; the response requires changing the factory-default password |
+| `TC-AUTH-002` | Invalid session | Call `/gtw/vision/System/QueryDeviceInfo` without an `mtk` or with an invalid one | HTTP 401 or an explicit authentication failure; it must not be confused with a missing route |
+| `TC-AUTH-003` | Password change and session revocation | Change the password, then reuse every token issued before the change | The password persists; all old tokens for that user are revoked; the new password can log in |
+| `TC-AUTH-004` | Onboarding boundary | Call `Status` and `Complete` anonymously; call `Reset` anonymously and after login | `Status`/`Complete` allow anonymous access; `Reset` requires a valid `mtk`; state persists |
+| `TC-AUTH-005` | Open model-distribution boundary | Query model-authorization status in an Open package and run a bundled plaintext model | An unavailable provisioning tool does not block Open models; application features are not restricted by device SN |
+| `TC-AUTH-006` | Protected certificate status | Test no certificate, an invalid certificate, and a valid certificate in a Protected package containing the provisioner | States are actionable; invalid or foreign-device certificates are not valid; a valid certificate binds to this device |
 
-### 3.2 视频接入与媒体生命周期（TC-CAM）
+### 3.2 Video Input and Media Lifecycle (TC-CAM)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-CAM-001` | 本地视频上传 | 查询上传能力，分片上传固定 MP4，创建通道 | 上传进度、完成状态和通道信息正确；不泄露服务器临时路径 |
-| `TC-CAM-002` | 播放次数 | 分别配置 `0`、`1` 和一个大于 1 的播放次数 | `0` 无限循环；`1` 播放一次；正数表示总播放次数；`0–100` 范围外的值不能持久化 |
-| `TC-CAM-003` | RTSP 接入 | 添加固定 RTSP 源，观察首帧、持续播放和资源释放 | 能连接并解码；停止或删除后不残留任务、解码器或预览状态 |
-| `TC-CAM-004` | RTSP 重连 | 中断已运行的 RTSP 源，再恢复推流 | 中断状态可见；恢复后自动重连；无崩溃、重复任务或永久卡住状态 |
-| `TC-CAM-005` | 无效输入 | 提交不支持协议、无效地址、损坏视频和超预算文件 | 请求被安全拒绝并返回可操作错误；服务继续处理其他通道 |
+| `TC-CAM-001` | Local-video upload | Query upload capabilities, upload a fixed MP4 in chunks, and create a channel | Progress, completion, and channel data are correct; no server temporary path is disclosed |
+| `TC-CAM-002` | Play count | Set play count to `0`, `1`, and a value greater than 1 | `0` loops indefinitely; `1` plays once; a positive number is total plays; values outside `0–100` cannot persist |
+| `TC-CAM-003` | RTSP input | Add a fixed RTSP source and observe first frame, sustained playback, and cleanup | It connects and decodes; stop or delete leaves no task, decoder, or preview state behind |
+| `TC-CAM-004` | RTSP reconnection | Interrupt a running RTSP source and then restore it | Disconnection is visible; reconnect is automatic; no crash, duplicate task, or permanent stuck state |
+| `TC-CAM-005` | Invalid input | Submit an unsupported protocol, invalid address, corrupt video, and over-budget file | Each input is safely rejected with an actionable error; other channels remain available |
 
-### 3.3 模型仓库与目标兼容性（TC-MOD）
+### 3.3 Model Repository and Target Compatibility (TC-MOD)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-MOD-001` | x86 模型导入 | 导入受支持的固定 ONNX 和完整元数据 | 模型条目可用；图片正负样本结果与基线一致 |
-| `TC-MOD-002` | Sophon 模型导入 | 在目标设备导入与芯片匹配的 `.bmodel`/模型包 | 模型加载、张量和后处理通过；不能仅以“上传成功”判定可用 |
-| `TC-MOD-003` | RKNN 模型导入 | 在 RK3576 或 RV1126B 上加载对应 `.rknn` | Runtime、输入格式和输出解析匹配目标 profile |
-| `TC-MOD-004` | 错误目标产物 | 在不匹配芯片或后端上导入目标专用产物 | 初始化或预检明确失败；不得静默回退后宣告成功 |
-| `TC-MOD-005` | 导出策略 | 分别导出用户模型、预置/加密/设备绑定模型 | 允许导出的模型返回附件；受保护模型返回明确的不可导出错误 |
+| `TC-MOD-001` | x86 model import | Import a supported fixed ONNX with complete metadata | The model is usable; positive and negative image results match the baseline |
+| `TC-MOD-002` | Sophon model import | Import a chip-matched `.bmodel`/model package on the target device | Loading, tensors, and postprocessing pass; upload success alone is not acceptance |
+| `TC-MOD-003` | RKNN model import | Load the corresponding `.rknn` on RK3576 or RV1126B | Runtime, input format, and output parsing match the target profile |
+| `TC-MOD-004` | Wrong target artifact | Import a target-specific artifact on an incompatible chip or backend | Initialization or preflight fails explicitly; no silent fallback is reported as success |
+| `TC-MOD-005` | Export policy | Export a user-managed model and a preset/encrypted/device-bound model | Exportable models return attachments; protected models return an explicit non-exportable error |
 
-### 3.4 Pipeline 编排（TC-FLOW）
+### 3.4 Pipeline Orchestration (TC-FLOW)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-FLOW-001` | 最小检测链 | 创建“视频解码 → 目标检测 → 可选跟踪/过滤 → 事件上报” | 保存后节点、连接和参数保持；运行可产生可解释目标和事件 |
-| `TC-FLOW-002` | 无效连接 | 缺少上游数据、使用不匹配类型或制造断链后保存 | 前端或后端拒绝无效配置并指出可定位的节点/字段 |
-| `TC-FLOW-003` | 导入导出 | 导出编排，在同版本隔离环境重新导入 | 节点 ID、模型引用、参数和连接保持；缺失模型时明确报告依赖 |
-| `TC-FLOW-004` | 当前动作目录 | 检查节点列表并配置实时叠加 | 不出现独立 OSD 动作；实时展示使用 Pipeline 输出元数据渲染 |
+| `TC-FLOW-001` | Minimal detection chain | Create “Video Decode → Object Detection → optional Tracking/Filter → Event Report” | Nodes, edges, and parameters persist; the running chain produces explainable targets and events |
+| `TC-FLOW-002` | Invalid connection | Save a missing upstream input, incompatible type, or broken edge | Frontend or backend rejects it and identifies an actionable node or field |
+| `TC-FLOW-003` | Import/export | Export a Pipeline and import it into an isolated environment on the same version | Node IDs, model references, parameters, and edges persist; missing models are reported as dependencies |
+| `TC-FLOW-004` | Current action catalog | Inspect the action list and configure live overlays | No standalone OSD action exists; Live Display renders Pipeline output metadata |
 
-### 3.5 场景任务、区域与策略（TC-TASK）
+### 3.5 Scenario Tasks, Regions, and Strategies (TC-TASK)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-TASK-001` | ROI 生效 | 固定配置下让目标分别位于区域内外 | 区域内正样本按规则产生事件；区域外负样本不产生对应区域事件 |
-| `TC-TASK-002` | 参数持久化 | 修改阈值、告警间隔、去重和时间规则，保存并重启 | 页面、运行配置和重启后的值一致；一次只修改一个变量时结果可解释 |
-| `TC-TASK-003` | 调度策略 | 配置当前有效和无效时间段 | 只在有效时间内运行；跨边界切换不重复创建任务或遗留资源 |
-| `TC-TASK-004` | 批量启停 | 对多通道任务批量开启、关闭和重复提交 | 操作幂等；失败项可定位；关闭后推理和媒体资源释放 |
+| `TC-TASK-001` | ROI behavior | Place the target inside and outside a fixed region under identical settings | The positive sample inside creates the expected event; the outside negative sample creates no matching region event |
+| `TC-TASK-002` | Parameter persistence | Change thresholds, alarm interval, deduplication, and time rules; save and restart | UI, runtime configuration, and post-restart values agree; one-variable changes remain explainable |
+| `TC-TASK-003` | Schedule | Configure an active and an inactive time window | Tasks run only in the active window; boundary transitions do not duplicate tasks or leak resources |
+| `TC-TASK-004` | Batch switching | Enable, disable, and repeat requests across multiple channels | Operations are idempotent; failures identify their item; inference and media resources release after stop |
 
-### 3.6 实时展示与渲染（TC-LIVE）
+### 3.6 Live Display and Rendering (TC-LIVE)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-LIVE-001` | 原始/算法预览 | 在同一通道切换原始流和算法流 | 首帧、加载、无信号和切换状态正确；旧播放器和连接被清理 |
-| `TC-LIVE-002` | 元数据叠加 | 启用支持可视化的算法并选择对应叠加层 | 框、标签、区域和轨迹与目标元数据一致；无独立 OSD 节点依赖 |
-| `TC-LIVE-003` | 持续播放 | 按任务验收时长持续预览，并切换通道和叠加层 | 无持续增长的播放器、连接或内存；无长期黑屏或过期叠加 |
+| `TC-LIVE-001` | Raw/algorithm preview | Switch one channel between raw and algorithm streams | First-frame, loading, no-signal, and switching states are correct; stale players and connections are cleaned up |
+| `TC-LIVE-002` | Metadata overlay | Enable an algorithm that supports visualization and select its overlay | Boxes, labels, regions, and tracks match target metadata; there is no standalone OSD-node dependency |
+| `TC-LIVE-003` | Sustained playback | Preview for the task-defined duration while switching channels and overlays | Player, connection, and memory counts do not grow without bound; no persistent black frame or stale overlay |
 
-延迟门禁必须由本次任务定义并记录网络、编解码和播放方式；本页不提供跨设备通用的固定毫秒值。
+The task must define latency gates and record network, codec, and playback mode. This page does not set a universal millisecond target.
 
-### 3.7 VLM 与 DINO（TC-LLM）
+### 3.7 VLM and DINO (TC-LLM)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-LLM-001` | VLM 图片基线 | 对固定正样本、负样本和困难样本运行同一提示词 | 输出满足任务定义；记录误报、漏报、耗时和资源；结果可复测 |
-| `TC-LLM-002` | VLM 视频任务 | 图片基线通过后绑定固定视频并设置分析频率 | 事件、截图和时间与分析结果对应；无重复初始化或持续超时 |
-| `TC-LLM-003` | DINO 开放词表 | 使用明确的英文目标词测试正负样本 | 目标框与词义和位置匹配；模糊词或相近负样本结果被记录 |
+| `TC-LLM-001` | VLM image baseline | Run one prompt on fixed positive, negative, and difficult samples | Output matches the task definition; false positives, misses, latency, and resources are recorded and repeatable |
+| `TC-LLM-002` | VLM video task | Bind a fixed video after the image baseline passes and set analysis frequency | Events, captures, and timing match results; no repeated initialization or sustained timeout |
+| `TC-LLM-003` | DINO open vocabulary | Test clear English target words on positive and negative samples | Boxes match the target meaning and location; ambiguous terms and similar negatives are recorded |
 
-VLM/DINO 性能门禁必须绑定具体模型、提示词、输入、目标 FPS 和设备，不使用通用推理耗时。
+VLM/DINO gates must bind the model, prompt, input, target FPS, and device. Do not use a universal inference-time value.
 
-### 3.8 事件与外部推送（TC-ALARM）
+### 3.8 Events and External Push (TC-ALARM)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-ALARM-001` | 事件查询与导出 | 按通道、算法和时间查询并导出固定事件 | 列表与导出数量、时间和字段一致；编码正确；敏感路径不外泄 |
-| `TC-ALARM-002` | MQTT | 配置隔离 Broker，触发一次固定事件并监听设备上报 topic | 注册、心跳和事件结构符合 MQTT 参考；断开后状态和重连可观测 |
-| `TC-ALARM-003` | HTTP Webhook | 配置隔离接收端，分别返回成功、超时和失败 | 成功负载字段正确；失败不阻塞主任务；重试/状态符合当前实现 |
+| `TC-ALARM-001` | Event query/export | Query and export fixed events by channel, algorithm, and time | List and export counts, times, and fields agree; encoding is correct; sensitive paths are not disclosed |
+| `TC-ALARM-002` | MQTT | Configure an isolated broker, trigger one fixed event, and listen on the device-report topic | Registration, heartbeat, and event structures match the MQTT reference; disconnect and reconnect are observable |
+| `TC-ALARM-003` | HTTP webhook | Configure an isolated receiver that returns success, timeout, and failure | Success payload fields are correct; failure does not block the main task; retry/status matches the implementation |
 
-### 3.9 系统、升级与恢复（TC-SYS）
+### 3.9 System, Upgrade, and Recovery (TC-SYS)
 
-| 用例 | 目标 | 步骤 | 预期结果 |
+| Case | Goal | Steps | Expected result |
 | --- | --- | --- | --- |
-| `TC-SYS-001` | 资源感知上传 | 在充足空间和触发安全储备两种情况下查询能力并上传 | 可用空间、所需空间和拒绝原因一致；磁盘安全储备生效 |
-| `TC-SYS-002` | 软件升级 | 记录 `bootId` 和版本，上传合法包并执行升级 | 包名、MD5、归档和空间校验通过后才重启；新 `bootId` 与版本共同证明恢复 |
-| `TC-SYS-003` | 非法升级包 | 使用错误名称、MD5、目标或危险归档结构 | 升级在写入活动应用前失败；原版本仍可运行或按恢复方案处理 |
-| `TC-SYS-004` | 看门狗 | 仅在获准测试设备上模拟进程异常 | 非开发构建按服务策略恢复；`ANET_VISION_DEV_MODE` 构建明确记录看门狗关闭 |
+| `TC-SYS-001` | Resource-aware upload | Query capabilities and upload with ample space and at the safety reserve | Available/required space and refusal reason agree; the disk reserve is enforced |
+| `TC-SYS-002` | Software upgrade | Record `bootId` and version, upload a valid package, and upgrade | Name, MD5, archive, and space validation precede reboot; a new `bootId` plus version proves recovery |
+| `TC-SYS-003` | Invalid upgrade | Use a wrong name, digest, target, or dangerous archive structure | Upgrade fails before replacing the active application; the old version remains usable or follows the recovery plan |
+| `TC-SYS-004` | Watchdog | Simulate a process failure only on an authorized test device | A non-development build follows its service recovery policy; a `ANET_VISION_DEV_MODE` build records that watchdog is disabled |
 
-## 四、性能与稳定性测试
+## 4. Performance and Stability Tests
 
-| 用例 | 目标 | 方法 | 通过条件 |
+| Case | Goal | Method | Pass condition |
 | --- | --- | --- | --- |
-| `TC-PERF-001` | 容量阶梯 | 使用版本化 ScenarioBench 场景包逐路增加负载 | 报告给出最后通过点和首个失败原因；不把最高配置点自动称为推荐容量 |
-| `TC-PERF-002` | 预览开销 | 分别测试无预览、单路预览、每路预览和同流多客户端 | 每种模式单独记录媒体、推理、丢帧和资源；不能混用结论 |
-| `TC-PERF-003` | 持续运行 | 在固定满负载点运行任务要求的 12/24/72 小时 | 满负载覆盖时长达到门禁；采样连续；无崩溃、计数器回退或无界资源增长 |
-| `TC-PERF-004` | 业务精度 | 对版本化离线数据集比较参考与候选输出 | 使用任务批准的类别、IoU、置信度和匹配阈值；人工复核误报和漏报 |
+| `TC-PERF-001` | Capacity staircase | Increase load channel by channel with a versioned ScenarioBench package | Report the last passing point and first failure; do not turn the highest configured point into a recommendation automatically |
+| `TC-PERF-002` | Preview overhead | Test no preview, one preview, every-channel preview, and multiple clients on one stream | Record media, inference, discard, and resources separately for every mode; conclusions are not interchangeable |
+| `TC-PERF-003` | Sustained run | Run the fixed full-load point for the required 12/24/72 hours | Full-load coverage reaches the gate; sampling is continuous; no crash, counter rollback, or unbounded resource growth |
+| `TC-PERF-004` | Business accuracy | Compare reference and candidate output on a versioned offline dataset | Use task-approved class, IoU, confidence, and matching gates; humans review false positives and misses |
 
-公开 benchmark 只能说明其记录的平台、模型、输入和版本。新候选必须生成自己的结果或明确标记未验证。
+A public benchmark describes only its recorded platform, model, input, and version. A new candidate needs its own result or an explicit unverified status.
 
-## 五、变更类型与最低验证
+## 5. Minimum Validation by Change Type
 
-| 变更 | 最低验证 |
+| Change | Minimum validation |
 | --- | --- |
-| 文档 | 完整文档检查和站点构建 |
-| 前端 | i18n、资源 i18n、生产构建和受影响页面验收 |
-| C++ | 格式检查、CPU 测试构建、`anet-vision-tests` 和相关单元测试 |
-| API / 网络 | 鉴权、无效输入、错误响应和生命周期测试 |
-| 模型 / 推理 /媒体 | 目标平台包、目标设备、固定真实输入和初始化日志 |
-| 构建 / 打包 / 资源 | 目标标记、包内容、SHA-256 和部署兼容性 |
+| Documentation | Complete documentation checks and site build |
+| Frontend | i18n, resource i18n, production build, and affected-page acceptance |
+| C++ | Formatting, CPU test build, `anet-vision-tests`, and focused unit tests |
+| API / network | Authentication, invalid input, error response, and lifecycle tests |
+| Model / inference / media | Target package, target device, fixed real input, and initialization logs |
+| Build / package / resources | Target marker, package content, SHA-256, and deployment compatibility |
 
-具体命令以[CI 与质量检查](/development/ci)和[构建指南](/guide/build)为准，不在本页维护第二套命令清单。
+Use [CI and Quality Checks](/development/ci) and the [Build Guide](/guide/build) for commands; this page does not maintain a second command list.
 
-## 六、测试报告要求
+## 6. Test Report Requirements
 
-每份报告至少包含：
+Every report must include:
 
-- 候选提交和源码 tree；
-- 平台、操作系统、Runtime、驱动和媒体链路；
-- 安装包文件名、目标标记和 SHA-256；
-- 模型、输入、配置和场景包身份；
-- 实际执行命令、开始/结束时间和完整负载时长；
-- 用例通过、失败、阻塞和豁免结果；
-- 首个失败原因、日志和恢复状态；
-- 未验证边界，特别是未执行的目标设备、性能、稳定性和生产验收；
-- 对客户数据、凭据、设备标识和内部地址的脱敏说明。
+- candidate commit and source tree;
+- platform, OS, runtime, driver, and media path;
+- package name, target marker, and SHA-256;
+- model, input, configuration, and ScenarioBench package identities;
+- exact commands, start/end time, and full-load duration;
+- pass, fail, blocked, and waived results;
+- first failure, logs, and recovery status;
+- unverified boundaries, especially missing target-device, performance, stability, or production acceptance;
+- confirmation that customer data, credentials, device identities, and private addresses were sanitized.
 
-构建成功、x86 成功、模型上传成功或页面重新可访问都只能证明对应层级，不能单独升级为目标设备或生产验收结论。
+A successful build, x86 result, model upload, or returning web page proves only that layer. None alone is target-device or production acceptance.

@@ -1,176 +1,205 @@
 ---
-title: 智能体辅助二次开发
-description: 在隔离的开发环境中，把 AnetVision 二次开发任务交给编码智能体，并获得交付物和可核验证据。
+title: Agent-Assisted Development
+description: Delegate AnetVision extension work to a coding agent in an isolated development environment and receive verifiable deliverables.
 prev:
-  text: CI 与质量检查
+  text: CI and Quality Checks
   link: /development/ci
 next: false
 ---
 
-# 智能体辅助二次开发
+# Agent-Assisted Development
 
-你可以把原本要做的 AnetVision 二次开发任务直接交给已经在使用的编码智能体，例如 Codex、
-Claude Code 或 Copilot。推荐在一台用于开发、并与生产环境隔离的机器上打开本仓库，再通过
-该智能体已有的工作区和终端权限授权它工作。无需安装 AnetVision 专属代理，也不用先学习提示词、
-脚本参数或状态名。
+You can hand the AnetVision development task you already need to do to the coding agent you already use,
+such as Codex, Claude Code, or Copilot. Open this repository on a development machine isolated from
+production, then grant access through that agent's existing workspace and terminal controls. You do not
+need a AnetVision-specific agent, a new authorization service, or prior knowledge of prompts and script
+arguments.
 
-最终交付代码、配置、模型产物还是部署材料，以及需要支持哪个设备，都由你的业务任务决定。
-芯片参数、精度、工具链、容器、脚本和仓库实例通常是实现选择，不应成为你开始描述需求的
-前置知识。仓库中的教程、实例、模板和脚本是智能体可复用的素材，不是要求所有任务得到同一种
-答案。
+Your business task decides whether the deliverable is code, configuration, model artifacts, or deployment
+material, and which device it must serve. Chip flags, precision, compiler releases, containers, scripts,
+and repository examples are usually implementation choices, not knowledge you need before describing the
+task. Tutorials, examples, templates, and scripts are assets the agent may reuse, not one mandatory answer.
 
-## 你可以直接这样说
+## Say the Task Directly
 
-从数据开始训练，或让 AI 助手查询已有设备的告警、按需取图和确认后启停检测，请先看
-[配套工程：训练 Skill 与 Connect](../guide/companion-projects.md)，选择任务入口并核对独立版本。
+For training from data, or letting an AI assistant query an existing device's alarms, retrieve images,
+and request confirmed detection start/stop, see [Companion Projects: Training Skill and Connect](../guide/companion-projects.md)
+to choose an entry point and check its separate version.
 
-需要从数据开始定制目标检测模型时，可以安装独立的
-AnetVision 辅助训练 Skill。
-提供业务目标、整批数据源和可用机器后，AI 会检查条件、提出方案，再根据实际材料选择标注、
-训练和评价办法；遇到业务疑点或执行阻塞时主动澄清。已有标签、模型和工程可以继续利用。
-需要端到端验证时，再按目标平台检查并接入 AnetVision。安装方法、案例及已验证范围见该仓库。
+For object-detection customization starting from data, install the independent
+AnetVision training-assistance Skill.
+Provide the business goal, the full available dataset, and computing resources. The agent checks
+conditions, proposes a plan, and chooses annotation, training, and evaluation methods for the actual
+materials. It asks specific questions when business definitions or execution conditions need clarification,
+and can reuse existing labels, models, and projects. Tasks requiring application validation also check and
+integrate with the target AnetVision environment. See that repository for installation, cases, and tested scope.
 
-该 Skill 的训练辅助能力与本页介绍的模型转换执行器分别维护；模型转换仍按下文的任务评估和
-环境检查要求执行。
+The Skill's training assistance and the model-conversion executor described here are maintained separately.
+Model conversion still follows the task assessment and environment checks below.
 
-打开仓库并启动你熟悉的编码智能体，像向开发同事说明任务一样描述。例如：
+Open the repository, start your usual coding agent, and describe the work as you would to a developer:
 
-- “我有一个训练好的人员检测模型和 20 张脱敏测试图片，希望它能在现场同型号的隔离测试设备上
-  运行。业务上优先少漏检，单路实时即可。模型、训练工程说明和设备型号放在我指出的目录里。
-  请先检查物料和开发环境，选择合适路径完成适配，交付可导入的模型、改动和验证结论；不要连接
-  生产设备。”
-- “我的测试服务需要接收 AnetVision 的告警并写入现有工单系统。接口说明和测试账号已通过安全
-  机制提供。请复用仓库素材完成对接和本地联调，交付代码、运行说明和失败场景验证。”
-- “操作人员经常填错这个配置，我希望前端能提前提示并阻止明显无效的值。请保持现有交互风格，
-  完成实现和构建验证。”
-- “我不确定当前机器是否具备开发条件。请先只读检查；如果不满足，说明需要准备什么隔离环境，
-  不要直接安装或改系统配置。”
+- “I have a trained person-detection model and 20 sanitized test images. It needs to run on an isolated
+  test device matching the field hardware. Missing fewer people matters more than maximum throughput;
+  one real-time stream is enough. The model, training notes, and device model are in the directories I
+  identify. Inspect the materials and development environment, choose an implementation path, and return
+  an importable model, changes, and verification conclusions. Do not connect to production.”
+- “My test service must receive AnetVision alarms and write them to our existing ticket system. The API
+  description and test account are available through the secure mechanism. Reuse repository assets,
+  complete a local integration test, and return code, operating notes, and failure-case evidence.”
+- “Operators often enter this setting incorrectly. Add an early warning and reject obviously invalid
+  values while keeping the existing interaction style, then verify the build.”
+- “I do not know whether this machine is ready. Inspect it read-only first. If it is unsuitable, tell me
+  what isolated environment to prepare; do not install or change system configuration.”
 
-通常只需说清四件事：业务目标、手头物料、目标或测试场景、验收偏好。你不必先选择 ONNX、
-BM1688、F16、某个 Docker 镜像或某个脚本。如果已知这些信息，可以作为约束补充；不知道时，
-提供设备型号或不含凭据和序列号的设备信息即可。智能体负责从物料、当前仓库、实际环境和上游
-官方说明中提出实现建议。找不到可靠映射时，它应如实停止在未验证层，而不是猜测。
+Usually you only need four things: the business outcome, available materials, target/test context, and
+acceptance preference. You do not need to select ONNX, BM1688, F16, a Docker image, or a script first.
+Known technical constraints are useful optional input. Otherwise provide the device model or non-sensitive
+device information. The agent recommends a route from the material, repository, actual environment, and
+current official instructions. If no reliable mapping exists, it keeps that layer unverified.
 
-如果工作必须在另一台隔离开发机上完成，最直接的方式就是在当前私有会话中同时告诉智能体开发机
-地址、账户、密码和要做的动作，例如：“连接这台 Linux 开发机，先只读检查是否具备模型转换条件，
-满足就继续；地址、账户和密码如下……”。这句话本身已经确认本任务的远程连接；如果模型也已指定，
-也确认把该模型传到这台开发机。智能体不应再要求用户配置 SSH Key、别名或填写授权表。
+When work must run on another isolated development machine, the direct path is to give the agent the host,
+account, password, and requested action together in the current private interaction: “Connect to this Linux
+development machine, inspect model-conversion readiness read-only, and continue if it is ready; here are the
+host, account, and password.” That sentence already authorizes this task's remote connection and, when a
+model is named, transfer of that model. The agent must not require an SSH key, alias, or authorization form.
 
-这是有风险但受支持的开发方式：连接信息可能保留在所用智能体产品的私有会话历史中，因此只能使用
-与生产隔离的开发机、临时或最小权限账户和可轮换密码。生产环境凭据不适用此入口。
+This is a supported but risky development mode. The agent product may retain connection data in private
+conversation history, so use only a production-isolated development machine, a temporary or least-privilege
+account, and a rotatable password. Production credentials do not belong on this path.
 
-你也不需要先运行仓库脚本。对模型转换、远程开发环境、模型传输或测试设备操作，仓库根目录的
-`AGENTS.md` 会要求智能体先启用本入口；正常的本地代码、前端和文档开发命令保持不变。
+The agent should not ask about technical facts it can discover. It should interrupt only for a consolidated
+minimum question when business/material input changes the deliverable, no executable isolated environment
+exists, or the next step needs new environment-change, remote-execution, model-transfer, or device-deployment
+authority.
 
-智能体不应询问能自行发现的技术细节。只有下面三类缺口才值得打断你，而且应合并成一个最小问题：
+You do not need to run repository scripts first. For model conversion, remote development environments,
+model transfer, or test-device operations, the repository-root `AGENTS.md` tells the agent to activate this
+entry. Normal local code, frontend, and documentation commands remain unchanged.
 
-- 缺少会改变交付物的业务或物料信息，例如目标设备和源模型；
-- 缺少可以实际执行的隔离开发环境；
-- 下一步需要新增环境变更、远程执行、模型传输或设备部署授权。
+## Optional Full Work Request
 
-## 可选：给智能体更完整的工作要求
-
-如果需要同时明确环境检查、授权和证据要求，可以复制下面的版本，再自由替换任务描述：
+Use this longer version when you also want to make environment and authority boundaries explicit:
 
 ```text
-请先阅读仓库根目录 AGENTS.md。
-任务：<用业务语言描述目标、已有物料、测试场景和期望交付物>。
-我授权你在当前开发环境和仓库内做本任务所需的只读检查；写文件或安装依赖
-仅限我明确授权的范围。
-请先只读盘点物料和可行路径，不要让我预先选择编译器版本、容器或脚本。推荐
-路径后再检查实际执行环境：满足就继续；可以补齐的，先列出变更、影响和回退；
-无法满足的，告诉我应准备什么隔离环境；仓库本身做不到的，直接说明缺口。
-可以开始后，从仓库选择最接近的实例、模板、脚本和代码事实并记录差异。完成后
-返回交付物、实际验证证据和未验证边界。
-不要把开发环境授权扩展为设备或生产环境授权，也不要索取生产凭据。
+Read the repository-root AGENTS.md first.
+Task: <describe the business outcome, materials, test context, and expected deliverables>.
+I authorize read-only checks needed for this task in the current development environment
+and repository. File writes or dependency installation are limited to what I explicitly approve.
+Inventory the materials and credible routes read-only first; do not make me preselect a compiler release,
+container, or script. After recommending a route, inspect the actual execution environment. Continue if
+ready. If repair is possible, list the change, impact, and rollback for approval. Otherwise tell me what
+isolated environment to provide. State any repository capability gap.
+Once ready, select the closest examples, templates, scripts, and code facts and record the differences.
+Return deliverables, measured evidence, and unverified boundaries.
+Do not treat development-machine authority as device or production authority, and do not request
+production credentials.
 ```
 
-智能体会把指令整理为当前运行私有目录中的任务记录。开始执行前，它应先用一两句话复述任务和
-预期交付物；你确认的是这句自然语言理解，不是 JSON 文件。随后智能体运行统一入口
-`python3 tools/agent_workflow.py start`，安全复制你指出的物料、生成任务记录并自动完成
-第一次只读路径评估。只有无法自行解决的 `needsInput` 才会被翻译成普通语言提问。
-如果用户已经要求连接并给出了凭据，智能体会同时记录脱敏后的远程授权；地址、账户和密码不会被
-复制到任务 JSON。描述中意外带入的连接信息会自动替换为脱敏标记，而不是阻断任务。
+The agent turns this request into a private, run-local task record. Before execution, it restates the task
+and deliverables in one or two sentences; you confirm that language, not JSON. It then runs the unified
+`python3 tools/agent_workflow.py start` entry, safely copies the materials you named, creates the
+record, and performs the first read-only route assessment. Only unresolved `needsInput` entries are
+translated into an ordinary-language question.
+When the user already requested connection and supplied credentials, the agent records sanitized remote
+authority at the same time; host, account, and password are not copied into task JSON. Connection data that
+accidentally appears in record text is redacted instead of blocking the task.
 
-以下 Python CLI 均从仓库根目录运行；Windows 使用 `python` 或 `py -3` 替代 `python3`，参数不变。
+Run these Python CLIs from the repository root. On Windows, replace `python3` with `python` or
+`py -3`; the arguments are identical.
 
-下面是智能体内部会执行的示意命令，不要求用户照抄；目标芯片未知时不传该参数，由评估继续询问：
+This is an illustrative command for the agent, not something the user must copy. If the target chip is
+unknown, the agent omits that option and lets assessment ask for target context:
 
 ```bash
 python3 tools/agent_workflow.py start \
-  --objective "让这个检测模型在隔离测试设备上运行，并交付可复核证据" \
+  --objective "Make this detector run on an isolated test device and return reviewable evidence" \
   --material /secure-input/person-detector.onnx \
   --target-chip bm1688 \
   --remote-linux \
   --user-requested-remote-access
 ```
 
-运行记录位于已被 Git 忽略的 `output/agent-runs/<run-id>/`。该目录仍不得保存密码、Token、
-私钥或带凭据的 URL；共享开发机要为不同客户使用隔离的 checkout 或工作区。
+Run records live under the Git-ignored `output/agent-runs/<run-id>/`. That directory must still never
+contain passwords, tokens, private keys, or credential-bearing URLs. Use isolated checkouts or workspaces
+for different customers on a shared development machine.
 
-## 智能体如何选择路径和检查环境
+## How Route Selection and Environment Admission Work
 
-统一入口会先调用 `assess` 只读盘点物料、当前宿主、仓库事实和授权，比较可信候选路径；任务或授权
-变化后，智能体再用 `python3 tools/agent_workflow.py assess` 刷新评估。上游官方教程
-覆盖某条路径，只表示“可以纳入候选”，
-不等于当前机器已经可用。选定路径后，再用 `doctor` 核对本任务真正需要的架构、资源、运行时和
-可调用工具。整个只读阶段不安装软件、不拉取镜像、不启动系统服务、不修改用户组或提权。
+The unified entry first calls `assess` to inventory materials, the current host, repository facts, and
+authority, then compare credible routes. After task or authority changes, the agent refreshes it with
+`python3 tools/agent_workflow.py assess`. Coverage in
+current official upstream instructions makes a route eligible to assess; it does not prove that this
+machine is ready. After selecting a route, `doctor` checks only the architecture, resources, runtimes, and
+callable tools required by this task. This read-only phase does not install software, pull images, start
+services, change groups, or elevate privileges.
 
-模型转换的阶段凭据是强制串联的：当前任务的 `route-assessment.json` 必须为 `READY`，`doctor`
-才会生成环境准入；转换和最终验证又会核对任务、评估和环境报告的哈希。修改任务或新增授权后，
-旧报告自动失效，必须重跑前序阶段。高级人工命令仍可用于排障，但不能冒充这条智能体证据链。
+Model-conversion stage evidence is chained. The current task's `route-assessment.json` must be `READY`
+before `doctor` can create environment admission; conversion and final verification then check the task,
+assessment, and environment-report hashes. Changing the task or adding authority invalidates downstream
+reports and requires the earlier stages to run again. Advanced manual commands remain useful for
+troubleshooting, but they cannot impersonate this agent evidence chain.
 
-远程连接是环境发现动作，不要求所有业务信息都先变成 `READY`。只要任务记录有效、用户已经明确
-要求连接且评估没有判定路径不支持，智能体就可以先运行：
+Remote connection is an environment-discovery action and does not wait for every business input to become
+`READY`. Once the task record is current, the user explicitly requested connection, and assessment has not
+declared the route unsupported, the agent can run:
 
 ```bash
 python3 tools/remote_access.py \
   --contract output/agent-runs/<run-id>/task-contract.json \
-  --host <开发机地址> \
-  --user <开发机账户>
+  --host <development-host> \
+  --user <development-account>
 ```
 
-OpenSSH 随后在交互终端中提示密码，智能体使用用户在当前私有会话中提供的密码完成输入。密码不会
-成为脚本参数，也不会写入运行记录；地址和账户可能出现在智能体产品的会话/终端历史中，但仓库只
-保存脱敏后的连接结果。连接成功后先只读检查，`doctor` 仍需等待完整路径评估为 `READY`。
+OpenSSH then asks for the password in the interactive terminal. The agent enters the password supplied in
+the current private interaction. It never becomes a script argument or run record. Host and account may be
+visible in the agent product's conversation/terminal history, while the repository stores only a sanitized
+connection result. Inspect read-only after login; `doctor` still waits for a fully `READY` route assessment.
 
-路径评估可能返回 `READY`、`NEEDS_INPUT`、`NEEDS_ENVIRONMENT` 或 `UNSUPPORTED`；用户无需记忆
-这些状态。`needsInput` 只用于让智能体生成最少问题。实际执行环境检查可能返回：
+Route assessment can return `READY`, `NEEDS_INPUT`, `NEEDS_ENVIRONMENT`, or `UNSUPPORTED`; users do not
+need to memorize these states. `needsInput` exists so the agent can generate the minimum question. The
+actual execution-environment check may return:
 
-| 脚本结论 | 对你的含义 | 下一步 |
+| Script result | Meaning | Next action |
 | --- | --- | --- |
-| `READY` | 当前开发机满足本任务要求 | 冻结环境身份并继续 |
-| `REPAIRABLE` | 可以补齐，但会改变开发环境或需要新授权 | 先审阅具体变更和影响，再决定是否批准 |
-| `NEEDS_ENVIRONMENT` | 架构、资源、硬件或权限不能在当前机器安全补齐 | 按报告准备一台合格开发机后重试 |
-| `UNSUPPORTED` | 当前仓库或已知工具链没有可信实现路径 | 记录能力缺口，不套用近似实例 |
+| `READY` | This development machine meets the task requirements | Freeze its identity and continue |
+| `REPAIRABLE` | The machine can be completed, but that changes the environment or needs new authority | Review the exact change and impact before approval |
+| `NEEDS_ENVIRONMENT` | Architecture, resources, hardware, or permissions cannot be safely completed here | Provide a machine matching the report |
+| `UNSUPPORTED` | The repository or known toolchain has no credible implementation path | Record the capability gap; do not substitute a nearby example |
 
-这些词是脚本输出，用户不需要在任务描述中记忆或填写。没有专用检查配置的普通代码、前端或
-对接任务仍可按仓库原生构建和测试命令完成；不能仅因“没有专项脚本”就判定不支持。
+These are script outputs, not words users must put in a prompt. Code, frontend, or integration work without
+a dedicated profile still uses the repository's native build and test commands. Missing a specialized
+profile alone never makes a task unsupported.
 
-报告中的缺失项也不自动等于“客户机器不合格”。智能体应先核对当前仓库说明、上游官方来源和
-实际命令入口，区分“开发环境确实缺少依赖”和“仓库把基础环境误写成完整工具链”。如果检查项的
-`owner` 是 `repository`，应先修正文档、任务契约或脚本并重跑验证，不得让客户按错误说明安装。
-例如 `sophgo/tpuc_dev` 只提供 TPU-MLIR 所需的基础环境，只有镜像而没有可调用的 `tpu_mlir`
-包和转换命令时，模型转换仍不是 `READY`。反过来，只要当前官方路径允许、所需能力实际可调用，
-就不应因为环境目录、入口布局或版本与某个示例不完全一致而阻塞；准入通过后再冻结本次实际版本、
-镜像摘要、入口路径和哈希。
+A missing item does not automatically mean the customer's machine is unsuitable. The agent must first
+cross-check the current repository instruction, its authoritative upstream source, and the actual command
+entry points. This separates a genuinely missing dependency from a repository instruction that mistakes
+a base environment for a complete toolchain. When a check's `owner` is `repository`, fix the documentation,
+generated contract, or script and rerun validation before asking the customer to install anything. For
+example, `sophgo/tpuc_dev` provides a TPU-MLIR base environment; the conversion path is not `READY` until a
+callable `tpu_mlir` package and compiler commands are present. Conversely, an official-compatible route
+must not be blocked merely because its directory, entry-point layout, or release differs from one example.
+Admission freezes the actual package version, image digest, command paths, and hashes used by this run.
 
-Windows 可以继续作为智能体、仓库检查、物料整理和任务编排入口。Sophon TPU-MLIR 转换路径的
-Linux 要求来自算能开发生态，不代表 AnetVision 整体“不支持 Windows”。智能体应优先引导到与
-生产隔离的 Linux x86_64 环境（本机、容器或远程均可按实际条件评估）；如果用户坚持 WSL 等兼容
-层，应明确这是实验路径及其工具、文件系统和设备访问风险。
+Windows can remain the host for the agent, repository inspection, material preparation, and task
+orchestration. The Linux requirement for Sophon TPU-MLIR comes from that compiler ecosystem; it does not
+mean AnetVision as a whole is unsupported on Windows. Prefer an isolated Linux x86_64 environment, local,
+containerized, or remote as conditions allow. Treat WSL or another compatibility layer as an explicit
+experimental route with tool, filesystem, and device-access risks.
 
-## 授权保持粗粒度
+## Keep Authority Coarse-Grained
 
-当前机制只在需要时区分四类动作：改变开发环境、远程执行、传输模型、部署测试设备。它们是风险
-闸门，不是要求用户填写的固定表单。智能体应把同一阶段缺少的授权合并询问，并同时说明目标、影响
-和恢复方式。工作区读写授权不会自动扩展到这四类动作，也不会从一次任务继承到另一任务。
+The mechanism distinguishes only four action classes when needed: changing the development environment,
+remote execution, model transfer, and test-device deployment. They are risk gates, not a form the user must
+fill. The agent consolidates missing grants for one stage and states the target, impact, and recovery plan.
+Workspace access does not imply any of these actions and authority does not carry between tasks.
 
-如果用户在同一句话中提供开发机连接信息并明确要求“连接、检查或开始开发”，这已经是本任务的
-`remote-execution` 确认；任务同时指定要上传的模型时，也包含 `model-transfer`。智能体通过 `start`
-直接记录脱敏授权，不重复提问。只有用户只是贴出连接信息而没有说明动作时，才需要确认一次。
+If one user message supplies development-machine connection details and explicitly asks to connect, inspect,
+or begin development, it already confirms this task's `remote-execution`. When the task also names a model
+to upload, it confirms `model-transfer`. `start` records those sanitized grants without asking again. Ask
+once only when connection details are pasted without a requested action.
 
-用户用自然语言确认后，由智能体记录本次粗粒度授权，例如：
+After the user confirms in ordinary language, the agent records the coarse grant for this task, for example:
 
 ```bash
 python3 tools/agent_workflow.py authorize \
@@ -178,134 +207,154 @@ python3 tools/agent_workflow.py authorize \
   --grant remote-execution \
   --grant model-transfer \
   --confirmed-by-user \
-  --target-reference "隔离的 Linux 开发环境"
+  --target-reference "isolated Linux development environment"
 python3 tools/agent_workflow.py assess --contract output/agent-runs/<run-id>/task-contract.json
 ```
 
-`--confirmed-by-user` 只记录已经发生的用户确认，不能让智能体自行授权。任务记录和授权建立后，
-可通过 `python3 tools/remote_access.py` 连接；安装依赖、拉取镜像、`sudo`、系统配置修改和设备部署仍需在实际需要时
-说明影响并取得相应新增授权。
+`--confirmed-by-user` records a confirmation already obtained and does not let the agent invent authority.
+After the task record and grant exist, connect through `python3 tools/remote_access.py`. Installing dependencies, pulling an
+image, using `sudo`, changing system configuration, and device deployment still require an impact statement
+and any additional authority when they actually become necessary.
 
-用户可以在当前私有任务会话中提供隔离开发机的账号和密码。智能体只能把密码输入 OpenSSH 的隐藏
-交互提示，不能把它拼进命令、URL、环境变量、任务 JSON、运行证据、文档或 Git。授权记录只写
-“已授予哪类动作”和脱敏后的目标引用。会话留存风险由用户通过临时账号、隔离网络和任务后轮换
-密码控制。
+The user may provide an isolated development-machine account and password in the current private task
+interaction. The agent may enter the password only into OpenSSH's hidden interactive prompt. It must not be
+appended to a command, URL, environment variable, task JSON, evidence, documentation, or Git. Records contain
+only the action class and sanitized target reference. Temporary accounts, network isolation, and password
+rotation control the remaining conversation-retention risk.
 
-## 仓库中可选择的素材
+## Selectable Repository Assets
 
-| 方向 | 当前素材 | 覆盖边界 |
+| Area | Current assets | Boundary |
 | --- | --- | --- |
-| 模型转换 | [模型适配指南](/tutorials/05-model-porting/model-porting)、ONNX 预检、转换与证据脚本、模型模板、实例索引 | BM1688/F16 是首个优选的深度路径；其他芯片需要独立映射和证据 |
-| HTTP 告警联调 | `test/push-test-service`、[HTTP Webhook 参考](/reference/webhook) 和相关接口代码 | 可用通用开发流程；首版没有同等级专项执行器和实测实例 |
-| 前端二次开发 | `web/`、既有组件与构建命令 | 按用户任务修改和构建，不套用模型流程 |
-| 核心引擎 | `src/`、构建脚本和 Catch2 测试 | 准备提交上游的核心改动仍遵循 Issue、评审和对应硬件证据要求 |
+| Model conversion | [Model Porting Guide](/tutorials/05-model-porting/model-porting), ONNX preflight, conversion/evidence scripts, model templates, and the example index | BM1688/F16 is the first preferred deep path; every other chip needs independent mapping and evidence |
+| HTTP alarm integration | `test/push-test-service`, [HTTP Webhook Reference](/reference/webhook), and related API code | Available through the general workflow; no equally deep executor or measured example in the first version |
+| Frontend development | `web/`, existing components, and build commands | Follow the requested UI task; do not route it through model conversion |
+| Core engine | `src/`, build scripts, and Catch2 tests | Upstream core changes still follow issue, review, and hardware-evidence requirements |
 
-模型转换实例晋级机制目前为 **Beta**。是否已经完成官方晋级，以
-`test/agent/examples/model-conversion/index.json` 中实际存在、状态为 `conversion-verified`、生命周期
-为 `active` 且验收印章仍然有效的记录为准。印章短码只是证据链引用，文件中出现短码本身不证明
-印章仍然有效。撤销只把生命周期改为 `revoked`，历史录制和印章继续保留，但该实例不得再用于
-官方选择或兼容性声明。空索引只表示当前没有满足这些条件的官方实例，不妨碍普通候选按自己的
-任务验收范围返回完整、部分或未验证结果。
+Model-conversion example promotion is currently **Beta**. Official promotion is represented only by an
+actual entry in `test/agent/examples/model-conversion/index.json` whose status is `conversion-verified`,
+whose lifecycle is `active`, and whose verification seal remains valid. A short code is only an evidence-
+chain reference; its presence in a file does not by itself prove that the seal is still valid. Revocation
+changes lifecycle to `revoked` and preserves historical recordings and seals, but removes the example from
+official selection and compatibility claims. An empty index means no official example currently meets
+these conditions. Normal candidates can still return complete, partial, or unverified results against
+their own acceptance.
 
-## 如果交付代码在另一个项目
+## When the Deliverable Lives in Another Project
 
-数据采集工具、对接服务等交付物通常属于你自己的项目。把 AnetVision 仓库 clone 到该项目旁边，
-把两个目录都开放给智能体，并在任务开头补充：
+Data collectors and integration services often belong to your own project. Clone AnetVision beside that
+project, expose both directories to the agent, and add:
 
 ```text
-请先阅读旁边 AnetVision 仓库的 AGENTS.md 和接口参考，再在我的项目里实现。
-联调使用 AnetVision 仓库自带的 test/push-test-service，不要连接真实设备。
+Read the adjacent AnetVision AGENTS.md and API reference first, then implement in my project.
+Use AnetVision test/push-test-service for integration; do not connect to a real device.
 ```
 
-AnetVision 仓库在这种形态下提供接口契约、Mock 服务和验收事实；业务代码仍写入你的项目，
-运行记录仍留在 AnetVision 一侧的 `output/agent-runs/`，避免把客户语境写进公共规范。
+AnetVision then provides the interface contract, mock service, and acceptance facts. Your business code
+stays in your repository, while run records remain under AnetVision `output/agent-runs/` so customer context
+does not enter public repository rules.
 
-## 参考路径：让模型在测试设备上运行
+## Reference Path: Make a Model Run on a Test Device
 
-例如，任务可以是“让这个人员检测模型在指定的隔离测试设备上运行，优先减少漏检，并交付可导入
-产物和验证结论”。智能体应自动完成：
+For “make this person-detection model run on the specified isolated test device, prioritize fewer misses,
+and return an importable artifact and verification conclusion,” the agent should:
 
-1. 盘点用户提供的模型、训练/导出说明、测试样本和设备信息；从可检查事实推导格式、目标映射、
-   输入输出和预处理，只对无法发现且影响交付的问题提问。
-2. 运行 `python3 tools/agent_workflow.py start`，把所指物料复制到 Git 忽略的私有目录、生成任务记录并评估本机
-   Linux、远程 Linux 等可信路径。Windows 宿主在此阶段不报错退出为“产品不支持”。
-3. 选择模型教程、模板和最接近的实例，记录为什么可复用及候选差异；实例参数不自动成为用户参数。
-4. 合并询问缺少的业务、环境和授权信息。用户确认粗粒度授权后由智能体记录，并重新运行 `assess`；
-   用户不需要手写 Schema、授权 JSON 或指定工具链版本。
-5. 在实际执行的 Linux 环境运行 `python3 tools/agent_workflow.py doctor`。它按能力发现兼容工具链，并用
-   `compatibility-matrix` 对照目标芯片、工件和仓库事实：明确冲突时报错，事实不足时标记未验证；
-   脚本不会自行拉镜像或安装依赖，准入后冻结实际版本、路径和哈希。
-6. 运行 `python3 tools/conversion_workflow_dispatch.py convert`。它先执行 `tools/check_onnx_model.py`，再用准入时冻结的
-   TPU-MLIR 包、Python 和命令身份调用 `model_transform` 与 `model_deploy`；Docker 仅在任务
-   选择完整工具链镜像时参与，产物不写入现有模型资源目录。
-7. 运行 `python3 tools/conversion_workflow_dispatch.py verify`，重新核对候选模型和产物哈希，并生成机器可读的
-   `evidence.json` 与一眼可读的 `evidence.md`。满足完整证据链时还会生成 `seal.json` 和短码；
-   摘要会固定说明它覆盖转换与张量对照，但不覆盖设备运行和业务精度。重跑会保留先前失败；
-   只有新的实测通过或明确的用户豁免可以解释其后续状态。
+1. Inventory the supplied model, training/export notes, test samples, and device information. Infer format,
+   target mapping, I/O, and preprocessing from inspectable facts; ask only about an unresolved fact that
+   changes the deliverable.
+2. Run `python3 tools/agent_workflow.py start` to copy named materials into the Git-ignored private run, create the task
+   record, compare credible local-Linux and remote-Linux routes, and identify any coarse-grained authority
+   gap. A Windows host is not mislabeled as product unsupported.
+3. Select the closest tutorial, template, and example and record applicability and differences. Example
+   parameters do not silently become user requirements.
+4. Consolidate unresolved business, environment, and authority questions. After user confirmation, record
+   coarse authority and rerun `assess`; the user writes no Schema, authority JSON, or toolchain release.
+5. Run `python3 tools/agent_workflow.py doctor` in the Linux environment that will execute the conversion. It discovers
+   compatible capabilities and uses `compatibility-matrix` to compare the target chip, artifact, and
+   repository facts. Explicit conflicts fail; missing facts remain unverified. It freezes actual releases,
+   paths, and hashes after admission and never pulls an image or installs a dependency.
+6. Run `python3 tools/conversion_workflow_dispatch.py convert`. It calls `tools/check_onnx_model.py`, then invokes
+   `model_transform` and `model_deploy` through the admitted TPU-MLIR package, Python, and command identity.
+   Docker participates only when the task selects a complete-toolchain image. Generated files do not
+   overwrite existing model resources.
+7. Run `python3 tools/conversion_workflow_dispatch.py verify` to recheck source and artifact hashes and produce machine-readable
+   `evidence.json` plus readable `evidence.md`. A complete evidence chain also produces `seal.json` and a
+   short code. The summary always distinguishes conversion and tensor coverage from device runtime and
+   business-accuracy acceptance. Reruns preserve earlier failures; only a new measured pass or an explicit
+   user waiver explains the later state.
 
-任务参数来自当前候选，而不是 YOLOv8n 示例的固定形状、类别数或哈希。用户明确指定其他芯片时，
-不得静默改成 BM1688；没有该芯片的“编译参数 → 运行时标识 → 产物”证据时，只能完成不依赖
-该映射的准备工作并标记未验证。
+Candidate parameters come from this task, not a YOLOv8n example's fixed shape, class count, or hash. An
+explicit request for another chip must not be rewritten as BM1688. Without independent evidence mapping
+compiler option to runtime identifier and artifact, only chip-independent preparation can complete.
 
-`.pt` 或 `.pth` 可以作为待评估物料进入统一入口，但本版本正式执行器从 ONNX 开始。训练框架导出
-ONNX 是独立阶段：智能体应请求可用 ONNX，或单独评估用户的训练工程和官方导出路径；不得跳过
-评估，直接安装 Ultralytics 并把一次临时导出写成已支持能力。
+`.pt` and `.pth` files can enter the unified entry as materials to assess, but this release's formal
+executor begins with ONNX. Export from the training framework is a separate stage: request a suitable ONNX
+or separately assess the user's training project and an official export route. Do not install Ultralytics
+ad hoc and present one temporary export as a supported capability.
 
-首个模型转换交付以 `.bmodel + execution-manifest.json + evidence` 为主。`.bmodel` 可以继续
-走产品的“添加模型”配置路径，但它不等于完整导入包中的 `model.nn`，改扩展名也不能完成 CENN
-打包。只有用户明确要求完整模型包时，才把目录、`config.json`、`model.nn` 和相应检查纳入交付。
+The first conversion deliverable is `.bmodel + execution-manifest.json + evidence`. A `.bmodel` can continue
+through **Add Model**, but it is not the `model.nn` file in a full import package and cannot become CENN by
+renaming. Package directory, `config.json`, `model.nn`, and package checks enter scope only when the user
+requests a complete package.
 
-## 如何理解验证结果
+## Read the Verification Layers
 
-| 阶段 | 证明了什么 | 不能证明什么 |
+| Layer | What it proves | What it does not prove |
 | --- | --- | --- |
-| ONNX 预检 | 模型结构可检查，ONNX Runtime 能完成零输入冒烟，输入输出已记录 | 检测精度 |
-| 转换产物 | 固定工具链生成目标产物，哈希和模型信息与当前候选一致 | 设备能导入和持续运行 |
-| 张量比对 | 当前工具链按用户覆盖值或该工具的默认容差策略完成转换前后输出比较，并记录所用策略 | 业务数据集精度 |
-| 完整包检查（S4） | 仅在任务要求时，检查 CENN 结构、内部产物身份及已有证据支持的配置一致性 | 设备运行与生产兼容性 |
-| 设备与业务验收 | 需要单独授权的测试设备、图片/视频和精度流程 | 不由本地通过自动升级 |
+| ONNX preflight | Graph checking, zero-input ONNX Runtime smoke, and recorded I/O | Detection accuracy |
+| Conversion artifact | The frozen toolchain generated the artifact and its hash/model info matches this candidate | Device import or sustained runtime |
+| Tensor comparison | The toolchain compared outputs using a user override or the admitted tool's default tolerance policy, and recorded that policy | Business-dataset accuracy |
+| Full-package check (S4) | When requested, CENN framing, embedded artifact identity, and configuration consistency supported by existing evidence | Device runtime or production compatibility |
+| Device/business acceptance | Requires separately authorized test hardware, image/video runs, and accuracy evaluation | Never inherited automatically from a local pass |
 
-普通任务是否完成和是否够资格晋级为官方实例是两个结论。官方晋级缺少固定摘要或第二次录制，
-不能反过来把已经满足用户要求的普通任务判失败；同样，本地任务完成也不能被表述为设备或生产
-验收完成。
+Task completion and official-example promotion are separate conclusions. A missing second recording must
+not turn a normal task that met its acceptance into failure. Conversely, local completion is not device or
+production acceptance.
 
-### 完整包 S4 的检查边界
+### Full-Package S4 Coverage
 
-S4 按当前 `model_header_info.h` 的 CENN v1 定义检查 80 字节头、版本、分段数量、
-各段大小、保留字段和实际文件大小，再流式计算每个内部 bmodel 的 SHA-256。
-内部摘要必须对应本次执行清单中已重新校验的 bmodel；整个 `model.nn` 的摘要不能代替内部身份。
-原始 bmodel 改名、非模型文本、损坏容器和同尺寸的错误模型都返回 `FAIL`。
+S4 follows the CENN v1 definition in `model_header_info.h`: the 80-byte header, version, segment count,
+segment sizes, reserved fields, and actual file size. It then hashes each embedded bmodel in bounded
+chunks. Each payload must match a bmodel whose identity was rechecked against this run's execution
+manifest; the hash of the complete `model.nn` is not a payload identity. Renamed raw bmodels, non-model
+text, damaged containers, and same-size replacement models return `FAIL`.
 
-对于当前执行器的一份 bmodel、一份配置，S4 比较 `chip_type` 和有效输入输出形状与冻结任务契约，
-并重新核验 `modelInfo` 报告摘要及其中按 `input:`、`output:` 标记的形状。
-`max_batch` 缺省为 1，必须至少为 1，并按引擎实际规则覆盖输入的第 0 轴；
-配置中的 batch 占位符可以解析，其他轴仍必须与冻结形状一致。
-预处理尺寸按已明确的管线检查：`yolov8_det`、`classify` 使用 `input_size`，
-`feature` 的仿射分支使用 `output_hw`，其他 feature 分支使用 `input_size`；缺省值沿用各管线的产品默认值。
-尚未实现检查的管线尺寸契约保留 `UNVERIFIED`，不强制所有模型填写 `input_size`。
-配置或可映射的报告形状明确冲突时返回 `FAIL`。选用 `yolov8_det` 解析器且输出证据明确时，
-检查标签 ID 是否重复或超出解析器的类别范围；允许有意保留标签子集，不固定输入尺寸或类别数。
+For the current executor's single bmodel and configuration, S4 compares `chip_type` and effective I/O
+shapes with the frozen task contract. It rechecks the `modelInfo` report hash and direction-labelled
+`input:` and `output:` shapes. `max_batch` defaults to 1, must be at least 1, and overrides the first input
+axis as the engine does. Configured batch placeholders can resolve; other axes must still match the
+frozen shapes. Preprocessing sizes follow known pipeline contracts: `yolov8_det` and `classify` use
+`input_size`; affine `feature` preprocessing uses `output_hw`, and other feature branches use `input_size`.
+Omitted values follow each pipeline's product defaults. Unimplemented pipeline size contracts remain
+`UNVERIFIED` instead of requiring `input_size` universally. Explicit configuration or unambiguously
+mapped report conflicts return `FAIL`. With the `yolov8_det` decoder and verified output shapes, label IDs must be unique and within the
+decoder's class range. Intentional label subsets are allowed; no input size or class count is hardcoded.
 
-报告缺失、没有可识别的方向标记、多个网络或阶段无法明确对应、多段模型缺少逐段配置证据、
-当前检查器不支持的 CENN 版本，以及需要授权运行时验证的 CEMC 格式，返回 `UNVERIFIED`。
-旧加密 magic `01 00 01 ec` 已被当前生产加载策略拒绝，返回 `FAIL`。
-受保护内容不会在本地检查中解密。S4 的 `checks` 列出字段、观察值和期望值；
-`unverifiedFields` 明确保留张量名称和类型、预处理值、标签业务含义及设备运行等未验证项。
-本地 `PASS` 只覆盖这些确定性检查，接入后仍需回读配置并做实际加载和图片结果对照。
+Missing reports, unrecognized direction labels, ambiguous multi-network or multi-stage reports,
+multi-model packages without per-segment configuration evidence, unsupported CENN versions, and
+CEMC artifacts needing an authorized runtime return `UNVERIFIED`. Legacy encrypted magic
+`01 00 01 ec` returns `FAIL`, matching the current production load policy. The local check does not decrypt
+protected content. S4 `checks` records field-level observations and expectations; `unverifiedFields`
+retains tensor names and dtypes, preprocessing values, label semantics, and device runtime as unchecked.
+A local `PASS` covers only the deterministic checks above. Configuration readback, actual loading, and
+image-result comparisons are still required during integration.
 
-要求完整包时，S4 `FAIL` 会使任务结论为 `FAILED`；`UNVERIFIED` 不能得到 `COMPLETE`。
-只要求 bmodel 的任务仍跳过 S4，不增加完整包要求。
+When a full package is required, S4 `FAIL` yields `FAILED`, and `UNVERIFIED` cannot yield `COMPLETE`.
+A bmodel-only task continues to skip S4 without introducing a package requirement.
 
-## 使用测试设备的风险
+## Test-Device Risk
 
-本页默认不连接真实设备，也不部署。开发机器权限不会自动扩展为设备权限。
+This path does not connect to or deploy onto a real device by default. Development-machine authority never
+extends automatically to a device.
 
-如果你确实希望智能体操作与生产完全隔离、可恢复的测试机，可以在当前私有会话中另行说明目标、
-允许只读还是允许部署、恢复方式和风险，并提供访问。
-直接把测试机 IP、账号和密码交给智能体仍属于有风险的开发实验：当前产品账号可能同时拥有读写
-能力，智能体宿主也可能保存会话记录。应使用临时或最小权限账号、网络隔离和可恢复数据，任务后
-轮换凭据。
+If you deliberately want the agent to operate a recoverable test device isolated from production, state
+the exact target, read-only versus deployment scope, recovery method, and risk in the private session. Giving
+a test-device IP, username,
+and password to an agent is still a risky development experiment: product accounts may have write access,
+and the agent host may retain conversation data. Prefer temporary or least-privilege accounts, network and
+data isolation, and credential rotation after the task.
 
-凭据可以出现在一次性的私有任务对话中，但不得写入可复用 Prompt 模板、任务 JSON、`AGENTS.md`、
-教程、命令证据或 Git。生产设备、
-生产凭据和不可恢复写入不属于本入口的默认支持路径。
+Credentials may appear in one private task interaction, but never put them in a reusable prompt template,
+task JSON, `AGENTS.md`, documentation, command evidence, or Git. Production devices, production credentials,
+and unrecoverable writes are outside this entry's
+default support boundary.

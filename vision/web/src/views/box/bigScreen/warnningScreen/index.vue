@@ -1,6 +1,6 @@
 <template>
   <div ref="contentBox" class="main-body" id="screen-body">
-    <!-- 告警弹窗 -->
+    <!-- Alarm popup -->
     <transition name="alert-slide">
       <div v-if="showAlert" class="alert-popup">
         <div class="alert-top-title">
@@ -76,7 +76,7 @@
 
     <div class="content">
       <div class="left-panel">
-        <!-- 摄像机列表 -->
+        <!-- Camera list -->
         <div ref="selectAreaEl" class="select-area" :class="{ 'expanded': cameraDrawerVisible }">
           <div v-if="cameraDrawerVisible" class="camera-list-wrap">
             <div class="title">
@@ -125,10 +125,10 @@
           </button>
         </div>
 
-        <!-- 摄像机播放窗口 -->
+        <!-- Camera playback windows -->
         <div class="video-grid">
           <div class="video-wall" :class="'grid-' + screenType">
-            <!-- 当screenType为1时，只渲染当前选中的窗口 -->
+            <!-- When screenType is 1, render only the selected window -->
             <div v-if="screenType === 1" class="video-item video-active video-one">
               <flv v-if="playedCameraList[currentSelectedIndex].id" v-model:fitMode="windowFitModes[currentSelectedIndex]" :channelId="playedCameraList[currentSelectedIndex].id" :runAlgorithmId="playedCameraList[currentSelectedIndex].runAlgorithmId" :taskList="playedCameraList[currentSelectedIndex].taskList" :cameraName="playedCameraList[currentSelectedIndex].name" :index="currentSelectedIndex" :isFullScreen="isVideoFullScreen" @runAlgorithmIdChange="handleRunAlgorithmIdChange" @stop="handleCameraClose" @fullScreen="handleVideoFullScreen(currentSelectedIndex)"></flv>
               <div class="no-camera" v-else>
@@ -136,7 +136,7 @@
                 <span>{{ t('event.noVideoSignal') }}</span>
               </div>
             </div>
-            <!-- 当screenType为4时，渲染所有四个窗口 -->
+            <!-- When screenType is 4, render all four windows -->
             <div v-else v-for="(n,cameraIndex) in screenType" :key="n" class="video-item" :class="{'video-active': cameraIndex === currentSelectedIndex, 'video-one': (cameraIndex === currentSelectedIndex) && (isVideoFullScreen !== null)}" @click="currentSelectedIndex = cameraIndex">
               <flv v-if="playedCameraList[cameraIndex].id" v-model:fitMode="windowFitModes[cameraIndex]" :channelId="playedCameraList[cameraIndex].id" :runAlgorithmId="playedCameraList[cameraIndex].runAlgorithmId" :taskList="playedCameraList[cameraIndex].taskList" :cameraName="playedCameraList[cameraIndex].name" :index="cameraIndex" :isFullScreen="(cameraIndex === currentSelectedIndex) ? isVideoFullScreen : null" @runAlgorithmIdChange="handleRunAlgorithmIdChange" @stop="handleCameraClose" @fullScreen="handleVideoFullScreen(cameraIndex)"></flv>
               <div class="no-camera" v-else>
@@ -462,7 +462,7 @@ const handleFullScreen = async () => {
 }
 
 const handleExitFullScreen = async () => {
-  // 检查是否处于全屏状态
+  // Check whether fullscreen is active
   if (!document.fullscreenElement && 
       !document.webkitFullscreenElement && 
       !document.mozFullScreenElement) {
@@ -514,7 +514,7 @@ const toggleCameraDrawer = () => {
   cameraDrawerVisible.value = !cameraDrawerVisible.value
 }
 
-// 点击通道列表以外的区域时自动收起
+// Collapse the channel list when clicking outside it
 const handleClickOutside = (e) => {
   if (cameraDrawerVisible.value && selectAreaEl.value && !selectAreaEl.value.contains(e.target)) {
     cameraDrawerVisible.value = false
@@ -575,7 +575,7 @@ const getDefaultOverlayAlgorithmId = (taskList) => {
 }
 
 const handleCameraNodeClick = (node) => {
-  if (node.labelI18nKey === 'common.all' || node.label === '全部') return
+  if (node.labelI18nKey === 'common.all' || node.label === 'All') return
   if (node.channelType == 0 && node.status == 0)
     return proxy.$message.error(t('event.cameraOffline'))
   cameraDrawerVisible.value = false
@@ -694,7 +694,7 @@ const initPlayedCamera = (childCameras) => {
       localPlayedCameraList,
       '====localPlayedCameraList===='
     )
-    // 并行初始化所有窗口，不再串行等待 2s
+    // Initialise all windows in parallel instead of waiting 2s for each in turn
     localPlayedCameraList.forEach((item, index) => {
       if (item.id) {
         playedCameraList.value[index] = item
@@ -816,7 +816,7 @@ const getAlgorithmInfo = () => {
   })
 }
 
-// 监听语言切换，更新搜索面板的过滤算法列表
+// Refresh the search panel's algorithm filter list when the language changes
 watch(currentLocale, () => {
   updateAlgorithmInfoList()
 })
@@ -932,7 +932,7 @@ onMounted(() => {
   document.addEventListener('click', unlockAudio)
   document.addEventListener('touchstart', unlockAudio)
 
-  // 点击通道列表外部时自动收起
+  // Collapse the channel list when clicking outside it
   document.addEventListener('click', handleClickOutside)
 })
 
@@ -941,7 +941,7 @@ onBeforeUnmount(() => {
   timeInterval.value && clearInterval(timeInterval.value)
   eventSource.value && eventSource.value.close()
 
-  // 安全地退出全屏
+  // Exit fullscreen safely
   if (document.fullscreenElement || 
       document.webkitFullscreenElement || 
       document.mozFullScreenElement) {

@@ -122,7 +122,7 @@ test('CV sampler excludes terminal event rate from frame throughput', async () =
           },
           {
             actionId: 'BA_00004',
-            name: '事件上报',
+            name: 'Event Report',
             processCount: 9,
             processCountPeriod: 9,
             periodMs: 60_000,

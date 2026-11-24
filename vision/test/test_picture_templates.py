@@ -53,10 +53,8 @@ class PictureTemplatesTest(unittest.TestCase):
         for platform in generator.PLATFORMS:
             resource = ROOT / "data/resource" / ("visionboxresource_" + platform)
             actions = json.loads((resource / "layout/actions.json").read_text(encoding="utf-8"))
-            locales = {lang: json.loads((resource / "i18n" / f"resource.{lang}.json").read_text(encoding="utf-8"))
-                       for lang in ("zh-CN", "en-US")}
-            public = {lang: json.loads((ROOT / "web/public/resource-i18n" / f"resource.{lang}.json").read_text(encoding="utf-8"))
-                      for lang in locales}
+            translations = json.loads((resource / "i18n/resource.en-US.json").read_text(encoding="utf-8"))
+            public = json.loads((ROOT / "web/public/resource-i18n/resource.en-US.json").read_text(encoding="utf-8"))
             for action in actions:
                 if action["id"] not in fields:
                     continue
@@ -67,12 +65,9 @@ class PictureTemplatesTest(unittest.TestCase):
                     labels += [(o["name"], o["labelI18nKey"]) for o in param.get("options", [])]
                     for fallback, key in labels:
                         with self.subTest(platform=platform, key=key):
-                            self.assertEqual(fallback, locales["zh-CN"][key])
+                            self.assertEqual(fallback, translations[key])
                             self.assertNotIn(" / ", fallback)
-                            self.assertRegex(fallback, r"[\u4e00-\u9fff]")
-                            self.assertNotRegex(locales["en-US"][key], r"[\u4e00-\u9fff]")
-                            for lang in locales:
-                                self.assertEqual(locales[lang][key], public[lang][key])
+                            self.assertEqual(translations[key], public[key])
 
     def test_pair_templates_have_no_preset_scenes_or_library_or_region_parameters(self):
         for platform in generator.PLATFORMS:
@@ -102,7 +97,7 @@ class PictureTemplatesTest(unittest.TestCase):
                 nodes = generator.decode(candidate["algorithmProcessdata"], [])
                 nodes[0]["actionId"] = code
                 candidate["algorithmProcessdata"] = generator.compact(nodes)
-                result, reason = generator.convert(candidate, {"zh-CN": {}, "en-US": {}})
+                result, reason = generator.convert(candidate, {})
                 self.assertIsNone(result)
                 self.assertIn(code, reason)
 

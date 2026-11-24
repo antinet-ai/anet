@@ -1,5 +1,5 @@
-// LLM "Yes/No" judgment: shared with Qwen3VLWorker / TaskAlarm alarm audit, avoiding single quote comparison
-// of UTF-8 multi-byte characters with char.
+// LLM "yes/no" judgment shared by Qwen3VLWorker and the TaskAlarm alarm review. The prompt suffix and the
+// parser live together so the answer the prompt asks for is the answer the parser accepts.
 
 #pragma once
 
@@ -10,11 +10,10 @@ namespace anet::vision {
 
 enum class LlmJudgeYesNo { Unknown, Yes, No };
 
+inline constexpr const char* kJudgeYesNoInstruction = " Answer only yes or no, on one line, with nothing else.";
+
 inline void StripTrailingJudgePunct(std::string& s) {
     static const std::string kSuffix[] = {
-        "\xe3\x80\x82",  // U+3002 。
-        "\xef\xbc\x81",  // U+FF01 ！
-        "\xef\xbc\x9f",  // U+FF1F ？
         ".",
         "!",
     };
@@ -41,26 +40,18 @@ inline std::string NormalizeJudgeLine(const std::string& line) {
     s.reserve(line.size());
     for (char ch : line) {
         if (!std::isspace(static_cast<unsigned char>(ch)) && ch != '`')
-            s.push_back(ch);
+            s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     }
     StripTrailingJudgePunct(s);
     return s;
 }
 
-/// Single line Chinese: Yes -> true, No -> false; Returns false when unrecognized
-inline bool ParseChineseYesNoTrue(const std::string& line) {
-    std::string s = NormalizeJudgeLine(line);
-
-    if (s.empty()) {
-        return false;
-    }
-    if (s == "是" || s == "是的") {
-        return true;
-    }
-    return false;
+/// Single line, case-insensitive: "yes" -> true; "no" or anything unrecognized -> false
+inline bool ParseYesNoTrue(const std::string& line) {
+    return NormalizeJudgeLine(line) == "yes";
 }
 
-/// Strip markdown ``` and get the first line to parse "Yes/No"
+/// Strip markdown ``` and parse "yes"/"no" from the first line, case-insensitively
 inline LlmJudgeYesNo ParseJudgeYesNo(const std::string& text) {
     std::string toParse = text;
     size_t fenceStart   = text.find("```");
@@ -86,10 +77,10 @@ inline LlmJudgeYesNo ParseJudgeYesNo(const std::string& text) {
     }
 
     std::string normalized = NormalizeJudgeLine(firstLine);
-    if (normalized == "是" || normalized == "是的") {
+    if (normalized == "yes") {
         return LlmJudgeYesNo::Yes;
     }
-    if (normalized == "否" || normalized == "不是" || normalized == "不存在" || normalized == "没有") {
+    if (normalized == "no") {
         return LlmJudgeYesNo::No;
     }
     return LlmJudgeYesNo::Unknown;

@@ -302,7 +302,7 @@ Status LayaRunner::Run(const std::vector<std::vector<std::shared_ptr<Blob>>>& in
                 outputs_.push_back(
                     {nlohmann::json{{"backend", "laya_v"}, {"status", "completed"}, {"items", rows}}.dump()});
             else
-                outputs_.push_back({rows[0].at("top1") == "true" ? "是" : "否"});
+                outputs_.push_back({rows[0].at("top1") == "true" ? "yes" : "no"});
         }
         return ANET_VISION_NN_OK;
     } catch (const std::bad_alloc&) {

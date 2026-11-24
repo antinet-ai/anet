@@ -259,7 +259,7 @@ anet::vision::MsgInfoSend AppInfoServiceImpl::GetSystemOverviewInfo(const anet::
     retData.gpuCapacity     = gpu_info.gpuCapacity;
     if (2 == gpu_info.gpudevusage.size()) {
         anet::vision::MsgMemInfo memInfoMode;
-        memInfoMode.name             = "模型内存";
+        memInfoMode.name             = "Model memory";
         memInfoMode.memTotal         = gpu_info.gpudevusage[0].gpumemtotal;
         memInfoMode.memAvailable     = gpu_info.gpudevusage[0].gpumemavailable;
         retData.gpuModelMemTotal     = memInfoMode.memTotal;
@@ -267,7 +267,7 @@ anet::vision::MsgInfoSend AppInfoServiceImpl::GetSystemOverviewInfo(const anet::
         retData.gpuMemDetails.push_back(memInfoMode);
 
         anet::vision::MsgMemInfo memInfoPic;
-        memInfoPic.name            = "图片内存";
+        memInfoPic.name            = "Image memory";
         memInfoPic.memTotal        = gpu_info.gpudevusage[1].gpumemtotal;
         memInfoPic.memAvailable    = gpu_info.gpudevusage[1].gpumemavailable;
         retData.gpuPicMemTotal     = memInfoPic.memTotal;

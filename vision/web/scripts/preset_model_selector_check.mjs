@@ -68,7 +68,6 @@ const drain = async view => {
   if (view.errors?.length) throw view.errors[0]
 }
 const mountSelector = async ({ source, models = [atomic], type = 'modelSelect_detector' } = {}) => {
-  const locale = ref('zh-CN')
   const updates = []
   const typedRequests = []
   const errors = []
@@ -83,7 +82,7 @@ const mountSelector = async ({ source, models = [atomic], type = 'modelSelect_de
       atomicList: models
     },
     mocks: {
-      '@/i18n': { ...i18n, currentLocale: locale, t: (key, values) => values?.name ? `${key}: ${values.name}` : key },
+      '@/i18n': { ...i18n, t: (key, values) => values?.name ? `${key}: ${values.name}` : key },
       './flowEditorContext.js': { flowEditorKey },
       './ConditionView.vue': empty, './TreeSelectMultiple.vue': empty,
       './LibrarySelect.vue': empty, '@/components/VisualQuestionEditor.vue': empty,
@@ -112,7 +111,7 @@ const mountSelector = async ({ source, models = [atomic], type = 'modelSelect_de
   await drain(view)
   if (errors.length) { view.unmount(); throw errors[0] }
   return {
-    ...view, locale, updates, typedRequests, errors,
+    ...view, updates, typedRequests, errors,
     collect: () => plain(form.submitForm()),
     selector: () => view.all(node => node.type === 'el-select' && typeof (node.props.filterMethod || node.props['filter-method']) === 'function')[0],
     modelOptions: () => view.all(node => node.type === 'el-option' && node.props.class === 'model-select-option')
@@ -128,7 +127,7 @@ const assertRawSelection = async view => {
   assert.equal(saved.webConfig.atomic.atomicName, atomic.atomicName)
   assert.equal(saved.webConfig.atomic.atomicCode, atomic.atomicCode)
   assert.equal(saved.params.find(item => item.key === 'model').value, atomic.atomicCode)
-  assert.equal(JSON.stringify(saved).includes('鼠类检测'), false, 'display text must not leak into stored configuration')
+  assert.equal(JSON.stringify(saved).includes(presetDescription), false, 'display text must not leak into stored configuration')
 }
 const filter = async (view, value) => {
   const props = view.selector().props
@@ -141,33 +140,27 @@ const visible = async (view, open) => {
 }
 
 const originalAtomic = plain(atomic)
+const presetDescription = 'Locates rodent regions in images.'
 const pagedRequests = []
 const localized = await mountSelector({ source: pagedSource(snapshot, pagedRequests) })
 try {
   assert.deepEqual(pagedRequests.map(request => request.pageNum), [1, 2])
   assert.deepEqual(localized.typedRequests, [{ modelName: '', modelType: 'detector', filePath: '' }],
     'provenance does not change the existing typed model query')
-  assert.equal(localized.modelOptions()[0].props.label, '鼠类检测（3000003）')
+  assert.equal(localized.modelOptions()[0].props.label, 'MouseDetection (3000003)')
   assert.equal(localized.modelOptions()[0].props.value, atomic.atomicCode)
-  assert.ok(localized.all(node => node.text === atomic.atomicName).length, 'English subtitle remains visible')
+  assert.equal(localized.modelOptions()[0].props.title, presetDescription)
   assert.equal(localized.collect().webConfig.labelList[0].class_name, label.class_name)
   const updateCount = localized.updates.length
-  for (const query of ['鼠类', '  mOuSeDeTeCtIoN  ', '3000003']) {
+  for (const query of ['rodent', '  mOuSeDeTeCtIoN  ', '3000003']) {
     await filter(localized, query)
     assert.equal(localized.modelOptions().length, 1, `search matches ${query}`)
   }
   await filter(localized, 'not-a-model')
   assert.equal(localized.modelOptions().length, 0)
   await filter(localized, '')
-  localized.locale.value = 'en-US'
-  await drain(localized)
-  assert.equal(localized.modelOptions()[0].props.label, 'MouseDetection（3000003）')
-  await filter(localized, '鼠类')
-  assert.equal(localized.modelOptions().length, 1, 'Chinese search still works in English locale')
-  localized.locale.value = 'zh-CN'
-  await drain(localized)
-  assert.equal(localized.modelOptions()[0].props.label, '鼠类检测（3000003）')
-  assert.equal(localized.updates.length, updateCount, 'search and locale changes do not emit configuration edits')
+  assert.equal(localized.modelOptions()[0].props.label, 'MouseDetection (3000003)')
+  assert.equal(localized.updates.length, updateCount, 'search does not emit configuration edits')
   await assertRawSelection(localized)
 } finally { localized.unmount() }
 
@@ -183,9 +176,10 @@ for (const [reason, source] of [
 ]) {
   const view = await mountSelector({ source })
   try {
-    assert.equal(view.modelOptions()[0].props.label, 'MouseDetection（3000003）', reason)
-    await filter(view, '鼠类')
-    assert.equal(view.modelOptions().length, 0, `${reason}: preset search aliases must also be disabled`)
+    assert.equal(view.modelOptions()[0].props.label, 'MouseDetection (3000003)', reason)
+    assert.equal(view.modelOptions()[0].props.title, '', `${reason}: no preset description`)
+    await filter(view, 'rodent')
+    assert.equal(view.modelOptions().length, 0, `${reason}: preset description search must also be disabled`)
     await filter(view, 'MouseDetection')
     await assertRawSelection(view)
   } finally { view.unmount() }
@@ -203,17 +197,17 @@ try {
   await visible(racing, true)
   resolveOldSource({ resData: { rows: [preset], total: 1 } })
   await drain(racing)
-  assert.equal(racing.modelOptions()[0].props.label, 'MouseDetection（3000003）')
+  assert.equal(racing.modelOptions()[0].props.title, '')
   await visible(racing, false)
   await visible(racing, true)
-  assert.equal(racing.modelOptions()[0].props.label, '鼠类检测（3000003）', 'reopening fetches fresh provenance')
+  assert.equal(racing.modelOptions()[0].props.title, presetDescription, 'reopening fetches fresh provenance')
   assert.equal(sourceRead, 3)
   await assertRawSelection(racing)
 } finally { racing.unmount() }
 
 const tracker = await mountSelector({ source: pagedSource([preset]), type: 'trackSelect' })
 try {
-  assert.equal(tracker.modelOptions()[0].props.label, '鼠类检测（3000003）')
+  assert.equal(tracker.modelOptions()[0].props.label, 'MouseDetection (3000003)')
   await filter(tracker, 'mousedetection')
   assert.equal(tracker.modelOptions().length, 1)
   const names = tracker.collect().webConfig.metaDataParams.map(item => item.name)
@@ -223,4 +217,4 @@ try {
 } finally { tracker.unmount() }
 
 assert.deepEqual(plain(atomic), originalAtomic, 'source and display operations never mutate the model DTO or labels')
-console.log('Preset model selector checks passed: provenance pagination/races, bilingual display/search, user overrides and raw-name preservation')
+console.log('Preset model selector checks passed: provenance pagination/races, preset description display/search, user overrides and raw-name preservation')

@@ -66,7 +66,7 @@ namespace {
                 return;
             loaded_ = true;
             std::ifstream resource(std::filesystem::path(anet::vision::path::GetResourcePath()) / "i18n" /
-                                   "resource.zh-CN.json");
+                                   "resource.en-US.json");
             if (resource)
                 translations_ = nlohmann::json::parse(resource, nullptr, false);
         }

@@ -1,7 +1,7 @@
 import { request } from '@/utils/request'
 
 export default {
-  //  请求预览任务
+  // Request a preview task
   boxRequestLiveStream(data) {
     return request({
       url: '/gtw/vision/LiveStream/RequestLiveStream',
@@ -9,7 +9,7 @@ export default {
       data
     })
   },
-  // 大屏展示弹窗参数获取
+  // Get dashboard popup settings
   queryPopUpParam(data) {
     return request({
       url: '/gtw/vision/System/QueryPopUpParam',
@@ -17,7 +17,7 @@ export default {
       data
     })
   },
-  // 大屏展示弹窗参数设置
+  // Set dashboard popup settings
   setPopUpParam(data) {
     return request({
       url: '/gtw/vision/System/SetPopUpParam',

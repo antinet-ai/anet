@@ -5,7 +5,7 @@ import { loadBehaviorModule } from './helpers/load_behavior_module.mjs'
 const messages = []
 const storage = new Map()
 const location = { hash: '#/home' }
-const currentLocale = { value: 'zh-CN' }
+const currentLocale = { value: 'en-US' }
 let adapter
 const { request } = await loadBehaviorModule('utils/request.js', {
   mocks: {
@@ -38,7 +38,7 @@ const rejected = async (promise, expected) => {
   await assert.rejects(promise, error => error === expected)
 }
 let scenarios = 0
-for (const locale of ['zh-CN', 'en-US']) {
+for (const locale of ['en-US']) {
   currentLocale.value = locale
   for (const resData of [{ value: 0 }, []]) {
     reset()

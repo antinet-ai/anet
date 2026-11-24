@@ -5,7 +5,7 @@
 /// \note The engine picks the prefill path by prompt length: at most
 ///       HUNYUAN_MV_PREFILL_MAX_TOKENS tokens go through the decode overlay one
 ///       token at a time, anything longer takes the batched matmul path. The
-///       danmaku benchmark's turns are all short, so it exercises the mm path
+///       live-chat benchmark's turns are all short, so it exercises the mm path
 ///       exactly once (the system prompt); this driver walks a range of lengths
 ///       instead, so the mm path's cost as a function of L is visible.
 /// \note Build the engine with PREFILL_PROFILE=1 to also get the per-call

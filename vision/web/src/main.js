@@ -16,7 +16,7 @@ import { loadResourceLocale } from '@/utils/resourceLocaleLoader'
 
 const app = createApp(App)
 
-// 全局配置 API 和 message
+// Register the global API and message helpers
 app.config.globalProperties.$API = API
 app.config.globalProperties.$message = message
 app.config.globalProperties.$imgView = showImagePreview

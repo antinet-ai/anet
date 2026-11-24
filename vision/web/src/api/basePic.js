@@ -1,8 +1,8 @@
 import { request } from '@/utils/request'
 
 export default {
-  // 人脸底库
-  // 添加脸库
+  // Face library
+  // Add a face library
   modifyFaceLib(data) {
     return request({
       url: '/gtw/vision/Library/ModifyFaceLib',
@@ -10,7 +10,7 @@ export default {
       data
     })
   },
-  // 查询脸库信息
+  // Query face library details
   queryFaceLibInfo(data) {
     return request({
       url: '/gtw/vision/Library/QueryFaceLibInfo',
@@ -18,7 +18,7 @@ export default {
       data
     })
   },
-  // 删除脸库
+  // Delete a face library
   deleteFaceLib(data) {
     return request({
       url: '/gtw/vision/Library/DeleteFaceLib',
@@ -26,7 +26,7 @@ export default {
       data
     })
   },
-  // 查询脸库列表
+  // List face libraries
   queryFaces(data) {
     return request({
       url: '/gtw/vision/Library/QueryFaces',
@@ -34,7 +34,7 @@ export default {
       data
     })
   },
-  // 添加人脸
+  // Add a face
   modifyFacePicLib(data) {
     return request({
       url: '/gtw/vision/Library/ModifyFacePicLib',
@@ -42,7 +42,7 @@ export default {
       data
     })
   },
-  // 删除人脸
+  // Delete a face
   boxDeletePerson(data) {
     return request({
       url: '/gtw/vision/Library/DeletePerson',
@@ -65,8 +65,8 @@ export default {
     })
   },
 
-  // 工服底库
-  // 添加工服底库
+  // Work uniform library
+  // Add a work uniform library
   modifyPersonLib(data) {
     return request({
       url: '/gtw/vision/BodyLibrary/ModifyPersonLib',
@@ -74,7 +74,7 @@ export default {
       data
     })
   },
-  // 查询工服底库信息
+  // Query work uniform library details
   queryPersonLibInfo(data) {
     return request({
       url: '/gtw/vision/BodyLibrary/QueryPersonLibInfo',
@@ -82,7 +82,7 @@ export default {
       data
     })
   },
-  // 删除工服库
+  // Delete a work uniform library
   deletePersonLib(data) {
     return request({
       url: '/gtw/vision/BodyLibrary/DeletePersonLib',
@@ -90,7 +90,7 @@ export default {
       data
     })
   },
-  // 查询工服底库列表
+  // List work uniform libraries
   queryPersonPictures(data) {
     return request({
       url: '/gtw/vision/BodyLibrary/QueryPersonPictures',
@@ -98,7 +98,7 @@ export default {
       data
     })
   },
-  // 检测工服照片
+  // Check a work uniform photo
   detectPerson(data) {
     return request({
       url: '/gtw/vision/BodyLibrary/DetectPerson',
@@ -106,7 +106,7 @@ export default {
       data
     })
   },
-  // 添加工服照片
+  // Add a work uniform photo
   addLibPerson(data) {
     return request({
       url: '/gtw/vision/BodyLibrary/AddLibPerson',
@@ -114,7 +114,7 @@ export default {
       data
     })
   },
-  // 删除工服
+  // Delete a work uniform
   deleteLibPerson(data) {
     return request({
       url: '/gtw/vision/BodyLibrary/DeleteLibPerson',
@@ -122,7 +122,7 @@ export default {
       data
     })
   },
-  // 抓图
+  // Capture a snapshot
   getPersonPicture(data) {
     return request({
       url: '/gtw/vision/BodyLibrary/GetPersonPicture',
@@ -131,8 +131,8 @@ export default {
     })
   },
 
-  // 物品库
-  // 查询物品库
+  // Item library
+  // Query an item library
   queryThingsLibInfo(data) {
     return request({
       url: '/gtw/vision/ThingsLibrary/QueryThingsLibInfo',
@@ -140,7 +140,7 @@ export default {
       data
     })
   },
-  // 修改物品库
+  // Update an item library
   modifyThingsLib(data) {
     return request({
       url: '/gtw/vision/ThingsLibrary/ModifyThingsLib',
@@ -148,7 +148,7 @@ export default {
       data
     })
   },
-  // 删除物品库
+  // Delete an item library
   deleteThingsLib(data) {
     return request({
       url: '/gtw/vision/ThingsLibrary/DeleteThingsLib',
@@ -156,7 +156,7 @@ export default {
       data
     })
   },
-  // 查询物品库列表
+  // List item libraries
   queryThingsPictures(data) {
     return request({
       url: '/gtw/vision/ThingsLibrary/QueryThingsPictures',
@@ -164,7 +164,7 @@ export default {
       data
     })
   },
-  // 添加物品库
+  // Add an item library
   addLibThings(data) {
     return request({
       url: '/gtw/vision/ThingsLibrary/AddLibThings',
@@ -172,7 +172,7 @@ export default {
       data
     })
   },
-  // 获取物品照片
+  // Get item photos
   getThingsPicture(data) {
     return request({
       url: '/gtw/vision/ThingsLibrary/GetThingsPicture',
@@ -180,7 +180,7 @@ export default {
       data
     })
   },
-  // 删除物品照片
+  // Delete an item photo
   deleteLibThings(data) {
     return request({
       url: '/gtw/vision/ThingsLibrary/DeleteLibThings',

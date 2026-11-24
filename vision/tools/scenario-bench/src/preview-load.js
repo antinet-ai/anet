@@ -274,7 +274,7 @@ function positiveInteger(value, label) {
 
 function isRetryableStartError(err) {
   const message = String(err?.message ?? err);
-  return /(?:code\s*12303\b|DemuxNoData|取流无数据)/i.test(message);
+  return /(?:code\s*12303\b|DemuxNoData)/i.test(message);
 }
 
 function streamNameFromFlvUrl(url) {

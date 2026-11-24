@@ -13,8 +13,7 @@ const CV_TERMINAL_EVENT_NAMES = [
   'event report',
   'taskalarm',
   'facealarm',
-  '事件上报',
-  '人脸特征上报',
+  'face feature report',
 ];
 
 const TASK_TYPE_ALIASES = new Map([
@@ -34,22 +33,20 @@ const STRATEGIES = {
   cv: {
     id: 'cv',
     displayName: 'CV',
-    throughputLabel: '检测FPS',
-    primaryLatencyLabel: '检测节点延时ms',
-    criticalLatencyLabel: '关键链路延时ms',
+    throughputLabel: 'Detection FPS',
+    primaryLatencyLabel: 'Detection node latency ms',
+    criticalLatencyLabel: 'Critical path latency ms',
     defaultThresholds: {},
-    primaryThroughputNames: ['aidetector', 'detector', '检测'],
-    primaryLatencyNames: ['aidetector', 'detector', '检测'],
+    primaryThroughputNames: ['aidetector', 'detector', 'detection'],
+    primaryLatencyNames: ['aidetector', 'detector', 'detection'],
     criticalLatencyNames: [
       'decode',
       'aidetector',
       'detector',
-      '检测',
-      '追踪',
+      'detection',
       'track',
-      '分类',
       'classif',
-      '目标判断',
+      'target eval',
       'judge',
     ],
     primaryActionIds: [/^1001/],
@@ -59,9 +56,9 @@ const STRATEGIES = {
   vlm: {
     id: 'vlm',
     displayName: 'VLM',
-    throughputLabel: '分析FPS',
-    primaryLatencyLabel: '分析节点延时ms',
-    criticalLatencyLabel: '端到端链路延时ms',
+    throughputLabel: 'Analysis FPS',
+    primaryLatencyLabel: 'Analysis node latency ms',
+    criticalLatencyLabel: 'End-to-end path latency ms',
     defaultThresholds: {
       minFpsRatio: 0.8,
       maxMissingRate: 0,
@@ -78,10 +75,6 @@ const STRATEGIES = {
       'infer',
       'inference',
       'model',
-      '大模型',
-      '视觉语言',
-      '分析',
-      '推理',
     ],
     primaryLatencyNames: [
       'vlm',
@@ -95,10 +88,6 @@ const STRATEGIES = {
       'infer',
       'inference',
       'model',
-      '大模型',
-      '视觉语言',
-      '分析',
-      '推理',
     ],
     criticalLatencyNames: [
       'decode',
@@ -113,10 +102,6 @@ const STRATEGIES = {
       'infer',
       'inference',
       'model',
-      '大模型',
-      '视觉语言',
-      '分析',
-      '推理',
     ],
     primaryActionIds: [/^(?:P?DA_00003)$/],
     useAllNodesForCriticalFallback: true,
@@ -263,29 +248,29 @@ export function evaluateTaskStat(taskStat, thresholds = {}) {
 export function formatThresholdFailure(name, actual, limit, strategy = null) {
   const label = thresholdLabel(name, strategy);
   if (name.endsWith('Rate') || name === 'minFpsRatio') {
-    return `${label} ${formatPercent(actual)}，阈值 ${formatPercent(limit)}`;
+    return `${label} ${formatPercent(actual)}, threshold ${formatPercent(limit)}`;
   }
   if (name.endsWith('LatencyMs')) {
-    return `${label} ${actual}ms，阈值 ${limit}ms`;
+    return `${label} ${actual}ms, threshold ${limit}ms`;
   }
-  return `${label} ${actual}，阈值 ${limit}`;
+  return `${label} ${actual}, threshold ${limit}`;
 }
 
 export function thresholdLabel(name, strategy = null) {
   const s = strategy ?? strategyForTaskType(DEFAULT_TYPE);
   return {
-    minThroughputFps: `最低${s.throughputLabel}`,
-    minFpsRatio: `${s.throughputLabel}达标率`,
-    maxMissingRate: '采样缺失率',
-    avgDiscardRate: '平均丢弃率',
-    maxDiscardRate: '丢弃率',
-    maxPacketDiscardRate: '网络丢包率',
-    maxDiskUsedPercent: '设备磁盘使用率',
+    minThroughputFps: `Min ${s.throughputLabel}`,
+    minFpsRatio: `${s.throughputLabel} attainment rate`,
+    maxMissingRate: 'Sample missing rate',
+    avgDiscardRate: 'Average discard rate',
+    maxDiscardRate: 'Discard rate',
+    maxPacketDiscardRate: 'Network packet loss rate',
+    maxDiskUsedPercent: 'Device disk usage',
     maxPrimaryLatencyMs: s.primaryLatencyLabel,
-    maxDetectorLatencyMs: '检测节点延时',
-    maxAnalysisLatencyMs: '分析节点延时',
+    maxDetectorLatencyMs: 'Detection node latency',
+    maxAnalysisLatencyMs: 'Analysis node latency',
     maxCriticalPathLatencyMs: s.criticalLatencyLabel,
-    maxEndToEndLatencyMs: '端到端链路延时',
+    maxEndToEndLatencyMs: 'End-to-end path latency',
   }[name] ?? name;
 }
 

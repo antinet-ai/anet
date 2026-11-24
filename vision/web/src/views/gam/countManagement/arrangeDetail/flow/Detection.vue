@@ -337,7 +337,7 @@ defineExpose({
   }
 }
 
-// 响应式设计
+// Responsive layout
 @media (max-width: 768px) {
   .detection-container {
     padding: 0;

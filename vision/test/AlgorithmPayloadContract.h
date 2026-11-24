@@ -9,7 +9,7 @@ namespace anet::vision::test {
 
 inline nlohmann::json DetailContract() {
     return nlohmann::json::parse(R"({
-        "algorithmCode":"code", "algorithmName":"算法", "algorithmCategory":"2",
+        "algorithmCode":"code", "algorithmName":"Algorithm", "algorithmCategory":"2",
         "algorithmUsage":"1", "supplier":"supplier", "remark":"remark", "confVersionId":"v2",
         "algorithmMetadata":"{\"z\":2, \"a\":1}", "algorithmProcessdata":"[]", "atomicList":"[]",
         "configVersionList":[
@@ -28,14 +28,14 @@ inline nlohmann::json EmptyDetailContract() {
 
 inline nlohmann::json LayoutListContract() {
     return nlohmann::json::parse(R"({"list":[
-        {"algorithmCode":"b", "algorithmName":"乙", "supplier":"s2", "algorithmUsage":"2", "description":"d2"},
-        {"algorithmCode":"a", "algorithmName":"甲", "supplier":"s1", "algorithmUsage":"1", "description":"d1"}]})");
+        {"algorithmCode":"b", "algorithmName":"Beta", "supplier":"s2", "algorithmUsage":"2", "description":"d2"},
+        {"algorithmCode":"a", "algorithmName":"Alpha", "supplier":"s1", "algorithmUsage":"1", "description":"d1"}]})");
 }
 
 inline nlohmann::json ActionListContract() {
     return nlohmann::json::parse(R"({"list":[
-        {"id":"b", "name":"乙", "actionName":"second", "inputParamConfig":"{\"b\": 2, \"a\":1}", "actionUsage":2, "actionType":3},
-        {"id":"a", "name":"甲", "actionName":"first", "inputParamConfig":"[]", "actionUsage":1, "actionType":4}]})");
+        {"id":"b", "name":"Beta", "actionName":"second", "inputParamConfig":"{\"b\": 2, \"a\":1}", "actionUsage":2, "actionType":3},
+        {"id":"a", "name":"Alpha", "actionName":"first", "inputParamConfig":"[]", "actionUsage":1, "actionType":4}]})");
 }
 
 template <typename T>
@@ -81,7 +81,7 @@ void CheckAlgorithmPayloads() {
     CHECK(nlohmann::json(Action{}) ==
           nlohmann::json::parse(
               R"({"id":"","name":"","actionName":"","inputParamConfig":"","actionUsage":0,"actionType":0})"));
-    const std::string escaped   = "中文\"quoted\"\\path\nnext";
+    const std::string escaped   = "é€\"quoted\"\\path\nnext";
     auto detail                 = DetailContract().get<Detail>();
     detail.algorithmMetadata    = escaped;
     detail.algorithmProcessdata = escaped;

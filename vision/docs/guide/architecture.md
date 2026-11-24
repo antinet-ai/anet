@@ -1,19 +1,19 @@
 ---
-title: 架构概览
-description: 当前 C++ 后端、Vue 前端、服务注册、API、媒体和推理模块概览。
+title: Architecture Overview
+description: Overview of the current C++ backend, Vue frontend, service registry, API, media, and inference modules.
 prev:
-  text: 部署指南
-  link: /guide/deployment
+  text: Troubleshooting
+  link: /guide/troubleshooting
 next:
-  text: API 概览
+  text: API Overview
   link: /reference/api
 ---
 
-# 架构概览
+# Architecture Overview
 
-AnetVision 当前仓库是完整产品运行时，而不只是单个推理库或后端程序。
+The current AnetVision repository is the complete product runtime, not just a single inference library or backend program.
 
-## 总体结构
+## Overall Structure
 
 ```text
 +---------------------------------------------------------------+
@@ -34,60 +34,60 @@ AnetVision 当前仓库是完整产品运行时，而不只是单个推理库或
 +---------------------------------------------------------------+
 ```
 
-## 后端入口
+## Backend Entry
 
-| 入口 | 说明 |
+| Entry | Purpose |
 | --- | --- |
-| `src/app/main.cc` | 创建 `anet::vision::app::Application` |
-| `src/app/application.cc` | 应用启动外壳 |
-| `src/app/app_init.cc` | 服务注册、初始化、网络服务启动 |
-| `src/app/AppConstants.h` | 默认 HTTP / WebSocket 端口 |
+| `src/app/main.cc` | Creates `anet::vision::app::Application` |
+| `src/app/application.cc` | Application startup shell |
+| `src/app/app_init.cc` | Service registration, initialization, network service startup |
+| `src/app/AppConstants.h` | Default HTTP / WebSocket ports |
 
-主可执行目标：
+Primary executable target:
 
 ```text
 anet-vision
 ```
 
-## 服务注册
+## Service Registry
 
-后端通过 `anet::vision::service::ServiceRegistry` 进行服务装配。
+The backend assembles services through `anet::vision::service::ServiceRegistry`.
 
-启动流程分为：
+The startup sequence is split into:
 
-1. 注册基础设施服务。
-2. 注册业务服务。
-3. 初始化服务。
-4. 启动 MQTT、HTTP、WebSocket、设备发现、存储清理、看门狗等运行服务。
+1. Register infrastructure services.
+2. Register business services.
+3. Initialize services.
+4. Start runtime services such as MQTT, HTTP, WebSocket, device discovery, storage cleanup, and the watchdog.
 
-## 主要源码目录
+## Main Source Tree
 
-| 目录 | 说明 |
+| Directory | Purpose |
 | --- | --- |
-| `src/api` | API 路由和消息处理 |
-| `src/app` | 应用入口和启动流程 |
-| `src/db` | DAO 和数据库支持 |
-| `src/flow` | 任务、算法、动作链路 |
-| `src/infer` | 模型推理封装 |
-| `src/linkage` | 告警联动 |
-| `src/media` | 视频解码、编码、帧处理、OSD |
-| `src/mem` | 内存池和设备内存抽象 |
-| `src/network` | HTTP、MQTT、网络消息 |
-| `src/nn` | 推理后端抽象 |
-| `src/platform` | 平台相关能力 |
-| `src/service` | 服务接口和实现 |
-| `src/util` | 通用工具 |
-| `web` | Vue 3 前端 |
+| `src/api` | API routing and message handlers |
+| `src/app` | Application entry point and startup flow |
+| `src/db` | DAO and database support |
+| `src/flow` | Tasks, algorithms, action chains |
+| `src/infer` | Model inference wrappers |
+| `src/linkage` | Alarm linkage |
+| `src/media` | Video decode, encode, frame processing, OSD |
+| `src/mem` | Memory pool and device memory abstraction |
+| `src/network` | HTTP, MQTT, network messages |
+| `src/nn` | Inference backend abstraction |
+| `src/platform` | Platform-specific capabilities |
+| `src/service` | Service interfaces and implementations |
+| `src/util` | General utilities |
+| `web` | Vue 3 frontend |
 
-## 前端
+## Frontend
 
-前端路径：
+Frontend path:
 
 ```text
 web
 ```
 
-已确认技术栈：
+Confirmed technology stack:
 
 - Vue 3
 - Vite 6
@@ -98,23 +98,23 @@ web
 - Vue I18n
 - Vue Flow
 
-前端构建产物会被安装到发布包的 `web` 目录。
+The frontend build output is installed into the release package's `web` directory.
 
-## 推理和模型
+## Inference and Models
 
-AnetVision 在构建时选择推理后端：
+AnetVision selects an inference backend at build time:
 
-- x86：ONNX Runtime CPU，直接加载 ONNX 模型。
-- Sophon BM1688/CV186X：BMRT，使用与目标芯片匹配的模型产物。
-- Rockchip RK3576/RV1126B：RKNN Runtime，使用目标平台的 RKNN 模型。
+- x86: ONNX Runtime CPU, loading ONNX models directly.
+- Sophon BM1688/CV186X: BMRT with chip-specific model artifacts.
+- Rockchip RK3576/RV1126B: RKNN Runtime with target-specific RKNN models.
 
-RK3576 的 VLM 使用独立的 RKLLM 路径，并需要匹配的运行时和模型。后端支持、随包模型和 VLM 能力应分别确认。
+VLM on RK3576 uses a separate RKLLM path and requires matching runtime and model resources. Confirm backend support, included assets and VLM availability separately.
 
-资源目录：
+Resource directories:
 
 - `data/resource/visionboxresource_bm1688`
 - `data/resource/visionboxresource_cv186x`
 - `data/resource/visionboxresource_x86`
-- `data/resource/visionboxresource_rknn`（Rockchip 目标覆盖资源，结合基础模板使用）
+- `data/resource/visionboxresource_rknn` (Rockchip target overlays, combined with base templates)
 
-当前模板覆盖检测（YOLO v5/v8/v9/v11/v12/26）、分类、关键点、特征、分割（SAM2）、目标定位（DINO）以及视觉语言模型（Qwen3VL、Qwen3.5）。完整清单以各 `data/resource/visionboxresource_*/model_template/` 目录下的实际文件为准。
+The current templates cover detection (YOLO v5/v8/v9/v11/v12/v26), classification, keypoints, feature, segmentation (SAM2), object localization (DINO), and vision-language models (Qwen3VL, Qwen3.5). The complete list is subject to the actual files under each `data/resource/visionboxresource_*/model_template/` directory.

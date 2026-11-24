@@ -16,38 +16,38 @@ const normalizeName = (value) => typeof value === 'string'
   ? value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')
   : ''
 
-// Exact aliases only: arbitrary names containing "phone", "face", "检测", etc.
+// Exact aliases only: arbitrary names containing "phone", "face", "detection", etc.
 // do not establish what a custom pipeline does.
 const NAME_ICONS = new Map([
-  ['face', ['人脸识别', '人脸比对', '人脸识别算法', 'Face Recognition', 'Face Comparison', 'Face Recognition Algorithm']],
-  ['intrusion', ['区域入侵', 'Regional Intrusion', 'Region Intrusion']],
-  ['crowd', ['人员聚集', 'Crowd Gathering', 'People Gathering']],
-  ['fall', ['人员跌倒', 'Person Falling', 'Person Fall', 'Fall Detection']],
-  ['parking', ['车辆违停', 'Illegal Vehicle Parking', 'Illegal Parking']],
-  ['vehicle-detection', ['图片车辆', '车辆检测', 'Image Vehicle', 'Image Vehicle Detection', 'Vehicle Detection']],
-  ['head-shoulder', ['头肩', '头肩检测', 'Head and Shoulder', 'Head and Shoulder Detection', 'Head-Shoulder Detection']],
-  ['person-detection', ['人体侦测', '人体检测', 'Person Detection', 'Human Detection']],
-  ['smoke', ['烟雾检测', 'Smoke Detection']],
-  ['fire', ['火焰检测', 'Fire Detection', 'Flame Detection']],
-  ['smoking', ['吸烟检测', 'Smoking Detection']],
-  ['phone-call', ['打电话检测', 'Phone Call Detection']],
-  ['people-flow', ['人流量统计', 'Passenger Flow Statistics', 'People Flow Counting']],
-  ['helmet', ['未戴安全帽', 'No Safety Helmet']],
-  ['off-post', ['离岗检测', 'Off-post Detection']],
-  ['phone-use', ['玩手机检测', 'Phone Usage Detection']],
-  ['plate', ['车牌识别', 'License Plate Recognition']],
-  ['vest', ['未穿反光衣', 'No Reflective Vest']],
-  ['region-count', ['区域人数统计', 'Area People Counting', 'Regional People Counting']],
-  ['tripwire', ['绊线检测', 'Tripwire Detection']],
-  ['uniform', ['未穿工服', 'No Work Uniform', 'No Uniform']],
-  ['sleep', ['睡岗检测', 'Sleeping on Duty', 'Sleeping on Duty Detection']],
-  ['foundation-detection', ['检测大模型', '视觉检测大模型', '视觉检测大模型分析', '图片检测大模型', 'Detection Foundation Model', 'Vision Detection Foundation Model', 'Vision-Detection Foundation Model', 'Vision Detection Foundation Model Analysis', 'Vision-Detection Foundation Model Analysis', 'Image-Detection Foundation Model']],
-  ['foundation-segmentation', ['分割大模型', '视觉分割大模型', '视觉分割大模型分析', '图片分割大模型', 'Segmentation Foundation Model', 'Vision Segmentation Foundation Model', 'Vision-Segmentation Foundation Model', 'Vision Segmentation Foundation Model Analysis', 'Vision-Segmentation Foundation Model Analysis', 'Image-Segmentation Foundation Model']],
-  ['vision-language', ['视觉语言大模型', '视觉语言大模型分析', '图片语言视觉大模型', 'Vision-Language Model', 'Vision-Language Model Analysis', 'Vision-Language Foundation Model', 'Vision-Language Foundation Model Analysis', 'Image-Language-Vision Foundation Model']],
-  ['detection', ['检测类算法', '图片检测任务', 'Detection-class Algorithm', 'Detection Algorithm', 'Image Detection Task']],
-  ['oriented-detection', ['旋转框检测算法', 'Oriented Box Detection', 'Oriented Object Detection Algorithm']],
-  ['detect-classify', ['检测后分类算法', '图片检测分类任务', 'Post-detection Classification Algorithm', 'Detection-then-Classification Algorithm', 'Image Detection & Classification Task']],
-  ['detect-segment', ['检测后分割算法', 'Post-detection Segmentation Algorithm', 'Detection-then-Segmentation Algorithm']]
+  ['face', ['Face Comparison', 'Face Recognition Algorithm', 'Face Recognition']],
+  ['intrusion', ['Region Intrusion', 'Regional Intrusion']],
+  ['crowd', ['Crowd Gathering', 'People Gathering']],
+  ['fall', ['Person Falling', 'Person Fall', 'Fall Detection']],
+  ['parking', ['Illegal Vehicle Parking', 'Illegal Parking']],
+  ['vehicle-detection', ['Vehicle Detection', 'Image Vehicle', 'Image Vehicle Detection']],
+  ['head-shoulder', ['Head-shoulder Detection', 'Head and Shoulder', 'Head and Shoulder Detection', 'Head-Shoulder Detection']],
+  ['person-detection', ['Body Detection', 'Person Detection', 'Human Detection']],
+  ['smoke', ['Smoke Detection']],
+  ['fire', ['Flame Detection', 'Fire Detection']],
+  ['smoking', ['Smoking Detection']],
+  ['phone-call', ['Phone Call Detection']],
+  ['people-flow', ['People Flow Counting', 'Passenger Flow Statistics']],
+  ['helmet', ['No Safety Helmet']],
+  ['off-post', ['Off-post Detection']],
+  ['phone-use', ['Phone Usage Detection']],
+  ['plate', ['License Plate Recognition']],
+  ['vest', ['No Reflective Vest']],
+  ['region-count', ['Area People Counting', 'Regional People Counting']],
+  ['tripwire', ['Tripwire Detection']],
+  ['uniform', ['No Work Uniform', 'No Uniform']],
+  ['sleep', ['Sleeping on Duty Detection', 'Sleeping on Duty']],
+  ['foundation-detection', ['Detection Foundation Model', 'Detection VFM', 'Vision Detection Foundation Model Analysis', 'Image Detection Foundation Model', 'Vision Detection Foundation Model', 'Vision-Detection Foundation Model', 'Vision-Detection Foundation Model Analysis', 'Image-Detection Foundation Model']],
+  ['foundation-segmentation', ['Segmentation Foundation Model', 'Segmentation VFM', 'Vision Segmentation Foundation Model Analysis', 'Image Segmentation Foundation Model', 'Vision Segmentation Foundation Model', 'Vision-Segmentation Foundation Model', 'Vision-Segmentation Foundation Model Analysis', 'Image-Segmentation Foundation Model']],
+  ['vision-language', ['Vision-Language Model', 'Vision-Language Model Analysis', 'Image Vision-Language Model', 'Vision-Language Foundation Model', 'Vision-Language Foundation Model Analysis', 'Image-Language-Vision Foundation Model']],
+  ['detection', ['Detection-class Algorithm', 'Image Detection Task', 'Detection Algorithm']],
+  ['oriented-detection', ['Oriented Box Detection', 'Oriented Object Detection Algorithm']],
+  ['detect-classify', ['Post-detection Classification Algorithm', 'Image Detection Classification Task', 'Detection-then-Classification Algorithm', 'Image Detection & Classification Task']],
+  ['detect-segment', ['Post-detection Segmentation Algorithm', 'Detection-then-Segmentation Algorithm']]
 ].flatMap(([icon, names]) => names.map((name) => [normalizeName(name), icon])))
 
 const presetIcon = (value) => {

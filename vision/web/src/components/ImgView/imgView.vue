@@ -24,7 +24,7 @@ import { ref, computed } from 'vue'
 import { ElIcon } from 'element-plus'
 import { Close, ZoomIn, ZoomOut, RefreshLeft, RefreshRight } from '@element-plus/icons-vue'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'ImageViewer',
   components: {
@@ -89,8 +89,8 @@ function handleClose() {
 }
 
 function handleMouseDown(e) {
-  if (e.button !== 0) return // 只响应左键
-  e.preventDefault() // 阻止默认行为
+  if (e.button !== 0) return // Left button only
+  e.preventDefault() // Prevent the default behaviour
   isDragging.value = true
   startX.value = e.clientX
   startY.value = e.clientY
@@ -100,7 +100,7 @@ function handleMouseDown(e) {
 
 function handleMouseMove(e) {
   if (!isDragging.value) return
-  e.preventDefault() // 阻止默认行为
+  e.preventDefault() // Prevent the default behaviour
   const deltaX = e.clientX - startX.value
   const deltaY = e.clientY - startY.value
   requestAnimationFrame(() => {
@@ -111,9 +111,9 @@ function handleMouseMove(e) {
 
 function handleMouseUp(e) {
   if (!isDragging.value) return
-  e.preventDefault() // 阻止默认行为
+  e.preventDefault() // Prevent the default behaviour
   isDragging.value = false
-  // 保存最后的位置
+  // Save the last position
   lastOffsetX.value = offsetX.value
   lastOffsetY.value = offsetY.value
 }
@@ -122,10 +122,10 @@ function handleWheel(e) {
   e.preventDefault()
   const delta = e.deltaY
   if (delta > 0) {
-    // 向下滚动，缩小
+    // Scrolling down zooms out
     handleZoomOut()
   } else {
-    // 向上滚动，放大
+    // Scrolling up zooms in
     handleZoomIn()
   }
 }
@@ -225,15 +225,15 @@ function reset() {
       display: flex;
       justify-content: center;
       align-items: center;
-      transition: none; // 移除过渡效果，使拖动更流畅
-      will-change: transform; // 优化性能
+      transition: none; // No transition, so dragging stays smooth
+      will-change: transform; // Performance hint
     }
 
     img {
       max-width: 90vw;
       max-height: 90vh;
       user-select: none;
-      pointer-events: none; // 防止图片被拖动
+      pointer-events: none; // Stop the image itself from being dragged
     }
   }
 

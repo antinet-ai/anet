@@ -16,22 +16,22 @@ class DeviceApiError extends Error {
 
 function normalizeBaseUrl(input) {
   const value = String(input || '').trim();
-  if (!value) throw new DeviceApiError('设备地址不能为空');
+  if (!value) throw new DeviceApiError('The device address must not be empty');
 
   let url;
   try {
     url = new URL(value);
   } catch (_) {
-    throw new DeviceApiError('设备地址格式无效，请填写完整的 http:// 或 https:// 地址');
+    throw new DeviceApiError('Invalid device address; enter a full http:// or https:// address');
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new DeviceApiError('设备地址只支持 HTTP 或 HTTPS');
+    throw new DeviceApiError('The device address supports only HTTP or HTTPS');
   }
   if (url.username || url.password) {
-    throw new DeviceApiError('设备地址中不能包含用户名或密码');
+    throw new DeviceApiError('The device address must not contain a user name or password');
   }
   if (url.search || url.hash) {
-    throw new DeviceApiError('设备地址中不能包含查询参数或锚点');
+    throw new DeviceApiError('The device address must not contain query parameters or a fragment');
   }
   return url.toString().replace(/\/$/, '');
 }
@@ -53,7 +53,7 @@ function errorMessage(payload, fallback) {
 
 async function fetchWithTimeout(url, options, timeoutMs) {
   if (typeof fetch !== 'function' || typeof FormData !== 'function' || typeof Blob !== 'function') {
-    throw new DeviceApiError('当前 Node.js 版本不支持内置 fetch/FormData，请使用 Node.js 18 或更高版本');
+    throw new DeviceApiError('This Node.js version lacks built-in fetch/FormData; use Node.js 18 or later');
   }
 
   const controller = new AbortController();
@@ -62,10 +62,10 @@ async function fetchWithTimeout(url, options, timeoutMs) {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (error) {
     if (error && error.name === 'AbortError') {
-      throw new DeviceApiError(`请求超时（${timeoutMs} ms）`);
+      throw new DeviceApiError(`Request timed out (${timeoutMs} ms)`);
     }
     if (error instanceof DeviceApiError) throw error;
-    throw new DeviceApiError(`无法访问设备：${error.message}`);
+    throw new DeviceApiError(`Cannot reach the device: ${error.message}`);
   } finally {
     clearTimeout(timer);
   }
@@ -77,14 +77,14 @@ async function parseDeviceResponse(response, path) {
   try {
     payload = text ? JSON.parse(text) : {};
   } catch (_) {
-    throw new DeviceApiError(`设备接口返回了非 JSON 数据：${path}`, {
+    throw new DeviceApiError(`The device API returned non-JSON data: ${path}`, {
       status: response.status,
       path,
     });
   }
 
   if (!response.ok || payload.resCode !== 1) {
-    throw new DeviceApiError(errorMessage(payload, `设备接口调用失败：${path}`), {
+    throw new DeviceApiError(errorMessage(payload, `Device API call failed: ${path}`), {
       status: response.status,
       path,
       payload,
@@ -115,8 +115,8 @@ async function postMultipart(baseUrl, path, form, mtk, timeoutMs = 120000) {
 }
 
 async function loginAndListAlgorithms({ baseUrl, account, password }) {
-  if (!String(account || '').trim()) throw new DeviceApiError('登录账号不能为空');
-  if (!String(password || '')) throw new DeviceApiError('登录密码不能为空');
+  if (!String(account || '').trim()) throw new DeviceApiError('The login account must not be empty');
+  if (!String(password || '')) throw new DeviceApiError('The login password must not be empty');
 
   const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
   const login = await postJson(normalizedBaseUrl, '/gtw/vision/login/DoLogin', {
@@ -124,7 +124,7 @@ async function loginAndListAlgorithms({ baseUrl, account, password }) {
     pwd: md5Password(password),
   });
   const loginData = payloadData(login);
-  if (!loginData.mtk) throw new DeviceApiError('登录成功响应中缺少 mtk');
+  if (!loginData.mtk) throw new DeviceApiError('The successful login response has no mtk');
 
   const page = await postJson(normalizedBaseUrl, '/gtw/vision/algorithm/page', {
     algorithmUsage: '2',
@@ -158,7 +158,7 @@ async function cancelUpload(baseUrl, mtk, uploadId) {
 
 async function uploadImage({ baseUrl, mtk, fileName, imageBuffer }) {
   if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
-    throw new DeviceApiError('请选择非空图片');
+    throw new DeviceApiError('Select a non-empty image');
   }
   const safeFileName = String(fileName || 'image.jpg').replace(/[\r\n"\\/]/g, '_').slice(0, 255);
   const capabilitiesResponse = await postJson(
@@ -172,10 +172,10 @@ async function uploadImage({ baseUrl, mtk, fileName, imageBuffer }) {
   const maxEncodedImageBytes = positiveInteger(capabilities.maxEncodedImageBytes);
   const availableBytes = positiveInteger(capabilities.availableForNewUploadsBytes);
   if (maxEncodedImageBytes && imageBuffer.length > maxEncodedImageBytes) {
-    throw new DeviceApiError(`图片大小 ${imageBuffer.length} 字节超过设备上限 ${maxEncodedImageBytes} 字节`);
+    throw new DeviceApiError(`Image size ${imageBuffer.length} bytes exceeds the device limit of ${maxEncodedImageBytes} bytes`);
   }
   if (availableBytes && imageBuffer.length > availableBytes) {
-    throw new DeviceApiError(`设备安全可用空间不足：需要 ${imageBuffer.length} 字节，可用 ${availableBytes} 字节`);
+    throw new DeviceApiError(`Not enough safe free space on the device: ${imageBuffer.length} bytes needed, ${availableBytes} bytes available`);
   }
 
   const maxChunkSize = positiveInteger(capabilities.maxChunkSize) || DEFAULT_CHUNK_SIZE;
@@ -209,13 +209,13 @@ async function uploadImage({ baseUrl, mtk, fileName, imageBuffer }) {
       );
       const uploadData = payloadData(uploadResponse);
       uploadId = uploadData.uploadId || uploadId;
-      if (!uploadId) throw new DeviceApiError('上传响应中缺少 uploadId');
+      if (!uploadId) throw new DeviceApiError('The upload response has no uploadId');
       const expectedNext = chunkIndex + 1;
       if (Number(uploadData.nextChunkIndex) !== expectedNext) {
-        throw new DeviceApiError(`设备期望分片 ${uploadData.nextChunkIndex}，本地已发送至 ${expectedNext}`);
+        throw new DeviceApiError(`The device expects chunk ${uploadData.nextChunkIndex}, but the client has sent up to ${expectedNext}`);
       }
       if (chunkIndex === totalChunks - 1 && uploadData.complete !== true) {
-        throw new DeviceApiError('最后一个分片发送后，设备未确认上传完成');
+        throw new DeviceApiError('The device did not confirm the upload was complete after the last chunk was sent');
       }
     }
   } catch (error) {
@@ -232,9 +232,9 @@ async function uploadImage({ baseUrl, mtk, fileName, imageBuffer }) {
 }
 
 async function runImageAnalysis({ baseUrl, mtk, algorithmCode, taskId, fileName, imageBuffer }) {
-  if (!String(mtk || '').trim()) throw new DeviceApiError('mtk 不能为空，请重新连接设备');
-  if (!String(algorithmCode || '').trim()) throw new DeviceApiError('请选择图片分析算法');
-  if (!String(taskId || '').trim()) throw new DeviceApiError('taskId 不能为空');
+  if (!String(mtk || '').trim()) throw new DeviceApiError('mtk must not be empty; reconnect the device');
+  if (!String(algorithmCode || '').trim()) throw new DeviceApiError('Select an image analysis algorithm');
+  if (!String(taskId || '').trim()) throw new DeviceApiError('taskId must not be empty');
 
   const startedAt = Date.now();
   await postJson(baseUrl, '/gtw/vision/visionhost/PTaskCreate', {

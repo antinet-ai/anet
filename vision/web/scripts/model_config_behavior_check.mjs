@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as Vue from 'vue'
-import { i18n, mountComponent } from './helpers/mount_behavior_component.mjs'
+import { mountComponent } from './helpers/mount_behavior_component.mjs'
 
 const plain = (value) => JSON.parse(JSON.stringify(value))
 const repositoryRoot = process.env.ANET_VISION_REPO_ROOT || fileURLToPath(new URL('../../', import.meta.url))
@@ -83,68 +83,52 @@ const namedConfig = {
     inputs: [{ name: 'images', shape: [1, 3, 640, 640] }],
     outputs: [{ name: 'detections', shape: [1, 5, 8400] }] }]
 }
-const previousLocale = i18n.currentLocale.value
-i18n.currentLocale.value = 'zh-CN'
-try {
-  for (const isExportable of [false, true]) {
-    const saved = []
-    const exported = []
-    const downloads = []
-    const view = await mountComponent('views/gam/countManagement/modelConfig/index.vue', {
-      mocks: componentMocks,
-      globals: {
-        localStorage: { getItem: () => '' },
-        fetch: async (url, init) => {
-          exported.push({ method: init.method, url, check: init.headers['X-Anet-Request'], body: JSON.parse(init.body) })
-          return { ok: true, status: 200, blob: async () => new Uint8Array() }
-        },
-        document: { createElement: () => ({ click() { downloads.push(this.download) } }) },
-        URL: { createObjectURL: () => 'blob:model-fixture', revokeObjectURL() {} }
+for (const isExportable of [false, true]) {
+  const saved = []
+  const exported = []
+  const downloads = []
+  const view = await mountComponent('views/gam/countManagement/modelConfig/index.vue', {
+    mocks: componentMocks,
+    globals: {
+      localStorage: { getItem: () => '' },
+      fetch: async (url, init) => {
+        exported.push({ method: init.method, url, check: init.headers['X-Anet-Request'], body: JSON.parse(init.body) })
+        return { ok: true, status: 200, blob: async () => new Uint8Array() }
       },
-      api: {
-        getModelConfig: async () => ({ resData: { configJson: JSON.stringify(namedConfig), isExportable } }),
-        saveModelConfig: async request => { saved.push(request) },
-        exportModelConfig: () => '/gtw/vision/atomic/model/export'
-      }
-    })
-    try {
-      const title = () => text(view.all(n => n.type === 'h1')[0]).trim()
-      const subtitles = () => view.all(n => n.props.class === 'model-subtitle')
-      assert.equal(title(), isExportable ? 'FaceRGBDetection' : '人脸检测')
-      if (isExportable) {
-        assert.equal(subtitles().length, 0, 'matching imported ID/name must not acquire a preset alias')
-      } else {
-        assert.equal(text(subtitles()[0]).trim(), 'FaceRGBDetection')
-        i18n.currentLocale.value = 'en-US'
-        await view.settle()
-        assert.equal(title(), 'FaceRGBDetection')
-        i18n.currentLocale.value = 'zh-CN'
-        await view.settle()
-        assert.equal(title(), '人脸检测')
-      }
-      const button = action => view.all(n => n.type === 'el-button' && text(n).includes(action))[0]
-      button('action.save').props.onClick()
-      await view.settle()
+      document: { createElement: () => ({ click() { downloads.push(this.download) } }) },
+      URL: { createObjectURL: () => 'blob:model-fixture', revokeObjectURL() {} }
+    },
+    api: {
+      getModelConfig: async () => ({ resData: { configJson: JSON.stringify(namedConfig), isExportable } }),
+      saveModelConfig: async request => { saved.push(request) },
+      exportModelConfig: () => '/gtw/vision/atomic/model/export'
+    }
+  })
+  try {
+    const title = () => text(view.all(n => n.type === 'h1')[0]).trim()
+    assert.equal(title(), 'FaceRGBDetection')
+    const button = action => view.all(n => n.type === 'el-button' && text(n).includes(action))[0]
+    button('action.save').props.onClick()
+    await view.settle()
+    assert.equal(saved.length, 1)
+    assert.deepEqual(JSON.parse(saved[0].configJson), namedConfig, 'saving preserves raw name, description and model contract')
+    assert.equal(button('action.export').props.disabled, !isExportable)
+    button('action.export').props.onClick()
+    // The download runs after the save, through fetch and the body read.
+    for (let tick = 0; tick < 4; tick++) await view.settle()
+    if (isExportable) {
+      assert.equal(saved.length, 2, 'export still saves the current original configuration first')
+      assert.deepEqual(JSON.parse(saved[1].configJson), namedConfig)
+      assert.deepEqual(exported, [{ method: 'POST', url: '/v1/vision/api/atomic/model/export', check: '1',
+        body: { modelCode: '1000001', modelName: 'FaceRGBDetection' } }])
+      assert.deepEqual(downloads, ['FaceRGBDetection_1000001.tar.gz'])
+    } else {
       assert.equal(saved.length, 1)
-      assert.deepEqual(JSON.parse(saved[0].configJson), namedConfig, 'saving preserves raw name, description and model contract')
-      assert.equal(button('action.export').props.disabled, !isExportable)
-      button('action.export').props.onClick()
-      // The download runs after the save, through fetch and the body read.
-      for (let tick = 0; tick < 4; tick++) await view.settle()
-      if (isExportable) {
-        assert.equal(saved.length, 2, 'export still saves the current original configuration first')
-        assert.deepEqual(JSON.parse(saved[1].configJson), namedConfig)
-        assert.deepEqual(exported, [{ method: 'POST', url: '/v1/vision/api/atomic/model/export', check: '1',
-          body: { modelCode: '1000001', modelName: 'FaceRGBDetection' } }])
-        assert.deepEqual(downloads, ['FaceRGBDetection_1000001.tar.gz'])
-      } else {
-        assert.equal(saved.length, 1)
-        assert.equal(exported.length, 0, 'preset export remains blocked after localized rendering')
-        assert.equal(downloads.length, 0)
-      }
-    } finally { view.unmount() }
-  }
-} finally { i18n.currentLocale.value = previousLocale }
+      assert.equal(exported.length, 0, 'preset export remains blocked after localized rendering')
+      assert.equal(downloads.length, 0)
+    }
+  } finally { view.unmount() }
+}
 
 for (const configJson of ['', '{broken', 'null', '[]', '{}', '{"models":[]}', '{"models":[null]}']) {
   let saves = 0
@@ -168,4 +152,4 @@ for (const configJson of ['', '{broken', 'null', '[]', '{}', '{"models":[]}', '{
   } finally { view.unmount() }
 }
 
-console.log('Model configuration behavior passed: localized titles, raw save/export, platform round-trip, graph inputs/outputs, preset export policy and invalid-data protection')
+console.log('Model configuration behavior passed: preset titles, raw save/export, platform round-trip, graph inputs/outputs, preset export policy and invalid-data protection')

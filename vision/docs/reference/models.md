@@ -1,73 +1,73 @@
 ---
-title: 模型与资源
-description: 当前资源目录、模型模板、算法模板和公开发布注意事项。
+title: Models and Resources
+description: Current resource directories, model templates, algorithm templates, and release notes.
 prev:
-  text: API 概览
-  link: /reference/api
+  text: HTTP Webhook Reference
+  link: /reference/webhook
 next:
-  text: 前端工程
+  text: Frontend Development
   link: /development/frontend
 ---
 
-# 模型与资源
+# Models and Resources
 
-本文记录当前仓库可确认的模型和资源组织方式。
+This document describes the model and resource organization that can be confirmed in the current repository.
 
-## 资源目录
+## Resource Directories
 
-| 目录 | 用途 |
+| Directory | Purpose |
 | --- | --- |
-| `data/resource/visionboxresource_bm1688` | Sophon BM1688 发布包资源 |
-| `data/resource/visionboxresource_cv186x` | Sophon CV186X 发布包资源 |
-| `data/resource/visionboxresource_x86` | x86 Docker/CPU 后端资源 |
-| `data/resource/visionboxresource_rknn` | Rockchip 目标资源与模型覆盖，结合基础模板使用 |
+| `data/resource/visionboxresource_bm1688` | Resources for the Sophon BM1688 release package. |
+| `data/resource/visionboxresource_cv186x` | Resources for the Sophon CV186X release package. |
+| `data/resource/visionboxresource_x86` | Resources for the x86 Docker / CPU backend. |
+| `data/resource/visionboxresource_rknn` | Rockchip target resources and model overlays, combined with base templates |
 
-构建时通过 `RESOURCE_DIR` 选择基础资源目录。
+The resource directory is selected through `RESOURCE_DIR` at build time.
 
-RKNN 构建复用 `visionboxresource_x86` 的基础模板，再叠加目标资源。RK3576 使用 `visionboxresource_rknn`；RV1126B 依据平台 profile 与 artifact manifest 在 `output/platform-artifacts/rv1126b/resource-overlay` 生成覆盖资源。基础模板、目标 overlay 与模型目录共同决定随包内容，实际资源以对应安装包清单为准。
+RKNN builds reuse base templates from `visionboxresource_x86` and apply target-specific resources. RK3576 uses `visionboxresource_rknn`; RV1126B generates `output/platform-artifacts/rv1126b/resource-overlay` from its platform profile and artifact manifest. Base templates, target overlays and the model directory determine the packaged resources. Refer to the package manifest for its actual contents.
 
-## 模型模板
+## Model Templates
 
-模型模板位于：
+A template defines configuration and parsing options. It does not mean the weights are included or the model is supported on every platform; availability depends on the backend, target chip, runtime and installed resources.
+
+Model templates are located at:
 
 ```text
 data/resource/*/model_template
 ```
 
-当前仓库可见以下模型模板。模板定义配置和解析入口，不表示对应权重已随包提供，也不表示所有平台都支持该模型。实际可用性取决于后端、芯片、运行时和已安装模型：
+The templates currently visible include:
 
-- 检测：`yolov5_det`、`yolov8_det`、`yolov9_det`、`yolov11_det`、`yolov12_det`、`yolo26_det`
-- 分类：`classify`（基于 YOLOv8 的分类模板）
-- 关键点：`keypoints`
-- 特征：`feature`
-- 分割：`sam2`
-- 目标定位：`dino`
-- 视觉语言模型：`qwen3vl`、`qwen3_5`
-- 文字识别：`ocr`
+- YOLO detection templates
+- YOLO classification templates
+- DINO
+- SAM2
+- feature
+- keypoints
+- Qwen3 / Qwen3VL
+- OCR
 
-> 完整清单以各 `data/resource/visionboxresource_*/model_template/` 目录下的实际文件为准。
+## License-Plate OCR Package
 
-## 车牌 OCR 模型包
+OCR recognizes plates already located by landmarks; it does not perform full-image text detection. Install the model package through device resources. This repository provides only the `ocr.json` template and never includes weights or private dictionaries.
 
-车牌 OCR 仅识别已经由关键点定位的车牌，不包含整图文字检测。模型包由设备资源管理功能安装，公开仓库只提供 `ocr.json` 模板，不提交权重或私有字典。
+Each external OCR package must contain:
 
-每个外部 OCR 包必须包含：
+- `config.json` with `"model_type": "ocr"`;
+- the current-platform model file (`.nn` for Sophon, `.onnx` for x86);
+- the `.txt` character table named by its configuration.
 
-- `config.json`：其中 `model_type` 必须为 `"ocr"`；
-- 当前平台的模型文件：Sophon 为 `.nn`，x86 为 `.onnx`；
-- 配置指定的 `.txt` 字符表文件。
+`models[0].params` must explicitly bind the table and CTC mapping: `character_table_file` must name a root-level `.txt` file, `ctc_blank_index` identifies the blank class, `ctc_prepend_tokens` and `ctc_append_tokens` define additional leading and trailing model classes, and `ctc_class_count` must equal the model output's final dimension. The table plus leading and trailing tokens must match CTC indices exactly; a mismatch fails OCR initialization or inference instead of silently dropping characters. The Add Model wizard requires both the OCR model and its character table and generates these fields.
 
-`models[0].params` 必须显式绑定字符表和 CTC 映射：`character_table_file` 只能是模型包根目录中的 `.txt` 文件，`ctc_blank_index` 指定 blank 类别，`ctc_prepend_tokens` 与 `ctc_append_tokens` 分别定义模型首尾的额外类别，`ctc_class_count` 必须等于模型输出的最后一维。字符表与首尾 token 合并后的索引必须逐项匹配 CTC 类别；不匹配会使 OCR 初始化或推理失败，不会静默漏字。通过“新增模型”向导安装时，OCR 模型与字符表必须同时上传，系统会生成这些绑定字段。
+Legacy license-plate model `2000007` uses 6,625 classes with a 6,624-line table: entry zero is blank and the configuration appends one ASCII space for the final class. Decoding removes blank and consecutive duplicate classes.
 
-旧车牌识别模型 `2000007` 使用 6625 个类别和 6624 行字符表：第 0 项是 blank，系统在配置中追加一个 ASCII 空格作为最后一个类别。解码会丢弃 blank 与相邻重复类别。
+A PP-OCR Chinese recognition model may use the standard 6,623-entry table without blank. For a 6,625-class output, the system explicitly prepends blank and appends an ASCII space.
 
-PP-OCR 中文识别模型可使用不含 blank 的 6623 行标准字符表；若模型输出为 6625 类，系统会显式配置前置 blank 和末尾 ASCII 空格。
+Connect the scene nodes as “plate detection/association → four-point plate landmark → text recognition → event report”. OCR accepts only a strict four-point plate quadrilateral in top-left, bottom-left, bottom-right, top-right order; empty recognition results do not produce an alarm. In the event-report node, select the Vehicle Property alarm attribute to expose `plateSrc`, `plate`, and the rectified plate crop in the event.
 
-在场景编排中，按“车牌检测/关联 → 车牌四点关键点 → 文字识别 → 事件上报”连接节点。文字识别仅接受严格四点、顺序为左上、左下、右下、右上的车牌四边形；空识别结果不会产生告警。事件上报节点的告警属性请选择“车辆属性”，以在事件中输出 `plateSrc`、`plate` 和矫正后的车牌裁剪图。
+## Layout and Components
 
-## 布局和组件
-
-资源布局文件包括：
+Resource layout files include:
 
 ```text
 data/resource/*/layout/modelComponents.json
@@ -75,43 +75,47 @@ data/resource/*/layout/actions.json
 data/resource/*/layout/linkageStorages.json
 ```
 
-这些文件会影响前端配置项、模型组件参数、动作节点和联动策略。
+These files affect the frontend configuration items, model component parameters, action nodes, and linkage strategies.
 
-## 算法模板
+## Algorithm Templates
 
-算法模板位于：
+Algorithm templates are located at:
 
 ```text
 data/resource/*/algorithm_template
 ```
 
-其中可见视觉语言大模型、DINO、YOLO 等相关模板。正式发布时，建议从当前资源目录生成一份“模板目录表”，避免手写列表过时。
+Templates for vision-language models, DINO, YOLO, and related models are visible here. For an official release, it is recommended to generate a "template catalog table" from the current resource directory to avoid a hand-written list going stale.
 
-## x86 与 Sophon 差异
+## x86 and Sophon Differences
 
-x86 路径：
+x86 path:
 
 ```text
 data/resource/visionboxresource_x86
 ```
 
-Sophon 路径：
+Sophon path:
 
 ```text
 data/resource/visionboxresource_bm1688
 data/resource/visionboxresource_cv186x
 ```
 
-代码中可见 x86 ONNX 文件和 Sophon model package 的处理差异。完整模型移植流程应结合当前可发布模型包重新验证。
+The code shows the differences between handling x86 ONNX files and Sophon model packages. The full model porting workflow should be re-validated against the currently releasable model packages.
 
-## 资源授权说明
+## Resource Licensing Notes
 
-资源目录既包含模型、算法和布局模板，也包含部分公开示例权重与芯片转换产物。仓库的
-Apache-2.0 源码许可证不会自动覆盖模型文件；应以 bundle 清单及目录内许可证为准：
+The resource tree contains model, algorithm, and layout templates as well as
+selected public example weights and chip-converted artifacts. The repository's
+Apache-2.0 source-code license does not automatically cover model files; use
+the bundle manifest and directory-level license as the authority:
 
-- `prebuild/` 目录中的预编译组件需要单独确认分发许可。
-- `data/resource/visionboxresource_rknn/model-artifacts/` 中的 Ultralytics YOLOv8
-  芯片产物是 AGPL-3.0 社区示例，不属于商业模型交付。
-- 商业或专有模型使用独立的来源、权重、训练和许可证记录，不复用社区示例 bundle 的身份。
-- 模型加密功能是否包含在当前构建中，取决于 CMake 选项 `ANET_VISION_MODEL_GUARD`。
-- 如果从第三方模型生态引入模型，请遵循对应模型的许可证要求。
+- Prebuilt components in the `prebuild/` directory require separate distribution-license review.
+- Ultralytics YOLOv8 chip artifacts under
+  `data/resource/visionboxresource_rknn/model-artifacts/` are AGPL-3.0 community
+  examples, not commercial model deliverables.
+- Commercial or proprietary models use independent source, weight, training,
+  and license records and do not reuse the community example bundle identity.
+- Whether the model encryption feature is included in the current build depends on the CMake option `ANET_VISION_MODEL_GUARD`.
+- If you introduce models from a third-party model ecosystem, follow the license requirements of the corresponding models.

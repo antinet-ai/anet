@@ -1,22 +1,22 @@
 'use strict';
 
 /**
- * MQTT 自动化测试引擎
+ * MQTT automated test engine
  *
- * 包含两部分：
- *   1. DeviceSimulator  — 模拟 anet-vision 设备，订阅指令并生成响应
- *   2. TestOrchestrator  — 逐条执行测试用例，验证响应，生成报告
+ * Two parts:
+ *   1. DeviceSimulator  — simulates an anet-vision device, subscribes to commands and generates responses
+ *   2. TestOrchestrator  — runs the test cases one by one, validates responses and writes a report
  *
- * 消息流（业务接口）:
+ * Message flow (business APIs):
  *   Platform publish  → /p2d/visionbox/{sn} (head.msgType=request)
- *   Device  receive   → 处理，生成响应
+ *   Device  receive   → process and generate a response
  *   Device  publish   → /d2p/visionbox (head.msgType=response)
- *   Platform receive  → 匹配 requestId，验证
+ *   Platform receive  → match requestId and validate
  *
- * 消息流（注册/心跳）:
- *   Device  publish   → /d2p/visionbox 或 /d2p/visionbox/heartbeat
- *   push-test-service → 自动回复
- *   Device  receive   → 在 /p2d/visionbox/{sn} 或 /p2d/visionbox/heartbeat/{sn}
+ * Message flow (registration/heartbeat):
+ *   Device  publish   → /d2p/visionbox or /d2p/visionbox/heartbeat
+ *   push-test-service → automatic reply
+ *   Device  receive   → on /p2d/visionbox/{sn} or /p2d/visionbox/heartbeat/{sn}
  */
 
 const mqtt = require('mqtt');
@@ -25,13 +25,13 @@ const { EventEmitter } = require('events');
 const path = require('path');
 const fs = require('fs');
 
-// ── Topic 常量 ────────────────────────────────────────────────────────────
-const TOPIC_D2P_MAIN = '/d2p/visionbox';           // 设备→平台：注册 + 业务响应
-const TOPIC_D2P_HB = '/d2p/visionbox/heartbeat';    // 设备→平台：心跳
-const TOPIC_P2D_SN = (sn) => `/p2d/visionbox/${sn}`;           // 平台→设备：指令 + 注册回复
-const TOPIC_P2D_HB_SN = (sn) => `/p2d/visionbox/heartbeat/${sn}`; // 平台→设备：心跳回复
+// ── Topic constants ────────────────────────────────────────────────────────────
+const TOPIC_D2P_MAIN = '/d2p/visionbox';           // device→platform: registration + business responses
+const TOPIC_D2P_HB = '/d2p/visionbox/heartbeat';    // device→platform: heartbeat
+const TOPIC_P2D_SN = (sn) => `/p2d/visionbox/${sn}`;           // platform→device: commands + registration replies
+const TOPIC_P2D_HB_SN = (sn) => `/p2d/visionbox/heartbeat/${sn}`; // platform→device: heartbeat replies
 
-// ── 工具 ──────────────────────────────────────────────────────────────────
+// ── Utilities ──────────────────────────────────────────────────────────────────
 
 function uuid() {
     return crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex');
@@ -56,10 +56,10 @@ function parseJson(raw) {
 // ── DeviceSimulator ───────────────────────────────────────────────────────
 
 /**
- * 模拟 anet-vision 设备的 MQTT 行为：
- * - 订阅 /p2d/visionbox/{sn} 接收平台指令
- * - 订阅 /p2d/visionbox/heartbeat/{sn} 接收心跳回复
- * - 收到指令后生成响应并发布到 /d2p/visionbox
+ * Simulates the MQTT behaviour of an anet-vision device:
+ * - subscribes to /p2d/visionbox/{sn} for platform commands
+ * - subscribes to /p2d/visionbox/heartbeat/{sn} for heartbeat replies
+ * - generates a response to each command and publishes it to /d2p/visionbox
  */
 class DeviceSimulator extends EventEmitter {
     constructor(brokerUrl, deviceSn) {
@@ -67,7 +67,7 @@ class DeviceSimulator extends EventEmitter {
         this.brokerUrl = brokerUrl;
         this.deviceSn = deviceSn;
         this.client = null;
-        this._skipNextRequest = false;   // 下一次收到的 request 不回复
+        this._skipNextRequest = false;   // do not reply to the next request received
     }
 
     connect() {
@@ -80,7 +80,7 @@ class DeviceSimulator extends EventEmitter {
             });
 
             this.client.on('connect', () => {
-                // 订阅平台下发的指令 topic
+                // subscribe to the platform command topic
                 this.client.subscribe(TOPIC_P2D_SN(this.deviceSn), { qos: 1 }, (err) => {
                     if (err) {
                         this.emit('log', { level: 'warn', msg: `Device sub ${TOPIC_P2D_SN(this.deviceSn)} failed: ${err.message}` });
@@ -110,26 +110,26 @@ class DeviceSimulator extends EventEmitter {
     }
 
     /**
-     * 配置下一次请求的自定义响应行为
+     * Configure a custom response for the next request
      * @param {object|null} opts
-     *   - resCode: 自定义 resCode (默认 1)
-     *   - body:    自定义 body 对象 (合并到默认 body)
-     *   - skip:    是否跳过回复
+     *   - resCode: custom resCode (default 1)
+     *   - body:    custom body object (merged into the default body)
+     *   - skip:    whether to skip the reply
      */
     configureNextResponse(opts) {
         this._nextResponse = opts || null;
     }
 
     /**
-     * 告诉设备模拟器跳过下一次收到的 request（用于模拟设备不回复的场景）
+     * Tell the device simulator to skip the next request it receives (to simulate a device that does not reply)
      */
     skipNextRequest() {
         this._skipNextRequest = true;
     }
 
     /**
-     * 清理所有待处理标记——当消息被 DeviceSimulator 忽略时调用，
-     * 防止标记泄露到下一条有效消息。
+     * Clear all pending flags. Called when DeviceSimulator ignores a message,
+     * so the flags do not leak into the next valid message.
      */
     _clearPendingFlags() {
         this._skipNextRequest = false;
@@ -137,7 +137,7 @@ class DeviceSimulator extends EventEmitter {
     }
 
     /**
-     * 发布注册消息到 /d2p/visionbox
+     * Publish a registration message to /d2p/visionbox
      */
     publishRegister(body) {
         const msg = {
@@ -152,7 +152,7 @@ class DeviceSimulator extends EventEmitter {
     }
 
     /**
-     * 发布心跳消息到 /d2p/visionbox/heartbeat
+     * Publish a heartbeat message to /d2p/visionbox/heartbeat
      */
     publishHeartbeat(body) {
         const msg = {
@@ -167,7 +167,7 @@ class DeviceSimulator extends EventEmitter {
     }
 
     /**
-     * 发布指定消息（内部使用）
+     * Publish the given message (internal use)
      */
     _publish(topic, msg) {
         return new Promise((resolve, reject) => {
@@ -178,7 +178,7 @@ class DeviceSimulator extends EventEmitter {
     }
 
     /**
-     * 发布自定义响应到 /d2p/visionbox（用于异常场景定制回复）
+     * Publish a custom response to /d2p/visionbox (custom replies for exception scenarios)
      */
     publishCustomResponse(response) {
         const body = typeof response.body === 'string' ? response.body : JSON.stringify(response.body);
@@ -207,13 +207,13 @@ class DeviceSimulator extends EventEmitter {
 
         const head = msg.head;
 
-        // 只处理 request 类型的消息；非 request 消息到达时仍清理跳过标记
+        // handle only request messages; a non-request message still clears the skip flag
         if (head.msgType !== 'request') {
             this._clearPendingFlags();
             return;
         }
 
-        // 检查 deviceSn 是否匹配；不匹配时清理跳过标记
+        // check that deviceSn matches; clear the skip flag on mismatch
         if (head.deviceSn !== this.deviceSn) {
             this._clearPendingFlags();
             this.emit('log', {
@@ -223,14 +223,14 @@ class DeviceSimulator extends EventEmitter {
             return;
         }
 
-        // 检查 requestId；缺失时清理跳过标记
+        // check requestId; clear the skip flag when it is missing
         if (!head.requestId) {
             this._clearPendingFlags();
             this.emit('log', { level: 'debug', msg: 'Device ignored msg (no requestId)' });
             return;
         }
 
-        // 如果被指示跳过回复
+        // if told to skip the reply
         if (this._skipNextRequest) {
             this._skipNextRequest = false;
             this._nextResponse = null;
@@ -238,7 +238,7 @@ class DeviceSimulator extends EventEmitter {
             return;
         }
 
-        // 正常响应（可根据 _nextResponse 自定义）
+        // normal response (customizable through _nextResponse)
         const customRes = this._nextResponse || {};
         this._nextResponse = null;
 
@@ -269,15 +269,15 @@ class DeviceSimulator extends EventEmitter {
 // ── TestOrchestrator ──────────────────────────────────────────────────────
 
 /**
- * 测试编排器：逐条执行测试用例，收集结果，生成报告
+ * Test orchestrator: runs the test cases one by one, collects results and writes a report
  */
 class TestOrchestrator extends EventEmitter {
     /**
-     * @param {string} brokerUrl     MQTT broker 地址
-     * @param {string} deviceSn      测试用设备 SN
-     * @param {object} testCases     测试用例模块 (test-cases.js exports)
-     * @param {object} options       选项
-     * @param {number} options.defaultTimeoutMs  默认超时 (ms)
+     * @param {string} brokerUrl     MQTT broker address
+     * @param {string} deviceSn      device SN used for testing
+     * @param {object} testCases     test case module (test-cases.js exports)
+     * @param {object} options       options
+     * @param {number} options.defaultTimeoutMs  default timeout (ms)
      */
     constructor(brokerUrl, deviceSn, testCasesModule, options = {}) {
         super();
@@ -286,21 +286,21 @@ class TestOrchestrator extends EventEmitter {
         this.testCasesModule = testCasesModule;
         this.defaultTimeoutMs = options.defaultTimeoutMs || 5000;
 
-        this.platformClient = null;   // 平台侧 MQTT 客户端
-        this.deviceSim = null;        // 设备模拟器
+        this.platformClient = null;   // platform-side MQTT client
+        this.deviceSim = null;        // device simulator
 
         this._running = false;
         this._stopped = false;
         this._pendingReply = null;    // { requestId, resolve, timer, testCase }
-        this._results = [];           // 所有测试结果
+        this._results = [];           // all test results
         this._startTime = null;
     }
 
     /**
-     * 启动测试引擎 (连接 MQTT broker + 启动设备模拟器)
+     * Start the test engine (connect to the MQTT broker and start the device simulator)
      */
     async start() {
-        // 1. 平台侧 MQTT 客户端
+        // 1. Platform-side MQTT client
         this.platformClient = mqtt.connect(this.brokerUrl, {
             clientId: `platform-test-${uuid().slice(0, 8)}`,
             clean: true,
@@ -310,7 +310,7 @@ class TestOrchestrator extends EventEmitter {
 
         await new Promise((resolve, reject) => {
             this.platformClient.on('connect', () => {
-                // 订阅设备回复 topic (/d2p/visionbox)
+                // subscribe to the device reply topic (/d2p/visionbox)
                 this.platformClient.subscribe(TOPIC_D2P_MAIN, { qos: 1 }, (err) => {
                     if (err) reject(err);
                     else resolve();
@@ -323,25 +323,25 @@ class TestOrchestrator extends EventEmitter {
             this._onPlatformMessage(topic, payload.toString());
         });
 
-        // 2. 设备模拟器
+        // 2. Device simulator
         this.deviceSim = new DeviceSimulator(this.brokerUrl, this.deviceSn);
         this.deviceSim.on('log', (entry) => this.emit('log', entry));
         await this.deviceSim.connect();
 
-        this.emit('log', { level: 'info', msg: '测试引擎已就绪' });
+        this.emit('log', { level: 'info', msg: 'Test engine ready' });
     }
 
     /**
-     * 停止测试引擎
+     * Stop the test engine
      */
     async stop() {
         this._stopped = true;
         this._running = false;
 
-        // 取消所有等待中的请求
+        // cancel every pending request
         if (this._pendingReply) {
             clearTimeout(this._pendingReply.timer);
-            this._pendingReply.resolve({ verdict: 'ABORTED', error: '测试被停止' });
+            this._pendingReply.resolve({ verdict: 'ABORTED', error: 'Tests were stopped' });
             this._pendingReply = null;
         }
 
@@ -350,8 +350,8 @@ class TestOrchestrator extends EventEmitter {
     }
 
     /**
-     * 执行全部测试用例
-     * @param {string[]} categories  要测试的分类列表 (null = 全部)
+     * Run all test cases
+     * @param {string[]} categories  categories to test (null = all)
      */
     async runAll(categories = null) {
         this._running = true;
@@ -400,7 +400,7 @@ class TestOrchestrator extends EventEmitter {
             this._results.push(result);
             this.emit('result', result);
 
-            // 用例间短暂间隔
+            // short pause between cases
             if (i < cases.length - 1 && !this._stopped) {
                 await this._sleep(200);
             }
@@ -412,27 +412,27 @@ class TestOrchestrator extends EventEmitter {
         this._running = false;
         this.emit('test_done', { summary, results: this._results });
 
-        // 保存历史报告
+        // save the report to history
         this._saveReport(summary);
 
         return { summary, results: this._results };
     }
 
     /**
-     * 执行单条测试用例
+     * Run a single test case
      */
     async _runOne(testCase) {
-        // ── 内置协议：注册 ──
+        // ── Built-in protocol: registration ──
         if (testCase.isBuiltinRegister) {
             return this._testRegister(testCase);
         }
 
-        // ── 内置协议：心跳 ──
+        // ── Built-in protocol: heartbeat ──
         if (testCase.isBuiltinHeartbeat) {
             return this._testHeartbeat(testCase);
         }
 
-        // ── 普通业务接口 ──
+        // ── Ordinary business APIs ──
         const expect = testCase.expect || {};
         const timeoutMs = expect.timeoutMs || this.defaultTimeoutMs;
 
@@ -440,7 +440,7 @@ class TestOrchestrator extends EventEmitter {
             const requestId = testCase.skipRequestId ? '' : uuid();
             const deviceSn = testCase.deviceSnOverride || this.deviceSn;
 
-            // 构建下行消息
+            // build the downlink message
             const msg = {
                 head: {
                     requestId: requestId,
@@ -451,39 +451,39 @@ class TestOrchestrator extends EventEmitter {
                 body: JSON.stringify(testCase.body),
             };
 
-            // 如果不期望回复，配置设备模拟器跳过
+            // if no reply is expected, configure the device simulator to skip it
             if (expect.noReply) {
                 this.deviceSim.skipNextRequest();
             }
 
-            // 对于期望 resCode=0 的异常场景，配置设备模拟器返回 resCode=0
+            // for exception scenarios expecting resCode=0, configure the device simulator to return resCode=0
             if (expect.resCode === 0) {
                 this.deviceSim.configureNextResponse({
                     resCode: 0,
-                    resMsg: [{ msgCode: '10001', msgText: '参数校验失败' }],
+                    resMsg: [{ msgCode: '10001', msgText: 'Parameter validation failed' }],
                 });
             }
 
-            // 对于 resCode=0 的异常场景，不发正常响应 - 测试只是在验证
-            // 消息能否到达设备 + 设备是否按预期处理
-            // 实际上由于我们模拟设备，设备总是会回复 resCode=1
-            // 所以对于异常场景，我们检查是否有回复，而不检查 resCode 的具体值
-            // 除非是 noReply 场景
+            // for resCode=0 exception scenarios no normal response is sent; the test only verifies
+            // that the message reaches the device and the device handles it as expected
+            // in practice, because we simulate the device, it always replies resCode=1,
+            // so for exception scenarios we check whether a reply arrives, not the exact resCode
+            // unless it is a noReply scenario
 
-            // 注册回复监听
+            // register the reply listener
             const requestPayload = JSON.stringify(msg);
             const timer = setTimeout(() => {
                 this._pendingReply = null;
                 if (expect.noReply) {
-                    resolve({ verdict: 'PASS', timeout: false, detail: '设备正确未回复', requestPayload });
+                    resolve({ verdict: 'PASS', timeout: false, detail: 'Device correctly did not reply', requestPayload });
                 } else {
-                    resolve({ verdict: 'TIMEOUT', timeout: true, detail: `超时 ${timeoutMs}ms`, requestPayload });
+                    resolve({ verdict: 'TIMEOUT', timeout: true, detail: `Timed out after ${timeoutMs}ms`, requestPayload });
                 }
             }, timeoutMs);
 
             this._pendingReply = { requestId, resolve, timer, testCase, requestPayload };
 
-            // 发布指令
+            // publish the command
             this.platformClient.publish(
                 TOPIC_P2D_SN(this.deviceSn),
                 JSON.stringify(msg),
@@ -492,7 +492,7 @@ class TestOrchestrator extends EventEmitter {
                     if (err) {
                         clearTimeout(timer);
                         this._pendingReply = null;
-                        resolve({ verdict: 'FAIL', error: `Publish 失败: ${err.message}` });
+                        resolve({ verdict: 'FAIL', error: `Publish failed: ${err.message}` });
                     }
                 }
             );
@@ -500,13 +500,13 @@ class TestOrchestrator extends EventEmitter {
     }
 
     /**
-     * 注册协议测试：设备发注册 → 平台自动回复
+     * Registration protocol test: device sends registration → platform replies automatically
      */
     async _testRegister(testCase) {
         const timeoutMs = testCase.expect.timeoutMs || this.defaultTimeoutMs;
         const done = { value: null };
 
-        // 构建注册请求用于展示
+        // build the registration request for display
         const registerMsg = {
             head: { requestId: uuid(), deviceSn: this.deviceSn, msgType: 'register' },
             body: JSON.stringify(testCase.body),
@@ -520,7 +520,7 @@ class TestOrchestrator extends EventEmitter {
             clearTimeout(timer);
             const msg = parseJson(rawPayload.toString());
             if (!msg || !msg.head) {
-                done.value = { verdict: 'FAIL', error: '注册回复格式非法 (非 JSON)', requestPayload };
+                done.value = { verdict: 'FAIL', error: 'Invalid registration reply format (not JSON)', requestPayload };
                 return;
             }
             const bodyParsed = parseJson(msg.body);
@@ -539,7 +539,7 @@ class TestOrchestrator extends EventEmitter {
 
         const timer = setTimeout(() => {
             if (done.value === null) {
-                done.value = { verdict: 'TIMEOUT', timeout: true, detail: `注册回复超时 ${timeoutMs}ms`, requestPayload };
+                done.value = { verdict: 'TIMEOUT', timeout: true, detail: `Registration reply timed out after ${timeoutMs}ms`, requestPayload };
             }
         }, timeoutMs);
 
@@ -547,7 +547,7 @@ class TestOrchestrator extends EventEmitter {
             await this.deviceSim.publishRegister(testCase.body);
         } catch (err) {
             clearTimeout(timer);
-            done.value = { verdict: 'FAIL', error: `注册发布失败: ${err.message}`, requestPayload };
+            done.value = { verdict: 'FAIL', error: `Registration publish failed: ${err.message}`, requestPayload };
         }
 
         while (done.value === null) {
@@ -560,7 +560,7 @@ class TestOrchestrator extends EventEmitter {
     }
 
     /**
-     * 心跳协议测试：设备发心跳 → 平台自动回复
+     * Heartbeat protocol test: device sends heartbeat → platform replies automatically
      */
     async _testHeartbeat(testCase) {
         const timeoutMs = testCase.expect.timeoutMs || this.defaultTimeoutMs;
@@ -579,7 +579,7 @@ class TestOrchestrator extends EventEmitter {
             clearTimeout(timer);
             const msg = parseJson(rawPayload.toString());
             if (!msg || !msg.head) {
-                done.value = { verdict: 'FAIL', error: '心跳回复格式非法 (非 JSON)', requestPayload };
+                done.value = { verdict: 'FAIL', error: 'Invalid heartbeat reply format (not JSON)', requestPayload };
                 return;
             }
             const bodyParsed = parseJson(msg.body);
@@ -598,7 +598,7 @@ class TestOrchestrator extends EventEmitter {
 
         const timer = setTimeout(() => {
             if (done.value === null) {
-                done.value = { verdict: 'TIMEOUT', timeout: true, detail: `心跳回复超时 ${timeoutMs}ms`, requestPayload };
+                done.value = { verdict: 'TIMEOUT', timeout: true, detail: `Heartbeat reply timed out after ${timeoutMs}ms`, requestPayload };
             }
         }, timeoutMs);
 
@@ -606,7 +606,7 @@ class TestOrchestrator extends EventEmitter {
             await this.deviceSim.publishHeartbeat(testCase.body);
         } catch (err) {
             clearTimeout(timer);
-            done.value = { verdict: 'FAIL', error: `心跳发布失败: ${err.message}`, requestPayload };
+            done.value = { verdict: 'FAIL', error: `Heartbeat publish failed: ${err.message}`, requestPayload };
         }
 
         while (done.value === null) {
@@ -619,7 +619,7 @@ class TestOrchestrator extends EventEmitter {
     }
 
     /**
-     * 平台侧收到消息时的处理（匹配等待中的回复）
+     * Handle a message received on the platform side (match pending replies)
      */
     _onPlatformMessage(topic, rawPayload) {
         if (topic !== TOPIC_D2P_MAIN) return;
@@ -631,12 +631,12 @@ class TestOrchestrator extends EventEmitter {
         const head = msg.head;
         const { requestId, resolve, timer, testCase, requestPayload } = this._pendingReply;
 
-        // 按 requestId 匹配响应
+        // match the response by requestId
         if (head.requestId !== requestId) return;
-        // 确认是 response 类型
+        // confirm it is a response
         if (head.msgType !== 'response') return;
 
-        // 匹配成功，清理
+        // matched, clean up
         clearTimeout(timer);
         this._pendingReply = null;
 
@@ -655,46 +655,46 @@ class TestOrchestrator extends EventEmitter {
     }
 
     /**
-     * 验证响应是否符合预期
+     * Validate that the response matches expectations
      */
     _validateResponse(testCase, head, body) {
         const expect = testCase.expect || {};
 
-        // 1. 检查 head 基本字段
+        // 1. Check the basic head fields
         if (!head.requestId) {
-            return { verdict: 'FAIL', error: 'head.requestId 为空' };
+            return { verdict: 'FAIL', error: 'head.requestId is empty' };
         }
         if (head.msgType !== 'response') {
-            return { verdict: 'FAIL', error: `head.msgType 应为 response，实际为 ${head.msgType}` };
+            return { verdict: 'FAIL', error: `head.msgType should be response but is ${head.msgType}` };
         }
 
-        // 2. 检查 body 是否可解析
+        // 2. Check that the body parses
         if (body === null || body === undefined) {
-            return { verdict: 'FAIL', error: 'body 无法解析为 JSON' };
+            return { verdict: 'FAIL', error: 'body cannot be parsed as JSON' };
         }
 
-        // 3. 检查 resCode
+        // 3. Check resCode
         if (body.resCode === undefined && body.resCode === null) {
-            return { verdict: 'FAIL', error: 'body 缺少 resCode 字段' };
+            return { verdict: 'FAIL', error: 'body lacks the resCode field' };
         }
         if (body.resCode !== expect.resCode) {
             return {
                 verdict: 'FAIL',
-                error: `resCode 不匹配: expected ${expect.resCode}, got ${body.resCode}`,
+                error: `resCode mismatch: expected ${expect.resCode}, got ${body.resCode}`,
                 detail: JSON.stringify(body).substring(0, 200),
             };
         }
 
-        // 4. 检查关键字段 (contains)
+        // 4. Check key fields (contains)
         if (expect.contains && body.resCode === 1) {
             const missing = expect.contains.filter((key) => {
-                // 检查 body 中是否包含该字段（可能在 body 顶层或在 resData 中）
+                // check that the body contains the field (at the top level of body or inside resData)
                 return !(key in (body.resData || body) || key in body);
             });
             if (missing.length > 0) {
                 return {
                     verdict: 'WARN',
-                    error: `响应缺少预期字段: ${missing.join(', ')}`,
+                    error: `Response lacks expected fields: ${missing.join(', ')}`,
                     detail: JSON.stringify(body).substring(0, 200),
                 };
             }
@@ -704,7 +704,7 @@ class TestOrchestrator extends EventEmitter {
     }
 
     /**
-     * 构建汇总统计
+     * Build summary statistics
      */
     _buildSummary(totalElapsedMs) {
         const counts = { PASS: 0, FAIL: 0, TIMEOUT: 0, WARN: 0, ABORTED: 0 };
@@ -736,7 +736,7 @@ class TestOrchestrator extends EventEmitter {
     }
 
     /**
-     * 保存测试报告到 test-results/ 目录
+     * Save the test report to the test-results/ directory
      */
     _saveReport(summary) {
         const dir = path.join(__dirname, 'test-results');
@@ -768,9 +768,9 @@ class TestOrchestrator extends EventEmitter {
 
         try {
             fs.writeFileSync(filepath, JSON.stringify(report, null, 2), 'utf8');
-            this.emit('log', { level: 'info', msg: `报告已保存: ${filename}` });
+            this.emit('log', { level: 'info', msg: `Report saved: ${filename}` });
         } catch (err) {
-            this.emit('log', { level: 'error', msg: `报告保存失败: ${err.message}` });
+            this.emit('log', { level: 'error', msg: `Failed to save report: ${err.message}` });
         }
     }
 

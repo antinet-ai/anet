@@ -36,7 +36,7 @@ const timeTemplate = {
 }
 
 const system = {
-  // 时间设置
+  // Time settings
   queryTimeConfig(data) {
     return request({
       url: '/gtw/vision/System/QueryTime',
@@ -58,7 +58,7 @@ const system = {
       data
     })
   },
-  // 告警叠加参数查询
+  // Query alarm overlay settings
   queryPictureQuality(data) {
     return request({
       url: '/gtw/vision/System/QueryPictureQuality',
@@ -66,7 +66,7 @@ const system = {
       data
     })
   },
-  // 告警叠加参数设置
+  // Set alarm overlay settings
   setPictureQuality(data) {
     return request({
       url: '/gtw/vision/System/SetPictureQuality',
@@ -74,7 +74,7 @@ const system = {
       data
     })
   },
-  // 重置告警叠加参数
+  // Reset alarm overlay settings
   resetPictureQuality(data) {
     return request({
       url: '/gtw/vision/System/ResetPictureQuality',
@@ -82,7 +82,7 @@ const system = {
       data
     })
   },
-  // 告警视频参数查询
+  // Query alarm video settings
   queryAlarmVideoDuration(data) {
     return request({
       url: '/gtw/vision/System/QueryAlarmVideoDuration',
@@ -90,7 +90,7 @@ const system = {
       data
     })
   },
-  // 告警视频参数设置
+  // Set alarm video settings
   setAlarmVideoDuration(data) {
     return request({
       url: '/gtw/vision/System/SetAlarmVideoDuration',
@@ -98,7 +98,7 @@ const system = {
       data
     })
   },
-  // 重置告警视频参数
+  // Reset alarm video settings
   resetAlarmVideoDuration(data) {
     return request({
       url: '/gtw/vision/System/ResetAlarmVideoDuration',
@@ -106,7 +106,7 @@ const system = {
       data
     })
   },
-  // 任务运行详情
+  // Task runtime details
   queryRunningDetail(data, options = {}) {
     return request({
       url: '/gtw/vision/Task/runningDetail',
@@ -115,7 +115,7 @@ const system = {
       silentError: options.silentError === true,
     })
   },
-  // 日志下载
+  // Download logs
   boxExportFile(data) {
     return request({
       url: '/gtw/vision/System/ExportFile',
@@ -123,7 +123,7 @@ const system = {
       data,
     })
   },
-  // 升级
+  // Upgrade
   boxSystemUpgrade(data) {
     return request({
       url: '/gtw/vision/System/Upgrade',
@@ -131,7 +131,7 @@ const system = {
       data,
     })
   },
-  // 升级前检查 /data 空间；cleanupEventMedia=true 时清理事件图片和视频后复检
+  // Check /data space before an upgrade; with cleanupEventMedia=true, delete event images and videos and check again
   boxCheckUpgradeSpace(data) {
     return request({
       url: '/gtw/vision/System/CheckUpgradeSpace',
@@ -139,7 +139,7 @@ const system = {
       data,
     })
   },
-  // 检测主机状态
+  // Check host status
   boxCheckDeviceStatus(data) {
     return request({
       url: '/gtw/vision/System/QueryDeviceStatus',
@@ -153,7 +153,7 @@ const system = {
       suppressAuthRedirect: true,
     })
   },
-  // 重启，恢复出厂设置
+  // Restart or restore factory settings
   boxResetSystem(data) {
     return request({
       url: '/gtw/vision/System/ResetSystem',
@@ -161,7 +161,7 @@ const system = {
       data,
     })
   },
-  // 获取logo
+  // Get the logo
   boxGetLogo(data) {
     return request({
       url: '/gtw/vision/System/QuerySystemLogo',
@@ -169,7 +169,7 @@ const system = {
       data,
     })
   },
-  // 设置logo
+  // Set the logo
   boxSetLogo(data) {
     return request({
       url: '/gtw/vision/System/SetSystemLogo',
@@ -177,7 +177,7 @@ const system = {
       data,
     })
   },
-  // 备定时重启参数查询
+  // Query scheduled restart settings
   boxQueryDevRestartParam(data) {
     return request({
       url: '/gtw/vision/System/QueryDevRestartParam',
@@ -185,7 +185,7 @@ const system = {
       data,
     })
   },
-  // 设备定时重启参数设置
+  // Set scheduled restart settings
   boxModifyDevRestartParam(data) {
     return request({
       url: '/gtw/vision/System/ModifyDevRestartParam',
@@ -193,7 +193,7 @@ const system = {
       data,
     })
   },
-  // 修改密码
+  // Change password
   boxModifyPassword(data) {
     return request({
       url: '/gtw/vision/login/ModifyPassword',
@@ -208,15 +208,15 @@ const system = {
     return request({ url: '/gtw/vision/System/InstallModelAuthorization', method: 'post', data })
   },
 
-  // 网络设置
-  // 网卡查询
+  // Network settings
+  // Query network interfaces
   queryNetCard() {
     return request({
       url: '/gtw/vision/network/QueryNetCard',
       method: 'get'
     })
   },
-  // 网卡设置
+  // Set network interfaces
   modifyNetCard(data) {
     return request({
       url: '/gtw/vision/network/ModifyNetCard',
@@ -224,14 +224,14 @@ const system = {
       data,
     })
   },
-  // DNS查询
+  // Query DNS
   queryNetDns() {
     return request({
       url: '/gtw/vision/network/QueryNetDns',
       method: 'get',
     })
   },
-  // DNS设置
+  // Set DNS
   modifyNetDns(data) {
     return request({
       url: '/gtw/vision/network/ModifyNetDns',
@@ -239,7 +239,7 @@ const system = {
       data,
     })
   },
-  // 网络质量检测
+  // Network quality check
   networkQualityCheck(data) {
     return request({
       url: '/gtw/vision/network/NetworkQualityCheck',
@@ -247,7 +247,7 @@ const system = {
       data,
     })
   },
-  // IP可达检测
+  // IP reachability check
   ipAccessibleCheck(data) {
     return request({
       url: '/gtw/vision/network/IpAccessibleCheck',
@@ -255,7 +255,7 @@ const system = {
       data,
     })
   },
-  // 查询http接口参数
+  // Query HTTP push settings
   queryHttpInterfaceParam(data) {
     return request({
       url: '/gtw/vision/System/QueryHttpInterfaceParam',
@@ -263,7 +263,7 @@ const system = {
       data
     })
   },
-  // 设置http接口参数
+  // Set HTTP push settings
   setHttpInterfaceParam(data) {
     return request({
       url: '/gtw/vision/System/SetHttpInterfaceParam',
@@ -271,7 +271,7 @@ const system = {
       data,
     })
   },
-  // 设置MQTT
+  // Set MQTT
   setMqttAdapterParam(data) {
     return request({
       url: '/gtw/vision/System/SetMqttAdapterParam',
@@ -279,7 +279,7 @@ const system = {
       data,
     })
   },
-  // 查询MQTT
+  // Query MQTT
   queryMqttAdapterParam(data) {
     return request({
       url: '/gtw/vision/System/QueryMqttAdapterParam',
@@ -287,7 +287,7 @@ const system = {
       data
     })
   },
-  // 获取接口文档地址
+  // Get the interface documentation address
   queryDocumentUrl(data) {
     return request({
       url: '/gtw/vision/System/QueryDocumentUrl',
@@ -295,7 +295,7 @@ const system = {
       data,
     })
   },
-  // 运行模式参数修改
+  // Change run mode settings
   modifyRunModeParam(data) {
     return request({
       url: '/gtw/vision/System/ModifyRunModeParam',
@@ -303,7 +303,7 @@ const system = {
       data,
     })
   },
-  // 联网模式参数获取
+  // Get network mode settings
   queryIotNetworkParam(data) {
     return request({
       url: '/gtw/vision/System/QueryIotNetworkParam',
@@ -311,7 +311,7 @@ const system = {
       data
     })
   },
-  // 联网模式参数设置
+  // Set network mode settings
   modifyIotNetworkParam(data) {
     return request({
       url: '/gtw/vision/System/ModifyIotNetworkParam',
@@ -323,7 +323,7 @@ const system = {
 }
 
 const audio = {
-  // 查询音频文件列表
+  // List audio files
   queryAudioFile(data) {
     return request({
       url: '/gtw/vision/Audio/QueryAudioFile',
@@ -341,7 +341,7 @@ const audio = {
 }
 
 const sound = {
-  //  音柱导入
+  // Import speakers
   modifyAudioDevice(data) {
     return request({
       url: '/gtw/vision/Audio/ModifyAudioDevice',
@@ -349,7 +349,7 @@ const sound = {
       data,
     })
   },
-  // 音柱查询
+  // Query speakers
   queryAudioDevice(data) {
     return request({
       url: '/gtw/vision/Audio/QueryAudioDevice',
@@ -357,7 +357,7 @@ const sound = {
       data,
     })
   },
-  // 音柱删除
+  // Delete speakers
   deleteAudioDevice(data) {
     return request({
       url: '/gtw/vision/Audio/DeleteAudioDevice',
@@ -365,7 +365,7 @@ const sound = {
       data,
     })
   },
-  // 音柱测试
+  // Test a speaker
   testAudioDevice(data) {
     return request({
       url: '/gtw/vision/Audio/TestAudioDevice',
@@ -376,7 +376,7 @@ const sound = {
 }
 
 const strategyManagement = {
-  // 编排动作
+  // Orchestration actions
   boxActionList(data) {
     return request({
       url: '/gtw/vision/AlarmStrage/Storages',
@@ -384,7 +384,7 @@ const strategyManagement = {
       data,
     })
   },
-  //  添加策略
+  // Add a strategy
   boxStrategyAdd(data) {
     return request({
       url: '/gtw/vision/AlarmStrage/Add',
@@ -392,7 +392,7 @@ const strategyManagement = {
       data,
     })
   },
-  // 更新策略
+  // Update a strategy
   boxStrategyUpdate(data) {
     return request({
       url: '/gtw/vision/AlarmStrage/Update',
@@ -400,7 +400,7 @@ const strategyManagement = {
       data,
     })
   },
-  // 删除策略
+  // Delete a strategy
   boxStrategyDelete(data) {
     return request({
       url: '/gtw/vision/AlarmStrage/Delete',
@@ -408,7 +408,7 @@ const strategyManagement = {
       data,
     })
   },
-  //查询策略列表
+  // List strategies
   boxQueryStrategyList(data) {
     return request({
       url: '/gtw/vision/AlarmStrage/Page',
@@ -416,7 +416,7 @@ const strategyManagement = {
       data,
     })
   },
-  // 策略开关
+  // Enable or disable a strategy
   boxStrategySwitch(data) {
     return request({
       url: '/gtw/vision/AlarmStrage/Switch',
@@ -427,7 +427,7 @@ const strategyManagement = {
 }
 
 const event = {
-  // 查询车辆属性字典
+  // Query the vehicle attribute dictionary
   getCarDict(data) {
     return request({
       url: '/gtw/vision/System/Dict',
@@ -444,7 +444,7 @@ export default {
   ...audio,
   ...sound,
   ...strategyManagement,
-  // 登录
+  // Log in
   dologin(data) {
     return request({
       url: '/gtw/vision/login/dologin',
@@ -459,7 +459,7 @@ export default {
     return request({ url: '/gtw/vision/event/LayaReviewPage', method: 'post', data })
   },
 
-  // 告警记录
+  // Alarm records
   boxQueryEvent(data) {
     return request({
       url: '/gtw/vision/event/page',
@@ -468,7 +468,7 @@ export default {
     })
   },
 
-  // 事件导出
+  // Export events
   boxExportAlarm(data) {
     return request({
       url: '/gtw/vision/event/ExportAlarm',
@@ -494,15 +494,15 @@ export default {
     })
   },
 
-  // 系统管理
-  // 设备信息
+  // System management
+  // Device information
   queryDeviceInfo() {
     return request({
       url: '/gtw/vision/System/QueryDeviceInfo',
       method: 'get'
     })
   },
-  // 资源消耗
+  // Resource usage
   queryHardwareResource() {
     return request({
       url: '/gtw/vision/System/QueryHardwareResource',
@@ -510,7 +510,7 @@ export default {
     })
   },
 
-  // 流量算法列表查询
+  // List flow-counting algorithms
   queryPassFlowList(data) {
     return request({
       url: '/gtw/vision/Algorithm/PassFlowList',
@@ -519,7 +519,7 @@ export default {
     })
   },
 
-  // 流量统计
+  // Flow statistics
   queryPassengerFlowNumber(data) {
     return request({
       url: '/gtw/vision/event/QueryPassengerFlowNumber',

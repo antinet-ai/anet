@@ -40,7 +40,7 @@ std::map<std::string, MultipartPart> parse_multipart(const http::request<http::s
             break;
         }
 
-        std::string_view part_data = body.substr(start_pos, end_pos - start_pos - 2); // 减去 \r\n
+        std::string_view part_data = body.substr(start_pos, end_pos - start_pos - 2); // minus the trailing \r\n
 
         // 3. Parse each part
         size_t headers_end_pos = part_data.find("\r\n\r\n");

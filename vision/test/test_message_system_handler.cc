@@ -59,7 +59,7 @@ TEST_CASE("SystemHandler: QueryHardwareResource exposes accelerator preview tele
     auto handler = MakeHandler(mocks);
 
     service::HwResourceItem system_memory{
-        "generalMemoryUtilization", "系统内存使用率", 18, "1.37 GiB", "6.36 GiB", 1, "system"};
+        "generalMemoryUtilization", "System memory usage", 18, "1.37 GiB", "6.36 GiB", 1, "system"};
     REQUIRE_CALL(mocks.deviceInfoSvc, GetHardwareResource(_))
         .RETURN(std::vector<service::HwResourceItem>{system_memory});
     MsgGpuInfo gpu;

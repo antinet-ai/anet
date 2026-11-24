@@ -127,7 +127,7 @@ jobs:
   test-sophon:
     needs: build-sophon
     runs-on: [self-hosted, hosted-sophon-device]
-    timeout-minutes: 45   # self-hosted 无默认超时，防挂死占用设备（分片+二分；绿跑仅数分钟，45min 是坏夜二分余量）
+    timeout-minutes: 45   # self-hosted runners have no default timeout; this stops a hung job from holding the device (shards plus bisection; a green run takes only minutes, and 45 min leaves room to bisect a bad night)
     env:
       ANET_VISION_TEST_CASE_TIMEOUT_SECONDS: 120
       ANET_VISION_CATCH2_SHARDS: 12
@@ -353,8 +353,9 @@ jobs:
             printf '"%s"\n' "$escaped"
           }
 
-          # self-hosted runner 工作目录跨 run 复用,历史 run 的 bisect/shards 文件会累积,
-          # 被 Upload step 整个目录打包上传,新旧混杂干扰诊断。每次 run 开始清空这两个目录。
+          # The self-hosted runner reuses its work directory across runs, so bisect/shards files from
+          # earlier runs pile up and the Upload step packs the whole directory, mixing old and new
+          # files and confusing diagnosis. Clear both directories at the start of every run.
           rm -rf "$shards_dir" "$bisect_dir"
           mkdir -p "$shards_dir" "$bisect_dir" "$gcov_dir"
           : > "$summary_file"

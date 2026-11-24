@@ -1,82 +1,82 @@
-# GB28181 设备接入
+# GB28181 Device Access
 
-国标接入分成两件事：设备向平台注册，以及平台选择视频通道发起点播。仅填写视频通道编码，不能替代 SIP 服务器、域、设备身份和认证配置。本分支是第一版管理接入试用实现，不代表完整国标认证或所有厂商兼容性验收。
+Registration and video-channel invitation are separate operations. A video channel ID does not replace SIP server, domain, identity or authentication settings. This branch is an initial managed-access trial, not full GB28181 certification or universal vendor acceptance.
 
-## 架构与复用
+## Architecture and Scope
 
-AnetVision 管理 SIP/TCP 和 SIP/UDP 注册、Digest MD5 认证、心跳、Catalog 目录及 INVITE/ACK/BYE。TCP 视频直接交给 SRS；UDP 视频由受控接收适配层校验 RTP、有限重排后，以回环 TCP 送入同一 SRS PS 处理链路。内部使用 `rtmp://127.0.0.1:1936/live/<视频通道编码>`，继续复用已有解复用、解码、算法任务、预览、抓拍、录像和告警链路。新增 UDP 路径的自动化测试不等于各厂商设备已实测验收。
+AnetVision owns SIP/TCP and SIP/UDP registration, Digest MD5 authentication, heartbeats, Catalog and INVITE/ACK/BYE. TCP media enters SRS directly; managed UDP ingress validates/reorders RTP and feeds the same SRS PS pipeline through loopback TCP. SRS converts it to `rtmp://127.0.0.1:1936/live/<video-channel-id>`. Existing demux, decode, algorithm, preview, snapshot, recording and alarm paths are reused. Automated UDP coverage is not cross-vendor device acceptance.
 
-设备编码与视频通道编码分别处理。同一查询的分批目录完整收齐后才更新；多个设备上报相同视频通道编码会提示冲突，不进行模糊匹配。原有 `gb28181://<20位编码>` 通道无需改地址，但编码必须能在已登记设备目录中找到。
+Device IDs and video channel IDs are separate. Multi-message catalogs are published only when complete. Duplicate channel IDs across devices are reported, not ambiguously matched. Existing `gb28181://<20-digit-id>` addresses remain valid when their IDs appear in a registered device catalog.
 
-当前边界：
+Current limits:
 
-- SIP 同时监听 TCP 和 UDP，自动按注册方式回复；视频传输单独配置，默认 TCP，摄像机主动建立 TCP 连接；也可选择 UDP 单播。这是受限的直连设备 SIP 子集，不是通用 SIP 代理。
-- 最多登记 128 台设备、同时保持 64 个 TCP SIP 连接和 128 个 UDP SIP 对端、每次设备目录最多 1,024 项、最多维护 256 路媒体需求；实际视频/解码数量仍受平台原有限制。
-- H.264 优先验证；H.265 仍须按摄像机封装、目标硬件和浏览器分别实测。
-- 暂不支持 UDP 组播媒体、平台主动建立媒体 TCP、SIP TLS、SHA-256 Digest、Record-Route/级联代理、目录订阅、PTZ、语音业务及国标录像检索/回放。目录不响应时不会自动猜测视频通道。
-- NVR 多通道模型和目录分页有模拟测试，不等于所有 NVR 厂商已实测通过。
+- SIP listens on both TCP and UDP and responds using the registration transport. Media is configured independently, defaulting to camera-initiated TCP; UDP unicast is optional. This is a bounded direct-device SIP subset, not a general SIP proxy.
+- At most 128 registrations, 64 concurrent TCP SIP connections, 128 UDP SIP peers, 1,024 entries per device catalog and 256 media demands. Existing channel/decoder limits still apply.
+- H.264 is preferred for validation. H.265 needs camera-packaging, target-hardware and browser verification.
+- No UDP multicast media, platform-initiated media TCP, SIP TLS, SHA-256 Digest, Record-Route/proxy/cascading, catalog subscriptions, PTZ, audio business features or GB recording search/playback. Missing catalogs do not trigger guessed channels.
+- NVR identity separation and pagination have simulated coverage, not cross-vendor device acceptance.
 
-## 参数对应关系
+## Camera-to-Platform Mapping
 
-在视频通道中点击“新增”，接入类型选择 GB28181，打开“国标设备接入”。页面只保留“平台设置”和“设备与通道”两个页签。
+Click **Add** in Video Channels and select GB28181 to open **GB28181 access**. The dialog contains only the Platform and Devices & channels tabs.
 
-| 摄像机参数 | AnetVision 对应位置 | 说明 |
+| Camera field | AnetVision setting | Meaning |
 | --- | --- | --- |
-| SIP 服务器 ID | 平台设置 → SIP 服务器 ID | 平台身份，所有接入设备填写相同值 |
-| SIP 服务器域 | 平台设置 → SIP 服务器域 | 同时作为 Digest realm，两边必须一致 |
-| SIP 服务器地址 | 本平台摄像机可访问的地址 | 不是摄像机自己的 IP |
-| SIP 服务器端口 | 平台设置 → SIP 服务器端口 | 默认 5060，同时监听 TCP、UDP |
-| SIP 用户名 | 设备与通道 → 设备编码 | 设备的 20 位国标身份 |
-| SIP 用户认证 ID | 设备的高级认证设置 | 默认等于设备编码，允许不同 |
-| 密码 | 设备与通道 → SIP 认证密码 | 两边必须一致，不自动使用网页登录、ONVIF 或平台管理员密码 |
-| 视频通道编码 ID | 摄像机目录自动返回 | 可与设备编码不同，一台 NVR 可有多个通道 |
-| 传输协议 | 注册自动识别；设备高级设置 → 视频传输协议 | 视频默认 TCP；仅支持 UDP 媒体的设备选择 UDP，不必与 SIP 传输相同 |
+| SIP server ID | Platform → SIP server ID | Common platform identity |
+| SIP server domain | Platform → SIP server domain | Also the Digest realm; must match |
+| SIP server address | Reachable platform address | Not the camera's own address |
+| SIP server port | Platform → SIP server port | 5060 by default, both TCP and UDP |
+| SIP username | Devices → Device ID | Device's 20-digit identity |
+| SIP authentication ID | Advanced authentication | Defaults to device ID; may differ |
+| Password | Device SIP password | Must match; not automatically taken from web login, ONVIF or platform admin |
+| Video channel ID | Automatically discovered catalog | May differ from device ID; an NVR can expose several |
+| Transport | Automatic for SIP; Advanced device settings → Video transport | Video defaults to TCP, select UDP for UDP media; independent of SIP transport |
 
-新登记设备默认必须设置密码，编辑时留空保留原密码。注册摘要保存在私有、加密、原子更新的配置中，查询接口不返回密码或摘要。域参与摘要计算，因此已有设备登记时不能直接修改域，需重新登记并设置密码。
+New registrations require a password. A blank password on edit preserves the saved secret. Digests are stored privately, encrypted and atomically; queries return neither passwords nor digests. Changing the realm requires recreating device registrations and their passwords.
 
-“此设备不校验密码”是默认关闭的显式兼容选项，仅用于可信隔离网络。它只校验编码，不能证明设备身份，其他设备可能冒用同一编码；未登记编码仍不放行。明文 HTTP 管理与 SIP/TCP、SIP/UDP 不提供传输加密，请勿直接暴露到公网。
+The explicit per-device **skip password verification** option is disabled by default and intended only for trusted isolated networks. An ID match does not authenticate a physical device. Unlisted IDs remain blocked. HTTP management, SIP/TCP and SIP/UDP do not provide transport encryption; do not expose them directly to the Internet.
 
-## 最简接入步骤
+## Setup
 
-1. 在“平台设置”确认服务器 ID、域和 SIP 端口，启用后保存。“SIP 服务器地址”默认自动选择摄像机实际连接的本机 IPv4 网卡，也可下拉选择固定网卡 IP；跨 NAT/特殊路由时在高级地址设置中手动指定。摄像机端仍需填写可访问的盒子 IP，自动模式不会直接保存浏览器登录地址。
-2. 在“设备与通道”登记设备编码与 SIP 密码。认证 ID 不同时在高级设置中填写。
-3. 在摄像机“平台接入”填写对应参数，启用 GB28181 并保存。SIP 可选 TCP 或 UDP；视频默认 TCP，如摄像机使用 UDP 视频，在平台的设备高级设置中将“视频传输协议”改为 UDP。协议修改后需重新注册。
-4. 等待注册及自动查询目录，展开设备，修改所需视频通道名称后添加。无需填写播放地址，不会自动导入所有目录项。
-5. 回到视频输入列表预览，按原流程分配算法任务。已有相同逻辑地址的通道会标记“已添加”。
+1. Confirm platform ID, domain and SIP port, enable access and save. SIP server address defaults to Automatic, using the local IPv4 interface reached by each camera. Select a fixed interface IP from the dropdown, or enter a reachable address under Advanced address settings for NAT or special routing. Cameras still need a reachable box IP; automatic mode does not save the browser login address as a fixed IP.
+2. Register the device ID and SIP password. Override its authentication ID in Advanced authentication if needed.
+3. Configure matching fields on the camera and enable GB28181 using either TCP or UDP SIP. Video defaults to TCP; select UDP in Advanced device settings for UDP media. Transport changes require re-registration.
+4. Wait for registration and automatic catalog discovery. Expand the device, edit desired channel names and add them. Playback URLs are not required; catalog entries are not imported indiscriminately.
+5. Preview in Video Input and assign existing tasks. Existing matching logical sources are marked Added.
 
-保存平台设置会断开现有国标注册，等待摄像机重新注册恢复；修改设备认证也要求其重新注册。删除登记不删除原视频通道和算法任务，但相关通道会离线。
+Platform changes disconnect GB registrations and require re-registration. Credential edits require that device to register again. Removing a registration preserves business channels and tasks but takes them offline.
 
-## 运行配置与旧版本迁移
+## Runtime and Migration
 
-SRS 媒体收流器随包启用，但其内置 SIP 关闭，不再无认证注册后自动邀请。AnetVision 管理 SIP 默认关闭，必须在页面显式启用。
+The SRS media caster is enabled while its built-in SIP listener is disabled. AnetVision's managed SIP listener defaults to disabled and is explicitly enabled in the UI.
 
-旧部署的 `ANET_VISION_GB28181_ENABLED`、`ANET_VISION_GB28181_SIP_PORT`、`ANET_VISION_GB28181_CANDIDATE` 不再决定管理版 SIP 开关、端口或通告地址，以页面持久化配置为准。`ANET_VISION_GB28181_MEDIA_PORT` 仍由启动脚本渲染给 SRS，默认 TCP 9001；UDP 适配层按需监听相同数字的 UDP 端口，须避开 WebSocket 9000。摄像机需能访问 SIP 和媒体端口。旧设备配置缺少视频协议字段时仍使用 TCP。
+Legacy `ANET_VISION_GB28181_ENABLED`, `ANET_VISION_GB28181_SIP_PORT` and `ANET_VISION_GB28181_CANDIDATE` no longer control managed SIP; saved UI settings are authoritative. `ANET_VISION_GB28181_MEDIA_PORT` still controls SRS media reception, TCP 9001 by default; managed UDP ingress binds the same numbered UDP port on demand. Avoid WebSocket port 9000. Both SIP and media ports must be reachable. Existing devices without a media transport field retain TCP.
 
-Docker 桥接部署可叠加 `docker-compose.gb28181.yml`，同时发布 SIP 和媒体的 TCP/UDP 端口。`ANET_VISION_GB_SIP_PORT` 默认为 5060，必须与平台页面配置一致；`ANET_VISION_GB_MEDIA_PORT` 默认为 9001。同机有其他国标平台时使用不同的未占用端口，并在摄像机端同步修改。桥接部署还需在平台页面显式填写摄像机可达的宿主机 IP。此配置不解决 ONVIF 组播发现，也不自动修改防火墙。
+Bridge deployments can add the optional `docker-compose.gb28181.yml` overlay to publish both transports. `ANET_VISION_GB_SIP_PORT` defaults to 5060 and must match the platform UI; `ANET_VISION_GB_MEDIA_PORT` defaults to 9001. Choose unused ports when sharing a host with another GB platform, update cameras accordingly, and explicitly advertise the camera-reachable host IPv4. This does not fix ONVIF multicast discovery or change host firewall rules.
 
-UDP 媒体仅接受已分配 SSRC 及该设备注册来源 IP，首个有效包固定媒体来源端口；媒体与信令使用不同来源 IP 的部署暂不在本版范围。乱序窗口最多 64 个包、等待约 50 毫秒，单流重排和待写缓存分别限制为 128 KiB、256 KiB；重排缓存满时丢弃超出的包，待写缓存满时终止该流并由原重试机制重新分配。丢包不做伪造补齐，保留 RTP 序号间隙，由 PS 解析器丢弃不完整数据后重新同步。UDP 不保证无损或固定首帧时间，恶劣网络下需要等待后续可解码关键帧。
+UDP media accepts only allocated SSRCs from the registration source IP and pins the first valid media source port. Separate signaling/media source IPs are outside this version's scope. Reordering is bounded to 64 packets and approximately 50 ms; per-stream reorder and pending-write buffers are capped at 128 KiB and 256 KiB. A full reorder buffer drops excess packets; a full pending-write buffer fails the stream for existing retry/reallocation logic. Missing RTP sequence numbers are preserved, not filled with fabricated data; the PS parser discards incomplete data and resynchronizes. Lossy networks may need a later decodable keyframe; UDP does not guarantee lossless playback or a fixed first-frame delay.
 
-SRS 媒体分配/释放 API 仅接受本机回环 POST，公开 RTC API 行为不变。未分配的媒体不会自动建立业务通道。
+Media allocation/release accepts only local-loopback POST requests; public RTC APIs are unchanged. Unallocated media does not create business channels.
 
-配置位于 `${ANET_VISION_DATA_DIR}/conf/gb28181/`，备份/恢复必须同时保留 `key` 和 `settings.json`，并与业务通道配置一起纳入升级回滚。密钥缺失、损坏或解密失败不会降级成免认证模式。
+Configuration is under `${ANET_VISION_DATA_DIR}/conf/gb28181/`. Back up and restore `key` and `settings.json` together with business channel configuration. Missing keys, corruption or decryption failures never fall back to unauthenticated registration.
 
-升级时保留原视频通道，登记真实设备身份和密码并查询目录。原逻辑地址中的编码应当对应视频通道，不要假设注册编码与视频编码永远相同。
+For upgrades, preserve existing channels, register actual device credentials and query the catalog. The logical ID must identify a video channel, not necessarily its parent device.
 
-## 状态与排查
+## Diagnostics
 
-| 状态 | 优先检查 |
+| State | Check first |
 | --- | --- |
-| 等待注册 / SIP 未监听 | 平台启用开关、端口占用、防火墙、摄像机服务器地址与设备编码 |
-| 认证失败 | SIP 认证 ID、域和 SIP 密码，而非网页登录账号 |
-| 目录查询失败 | Catalog 支持情况、响应完整性；可手动重新查询 |
-| 点播中 / 点播拒绝 | 视频通道编码、返回的 SIP 状态码、设备传输能力 |
-| 等待媒体 / 媒体超时 | SIP 服务器地址、所选 TCP/UDP 媒体端口映射与防火墙、设备视频传输协议；TCP 需摄像机主动连接 |
-| 正在收流 | 只表示有活动发布；解码、画面与任务仍须分别验证 |
+| Waiting / inactive SIP listener | Enable switch, port conflict, firewall, server address and device ID |
+| Authentication failed | SIP authentication ID, realm and SIP password |
+| Catalog failed | Catalog support, complete responses and manual retry |
+| Inviting / rejected | Video channel ID, SIP status and transport support |
+| Waiting for media / timeout | SIP server address, selected TCP/UDP media port mappings and firewall, device video transport; TCP requires camera-active connection |
+| Receiving | Active publisher only; verify decoded picture and tasks separately |
 
-注册/心跳过期会下线，重新注册后刷新目录；点播失败按超时和重试间隔恢复。删除业务通道后媒体需求最长约 120 秒失效，活动算法通道也会续期需求，避免运行中误回收。媒体端有独立的未开流/无数据租约，防止失败点播永久占用会话。这些机制不代表瞬间重连。
+Registration/heartbeat expiry takes a device offline; re-registration refreshes the catalog. Failed invitations time out and retry. Removed business channels lose media demand after approximately 120 seconds; active algorithm channels also renew demand. SRS independently expires unstarted or inactive media sessions. These are recovery mechanisms, not instant-reconnect guarantees.
 
-本版将 SRS 的音视频交错等待队列限制为约 200 毫秒的时间戳跨度或 32 个消息，避免纯视频或音频中断时等待超过 100 个视频包。这不是端到端延迟上限：摄像机、关键帧、网络、解码和播放器仍有缓存。RTSP 与国标延迟应在相同码流、编码、分辨率、帧率、I 帧间隔及预览方式下比较。
+SRS interleaving is bounded to approximately 200 ms of timestamp span or 32 messages, so video-only streams or missing audio no longer wait for over 100 video packets. This is not an end-to-end latency bound: the camera, keyframes, network, decoder and player still buffer data. Compare RTSP and GB28181 using the same stream, codec, resolution, frame rate, keyframe interval and preview method.
 
-RTMP 读取策略同时使用较短的流信息探测（500 毫秒分析时长、1 MiB 探测大小、5 帧帧率探测），避免低帧率纯视频耗尽预览启动时限；这些参数不修改 RTSP/ONVIF 路径，也不是首次出图时间保证。
+The RTMP input strategy also uses a shorter stream probe (500 ms analysis duration, 1 MiB probe size and five-frame FPS probing) so low-frame-rate video does not exhaust the preview startup deadline. This does not change RTSP/ONVIF inputs or guarantee a fixed first-picture time.
 
-实现依据：[SRS 6 外部 SIP](https://ossrs.io/lts/zh-cn/docs/v6/doc/gb28181#external-sip)、[SIP RFC 3261](https://www.rfc-editor.org/rfc/rfc3261)。媒体释放、租约及本机控制限制补丁仅应用于构建副本，不修改 `3rd/`。上游能力不等于本分支设备验收结果。
+References: [SRS 6 External SIP](https://ossrs.io/lts/en-us/docs/v6/doc/gb28181), [SIP RFC 3261](https://www.rfc-editor.org/rfc/rfc3261). Session release/expiry and local-control restrictions are applied to the build copy, not `3rd/`. Upstream capabilities are not device-acceptance evidence for this branch.

@@ -11,7 +11,7 @@
           </span>
         </div>
 
-        <!-- 所属通道 -->
+        <!-- Channel -->
         <div class="info-item">
           <span class="info-item-title">
             {{ t('event.channel') }}{{ localeColon }}
@@ -21,7 +21,7 @@
           </span>
         </div>
 
-        <!-- 区域名称 -->
+        <!-- Zone name -->
         <div class="info-item">
           <span class="info-item-title">
             {{ t('event.areaName') }}{{ localeColon }}
@@ -31,7 +31,7 @@
           </span>
         </div>
 
-        <!-- 告警时间 -->
+        <!-- Alarm time -->
         <div class="info-item">
           <span class="info-item-title">
             {{ t('event.alarmTime') }}{{ localeColon }}
@@ -41,7 +41,7 @@
           </span>
         </div>
 
-        <!-- 检测照 -->
+        <!-- Detection photo -->
         <div class="info-item" v-if="detailData.detectedPicture">
           <span class="info-item-title">
             {{ t('event.detectedImage') }}{{ localeColon }}
@@ -55,7 +55,7 @@
           </el-image>
         </div>
 
-        <!-- 工服底库照 -->
+        <!-- Workwear library photo -->
         <template v-if="checkObj(workClothesRecognitionData)">
           <div class="info-item">
             <span class="info-item-title">
@@ -89,7 +89,7 @@
           </div>
         </template>
 
-        <!-- 机物 -->
+        <!-- Item -->
         <template v-if="checkObj(machineMaterialData)">
           <div class="info-item">
             <span class="info-item-title">
@@ -123,7 +123,7 @@
           </div>
         </template>
 
-        <!-- 全景照 -->
+        <!-- Panoramic photo -->
         <div class="info-item-big" v-if="detailData.fullPicture">
           <span class="info-item-title">
             {{ t('event.fullImage') }}{{ localeColon }}

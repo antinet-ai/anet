@@ -3,7 +3,7 @@
     <div class="warning-set" :style="{ '--settings-label-width': currentLocale === 'en-US' ? '120px' : '112px' }">
       <div class="warning-set-form">
         <el-form label-width="var(--settings-label-width)" label-position="right" :model="formData">
-          <!-- 告警图片设置 -->
+          <!-- Alarm image settings -->
           <div class="section-title">{{ t('systemManage.alarmImageSettings') }}</div>
           <el-form-item>
             <template #label>
@@ -30,7 +30,7 @@
             </div>
           </el-form-item>
 
-          <!-- 告警录像设置 -->
+          <!-- Alarm recording settings -->
           <div class="section-title">{{ t('systemManage.alarmVideoSettings') }}</div>
           <el-form-item>
             <template #label>

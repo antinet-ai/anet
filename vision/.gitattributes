@@ -1,8 +1,8 @@
-# 第三方源码中的 configure 等无扩展名脚本也必须以 LF 进入 Linux 构建容器。
+# Extensionless third-party scripts such as configure must also enter the Linux build container with LF.
 3rd/**  text=auto eol=lf
 .gitattributes text eol=lf
 
-# 强制所有源代码文件使用 LF 换行符，防止 Windows 带入 CRLF
+# Force LF line endings in all source files so Windows does not introduce CRLF.
 *.cc    text eol=lf
 *.h     text eol=lf
 *.hpp   text eol=lf
@@ -28,11 +28,11 @@
 CMakeLists.txt text eol=lf
 Makefile       text eol=lf
 
-# Windows 原生批处理脚本保留 CRLF。
+# Native Windows batch scripts keep CRLF.
 *.bat   text eol=crlf
 *.cmd   text eol=crlf
 
-# 二进制文件不做转换
+# Binary files are not converted.
 *.bmodel binary
 *.nn     binary
 *.onnx   binary

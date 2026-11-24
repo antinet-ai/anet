@@ -52,8 +52,8 @@ test('RTSP trials use a unique accuracy-prefixed channel name', async () => {
       async stop() {},
     }),
   });
-  const source = await executor._sourceForTrial({ file: '目录/sample one.mp4' }, 'acc-abc-01');
+  const source = await executor._sourceForTrial({ file: 'répertoire/sample one.mp4' }, 'acc-abc-01');
   assert.equal(source.videos.rtsp[0].name, 'acc-abc-01-src');
-  assert.equal(started.sourceUrl, 'http://files/root/%E7%9B%AE%E5%BD%95/sample%20one.mp4');
+  assert.equal(started.sourceUrl, 'http://files/root/r%C3%A9pertoire/sample%20one.mp4');
   assert.equal(started.targetUrl, 'rtsp://media/acc-abc-01');
 });

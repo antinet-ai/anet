@@ -33,7 +33,7 @@ test('preview load retries bounded first-frame warmup errors', async () => {
   const client = {
     async requestLiveStream() {
       requests++;
-      if (requests < 3) throw new Error('API error: 取流无数据 (code 12303)');
+      if (requests < 3) throw new Error('API error: No data from stream (code 12303)');
       return { flvUrl: '/live/LX1_7463.flv' };
     },
     async streamKeepAlive() {},

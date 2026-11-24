@@ -119,7 +119,7 @@ const handleResize = () => {
 onMounted(() => {
   updateCanvasSize()
   window.addEventListener('resize', handleResize)
-  // 加载可编排动作
+  // Load the actions available for orchestration
   $API.boxActionList({}).then((res) => {
     actionList.value = (res?.resData?.strages || []).map((item) => ({
       ...item,
@@ -137,7 +137,7 @@ const queryStrategyList = (opt = {}) => {
       : Array.isArray(data.list)
       ? data.list
       : []
-    // 规范化字段：id、name、enabled、workFlow
+    // Normalize fields: id, name, enabled, workFlow
     strategyList.value = list.map((item, idx) => ({
       id: item.id || item.strategyId || idx,
       name: item.name || item.strategyName || String(idx + 1),
@@ -264,7 +264,7 @@ const handleSave = () => {
   if (!flowRef.value || typeof flowRef.value.saveFlowData !== 'function') {
     return proxy.$message.warning(t('linkageStrategy.noFlowContent'))
   }
-  // 从流程组件收集数据
+  // Collect data from the flow component
   const payload = flowRef.value.saveFlowData()
   const newParams = {
     id: currentStrategy.value.id,

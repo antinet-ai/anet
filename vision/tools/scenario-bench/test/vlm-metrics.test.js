@@ -347,5 +347,5 @@ test('VLM report includes Qwen inference in the critical path and rejects missin
     'local',
   );
   assert.equal(missing.pass, false);
-  assert.match(missing.reasons.join(' '), /采样缺失率/);
+  assert.match(missing.reasons.join(' '), /Sample missing rate/);
 });

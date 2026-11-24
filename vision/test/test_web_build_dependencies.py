@@ -93,16 +93,12 @@ class WebBuildDependencies(unittest.TestCase):
                      'scripts/resource_i18n_sync.mjs', 'scripts/behavior_check.mjs']:
             (web / name).write_text('fixture')
         shutil.copy2(self.web / 'package-lock.json', web / 'package-lock.json')
-        for name in ['GLOSSARY.md', 'SHORT-SCOPES.md']:
-            path = project / 'docs/i18n' / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('fixture')
         for platform in ['bm1688', 'cv186x', 'x86']:
             path = project / f'data/resource/visionboxresource_{platform}/model_template/yolov8_det.json'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('{"models":[{}]}')
         resources = project / 'custom resources'
-        for name in ['resource.en-US.json', 'resource.zh-CN.json']:
+        for name in ['resource.en-US.json']:
             path = resources / 'i18n' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('{}')
@@ -162,7 +158,6 @@ class WebBuildDependencies(unittest.TestCase):
         entry = build / 'web/web_unified/dist/index.html'
         newer = entry.stat().st_mtime_ns + 2_000_000_000
         for relative in ('data/resource/visionboxresource_x86/model_template/yolov8_det.json',
-                         'docs/i18n/GLOSSARY.md', 'docs/i18n/SHORT-SCOPES.md',
                          'web/scripts/behavior_check.mjs'):
             dependency = project / relative
             dependency.write_text('changed validation input')

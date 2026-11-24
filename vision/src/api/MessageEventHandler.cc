@@ -123,7 +123,7 @@ Event::MsgExportAlarmSend MessageEventHandler::Handle(Event::MsgExportAlarmRecv&
 
     // Delegate CSV generation to service layer.
     auto host_ip  = network_config_.GetHostIpAddress();
-    auto file_url = ExportAlarmRecordsToCsv(records, export_type, host_ip, algorithm_query_, data.language);
+    auto file_url = ExportAlarmRecordsToCsv(records, export_type, host_ip, algorithm_query_);
 
     Event::MsgExportAlarmSend retData{};
     if (file_url.empty()) {
@@ -182,14 +182,14 @@ namespace {
         for (; day_dt < end_dt; day_dt = util::DateTime(util::AddDay(day_dt.Date(), 1))) {
             TimePoint point{};
             if (origin_idx >= src.size()) {
-                point.timeString = day_dt.Date().ToYMDZH();
+                point.timeString = day_dt.Date().ToYMD();
             } else {
                 auto origin_dt = util::DateTimeFromYMDHMSInt(HourToDaySecond(src[origin_idx].hour));
                 if (day_dt < origin_dt) {
-                    point.timeString = day_dt.Date().ToYMDZH();
+                    point.timeString = day_dt.Date().ToYMD();
                 } else {
                     point            = src[origin_idx++];
-                    point.timeString = origin_dt.Date().ToYMDZH();
+                    point.timeString = origin_dt.Date().ToYMD();
                 }
             }
             out.push_back(point);
@@ -235,14 +235,14 @@ namespace {
         for (; mon_dt < end_dt; mon_dt = util::DateTime(util::AddMonth(mon_dt.Date(), 1))) {
             TimePoint point{};
             if (origin_idx >= src.size()) {
-                point.timeString = mon_dt.Date().ToYMZH();
+                point.timeString = mon_dt.Date().ToYM();
             } else {
                 auto origin_dt = util::DateTimeFromYMDHMSInt(HourToMonthSecond(src[origin_idx].hour));
                 if (mon_dt < origin_dt) {
-                    point.timeString = mon_dt.Date().ToYMZH();
+                    point.timeString = mon_dt.Date().ToYM();
                 } else {
                     point            = src[origin_idx++];
-                    point.timeString = origin_dt.Date().ToYMZH();
+                    point.timeString = origin_dt.Date().ToYM();
                 }
             }
             out.push_back(point);

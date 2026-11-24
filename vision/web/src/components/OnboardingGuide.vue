@@ -276,7 +276,7 @@ const stepTitle = computed(() => currentStep.value?.titleKey ? t(currentStep.val
 const stepDescription = computed(() => currentStep.value?.descKey ? t(currentStep.value.descKey) : '')
 const stepTip = computed(() => currentStep.value?.tipKey ? t(currentStep.value.tipKey) : null)
 
-// The "← 请选择此项" hint + highlight on the Access Type dropdown must only
+// The "← Please select this item" hint + highlight on the Access Type dropdown must only
 // render while the guide is actively on the channel-type step. The el-select
 // popper is teleported to <body>, so we toggle a body class it can match;
 // manual channel adding runs with no guide active, so the class is absent and

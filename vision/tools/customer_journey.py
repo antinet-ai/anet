@@ -28,11 +28,11 @@ except ModuleNotFoundError:
     from tools.customer_journey_quick import compile_quick
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SUITE = ROOT / 'test/customer-journey/AnetVision-客户旅程测试用例.xlsx'
+DEFAULT_SUITE = ROOT / 'test/customer-journey/AnetVision-Customer-Journey-Test-Cases.xlsx'
 GENERATED_SUITE = ROOT / 'test/customer-journey/suite.json'
 DEFAULT_PROFILE = ROOT / 'output/agent-runs/anetvision-test-kit/resources.private.json'
-LABELS = {'PASS': '通过', 'FAIL': '失败', 'BLOCKED': '阻塞',
-          'PARTIAL': '部分完成', 'NOT_EXECUTED': '未执行', 'NOT_APPLICABLE': '不适用'}
+LABELS = {'PASS': 'Pass', 'FAIL': 'Fail', 'BLOCKED': 'Blocked',
+          'PARTIAL': 'Partial', 'NOT_EXECUTED': 'Not executed', 'NOT_APPLICABLE': 'Not applicable'}
 REASONS = {'PRODUCT_DEFECT', 'RESOURCE_MISSING', 'RESOURCE_INVALID', 'CONFIGURATION',
            'AUTHORIZATION', 'HARDWARE_REQUIRED', 'GROUND_TRUTH', 'ACCEPTANCE_UNDEFINED',
            'TOOL_FAILURE', 'INCOMPLETE', 'NOT_APPLICABLE', 'LEGACY_EVIDENCE', 'NONE'}
@@ -44,7 +44,7 @@ def read(path):
 
 def load_suite(path):
     if Path(path).suffix.lower() == '.xlsx':
-        if '主要用例' in workbook_cells(path):
+        if 'Core Cases' in workbook_cells(path):
             suite = compile_quick(path)
         else:
             suite = compile_workbook(path)
@@ -136,7 +136,7 @@ def init_run(run, suite_path, profile_path):
             raise ValueError('Workbook changed during initialization; retry in a new run')
     write(run / 'run.json', metadata)
     write(run / 'results.json', {c['id']: {'status': 'NOT_EXECUTED', 'reasonCode': 'INCOMPLETE',
-          'reason': '尚未执行，不能判为通过。', 'actual': '', 'evidence': [],
+          'reason': 'Not executed yet; cannot be judged as passed.', 'actual': '', 'evidence': [],
           'steps': [], 'assertions': [], 'attempts': []} for c in suite['cases']})
     checked = preflight(run)
     return {'run': str(run), 'caseCount': len(suite['cases']), 'suiteVersion': suite['version'],
@@ -321,7 +321,7 @@ def record(run, cid, result):
 def result_template(run, cid, output):
     run, _, suite, _ = load_run(run)
     case = next(c for c in suite['cases'] if c['id'] == cid)
-    value = {'status': 'NOT_EXECUTED', 'reasonCode': 'INCOMPLETE', 'reason': '待实测',
+    value = {'status': 'NOT_EXECUTED', 'reasonCode': 'INCOMPLETE', 'reason': 'Awaiting measurement',
              'actual': '', 'evidence': [], 'cleanup': {'status': 'PENDING', 'note': '', 'evidence': []}}
     for kind in ('steps', 'assertions'):
         value[kind] = [{'id': x['id'], 'status': 'NOT_EXECUTED', 'actual': '', 'evidence': []} for x in case[kind]]
@@ -353,16 +353,16 @@ def migrate(run, source):
         cid = old['id']
         if cid not in results:
             raise ValueError('Legacy case missing from suite: ' + cid)
-        actual = '；'.join(old['observations'])
+        actual = '; '.join(old['observations'])
         reason = actual
-        if old['status'] == 'NOT_EXECUTED' and actual == '本轮未执行该完整用例；无通过证据，需后续补测。':
-            reason = '上轮未按用例队列执行到本项，尚无实测结论；这是执行覆盖缺口，不是已确认的产品故障或资源阻塞。'
+        if old['status'] == 'NOT_EXECUTED' and actual == 'This full case was not executed in this round; no pass evidence, retest later.':
+            reason = 'The previous round did not reach this case in the case queue, so there is no measured conclusion yet; this is an execution coverage gap, not a confirmed product defect or resource blocker.'
         results[cid] = {'status': old['status'], 'reasonCode': 'LEGACY_EVIDENCE',
-                       'reason': reason if old['status'] != 'PASS' else '按上轮该用例的已有记录通过；本次只迁移报告，未重新测试。',
+                       'reason': reason if old['status'] != 'PASS' else 'Passed according to the existing record of this case in the previous round; this run only migrates the report and did not retest.',
                        'actual': actual, 'evidence': ['evidence/legacy/' + n for n in old.get('evidence', []) if (target / n).is_file()],
                        'steps': [], 'assertions': [], 'attempts': [], 'at': now(),
                        'provenance': 'legacy-case-summary',
-                       'note': '历史记录没有逐步骤结论，不补造；保留原状态。NOT_EXECUTED表示上一轮没有执行，不等于资源缺失。'}
+                       'note': 'The historical record has no per-step conclusions and none are invented; the original status is kept. NOT_EXECUTED means the previous round did not run it, not that a resource was missing.'}
     meta['legacyImport'] = {'at': now(), 'caseCount': len(imported), 'newMeasurement': False}
     summary = read(source / 'execution-summary.json')
     meta['deviceVersion'] = summary.get('version', 'UNVERIFIED')
@@ -371,7 +371,7 @@ def migrate(run, source):
     return {'imported': len(imported), 'newCasesNotExecuted': len(suite['cases']) - len(imported)}
 
 
-CSS = '''body{font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif;color:#1b2b42;margin:0;background:#f4f7fb}main{max-width:1450px;margin:auto;padding:24px}h1{font-size:27px;margin:0 0 12px}header,section{background:white;border:1px solid #dce4ef;border-radius:10px;padding:20px;margin-bottom:18px}.cards{display:flex;gap:10px;flex-wrap:wrap}.card{background:#f2f5fa;border-radius:7px;padding:12px 18px}.card b{display:block;font-size:25px}.filters{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0;position:sticky;top:0;background:white;padding:8px;z-index:1}input,select,button{font:inherit;padding:8px;border:1px solid #bac8da;border-radius:5px}input{min-width:240px}button{cursor:pointer;background:#eef3fb}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;border-bottom:1px solid #e1e7ef;padding:10px;vertical-align:top}th{background:#eef3fa;white-space:nowrap}td{overflow-wrap:anywhere}.scroll{overflow:auto}.pill{display:inline-block;white-space:nowrap;border-radius:5px;padding:3px 8px;background:#e8edf5}.PASS{color:#12603a;background:#dcf5e8}.FAIL{color:#9e2020;background:#ffe4e4}.BLOCKED,.PARTIAL{color:#7b4a00;background:#fff0ce}.NOT_EXECUTED{color:#556479}.notice{background:#fff4d9;padding:12px;border-left:4px solid #d89114}details summary{cursor:pointer;color:#145db0}pre{white-space:pre-wrap;font:inherit}small{color:#58677b}a{color:#145db0}.detail td{background:#fafcff}dl{display:grid;grid-template-columns:110px 1fr;gap:8px}dt{font-weight:600}dd{margin:0}.detail table{font-size:13px}.reason{min-width:260px}.caseid{white-space:nowrap}@media(max-width:760px){main{padding:10px}header,section{padding:12px}h1{font-size:22px}.card{padding:8px}dl{display:block}dt{margin-top:8px}.reason{min-width:220px}}@media print{.filters{display:none}.scroll{overflow:visible}main{padding:0}}'''
+CSS = '''body{font:15px/1.55 system-ui,sans-serif;color:#1b2b42;margin:0;background:#f4f7fb}main{max-width:1450px;margin:auto;padding:24px}h1{font-size:27px;margin:0 0 12px}header,section{background:white;border:1px solid #dce4ef;border-radius:10px;padding:20px;margin-bottom:18px}.cards{display:flex;gap:10px;flex-wrap:wrap}.card{background:#f2f5fa;border-radius:7px;padding:12px 18px}.card b{display:block;font-size:25px}.filters{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0;position:sticky;top:0;background:white;padding:8px;z-index:1}input,select,button{font:inherit;padding:8px;border:1px solid #bac8da;border-radius:5px}input{min-width:240px}button{cursor:pointer;background:#eef3fb}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;border-bottom:1px solid #e1e7ef;padding:10px;vertical-align:top}th{background:#eef3fa;white-space:nowrap}td{overflow-wrap:anywhere}.scroll{overflow:auto}.pill{display:inline-block;white-space:nowrap;border-radius:5px;padding:3px 8px;background:#e8edf5}.PASS{color:#12603a;background:#dcf5e8}.FAIL{color:#9e2020;background:#ffe4e4}.BLOCKED,.PARTIAL{color:#7b4a00;background:#fff0ce}.NOT_EXECUTED{color:#556479}.notice{background:#fff4d9;padding:12px;border-left:4px solid #d89114}details summary{cursor:pointer;color:#145db0}pre{white-space:pre-wrap;font:inherit}small{color:#58677b}a{color:#145db0}.detail td{background:#fafcff}dl{display:grid;grid-template-columns:110px 1fr;gap:8px}dt{font-weight:600}dd{margin:0}.detail table{font-size:13px}.reason{min-width:260px}.caseid{white-space:nowrap}@media(max-width:760px){main{padding:10px}header,section{padding:12px}h1{font-size:22px}.card{padding:8px}dl{display:block}dt{margin-top:8px}.reason{min-width:220px}}@media print{.filters{display:none}.scroll{overflow:visible}main{padding:0}}'''
 
 
 def report(run, xlsx=False):
@@ -393,52 +393,52 @@ def report(run, xlsx=False):
     write(run / 'summary.json', summary)
     def links(refs):
         return ' · '.join('<a href="' + esc(n) + '">' + esc(Path(n).name) + '</a>' for n in refs)
-    parts = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AnetVision 逐用例测试报告</title><style>' + CSS + '</style><main><header><h1>AnetVision 逐用例测试报告</h1>',
-             '<p>用例库 ' + esc(suite['version']) + ' · 设备版本 ' + esc(meta['deviceVersion']) + ' · ' + str(total) + ' 条用例</p>',
+    parts = ['<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AnetVision Per-Case Test Report</title><style>' + CSS + '</style><main><header><h1>AnetVision Per-Case Test Report</h1>',
+             '<p>Casebook ' + esc(suite['version']) + ' · Device version ' + esc(meta['deviceVersion']) + ' · ' + str(total) + ' cases</p>',
              '<div class="cards">' + ''.join('<div class="card">' + labels[k] + '<b>' + str(counts[k]) + '</b></div>' for k in labels) + '</div>',
-             '<p class="notice">' + ('全部适用用例通过。' if all_pass else '全量验收尚未通过。失败、阻塞、部分完成和未执行均不能算通过。') +
-             (' 本报告是历史实测记录的重新编排，未重新测试设备；历史记录缺失的逐步骤证据不补造。' if meta.get('legacyImport') else '') + '</p>',
-             '<p class="notice">未补齐原因分析的未通过用例：' + str(len(unexplained)) + '。原因未知必须明确标注；资源清单缺项不自动等于该用例停止的原因。</p>',
-             '<p>历史停止原因仍未证实：' + str(len(summary['unknownCauseCases'])) + ' 条。补充说明和补测计划不等于已经补测或定位根因。</p>',
-             '<p>通过：全部步骤和验收检查符合预期。失败：实际行为不符合预期。阻塞：具体前置条件未满足。部分完成：有实测但仍有未验步骤。未执行：尚未运行。每条结果都保留原因与证据。</p></header>',
-             '<section><h2>逐用例结果</h2><div class="filters"><input id="query" aria-label="搜索用例" placeholder="编号、功能、实际结果、原因"><select id="status" aria-label="状态"><option value="">全部状态</option>' + ''.join('<option value="' + k + '">' + v + '</option>' for k, v in labels.items()) + '</select><select id="module" aria-label="模块"><option value="">全部模块</option>' + ''.join('<option>' + esc(m) + '</option>' for m in dict.fromkeys(c['module'] for c in suite['cases'])) + '</select><button id="notpass">仅看未通过</button><button id="reset">重置</button><span id="visibleCount"></span></div><div class="scroll"><table id="cases"><thead><tr><th>编号 / 优先级</th><th>模块 / 用例</th><th>结果</th><th>实际结果 / 未通过原因</th><th>步骤、预期与证据</th></tr></thead><tbody>']
+             '<p class="notice">' + ('All applicable cases passed.' if all_pass else 'Full acceptance has not passed yet. Fail, Blocked, Partial and Not executed never count as passed.') +
+             (' This report re-arranges historical measured records and did not retest the device; per-step evidence missing from the historical records is not invented.' if meta.get('legacyImport') else '') + '</p>',
+             '<p class="notice">Failed cases without a completed cause analysis: ' + str(len(unexplained)) + '. An unknown cause must be marked explicitly; a missing item in the resource list is not automatically the reason the case stopped.</p>',
+             '<p>Historical stop causes still unconfirmed: ' + str(len(summary['unknownCauseCases'])) + '. Added explanations and retest plans do not mean the retest was done or the root cause was found.</p>',
+             '<p>Pass: every step and check met expectations. Fail: actual behaviour did not meet expectations. Blocked: a specific precondition was not met. Partial: measured, but some steps are still unverified. Not executed: not run yet. Every result keeps its reason and evidence.</p></header>',
+             '<section><h2>Per-case results</h2><div class="filters"><input id="query" aria-label="Search cases" placeholder="ID, feature, actual result, reason"><select id="status" aria-label="Status"><option value="">All statuses</option>' + ''.join('<option value="' + k + '">' + v + '</option>' for k, v in labels.items()) + '</select><select id="module" aria-label="Module"><option value="">All modules</option>' + ''.join('<option>' + esc(m) + '</option>' for m in dict.fromkeys(c['module'] for c in suite['cases'])) + '</select><button id="notpass">Not passed only</button><button id="reset">Reset</button><span id="visibleCount"></span></div><div class="scroll"><table id="cases"><thead><tr><th>ID / priority</th><th>Module / case</th><th>Result</th><th>Actual result / failure reason</th><th>Steps, expectations and evidence</th></tr></thead><tbody>']
     for c in suite['cases']:
         r = results[c['id']]
         status = r['status']
         step_rows = []
-        for kind, title in (('steps', '操作步骤'), ('assertions', '验收检查')):
+        for kind, title in (('steps', 'Steps'), ('assertions', 'Checks')):
             actual = {x['id']: x for x in r.get(kind, [])}
             for s in c[kind]:
                 a = actual.get(s['id'], {})
-                step_rows.append('<tr><td>' + esc(s['id']) + '<br>' + title + '</td><td>' + esc(s['text']) + '</td><td>' + esc(labels.get(a.get('status'), '未记录')) + '</td><td>' + esc(a.get('actual', '历史记录未拆分步骤' if r.get('provenance') == 'legacy-case-summary' else '')) + '<br>' + links(a.get('evidence', [])) + '</td></tr>')
-        cleanup_note = r.get('cleanup', {}).get('status', '未单独记录') + ' ' + r.get('cleanup', {}).get('note', '')
+                step_rows.append('<tr><td>' + esc(s['id']) + '<br>' + title + '</td><td>' + esc(s['text']) + '</td><td>' + esc(labels.get(a.get('status'), 'Not recorded')) + '</td><td>' + esc(a.get('actual', 'Historical record not split into steps' if r.get('provenance') == 'legacy-case-summary' else '')) + '<br>' + links(a.get('evidence', [])) + '</td></tr>')
+        cleanup_note = r.get('cleanup', {}).get('status', 'Not recorded separately') + ' ' + r.get('cleanup', {}).get('note', '')
         analysis = r.get('analysis')
         explanation = ''
         if analysis:
-            explanation = '<dl>' + ''.join('<dt>' + k + '</dt><dd><pre>' + esc(v) + '</pre></dd>' for k, v in [('原因分类', analysis['category']), ('证实程度', analysis['certainty']), ('原因分析', analysis['cause']), ('尚缺检查', analysis['remaining']), ('下一步', analysis['nextAction']), ('由谁处理', analysis['owner']), ('条件核对', analysis.get('conditions', '')), ('用例改进', analysis.get('caseDesign', ''))]) + '</dl><p>分析依据：' + links(analysis['evidence']) + '</p>'
-        detail = '<dl>' + ''.join('<dt>' + k + '</dt><dd><pre>' + esc(v) + '</pre></dd>' for k, v in [('前置条件', c['preconditions']), ('资源编号', '、'.join(c['requires'])), ('预期结果', c['expected']), ('清理要求', c['cleanup']), ('清理实测', cleanup_note), ('原因类别', r.get('reasonCode', '')), ('记录说明', r.get('note', '')), ('来源', c['source'])]) + '</dl>'
-        detail += explanation + '<table><thead><tr><th>步骤</th><th>操作 / 预期</th><th>结果</th><th>实际与证据</th></tr></thead><tbody>' + ''.join(step_rows) + '</tbody></table><p>用例证据：' + (links(r.get('evidence', [])) or '暂无') + '</p>'
+            explanation = '<dl>' + ''.join('<dt>' + k + '</dt><dd><pre>' + esc(v) + '</pre></dd>' for k, v in [('Cause category', analysis['category']), ('Certainty', analysis['certainty']), ('Cause analysis', analysis['cause']), ('Checks still missing', analysis['remaining']), ('Next step', analysis['nextAction']), ('Owner', analysis['owner']), ('Condition check', analysis.get('conditions', '')), ('Case improvement', analysis.get('caseDesign', ''))]) + '</dl><p>Analysis evidence: ' + links(analysis['evidence']) + '</p>'
+        detail = '<dl>' + ''.join('<dt>' + k + '</dt><dd><pre>' + esc(v) + '</pre></dd>' for k, v in [('Preconditions', c['preconditions']), ('Resource IDs', ', '.join(c['requires'])), ('Expected result', c['expected']), ('Cleanup required', c['cleanup']), ('Cleanup measured', cleanup_note), ('Reason code', r.get('reasonCode', '')), ('Record note', r.get('note', '')), ('Source', c['source'])]) + '</dl>'
+        detail += explanation + '<table><thead><tr><th>Step</th><th>Action / expectation</th><th>Result</th><th>Actual and evidence</th></tr></thead><tbody>' + ''.join(step_rows) + '</tbody></table><p>Case evidence: ' + (links(r.get('evidence', [])) or 'None yet') + '</p>'
         if r.get('attempts'):
-            detail += '<p>历史尝试：' + esc('；'.join(x.get('at', '') + ' ' + labels[x['status']] + ' ' + x.get('reason', '') for x in r['attempts'])) + '</p>'
+            detail += '<p>Previous attempts: ' + esc('; '.join(x.get('at', '') + ' ' + labels[x['status']] + ' ' + x.get('reason', '') for x in r['attempts'])) + '</p>'
         reason = analysis['cause'] if analysis else r['reason']
-        action = '<p><b>待补：</b>' + esc(analysis['remaining']) + '</p><p><b>下一步 / 责任方：</b>' + esc(analysis['nextAction'] + ' / ' + analysis['owner']) + '</p>' if analysis else ''
-        parts.append('<tr data-status="' + status + '" data-module="' + esc(c['module']) + '"><td class="caseid">' + esc(c['id']) + '<br>' + esc(c['priority']) + '</td><td>' + esc(c['module']) + '<br><b>' + esc(c['title']) + '</b></td><td><span class="pill ' + status + '">' + labels[status] + '</span></td><td class="reason">' + esc(r.get('actual') or '尚无实测结果') + '<p><b>' + ('结论依据：' if status == 'PASS' else '未通过原因：') + '</b>' + esc(reason) + '</p>' + action + '</td><td><details><summary>展开详情</summary>' + detail + '</details></td></tr>')
+        action = '<p><b>Still to do: </b>' + esc(analysis['remaining']) + '</p><p><b>Next step / owner: </b>' + esc(analysis['nextAction'] + ' / ' + analysis['owner']) + '</p>' if analysis else ''
+        parts.append('<tr data-status="' + status + '" data-module="' + esc(c['module']) + '"><td class="caseid">' + esc(c['id']) + '<br>' + esc(c['priority']) + '</td><td>' + esc(c['module']) + '<br><b>' + esc(c['title']) + '</b></td><td><span class="pill ' + status + '">' + labels[status] + '</span></td><td class="reason">' + esc(r.get('actual') or 'No measured result yet') + '<p><b>' + ('Basis for conclusion: ' if status == 'PASS' else 'Failure reason: ') + '</b>' + esc(reason) + '</p>' + action + '</td><td><details><summary>Show details</summary>' + detail + '</details></td></tr>')
     parts.append('</tbody></table></div></section>')
     if (run / 'preflight.json').exists():
         pf = read(run / 'preflight.json')
-        parts.append('<section><h2>一次性资源缺口清单</h2><p>配置齐全不等于远端服务已通过；运行时还需核验可达性、协议能力和素材真值。缺口只阻塞所列用例，不替代其余用例的执行。</p><table><tr><th>资源</th><th>需要准备</th><th>影响用例</th></tr>')
+        parts.append('<section><h2>One-time resource gap list</h2><p>A complete configuration does not mean the remote services pass; reachability, protocol capability and ground truth of the material are still verified at run time. A gap blocks only the listed cases and does not replace running the others.</p><table><tr><th>Resource</th><th>To prepare</th><th>Affected cases</th></tr>')
         for gap in pf['gaps']:
-            parts.append('<tr><td>' + esc(gap['id']) + '<br>' + esc(gap['title']) + '</td><td>' + esc(gap['request']) + '<br><small>' + esc(gap['owner']) + '</small></td><td>' + esc('、'.join(gap['affectedCases'])) + '</td></tr>')
+            parts.append('<tr><td>' + esc(gap['id']) + '<br>' + esc(gap['title']) + '</td><td>' + esc(gap['request']) + '<br><small>' + esc(gap['owner']) + '</small></td><td>' + esc(', '.join(gap['affectedCases'])) + '</td></tr>')
         parts.append('</table></section>')
-    parts.append('<section><h2>报告与执行记录</h2><p>' + links(['suite.snapshot.json', 'results.json', 'summary.json'] + ([meta['workbookSnapshot']] if meta.get('workbookSnapshot') else [])) + '</p><p>报告不包含资源配置中的密码；完整私有资源表由执行技能按编号读取。精度视频结果是 ACC / ALG 用例的证据，不另作功能通过数。</p></section></main>')
-    parts.append('''<script>const q=document.getElementById('query'),s=document.getElementById('status'),m=document.getElementById('module'),rows=[...document.querySelectorAll('#cases tbody > tr[data-status]')];let only=false;function filter(){let n=0;rows.forEach(r=>{let show=(!s.value||r.dataset.status===s.value)&&(!m.value||r.dataset.module===m.value)&&(!only||!['PASS','NOT_APPLICABLE'].includes(r.dataset.status))&&r.textContent.toLowerCase().includes(q.value.toLowerCase());r.hidden=!show;if(show)n++});document.getElementById('visibleCount').textContent=n+' / '+rows.length+' 条'}q.oninput=s.onchange=m.onchange=filter;document.getElementById('notpass').onclick=()=>{only=true;s.value='';filter()};document.getElementById('reset').onclick=()=>{only=false;q.value=s.value=m.value='';filter()};filter();</script></html>''')
+    parts.append('<section><h2>Reports and execution records</h2><p>' + links(['suite.snapshot.json', 'results.json', 'summary.json'] + ([meta['workbookSnapshot']] if meta.get('workbookSnapshot') else [])) + '</p><p>The report contains no passwords from the resource configuration; the execution skill reads the full private resource table by ID. Accuracy video results are evidence for ACC / ALG cases and are not counted as separate functional passes.</p></section></main>')
+    parts.append('''<script>const q=document.getElementById('query'),s=document.getElementById('status'),m=document.getElementById('module'),rows=[...document.querySelectorAll('#cases tbody > tr[data-status]')];let only=false;function filter(){let n=0;rows.forEach(r=>{let show=(!s.value||r.dataset.status===s.value)&&(!m.value||r.dataset.module===m.value)&&(!only||!['PASS','NOT_APPLICABLE'].includes(r.dataset.status))&&r.textContent.toLowerCase().includes(q.value.toLowerCase());r.hidden=!show;if(show)n++});document.getElementById('visibleCount').textContent=n+' / '+rows.length+' cases'}q.oninput=s.onchange=m.onchange=filter;document.getElementById('notpass').onclick=()=>{only=true;s.value='';filter()};document.getElementById('reset').onclick=()=>{only=false;q.value=s.value=m.value='';filter()};filter();</script></html>''')
     (run / 'report.html').write_text(''.join(parts), encoding='utf-8')
     if xlsx:
         exported = export_results(run, suite, meta)
         summary['xlsxReport'] = exported['output']
         write(run / 'summary.json', summary)
         path = run / 'report.html'
-        content = path.read_text(encoding='utf-8').replace('<h2>报告与执行记录</h2>', '<h2>报告与执行记录</h2><p>' + links([Path(exported['output']).name]) + '</p>')
+        content = path.read_text(encoding='utf-8').replace('<h2>Reports and execution records</h2>', '<h2>Reports and execution records</h2><p>' + links([Path(exported['output']).name]) + '</p>')
         path.write_text(content, encoding='utf-8')
     return summary
 

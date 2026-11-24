@@ -1,6 +1,6 @@
 /**
- * 校验可选 DNS 地址；用于网络设置表单提交前接受空值或合法的单播 IPv4 地址。
- * 地址必须使用无前导零的标准四段十进制格式，首段范围为 1 到 223，其余段范围为 0 到 255。
+ * Validate an optional DNS address; before the network settings form is submitted, accept an empty value or a valid unicast IPv4 address.
+ * The address must use the standard four-part decimal form without leading zeros; the first part is 1 to 223 and the others 0 to 255.
  */
 export function isValidOptionalDnsAddress(value) {
   if (!value) return true

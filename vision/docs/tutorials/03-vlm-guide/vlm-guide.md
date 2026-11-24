@@ -1,486 +1,472 @@
 ---
-title: VLM 与 DINO：提示词驱动的视觉任务
-description: 使用 VLM 判断画面状态，使用 DINO 定位开放类别目标，并通过图片、视频和事件记录验证提示词效果。
+title: "VLM and DINO: Prompt-Driven Vision Tasks"
+description: Use a VLM for visual-state judgment and DINO for open-vocabulary localization, then validate prompts with images, video, and events.
 prev:
-  text: 场景任务配置
+  text: Scenario Task Configuration
   link: /tutorials/02-scenario-config/scenario-config
 next:
-  text: 算法编排
+  text: Pipeline Orchestration
   link: /tutorials/04-pipeline-orchestration/pipeline-orchestration
 ---
 
-# VLM 与 DINO：提示词驱动的视觉任务
+# VLM and DINO: Prompt-Driven Vision Tasks
 
-| 项目 | 说明 |
+| Item | Details |
 | --- | --- |
-| 适合谁 | 需要验证长尾视觉需求的方案工程师、算法工程师和高级用户 |
-| 完成后能做什么 | 用 VLM 创建状态判断任务，用 DINO 创建开放类别检测任务，并用正负样本评估结果 |
-| 使用前提 | 已会配置通道、区域、参数和运行策略；运行环境已安装对应模型，或已有兼容的远程 VLM 服务 |
-| 预计时间 | 45–70 分钟 |
-| 是否需要设备 | 本地 Qwen VLM 需要 Sophon 后端及匹配模型；DINO 需要与当前后端匹配的模型；远程 VLM 还需要网络与服务凭据 |
-| 最终验收结果 | VLM 对固定正负样本给出可复测判断，DINO 在目标位置输出检测框，视频与事件记录符合任务定义 |
+| Who this is for | Solution engineers, algorithm engineers, and advanced users validating long-tail vision requirements |
+| What you will accomplish | Create a visual-state task with a VLM, an open-vocabulary detector with DINO, and evaluate both with positive and negative samples |
+| Prerequisites | You can configure channels, areas, parameters, and running strategies; the matching model is installed or a compatible remote VLM service is available |
+| Estimated time | 45–70 minutes |
+| Device required | Local Qwen VLM requires the Sophon backend and matching model; DINO requires a backend-compatible model; remote VLM also requires network access and credentials |
+| Final acceptance result | VLM decisions are repeatable on fixed positive and negative samples, DINO boxes are at the expected targets, and video events match the task definition |
 
-本页从一个任务问题开始：**如何用提示词定义一个可验证的视觉规则？**
+This page starts from one task question: **How do you define a verifiable visual rule with a prompt?**
 
-![消防柜、围挡、城墙、垃圾桶和楼道等长尾视觉状态示例](images/img_01.webp)
+![Long-tail visual-state examples such as a cabinet, barrier, wall, bin, and corridor](images/img_01.webp)
 
-例如：
+For example:
 
-- 楼道中是否有垃圾？
-- 消防柜门是否关闭？
-- 垃圾桶是否满溢？
-- 施工围挡是否倾倒？
-- 城墙表面是否有明显人为破坏？
+- Is there garbage in the corridor?
+- Is the fire-equipment cabinet closed?
+- Is the garbage bin overflowing?
+- Has the construction barrier fallen?
+- Is there clear human-caused damage on the wall?
 
-这些需求通常难以直接对应一个固定类别模型。VLM 和 DINO 可以用于低成本可行性验证，但“无需训练即可试验”不等于“无需样本即可上线”：仍要定义边界、准备正负样本并记录误报、漏报、时延和资源占用。
+These requirements often do not map directly to a fixed-class model. A VLM or DINO can lower the cost of a feasibility test, but “no training required for a trial” does not mean “no samples required for deployment.” You still need business boundaries, positive and negative samples, and records of false positives, misses, latency, and resource use.
 
-## 1. 先选择正确的能力
+## 1. Choose the Right Capability First
 
-| 能力 | 最适合回答 | 输出 | 典型用途 | 主要限制 |
+| Capability | Best question | Output | Typical use | Main limitation |
 | --- | --- | --- | --- | --- |
-| 传统检测/分类模型 | 已知固定类别是否出现 | 检测框、类别、分数 | 人员、安全帽、车辆等高频任务 | 新类别通常需要模型和数据适配 |
-| VLM | 画面是否符合一段语义描述 | 是/否判断与事件 | 门是否关闭、区域是否整洁、是否存在疑似破坏 | 受提示词、画质、采样和模型随机性影响；本地 Qwen 当前依赖 Sophon |
-| DINO | 某个开放类别在哪里 | 检测框、类别、分数 | 灭火器、垃圾、包裹等开放类别定位 | 目标必须肉眼可辨；小目标、密集目标和抽象概念仍需实测 |
+| Conventional detector/classifier | Does a known fixed class appear? | Boxes, classes, and scores | Frequent people, helmet, or vehicle tasks | New classes usually require model and data work |
+| VLM | Does the image match a semantic condition? | Yes/no decision and event | Door closed, area clean, possible visible damage | Sensitive to wording, image quality, sampling, and generation variability; local Qwen currently depends on Sophon |
+| DINO | Where is an open-vocabulary class? | Boxes, classes, and scores | Fire extinguishers, garbage, packages | The target must be visually discernible; tiny, crowded, or abstract concepts still require testing |
 
-简单记忆：
+Use this shorthand:
 
-- 想判断“是不是某种可见状态”：先验证 VLM。
-- 想定位“某类目标在哪里”：先验证 DINO。
-- 要稳定地实时检测固定类别，且已有合适模型：优先传统模型。
+- To decide whether a visible state is true, validate a VLM first.
+- To locate a target class, validate DINO first.
+- For stable high-frequency detection of a fixed class with a suitable model, prefer the conventional model.
 
-适合先用 VLM 或 DINO 验证的需求：
+Good candidates for an initial VLM or DINO test include low-frequency inspection, long-tail objects with varied shapes, image-based feasibility checks, and tasks for which stakeholders can agree on positive and negative examples.
 
-- 低频状态巡检；
-- 难以穷举形态的长尾目标；
-- 先用图片快速判断需求是否可行；
-- 业务方能够对正负样本形成一致标准。
+Do not deploy from one prompt alone when the requirement involves exact counts, fine-grained identity, continuous actions, extremely small or obscured targets, unmeasured deterministic latency or concurrency, a safety-critical automatic action without a fail-safe, or a business rule that humans cannot label consistently.
 
-不应只靠一句提示词直接上线的需求：
+A visible task template does not prove that its model file is installed. Check **Model Repository**, device memory or accelerator memory, and network requirements first. Do not reuse fixed latency or channel-count claims from an earlier guide: those results depend on model, resolution, frame sampling, backend, and device and must be measured on the target environment.
 
-- 精确计数、细粒度身份或连续动作识别；
-- 极小、严重遮挡或肉眼也难分辨的目标；
-- 需要确定性低时延或大规模并发，但尚未做目标硬件压测；
-- 安全关键自动闭环，没有人工复核或失效保护；
-- 业务方自己也无法一致判断哪些样本应该触发。
+## 2. VLM: Create a Visual-State Task
 
-模板出现在页面上不代表模型文件已经安装。创建任务前先在 **模型仓库** 确认对应模型可用，确认设备内存、加速器内存和网络满足要求。不要沿用旧版文档中的固定“每帧几秒”“固定并发路数”等数值；这些结果取决于模型、分辨率、取帧频率、后端和设备，应在目标环境测量。
+A VLM receives an image or ROI with a prompt and passes a yes/no result to Event Report. It normally does not produce object boxes, so acceptance focuses on the decision, capture, and event rather than an OSD box.
 
-## 2. VLM：创建状态判断任务
+### 2.1 Understand the Node Flow
 
-VLM 将画面或 ROI 与提示词一起输入模型，再把“是/否”结果交给事件上报。它通常不产生目标检测框，因此验收重点是回答、抓拍图和事件，不是 OSD 框。
+Using River Floating Debris as the example, open **Task Configuration → Scenario Task → River Floating Debris → Pipeline Orchestration**.
 
-### 2.1 理解节点流程
+![Opening the River Floating Debris Pipeline](images/img_02.webp)
 
-以“河道漂浮物识别”为例，打开 **任务配置 → 场景任务 → 河道漂浮物识别 → 算法编排**。
+A video VLM task normally contains:
 
-![在场景任务中打开河道漂浮物识别的算法编排](images/img_02.webp)
+1. **Video Decode** obtains frames; the business target must be visually discernible.
+2. **Preprocessing** samples frames and crops the configured ROI.
+3. **Vision-Language Model** submits the image and prompt to a local or remote model.
+4. **Event Report** persists a matching result with capture and time.
 
-一个视频 VLM 任务通常包含：
+Select the **Vision-Language Model** node to open its settings.
 
-1. **视频解码**：取得视频帧；业务目标必须在图像中肉眼可见。
-2. **数据预处理**：按取帧频率选择帧，并按配置裁剪 ROI。
-3. **语言视觉大模型**：把图像和提示词提交给本地或远程模型。
-4. **事件上报**：把命中结果、抓拍图和时间保存到系统。
+![Model, frame rate, mode, and prompt fields in the VLM node](images/img_03.webp)
 
-点击 **语言视觉大模型** 节点打开配置面板。
+### 2.2 Use Normal and Advanced Prompt Modes Correctly
 
-![VLM 节点的模型、取帧频率、模式和提示词设置](images/img_03.webp)
+::: danger A complete sentence requires Advanced Prompt Mode
+**Advanced Prompt Mode** is off by default. When it is off, AnetVision wraps the input as “Determine whether the image contains [input] and answer yes or no.” Enter only a target phrase, such as `floating garbage on the river`.
 
-### 2.2 正确使用普通与高级提示词模式
-
-::: danger 完整句子必须开启高级提示词模式
-**高级提示词模式**默认关闭。关闭时，系统会把输入自动包装成“判断图片中是否存在【输入内容】目标，回答是或者否……”。因此关闭模式时只能输入目标短语，例如 `河面漂浮垃圾`。
-
-要输入包含条件和排除项的完整问题，必须开启 **高级提示词模式**。系统会保留完整前半段，只追加“回答是或者否”的输出约束。把完整句子填入关闭状态会形成重复、语义错误的提示词。
+To use a complete condition with exclusions, turn **Advanced Prompt Mode** on. AnetVision preserves the custom first part and appends the yes/no output constraint. A complete sentence entered while the mode is off becomes a duplicated and semantically incorrect prompt.
 :::
 
-两种正确写法：
+Two correct forms are:
 
-| 模式 | 提示词输入 | 系统实际用途 |
+| Mode | Prompt input | Intended behavior |
 | --- | --- | --- |
-| 普通模式（关闭高级模式） | `河面漂浮垃圾` | 快速判断图片中是否存在该目标 |
-| 高级模式（开启） | `判断河面区域是否存在塑料袋、瓶子、成片树叶或其他明显漂浮杂物，忽略水面反光和细小波纹` | 使用完整业务条件与排除项进行是/否判断 |
+| Normal mode | `floating garbage on the river` | Quickly asks whether that target exists |
+| Advanced mode | `Determine whether the river area contains plastic bags, bottles, clusters of leaves, or other clearly visible floating debris; ignore reflections and small ripples` | Uses the complete business condition and exclusions |
 
-一个可操作的高级提示词包含：
+An actionable advanced prompt contains:
 
-1. **观察对象**：河面、消防柜、作业区等。
-2. **可见条件**：漂浮物、柜门打开、人员倒地等。
-3. **排除项**：水面反光、阴影、正常风化等。
-4. **单一结论**：能够回答“是”或“否”。
+1. the observation object, such as river, cabinet, or work area;
+2. visible matching conditions;
+3. explicit exclusions such as reflection, shadow, or normal weathering;
+4. one conclusion that can be answered yes or no.
 
-河道示例的期望：
+Expected river results:
 
-| 输入 | 预期结果 |
+| Input | Expected result |
 | --- | --- |
-| 河面上有清晰可见的塑料瓶、垃圾袋或成片杂物 | 是，并满足事件规则 |
-| 只有水波、倒影或零散不可辨识小点 | 否，不产生该类事件 |
+| A clearly visible bottle, plastic bag, or cluster of debris on the water | Yes, followed by an event when the event rule is met |
+| Only ripples, reflections, or unidentifiable tiny spots | No, with no event of this type |
 
-### 2.3 选择本地或远程推理
+### 2.3 Select Local or Remote Inference
 
-![选择 VLM 原子模型和生成风格](images/img_04.webp)
+![Selecting the VLM atomic model and generation style](images/img_04.webp)
 
-当前 **语言视觉大模型** 节点包含：推理模式、原子模型或 OpenAI 兼容配置、取帧频率、高级提示词模式、提示词和生成风格。
+The current node contains inference mode, local-model or OpenAI-compatible settings, frame rate, Advanced Prompt Mode, prompt, and generation style.
 
-#### 本地原子模型
+#### Local Atomic Model
 
-选择 **本地原子模型**，再选择已经导入的 Qwen3VL 原子模型。当前本地实现依赖 Sophon 后端和匹配的模型、分词器资源。模型体积较大，首次初始化可能比后续推理慢；实际时间以目标设备日志和测量为准。
+Select **Local Atomic Model**, then choose an imported Qwen3VL atomic model. The current local implementation requires the Sophon backend and matching model and tokenizer resources. Initial loading can be slower than subsequent inference; use target-device logs and measurements for actual timing.
 
-#### OpenAI 兼容 API
+#### OpenAI-Compatible API
 
-选择 **OpenAI API** 后填写兼容服务配置。
+Select **OpenAI API** to expose compatible-service settings.
 
-![把 VLM 推理模式切换到 OpenAI 兼容 API](images/img_05.webp)
+![Switching VLM inference to an OpenAI-compatible API](images/img_05.webp)
 
-![填写 OpenAI 兼容 VLM 服务连接参数](images/img_06.webp)
+![Entering the OpenAI-compatible VLM connection settings](images/img_06.webp)
 
-| 页面字段 | 当前配置键 | 说明 |
+| UI field | Current key | Meaning |
 | --- | --- | --- |
-| `base_url` | `openai.base_url` | 服务根地址，例如自建服务的 `/v1` 地址 |
-| `api_key` | `openai.api_key` | 服务凭据；仅在本地服务明确关闭鉴权时留空 |
-| `model` | `openai.model` | 远程服务实际暴露的模型名 |
-| `endpoint` | `openai.endpoint` | 默认 `/chat/completions` |
-| `timeout_ms` | `openai.timeout_ms` | 请求超时，当前页面默认 `60000` |
-| `max_tokens` | `openai.max_tokens` | 最大输出 token 数，当前页面默认 `256` |
+| `base_url` | `openai.base_url` | Service root, for example the `/v1` URL of a self-hosted service |
+| `api_key` | `openai.api_key` | Service credential; leave empty only when a local service explicitly disables authentication |
+| `model` | `openai.model` | Model name actually exposed by the service |
+| `endpoint` | `openai.endpoint` | Defaults to `/chat/completions` |
+| `timeout_ms` | `openai.timeout_ms` | Request timeout; current UI default is `60000` |
+| `max_tokens` | `openai.max_tokens` | Maximum output tokens; current UI default is `256` |
 
-不要把真实密钥写入教程、截图、Pipeline 导出文件或版本库。远程模式还要评估网络稳定性、调用费用、图像数据出域合规性、服务端日志保留和失败重试。接口能返回一次结果不等于视频任务已验收。
+Never put a real key in a guide, screenshot, exported Pipeline, or repository. Remote mode also requires an assessment of network reliability, request cost, image-data compliance, service-side log retention, and failure behavior. One successful API response is not video-task acceptance.
 
-#### 取帧频率与生成风格
+#### Frame Rate and Generation Style
 
-- **取帧频率**单位为 fps，当前节点默认 `1`，范围由页面约束为 `0.01–1000`，且不应高于上游帧率。`0.1` 表示约每 10 秒取一帧。先按业务允许的发现延迟使用低频，再基于资源测量调整。
-- **严谨 / 标准 / 发散**控制生成随机性。需要稳定的二元判断时优先比较“严谨”和“标准”。
-- **自定义**会显示 `do_sample`、`top_k`、`top_p`、`temperature`。一次只改一项，并把值写入验证记录。
+- **Frame Rate** is in fps. The current node defaults to `1`, accepts the UI range `0.01–1000`, and must not exceed its upstream rate. `0.1` means roughly one frame every ten seconds. Start from the lowest rate that meets discovery-time requirements, then measure resources.
+- **Strict / Standard / Creative** control generation variability. Compare Strict and Standard first for a stable binary decision.
+- **Custom** exposes `do_sample`, `top_k`, `top_p`, and `temperature`. Change one field at a time and record it.
 
-### 2.4 把河道任务绑定到视频
+### 2.4 Bind the River Task to Video
 
-1. 使用项目 `v1.0-videos` 标签中的河道素材或经授权的现场样本。
-2. 打开 **视频接入 → 添加**，创建离线视频通道，然后进入 **场景任务分配**。
+1. Use authorized river media or the project sample under the `v1.0-videos` tag.
+2. Open **Video Access → Add**, create an offline channel, and enter **Scenario Task Assignment**.
 
-   ![为河道素材创建离线视频通道并进入任务分配](images/img_07.webp)
+   ![Creating the river offline channel and entering task assignment](images/img_07.webp)
 
-3. 从所有服务中选择 **河道漂浮物识别**，新增区域。
+3. Select **River Floating Debris** and add an area.
 
-   ![选择河道漂浮物识别并新增检测区域](images/img_08.webp)
+   ![Selecting River Floating Debris and adding a detection area](images/img_08.webp)
 
-4. 默认区域可以是全屏。为减少河岸、天空和文字水印干扰，收紧 ROI，只覆盖需要判断的水面。
+4. The default area can cover the full image. Tighten the ROI to the water surface to remove bank, sky, and text-overlay interference.
 
-   ![为河道漂浮物 VLM 任务绘制水面 ROI](images/img_09.webp)
+   ![Drawing a water-surface ROI for the river VLM task](images/img_09.webp)
 
-5. 在 **参数设置** 中配置事件间隔，在 **运行策略** 中保证当前时段有效，然后保存启动。
+5. Configure the event interval under **Parameter Settings**, make the current time active under **Running Strategy**, save, and start.
 
-   ![设置 VLM 任务事件参数并保存](images/img_10.webp)
+   ![Setting VLM event parameters and saving](images/img_10.webp)
 
-### 2.5 查看实时结果和事件
+### 2.5 Inspect Live Results and Events
 
-打开 **实时展示**，选择通道和 **河道漂浮物识别** 叠加层。
+Open **Live Display** and select the channel and River Floating Debris overlay.
 
-![在实时展示中选择河道漂浮物 VLM 任务](images/img_11.webp)
+![Selecting the river VLM task in Live Display](images/img_11.webp)
 
-VLM 不画目标框是正常现象。视频应持续播放；当模型回答“是”并满足事件规则时，右侧事件面板显示抓拍和结果。
+It is normal for the VLM to show no box. Video should continue playing; when the model answers yes and event rules are met, the event panel shows the capture and result.
 
-![河道漂浮物 VLM 判断形成实时事件](images/img_12.webp)
+![A river VLM decision producing a live event](images/img_12.webp)
 
-打开 **事件中心 → 检测/分析**，按通道、任务和时间范围查询。
+Open **Event Center → Detection/Analysis** and query by channel, task, and time.
 
-![在事件中心查询 VLM 判断记录](images/img_13.webp)
+![Querying VLM decisions in Event Center](images/img_13.webp)
 
-打开事件详情，核对抓拍图、判断结果和时间戳。
+Open the event detail and verify the capture, decision, and timestamp.
 
-![查看 VLM 事件抓拍和判断详情](images/img_14.webp)
+![Inspecting the VLM event capture and decision](images/img_14.webp)
 
-通过标准：正样本片段产生预期判断，负样本片段不产生该类事件，抓拍图来自正确 ROI 和时刻，持续运行时没有反复初始化失败、远程超时或资源不足。
+Acceptance requires the expected decision on positive clips, no matching event on negative clips, a capture from the correct ROI and time, and sustained operation without repeated initialization, remote timeout, or resource failures.
 
-## 3. 用图片分析验证一个全新 VLM 需求
+## 3. Validate a New VLM Requirement with Image Analysis
 
-“城墙破坏检测”用于演示如何先验证需求定义，再接视频。低频事件不适合直接在视频中等待；图片分析可以固定输入，快速比较提示词版本。
+The City Wall Damage example shows how to validate the task definition before connecting video. A low-frequency event is inefficient to wait for; Image Analysis fixes the input and makes prompt versions comparable.
 
-### 3.1 创建图片分析任务
+### 3.1 Create an Image-Analysis Task
 
-1. 打开 **场景任务**，点击 **新建任务**。
+1. Open **Scenario Task** and click **New Task**.
 
-   ![在场景任务页面新建城墙破坏检测任务](images/img_15.webp)
+   ![Creating a City Wall Damage task](images/img_15.webp)
 
-2. 数据源类型选择 **图片分析**。
+2. Select **Image Analysis** as the data source.
 
-   ![为城墙任务选择图片分析数据源](images/img_16.webp)
+   ![Selecting Image Analysis for the wall task](images/img_16.webp)
 
-3. 填写任务名称并确认。
+3. Enter the task name and confirm.
 
-   ![确认创建图片分析任务](images/img_17.webp)
+   ![Confirming the image-analysis task](images/img_17.webp)
 
-4. 打开 **算法编排 → 操作 → 添加组件 → 语言视觉大模型**。
+4. Open **Pipeline Orchestration → Action → Add Component → Vision-Language Model**.
 
-   ![在图片分析 Pipeline 中添加语言视觉大模型](images/img_18.webp)
+   ![Adding a Vision-Language Model to the image Pipeline](images/img_18.webp)
 
-5. 最小图片分析 Pipeline 只需要一个 VLM 节点连接输入与输出。
+5. A minimal image-analysis Pipeline needs one VLM node between input and output.
 
-   ![只包含语言视觉大模型的图片分析 Pipeline](images/img_19.webp)
+   ![A minimal image-analysis Pipeline with one VLM node](images/img_19.webp)
 
-6. 配置模型，**开启高级提示词模式**，填写完整问题并保存。
+6. Configure the model, turn on **Advanced Prompt Mode**, enter the complete question, and save.
 
-   ![在图片 VLM 节点中开启高级模式并填写提示词](images/img_20.webp)
+   ![Enabling Advanced Prompt Mode and entering the image prompt](images/img_20.webp)
 
-建议第一版：
-
-```text
-判断图中的人是否有明显刻画、凿击、喷涂或其他人为破坏墙面的行为，忽略正常参观、触摸、自然风化、阴影和已有旧损伤
-```
-
-如果只想判断破坏痕迹而不要求画面中出现人，应改成“判断墙面是否出现新鲜、明显的人为刻画、凿击或喷涂痕迹……”。这两个定义不是同一任务，不能混用样本验收。
-
-### 3.2 上传固定样本并记录结果
-
-打开 **图片分析**，选择新建任务。
-
-![在图片分析页面选择城墙破坏检测任务](images/img_21.webp)
-
-上传一张已标注预期结果的图片。
-
-![上传城墙场景测试图片](images/img_22.webp)
-
-点击 **开始分析**。首次请求可能触发模型初始化，等待任务明确完成或返回错误。
-
-![启动 VLM 图片分析](images/img_23.webp)
-
-分析完成后，先看“存在/不存在”结果。
-
-![VLM 图片分析完成并显示二元结果](images/img_24.webp)
-
-打开命中图片详情，核对逻辑结果和页面提供的置信或附加信息。
-
-![查看 VLM 图片判断的结果详情](images/img_25.webp)
-
-首次基线至少准备：
-
-- 5 张清晰正样本；
-- 5 张清晰负样本；
-- 现场常见的反光、遮挡、夜间、游客触摸、自然风化和相似纹理等困难样本。
-
-这不是生产精度评估的充分样本量，但足以暴露模型不可用、问题定义错误和明显误判。保存每张图片的预期标签、实际结果、模型、模式、提示词版本和生成参数，修改后对同一批图片复测。
-
-### 3.3 迭代提示词
-
-漏报时，把“问题”改成可见特征：
+Suggested first prompt:
 
 ```text
-不清楚：城墙有没有问题？
-更明确：判断城墙表面是否有明显裂缝、缺损、涂鸦、刻画或凿击痕迹，忽略光影
+Determine whether a person in the image is clearly carving, chiseling, spraying, or otherwise damaging the wall; ignore ordinary visiting, touching, natural weathering, shadows, and existing old damage
 ```
 
-误报时，增加范围和排除项：
+If the task is to detect damage marks without requiring a visible person, ask instead whether the wall has fresh, clear human-made carving, chiseling, or paint. These are different task definitions and must not share one acceptance label set.
+
+### 3.2 Upload Fixed Samples and Record Results
+
+Open **Image Analysis** and select the new task.
+
+![Selecting the City Wall Damage task in Image Analysis](images/img_21.webp)
+
+Upload an image whose expected result is already labeled.
+
+![Uploading a city-wall test image](images/img_22.webp)
+
+Click **Start Analysis**. The first request may initialize the model; wait for an explicit result or error.
+
+![Starting VLM image analysis](images/img_23.webp)
+
+After completion, inspect the initial present/absent result.
+
+![Completed VLM image analysis with a binary result](images/img_24.webp)
+
+Open a matching image detail to inspect the logical result and any confidence or metadata the page provides.
+
+![Inspecting the VLM image-decision details](images/img_25.webp)
+
+For an initial baseline, prepare at least five clear positive samples, five clear negative samples, and difficult site cases such as reflection, obstruction, night images, visitor touch, natural weathering, and similar textures.
+
+This is not enough for a production accuracy claim, but it exposes an unavailable model, a wrong task definition, or obvious failure. Record expected label, actual result, model, mode, prompt version, and generation parameters for every image, then rerun the same set after a change.
+
+### 3.3 Iterate the Prompt
+
+For misses, replace a vague issue with visible features:
 
 ```text
-范围过宽：判断城墙有没有被破坏
-更明确：判断城墙表面是否有明显的人为刻画、凿击或新鲜喷涂痕迹，忽略自然风化、旧修补和阴影
+Vague: Is there a problem with the wall?
+Better: Determine whether the wall surface has a clear crack, missing material, graffiti, carving, or chisel mark; ignore lighting
 ```
 
-结果不稳定时：
+For false positives, narrow the scope and add exclusions:
 
-1. 固定模型、生成风格和同一批图片。
-2. 收紧 ROI，减少天空、游客和其他背景。
-3. 一个提示词只判断一个可见结论。
-4. 对同一图片重复测试并记录分歧，而不是挑选一次正确结果。
-5. 再比较“严谨”与“标准”，需要时才调整自定义采样参数。
+```text
+Too broad: Has the wall been damaged?
+Better: Determine whether the wall has clear human carving, chiseling, or fresh paint; ignore natural weathering, old repairs, and shadows
+```
 
-好问题与坏问题示例：
+For unstable output:
 
-| 可验收问题 | 不可直接验收的问题 | 原因 |
+1. Fix the model, mode, generation style, and sample set.
+2. Ask one visible binary question.
+3. Tighten the ROI to remove sky, visitors, and unrelated background.
+4. Repeat the same image and record disagreement instead of selecting one correct run.
+5. Compare Strict with Standard before adjusting custom sampling fields.
+
+Examples:
+
+| Acceptable question | Not directly acceptable | Why |
 | --- | --- | --- |
-| 楼道地面是否有明显垃圾？ | 描述一下楼道情况 | 开放式输出不可直接作为事件规则 |
-| 地面是否有可见积水或水洼反光？ | 地面湿不湿？ | “湿”可能不可见或与材质混淆 |
-| 消防器材柜门是否完全关闭？ | 消防柜有没有问题？ | “有问题”没有视觉边界 |
-| 指示灯是否为红色？ | 设备有几个指示灯？ | 精确计数不是该 VLM 判断链路的强项 |
-| 城墙表面是否有人为刻画痕迹？ | 城墙坏了吗？ | “坏”包含自然风化等多种含义 |
+| Is there clearly visible garbage on the corridor floor? | Describe the corridor | Open output cannot directly drive an event rule |
+| Is there visible standing water or a puddle reflection? | Is the floor wet? | Wetness may not be visible and can be confused with material |
+| Is the fire-equipment cabinet door fully closed? | Is anything wrong with the cabinet? | “Wrong” has no visual boundary |
+| Is the indicator red? | How many indicators are there? | Exact counting is not the strength of this binary VLM chain |
+| Is there a human-made carving on the wall? | Is the wall broken? | “Broken” includes natural weathering and other meanings |
 
-### 3.4 图片基线通过后接入视频
+### 3.4 Connect Video After the Image Baseline Passes
 
-1. 创建或打开视频分析任务，使用同一模型、提示词模式和已验证提示词。
-2. 设定取帧频率；例如 `0.1` 约为每 10 秒一帧，但是否满足业务发现时延必须由验收决定。
-3. 分配到城墙监控通道。
-4. ROI 只覆盖城墙主体。
-5. 设置事件参数和运行策略，保存并启动。
-6. 用包含正负片段的视频复测，并观察持续运行资源和错误日志。
+1. Create or open a video-analysis task with the same model, mode, and accepted prompt.
+2. Set the frame rate; `0.1` is about one frame every ten seconds, but acceptance must decide whether that discovery delay is sufficient.
+3. Assign the task to the wall-monitoring channel.
+4. Restrict the ROI to the wall.
+5. Configure event parameters and running strategy, then save and start.
+6. Rerun positive and negative video clips and observe sustained resource and error behavior.
 
-## 4. DINO：创建开放类别检测任务
+## 4. DINO: Create an Open-Vocabulary Detection Task
 
-DINO 的提示词是要定位的目标名称，输出是检测框。它适合“人员和垃圾在哪里”，不直接回答“楼道是否整洁”或“车辆是否违停”等包含业务规则的问题。
+DINO prompts name targets and produce boxes. It can locate people and garbage; it does not by itself decide that a corridor is clean or that a vehicle is illegally parked.
 
-### 4.1 定义目标与参数
+### 4.1 Define Targets and Parameters
 
-当前 DINO 节点使用英文句号分隔多个目标。例如：
+The current DINO node separates multiple targets with an English period:
 
 ```text
 person.garbage
 ```
 
-![在检测视觉大模型节点中输入 DINO 目标名称](images/img_26.webp)
+![Entering DINO target names in the Detection VFM node](images/img_26.webp)
 
-当前节点的基础字段包括：
+Current base fields are:
 
-| 参数 | 当前默认值 | 说明 |
+| Parameter | Current default | Meaning |
 | --- | ---: | --- |
-| 选择原子模型 | 无 | 必须选择已经安装且与后端匹配的 DINO 模型 |
-| 取帧频率 | 1 fps | 不应高于上游帧率；按业务发现时延和资源测量调整 |
-| 提示词 | 空 | 使用具体英文名词；多个名称用英文句号分隔 |
-| 目标置信度 | 0.25 | 检测框候选的置信标准 |
-| 文字置信度 | 0.3 | 图像目标与文本类别匹配的标准 |
+| Atomic Model | None | Select an installed DINO model compatible with the backend |
+| Frame Rate | 1 fps | Must not exceed upstream rate; tune from required discovery delay and resource measurements |
+| Prompt | Empty | Use concrete English nouns; separate multiple names with an English period |
+| Box Confidence | 0.25 | Confidence criterion for box candidates |
+| Text Confidence | 0.3 | Criterion for matching the visual candidate with the text class |
 
-不要同时调低两个阈值。先用单一目标和固定图片确定文本是否匹配，再逐项调整并观察框的数量和位置。
+Do not lower both thresholds at once. Start with one target and a fixed image to establish text matching, then change one field and observe box count and position.
 
-### 4.2 绑定通道、区域和事件
+### 4.2 Bind the Channel, Area, and Event
 
-1. 打开 **视频接入**，进入目标通道的 **场景任务分配**。
+1. Open **Video Access** and the channel's **Scenario Task Assignment**.
 
-   ![从视频接入进入 DINO 场景任务分配](images/img_27.webp)
+   ![Opening DINO task assignment from Video Access](images/img_27.webp)
 
-2. 选择使用 **检测视觉大模型** 的 DINO 任务并新增区域。
+2. Select the DINO task that uses **Detection Vision Foundation Model** and add an area.
 
-   ![选择 DINO 任务并新增检测区域](images/img_28.webp)
+   ![Selecting the DINO task and adding a detection area](images/img_28.webp)
 
-3. 调整区域，只覆盖需要定位人员和垃圾的平台或楼道。
+3. Adjust the area to the platform or corridor where targets should be located.
 
-   ![为 DINO 任务绘制检测区域](images/img_29.webp)
+   ![Drawing the detection area for the DINO task](images/img_29.webp)
 
-4. 设置事件参数和运行策略，保存并启动。
+4. Set event parameters and running strategy, save, and start.
 
-   ![设置 DINO 任务参数并保存](images/img_30.webp)
+   ![Setting DINO task parameters and saving](images/img_30.webp)
 
-### 4.3 查看检测框和事件
+### 4.3 Inspect Boxes and Events
 
-打开 **实时展示**，选择通道和 DINO 叠加层。
+Open **Live Display** and select the channel and DINO overlay.
 
-![DINO 在实时画面中输出开放类别检测框](images/img_31.webp)
+![DINO open-vocabulary boxes in Live Display](images/img_31.webp)
 
-检测框可能晚于原始视频更新，尤其在低取帧频率或高推理负载下。以带时间信息的抓拍和事件核对，不凭一次视觉印象判断同步性。
+Boxes can update later than the raw video, especially with low sampling or high inference load. Use timestamped captures and events instead of one visual impression of synchronization.
 
-![DINO 检测结果满足规则后形成实时事件](images/img_32.webp)
+![A DINO detection satisfying the event rule](images/img_32.webp)
 
-打开 **事件中心**，按通道和任务查询上报记录。
+Open **Event Center** and query the channel and task.
 
-![在事件中心查询 DINO 检测事件](images/img_33.webp)
+![Querying DINO detection events in Event Center](images/img_33.webp)
 
-期望结果：人员标为 `person`，肉眼可辨识的垃圾标为 `garbage`，背景没有大量同类框，目标进入区域并满足事件条件后有对应记录。如果多词不稳定，先分别测试 `person` 和 `garbage`。
+Expected result: people are labeled `person`, visually discernible garbage is labeled `garbage`, the background does not produce many matching boxes, and an in-area target creates an event when its rules are met. If two classes are unstable, test `person` and `garbage` separately.
 
-### 4.4 DINO 目标词速查
+### 4.4 DINO Target-Word Reference
 
-| 中文目标 | 首选英文词 | 验证提醒 |
+| Target | Preferred English word | Validation reminder |
 | --- | --- | --- |
-| 人员 | `person` | 与人形海报和屏幕画面做负样本 |
-| 车辆 | `car` 或 `vehicle` | `vehicle` 范围更广，两者分别测试 |
-| 垃圾 | `garbage` 或 `trash` | 不要把“区域脏乱”直接作为目标词 |
-| 灭火器 | `fire extinguisher` | 远距离小目标需单独验证 |
-| 猫 / 狗 | `cat` / `dog` | 遮挡、夜间和小目标需困难样本 |
-| 箱子 / 包裹 | `box` / `package` | 分别测试，避免一次堆叠近义词 |
-| 椅子 | `chair` | 密集摆放时检查重复框 |
-| 烟雾 | `smoke` | 与云雾、蒸汽、曝光异常做负样本 |
-| 火焰 | `fire` 或 `flame` | 与灯光、反光、屏幕画面做负样本 |
+| Person | `person` | Include human posters and screen images as negatives |
+| Vehicle | `car` or `vehicle` | `vehicle` is broader; test separately |
+| Garbage | `garbage` or `trash` | Do not use “the area is dirty” as an object name |
+| Fire extinguisher | `fire extinguisher` | Test distant small targets separately |
+| Cat / dog | `cat` / `dog` | Include obstruction, night, and small-target cases |
+| Box / package | `box` / `package` | Test synonyms separately instead of stacking them |
+| Chair | `chair` | Check duplicate boxes in dense arrangements |
+| Smoke | `smoke` | Use cloud, steam, and exposure issues as negatives |
+| Flame | `fire` or `flame` | Use lights, reflections, and displays as negatives |
 
-## 5. CV、VLM 与 DINO 的选择路径
+## 5. Choose Between Conventional CV, VLM, and DINO
 
-1. 当前内置场景已有对应任务且结果满足要求：使用传统模型。
-2. 没有对应任务，需要判断一个单帧可见状态：用图片先验证 VLM。
-3. 需要开放类别检测框：用图片或单路视频先验证 DINO。
-4. 需要高频、确定性、精确计数、多路并发或安全关键闭环：在目标硬件上做量化比较，必要时使用专用模型和规则 Pipeline。
+1. If a current built-in task meets the requirement, use its conventional model.
+2. If no task matches and the requirement is a visible single-frame state, validate a VLM with images.
+3. If open-vocabulary boxes are required, validate DINO with images or one video channel.
+4. For high-frequency deterministic output, exact counts, high concurrency, or a safety-critical loop, compare quantitatively on target hardware and use a dedicated model and rule Pipeline when needed.
 
-![传统模型、VLM、DINO 和定制模型的能力选择路径](images/img_34.webp)
+![Capability-selection path for conventional models, VLM, DINO, and custom models](images/img_34.webp)
 
-| 对比项 | 传统检测/分类 | VLM | DINO |
+| Comparison | Conventional detection/classification | VLM | DINO |
 | --- | --- | --- | --- |
-| 规则来源 | 固定模型类别与 Pipeline | 一段目标短语或完整问题 | 一个或多个目标名词 |
-| 主要输出 | 框、类别、分数和规则结果 | 是/否判断与事件 | 框、类别和分数 |
-| 场景切换 | 更换模型、标签或规则 | 修改提示词并重新验证 | 修改目标词并重新验证 |
-| 最适合 | 高频固定类别和成熟业务 | 长尾可见状态判断 | 长尾目标定位 |
-| 画面表现 | 通常有检测框或业务叠加 | 通常无检测框 | 有检测框，但更新取决于抽帧和推理 |
-| 上线证据 | 标注集指标、性能和业务规则验收 | 固定正负/困难样本、稳定性、事件和资源 | 框的位置与类别、误检漏检、事件和资源 |
+| Rule source | Fixed model classes and Pipeline | A target phrase or complete question | One or more target nouns |
+| Main output | Boxes, classes, scores, and rule output | Yes/no decision and event | Boxes, classes, and scores |
+| Scenario change | Change model, labels, or rules | Change prompt and revalidate | Change target word and revalidate |
+| Best fit | Frequent fixed classes and mature tasks | Long-tail visual-state judgment | Long-tail object localization |
+| On-screen form | Usually boxes or a business overlay | Usually no box | Boxes whose update rate depends on sampling and inference |
+| Deployment evidence | Labeled-set metrics, performance, and business-rule acceptance | Fixed positive, negative, and difficult samples, stability, events, and resources | Box position and class, false positives and misses, events, and resources |
 
-三者互补，不是按“新技术一定替代旧模型”排序。
+The three are complementary; the newest technique is not automatically the best replacement.
 
-## 6. 提示词模板与验证记录
+## 6. Prompt Templates and Validation Records
 
-### 6.1 VLM 参考模板
+### 6.1 VLM Reference Templates
 
-以下完整问题都要求开启 **高级提示词模式**：
+Every complete question below requires **Advanced Prompt Mode**:
 
-| 场景 | 参考提示词 | 预期输出 | ROI 建议 |
+| Scenario | Reference prompt | Output | ROI guidance |
 | --- | --- | --- | --- |
-| 垃圾桶满溢 | 判断垃圾桶内垃圾是否已达到桶口或明显溢出，忽略桶外正常摆放物品 | 是 / 否 | 只覆盖垃圾桶和桶口 |
-| 消防柜门状态 | 判断消防器材柜门是否完全关闭，忽略玻璃反光 | 是 / 否 | 覆盖柜门边缘和锁扣 |
-| 门禁状态 | 判断门扇是否处于明显开启状态 | 是 / 否 | 覆盖门扇与门框 |
-| 指示灯 | 判断设备指示灯是否为红色 | 是 / 否 | 紧贴指示灯区域 |
-| 通道堵塞 | 判断消防通道地面是否被箱子、车辆或成堆杂物明显堵塞，忽略行人短暂经过 | 是 / 否 | 覆盖通道地面 |
-| 工位状态 | 判断该工位座位或操作位置是否有人值守 | 是 / 否 | 覆盖座位与操作区域 |
+| Overflowing bin | Determine whether garbage has reached the bin rim or clearly overflowed; ignore normally placed objects outside the bin | Yes / No | Cover the bin and rim |
+| Fire cabinet | Determine whether the fire-equipment cabinet door is fully closed; ignore glass reflections | Yes / No | Cover door edges and latch |
+| Door state | Determine whether the door leaf is clearly open | Yes / No | Cover door and frame |
+| Indicator | Determine whether the device indicator is red | Yes / No | Crop tightly to the indicator |
+| Blocked passage | Determine whether boxes, vehicles, or piled objects clearly block the fire passage; ignore a person passing briefly | Yes / No | Cover the passage floor |
+| Workstation | Determine whether someone is staffing the seat or operating position | Yes / No | Cover seat and work area |
 
-如果希望普通模式自动包装，只填写目标短语，例如 `消防柜门打开`，不要把上表完整句子填入普通模式。
+For automatic wrapping in normal mode, enter only a target phrase such as `open fire cabinet door`; do not enter a full sentence from this table.
 
-### 6.2 每个任务的验证记录
+### 6.2 Validation Record for Every Task
 
-| 项目 | 要记录的内容 |
+| Item | Record |
 | --- | --- |
-| 任务定义 | 一句话说明什么条件应该触发 |
-| 提示词版本 | 模式、完整文本和修改时间 |
-| 输入样本 | 正样本、负样本和困难样本的固定集合 |
-| 运行条件 | 模型、设备后端或远程服务、ROI、取帧频率、生成风格和阈值 |
-| 实际结果 | 每张图或每段视频的判断、检测框和事件 |
-| 接受标准 | 可接受的漏报、误报、时延、费用和资源占用 |
+| Task definition | One sentence stating what should trigger |
+| Prompt version | Mode, complete text, and change time |
+| Input set | Fixed positive, negative, and difficult samples |
+| Runtime conditions | Model, device backend or remote service, ROI, frame rate, generation style, and thresholds |
+| Actual output | Decision, boxes, and events for every image or clip |
+| Acceptance criteria | Allowed misses, false positives, latency, cost, and resource use |
 
-新任务至少确认：
+Before accepting a new task:
 
-- [ ] 图片分析已覆盖至少 5 张清晰正样本和 5 张清晰负样本。
-- [ ] 已加入现场常见困难样本，而不是只测试理想图片。
-- [ ] 使用相同配置对同一批图片复测，结果差异已记录。
-- [ ] ROI 排除了无关背景。
-- [ ] 取帧频率与允许发现时延一致，并经过资源测量。
-- [ ] 视频正负片段、事件抓拍和持续运行均通过。
+- [ ] Image Analysis covers at least five clear positives and five clear negatives.
+- [ ] Site-specific difficult samples are included, not only ideal images.
+- [ ] The same fixed set has been rerun with identical settings and disagreement is recorded.
+- [ ] The ROI excludes irrelevant background.
+- [ ] Frame rate matches allowed discovery delay and measured resources.
+- [ ] Positive and negative video clips, event captures, and sustained operation pass.
 
-## 7. 常见问题
+## 7. Troubleshooting
 
-### VLM 没有结果
+### The VLM Produces No Result
 
-1. 确认原子模型和分词器已经安装，而不是只有任务模板。
-2. 本地模型确认运行在支持的 Sophon 后端；远程服务确认网络、地址、模型名、端点和凭据有效。
-3. 先用单张清晰图片测试，排除视频抽帧与 ROI。
-4. 查看模型初始化、内存不足、请求超时和响应解析日志。
-5. 图片模式通过后再恢复视频任务。
+1. Confirm that the atomic model and tokenizer are installed, not only the task template.
+2. For local inference, confirm a supported Sophon backend; for remote inference, check network, URL, model name, endpoint, and credentials.
+3. Test one clear image before introducing video sampling and ROI.
+4. Inspect initialization, out-of-memory, request-timeout, and response-parsing logs.
+5. Restore video only after image mode passes.
 
-### VLM 完整提示词结果异常
+### A Complete VLM Prompt Behaves Incorrectly
 
-检查 **高级提示词模式**。如果关闭，系统会把完整句子再次包装为“是否存在【完整句子】目标”；开启后才会按完整问题执行。修正模式后必须对原固定样本全部复测。
+Check **Advanced Prompt Mode**. When it is off, AnetVision wraps the complete sentence again as an object-existence query. Turn it on for a complete question, then rerun the entire fixed sample set.
 
-### VLM 结果不稳定
+### VLM Results Are Unstable
 
-1. 固定模型、模式、生成风格和样本。
-2. 将模糊问题拆成一个可见、单一的判断。
-3. 加入关键视觉特征和明确排除项。
-4. 收紧 ROI。
-5. 使用严谨风格或在受控记录下减少采样随机性。
-6. 相同输入仍无法达到标准时，改用专用模型或人工复核。
+1. Fix the model, mode, generation style, and sample set.
+2. Split a vague requirement into one visible binary decision.
+3. Add visible features and explicit exclusions.
+4. Tighten the ROI.
+5. Use Strict or reduce sampling variability under a controlled record.
+6. If identical input still misses acceptance, use a dedicated model or human review.
 
-### 远程 VLM 超时或偶发失败
+### Remote VLM Times Out or Fails Intermittently
 
-检查 AnetVision 到远程地址的 DNS、路由、TLS 和代理，比较服务端日志与 `timeout_ms`，并确认服务模型名和 `/chat/completions` 兼容性。降低取帧频率避免请求堆积。不要通过无限增大超时掩盖服务不可用。
+Check DNS, routing, TLS, and proxy from AnetVision to the remote URL. Compare service logs with
+`timeout_ms`, and verify model-name and `/chat/completions` compatibility. Lower the frame rate to prevent request buildup. Do not hide an unavailable service by increasing timeout without limit.
 
-### DINO 没有框或框太多
+### DINO Produces No Boxes or Too Many Boxes
 
-1. 确认目标足够大且肉眼可辨。
-2. 每次只测试一个具体英文名词。
-3. 同义词分别记录，不要一次堆叠多个近义词。
-4. 检查 ROI、目标置信度、文字置信度和模型资源。
-5. 固定高频类别应比较传统检测模型的稳定性和成本。
+1. Confirm that the target is large enough and visually discernible.
+2. Test one concrete English noun at a time.
+3. Record synonyms separately instead of stacking them.
+4. Check ROI, box confidence, text confidence, and model resources.
+5. Compare a conventional detector for fixed high-frequency classes.
 
-### 目标定义本身含糊
+### The Target Definition Is Ambiguous
 
-让业务方先独立标注一组“应该触发”和“不应该触发”的图片。如果人员之间无法达成一致，提示词或模型也无法形成稳定验收标准。先定义业务边界，再选择技术。
+Ask stakeholders to label a set of images independently as should-trigger and should-not-trigger. If people cannot agree, neither a prompt nor a model has a stable acceptance criterion. Define the business boundary first.
 
-## 完成验收
+## Acceptance Checklist
 
-- [ ] 已说明为什么选择 VLM、DINO 或传统模型。
-- [ ] VLM 普通模式只使用目标短语，完整问题已开启高级提示词模式。
-- [ ] 本地或远程推理配置已记录，密钥没有进入文档和版本库。
-- [ ] VLM 使用固定正负和困难样本完成图片验证。
-- [ ] DINO 在预期目标位置输出类别和检测框。
-- [ ] 视频任务的区域、频率、参数和运行策略已记录。
-- [ ] 事件中心结果与任务定义一致。
-- [ ] 已完成持续运行观察，没有未解释的模型、网络或资源错误。
+- [ ] The reason for choosing VLM, DINO, or a conventional model is recorded.
+- [ ] Normal VLM mode uses only a target phrase; complete questions use Advanced Prompt Mode.
+- [ ] Local or remote inference configuration is recorded without committing credentials.
+- [ ] The VLM passed fixed positive, negative, and difficult image samples.
+- [ ] DINO produces the expected class and box position.
+- [ ] Video area, frame rate, parameters, and running strategy are recorded.
+- [ ] Event Center output matches the task definition.
+- [ ] Sustained operation has no unexplained model, network, or resource failure.
 
-## 下一步
+## Next Step
 
-阅读[算法编排](../04-pipeline-orchestration/pipeline-orchestration.md)，把输入、模型、规则和输出组织成可维护的 Pipeline。
+Read [Pipeline Orchestration](../04-pipeline-orchestration/pipeline-orchestration.md) to organize inputs, models, rules, and outputs into a maintainable Pipeline.

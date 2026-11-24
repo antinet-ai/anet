@@ -2,7 +2,7 @@
   <div class="people-management ui-admin-page">
     <header class="ui-page-heading"><h1>{{ t('nav.itemLibrary') }}</h1></header>
     <div class="template-container">
-      <!-- 左侧模板列表 -->
+      <!-- Library list on the left -->
       <div class="template-list">
         <div class="list-header">
           <span class="title">{{ t('basePic.allItemLibs') }}</span>
@@ -19,7 +19,7 @@
         </div>
       </div>
 
-      <!-- 右侧编辑区域 -->
+      <!-- Edit area on the right -->
       <div class="template-body">
         <div class="search-result-body">
           <div class="search-result-header">
@@ -107,7 +107,7 @@ import { t, currentLocale } from '@/i18n'
 
 const { proxy } = getCurrentInstance()
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'PeopleManagement'
 })
@@ -116,7 +116,7 @@ defineOptions({
 const personFormRef = ref(null)
 
 // Reactive data
-const runMode = 0 // 0 单机版 1 联网版
+const runMode = 0 // 0 standalone, 1 networked
 const topBarData = {
   formList: [
     {
@@ -170,7 +170,7 @@ const tableData = ref([])
 const faceDialogVisible = ref(false)
 const faceDialogTitle = ref('')
 const isEditItemLib = ref(false)
-const currenPersonLib = ref({}) // 右侧显示的物品库
+const currenPersonLib = ref({}) // Item library shown on the right
 const thingsLibIdList = ref([])
 const infoCreateTitle = ref('')
 const addPeopleDialogVisible = ref(false)
@@ -218,7 +218,7 @@ function handleSelectPersonLib(item) {
   currenPersonLib.value = item
 }
 
-// 添加
+// Add
 function handleAdd() {
   if (thingsLibList.value.length >= 100) {
     return proxy.$message.warning(t('basePic.itemLibLimitWarning'))
@@ -234,7 +234,7 @@ function handleAdd() {
 }
 
 function handleInput(val, key) {
-  // 使用正则表达式替换非数字字符
+  // Strip non-digit characters with a regular expression
   if (!val) return
   personFormData[key] = val.replace(/[^\d]/g, '')
 }
@@ -300,18 +300,18 @@ function updateCapture() {
   queryThingsPictures()
 }
 
-// 批量导入
+// Batch import
 function handleBatchImport() {
-  // TODO: 实现批量导入功能
+  // TODO: implement batch import
   const upload = proxy.$refs.batchUpload
   upload.open()
 }
 
 function updateUploadStatus() {}
 
-// 删除
+// Delete
 function handleDelete(item) {
-  // TODO: 实现删除功能
+  // TODO: implement delete
   if (item.thingsNumber) {
     proxy.$confirm(t('basePic.itemLibHasItems'), t('common.notice'), {
       type: 'warning'
@@ -326,7 +326,7 @@ function handleDelete(item) {
       proxy.$API.deleteThingsLib(params).then(() => {
         proxy.$message.success(t('common.operationSucceeded'))
         queryThingsLibInfo().then(() => {
-          // 删除后选中第一个物品库
+          // After deleting, select the first item library
           if (thingsLibList.value.length > 0) {
             currenPersonLib.value = thingsLibList.value[0]
           } else {
@@ -342,9 +342,9 @@ function handleBatchRemove() {
   handleDeleteWorkCloth(multipleSelections.value)
 }
 
-// 清空
+// Clear all
 function handleClear() {
-  // TODO: 实现清空功能
+  // TODO: implement clear all
   proxy.$confirm(t('basePic.clearItemConfirm'), t('common.notice'), {
     type: 'warning'
   }).then(() => {
@@ -359,10 +359,10 @@ function handleClear() {
   })
 }
 
-// 编辑
+// Edit
 function handleEdit(item) {
   personFormRef.value && personFormRef.value.resetFields()
-  // TODO: 实现编辑功能
+  // TODO: implement edit
   faceDialogTitle.value = t('basePic.editItemLib')
   isEditItemLib.value = true
   Object.assign(personFormData, {
@@ -384,13 +384,13 @@ function handleGridSelect(checked, item) {
   }
 }
 
-// 分页大小改变
+// Page size changed
 function handleSizeChange(val) {
   pageData.pageSize = val
   queryThingsPictures()
 }
 
-// 页码改变
+// Page number changed
 function handleCurrentChange(val) {
   pageData.pageNum = val
   queryThingsPictures()

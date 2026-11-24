@@ -37,31 +37,20 @@ ExportType CategoryToExportType(const std::string& category) {
 
 // ── CSV header ──────────────────────────────────────────────────────
 
-std::ostream& WriteExportCsvHeader(std::ostream& os, ExportType type, bool is_en, bool /*isCapOrigId*/) {
+std::ostream& WriteExportCsvHeader(std::ostream& os, ExportType type, bool /*isCapOrigId*/) {
     unsigned char utf8_bom[] = {0xEF, 0xBB, 0xBF, 0};
     os << utf8_bom;
 
     switch (type) {
         case ExportType::Behavior:
-            if (is_en) {
-                os << "\"No.\",";
-                os << "\"Full Image\",\"Alarm Type\",\"Channel Name\",\"Area Name\",\"Alarm "
-                      "Time\",\"Status\"\n";
-            } else {
-                os << "\"序号\",";
-                os << "\"全景照\",\"告警类型\",\"通道名称\",\"区域名称\",\"告警时间\",\"状态\"\n";
-            }
+            os << "\"No.\",";
+            os << "\"Full Image\",\"Alarm Type\",\"Channel Name\",\"Area Name\",\"Alarm "
+                  "Time\",\"Status\"\n";
             break;
         case ExportType::Recognize:
-            if (is_en) {
-                os << "\"No.\",\"Event Type\",\"Face Capture\",\"Face Base Image\",\"Full Image\",\"Face "
-                      "Library\",\"Similarity\","
-                      "\"Name\",\"ID\",\"Channel Name\",\"Capture Time\",\"Status\"\n";
-            } else {
-                os << "\"序号\",\"事件类型\",\"人脸抓拍照\",\"人脸底库照\",\"全景照\",\"所属脸库\","
-                      "\"相似度\","
-                      "\"人员姓名\",\"人员编号\",\"通道名称\",\"抓拍时间\",\"状态\"\n";
-            }
+            os << "\"No.\",\"Event Type\",\"Face Capture\",\"Face Base Image\",\"Full Image\",\"Face "
+                  "Library\",\"Similarity\","
+                  "\"Name\",\"ID\",\"Channel Name\",\"Capture Time\",\"Status\"\n";
             break;
         default:
             break;
@@ -76,13 +65,13 @@ std::string AlarmTarget(int target) {
     std::string target_str;
     switch (target) {
         case 1:
-            target_str = "行人";
+            target_str = "Pedestrian";
             break;
         case 2:
-            target_str = "非机动车";
+            target_str = "Non-motor Vehicle";
             break;
         case 3:
-            target_str = "机动车";
+            target_str = "Motor Vehicle";
             break;
         default:
             break;
@@ -107,14 +96,8 @@ namespace {
         return escaped;
     }
 
-    constexpr const char* kReportedText   = "已上传";
-    constexpr const char* kUnreportedText = "未上传";
-
-    const char* ReportStatusText(int status, bool is_en) {
-        if (is_en) {
-            return status ? "Uploaded" : "Not Uploaded";
-        }
-        return status ? kReportedText : kUnreportedText;
+    const char* ReportStatusText(int status) {
+        return status ? "Uploaded" : "Not Uploaded";
     }
 
     std::string FormatTimestamp(int64_t timestamp) {
@@ -125,7 +108,7 @@ namespace {
 }  // namespace
 
 void WriteCsvRowRecognize(std::ostream& os, const MsgEventUnit& el, const std::string& http_dir, size_t index,
-                          service::IAlgorithmQuery& alg_query, bool is_en) {
+                          service::IAlgorithmQuery& alg_query) {
     CMsgOnEventsProperty para;
     para.type = OnEventsPropertyType::Face;
     if (!el.property.empty()) {
@@ -151,26 +134,25 @@ void WriteCsvRowRecognize(std::ostream& os, const MsgEventUnit& el, const std::s
 
     os << "\t\",\"" << EscapeCsvText(para.recognition.matchName) << "\t\",\""
        << EscapeCsvText(para.recognition.personCode) << "\t\",\"" << EscapeCsvText(el.channelName)
-       << "\t\",\"" << time_string << "\t\",\"" << ReportStatusText(el.reportStatus, is_en) << "\t\",\""
+       << "\t\",\"" << time_string << "\t\",\"" << ReportStatusText(el.reportStatus) << "\t\",\""
        << "\t\"\n";
 }
 
 void WriteCsvRowBehavior(std::ostream& os, const MsgEventUnit& el, const std::string& http_dir, size_t index,
-                         service::IAlgorithmQuery& alg_query, bool is_en) {
+                         service::IAlgorithmQuery& alg_query) {
     auto time_string = FormatTimestamp(el.timestamp);
     auto full_pic    = el.fullPicture.empty() ? "" : (http_dir + el.fullPicture);
     auto alg_name    = alg_query.GetAlgorithmName(el.algorithmCode);
 
     os << "\"" << index << "\t\",\"" << EscapeCsvText(full_pic) << "\t\",\"" << EscapeCsvText(alg_name)
        << "\t\",\"" << EscapeCsvText(el.channelName) << "\t\",\"" << EscapeCsvText(el.areaName) << "\t\",\""
-       << time_string << "\t\",\"" << ReportStatusText(el.reportStatus, is_en) << "\t\",\"" << "\t\"\n";
+       << time_string << "\t\",\"" << ReportStatusText(el.reportStatus) << "\t\",\"" << "\t\"\n";
 }
 
 // ── Full CSV export orchestration ───────────────────────────────────
 
 std::string ExportAlarmRecordsToCsv(const std::vector<MsgEventUnit>& records, ExportType export_type,
-                                    const std::string& host_ip, service::IAlgorithmQuery& alg_query,
-                                    const std::string& language) {
+                                    const std::string& host_ip, service::IAlgorithmQuery& alg_query) {
     auto date = util::DateTime(util::GetMilliseconds() / 1000);
     auto csv_name =
         date.Date().ToYMD() + "_" + date.Time().ToHMS() + "_" + util::GenerateUUID().substr(0, 4) + ".csv";
@@ -186,8 +168,7 @@ std::string ExportAlarmRecordsToCsv(const std::vector<MsgEventUnit>& records, Ex
         return {};
     }
 
-    bool is_en = (language == "en-US" || language == "en_US");
-    WriteExportCsvHeader(out_file, export_type, is_en);
+    WriteExportCsvHeader(out_file, export_type);
     std::string http_dir = "http://" + host_ip;
 
     if (records.empty()) {
@@ -198,9 +179,9 @@ std::string ExportAlarmRecordsToCsv(const std::vector<MsgEventUnit>& records, Ex
     for (const auto& el : records) {
         ++index;
         if (ExportType::Recognize == export_type) {
-            WriteCsvRowRecognize(out_file, el, http_dir, index, alg_query, is_en);
+            WriteCsvRowRecognize(out_file, el, http_dir, index, alg_query);
         } else if (ExportType::Behavior == export_type) {
-            WriteCsvRowBehavior(out_file, el, http_dir, index, alg_query, is_en);
+            WriteCsvRowBehavior(out_file, el, http_dir, index, alg_query);
         }
     }
 

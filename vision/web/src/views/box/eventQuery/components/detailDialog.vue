@@ -7,19 +7,19 @@
           <span class="info-item-content">{{ resolveResourceAlgorithmName(detailData) }}</span>
         </div>
 
-        <!-- 所属通道 -->
+        <!-- Channel -->
         <div class="info-item">
           <span class="info-item-title">{{ t('event.channel') }}{{ localeColon }}</span>
           <span class="info-item-content">{{ detailData.channelName }}</span>
         </div>
 
-        <!-- 区域名称 -->
+        <!-- Zone name -->
         <div class="info-item">
           <span class="info-item-title">{{ t('event.areaName') }}{{ localeColon }}</span>
           <span class="info-item-content">{{ detailData.areaName }}</span>
         </div>
 
-        <!-- 告警时间 -->
+        <!-- Alarm time -->
         <div class="info-item">
           <span class="info-item-title">{{ t('event.alarmTime') }}{{ localeColon }}</span>
           <span class="info-item-content">{{ dateFormat(Number(detailData.timestamp)) }}</span>
@@ -27,7 +27,7 @@
 
         <VlmResults class="event-vlm-results" :results="vlmResults" show-frame :event-id="detailData.id || detailData.messageId || ''" />
 
-        <!-- 检测照 -->
+        <!-- Detection photo -->
         <div class="info-item" v-if="detailData.detectedPicture">
           <span class="info-item-title">{{ t('event.detectedImage') }}{{ localeColon }}</span>
           <el-image 
@@ -48,7 +48,7 @@
           </el-image>
         </div>
 
-        <!-- 工服底库照 -->
+        <!-- Workwear library photo -->
         <template v-if="checkObj(workClothesRecognitionData)">
           <div class="info-item">
             <span class="info-item-title">{{ t('event.baseImage') }}{{ localeColon }}</span>
@@ -85,7 +85,7 @@
           </div>
         </template>
 
-        <!-- 机物 -->
+        <!-- Item -->
         <template v-if="checkObj(machineMaterialData)">
           <div class="info-item">
             <span class="info-item-title">{{ t('event.baseImage') }}{{ localeColon }}</span>
@@ -122,7 +122,7 @@
           </div>
         </template>
 
-        <!-- 全景照 -->
+        <!-- Panoramic photo -->
         <div class="info-item-big" v-if="detailData.fullPicture">
           <span class="info-item-title">{{ t('event.fullImage') }}{{ localeColon }}</span>
           <el-image 

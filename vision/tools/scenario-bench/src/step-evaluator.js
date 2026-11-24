@@ -31,7 +31,7 @@ export function summarizeStep(step, samples, thresholds = {}, videoMode = 'local
       taskStats: [],
       perThreshold: [],
       pass: null,
-      reasons: ['未执行，瓶颈提前停止'],
+      reasons: ['Not run: stopped early at a bottleneck'],
       skipped: true,
       qualified: step.qualified !== false,
     };
@@ -169,7 +169,7 @@ export function summarizeStep(step, samples, thresholds = {}, videoMode = 'local
     });
     if (!ok) {
       overall.pass = false;
-      overall.reasons.push(`设备磁盘使用率 ${maxDiskUsedPercent}%，阈值 ${diskLimit}%`);
+      overall.reasons.push(`Device disk usage ${maxDiskUsedPercent}%, threshold ${diskLimit}%`);
     }
   }
   if (videoMode !== 'local') {
@@ -188,7 +188,7 @@ export function summarizeStep(step, samples, thresholds = {}, videoMode = 'local
     });
     if (!ok) {
       overall.pass = false;
-      overall.reasons.push(`网络丢包率 ${formatPercent(maxPktDiscard)}，阈值 ${formatPercent(limit)}`);
+      overall.reasons.push(`Network packet loss rate ${formatPercent(maxPktDiscard)}, threshold ${formatPercent(limit)}`);
     }
   }
 

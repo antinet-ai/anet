@@ -5,7 +5,7 @@ import { stringify as stringifyYaml } from 'yaml';
 
 import { sha256File } from './utils.js';
 
-const LEGACY_NAME = /[（(](正检|误检)[)）][_\s]*(\d+)/u;
+const LEGACY_NAME = /\((positive|negative)\)[_\s]*(\d+)/iu;
 
 export function initializeAccuracySuite({ inputRoot, outputDir, targetChip = 'bm1688' } = {}) {
   const source = path.resolve(inputRoot);
@@ -28,7 +28,7 @@ export function initializeAccuracySuite({ inputRoot, outputDir, targetChip = 'bm
     tasks.push({
       id: taskId,
       displayName: folder.name,
-      kind: folder.name.includes('视觉语言') ? 'vlm' : 'cv',
+      kind: folder.name.toLowerCase().includes('vision-language') ? 'vlm' : 'cv',
       algorithmId: 'REVIEW_REQUIRED',
       scheduleId: 'REVIEW_REQUIRED',
       taskConfig: taskConfigFile,
@@ -36,7 +36,7 @@ export function initializeAccuracySuite({ inputRoot, outputDir, targetChip = 'bm
     for (const { entry, match } of matched) {
       const relative = path.posix.join(folder.name, entry.name);
       const absolute = path.join(source, folder.name, entry.name);
-      const positive = match[1] === '正检';
+      const positive = match[1].toLowerCase() === 'positive';
       const caseId = `${taskId}-${positive ? 'positive' : 'negative'}-${String(match[2]).padStart(4, '0')}`;
       if (caseIds.has(caseId)) throw new Error(`legacy samples produce duplicate case id: ${caseId}`);
       caseIds.add(caseId);

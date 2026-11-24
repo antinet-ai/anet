@@ -160,7 +160,7 @@ test('comparison writer creates deterministic private JSON, HTML, and integrity'
     assert.match(html, /1\.67/);
     assert.match(html, /Trial work/);
     assert.match(html, /Saved wall/);
-    assert.match(html, /完整 case 差异见 comparison\.json/);
+    assert.match(html, /See comparison\.json for the full per-case differences/);
     assert.equal(fs.existsSync(path.join(first.outputDir, 'report.md')), false);
     assert.equal(Object.hasOwn(first, 'markdownPath'), false);
     const integrity = JSON.parse(fs.readFileSync(first.integrityPath));

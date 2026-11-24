@@ -70,7 +70,7 @@ const rukuLabel = computed(() =>
 )
 
 const handleImageClick = () => {
-  // 如果有图片预览方法，可以在这里调用
+  // Call an image preview method here if one is available
   // proxy.$imgView([props.rukuData.detectedPicture])
 }
 

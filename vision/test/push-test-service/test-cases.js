@@ -1,35 +1,35 @@
 ﻿'use strict';
 
 /**
- * MQTT 自动化测试用例定义
+ * MQTT automated test case definitions
  *
- * 每条用例包含：
- *   - id:       唯一标识
- *   - category: 分类 (builtin / core-task / system / camera / task / algorithm / exception)
- *   - action:   MQTT head.action 值
- *   - name:     中文名称
- *   - body:     业务 body 对象 (将序列化为 JSON 字符串作为 MQTT body 字段)
- *   - mutation: 是否为修改性操作 (true=会修改设备配置/数据, false/undefined=只读查询)
- *   - expect:   期望结果
- *       .resCode:    期望的 body.resCode (1=成功, 0=失败)
- *       .timeoutMs:  超时毫秒数 (默认 5000)
- *       .contains:   响应 body 中应包含的关键字段 (可选)
- *       .noReply:    设为 true 表示设备应该不回复 (用于异常场景)
+ * Each case contains:
+ *   - id:       unique identifier
+ *   - category: category (builtin / core-task / system / camera / task / algorithm / exception)
+ *   - action:   MQTT head.action value
+ *   - name:     display name
+ *   - body:     business body object (serialized to a JSON string as the MQTT body field)
+ *   - mutation: whether the operation modifies state (true = changes device configuration/data, false/undefined = read-only query)
+ *   - expect:   expected result
+ *       .resCode:    expected body.resCode (1 = success, 0 = failure)
+ *       .timeoutMs:  timeout in milliseconds (default 5000)
+ *       .contains:   key fields the response body must contain (optional)
+ *       .noReply:    true means the device should not reply (for exception scenarios)
  */
 
 const TEST_DEVICE_SN = 'test-device-auto-001';
 
-// ── 所有用例定义 ──────────────────────────────────────────────────────────
+// ── All case definitions ──────────────────────────────────────────────────────────
 
 const testCases = [
     // ════════════════════════════════════════════════════════════════════
-    // 内置协议 (2)
+    // Built-in protocol (2)
     // ════════════════════════════════════════════════════════════════════
     {
         id: 'builtin-01',
         category: 'builtin',
         action: '/d2p/visionbox',
-        name: '设备注册 (Register)',
+        name: 'Device registration (Register)',
         body: {
             devId: TEST_DEVICE_SN,
             supplier: 'VISION',
@@ -38,7 +38,7 @@ const testCases = [
             deviceModel: 'BM1688',
             devType: 2,
         },
-        isBuiltinRegister: true,  // 标记为注册协议，走特殊验证逻辑
+        isBuiltinRegister: true,  // marks the registration protocol, which uses special validation
         expect: {
             resCode: 1,
             timeoutMs: 5000,
@@ -48,7 +48,7 @@ const testCases = [
         id: 'builtin-02',
         category: 'builtin',
         action: '/d2p/visionbox/heartbeat',
-        name: '设备心跳 (Heartbeat)',
+        name: 'Device heartbeat (Heartbeat)',
         body: {
             devId: TEST_DEVICE_SN,
             hostStatus: 0,
@@ -62,7 +62,7 @@ const testCases = [
             diskTotal: 64000000,
             diskAvailable: 32000000,
         },
-        isBuiltinHeartbeat: true,  // 标记为心跳协议
+        isBuiltinHeartbeat: true,  // marks the heartbeat protocol
         expect: {
             resCode: 1,
             timeoutMs: 5000,
@@ -70,23 +70,23 @@ const testCases = [
     },
 
     // ════════════════════════════════════════════════════════════════════
-    // 核心任务 (3)
+    // Core tasks (3)
     // ════════════════════════════════════════════════════════════════════
     {
         id: 'core-01',
         category: 'core-task',
         action: '/v1/vision/visionhost/TaskCreate',
         mutation: true,
-        name: '创建核心视频任务',
+        name: 'Create core video task',
         body: {
             taskId: 'task-RT0000000002-ALG0000000001',
             videoChannelId: 'RT0000000002',
-            videoChannelName: '测试实时通道',
+            videoChannelName: 'Test live channel',
             streamUrl: 'rtsp://<username>:<password>@<camera-ip>:554/h264/ch1/main/av_stream',
             algorithmCode: 'helmet_detect',
             algorithmUpdateTime: '1716172800000',
             algorithmId: 'ALG0000000001',
-            algorithmName: '安全帽检测',
+            algorithmName: 'Safety Helmet Detection',
             taskConfig: { params: [], areas: [], shieldedAreas: [], facesetConfig: [] },
         },
         expect: { resCode: 1, timeoutMs: 5000 },
@@ -96,7 +96,7 @@ const testCases = [
         category: 'core-task',
         action: '/v1/vision/visionhost/TaskCancle',
         mutation: true,
-        name: '取消核心视频任务',
+        name: 'Cancel core video task',
         body: { taskId: 'task-RT0000000002-ALG0000000001' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -104,19 +104,19 @@ const testCases = [
         id: 'core-03',
         category: 'core-task',
         action: '/v1/vision/visionhost/Info',
-        name: '查询核心信息',
+        name: 'Query core info',
         body: { devId: TEST_DEVICE_SN },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
 
     // ════════════════════════════════════════════════════════════════════
-    // 系统管理 (8)
+    // System management (8)
     // ════════════════════════════════════════════════════════════════════
     {
         id: 'system-01',
         category: 'system',
         action: '/gtw/vision/System/QueryDeviceInfo',
-        name: '查询设备信息',
+        name: 'Query device info',
         body: {},
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -124,7 +124,7 @@ const testCases = [
         id: 'system-02',
         category: 'system',
         action: '/gtw/vision/System/QueryHardwareResource',
-        name: '查询硬件资源',
+        name: 'Query hardware resources',
         body: {},
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -132,7 +132,7 @@ const testCases = [
         id: 'system-03',
         category: 'system',
         action: '/gtw/vision/System/QueryMqttAdapterParam',
-        name: '查询 MQTT 参数',
+        name: 'Query MQTT parameters',
         body: {},
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -141,7 +141,7 @@ const testCases = [
         category: 'system',
         action: '/gtw/vision/System/SetMqttAdapterParam',
         mutation: true,
-        name: '设置 MQTT 参数',
+        name: 'Set MQTT parameters',
         body: {
             switch: true,
             url: '192.168.0.10',
@@ -157,7 +157,7 @@ const testCases = [
         id: 'system-05',
         category: 'system',
         action: '/gtw/vision/System/QueryRunModeParam',
-        name: '查询运行模式',
+        name: 'Query run mode',
         body: {},
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -166,7 +166,7 @@ const testCases = [
         category: 'system',
         action: '/gtw/vision/System/ModifyRunModeParam',
         mutation: true,
-        name: '修改运行模式',
+        name: 'Modify run mode',
         body: { runMode: 1 },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -174,7 +174,7 @@ const testCases = [
         id: 'system-07',
         category: 'system',
         action: '/gtw/vision/System/QueryIotNetworkParam',
-        name: '查询 IoT 网络参数',
+        name: 'Query IoT network parameters',
         body: {},
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -183,7 +183,7 @@ const testCases = [
         category: 'system',
         action: '/gtw/vision/System/ModifyIotNetworkParam',
         mutation: true,
-        name: '修改 IoT 网络参数',
+        name: 'Modify IoT network parameters',
         body: {
             mqttIp: '192.168.0.10',
             mqttPort: 1883,
@@ -194,17 +194,17 @@ const testCases = [
     },
 
     // ════════════════════════════════════════════════════════════════════
-    // 摄像机 (7)
+    // Camera (7)
     // ════════════════════════════════════════════════════════════════════
     {
         id: 'camera-01',
         category: 'camera',
         action: '/gtw/vision/Camera/Add',
         mutation: true,
-        name: '添加通道 (实时流)',
+        name: 'Add channel (live stream)',
         body: {
             channelType: 0,
-            channelName: '测试实时通道',
+            channelName: 'Test live channel',
             url: 'rtsp://<username>:<password>@<camera-ip>:554/h264/ch1/main/av_stream',
             channelCode: '',
             channelPic: '',
@@ -216,7 +216,7 @@ const testCases = [
         category: 'camera',
         action: '/gtw/vision/Camera/Delete',
         mutation: true,
-        name: '删除通道',
+        name: 'Delete channel',
         body: { videoChannelId: 'RT0000000002' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -225,11 +225,11 @@ const testCases = [
         category: 'camera',
         action: '/gtw/vision/Camera/Update',
         mutation: true,
-        name: '更新通道',
+        name: 'Update channel',
         body: {
             videoChannelId: 'RT0000000002',
             channelType: 0,
-            channelName: '测试实时通道-修改',
+            channelName: 'Test live channel - modified',
             url: 'rtsp://<username>:<password>@<camera-ip>:554/h264/ch1/main/av_stream',
             channelCode: 'CAM-001',
         },
@@ -239,7 +239,7 @@ const testCases = [
         id: 'camera-04',
         category: 'camera',
         action: '/gtw/vision/Camera/Page',
-        name: '分页查询通道',
+        name: 'Query channels (paged)',
         body: { pageNum: 1, pageSize: 10, channelName: '', channelStatus: 1 },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -248,7 +248,7 @@ const testCases = [
         category: 'camera',
         action: '/gtw/vision/Camera/BatchDelete',
         mutation: true,
-        name: '批量删除通道',
+        name: 'Delete channels in batch',
         body: { videoChannelIds: ['RT0000000002', 'RT0000000003'] },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -257,34 +257,34 @@ const testCases = [
         category: 'camera',
         action: '/gtw/vision/Camera/GetPicture',
         mutation: true,
-        name: '通道抓图',
+        name: 'Capture channel snapshot',
         body: { videoChannelId: 'RT0000000002' },
-        expect: { resCode: 1, timeoutMs: 10000 },  // 抓图可能较慢
+        expect: { resCode: 1, timeoutMs: 10000 },  // snapshots can be slow
     },
     {
         id: 'camera-07',
         category: 'camera',
         action: '/gtw/vision/Camera/AddVideo',
         mutation: true,
-        name: '添加本地视频通道',
+        name: 'Add local video channel',
         body: {
             contentLength: '10485760',
             fileName: 'sample.mp4',
             filePath: '/data/video/sample.mp4',
-            channelName: '离线视频',
+            channelName: 'Offline video',
         },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
 
     // ════════════════════════════════════════════════════════════════════
-    // 任务配置 (7)
+    // Task configuration (7)
     // ════════════════════════════════════════════════════════════════════
     {
         id: 'task-01',
         category: 'task',
         action: '/gtw/vision/Task/SaveOrUpdate',
         mutation: true,
-        name: '保存任务配置并启用',
+        name: 'Save task configuration and enable',
         body: {
             channelId: 'RT0000000002',
             algorithmId: 'ALG0000000001',
@@ -303,7 +303,7 @@ const testCases = [
         category: 'task',
         action: '/gtw/vision/Task/ModifyParam',
         mutation: true,
-        name: '修改任务参数',
+        name: 'Modify task parameters',
         body: {
             channelId: 'RT0000000002',
             algorithmId: 'ALG0000000001',
@@ -320,7 +320,7 @@ const testCases = [
         id: 'task-03',
         category: 'task',
         action: '/gtw/vision/Task/QueryParam',
-        name: '查询任务参数',
+        name: 'Query task parameters',
         body: { channelId: 'RT0000000002', algorithmId: 'ALG0000000001' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -329,7 +329,7 @@ const testCases = [
         category: 'task',
         action: '/gtw/vision/Task/SwitchTask',
         mutation: true,
-        name: '启停任务',
+        name: 'Start or stop task',
         body: { channelId: 'RT0000000002', algorithmId: 'ALG0000000001', switch: 1 },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -338,7 +338,7 @@ const testCases = [
         category: 'task',
         action: '/gtw/vision/Task/Delete',
         mutation: true,
-        name: '删除任务配置',
+        name: 'Delete task configuration',
         body: { channelId: 'RT0000000002', algorithmId: 'ALG0000000001' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -346,7 +346,7 @@ const testCases = [
         id: 'task-06',
         category: 'task',
         action: '/gtw/vision/Task/SelectAllAlgorithmInfo',
-        name: '查询通道可配算法',
+        name: 'Query algorithms available to a channel',
         body: { channelId: 'RT0000000002' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -354,19 +354,19 @@ const testCases = [
         id: 'task-07',
         category: 'task',
         action: '/gtw/vision/Task/SelectConfigByAlgorithmId',
-        name: '查询指定算法配置',
+        name: 'Query configuration of an algorithm',
         body: { channelId: 'RT0000000002', algorithmId: 'ALG0000000001' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
 
     // ════════════════════════════════════════════════════════════════════
-    // 算法 (8)
+    // Algorithm (8)
     // ════════════════════════════════════════════════════════════════════
     {
         id: 'algo-01',
         category: 'algorithm',
         action: '/gtw/vision/Algorithm/Page',
-        name: '算法分页查询',
+        name: 'Query algorithms (paged)',
         body: { pageNum: 1, pageSize: 10, algorithmName: '', algorithmId: '' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -375,14 +375,14 @@ const testCases = [
         category: 'algorithm',
         action: '/gtw/vision/Algorithm/Add',
         mutation: true,
-        name: '添加算法配置',
+        name: 'Add algorithm configuration',
         body: {
             algorithmCode: 'helmet_detect',
-            algorithmName: '安全帽检测',
+            algorithmName: 'Safety Helmet Detection',
             algorithmCategory: 1,
             algorithmUsage: 0,
             checkType: 0,
-            remark: '工地安全检测',
+            remark: 'Construction site safety detection',
             eventType: 'helmet_alarm',
             filePath: '/data/algorithm/helmet.zip',
         },
@@ -393,12 +393,12 @@ const testCases = [
         category: 'algorithm',
         action: '/gtw/vision/Algorithm/Update',
         mutation: true,
-        name: '编辑算法配置',
+        name: 'Edit algorithm configuration',
         body: {
             algorithmId: 'ALG0000000001',
-            algorithmName: '安全帽检测-新版',
+            algorithmName: 'Safety Helmet Detection - new version',
             algorithmCategory: 1,
-            remark: '更新参数',
+            remark: 'Updated parameters',
         },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -407,7 +407,7 @@ const testCases = [
         category: 'algorithm',
         action: '/gtw/vision/Algorithm/Delete',
         mutation: true,
-        name: '删除算法配置',
+        name: 'Delete algorithm configuration',
         body: { algorithmId: 'ALG0000000001' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -416,14 +416,14 @@ const testCases = [
         category: 'algorithm',
         action: '/gtw/vision/algorithm/layout/save',
         mutation: true,
-        name: '保存算法编排',
+        name: 'Save algorithm layout',
         body: {
             confVersionId: 'CONF0000000001',
-            configVersionName: '安全帽编排-v1',
+            configVersionName: 'Helmet layout v1',
             algorithmId: 'ALG0000000001',
             algorithmCategory: '1',
             algorithmUsage: '0',
-            remark: '编排测试',
+            remark: 'Layout test',
             atomicList: '[]',
             algorithmProcessdata: '{}',
             algorithmMetadata: '{}',
@@ -435,7 +435,7 @@ const testCases = [
         id: 'algo-06',
         category: 'algorithm',
         action: '/gtw/vision/algorithm/layout/list',
-        name: '查询编排算法列表',
+        name: 'Query layout algorithm list',
         body: { supplier: 'VISION', algorithmUsage: -1, filePath: '' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -443,7 +443,7 @@ const testCases = [
         id: 'algo-07',
         category: 'algorithm',
         action: '/gtw/vision/algorithm/layout/detail',
-        name: '查询编排算法详情',
+        name: 'Query layout algorithm details',
         body: { id: 'ALG0000000001', filePath: '/data/algorithm/layout/helmet.json' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
@@ -451,20 +451,20 @@ const testCases = [
         id: 'algo-08',
         category: 'algorithm',
         action: '/gtw/vision/atomic/action/list',
-        name: '查询原子动作列表',
+        name: 'Query atomic action list',
         body: { actionUsage: 0, filePath: '' },
         expect: { resCode: 1, timeoutMs: 5000 },
     },
 
     // ════════════════════════════════════════════════════════════════════
-    // 异常场景 (9)
+    // Exception scenarios (9)
     // ════════════════════════════════════════════════════════════════════
     {
         id: 'err-01',
         category: 'exception',
         action: '/gtw/vision/Camera/Add',
         mutation: true,
-        name: '【异常】必填字段缺失 - 添加通道不带 channelName',
+        name: '[Exception] Required field missing - add channel without channelName',
         body: {
             channelType: 0,
             url: 'rtsp://<username>:<password>@<camera-ip>:554/h264/ch1/main/av_stream',
@@ -475,7 +475,7 @@ const testCases = [
         id: 'err-02',
         category: 'exception',
         action: '/gtw/vision/Camera/Page',
-        name: '【异常】非法分页参数 - pageNum=0',
+        name: '[Exception] Invalid paging parameter - pageNum=0',
         body: { pageNum: 0, pageSize: 10 },
         expect: { resCode: 0, timeoutMs: 5000 },
     },
@@ -484,7 +484,7 @@ const testCases = [
         category: 'exception',
         action: '/gtw/vision/Camera/Delete',
         mutation: true,
-        name: '【异常】删除不存在的资源',
+        name: '[Exception] Delete a resource that does not exist',
         body: { videoChannelId: 'NONEXISTENT_999' },
         expect: { resCode: 0, timeoutMs: 5000 },
     },
@@ -493,7 +493,7 @@ const testCases = [
         category: 'exception',
         action: '/gtw/vision/Camera/Add',
         mutation: true,
-        name: '【异常】空 body 对象',
+        name: '[Exception] Empty body object',
         body: {},
         expect: { resCode: 0, timeoutMs: 5000 },
     },
@@ -501,7 +501,7 @@ const testCases = [
         id: 'err-05',
         category: 'exception',
         action: '/gtw/vision/Fake/NonExistent',
-        name: '【异常】不存在的 Action',
+        name: '[Exception] Action that does not exist',
         body: { dummy: 1 },
         expect: { resCode: 0, timeoutMs: 5000 },
     },
@@ -509,7 +509,7 @@ const testCases = [
         id: 'err-06',
         category: 'exception',
         action: '/gtw/vision/Camera/Page',
-        name: '【异常】head.msgType 非 request',
+        name: '[Exception] head.msgType is not request',
         body: { pageNum: 1, pageSize: 10 },
         msgTypeOverride: 'unknown',
         expect: { noReply: true, timeoutMs: 5000 },
@@ -518,7 +518,7 @@ const testCases = [
         id: 'err-07',
         category: 'exception',
         action: '/gtw/vision/Camera/Page',
-        name: '【异常】deviceSn 不匹配',
+        name: '[Exception] deviceSn mismatch',
         body: { pageNum: 1, pageSize: 10 },
         deviceSnOverride: 'wrong-sn-999',
         expect: { noReply: true, timeoutMs: 5000 },
@@ -527,7 +527,7 @@ const testCases = [
         id: 'err-08',
         category: 'exception',
         action: '/gtw/vision/Camera/Page',
-        name: '【异常】head 缺 requestId',
+        name: '[Exception] head lacks requestId',
         body: { pageNum: 1, pageSize: 10 },
         skipRequestId: true,
         expect: { noReply: true, timeoutMs: 5000 },
@@ -537,28 +537,28 @@ const testCases = [
         category: 'exception',
         action: '/gtw/vision/Camera/Update',
         mutation: true,
-        name: '【异常】更新不存在的通道',
+        name: '[Exception] Update a channel that does not exist',
         body: {
             videoChannelId: 'NONEXISTENT_999',
             channelType: 0,
-            channelName: '不存在的通道',
+            channelName: 'Nonexistent channel',
         },
         expect: { resCode: 0, timeoutMs: 5000 },
     },
 ];
 
-// ── 辅助方法 ──────────────────────────────────────────────────────────────
+// ── Helpers ──────────────────────────────────────────────────────────────
 
 /**
- * 获取所有用例总数
+ * Get the total number of cases
  */
 function getTotalCount() {
     return testCases.length;
 }
 
 /**
- * 按分类获取用例
- * @param {string|string[]} categories - 分类名或分类名数组
+ * Get cases by category
+ * @param {string|string[]} categories - category name or array of category names
  * @returns {Array}
  */
 function getByCategory(categories) {
@@ -567,18 +567,18 @@ function getByCategory(categories) {
 }
 
 /**
- * 获取所有用例的分类列表
+ * Get the category list of all cases
  * @returns {Array<{key: string, label: string, count: number}>}
  */
 function getCategories() {
     const catMap = {
-        builtin:   { key: 'builtin',   label: '内置协议',   icon: '🔗' },
-        'core-task': { key: 'core-task', label: '核心任务',   icon: '📡' },
-        system:    { key: 'system',    label: '系统管理',   icon: '⚙️' },
-        camera:    { key: 'camera',    label: '摄像机',     icon: '📷' },
-        task:      { key: 'task',      label: '任务配置',   icon: '📋' },
-        algorithm: { key: 'algorithm', label: '算法管理',   icon: '🧠' },
-        exception: { key: 'exception', label: '异常场景',   icon: '⚠️' },
+        builtin:   { key: 'builtin',   label: 'Built-in protocol', icon: '🔗' },
+        'core-task': { key: 'core-task', label: 'Core tasks', icon: '📡' },
+        system:    { key: 'system',    label: 'System management', icon: '⚙️' },
+        camera:    { key: 'camera',    label: 'Camera', icon: '📷' },
+        task:      { key: 'task',      label: 'Task configuration', icon: '📋' },
+        algorithm: { key: 'algorithm', label: 'Algorithm management', icon: '🧠' },
+        exception: { key: 'exception', label: 'Exception scenarios', icon: '⚠️' },
     };
     const counts = {};
     const mutationCounts = {};

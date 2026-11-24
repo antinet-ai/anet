@@ -1,44 +1,44 @@
 /**
- * 节点图标映射表 —— CustomFormNode 与 NodeDetailPanel 共用
+ * Node icon map, shared by CustomFormNode and NodeDetailPanel
  *
- * key : FlowNodeIcon 的语义图标标识；节点与参数面板统一使用中性色。
+ * key: the semantic icon id for FlowNodeIcon; nodes and the parameter panel both use neutral colours.
  */
 export const ICON_KEY_MAP = {
-  // === 视频解码 ===
+  // === Video Decode ===
   'BA_00001': { key: 'video' },
-  // === 追踪/关联 ===
+  // === Tracking / association ===
   'AA_00003': { key: 'tracking' },
-  'BA_00009': { key: 'tracking' },     // 混合目标关联
-  // === 分类类 ===
-  'AA_00002': { key: 'grid' },       // 目标分类算法
-  'AA_00009': { key: 'grid' },       // 序列化分类算法
-  'AA_00011': { key: 'target' },     // 车牌文字识别
-  'AA_10002': { key: 'grid' },       // 关联目标分类
-  'AA_20002': { key: 'grid' },       // 指定区域分类
-  'AA_30002': { key: 'grid' },       // 目标属性算法
-  'AA_40002': { key: 'grid' },       // 相机移动分类
-  'PA_00002': { key: 'grid' },       // 目标分类(图片)
-  // === 类别筛选 ===
+  'BA_00009': { key: 'tracking' },     // Mixed target association
+  // === Classification ===
+  'AA_00002': { key: 'grid' },       // Object Classification
+  'AA_00009': { key: 'grid' },       // Sequence classification
+  'AA_00011': { key: 'target' },     // License plate text recognition
+  'AA_10002': { key: 'grid' },       // Associated target classification
+  'AA_20002': { key: 'grid' },       // Specified region classification
+  'AA_30002': { key: 'grid' },       // Target attributes
+  'AA_40002': { key: 'grid' },       // Camera movement classification
+  'PA_00002': { key: 'grid' },       // Object classification (image)
+  // === Category Filter ===
   'BA_00002': { key: 'filter' },
-  // === 灵敏度/计时 ===
-  'BA_00003': { key: 'timer' },      // 灵敏度计算-计时
-  'BA_10003': { key: 'timer' },      // 灵敏度计算-计数
-  'BA_20003': { key: 'timer' },      // 目标行为过滤
-  // === 事件上报/输出 ===
-  'BA_00004': { key: 'send' },        // 事件上报
-  'BA_00006': { key: 'send' },        // 目标抓拍策略
-  'BA_10004': { key: 'send' },        // 行为类人脸特征上报
-  // === 判断类 ===
-  'BA_00005': { key: 'judge' },      // 区域告警判断
-  'BA_00007': { key: 'judge' },      // 同类目标距离判断
-  'BA_00008': { key: 'judge' },      // 滤波状态判断
-  'BA_90001': { key: 'judge' },      // 目标判断
-  'BA_90002': { key: 'judge' },      // 分支判断
-  'PB_90001': { key: 'judge' },      // 目标判断(图片)
+  // === Sensitivity / timing ===
+  'BA_00003': { key: 'timer' },      // Sensitivity (Timer)
+  'BA_10003': { key: 'timer' },      // Sensitivity (Counter)
+  'BA_20003': { key: 'timer' },      // Target behaviour filter
+  // === Event report / output ===
+  'BA_00004': { key: 'send' },        // Event Report
+  'BA_00006': { key: 'send' },        // Target capture policy
+  'BA_10004': { key: 'send' },        // Behaviour face feature report
+  // === Evaluation ===
+  'BA_00005': { key: 'judge' },      // Region Alarm
+  'BA_00007': { key: 'judge' },      // Same-class target distance
+  'BA_00008': { key: 'judge' },      // Filter state
+  'BA_90001': { key: 'judge' },      // Target Eval
+  'BA_90002': { key: 'judge' },      // Branch
+  'PB_90001': { key: 'judge' },      // Target Eval (image)
 }
 
 /**
- * 根据 actionId 获取图标信息
+ * Get the icon info for an actionId
  * @param {string} actionId
  * @returns {{ key: string }}
  */

@@ -1,4 +1,4 @@
-import axios from 'axios' // 引入 axios
+import axios from 'axios'
 import { message } from '@/utils/message'
 import { currentLocale, t, translateApiMessage } from '@/i18n'
 import { formatActionableApiError, normalizeApiError } from '@/utils/apiError'
@@ -25,10 +25,10 @@ const service = axios.create({
 })
 
 /**
- * request拦截器，附加请求参数
+ * Request interceptor: attaches request parameters
  */
 service.interceptors.request.use(config => {
-  config.headers.fileMode = 1 //告知后端返回相对路径
+  config.headers.fileMode = 1 // Ask the backend to return relative paths
   config.headers.lang = currentLocale.value.replace('-', '_')
   config.headers['Accept-Language'] = currentLocale.value
   Object.assign(config.headers, serviceHeaders())
@@ -41,12 +41,12 @@ service.interceptors.request.use(config => {
 })
 
 /**
- * response拦截器，处理响应
+ * Response interceptor: handles responses
  */
 
 const clearLoginInfo = () => {
   forgetSession()
-  // 使用 hash 路由跳转
+  // Navigate with the hash router
   window.location.hash = '#/boxLogin'
 }
 

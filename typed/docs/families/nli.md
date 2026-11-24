@@ -34,7 +34,7 @@ hypothesis. Typed questions become hypotheses through per-model templates, which
 - Under transformers 5, `AutoTokenizer` rebuilds DeBERTa-v2/v3's normalizer in Python
   (`Replace(\s{2,}|[\n\r\t] → " ")`, NFC, right strip) instead of the file's `Strip` +
   `Precompiled` charsmap. Characters the charsmap would fold then tokenize differently: for example
-  `，` becomes `[UNK]` instead of `,`. In typed-decisions the affected characters are `‑`
+  the full-width comma (U+FF0C) becomes `[UNK]` instead of `,`. In typed-decisions the affected characters are `‑`
   (U+2011), U+202F, `’`, `–`, `—` and `…`, which touch 70 of the 400 states.
 - The checkpoint was trained under transformers 4.37.2, which loaded the file verbatim.
 - So the reference, and the pipeline check built on it, tokenizes with the file

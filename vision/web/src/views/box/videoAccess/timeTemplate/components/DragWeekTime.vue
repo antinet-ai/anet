@@ -28,7 +28,7 @@
 								<div v-if="item.fragments.length" :key="item.weekValue" class="dwt-select-item">
 									<div class="dwt-select-label">{{ item.weekName }}{{ localeColon }}</div>
 									<div class="dwt-sleect-info">
-										<span @click="openTimeConfig(el)" v-for="(el, i) in item.fragments" :key="i">{{ el.begin }}~{{ el.end }}{{ i == item.fragments.length - 1 ? '' : '、' }}</span>
+										<span @click="openTimeConfig(el)" v-for="(el, i) in item.fragments" :key="i">{{ el.begin }}~{{ el.end }}{{ i == item.fragments.length - 1 ? '' : ', ' }}</span>
 									</div>
 								</div>
 							</template>
@@ -38,7 +38,7 @@
 			</tbody>
 		</table>
 		<div v-show="canSelect" class="dwt-layer" :style="{ width: layer.width + 'px', height: layer.height + 'px', left: layer.left + 'px', top: layer.top + 'px' }"></div>
-		<!-- 时间调整弹窗 -->
+		<!-- Time adjustment dialog -->
 		<el-dialog :title="t('boxOther.timeRangeConfig')" v-model="timeConfig.show" width="400px" center append-to-body class="ui-admin-dialog">
 			<el-form ref="timeConfigForm" :model="timeConfig.form" :rules="timeConfig.rules">
 				<el-form-item prop="value">

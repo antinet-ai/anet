@@ -10,7 +10,7 @@
             <VisualQuestionEditor v-model="paramz[index].value" />
           </el-form-item>
 
-          <!-- select选择框 -->
+          <!-- Select -->
           <el-form-item v-if="item.type == 'select' && item.isColumn == true && showForm(item.senior)">
             <template #label>
               <span style="position:relative">
@@ -32,7 +32,7 @@
             </el-select>
           </el-form-item>
 
-          <!-- switch 新加 -->
+          <!-- Switch -->
           <el-form-item
             v-if="item.type == 'switch' && item.isColumn == true && showForm(item.senior)">
             <template #label>
@@ -52,7 +52,7 @@
             <el-switch v-model="paramz[index].value" active-color="var(--theme-success, #13ce66)" active-value="1" inactive-value="0"></el-switch>
           </el-form-item>
 
-          <!-- checkbox组 -->
+          <!-- Checkbox group -->
           <el-form-item v-if="item.type == 'check' && item.isColumn == true && showForm(item.senior)">
             <template #label>
               <span style="position:relative">
@@ -73,7 +73,7 @@
             </el-checkbox-group>
           </el-form-item>
 
-          <!-- radio组 -->
+          <!-- Radio group -->
           <el-form-item
             v-if="item.type == 'radio' && item.isColumn == true && showForm(item.senior)">
             <template #label>
@@ -95,7 +95,7 @@
             </el-radio-group>
           </el-form-item>
 
-          <!-- slider组 -->
+          <!-- Slider group -->
           <el-form-item v-if="item.type == 'slider' && item.isColumn == true && showForm(item.senior)">
             <template #label>
               <span style="position:relative">
@@ -114,7 +114,7 @@
               :max="Number(item.range.split(',')[1])" style="width:210px"></el-slider>
           </el-form-item>
 
-          <!-- 文本域组 -->
+          <!-- Textarea group -->
           <el-form-item v-if="item.type == 'textarea' && item.isColumn == true && showForm(item.senior)">
             <template #label>
               <span style="position:relative">
@@ -133,7 +133,7 @@
               :autosize="{ minRows: 2, maxRows: 4 }" maxlength="500"></el-input>
           </el-form-item>
 
-          <!-- 输入框组 -->
+          <!-- Input group -->
           <el-form label-position="right" size="small" :model="item" :label-width="labelWidth ? labelWidth : defaultLabelWidth"
             @submit.prevent
             v-if="(item.type == 'number' || item.type == 'text')">
@@ -178,7 +178,7 @@
             </el-form-item>
           </el-form>
 
-          <!-- 定制组件 confidenceConfig-->
+          <!-- Custom component: confidenceConfig -->
           <el-form-item v-if="item.type == 'confidenceConfig' && item.isColumn == true && showForm(item.senior)">
             <template #label>
               <span style="position:relative">
@@ -204,7 +204,7 @@
             </div>
           </el-form-item>
 
-          <!-- 定制组件测距 distanceRate -->
+          <!-- Custom component: distance measurement (distanceRate) -->
           <el-form-item v-if="item.type == 'distanceRate' && item.isColumn == true && showForm(item.senior)">
             <template #label>
               <span style="position:relative">
@@ -225,7 +225,7 @@
             </div>
           </el-form-item>
 
-          <!-- 工服库，机务库 -->
+          <!-- Work uniform library, maintenance crew library -->
           <el-form-item
             v-if="(item.type == 'commoditySet' || item.type == 'workClothesSet') && item.isColumn == true && showForm(item.senior)">
             <template #label>
@@ -248,7 +248,7 @@
             </el-select>
           </el-form-item>
 
-          <!-- 人脸库 -->
+          <!-- Face library -->
           <el-form-item v-if="item.type == 'faceSet' && item.isColumn == true && showForm(item.senior)">
             <template #label>
               <span style="position:relative">
@@ -271,7 +271,7 @@
               }"></el-transfer>
           </el-form-item>
 
-          <!-- 输入联动 -->
+          <!-- Linked inputs -->
           <div
             v-if="(item.type == 'switch' || item.type == 'select') && showForm(item.senior) && item.children.length > 0">
             <div v-for="(el, childIdx) in item.children" :key="childIdx">
@@ -319,7 +319,7 @@
                   </template>
                   <el-switch v-model="el.value" active-color="var(--theme-success, #13ce66)" active-value="1" inactive-value="0"></el-switch>
                 </el-form-item>
-                <!-- checkbox组 -->
+                <!-- Checkbox group -->
                 <el-form-item v-if="el.type == 'check' && el.isColumn == true && showForm(el.senior)">
                   <template #label>
                     <span style="position:relative">
@@ -360,7 +360,7 @@
                       }}</el-radio>
                   </el-radio-group>
                 </el-form-item>
-                <!-- slider组 -->
+                <!-- Slider group -->
                 <el-form-item v-if="el.type == 'slider' && el.isColumn == true && showForm(el.senior)">
                   <template #label>
                     <span style="position:relative">
@@ -378,7 +378,7 @@
                   <el-slider v-model="el.value" :min="Number(item.range.split(',')[0])"
                     :max="Number(el.range.split(',')[1])" style="width:210px"></el-slider>
                 </el-form-item>
-                <!-- 文本域组 -->
+                <!-- Textarea group -->
                 <el-form-item v-if="el.type == 'textarea' && el.isColumn == true && showForm(el.senior)">
                   <template #label>
                     <span style="position:relative">
@@ -439,7 +439,7 @@
                       :min="-100" :max="100"></el-slider>
                   </div>
                 </el-form-item>
-                <!-- 定制组件测距 distanceRate -->
+                <!-- Custom component: distance measurement (distanceRate) -->
                 <el-form-item v-if="el.type == 'distanceRate' && el.isColumn == true && showForm(el.senior)">
                   <template #label>
                     <span style="position:relative">
@@ -460,7 +460,7 @@
                   </div>
                 </el-form-item>
 
-                <!-- 工服库，机务库 -->
+                <!-- Work uniform library, maintenance crew library -->
                 <el-form-item
                   v-if="(el.type == 'commoditySet' || el.type == 'workClothesSet') && el.isColumn == true && showForm(el.senior)">
                   <template #label>
@@ -482,7 +482,7 @@
                       :value="obj.value"></el-option>
                   </el-select>
                 </el-form-item>
-                <!-- 人脸库 -->
+                <!-- Face library -->
                 <el-form-item v-if="el.type == 'faceSet' && el.isColumn == true && showForm(el.senior)">
                   <template #label>
                     <span style="position:relative">
@@ -508,7 +508,7 @@
             </div>
           </div>
 
-          <!-- 输入框组-一行 -->
+          <!-- Input group, single row -->
           <el-form label-position="right" size="small" :model="item" :label-width="labelWidth ? labelWidth : defaultLabelWidth"
             @submit.prevent>
             <el-form-item v-if="item.type == 'initialPoint' && showForm(item.senior)" prop="value"
@@ -748,7 +748,7 @@ const dependsOn = (newVal) => {
     } else if (item.type == 'endPoint') {
       endPoint = item
     } else {
-      // 确保所有字段都有值，优先使用 value，其次使用 defaultValue
+      // Make sure every field has a value: value first, then defaultValue
       if (item.value === null || item.value === undefined) {
         item.value = item.defaultValue ?? ''
       }
@@ -771,12 +771,12 @@ const validateAndCollect = async () => {
 }
 
 const validInput = (obj) => {
-  console.log('validInput 接收到的数据:', JSON.parse(JSON.stringify(obj)))
+  console.log('validInput received:', JSON.parse(JSON.stringify(obj)))
 
   if (obj && obj.length) {
     const arr = filterTaskParamsForSubmission(filterChannelEditableParams(obj))
 
-    console.log('过滤后的验证数据:', JSON.parse(JSON.stringify(arr)))
+    console.log('Filtered validation data:', JSON.parse(JSON.stringify(arr)))
 
     for (let i = 0; i < arr.length; i++) {
       const param = arr[i]
@@ -784,22 +784,22 @@ const validInput = (obj) => {
         proxy.$message.error(t('visualQuestions.invalid'))
         return false
       }
-      console.log(`验证字段 ${param.name}:`, param.value, '类型:', param.type)
+      console.log(`Validating field ${param.name}:`, param.value, 'type:', param.type)
 
-      // 检查必填字段
+      // Check required fields
       if (param.regexpr) {
-        // 确保值不为空
+        // Make sure the value is not empty
         const valueToCheck = (param.value !== null && param.value !== undefined) ? param.value.toString() : ''
 
         let reg = parseRegExpr(param.regexpr)
         try {
           if (!reg.test(valueToCheck)) {
-            console.error(`${param.name} 验证失败:`, valueToCheck, '正则:', param.regexpr)
+            console.error(`${param.name} failed validation:`, valueToCheck, 'regex:', param.regexpr)
             proxy.$message.error(t('validate.fieldInvalid', { field: param.name }))
             return false
           }
         } catch (e) {
-          console.error('正则有误==>', e)
+          console.error('Invalid regex:', e)
           proxy.$message.error(t('validate.regexInvalid', { field: param.name }))
           return false
         }
@@ -1001,13 +1001,13 @@ button {
   text-align: right !important;
 }
 
-/* 确保所有表单项的label都右对齐 */
+/* Right-align every form item label */
 .demo-dynamic .el-form-item__label {
   text-align: right !important;
   justify-content: flex-end !important;
 }
 
-/* 修复可能的flex布局问题 */
+/* Fix possible flex layout issues */
 .demo-dynamic .el-form-item .el-form-item__label {
   display: flex !important;
   align-items: center !important;

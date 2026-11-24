@@ -41,7 +41,7 @@
       </div>
     </div>
 
-    <!-- 卡片网格 -->
+    <!-- Card grid -->
     <div class="model-grid">
       <div
         v-for="model in filteredModels"
@@ -52,7 +52,6 @@
           <div class="repo-model-icon" aria-hidden="true"><AlgorithmTypeIcon :type="getModelIconType(model)" /></div>
           <div class="card-info">
             <div class="card-title" :title="getModelDisplay(model).title">{{ getModelDisplay(model).title }}</div>
-            <div v-if="getModelDisplay(model).subtitle" class="card-subtitle" :title="getModelDisplay(model).subtitle">{{ getModelDisplay(model).subtitle }}</div>
             <div class="card-tags"><span class="model-type-tag">{{ getModelTypeLabel(model) }}</span></div>
           </div>
         </div>
@@ -76,7 +75,7 @@
       </div>
     </div>
 
-    <!-- 分页（仅"全部"Tab时显示） -->
+    <!-- Pagination (shown only on the "All" tab) -->
     <div class="pagination-container" v-show="!activeTypeTab">
       <el-pagination
         @size-change="handleSizeChange"
@@ -89,7 +88,7 @@
       />
     </div>
 
-    <!-- 添加模型对话框 -->
+    <!-- Add model dialog -->
     <el-dialog :title="addModelDialogTitle" v-model="uploadAlgorithmicVisible" width="500px" center @close="uploadAlgorithmicClosed" class="ui-admin-dialog">
       <el-form ref="addModelFormRef" :model="addModelForm" :rules="addModelRules" :label-width="currentLocale === 'en-US' ? '180px' : '120px'" size="small">
         <el-form-item :label="t('glossary.mainType')" prop="modelMainType">
@@ -121,7 +120,7 @@
             <el-option label="BGR" value="bgr"></el-option>
           </el-select>
         </el-form-item>
-        <!-- 普通类型或 RKLLM 语言模型：单个主模型文件上传 -->
+        <!-- Standard type or RKLLM language model: upload one main model file -->
         <el-form-item v-if="addModelForm.modelType !== 'sam2'" :label="t('glossary.modelFile')" prop="modelFile">
           <el-upload ref="uploadModelFileRef" action="#" :file-list="addModelForm.modelFileList" :limit="1" :auto-upload="false" :accept="addModelPrimaryFileExtension" :on-change="handleModelFileChange" :on-remove="handleModelFileRemove">
             <el-button size="small" type="primary" class="ui-secondary-button">{{ t('action.browse') }}</el-button>
@@ -138,7 +137,7 @@
             </template>
           </el-upload>
         </el-form-item>
-        <!-- SAM2类型：两个模型文件上传 -->
+        <!-- SAM2 type: upload two model files -->
         <el-form-item v-if="addModelForm.modelType === 'sam2'" label="Encoder" prop="encoderFile">
           <el-upload ref="uploadEncoderFileRef" action="#" :file-list="addModelForm.encoderFileList" :limit="1" :auto-upload="false" :accept="modelFileExtension" :on-change="handleEncoderFileChange" :on-remove="handleEncoderFileRemove">
             <el-button size="small" type="primary" class="ui-secondary-button">{{ t('action.browse') }}</el-button>
@@ -155,7 +154,7 @@
             </template>
           </el-upload>
         </el-form-item>
-        <!-- dino 模型：vocab.txt -->
+        <!-- dino model: vocab.txt -->
         <el-form-item v-if="addModelForm.modelType === 'dino'" label="vocab.txt" prop="vocabFile">
           <el-upload ref="uploadVocabFileRef" action="#" :file-list="addModelForm.vocabFileList" :limit="1" :auto-upload="false" accept=".txt" :on-change="handleVocabFileChange" :on-remove="handleVocabFileRemove">
             <el-button size="small" type="primary" class="ui-secondary-button">{{ t('action.browse') }}</el-button>
@@ -172,7 +171,7 @@
             </template>
           </el-upload>
         </el-form-item>
-        <!-- qwen3vl/qwen3_5 模型：tokenizer.json -->
+        <!-- qwen3vl/qwen3_5 model: tokenizer.json -->
         <el-form-item v-if="addModelForm.modelType === 'qwen3vl' || addModelForm.modelType === 'qwen3_5'" label="tokenizer.json" prop="tokenizerFile">
           <el-upload ref="uploadTokenizerFileRef" action="#" :file-list="addModelForm.tokenizerFileList" :limit="1" :auto-upload="false" accept=".json" :on-change="handleTokenizerFileChange" :on-remove="handleTokenizerFileRemove">
             <el-button size="small" type="primary" class="ui-secondary-button">{{ t('action.browse') }}</el-button>
@@ -195,7 +194,6 @@
         <div class="detail-icon"><AlgorithmTypeIcon :type="getModelIconType(detailModel)" /></div>
         <div class="detail-title-area">
           <h3>{{ detailModelDisplay.title }}</h3>
-          <div v-if="detailModelDisplay.subtitle" class="detail-subtitle">{{ detailModelDisplay.subtitle }}</div>
           <div class="detail-badges">
             <span class="model-type-tag">{{ getModelTypeLabel(detailModel) }}</span>
             <span class="alg-count-badge">{{ t('glossary.linkedSceneTasks', { n: getModelAlgCount(detailModel.modelCode) }) }}</span>
@@ -225,7 +223,7 @@
           <el-table-column prop="class_name" :label="t('glossary.classId')" />
           <el-table-column prop="threshold" :label="t('field.threshold')">
             <template #default="scope">
-              <span v-if="scope.row.threshold">{{ Array.isArray(scope.row.threshold) ? scope.row.threshold.join('，') : scope.row.threshold }}</span>
+              <span v-if="scope.row.threshold">{{ Array.isArray(scope.row.threshold) ? scope.row.threshold.join(', ') : scope.row.threshold }}</span>
             </template>
           </el-table-column>
         </el-table>
@@ -247,7 +245,7 @@
       </template>
     </el-dialog>
 
-    <!-- 修改模型对话框 -->
+    <!-- Edit model dialog -->
     <el-dialog :title="editModelDialogTitle" v-model="editModelDialogVisible" width="500px" center @close="editModelDialogVisible = false" class="ui-admin-dialog">
       <el-form ref="editModelFormRef" :model="editModelForm" :rules="editModelRules" :label-width="currentLocale === 'en-US' ? '180px' : '120px'" size="small">
         <el-form-item label="model code" prop="modelCode">
@@ -268,7 +266,7 @@
       </template>
     </el-dialog>
 
-    <!-- 删除模型确认对话框 -->
+    <!-- Delete model confirmation dialog -->
     <el-dialog :title="t('glossary.deleteConfirmTitle')" v-model="deleteModelDialogVisible" width="500px" center @close="deleteModelDialogVisible = false" class="ui-admin-dialog">
       <div style="text-align: center; padding: 20px 0;">
         <p style="font-size: 16px; margin-bottom: 10px;">{{ t('glossary.deleteModelConfirm', { name: deleteModelInfo.modelName, code: deleteModelInfo.modelCode }) }}</p>
@@ -282,7 +280,7 @@
       </template>
     </el-dialog>
 
-    <!-- 导入模型对话框 -->
+    <!-- Import model dialog -->
     <el-dialog :title="t('action.importModel')" v-model="importModelDialogVisible" width="500px" center @close="importModelDialogClosed" class="ui-admin-dialog">
       <div>
         <div class="upload-div">{{ t('glossary.selectModelPackage') }}</div>
@@ -328,9 +326,9 @@ const SearchIcon = Search
 
 const { proxy } = getCurrentInstance()
 const router = useRouter()
-const getModelDisplay = (model) => resolvePresetModelDisplay(model, currentLocale.value)
+const getModelDisplay = (model) => resolvePresetModelDisplay(model)
 
-// ── 搜索与筛选 ──
+// ── Search and filter ──
 const searchKeyword = ref('')
 const handleSearch = () => { pageData.pageNum = 1 }
 
@@ -340,14 +338,14 @@ const switchTypeTab = (val) => {
   pageData.pageNum = 1
 }
 
-// ── 模型类型映射 ──
-// 通过对每个子类型调用 atomicModelList 来建立可靠映射
+// ── Model type mapping ──
+// Build a reliable mapping by calling atomicModelList for each subtype
 const modelTypeMap = ref({})       // modelCode → subType (e.g. 'classify', 'yolov8_det')
 const modelMainTypeMap = ref({})   // modelCode → mainType (e.g. 'detect', 'classify')
 const allModelsByType = ref({})    // mainType → [model, model, ...]
 const allModelsCount = ref(0)
 
-// 子类型 → 主类型的映射表
+// Subtype → main type map
 const subTypeToMain = {
   yolov5_det: 'detect', yolov8_det: 'detect', yolov9_det: 'detect',
   yolov11_det: 'detect', yolov12_det: 'detect', yolo26_det: 'detect',
@@ -389,13 +387,13 @@ const loadModelTypes = () => {
   })
 }
 
-// 获取模型的主类型
+// Get the main type of a model
 const getModelMainType = (model) => {
-  // 优先用已建立的映射
+  // Prefer the mapping already built
   const mapped = modelMainTypeMap.value[model.modelCode]
   if (mapped) return mapped
 
-  // fallback：名称推断
+  // Otherwise infer it from the name
   const name = (model.modelName || '').toLowerCase()
   if (/dino/i.test(name)) return 'foundation'
   if (/sam2/i.test(name)) return 'foundation'
@@ -422,7 +420,7 @@ const filteredModels = computed(() => {
   return matchingModels.value.slice(start, start + pageData.pageSize)
 })
 
-// 类型 Tab 计数：使用按类型查询的精确结果
+// Type tab counts: use the exact per-type query results
 const modelTypeTabs = computed(() => {
   const byType = allModelsByType.value
   return [
@@ -436,7 +434,7 @@ const modelTypeTabs = computed(() => {
   ]
 })
 
-// ── 模型类型视觉映射 ──
+// ── Model type visual mapping ──
 const getModelTypeLabel = (model) => {
   return modelTypeMap.value[model?.modelCode] || model?._subType || getModelMainType(model) || 'unknown'
 }
@@ -450,7 +448,7 @@ const getModelIconType = (model) => {
   return modelMainTypeMap.value[model?.modelCode] || model?._mainType || subTypeToMain[subtype] || 'other'
 }
 
-// ── 模型使用状态（通过 algorithmInquire 获取算法列表中的 models 字段关联） ──
+// ── Model usage state (linked through the models field of the algorithm list from algorithmInquire) ──
 const modelUsageMap = ref({})
 const loadAlgUsage = () => {
   const params = { pageNum: 1, pageSize: 999 }
@@ -488,7 +486,7 @@ const getModelAlgCount = (modelCode) => {
   return modelUsageMap.value[modelCode]?.tasks?.length || 0
 }
 
-// ── 详情弹窗内操作 ──
+// ── Actions inside the detail dialog ──
 const editFromDetail = () => {
   modelDetailDialogVisible.value = false
   editClick(detailModel.value)
@@ -498,7 +496,7 @@ const deleteFromDetail = () => {
   deleteClick(detailModel.value)
 }
 
-// ── 原有数据 ──
+// ── Existing data ──
 const allModels = ref([])
 
 const pageData = reactive({
@@ -761,7 +759,7 @@ const addModelRules = {
           return
         }
         if (!addModelForm.visionFileList || addModelForm.visionFileList.length === 0) {
-          callback(new Error('RKNN Qwen3.5 需要上传 vision.rknn'))
+          callback(new Error('RKNN Qwen3.5 requires a vision.rknn upload'))
         } else {
           callback()
         }
@@ -992,7 +990,7 @@ const sureImportModel = async () => {
       proxy.$message.success(t('validate.importSucceeded'))
       importModelDialogVisible.value = false
       searchList()
-      // 延迟二次刷新，等待后端完成文件处理
+      // Refresh again after a delay, once the backend has processed the files
       setTimeout(() => { searchList() }, 1500)
     } else {
       const msg = (res?.resMsg && res.resMsg[0]?.msgText) || t('validate.importFailed')
@@ -1240,7 +1238,7 @@ const sureAddModel = async () => {
         !addModelForm.visionFileList ||
         addModelForm.visionFileList.length === 0
       ) {
-        proxy.$message.warning('RKNN Qwen3.5 需要上传 vision.rknn')
+        proxy.$message.warning('RKNN Qwen3.5 requires a vision.rknn upload')
         return
       }
       const languageFile =
@@ -1388,7 +1386,7 @@ const sureAddModel = async () => {
       uploadAlgorithmicVisible.value = false
       pageData.pageNum = 1
       refreshModelRepository()
-      // 延迟二次刷新，等待后端完成文件处理
+      // Refresh again after a delay, once the backend has processed the files
       setTimeout(() => { refreshModelRepository() }, 1500)
     } else {
       const msg = (d.resMsg && d.resMsg[0] && d.resMsg[0].msgText) || t('common.addFailed')
@@ -1537,15 +1535,6 @@ onMounted(() => {
     overflow-wrap: anywhere;
   }
   .card-tags { margin-bottom: 0; }
-  .card-subtitle {
-    margin-bottom: 4px;
-    color: var(--text-secondary);
-    font-size: 12px;
-    line-height: 18px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
   .model-type-tag { padding: 0; background: transparent; color: var(--text-secondary); font-size: 12px; line-height: 18px; }
   .model-metadata {
     display: grid;
@@ -1593,7 +1582,7 @@ onMounted(() => {
 
 .model-type-tag { color: var(--text-secondary); font-size: 12px; }
 
-// ── 增强详情弹窗 ──
+// ── Enhanced detail dialog ──
 .detail-header {
   display: flex;
   align-items: center;
@@ -1617,13 +1606,6 @@ onMounted(() => {
 .detail-title-area {
   min-width: 0;
   h3 { margin: 0 0 6px; font-size: 18px; color: var(--text-primary); }
-}
-.detail-subtitle {
-  margin-bottom: 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
 }
 .detail-badges {
   display: flex;
@@ -1659,7 +1641,7 @@ onMounted(() => {
   }
 }
 
-// ── 使用状态 ──
+// ── Usage state ──
 .usage-task-item {
   display: flex;
   align-items: center;
@@ -1678,7 +1660,7 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-// ── 弹窗通用 ──
+// ── Shared dialog helpers ──
 .upload-div {
   margin-left: 20px;
   margin-bottom: 10px;

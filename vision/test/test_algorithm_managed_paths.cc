@@ -251,7 +251,7 @@ TEST_CASE("Algorithm layout save writes only to the managed algorithm root",
     request.algorithmCategory    = "1";
     request.algorithmUsage       = "1";
     request.confVersionId        = "default-505";
-    request.configVersionName    = "默认";
+    request.configVersionName    = "Default";
     request.algorithmMetadata    = "{}";
     request.algorithmProcessdata = "[]";
     request.atomicList           = "[]";

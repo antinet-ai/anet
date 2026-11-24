@@ -15,11 +15,13 @@ AlarmReviewSubject SelectAlarmReviewSubject(const DataAlarmUnit& alarm, const st
 }
 
 std::string AlarmReviewInstruction(const AlarmReviewSubject& subject) {
-    const std::string prefix = "告警审核。图片为按告警框裁剪后的目标图。";
+    const std::string prefix = "Alarm review. The image is the target cropped to the alarm box. ";
     if (subject.source == "generic")
-        return prefix + "判断图片中是否存在有效目标或对应行为。";
-    return prefix + "判断图片中是否存在【" + subject.text + "】" +
-           (subject.source == "algorithm_name" ? "相关的有效目标或对应行为。" : "目标或对应行为。");
+        return prefix + "Determine whether the image contains a valid target or the corresponding behavior.";
+    if (subject.source == "algorithm_name")
+        return prefix + "Determine whether the image contains a valid target or behavior related to [" +
+               subject.text + "].";
+    return prefix + "Determine whether the image contains the target or behavior [" + subject.text + "].";
 }
 
 namespace {

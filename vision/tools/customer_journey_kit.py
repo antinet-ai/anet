@@ -16,7 +16,7 @@ def main():
     parser.add_argument('command', help='configure, check, or a customer_journey.py command')
     args, rest = parser.parse_known_args()
     repo = args.repo.resolve()
-    casebook = repo / 'test/customer-journey/AnetVision-客户旅程测试用例.xlsx'
+    casebook = repo / 'test/customer-journey/AnetVision-Customer-Journey-Test-Cases.xlsx'
     if not casebook.is_file():
         parser.error('Run from the AnetVision repository, or supply --repo')
     if not (root / 'resources.private.json').is_file():

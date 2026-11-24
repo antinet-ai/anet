@@ -23,7 +23,7 @@ import Upload from '../../components/Upload.vue'
 import { t, currentLocale } from '@/i18n'
 import { uploadFileInChunks, UploadPurpose } from '@/utils/chunkUpload'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'InfoCreate'
 })
@@ -123,7 +123,7 @@ function validatePersonID(rule, value, callback) {
     let len = 0
     for (let i = 0; i < value.length; i++) {
       const c = value.charCodeAt(i)
-      //单字节加1
+      // Single-byte characters count as 1
       if ((c >= 0x0001 && c <= 0x007e) || (0xff60 <= c && c <= 0xff9f)) {
         len++
       } else {

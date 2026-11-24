@@ -1,56 +1,55 @@
 ---
-title: AnetVision 系统使用指南
-description: 从首次检测到 AI 能力配置、Pipeline 编排和第三方模型接入的任务式使用路径。
-prev:
-  text: 文档首页
-  link: /
+title: Using AnetVision
+description: Task-oriented guides from the first detection through AI configuration, Pipeline orchestration, and third-party model integration.
+prev: false
 next:
-  text: 快速开始：部署、登录与首次检测
+  text: "Quick Start: Deployment, Sign-In, and First Detection"
   link: /tutorials/01-quickstart/quickstart
 ---
 
-# AnetVision 系统使用指南
+# Using AnetVision
 
-这套指南围绕真实任务组织内容。每篇都从明确目标开始，以可观察、可复测的结果结束。
-第一次使用时建议按顺序完成；已有经验的读者可以按下面三组直接进入所需任务。
+These guides are organized around real tasks. Each starts from a defined goal and ends with an observable,
+repeatable result. First-time users should follow the sequence; experienced users can enter through one of
+the three groups below.
 
-## 基础使用
+## Basic Use
 
-| 指南 | 适合场景 | 最终结果 |
+| Guide | Use it when | Final result |
 | --- | --- | --- |
-| [快速开始：部署、登录与首次检测](./01-quickstart/quickstart.md) | 第一次部署或连接系统 | 视频通道运行，实时展示与事件中心验证第一条检测 |
-| [场景任务配置：通道、区域、参数与告警](./02-scenario-config/scenario-config.md) | 把内置算法配置成业务任务 | 区域、参数和策略持久化，正负样本证明告警规则生效 |
+| [Quick Start: Deployment, Sign-In, and First Detection](01-quickstart/quickstart.md) | Deploying or connecting for the first time | A running video channel and a first result verified in Live View and Event Center |
+| [Scenario Task Configuration: Channels, Regions, Parameters, and Alarms](02-scenario-config/scenario-config.md) | Turning a built-in algorithm into a business task | Persisted region, parameters, and schedule with positive and negative alarm evidence |
 
-## AI 能力配置
+## AI Capability Configuration
 
-| 指南 | 适合场景 | 最终结果 |
+| Guide | Use it when | Final result |
 | --- | --- | --- |
-| [VLM 与 DINO：提示词驱动的视觉任务](./03-vlm-guide/vlm-guide.md) | 验证状态判断或开放类别定位 | 固定样本证明 VLM 判断和 DINO 检测框符合提示词定义 |
+| [VLM and DINO: Prompt-Driven Vision Tasks](03-vlm-guide/vlm-guide.md) | Exploring a state decision or open-vocabulary target | Fixed samples show that VLM decisions and DINO boxes match the prompt definition |
 
-## 高级扩展
+## Advanced Extensions
 
-| 指南 | 适合场景 | 最终结果 |
+| Guide | Use it when | Final result |
 | --- | --- | --- |
-| [算法编排：修改与创建 Pipeline](./04-pipeline-orchestration/pipeline-orchestration.md) | 修改规则链路或创建新业务流程 | Pipeline 节点可持久化，正负样本和重启验证通过 |
-| [第三方模型接入：转换、上传与验证](./05-model-porting/model-porting.md) | 将自有模型带入 AnetVision | 模型加载、推理、解析、事件和持续运行均有证据 |
+| [Pipeline Orchestration: Modify and Create Pipelines](04-pipeline-orchestration/pipeline-orchestration.md) | Changing a rule chain or creating new business logic | Nodes persist and the Pipeline passes positive, negative, and restart checks |
+| [Third-Party Model Integration: Convert, Upload, and Validate](05-model-porting/model-porting.md) | Bringing a custom model into AnetVision | Evidence covers loading, inference, parsing, events, and sustained operation |
 
-## 推荐路径
+## Recommended Paths
 
-- **首次体验**：快速开始 → 场景任务配置。
-- **长尾需求验证**：场景任务配置 → VLM 与 DINO。
-- **自定义业务逻辑**：场景任务配置 → 算法编排。
-- **自有模型部署**：算法编排 → 第三方模型接入。
+- **First experience**: Quick Start → Scenario Task Configuration.
+- **Long-tail requirement exploration**: Scenario Task Configuration → VLM and DINO.
+- **Custom business logic**: Scenario Task Configuration → Pipeline Orchestration.
+- **Custom model deployment**: Pipeline Orchestration → Third-Party Model Integration.
 
-不要跳过前一篇的最终验收。模型能上传、任务能保存或页面有检测框，都只是中间状态；
-每条路径都应完成相应的结果和失败路径验证。
+Do not skip the final acceptance of the preceding guide. An uploaded model, a saved task, or a visible box
+is only an intermediate state; every path includes result and failure-path validation.
 
-## 相关文档
+## Related Documentation
 
-- [部署指南](../guide/deployment.md)
-- [运行配置](../guide/configuration.md)
-- [故障排查](../guide/troubleshooting.md)
-- [架构概览](../guide/architecture.md)
-- [模型与资源](../reference/models.md)
-- [HTTP Webhook 参考](../reference/webhook.md)
-- [MQTT 接入参考](../reference/mqtt.md)
-- [CI 与质量检查](../development/ci.md)
+- [Deployment Guide](../guide/deployment.md)
+- [Runtime Configuration](../guide/configuration.md)
+- [Troubleshooting](../guide/troubleshooting.md)
+- [Architecture Overview](../guide/architecture.md)
+- [Models and Resources](../reference/models.md)
+- [HTTP Webhook Reference](../reference/webhook.md)
+- [MQTT Reference](../reference/mqtt.md)
+- [CI and Quality Checks](../development/ci.md)

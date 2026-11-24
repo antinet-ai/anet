@@ -16,82 +16,6 @@ const sanitizeSegment = (value) =>
     .replace(/_{2,}/g, '_')
     .replace(/^_|_$/g, '')
 
-const zhFallbackTerms = [
-  ['图片语言视觉大模型', 'Image-Language-Vision Foundation Model'],
-  ['图片分割大模型', 'Image-Segmentation Foundation Model'],
-  ['图片检测大模型', 'Image-Detection Foundation Model'],
-  ['图片检测分类任务', 'Image Detection & Classification Task'],
-  ['图片检测任务', 'Image Detection Task'],
-  ['视觉语言大模型', 'Vision-Language Foundation Model'],
-  ['视觉分割大模型', 'Vision-Segmentation Foundation Model'],
-  ['视觉检测大模型', 'Vision-Detection Foundation Model'],
-  ['区域入侵', 'Regional Intrusion'],
-  ['吸烟检测', 'Smoking Detection'],
-  ['区域人数统计', 'Regional People Counting'],
-  ['人脸比对', 'Face Comparison'],
-  ['未穿工服', 'No Uniform'],
-  ['人流量统计', 'Passenger Flow Statistics'],
-  ['安全帽检测算法', 'Safety Helmet Detection Algorithm'],
-  ['安全帽手机检测', 'Safety Helmet Phone Detection'],
-  ['玩手机检测', 'Phone Usage Detection'],
-  ['手机检测', 'Phone Detection'],
-  ['离岗检测', 'Off-post Detection'],
-  ['未戴安全帽', 'No Safety Helmet'],
-  ['最小headShoulder尺寸', 'Minimum Head-shoulder Size'],
-  ['headShoulder检测方式', 'Head-shoulder Detection Method'],
-  ['category0检测方式', 'Category 0 Detection Method'],
-  ['区域名称', 'Region Name'],
-  ['告警时间间隔（秒）', 'Alarm Interval (sec)'],
-  ['告警时间间隔', 'Alarm Interval'],
-  ['告警次数', 'Alarm Count'],
-  ['灵敏度', 'Sensitivity'],
-  ['静止目标去重时间(小时)', 'Stationary Target Deduplication Duration (hours)'],
-  ['静止目标去重时间（小时）', 'Stationary Target Deduplication Duration (hours)'],
-  ['静止目标去重时间', 'Stationary Target Deduplication Duration'],
-  ['静止目标去重', 'Stationary Target Deduplication'],
-  ['静止目标重叠率', 'Stationary Target Overlap Rate'],
-  ['目标数量阈值', 'Target Count Threshold'],
-  ['区域中的目标数', 'Target Count in Region'],
-  ['追踪历史帧数', 'Tracking History Frames'],
-  ['追踪半径', 'Tracking Radius'],
-  ['追踪帧数', 'Tracking Frames'],
-  ['静止阈值', 'Still Threshold'],
-  ['检测时间单位', 'Detection Time Unit'],
-  ['检测时间', 'Detection Time'],
-  ['检测方式', 'Detection Method'],
-  ['最小', 'Minimum '],
-  ['尺寸', ' Size'],
-  ['底部', 'Bottom'],
-  ['中心', 'Center'],
-  ['顶部', 'Top'],
-  ['置信度偏移', ' Confidence Offset'],
-  ['置信度', ' Confidence'],
-  ['category0', 'Category 0'],
-  ['headShoulder', 'Head-shoulder'],
-  ['安全帽', 'Safety Helmet'],
-  ['头盔', 'Helmet'],
-  ['行人', 'Pedestrian'],
-  ['检测', ' Detection'],
-  ['秒', 's'],
-  ['小时', 'hours']
-]
-
-const hasChinese = (value) =>
-  typeof value === 'string' && /[\u3400-\u9fff]/.test(value)
-
-export const resolveResourceFallbackText = (value) => {
-  if (!hasChinese(value) || i18n.global.locale.value === 'zh-CN') return value
-  let result = zhFallbackTerms.reduce(
-    (text, [source, target]) => text.replaceAll(source, target),
-    value
-  )
-  // Normalize Chinese parentheses to English
-  result = result.replace(/（/g, ' (').replace(/）/g, ')')
-  // Insert space between concatenated English segments, e.g. "PedestrianDetection" -> "Pedestrian Detection".
-  result = result.replace(/([a-z)])([A-Z])/g, '$1 $2')
-  return result.replace(/\s+/g, ' ').trim()
-}
-
 /**
  * Resolve a single i18n-enabled field on an item.
  *
@@ -110,7 +34,7 @@ export const resolveI18nText = (item, field = 'name', fallback = '') => {
   if (key && te(key)) {
     return t(key)
   }
-  return resolveResourceFallbackText(item[field] ?? fallback)
+  return item[field] ?? fallback
 }
 
 /**
@@ -129,7 +53,7 @@ export const resolveI18nOptionLabel = (option) => {
   if (key && te(key)) {
     return t(key)
   }
-  return resolveResourceFallbackText(option.label || option.name || '')
+  return option.label || option.name || ''
 }
 
 /**
@@ -158,7 +82,7 @@ export const resolveResourceParamText = (
   const paramKey = sanitizeSegment(item.key)
   const fieldSuffix = sanitizeSegment(field)
   const key = `resource.param.${algorithmCode}.${algorithmCode}.${paramKey}.${fieldSuffix}`
-  return te(key) ? t(key) : resolveResourceFallbackText(resolved)
+  return te(key) ? t(key) : resolved
 }
 
 /**
@@ -187,7 +111,7 @@ export const resolveResourceParamOptionLabel = (
   const key =
     `resource.option.${algorithmCode}.${algorithmCode}.${paramKey}.` +
     `${sanitizeSegment(optionValue)}.options_name`
-  return te(key) ? t(key) : resolveResourceFallbackText(resolved)
+  return te(key) ? t(key) : resolved
 }
 
 export const resolveResourceAlgorithmName = (item) => {
@@ -215,7 +139,7 @@ export const resolveResourceAlgorithmName = (item) => {
     const key = `resource.algorithm.${String(code).toLowerCase()}.algorithmname`
     if (te(key)) return t(key)
   }
-  return resolveResourceFallbackText(item.algorithmName || item.name || '')
+  return item.algorithmName || item.name || ''
 }
 
 /**
@@ -224,7 +148,7 @@ export const resolveResourceAlgorithmName = (item) => {
  *
  * Key pattern: resource.algorithm.<algorithmCode>.remark
  *
- * Falls back to item.remark with zhFallbackTerms translation.
+ * Falls back to item.remark.
  *
  * @param {Object} item - Algorithm object with algorithmCode/algorithmId and remark
  * @returns {string}
@@ -236,7 +160,7 @@ export const resolveResourceAlgorithmRemark = (item) => {
     const key = `resource.algorithm.${String(code).toLowerCase()}.remark`
     if (te(key)) return t(key)
   }
-  return resolveResourceFallbackText(item.remark || '')
+  return item.remark || ''
 }
 
 /**
@@ -302,7 +226,7 @@ export const resolveResourceActionName = (item, field = 'actionName') => {
  *
  * Key pattern: resource.action.<actionId>.remark
  *
- * Falls back to item.remark with zhFallbackTerms translation.
+ * Falls back to item.remark.
  *
  * @param {Object} item - Action or flow item with actionId and remark
  * @returns {string}
@@ -317,5 +241,5 @@ export const resolveResourceActionRemark = (item) => {
     const key = `resource.action.${String(id).toLowerCase()}.remark`
     if (te(key)) return t(key)
   }
-  return resolveResourceFallbackText(item.remark || item.description || '')
+  return item.remark || item.description || ''
 }

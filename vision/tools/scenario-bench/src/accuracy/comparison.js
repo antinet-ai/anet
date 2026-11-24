@@ -293,17 +293,17 @@ function renderAccuracyComparisonHtml(comparison) {
   const details = comparison.candidates.map((candidate) => {
     const taskRows = candidate.tasks.map((task) => `<tr><td>${escapeHtml(task.displayName)}<br><span class="note">${escapeHtml(task.id)}</span></td><td>${escapeHtml(task.referenceAlgorithmId ?? '—')} → ${escapeHtml(task.algorithmId)}</td><td>${escapeHtml(shortHashes(task.referenceTaskConfigHashes))} → ${escapeHtml(shortHashes(task.taskConfigHashes))}</td><td>${formatPoints(task.positiveHitRateDeltaPoints)}</td><td>${formatPoints(task.negativeCleanRateDeltaPoints)}</td></tr>`).join('');
     return `<h2>candidate ${candidate.index}</h2>
-      <p>测量环境/算法变化：${escapeHtml(candidate.contextChanges.map((item) => item.field).join(', ') || '无')}。</p>
-      <p>PASS → 非 PASS：${candidate.transitions.passToNonPass.length}；非 PASS → PASS：${candidate.transitions.nonPassToPass.length}。完整 case 差异见 comparison.json。</p>
-      <table><thead><tr><th>任务</th><th>算法 ID</th><th>配置 hash</th><th>正检 Δpp</th><th>误检无告警 Δpp</th></tr></thead><tbody>${taskRows}</tbody></table>`;
+      <p>Measurement environment/algorithm changes: ${escapeHtml(candidate.contextChanges.map((item) => item.field).join(', ') || 'none')}.</p>
+      <p>PASS → non-PASS: ${candidate.transitions.passToNonPass.length}; non-PASS → PASS: ${candidate.transitions.nonPassToPass.length}. See comparison.json for the full per-case differences.</p>
+      <table><thead><tr><th>Task</th><th>Algorithm ID</th><th>Config hash</th><th>Positive Δpp</th><th>Negative no-alarm Δpp</th></tr></thead><tbody>${taskRows}</tbody></table>`;
   }).join('');
   return `<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; object-src 'none'">
-<title>AnetVision 视频样本测量对比</title><style>body{font-family:system-ui,"Microsoft YaHei",sans-serif;margin:24px;color:#1f2937}table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding:8px;text-align:center}th{background:#f1f5f9}.note{color:#64748b;font-size:12px}</style></head>
-<body><h1>AnetVision 视频样本测量对比</h1>
-<p class="note">参考墙钟耗时：${formatDuration(comparison.reference.timing.wallDurationMs)}；protocol v4</p>
-<table><thead><tr><th>结果</th><th>并发</th><th>Wall</th><th>Trial work</th><th>加速</th><th>Saved wall</th><th>正检变化</th><th>误检变化</th><th>状态变化</th><th>ERROR</th><th>Unsettled</th><th>Cleanup failed</th></tr></thead><tbody>${rows}</tbody></table>
+<title>AnetVision Video Sample Measurement Comparison</title><style>body{font-family:system-ui,sans-serif;margin:24px;color:#1f2937}table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding:8px;text-align:center}th{background:#f1f5f9}.note{color:#64748b;font-size:12px}</style></head>
+<body><h1>AnetVision Video Sample Measurement Comparison</h1>
+<p class="note">Reference wall-clock time: ${formatDuration(comparison.reference.timing.wallDurationMs)}; protocol v4</p>
+<table><thead><tr><th>Result</th><th>Concurrency</th><th>Wall</th><th>Trial work</th><th>Speedup</th><th>Saved wall</th><th>Positive change</th><th>Negative change</th><th>Status changes</th><th>ERROR</th><th>Unsettled</th><th>Cleanup failed</th></tr></thead><tbody>${rows}</tbody></table>
 ${details}
 </body></html>\n`;
 }

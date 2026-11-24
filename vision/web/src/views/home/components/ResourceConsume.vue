@@ -1,6 +1,6 @@
 <template>
   <div class="resource-usage">
-    <!-- 评分卡片 -->
+    <!-- Score card -->
     <div class="score-card">
       <div class="score-icon">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
@@ -19,7 +19,7 @@
       </div>
     </div>
 
-    <!-- 资源监控网格 -->
+    <!-- Resource monitoring grid -->
     <div class="charts-container">
       <div
         v-for="(item, index) in resourceList"
@@ -47,7 +47,7 @@
           <span v-if="isResourceAvailable(item)" class="percentage-unit">%</span>
         </div>
 
-        <!-- 细进度条，保留原数值与阈值分类 -->
+        <!-- Thin progress bar, keeping the raw value and threshold class -->
         <div class="progress-wrapper">
           <el-progress
             :percentage="resourcePercent(item)"
@@ -58,7 +58,7 @@
           />
         </div>
 
-        <!-- 使用详情 -->
+        <!-- Usage details -->
         <div class="usage-stats">
           <div class="stat-row">
             <div class="stat-label">
@@ -115,11 +115,11 @@ const resolveResourceName = (item) => {
 const isResourceAvailable = (item) => item?.available !== 0
 const resourcePercent = (item) => isResourceAvailable(item) ? Number(item.usedPercent) || 0 : 0
 
-// 查询硬件资源
+// Query hardware resources
 const queryHardwareResource = () => {
   proxy.$API.queryHardwareResource().then((res) => {
     const { resData } = res
-    // 后端返回的是负载分(0=空闲,100=满载,>100=过载)，取反转为健康分
+    // The backend returns a load score (0 = idle, 100 = full, >100 = overloaded); invert it into a health score
     const loadScore = resData?.customScore ? Number(resData.customScore) : 0
     const healthScore = Math.max(0, Math.min(100, 100 - loadScore))
     customScore.value = healthScore.toFixed(2)
@@ -127,14 +127,14 @@ const queryHardwareResource = () => {
   })
 }
 
-// 启动定时器
+// Start the timer
 const startTimer = () => {
   timer.value = setInterval(() => {
     queryHardwareResource()
   }, 5000)
 }
 
-// 清除定时器
+// Clear the timer
 const clearTimer = () => {
   if (timer.value) {
     clearInterval(timer.value)
@@ -142,21 +142,21 @@ const clearTimer = () => {
   }
 }
 
-// 获取进度条颜色
+// Progress bar colour
 const getProgressColor = (percentage) => {
   if (percentage <= 50) return '#3182ce'
   if (percentage <= 80) return '#f59e0b'
   return '#ef4444'
 }
 
-// 获取渐变色
+// Gradient colour
 const getGradientColor = (percentage) => {
   if (percentage <= 50) return 'linear-gradient(135deg, #3182ce 0%, #4299e1 100%)'
   if (percentage <= 80) return 'linear-gradient(135deg, #f59e0b 0%, #f97316 100%)'
   return 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)'
 }
 
-// 获取评分状态
+// Score state
 const getScoreStatus = (score) => {
   const numScore = Number(score)
   if (numScore >= 90) return 'excellent'
@@ -165,7 +165,7 @@ const getScoreStatus = (score) => {
   return 'danger'
 }
 
-// 获取评分文本
+// Score text
 const getScoreText = (score) => {
   const numScore = Number(score)
   if (numScore >= 90) return t('resource.excellent')
@@ -174,7 +174,7 @@ const getScoreText = (score) => {
   return t('resource.poor')
 }
 
-// 获取环形进度偏移
+// Ring progress offset
 const getRingOffset = (score) => {
   const numScore = Number(score)
   const circumference = 2 * Math.PI * 45
@@ -182,7 +182,7 @@ const getRingOffset = (score) => {
   return offset
 }
 
-// 生命周期
+// Lifecycle
 onMounted(() => {
   queryHardwareResource()
   startTimer()

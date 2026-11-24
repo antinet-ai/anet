@@ -213,7 +213,6 @@ export default {
     failed: 'Operation failed; retry', noDevices: 'No devices found. Check ONVIF, network interface and multicast connectivity, or add manually.'
   },
   locale: {
-    'zh-CN': 'Chinese',
     'en-US': 'English'
   },
   action: {
@@ -2172,57 +2171,6 @@ export default {
         presence: 'A candidate alarm is produced when any valid upstream target is inside the decision region. Target classes are determined by the upstream model and category filter.',
         unknown: 'This configuration contains a legacy rule value that the current interface cannot recognize. Use compatibility mode for read-only inspection to avoid overwriting it.'
       }
-    },
-    actionNames: {
-      '目标检测算法': 'Target Detection',
-      '目标分类算法': 'Target Classification',
-      '追踪算法': 'Tracking',
-      '关键点算法': 'Keypoint Detection',
-      '特征提取算法': 'Feature Extraction',
-      '视频解码': 'Video Decoding',
-      '类别筛选': 'Category Filter',
-      '灵敏度计算-计时': 'Sensitivity Timer',
-      '事件上报': 'Event Report',
-      '区域告警判断': 'Area Alarm',
-      '灵敏度计算-计数': 'Sensitivity Counter',
-      '目标判断': 'Target Judgment',
-      '检测视觉大模型': 'Visual Detection (VLM)',
-      '分割视觉大模型': 'Visual Segmentation (VLM)',
-      '语言视觉大模型': 'Visual Language (VLM)',
-      '算法告警数据': 'Algorithm Alarm Data',
-      '网络音柱联动': 'Network Speaker Linkage',
-      '告警输出联动': 'Alarm Output Linkage'
-    },
-    algorithmNames: {
-      '吸烟检测': 'Smoking Detection',
-      '火焰检测': 'Fire Detection',
-      '人流量统计': 'People Counting',
-      '打电话检测': 'Phone Call Detection',
-      '视觉分割大模型分析': 'Visual Segmentation (VLM)',
-      '离岗检测': 'Absence Detection',
-      '未戴安全帽': 'No Safety Helmet',
-      '玩手机检测': 'Phone Use Detection',
-      '人脸比对': 'Face Comparison',
-      '未穿反光衣': 'No Reflective Vest',
-      '分割大模型': 'Segmentation (VLM)',
-      '检测大模型': 'Detection (VLM)',
-      '视觉语言大模型分析': 'Visual Language (VLM)',
-      '检测类算法': 'Detection Algorithm',
-      '区域入侵': 'Area Intrusion',
-      '区域人数统计': 'Area People Counting',
-      '绊线检测': 'Tripwire Detection',
-      '未穿工服': 'No Uniform',
-      '车辆违停': 'Illegal Parking',
-      '人脸识别算法': 'Face Recognition',
-      '人员跌倒': 'Fall Detection',
-      '人员聚集': 'Crowd Gathering',
-      '睡岗检测': 'Sleeping on Duty',
-      '烟雾检测': 'Smoke Detection',
-      '检测后分割算法': 'Detect-then-Segment',
-      '检测后分类算法': 'Detect-then-Classify',
-      '视觉检测大模型分析': 'Visual Detection (VLM)',
-      '视觉语言大模型': 'Visual Language (VLM)',
-      'No Safety Helmet': 'No Safety Helmet'
     }
   },
   onboarding: {

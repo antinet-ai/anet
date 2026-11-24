@@ -1,6 +1,6 @@
 #include "catch_amalgamated.hpp"
 /*
- * test_async_queue.cc - AsyncQueue (util) 单元测试
+ * test_async_queue.cc - AsyncQueue (util) unit tests
  */
 #include <atomic>
 #include <chrono>

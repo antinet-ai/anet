@@ -32,7 +32,7 @@ import { ref, watch } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { t } from '@/i18n'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'Upload'
 })
@@ -228,7 +228,7 @@ watch(() => props.fileList, (newValue) => {
   }
 }
 
-// 响应式设计
+// Responsive layout
 @media (max-width: 768px) {
   .mv-upload {
     gap: 12px;
@@ -245,7 +245,7 @@ watch(() => props.fileList, (newValue) => {
   }
 }
 
-// 动画效果
+// Animations
 @keyframes fadeInUp {
   from {
     opacity: 0;
@@ -261,7 +261,7 @@ watch(() => props.fileList, (newValue) => {
   animation: fadeInUp 0.3s ease-out;
 }
 
-// 加载状态
+// Loading state
 .file-list.loading {
   .img-style::after {
     content: '';

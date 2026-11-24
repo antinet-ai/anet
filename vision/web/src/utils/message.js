@@ -9,7 +9,7 @@ const resetMessage = (options) => {
   messageInstance = ElMessage(options)
 }
 
-// 将封装后的方法挂载到 Vue.prototype 上
+// Attach the wrapped methods to Vue.prototype
 ['error', 'success', 'info', 'warning'].forEach(type => {
   resetMessage[type] = options => {
     if (typeof options === 'string') {

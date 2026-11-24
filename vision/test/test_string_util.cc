@@ -89,11 +89,11 @@ TEST_CASE("StringUtil: UTF8Length", "[string-util]") {
 
     SECTION("Chinese characters") {
         // Each Chinese character is 3 bytes in UTF-8
-        REQUIRE(UTF8Length("你好") == 2);
+        REQUIRE(UTF8Length("é€") == 2);
     }
 
     SECTION("Mixed ASCII and Chinese") {
-        REQUIRE(UTF8Length("hello你好") == 7);
+        REQUIRE(UTF8Length("helloé€") == 7);
     }
 
     SECTION("Empty string") {

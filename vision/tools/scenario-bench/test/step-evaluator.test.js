@@ -43,7 +43,7 @@ test('step summary fails when device disk usage exceeds the configured gate', ()
 
   assert.equal(summary.maxDiskUsedPercent, 91);
   assert.equal(summary.pass, false);
-  assert.match(summary.reasons.join('; '), /磁盘使用率 91%/);
+  assert.match(summary.reasons.join('; '), /disk usage 91%/);
 });
 
 test('runtime decision stops CV tasks when steady throughput falls below half baseline', () => {

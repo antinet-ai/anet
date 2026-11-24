@@ -39,7 +39,7 @@ CHECK_STATUSES = {"PASS", "FAIL", "BLOCKED", "SKIP", "UNVERIFIED"}
 ASSESSMENT_VERDICTS = {"READY", "NEEDS_INPUT", "NEEDS_ENVIRONMENT", "UNSUPPORTED"}
 SENSITIVE_NAME = (
     r"(?:password|passwd|pwd|token|api[_-]?key|authorization|credential|secret|"
-    r"username|user[_-]?name|account|密码|口令|令牌|密钥|凭据|用户名|账号)"
+    r"username|user[_-]?name|account)"
 )
 SENSITIVE_VALUE_NAME = (
     r"(?:password|passwd|pwd|token|api[_-]?key|credential|secret|"
@@ -363,7 +363,7 @@ def redact_text(text: str) -> str:
         redacted,
     )
     redacted = re.sub(
-        r"((?:密码|口令|令牌|密钥|凭据|用户名|账号)\s*(?:是|为)?\s*[:：=]?\s*)"
+        rf"(?i)((?<!\w){SENSITIVE_VALUE_NAME}\s+(?:is|was)\s*[:=]?\s*)"
         r"([A-Za-z0-9._~+/@=-]{2,})",
         r"\1[REDACTED]",
         redacted,
@@ -629,8 +629,8 @@ def assess_task_report(
             needs_input.append(
                 _needs_input(
                     "source-model",
-                    "请提供需要适配的模型文件，并说明它来自哪个训练框架或导出流程。",
-                    "没有模型物料就无法检查格式、输入输出和可行转换路径。",
+                    "Please provide the model file to adapt, and say which training framework or export process it came from.",
+                    "Without the model material, its format, inputs and outputs, and feasible conversion paths cannot be checked.",
                 )
             )
         source_format = available_models[0].get("format") if available_models else None
@@ -641,16 +641,16 @@ def assess_task_report(
             needs_input.append(
                 _needs_input(
                     "source-model-selection",
-                    "发现多个候选模型文件。请说明哪一个是本次要适配的源模型。",
-                    "不同源模型会产生不同交付物，智能体不能按文件名排序替用户决定。",
+                    "Several candidate model files were found. Please say which one is the source model to adapt this time.",
+                    "Different source models produce different deliverables; the agent cannot decide for the user by sorting file names.",
                 )
             )
         if source_format and source_format != "onnx":
             needs_input.append(
                 _needs_input(
                     "onnx-material",
-                    "当前物料不是 ONNX。请提供可用的 ONNX，或授权智能体把“从原训练工程导出 ONNX”作为单独交付阶段评估。",
-                    "本版本只执行 ONNX 到目标加速器产物的转换，不能把未实现的导出步骤当作已经支持。",
+                    "The current material is not ONNX. Please provide a usable ONNX file, or authorize the agent to assess \"export ONNX from the original training project\" as a separate delivery stage.",
+                    "This version only converts ONNX into target accelerator artifacts; an export step that is not implemented cannot be treated as supported.",
                     required_before="route",
                 )
             )
@@ -663,16 +663,16 @@ def assess_task_report(
             needs_input.append(
                 _needs_input(
                     "target-device",
-                    "请说明最终要运行模型的测试设备型号，或提供不含序列号和凭据的设备信息。",
-                    "目标设备会改变产物，智能体不能仅凭示例替用户决定芯片映射。",
+                    "Please state the model of the test device that will finally run the model, or provide device information without serial numbers or credentials.",
+                    "The target device changes the artifacts; the agent cannot decide the chip mapping for the user from examples alone.",
                 )
             )
         elif not toolchain_family:
             needs_input.append(
                 _needs_input(
                     "target-toolchain",
-                    "当前目标芯片尚未映射到仓库支持的模型编译工具链，请提供官方工具链依据或调整目标。",
-                    "未知芯片不能默认套用 Sophon 或 Rockchip 的转换路径。",
+                    "The target chip is not yet mapped to a model compilation toolchain supported by the repository; please provide official toolchain evidence or change the target.",
+                    "An unknown chip cannot default to the Sophon or Rockchip conversion path.",
                     required_before="route",
                 )
             )
@@ -697,16 +697,16 @@ def assess_task_report(
             route_candidates.append(
                 {
                     "id": f"local-linux-{route_suffix}",
-                    "title": f"在隔离的 Linux x86_64 开发环境中使用 {toolchain_label}",
+                    "title": f"Use {toolchain_label} in an isolated Linux x86_64 development environment",
                     "eligibility": "ELIGIBLE" if linux_local else "NEEDS_ENVIRONMENT",
                     "officialReference": official_reference,
                     "detail": (
-                        "当前宿主满足已选工具链的操作系统与架构方向；后续仍需 doctor 核验实际能力。"
+                        "The current host matches the operating system and architecture of the selected toolchain; doctor must still verify the actual capability."
                         if linux_local
                         else (
-                            "当前宿主不是 Linux x86_64；这不等于 AnetVision 不支持 Windows，而是该 Sophon 工具链路径需要 Linux。"
+                            "The current host is not Linux x86_64; this does not mean AnetVision does not support Windows, only that this Sophon toolchain path needs Linux."
                             if toolchain_family == "sophon"
-                            else f"当前宿主不是 Linux x86_64；这不等于 AnetVision 不支持当前宿主，而是本次 {toolchain_label} 路径在隔离 Linux 环境执行。"
+                            else f"The current host is not Linux x86_64; this does not mean AnetVision does not support the current host, only that this {toolchain_label} path runs in an isolated Linux environment."
                         )
                     ),
                 }
@@ -715,10 +715,10 @@ def assess_task_report(
                 route_candidates.append(
                     {
                         "id": f"remote-linux-{route_suffix}",
-                        "title": f"从当前机器编排隔离的 Linux x86_64 {toolchain_label} 环境",
+                        "title": f"Orchestrate an isolated Linux x86_64 {toolchain_label} environment from the current machine",
                         "eligibility": "ELIGIBLE" if remote_linux else "NEEDS_ENVIRONMENT",
                         "officialReference": official_reference,
-                        "detail": "当前机器保留为材料整理和任务编排入口，转换在隔离 Linux 开发环境执行。",
+                        "detail": "The current machine remains the entry point for preparing materials and orchestrating the task; the conversion runs in an isolated Linux development environment.",
                     }
                 )
             recommended_route = (
@@ -732,12 +732,12 @@ def assess_task_report(
                 required_grants.add("model-transfer")
         missing_grants = sorted(required_grants - _authority_grants(contract))
         if missing_grants:
-            names = "、".join(missing_grants)
+            names = ", ".join(missing_grants)
             needs_input.append(
                 _needs_input(
                     "route-authority",
-                    f"推荐路径需要新增授权：{names}。请确认仅对本次隔离开发任务授予这些权限。",
-                    "远程执行和模型传输不会从开发工作区权限自动继承。",
+                    f"The recommended path needs new authorization: {names}. Please confirm these permissions are granted only for this isolated development task.",
+                    "Remote execution and model transfer are never inherited automatically from development workspace permissions.",
                     category="authority",
                     required_before="remote-action",
                 )
@@ -749,8 +749,8 @@ def assess_task_report(
             needs_input.append(
                 _needs_input(
                     "linux-development-environment",
-                    "请提供一台隔离的 Linux x86_64 开发环境，或允许智能体先给出可复用的 Docker/远程 Linux 准备方案；不要在生产设备上补环境。",
-                    f"本次 {toolchain_label} 路径以隔离 Linux 环境为执行面，当前宿主只作为编排入口。",
+                    "Please provide an isolated Linux x86_64 development environment, or let the agent first propose a reusable Docker or remote Linux preparation plan; do not patch the environment on a production device.",
+                    f"This {toolchain_label} path executes in an isolated Linux environment; the current host is only the orchestration entry point.",
                     category="environment",
                     required_before="doctor",
                 )
@@ -761,9 +761,9 @@ def assess_task_report(
         route_candidates.append(
             {
                 "id": "repository-native",
-                "title": "仓库原生开发与验证路径",
+                "title": "Repository-native development and verification path",
                 "eligibility": "ELIGIBLE",
-                "detail": "使用与交付物最接近的现有代码、示例和原生测试命令。",
+                "detail": "Use the existing code, examples and native test commands closest to the deliverable.",
             }
         )
         recommended_route = "repository-native"
@@ -1761,8 +1761,8 @@ def task_environment_report(
         needs_input.append(
             _needs_input(
                 "required-authority",
-                "请确认是否仅为本次隔离开发任务授予：" + "、".join(missing_grants) + "。",
-                "这些权限不会从工作区读写权限自动继承。",
+                "Please confirm whether to grant, only for this isolated development task: " + ", ".join(missing_grants) + ".",
+                "These permissions are never inherited automatically from workspace read/write permissions.",
                 category="authority",
                 required_before="external-action",
             )
@@ -1776,8 +1776,8 @@ def task_environment_report(
         needs_input.append(
             _needs_input(
                 "environment-change-plan",
-                "当前路径需要改变隔离开发环境。请先审阅智能体给出的依赖、影响和回退方案，再决定是否授权环境变更。",
-                "只读环境检查不包含安装依赖、拉取镜像、启动服务或提权。",
+                "The current path needs changes to the isolated development environment. Review the dependencies, impact and rollback plan the agent proposes before deciding whether to authorize the environment change.",
+                "Read-only environment checks never install dependencies, pull images, start services or escalate privileges.",
                 category="authority",
                 required_before="environment-change",
             )
@@ -1883,9 +1883,9 @@ def create_task_run(
     ]
     if not requested_deliverables:
         requested_deliverables = (
-            ["模型转换产物与可复核的开发验证证据"]
+            ["Model conversion artifacts with reviewable development verification evidence"]
             if task == "model-conversion"
-            else ["用户请求的交付物与可复核验证证据"]
+            else ["The deliverables the user requested with reviewable verification evidence"]
         )
 
     sources: list[Path] = []

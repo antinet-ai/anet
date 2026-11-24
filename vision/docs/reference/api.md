@@ -1,43 +1,43 @@
 ---
-title: API 概览
-description: 当前 HTTP、MQTT-facing API 类别、路由入口和打包接口文档入口。
+title: API Overview
+description: API categories, route entry points, and the packaged API document entry, verified from the current HTTP and MQTT-facing source.
 prev:
-  text: 架构概览
+  text: Architecture Overview
   link: /guide/architecture
 next:
-  text: 图片检测 API 接入指南
+  text: Image Detection API Integration
   link: /reference/image-detection-api
 ---
 
-# API 概览
+# API Overview
 
-本文只记录当前源码中可以确认的 API 类别和入口。图片上传与同步推理的完整调用流程请阅读[图片检测 API 接入指南](image-detection-api.md)；其他字段级接口说明请继续阅读[字段级 API 参考](api-fields.md)、[MQTT 接入参考](mqtt.md)和[HTTP Webhook 参考](webhook.md)。
+This page only documents the API categories and entry points that can be verified from the current source tree. For the complete upload and synchronous inference flow, continue with [Image Detection API Integration](image-detection-api.md). For other field-level details, see [API Fields](api-fields.md), [MQTT Reference](mqtt.md), and [HTTP Webhook Reference](webhook.md).
 
-常用图片接入示例：[人脸识别与人脸库登记（1:N）](image-detection-api.md#人脸识别-与人脸库进行-1-n-比对)、[两张图片比对与相似度分数（1:1）](image-detection-api.md#双图人脸-工服比对)。两者均复用 `PTaskDetectPic`，通过不同图片场景选择能力。
+Common image integrations: [face identification and enrollment (1:N)](image-detection-api.md#face-identification-with-a-library-1-n) and [two-image comparison and similarity scores (1:1)](image-detection-api.md#two-image-face-workwear-comparison). Both use `PTaskDetectPic`, with the image scenario selecting the capability.
 
-## 路由入口
+## Route Entry Points
 
-后端 API 路由集中在：
+The backend API routes are centralized in:
 
 ```text
 src/api/ApiRouter.cc
 src/api/ApiRouterRoutes.cc
 ```
 
-主要管理端接口位于：
+The main management APIs are located under:
 
 ```text
 /gtw/vision/...
 ```
 
-核心 AI Host 接口位于：
+The core AI Host APIs are located under:
 
 ```text
 /v1/vision/visionhost/...
 /gtw/vision/visionhost/...
 ```
 
-该组路由注册在 `src/api/ApiRouter.cc` 的 `RegisterCoreRoutes()`。除最小存活检查 `Probe` 为 `kNoAuth` 外，其余端点均为 `kAuth`，HTTP 调用必须携带有效 `mtk`。`/v1/vision/visionhost/` 下共 19 个端点：
+These routes are registered by `RegisterCoreRoutes()` in `src/api/ApiRouter.cc`. The minimal liveness endpoint `Probe` is `kNoAuth`; every other endpoint is `kAuth` and requires a valid `mtk` for HTTP calls. There are 19 endpoints under `/v1/vision/visionhost/`:
 
 ```text
 InterfaceTest             TaskCreate                TaskCancle
@@ -49,174 +49,176 @@ QueryTaskStatus           QueryTaskInfo             QueryDeviceMemStatus
 QueryLogs
 ```
 
-另外为前端统一前缀提供了 3 个 `/gtw/vision/visionhost/` 兼容路由：`PTaskCreate`、`PTaskCancle`、`PTaskDetectPic`（均为 `kAuth`）。
+In addition, 3 authenticated compatibility routes are provided under `/gtw/vision/visionhost/` for the unified frontend prefix: `PTaskCreate`, `PTaskCancle`, and `PTaskDetectPic`.
 
-## API 类别
+## API Categories
 
-| 类别 | 路由前缀 | 说明 |
+| Category | Route Prefix | Description |
 | --- | --- | --- |
-| 登录 | `/gtw/vision/login/` | 登录免鉴权；密码修改需要 header `mtk`，成功后该用户所有会话失效 |
-| 网络 | `/gtw/vision/network/` | 网卡、DNS、网络质量和连通性检查 |
-| 算法 | `/gtw/vision/Algorithm/` | 算法分页、上传、新增、更新、删除、客流算法列表 |
-| 算法编排 | `/gtw/vision/algorithm/layout/` | 编排算法保存、详情、列表、导出单个算法(`exportSingleAlg`，zip)和导出全部(`export`，tar.gz) |
-| 原子动作 | `/gtw/vision/atomic/action/list` | Pipeline action 列表 |
-| 模型管理 | `/gtw/vision/atomic/Model/` | 模型列表、上传、配置、导入、删除和导出 |
-| 计划 | `/gtw/vision/schedule/` | 计划新增、更新、分页、删除和查询 |
-| 事件 | `/gtw/vision/Event/` | 事件分页、告警导出、客流统计 |
-| 摄像头 | `/gtw/vision/Camera/` | 摄像头增删改查、取图、USB 摄像头列表 |
-| 任务 | `/gtw/vision/Task/` | 参数、区域、策略、开关、批量操作、运行详情 |
-| 系统 | `/gtw/vision/System/` | 设备、时间、画质、录像、升级、Logo、调试、HTTP/MQTT 参数等 |
-| 人脸底库 | `/gtw/vision/Library/` | 人脸库和人员图片管理 |
-| 人体底库 | `/gtw/vision/BodyLibrary/` | 人体特征库管理 |
-| 物品底库 | `/gtw/vision/ThingsLibrary/` | 物品库管理 |
-| 文件导入 | `/gtw/vision/File/` | 导入文件和导入状态 |
-| 音频 | `/gtw/vision/Audio/` | 音频文件、音柱设备和测试 |
-| 联动 / 告警策略 | `/gtw/vision/AlarmStrage/` | 存储策略、增删改查和开关 |
-| 实时流 | `/gtw/vision/LiveStream/` | 请求直播、保活和停止 |
+| Login | `/gtw/vision/login/` | Login is anonymous; password changes require the header `mtk` and revoke every session for that user |
+| Network | `/gtw/vision/network/` | Network adapters, DNS, network quality, and connectivity checks |
+| Algorithm | `/gtw/vision/Algorithm/` | Algorithm pagination, upload, add, update, delete, and passenger-flow algorithm list |
+| Algorithm layout | `/gtw/vision/algorithm/layout/` | Algorithm layout save, detail, list, export single algorithm (`exportSingleAlg`, zip), and export all (`export`, tar.gz) |
+| Atomic action | `/gtw/vision/atomic/action/list` | Pipeline action list |
+| Model management | `/gtw/vision/atomic/Model/` | Model list, upload, configuration, import, delete, and export |
+| Schedule | `/gtw/vision/schedule/` | Schedule add, update, pagination, delete, and query |
+| Event | `/gtw/vision/Event/` | Event pagination, alarm export, and passenger-flow statistics |
+| Camera | `/gtw/vision/Camera/` | Camera CRUD, image capture, and USB camera list |
+| Task | `/gtw/vision/Task/` | Parameters, regions, policies, switches, batch operations, and run details |
+| System | `/gtw/vision/System/` | Device, time, image quality, recording, upgrade, logo, debug, and HTTP/MQTT parameters |
+| Face gallery | `/gtw/vision/Library/` | Face gallery and person image management |
+| Body gallery | `/gtw/vision/BodyLibrary/` | Body feature gallery management |
+| Things gallery | `/gtw/vision/ThingsLibrary/` | Things gallery management |
+| File import | `/gtw/vision/File/` | Import files and import status |
+| Audio | `/gtw/vision/Audio/` | Audio files, audio column devices, and testing |
+| Linkage / alarm policy | `/gtw/vision/AlarmStrage/` | Policy storage, CRUD, and switches |
+| Live stream | `/gtw/vision/LiveStream/` | Request live stream, keep-alive, and stop |
 
-## 认证
+## Authentication
 
-路由注册中存在 `kAuth` 和 `kNoAuth` 两类标记。HTTP 请求会校验 `mtk` token；MQTT 只有在内部客户端按配置建立连接并完成设备注册后，才会以受信 transport 上下文进入同一路由器，不重复使用 HTTP `mtk` 校验。
+There are two kinds of markers in route registration: `kAuth` and `kNoAuth`. HTTP requests validate the `mtk` token. MQTT requests enter the same router with a trusted internal transport context only after the configured client connection and device registration have completed; HTTP `mtk` validation is not repeated for that transport.
 
-公开 API 文档中仍需要补充：
+The public API documentation still needs to be supplemented with:
 
-- 登录接口的请求和响应字段。
-- token 的传递位置。
-- 默认账号策略。
-- token 过期和错误码说明。
+- Request and response fields of the login interface.
+- Where the token is passed.
+- The default account policy.
+- Token expiration and error code descriptions.
 
-## 响应头字段
+## Response Header Fields
 
-大多数管理端响应继承 `MsgSendHead`：
+Most management responses inherit `MsgSendHead`:
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 | --- | --- | --- |
-| `resCode` | number | VISION 响应码，`1` 表示成功，`0` 表示失败 |
-| `resMsg` | object[] | 错误或提示信息列表 |
-| `resultCode` | string | ChinaMobile 兼容响应码 |
-| `resultMsg` | string | ChinaMobile 兼容响应信息 |
+| `resCode` | number | VISION response code; `1` indicates success, `0` indicates failure |
+| `resMsg` | object[] | Error or info message list |
+| `resultCode` | string | ChinaMobile-compatible response code |
+| `resultMsg` | string | ChinaMobile-compatible response message |
 
-`MsgSendHead` 本身不含业务数据；各具体响应消息（各 `*Send` 子类）会在 `MsgSendHead` 之外额外携带 `resData` 业务数据容器，其结构按接口不同而变化。
+`MsgSendHead` itself does not carry business data; each concrete response message (each `*Send` subclass) additionally carries a `resData` business data container on top of `MsgSendHead`, whose structure varies by interface.
 
-## 资源感知传输
+## Resource-Aware Transfers
 
-上传模型组件、模型归档、本地视频、算法包、升级包、音频、人脸导入包和图片时，客户端应复用同一套鉴权分片协议：
+Model components, model archives, local videos, algorithm packages, upgrade packages, audio, face imports, and images use the same authenticated chunk protocol:
 
-| 接口 | 说明 |
+| Endpoint | Purpose |
 | --- | --- |
-| `POST /gtw/vision/atomic/model/uploadCapabilities` | 查询设备当前能力和安全可用空间 |
-| `POST /gtw/vision/atomic/model/uploadTemp` | 上传一个 `multipart/form-data` 分片 |
-| `POST /gtw/vision/atomic/model/cancelUpload` | 取消会话并立即释放预留空间 |
+| `POST /gtw/vision/atomic/model/uploadCapabilities` | Query current device capabilities and safely usable storage |
+| `POST /gtw/vision/atomic/model/uploadTemp` | Upload one `multipart/form-data` chunk |
+| `POST /gtw/vision/atomic/model/cancelUpload` | Cancel a session and release its reservation immediately |
 
-`uploadCapabilities` 中的数字字节数以十进制字符串返回。主要字段：
+Byte counts in `uploadCapabilities` are returned as decimal strings. Important fields:
 
-| 字段 | 语义 |
+| Field | Meaning |
 | --- | --- |
-| `maxTotalSize` | 可选部署策略中的单文件总量上限；`0` 表示不设置产品配额 |
-| `maxChunkSize` | 单个传输分片上限；默认 8 MB（8 × 1024 × 1024 bytes） |
-| `maxChunks` | 可选部署策略中的分片数上限；`0` 表示不设置产品配额 |
-| `availableBytes` | 暂存目标文件系统当前可用字节数，尚未扣除安全储备 |
-| `reserveBytes` | 当前生效的磁盘安全储备 |
-| `availableForNewUploadsBytes` | 扣除安全储备和在途会话预留后的当前可接纳字节数 |
-| `reservedBySessionsBytes` | 已被在途上传会话预留的字节数 |
-| `activeSessions` | 当前打开或已完成但尚未消费的上传会话数 |
-| `idleTimeoutMs` | 无进展会话的过期时间；每个有效分片都会刷新 |
-| `absoluteTimeoutMs` | 绝对生命周期；`0` 表示不设置绝对时长 |
-| `resumable` | 是否支持幂等续传 |
-| `persistentAcrossRestart` | 是否可在引擎重启后恢复 |
-| `maxEncodedImageBytes` | 当前媒体管线可接收的编码图片字节数 |
-| `maxImagePixels` | 当前媒体管线可解码的最大像素数 |
+| `maxTotalSize` | Optional deployment-policy limit for a complete file; `0` means no product quota |
+| `maxChunkSize` | Per-request chunk limit; 8 MB (8 × 1024 × 1024 bytes) by default |
+| `maxChunks` | Optional deployment-policy limit for chunk count; `0` means no product quota |
+| `availableBytes` | Currently available bytes on the staging filesystem before the safety reserve |
+| `reserveBytes` | Effective disk safety reserve |
+| `availableForNewUploadsBytes` | Bytes currently admissible after the safety reserve and in-flight reservations |
+| `reservedBySessionsBytes` | Bytes reserved by in-flight upload sessions |
+| `activeSessions` | Open or completed-but-not-yet-consumed upload sessions |
+| `idleTimeoutMs` | Inactive session expiry; each accepted chunk refreshes it |
+| `absoluteTimeoutMs` | Absolute lifetime; `0` means no absolute timeout |
+| `resumable` | Whether idempotent resume is supported |
+| `persistentAcrossRestart` | Whether sessions survive an engine restart |
+| `maxEncodedImageBytes` | Encoded-image byte capability of the current media pipeline |
+| `maxImagePixels` | Maximum decodable pixel count of the current media pipeline |
 
-默认策略不按模型、视频或图片类型设置任意总量配额。设备按目标文件系统的实时资源决定是否接纳，默认保留固定 `512 MB` 磁盘安全空间，百分比预留默认为 `0%`。客户端必须在开始上传前查询能力，不能把某次查询得到的可用空间或图片能力写死为产品常量。
+The default policy does not impose arbitrary total quotas by model, video, or image type. Admission is based on the target filesystem's live resources with a fixed `512 MB` disk safety reserve by default; the percentage reserve defaults to `0%`. Clients must query capabilities before an upload and must not turn a previously observed storage or image value into a product constant.
 
-当前生产默认值集中在一处，而不是按业务类型设置多套细粒度上限：
+Current production defaults are centralized instead of defining separate fine-grained limits for each business type:
 
-| 参数 | 默认值 | 作用 |
+| Parameter | Default | Purpose |
 | --- | --- | --- |
-| 完整文件总量 / 分片数 | `0` / `0` | 不设置产品配额；仍受实时资源接纳结果约束 |
-| 单用户 / 全局并发会话数 | `0` / `0` | 不设置固定会话配额 |
-| 全局在途预留总量 | `0` | 不设置固定预留配额 |
-| 单个上传分片 | `8 MB` | 控制单次请求的内存和解析开销 |
-| 单会话元数据预算 | `64 MB` | 防止异常会话消耗无界内存 |
-| 空闲超时 / 绝对超时 | `30 分钟` / `0` | 有进展即续期，不设置绝对生命周期 |
-| 跨重启恢复 | 启用 | 清单持久化并支持幂等续传 |
-| 磁盘安全储备 | `512 MB`（百分比预留默认 `0%`） | 避免上传耗尽目标文件系统；以能力接口返回的 `reserveBytes` 为准 |
+| Complete-file total / chunk count | `0` / `0` | No product quota; live resource admission still applies |
+| Per-user / global concurrent sessions | `0` / `0` | No fixed session quota |
+| Global in-flight reservation total | `0` | No fixed reservation quota |
+| Upload chunk | `8 MB` | Bounds per-request memory and parsing work |
+| Per-session metadata budget | `64 MB` | Prevents a malformed session from consuming unbounded memory |
+| Idle / absolute timeout | `30 minutes` / `0` | Progress renews the session; no absolute lifetime |
+| Restart persistence | enabled | Persists manifests and supports idempotent resume |
+| Disk safety reserve | `512 MB` (percentage reserve defaults to `0%`) | Prevents uploads from exhausting the target filesystem; use the capability response's `reserveBytes` value |
 
-首个分片应携带稳定的 `clientRequestId`；服务端返回不透明的 `uploadId` 和 `nextChunkIndex`。断线或引擎重启后，重新发送相同文件的第 0 块和同一 `clientRequestId`，服务端会返回原会话及下一待上传分片。完成或取消后，客户端应删除本地恢复标识。
+The first chunk should carry a stable `clientRequestId`. The server returns an opaque `uploadId` and `nextChunkIndex`. After a disconnect or engine restart, resend chunk 0 for the same file with the same `clientRequestId`; the server returns the existing session and its next required chunk. Delete the local resume identity after completion or cancellation.
 
-控制面 JSON 请求默认限制为 1 MB；普通单次 multipart 请求默认限制为 10 MB；推荐上传分片为 8 MB。这里的 MB 均按 1024 × 1024 bytes 计算。它们是单次 HTTP 请求的内存与解析边界，不是业务文件总量限制。超过边界时服务端返回 HTTP 413 和 `HTTP_BODY_TOO_LARGE`，并建议 `USE_CHUNKED_UPLOAD` 或 `REDUCE_REQUEST_BODY`。
+Control-plane JSON requests are limited to 1 MB by default. A regular single multipart request is limited to 10 MB, and the recommended upload chunk is 8 MB. MB values here use 1024 × 1024 bytes. These are per-request parsing and memory boundaries, not business-file size limits. A request beyond the boundary returns HTTP 413 with `HTTP_BODY_TOO_LARGE` and recommends either `USE_CHUNKED_UPLOAD` or `REDUCE_REQUEST_BODY`.
 
-### 升级恢复状态
+### Upgrade Recovery Status
 
-升级请求接受 `uploadId`，其原始文件名必须匹配
-`anet-vision-V<major>.<minor>.<patch>-<32-char-md5>.tar.gz`。后端在重启前校验
-文件名、MD5、归档安全和目录结构；重启后由统一启动脚本再次校验 MD5 并安装。
-Open 与 Protected 包使用相同升级协议，模型授权不参与应用包校验。
+The upgrade request accepts an `uploadId` whose original filename matches
+`anet-vision-V<major>.<minor>.<patch>-<32-char-md5>.tar.gz`. Before reboot, the backend
+validates the filename, MD5, archive safety, and package layout. After reboot,
+the common startup script revalidates the MD5 and installs the package. Open and
+Protected packages use the same application-upgrade protocol; model authorization
+is independent.
 
-`POST /gtw/vision/System/QueryDeviceStatus` 成功时返回：
+`POST /gtw/vision/System/QueryDeviceStatus` returns these fields on success:
 
-| 字段 | 语义 |
+| Field | Meaning |
 | --- | --- |
-| `resData.bootId` | 当前 Linux 启动实例标识；软件升级页面用它确认设备确实完成了一次重启 |
-| `resData.softwareVersion` | 当前运行中的 AnetVision 版本 |
+| `resData.bootId` | Current Linux boot identity; the software-upgrade page uses it to confirm that a reboot actually completed |
+| `resData.softwareVersion` | Version of the currently running AnetVision process |
 
-这两个字段是向后兼容的增量字段。旧客户端可以忽略；新客户端不应只根据“接口再次返回 200”就宣告升级成功。
+These are backward-compatible additive fields. Older clients may ignore them; newer clients must not declare an upgrade successful only because the endpoint returns HTTP 200 again.
 
-libevent 另有 12 MB 的有限紧急接收后备线，只在请求未被应用层边界提前拒绝时兜底，不能视为可用的业务上传额度。底层直接拒绝时可能只能返回通用 HTTP 413；Web 控制台会按请求类型补成同样可执行的提示（multipart 改用分片，其他请求缩小请求体）。第三方客户端仍应遵守 8 MB 分片、1 MB JSON 和 10 MB 普通 multipart 边界。
+libevent also has a bounded 12 MB emergency receive backstop. It only protects requests that were not rejected earlier by the application boundary and is not a usable business-upload allowance. A low-level rejection may provide only a generic HTTP 413; the Web console converts that response into the same actionable guidance based on request type (use chunks for multipart, reduce the body for other requests). Third-party clients should still observe the 8 MB chunk, 1 MB JSON, and 10 MB regular multipart boundaries.
 
-图片 URL 下载使用“当前可用内存、媒体帧能力”共同计算的预算，不再使用固定 16 MB 阈值；视频和其他大文件的 HTTP 获取直接流式写入文件。媒体静态路径按扩展名返回标准 MIME 类型（例如 JPEG 为 `image/jpeg`、MP4 为 `video/mp4`）。模型和其他受管文件的导出同样按文件流发送，并支持单段 `Range` 请求、`206 Partial Content` 和不可满足范围的 `416`。
+Image URL downloads derive their budget from current memory and media-frame capability instead of a fixed 16 MB threshold. HTTP video and other large-file retrieval streams directly to a file. Static media paths return the standard extension-derived MIME type (for example, `image/jpeg` for JPEG and `video/mp4` for MP4). Model and other managed-file exports are also file-streamed and support a single `Range`, `206 Partial Content`, and `416` for an unsatisfiable range.
 
-`/gtw/vision/atomic/model/exportConfig` 对用户管理且允许导出的模型直接返回附件。预置、加密或与设备绑定的模型会返回 `DefaultCantBeExport`；这是模型可移植性和安全策略边界，不是文件大小配额。
+`/gtw/vision/atomic/model/exportConfig` returns a direct attachment for user-managed models that are marked exportable. Preset, encrypted, or device-bound models return `DefaultCantBeExport`; this is a model portability and security-policy boundary, not a file-size quota.
 
-## 可操作错误
+## Actionable Errors
 
-`resMsg` 在兼容 `msgCode`、`msgText` 的基础上可携带：
+In addition to the compatible `msgCode` and `msgText`, an item in `resMsg` can contain:
 
-| 字段 | 说明 |
+| Field | Meaning |
 | --- | --- |
-| `messageKey` | 前端本地化键 |
-| `details` | `actualBytes`、`limitBytes`、`requiredBytes`、`availableBytes`、`reserveBytes` 等机器可读上下文 |
-| `retryable` | 原请求在外部条件变化后是否可重试 |
-| `retryAfterSeconds` | 建议等待时间 |
-| `recommendedAction` | 前端应展示或执行的下一步 |
+| `messageKey` | Frontend localization key |
+| `details` | Machine-readable context such as `actualBytes`, `limitBytes`, `requiredBytes`, `availableBytes`, and `reserveBytes` |
+| `retryable` | Whether the same operation can succeed after external conditions change |
+| `retryAfterSeconds` | Suggested delay |
+| `recommendedAction` | Next step the frontend should present or perform |
 
-上传和媒体链路的主要错误包括 `STORAGE_RESERVE_REACHED`、`TRANSFER_BUSY`、`UPLOAD_METADATA_BUDGET`、`HTTP_BODY_TOO_LARGE`、`IMAGE_INPUT_TOO_LARGE` 和 `IMAGE_RESOLUTION_TOO_LARGE`。前端应展示服务端返回的实际值、限制值和建议动作，不能统一降级为“上传失败”。
+Primary transfer and media errors include `STORAGE_RESERVE_REACHED`, `TRANSFER_BUSY`, `UPLOAD_METADATA_BUDGET`, `HTTP_BODY_TOO_LARGE`, `IMAGE_INPUT_TOO_LARGE`, and `IMAGE_RESOLUTION_TOO_LARGE`. Frontends should display the returned actual value, limit, and recommended action instead of reducing every condition to a generic “upload failed” message.
 
-当前前端会把 `recommendedAction` 映射为可见操作提示。稳定动作码包括 `FREE_DISK_SPACE`、`USE_CHUNKED_UPLOAD`、`REDUCE_REQUEST_BODY`、`USE_LARGER_CHUNKS`、`RETRY`/`RETRY_LATER`、`RESIZE_IMAGE`、`RESIZE_OR_RECOMPRESS_IMAGE`、`CHECK_UPLOAD_PARAMETERS`、`CHANGE_DEPLOYMENT_POLICY` 和 `USE_LARGER_CHUNKS_OR_CHANGE_POLICY`；若同时返回 `retryAfterSeconds`，界面还会显示建议等待时间。
+The current console maps `recommendedAction` to visible guidance. Stable action codes include `FREE_DISK_SPACE`, `USE_CHUNKED_UPLOAD`, `REDUCE_REQUEST_BODY`, `USE_LARGER_CHUNKS`, `RETRY`/`RETRY_LATER`, `RESIZE_IMAGE`, `RESIZE_OR_RECOMPRESS_IMAGE`, `CHECK_UPLOAD_PARAMETERS`, `CHANGE_DEPLOYMENT_POLICY`, and `USE_LARGER_CHUNKS_OR_CHANGE_POLICY`. When `retryAfterSeconds` is also present, the console shows the suggested wait.
 
 ## WebSocket
 
-默认 WebSocket 端口：
+The default WebSocket port:
 
 ```text
 9000
 ```
 
-入口由事件通知器初始化：
+The entry point is initialized by the event notifier:
 
 ```text
 InitializeWebSocket("0.0.0.0", kDefaultWebSocketPort)
 ```
 
-## 打包接口文档
+## Packaged API Documents
 
-当前仓库仍保留运行时可访问的 HTML 接口文档：
+The repository still keeps the runtime-accessible HTML API documents:
 
 ```text
 data/Interface/ai-box-interface_v1.0.html
 data/Interface/mqtt_v1.0.html
 ```
 
-安装后会生成静态入口：
+After installation, static entries are generated:
 
 ```text
 web/staticfile/httpInterface.html
 web/staticfile/mqttInterface.html
 ```
 
-系统接口也提供文档 URL 查询：
+The system interface also provides a document URL query:
 
-| 类型 | 返回路径 |
+| Type | Returned Path |
 | --- | --- |
 | `type = 0` | `/staticfile/httpInterface.html` |
 | `type = 1` | `/staticfile/mqttInterface.html` |

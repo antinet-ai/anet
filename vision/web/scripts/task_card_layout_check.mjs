@@ -50,7 +50,7 @@ try {
     await call('Input.dispatchMouseEvent', {type:'mouseReleased', button:'left', clickCount:1, ...point})
     await evaluate('new Promise(requestAnimationFrame)')
   }
-  for (const locale of ['zh-CN','en-US']) for (const [width,height] of [[1280,720],[1920,1080]]) {
+  for (const locale of ['en-US']) for (const [width,height] of [[1280,720],[1920,1080]]) {
     await call('Emulation.setDeviceMetricsOverride', {width,height,deviceScaleFactor:1,mobile:false})
     for (const count of [0,1,48]) {
       await call('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/?locale=${locale}&count=${count}`})

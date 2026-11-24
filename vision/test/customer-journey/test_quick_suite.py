@@ -55,12 +55,12 @@ class QuickSuiteTests(unittest.TestCase):
             self.assertEqual(1, output['counts']['BLOCKED'])
             self.assertEqual(27, output['counts']['NOT_EXECUTED'])
             cells = workbook.workbook_cells(output['xlsxReport'])
-            rows = cells['主要用例']
+            rows = cells['Core Cases']
             quick_rows = {r[1]['value']: r for n, r in rows.items() if n > 4 and 1 in r}
-            self.assertEqual('通过', quick_rows['Q01'][10]['value'])
-            self.assertEqual('阻塞', quick_rows['Q26'][10]['value'])
+            self.assertEqual('Pass', quick_rows['Q01'][10]['value'])
+            self.assertEqual('Blocked', quick_rows['Q26'][10]['value'])
             self.assertIn('Compatible VLM', quick_rows['Q26'][11]['value'])
-            self.assertEqual('27', cells['评审总览'][9][5]['value'])
+            self.assertEqual('27', cells['Overview'][9][5]['value'])
             with self.assertRaisesRegex(ValueError, 'result workbook'):
                 journey.load_suite(output['xlsxReport'])
 

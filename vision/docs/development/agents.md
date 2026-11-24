@@ -16,8 +16,7 @@ workflow.
 
 - `src/` — C++ engine, split by subsystem.
 - `web/` — Vue 3 frontend.
-- `docs/` — VitePress site; Chinese pages are at the root and English mirrors
-  are under `docs/en/`. Navigation is in `docs/.vitepress/config.mts`.
+- `docs/` — VitePress site in English. Navigation is in `docs/.vitepress/config.mts`.
 - `scripts/` — build, run, validation, and packaging scripts.
 - `tools/` — Python and Node utilities, including environment admission,
   task-scoped remote access, model conversion, and verification CLIs.
@@ -33,8 +32,8 @@ When a user requests full, quick, or regression testing of a deployed AnetVision
 and supplies its platform login, follow
 `test/customer-journey/skill/SKILL.md` (also installable as
 `anetvision-full-test`). The versioned full casebook is
-`test/customer-journey/AnetVision-客户旅程测试用例.xlsx`; the quick casebook is
-`test/customer-journey/AnetVision-主要功能客户旅程测试用例.xlsx`.
+`test/customer-journey/AnetVision-Customer-Journey-Test-Cases.xlsx`; the quick casebook is
+`test/customer-journey/AnetVision-Core-Feature-Customer-Journey-Test-Cases.xlsx`.
 `suite.json` and `quick-suite.json` are generated for review, never maintained
 separately. `tools/customer_journey.py` freezes
 both XLSX and execution schema, maintains per-case progress, and exports results

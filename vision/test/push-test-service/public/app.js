@@ -8,97 +8,97 @@ let selectedDeviceSn = '';
 // MQTT command examples and field help. The textarea only sends `body`; help text is rendered separately.
 const commandDocs = {
     '/gtw/vision/Camera/Add': {
-        title: 'B01-通道创建',
-        description: '创建实时流、点播、ONVIF、本地视频或 USB 通道。实时 RTSP 接入请使用 channelName、url、channelType。',
+        title: 'B01 - Create channel',
+        description: 'Create a live stream, on-demand, ONVIF, local video or USB channel. For live RTSP input use channelName, url and channelType.',
         body: {
             channelType: 0,
-            channelName: '测试实时通道',
+            channelName: 'Test live channel',
             url: 'rtsp://<username>:<password>@<camera-ip>:554/h264/ch1/main/av_stream',
             channelCode: '',
             channelPic: ''
         },
         fields: [
-            ['channelType', 'number', '必填', '0:直播通道；1:点播通道；2:ONVIF；3:本地视频；6:USB'],
-            ['channelName', 'string', '建议必填', '通道名称，页面展示用'],
-            ['url', 'string', '实时流必填', '视频流地址。不要使用旧字段 rtspUrl'],
-            ['channelCode', 'string', '非必填', '外部通道号，可为空'],
-            ['channelPic', 'string', '非必填', '通道封面或抓图路径，可为空']
+            ['channelType', 'number', 'Required', '0: live channel; 1: on-demand channel; 2: ONVIF; 3: local video; 6: USB'],
+            ['channelName', 'string', 'Recommended', 'Channel name, shown on the page'],
+            ['url', 'string', 'Required for live streams', 'Video stream address. Do not use the old field rtspUrl'],
+            ['channelCode', 'string', 'Optional', 'External channel number, may be empty'],
+            ['channelPic', 'string', 'Optional', 'Channel cover or snapshot path, may be empty']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}],"resData":{"id":"RT0000000002"}}',
-        tips: ['添加成功响应中的 resData.id 就是后续删除、更新、抓图、任务配置使用的通道 ID。']
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}],"resData":{"id":"RT0000000002"}}',
+        tips: ['resData.id in a successful add response is the channel ID used later for delete, update, snapshot and task configuration.']
     },
     '/gtw/vision/Camera/Delete': {
-        title: 'B02-通道删除',
-        description: '删除单个视频通道。字段名必须是 videoChannelId，不是 cameraId。',
+        title: 'B02 - Delete channel',
+        description: 'Delete one video channel. The field name must be videoChannelId, not cameraId.',
         body: { videoChannelId: 'RT0000000002' },
-        fields: [['videoChannelId', 'string', '必填', '通道 ID，取自 Camera/Add 响应 resData.id 或 Camera/Page 列表']],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        fields: [['videoChannelId', 'string', 'Required', 'Channel ID, from resData.id of the Camera/Add response or the Camera/Page list']],
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Camera/Update': {
-        title: 'B03-通道更新',
-        description: '更新已有通道的名称、流地址和类型。',
+        title: 'B03 - Update channel',
+        description: 'Update the name, stream address and type of an existing channel.',
         body: {
             videoChannelId: 'RT0000000002',
             channelType: 0,
-            channelName: '测试实时通道-修改',
+            channelName: 'Test live channel - modified',
             url: 'rtsp://<username>:<password>@<camera-ip>:554/h264/ch1/main/av_stream',
             channelCode: 'CAM-001'
         },
         fields: [
-            ['videoChannelId', 'string', '必填', '需要更新的通道 ID'],
-            ['channelType', 'number', '必填', '通道类型，枚举同通道创建'],
-            ['channelName', 'string', '非必填', '通道名称'],
-            ['url', 'string', '非必填', '视频流地址'],
-            ['channelCode', 'string', '非必填', '外部通道号']
+            ['videoChannelId', 'string', 'Required', 'ID of the channel to update'],
+            ['channelType', 'number', 'Required', 'Channel type, same enum as channel creation'],
+            ['channelName', 'string', 'Optional', 'Channel name'],
+            ['url', 'string', 'Optional', 'Video stream address'],
+            ['channelCode', 'string', 'Optional', 'External channel number']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Camera/Page': {
-        title: 'B04-通道分页查询',
-        description: '分页查询视频通道列表。',
-        body: { pageNum: 1, pageSize: 10, channelName: '测试', channelStatus: 1 },
+        title: 'B04 - Query channels (paged)',
+        description: 'Query the video channel list page by page.',
+        body: { pageNum: 1, pageSize: 10, channelName: 'Test', channelStatus: 1 },
         fields: [
-            ['pageNum', 'number', '必填', '页码，从 1 开始'],
-            ['pageSize', 'number', '必填', '每页数量'],
-            ['channelName', 'string', '非必填', '按通道名称模糊查询'],
-            ['channelStatus', 'number', '非必填', '通道状态过滤，按设备返回枚举使用']
+            ['pageNum', 'number', 'Required', 'Page number, starting at 1'],
+            ['pageSize', 'number', 'Required', 'Items per page'],
+            ['channelName', 'string', 'Optional', 'Fuzzy match on channel name'],
+            ['channelStatus', 'number', 'Optional', 'Channel status filter, using the enum the device returns']
         ],
-        response: '{"resCode":1,"resData":{"total":1,"list":[{"videoChannelId":"RT0000000002","channelName":"测试实时通道"}]}}'
+        response: '{"resCode":1,"resData":{"total":1,"list":[{"videoChannelId":"RT0000000002","channelName":"Test live channel"}]}}'
     },
     '/gtw/vision/Camera/BatchDelete': {
-        title: 'B05-通道批量删除',
-        description: '批量删除多个视频通道。',
+        title: 'B05 - Delete channels in batch',
+        description: 'Delete several video channels at once.',
         body: { videoChannelIds: ['RT0000000002', 'RT0000000003'] },
-        fields: [['videoChannelIds', 'string[]', '必填', '需要删除的通道 ID 数组']],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        fields: [['videoChannelIds', 'string[]', 'Required', 'Array of channel IDs to delete']],
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Camera/GetPicture': {
-        title: 'B06-通道抓图',
-        description: '对指定通道进行抓图。',
+        title: 'B06 - Capture channel snapshot',
+        description: 'Capture a snapshot of the given channel.',
         body: { videoChannelId: 'RT0000000002' },
-        fields: [['videoChannelId', 'string', '必填', '需要抓图的通道 ID']],
+        fields: [['videoChannelId', 'string', 'Required', 'ID of the channel to capture']],
         response: '{"resCode":1,"resData":{"picUrl":"/data/picture/RT0000000002.jpg"}}'
     },
     '/gtw/vision/Camera/AddVideo': {
-        title: 'B07-本地视频通道创建',
-        description: '根据已上传到设备的本地视频文件创建通道。',
+        title: 'B07 - Create local video channel',
+        description: 'Create a channel from a local video file already uploaded to the device.',
         body: {
             contentLength: '10485760',
             fileName: 'sample.mp4',
             filePath: '/data/video/sample.mp4',
-            channelName: '离线视频'
+            channelName: 'Offline video'
         },
         fields: [
-            ['contentLength', 'string', '必填', '视频文件大小，单位字节'],
-            ['fileName', 'string', '必填', '视频文件名'],
-            ['filePath', 'string', '必填', '设备上的视频文件路径'],
-            ['channelName', 'string', '必填', '通道名称']
+            ['contentLength', 'string', 'Required', 'Video file size in bytes'],
+            ['fileName', 'string', 'Required', 'Video file name'],
+            ['filePath', 'string', 'Required', 'Video file path on the device'],
+            ['channelName', 'string', 'Required', 'Channel name']
         ],
         response: '{"resCode":1,"resData":{"id":"VD0000000001"}}'
     },
     '/gtw/vision/Task/SaveOrUpdate': {
-        title: 'C01-保存任务配置并启用',
-        description: '给指定通道保存算法任务配置，并启用或更新该任务。',
+        title: 'C01 - Save task configuration and enable',
+        description: 'Save the algorithm task configuration for a channel, and enable or update the task.',
         body: {
             channelId: 'RT0000000002',
             algorithmId: 'ALG0000000001',
@@ -111,20 +111,20 @@ const commandDocs = {
             }
         },
         fields: [
-            ['channelId', 'string', '必填', '通道 ID，取自通道创建或列表查询'],
-            ['algorithmId', 'string', '必填', '算法 ID，取自算法列表或通道可配算法接口'],
-            ['scheduleId', 'string', '非必填', '时间模板 ID，不使用模板时传空字符串或不传'],
-            ['taskConfig', 'object', '必填', '算法运行配置，结构由算法元数据决定'],
-            ['taskConfig.params', 'object[]', '非必填', '算法参数列表'],
-            ['taskConfig.areas', 'object[]', '非必填', '检测区域列表'],
-            ['taskConfig.shieldedAreas', 'object[]', '非必填', '屏蔽区域列表'],
-            ['taskConfig.facesetConfig', 'object[]', '非必填', '人脸库相关配置']
+            ['channelId', 'string', 'Required', 'Channel ID, from channel creation or the list query'],
+            ['algorithmId', 'string', 'Required', 'Algorithm ID, from the algorithm list or the channel-available algorithms API'],
+            ['scheduleId', 'string', 'Optional', 'Time template ID; send an empty string or omit it when no template is used'],
+            ['taskConfig', 'object', 'Required', 'Algorithm run configuration; its structure is set by the algorithm metadata'],
+            ['taskConfig.params', 'object[]', 'Optional', 'Algorithm parameter list'],
+            ['taskConfig.areas', 'object[]', 'Optional', 'Detection region list'],
+            ['taskConfig.shieldedAreas', 'object[]', 'Optional', 'Masked region list'],
+            ['taskConfig.facesetConfig', 'object[]', 'Optional', 'Face library configuration']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Task/ModifyParam': {
-        title: 'C02-修改任务参数',
-        description: '修改已配置任务的算法参数。',
+        title: 'C02 - Modify task parameters',
+        description: 'Modify the algorithm parameters of a configured task.',
         body: {
             channelId: 'RT0000000002',
             algorithmId: 'ALG0000000001',
@@ -136,125 +136,125 @@ const commandDocs = {
             }
         },
         fields: [
-            ['channelId', 'string', '必填', '通道 ID'],
-            ['algorithmId', 'string', '必填', '算法 ID'],
-            ['taskConfig', 'object', '必填', '新的任务配置']
+            ['channelId', 'string', 'Required', 'Channel ID'],
+            ['algorithmId', 'string', 'Required', 'Algorithm ID'],
+            ['taskConfig', 'object', 'Required', 'New task configuration']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Task/QueryParam': {
-        title: 'C03-查询任务参数',
-        description: '查询指定通道指定算法的当前任务配置。',
+        title: 'C03 - Query task parameters',
+        description: 'Query the current task configuration of an algorithm on a channel.',
         body: { channelId: 'RT0000000002', algorithmId: 'ALG0000000001' },
         fields: [
-            ['channelId', 'string', '必填', '通道 ID'],
-            ['algorithmId', 'string', '必填', '算法 ID']
+            ['channelId', 'string', 'Required', 'Channel ID'],
+            ['algorithmId', 'string', 'Required', 'Algorithm ID']
         ],
         response: '{"resCode":1,"resData":{"taskConfig":{"params":[],"areas":[],"shieldedAreas":[],"facesetConfig":[]}}}'
     },
     '/gtw/vision/Task/SwitchTask': {
-        title: 'C04-启停任务',
-        description: '启用或停止指定通道上的指定算法任务。',
+        title: 'C04 - Start or stop task',
+        description: 'Start or stop an algorithm task on a channel.',
         body: { channelId: 'RT0000000002', algorithmId: 'ALG0000000001', switch: 1 },
         fields: [
-            ['channelId', 'string', '必填', '通道 ID'],
-            ['algorithmId', 'string', '必填', '算法 ID'],
-            ['switch', 'number', '必填', '1 启用，0 停止']
+            ['channelId', 'string', 'Required', 'Channel ID'],
+            ['algorithmId', 'string', 'Required', 'Algorithm ID'],
+            ['switch', 'number', 'Required', '1 start, 0 stop']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Task/Delete': {
-        title: 'C05-删除任务配置',
-        description: '删除指定通道和算法的任务配置。',
+        title: 'C05 - Delete task configuration',
+        description: 'Delete the task configuration of a channel and algorithm.',
         body: { channelId: 'RT0000000002', algorithmId: 'ALG0000000001' },
         fields: [
-            ['channelId', 'string', '必填', '通道 ID'],
-            ['algorithmId', 'string', '必填', '算法 ID']
+            ['channelId', 'string', 'Required', 'Channel ID'],
+            ['algorithmId', 'string', 'Required', 'Algorithm ID']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Task/SelectAllAlgorithmInfo': {
-        title: 'C06-查询通道可配算法',
-        description: '查询指定通道可以配置的算法列表。',
+        title: 'C06 - Query algorithms available to a channel',
+        description: 'Query the list of algorithms a channel can be configured with.',
         body: { channelId: 'RT0000000002' },
-        fields: [['channelId', 'string', '必填', '通道 ID']],
-        response: '{"resCode":1,"resData":[{"algorithmId":"ALG0000000001","algorithmName":"安全帽检测"}]}'
+        fields: [['channelId', 'string', 'Required', 'Channel ID']],
+        response: '{"resCode":1,"resData":[{"algorithmId":"ALG0000000001","algorithmName":"Safety Helmet Detection"}]}'
     },
     '/gtw/vision/Task/SelectConfigByAlgorithmId': {
-        title: 'C07-查询指定算法配置',
-        description: '查询指定通道、指定算法的配置详情。',
+        title: 'C07 - Query configuration of an algorithm',
+        description: 'Query the configuration details of an algorithm on a channel.',
         body: { channelId: 'RT0000000002', algorithmId: 'ALG0000000001' },
         fields: [
-            ['channelId', 'string', '必填', '通道 ID'],
-            ['algorithmId', 'string', '必填', '算法 ID']
+            ['channelId', 'string', 'Required', 'Channel ID'],
+            ['algorithmId', 'string', 'Required', 'Algorithm ID']
         ],
         response: '{"resCode":1,"resData":{"algorithmId":"ALG0000000001","taskConfig":{"params":[]}}}'
     },
     '/v1/vision/visionhost/TaskCreate': {
-        title: 'D01-创建核心视频任务',
-        description: '向 AI 核心创建视频分析任务。',
+        title: 'D01 - Create core video task',
+        description: 'Create a video analysis task on the AI core.',
         body: {
             taskId: 'task-RT0000000002-ALG0000000001',
             videoChannelId: 'RT0000000002',
-            videoChannelName: '测试实时通道',
+            videoChannelName: 'Test live channel',
             streamUrl: 'rtsp://<username>:<password>@<camera-ip>:554/h264/ch1/main/av_stream',
             algorithmCode: 'helmet_detect',
             algorithmUpdateTime: '1716172800000',
             algorithmId: 'ALG0000000001',
-            algorithmName: '安全帽检测',
+            algorithmName: 'Safety Helmet Detection',
             taskConfig: { params: [], areas: [], shieldedAreas: [], facesetConfig: [] }
         },
         fields: [
-            ['taskId', 'string', '必填', '任务唯一 ID'],
-            ['videoChannelId', 'string', '必填', '视频通道 ID'],
-            ['videoChannelName', 'string', '非必填', '视频通道名称'],
-            ['streamUrl', 'string', '非必填', '视频流地址'],
-            ['algorithmCode', 'string', '必填', '算法编码'],
-            ['algorithmUpdateTime', 'string', '必填', '算法更新时间或版本时间戳'],
-            ['algorithmId', 'string', '非必填', '平台算法 ID'],
-            ['algorithmName', 'string', '非必填', '算法名称'],
-            ['taskConfig', 'object', '非必填', '算法运行配置']
+            ['taskId', 'string', 'Required', 'Unique task ID'],
+            ['videoChannelId', 'string', 'Required', 'Video channel ID'],
+            ['videoChannelName', 'string', 'Optional', 'Video channel name'],
+            ['streamUrl', 'string', 'Optional', 'Video stream address'],
+            ['algorithmCode', 'string', 'Required', 'Algorithm code'],
+            ['algorithmUpdateTime', 'string', 'Required', 'Algorithm update time or version timestamp'],
+            ['algorithmId', 'string', 'Optional', 'Platform algorithm ID'],
+            ['algorithmName', 'string', 'Optional', 'Algorithm name'],
+            ['taskConfig', 'object', 'Optional', 'Algorithm run configuration']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/v1/vision/visionhost/TaskCancle': {
-        title: 'D02-取消核心视频任务',
-        description: '取消指定核心视频任务。',
+        title: 'D02 - Cancel core video task',
+        description: 'Cancel a core video task.',
         body: { taskId: 'task-RT0000000002-ALG0000000001' },
-        fields: [['taskId', 'string', '必填', '需要取消的任务 ID']],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        fields: [['taskId', 'string', 'Required', 'ID of the task to cancel']],
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/v1/vision/visionhost/Info': {
-        title: 'D03-查询核心信息',
-        description: '查询 AI 核心运行信息。',
+        title: 'D03 - Query core info',
+        description: 'Query AI core runtime information.',
         body: { devId: '<device-sn>' },
-        fields: [['devId', 'string', '必填', '设备 SN 或设备 ID']],
+        fields: [['devId', 'string', 'Required', 'Device SN or device ID']],
         response: '{"resCode":1,"resData":{"devId":"<device-sn>","hostStatus":0}}'
     },
     '/gtw/vision/System/QueryDeviceInfo': {
-        title: 'E00-查询设备信息',
-        description: '查询设备基础信息。',
+        title: 'E00 - Query device info',
+        description: 'Query basic device information.',
         body: {},
         fields: [],
         response: '{"resCode":1,"resData":{}}'
     },
     '/gtw/vision/System/QueryHardwareResource': {
-        title: 'E00-查询硬件资源',
-        description: '查询 CPU、内存、磁盘等硬件资源。',
+        title: 'E00 - Query hardware resources',
+        description: 'Query CPU, memory, disk and other hardware resources.',
         body: {},
         fields: [],
         response: '{"resCode":1,"resData":{}}'
     },
     '/gtw/vision/System/QueryMqttAdapterParam': {
-        title: 'E01-查询 MQTT 参数',
-        description: '查询设备 MQTT 适配参数。',
+        title: 'E01 - Query MQTT parameters',
+        description: 'Query the device MQTT adapter parameters.',
         body: {},
         fields: [],
         response: '{"resCode":1,"resData":{"switch":true,"url":"192.168.0.10","port":1883,"authMode":0}}'
     },
     '/gtw/vision/System/SetMqttAdapterParam': {
-        title: 'E02-设置 MQTT 参数',
-        description: '设置设备 MQTT 连接参数。',
+        title: 'E02 - Set MQTT parameters',
+        description: 'Set the device MQTT connection parameters.',
         body: {
             switch: true,
             url: '192.168.0.10',
@@ -265,40 +265,40 @@ const commandDocs = {
             passwd: '******'
         },
         fields: [
-            ['switch', 'boolean', '必填', '是否启用 MQTT 适配'],
-            ['url', 'string', '必填', 'MQTT Broker 地址'],
-            ['port', 'number', '必填', 'MQTT Broker 端口'],
-            ['authMode', 'number', '必填', '认证模式，按设备配置枚举填写'],
-            ['clientId', 'string', '非必填', '客户端 ID'],
-            ['userName', 'string', '非必填', 'MQTT 用户名'],
-            ['passwd', 'string', '非必填', 'MQTT 密码']
+            ['switch', 'boolean', 'Required', 'Whether the MQTT adapter is enabled'],
+            ['url', 'string', 'Required', 'MQTT broker address'],
+            ['port', 'number', 'Required', 'MQTT broker port'],
+            ['authMode', 'number', 'Required', 'Authentication mode, using the device configuration enum'],
+            ['clientId', 'string', 'Optional', 'Client ID'],
+            ['userName', 'string', 'Optional', 'MQTT user name'],
+            ['passwd', 'string', 'Optional', 'MQTT password']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/System/QueryRunModeParam': {
-        title: 'E03-查询运行模式',
-        description: '查询设备运行模式。',
+        title: 'E03 - Query run mode',
+        description: 'Query the device run mode.',
         body: {},
         fields: [],
         response: '{"resCode":1,"resData":{"runMode":1}}'
     },
     '/gtw/vision/System/ModifyRunModeParam': {
-        title: 'E03-修改运行模式',
-        description: '修改设备运行模式。',
+        title: 'E03 - Modify run mode',
+        description: 'Modify the device run mode.',
         body: { runMode: 1 },
-        fields: [['runMode', 'number', '必填', '运行模式值，按设备支持的枚举填写']],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        fields: [['runMode', 'number', 'Required', 'Run mode value, using the enum the device supports']],
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/System/QueryIotNetworkParam': {
-        title: 'E04-查询 IoT 网络参数',
-        description: '查询 IoT 网络参数。',
+        title: 'E04 - Query IoT network parameters',
+        description: 'Query IoT network parameters.',
         body: {},
         fields: [],
         response: '{"resCode":1,"resData":{}}'
     },
     '/gtw/vision/System/ModifyIotNetworkParam': {
-        title: 'E04-修改 IoT 网络参数',
-        description: '修改 IoT 网络参数。',
+        title: 'E04 - Modify IoT network parameters',
+        description: 'Modify IoT network parameters.',
         body: {
             mqttIp: '192.168.0.10',
             mqttPort: 1883,
@@ -306,130 +306,130 @@ const commandDocs = {
             status: true
         },
         fields: [
-            ['mqttIp', 'string', '必填', 'MQTT 服务地址'],
-            ['mqttPort', 'number', '必填', 'MQTT 服务端口'],
-            ['httpUrl', 'string', '必填', 'HTTP 服务地址'],
-            ['status', 'boolean', '必填', '是否启用该网络配置']
+            ['mqttIp', 'string', 'Required', 'MQTT service address'],
+            ['mqttPort', 'number', 'Required', 'MQTT service port'],
+            ['httpUrl', 'string', 'Required', 'HTTP service address'],
+            ['status', 'boolean', 'Required', 'Whether this network configuration is enabled']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Algorithm/Page': {
-        title: 'F01-算法分页查询',
-        description: '分页查询算法列表。',
-        body: { pageNum: 1, pageSize: 10, algorithmName: '安全帽', algorithmId: '' },
+        title: 'F01 - Query algorithms (paged)',
+        description: 'Query the algorithm list page by page.',
+        body: { pageNum: 1, pageSize: 10, algorithmName: 'Helmet', algorithmId: '' },
         fields: [
-            ['pageNum', 'number', '必填', '页码，从 1 开始'],
-            ['pageSize', 'number', '必填', '每页数量'],
-            ['algorithmName', 'string', '非必填', '算法名称过滤'],
-            ['algorithmId', 'string', '非必填', '算法 ID 过滤']
+            ['pageNum', 'number', 'Required', 'Page number, starting at 1'],
+            ['pageSize', 'number', 'Required', 'Items per page'],
+            ['algorithmName', 'string', 'Optional', 'Filter by algorithm name'],
+            ['algorithmId', 'string', 'Optional', 'Filter by algorithm ID']
         ],
-        response: '{"resCode":1,"resData":{"total":1,"list":[{"algorithmId":"ALG0000000001","algorithmName":"安全帽检测"}]}}'
+        response: '{"resCode":1,"resData":{"total":1,"list":[{"algorithmId":"ALG0000000001","algorithmName":"Safety Helmet Detection"}]}}'
     },
     '/gtw/vision/Algorithm/Add': {
-        title: 'F02-添加算法配置',
-        description: '新增算法配置记录。',
+        title: 'F02 - Add algorithm configuration',
+        description: 'Add an algorithm configuration record.',
         body: {
             algorithmCode: 'helmet_detect',
-            algorithmName: '安全帽检测',
+            algorithmName: 'Safety Helmet Detection',
             algorithmCategory: 1,
             algorithmUsage: 0,
             checkType: 0,
-            remark: '工地安全检测',
+            remark: 'Construction site safety detection',
             eventType: 'helmet_alarm',
             filePath: '/data/algorithm/helmet.zip'
         },
         fields: [
-            ['algorithmCode', 'string', '非必填', '算法编码'],
-            ['algorithmName', 'string', '必填', '算法名称'],
-            ['algorithmCategory', 'number', '必填', '算法分类，按平台枚举填写'],
-            ['algorithmUsage', 'number', '必填', '算法用途，按平台枚举填写'],
-            ['checkType', 'number', '非必填', '检测类型'],
-            ['remark', 'string', '非必填', '备注'],
-            ['eventType', 'string', '非必填', '事件类型编码'],
-            ['filePath', 'string', '非必填', '算法文件路径']
+            ['algorithmCode', 'string', 'Optional', 'Algorithm code'],
+            ['algorithmName', 'string', 'Required', 'Algorithm name'],
+            ['algorithmCategory', 'number', 'Required', 'Algorithm category, using the platform enum'],
+            ['algorithmUsage', 'number', 'Required', 'Algorithm usage, using the platform enum'],
+            ['checkType', 'number', 'Optional', 'Detection type'],
+            ['remark', 'string', 'Optional', 'Remark'],
+            ['eventType', 'string', 'Optional', 'Event type code'],
+            ['filePath', 'string', 'Optional', 'Algorithm file path']
         ],
         response: '{"resCode":1,"resData":{"algorithmId":"ALG0000000001"}}'
     },
     '/gtw/vision/Algorithm/Update': {
-        title: 'F03-编辑算法配置',
-        description: '编辑已有算法配置。',
+        title: 'F03 - Edit algorithm configuration',
+        description: 'Edit an existing algorithm configuration.',
         body: {
             algorithmId: 'ALG0000000001',
-            algorithmName: '安全帽检测-新版',
+            algorithmName: 'Safety Helmet Detection - new version',
             algorithmCategory: 1,
-            remark: '更新参数'
+            remark: 'Updated parameters'
         },
         fields: [
-            ['algorithmId', 'string', '必填', '算法 ID'],
-            ['algorithmName', 'string', '非必填', '算法名称'],
-            ['algorithmCategory', 'number', '非必填', '算法分类'],
-            ['remark', 'string', '非必填', '备注']
+            ['algorithmId', 'string', 'Required', 'Algorithm ID'],
+            ['algorithmName', 'string', 'Optional', 'Algorithm name'],
+            ['algorithmCategory', 'number', 'Optional', 'Algorithm category'],
+            ['remark', 'string', 'Optional', 'Remark']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/Algorithm/Delete': {
-        title: 'F04-删除算法配置',
-        description: '删除指定算法配置。',
+        title: 'F04 - Delete algorithm configuration',
+        description: 'Delete an algorithm configuration.',
         body: { algorithmId: 'ALG0000000001' },
-        fields: [['algorithmId', 'string', '必填', '算法 ID']],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        fields: [['algorithmId', 'string', 'Required', 'Algorithm ID']],
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/algorithm/layout/save': {
-        title: 'F05-保存算法编排',
-        description: '保存编排算法版本和元数据。',
+        title: 'F05 - Save algorithm layout',
+        description: 'Save the layout algorithm version and metadata.',
         body: {
             confVersionId: 'CONF0000000001',
-            configVersionName: '安全帽编排-v1',
+            configVersionName: 'Helmet layout v1',
             algorithmId: 'ALG0000000001',
             algorithmCategory: '1',
             algorithmUsage: '0',
-            remark: '编排测试',
+            remark: 'Layout test',
             atomicList: '[]',
             algorithmProcessdata: '{}',
             algorithmMetadata: '{}',
             filePath: '/data/algorithm/layout/helmet.json'
         },
         fields: [
-            ['confVersionId', 'string', '必填', '编排配置版本 ID'],
-            ['configVersionName', 'string', '非必填', '编排配置版本名称'],
-            ['algorithmId', 'string', '必填', '算法 ID'],
-            ['algorithmCategory', 'string', '非必填', '算法分类'],
-            ['algorithmUsage', 'string', '非必填', '算法用途'],
-            ['atomicList', 'string', '非必填', '当前 DTO 为字符串，传 JSON 字符串，例如 []'],
-            ['algorithmProcessdata', 'string', '非必填', '当前 DTO 为字符串，传 JSON 字符串，例如 {}'],
-            ['algorithmMetadata', 'string', '非必填', '当前 DTO 为字符串，传 JSON 字符串，例如 {}'],
-            ['filePath', 'string', '非必填', '编排文件路径']
+            ['confVersionId', 'string', 'Required', 'Layout configuration version ID'],
+            ['configVersionName', 'string', 'Optional', 'Layout configuration version name'],
+            ['algorithmId', 'string', 'Required', 'Algorithm ID'],
+            ['algorithmCategory', 'string', 'Optional', 'Algorithm category'],
+            ['algorithmUsage', 'string', 'Optional', 'Algorithm usage'],
+            ['atomicList', 'string', 'Optional', 'The current DTO is a string; send a JSON string, e.g. []'],
+            ['algorithmProcessdata', 'string', 'Optional', 'The current DTO is a string; send a JSON string, e.g. {}'],
+            ['algorithmMetadata', 'string', 'Optional', 'The current DTO is a string; send a JSON string, e.g. {}'],
+            ['filePath', 'string', 'Optional', 'Layout file path']
         ],
-        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"操作成功"}]}'
+        response: '{"resCode":1,"resMsg":[{"msgCode":"0","msgText":"Operation succeeded"}]}'
     },
     '/gtw/vision/algorithm/layout/list': {
-        title: 'F06-查询编排算法列表',
-        description: '查询编排算法列表。',
+        title: 'F06 - Query layout algorithm list',
+        description: 'Query the layout algorithm list.',
         body: { supplier: 'VISION', algorithmUsage: -1, filePath: '' },
         fields: [
-            ['supplier', 'string', '非必填', '供应商标识'],
-            ['algorithmUsage', 'number', '非必填', '-1 表示不过滤'],
-            ['filePath', 'string', '非必填', '文件路径过滤']
+            ['supplier', 'string', 'Optional', 'Supplier identifier'],
+            ['algorithmUsage', 'number', 'Optional', '-1 means no filter'],
+            ['filePath', 'string', 'Optional', 'Filter by file path']
         ],
         response: '{"resCode":1,"resData":[]}'
     },
     '/gtw/vision/algorithm/layout/detail': {
-        title: 'F07-查询编排算法详情',
-        description: '查询指定编排算法详情。',
+        title: 'F07 - Query layout algorithm details',
+        description: 'Query the details of a layout algorithm.',
         body: { id: 'ALG0000000001', filePath: '/data/algorithm/layout/helmet.json' },
         fields: [
-            ['id', 'string', '必填', '编排算法 ID'],
-            ['filePath', 'string', '非必填', '编排文件路径']
+            ['id', 'string', 'Required', 'Layout algorithm ID'],
+            ['filePath', 'string', 'Optional', 'Layout file path']
         ],
         response: '{"resCode":1,"resData":{"id":"ALG0000000001"}}'
     },
     '/gtw/vision/atomic/action/list': {
-        title: 'F08-查询原子动作列表',
-        description: '查询原子动作列表。',
+        title: 'F08 - Query atomic action list',
+        description: 'Query the atomic action list.',
         body: { actionUsage: 0, filePath: '' },
         fields: [
-            ['actionUsage', 'number', '非必填', '动作用途，按平台枚举填写'],
-            ['filePath', 'string', '非必填', '动作定义文件路径']
+            ['actionUsage', 'number', 'Optional', 'Action usage, using the platform enum'],
+            ['filePath', 'string', 'Optional', 'Action definition file path']
         ],
         response: '{"resCode":1,"resData":[]}'
     }
@@ -493,15 +493,16 @@ tabs.forEach(tab => {
 
 // --- HTTP Alerts ---
 
-// 渲染检测目标列表，对应设备推送 payload 里的 `targets` 字段（commit 3fcabdc8，
-// PR #51）。每个目标含 label / confidence / trackId / box。无独立目标的统计类
-// 事件设备端不会下发 targets，此时返回空串，卡片上不占位。
+// Render the detection target list from the `targets` field of the device push payload
+// (commit 3fcabdc8, PR #51). Each target has label / confidence / trackId / box. For
+// statistics events without individual targets the device sends no targets; return an
+// empty string so the card reserves no space.
 function buildTargetsHtml(alert) {
     const targets = Array.isArray(alert.targets) ? alert.targets : [];
     if (targets.length === 0) return '';
 
     const items = targets.map((t, idx) => {
-        const label = escapeHtml(t.label || `目标 ${idx + 1}`);
+        const label = escapeHtml(t.label || `Target ${idx + 1}`);
         const conf = typeof t.confidence === 'number'
             ? `<span class="alert-target-conf">${Math.round(t.confidence * 100)}%</span>`
             : '';
@@ -511,12 +512,12 @@ function buildTargetsHtml(alert) {
         const b = t.box || {};
         const hasBox = b.x != null || b.y != null || b.width != null || b.height != null;
         const boxTitle = hasBox
-            ? ` title="目标框 (x, y, w, h): ${b.x ?? '-'}, ${b.y ?? '-'}, ${b.width ?? '-'}, ${b.height ?? '-'} px"`
+            ? ` title="Box (x, y, w, h): ${b.x ?? '-'}, ${b.y ?? '-'}, ${b.width ?? '-'}, ${b.height ?? '-'} px"`
             : '';
         return `<span class="alert-target"${boxTitle}><span class="alert-target-label">${label}</span>${conf}${track}</span>`;
     }).join('');
 
-    return `<p class="alert-targets-row"><strong>检测目标:</strong> <span class="alert-targets">${items}</span></p>`;
+    return `<p class="alert-targets-row"><strong>Detection targets:</strong> <span class="alert-targets">${items}</span></p>`;
 }
 
 function addAlertToUI(alert, prepend = false) {
@@ -535,19 +536,19 @@ function addAlertToUI(alert, prepend = false) {
     card.innerHTML = `
         <div class="alert-header">
             <span>
-                ${alert.algorithmName || '未知算法'}
-                ${targetCount > 0 ? `<span class="alert-target-count" title="检测目标数">🎯 ${targetCount}</span>` : ''}
+                ${alert.algorithmName || 'Unknown algorithm'}
+                ${targetCount > 0 ? `<span class="alert-target-count" title="Detection target count">🎯 ${targetCount}</span>` : ''}
             </span>
             <span>${time}</span>
         </div>
         <div class="alert-body">
             <div class="alert-images">${imagesHtml}</div>
             <div class="alert-info">
-                <p><strong>设备 ID:</strong> ${alert.devId || 'N/A'}</p>
-                <p><strong>通道:</strong> ${alert.channelName || alert.videoChannelId || 'N/A'}</p>
-                <p><strong>类别:</strong> ${alert.category || 'N/A'}</p>
+                <p><strong>Device ID:</strong> ${alert.devId || 'N/A'}</p>
+                <p><strong>Channel:</strong> ${alert.channelName || alert.videoChannelId || 'N/A'}</p>
+                <p><strong>Category:</strong> ${alert.category || 'N/A'}</p>
                 ${targetsHtml}
-                ${alert.video ? `<button class="btn btn-primary btn-sm" onclick="showDetail('video', '${alert.video}')">播放视频</button>` : ''}
+                ${alert.video ? `<button class="btn btn-primary btn-sm" onclick="showDetail('video', '${alert.video}')">Play video</button>` : ''}
             </div>
         </div>
     `;
@@ -640,8 +641,8 @@ function renderCommandHelp(action) {
     const doc = commandDocs[action];
     if (!doc) {
         mqttHelp.innerHTML = `
-            <div class="mqtt-help-title">自定义接口</div>
-            <p>请输入完整 Action，并在 JSON Body 中填写该接口的业务 JSON。发送时工具会自动把业务 JSON 转成 MQTT 外层 body 字符串。</p>
+            <div class="mqtt-help-title">Custom API</div>
+            <p>Enter the full Action and put the business JSON for the API in JSON Body. When sending, the tool wraps the business JSON into the outer MQTT body string.</p>
         `;
         return;
     }
@@ -655,7 +656,7 @@ function renderCommandHelp(action) {
                 <td>${escapeHtml(remark)}</td>
             </tr>
         `).join('')
-        : '<tr><td colspan="4">无请求参数，发送空对象 <code>{}</code>。</td></tr>';
+        : '<tr><td colspan="4">No request parameters; an empty object <code>{}</code> is sent.</td></tr>';
 
     const tips = (doc.tips || []).map(tip => `<li>${escapeHtml(tip)}</li>`).join('');
     const response = doc.response ? `<pre>${escapeHtml(doc.response)}</pre>` : '';
@@ -666,13 +667,13 @@ function renderCommandHelp(action) {
         ${tips ? `<ul>${tips}</ul>` : ''}
         <table>
             <thead>
-                <tr><th>字段</th><th>类型</th><th>是否必须</th><th>说明</th></tr>
+                <tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr>
             </thead>
             <tbody>${fieldRows}</tbody>
         </table>
-        <div class="mqtt-help-subtitle">响应示例</div>
+        <div class="mqtt-help-subtitle">Response example</div>
         ${response}
-        <p class="mqtt-help-note">注意：说明文字不会随指令发送，只有左侧 JSON Body 会作为业务参数发送。</p>
+        <p class="mqtt-help-note">Note: the descriptions are not sent with the command; only the JSON Body on the left is sent as business parameters.</p>
     `;
 }
 
@@ -753,25 +754,25 @@ socket.on('mqtt_client_disconnected', ({ id }) => {
 });
 
 // ══════════════════════════════════════════════════════════════════════════
-// MQTT 自动化测试页面
+// MQTT automated test page
 // ══════════════════════════════════════════════════════════════════════════
 
 let autoTestRunning = false;
 let autoTestResults = [];
 let autoTestCategories = [];
 
-// 分类中文名映射
+// Category display names
 const categoryLabels = {
-    builtin: '内置协议',
-    'core-task': '核心任务',
-    system: '系统管理',
-    camera: '摄像机',
-    task: '任务配置',
-    algorithm: '算法管理',
-    exception: '异常场景',
+    builtin: 'Built-in protocol',
+    'core-task': 'Core tasks',
+    system: 'System management',
+    camera: 'Camera',
+    task: 'Task configuration',
+    algorithm: 'Algorithm management',
+    exception: 'Exception scenarios',
 };
 
-// 加载分类列表
+// Load the category list
 async function loadCategories() {
     try {
         const res = await fetch('/api/mqtt/test/categories');
@@ -779,7 +780,7 @@ async function loadCategories() {
         renderCategoryChecklist();
     } catch (e) {
         console.error('Failed to load categories', e);
-        // 降级：使用默认分类
+        // Fallback: use the default categories
         autoTestCategories = Object.entries(categoryLabels).map(([key, label]) => ({
             key, label, icon: '', count: '?',
         }));
@@ -787,27 +788,27 @@ async function loadCategories() {
     }
 }
 
-// 刷新目标设备下拉列表（从 state.devices 同步）
-// 可以安全地在 Tab 未打开时调用（getElementById 返回 null 时直接返回）
+// Refresh the target device dropdown (synced from state.devices)
+// Safe to call before the tab is opened (returns early when getElementById returns null)
 function refreshDeviceSnSelect() {
     const select = document.getElementById('auto-test-sn');
-    if (!select) return;  // Tab 未打开时不更新
+    if (!select) return;  // do not update while the tab is not open
     const currentVal = select.value;
 
-    // 保留已有选项，重建列表
+    // keep the existing options and rebuild the list
     select.innerHTML = '';
 
-    // 始终保留模拟测试设备选项
+    // always keep the simulated test device option
     const syntheticOption = document.createElement('option');
     syntheticOption.value = 'test-device-auto-001';
-    syntheticOption.textContent = '🖥️ 模拟测试设备 (test-device-auto-001)';
+    syntheticOption.textContent = '🖥️ Simulated test device (test-device-auto-001)';
     syntheticOption.style.color = '#64748b';
     select.appendChild(syntheticOption);
 
-    // 添加真实在线设备
+    // add the real online devices
     if (devices.length > 0) {
         const group = document.createElement('optgroup');
-        group.label = '── 在线设备 ──';
+        group.label = '── Online devices ──';
         devices.forEach(dev => {
             const sn = dev.deviceSn || dev.devId || '';
             if (!sn) return;
@@ -820,15 +821,15 @@ function refreshDeviceSnSelect() {
         select.appendChild(group);
     } else {
         const emptyGroup = document.createElement('optgroup');
-        emptyGroup.label = '── 在线设备 (暂无) ──';
+        emptyGroup.label = '── Online devices (none) ──';
         const emptyOption = document.createElement('option');
         emptyOption.disabled = true;
-        emptyOption.textContent = '暂无在线设备';
+        emptyOption.textContent = 'No online devices';
         emptyGroup.appendChild(emptyOption);
         select.appendChild(emptyGroup);
     }
 
-    // 恢复之前选中的值
+    // restore the previously selected value
     select.value = currentVal || 'test-device-auto-001';
 }
 
@@ -843,7 +844,7 @@ function renderCategoryChecklist() {
                 ? ` (<span style="color:#16a34a;">📖${readOnly}</span> + <span style="color:#dc2626;">🔧${c.mutationCount}</span>)`
                 : '';
             return `
-                <label title="${c.label}: 📖只读 ${readOnly}条, 🔧修改 ${c.mutationCount}条">
+                <label title="${c.label}: 📖 read-only ${readOnly}, 🔧 modifying ${c.mutationCount}">
                     <input type="checkbox" value="${c.key}" checked>
                     <span>${c.icon} ${c.label}</span>
                     <span style="color:#64748b;font-size:0.75rem;">(${c.count})${mutationNote}</span>
@@ -852,7 +853,7 @@ function renderCategoryChecklist() {
         }).join('');
 }
 
-// 设备 SN 切换时的处理
+// Handle a device SN change
 function onDeviceSnChange() {
     const select = document.getElementById('auto-test-sn');
     if (!select) return;
@@ -869,7 +870,7 @@ function onDeviceSnChange() {
         }
     }
 
-    // 真实设备时自动取消修改性用例分类的勾选
+    // on a real device, uncheck the modifying case categories automatically
     if (!isSimulated) {
         const checkboxes = document.querySelectorAll('#auto-test-categories input[type="checkbox"]');
         checkboxes.forEach(cb => {
@@ -880,7 +881,7 @@ function onDeviceSnChange() {
             }
         });
     } else {
-        // 模拟设备恢复全部勾选
+        // on the simulated device, check every category again
         const checkboxes = document.querySelectorAll('#auto-test-categories input[type="checkbox"]');
         checkboxes.forEach(cb => {
             cb.checked = true;
@@ -889,13 +890,13 @@ function onDeviceSnChange() {
     }
 }
 
-// 获取选中的分类
+// Get the selected categories
 function getSelectedCategories() {
     const checkboxes = document.querySelectorAll('#auto-test-categories input[type="checkbox"]:checked');
     return Array.from(checkboxes).map(cb => cb.value);
 }
 
-// 刷新历史报告列表
+// Refresh the report history list
 async function loadTestHistory() {
     const container = document.getElementById('auto-test-history');
     if (!container) return;
@@ -903,31 +904,31 @@ async function loadTestHistory() {
         const res = await fetch('/api/mqtt/test/history');
         const list = await res.json();
         if (list.length === 0) {
-            container.innerHTML = '<p class="text-muted">暂无历史报告</p>';
+            container.innerHTML = '<p class="text-muted">No report history</p>';
             return;
         }
         container.innerHTML = list.map(item => {
             const s = item.summary || {};
-            const time = item.timestamp ? new Date(item.timestamp).toLocaleString('zh-CN') : '未知';
+            const time = item.timestamp ? new Date(item.timestamp).toLocaleString('en-US') : 'Unknown';
             return `
-                <div class="history-item" onclick="loadHistoryReport('${item.filename}')" title="点击查看详情">
+                <div class="history-item" onclick="loadHistoryReport('${item.filename}')" title="Click to view details">
                     <div class="history-item-time">${time}</div>
                     <div class="history-item-stats">
                         <span style="color:#16a34a;">✅ ${s.passed || 0}</span>
                         <span style="color:#dc2626;">❌ ${s.failed || 0}</span>
                         <span style="color:#d97706;">⏱ ${s.timeout || 0}</span>
                         <span style="color:#7c3aed;">⏱ ${s.totalElapsed || '?'}</span>
-                        <span>通过率: ${s.passRate || '?'}</span>
+                        <span>Pass rate: ${s.passRate || '?'}</span>
                     </div>
                 </div>
             `;
         }).join('');
     } catch (e) {
-        container.innerHTML = '<p class="text-muted">加载失败</p>';
+        container.innerHTML = '<p class="text-muted">Failed to load</p>';
     }
 }
 
-// 点击历史报告查看详情
+// Click a historical report to view details
 async function loadHistoryReport(filename) {
     try {
         const res = await fetch(`/api/mqtt/test/history/${encodeURIComponent(filename)}`);
@@ -943,7 +944,7 @@ function renderHistoryReport(report) {
     const summary = report.summary || {};
     const results = report.results || [];
 
-    // 更新汇总
+    // update the summary
     updateSummaryUI({
         summary: {
             total: results.length,
@@ -957,9 +958,9 @@ function renderHistoryReport(report) {
         },
     });
 
-    // 渲染结果列表
+    // render the results list
     const statusEl = document.getElementById('auto-test-status');
-    if (statusEl) statusEl.textContent = '(历史报告)';
+    if (statusEl) statusEl.textContent = '(report history)';
     document.getElementById('auto-test-summary').classList.remove('hidden');
     document.getElementById('auto-test-progress-bar').classList.add('hidden');
 
@@ -967,7 +968,7 @@ function renderHistoryReport(report) {
     container.scrollTop = 0;
 }
 
-// 开始测试
+// Start tests
 async function startAutoTest() {
     if (autoTestRunning) return;
 
@@ -976,7 +977,7 @@ async function startAutoTest() {
     const deviceSn = document.getElementById('auto-test-sn').value || 'test-device-auto-001';
 
     if (categories.length === 0) {
-        alert('请至少选择一个测试分类');
+        alert('Select at least one test category');
         return;
     }
 
@@ -984,13 +985,13 @@ async function startAutoTest() {
     autoTestResults = [];
     updateButtonStates();
 
-    // 清空
+    // clear
     const container = document.getElementById('auto-test-results');
-    container.innerHTML = '<p class="text-muted">正在启动测试引擎...</p>';
+    container.innerHTML = '<p class="text-muted">Starting the test engine...</p>';
     document.getElementById('auto-test-summary').classList.remove('hidden');
     document.getElementById('auto-test-progress-bar').classList.remove('hidden');
     const statusEl = document.getElementById('auto-test-status');
-    if (statusEl) statusEl.textContent = '(启动中...)';
+    if (statusEl) statusEl.textContent = '(starting...)';
 
     try {
         const res = await fetch('/api/mqtt/test/start', {
@@ -1000,7 +1001,7 @@ async function startAutoTest() {
         });
         const data = await res.json();
         if (!data.success) {
-            alert('启动测试失败: ' + (data.error || '未知错误'));
+            alert('Failed to start tests: ' + (data.error || 'unknown error'));
             autoTestRunning = false;
             updateButtonStates();
         }
@@ -1011,7 +1012,7 @@ async function startAutoTest() {
     }
 }
 
-// 停止测试
+// Stop tests
 async function stopAutoTest() {
     if (!autoTestRunning) return;
     try {
@@ -1028,7 +1029,7 @@ function updateButtonStates() {
     if (stopBtn) stopBtn.disabled = !autoTestRunning;
 }
 
-// 构建结果行 HTML（始终可展开查看输入输出）
+// Build the result row HTML (always expandable to show input and output)
 function buildResultLine(r, index) {
     const catLabel = categoryLabels[r.category] || r.category;
     const mutationBadge = r.mutation ? ' 🔧' : ' 📖';
@@ -1049,7 +1050,7 @@ function buildResultLine(r, index) {
 
     const reqPretty = r.requestPayload ? formatJsonForDisplay(r.requestPayload) : null;
     const rspPretty = r.responsePayload ? formatJsonForDisplay(r.responsePayload) : null;
-    // 用 responseBody + responseHead 重建响应（兜底）
+    // rebuild the response from responseBody + responseHead (fallback)
     const rspFromParts = (!rspPretty && r.responseHead)
         ? JSON.stringify({ head: r.responseHead, body: r.responseBody }, null, 2) : null;
 
@@ -1068,25 +1069,25 @@ function buildResultLine(r, index) {
             </div>
             <div class="test-payload-panel hidden" id="payload-${idx}">
                 ${reqPretty ? `<div class="payload-section">
-                    <div class="payload-label">📤 请求 (Request)</div>
+                    <div class="payload-label">📤 Request</div>
                     <pre class="payload-json">${escapeHtml(reqPretty)}</pre>
                 </div>` : `<div class="payload-section">
-                    <div class="payload-label">📤 请求 (Request)</div>
-                    <pre class="payload-json" style="color:#64748b;">(无请求数据)</pre>
+                    <div class="payload-label">📤 Request</div>
+                    <pre class="payload-json" style="color:#64748b;">(no request data)</pre>
                 </div>`}
                 ${rspPretty || rspFromParts ? `<div class="payload-section">
-                    <div class="payload-label">📥 响应 (Response)</div>
+                    <div class="payload-label">📥 Response</div>
                     <pre class="payload-json">${escapeHtml(rspPretty || rspFromParts)}</pre>
                 </div>` : `<div class="payload-section">
-                    <div class="payload-label">📥 响应 (Response)</div>
-                    <pre class="payload-json" style="color:#64748b;">(无响应数据)</pre>
+                    <div class="payload-label">📥 Response</div>
+                    <pre class="payload-json" style="color:#64748b;">(no response data)</pre>
                 </div>`}
             </div>
         </div>
     `;
 }
 
-// 格式化 JSON 用于展示（紧凑但可读）
+// Format JSON for display (compact but readable)
 function formatJsonForDisplay(jsonStr) {
     try {
         const obj = JSON.parse(jsonStr);
@@ -1096,13 +1097,13 @@ function formatJsonForDisplay(jsonStr) {
     }
 }
 
-// 展开/收起输入输出面板
+// Expand or collapse the input/output panel
 function togglePayload(payloadId, lineEl) {
     const panel = document.getElementById(payloadId);
     if (!panel) return;
     const isHidden = panel.classList.contains('hidden');
     panel.classList.toggle('hidden');
-    // 更新展开箭头
+    // update the expand arrow
     const expandEl = lineEl.querySelector('.test-result-expand');
     if (expandEl) {
         expandEl.textContent = isHidden ? '▲' : '▼';
@@ -1119,7 +1120,7 @@ function updateSummaryUI(data) {
     document.getElementById('sum-elapsed').textContent = s.totalElapsed || '0s';
 }
 
-// ── Socket.IO 事件 ──────────────────────────────────────────────────────
+// ── Socket.IO events ──────────────────────────────────────────────────────
 
 socket.on('test_start', (info) => {
     const container = document.getElementById('auto-test-results');
@@ -1138,12 +1139,12 @@ socket.on('test_progress', (info) => {
     document.querySelector('.progress-bar-inner').style.width = pct + '%';
     document.querySelector('.progress-bar-text').textContent = `${info.index} / ${info.total} (${pct}%)`;
 
-    // 移除上一次的运行中占位行
+    // remove the previous running placeholder row
     const container = document.getElementById('auto-test-results');
     const prevRunning = container.querySelector('.test-result-row-running');
     if (prevRunning) prevRunning.remove();
 
-    // 添加新的"运行中"行（与结果行结构一致，方便 test_result 时移除）
+    // add a new "running" row (same structure as a result row, so test_result can remove it)
     const catLabel = categoryLabels[info.category] || info.category;
     const row = document.createElement('div');
     row.className = 'test-result-row test-result-row-running';
@@ -1162,7 +1163,7 @@ socket.on('test_progress', (info) => {
 });
 
 socket.on('test_result', (result) => {
-    // 调试日志：确认数据是否包含 payload 字段
+    // debug log: confirm whether the data contains the payload field
     console.log('[test_result]', result.testId, result.verdict,
         'req:', typeof result.requestPayload, 'rsp:', typeof result.responsePayload,
         'head:', !!result.responseHead, 'body:', !!result.responseBody,
@@ -1171,11 +1172,11 @@ socket.on('test_result', (result) => {
     autoTestResults.push(result);
 
     const container = document.getElementById('auto-test-results');
-    // 移除运行中占位行
+    // remove the running placeholder row
     const runningRow = container.querySelector('.test-result-row-running');
     if (runningRow) runningRow.remove();
 
-    // 插入结果行
+    // insert the result row
     const tmpDiv = document.createElement('div');
     tmpDiv.innerHTML = buildResultLine(result, autoTestResults.length);
     const resultRow = tmpDiv.firstElementChild;
@@ -1184,7 +1185,7 @@ socket.on('test_result', (result) => {
     }
     container.scrollTop = container.scrollHeight;
 
-    // 实时更新汇总
+    // update the summary live
     const counts = { PASS: 0, FAIL: 0, TIMEOUT: 0, WARN: 0, ABORTED: 0 };
     autoTestResults.forEach(r => { counts[r.verdict] = (counts[r.verdict] || 0) + 1; });
     const total = autoTestResults.length;
@@ -1204,10 +1205,10 @@ socket.on('test_done', (report) => {
     updateSummaryUI(report);
 
     const statusEl = document.getElementById('auto-test-status');
-    if (statusEl) statusEl.textContent = '(完成)';
-    document.querySelector('.progress-bar-text').textContent = '完成';
+    if (statusEl) statusEl.textContent = '(finished)';
+    document.querySelector('.progress-bar-text').textContent = 'Finished';
 
-    // 刷新历史列表
+    // refresh the history list
     loadTestHistory();
 });
 
@@ -1215,29 +1216,29 @@ socket.on('test_stopped', (info) => {
     autoTestRunning = false;
     updateButtonStates();
     const statusEl = document.getElementById('auto-test-status');
-    if (statusEl) statusEl.textContent = '(已停止)';
-    document.querySelector('.progress-bar-text').textContent = '已停止';
+    if (statusEl) statusEl.textContent = '(stopped)';
+    document.querySelector('.progress-bar-text').textContent = 'Stopped';
 });
 
 socket.on('test_error', (info) => {
     autoTestRunning = false;
     updateButtonStates();
     const statusEl = document.getElementById('auto-test-status');
-    if (statusEl) statusEl.textContent = '(错误)';
+    if (statusEl) statusEl.textContent = '(error)';
 });
 
 socket.on('test_log', (entry) => {
     console.log(`[Test ${entry.level}] ${entry.msg}`);
 });
 
-// ── 页面初始化 ──────────────────────────────────────────────────────────
+// ── Page initialization ──────────────────────────────────────────────────────────
 
 function initAutoTestPage() {
     loadCategories();
     loadTestHistory();
     refreshDeviceSnSelect();
 
-    // 初始化时检查设备选择状态（首次默认是模拟设备，安全）
+    // check the device selection on init (the first default is the simulated device, which is safe)
     setTimeout(() => onDeviceSnChange(), 100);
 
     document.getElementById('auto-test-start').onclick = startAutoTest;
@@ -1253,7 +1254,7 @@ function initAutoTestPage() {
     };
 }
 
-// 首次切换到自动化测试 Tab 时初始化
+// Initialize on the first switch to the automated tests tab
 const autoTestTab = document.querySelector('[data-tab="mqtt-auto-test"]');
 if (autoTestTab) {
     autoTestTab.addEventListener('click', () => {
@@ -1262,7 +1263,7 @@ if (autoTestTab) {
 }
 
 // ══════════════════════════════════════════════════════════════════════════
-// 图片分析 API 测试页面
+// Image analysis API test page
 // ══════════════════════════════════════════════════════════════════════════
 
 const imageAnalysisState = {
@@ -1322,7 +1323,7 @@ function setImageStatus(kind, text) {
 
 function setImageConnection(connected, label) {
     imageUi.connection.className = `connection-badge ${connected ? 'connected' : 'disconnected'}`;
-    imageUi.connection.textContent = label || (connected ? '已连接' : '未连接');
+    imageUi.connection.textContent = label || (connected ? 'Connected' : 'Not connected');
 }
 
 function updateImageButtons() {
@@ -1353,10 +1354,10 @@ async function parseTestApiResponse(response) {
     try {
         payload = await response.json();
     } catch (_) {
-        throw new Error(`测试服务返回非 JSON 数据（HTTP ${response.status}）`);
+        throw new Error(`The test service returned non-JSON data (HTTP ${response.status})`);
     }
     if (!response.ok || payload.success !== true) {
-        throw new Error(imageApiError(payload, `请求失败（HTTP ${response.status}）`));
+        throw new Error(imageApiError(payload, `Request failed (HTTP ${response.status})`));
     }
     return payload;
 }
@@ -1366,14 +1367,14 @@ function fillImageAlgorithms(algorithms) {
     if (!algorithms.length) {
         const option = document.createElement('option');
         option.value = '';
-        option.textContent = '设备上没有图片分析算法';
+        option.textContent = 'The device has no image analysis algorithms';
         imageUi.algorithm.appendChild(option);
         return;
     }
     algorithms.forEach(algorithm => {
         const option = document.createElement('option');
         option.value = algorithm.algorithmId || '';
-        option.textContent = `${algorithm.algorithmName || '未命名算法'} (${algorithm.algorithmId || '-'})`;
+        option.textContent = `${algorithm.algorithmName || 'Unnamed algorithm'} (${algorithm.algorithmId || '-'})`;
         imageUi.algorithm.appendChild(option);
     });
 }
@@ -1382,7 +1383,7 @@ async function connectImageDevice() {
     if (imageAnalysisState.activeTask) {
         const released = await releaseImageTask(true);
         if (!released) {
-            setImageStatus('error', '当前任务释放失败，请先重试释放任务再连接其他设备');
+            setImageStatus('error', 'Releasing the current task failed; retry releasing it before connecting to another device');
             return;
         }
     }
@@ -1390,15 +1391,15 @@ async function connectImageDevice() {
     const account = imageUi.account.value.trim();
     const password = imageUi.password.value;
     if (!baseUrl || !account || !password) {
-        setImageStatus('error', '请填写设备地址、账号和密码');
+        setImageStatus('error', 'Enter the device address, account and password');
         return;
     }
 
     imageAnalysisState.busy = true;
     imageAnalysisState.connected = false;
     imageAnalysisState.mtk = '';
-    setImageConnection(false, '连接中');
-    setImageStatus('running', '正在登录设备并查询图片分析算法…');
+    setImageConnection(false, 'Connecting');
+    setImageStatus('running', 'Logging in to the device and querying image analysis algorithms…');
     updateImageButtons();
 
     try {
@@ -1411,8 +1412,8 @@ async function connectImageDevice() {
         imageUi.password.value = '';
         if (payload.passwordChangeRequired) {
             fillImageAlgorithms([]);
-            setImageConnection(false, '需修改密码');
-            setImageStatus('error', '设备仍在使用初始密码，请先登录设备控制台修改密码');
+            setImageConnection(false, 'Password change required');
+            setImageStatus('error', 'The device still uses its initial password; log in to the device console and change it first');
             return;
         }
 
@@ -1420,11 +1421,11 @@ async function connectImageDevice() {
         imageAnalysisState.mtk = payload.mtk;
         imageAnalysisState.connected = true;
         fillImageAlgorithms(Array.isArray(payload.algorithms) ? payload.algorithms : []);
-        setImageConnection(true, `已连接 · ${payload.accountName || account}`);
+        setImageConnection(true, `Connected · ${payload.accountName || account}`);
         if (payload.algorithms?.length) {
-            setImageStatus('success', `已加载 ${payload.algorithms.length} 个图片分析算法`);
+            setImageStatus('success', `Loaded ${payload.algorithms.length} image analysis algorithms`);
         } else {
-            setImageStatus('error', '连接成功，但设备上没有可用的图片分析算法');
+            setImageStatus('error', 'Connected, but the device has no usable image analysis algorithms');
         }
     } catch (error) {
         fillImageAlgorithms([]);
@@ -1451,7 +1452,7 @@ function clearImageResult() {
     imageUi.resultPreview.removeAttribute('src');
     imageUi.resultPreview.classList.add('hidden');
     imageUi.resultEmpty.classList.remove('hidden');
-    imageUi.rawResponse.textContent = '尚未调用图片分析接口。';
+    imageUi.rawResponse.textContent = 'The image analysis API has not been called yet.';
     const ctx = imageUi.overlay.getContext('2d');
     ctx.clearRect(0, 0, imageUi.overlay.width, imageUi.overlay.height);
 }
@@ -1462,7 +1463,7 @@ function selectImageFile() {
     if (file && (!supportedTypes.has(file.type) || file.size <= 0)) {
         imageUi.file.value = '';
         imageAnalysisState.file = null;
-        setImageStatus('error', '请选择非空的 JPEG、PNG 或 BMP 图片');
+        setImageStatus('error', 'Select a non-empty JPEG, PNG or BMP image');
         updateImageButtons();
         return;
     }
@@ -1473,16 +1474,16 @@ function selectImageFile() {
     clearImageResult();
 
     if (!file) {
-        imageUi.fileMeta.textContent = '支持 JPEG、PNG、BMP；设备能力为最终限制。';
+        imageUi.fileMeta.textContent = 'JPEG, PNG and BMP are supported; the device capability is the final limit.';
         imageUi.originalPreview.removeAttribute('src');
         imageUi.originalStage.classList.add('hidden');
         imageUi.originalEmpty.classList.remove('hidden');
     } else {
-        imageUi.fileMeta.textContent = `${file.name} · ${formatFileSize(file.size)} · ${file.type || '未知类型'}`;
+        imageUi.fileMeta.textContent = `${file.name} · ${formatFileSize(file.size)} · ${file.type || 'unknown type'}`;
         imageUi.originalPreview.src = imageAnalysisState.previewUrl;
         imageUi.originalStage.classList.remove('hidden');
         imageUi.originalEmpty.classList.add('hidden');
-        setImageStatus(imageAnalysisState.connected ? 'success' : 'idle', '图片已选择，等待开始分析');
+        setImageStatus(imageAnalysisState.connected ? 'success' : 'idle', 'Image selected, waiting to start analysis');
     }
     updateImageButtons();
 }
@@ -1523,7 +1524,7 @@ function renderImageTargets(targets) {
     if (!targets.length) {
         imageUi.targetsWrap.classList.add('hidden');
         imageUi.targetsEmpty.classList.remove('hidden');
-        imageUi.targetsEmpty.textContent = '分析成功，未检测到目标';
+        imageUi.targetsEmpty.textContent = 'Analysis succeeded, no targets detected';
         return;
     }
 
@@ -1622,7 +1623,7 @@ function sanitizedRawResult(result) {
     const copy = JSON.parse(JSON.stringify(result));
     const data = responseData(copy.response);
     if (typeof data.fullPicture === 'string' && data.fullPicture.startsWith('data:')) {
-        data.fullPicture = `<Base64 标注图已省略，共 ${data.fullPicture.length} 字符>`;
+        data.fullPicture = `<Base64 annotated image omitted, ${data.fullPicture.length} characters>`;
     }
     return copy;
 }
@@ -1650,7 +1651,7 @@ function renderImageAnalysisResult(result) {
     } else {
         imageUi.resultPreview.classList.add('hidden');
         imageUi.resultEmpty.classList.remove('hidden');
-        imageUi.resultEmpty.textContent = '设备未返回标注图片，已在左侧原图绘制结构化检测框';
+        imageUi.resultEmpty.textContent = 'The device returned no annotated image; the structured detection boxes are drawn on the original image on the left';
     }
 
     imageUi.rawResponse.textContent = JSON.stringify(sanitizedRawResult(result), null, 2);
@@ -1660,17 +1661,17 @@ function renderImageAnalysisResult(result) {
 async function runImageAnalysisTest() {
     const taskId = imageUi.taskId.value.trim();
     if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(taskId)) {
-        setImageStatus('error', '任务 ID 仅支持 1-128 位字母、数字、点、下划线、冒号和连字符');
+        setImageStatus('error', 'The task ID allows only 1-128 letters, digits, dots, underscores, colons and hyphens');
         return;
     }
     if (!imageAnalysisState.file || !imageUi.algorithm.value) {
-        setImageStatus('error', '请选择算法和测试图片');
+        setImageStatus('error', 'Select an algorithm and a test image');
         return;
     }
 
     imageAnalysisState.busy = true;
-    setImageStatus('running', '正在创建任务、上传图片并执行推理…');
-    imageUi.rawResponse.textContent = '请求执行中…';
+    setImageStatus('running', 'Creating the task, uploading the image and running inference…');
+    imageUi.rawResponse.textContent = 'Request in progress…';
     updateImageButtons();
 
     try {
@@ -1692,7 +1693,7 @@ async function runImageAnalysisTest() {
             algorithmCode: imageUi.algorithm.value,
         };
         renderImageAnalysisResult(result);
-        setImageStatus('success', `分析完成：检测到 ${imageAnalysisState.targets.length} 个目标`);
+        setImageStatus('success', `Analysis finished: ${imageAnalysisState.targets.length} targets detected`);
     } catch (error) {
         imageUi.rawResponse.textContent = error.message;
         setImageStatus('error', error.message);
@@ -1707,7 +1708,7 @@ async function releaseImageTask(silent = false) {
     if (!task) return true;
 
     imageAnalysisState.busy = true;
-    if (!silent) setImageStatus('running', '正在释放图片分析任务…');
+    if (!silent) setImageStatus('running', 'Releasing the image analysis task…');
     updateImageButtons();
     try {
         const response = await fetch('/api/image-analysis/cancel', {
@@ -1722,10 +1723,10 @@ async function releaseImageTask(silent = false) {
         });
         await parseTestApiResponse(response);
         imageAnalysisState.activeTask = null;
-        if (!silent) setImageStatus('success', '任务已释放，可切换算法或任务 ID');
+        if (!silent) setImageStatus('success', 'Task released; you can switch the algorithm or task ID');
         return true;
     } catch (error) {
-        if (!silent) setImageStatus('error', `释放任务失败：${error.message}`);
+        if (!silent) setImageStatus('error', `Failed to release the task: ${error.message}`);
         return false;
     } finally {
         imageAnalysisState.busy = false;

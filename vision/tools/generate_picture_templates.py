@@ -21,11 +21,11 @@ PARAMS = {"atomicCode", "featureInput", "keywords", "advanced_mode", "generation
           "doSample", "topK", "topP", "temperature", "param.faceSet", "param.workClothesSet",
           "param.limitScore", "inputType", "match.libraryType", "match.mode", "output.name",
           "output.targets", "preprocess_type", "pair.featureType", "pair.threshold"}
-NAMES = {"PA_00004": ("图片关键点", "Image Landmarks"), "PA_00011": ("图片文字识别", "Image OCR"),
-         "PB_00002": ("图片目标筛选", "Image Target Filter"), "PB_90001": ("图片目标判断", "Image Target Rule"),
-         "PB_90003": ("整图判断", "Image Rule"), "PB_90002": ("条件分支", "Conditional Branch"),
-         "PB_00007": ("双图特征比对", "Two-image Feature Comparison"),
-         "PB_00004": ("图片结果输出", "Image Result Output"), "PB_00006": ("图片库比对", "Image Library Match")}
+NAMES = {"PA_00004": "Image Landmarks", "PA_00011": "Image OCR",
+         "PB_00002": "Image Target Filter", "PB_90001": "Image Target Rule",
+         "PB_90003": "Image Rule", "PB_90002": "Conditional Branch",
+         "PB_00007": "Two-image Feature Comparison",
+         "PB_00004": "Image Result Output", "PB_00006": "Image Library Match"}
 
 
 def decode(value, fallback):
@@ -41,25 +41,24 @@ def allowed(key):
         key.startswith("filter.") and len(key.split(".")) == 4 and key.split(".")[2] in {"confidence", "side", "size"})
 
 
-def field(locales, action, key, names, default="", kind="text", options=None, level="1"):
+def field(translations, action, key, name, default="", kind="text", options=None, level="1"):
     prefix = f"resource.param.picture.{action.lower()}.{key.lower().replace('.', '_')}"
 
-    def translate(suffix, labels):
+    def translate(suffix, label):
         translation_key = prefix + suffix
-        for lang, label in zip(("zh-CN", "en-US"), labels):
-            locales[lang][translation_key] = label
+        translations[translation_key] = label
         return translation_key
 
-    result = dict(key=key, name=names[0], nameI18nKey=translate(".name", names),
+    result = dict(key=key, name=name, nameI18nKey=translate(".name", name),
                   type=kind, defaultValue=default, level=level, regexpr="")
     if options:
-        result["options"] = [dict(name=labels[0], value=value,
-                                  labelI18nKey=translate(f".option.{value}", labels))
-                             for labels, value in options]
+        result["options"] = [dict(name=label, value=value,
+                                  labelI18nKey=translate(f".option.{value}", label))
+                             for label, value in options]
     return result
 
 
-def catalog(actions, locales):
+def catalog(actions, translations):
     by_id = {item["id"]: item for item in actions}
     configs = {
         "PA_00004": decode(by_id["AA_00004"]["inputParamConfig"], []),
@@ -68,40 +67,39 @@ def catalog(actions, locales):
         "PB_90001": decode(by_id["BA_90001"]["inputParamConfig"], []),
         "PB_90003": decode(by_id["BA_90001"]["inputParamConfig"], []),
         "PB_90002": decode(by_id["BA_90001"]["inputParamConfig"], []),
-        "PB_00004": [field(locales, "PB_00004", "output.name", ("结果名称", "Output name")),
-                     field(locales, "PB_00004", "output.targets", ("返回目标", "Targets"), "matched", "select",
-                           [(("命中", "Matched"), "matched"), (("全部", "All"), "all")])],
-        "PB_00007": [field(locales, "PB_00007", "pair.featureType", ("特征类型", "Feature type"), "face", "select",
-                           [(("人脸", "Face"), "face"), (("工服", "Workwear"), "body")]),
-                     field(locales, "PB_00007", "pair.threshold", ("比对阈值（0–100，留空仅返回分数）", "Threshold (0–100; empty for score only)"), level="2")],
-        "PB_00006": [field(locales, "PB_00006", "match.libraryType", ("比对库类型", "Library type"), "face", "select",
-                           [(("人脸", "Face"), "face"), (("工服", "Workwear"), "body")]),
-                     field(locales, "PB_00006", "match.mode", ("判断方式", "Match mode"), "matched", "select",
-                           [(("命中", "Matched"), "matched"), (("未命中", "Unmatched"), "unmatched")]),
-                     field(locales, "PB_00006", "param.faceSet", ("人脸库", "Face libraries"), kind="faceSet", level="2"),
-                     field(locales, "PB_00006", "param.workClothesSet", ("工服库", "Workwear libraries"), kind="workClothesSet", level="2"),
-                     field(locales, "PB_00006", "param.limitScore", ("比对阈值（0–100）", "Match score (0–100)"), "80", level="2")]
+        "PB_00004": [field(translations, "PB_00004", "output.name", "Output name"),
+                     field(translations, "PB_00004", "output.targets", "Targets", "matched", "select",
+                           [("Matched", "matched"), ("All", "all")])],
+        "PB_00007": [field(translations, "PB_00007", "pair.featureType", "Feature type", "face", "select",
+                           [("Face", "face"), ("Workwear", "body")]),
+                     field(translations, "PB_00007", "pair.threshold", "Threshold (0–100; empty for score only)", level="2")],
+        "PB_00006": [field(translations, "PB_00006", "match.libraryType", "Library type", "face", "select",
+                           [("Face", "face"), ("Workwear", "body")]),
+                     field(translations, "PB_00006", "match.mode", "Match mode", "matched", "select",
+                           [("Matched", "matched"), ("Unmatched", "unmatched")]),
+                     field(translations, "PB_00006", "param.faceSet", "Face libraries", kind="faceSet", level="2"),
+                     field(translations, "PB_00006", "param.workClothesSet", "Workwear libraries", kind="workClothesSet", level="2"),
+                     field(translations, "PB_00006", "param.limitScore", "Match score (0–100)", "80", level="2")]
     }
-    for code, names in NAMES.items():
+    for code, name in NAMES.items():
         action = by_id.get(code)
         if action is None:
             action = dict(id=code, actionUsage=2, actionType=1 if code.startswith("PA_") else 2, businessCategory="2")
             actions.append(action)
-        action.update(actionName=names[0], remark=names[0], inputParamConfig=compact(configs[code]))
+        action.update(actionName=name, remark=name, inputParamConfig=compact(configs[code]))
         for prop in ("actionName", "remark"):
             key = f"resource.action.{code.lower()}.{prop.lower()}"
             action[prop + "I18nKey"] = key
-            for lang, label in zip(("zh-CN", "en-US"), names):
-                locales[lang][key] = label
+            translations[key] = name
     classify = by_id["PA_00002"]
     config = [p for p in decode(classify["inputParamConfig"], []) if p.get("key") != "inputType"]
-    config.append(field(locales, "PA_00002", "inputType", ("分类输入", "Classification input"), "targets", "select",
-                        [(("目标", "Targets"), "targets"), (("整图", "Whole image"), "image")]))
+    config.append(field(translations, "PA_00002", "inputType", "Classification input", "targets", "select",
+                        [("Targets", "targets"), ("Whole image", "image")]))
     classify["inputParamConfig"] = compact(config)
     vlm = by_id["PDA_00003"]
     config = [p for p in decode(vlm["inputParamConfig"], []) if p.get("key") != "inputType"]
-    config.append(field(locales, "PDA_00003", "inputType", ("判断输入", "Judgment input"), "image", "select",
-                        [(("整图", "Whole image"), "image"), (("目标", "Targets"), "targets")]))
+    config.append(field(translations, "PDA_00003", "inputType", "Judgment input", "image", "select",
+                        [("Whole image", "image"), ("Targets", "targets")]))
     vlm["inputParamConfig"] = compact(config)
     # Extraction and comparison are independent nodes in picture workflows.
     feature = by_id["PA_00005"]
@@ -109,14 +107,12 @@ def catalog(actions, locales):
     for param in feature_params:
         for option in param.get("options", []):
             if option["value"] in {"0", "3"}:
-                option["name"] = "人脸特征提取" if option["value"] == "0" else "人体特征提取"
-                key = option["labelI18nKey"]
-                locales["zh-CN"][key] = option["name"]
-                locales["en-US"][key] = "Face feature extraction" if option["value"] == "0" else "Body feature extraction"
+                option["name"] = "Face feature extraction" if option["value"] == "0" else "Body feature extraction"
+                translations[option["labelI18nKey"]] = option["name"]
     feature["inputParamConfig"] = compact(feature_params)
 
 
-def convert(source, locales):
+def convert(source, translations):
     nodes = decode(source.get("algorithmProcessdata"), [])
     unsupported = sorted({n["actionId"] for n in nodes} - MAP.keys() - REMOVE)
     if unsupported:
@@ -159,7 +155,7 @@ def convert(source, locales):
             previous = ids[previous]["preFlowActionId"]
         node["preFlowActionId"] = previous
         node["actionId"] = MAP[original["actionId"]]
-        node["actionName"] = NAMES.get(node["actionId"], (node["actionName"],))[0]
+        node["actionName"] = NAMES.get(node["actionId"], node["actionName"])
         if node["actionId"] in NAMES:
             node["actionNameI18nKey"] = f"resource.action.{node['actionId'].lower()}.actionname"
         config = node["configObject"]
@@ -180,7 +176,7 @@ def convert(source, locales):
             body = params.get("featureInput", "0") != "0"
             old_params = {p["key"]: p["value"] for p in original["configObject"].get("params") or []}
             match_id = node["flowActionId"] + "-match"
-            output.append(dict(actionId="PB_00006", actionName=NAMES["PB_00006"][0], flowActionId=match_id,
+            output.append(dict(actionId="PB_00006", actionName=NAMES["PB_00006"], flowActionId=match_id,
                                preFlowActionId=node["flowActionId"], actionNameI18nKey="resource.action.pb_00006.actionname",
                                configObject=dict(params=[dict(key="match.libraryType", value="body" if body else "face"),
                                                          dict(key="match.mode", value="unmatched" if body and old_params.get("matchFlag", "0") == "0" else "matched")], webConfig={})))
@@ -203,31 +199,30 @@ def convert(source, locales):
     result = copy.deepcopy(source)
     for key in ("eventType", "pollingSupport", "extraFormat", "instructionCode"):
         result.pop(key, None)
-    name = "图片" + source["algorithmName"]
+    name = "Image: " + translations.get(source.get("algorithmNameI18nKey", ""), source["algorithmName"])
+    remark = "Single-image decision; no tracking, duration or region conditions."
     result.update(algorithmCode=code, algorithmId=str(code), id=str(code), gafAlgorithmId=str(code),
                   algorithmName=name, gafAlgorithmName=name, algorithmUsage=2, confVersionId=f"default-{code}",
                   algorithmUpdateTime=202609300001, algorithmProcessdata=compact(ordered),
                   algorithmMetadata=compact(dict(params=meta)),
-                  remark="单张图片判断，不含跟踪、持续时间或区域条件。", sourceVideoAlgorithmCode=str(source["algorithmCode"]))
+                  remark=remark, sourceVideoAlgorithmCode=str(source["algorithmCode"]))
     for prop in ("algorithmName", "remark"):
         key = f"resource.algorithm.{code}.{prop.lower()}"
         result[prop + "I18nKey"] = key
-        locales["zh-CN"][key] = result[prop]
-        original_key = source.get("algorithmNameI18nKey", "")
-        locales["en-US"][key] = ("Image: " + locales["en-US"].get(original_key, source["algorithmName"])) if prop == "algorithmName" else "Single-image decision; no tracking, duration or region conditions."
-    result["configVersionList"] = [dict(id=result["confVersionId"], name="默认", algorithmCode=str(code),
+        translations[key] = result[prop]
+    result["configVersionList"] = [dict(id=result["confVersionId"], name="Default", algorithmCode=str(code),
                                          **{k: result[k] for k in ("algorithmMetadata", "algorithmProcessdata", "atomicList", "algorithmUpdateTime", "remark")})]
     return result, "single-image adaptation; tracking and sensitivity removed"
 
 
-def pair_template(source, locales, body=False):
+def pair_template(source, translations, body=False):
     result = copy.deepcopy(source)
     code = 93000058 if body else 93000002
-    names = ("双图工服比对", "Two-image Workwear Comparison") if body else ("双图人脸比对", "Two-image Face Comparison")
-    remarks = ("比较两张图片中的单个目标，无需底库。输出相似度分数，非概率。", "Compare one target per image without a library. Returns similarity, not probability.")
+    name = "Two-image Workwear Comparison" if body else "Two-image Face Comparison"
+    remark = "Compare one target per image without a library. Returns similarity, not probability."
     metadata = decode(result["algorithmMetadata"], {})
     metadata["params"] = [p for p in metadata["params"] if p["key"] not in {"param.faceSet", "param.workClothesSet", "param.limitScore"}]
-    threshold = field(locales, "PB_00007", "pair.threshold", ("比对阈值（0–100，留空仅返回分数）", "Threshold (0–100; empty for score only)"), level="2")
+    threshold = field(translations, "PB_00007", "pair.threshold", "Threshold (0–100; empty for score only)", level="2")
     metadata["params"].append(threshold)
     nodes = decode(result["algorithmProcessdata"], [])
     for node in nodes:
@@ -237,20 +232,20 @@ def pair_template(source, locales, body=False):
         web["metaDataParams"] = [p for p in web.get("metaDataParams", []) if p["key"] not in {"param.faceSet", "param.workClothesSet", "param.limitScore"}]
         config["webConfig"] = web
         if node["actionId"] == "PB_00006":
-            node.update(actionId="PB_00007", actionName=NAMES["PB_00007"][0], actionNameI18nKey="resource.action.pb_00007.actionname")
+            node.update(actionId="PB_00007", actionName=NAMES["PB_00007"], actionNameI18nKey="resource.action.pb_00007.actionname")
             config["params"] = [dict(key="pair.featureType", value="body" if body else "face"), dict(key="pair.threshold", value="")]
             config["webConfig"] = dict(metaDataParams=[copy.deepcopy(threshold)])
         if node["actionId"] == "PB_00004":
             config["params"] = [dict(key="output.targets", value="all")]
     result.update(algorithmCode=code, algorithmId=str(code), id=str(code), gafAlgorithmId=str(code),
-                  algorithmName=names[0], gafAlgorithmName=names[0], confVersionId=f"default-{code}",
+                  algorithmName=name, gafAlgorithmName=name, confVersionId=f"default-{code}",
                   algorithmUpdateTime=202610090001, algorithmProcessdata=compact(nodes), algorithmMetadata=compact(metadata),
-                  remark=remarks[0], sourcePictureAlgorithmCode=str(source["algorithmCode"]))
-    for prop, labels in (("algorithmName", names), ("remark", remarks)):
+                  remark=remark, sourcePictureAlgorithmCode=str(source["algorithmCode"]))
+    for prop in ("algorithmName", "remark"):
         key = f"resource.algorithm.{code}.{prop.lower()}"
         result[prop + "I18nKey"] = key
-        for lang, label in zip(("zh-CN", "en-US"), labels): locales[lang][key] = label
-    result["configVersionList"] = [dict(id=result["confVersionId"], name="默认", algorithmCode=str(code),
+        translations[key] = result[prop]
+    result["configVersionList"] = [dict(id=result["confVersionId"], name="Default", algorithmCode=str(code),
         **{k: result[k] for k in ("algorithmMetadata", "algorithmProcessdata", "atomicList", "algorithmUpdateTime", "remark")})]
     return result
 
@@ -266,21 +261,21 @@ def generate(check=False):
 
     for platform in PLATFORMS:
         resource = ROOT / "data/resource" / ("visionboxresource_" + platform)
-        locales = {lang: json.loads((resource / "i18n" / f"resource.{lang}.json").read_text(encoding="utf-8")) for lang in ("zh-CN", "en-US")}
+        translations = json.loads((resource / "i18n/resource.en-US.json").read_text(encoding="utf-8"))
         actions = json.loads((resource / "layout/actions.json").read_text(encoding="utf-8"))
-        catalog(actions, locales)
+        catalog(actions, translations)
         report = []
         for path in sorted((resource / "algorithm_template").glob("*.json")):
             source = json.loads(path.read_text(encoding="utf-8"))
             if source.get("algorithmUsage") != 1:
                 continue
-            result, reason = convert(source, locales)
+            result, reason = convert(source, translations)
             report.append(dict(source=str(source["algorithmCode"]), name=source["algorithmName"],
                                picture=str(result["algorithmCode"]) if result else None, reason=reason))
             if result:
                 save(resource / "algorithm_template" / f"{result['algorithmCode']}_picture.json", result)
                 if result["algorithmCode"] in {92000002, 92000058}:
-                    pair = pair_template(result, locales, result["algorithmCode"] == 92000058)
+                    pair = pair_template(result, translations, result["algorithmCode"] == 92000058)
                     save(resource / "algorithm_template" / f"{pair['algorithmCode']}_pair.json", pair)
         # Existing picture templates also have no region configuration.
         for path in (resource / "algorithm_template").glob("*.json"):
@@ -300,12 +295,9 @@ def generate(check=False):
             save(path, document)
         save(resource / "layout/actions.json", actions)
         save(resource / "layout/picture-template-conversions.json", report)
-        for lang, values in locales.items():
-            save(resource / "i18n" / f"resource.{lang}.json", values)
-    for lang in ("zh-CN", "en-US"):
-        # Platform dictionaries deliberately share these template keys.
-        values = locales[lang]
-        save(ROOT / "web/public/resource-i18n" / f"resource.{lang}.json", values)
+        save(resource / "i18n/resource.en-US.json", translations)
+    # Platform dictionaries deliberately share these template keys.
+    save(ROOT / "web/public/resource-i18n/resource.en-US.json", translations)
     return changed
 
 

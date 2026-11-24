@@ -60,10 +60,8 @@ public:
     /// Formats as "YYYY<sep>MM<sep>DD".
     std::string ToYMD(std::string_view separator = "-") const;
 
-    /// Formats as "YYYY年MM月DD日".
-    std::string ToYMDZH() const;
-    /// Formats as "YYYY年MM月".
-    std::string ToYMZH() const;
+    /// Formats as "YYYY-MM".
+    std::string ToYM() const;
 
     /// Returns day-of-week (0 = Sunday, 1 = Monday, ..., 6 = Saturday).
     int WeekDay() const;
@@ -129,7 +127,7 @@ DateTime DateTimeFromYMDHMSInt(uint64_t value);
 
 /// Returns day-of-year (0-based) for the given date.
 int GetYearDay(const YMDDate& date);
-/// Returns ISO week string, e.g. "2025年第26周" (GB/T 7408-2005).
+/// Returns ISO 8601 week string, e.g. "2025-W26".
 std::string GetYearWeek(const YMDDate& date);
 
 /// Returns current local date/time.

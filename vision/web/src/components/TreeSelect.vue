@@ -39,22 +39,22 @@ import { ref, watch, nextTick, onMounted } from 'vue'
 import { t } from '@/i18n'
 
 const props = defineProps({
-  // v-model绑定
+  // v-model binding
   modelValue: {
     type: [String, Number],
     default: ''
   },
-  // 树形的数据
+  // Tree data
   data: {
     type: Array,
     default: () => []
   },
-  // 每个树节点用来作为唯一标识的属性
+  // Property that uniquely identifies each tree node
   nodeKey: {
     type: [String, Number],
     default: 'id'
   },
-  // tree的props配置
+  // Tree props configuration
   props: {
     type: Object,
     default: () => ({
@@ -66,12 +66,12 @@ const props = defineProps({
     type: String,
     default: ''
   },
-  // 是否显示全路径
+  // Whether to show the full path
   showFullPath: {
     type: Boolean,
     default: false
   },
-  // 是否只能选择最后一级
+  // Whether only leaf nodes can be selected
   onlyLeaf: {
     type: Boolean,
     default: true
@@ -98,7 +98,7 @@ const optionData = ref({
 })
 const renderKey = ref(0)
 
-// 是否为空
+// Whether the value is empty
 const isEmpty = (val) => {
   if (!val) return true
   if (Array.isArray(val)) return val.length === 0
@@ -111,7 +111,7 @@ const isEmpty = (val) => {
   return false
 }
 
-// 处理节点点击
+// Handle node click
 const handleNodeClick = (data, node) => {
   if (
     props.onlyLeaf &&
@@ -133,9 +133,9 @@ const handleNodeClick = (data, node) => {
   }
 
   optionData.value.id = data[props.nodeKey]
-  filterText.value = '' // 清除过滤文本
-  treeRef.value.filter('') // 清除树的过滤状态
-  // 关闭下拉
+  filterText.value = '' // Clear the filter text
+  treeRef.value.filter('') // Clear the tree filter state
+  // Close the dropdown
   nextTick(() => {
     if (selectRef.value && typeof selectRef.value.blur === 'function') {
       selectRef.value.blur()
@@ -150,7 +150,7 @@ const handleNodeClick = (data, node) => {
   })
 }
 
-// 初始化
+// Initialize
 const init = (val) => {
   if (val) {
     nextTick(() => {
@@ -172,7 +172,7 @@ const init = (val) => {
   }
 }
 
-// 下拉框显示/隐藏
+// Dropdown shown or hidden
 const visibleChange = (e) => {
   if (e) {
     setTimeout(() => {
@@ -181,7 +181,7 @@ const visibleChange = (e) => {
         if (dropdown.offsetParent !== null) {
           dropdown.scrollTop = 0
 
-          // 如果有选中值，滚动到选中节点位置
+          // If a value is selected, scroll to the selected node
           if (props.modelValue) {
             const selectedNode = dropdown.querySelector('.is-current')
             if (selectedNode) {
@@ -200,7 +200,7 @@ const visibleChange = (e) => {
   }
 }
 
-// 获取完整路径
+// Get the full path
 const getFullPath = (node, label) => {
   let path = node.data[label]
   let parent = node.parent
@@ -211,42 +211,42 @@ const getFullPath = (node, label) => {
   return path
 }
 
-// 过滤树
+// Filter the tree
 const filterTree = (value) => {
   filterText.value = value
 }
 
-// 过滤叶子节点
+// Filter leaf nodes
 const filterLeafNode = (value, data) => {
   if (!value) return true
   return data.label.indexOf(value) !== -1
 }
 
-// 清除
+// Clear
 const clear = () => {
   emit('update:modelValue', '')
 }
 
-// 监听 modelValue 变化
+// Watch modelValue changes
 watch(() => props.modelValue, (val) => {
   if (!isEmpty(props.data)) {
     init(val)
   }
 })
 
-// 监听 data 变化
+// Watch data changes
 watch(() => props.data, (val) => {
   if (!isEmpty(val)) {
     init(props.modelValue)
   }
 })
 
-// 监听 filterText 变化
+// Watch filterText changes
 watch(filterText, (val) => {
   treeRef.value?.filter(val)
 })
 
-// 组件挂载
+// On mount
 onMounted(() => {
   if (!isEmpty(props.data)) {
     init(props.modelValue)

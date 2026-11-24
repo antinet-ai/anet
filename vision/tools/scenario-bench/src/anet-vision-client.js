@@ -69,7 +69,7 @@ export class AnetVisionClient {
    * @param {string} [opts.user] Login account.
    * @param {string} [opts.password] Plain-text password (hashed internally).
    * @param {string} [opts.token] Existing short-lived device token.
-   * @param {string} [opts.lang] Accept-Language header value, default zh-CN.
+   * @param {string} [opts.lang] Accept-Language header value, default en-US.
    * @param {AbortSignal} [opts.signal] Cancels in-flight benchmark requests.
    */
   constructor({
@@ -77,7 +77,7 @@ export class AnetVisionClient {
     user,
     password,
     token = null,
-    lang = 'zh-CN',
+    lang = 'en-US',
     uploadConcurrency = DEFAULT_UPLOAD_CONCURRENCY,
     uploadAttempts = DEFAULT_UPLOAD_ATTEMPTS,
     uploadBackoffMs = DEFAULT_UPLOAD_BACKOFF_MS,
@@ -276,7 +276,7 @@ export class AnetVisionClient {
 
   /**
    * Apply the same taskConfig/scheduleId/algorithmId to multiple channels at once.
-   * NOTE: this auto-enables tasks on each channel (see design doc §任务绑定).
+   * NOTE: this auto-enables tasks on each channel (see the task binding section of the design doc).
    *
    * The backend DTO (MsgApplyParamsBatchRecv → MsgChannelTask::from_json, VideoTaskDto.cc:20)
    * requires a top-level `channelId` and `algorithmId` via j.at(). For a batch call the

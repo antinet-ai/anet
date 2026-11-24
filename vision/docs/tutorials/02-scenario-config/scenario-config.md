@@ -1,345 +1,346 @@
 ---
-title: 场景任务配置：通道、区域、参数与告警
-description: 按通道、算法、检测区域、参数和运行策略配置场景任务，并验证、查询和导出检测结果。
+title: "Scenario Task Configuration: Channels, Regions, Parameters, and Alarms"
+description: Configure a scenario task by channel, algorithm, detection area, parameters, and running strategy, then verify, query, and export its output.
 prev:
-  text: 快速开始
+  text: Quick Start
   link: /tutorials/01-quickstart/quickstart
 next:
-  text: VLM 与 DINO
+  text: VLM and DINO
   link: /tutorials/03-vlm-guide/vlm-guide
 ---
 
-# 场景任务配置：通道、区域、参数与告警
+# Scenario Task Configuration: Channels, Regions, Parameters, and Alarms
 
-本页的通道、区域和运行策略操作针对视频场景。图片场景请阅读[图片分析与图片比对](../../guide/image-analysis.md)：在场景任务中按“数据源类型”筛选图片分析，配置参数后直接上传图片，无需配置区域。
+The channel, region, and schedule steps on this page apply to video scenarios. For image scenarios, see [Image Analysis and Comparison](../../guide/image-analysis.md): filter Scenario Tasks by image data source, configure parameters, and upload images without configuring regions.
 
-| 项目 | 说明 |
+| Item | Details |
 | --- | --- |
-| 适合谁 | 需要把内置算法配置成实际业务任务的实施人员、集成商和高级用户 |
-| 完成后能做什么 | 为通道选择算法，设置区域、参数和运行策略，观察可视化结果，并查询或导出事件 |
-| 使用前提 | 已完成[首次检测](../01-quickstart/quickstart.md)，并有可正常播放的视频通道 |
-| 预计时间 | 35–50 分钟 |
-| 是否需要设备 | 需要正在运行的 AnetVision；可使用离线视频，不要求摄像机 |
-| 最终验收结果 | 实时展示只分析预期区域，参数与策略已保存，正负样本结果可解释，事件中心可查询或导出记录 |
+| Who this is for | Deployment engineers, integrators, and advanced users configuring built-in algorithms for a real task |
+| What you will accomplish | Select an algorithm for a channel, set its area, parameters, and schedule, inspect visual output, and query or export events |
+| Prerequisites | Complete the [first detection](../01-quickstart/quickstart.md) and prepare a channel that plays correctly |
+| Estimated time | 35–50 minutes |
+| Device required | A running AnetVision instance is required; an offline video is sufficient and no camera is required |
+| Final acceptance result | Live Display analyzes the intended area, settings persist, positive and negative results are explainable, and Event Center can query or export records |
 
-本页用“未戴安全帽”完成一次手把手配置，再用“离岗检测”练习人数与持续时间规则。通用顺序是：
+This guide first walks through **No Safety Helmet**, then uses **Post Absence Detection** to exercise target-count and duration rules. The reusable sequence is:
 
-1. 选择通道。
-2. 选择算法。
-3. 绘制检测区域。
-4. 设置检测与告警参数。
-5. 设置运行策略。
-6. 验证实时结果、事件和导出数据。
+1. Select a channel.
+2. Select an algorithm.
+3. Draw the detection area.
+4. Set detection and alarm parameters.
+5. Set the running strategy.
+6. Verify live output, events, and exported data.
 
-当前页面的实际标签是 **检测区域**、**参数设置** 和 **运行策略**。系统没有独立的
-“告警配置”页；告警间隔、次数、持续时间和去重由 Pipeline 节点参数与运行策略共同控制。
+The current page labels are **Detection Area**, **Parameter Settings**, and **Running Strategy**. There is no separate “Alarm Configuration” page. Alarm interval, count, duration, and deduplication come from Pipeline-node parameters and the running strategy.
 
-![通道、算法、区域、参数、展示和事件验证的完整配置路径](images/img_01.webp)
+![The complete channel, algorithm, area, parameter, live-view, and event workflow](images/img_01.webp)
 
-## 1. 先理解区域、参数和运行策略
+## 1. Understand Areas, Parameters, and Running Strategy
 
-| 设置 | 控制对象 | 典型影响 | 不负责什么 |
+| Setting | What it controls | Typical effect | What it does not control |
 | --- | --- | --- | --- |
-| 检测区域 | 画面中的空间范围 | 哪些目标进入后续分析和规则判断 | 不改变模型置信度 |
-| 参数设置 | 模型阈值、目标尺寸、持续时间、次数、去重等业务条件 | 什么结果被接受、何时形成事件 | 不决定任务在哪些日期和时段运行 |
-| 运行策略 | 任务的运行日期、时段和离线视频策略 | 当前时刻是否执行任务 | 不改变目标识别结果 |
+| Detection Area | The spatial part of the image | Which targets proceed into analysis and rule evaluation | It does not change model confidence |
+| Parameter Settings | Model thresholds, target size, duration, count, and deduplication | Which output is accepted and when it becomes an event | It does not define active dates or hours |
+| Running Strategy | Active dates, hours, and offline-video behavior | Whether the task runs now | It does not change recognition output |
 
-因此，“没有告警”可能是视频、任务状态、运行时段、区域、模型结果或告警规则中的任意一层问题。后面的排查顺序会逐层确认，不从一次性降低所有阈值开始。
+Consequently, “no alarm” can originate in video, task state, schedule, area, model output, or alarm rules. The troubleshooting order later in this guide checks those layers instead of lowering every threshold at once.
 
-## 2. 完整示例：未戴安全帽
+## 2. Complete Example: No Safety Helmet
 
-### 2.1 选择通道
+### 2.1 Select a Channel
 
-本例使用仓库中的可复现素材：
+This example uses the reproducible repository sample:
 
 ```text
 data/test-video/Safety Helmet.mp4
 ```
 
-若还没有通道，打开 **视频接入**，点击 **添加**，选择 **离线视频**，填写通道名称并上传 MP4。也可以使用项目 `v1.0-videos` 标签提供的演示素材。
+If a channel does not exist yet, open **Video Access**, click **Add**, select **Offline Video**, enter a name, and upload the MP4. The project `v1.0-videos` tag also contains demonstration media.
 
-![添加用于未戴安全帽测试的离线视频通道](images/img_02.webp)
+![Adding the offline channel for the No Safety Helmet test](images/img_02.webp)
 
-保存后先确认视频能播放，再进入场景任务配置，避免同时排查视频接入和算法。
+Confirm video playback before opening scenario configuration so that video-access and algorithm problems are not diagnosed at the same time.
 
-### 2.2 选择算法并理解业务链路
+### 2.2 Select the Algorithm and Understand Its Business Chain
 
-1. 在视频接入列表中打开该通道的 **场景任务分配**。
-2. 在“所有服务”中选择 **未戴安全帽**。
-3. 确认它出现在已选服务中。
+1. Open **Scenario Task Assignment** from the channel in Video Access.
+2. Select **No Safety Helmet** from the available services.
+3. Confirm that it appears in the assigned-service list.
 
-![从视频通道进入场景任务分配](images/img_03.webp)
+![Opening scenario task assignment from a video channel](images/img_03.webp)
 
-![在所有服务中选择未戴安全帽任务](images/img_04.webp)
+![Selecting the No Safety Helmet task from the available services](images/img_04.webp)
 
-成功状态：页面显示已选算法，可以切换到检测区域、参数设置和运行策略。
+Success condition: the selected algorithm is visible and the Detection Area, Parameter Settings, and Running Strategy sections are available.
 
-如需理解参数来自哪里，打开 **任务配置 → 场景任务**，找到 **未戴安全帽**。
+To see where the fields come from, open **Task Configuration → Scenario Task** and find **No Safety Helmet**.
 
-![在场景任务列表中查找未戴安全帽任务](images/img_05.webp)
+![Finding No Safety Helmet in the Scenario Task list](images/img_05.webp)
 
-点击 **算法编排** 查看节点和连接。
+Click **Pipeline Orchestration** to inspect its nodes and connections.
 
-![打开未戴安全帽任务的算法编排](images/img_06.webp)
+![Opening the No Safety Helmet Pipeline](images/img_06.webp)
 
-当前内置模板的顺序是：
+The current built-in template is ordered as follows:
 
-1. **视频解码**：把通道视频转换为可供后续节点处理的帧。
-2. **目标检测算法**：定位行人。
-3. **追踪算法**：让同一个人在连续帧中尽量保持同一身份。
-4. **类别过滤**：只保留目标类别和尺寸符合要求的行人。
-5. **目标分类算法**：判断头盔、安全帽、无帽或不确定等分类结果。
-6. **目标判断**：把分类结果映射为业务是否命中。
-7. **灵敏度计算**：模板可按计时或计数方式抑制偶发命中；具体节点以已安装任务为准。
-8. **事件上报**：按间隔、次数和去重规则保存事件。
+1. **Video Decode** turns the source into frames for downstream nodes.
+2. **Object Detection** locates pedestrians.
+3. **Tracking** attempts to keep one identity for the same person across frames.
+4. **Category Filter** keeps only target classes and sizes that should proceed.
+5. **Object Classification** classifies helmet, safety helmet, hatless, or uncertain results.
+6. **Target Evaluation** maps classification output to the business condition.
+7. **Sensitivity Calculation** suppresses isolated hits using a timer or counter, depending on the installed task.
+8. **Event Report** persists output according to interval, count, and deduplication settings.
 
-这解释了为什么“检测区域”“最小目标尺寸”“分类置信度”“检测时间”和“告警间隔”不是同一件事。它们位于不同节点，按顺序缩小或确认结果。修改节点本身请阅读
-[算法编排](../04-pipeline-orchestration/pipeline-orchestration.md)。
+This is why Detection Area, minimum target size, classification confidence, detection duration, and alarm interval are different settings. They act at different points in the chain. See
+[Pipeline Orchestration](../04-pipeline-orchestration/pipeline-orchestration.md) when the nodes themselves must change.
 
-### 2.3 绘制检测区域
+### 2.3 Draw the Detection Area
 
-默认任务可以分析整个画面。检测区域（ROI）用于只关注业务位置，减少区域外目标干扰。
+A task can analyze the full image by default. A region of interest narrows the business location and reduces interference from targets outside it.
 
-1. 打开 **检测区域**，点击 **新增区域**。
+1. Open **Detection Area** and click **Add Area**.
 
-   ![在检测区域页新增一个业务区域](images/img_07.webp)
+   ![Adding a business area under Detection Area](images/img_07.webp)
 
-2. 输入能说明业务位置的名称，例如“北入口作业区”。
+2. Enter a name that identifies the location, such as “North Entrance Work Area.”
 
-   ![为未戴安全帽检测区域填写名称](images/img_08.webp)
+   ![Naming the No Safety Helmet detection area](images/img_08.webp)
 
-3. 画面中会出现可调整的多边形；拖动顶点覆盖人员必须佩戴安全帽的区域。
+3. An adjustable polygon appears. Drag its vertices to cover the place where protective equipment is required.
 
-   ![画面中出现可调节的多边形检测区域](images/img_09.webp)
+   ![The adjustable polygon shown over the video](images/img_09.webp)
 
-   ![调整多边形使其覆盖实际作业区](images/img_10.webp)
+   ![Adjusting the polygon to cover the actual work zone](images/img_10.webp)
 
-4. 完成绘制并保存。
+4. Finish drawing and save the area.
 
-当前页面最多支持 4 个独立区域。区域应覆盖完整人员活动范围，但尽量排除海报、反光屏幕和非作业道路。区域过小会让目标只短暂进入；区域过大会引入无关目标。首次调试可适当放大，确认工作后再收紧。
+The current page supports up to four independent areas. Cover the complete worker movement zone but exclude posters, reflective displays, and unrelated roads where possible. A very small area admits a target only briefly; a very large area introduces irrelevant targets. Start slightly broad, prove the workflow, then tighten it.
 
-“区域内才处理”描述的是规则链路：上游检测节点仍可能识别整帧目标，但只有满足区域位置条件的目标才进入相应分类或告警判断。算力是否下降取决于具体 Pipeline，不能仅凭区域变小推断。
+“Only targets in the area proceed” describes the rule chain. An upstream detector may still run on the entire frame; only targets that meet the area condition proceed to the relevant classification or alarm decision. A smaller area does not necessarily reduce inference compute unless the specific Pipeline is designed that way.
 
-### 2.4 设置检测和告警参数
+### 2.4 Set Detection and Alarm Parameters
 
-打开 **参数设置**。
+Open **Parameter Settings**.
 
-![未戴安全帽任务的参数设置页面](images/img_11.webp)
+![Parameter Settings for the No Safety Helmet task](images/img_11.webp)
 
-以下名称和模板值来自当前仓库中 Sophon 与 x86 共用的“未戴安全帽”模板。已安装任务可能保存了不同值，页面显示值始终优先。
+The following names and template values come from the current No Safety Helmet template shared by the Sophon and x86 resource trees. An installed task can contain saved overrides, so the current page value takes precedence.
 
-| 当前参数名 | 当前模板值 | 控制内容 | 调整建议 |
+| Current parameter | Current template value | What it controls | Guidance |
 | --- | ---: | --- | --- |
-| 行人检测方式 | 底部 | 以检测框底部、中心或顶部判断行人是否进入区域 | 地面区域通常使用“底部” |
-| 最小行人尺寸 | 60 | 小于约 `60 × 60` 像素的行人不进入后续判断 | 远处漏报时可降低，但会增加噪声和后续计算 |
-| 头盔/安全帽/无帽/不确定置信度 | 由模型标签阈值提供 | 分类分数达到何种阈值才接受该类别 | 使用现场正负样本逐项调整 |
-| 灵敏度 | 5 | 灵敏度节点接受连续命中的强度 | 先保留当前值，再根据瞬时误报或漏报调节 |
-| 检测时间（秒） | 2 | 条件持续满足多久后形成事件 | 增大可抑制瞬时结果，但会增加告警延迟 |
-| 告警时间间隔（秒） | 3 | 相邻事件之间的最短间隔 | 演示可保持较短；生产环境按处置节奏增大 |
-| 告警次数 | 1 | 同类事件允许上报的次数；`0` 表示不限制 | 按业务闭环和通知负载设置 |
-| 静止目标去重 | 关闭 | 是否抑制同一静止目标的重复事件 | 固定干扰目标反复告警时再开启 |
-| 静止目标重叠率 | 0.2 | 判断是否为同一静止目标的重叠标准 | 仅在启用去重后调整 |
-| 静止目标去重时间(小时) | 6 | 同一静止目标多久内不重复上报 | 根据现场处置周期调整 |
-| 全景图叠加轨迹 | 关闭 | 告警全景图是否附带目标轨迹 | 需要追溯运动路径时开启并验证图片可读性 |
+| Pedestrian Detection Position | Bottom | Whether the bottom, center, or top of the box determines area inclusion | Bottom is usually appropriate for a floor-level area |
+| Minimum Pedestrian Size | 60 | Pedestrians smaller than about `60 × 60` pixels do not proceed | Lowering can recover distant targets but increases noise and downstream work |
+| Helmet / Safety Helmet / Hatless / Uncertain Confidence | Supplied by model label thresholds | What classification score accepts each class | Tune one class at a time with site-specific positive and negative samples |
+| Sensitivity | 5 | The strength of continuous hits accepted by the sensitivity node | Keep the current value first, then tune for isolated false hits or misses |
+| Detection Time (seconds) | 2 | How long the condition must remain true before an event | Increasing suppresses transient output but adds delay |
+| Alarm Interval (seconds) | 3 | Minimum time between neighboring events | Keep short for demonstration; increase to match production handling |
+| Alarm Count | 1 | Maximum reports for the same event type; `0` means unlimited | Set according to the operational response loop |
+| Static Target Deduplication | Off | Whether repeated output from the same stationary target is suppressed | Enable only when stationary interference repeats |
+| Static Target Overlap | 0.2 | Overlap criterion for treating targets as the same stationary target | Tune only when deduplication is enabled |
+| Static Target Deduplication Time (hours) | 6 | Period in which the same stationary target is not reported again | Align with the site's handling cycle |
+| Overlay Trajectory on Panorama | Off | Whether the event panorama includes a target trajectory | Enable when a motion trail is useful and confirm image readability |
 
-不同已安装任务可能使用 **灵敏度计算-计数** 而不是模板中的 **灵敏度计算-计时**，参数含义也会随之变化。不要把某一任务保存值当作所有版本的默认值。
+Some installed tasks use **Sensitivity Calculation - Counter**, while the current template uses
+**Sensitivity Calculation - Timer**. Their fields do not have identical meanings. Do not treat one saved task value as the default for every resource version.
 
-每轮只改一项并记录输入视频、旧值、新值和结果。例如，把告警间隔改小可以快速验证重复事件，但完成演示后应改回与生产处置周期匹配的值。
+Change one field per iteration and record the input video, old value, new value, and result. A short alarm interval can speed up a demonstration; restore a value that matches production handling afterward.
 
-### 2.5 设置运行策略并保存
+### 2.5 Set the Running Strategy and Save
 
-打开 **运行策略**，选择任务应运行的日期和时段。首次验证时要让当前日期和当前时间落在有效时段内。
+Open **Running Strategy** and select active dates and time periods. During the first test, the current date and time must be inside an active period.
 
-![为场景任务设置运行日期和时段](images/img_12.webp)
+![Setting the active days and time periods for a scenario task](images/img_12.webp)
 
-检查参数和区域后点击保存。
+Review the area and parameters, then save.
 
-![确认区域、参数和运行策略后保存任务](images/img_13.webp)
+![Saving after reviewing the area, parameters, and strategy](images/img_13.webp)
 
-保存会启动服务。返回视频接入列表，确认通道运行开关已开启或状态为“进行中”。
+Saving starts the service. Return to Video Access and confirm that the switch is on or the channel is **In Progress**.
 
-![保存场景任务并启动分析](images/img_14.webp)
+![Saving the scenario task and starting analysis](images/img_14.webp)
 
-### 2.6 验证实时可视化
+### 2.6 Verify the Live Visualization
 
-1. 点击 **实时展示**。
+1. Open **Live Display**.
 
-   ![从导航进入算法实时展示](images/img_15.webp)
+   ![Opening the algorithm Live Display from navigation](images/img_15.webp)
 
-2. 打开通道选择并选中刚配置的通道。
+2. Open channel selection and select the configured channel.
 
-   ![在实时展示中打开通道选择](images/img_16.webp)
+   ![Opening channel selection in Live Display](images/img_16.webp)
 
-   ![从通道列表选择未戴安全帽测试通道](images/img_17.webp)
+   ![Selecting the No Safety Helmet test channel](images/img_17.webp)
 
-3. 默认可能只播放视频，不显示算法叠加。打开算法叠加选择。
+3. The page can initially play video without an algorithm overlay. Open the overlay selector.
 
-   ![在实时展示中打开算法叠加选择](images/img_18.webp)
+   ![Opening the algorithm-overlay selector](images/img_18.webp)
 
-4. 选择 **未戴安全帽**。
+4. Select **No Safety Helmet**.
 
-   ![选择未戴安全帽算法叠加层](images/img_19.webp)
+   ![Selecting the No Safety Helmet overlay](images/img_19.webp)
 
-5. 观察目标框、区域、节点耗时和右侧或右上角事件信息。
+5. Inspect boxes, the area, node timing, and event information at the right or upper-right.
 
-   ![未戴安全帽算法的目标框、区域和耗时信息](images/img_20.webp)
+   ![Boxes, region, and node timings for No Safety Helmet](images/img_20.webp)
 
-当未戴安全帽人员进入区域时，Sophon 模板的分类标签可包含 `pedHelmet`（头盔）、
-`pedSafeHelmet`（安全帽）、`hatless`（无帽）和 `unsure`（不确定）。x86 或自定义模型的标签可能不同，应以当前模型元数据为准。
+When a hatless person enters the area, the Sophon template can expose `pedHelmet`,
+`pedSafeHelmet`, `hatless`, and `unsure`. x86 or custom-model labels can differ; use the current model metadata.
 
-![无帽人员进入检测区域并形成算法结果](images/img_21.webp)
+![A hatless person entering the area and producing output](images/img_21.webp)
 
-出现事件时，系统可以显示告警弹窗。
+When an event is created, the page can display an alarm pop-up.
 
-![实时展示中的告警弹窗](images/img_22.webp)
+![Alarm pop-up in Live Display](images/img_22.webp)
 
-告警弹窗可通过页面左上角或个性化设置中的相关开关控制；关闭弹窗只改变展示方式，不会自动停止事件上报。
+The pop-up can be controlled through the page setting or the relevant personalization option. Turning off the pop-up only changes presentation; it does not automatically stop event reporting.
 
-![控制实时展示告警弹窗的设置入口](images/img_23.webp)
+![Setting that controls the Live Display alarm pop-up](images/img_23.webp)
 
-再用戴安全帽人员作为负样本。分类结果达到安全帽类别阈值时，不应产生“未戴安全帽”事件。
+Use a correctly helmeted person as a negative sample. When the Safety Helmet class reaches its threshold, a No Safety Helmet event should not be created.
 
-![戴安全帽人员进入区域但不应触发违规告警](images/img_24.webp)
+![A correctly helmeted person that should not cause a violation event](images/img_24.webp)
 
-### 2.7 查询、查看和导出事件
+### 2.7 Query, Inspect, and Export Events
 
-1. 打开 **事件中心 → 检测/分析**。
+1. Open **Event Center → Detection/Analysis**.
 
-   ![事件中心的检测分析记录页面](images/img_25.webp)
+   ![Detection and analysis records in Event Center](images/img_25.webp)
 
-2. 使用通道名称、告警类型、时间范围和上传状态等条件定位目标事件。
+2. Filter by channel, alarm type, time range, and upload status as needed.
 
-   ![按通道、告警类型、时间和状态筛选事件](images/img_26.webp)
+   ![Filtering events by channel, type, time, and status](images/img_26.webp)
 
-3. 点击抓拍图片，核对触发时的目标、区域、分类和时间。
+3. Open a captured image and check the target, area, class, and event time.
 
-   ![打开未戴安全帽事件的抓拍全景图](images/img_27.webp)
+   ![Opening the panorama captured for a No Safety Helmet event](images/img_27.webp)
 
-4. 需要离线分析时，点击 **数据导出**。
+4. Click **Data Export** when an offline record is required.
 
-   ![从事件中心导出筛选后的事件数据](images/img_28.webp)
+   ![Exporting the filtered event data](images/img_28.webp)
 
-5. 打开导出的 CSV，确认列、编码、时区和筛选范围符合预期。
+5. Open the CSV and verify columns, encoding, time zone, and filter scope.
 
-   ![导出的事件 CSV 文件示例](images/img_29.webp)
+   ![Example exported event CSV](images/img_29.webp)
 
-验收记录至少包含：通道与算法名称、检测区域截图、所有非默认参数、运行策略、一条正样本事件、一段负样本结果，以及需要时的 CSV。
+The acceptance record should include the channel and algorithm, an area screenshot, every non-default setting, the running strategy, one positive event, one negative sample result, and the CSV when an export is required.
 
-## 3. 完整练习：离岗检测
+## 3. Complete Exercise: Post Absence Detection
 
-离岗检测关注“岗位区域持续少于规定人数”，不是检测到单个目标就告警。区域的语义也发生变化：
+Post Absence Detection asks whether a staffed area remains below the required count. It does not alarm merely because a single target was detected. The area also changes meaning:
 
-- 未戴安全帽：只对进入区域的人员继续做安全帽分类；
-- 离岗检测：区域表示必须有人值守的位置，人数条件持续满足后产生事件。
+- No Safety Helmet: only people entering the area proceed to helmet classification;
+- Post Absence Detection: the area is a staffed position, and an event is created after its target-count condition persists.
 
-### 3.1 配置路径
+### 3.1 Configuration Path
 
-1. 准备含“有人值守”和“岗位空置”片段的视频通道。
-2. 在 **场景任务分配** 中选择 **离岗检测**。
-3. 绘制岗位区域，尽量只覆盖实际值守位置。
-4. 按下表设置人数与持续时间规则。
-5. 设置当前时间有效的运行策略并保存。
+1. Prepare a channel that contains both staffed and vacant segments.
+2. Select **Post Absence Detection** in **Scenario Task Assignment**.
+3. Draw only the actual staffed position.
+4. Set the count and duration rule from the following table.
+5. Set a running strategy that is active now and save.
 
-### 3.2 当前真实参数名称
+### 3.2 Current Field Names
 
-当前资源文件中的字段如下；表中的“示例设置”用于实现“岗位连续 10 秒少于 1 人”，不是模板默认值。
+The resource files currently expose the following names. “Example value” implements “fewer than one person for ten continuous seconds”; it is not the template default.
 
-| 当前参数名 | 模板值 | 示例设置 | 含义 |
+| Current parameter | Template value | Example value | Meaning |
 | --- | ---: | ---: | --- |
-| 目标数量阈值 | 0 | 1 | 与区域内实际有效目标数量比较的阈值 |
-| 触发条件 | 小于目标数告警 | 小于目标数告警 | 实际人数与阈值满足哪种关系时命中；还可选大于、小于等于、大于等于、等于 |
-| 检测时间 | 0 | 10 | 人数条件需要连续满足的时长数值 |
-| 检测时间单位 | 秒 | 秒 | 与检测时间组合成实际持续时间，支持毫秒、秒、分钟和小时 |
-| 告警时间间隔（秒） | 3 | 按处置节奏设置 | 相邻离岗事件的最短间隔 |
-| 最小行人尺寸 | 60 | 根据画面设置 | 过小行人是否进入人数判断 |
-| 静止目标去重 | 关闭 | 通常先关闭 | 是否抑制同一静止目标的重复事件 |
+| Target Count Threshold | 0 | 1 | Threshold compared with the actual valid target count in the area |
+| Trigger Condition | Alarm When Below Target Count | Alarm When Below Target Count | Relationship that matches the rule; above, at-or-below, at-or-above, and equal are also available |
+| Detection Time | 0 | 10 | Duration value for which the count condition must remain true |
+| Detection Time Unit | Seconds | Seconds | Combines with Detection Time; milliseconds, seconds, minutes, and hours are supported |
+| Alarm Interval (seconds) | 3 | Match the handling cycle | Minimum interval between absence events |
+| Minimum Pedestrian Size | 60 | Match the image | Whether small pedestrians participate in the count |
+| Static Target Deduplication | Off | Usually off initially | Whether repeated output from the same stationary target is suppressed |
 
-### 3.3 用正负样本验收
+### 3.3 Accept with Positive and Negative Samples
 
-- [ ] 有人在岗位区域内超过 10 秒：不产生离岗事件。
-- [ ] 岗位区域少于 1 人但不足 10 秒：不产生事件。
-- [ ] 岗位区域连续少于 1 人超过 10 秒：产生离岗事件。
-- [ ] 人员返回后，新画面不再持续命中离岗条件。
-- [ ] 事件中心可以查询抓拍图和准确时间。
+- [ ] A staffed area for more than ten seconds does not create an absence event.
+- [ ] An area below one person for less than ten seconds does not create an event.
+- [ ] An area below one person for more than ten continuous seconds creates an event.
+- [ ] After a person returns, new frames no longer satisfy the absence condition.
+- [ ] Event Center contains the captured image and correct time.
 
-如果多人岗位要求至少 2 人，把 **目标数量阈值** 设为 `2` 并保留 **小于目标数告警**；
-不要寻找不存在的“离岗时间阈值”或“最少人数”占位字段。
+For a position that requires at least two people, set **Target Count Threshold** to `2` and keep
+**Alarm When Below Target Count**. Do not search for placeholder fields named “absence threshold” or “minimum staff.”
 
-## 4. 当前内置场景与可配置模板速查
+## 4. Current Built-In Scenarios and Configurable Templates
 
-当前 Sophon 与 x86 资源目录各包含 29 个算法模板。安装包、授权、模型文件和资源导入状态会影响页面实际可见数量，因此不要把“29”当作每台设备必然可运行的承诺。
+The current Sophon and x86 resource directories each contain 29 algorithm templates. Package contents, licensing, model files, and resource-import state determine how many are actually visible and runnable on a device, so 29 is not a promise for every installation.
 
-### 4.1 传统业务场景模板
+### 4.1 Conventional Business Scenario Templates
 
-| 类别 | 当前模板 | 配置重点 |
+| Category | Current templates | Configuration focus |
 | --- | --- | --- |
-| 工地与人员防护 | 未戴安全帽、未穿反光衣、未穿工服、区域入侵 | 业务区域、目标尺寸、分类阈值、持续时间和告警间隔 |
-| 人员行为与值守 | 睡岗检测、离岗检测、玩手机检测、打电话检测、吸烟检测 | 姿态或分类结果、人数条件、持续时间和去重 |
-| 消防安全 | 烟雾检测、火焰检测 | 目标置信度、最小尺寸、持续时间和干扰区域 |
-| 园区安防 | 人员跌倒、人员聚集、车辆违停、绊线检测 | 区域或检测线、人数、停留时间、方向和追踪稳定性 |
-| 计数统计 | 区域人数统计、人流量统计 | 区域或检测线、统计方式、方向、上报间隔 |
-| 识别 | 人脸识别、车牌识别 | 底库或识别配置、目标质量、相似度或解析结果 |
+| Construction and PPE | No Safety Helmet, No Reflective Vest, No Workwear, Region Intrusion | Business area, target size, class threshold, duration, and alarm interval |
+| Behavior and staffing | Sleep-on-Duty Detection, Post Absence Detection, Phone Usage, Phone Call, Smoking | Pose or class result, target count, duration, and deduplication |
+| Fire safety | Smoke Detection, Flame Detection | Target confidence, minimum size, duration, and interference areas |
+| Campus security | Person Fall, Crowd Gathering, Illegal Parking, Tripwire | Area or tripwire, count, dwell time, direction, and tracking stability |
+| Counting | Area People Counting, People Counting | Area or tripwire, count mode, direction, and reporting interval |
+| Recognition | Face Recognition, License Plate Recognition | Gallery or recognition configuration, target quality, similarity, or parsed output |
 
-### 4.2 大模型和组合模板
+### 4.2 Foundation-Model and Composition Templates
 
-资源目录还包含 **检测大模型**、**分割大模型**、**视觉语言大模型**，以及视觉检测、视觉分割、视觉语言分析和“检测后分类/分割”等组合模板。它们不是额外的固定业务答案，而是创建提示词任务或组合 Pipeline 的入口：
+The resource tree also contains **Detection Foundation Model**, **Segmentation Foundation Model**,
+**Vision-Language Model**, vision-detection, vision-segmentation, and vision-language analysis templates, plus detect-then-classify and detect-then-segment compositions. These are not additional fixed business answers; they are starting points for a prompt-driven task or a composed Pipeline:
 
-- 自然语言状态判断与开放类别检测，见[VLM 与 DINO](../03-vlm-guide/vlm-guide.md)；
-- 节点组合、检测后分类和分割，见[算法编排](../04-pipeline-orchestration/pipeline-orchestration.md)；
-- 需要自有模型时，见[第三方模型接入](../05-model-porting/model-porting.md)。
+- for natural-language state judgment and open-vocabulary detection, see [VLM and DINO](../03-vlm-guide/vlm-guide.md);
+- for node composition and detect-then-classify or segment, see [Pipeline Orchestration](../04-pipeline-orchestration/pipeline-orchestration.md);
+- for a custom model, see [Third-Party Model Integration](../05-model-porting/model-porting.md).
 
-先选择 1–2 个与业务最相关的任务跑通完整验证，不要一次启用所有模板。页面实际参数由所选模板节点生成，不能从场景名称猜测。
+Run one or two business-relevant tasks end to end before enabling every template. The selected template generates the actual fields; do not infer parameters from the scenario name.
 
-## 5. 如何确认配置已经生效
+## 5. Prove That the Configuration Is Active
 
-依次确认五层：
+Verify five layers in order:
 
-1. **持久化**：离开配置页再重新进入，区域、参数和策略仍是保存后的值。
-2. **运行**：通道开关已开启，当前时间落在运行策略内。
-3. **检测**：实时展示中的目标、区域、类别或统计结果符合预期。
-4. **事件**：正样本形成事件，负样本不形成事件，抓拍图和时间可解释。
-5. **导出**：需要留档时，CSV 的筛选范围、字段、时区和页面查询一致。
+1. **Persistence**: leave and reopen the page; the area, parameters, and strategy retain the saved values.
+2. **Runtime**: the channel is enabled and the current time is inside the strategy.
+3. **Detection**: targets, area, class, or count output in Live Display matches the expectation.
+4. **Events**: a positive sample creates an event, a negative sample does not, and capture and time are explainable.
+5. **Export**: when records are required, the CSV scope, fields, and time zone match the page query.
 
-只有“保存成功”不能证明算法已经运行；只有检测框也不能证明告警规则正确。
+A “saved” message does not prove that the algorithm is running. Visible boxes do not prove that the alarm rule is correct.
 
-## 6. 排查顺序
+## 6. Troubleshooting Order
 
-### 配置无法保存或保存后丢失
+### The Configuration Cannot Be Saved or Does Not Persist
 
-1. 检查页面是否提示必填字段、区域未完成或参数范围错误。
-2. 只保留一个最小区域和模板值再次保存。
-3. 重新进入页面确认是否持久化。
-4. 查看浏览器网络请求和后端日志中的保存接口错误。
+1. Check for required fields, an unfinished area, or an out-of-range parameter.
+2. Retry with one minimal area and current template values.
+3. Reopen the page and check persistence.
+4. Inspect the save request in the browser and the related backend error log.
 
-### 没有检测结果或没有告警
+### There Is No Detection or Alarm
 
-1. 视频是否正常播放。
-2. 通道与算法是否关联，运行开关是否开启。
-3. 当前时间是否位于运行策略内。
-4. 目标是否进入区域或穿过检测线；检测框位置选项是否合适。
-5. 实时展示是否已有上游检测或分类结果。
-6. 正样本是否持续满足检测时间、人数或灵敏度条件。
-7. 是否受到告警间隔、告警次数或静止目标去重抑制。
-8. 最后才基于固定样本调整置信度和最小目标尺寸。
+1. Does video play correctly?
+2. Is the task assigned and the channel enabled?
+3. Is the current time inside the running strategy?
+4. Does the target enter the area or cross the tripwire, and is the box-position option appropriate?
+5. Does Live Display already show upstream detection or classification output?
+6. Does the positive sample satisfy duration, count, or sensitivity continuously?
+7. Is output suppressed by alarm interval, alarm count, or static-target deduplication?
+8. Only then tune confidence and minimum target size with fixed samples.
 
-### 告警弹窗没有出现
+### The Alarm Pop-Up Does Not Appear
 
-先到事件中心查询。如果事件已经保存，问题在弹窗开关或实时展示，不在算法上报；如果事件也不存在，再按上一节从视频到规则逐层检查。
+Query Event Center first. If the event exists, the issue is in the pop-up setting or Live Display, not event reporting. If no event exists, check the chain from video through the business rule.
 
-### 误报过多
+### There Are Too Many False Positives
 
-1. 用抓拍图判断误报来自区域外目标、错误类别、追踪不稳还是瞬时结果。
-2. 先收紧区域、调整检测线或改变检测框位置选项。
-3. 对固定干扰目标启用静止目标去重。
-4. 再逐步提高相关置信度、灵敏度或检测时间。
-5. 每次只改一项，并用同一组正负样本复测。
+1. Use captures to determine whether the source is an outside-area target, wrong class, unstable tracking, or transient output.
+2. Tighten the area, adjust the tripwire, or change the box-position option first.
+3. Enable stationary-target deduplication for fixed interference.
+4. Then increase the relevant confidence, sensitivity, or detection duration gradually.
+5. Change one field at a time and rerun the same positive and negative samples.
 
-### 导出数据与页面不一致
+### Exported Data Does Not Match the Page
 
-核对通道、任务、状态和时间范围，确认浏览器、设备与导出时间的时区一致，再重新查询并导出。重复点击查询会刷新数据；应记录导出发生时的筛选条件。
+Recheck channel, task, status, and time range. Confirm that browser, device, and exported timestamps use the expected time zone, then rerun the query and export. Repeating the query refreshes the page, so record the filters used at export time.
 
-如果经过区域、规则和阈值调整仍无法满足需求，可能需要换用更匹配的算法或模型，而不是继续堆叠参数。
+If area, rule, and threshold tuning still cannot meet the requirement, a better-matched algorithm or model may be needed instead of more parameter changes.
 
-## 下一步
+## Next Step
 
-阅读[VLM 与 DINO](../03-vlm-guide/vlm-guide.md)，了解哪些长尾任务适合用自然语言定义，哪些仍应使用传统检测模型。
+Read [VLM and DINO](../03-vlm-guide/vlm-guide.md) to learn which long-tail tasks can be defined in natural language and which should remain on a conventional detector.

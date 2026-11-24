@@ -2,7 +2,7 @@
 node_modules/
 
 # Test video samples — too large to track, supply locally per run.
-# See README "场景包" for how to obtain them.
+# See the README section "Creating a scenario package" for how to obtain them.
 *.mp4
 *.avi
 *.mov

@@ -1,69 +1,71 @@
 ---
-title: CI 与质量检查
-description: 面向开源协作的文档站、前端、C++ 后端、静态分析和平台发布构建检查入口。
+title: CI and Quality Checks
+description: Entry points for documentation, frontend, C++, static analysis, and platform release-build checks.
 prev:
-  text: 后端开发
+  text: Backend Development
   link: /development/backend
 next:
-  text: 智能体辅助二次开发
+  text: Agent-Assisted Development
   link: /development/agent-assisted-development
 ---
 
-# CI 与质量检查
+# CI and Quality Checks
 
-本文整理当前仓库中已经存在、可以逐步接入 CI 的质量检查入口。正式公开前，建议先把轻量检查放入 GitHub Actions，把依赖硬件或耗时较长的检查保留为手动工作流或 self-hosted runner。
+This page collects the quality-check entry points that already exist in the repository and can be gradually wired into CI. Before going fully public, it is recommended to put lightweight checks into GitHub Actions first, and to keep hardware-dependent or long-running checks as manual workflows or on self-hosted runners.
 
-## 推荐检查分层
+## Recommended Check Layers
 
-| 层级 | 检查项 | 建议触发方式 |
+| Layer | Check | Suggested Trigger |
 | --- | --- | --- |
-| 文档站 | `npm ci`、`npm run docs:verify` | Pull request |
-| 前端 | `npm ci`、`npm test`、`npm run build`、`npm run resource-i18n:check` | Pull request / push |
-| C++ 格式 | `scripts/format_check.sh --check` | Pull request / push |
-| C++ 静态分析 | `scripts/static_analysis.sh --cppcheck`、`scripts/static_analysis.sh --clang-tidy` | 定期 / 手动 / self-hosted |
-| CPU 测试构建 | `scripts/build_cpu_test.sh`、`build_cpu/anet-vision-tests` | Pull request / 手动 |
-| x86 Docker | [按宿主环境构建并启动](../guide/build.md#x86-docker-开发运行环境) | 手动 / release 前 |
-| Sophon 发布包 | [选择 BM1688 / CV186X 和宿主入口](../guide/build.md#sophon-构建产物) | 手动 / self-hosted |
-| Rockchip 发布包 | [选择 RK3576 / RV1126B](../guide/build.md#rockchip-构建产物) | 每日 02:12（北京时间）/ 手动 |
+| Documentation site | `npm ci`, `npm run docs:verify` | Pull request |
+| Frontend | `npm ci`, `npm test`, `npm run build`, `npm run resource-i18n:check` | Pull request / push |
+| C++ formatting | `scripts/format_check.sh --check` | Pull request / push |
+| C++ static analysis | `scripts/static_analysis.sh --cppcheck`, `scripts/static_analysis.sh --clang-tidy` | Periodic / manual / self-hosted |
+| CPU test build | `scripts/build_cpu_test.sh`, `build_cpu/anet-vision-tests` | Pull request / manual |
+| x86 Docker | [Build and start for the host environment](../guide/build.md#x86-docker-development-runtime) | Manual / before release |
+| Sophon release package | [Select BM1688 / CV186X and the host entry](../guide/build.md#sophon-artifacts) | Manual / self-hosted |
+| Rockchip release package | [Select RK3576 / RV1126B](../guide/build.md#rockchip-artifacts) | Daily at 02:12 Beijing Time / manual |
 
-## 文档站检查
+## Documentation Site Checks
 
-根目录 `package.json` 用于 VitePress 文档站：
+The root `package.json` drives the VitePress documentation site:
 
 ```bash
 npm ci
 npm run docs:verify
 ```
 
-`docs:verify` 依次执行：
+`docs:verify` runs:
 
-1. `mirror:readme:check`：检查 Mirror README 与源文件是否同步。
-2. `docs:build`：构建完整 VitePress 文档站、检查站内链接，并生成基准报告页面。
-3. `benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1`：直接验证基准源码和本次构建报告的证据、校验和、公开数据边界及包内链接。
+1. `docs:build`: builds the complete VitePress site, checks internal links, and generates benchmark reports.
+2. `benchmarks:v1.1:validate -- --output-root docs/.vitepress/dist/benchmarks/scenario-bench/v1.1`:
+   directly validates benchmark sources and the reports from this build, including evidence,
+   checksums, public-data boundaries, and links within the benchmark pack.
 
-本地预览：
+Local preview:
 
 ```bash
 npm run docs:preview
 ```
 
-说明：
+Notes:
 
-- `.github/workflows/pr-checks.yml` 中的 `docs` job 会在 pull request 上执行同一条
-  `npm run docs:verify` 命令。
-- 教程由 VitePress 编译并检查站内链接；不再通过专项脚本约束固定页面的标题、H1、
-  导航、图片 alt 或 frontmatter 渲染形态。
-- 基准完整验证已经覆盖源码，因此不在构建前重复执行 `--source-only`；该参数仍可用于
-  单独检查基准源码。
-- 基准验证保留报告完整性、数据投影、证据限制、校验和与包内链接检查；不再锁定
-  CSS 类名和数量、标题或说明的具体措辞。
-- 不再专项扫描 README 和其他文档中的官网报告 URL，也不将这些绝对 URL 映射到本地
-  构建目录检查目标是否存在；报告清单和包内相对链接继续验证。
-- 当前依赖审计可能报告 npm dependency vulnerabilities，公开发布前应单独评估并记录处理结论。
+- The `docs` job in `.github/workflows/pr-checks.yml` runs the same `npm run docs:verify` command on pull
+  requests.
+- VitePress compiles tutorials and checks internal links. Dedicated scripts no longer constrain
+  fixed pages' titles, H1 headings, navigation, image alt text, or frontmatter rendering.
+- Full benchmark validation already checks sources, so `--source-only` is not repeated before the build.
+  The option remains available for checking benchmark sources independently.
+- Benchmark validation retains report completeness, data projections, evidence scope, checksums, and
+  links within the pack without prescribing CSS classes or counts, titles, or explanatory wording.
+- Dedicated scanning of website report URLs in READMEs and other documentation has been removed,
+  including mapping those absolute URLs to local build targets. Report inventories and relative links
+  within the benchmark pack are still validated.
+- Dependency auditing may currently report npm dependency vulnerabilities; these should be evaluated separately before public release and the resolution recorded.
 
-## 前端检查
+## Frontend Checks
 
-前端工程位于 `web`，并包含独立的 `package-lock.json`：
+The frontend project is located under `web` and ships with its own independent `package-lock.json`:
 
 ```bash
 cd web
@@ -73,48 +75,47 @@ npm run build
 npm run resource-i18n:check
 ```
 
-说明：
+Notes:
 
-- `npm test` 使用 Node 原生测试运行器串行执行显式列出的测试入口，覆盖 API、
-  请求、参数、流程及组件行为；前端 CI 在构建前执行它。单项测试可直接运行
-  `node --experimental-vm-modules --test scripts/<测试文件>.mjs`。
-- `npm run build` 的 `prebuild` 只执行 `i18n:check`，不再隐式运行行为测试。
-- `i18n:check` 直接检查双语键一致性、短译键及源码使用的翻译键。
-  术语文档用于人工维护，不再强制其表格与运行时配置同步。
-- 弹窗按钮措辞不再由独立正则校验强制限制；组件行为和浏览器布局检查继续保留，
-  可选工作流不再生成源码或 CSS 变体来验证这些检查本身。
-- `resource-i18n:check` 用于检查资源类国际化内容是否同步。
-- 如果修改了资源文本，可先运行 `npm run resource-i18n:sync`，再复查 diff。
+- `npm test` uses Node's native test runner to run explicitly listed test entrypoints serially,
+  covering API, request, parameter, flow, and component behavior. Frontend CI runs it before building.
+  Run an individual file with `node --experimental-vm-modules --test scripts/<test-file>.mjs`.
+- The `prebuild` hook for `npm run build` runs only `i18n:check`, without implicitly running behavior tests.
+- `i18n:check` directly checks short keys and translation keys used in source files.
+- Dialog button wording is no longer restricted by a separate regex check. Component behavior and browser
+  layout checks remain; the optional workflow no longer generates source or CSS variants to test those checks.
+- `resource-i18n:check` verifies that resource-side internationalization content is in sync.
+- If you modify resource text, run `npm run resource-i18n:sync` first, then review the diff.
 
-## C++ 格式检查
+## C++ Formatting Checks
 
-仓库提供 `scripts/format_check.sh`：
+The repository provides `scripts/format_check.sh`:
 
 ```bash
 bash scripts/format_check.sh --check
 ```
 
-仅检查暂存区文件：
+Check only staged files:
 
 ```bash
 bash scripts/format_check.sh --staged --check
 ```
 
-自动格式化：
+Auto-format:
 
 ```bash
 bash scripts/format_check.sh --fix
 ```
 
-说明：
+Notes:
 
-- 脚本检查 `src` 和 `test` 下的 `.h` / `.cc` 文件。
-- 需要本机安装 `clang-format`。
-- `3rd`、`build` 等目录会被排除。
+- The script checks `.h` / `.cc` files under `src` and `test`.
+- Requires `clang-format` to be installed locally.
+- Directories such as `3rd` and `build` are excluded.
 
-## C++ 静态分析
+## C++ Static Analysis
 
-仓库提供 `scripts/static_analysis.sh`：
+The repository provides `scripts/static_analysis.sh`:
 
 ```bash
 bash scripts/static_analysis.sh --cppcheck
@@ -122,24 +123,25 @@ bash scripts/static_analysis.sh --clang-tidy
 bash scripts/static_analysis.sh --all
 ```
 
-说明：
+Notes:
 
-- hook、CI 和手动 cppcheck 检查统一通过此脚本执行。`--profile full`（默认）启用 warning、style、performance、portability；`--profile commit` 保留提交检查的 warning 类别，两者均包含默认的 error 检查。所有已启用且未抑制的诊断、工具错误均返回失败。
-- `--staged` 检查暂存的 `.h` / `.cc` 文件；`--base-ref REF` 检查 REF 与 HEAD 之间 `src` / `test` 下的变更文件，两者互斥。CI 计算 merge-base 后传入 `--base-ref`，删除文件不参与检查。
-- 直接运行 `--cppcheck` 时缺少工具会失败；hook 和 `--all` 会跳过未安装的工具，`--all` 汇总已执行检查的失败。
-- `clang-tidy` 依赖 `build/compile_commands.json`，需要先完成对应构建配置。
-- `--summary` 可从 `build.log` 中汇总常见编译告警。
+- The hook, CI, and manual cppcheck checks all use this script. `--profile full` (the default) enables warning, style, performance, and portability; `--profile commit` retains the commit check's warning category. Both include the default error checks. All enabled, unsuppressed diagnostics and tool errors return failure.
+- `--staged` checks staged `.h` / `.cc` files; `--base-ref REF` checks changed files under `src` / `test` between REF and HEAD. These options are mutually exclusive. CI passes the computed merge-base to `--base-ref`; deleted files are excluded.
+- Direct `--cppcheck` invocation fails if the tool is missing. The hook and `--all` skip unavailable tools; `--all` aggregates failures from the checks it runs.
+- `clang-tidy` depends on `build/compile_commands.json` and requires the corresponding build configuration to be completed first.
+- `--summary` aggregates common compile warnings from `build.log`.
 
-## CPU 测试构建
+## CPU Test Build
 
-按[构建指南的 CPU 测试路径](../guide/build.md#cpu-测试构建)，在 Linux x86_64 宿主机
-使用仓库构建容器，先构建 `build_cpu/anet-vision-tests`，再单独执行测试并检查结果。
-该入口使用 CPU 后端和 ONNX Runtime，并生成或链接 `compile_commands.json`。
-生成二进制不代表测试已通过；构建镜像和运行库路径在构建指南统一维护。
+Follow the [CPU test path](../guide/build.md#cpu-test-build) on a Linux x86_64 host using the
+repository build container. Build `build_cpu/anet-vision-tests`, then execute it separately and inspect
+the result. This entry uses the CPU backend and ONNX Runtime and creates or links
+`compile_commands.json`. Producing a binary is not a passing test result; builder and runtime
+library settings are maintained in the Build Guide.
 
-## x86 Docker 验证
+## x86 Docker Validation
 
-x86 开发模式可用于集成级验证：
+The x86 development mode can be used for integration-level validation:
 
 - **Linux**:
   ```bash
@@ -154,43 +156,51 @@ x86 开发模式可用于集成级验证：
   docker compose -f docker-compose.x86.windows.yml down
   ```
 
-建议在 release 前至少确认：
+Before a release, confirm at minimum:
 
-- Web 控制台可以访问。
-- 核心服务进程正常启动。
-- 常用端口没有冲突。
-- 首次体验路径没有阻塞。
+- The web console is reachable.
+- Core service processes start normally.
+- Common ports are not in conflict.
+- The first-run experience path is not blocked.
 
-## Sophon 发布包验证
+## Sophon Release Package Validation
 
-按[构建指南](../guide/build.md#sophon-构建产物)选择 BM1688 / CV186X 和宿主环境。
-每个 `build_output/<profile>/<chip>/` 目录应包含唯一安装包、`TARGET_CHIP` 和 `SHA256SUMS`。
-构建会生成 aarch64 测试程序，但其执行需要匹配的设备与运行库；包审计不替代设备验收。
+Select BM1688 / CV186X and the host environment in the [Build Guide](../guide/build.md#sophon-artifacts).
+Each `build_output/<profile>/<chip>/` directory must contain one package, `TARGET_CHIP`, and
+`SHA256SUMS`. The build produces an aarch64 test binary; executing it requires a matching
+device and runtime libraries. Package auditing does not replace device acceptance.
 
-## Rockchip 交叉编译矩阵
+## Rockchip Cross-Build Matrix
 
-`.github/workflows/ci-build-rockchip.yml` 使用共享 Rockchip Compose 入口，对
-RK3576 和 RV1126B 分别运行矩阵任务。它会在手动触发及每日北京时间 02:12
-（UTC 前一日 18:12）运行。定时工作流只有进入 GitHub 默认分支后才会生效。
+`.github/workflows/ci-build-rockchip.yml` uses the shared Rockchip Compose entry
+for separate RK3576 and RV1126B matrix jobs. It runs on manual dispatches and
+every day at 02:12 Beijing Time (18:12 UTC on the previous day). A schedule is
+active only on the GitHub default branch.
 
-本地构建按[Rockchip 构建指南](../guide/build.md#rockchip-构建产物)选择一个目标芯片，
-在 Linux x86_64 宿主机的 Bash 中执行，再核对该目标的包与校验和。
+For a local build, select one chip through the [Rockchip Build Guide](../guide/build.md#rockchip-artifacts).
+Run in Bash on a Linux x86_64 host, then verify the selected target's package and checksums.
 
-工作流执行以下检查：
+The workflow applies these checks:
 
-1. 从 `Dockerfile.rockchip` 构建同一个锁定镜像，并验证共享 Compose 配置。
-2. 从干净的 `build_rknn/` 为两个芯片分别交叉编译、构建测试程序和打包。
-3. 要求 `build_output/<chip>/` 中只存在一个普通文件类型的包，并校验目标标记、
-   媒体 profile 与 SHA-256。
-4. 确认 `anet-vision-tests`、`anet-vision-rknn-backend-smoke` 和
-   `anet-vision-rknn-fastpath-qualify` 都是 ARM aarch64 程序。
-5. RK3576 包必须包含 RKLLM 运行库与许可证；RV1126B 包必须不包含它们。
-6. 上传每个芯片的包、身份文件、校验和及三个验证程序，保留 7 天。
+1. Builds one locked image from `Dockerfile.rockchip` and validates the shared
+   Compose entry.
+2. Cross-compiles, builds validation programs, and packages each chip from a
+   clean `build_rknn/` directory.
+3. Requires exactly one regular archive under `build_output/<chip>/` and checks
+   its target marker, media profile, and SHA-256.
+4. Confirms that `anet-vision-tests`, `anet-vision-rknn-backend-smoke`, and
+   `anet-vision-rknn-fastpath-qualify` are ARM aarch64 programs.
+5. Requires RKLLM and its license in RK3576 and forbids them in RV1126B.
+6. Uploads each package, identity files, checksum, and validation programs for
+   7 days.
 
-RV1126B 矩阵使用 `ANET_VISION_PACKAGE_MODELS=include`，从已归档的 AGPL-3.0 社区示例
-artifact manifest 生成 overlay，并校验两个模型、bundle 清单和许可证是否随包交付。
-该矩阵只证明公开示例包可构建，不把示例模型描述为商业交付或自研模型。商业/专有模型仍需
-使用独立清单，在已授权环境中构建并上板验证。
-普通构建任务只有 `contents: read`；仅手动发布任务获得
-`packages: write`，将通过矩阵的共享镜像推送到 GHCR。同一分支的重叠运行会取消旧任务。
-GitHub 托管的 x86 runner 只交叉编译和审计，不执行 aarch64 程序。
+The RV1126B matrix uses `ANET_VISION_PACKAGE_MODELS=include` and generates its overlay
+from the archived AGPL-3.0 community example artifact manifest. It verifies
+that both models, the bundle manifest, and the license reach the package. This
+proves only that the public example package is buildable; it does not describe
+those examples as commercial deliverables or proprietary models. Commercial or
+proprietary models still require an independent manifest, an authorized build,
+and board validation. Normal jobs have
+only `contents: read`; only a manually dispatched publication job receives
+`packages: write` and pushes a matrix-qualified shared image to GHCR. The hosted
+x86 runner does not execute aarch64 programs.

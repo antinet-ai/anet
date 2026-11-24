@@ -200,7 +200,7 @@ namespace {
         result.algorithmId          = id;
         result.algorithmName        = name;
         result.confVersionId        = version;
-        result.configVersionName    = "默认";
+        result.configVersionName    = "Default";
         result.algorithmCategory    = layout.value("algorithmCategory", std::string("1"));
         result.algorithmUsage       = layout.value("algorithmUsage", std::string("1"));
         result.algorithmProcessdata = layout.at("algorithmProcessdata").get<std::string>();

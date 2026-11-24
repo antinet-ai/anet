@@ -108,7 +108,7 @@ const activeName = ref('first')
   }
 }
 
-// 响应式
+// Reactive state
 @media (max-width: 768px) {
   .mv-wrap {
     height: 100%;

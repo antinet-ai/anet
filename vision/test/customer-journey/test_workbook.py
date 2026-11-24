@@ -61,13 +61,13 @@ class WorkbookTests(unittest.TestCase):
         self.base = pathlib.Path(self.tmp.name)
         self.book = self.base / 'cases.xlsx'
         self.profile = self.base / 'profile.json'
-        detail = w.workbook_cells(j.DEFAULT_SUITE)['详细用例']
+        detail = w.workbook_cells(j.DEFAULT_SUITE)['Test Cases']
         self.appendrow = max(n for n, r in detail.items() if n > 4 and r.get(1, {}).get('value')) + 1
         self.casecount = len(j.load_suite(j.DEFAULT_SUITE)['cases'])
         j.write(self.profile, {'resources': {'DUT': {'host': 'example.test', 'username': 'fixture', 'password': 'fixture-secret'}}})
     def tearDown(self): self.tmp.cleanup()
     def test_edit_and_append_read_from_xlsx(self):
-        mutate(j.DEFAULT_SUITE, self.book, '详细用例', {'E5': 'Edited title', 'H5': '1. First action\n2. Second action', f'A{self.appendrow}': 'REG-999'}, append=self.appendrow)
+        mutate(j.DEFAULT_SUITE, self.book, 'Test Cases', {'E5': 'Edited title', 'H5': '1. First action\n2. Second action', f'A{self.appendrow}': 'REG-999'}, append=self.appendrow)
         suite = j.load_suite(self.book)
         self.assertEqual(self.casecount + 1, len(suite['cases']))
         self.assertEqual('Edited title', suite['cases'][0]['title'])
@@ -77,27 +77,27 @@ class WorkbookTests(unittest.TestCase):
     def test_invalid_contract_rejected_with_location(self):
         for cells, message in [({'A6': 'ENV-001'}, 'duplicate case'), ({'H4': 'wrong'}, 'row 4'), ({'T5': '0'}, 'T5'), ({'U5': 'UNKNOWN'}, 'unknown resource'), ({'H5': ('1+1',)}, 'H5'), ({'I5': ''}, 'expected')]:
             with self.subTest(cells=cells):
-                mutate(j.DEFAULT_SUITE, self.book, '详细用例', cells)
+                mutate(j.DEFAULT_SUITE, self.book, 'Test Cases', cells)
                 with self.assertRaisesRegex(ValueError, message): j.load_suite(self.book)
     def test_matrix_edit_and_extra_checks_are_executable(self):
-        mutate(j.DEFAULT_SUITE, self.book, '参数覆盖', {'L5': 'Verify changed constraint'})
+        mutate(j.DEFAULT_SUITE, self.book, 'Parameter Coverage', {'L5': 'Verify changed constraint'})
         second = self.base / 'extended.xlsx'
-        mutate(self.book, second, '补充检查', {'A5': 'ENV-001', 'B5': 'CUSTOM-1', 'C5': 'Verify extra observable'})
+        mutate(self.book, second, 'Extra Checks', {'A5': 'ENV-001', 'B5': 'CUSTOM-1', 'C5': 'Verify extra observable'})
         suite = j.load_suite(second)
         assertions = [a for c in suite['cases'] for a in c['assertions']]
         self.assertTrue(any('Verify changed constraint' in a['text'] for a in assertions))
         self.assertIn({'id': 'ENV-001.EXTRA-CUSTOM-1', 'text': 'Verify extra observable'}, assertions)
     def test_bad_matrix_reference_rejected(self):
-        mutate(j.DEFAULT_SUITE, self.book, '设备矩阵', {'F5': 'UNKNOWN-999'})
+        mutate(j.DEFAULT_SUITE, self.book, 'Device Matrix', {'F5': 'UNKNOWN-999'})
         with self.assertRaisesRegex(ValueError, 'unknown case reference'): j.load_suite(self.book)
-        mutate(j.DEFAULT_SUITE, self.book, '参数覆盖', {'M5': ''})
+        mutate(j.DEFAULT_SUITE, self.book, 'Parameter Coverage', {'M5': ''})
         with self.assertRaisesRegex(ValueError, 'missing case reference'): j.load_suite(self.book)
     def test_frozen_book_is_independent_and_tamper_detected(self):
-        mutate(j.DEFAULT_SUITE, self.book, '详细用例', {'E5': 'Original'})
+        mutate(j.DEFAULT_SUITE, self.book, 'Test Cases', {'E5': 'Original'})
         run = self.base / 'run'; j.init_run(run, self.book, self.profile)
-        mutate(j.DEFAULT_SUITE, self.book, '详细用例', {'E5': 'New version'})
+        mutate(j.DEFAULT_SUITE, self.book, 'Test Cases', {'E5': 'New version'})
         self.assertEqual('Original', j.load_run(run)[2]['cases'][0]['title'])
-        mutate(self.book, run / 'casebook.snapshot.xlsx', '详细用例', {'E5': 'Tampered'})
+        mutate(self.book, run / 'casebook.snapshot.xlsx', 'Test Cases', {'E5': 'Tampered'})
         with self.assertRaisesRegex(ValueError, 'Frozen XLSX'): j.load_run(run)
     def test_generated_json_stale_check(self):
         generated = self.base / 'suite.json'
@@ -108,7 +108,7 @@ class WorkbookTests(unittest.TestCase):
         self.assertEqual(2, subprocess.run(cmd + ['--check'], capture_output=True).returncode)
     def test_export_by_id_with_retries_and_new_rows(self):
         # Sort the first rows and add a case outside the original table/range.
-        mutate(j.DEFAULT_SUITE, self.book, '详细用例', {f'A{self.appendrow}': 'REG-999'}, swap=True, append=self.appendrow)
+        mutate(j.DEFAULT_SUITE, self.book, 'Test Cases', {f'A{self.appendrow}': 'REG-999'}, swap=True, append=self.appendrow)
         before = w.sha256(self.book); run = self.base / 'run'
         j.init_run(run, self.book, self.profile)
         j.write(run / 'evidence/fixture.json', {'fixtureOnly': True})
@@ -127,24 +127,24 @@ class WorkbookTests(unittest.TestCase):
         report = j.report(run, xlsx=True)
         self.assertEqual(before, w.sha256(self.book))
         self.assertEqual(before, w.sha256(run / 'casebook.snapshot.xlsx'))
-        book = w.workbook_cells(report['xlsxReport']); detail = book['详细用例']
+        book = w.workbook_cells(report['xlsxReport']); detail = book['Test Cases']
         self.assertEqual('ENV-001', detail[6][1]['value'])
-        self.assertEqual('通过', detail[6][16]['value'])
-        self.assertEqual('阻塞', detail[5][16]['value'])
+        self.assertEqual('Pass', detail[6][16]['value'])
+        self.assertEqual('Blocked', detail[5][16]['value'])
         self.assertEqual('Verified package absent', detail[5][23]['value'])
-        explanation = next(r for n, r in book['原因与补测'].items() if n > 4 and r.get(1, {}).get('value') == 'ENV-002')
+        explanation = next(r for n, r in book['Causes and Follow-up'].items() if n > 4 and r.get(1, {}).get('value') == 'ENV-002')
         self.assertEqual('Provide fixture package', explanation[7]['value'])
-        self.assertEqual('未执行', detail[self.appendrow][16]['value'])
+        self.assertEqual('Not executed', detail[self.appendrow][16]['value'])
         self.assertFalse(detail[6][18]['formula'])
         self.assertTrue(detail[6][18]['value'].endswith('=1+1'))
-        self.assertEqual(str(self.casecount + 1), book['评审总览'][5][2]['value'])
-        self.assertEqual('1', book['评审总览'][6][2]['value'])
-        self.assertEqual(str(self.casecount - 1), book['评审总览'][9][2]['value'])
+        self.assertEqual(str(self.casecount + 1), book['Overview'][5][2]['value'])
+        self.assertEqual('1', book['Overview'][6][2]['value'])
+        self.assertEqual(str(self.casecount - 1), book['Overview'][9][2]['value'])
         with zipfile.ZipFile(report['xlsxReport']) as z:
             tables = [ET.fromstring(z.read(name)) for name in z.namelist() if re.fullmatch(r'xl/tables/[^/]+\.xml', name)]
             self.assertEqual(f'A4:AC{self.appendrow}', next(t for t in tables if t.attrib['name'] == 'TestCases').attrib['ref'])
-        self.assertEqual('失败', book['重测历史'][5][3]['value'])
-        self.assertEqual(sum(len(c['steps']) + len(c['assertions']) for c in suite['cases']), len([r for n, r in book['步骤与检查结果'].items() if n > 4 and r.get(1, {}).get('value')]))
+        self.assertEqual('Fail', book['Retest History'][5][3]['value'])
+        self.assertEqual(sum(len(c['steps']) + len(c['assertions']) for c in suite['cases']), len([r for n, r in book['Step and Check Results'].items() if n > 4 and r.get(1, {}).get('value')]))
         with self.assertRaisesRegex(ValueError, 'Result workbooks'): j.load_suite(report['xlsxReport'])
         self.assertNotIn('fixture-secret', (run / 'report.html').read_text(encoding='utf-8'))
         self.assertFalse(report['allPass'])

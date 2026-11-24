@@ -1,7 +1,7 @@
 import { request } from '@/utils/request'
 
 export default {
-  // 查询所有算法列表及已配置的算法列表
+  // Query all algorithms and the configured algorithms
   selectAllAlgorithmInfo: data => {
     return request({
       url: '/gtw/vision/task/selectAllAlgorithmInfo',
@@ -9,7 +9,7 @@ export default {
       data
     })
   },
-  // 根据通道id和算法Id查询算法配置信息
+  // Query algorithm configuration by channel ID and algorithm ID
   selectConfigByAlgorithmId: data => {
     return request({
       url: '/gtw/vision/task/selectConfigByAlgorithmId',
@@ -17,7 +17,7 @@ export default {
       data
     })
   },
-  // 重新获取图片
+  // Fetch the image again
   recaptureImage: data => {
     return request({
       url: '/gtw/vision/task/recaptureImage',
@@ -26,7 +26,7 @@ export default {
       timeout: 30000
     })
   },
-  // 保存算法配置信息
+  // Save algorithm configuration
   saveOrUpdate: data => {
     return request({
       url: '/gtw/vision/task/saveOrUpdate',
@@ -35,7 +35,7 @@ export default {
       timeout: 30000
     })
   },
-  // 任务管理-查询启用指定算法的通道列表
+  // Task management: list channels that enable a given algorithm
   listChannel(data) {
     return request({
       url: '/gtw/vision/task/listChannel',
@@ -43,7 +43,7 @@ export default {
       data
     })
   },
-  // 任务管理-批量应用任务参数
+  // Task management: apply task parameters in bulk
   applyParamsBatch(data) {
     return request({
       url: '/gtw/vision/task/applyParamsBatch',
@@ -51,7 +51,7 @@ export default {
       data
     })
   },
-  // 任务管理-channelCode查找channelId
+  // Task management: look up channelId by channelCode
   channelCodeDetail(data) {
     return request({
       url: '/gtw/vision/videoDevice/channel/detail',
@@ -59,7 +59,7 @@ export default {
       data
     })
   },
-  // 添加通道
+  // Add a channel
   boxAddCamera: data => {
     return request({
       url: '/gtw/vision/Camera/Add',
@@ -67,7 +67,7 @@ export default {
       data
     })
   },
-  // 更新通道
+  // Update a channel
   boxUpdateCamera: data => {
     return request({
       url: '/gtw/vision/Camera/Update',
@@ -75,7 +75,7 @@ export default {
       data
     })
   },
-  // 盒子获取照片
+  // Fetch a snapshot from the device
   boxRecaptureImage: data => {
     return request({
       url: '/gtw/vision/Camera/GetPicture',
@@ -83,7 +83,7 @@ export default {
       data
     })
   },
-  // 启停任务
+  // Start or stop a task
   boxSwitchTask: data => {
     return request({
       url: '/gtw/vision/Task/SwitchTask',
@@ -91,7 +91,7 @@ export default {
       data
     })
   },
-  // 视频文件通道创建
+  // Create a video file channel
   boxAddVideoChannel: data => {
     return request({
       url: '/gtw/vision/Camera/AddVideo',
@@ -99,7 +99,7 @@ export default {
       data
     })
   },
-  // 盒子算法包上传
+  // Upload an algorithm package to the device
   boxAlgorithmUpload: data => {
     return request({
       url: '/gtw/vision/algorithm/Upload',
@@ -107,7 +107,7 @@ export default {
       data
     })
   },
-  // 盒子删除服务
+  // Delete a service from the device
   boxDeleteTask: data => {
     return request({
       url: '/gtw/vision/task/delete',
@@ -115,7 +115,7 @@ export default {
       data
     })
   },
-  // 通道删除(批量)
+  // Delete channels (bulk)
   boxBatchDeleteCamera: data => {
     return request({
       url: '/gtw/vision/Camera/BatchDelete',
@@ -123,7 +123,7 @@ export default {
       data
     })
   },
-  // 任务删除(批量)
+  // Delete tasks (bulk)
   boxBatchdeleteTask: data => {
     return request({
       url: '/gtw/vision/Task/batchdelete',
@@ -131,7 +131,7 @@ export default {
       data
     })
   },
-  // 务管理-启停任务(批量)
+  // Task management: start or stop tasks (bulk)
   boxBatchSwitchTask: data => {
     return request({
       url: '/gtw/vision/Task/BatchSwitchTask',
@@ -139,7 +139,7 @@ export default {
       data
     })
   },
-  // 删除原子模型
+  // Delete an atomic model
   deleteAtomicModel: data => {
     return request({
       url: '/gtw/vision/atomic/model/delete',
@@ -147,7 +147,7 @@ export default {
       data
     })
   },
-  // 更新原子模型
+  // Update an atomic model
   updateAtomicModel: data => {
     return request({
       url: '/gtw/vision/atomic/model/update',
@@ -155,7 +155,7 @@ export default {
       data
     })
   },
-  // 查询USB摄像头列表
+  // List USB cameras
   queryUsbCameraList: data => {
     return request({
       url: '/gtw/vision/Camera/QueryUsbCameraList',

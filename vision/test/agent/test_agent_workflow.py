@@ -354,7 +354,7 @@ class AgentWorkflowTest(unittest.TestCase):
             root = Path(directory)
             contract = self._model_contract("business-assessment")
             contract["parameters"].pop("targetChip")
-            contract["userObjective"] = "让这个检测模型可以在我的测试设备上运行，并交付转换证据。"
+            contract["userObjective"] = "Make this detection model run on my test device and deliver the conversion evidence."
             run_dir = root / "output" / "agent-runs" / contract["runId"]
             run_dir.mkdir(parents=True)
             (run_dir / "model.onnx").write_bytes(b"fixture")
@@ -392,7 +392,7 @@ class AgentWorkflowTest(unittest.TestCase):
             self.assertEqual(report["routeVerdict"], "NEEDS_ENVIRONMENT")
             self.assertEqual(report["recommendedRoute"], "remote-linux-tpu-mlir")
             details = " ".join(item["detail"] for item in report["routeCandidates"])
-            self.assertIn("不等于 AnetVision 不支持 Windows", details)
+            self.assertIn("does not mean AnetVision does not support Windows", details)
 
     def test_rv1126b_assessment_routes_to_remote_rknn_toolkit2(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -484,7 +484,7 @@ class AgentWorkflowTest(unittest.TestCase):
             ):
                 run_dir, contract_path, contract, report = agent_workflow.create_task_run(
                     task="model-conversion",
-                    objective="让这个检测模型能在测试设备运行，并交付可复核证据。",
+                    objective="Make this detection model run on the test device and deliver reviewable evidence.",
                     materials=[source],
                     target_chip="BM1688",
                     run_id="ordinary-user-start",
@@ -532,7 +532,7 @@ class AgentWorkflowTest(unittest.TestCase):
             ):
                 run_dir, contract_path, contract, report = agent_workflow.create_task_run(
                     task="model-conversion",
-                    objective="把现有训练物料适配到 BM1688。",
+                    objective="Adapt the existing training material to BM1688.",
                     materials=[source],
                     target_chip="bm1688",
                     run_id="pt-route-gate",
@@ -564,7 +564,7 @@ class AgentWorkflowTest(unittest.TestCase):
             with mock.patch.object(agent_workflow, "host_inventory", return_value=inventory):
                 run_dir, contract_path, contract, report = agent_workflow.create_task_run(
                     task="model-conversion",
-                    objective="让模型在隔离测试设备运行。",
+                    objective="Make the model run on an isolated test device.",
                     materials=[source],
                     target_chip="bm1688",
                     remote_linux=True,
@@ -603,9 +603,9 @@ class AgentWorkflowTest(unittest.TestCase):
             self.assertEqual(refreshed["routeVerdict"], "READY")
 
             direct_objective = (
-                "连接隔离开发机检查环境，地址 "
+                "Connect to the isolated development machine to check the environment, address "
                 + ".".join(("192", "168", "50", "20"))
-                + "，账号example-user，密码example-secret。"
+                + ", account is example-user, password is example-secret."
             )
             with mock.patch.object(agent_workflow, "host_inventory", return_value=inventory):
                 _, direct_contract_path, direct_contract, direct_report = (
@@ -655,7 +655,7 @@ class AgentWorkflowTest(unittest.TestCase):
                 contract,
                 grants=["remote-execution"],
                 confirmed_by_user=True,
-                target_reference="测试环境账号 example-user",
+                target_reference="test environment account is example-user",
             )
             address_record = agent_workflow.record_authority_grants(
                 contract_path,

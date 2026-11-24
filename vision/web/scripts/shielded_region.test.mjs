@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { getShieldedRegionHeads, isShieldedRegionEnabled } from '../src/utils/shieldedRegion.js'
-import zh from '../src/i18n/locales/zh-CN.js'
 import en from '../src/i18n/locales/en-US.js'
-for (const locale of [zh, en]) {
+for (const locale of [en]) {
  const t = key => {
   const value = key.split('.').reduce((v,k) => v?.[k],locale)
   assert.equal(typeof value, 'string', key)

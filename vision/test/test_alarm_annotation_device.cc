@@ -56,9 +56,9 @@ public:
           pool_(std::make_unique<anet::vision::mem::AllocatorSophon>(device_), {kWidth * kHeight * 3}) {
         REQUIRE(renderer_.Init(font));
         REQUIRE(renderer_.IsReady());
-        // A loaded Latin-only font must not pass with identical missing-glyph boxes.
+        // Every glyph the labels use must render, and must differ from the missing-glyph box.
         const auto missing = renderer_.RenderString("\xF4\x8F\xBF\xBF", 24.f);
-        for (const auto* glyph : {"火", "焰", "烟", "雾"}) {
+        for (const auto* glyph : {"F", "l", "S", "%"}) {
             const auto bitmap = renderer_.RenderString(glyph, 24.f);
             REQUIRE(bitmap.width > 0);
             REQUIRE(bitmap.height > 0);
@@ -173,8 +173,8 @@ nlohmann::json WriteSample(AnnotationDeviceFixture& fixture, const std::filesyst
         all_text += text.text + "\n";
     }
     if (!targets.empty()) {
-        REQUIRE(all_text.find("火焰 92.3%") != std::string::npos);
-        REQUIRE(all_text.find("烟雾 81.7%") != std::string::npos);
+        REQUIRE(all_text.find("Flame 92.3%") != std::string::npos);
+        REQUIRE(all_text.find("Smoke 81.7%") != std::string::npos);
         REQUIRE((all_text.find("260x180") != std::string::npos) == showSize);
         REQUIRE((all_text.find("300x220") != std::string::npos) == showSize);
     }
@@ -195,7 +195,7 @@ nlohmann::json WriteSample(AnnotationDeviceFixture& fixture, const std::filesyst
 
 }  // namespace
 
-TEST_CASE("Sophon alarm annotation helper renders Chinese labels and sizes into reviewable JPEGs",
+TEST_CASE("Sophon alarm annotation helper renders labels and sizes into reviewable JPEGs",
           "[.device][alarm-annotation-device]") {
     const auto* enabled = std::getenv("ANET_VISION_RUN_ALARM_ANNOTATION_DEVICE");
     if (!enabled || std::string(enabled) != "1") {
@@ -214,8 +214,8 @@ TEST_CASE("Sophon alarm annotation helper renders Chinese labels and sizes into 
     model.id                          = "2001003";
     model.bundleDigest                = std::string(64, 'a');
     model.labels                      = {{"fire", "fire", "0"}, {"smog", "smog", "1"}};
-    const nlohmann::json translations = {{"resource.label.2001003.fire.2001003.0.fire.namecn", "火焰"},
-                                         {"resource.label.2001003.smog.2001003.1.smog.namecn", "烟雾"}};
+    const nlohmann::json translations = {{"resource.label.2001003.fire.2001003.0.fire.namecn", "Flame"},
+                                         {"resource.label.2001003.smog.2001003.1.smog.namecn", "Smoke"}};
     const auto display                = [&](const std::string& raw, float score) {
         anet::vision::AiTargetAnnotation annotation;
         annotation.label       = raw;

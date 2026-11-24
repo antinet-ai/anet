@@ -8,14 +8,14 @@
           {{ formLabel(form) }}:
         </span>
 
-        <!-- 文本输入框 -->
+        <!-- Text input -->
         <el-input class="el-form" v-if="!form.type || form.type == 'text'" v-model.trim="formData[form.model]"
           :placeholder="form.placeholder || placeholderText('enter', formLabel(form))"
           :title="form.placeholder || placeholderText('enter', formLabel(form))"
           :clearable="form.clearable === false ? false : true" :maxlength="form.maxLength" :disabled="!!form.disabled"
           size="small" />
 
-        <!-- 下拉选择 -->
+        <!-- Dropdown select -->
         <el-select class="el-form" v-if="form.type == 'select'"
           v-model.trim="formData[form.model]" :placeholder="form.placeholder || placeholderText('select', formLabel(form))"
           :title="form.placeholder || placeholderText('select', formLabel(form))"
@@ -26,7 +26,7 @@
             :value="form.valueKey ? item[form.valueKey] : item.value" />
         </el-select>
 
-        <!-- 日期时间范围选择器 -->
+        <!-- Date-time range picker -->
         <el-date-picker class="el-formDate" :style="{ width: myLabelWidth !== 0 ? myLabelWidth + 340 + 'px' : '400px' }"
           v-if="form.type == 'datetimerange'" v-model.trim="formData[form.model]" type="datetimerange"
           :range-separator="form.rangeSeparator || '-'" :start-placeholder="form.startPlaceholder || t('placeholder.startTime')"
@@ -37,7 +37,7 @@
       </div>
     </div>
 
-    <!-- 按钮栏 -->
+    <!-- Button bar -->
     <div class="btnBar">
       <slot name="btnTools"></slot>
 
@@ -89,7 +89,7 @@ const props = defineProps({
     type: Number,
     default: 0
   },
-  // 默认展开且不显示折叠按钮
+  // Expanded by default, with no collapse button
   defaultExpand: {
     type: Boolean,
     default: false
@@ -119,7 +119,7 @@ const vowel = {
   u: true
 }
 
-// 转换标签为小写
+// Lower-case the label
 const toLowerCaseLabel = (label) => {
   const language = currentLocale.value
   if (language === 'en-US' || language === 'en_US' || (import.meta.env.DEV && language === 'xx-pseudo')) {
@@ -147,12 +147,12 @@ const optionLabel = (form, item) => {
   return form.labelKey ? item[form.labelKey] : item.label
 }
 
-// 获取标签最大宽度
+// Get the widest label width
 const getLabelMaxWidth = () => {
   myLabelWidth.value = props.labelWidth || 0
 }
 
-// 获取高度
+// Get the height
 const getHeight = () => {
   const nodeList = topBarRef.value?.childNodes[0]?.childNodes
   if (!nodeList || !nodeList.length) {
@@ -166,7 +166,7 @@ const getHeight = () => {
   } else {
     setTimeout(() => {
       if (props.defaultExpand) {
-        // 默认展开：直接展开到完整高度，不显示折叠按钮
+        // Expanded by default: open to full height with no collapse button
         isOpen.value = true
         topBarHeight.value = searchRef.value.scrollHeight + 24
         showOpen.value = false
@@ -183,12 +183,12 @@ const getHeight = () => {
   }
 }
 
-// 获取表单数据
+// Get the form data
 const getFormData = () => {
   emit('search', props.formData)
 }
 
-// 重置表单数据
+// Reset the form data
 const resetFormData = () => {
   let index = 0
   for (const key in props.formData) {
@@ -197,7 +197,7 @@ const resetFormData = () => {
         props.formData[key] = propsFromData[key]
       }
       const element = props.dataSouce.formList[index]
-      // 不可清空并且disabled的文本框重置时不清除
+      // A disabled, non-clearable text input keeps its value on reset
       if (element && (element.clearable === false || element.disabled)) {
         index++
         continue
@@ -216,7 +216,7 @@ const resetFormData = () => {
   emit('reset')
 }
 
-// 展开/收起
+// Expand or collapse
 const openFn = () => {
   isOpen.value = !isOpen.value
   if (isOpen.value) {

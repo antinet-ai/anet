@@ -44,7 +44,7 @@ const LABEL_KEY_MAP = {
 
 const resolveLabel = (item) => {
   const i18nKey = LABEL_KEY_MAP[item.key]
-  const colon = currentLocale.value === 'en-US' ? ':' : '：'
+  const colon = ':'
   if (i18nKey) {
     return t(`systemManage.${i18nKey}`) + colon
   }
@@ -52,11 +52,11 @@ const resolveLabel = (item) => {
   return item.name + colon
 }
 
-// Map Chinese auth status values to i18n keys
+// Map backend auth status values to i18n keys
 const AUTH_STATUS_MAP = {
-  '已授权': 'authStatusLicensed',
-  '未授权': 'authStatusUnlicensed',
-  '授权失败': 'authStatusFailed'
+  'Licensed': 'authStatusLicensed',
+  'Unlicensed': 'authStatusUnlicensed',
+  'Authorization Failed': 'authStatusFailed'
 }
 
 const resolveAuthValue = (value = '') => {

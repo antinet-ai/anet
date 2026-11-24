@@ -434,7 +434,8 @@ TEST_CASE("Picture comparison reports the missing library instead of invalid par
     AlgDataPtr rendered;
     const auto status = runtime.ExecutePicture(task, Input(), request, response, rendered);
     CHECK(make_error_condition(status).message() ==
-          (body ? "没有设置工服底库，请先选择工服分组" : "没有设置人脸底库，请先选择人脸分组"));
+          (body ? "No workwear library is set. Select a workwear group first."
+                : "No face library is set. Select a face group first."));
     CHECK(util::ErrorEnumName(status) == (body ? "BodyLibraryNotConfigured" : "FaceLibraryNotConfigured"));
     CHECK(response.resData.status == "failed");
     CHECK(response.resData.errorNodeId == "match");

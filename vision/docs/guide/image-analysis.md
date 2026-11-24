@@ -1,109 +1,109 @@
 ---
-title: 图片分析与图片比对
-description: 配置无区域的图片场景，使用人脸和工服底库比对、双图比对，并解释命中、未命中和无法判断。
+title: Image Analysis and Comparison
+description: Configure region-free image workflows, compare against face and workwear libraries or a second image, and interpret decisions and errors.
 ---
 
-# 图片分析与图片比对
+# Image Analysis and Comparison
 
-图片分析按照场景中的模型、筛选、判断和结果输出节点执行。先选择场景，再上传图片；返回值包含编排后的业务结论。接口集成见[图片检测 API 接入指南](../reference/image-detection-api.md)。
+Image analysis executes the models, filters, rules, and output nodes configured in a scenario. Select a scenario and upload images to obtain its business decisions. For integration, see the [Image Detection API Guide](../reference/image-detection-api.md).
 
-## 选择场景
+## Select a Scenario
 
-在 **场景任务** 页使用 **数据源类型** 查询条件，选择 **图片分析**，即可查看图片类场景；选择 **视频分析** 查看视频类，选择全部则清除类型限制。图片分析页的算法下拉框只列出图片类场景。
+On the **Scenario Tasks** page, set the **Data Source Type** query to **Image Analysis** to list image scenarios, or **Video Analysis** to list video scenarios. Select all to remove the type filter. The algorithm selector on the Image Analysis page lists image scenarios only.
 
-| 需求 | 选择方式 | 输入与结果 |
+| Need | Scenario choice | Input and result |
 | --- | --- | --- |
-| 检测、分类、OCR 或 VLM 判断 | 对应图片场景 | 一张图片的目标、文字或业务结论；页面可批量提交多张图片，各自独立分析 |
-| 与已登记样本比对 | 图片人脸比对、图片未穿工服 | 一张图片与所选底库比对，返回业务结论和命中样本信息 |
-| 比较两张图片 | 双图人脸比对、双图工服比对 | 图片 A 与图片 B，返回一个 0–100 的相似度分数 |
+| Detection, classification, OCR, or VLM judgment | The corresponding image scenario | Targets, text, or decisions for one image; batch uploads analyze each image independently |
+| Compare with enrolled samples | Image face comparison or image no-workwear detection | One image against selected libraries, with business decisions and matching sample details |
+| Compare two images | Two-image Face Comparison or Two-image Workwear Comparison | Image A and image B, producing one similarity score from 0 to 100 |
 
-新建场景时将数据源类型设为 **图片分析**。确认卡片上的模型状态正常，再进入 **算法编排**。图片任务没有检测区域或屏蔽区域，也没有视频跟踪、持续时间、绊线或离岗语义。目标裁剪使用检测框，不需要绘制区域。
+When creating a scenario, set its data source to **Image Analysis**. Check that its model status is normal before opening orchestration. Image tasks have no detection or exclusion regions, video tracking, duration, tripwire, or post-absence semantics. Target crops use detection boxes and require no drawn regions.
 
-## 使用单图与底库比对
+## Single Images and Library Comparison
 
-1. 对于底库比对，先在对应的人脸库或工服库中创建分组并登记有效样本。底库中的图片必须有可用的特征；仅看到图片缩略图不能证明该样本可参与比对。
-2. 打开 **图片分析**，选择 **图片人脸比对** 或 **图片未穿工服**，展开 **分析参数**。
-3. 从 **绑定人脸分组** 或 **绑定工服分组** 下拉框选择分组，可以选择多个。工服场景只需绑定工服库；人脸场景只需绑定人脸库。
-4. 检查检测置信度、最小目标尺寸和场景暴露的比对阈值，再上传图片并点击 **开始分析**。
-5. 查看每张图片的业务结论。命中底库时，页面同时展示样本名称、所属底库、底库图片和比对分数；点击底库图片可预览。
+1. For library comparison, create a group in the corresponding face or workwear library and enroll valid samples. A visible thumbnail alone does not establish that a sample has usable features.
+2. Open **Image Analysis**, select the face-library or no-workwear scenario, and expand the analysis parameters.
+3. Select one or more groups from the face or workwear group selector. Workwear scenarios require workwear libraries; face scenarios require face libraries.
+4. Check detection confidence, minimum target size, and any exposed comparison threshold, upload images, and start analysis.
+5. Read each image's business decision. A library match also displays the sample name, library, reference image, and comparison score. Click the reference image to preview it.
 
-库选择器也用于场景参数配置和 **图片库比对** 组件的配置面板。组件的 **比对库类型** 决定显示哪一种库，**判断方式** 决定业务规则接受“命中”还是“未命中”。保存场景修改后，重新选择场景以加载最新参数；图片分析页的参数只覆盖本次分析，不会保存为场景默认值。
+Library selectors are also available in scenario parameters and the **Image Library Match** node panel. The library type controls which selector appears; match mode controls whether the business rule accepts a library match or a library non-match. After saving scenario changes, reselect the scenario to load the latest parameters. Parameters entered on the Image Analysis page apply to that analysis and do not save new scenario defaults.
 
-### 业务命中与底库命中
+### Business Decisions and Library Matches
 
-“命中”指当前场景的业务规则成立。以 **图片未穿工服** 为例：
+A business match means the configured scenario rule is satisfied. For **image no-workwear detection**:
 
-| 比对证据 | 底库结果 | 未穿工服业务结论 |
+| Evidence | Library result | No-workwear business decision |
 | --- | --- | --- |
-| 有有效样本参与比对，找到满足阈值的工服样本 | 底库命中 | 未命中：没有触发“未穿工服”规则；仍展示底库图片和分数 |
-| 有有效样本参与比对，最高分未达到命中条件 | 底库未命中 | 命中：触发“未穿工服”规则 |
-| 没有可参与比对的有效样本 | 证据不足 | 无法判断；不能据此认定未穿工服 |
+| Valid samples were compared and a workwear sample met the match condition | Library match | Not matched: the no-workwear rule did not fire; the reference image and score are still displayed |
+| Valid samples were compared but the best score did not meet the match condition | Library non-match | Matched: the no-workwear rule fired |
+| No valid samples could participate | Insufficient evidence | Unknown; this cannot establish that the person is not wearing workwear |
 
-卡片标题后的 `(0)` 是业务命中目标数，不是相似度分数。接口中的业务结论位于 `outputs[]`，底库命中信息位于 `targetList[].matchInfo`。相似度和检测置信度是不同指标。
+The `(0)` after the card title is the number of business-matched targets, not a similarity score. API business decisions are in `outputs[]`; library evidence is in `targetList[].matchInfo`. Similarity and detection confidence are different metrics.
 
-### 排查“无法判断”与执行失败
+### Unknown Results and Execution Failures
 
-| 提示 | 含义与处理 |
+| Message | Meaning and action |
 | --- | --- |
-| 没有设置人脸底库 / 没有设置工服底库 | 未选择对应分组，属于配置错误；先选择底库再分析 |
-| 无法判断：没有可参与比对的有效底库样本 | 已提供库绑定，但有效比对样本数为零。检查分组仍存在、样本特征非空且与当前特征模型兼容、模型比对配置有效 |
-| 无法判断：缺少有效判断依据 | 当前规则缺少所需输入。开启调试详情后重新分析，检查上游节点输出、筛选原因和规则输入 |
-| 未命中 | 业务规则未成立；结合具体场景理解，不代表程序异常 |
-| 分析失败，附具体错误 | 模型加载、输入解码、特征或节点执行失败；按错误信息定位，不应当作未命中 |
+| No face/workwear library configured | No corresponding group was selected; configure a library and analyze again |
+| Unknown: no valid library samples available for comparison | A binding was supplied, but zero samples produced usable comparisons. Check that the group exists, its features are nonempty and compatible with the current feature model, and score configuration is valid |
+| Unknown: insufficient evidence | A rule lacks its required input. Enable debug details, analyze again, and inspect upstream outputs, filtering reasons, and rule inputs |
+| Not matched | The business rule was not satisfied; interpret this in the context of the selected scenario |
+| Analysis failed with a specific error | Model loading, decoding, features, or node execution failed; investigate the reported error instead of treating it as a non-match |
 
-使用库里的原图仍无法判断时，先查样本特征是否有效、登记与分析是否使用兼容的特征模型。降低阈值不能修复没有有效样本的问题。修复模型或特征提取问题后，应重新登记受影响样本。
+If even the enrolled image produces unknown, check the stored features and compatibility between enrollment and analysis models first. Lowering a threshold cannot repair the absence of valid samples. Re-enroll affected samples after fixing the model or feature extraction issue.
 
-**调试详情** 开关对下一次分析生效，可查看节点耗时、输入/输出数量、跳过状态以及被筛除的目标。诊断时先检查是否检测到目标，再检查筛选、特征和库比对；API 调用方还可读取 `outputs[].reason` 和 `matchInfo.setPicCount`。
+The debug-details switch applies to the next analysis. It exposes node timing, input/output counts, skipped nodes, and filtered targets. Check detection first, then filters, features, and library matching. API clients can also inspect `outputs[].reason` and `matchInfo.setPicCount`.
 
-## 使用双图比对
+## Compare Two Images
 
-1. 选择 **双图人脸比对**（内置 ID `93000002`）或 **双图工服比对**（`93000058`）。
-2. 分别在图片 A、图片 B 的上传位置选择图片；两侧都提供后才能开始分析。
-3. 每张图片须恰有一个通过检测和筛选的有效目标。人脸比对使用人脸目标，工服比对使用人体目标。
-4. **比对阈值** 留空时只返回分数；填写 0–100 的阈值时，分数大于等于阈值显示命中，否则显示未命中。清空阈值可恢复只输出分数。
-5. 点击 **开始分析**，查看两侧图片、检测目标裁剪和分数。更换图片或参数后可重新分析。
+1. Select **Two-image Face Comparison** (built-in ID `93000002`) or **Two-image Workwear Comparison** (`93000058`).
+2. Upload image A and image B in their respective slots. Both are required before analysis can start.
+3. Each image must contain exactly one eligible target after detection and filtering: a face for face comparison or a person for workwear comparison.
+4. Leave the threshold empty for a score only. With a threshold from 0 to 100, a score greater than or equal to the threshold is matched; a lower score is not matched. Clear the threshold to return to score-only mode.
+5. Start analysis and inspect both images, target crops, and the score. Replace images or change parameters to analyze again.
 
-双图比对无需创建或绑定底库。两张图片通过相同模型和参数分别提取特征，再执行一次比对。低于阈值仍会返回实际分数，有效的 0 分也会显示。
+No library enrollment or binding is required. Both images use the same models and parameters to extract features before one comparison. Scores below the threshold, including a valid zero, are still returned.
 
-没有有效目标、存在多个有效目标、特征无效或图片解码失败时，显示具体错误及出错侧，不会给出一个成功分数。当前双图编排只支持一条检测到特征提取的处理链、一个 **双图特征比对** 节点和一个 **图片结果输出** 节点，不支持分支、合流或多目标两两匹配。
+No eligible target, multiple eligible targets, invalid features, or decoding failures produce a specific error and an error side, without a successful score. The current pair workflow supports one detector-to-feature chain, one **Two-image Feature Comparison** node, and one **Image Result Output** node. Branches, joins, and multi-target pairings are unsupported.
 
-分数表示模型标定后的相似程度。工服比对复用人体外观特征，受人体姿态、背景和图像质量等输入差异影响；分数不代表身份概率或“穿同款工服”的概率。
+Scores represent calibrated model similarity. Workwear comparison reuses body appearance features, so changes in pose, background, and image quality can affect results. The score is not an identity probability or a probability of wearing the same uniform.
 
-## 调整图片编排
+## Adjust Image Orchestration
 
-常用处理顺序：
+Typical processing orders:
 
-| 场景 | 节点顺序 |
+| Scenario | Node order |
 | --- | --- |
-| 检测后判断 | 图片检测 → 图片目标筛选 → 可选分类 → 图片目标判断 → 图片结果输出 |
-| 人脸底库比对 | 人脸检测 → 筛选 → 关键点 → 人脸特征提取 → 图片库比对 → 图片结果输出 |
-| 工服底库比对 | 人体检测 → 筛选 → 可选质量分类/筛选 → 人体特征提取 → 图片库比对 → 图片结果输出 |
-| 双图比对 | 对应的检测/筛选/特征链 → 双图特征比对 → 图片结果输出 |
+| Detection with a rule | Image detection → target filter → optional classification → target rule → image result output |
+| Face-library comparison | Face detection → filtering → landmarks → face feature extraction → library match → image result output |
+| Workwear-library comparison | Person detection → filtering → optional quality classification/filtering → body features → library match → image result output |
+| Two-image comparison | Detection/filtering/feature chain → two-image feature comparison → image result output |
 
-**图片结果输出** 的 **结果名称** 用于命名业务结论，**返回目标** 可选命中目标或全部通过筛选的目标。单图业务响应可能额外携带命中底库的目标证据，因此业务方应以输出节点关联的目标为准。图片结果输出不会自动创建视频事件或触发外部推送。
+The result output node provides an output name and a choice of matched targets or all unfiltered targets. Single-image business responses can also carry library-match evidence targets; use the output node's target references to identify business-selected targets. Image result output does not automatically create video events or send external notifications.
 
-整图判断、条件分支、整图/目标分类、OCR、DINO、SAM 和 VLM 可按组件输入要求组合。单图编排支持分叉，不支持合流；双图编排使用上一节的单链约束。条件分支只有命中才执行下游；无法判断不会被取反为命中。
+Image rules, conditional branches, whole-image/target classification, OCR, DINO, SAM, and VLM can be composed according to their input contracts. Single-image workflows support forks but not joins; pair workflows use the single-chain restriction above. Conditional branches run descendants only when matched, and negating an unknown decision does not turn it into a match.
 
-## 内置模板与场景任务
+## Built-in Templates and Scenarios
 
-目前 BM1688、CV186X 和 x86 的资源目录均包含 13 个从视频转换的图片模板，并各提供一份同 ID 的内置场景：
+The BM1688, CV186X, and x86 resource directories each contain 13 image templates converted from video templates, with a built-in scenario of the same ID for each:
 
-| ID | 图片场景 |
+| ID | Image scenario |
 | --- | --- |
-| `92000002` | 图片人脸比对 |
-| `92000006` | 图片人员跌倒 |
-| `92000009` | 图片烟雾检测 |
-| `92000010` | 图片火焰检测 |
-| `92000011` | 图片吸烟检测 |
-| `92000012` | 图片打电话检测 |
-| `92000015` | 图片未戴安全帽 |
-| `92000022` | 图片玩手机检测 |
-| `92000029` | 图片车牌识别 |
-| `92000032` | 图片未穿反光衣 |
-| `92000058` | 图片未穿工服 |
-| `92000065` | 图片睡岗检测 |
-| `92034707` | 图片视觉语言大模型分析 |
+| `92000002` | Face comparison |
+| `92000006` | Person fall detection |
+| `92000009` | Smoke detection |
+| `92000010` | Flame detection |
+| `92000011` | Smoking detection |
+| `92000012` | Phone-call detection |
+| `92000015` | No safety helmet |
+| `92000022` | Mobile-phone use detection |
+| `92000029` | License-plate recognition |
+| `92000032` | No reflective vest |
+| `92000058` | No workwear |
+| `92000065` | Sleeping-on-duty detection |
+| `92034707` | Vision-language model analysis |
 
-另提供 `93000002`、`93000058` 两个双图模板和场景。转换保留原视频模板，仅表达单张图片可以判断的状态；需要区域、绊线、离岗、持续时间或历史计数的模板不会直接转换。
+Two additional pair templates and scenarios use IDs `93000002` and `93000058`. Original video templates are retained. Conversions describe a single-image state; workflows requiring regions, tripwires, post absence, duration, or historical counting are excluded.
 
-这些是随资源包提供的配置，所需模型仍须适配实际芯片并安装。升级后的场景列表以设备实际加载结果为准；旧的自定义场景需要检查其节点和参数配置。模板生成和检查方法见 [API 指南中的模板说明](../reference/image-detection-api.md#从视频模板生成图片模板)。
+These are packaged configurations. Required models must still be installed for the actual chip. After an upgrade, inspect the scenarios actually loaded by the device; existing custom scenarios need their own node and parameter review. See the [template generation instructions](../reference/image-detection-api.md#video-to-image-templates) for regeneration and checks.

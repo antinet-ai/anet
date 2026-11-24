@@ -1,10 +1,10 @@
 #include "catch_amalgamated.hpp"
 #include "util/PathUtil.h"
 /*
- * test_camera_service_impl.cc - CameraServiceImpl 核心路径单元测试
+ * test_camera_service_impl.cc - CameraServiceImpl core path unit tests
  *
- * 测试策略: 不调用 InitCameraEntities（需要文件系统和DI），
- * 仅测试不依赖外部状态的纯逻辑路径。
+ * Strategy: InitCameraEntities is not called (it needs the file system and DI);
+ * only pure logic paths that do not depend on external state are tested.
  */
 #include <arpa/inet.h>
 #include <poll.h>
@@ -283,7 +283,7 @@ TEST_CASE("CameraServiceImpl: Stop is safe and idempotent without Init", "[Camer
 }
 
 // ============================================================
-// 查询参数校验
+// Query parameter validation
 // ============================================================
 
 TEST_CASE("CameraServiceImpl: Query with invalid pagination returns empty", "[CameraService]") {
@@ -315,7 +315,7 @@ TEST_CASE("CameraServiceImpl: Query with valid pagination but no cameras returns
 }
 
 // ============================================================
-// 非存在 Camera 的操作安全
+// Operations on a nonexistent camera are safe
 // ============================================================
 
 TEST_CASE("CameraServiceImpl: operations on non-existent camera return proper errors", "[CameraService]") {
@@ -418,7 +418,7 @@ TEST_CASE("CameraServiceImpl: live preview leases keep the channel active", "[Ca
 }
 
 // ============================================================
-// Notify 通知空 ID 列表安全
+// Notify with an empty ID list is safe
 // ============================================================
 
 TEST_CASE("CameraServiceImpl: NotifyAlgorithms with empty list does not crash", "[CameraService]") {
@@ -443,7 +443,7 @@ TEST_CASE("CameraServiceImpl: NotifyAlgorithms with empty list does not crash", 
 }
 
 // ============================================================
-// ScheduleInUse 无 Camera 时
+// ScheduleInUse with no cameras
 // ============================================================
 
 TEST_CASE("CameraServiceImpl: ScheduleInUse returns false when no cameras", "[CameraService]") {
@@ -452,7 +452,7 @@ TEST_CASE("CameraServiceImpl: ScheduleInUse returns false when no cameras", "[Ca
 }
 
 // ============================================================
-// 并发查询安全
+// Concurrent queries are safe
 // ============================================================
 
 TEST_CASE("CameraServiceImpl: concurrent Query calls are safe", "[CameraService][concurrency]") {
@@ -538,7 +538,7 @@ TEST_CASE("CameraServiceImpl: concurrent explicit-id Add creates one camera",
 }
 
 // ============================================================
-// 生命周期完整测试 (依赖 DI 注入)
+// Full lifecycle test (depends on DI injection)
 // ============================================================
 
 TEST_CASE("CameraServiceImpl: Full lifecycle (Add Query Update Delete)", "[CameraService]") {
@@ -549,7 +549,7 @@ TEST_CASE("CameraServiceImpl: Full lifecycle (Add Query Update Delete)", "[Camer
     anet::vision::test::ScopedPathOverride path_override(testBaseDir, testBaseDir);
     CameraServiceDependencies mocks;
 
-    // 我们必须手动初始化 Entities 以防由于文件系统变化导致的崩溃
+    // Entities must be initialized by hand to avoid crashes caused by file system changes
     CameraServiceImpl svc;
     svc.InitCameraEntities();
 
@@ -599,7 +599,7 @@ TEST_CASE("CameraServiceImpl: Full lifecycle (Add Query Update Delete)", "[Camer
 }
 
 // ============================================================
-// QueryUsbCameraList DI 测试
+// QueryUsbCameraList DI test
 // ============================================================
 
 TEST_CASE("CameraServiceImpl: QueryUsbCameraList via Dependency Injection", "[CameraService]") {
@@ -616,7 +616,7 @@ TEST_CASE("CameraServiceImpl: QueryUsbCameraList via Dependency Injection", "[Ca
     CameraServiceImpl svc;
     svc.SetUsbDeviceDirMock(testDevDir);
 
-    // 注入一个简单的 Check Mock，所有 video0 都失败，其他的都成功
+    // Inject a simple check mock: every video0 fails, everything else succeeds
     svc.SetUsbDeviceCheckMock([](const std::string& path) {
         if (path.find("video0") != std::string::npos)
             return false;

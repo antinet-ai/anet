@@ -10,13 +10,13 @@
         <el-table-column prop="taskId" :label="t('systemManage.taskId')" min-width="152" show-overflow-tooltip></el-table-column>
         <el-table-column :label="t('systemManage.algorithmService')" min-width="132" show-overflow-tooltip>
           <template #default="scope">
-            <span>{{ translateAlgorithmName(scope.row.algorithmName) }}</span>
+            <span>{{ scope.row.algorithmName }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="actionId" :label="t('systemManage.processId')" min-width="132" show-overflow-tooltip></el-table-column>
         <el-table-column :label="t('systemManage.processName')" min-width="196" show-overflow-tooltip>
           <template #default="scope">
-            <span>{{ translateActionName(scope.row.name) }}</span>
+            <span>{{ scope.row.name }}</span>
           </template>
         </el-table-column>
         <el-table-column :label="t('field.status')" min-width="176" show-overflow-tooltip>
@@ -47,7 +47,7 @@
 <script setup>
 import { ref, onMounted, getCurrentInstance } from 'vue'
 import { v4 } from 'uuid'
-import { t, translateApiMessage, translateActionName, translateAlgorithmName } from '@/i18n'
+import { t, translateApiMessage } from '@/i18n'
 
 const { proxy } = getCurrentInstance()
 const $API = proxy.$API

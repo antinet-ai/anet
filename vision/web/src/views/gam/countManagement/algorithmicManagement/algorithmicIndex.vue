@@ -5,7 +5,7 @@
       <el-button type="primary" @click="addAlgorithmic">{{ t('action.createTask') }}</el-button>
     </div>
     <TopBar ref="topBarRef" :dataSouce="topBarData" :formData="formData" :labelWidth="80" @search="searchList" />
-    <!-- 工具栏 -->
+    <!-- Toolbar -->
     <div class="task-toolbar">
       <div class="toolbar-left">
         <span class="task-count">{{ t('common.totalTasks', { n: pageData.total }) }}</span>
@@ -102,12 +102,12 @@
       </table>
     </div>
 
-    <!-- 分页 -->
+    <!-- Pagination -->
     <div class="pagination-container">
       <el-pagination ref="paginationRef" v-model:current-page="pageData.pageNum" v-model:page-size="pageData.pageSize" :page-sizes="[12, 24, 48]" :total="pageData.total" layout="total, sizes, prev, pager, next, jumper" @size-change="handleSizeChange" @current-change="handleCurrentChange" />
     </div>
 
-    <!-- 删除确认 -->
+    <!-- Delete confirmation -->
     <el-dialog :title="t('common.notice')" v-model="deleteDialogVisible" width="350px" center @close="batchDeleteFalg = false" class="ui-admin-dialog">
       <div class="tips">{{ t('validate.deleteTaskWarning') }}</div>
       <template #footer>
@@ -198,14 +198,14 @@ export default {
   data() {
     return {
       tableData: [],
-      // 分页
+      // Pagination
       pageData: {
         pageNum: 1,
         pageSize: 12,
         total: 0
       },
       deleteDialogVisible: false,
-      deleteAlgorithmId: '', // 要删除的算法ID
+      deleteAlgorithmId: '', // ID of the algorithm to delete
       dialogFormBtn: false,
       value: '',
       batchDeleteIds: [],
@@ -328,7 +328,7 @@ export default {
     this.init()
   },
   methods: {
-    // 算法管理list
+    // Algorithm management list
     init() {
       this.selectedCards = []
       this.batchDeleteIds = []
@@ -338,7 +338,7 @@ export default {
         this.pageData.pageNum = parseInt(page)
       }
       // console.log(this.pageData.pageNum)
-      // 搜索分类映射：合并 key → 实际 category 值
+      // Search category mapping: merged key → actual category values
       const categoryGroupMap = {
         'face': ['1'],
         'detect': ['2', '3'],
@@ -353,9 +353,9 @@ export default {
         pageSize: this.pageData.pageSize,
         engineTypeList: []
       }
-      // 如果选了合并分类且包含多个值，需要前端过滤
-      // algorithmInquire API 只支持单值 algorithmCategory，空串=全部
-      // 传空串获取全部，前端过滤 + 前端分页
+      // If a merged category with several values is selected, filter on the client
+      // The algorithmInquire API accepts only a single algorithmCategory; an empty string means all
+      // Pass an empty string to fetch all, then filter and paginate on the client
       if (expandedCategories.length > 1) {
         params.algorithmCategory = ''
         params._filterCategories = expandedCategories
@@ -365,11 +365,11 @@ export default {
       this.$API.algorithmInquire(params).then((res) => {
         const { resData } = res
         let rows = resData.rows || []
-        // 前端过滤：当合并分类选了多个 category 值时
+        // Client-side filter: when the merged category covers several category values
         if (params._filterCategories) {
           rows = rows.filter(r => params._filterCategories.includes(String(r.algorithmCategory)))
           this.pageData.total = rows.length
-          // 前端分页
+          // Client-side pagination
           const start = (this.pageData.pageNum - 1) * this.pageData.pageSize
           rows = rows.slice(start, start + this.pageData.pageSize)
         } else {
@@ -384,10 +384,10 @@ export default {
       })
     },
     handleInput(val, key) {
-      // 使用正则表达式替换非数字字符
+      // Replace non-digit characters with a regular expression
       this.addAlgorithmicForm[key] = val.replace(/[^\d]/g, '')
     },
-    // 分页
+    // Pagination
     handleCurrentChange(page) {
       this.pageData.pageNum = page
       this.init()
@@ -420,7 +420,7 @@ export default {
       }
       this.addAlgorithmicVisible = true
     },
-    // 删除
+    // Delete
     deleteClick(row) {
       this.deleteDialogVisible = true
       this.deleteAlgorithmId = row.algorithmId
@@ -429,11 +429,11 @@ export default {
       this.deleteDialogVisible = true
       this.batchDeleteFalg = true
     },
-    // // 关闭
+    // // Close
     // close() {
     //   this.dialogFormBtn = false
     // },
-    // // 添加
+    // // Add
     // Btnredact() {}
     searchList() {
       this.pageData.pageNum = 1
@@ -625,7 +625,7 @@ export default {
       const lostModels = list.filter((item) => item.modelStatus != 1)
       return lostModels
         .map((item) => item.modelName || item.modelCode)
-        .join('，')
+        .join(', ')
     },
     returnCategoryName(row) {
       let categoryName = ''
@@ -636,7 +636,7 @@ export default {
       }
       return categoryName
     },
-    // ── 卡片模式新增方法 ──
+    // ── Card mode methods ──
     toggleCardSelect(row) {
       const idx = this.selectedCards.findIndex(item => item.algorithmId === row.algorithmId)
       if (idx >= 0) {

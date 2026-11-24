@@ -2,27 +2,27 @@ import { createApp } from 'vue'
 import { ImgView } from '@/components/ImgView'
 
 /**
- * 图片预览工具函数
- * @param {string|Array} images - 图片URL或图片URL数组
- * @param {string} titleName - 可选的标题名称
+ * Image preview helper
+ * @param {string|Array} images - Image URL or array of image URLs
+ * @param {string} titleName - Optional title
  */
 export function showImagePreview(images, titleName = '') {
-  // 创建一个容器元素
+  // Create a container element
   const container = document.createElement('div')
   document.body.appendChild(container)
   
-  // 创建 Vue 应用实例
+  // Create the Vue app instance
   const imgViewApp = createApp(ImgView, {
     urlList: Array.isArray(images) ? images : [images],
     titleName,
     onClose: () => {
-      // 关闭时清理
+      // Clean up on close
       imgViewApp.unmount()
       document.body.removeChild(container)
     }
   })
   
-  // 挂载到容器
+  // Mount into the container
   imgViewApp.mount(container)
 }
 

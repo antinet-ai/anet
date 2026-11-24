@@ -25,7 +25,7 @@
         <span v-if="viewType === 'grid'" class="event-evidence-hint">{{ t('event.fullImageHint') }}</span>
       </div>
 
-      <!-- 列表视图 -->
+      <!-- List view -->
       <el-table v-show="viewType === 'list'" ref="eventTableRef" :data="tableData" row-key="id" :header-cell-style="{background:'var(--theme-surface-soft, #fafafa)'}" style="width: 100%" @selection-change="handleSelectionChange">
         <el-table-column type="selection" width="55" :selectable="() => !deleting" />
         <el-table-column type="index" :index="getIndex" :label="t('field.no')" width="80" />
@@ -73,7 +73,7 @@
         </el-table-column>
       </el-table>
 
-      <!-- 网格视图 -->
+      <!-- Grid view -->
       <div v-show="viewType === 'grid'" class="grid-view">
         <template v-if="tableData.length">
           <el-card v-for="item in tableData" :key="item.id" class="grid-item" :class="{'grid-item-selected': multipleSelections.includes(item.id)}">
@@ -115,7 +115,7 @@
       </div>
     </div>
 
-    <!-- 分页 -->
+    <!-- Pagination -->
     <div class="pagination-container">
       <el-pagination @size-change="handleSizeChange" @current-change="handleCurrentChange" :disabled="deleting" :current-page="pageData.pageNum" :page-sizes="[10, 20, 50, 100]" :page-size="pageData.pageSize" :total="pageData.total" layout="total, sizes, prev, pager, next, jumper" />
     </div>
@@ -140,7 +140,7 @@ import { useEventRecordPage } from '../useEventRecordPage'
 
 const { proxy } = getCurrentInstance()
 
-const runMode = ref(0) // 0 单机版 1 联网版
+const runMode = ref(0) // 0 standalone, 1 networked
 const topBarRef = ref(null)
 const rawAlgorithmList = ref([])
 const viewType = ref('grid')
@@ -229,7 +229,7 @@ const pageData = reactive({
   total: 0
 })
 
-// 日期格式化
+// Date formatting
 const dateFormat = (value) => {
   if (!value) return ''
   return moment(value).format('YYYY-MM-DD HH:mm:ss')
@@ -239,7 +239,7 @@ const reportStatusText = (status) => {
   return status === 1 ? t('event.uploaded') : t('event.notUploaded')
 }
 
-// 更新算法下拉列表选项
+// Refresh the algorithm dropdown options
 const updateAlgorithmOptions = () => {
   const newAlgorithmList = []
   rawAlgorithmList.value.forEach((item) => {
@@ -256,7 +256,7 @@ const updateAlgorithmOptions = () => {
   ]
 }
 
-// 获取算法信息
+// Fetch algorithm information
 const getAlgorithmInfo = () => {
   const params = {
     pageNum: 1,
@@ -269,12 +269,12 @@ const getAlgorithmInfo = () => {
   })
 }
 
-// 监听语言切换，更新下拉列表名称
+// Refresh dropdown labels when the language changes
 watch(currentLocale, () => {
   updateAlgorithmOptions()
 })
 
-// 获取通道列表
+// Fetch the channel list
 const getChannelList = () => {
   proxy.$API.getChannelList({ pageNum: 1, pageSize: 1000 }).then((res) => {
     const { resData } = res
@@ -364,13 +364,13 @@ const downloadFile = async (fileUrl) => {
 }
 
 const onCheckVideo = (detail, type) => {
-  // type 1  播放   2  下载
+  // type 1 = play, 2 = download
   const video = document.createElement('video')
   video.src = detail.video
 
   video.onerror = function () {
     proxy.$message.error(t('event.fileExpired'))
-    // 清理视频元素
+    // Clean up the video element
     video.remove()
   }
 
@@ -390,17 +390,17 @@ const onCheckVideo = (detail, type) => {
     } else if (type === 2) {
       // downloadVideo(detail)
     }
-    // 清理视频元素
+    // Clean up the video element
     video.remove()
   }
 
-  // 添加超时处理，避免视频一直加载
+  // Time out so the video does not load forever
   setTimeout(() => {
     if (video.readyState < 3) {
       // HAVE_FUTURE_DATA
       video.remove()
     }
-  }, 10000) // 10秒超时
+  }, 10000) // 10-second timeout
 }
 
 const checkRuku = (row) => {
@@ -426,12 +426,12 @@ const handleImageView = (images) => {
   if (availableImages.length) proxy.$imgView(availableImages)
 }
 
-// 监听视图类型变化
+// Watch for view type changes
 watch(viewType, () => {
   clearSelection()
 })
 
-// 组件挂载
+// On mount
 onMounted(() => {
   getAlgorithmInfo()
   getChannelList()

@@ -10,7 +10,7 @@
       </div>
 
       <el-tabs class="tabs" v-model="timeGranularity">
-        <!--------- 时数据 --------->
+        <!--------- Hourly data --------->
         <el-tab-pane :label="t('event.hourlyData')" name="hour">
           <el-form inline label-position="left">
 
@@ -51,7 +51,7 @@
           </el-form>
         </el-tab-pane>
 
-        <!--------- 天数据 --------->
+        <!--------- Daily data --------->
         <el-tab-pane :label="t('event.dailyData')" name="day">
           <el-form inline label-position="left">
 
@@ -82,7 +82,7 @@
           </el-form>
         </el-tab-pane>
 
-        <!--------- 月数据 --------->
+        <!--------- Monthly data --------->
         <el-tab-pane :label="t('event.monthlyData')" name="month">
           <el-form inline label-position="left">
 
@@ -115,7 +115,7 @@
       </el-tabs>
     </div>
 
-    <!-- 统计摘要卡片 -->
+    <!-- Statistics summary cards -->
     <div class="stats-overview" v-if="chartList.length">
       <div class="stat-card enter-card">
         <div class="stat-icon-wrapper">
@@ -181,14 +181,14 @@
 import { ref, reactive, watch, onMounted, nextTick, computed, getCurrentInstance } from 'vue'
 import moment from 'moment'
 import * as echarts from 'echarts'
-import { t, localeColon, currentLocale } from '@/i18n'
+import { t, localeColon } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 import { useAppearance } from '@/composables/useAppearance'
 
 const { proxy } = getCurrentInstance()
 
 const params = ref(null)
-const timeGranularity = ref('hour') // 时间筛选粒度 'hour'、'day'、'week'、'month'
+const timeGranularity = ref('hour') // Time filter granularity: 'hour', 'day', 'week', 'month'
 const channelList = ref([])
 const chartList = ref([])
 
@@ -198,23 +198,23 @@ const totalNet = computed(() => totalEnter.value - totalLeave.value)
 
 // timeGranularity === 'hour'
 const hourParams = reactive({
-  hourDay: moment(new Date()).format('YYYY-MM-DD'), //时数据日期选择器
-  hourStart: '00:00', // 时数据开始时间
-  hourEnd: '24:00', // 时数据结束时间
+  hourDay: moment(new Date()).format('YYYY-MM-DD'), // Date picker for hourly data
+  hourStart: '00:00', // Hourly data start time
+  hourEnd: '24:00', // Hourly data end time
   channelId: '',
   algorithmCode: ''
 })
 
 // timeGranularity === 'day'
 const dayParams = reactive({
-  dayRange: [], // 天数据开始和结束时间数组
+  dayRange: [], // Daily data [start, end]
   channelId: '',
   algorithmCode: ''
 })
 
 // timeGranularity === 'month'
 const monthParams = reactive({
-  monthRange: [], // 月数据开始和结束时间数组
+  monthRange: [], // Monthly data [start, end]
   channelId: '',
   algorithmCode: ''
 })
@@ -325,7 +325,7 @@ const resetParams = (timeGranularityType) => {
   }
 }
 
-// 获取通道列表
+// Fetch the channel list
 const getChannelList = () => {
   proxy.$API.getChannelList({ pageNum: 1, pageSize: 1000 }).then((res) => {
     const { resData } = res
@@ -339,7 +339,7 @@ const getChannelList = () => {
   })
 }
 
-// 流量算法列表查询
+// Query the flow algorithm list
 const queryPassFlowList = () => {
   proxy.$API.queryPassFlowList().then((res) => {
     const { resData } = res
@@ -452,21 +452,25 @@ const validateParams = () => {
   return true
 }
 
-// Localize the backend-provided timeString for the flow trend chart & table.
-// The backend pre-localizes dates to Chinese ("2026年07月02日" / "2026年07月");
-// reformat to a friendly English representation for en-US (and the dev pseudo
-// locale). Hour values ("HH:MM") are already locale-neutral and pass through.
-const useEnFlowDateFormat = () =>
-  currentLocale.value === 'en-US' || (import.meta.env.DEV && currentLocale.value === 'xx-pseudo')
+// The backend sends day points as year, month and day digits and month points
+// as year and month digits, joined by non-digit separators whose characters
+// depend on the backend build. Match on the digits only so either separator
+// style formats the same way. Hour values ("HH:MM") do not match and pass through.
+const FLOW_DAY_PATTERN = /^(\d{4})\D(\d{2})\D(\d{2})\D?$/
+const FLOW_MONTH_PATTERN = /^(\d{4})\D(\d{2})\D?$/
 
 const formatFlowTime = (timeString) => {
-  if (!timeString || !useEnFlowDateFormat()) return timeString
-  // Day: YYYY年MM月DD日
-  let m = moment(timeString, 'YYYY[年]MM[月]DD[日]', true)
-  if (m.isValid()) return m.format('MMM DD, YYYY')
-  // Month: YYYY年MM月
-  m = moment(timeString, 'YYYY[年]MM[月]', true)
-  if (m.isValid()) return m.format('MMM YYYY')
+  if (!timeString) return timeString
+  const dayParts = FLOW_DAY_PATTERN.exec(timeString)
+  if (dayParts) {
+    const day = moment(`${dayParts[1]}-${dayParts[2]}-${dayParts[3]}`, 'YYYY-MM-DD', true)
+    if (day.isValid()) return day.format('MMM DD, YYYY')
+  }
+  const monthParts = FLOW_MONTH_PATTERN.exec(timeString)
+  if (monthParts) {
+    const month = moment(`${monthParts[1]}-${monthParts[2]}`, 'YYYY-MM', true)
+    if (month.isValid()) return month.format('MMM YYYY')
+  }
   return timeString
 }
 

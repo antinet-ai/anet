@@ -66,7 +66,7 @@ namespace {
         file.Write("");
         REQUIRE((ModelInfoUtils::LoadJson(file.Path().string(), loaded) == ANET_VISION_NN_ERR_JSON_PARSE));
 
-        const std::string content = "{\"name\":\"模型\\n标签\"}\n";
+        const std::string content = "{\"name\":\"model\\nlabel\"}\n";
         file.Write(content);
         REQUIRE((ModelInfoUtils::LoadJson(file.Path().string(), loaded) == ANET_VISION_NN_OK));
         REQUIRE(loaded == content);
@@ -104,7 +104,7 @@ namespace {
         model.config.instructions.resize(2);
         ModelInfoUtils::GetSelectedThreshold(model, thresholds);
         REQUIRE(thresholds == std::vector<std::vector<float>>{{9.0f}});
-        model.config.instructions[0].infos = {{"7", "行人", {0.25f, 0.5f}}, {"2", "vehicle", {0.5f, 0.75f}}};
+        model.config.instructions[0].infos = {{"7", "Pedestrian", {0.25f, 0.5f}}, {"2", "vehicle", {0.5f, 0.75f}}};
         model.config.instructions[1].infos = {{"11", "fire", {0.75f, 1.0f}}};
         for (int index : {-1, 2}) {
             ModelInfoUtils::GetSelectedThreshold(model, thresholds, index);
@@ -119,7 +119,7 @@ namespace {
         std::vector<int> indices{99};
         ModelInfoUtils::GetSelectedClassName(model, names);
         ModelInfoUtils::GetSelectedIndex(model, indices);
-        REQUIRE(names == std::vector<std::vector<std::string>>{{"行人", "vehicle"}, {"fire"}});
+        REQUIRE(names == std::vector<std::vector<std::string>>{{"Pedestrian", "vehicle"}, {"fire"}});
         REQUIRE(indices == std::vector<int>{7, 2, 11});
         model.config.instructions.clear();
         ModelInfoUtils::GetSelectedClassName(model, names);
@@ -132,12 +132,12 @@ namespace {
         const std::string source = R"({
         "model_type":"sam2", "chip_type":"BM1688", "algorithm_code":"42",
         "version":"V2", "reduce":"fixture", "models":[
-            {"name":"编码器", "file_name":"encoder.nn", "file_md5":"fixture-digest", "max_batch":4,
+            {"name":"encoder", "file_name":"encoder.nn", "file_md5":"fixture-digest", "max_batch":4,
              "inputs":[{"name":"images", "shape":[-1,3,640,640], "data_type":1}],
              "outputs":[{"name":"features", "shape":[4,256], "data_type":0}],
              "params":{"normalize_scale":0.5}},
             {"name":"decoder", "inputs":[{"name":"prompt", "shape":[]}]}],
-        "labels":[{"id":"7", "name":"目标", "threshold":[0.25,0.5]}],
+        "labels":[{"id":"7", "name":"target", "threshold":[0.25,0.5]}],
         "config":{"prompt_type":"point"}})";
         PipelineConfig config;
         REQUIRE((pipeline_utils::ParsePipelineConfig(source, config) == ANET_VISION_NN_OK));
@@ -148,7 +148,7 @@ namespace {
         REQUIRE(config.reduce == "fixture");
         REQUIRE(config.models.size() == 2);
         const auto& encoder = config.models[0];
-        REQUIRE(encoder.name == "编码器");
+        REQUIRE(encoder.name == "encoder");
         REQUIRE(encoder.file_name == "encoder.nn");
         REQUIRE(encoder.file_md5 == "fixture-digest");
         REQUIRE(encoder.max_batch == 4);
@@ -166,7 +166,7 @@ namespace {
         REQUIRE(config.models[1].inputs[0].shape.empty());
         REQUIRE(config.labels.size() == 1);
         REQUIRE(config.labels[0].id == "7");
-        REQUIRE(config.labels[0].name == "目标");
+        REQUIRE(config.labels[0].name == "target");
         REQUIRE(config.labels[0].threshold == std::vector<float>{0.25f, 0.5f});
         REQUIRE(config.extra_config_json == R"({"prompt_type":"point"})");
 

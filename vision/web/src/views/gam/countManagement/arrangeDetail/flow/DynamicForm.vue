@@ -60,7 +60,7 @@
             </span>
           </template>
 
-          <!-- 下拉选择框 -->
+          <!-- Dropdown select -->
           <library-select
             v-if="isPictureMatchLibrary(item)"
             v-model="item.value"
@@ -72,7 +72,6 @@
             <el-select v-model="item.value" class="form-content" @change="modelSelectChange" :placeholder="t('validate.pleaseSelect', { name: '' })" filterable :filter-method="filterModelOptions" @visible-change="handleModelSelectVisibility" size="small">
               <el-option v-for="obj in filteredModelOptions" :key="obj.model.atomicCode" :label="obj.label" :value="obj.model.atomicCode" :title="obj.display.description" class="model-select-option">
                 <span class="model-option-title">{{ obj.label }}</span>
-                <span v-if="obj.display.subtitle" class="model-option-subtitle">{{ obj.display.subtitle }}</span>
               </el-option>
             </el-select>
           </div>
@@ -81,7 +80,6 @@
             <el-select v-model="item.value" class="form-content" @change="trackSelectChange" :placeholder="t('validate.pleaseSelect', { name: '' })" filterable :filter-method="filterTrackOptions" @visible-change="handleModelSelectVisibility($event, true)" size="small">
               <el-option v-for="obj in filteredTrackOptions" :key="obj.value" :label="obj.label" :value="obj.value" :title="obj.display.description" class="model-select-option">
                 <span class="model-option-title">{{ obj.label }}</span>
-                <span v-if="obj.display.subtitle" class="model-option-subtitle">{{ obj.display.subtitle }}</span>
               </el-option>
             </el-select>
           </div>
@@ -93,33 +91,33 @@
             </el-select>
           </div>
 
-          <!-- 单选框 -->
+          <!-- Radio -->
           <div v-else-if="item.type === 'radio'">
             <el-radio-group v-model="item.value" size="small">
               <el-radio v-for="obj in item.options" :key="obj.value" :value="obj.value">{{ resolveParamOptionLabel(item, obj) }}</el-radio>
             </el-radio-group>
           </div>
 
-          <!-- 开关 -->
+          <!-- Switch -->
           <div v-else-if="item.type=== 'switch'">
             <el-switch v-model="item.value" active-value="1" inactive-value="0"></el-switch>
           </div>
 
           <VisualQuestionEditor v-else-if="item.type === 'visualQuestions'" v-model="item.value" />
 
-          <!-- 输入框 -->
+          <!-- Input -->
           <div v-else-if="item.type=== 'text'">
             <el-input v-model="item.value" class="form-content" size="small" @update:model-value="updatePictureMatchParam(item, $event)"></el-input>
           </div>
 
-          <!-- 树选择器多选 -->
+          <!-- Multi-select tree -->
           <div v-else-if="item.type === 'labelsSelect'">
             <tree-select-multiple v-model="item.value" :data="displayTreeSelectData" :multiple="true"></tree-select-multiple>
           </div>
 
         </el-form-item>
 
-        <!-- labelFilterList 标签过滤定制组件 -->
+        <!-- labelFilterList: custom label filter component -->
         <el-form-item v-else-if="(item.type === 'labelFilterList' || item.type === 'labelAdjust') && showFormItem(item)" :prop="item.key" label-width="90px">
           <template #label>
             <span style="display:inline-block;">
@@ -144,7 +142,7 @@
                   <div v-for="obj in labelFilterList" :key="obj.atomicCode">
                     <div class="group-span">{{ modelDisplayLabel(obj) }}</div>
                     <div>
-                      <el-option v-for="subObj in obj.labelList" :key="subObj.label" :label="`${subObj.nameCN}（${subObj.class_name}）`" :value="subObj.class_name">
+                      <el-option v-for="subObj in obj.labelList" :key="subObj.label" :label="`${subObj.nameCN} (${subObj.class_name})`" :value="subObj.class_name">
                       </el-option>
                     </div>
                   </div>
@@ -174,7 +172,7 @@
           </div>
         </el-form-item>
 
-        <!-- labelList 标签过滤定制组件 -->
+        <!-- labelList: custom label filter component -->
         <el-form-item v-else-if="item.type === 'labelList' && showFormItem(item)" :prop="item.key">
           <template #label>
             <span style="display:inline-block;">
@@ -191,14 +189,14 @@
             <div v-for="obj in labelFilterList" :key="obj.atomicCode">
               <div class="group-span">{{ modelDisplayLabel(obj) }}</div>
               <div>
-                <el-option v-for="subObj in obj.labelList" :key="subObj.label" :label="`${subObj.nameCN}（${subObj.class_name}）`" :value="subObj.class_name">
+                <el-option v-for="subObj in obj.labelList" :key="subObj.label" :label="`${subObj.nameCN} (${subObj.class_name})`" :value="subObj.class_name">
                 </el-option>
               </div>
             </div>
           </el-select>
         </el-form-item>
 
-        <!--  labelTargetLimit 标签目标数量定制组件-->
+        <!-- labelTargetLimit: custom per-label target count component -->
         <el-form-item v-else-if="item.type === 'labelTargetLimit' && showFormItem(item)" :prop="item.key" label-width="90px">
           <template #label>
             <span style="display:inline-block;">
@@ -223,7 +221,7 @@
                   <div v-for="obj in atomicList" :key="obj.atomicCode">
                     <div class="group-span">{{ modelDisplayLabel(obj) }}</div>
                     <div>
-                      <el-option v-for="subObj in obj.labelList" :key="subObj.label" :label="`${subObj.nameCN}（${subObj.class_name}）`" :value="subObj.class_name">
+                      <el-option v-for="subObj in obj.labelList" :key="subObj.label" :label="`${subObj.nameCN} (${subObj.class_name})`" :value="subObj.class_name">
                       </el-option>
                     </div>
                   </div>
@@ -247,7 +245,7 @@
           </div>
         </el-form-item>
 
-        <!-- modelSelect 定制化组件  -->
+        <!-- modelSelect: custom component -->
         <div class="select-table-body" v-if="item.type.includes('modelSelect') && !['modelSelect_dino','modelSelect_ocr','modelSelect_sam2','modelSelect_qwen3vl','modelSelect_qwen3_5'].includes(item.type)">
           <div class="select-table-title">{{ t('glossary.selectLabel') }}</div>
           <el-table :data="labelList" class="model-label-table" border size="small">
@@ -279,7 +277,7 @@
           </tree-transfer>
         </div>
 
-        <!-- 条件判断定制组件  -->
+        <!-- Custom condition component -->
         <div v-else-if="item.type === 'condition'">
           <condition-view ref="conditionRef" :condition="condition" :flowData="conditionFlowData" :atomicList="atomicList" @onClick="onClick"></condition-view>
         </div>
@@ -306,7 +304,7 @@ import {
   CirclePlus,
   CircleClose
 } from '@element-plus/icons-vue'
-import { t, localeColon, currentLocale } from '@/i18n'
+import { t, localeColon } from '@/i18n'
 import { resolveI18nText, resolveI18nOptionLabel } from '@/utils/i18nResource'
 import { resolvePresetModelDisplay } from '@/utils/presetModelDisplay'
 import { loadModelDisplaySources, withModelDisplaySource } from '@/utils/modelDisplaySources'
@@ -460,9 +458,9 @@ const targetLabelArr = ref([
   }
 ])
 const modelSelectType = ref('')
-// 挂载时快照保存的 labelList，用于回显 used 判定，避免被后续 config-change 异步覆盖成空导致丢勾
+// labelList snapshot taken on mount, used to restore the "used" checks; a later async config-change can overwrite the prop with an empty list and drop the checks
 const savedWebLabelList = ref([])
-// 标记 modelSelect 的算法清单是否已加载完成；未完成前不向上 emit config，避免空 labelList 覆盖已保存配置
+// Whether the modelSelect algorithm list has loaded; config is not emitted before then so an empty labelList cannot overwrite the saved config
 const modelListLoaded = ref(false)
 const labelFilterListType = ref(false)
 const labelAdjustType = ref(false)
@@ -478,22 +476,22 @@ let modelListRequest = 0
 let disposed = false
 
 const modelDisplay = (model) => resolvePresetModelDisplay(
-  withModelDisplaySource(model, modelDisplaySources.value), currentLocale.value
+  withModelDisplaySource(model, modelDisplaySources.value)
 )
 const modelDisplayLabel = (model) =>
-  `${modelDisplay(model).title}（${model.atomicCode ?? model.modelCode}）`
+  `${modelDisplay(model).title} (${model.atomicCode ?? model.modelCode})`
 const matchesModelSearch = (display, query) =>
   !query || String(display.searchText || '').toLowerCase().includes(query)
 const filterModelOptions = (query) => { modelFilterQuery.value = String(query || '').trim().toLowerCase() }
 const filterTrackOptions = (query) => { trackFilterQuery.value = String(query || '').trim().toLowerCase() }
 const filteredModelOptions = computed(() => atomicModelList.value.map(model => {
   const display = modelDisplay(model)
-  return { model, display, label: `${display.title}（${model.atomicCode}）` }
+  return { model, display, label: `${display.title} (${model.atomicCode})` }
 }).filter(option => matchesModelSearch(option.display, modelFilterQuery.value)))
 const filteredTrackOptions = computed(() => options.value.map(option => {
   const model = props.atomicList.find(item => item.atomicCode === option.value)
   const display = modelDisplay(model || { atomicCode: option.value, atomicName: option.name })
-  return { ...option, display, label: model ? `${display.title}（${model.atomicCode}）` : option.name }
+  return { ...option, display, label: model ? `${display.title} (${model.atomicCode})` : option.name }
 }).filter(option => matchesModelSearch(option.display, trackFilterQuery.value)))
 const displayTreeSelectData = computed(() => treeSelectData.value.map(root => ({
   ...root,
@@ -607,7 +605,7 @@ onMounted(() => {
   })
   if (modelSelect) {
     modelSelectType.value = modelSelect.type
-    // 快照保存的 labelList，供 getModelSelectList 回显 used（响应式 props 会被异步 config-change 覆盖）
+    // labelList snapshot for getModelSelectList to restore "used" (the reactive props can be overwritten by an async config-change)
     savedWebLabelList.value =
       _.get(props.configObject, 'webConfig.labelList', []) || []
     if (modelSelect.value) {
@@ -616,7 +614,7 @@ onMounted(() => {
       getModelSelectList('', modelSelect.type)
     }
   } else {
-    // 非 modelSelect 表单无需等待清单加载，直接放行 emit
+    // Forms without modelSelect need not wait for the list; allow emit at once
     modelListLoaded.value = true
   }
 
@@ -684,7 +682,7 @@ onMounted(() => {
     }
     props.atomicList.forEach((item) => {
       options.value.push({
-        name: `${item.atomicName}（${item.atomicCode}）`,
+        name: `${item.atomicName} (${item.atomicCode})`,
         value: item.atomicCode
       })
     })
@@ -777,7 +775,7 @@ const atomicListRef = toRef(props, 'atomicList')
 
 const emitConfigChange = _.debounce(() => {
   if (!formReady.value) return
-  // modelSelect 表单在算法清单加载完成前不向上同步，否则会用空 labelList 覆盖已保存的配置
+  // A modelSelect form does not sync upward before the algorithm list loads, otherwise an empty labelList would overwrite the saved config
   if (modelSelectType.value && !modelListLoaded.value) return
   const config = submitForm()
   if (config) emit('config-change', config)
@@ -892,12 +890,12 @@ const getChannelList = (toValue) => {
   })
 }
 
-// 统计叶子节点数量
+// Count leaf nodes
 const countLeafNodes = (data) => {
   let count = 0
   if (!data || !Array.isArray(data)) return 0
   data.forEach((node) => {
-    // 判断是否为叶子节点（没有children或children为空数组）
+    // A leaf node has no children or an empty children array
     if (
       !node.children ||
       !Array.isArray(node.children) ||
@@ -905,7 +903,7 @@ const countLeafNodes = (data) => {
     ) {
       count++
     } else {
-      // 递归统计子节点
+      // Count child nodes recursively
       count += countLeafNodes(node.children)
     }
   })
@@ -981,7 +979,7 @@ const getModelSelectList = (code, type) => {
       }
       labelListTemp &&
         labelListTemp.forEach((item) => {
-          // 用挂载时的快照判定 used，避免被异步 config-change 覆盖成空导致回显丢勾
+          // Decide "used" from the mount-time snapshot so an async config-change emptying the list does not drop the checks
           const flag = _.find(savedWebLabelList.value, {
             class_name: item.class_name
           })
@@ -992,12 +990,12 @@ const getModelSelectList = (code, type) => {
         })
     }
   }).finally(() => {
-    // 算法清单加载完成（含未命中 atomic 的提前 return / 请求失败），解除 emit 门控
+    // The algorithm list has finished loading (including the early return for a missing atomic and a failed request); lift the emit gate
     if (!disposed && request === modelListRequest) modelListLoaded.value = true
   })
 }
 
-// 隐藏的参数 key 列表（保留后端接口，前端不展示）
+// Parameter keys hidden in the UI (kept in the backend API, not shown)
 const hiddenParamKeys = ['alarmProperty']
 const areaRuleTechnicalKeys = [
   'areaAlarmType',
@@ -1078,12 +1076,12 @@ const handleTreeSelectData = () => {
     item.labelList.forEach((label) => {
       children.push({
         id: label.class_name,
-        label: `${label.nameCN}（${label.class_name}）`
+        label: `${label.nameCN} (${label.class_name})`
       })
     })
     treeData.push({
       id: item.atomicCode,
-      label: `${item.atomicName}（${item.atomicCode}）`,
+      label: `${item.atomicName} (${item.atomicCode})`,
       children
     })
   })
@@ -1131,7 +1129,7 @@ const toggleCollapse = (obj) => {
   obj.collapse = !obj.collapse
 }
 
-// 向编排实时同步 atomicList（位置、原子信息、选中的标签）
+// Sync atomicList to the flow in real time (position, atomic info, selected labels)
 const emitAtomicUpdate = () => {
   const resultFilter = (labelList.value || [])
     .filter((i) => i.used)
@@ -1171,7 +1169,7 @@ watch(
       options.value = []
       ;(Array.isArray(val) ? val : []).forEach((item) => {
         options.value.push({
-          name: `${item.atomicName}（${item.atomicCode}）`,
+          name: `${item.atomicName} (${item.atomicCode})`,
           value: item.atomicCode
         })
       })
@@ -1657,9 +1655,9 @@ defineExpose({
 </script>
 
 <style lang="scss" scoped>
-/* 滚动条滑块以外区域 */
+/* Scrollbar track outside the thumb */
 ::-webkit-scrollbar-track-piece {
-  background-color: var(--bg-secondary); /* 设置滑块以外区域的背景颜色 */
+  background-color: var(--bg-secondary); /* Background colour of the track outside the thumb */
 }
 
 .form-body {
@@ -1727,15 +1725,8 @@ defineExpose({
   line-height: 20px;
 }
 
-.model-option-title,
-.model-option-subtitle {
+.model-option-title {
   display: block;
-}
-
-.model-option-subtitle {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 400;
 }
 
 .select-table-body {

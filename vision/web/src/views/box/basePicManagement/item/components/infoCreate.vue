@@ -106,7 +106,7 @@ function validatePersonID(rule, value, callback) {
     var len = 0
     for (var i = 0; i < value.length; i++) {
       var c = value.charCodeAt(i)
-      //单字节加1
+      // Single-byte characters count as 1
       if ((c >= 0x0001 && c <= 0x007e) || (0xff60 <= c && c <= 0xff9f)) {
         len++
       } else {

@@ -166,7 +166,7 @@ def inspect_resources(profile, definitions, cases, *, root=None, full=False, net
             state, reason = 'invalid', f'{len(bad)} packaged file(s) missing or changed; see integrity.problems'
         gap = '' if state in ('available', 'generated', 'not_applicable') else reason or item.get('gap') or spec.get('request', '')
         inventory.append({'id': rid, 'title': spec['title'], 'status': state,
-                          'owner': spec.get('owner', '用户/设备管理员'), 'request': gap,
+                          'owner': spec.get('owner', 'User / device administrator'), 'request': gap,
                           'affectedCases': [c['id'] for c in cases if rid in c['requires']],
                           'note': item.get('note', '')})
     endpoints = []

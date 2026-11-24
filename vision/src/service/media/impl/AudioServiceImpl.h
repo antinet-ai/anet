@@ -73,7 +73,7 @@ private:
     size_t max_audio_count_{1000};
     std::vector<anet::vision::AlarmAudioInfo> audio_info_list_;
     std::string audio_relative_path_ = "/audioMng/";
-    std::string default_audio_name_  = "默认";        // Default audio (business label)
+    std::string default_audio_name_  = "Default";        // Default audio (business label)
     std::string default_audio_id_    = "1234567890";  // Default audio ID
     std::string default_audio_file_name_;             // Packaged default audio file
     std::string default_audio_web_file_ = "/audioMng/beep.ogg";

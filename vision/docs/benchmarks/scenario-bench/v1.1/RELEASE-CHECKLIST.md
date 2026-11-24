@@ -11,7 +11,7 @@ Status: **prepared for repository review; not yet published**
 - [x] Platform summaries, case pages, workload matrices, and indexes generated deterministically at build time.
 - [x] 72-hour dual-CV observations preserved once in a sanitized canonical file with exact hashes for the private run manifest, suite state/summary, projection tool, and every platform metrics, summary, report, restart-guard, and cleanup artifact.
 - [x] BM1688, CV186X, and RK3576 completed the configured 8-channel profile; RV1126B completed the configured 4-channel profile across one continuous 72-hour evidence window.
-- [x] One-minute sampling coverage, boundary/gap integrity, throughput, discard, binding/telemetry completeness, incidents, scheduled-restart control state, disk trends, and cleanup limitations retained in canonical evidence and generated bilingual reports.
+- [x] One-minute sampling coverage, boundary/gap integrity, throughput, discard, binding/telemetry completeness, incidents, scheduled-restart control state, disk trends, and cleanup limitations retained in canonical evidence and generated reports.
 - [x] Executed-versus-post-run policy boundary recorded: disk was observational during execution, the deterministic projection uses 99%, and the later 90% safeguard is future-only and non-retroactive.
 - [x] Scheduled restart was initially disabled on all platforms and held disabled; no restoration or restart-resilience claim is inferred.
 - [x] ScenarioBench source identity is frozen; launch-time private-controller bytes remain explicitly unfrozen because no launch digest was emitted.

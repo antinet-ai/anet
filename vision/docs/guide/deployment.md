@@ -1,46 +1,47 @@
 ---
-title: 部署指南
-description: 当前运行目录、服务进程、端口、升级包和 systemd 行为。
+title: Deployment Guide
+description: Runtime directories, service processes, ports, upgrade packages, and systemd behavior.
 prev:
   text: macOS Docker Preview
   link: /guide/macos-docker-preview
 next:
-  text: 架构概览
-  link: /guide/architecture
+  text: Runtime Configuration
+  link: /guide/configuration
 ---
 
-# 部署指南
+# Deployment Guide
 
-本文根据当前运行脚本整理，主要涉及：
+This page is organized according to the current runtime scripts, mainly covering:
 
 - `scripts/docker-entrypoint.x86.sh`
 - `scripts/start.sh`
 - `scripts/run_start.sh`
 - `scripts/install.sh`
 
-包内 `scripts/install.sh` 由源码中的 `scripts/legacy_migration_install.sh` 打包生成。
-先按[构建指南](./build.md)取得与目标一致的产物，再选择下面的部署入口。
+Packaged `scripts/install.sh` is generated from `scripts/legacy_migration_install.sh`.
+First obtain the matching artifact through the [Build Guide](./build.md), then select an entry below.
 
-| 目标平台 | 默认 Open 取包目录 | 默认持久化数据根 | 部署入口 |
+| Target platform | Default Open package directory | Default persistent-data root | Deployment entry |
 | --- | --- | --- | --- |
-| x86 Linux / Windows | `build_output/`（运行时导出） | 容器内 `/data/anet/vision`，挂载命名卷 | 重建对应 Compose 服务 |
-| Apple Silicon macOS Preview | `build_output/macos-x86/` | 容器内 `/data/anet/vision`，使用独立命名卷 | Mac Preview 脚本 |
-| Sophon BM1688 | `build_output/public-runtime/bm1688/` | `/data/anet/vision` | 本页 SSH 安装或设备 Web 升级 |
-| Sophon CV186X | `build_output/public-runtime/cv186x/` | `/data/anet/vision` | 本页 SSH 安装或设备 Web 升级 |
-| Rockchip RK3576 | `build_output/rk3576/` | `/userdata/anet/vision` | 本页 SSH 安装 |
-| Rockchip RV1126B | `build_output/rv1126b/` | `/userdata/anet/vision` | 本页 SSH 安装 |
+| x86 Linux / Windows | `build_output/` (exported at runtime) | `/data/anet/vision` in the container, mounted from a named volume | Rebuild the corresponding Compose service |
+| Apple Silicon macOS Preview | `build_output/macos-x86/` | `/data/anet/vision` in the container, with separate named volumes | Mac Preview script |
+| Sophon BM1688 | `build_output/public-runtime/bm1688/` | `/data/anet/vision` | SSH installation below or device web upgrade |
+| Sophon CV186X | `build_output/public-runtime/cv186x/` | `/data/anet/vision` | SSH installation below or device web upgrade |
+| Rockchip RK3576 | `build_output/rk3576/` | `/userdata/anet/vision` | SSH installation below |
+| Rockchip RV1126B | `build_output/rv1126b/` | `/userdata/anet/vision` | SSH installation below |
 
-Protected 仅支持 BM1688、CV186X 和 RK3576，取包目录均为
-`build_output/production-release/<chip>/`；SDK、模型和授权前提见
-[高级构建选项](./build.md#高级构建选项)。应用安装目录默认为
-`/opt/anet/vision`。按芯片和配置取包，不以文件名相似判断兼容性。
-安装方法不代表每个平台的设备验收均已通过，实际范围以对应发布记录为准。
+Protected is supported only for BM1688, CV186X, and RK3576, with output under
+`build_output/production-release/<chip>/`. See [advanced build options](./build.md#advanced-build-options)
+for SDK, model, and authorization prerequisites. The default application directory is
+`/opt/anet/vision`. Select by chip and profile, not by similar filenames.
+An installation method does not establish device acceptance for every platform; consult the release record.
 
-## x86 Docker 运行环境
+## x86 Docker Runtime
 
-以下命令在宿主机的仓库根目录执行。首次准备见[构建指南](./build.md#x86-docker-开发运行环境)。
+Run these commands at the repository root on the host. For initial preparation, see the
+[Build Guide](./build.md#x86-docker-development-runtime).
 
-启动：
+Start:
 
 - **Linux**:
   ```bash
@@ -55,7 +56,7 @@ Protected 仅支持 BM1688、CV186X 和 RK3576，取包目录均为
   ./scripts/macos-docker-preview.sh up
   ```
 
-停止：
+Stop:
 
 - **Linux**:
   ```bash
@@ -70,7 +71,7 @@ Protected 仅支持 BM1688、CV186X 和 RK3576，取包目录均为
   ./scripts/macos-docker-preview.sh down
   ```
 
-查看日志：
+View logs:
 
 - **Linux**:
   ```bash
@@ -85,58 +86,60 @@ Protected 仅支持 BM1688、CV186X 和 RK3576，取包目录均为
   ./scripts/macos-docker-preview.sh logs --follow
   ```
 
-更新 Linux/Windows 服务时使用同一工作目录和 Compose 项目重新执行 `up -d --build`；
-Mac 使用 `./scripts/macos-docker-preview.sh up --build`。更新前保存用户数据卷和资源卷快照，
-更新时保留这两个卷，不运行 `down -v`。已有资源卷不会随新镜像自动更新。
+To update Linux/Windows, run `up -d --build` again from the same working directory and Compose
+project. On Mac, use `./scripts/macos-docker-preview.sh up --build`. Save snapshots of both the
+user-data and resource volumes before updating. Retain both volumes and do not run `down -v`.
+Existing resource volumes do not update automatically with a new image.
 
-确认容器运行、管理页面可访问、软件版本符合本次构建，且原有用户、任务和模型仍可读取。
-容器重建不要求宿主机 `bootId` 变化，容器中也不使用 `anet_vision.service`。
+Confirm the container is running, the management page responds, the software version matches
+the build, and existing users, tasks, and models remain readable. Recreating a container does
+not require a changed host `bootId`; the container does not use `anet_vision.service`.
 
-## 运行目录
+## Runtime Directories
 
-| 路径 | 说明 |
+| Path | Description |
 | --- | --- |
-| `<INSTALLPATH>` | 主安装目录，由 Dockerfile 或部署脚本设定 |
-| `<INSTALLPATH>/resource` | 运行资源目录 |
-| `<DATADIR>` | 用户持久化数据目录，默认位于持久化卷上 |
-| `<DATADIR>/log/logs` | 日志目录 |
-| `<DATADIR>/upload/sessions` | 可恢复分片上传会话；目录权限固定为 `0700` |
-| `<DATADIR>/upgrade` | 升级包目录 |
+| `<INSTALLPATH>` | Main installation directory, set by the Dockerfile or deployment scripts |
+| `<INSTALLPATH>/resource` | Runtime resource directory |
+| `<DATADIR>` | User persistent data directory, by default located on a persistent volume |
+| `<DATADIR>/log/logs` | Log directory |
+| `<DATADIR>/upload/sessions` | Resumable chunk-upload sessions; directory mode is fixed to `0700` |
+| `<DATADIR>/upgrade` | Upgrade package directory |
 
-## 运行进程
+## Runtime Processes
 
-启动脚本会拉起：
+The startup scripts launch:
 
 - `nginx` (system, `/usr/sbin/nginx`)
 - `srs`
 - `anet-vision`
 
-对应路径：
+Corresponding paths:
 
-`${INSTALLPATH}` 由 Dockerfile 中的 `INSTALLPATH` 环境变量设置（默认见运行配置）。
-具体路径：
+`${INSTALLPATH}` is set by the `INSTALLPATH` environment variable in the Dockerfile (default value see Runtime Configuration).
+Specific paths:
 ```text
 /usr/sbin/nginx  (system nginx)
 ${INSTALLPATH}/bin/srs
 ${INSTALLPATH}/bin/anet-vision
 ```
 
-## 默认端口
+## Default Ports
 
-| 端口 | 来源 | 用途 |
+| Port | Source | Purpose |
 | --- | --- | --- |
-| `8080 -> 80` | x86 Compose 文件；Mac Preview 仅绑定 `127.0.0.1` | x86 Docker Web 控制台 |
+| `8080 -> 80` | x86 Compose files; the Mac Preview binds only to `127.0.0.1` | x86 Docker web console |
 | `1936` | `docker-compose.x86.yml` / `docker-compose.x86.windows.yml` / SRS | RTMP |
 | `1985` | `docker-compose.x86.yml` / `docker-compose.x86.windows.yml` / SRS | SRS API |
 | `18088` | `docker-compose.x86.yml` / `docker-compose.x86.windows.yml` / SRS | HTTP stream |
-| `8000` | `src/app/AppConstants.h`（`kDefaultHttpPort`，TCP） | 后端 HTTP 常量（容器内监听 TCP） |
-| `9000` | `src/app/AppConstants.h`（`kDefaultWebSocketPort`，TCP） | 后端 WebSocket（容器内监听 TCP） |
+| `8000` | `src/app/AppConstants.h` (`kDefaultHttpPort`) | Backend HTTP |
+| `9000` | `src/app/AppConstants.h` (`kDefaultWebSocketPort`) | Backend WebSocket |
 
-> 端口暴露说明：`8080 -> 80`、`1936`、`1985`、`18088` 是 x86 Docker 对**主机暴露**的端口。`8000`、`9000` 是容器内进程端口；其中 `8000` 在 `docker-compose.x86.yml` 中以 `8000:8000/udp` 形式映射到主机（用于设备发现等 UDP 场景），与后端 HTTP 的 TCP 监听不同。主机侧访问后端 HTTP/WebSocket API 通常经由 nginx（容器内 `80`，映射到主机 `8080`）反向代理，而不是直接访问主机的 `8000`。
+`8080->80`, `1936`, `1985`, and `18088` are exposed to the host. `8000` and `9000` are in-container process ports. In `docker-compose.x86.yml`, `8000` is mapped as `8000:8000/udp` for device discovery, which is distinct from the backend HTTP (TCP). The host accesses the API through nginx, which reverse-proxies from in-container `80` to host `8080`.
 
-生产环境的 UDP 设备发现协议仅允许 `probe` 查询。修改网卡、写入硬件信息和授权码操作不再通过多播执行；只能通过已实现的身份验证管理 API 调用，尚未提供安全替代 API 的操作将被拒绝。
+The production UDP discovery protocol accepts only `probe` queries. Network-card changes, hardware-information writes, and authorization-code operations are no longer executed over multicast: use an implemented authenticated management API, while operations without a secure replacement API are rejected.
 
-运行脚本设置的流媒体环境变量：
+Stream environment variables set by the runtime scripts:
 
 ```bash
 ANET_VISION_STREAM_PLAY_MODE=srs
@@ -145,57 +148,65 @@ ANET_VISION_STREAM_RTC_API_PORT=1985
 ANET_VISION_STREAM_HTTP_PORT=18088
 ```
 
-## 发布包结构
+## Release Package Structure
 
-Web 升级入口及启动升级脚本要求包根目录包含 `bin`、`files`、`font`、`lib`、
-`scripts` 和 `web`，其中 `lib` 是必需目录。升级入口的目录校验不强制 `resource`。
+The web upgrade entry and boot-time upgrade script require `bin`, `files`, `font`, `lib`,
+`scripts`, and `web` under the package root. `lib` is mandatory. The upgrade entry's directory
+check does not require `resource`.
 
-正式构建包还经过 `scripts/verify_package_contents.py` 审计：除上述目录外，必须保留
-`resource`，并检查可执行文件、运行路径声明、许可证、目标芯片及 Open/Protected 策略。
-`ANET_VISION_PACKAGE_MODELS=preserve` 表示不携带模型权重，不表示可以省略正式包要求的目录。
+Release builds also undergo `scripts/verify_package_contents.py` auditing: they must retain
+`resource` in addition to those directories. The audit checks executables, runtime-path
+declarations, licenses, target chip, and Open/Protected policy. `ANET_VISION_PACKAGE_MODELS=preserve`
+omits model weights, not the required release-package directories.
 
-升级包文件名必须匹配以下格式：
+The upgrade package filename must match this pattern:
 
 ```text
 anet-vision-V<major>.<minor>.<patch>-<32-char-md5>.tar.gz
 ```
 
-Web 控制台的本地升级流程如下：
+The web console performs a local upgrade as follows:
 
-1. 查询设备状态并记录当前 Linux `bootId`。
-2. 按设备返回的上传能力分片传输安装包，界面显示实际上传百分比。
-3. 后端校验文件名、MD5、归档安全、目录结构和实时磁盘预算。
-4. Sophon 设备重启后，启动脚本再次校验 MD5 并安装。Open 与 Protected 包永久使用同一升级流程。
-5. 页面在看到新的 `bootId` 后返回登录页。如果重启使登录会话失效，则必须先观察到设备离线，再收到新服务的鉴权响应，才能判定服务已恢复并返回登录页。
+1. Query device status and record the current Linux `bootId`.
+2. Transfer the package in chunks according to live device capabilities while showing actual upload progress.
+3. Validate the filename, MD5, archive safety, package layout, and live disk budget.
+4. After a Sophon reboot, the startup script revalidates the MD5 and installs the package. Open and Protected packages permanently use this same upgrade flow.
+5. Return to login after observing a new `bootId`. If reboot invalidates the login session, first observe the device offline and then require an authentication response from the recovered service before returning to login.
 
-页面等待恢复的 15 分钟是交互超时，不会中止设备端已经开始的升级。超时后应保持供电，并通过设备网络和 systemd 日志确认状态。重新登录后还应核对软件版本与本次发布包；页面恢复只证明重启与服务恢复，不替代版本验收。
+The 15-minute recovery wait is a UI timeout; it does not cancel an upgrade already running on the device. Keep power connected and inspect device networking and systemd logs if it expires. After signing in again, verify the software version against the release package; UI recovery proves reboot and service recovery, not version acceptance.
 
-## 从 1.0.0 升级到 1.1.0
+## Upgrade from 1.0.0 to 1.1.0
 
-### 支持范围
+### Supported paths
 
-公开的 v1.0.0 设备平台只有 BM1688，另有 x86 Linux/Windows 开发模式。不要把
-v1.1 新增平台描述成从 v1.0.0 原位升级：
+The public v1.0.0 device platform was BM1688, with x86 Linux/Windows available
+as developer modes. Do not describe platforms introduced in v1.1 as in-place
+upgrades from v1.0.0:
 
-| 当前环境 | 到 v1.1.0 的路径 | 数据处理 |
+| Current environment | Path to v1.1.0 | Data handling |
 | --- | --- | --- |
-| BM1688 v1.0.0 | 使用 BM1688 Open 或对应受控 Protected 包原位升级 | 继续使用 `/data/anet/vision` |
-| x86 Linux/Windows v1.0.0 | 从 `v1.1.0` 源码重新构建 Compose 服务 | 保留原命名卷；不要运行 `down -v` |
-| CV186X | 全新安装 v1.1.0 CV186X 包 | 没有公开的 v1.0.0 CV186X 升级基线 |
-| RK3576 / RV1126B | 正式用户全新安装；曾运行发布前构建的设备按下述数据根迁移处理 | v1.1 使用 `/userdata/anet/vision` |
-| Apple Silicon macOS | 按 Preview 指南全新启动 | 没有 v1.0.0 macOS 发布基线 |
+| BM1688 v1.0.0 | In-place upgrade with the BM1688 Open package or corresponding controlled Protected package | Continues to use `/data/anet/vision` |
+| x86 Linux/Windows v1.0.0 | Rebuild the Compose service from the `v1.1.0` source | Preserve the existing named volumes; do not run `down -v` |
+| CV186X | Fresh installation of the v1.1.0 CV186X package | No public v1.0.0 CV186X upgrade baseline exists |
+| RK3576 / RV1126B | Fresh installation for release users; devices that ran prerelease builds follow the data-root migration below | v1.1 uses `/userdata/anet/vision` |
+| Apple Silicon macOS | Start fresh through the Preview guide | No v1.0.0 macOS release baseline exists |
 
-本节定义升级方法，但不单独证明某个候选包已经通过发布验收。维护者必须把最终
-commit、package SHA-256、设备和升级结果绑定到同一份证据，才能放行正式包。
+This section defines the upgrade method; it does not by itself prove that a
+candidate package passed release acceptance. Maintainers must bind the final
+commit, package SHA-256, device identity, and upgrade result in one evidence
+record before releasing an artifact.
 
-### 升级前检查
+### Pre-upgrade checks
 
-下面的安装包、`bootId` 和 systemd 步骤适用于边缘设备。x86 的备份与重建按
-[Docker 运行环境](#x86-docker-运行环境)执行，再完成下方的容器与业务检查。
+The package, `bootId`, and systemd steps below apply to edge devices. For x86, back up and
+rebuild through the [Docker runtime path](#x86-docker-runtime), then perform the container
+and business checks below.
 
-1. 从目标芯片目录取得安装包，同时保留相邻的 `TARGET_CHIP`、`SHA256SUMS`，确认
-   芯片标记和 SHA-256；不要跨芯片复用完整包。
-2. 记录当前 `bin/version.txt`、`bootId`、服务状态、设备/固件身份和目标包 SHA-256：
+1. Obtain the archive from the target chip directory together with `TARGET_CHIP`
+   and `SHA256SUMS`. Verify both the chip marker and SHA-256; never reuse a full
+   package across chips.
+2. Record the current `bin/version.txt`, `bootId`, service state, device/firmware
+   identity, and target package SHA-256:
 
    ```bash
    cat /opt/anet/vision/bin/version.txt
@@ -203,12 +214,14 @@ commit、package SHA-256、设备和升级结果绑定到同一份证据，才�
    systemctl status anet_vision.service --no-pager
    ```
 
-3. 在 Web 控制台完成或取消正在进行的上传。v1.0.0 的未完成上传不是可恢复会话，
-   不会跨重启迁移；升级后再验证 v1.1 的 staged upload 创建、续传、消费和取消。
-4. 停止服务后，把当前数据根备份到另一个文件系统，并验证备份可以列出。不要把备份
-   写回被备份的数据根，也不要删除旧包和旧数据，直至升级验收完成。
-5. 确认目标文件系统同时容纳持久化数据、安装包和运行余量。曾运行早期 Rockchip
-   构建的设备还要检查：
+3. Complete or cancel active uploads in the web console. An incomplete v1.0.0
+   upload is not a resumable session and is not migrated across reboot. After
+   upgrade, verify v1.1 staged-upload creation, resume, consumption, and cancel.
+4. Stop the service and back up the current data root to a different filesystem;
+   verify that the backup can be listed. Do not place the backup inside the data
+   root being archived, and keep the old package and data until acceptance ends.
+5. Ensure the destination filesystem can hold the persistent data, archive, and
+   runtime headroom. For a device that ran an early Rockchip build, also run:
 
    ```bash
    findmnt -T /userdata
@@ -216,104 +229,131 @@ commit、package SHA-256、设备和升级结果绑定到同一份证据，才�
    df -Pk /userdata
    ```
 
-   `/userdata` 必须是可写挂载点。迁移器要求目标剩余空间不小于待复制持久化数据加
-   64 MiB；不能把根文件系统上的普通 `/userdata` 目录当成持久化分区。
+   `/userdata` must be a writable mount. The migrator requires free space equal
+   to the selected persistent data plus 64 MiB. It refuses to use an ordinary
+   `/userdata` directory that falls back to the root filesystem.
 
-### Rockchip 数据根迁移
+### Rockchip data-root migration
 
-面向 RK3576 或 RV1126B 的包会在替换应用前处理从 `/data/anet/vision` 到
-`/userdata/anet/vision` 的一次性迁移：
+An RK3576 or RV1126B package performs a one-time migration from
+`/data/anet/vision` to `/userdata/anet/vision` before replacing the application:
 
-- 事务复制配置、配置备份、数据库、数据库备份、摄像头配置、用户模型、图片库、
-  事件和其他持久化顶层内容；原 `/data/anet/vision` 保留为恢复来源。
-- 不复制 `vision`、`log`、`runtime`、`temporary`、`tmp`、`upload`、`upgrade`、`web`
-  和升级标记等可重建或瞬时内容。
-- 复制完成后写入权限为 `0600` 的
-  `/userdata/anet/vision/.anet-vision-data-root-migration-v1`，后续安装不会重新覆盖新数据。
-- 如果已安装版本明确使用 `/userdata/anet/vision` 且其中已有持久化内容，继续以该
-  目录为准，不用陈旧的 `/data` 内容覆盖它；仅有升级标记、日志或临时目录不算
-  持久化内容，不能阻止旧数据库迁移。
-- 如果两个数据根都包含内容，但无法证明哪个目录正在使用，安装器会在停止服务和
-  替换应用之前失败；不要人工合并两个数据库。
+- It transactionally copies configuration, configuration backups, databases,
+  database backups, camera configuration, user models, image libraries, events,
+  and other persistent top-level entries. The `/data/anet/vision` source remains
+  available for recovery.
+- It excludes the rebuildable or transient `vision`, `log`, `runtime`, `temporary`,
+  `tmp`, `upload`, `upgrade`, and `web` entries and upgrade markers.
+- A successful copy creates
+  `/userdata/anet/vision/.anet-vision-data-root-migration-v1` with mode `0600`, so a
+  later package cannot overwrite newer target data with the retained source.
+- If the installed runtime already declares `/userdata/anet/vision` and it has
+  persistent entries, that root remains authoritative and stale `/data` contents
+  are not recopied. An upgrade marker, logs, or temporary directories alone do
+  not count as persistent state and cannot hide a legacy database.
+- If both roots contain state and the installer cannot prove which one is active,
+  it fails before stopping the service or replacing the application. Do not merge
+  the two databases manually.
 
-应用目录和新数据根在安装器返回前属于同一个事务。复制或安装失败会恢复原应用并
-移除本次未提交的新数据根。安装器成功返回只表示文件事务完成，不表示新服务已经
-通过启动健康检查。
+The application tree and a newly copied data root remain one transaction until
+the installer returns. A copy or installation failure restores the old
+application and removes the uncommitted target root. Installer success confirms
+the file transaction, not post-start service health.
 
-### 安装和升级后验收
+### Installation and post-upgrade acceptance
 
-**边缘设备：** BM1688 可以使用前述 Web 升级流程或下方 SSH 入口；其他芯片按对应
-取包目录使用 SSH 安装。重启后确认 `bootId` 已变化、`anet_vision.service` 为 `active`，
-软件版本与目标包一致。用 `systemctl status anet_vision.service --no-pager` 检查服务。
+**Edge devices:** BM1688 can use the web flow above or SSH installation below. For other chips,
+use SSH with the matching package directory. After reboot, confirm a changed `bootId`,
+`anet_vision.service` in the `active` state, and the version matching the target package.
+Inspect the service with `systemctl status anet_vision.service --no-pager`.
 
-**x86 Docker：** 保留原用户数据卷和资源卷，通过对应 Compose 入口重建。用该入口的
-`ps` 检查容器状态，并确认管理页面响应、软件版本和数据保留；不套用设备的 bootId/systemd 检查。
+**x86 Docker:** Retain the original user-data and resource volumes and rebuild through the
+matching Compose entry. Use that entry's `ps` command to inspect the container, then verify
+management-page responses, software version, and retained data. Device bootId/systemd checks do not apply.
 
-两种环境都应完成业务检查：
+Both environments need business checks:
 
-1. 原用户、摄像头、任务、参数、用户模型和事件历史仍可读取；
-2. 启动一个真实视频任务，确认推理、预览和至少一个带媒体的告警；
-3. 创建 staged upload，会话在服务重启后可恢复，成功消费或取消后可清理；
-4. 设备再次重启，或 x86 容器重启后，复查登录、任务、模型、历史和上传状态；
-5. 保留升级前后数据清单、服务日志和 PASS/FAIL 结果。
+1. Existing users, cameras, tasks, parameters, user models, and event history remain readable.
+2. Run one real video task and confirm inference, preview, and at least one alarm with media.
+3. Create a staged upload, recover the session after a service restart, and verify cleanup after consumption or cancellation.
+4. Reboot the device or restart the x86 container, then recheck sign-in, tasks, models, history, and upload state.
+5. Retain before/after data inventories, service logs, and explicit PASS/FAIL results.
 
-仓库测试 `bash test/test_legacy_migration_installer.sh` 验证数据复制、瞬时目录排除、
-幂等、冲突拒绝和事务回滚；它是主机文件系统测试，不能替代最终包在真实设备上的
-升级、推理和告警证据。
+`bash test/test_legacy_migration_installer.sh` covers data copying, transient
+exclusions, idempotence, conflict rejection, and transaction rollback. It is a
+host-filesystem test and does not replace final-package upgrade, inference, and
+alarm evidence from a real device.
 
-### 恢复边界
+### Recovery boundary
 
-安装器在返回前发生错误时会恢复旧应用；Rockchip 迁移也会保留旧数据根。安装器
-返回后，如果新服务无法通过实际业务验收，当前版本**不会**根据 HTTP 健康状态自动
-回滚。保持设备供电，先保存 `systemctl status anet_vision.service` 和日志，再通过 SSH
-重新安装已记录 SHA-256 的旧包，并按升级前备份恢复其数据根。恢复完成前不要删除
-`/data/anet/vision`、`/userdata/anet/vision` 或升级前备份。
+An error before the installer returns restores the old application, and a
+Rockchip migration retains the old data root. If the new service fails real
+business acceptance after the installer returned, this version does **not**
+automatically roll back based on HTTP health. Keep power connected, save
+`systemctl status anet_vision.service` and the logs, reinstall the previous package
+whose SHA-256 was recorded, and restore its data root from the pre-upgrade backup.
+Do not delete `/data/anet/vision`, `/userdata/anet/vision`, or the backup before
+recovery is complete.
 
-## 从 1.1.0 升级到 1.2.0
+## Upgrade from 1.1.0 to 1.2.0
 
-公开 Open 包按 BM1688、CV186X、RK3576 和 RV1126B 分别构建。升级方法适用于与设备
-芯片匹配的包；本轮发布仅在 BM1688 测试设备上检查安装、升级和回滚。其他芯片的
-构建与包审计结果不能代替设备升级结论，具体结果见对应的发布清单。
+Public Open packages are built separately for BM1688, CV186X, RK3576, and RV1126B.
+Use the package matching the device chip. This release run checks installation,
+upgrade, and rollback on a BM1688 test device only. Build and package audits for
+the other chips do not establish a device-upgrade result; consult the release
+manifest for the recorded scope.
 
-升级前取得旧版安装包和数据恢复入口，并完成以下检查：
+Keep the old installation package and a data-recovery path. Before upgrading:
 
-1. 在对应芯片目录核对 1.2.0 包的 `TARGET_CHIP` 与 `SHA256SUMS`，确认包名中的
-   MD5 与归档内容一致。不要跨芯片或跨 Open／Protected 配置使用包。
-2. 记录旧版 `bin/version.txt`、服务状态、实际持久化目录和需要保留的配置、
-   数据库、用户模型及资源清单。完成或取消正在进行的上传。
-3. 停止服务，把持久化数据备份到独立文件系统，并确认备份可以读取；同时保留
-   旧版包。自定义模板或模型若与新包使用相同路径，须单独备份。默认资源合并规则
-   会让新包文件替换同路径旧文件；`CLEAN_RESOURCE=1` 会仅保留包内资源。
+1. Check `TARGET_CHIP` and `SHA256SUMS` in the selected 1.2.0 chip directory, and
+   verify that the MD5 in the archive name matches its contents. Do not mix chips
+   or Open and Protected package profiles.
+2. Record the old `bin/version.txt`, service status, actual persistent-data root,
+   and an inventory of configuration, database records, user models, and resources.
+   Complete or cancel uploads in progress.
+3. Stop the service, back up persistent data to a separate filesystem, and verify
+   that the backup is readable. Keep the old package. Back up custom models or
+   templates that share paths with the new package: by default, the new files
+   replace old files at the same paths. `CLEAN_RESOURCE=1` instead keeps only
+   packaged resources.
 
-BM1688 可使用本页的 Web 升级流程或下方 SSH 安装入口。升级后核对版本、
-`anet_vision.service` 状态、管理入口可达性，以及配置、数据库记录和持久化文件是否
-按预期保留；再次重启后复查。Web 页面的 15 分钟等待结束不表示设备端安装已经
-停止，应先查服务和日志，再决定恢复操作。
+On BM1688, use the Web upgrade flow described above or the SSH installation
+path below. After installation, check the version, `anet_vision.service`, access to the
+management endpoint, and preservation of configuration, database records, and
+persistent files. Recheck after another reboot. The Web page's 15-minute wait
+ending does not stop an upgrade already running on the device; inspect the
+service and logs before taking recovery action.
 
-若安装返回后新服务无法正常启动，保存故障日志，通过 SSH 重新安装已核验的
-旧版包，并恢复与旧版对应的升级前数据快照。恢复后核对旧版版本、服务和数据；
-不要假定旧程序能读取 1.2.0 新产生的数据。升级与回滚的实际通过范围须与候选
-commit、包 SHA-256 和目标设备绑定记录。
+If the new service cannot start after installation returns, retain its logs,
+reinstall the verified old package through SSH, and restore the matching
+pre-upgrade data snapshot. Check the restored version, service, and data. Do not
+assume the old program can read data newly created by 1.2.0. Bind any upgrade
+or rollback result to the candidate commit, package SHA-256, and target device.
 
-x86 Linux／Windows 更新 Compose 服务时保留用户数据卷和应用资源卷，不运行
-`down -v`；旧资源卷不会随镜像自动更新。Apple Silicon macOS Preview 也应先保存
-对应卷快照，再更新和恢复其独立 Compose 环境。
+For x86 Linux/Windows, update the Compose service while retaining both user-data
+and application-resource volumes; do not use `down -v`. An existing resource
+volume does not update automatically with the image. Save the corresponding
+volume snapshots before updating or restoring the separate Apple Silicon
+macOS Docker Preview environment.
 
-## SSH 安装路径
+## SSH Installation Path
 
-此入口适用于已准备好基础 Linux 系统、systemd、nginx、Python 3、pgrep 和目标平台
-运行依赖的 Sophon / Rockchip 设备。Rockchip 的 `/userdata` 必须是可写持久化挂载点。
-软件包不安装操作系统或自动补齐设备运行依赖。
+Use this entry for Sophon / Rockchip devices with a prepared Linux base system, systemd,
+nginx, Python 3, pgrep, and the target platform's runtime dependencies. Rockchip requires
+`/userdata` to be a writable persistent mount. The application package does not install an
+operating system or automatically prepare device runtime dependencies.
 
-安装前记录当前版本、服务状态和恢复方案，备份实际数据根及需要保留的自定义资源。
-沿用上方的[升级与恢复边界](#从-1-1-0-升级到-1-2-0)。安装器会替换应用、创建或替换
-并启用 `anet_vision.service`，安装成功后重启设备。
+Record the current version, service state, and recovery plan first. Back up the actual data
+root and custom resources that must be retained. Follow the
+[upgrade and recovery boundaries](#upgrade-from-1-1-0-to-1-2-0) above. The installer replaces
+the application and creates or replaces and enables `anet_vision.service`. Reboot after installation succeeds.
 
-### 1. 构建主机：核验并传输
+### 1. Build Host: Verify and Transfer
 
-以下 Bash 示例选择 **BM1688 Open**。其他目标只将 `package_dir` 改为本页取包表中的
-对应目录；将 `device` 替换为实际 SSH 账号和地址。先人工核对 `TARGET_CHIP` 与设备身份，
-再传输；不要直接执行未核验的下载包。
+This Bash example selects **BM1688 Open**. For another target, change `package_dir` to the
+matching directory in the table above. Replace `device` with the actual SSH account and
+address. First match `TARGET_CHIP` to the device identity, then transfer. Do not execute an
+unverified downloaded package.
 
 ```bash
 package_dir='build_output/public-runtime/bm1688'
@@ -329,8 +369,9 @@ device='root@<device_ip>'
 )
 ```
 
-Windows Sophon 构建先完成[构建指南中的 PowerShell 校验](./build.md#将-sophon-构建包交给部署流程)，
-在同一 PowerShell 终端沿用校验成功的 `$outputDir` 和 `$packageName`：
+For a Windows Sophon build, first complete the
+[PowerShell verification](./build.md#hand-a-sophon-build-to-the-deployment-workflow).
+In that same terminal, reuse the verified `$outputDir` and `$packageName`:
 
 ```powershell
 $device = 'root@<device_ip>'
@@ -338,16 +379,17 @@ scp (Join-Path $outputDir $packageName) (Join-Path $outputDir 'TARGET_CHIP') (Jo
 if ($LASTEXITCODE -ne 0) { throw 'Package transfer failed' }
 ```
 
-确认传输成功后，在构建主机连接设备（Bash / PowerShell 均可）：
+After a successful transfer, connect from the build host (Bash or PowerShell):
 
 ```sh
 ssh "$device"
 ```
 
-### 2. 设备：安装并重启
+### 2. Device: Install and Reboot
 
-以下命令在上一步打开的**设备 root 会话**执行。再次确认 `TARGET_CHIP`；使用随包传输的
-清单选取唯一实际文件名，不匹配旧版本通配符。任一步失败都会退出本组操作，不继续重启。
+Run this block in the **device root session** opened above. Confirm `TARGET_CHIP` again.
+Use the transferred manifest's single actual filename, not an old-version wildcard.
+Any failed step exits the block without proceeding to reboot.
 
 ```bash
 (
@@ -364,37 +406,40 @@ ssh "$device"
 )
 ```
 
-设备恢复后重新连接，核对版本和服务，并完成[安装和升级后验收](#安装和升级后验收)。
-安装器成功返回只代表文件事务完成；服务或业务验收失败时，按本页恢复步骤处理。
+Reconnect after reboot, verify the version and service, and complete
+[post-upgrade acceptance](#installation-and-post-upgrade-acceptance).
+Installer success confirms the file transaction only. If service or business acceptance fails,
+follow this page's recovery procedure.
 
-## systemd 服务
+## systemd Service
 
-已配置设备的服务启动命令为：
+The configured device uses this service start command:
 
 ```text
 ExecStart=/opt/anet/vision/scripts/inte_run_start.sh
 ```
 
-包内 `scripts/install.sh` 在首次安装和升级时都会创建或替换并启用 `anet_vision.service`，
-同时安装日志清理服务。应用服务以 `root` 运行，使用 `Restart=on-failure`；安装后由重启启动。
-它要求设备基础系统和运行依赖已经就绪，不负责准备空白设备的操作系统。
+Packaged `scripts/install.sh` creates or replaces and enables `anet_vision.service` during both
+fresh installation and upgrade, and installs the log-cleanup service. The application service
+runs as `root` with `Restart=on-failure` and starts on reboot after installation. The device's
+base system and runtime dependencies must already exist; the installer does not prepare an OS.
 
-部分 Sophon 系统会在启动时把持久化数据树的属主恢复为设备管理账户。上传暂存服务允许 `sessions` 目录继承一个不可被 group/other 写入的直接父目录属主，同时继续要求：
+Some Sophon images restore the persistent data tree to the appliance administrator at boot. The upload staging service therefore allows `sessions` to inherit the owner of an immediate parent that is not writable by group/other, while still requiring:
 
-- `sessions` 是真实目录而不是符号链接，且权限为 `0700`；
-- 运行期间属主、设备号和 inode 不变；
-- 每个会话目录和载荷仍由当前服务账户创建并保持私有权限。
+- a real, non-symlink `sessions` directory with mode `0700`;
+- stable owner, device, and inode identity for the lifetime of the process;
+- service-owned private session directories and payloads.
 
-不要对整个 `<DATADIR>` 做宽泛的递归 `chmod` 或 `chown`。
+Do not apply broad recursive `chmod` or `chown` operations to the complete `<DATADIR>`.
 
-## 接口文档静态链接
+## Interface Documentation Static Links
 
-打包接口文件：
+Packaged interface files:
 
 - `data/Interface/ai-box-interface_v1.0.html`
 - `data/Interface/mqtt_v1.0.html`
 
-运行时会链接到：
+Linked at runtime to:
 
 - `web/staticfile/httpInterface.html`
 - `web/staticfile/mqttInterface.html`

@@ -34,7 +34,8 @@ namespace {
     Json LegacyQuestion(const std::string& id, const std::string& prompt, bool advanced) {
         const auto content =
             advanced ? prompt
-                     : "判断图片中是否存在【" + (prompt.empty() ? std::string("目标") : prompt) + "】目标";
+                     : "Determine whether the image contains the target [" +
+                           (prompt.empty() ? std::string("target") : prompt) + "].";
         return {{"id", id}, {"version", 1}, {"type", "noul"}, {"instructions", content}};
     }
 }  // namespace

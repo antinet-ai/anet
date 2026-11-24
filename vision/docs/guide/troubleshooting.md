@@ -1,27 +1,27 @@
 ---
-title: 故障排查
-description: 构建、运行、端口、Sophon 镜像、日志和文档站常见问题。
+title: Troubleshooting
+description: Common build, runtime, port, Sophon image, log, and documentation-site issues.
 prev:
-  text: 运行配置
+  text: Runtime Configuration
   link: /guide/configuration
 next:
-  text: 架构概览
+  text: Architecture Overview
   link: /guide/architecture
 ---
 
-# 故障排查
+# Troubleshooting
 
-本文收集当前项目最常见的构建和运行问题。
+This page collects the most common build and runtime issues for the current project.
 
-## Web 控制台打不开
+## Web Console Cannot Open
 
-确认使用的是主机端口 `8080`：
+Confirm that you are using host port `8080`:
 
 ```text
 http://127.0.0.1:8080
 ```
 
-检查容器状态：
+Check container status:
 
 - **Linux**:
 
@@ -41,7 +41,7 @@ http://127.0.0.1:8080
   ./scripts/macos-docker-preview.sh status
   ```
 
-查看日志：
+View logs:
 
 - **Linux**:
 
@@ -60,31 +60,32 @@ http://127.0.0.1:8080
   ```bash
   ./scripts/macos-docker-preview.sh logs --follow
   ```
-## Windows x86 Docker 问题排查
 
-如果您在 Windows 环境下使用 x86 Docker 配置设置 `anet-vision`，请检查以下内容：
+## Windows x86 Docker Troubleshooting
 
-1. **Docker Desktop:** 确保 Docker Desktop 正在运行，且 Docker 引擎已完成启动。如果命令超时或报告守护进程错误，请在继续前检查 Docker Desktop 是否正在运行。
+If you are setting up `anet-vision` on Windows using the x86 Docker configuration, check the following:
 
-2. **Docker Compose V2:** 使用 Compose V2 命令格式 `docker compose`，而不是旧的 `docker-compose` 命令。
+1. **Docker Desktop:** Make sure Docker Desktop is running and the Docker Engine has finished starting. If commands time out or report daemon errors, check that Docker Desktop is running before continuing.
 
-3. **端口 8080:** Windows x86 设置使用宿主机端口 `8080` 作为 Web 控制台。如果 Docker 报告端口绑定错误，请参阅 [端口冲突](#端口冲突) 了解 Windows 特定的检查方法和修改宿主机端口的说明。
+2. **Docker Compose V2:** Use the Compose V2 command format `docker compose` instead of the older `docker-compose` command.
 
-4. **Windows x86 配置:** 启动 Windows x86 设置时使用 `docker-compose.x86.windows.yml`：
+3. **Port 8080:** The Windows x86 setup uses host port `8080` for the web console. If Docker reports a port binding error, see [Port Conflicts](#port-conflicts) for Windows-specific checks and instructions for changing the host port.
+
+4. **Windows x86 configuration:** Use `docker-compose.x86.windows.yml` when starting the Windows x86 setup:
 
    ```powershell
    docker compose -f docker-compose.x86.windows.yml up -d --build
    ```
 
-5. **Docker 日志:** 要查看 x86 Docker 日志，请运行：
+5. **Docker logs**: To view the x86 Docker logs, run:
 
    ```powershell
    docker compose -f docker-compose.x86.windows.yml logs -f
    ```
 
-## 端口冲突
+## Port Conflicts
 
-x86 Compose 会发布：
+The x86 Compose file publishes:
 
 - `8080`
 - `1936`
@@ -92,47 +93,47 @@ x86 Compose 会发布：
 - `18088`
 - `8000/udp`
 
-如果端口被占用，可以修改 `docker-compose.x86.yml` 的主机端口，或停止占用端口的服务。
+If a port is occupied, you can modify the host port in `docker-compose.x86.yml`, or stop the service that occupies the port.
 
-Windows 的 Hyper-V / WSL 可能保留一段 TCP 端口，即使 `netstat` 没显示监听进程，Docker 仍会报告端口绑定失败。可以先查看系统保留范围：
+On Windows, Hyper-V / WSL can reserve a TCP port range. Docker may therefore report a bind failure even when `netstat` shows no listening process. Check the reserved ranges first:
 
 ```powershell
 netsh interface ipv4 show excludedportrange protocol=tcp
 ```
 
-`docker-compose.x86.windows.yml` 支持通过 `ANET_VISION_X86_WEB_PORT` 改 Web 主机端口，无需修改受版本控制的文件。例如使用 `8280`：
+`docker-compose.x86.windows.yml` accepts `ANET_VISION_X86_WEB_PORT`, so you can change the web host port without editing a tracked file. For example, use `8280`:
 
 ```powershell
 $env:ANET_VISION_X86_WEB_PORT = "8280"
 docker compose -f docker-compose.x86.windows.yml up -d --build
 ```
 
-随后访问 `http://127.0.0.1:8280`。不设置该变量时仍默认使用 `8080`。
+Then open `http://127.0.0.1:8280`. The default remains `8080` when the variable is unset.
 
-Mac Preview 使用相同的 Web 端口变量，但仍只绑定本机：
+The Mac Preview accepts the same web-port variable while retaining its host-only binding:
 
 ```bash
 ANET_VISION_X86_WEB_PORT=8280 ./scripts/macos-docker-preview.sh up
 ```
 
-Mac 上若构建速度异常慢，请同时检查 Docker Desktop 的 VMM 与 Rosetta 设置；
-完整边界见 [macOS Docker Preview](./macos-docker-preview.md)。
+If Mac builds are unexpectedly slow, inspect Docker Desktop's VMM and Rosetta
+settings. See [macOS Docker Preview](./macos-docker-preview.md) for the full boundary.
 
-## Windows 构建脚本提示 `No such file or directory`
+## Windows Build Scripts Report `No such file or directory`
 
-如果 Docker 构建在执行 `configure`、`config` 或 `Configure` 时报告文件存在但无法执行，通常是 Git for Windows 将无扩展名脚本检出为 CRLF，导致容器无法识别 shebang。
+If a Docker build reports that an existing `configure`, `config`, or `Configure` file cannot be executed, Git for Windows may have checked out the extensionless script with CRLF endings. The container then cannot parse its shebang.
 
-仓库根目录的 `.gitattributes` 会把自动识别出的文本文件（包括这些无扩展名脚本）固定为 LF。拉取最新规则后，请在没有未保存修改的全新 clone 或干净 worktree 中重试。可以用以下命令确认规则：
+The root `.gitattributes` pins automatically detected text files, including these extensionless scripts, to LF. After pulling the latest rules, retry from a fresh clone or clean worktree with no uncommitted changes. Confirm the rules with:
 
 ```powershell
 git check-attr text eol -- 3rd/mp4v2-2.0.0/configure 3rd/openssl-3.5.3/config 3rd/srs-6.0-r0/trunk/configure
 ```
 
-三个文件都应显示 `text: auto` 和 `eol: lf`。
+All three files should report `text: auto` and `eol: lf`.
 
-## `build_output/` 没有构建产物
+## No Build Artifact in `build_output/`
 
-使用完整运行命令：
+Use the full run command:
 
 - **Linux**:
 
@@ -146,8 +147,9 @@ git check-attr text eol -- 3rd/mp4v2-2.0.0/configure 3rd/openssl-3.5.3/config 3r
   docker compose -f docker-compose.x86.windows.yml up -d --build
   ```
 
-Sophon 的完整构建入口、profile 和输出约定以[构建指南](./build.md#sophon-构建产物)为准。
-例如，默认 BM1688 Open 构建完成后可直接检查芯片目录：
+The [Build Guide](./build.md#sophon-artifacts) is the authoritative reference for
+the Sophon entry point, profiles, and output contract. For example, after the
+default BM1688 Open build, inspect the chip-scoped directory directly:
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.sophon.yml \
@@ -156,134 +158,141 @@ cat build_output/public-runtime/bm1688/TARGET_CHIP
 (cd build_output/public-runtime/bm1688 && sha256sum -c SHA256SUMS)
 ```
 
-Sophon 产物不会直接写在 `build_output/` 根目录。每个
-`build_output/<profile>/<chip>/` 目录应包含 `TARGET_CHIP`、`SHA256SUMS` 和唯一的
-`anet-vision-V<version>-<32位md5>.tar.gz`。先确认检查的是本次选择的 profile 和芯片目录。
+Sophon output is not written directly to `build_output/`. Each
+`build_output/<profile>/<chip>/` directory should contain `TARGET_CHIP`,
+`SHA256SUMS`, and exactly one `anet-vision-V<version>-<32-char-md5>.tar.gz`. First check
+that the selected profile and chip match the directory being inspected.
 
-注意：不要使用 `docker compose build` 代替上述 `run` 入口；前者不会执行导出产物的
-容器命令。
+Do not substitute `docker compose build` for the `run` entry point above; it does
+not execute the container command that exports the artifact.
 
-## Sophon 构建失败
+## Sophon Build Failure
 
-`anet-vision-sophon-package` 服务直接使用 `docker-compose.sophon.yml` 中配置的预构建 GHCR
-镜像，仓库没有 `Dockerfile.sophon` 本地构建路径。镜像和构建链路的当前事实统一见
-[构建指南](./build.md#sophon-构建产物)。
+The `anet-vision-sophon-package` service directly uses the pre-built GHCR image
+configured in `docker-compose.sophon.yml`; there is no local `Dockerfile.sophon`
+build path. The [Build Guide](./build.md#sophon-artifacts) is the single reference
+for the current image and build chain.
 
-如果构建失败，请重新运行同一入口并检查末尾日志：
+If the build fails, rerun the same entry point and inspect the final log lines:
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.sophon.yml \
   run --rm anet-vision-sophon-package --chip cv186x 2>&1 | tail -50
 ```
 
-检查 BM1688 构建时把末尾型号改为 `bm1688`，与原失败命令保持一致。
+For BM1688, replace the final argument with `bm1688` to match the original failing command.
 
-常见问题：
+Common causes:
 
-- 无法拉取预构建 GHCR 镜像或填充 npm 缓存——检查 Docker registry 网络、代理、DNS 和当前构建日志。
-- 磁盘空间不足 — 构建过程需要约 3GB 空间。
-- `ANET_VISION_MODEL_GUARD_BUILD_PROFILE` 取值不受支持——只接受
-  `public-runtime` 和 `production-release`。
-- 芯片型号不受支持——只接受 `bm1688` 和 `cv186x`；省略时默认 `bm1688`。
-- 选择 `production-release` 后缺少配套 SDK 或仍使用明文预设模型——按
-  [高级构建选项](./build.md#高级构建选项)核对目标 SDK、模型策略和输出目录。
-  设备授权是模型使用的前提，不等于构建时需要连接设备。
+- Failure to pull the prebuilt GHCR image or populate the npm cache — check Docker registry networking, proxy, DNS, and the current build log.
+- Insufficient disk space — the build requires approximately 3GB.
+- An unsupported `ANET_VISION_MODEL_GUARD_BUILD_PROFILE` value — only
+  `public-runtime` and `production-release` are accepted.
+- An unsupported chip model — only `bm1688` and `cv186x` are accepted; omitting
+  it defaults to `bm1688`.
+- Selecting `production-release` without the matching SDK or with plaintext preset models —
+  check the target SDK, model policy, and output directory against
+  [advanced build options](./build.md#advanced-build-options). Device authorization is a
+  prerequisite for using protected models, not a requirement to connect a device during compilation.
 
-## 受保护 preset 无法加载
+## Protected Presets Do Not Load
 
-设备只需要以下一个 Guard 状态文件：
+The device needs exactly one Guard state file:
 
 ```text
 /data/anet/vision/model-guard/device-certificate.bin
 ```
 
-先检查证书状态和服务日志：
+Check certificate status and service logs first:
 
 ```bash
 sudo test -f /data/anet/vision/model-guard/device-certificate.bin
 sudo journalctl -u anet_vision.service -b --no-pager -n 200
 ```
 
-如果受控 provisioner 仍在设备的临时目录，还可以运行
-`sudo /临时目录/anet-vision-model-provision status` 直接校验证书和本机绑定；Open
-包本身不提供该工具。
+If the controlled provisioner is still present in its temporary device
+directory, run `sudo /temporary-directory/anet-vision-model-provision status` to
+validate the certificate against the live device. The Open package does not
+provide that tool.
 
-- `-2001`（`CMG_V2_CERTIFICATE_UNAVAILABLE`）：证书文件不存在或无法读取。
-- `-2002`（`CMG_V2_CERTIFICATE_REJECTED`）：证书损坏、签名无效，或证书不是
-  为本机签发。
+- `-2001` (`CMG_V2_CERTIFICATE_UNAVAILABLE`) means the certificate is missing
+  or unreadable.
+- `-2002` (`CMG_V2_CERTIFICATE_REJECTED`) means the certificate is malformed,
+  has an invalid signature, or was issued for another device.
 
-不要生成逐模型 license，也不要复制另一台设备的证书。使用本机生成的新请求在
-受控离线环境重新签发证书，再执行
-`anet-vision-model-provision install --certificate <证书绝对路径>`。Open 安装器
-不会创建、删除或修复该证书。
+Do not create per-model licenses or copy another device's certificate. Create
+a fresh request on this device, issue its certificate in the controlled
+offline environment, and run
+`anet-vision-model-provision install --certificate <absolute-certificate-path>`.
+The Open installer does not create, delete, or repair this certificate.
 
-## nginx / SRS / anet-vision 未启动
+## nginx / SRS / anet-vision Not Started
 
-运行脚本：
+Run the script:
 
 ```text
 ${INSTALLPATH}/scripts/run_start.sh
 ```
 
-启动顺序包括：
+The startup sequence includes:
 
-1. 停止已有进程。
-2. 启动 nginx。
-3. 启动 SRS。
-4. 启动 `anet-vision`。
+1. Stop existing processes.
+2. Start nginx.
+3. Start SRS.
+4. Start `anet-vision`.
 
-检查日志：
+Check the logs:
 
 ```text
 /data/anet/vision/log/logs
 ```
 
-## 软件升级后页面一直等待
+## Upgrade Page Keeps Waiting
 
-升级期间设备会离线，页面会等待新的 Linux `bootId`，最长显示 15 分钟。如果重启清空登录会话，页面会在“已观察到离线”且新服务返回鉴权响应后进入登录页。这个交互超时不会取消设备端升级；重新登录后仍需核对软件版本。
+The device goes offline during an upgrade. The page waits for a new Linux `bootId` and stops the UI wait after 15 minutes. If reboot clears the login session, the page returns to login only after it observed an offline interval and the recovered service answers at the authentication boundary. This UI timeout does not cancel the device-side upgrade; verify the software version after signing in again.
 
-在 Sophon 设备上检查：
+On a Sophon device, inspect:
 
 ```bash
 systemctl status anet_vision --no-pager -l
 journalctl -u anet_vision -b --no-pager -n 200
-stat -c '%F %a %U:%G %n' /data/anet/vision/upload/sessions
 ```
 
-正常情况下 `anet_vision.service` 应为 `active (running)`，暂存根目录应是真实目录并保持 `0700`。如果启动日志出现致命初始化异常，进程会返回非零状态并由 `Restart=on-failure` 重试。不要通过递归放宽整个 `/data/anet/vision` 的权限来规避检查。
+Normally `anet_vision.service` is `active (running)`. A fatal initialization
+exception exits non-zero so `Restart=on-failure` can retry.
 
-## 文档站构建失败
+## Documentation Site Build Fails
 
-先安装依赖：
+First install dependencies:
 
 ```bash
 npm ci
 ```
 
-再构建：
+Then build:
 
 ```bash
 npm run docs:build
 ```
 
-在 Windows PowerShell 中如果遇到 `npm.ps1` 执行策略问题，可以使用：
+In Windows PowerShell, if you encounter an `npm.ps1` execution-policy issue, you can use:
 
 ```powershell
 npm.cmd run docs:build
 ```
 
-## `vitepress` 未找到
+## `vitepress` Not Found
 
-说明还没有安装文档站依赖：
+This means the documentation-site dependencies have not been installed:
 
 ```bash
 npm ci
 ```
 
-## npm audit 提示漏洞
+## npm Audit Reports Vulnerabilities
 
-当前文档站依赖可能会出现 npm audit 提示。不要盲目升级依赖；升级前应确认 VitePress、主题配置和 GitHub Pages workflow 仍能构建通过。
+The current documentation-site dependencies may trigger npm audit warnings. Do not blindly upgrade dependencies; before upgrading, confirm that VitePress, the theme configuration, and the GitHub Pages workflow still build successfully.
 
-## Windows 本机 CPU 构建
+## Windows Native CPU Build
 
-当前仓库没有确认可用的 Windows 本机 CPU 构建脚本。不要把旧脚本或旧命令写成公开支持路径。
+There is currently no confirmed-working Windows native CPU build script in this repository. Do not present old scripts or old commands as a publicly supported path.

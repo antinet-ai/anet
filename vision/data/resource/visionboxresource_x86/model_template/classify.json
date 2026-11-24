@@ -6,7 +6,7 @@
   "reduce": "",
   "models": [
     {
-      "name": "yolov8分类",
+      "name": "YOLOv8 Classification",
       "file_name": "",
       "file_md5": "",
       "max_batch": 1,

@@ -22,7 +22,7 @@
           </el-dropdown>
         </div>
       </div>
-      <!-- 表格数据 -->
+      <!-- Table data -->
       <el-table ref="tableRef" :data="tableData" tooltip-effect="dark" @selection-change="handleSelectionChange" :row-style="rowClass" stripe class="customer-no-border-table" :max-height="tableMaxHeight" :span-method="spanTaskColumns" :style="{ '--task-runtime-share': taskRuntimeWidth + 'fr' }">
         <el-table-column type="selection" width="40"></el-table-column>
         <el-table-column type="index" :label="t('field.no')" width="48" class-name="channel-index-cell">
@@ -122,7 +122,7 @@
         </el-table-column>
       </el-table>
 
-      <!-- 分页组件 -->
+      <!-- Pagination -->
       <div class="pagination-container">
         <el-pagination ref="paginationRef" v-model:current-page="pageData.pageNum" v-model:page-size="pageData.pageSize" :page-sizes="[10, 20, 50, 100]" :total="pageData.total" layout="total, sizes, prev, pager, next, jumper" @size-change="handleSizeChange" @current-change="handleCurrentChange" />
       </div>
@@ -146,7 +146,7 @@
         <el-form-item :label="t('field.channelName') + localeColon" prop="channelName">
           <el-input id="onboarding-channel-name" class="form-item-content" v-model="channelForm.channelName" autocomplete="off" size="small" />
         </el-form-item>
-        <!-- USB摄像头接入类型 -->
+        <!-- USB camera access type -->
         <template v-if="channelForm.channelType === 6">
           <el-form-item :label="t('field.usbDeviceIndex') + localeColon" prop="usbDeviceIndex">
             <el-select class="form-item-content" v-model="channelForm.usbDeviceIndex" :placeholder="t('placeholder.select', { field: t('field.usbDeviceIndex') })" size="small">
@@ -168,7 +168,7 @@
         <el-form-item :label="t('field.address') + localeColon" prop="url" v-if="channelForm.channelType !== 3 && channelForm.channelType !== 6 && channelForm.channelType !== 7">
           <el-input class="form-item-content" v-model="channelForm.url" autocomplete="off" size="small" />
         </el-form-item>
-        <!-- 离线视频类型 -->
+        <!-- Offline video type -->
         <el-form-item :label="t('glossary.uploadVideo') + localeColon" prop="videoFileList" v-if="channelForm.channelType === 3 && channelDialogMode !== 'edit'">
           <el-upload id="onboarding-upload-video" class="form-item-content" drag action="" :http-request="handleVideoUpload" :file-list="channelForm.videoFileList" :limit="1" :on-remove="handleRemove" :before-upload="beforeVideoUpload" accept=".avi,.mp4,.mkv,.dav">
             <i class="el-icon-upload"></i>
@@ -178,11 +178,11 @@
         <el-form-item v-if="false" :label="t('field.externalChannelNo') + localeColon" prop="externalChannelNo">
           <el-input class="form-item-content" v-model="channelForm.externalChannelNo" autocomplete="off" size="small" />
         </el-form-item>
-        <!-- 离线视频说明 -->
+        <!-- Offline video notes -->
         <el-form-item v-if="channelForm.channelType === 3 && channelDialogMode !== 'edit'">
           <div class="form-item-content tip-content">
             <i class="el-icon-info"></i>
-            {{ t('validate.videoUploadTip', { types: 'AVI、MP4、MKV、DAV' }) }}
+            {{ t('validate.videoUploadTip', { types: 'AVI, MP4, MKV, DAV' }) }}
           </div>
         </el-form-item>
       </el-form>
@@ -232,9 +232,9 @@ const onvifDialog = ref()
 
 // Map backend default schedule names → i18n keys
 const SCHEDULE_NAME_MAP = {
-  '全天候': 'boxOther.scheduleNameAllDay',
-  '工作日': 'boxOther.scheduleNameWeekday',
-  '周末工作': 'boxOther.scheduleNameWeekend'
+  'Full Time': 'boxOther.scheduleNameAllDay',
+  'Weekday': 'boxOther.scheduleNameWeekday',
+  'Weekend Work': 'boxOther.scheduleNameWeekend'
 }
 const resolveScheduleName = (name) => {
   if (!name) return ''
@@ -518,7 +518,7 @@ const queryUsbCameraList = () => {
   proxy.$API.queryUsbCameraList({}).then((res) => {
     const { resData } = res
     usbCameraList.value = (resData?.rows || []).map((item) => ({
-      label: `${item.devicePath}（usb://${item.usbDeviceIndex}）`,
+      label: `${item.devicePath} (usb://${item.usbDeviceIndex})`,
       value: item.usbDeviceIndex
     }))
   })
@@ -1060,19 +1060,19 @@ const setDefaultImage = (e) => {
   border-radius: 8px;
 }
 
-/*表格全选框去除空框*/
+/* Hide the empty select-all checkbox in the table */
 .el-table :deep(.DisabledSelection) .cell .el-checkbox__inner {
   display: none;
   position: relative;
 }
 
-/*表格全选框改为：选择*/
+/* Position the select-all header cell text */
 .el-table :deep(.DisabledSelection) .cell:before {
   position: absolute;
   left: 18px;
 }
 
-/*更改多选表头*/
+/* Multi-select table header */
 .el-table :deep(.DisabledSelection) .cell .el-checkbox__inner {
   display: none;
   position: relative;
@@ -1086,7 +1086,7 @@ const setDefaultImage = (e) => {
 .remind-border {
   overflow: auto;
   height: 300px;
-  font-family: PingFangSC-Regular;
+  font-family: inherit;
 }
 
 .remind-border-list {
@@ -1115,7 +1115,7 @@ const setDefaultImage = (e) => {
   background-color: var(--theme-surface, #fff);
 }
 
-/*算法授权不足*/
+/* Insufficient algorithm licences */
 .deficiency {
   padding: 10px 20px;
   display: flex;

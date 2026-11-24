@@ -9,7 +9,7 @@
     @pointerdown.stop
     @wheel.stop
   >
-    <!-- Header：可拖拽区域 -->
+    <!-- Header: draggable area -->
     <div class="panel-header" @mousedown="startDrag">
       <div class="panel-header-left">
         <div class="panel-icon-wrapper">
@@ -28,12 +28,12 @@
       </div>
     </div>
 
-    <!-- Body：可滚动区域 -->
+    <!-- Body: scrollable area -->
     <div class="panel-body">
-      <!-- 描述提示（仅在有描述时显示） -->
+      <!-- Description hint (shown only when there is a description) -->
       <div class="panel-hint" v-if="actionDetail?.remark">{{ resolveResourceActionRemark(actionDetail) }}</div>
 
-      <!-- 动态表单 -->
+      <!-- Dynamic form -->
       <div class="panel-form" v-if="actionDetail?.inputParamConfig">
         <dynamic-form
           :key="`panel-${nodeId}-${templateVersion}`"
@@ -75,18 +75,18 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'config-change', 'toggle-dock', 'picture-match-param-change'])
 
-// ---- 从 nodeData 提取子数据 ----
+// ---- Extract sub-data from nodeData ----
 const actionDetail = computed(() => props.nodeData?.actionDetail)
 const flowData = computed(() => props.nodeData?.flowData)
 const templateVersion = computed(() => props.nodeData?.templateVersion || 0)
 
-// ---- 图标 ----
+// ---- Icon ----
 const iconKey = computed(() => getIconInfo(actionDetail.value?.actionId).key)
 
 // ---- DynamicForm ref ----
 const dynamicFormRef = ref(null)
 
-/** 供父组件调用：收集当前表单配置 */
+/** Called by the parent: collect the current form config */
 const submitForm = () => {
   return dynamicFormRef.value?.submitForm?.()
 }
@@ -97,7 +97,7 @@ const handleConfigChange = (config) => {
 
 
 
-// ---- 拖拽逻辑 ----
+// ---- Drag logic ----
 const panelRef = ref(null)
 const dragOffset = ref({ x: 0, y: 0 })
 const isDragging = ref(false)
@@ -154,7 +154,7 @@ const endDrag = () => {
   document.removeEventListener('mouseup', endDrag)
 }
 
-/** 重置拖拽偏移（切换节点时由父组件调用） */
+/** Reset the drag offset (called by the parent when switching nodes) */
 const resetDragOffset = () => {
   dragOffset.value = { x: 0, y: 0 }
 }
@@ -367,7 +367,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 滚动条美化 */
+/* Scrollbar styling */
 .panel-body::-webkit-scrollbar {
   width: 5px;
 }
@@ -385,7 +385,7 @@ onBeforeUnmount(() => {
   background: var(--text-secondary);
 }
 
-/* ---- 描述提示 ---- */
+/* ---- Description hint ---- */
 .panel-hint {
   font-size: 13px;
   color: var(--text-secondary);

@@ -177,45 +177,45 @@ export class ReportWriter {
             ? 'incomplete-contiguous-scan'
             : null;
     const prefixEvidence = maxContiguousPassedChannels == null
-      ? '未形成从 1 路开始的连续通过前缀'
-      : `已验证从 1 路起连续通过至 ${maxContiguousPassedChannels} 路`;
+      ? 'No contiguous passing prefix starting from 1 channel'
+      : `Verified contiguous passes from 1 to ${maxContiguousPassedChannels} channels`;
     const blockedStepNumber = bottleneck?.stepNumber
       ?? (firstFailed ? firstFailed.step.index + 1 : '?');
     const blockedChannels = bottleneck?.channels ?? firstFailed?.channels ?? '?';
     const blockedReason = (bottleneck?.reason
       ?? firstFailed?.reasons?.join('; ')
-      ?? executionIssues.join('; ')) || '设备执行未完成';
+      ?? executionIssues.join('; ')) || 'Device execution did not complete';
 
     let conclusion;
     if (r.status === 'aborted') {
-      conclusion = `压测执行中断：运行到 ${r.error?.atChannels ?? '?'} 路时停止，原因：${r.error?.message ?? '未知错误'}；${prefixEvidence}。执行中断不计为容量失败，本次不形成容量结论`;
+      conclusion = `Load test interrupted: stopped at ${r.error?.atChannels ?? '?'} channels, reason: ${r.error?.message ?? 'unknown error'}; ${prefixEvidence}. An interruption does not count as a capacity failure; no capacity conclusion for this run`;
     } else if (vlmThroughputGateDisabled) {
       const stopText = bottleneck
-        ? `；第 ${bottleneck.stepNumber} 阶段（${bottleneck.channels} 路）停止，原因：${bottleneck.reason}`
+        ? `; stopped at step ${bottleneck.stepNumber} (${bottleneck.channels} channels), reason: ${bottleneck.reason}`
         : '';
-      conclusion = `VLM FPS 门禁未启用；已完成至 ${maxVerifiedPassedChannels ?? 0} 路的非 FPS 短时观测，不形成容量结论${stopText}`;
+      conclusion = `VLM FPS gate disabled; completed short non-FPS observations up to ${maxVerifiedPassedChannels ?? 0} channels; no capacity conclusion${stopText}`;
     } else if (maxStableChannelsExact) {
-      conclusion = `容量上限：${maxStableChannels} 路；第 ${capacityFailure.step.index + 1} 阶段（${capacityFailure.channels} 路）未通过容量门禁，原因：${capacityFailure.reasons.join('; ')}`;
+      conclusion = `Capacity limit: ${maxStableChannels} channels; step ${capacityFailure.step.index + 1} (${capacityFailure.channels} channels) failed the capacity gate, reason: ${capacityFailure.reasons.join('; ')}`;
     } else if (capacityLowerBound) {
-      conclusion = `全部配置路数通过；容量下界：≥${maxStableChannels} 路（已到本次配置上限，未测得失败边界）`;
+      conclusion = `All configured channel counts passed; capacity lower bound: ≥${maxStableChannels} channels (reached the configured maximum; no failure boundary measured)`;
     } else if (capacityExecutionBlocked) {
-      conclusion = `压测执行受阻：第 ${blockedStepNumber} 阶段（${blockedChannels} 路），原因：${blockedReason}；${prefixEvidence}。该阻断不计为容量失败，本次不形成容量上限`;
+      conclusion = `Load test execution blocked: step ${blockedStepNumber} (${blockedChannels} channels), reason: ${blockedReason}; ${prefixEvidence}. The block does not count as a capacity failure; no capacity limit for this run`;
     } else if (capacityProfile && maxContiguousPassedChannels == null) {
       const failureText = firstFailed
-        ? `；首个未通过阶段为 ${firstFailed.channels} 路，原因：${firstFailed.reasons.join('; ')}`
+        ? `; first failing step is ${firstFailed.channels} channels, reason: ${firstFailed.reasons.join('; ')}`
         : '';
-      conclusion = `未形成从 1 路开始的连续通过前缀，不输出容量值${failureText}`;
+      conclusion = `No contiguous passing prefix starting from 1 channel; no capacity value reported${failureText}`;
     } else if (capacityProfile && firstFailed) {
-      conclusion = `${prefixEvidence}；第 ${firstFailed.step.index + 1} 阶段（${firstFailed.channels} 路）未通过，但缺少相邻的连续容量边界，本次不输出精确容量`;
+      conclusion = `${prefixEvidence}; step ${firstFailed.step.index + 1} (${firstFailed.channels} channels) failed, but there is no adjacent contiguous capacity boundary; no exact capacity reported`;
     } else if (bottleneck) {
       const upper = firstFailed?.channels ?? bottleneck.channels;
-      conclusion = `已验证通过阶梯：${maxVerifiedPassedChannels ?? 0} 路；连续最大稳定路数未精确测定，已知 >= ${maxVerifiedPassedChannels ?? 0} 路且 < ${upper} 路；第 ${bottleneck.stepNumber} 阶段 ${bottleneck.channels} 路触发失败/停止，原因：${bottleneck.reason}`;
+      conclusion = `Verified passing step: ${maxVerifiedPassedChannels ?? 0} channels; contiguous max stable channels not measured exactly, known >= ${maxVerifiedPassedChannels ?? 0} and < ${upper} channels; step ${bottleneck.stepNumber} at ${bottleneck.channels} channels triggered failure/stop, reason: ${bottleneck.reason}`;
     } else if (overallPass) {
       conclusion = capacityProfile
-        ? `${prefixEvidence}，但未完成连续扫描至本次配置上限，不形成容量结论`
-        : `全部配置阶梯通过；已验证通过阶梯：${maxVerifiedPassedChannels ?? '-'} 路；连续最大稳定路数未精确测定`;
+        ? `${prefixEvidence}, but the contiguous scan did not reach the configured maximum; no capacity conclusion`
+        : `All configured steps passed; verified passing step: ${maxVerifiedPassedChannels ?? '-'} channels; contiguous max stable channels not measured exactly`;
     } else {
-      conclusion = '没有足够的有效采样点形成结论';
+      conclusion = 'Not enough valid samples to reach a conclusion';
     }
 
     return {
@@ -270,55 +270,55 @@ export class ReportWriter {
 
   _renderHtml(r, stepSummaries, summary) {
     const isVlmReport = (r.tasks ?? []).some((task) => strategyForTask(task).id === 'vlm');
-    const throughputHeader = isVlmReport ? '当前新增路处理FPS' : '处理FPS(参考)';
+    const throughputHeader = isVlmReport ? 'Newly added channel processing FPS' : 'Processing FPS (reference)';
     const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const pass = r.thresholds?.pass ?? {};
     const sampleInterval = estimateSampleIntervalSec(r.samples ?? []);
     const aggregationWindowText = isVlmReport
-      ? 'VLM 吞吐判定使用 readiness 完成后的完整保持窗口；设备资源峰值使用保持窗口后半段。'
-      : '阶梯汇总使用该阶梯后半段采样点作为稳定窗口。';
+      ? 'VLM throughput is judged over the full hold window after readiness completes; device resource peaks use the second half of the hold window.'
+      : 'Step summaries use the samples from the second half of each step as the stable window.';
     const samplingText = Number.isFinite(sampleInterval)
-      ? `约每 ${Math.round(sampleInterval)}s 采样一次；${aggregationWindowText}`
+      ? `Sampled about every ${Math.round(sampleInterval)}s; ${aggregationWindowText}`
       : aggregationWindowText;
     const profileText = summary.capacityExclusionReason === 'vlm-throughput-gate-disabled'
-      ? 'VLM 吞吐门禁未启用；本报告只保留非 FPS 短时观测和实测 FPS，不给出容量上限。'
+      ? 'VLM throughput gate disabled; this report keeps only short non-FPS observations and measured FPS, and gives no capacity limit.'
       : summary.maxStableChannelsExact
-        ? '当前按连续路数扫描，可直接给出容量上限。容量上限是最后一个完整执行且通过报告阈值的路数。'
+        ? 'This run scans contiguous channel counts, so a capacity limit can be given directly. The capacity limit is the last channel count that ran completely and passed the report thresholds.'
         : summary.capacityMeasured && summary.maxStableChannels != null
-          ? `连续路数扫描已到本次配置上限，所有路数均通过；本次只形成容量下界 ≥${summary.maxStableChannels} 路，不代表精确上限。`
+          ? `The contiguous scan reached the configured maximum and every channel count passed; this run only establishes a capacity lower bound of ≥${summary.maxStableChannels} channels, not an exact limit.`
           : summary.capacityExecutionBlocked
-            ? 'readiness、任务绑定或设备执行阻断不属于容量失败；本次只保留已完成路数的验证证据，不形成容量上限。'
+            ? 'Readiness, task binding or device execution blocks are not capacity failures; this run keeps only the verification evidence for completed channel counts and gives no capacity limit.'
             : summary.capacityExclusionReason === 'no-contiguous-passing-prefix'
-              ? '未形成从 1 路开始的连续通过前缀，不输出容量值。'
-              : `当前阶梯未形成完整的连续容量边界，只能给出已验证通过阶梯；爬坡瞬时采样只标记为 PROBE，不计入稳定容量。${summary.capacityBound ? `本次已知 >= ${summary.capacityBound.lowerInclusive ?? 0} 路且 < ${summary.capacityBound.upperExclusive} 路。` : ''}`;
+              ? 'No contiguous passing prefix starting from 1 channel; no capacity value reported.'
+              : `The current steps do not form a complete contiguous capacity boundary, so only verified passing steps are given; instantaneous ramp samples are marked PROBE and do not count toward stable capacity.${summary.capacityBound ? ` Known for this run: >= ${summary.capacityBound.lowerInclusive ?? 0} and < ${summary.capacityBound.upperExclusive} channels.` : ''}`;
     const interpretationRows = [
-      ['容量结论', profileText],
-      ['路数 PASS/FAIL', `每个任务按 task type 选择判定策略。CV 默认使用关键链路、检测节点和丢弃率；VLM 默认使用分析 FPS 达标率和采样缺失率，并可配置端到端延时。全局平均丢弃率阈值为 ${pass.avgDiscardRate ?? pass.maxDiscardRate ?? '-'}。`],
-      ['瓶颈停止', '运行期保护熔断，用于避免设备继续加压。CV 使用稳定窗口 FPS 相对基线折半作为保护；VLM 使用目标 FPS 达标率，避免低帧率任务被短窗口误判。丢弃率、CPU、内存等保护仍然通用。'],
-      ['采样窗口', samplingText],
-      ['失败原因', '表格中的失败原因来自未通过的阈值项；若同时存在瓶颈停止，顶部横幅展示触发提前停止的运行期原因。'],
+      ['Capacity conclusion', profileText],
+      ['Channel PASS/FAIL', `Each task picks its evaluation strategy by task type. CV uses the critical path, detection node and discard rate by default; VLM uses the analysis FPS attainment rate and sample missing rate by default, with optional end-to-end latency. The global average discard rate threshold is ${pass.avgDiscardRate ?? pass.maxDiscardRate ?? '-'}.`],
+      ['Bottleneck stop', 'Runtime protection fuse that stops adding load to the device. CV trips when stable-window FPS falls to half the baseline; VLM uses the target FPS attainment rate so low-frame-rate tasks are not misjudged on a short window. Discard rate, CPU and memory protections apply to both.'],
+      ['Sampling window', samplingText],
+      ['Failure reasons', 'Failure reasons in the tables come from the failed threshold items; if a bottleneck stop also occurred, the banner at the top shows the runtime reason that triggered the early stop.'],
     ];
     const baseRows = [
-      ['场景', r.scenarioName],
-      ['任务', formatTaskList(r.tasks, r.algorithmId, r.algorithmName)],
-      ['任务策略', formatTaskStrategies(r.tasks)],
-      ['编排设定 FPS（参考）', formatTargetFps(r.tasks, r.targetFps)],
-      ['视频模式', r.videoMode],
-      ['预览负载', formatPreviewProfile(r.previewProfile)],
-      ['设备', `${r.device?.model ?? ''} / ${r.device?.sn ?? ''}`],
-      ['软件版本', r.device?.softwareVersion ?? ''],
-      ['开始时间', r.startedAt],
-      ['结束时间', r.endedAt],
-      ['总采样点', (r.samples ?? []).length],
-      ['基线 FPS（参考）', summary.baselineFps != null ? `${summary.baselineFps} (step 1, 1ch)` : '-'],
+      ['Scenario', r.scenarioName],
+      ['Tasks', formatTaskList(r.tasks, r.algorithmId, r.algorithmName)],
+      ['Task strategies', formatTaskStrategies(r.tasks)],
+      ['Configured FPS (reference)', formatTargetFps(r.tasks, r.targetFps)],
+      ['Video mode', r.videoMode],
+      ['Preview load', formatPreviewProfile(r.previewProfile)],
+      ['Device', `${r.device?.model ?? ''} / ${r.device?.sn ?? ''}`],
+      ['Software version', r.device?.softwareVersion ?? ''],
+      ['Start time', r.startedAt],
+      ['End time', r.endedAt],
+      ['Total samples', (r.samples ?? []).length],
+      ['Baseline FPS (reference)', summary.baselineFps != null ? `${summary.baselineFps} (step 1, 1ch)` : '-'],
     ];
 
     const bottleneckBanner = summary.bottleneck
-      ? `<div class="banner warn"><strong>${summary.capacityExecutionBlocked ? '执行受阻（非容量失败）' : '检测到瓶颈'}</strong><br>第 ${summary.bottleneck.stepNumber} 阶段（${summary.bottleneck.channels} 路${summary.bottleneck.targetChannels && summary.bottleneck.targetChannels !== summary.bottleneck.channels ? `，目标 ${summary.bottleneck.targetChannels} 路` : ''}）触发停止。原因：${esc(summary.bottleneck.reason)}</div>`
+      ? `<div class="banner warn"><strong>${summary.capacityExecutionBlocked ? 'Execution blocked (not a capacity failure)' : 'Bottleneck detected'}</strong><br>Step ${summary.bottleneck.stepNumber} (${summary.bottleneck.channels} channels${summary.bottleneck.targetChannels && summary.bottleneck.targetChannels !== summary.bottleneck.channels ? `, target ${summary.bottleneck.targetChannels} channels` : ''}) triggered a stop. Reason: ${esc(summary.bottleneck.reason)}</div>`
       : '';
 
     const abortedBanner = r.status === 'aborted'
-      ? `<div class="banner error"><strong>压测中断（部分报告）</strong><br>运行到 ${r.error?.atChannels ?? '?'} 路 / 第 ${r.error?.atStepIndex != null ? r.error.atStepIndex + 1 : '?'} 阶段时中断。原因：${esc(r.error?.message ?? '未知错误')}</div>`
+      ? `<div class="banner error"><strong>Load test interrupted (partial report)</strong><br>Interrupted at ${r.error?.atChannels ?? '?'} channels / step ${r.error?.atStepIndex != null ? r.error.atStepIndex + 1 : '?'}. Reason: ${esc(r.error?.message ?? 'unknown error')}</div>`
       : '';
 
     const runBadge = summary.hasBottleneck
@@ -426,9 +426,9 @@ export class ReportWriter {
     }).join('');
 
     return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>压测报告 - ${esc(r.scenarioName)}</title>
+<title>Load Test Report - ${esc(r.scenarioName)}</title>
 <style>
   body{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:24px;color:#1a1a1a}
   h1{font-size:20px} h2{font-size:16px;margin-top:28px;border-bottom:1px solid #ddd;padding-bottom:4px}
@@ -442,33 +442,33 @@ export class ReportWriter {
   .banner{padding:10px 14px;border-radius:4px;margin:12px 0}.warn{background:#fef3c7;border:1px solid #f59e0b}.error{background:#fee2e2;border:1px solid #dc2626}
   .note-table th{width:140px}
 </style></head><body>
-<h1>压测报告</h1>
-<p>总体结果: <span class="badge ${runBadge.className}">${runBadge.label}</span>${r.status === 'aborted' ? ' <span class="badge fail">ABORTED</span>' : ''}</p>
-<div class="summary"><strong>结论</strong><br>${esc(summary.conclusion)}</div>
+<h1>Load Test Report</h1>
+<p>Overall result: <span class="badge ${runBadge.className}">${runBadge.label}</span>${r.status === 'aborted' ? ' <span class="badge fail">ABORTED</span>' : ''}</p>
+<div class="summary"><strong>Conclusion</strong><br>${esc(summary.conclusion)}</div>
 ${abortedBanner}
 ${bottleneckBanner}
-<h2>判定口径</h2>
+<h2>Evaluation Criteria</h2>
 <table class="note-table">${interpretationRows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>
-<h2>基础信息</h2>
+<h2>Basic Information</h2>
 <table>${baseRows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>
-<h2>路数结果</h2>
+<h2>Channel Results</h2>
 <table>
-  <tr><th>序号</th><th>路数</th><th>保持</th><th>目标FPS(参考)</th><th>${throughputHeader}</th><th>关键/端到端延时ms</th><th>主节点延时ms</th><th>平均丢弃率</th><th>最差通道丢弃率</th><th>加速器峰值</th><th>加速器内存峰值</th><th>CPU峰值</th><th>内存峰值</th><th>磁盘峰值</th><th>内存池在用/分配MiB/占用率</th><th>结果</th><th>失败原因</th></tr>
+  <tr><th>#</th><th>Channels</th><th>Hold</th><th>Target FPS (reference)</th><th>${throughputHeader}</th><th>Critical/end-to-end latency ms</th><th>Primary node latency ms</th><th>Average discard rate</th><th>Worst channel discard rate</th><th>Accelerator peak</th><th>Accelerator memory peak</th><th>CPU peak</th><th>Memory peak</th><th>Disk peak</th><th>Memory pool in use/allocated MiB/utilization</th><th>Result</th><th>Failure reasons</th></tr>
   ${stepRows}
 </table>
-<h2>媒体与预览分阶段指标</h2>
+<h2>Media and Preview Stage Metrics</h2>
 <table>
-  <tr><th>路数</th><th>Preprocess ms</th><th>Infer ms</th><th>Postprocess ms</th><th>颜色/Blob ms</th><th>Graph/Parse ms</th><th>RKNN准备/送入 ms</th><th>RKNN执行/取回/释放/转换 ms</th><th>RKNN总计/失败</th><th>Detector总计/等待/失败</th><th>Fast Fill/Resize/Crop次数/CropDMA/CropHost/Map/命中/失败</th><th>Fallback Resize/Crop/Normalize/Compat</th><th>绑定输入 Bind/失败/帧/Copy ms/Sync ms/CopyMiB/Copy失败/Sync失败</th><th>RGA直绑 Bind/失败/Import次数/ms/失败/帧/UINT8融合帧/INT8回退帧/Requant次数/ms/失败/Normalize绕过</th><th>MPP DMA-BUF Import/ms/失败/帧/回退/源MiB</th><th>输出 Native/Float/Compat/NativeMiB/FloatMiB</th><th>量化 DFL/Class ms</th><th>直接候选 调用/失败/扫描/解码/Sum早筛/省略MiB</th><th>YOLO Post/NMS</th><th>RGA/失败</th><th>MPP编码 ms/失败/RGA帧/RGA失败/CPU回退</th><th>MPP解码/失败/回退</th><th>Copy-out ms/解码/复制/RGA帧/CPU回退/早丢/失败</th><th>OSD ms</th><th>Publish ms</th><th>首帧平均/进程最大ms</th><th>预览流/发布器峰值</th><th>原始/算法预览峰值</th><th>SRS流/客户端峰值</th><th>启动/停止/失败增量</th></tr>
+  <tr><th>Channels</th><th>Preprocess ms</th><th>Infer ms</th><th>Postprocess ms</th><th>Color/Blob ms</th><th>Graph/Parse ms</th><th>RKNN prepare/submit ms</th><th>RKNN run/fetch/release/convert ms</th><th>RKNN total/failed</th><th>Detector total/wait/failed</th><th>Fast Fill/Resize/Crop count/CropDMA/CropHost/Map/hit/failed</th><th>Fallback Resize/Crop/Normalize/Compat</th><th>Bound input Bind/failed/frames/Copy ms/Sync ms/CopyMiB/Copy failed/Sync failed</th><th>RGA direct bind Bind/failed/Import count/ms/failed/frames/UINT8 fused frames/INT8 fallback frames/Requant count/ms/failed/Normalize bypass</th><th>MPP DMA-BUF Import/ms/failed/frames/fallback/source MiB</th><th>Output Native/Float/Compat/NativeMiB/FloatMiB</th><th>Quantized DFL/Class ms</th><th>Direct candidates calls/failed/scanned/decoded/Sum prefilter/skipped MiB</th><th>YOLO Post/NMS</th><th>RGA/failed</th><th>MPP encode ms/failed/RGA frames/RGA failed/CPU fallback</th><th>MPP decode/failed/fallback</th><th>Copy-out ms/decode/copy/RGA frames/CPU fallback/early drop/failed</th><th>OSD ms</th><th>Publish ms</th><th>First frame avg/process max ms</th><th>Preview streams/publishers peak</th><th>Raw/algorithm preview peak</th><th>SRS streams/clients peak</th><th>Start/stop/failure delta</th></tr>
   ${mediaRows}
 </table>
-<h2>分任务汇总</h2>
+<h2>Per-Task Summary</h2>
 <table>
-  <tr><th>路数</th><th>任务</th><th>策略</th><th>算法ID</th><th>绑定数</th><th>最低处理FPS</th><th>最低FPS达标率</th><th>最大缺失率</th><th>平均丢弃率</th><th>最大主节点ms</th><th>最大关键/端到端ms</th></tr>
+  <tr><th>Channels</th><th>Task</th><th>Strategy</th><th>Algorithm ID</th><th>Bindings</th><th>Min processing FPS</th><th>Min FPS attainment rate</th><th>Max missing rate</th><th>Average discard rate</th><th>Max primary node ms</th><th>Max critical/end-to-end ms</th></tr>
   ${taskRows}
 </table>
-<h2>阈值判定明细</h2>
+<h2>Threshold Verdict Details</h2>
 <table>
-  <tr><th>路数</th><th>任务</th><th>策略</th><th>指标</th><th>阈值</th><th>实测</th><th>结果</th></tr>
+  <tr><th>Channels</th><th>Task</th><th>Strategy</th><th>Metric</th><th>Threshold</th><th>Measured</th><th>Result</th></tr>
   ${verdictRows}
 </table>
 </body></html>`;
@@ -486,7 +486,7 @@ function formatTaskList(tasks, legacyAlgorithmId, legacyAlgorithmName) {
 
 function formatTargetFps(tasks, legacyTargetFps) {
   if (!Array.isArray(tasks) || !tasks.length) {
-    return legacyTargetFps ?? '未提取到';
+    return legacyTargetFps ?? 'not extracted';
   }
   return tasks.map((task) => `${task.id}=${task.targetFps ?? 'N/A'}`).join('; ');
 }
@@ -499,7 +499,7 @@ function formatTaskStrategies(tasks) {
 }
 
 function formatPreviewProfile(profile) {
-  if (!profile || profile.mode === 'none') return 'none（后台推理）';
+  if (!profile || profile.mode === 'none') return 'none (background inference)';
   return `${profile.mode}; streams=${profile.streamLimit ?? 'all'}; clients/stream=${profile.clientsPerStream ?? 1}`;
 }
 
@@ -636,7 +636,7 @@ function isRuntimeThresholdBottleneck(bottleneck) {
   if (!bottleneck || bottleneck.phase !== 'hold') return false;
   if (bottleneck.source != null) return bottleneck.source === 'runtime-threshold';
   const reason = String(bottleneck.reason ?? '');
-  if (/RunningDetail|unavailable|consecutive samples|60s average|\bmemory\b|\bCPU\b|\bNPU\b|discardRate\s*>|\bdisk\b|task.*bind|readiness|timed out|任务绑定/i.test(reason)) {
+  if (/RunningDetail|unavailable|consecutive samples|60s average|\bmemory\b|\bCPU\b|\bNPU\b|discardRate\s*>|\bdisk\b|task.*bind|readiness|timed out/i.test(reason)) {
     return false;
   }
   return gateKindsFromBottleneck(bottleneck).size > 0;
@@ -682,12 +682,12 @@ function gateKindsFromFailure(failure) {
 function gateKindsFromText(value) {
   const text = String(value ?? '');
   const kinds = new Set();
-  if (/fpsRatio|FPS达标率/i.test(text)) kinds.add('fps-ratio');
-  if (/missingRate|采样缺失|telemetry.*missing/i.test(text)) kinds.add('missing');
-  if (/meanDiscard|avgDiscard|平均丢弃/i.test(text)) kinds.add('discard');
-  if (/packetDiscard|网络丢包/i.test(text)) kinds.add('packet-discard');
-  if (/\bdisk\b|磁盘/i.test(text)) kinds.add('disk');
-  if (/latency|延时|延迟/i.test(text)) kinds.add('latency');
+  if (/fpsRatio|FPS attainment rate/i.test(text)) kinds.add('fps-ratio');
+  if (/missingRate|sample missing|telemetry.*missing/i.test(text)) kinds.add('missing');
+  if (/meanDiscard|avgDiscard|average discard/i.test(text)) kinds.add('discard');
+  if (/packetDiscard|packet loss/i.test(text)) kinds.add('packet-discard');
+  if (/\bdisk\b/i.test(text)) kinds.add('disk');
+  if (/latency/i.test(text)) kinds.add('latency');
   if (!kinds.has('fps-ratio') && /\bfps\b/i.test(text)) kinds.add('throughput');
   return kinds;
 }

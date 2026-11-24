@@ -1,25 +1,24 @@
 ---
-title: 社区
-description: AnetVision 社区贡献的操作案例、实践记录和集成笔记。
+title: Community
+description: Community-contributed recipes, cases, and field notes for AnetVision.
 ---
 
-# 社区
+# Community
 
-社区页面用于收录真实使用场景中的操作案例。这些内容有价值，但通常比官方教程更具体，可能依赖贡献者自己的模型、视频、硬件、Docker 环境或操作路径。
+Community pages collect real-world workflows that are useful but too specific for the official tutorials.
 
-官方教程保持维护者验证过的长期稳定路径。社区案例会做基本清晰度、安全性和可复现性审核，但不等同于面向所有部署环境的官方兼容性承诺。
+Official tutorials describe maintainer-verified, long-lived paths. Community cases may depend on a contributor's model, video, hardware, Docker environment, or operating procedure. They are reviewed for clarity and safety, but they are not compatibility guarantees for every deployment.
 
-## 内容分区
+## Sections
 
-| 分区 | 用途 |
+| Section | Purpose |
 | --- | --- |
-| [操作案例](cases/index.md) | 社区提交的模型导入、部署实践、集成流程和排障经验。 |
-| [案例模板](cases/template.md) | 新增社区案例时应使用的结构。 |
+| [Recipes and Cases](cases/index.md) | Contributor-submitted workflows, model import examples, deployment notes, and integration recipes. |
+| [Case Template](cases/template.md) | Required structure for new community cases. |
 
-## 贡献规则
+## Contribution Rules
 
-- 社区案例不要直接改写官方教程。
-- 说明模型、视频和素材来源，并补充许可信息。
-- 不要提交大模型权重、私有下载链接、凭据、客户数据或内网细节。
-- 截图入库前必须脱敏。
-- 案例进入文档站时，中英文页面应保持一致。
+- Keep official tutorial changes separate from community case changes.
+- Include model, video, and asset sources with license notes.
+- Do not commit large model weights, private download links, credentials, customer data, or private network details.
+- Sanitize screenshots before adding them to the repository.

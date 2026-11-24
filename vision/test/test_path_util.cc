@@ -244,7 +244,7 @@ TEST_CASE("PathUtil: strict root resolution fails closed", "[path-util][security
 }
 
 TEST_CASE("PathUtil: path component validation", "[path-util][security]") {
-    REQUIRE(IsSafePathComponent("task-01_中文"));
+    REQUIRE(IsSafePathComponent("task-01_é€"));
     REQUIRE_FALSE(IsSafePathComponent(""));
     REQUIRE_FALSE(IsSafePathComponent("."));
     REQUIRE_FALSE(IsSafePathComponent(".."));
@@ -354,6 +354,6 @@ TEST_CASE("PathUtil edge: IsWithinRoot empty and repeated separators", "[path-ut
 
 TEST_CASE("PathUtil edge: unicode path component", "[path-util][edge]") {
     SECTION("Chinese characters accepted in safe component") {
-        REQUIRE(IsSafePathComponent("task-01_中文"));
+        REQUIRE(IsSafePathComponent("task-01_é€"));
     }
 }

@@ -9,7 +9,7 @@
 
         <div class="info-item info-item-spacer"></div>
 
-        <!-- 检测照 -->
+        <!-- Detection photo -->
         <div class="info-item" v-if="detailData.detectedPicture">
           <span class="info-item-title">{{ t('event.detectedImage') }}{{ localeColon }}</span>
           <el-image 
@@ -30,7 +30,7 @@
           </el-image>
         </div>
 
-        <!-- 全景照 -->
+        <!-- Panoramic photo -->
         <div class="info-item" v-if="detailData.fullPicture">
           <span class="info-item-title">{{ t('event.fullImage') }}{{ localeColon }}</span>
           <el-image 
@@ -51,7 +51,7 @@
           </el-image>
         </div>
 
-        <!-- 车辆信息 -->
+        <!-- Vehicle information -->
         <template v-if="checkObj(vehicleData)">
           <div class="info-item">
             <span class="info-item-title">{{ t('event.vehiclePlateNumber') }}{{ localeColon }}</span>
@@ -91,7 +91,7 @@
 
         <div class="info-item info-item-spacer"></div>
 
-        <!-- 所属通道 -->
+        <!-- Channel -->
         <div class="info-item">
           <span class="info-item-title">{{ t('event.channel') }}{{ localeColon }}</span>
           <span class="info-item-content">{{ detailData.channelName }}</span>
@@ -99,7 +99,7 @@
 
         <div class="info-item info-item-spacer"></div>
 
-        <!-- 告警时间 -->
+        <!-- Alarm time -->
         <div class="info-item">
           <span class="info-item-title">{{ t('event.captureTime') }}{{ localeColon }}</span>
           <span class="info-item-content">{{ dateFormat(Number(detailData.timestamp)) }}</span>

@@ -11,8 +11,7 @@
       "algorithmCode": "7463",
       "scheduleId": "public-benchmark",
       "targetFps": 3,
-      "templateFile": "7463_No Safety Helmet_20260629094147.json",
-      "displayNameZhCN": "安全帽检测 7463"
+      "templateFile": "7463_No Safety Helmet_20260629094147.json"
     }
   ],
   "targetFps": 3,
@@ -32,8 +31,8 @@
     "stepNumber": 8,
     "channels": 8,
     "reasons": [
-      "安全帽检测 7463: 关键链路延时ms 245.2ms，阈值 200ms",
-      "安全帽检测 7463: 检测节点延时 217.3ms，阈值 150ms"
+      "No Safety Helmet 7463: critical-path latency 245.2 ms, threshold 200 ms",
+      "No Safety Helmet 7463: detection-node latency 217.3 ms, threshold 150 ms"
     ],
     "reasonsEn": [
       "Critical-path latency reached 245.2 ms, above the 200 ms threshold.",
@@ -59,8 +58,5 @@
   },
   "startedAt": "2026-07-03T11:00:32.902Z",
   "endedAt": "2026-07-03T11:06:17.564Z",
-  "sampleCount": 110,
-  "scenarioNameZhCN": "安全帽算法 x86 基线压测 (7463)",
-  "algorithmNameZhCN": "No Safety Helmet",
-  "conclusionZhCN": "容量上限：7 路；8 路开始不满足通过条件，原因：安全帽检测 7463: 关键链路延时ms 245.2ms，阈值 200ms; 安全帽检测 7463: 检测节点延时 217.3ms，阈值 150ms"
+  "sampleCount": 110
 }

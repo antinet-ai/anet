@@ -37,7 +37,7 @@
         </div>
       </div>
 
-      <!-- 列表视图 -->
+      <!-- List view -->
       <el-table 
         ref="eventTableRef"
         :data="tableData" 
@@ -133,7 +133,7 @@
         </el-table-column>
       </el-table>
 
-      <!-- 分页 -->
+      <!-- Pagination -->
       <div class="pagination-container">
         <el-pagination 
           @size-change="handleSizeChange" 
@@ -494,7 +494,7 @@ const handleImageClick = (row, type) => {
       imageUrl = row.fullPicture
     }
     // proxy.$imgView([imageUrl])
-    console.log('预览图片:', imageUrl)
+    console.log('Preview image:', imageUrl)
   }
 }
 

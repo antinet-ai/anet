@@ -6,7 +6,7 @@
   "reduce": "",
   "models": [
     {
-      "name": "yolov11检测",
+      "name": "YOLOv11 Detection",
       "file_name": "",
       "file_md5": "",
       "max_batch": 1,

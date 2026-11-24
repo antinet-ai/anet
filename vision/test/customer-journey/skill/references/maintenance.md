@@ -1,25 +1,25 @@
-# 持续补充用例
+# Adding cases over time
 
-唯一维护入口是 `test/customer-journey/AnetVision-客户旅程测试用例.xlsx`。原 v0.1 为历史评审稿；正式主库保留其用例编号和覆盖表，并增加执行必需字段。`suite.json` 自动生成，仅用于 GitHub 查看文字差异。`coverage.json` 是早期源码盘点参考，不能代替工作簿更新。
+The only maintenance entry point is `test/customer-journey/AnetVision-Customer-Journey-Test-Cases.xlsx`. The original v0.1 is a historical review draft; the maintained casebook keeps its case IDs and coverage sheets and adds the fields execution needs. `suite.json` is generated and used only for viewing text diffs on GitHub. `coverage.json` is an early source inventory reference and never replaces updating the workbook.
 
-主要功能快测维护入口是 `test/customer-journey/AnetVision-主要功能客户旅程测试用例.xlsx`；`quick-suite.json` 是它的生成镜像。新增快测用例继续使用未占用的 Q 编号，补全“主要用例”的资源、全量来源映射、预计耗时与清理，以及“步骤与验收”的逐步操作、预期、证据。保留历史编号，更新“评审总览”A3 的版本。执行结果只写每轮 run，不写回用例库。变更后对该工作簿执行 `compile --workbook ... --output test/customer-journey/quick-suite.json` 与相同参数加 `--check`，并运行快测集成测试。
+The core feature quick test is maintained in `test/customer-journey/AnetVision-Core-Feature-Customer-Journey-Test-Cases.xlsx`; `quick-suite.json` is its generated mirror. New quick test cases take an unused Q ID, fill in the resources, full-suite source mapping, estimated duration and cleanup in "Core Cases", and the step actions, expectations and evidence in "Steps and Checks". Keep historical IDs and update the version in "Overview" A3. Execution results are written only to each run, never back to the casebook. After a change, run `compile --workbook ... --output test/customer-journey/quick-suite.json` on that workbook, then the same arguments with `--check`, and run the quick test integration tests.
 
-保留 sheet 名及第 4 行列名，数据从第 5 行开始。定义字段使用普通文字，编译器不执行公式。总览的统计公式允许保留。“文档类型”必须为“用例库”；结果工作簿不能作为主库输入。
+Keep the sheet names and the column names in row 4; data starts in row 5. Definition fields use plain text, and the compiler never evaluates formulas. The summary formulas in the overview may stay. "Document type" must be "Casebook"; a result workbook cannot be used as casebook input.
 
-- **详细用例**：在 Excel 表格末尾新增行，取模块下未使用编号，例如 FACE-015。填写标题、旅程、模块、P0/P1/P2、前置、操作步骤、预期、清理、适用边界、来源、执行方式、回归层级；T 列“修订”填正整数，U 列“资源编号”用分号分隔，V 列“执行器”按相近用例填写。步骤每行一个动作，生成 S01、S02 等编号；预期生成 A01。
-- **资源与缺口**：登记通用资源 ID、名称、类型、准备要求和必填字段。实际地址/账号/密码/素材路径放在 ignored 私有配置中，用 ID 绑定。
-- **设备矩阵**：每行实例 ID 与“关联用例”生成独立检查；多个用例用分号分隔。
-- **参数覆盖**：每行 PAR 编号及“关联用例”生成参数检查，包含默认值、约束、依赖和语义。
-- **组件覆盖**：目录和组件 ID 共同形成检查编号；“关联用例”决定归属。
-- **接口覆盖**：每行 APIREF 编号分别为 API-001/002 生成认证和契约检查。“业务用例”供导航，具体业务步骤仍维护在详细用例。
-- **补充检查**：填写用例 ID、自定义检查 ID（字母/数字/横线/下划线）和可判定内容，生成 EXTRA 检查。禁止重复编号或引用不存在的用例。
-- **客户旅程 / 功能覆盖 / 算法覆盖**：评审导航与覆盖参考；新增功能需同步这些表及对应可执行用例。
+- **Test Cases**: add a row at the end of the Excel table, using an unused ID in the module, for example FACE-015. Fill in the title, journey, module, P0/P1/P2, preconditions, steps, expected result, cleanup, applicability, source, execution method and regression tier; column T "Revision" takes a positive integer, column U "Resource IDs" is separated by semicolons, and column V "Executor" follows similar cases. Steps hold one action per line and generate S01, S02 and so on; the expected result generates A01.
+- **Resources and Gaps**: register the shared resource ID, name, type, preparation and required fields. Actual addresses, accounts, passwords and material paths go in the ignored private configuration, bound by ID.
+- **Device Matrix**: each row's instance ID and "Linked cases" generate an independent check; separate multiple cases with semicolons.
+- **Parameter Coverage**: each row's PAR ID and "Linked cases" generate a parameter check that includes the default, constraint, dependencies and meaning.
+- **Component Coverage**: the directory and component ID together form the check ID; "Linked cases" decides ownership.
+- **API Coverage**: each row's APIREF ID generates an authentication check for API-001 and a contract check for API-002. "Business cases" is for navigation; the concrete business steps stay in Test Cases.
+- **Extra Checks**: fill in the case ID, a custom check ID (letters/digits/hyphens/underscores) and verifiable content to generate an EXTRA check. Duplicate IDs and references to cases that do not exist are rejected.
+- **Customer Journeys / Feature Coverage / Algorithm Coverage**: review navigation and coverage reference; new features must update these sheets and the matching executable cases.
 
-新增/修改后递增总览“用例库版本”（语义版本，如 1.2.0）；修改既有用例时递增其修订。原编号不复用。Excel 新行需扩展表格和总览范围；结果导出会按实际行重建计数。不要在主库填写本轮结果；主库结果列保持未执行和空白。
+After adding or changing cases, increase "Casebook version" in the overview (semantic version, such as 1.2.0); when changing an existing case, increase its revision. Old IDs are never reused. New Excel rows need the table and the overview ranges extended; the result export rebuilds the counts from the actual rows. Never fill in a run's results in the casebook; its result columns stay Not executed and empty.
 
-每轮独立保存工作簿和 JSON 快照。变更主库不会改变历史 run；不可编辑历史快照以声称旧结果覆盖新增检查。
+Each run saves its own workbook and JSON snapshots. Changing the casebook does not change historical runs; never edit a historical snapshot to claim that old results cover new checks.
 
-校验：
+Validation:
 
 ```text
 python tools/customer_journey.py compile
@@ -29,6 +29,6 @@ python -m unittest discover -s test/customer-journey -p "test_*.py"
 npm run docs:verify
 ```
 
-提交工作簿、生成的 `suite.json`、相关技能和工具修改。不可提交私有配置、个人素材、设备抓图及运行报告。同步仓库内 `skill/` 到本机 `.agents/skills/anetvision-full-test/` 后，检查安装副本与源文件一致。
+Commit the workbook, the generated `suite.json` and the related skill and tool changes. Never commit private configuration, personal material, device screenshots or run reports. After syncing the repository's `skill/` to the local `.agents/skills/anetvision-full-test/`, check that the installed copy matches the source files.
 
-库校验成功证明结构可用，不证明新增用例已经在设备上通过。新用例下一轮初始状态必须是未执行。
+A successful casebook validation proves the structure is usable, not that new cases have passed on a device. New cases must start the next run as Not executed.

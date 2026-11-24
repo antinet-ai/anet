@@ -3,7 +3,7 @@ import vue from '@vitejs/plugin-vue'
 import path from 'path'
 
 export default defineConfig(({ mode }) => {
-  // 加载环境变量
+  // Load environment variables
   const env = loadEnv(mode, process.cwd())
 
   return {

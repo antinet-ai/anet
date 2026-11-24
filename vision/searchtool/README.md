@@ -106,12 +106,12 @@ and runs `windeployqt` to copy Qt runtime DLLs.
 1. Start `SearchMain` or `visionbox-search` on the device.
 2. Run `VisionboxSearchTool.exe`.
 3. Select the Windows adapter in the same network as the device.
-4. Click `组播搜索`.
-5. If multicast is blocked, enter the known device IP and click `指定 IP 探测`.
+4. Click `Multicast Search`.
+5. If multicast is blocked, enter the known device IP and click `Probe IP`.
 6. Select a device.
 7. Edit WAN/eth0 settings.
 8. Enter administrator password.
-9. Click `应用到选中设备`.
+9. Click `Apply to Selected Device`.
 
 The current device-side legacy protocol only reliably supports WAN/eth0 modification. LAN/eth1 editing is disabled in the UI for now.
 

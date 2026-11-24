@@ -223,20 +223,20 @@ void MainWindow::buildUi() {
     setCentralWidget(root);
 
     m_interfaceCombo = new QComboBox(root);
-    m_refreshInterfacesButton = new QPushButton("刷新网卡", root);
-    m_searchButton = new QPushButton("组播搜索", root);
+    m_refreshInterfacesButton = new QPushButton("Refresh Interfaces", root);
+    m_searchButton = new QPushButton("Multicast Search", root);
     m_targetIpEdit = new QLineEdit(root);
-    m_targetIpEdit->setPlaceholderText("可选：指定设备 IP 单播探测");
-    m_probeIpButton = new QPushButton("指定 IP 探测", root);
+    m_targetIpEdit->setPlaceholderText("Optional: device IP for a unicast probe");
+    m_probeIpButton = new QPushButton("Probe IP", root);
     m_timeoutSpin = new QSpinBox(root);
     m_timeoutSpin->setRange(1, 30);
     m_timeoutSpin->setValue(5);
 
     auto* top = new QHBoxLayout();
-    top->addWidget(new QLabel("本机网卡", root));
+    top->addWidget(new QLabel("Local interface", root));
     top->addWidget(m_interfaceCombo, 2);
     top->addWidget(m_refreshInterfacesButton);
-    top->addWidget(new QLabel("超时(s)", root));
+    top->addWidget(new QLabel("Timeout (s)", root));
     top->addWidget(m_timeoutSpin);
     top->addWidget(m_searchButton);
     top->addWidget(m_targetIpEdit, 1);
@@ -244,22 +244,22 @@ void MainWindow::buildUi() {
     layout->addLayout(top);
 
     m_deviceTable = new QTableWidget(0, 7, root);
-    m_deviceTable->setHorizontalHeaderLabels({"IP", "SN", "型号", "版本", "WAN", "LAN", "更新时间"});
+    m_deviceTable->setHorizontalHeaderLabels({"IP", "SN", "Model", "Version", "WAN", "LAN", "Updated"});
     m_deviceTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     m_deviceTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_deviceTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     layout->addWidget(m_deviceTable, 3);
 
-    auto* configGroup = new QGroupBox("网络配置（当前旧协议：仅建议修改 WAN / eth0）", root);
+    auto* configGroup = new QGroupBox("Network configuration (legacy protocol: change WAN / eth0 only)", root);
     auto* grid = new QGridLayout(configGroup);
-    m_selectedLabel = new QLabel("未选择设备", configGroup);
+    m_selectedLabel = new QLabel("No device selected", configGroup);
     grid->addWidget(m_selectedLabel, 0, 0, 1, 4);
 
     m_wanRadio = new QRadioButton("WAN / eth0", configGroup);
     m_wanRadio->setChecked(true);
-    m_lanRadio = new QRadioButton("LAN / eth1（旧协议暂不建议修改）", configGroup);
+    m_lanRadio = new QRadioButton("LAN / eth1 (not recommended with the legacy protocol)", configGroup);
     m_lanRadio->setEnabled(false);
-    m_dhcpCheck = new QCheckBox("启用 DHCP", configGroup);
+    m_dhcpCheck = new QCheckBox("Enable DHCP", configGroup);
     grid->addWidget(m_wanRadio, 1, 0);
     grid->addWidget(m_lanRadio, 1, 1);
     grid->addWidget(m_dhcpCheck, 1, 2);
@@ -271,20 +271,20 @@ void MainWindow::buildUi() {
     m_dns2Edit = new QLineEdit(configGroup);
     auto* form = new QFormLayout();
     form->addRow("IP", m_ipEdit);
-    form->addRow("子网掩码", m_maskEdit);
-    form->addRow("网关", m_gatewayEdit);
+    form->addRow("Subnet mask", m_maskEdit);
+    form->addRow("Gateway", m_gatewayEdit);
     form->addRow("DNS1", m_dns1Edit);
     form->addRow("DNS2", m_dns2Edit);
 
     m_passwordEdit = new QLineEdit(configGroup);
     m_passwordEdit->setEchoMode(QLineEdit::Password);
-    m_passwordEdit->setPlaceholderText("管理员密码或密码 MD5");
-    m_passwordMd5Check = new QCheckBox("输入为明文，发送 MD5 大写", configGroup);
+    m_passwordEdit->setPlaceholderText("Admin password or password MD5");
+    m_passwordMd5Check = new QCheckBox("Input is plain text; send uppercase MD5", configGroup);
     m_passwordMd5Check->setChecked(true);
-    m_applyButton = new QPushButton("应用到选中设备", configGroup);
+    m_applyButton = new QPushButton("Apply to Selected Device", configGroup);
     m_applyButton->setEnabled(false);
     auto* authForm = new QFormLayout();
-    authForm->addRow("管理员密码", m_passwordEdit);
+    authForm->addRow("Admin password", m_passwordEdit);
     authForm->addRow("", m_passwordMd5Check);
     authForm->addRow("", m_applyButton);
 
@@ -327,7 +327,7 @@ void MainWindow::refreshInterfaces() {
     if (m_interfaceCombo->count() == 0) {
         m_interfaceCombo->addItem("0.0.0.0  default", QString());
     }
-    appendLog(QString("加载本机网卡 %1 个").arg(m_interfaceCombo->count()));
+    appendLog(QString("Loaded %1 local interfaces").arg(m_interfaceCombo->count()));
 }
 
 QString MainWindow::selectedInterfaceIp() const {
@@ -355,7 +355,7 @@ void MainWindow::searchMulticast() {
 void MainWindow::probeTargetIp() {
     const QString target = m_targetIpEdit->text().trimmed();
     if (!isIpv4Address(target)) {
-        QMessageBox::warning(this, "参数错误", "指定设备 IP 不是合法 IPv4 地址");
+        QMessageBox::warning(this, "Invalid parameter", "The device IP is not a valid IPv4 address");
         return;
     }
     startProbe(target);
@@ -363,7 +363,7 @@ void MainWindow::probeTargetIp() {
 
 void MainWindow::startProbe(const QString& targetIp) {
     m_pendingReqId = makeReqId();
-    appendLog(QString("开始搜索，网卡=%1 target=%2")
+    appendLog(QString("Search started, interface=%1 target=%2")
                   .arg(selectedInterfaceIp(), targetIp.isEmpty() ? m_group.toString() : targetIp));
     QJsonObject object{{"cmd", "probe"}, {"type", "req"}, {"reqId", m_pendingReqId}};
     startWorker(UdpCommandWorker::Command::Probe, targetIp, object);
@@ -382,12 +382,12 @@ void MainWindow::startWorker(UdpCommandWorker::Command command, const QString& t
                                     m_timeoutSpin->value(), this);
     connect(m_worker, &UdpCommandWorker::datagramReceived, this, &MainWindow::handleWorkerDatagram);
     connect(m_worker, &UdpCommandWorker::commandFailed, this, [this](const QString& message) {
-        appendLog(QString("UDP 操作失败：%1").arg(message));
-        QMessageBox::warning(this, "UDP 操作失败", message);
+        appendLog(QString("UDP operation failed: %1").arg(message));
+        QMessageBox::warning(this, "UDP operation failed", message);
     });
     connect(m_worker, &UdpCommandWorker::commandFinished, this, [this]() {
         if (m_pendingCommand == UdpCommandWorker::Command::Probe) {
-            appendLog(QString("搜索结束，当前列表 %1 台设备").arg(m_devices.size()));
+            appendLog(QString("Search finished, %1 devices listed").arg(m_devices.size()));
         }
         setBusy(false);
         m_worker->deleteLater();
@@ -419,11 +419,11 @@ void MainWindow::handleModifyAck(const QJsonObject& object) {
     setBusy(false);
     const int code = object.value("resCode").toInt(-1);
     const QString msg = object.value("resMsg").toString();
-    appendLog(QString("modifyNetCard 响应：resCode=%1 resMsg=%2").arg(code).arg(msg));
+    appendLog(QString("modifyNetCard response: resCode=%1 resMsg=%2").arg(code).arg(msg));
     if (code == 0) {
-        QMessageBox::information(this, "已发送", "设备已响应成功。请等待网络切换后用新 IP 重新搜索。");
+        QMessageBox::information(this, "Sent", "The device responded successfully. Wait for the network to switch, then search again with the new IP.");
     } else {
-        QMessageBox::warning(this, "修改失败", QString("resCode=%1\n%2").arg(code).arg(msg));
+        QMessageBox::warning(this, "Change failed", QString("resCode=%1\n%2").arg(code).arg(msg));
     }
 }
 
@@ -466,7 +466,7 @@ void MainWindow::selectDevice() {
 
 void MainWindow::loadDeviceToForm(const QJsonObject& payload) {
     const auto wan = mainCard(payload);
-    m_selectedLabel->setText(QString("当前设备：%1  SN=%2")
+    m_selectedLabel->setText(QString("Current device: %1  SN=%2")
                                  .arg(payload.value("_peerIp").toString(), devInfoValue(payload, "deviceSn")));
     m_dhcpCheck->setChecked(wan.value("dhcp").toInt() != 0);
     m_ipEdit->setText(wan.value("ipAddr").toString());
@@ -486,20 +486,20 @@ void MainWindow::updateDhcpState() {
 
 void MainWindow::applyNetwork() {
     if (!m_devices.contains(m_selectedKey)) {
-        QMessageBox::warning(this, "未选择设备", "请先选择设备");
+        QMessageBox::warning(this, "No device selected", "Select a device first");
         return;
     }
     if (m_passwordEdit->text().trimmed().isEmpty()) {
-        QMessageBox::warning(this, "缺少密码", "请输入管理员密码或密码 MD5");
+        QMessageBox::warning(this, "Password missing", "Enter the admin password or password MD5");
         return;
     }
     QString error;
     if (!validateNetworkForm(&error)) {
-        QMessageBox::warning(this, "网络参数错误", error);
+        QMessageBox::warning(this, "Invalid network settings", error);
         return;
     }
-    if (QMessageBox::question(this, "确认修改",
-                              "将使用旧搜索协议修改 WAN/eth0。配置错误可能导致设备临时失联，确认继续？") !=
+    if (QMessageBox::question(this, "Confirm Change",
+                              "This changes WAN/eth0 over the legacy search protocol. A wrong setting can leave the device unreachable for a while. Continue?") !=
         QMessageBox::Yes) {
         return;
     }
@@ -528,11 +528,11 @@ void MainWindow::applyNetwork() {
             {"passwd", passwordToSend()},
             {"netCard", netCard},
         };
-        appendLog(QString("发送 modifyNetCard 到 %1").arg(record.peerIp));
+        appendLog(QString("Sending modifyNetCard to %1").arg(record.peerIp));
         startWorker(UdpCommandWorker::Command::ModifyNetCard, record.peerIp, object);
     } catch (const std::exception& ex) {
         setBusy(false);
-        QMessageBox::warning(this, "修改失败", ex.what());
+        QMessageBox::warning(this, "Change failed", ex.what());
     }
 }
 
@@ -603,27 +603,27 @@ bool MainWindow::validateNetworkForm(QString* error) const {
     const QString dns1 = m_dns1Edit->text().trimmed();
     const QString dns2 = m_dns2Edit->text().trimmed();
     if (!isIpv4Address(ip)) {
-        *error = "IP 不是合法 IPv4 地址";
+        *error = "IP is not a valid IPv4 address";
         return false;
     }
     if (!isIpv4Address(mask)) {
-        *error = "子网掩码不是合法 IPv4 地址";
+        *error = "Subnet mask is not a valid IPv4 address";
         return false;
     }
     if (!gateway.isEmpty() && !isIpv4Address(gateway)) {
-        *error = "网关不是合法 IPv4 地址";
+        *error = "Gateway is not a valid IPv4 address";
         return false;
     }
     if (!sameSubnet(ip, mask, gateway)) {
-        *error = "网关必须和 IP 在同一网段";
+        *error = "Gateway must be on the same subnet as the IP";
         return false;
     }
     if (!dns1.isEmpty() && !isIpv4Address(dns1)) {
-        *error = "DNS1 不是合法 IPv4 地址";
+        *error = "DNS1 is not a valid IPv4 address";
         return false;
     }
     if (!dns2.isEmpty() && !isIpv4Address(dns2)) {
-        *error = "DNS2 不是合法 IPv4 地址";
+        *error = "DNS2 is not a valid IPv4 address";
         return false;
     }
     return true;

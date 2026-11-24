@@ -3,7 +3,7 @@ import mitt from 'mitt'
 
 const emitter = mitt()
 
-// 为了兼容 Vue 2 的 $emit 和 $on 语法
+// Keeps the Vue 2 style $emit and $on calls working
 export default {
   $emit: emitter.emit,
   $on: emitter.on,

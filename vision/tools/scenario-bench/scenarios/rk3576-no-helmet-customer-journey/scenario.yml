@@ -1,5 +1,5 @@
 name: rk3576-no-helmet-customer-journey
-displayName: RK3576 客户旅程（单路 5 FPS）
+displayName: RK3576 customer journey (1 channel, 5 FPS)
 sampleIntervalSec: 3
 
 channels:
@@ -11,7 +11,7 @@ channels:
 
 tasks:
   - id: no-helmet
-    displayName: 未戴安全帽检测
+    displayName: No Safety Helmet Detection
     type: cv
     algorithmId: "7463"
     scheduleId: "e89c6c6385e5454b35cde0d1653vg"

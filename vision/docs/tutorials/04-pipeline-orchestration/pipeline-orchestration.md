@@ -1,546 +1,548 @@
 ---
-title: 算法编排：修改与创建 Pipeline
-description: 理解 Pipeline 的输入、模型、规则和输出，安全修改已有任务，并从零创建区域入侵任务。
+title: "Pipeline Orchestration: Modify and Create Pipelines"
+description: Understand Pipeline inputs, models, rules, and outputs, safely change an existing task, and build a Region Intrusion task from scratch.
 prev:
-  text: VLM 与 DINO
+  text: VLM and DINO
   link: /tutorials/03-vlm-guide/vlm-guide
 next:
-  text: 第三方模型接入
+  text: Third-Party Model Integration
   link: /tutorials/05-model-porting/model-porting
 ---
 
-# 算法编排：修改与创建 Pipeline
+# Pipeline Orchestration: Modify and Create Pipelines
 
-| 项目 | 说明 |
+| Item | Details |
 | --- | --- |
-| 适合谁 | 需要修改业务逻辑或组合模型、规则与事件输出的高级用户和开发者 |
-| 完成后能做什么 | 看懂节点数据流，安全修改已有 Pipeline，并创建可验收的区域入侵 Pipeline |
-| 使用前提 | 已完成场景任务配置；了解通道、检测区域、参数和事件中心 |
-| 预计时间 | 修改路径约 25–35 分钟；新建路径约 50–75 分钟 |
-| 是否需要设备 | 需要运行中的 AnetVision 和至少一个可播放通道；示例使用当前已安装的行人模型 |
-| 最终验收结果 | 修改后的过滤规则可前后对比；新建 Pipeline 能检测区域内人员并形成可查询事件 |
+| Who this is for | Advanced users and developers who need to change business logic or combine models, rules, and event output |
+| What you will accomplish | Read node data flow, safely modify an existing Pipeline, and create an accepted Region Intrusion Pipeline |
+| Prerequisites | Complete scenario-task configuration and understand channels, detection areas, parameters, and Event Center |
+| Estimated time | About 25–35 minutes for modification and 50–75 minutes for a new Pipeline |
+| Device required | A running AnetVision instance and at least one playable channel; the example uses an installed pedestrian model |
+| Final acceptance result | A filter change can be compared before and after, and the new Pipeline detects a person in an area and creates a queryable event |
 
-本页提供两条独立路径：
+This page has two independent paths:
 
-- **路径 A：修改已有 Pipeline**，适合局部调整节点配置。
-- **路径 B：创建新的 Pipeline**，适合定义一条新的处理链。
+- **Path A: Modify an existing Pipeline** for a local node-setting change.
+- **Path B: Create a new Pipeline** for a new processing chain.
 
-修改正在被通道使用的任务会影响运行结果。先记录当前配置并使用 **保存并导出** 创建可恢复版本，最好把修改绑定到测试通道。导出包是回退材料，不替代测试隔离。
+Changing a task that is assigned to a running channel affects live output. Record current settings and create a recoverable package with **Save and Export** first, and bind the change to a test channel where possible. An export is rollback material; it does not replace test isolation.
 
-## 1. 先看懂 Pipeline
+## 1. Read a Pipeline First
 
-### 1.1 打开未戴安全帽任务
+### 1.1 Open the No Safety Helmet Task
 
-1. 打开 **任务配置 → 场景任务**。
+1. Open **Task Configuration → Scenario Task**.
 
-   ![从系统导航进入场景任务页面](images/img_01.webp)
+   ![Opening Scenario Task from system navigation](images/img_01.webp)
 
-2. 搜索并找到 **未戴安全帽**。
+2. Search for **No Safety Helmet**.
 
-   ![在场景任务列表中找到未戴安全帽](images/img_02.webp)
+   ![Finding No Safety Helmet in the task list](images/img_02.webp)
 
-3. 点击 **算法编排**。
+3. Click **Pipeline Orchestration**.
 
-   ![从未戴安全帽任务进入算法编排](images/img_03.webp)
+   ![Opening Pipeline Orchestration from No Safety Helmet](images/img_03.webp)
 
-4. 编排页显示从开始到结束的节点链。
+4. The page displays the node chain between Start and End.
 
-   ![未戴安全帽 Pipeline 的业务流程和节点顺序](images/img_04.webp)
+   ![The node order of the No Safety Helmet Pipeline](images/img_04.webp)
 
-当前内置模板顺序是：
+The current built-in template is:
 
-1. 视频解码
-2. 目标检测算法
-3. 追踪算法
-4. 类别过滤
-5. 目标分类算法
-6. 目标判断
-7. 灵敏度计算-计时
-8. 事件上报
+1. Video Decode
+2. Object Detection
+3. Tracking
+4. Category Filter
+5. Object Classification
+6. Target Evaluation
+7. Sensitivity Calculation - Timer
+8. Event Report
 
-仓库中的已安装任务实例也可能使用 **灵敏度计算-计数**。应以正在编辑的任务节点为准，不把模板和实例名称混为一谈。
+An installed task instance in the repository can instead use **Sensitivity Calculation - Counter**. Use the nodes in the task being edited; do not mix a template name with an instance name.
 
-### 1.2 输入、模型、规则和输出的关系
+### 1.2 Relate Inputs, Models, Rules, and Outputs
 
-| 层 | 当前常见节点 | 输入 | 输出 |
+| Layer | Current common nodes | Input | Output |
 | --- | --- | --- | --- |
-| 输入 | 视频解码 | 视频文件或网络流 | 可供推理的图像帧 |
-| 模型 | 目标检测算法、目标分类算法、检测/分割/语言视觉大模型 | 图像或上游目标 | 检测框、类别、分数、分割结果或语义判断 |
-| 规则 | 追踪算法、类别过滤、区域告警判断、目标判断、灵敏度计算 | 上游目标及属性 | 被关联、过滤或判定后的目标 |
-| 输出 | 事件上报 | 满足规则的结果 | 事件、抓拍图和可选视频片段 |
+| Input | Video Decode | Video file or network stream | Frames for inference |
+| Model | Object Detection, Object Classification, Detection/Segmentation/Vision-Language foundation models | Image or upstream target | Boxes, classes, scores, masks, or semantic decisions |
+| Rule | Tracking, Category Filter, Region Alarm, Target Evaluation, Sensitivity Calculation | Upstream targets and attributes | Associated, filtered, or evaluated targets |
+| Output | Event Report | Result that satisfies the rule | Event, capture, and optional video clip |
 
-数据按节点顺序向后传递：视频解码产生帧，检测产生目标，追踪关联跨帧身份，过滤与区域规则缩小候选，事件上报保存最终结果。下游只能使用上游实际提供的数据，所以：
+Data moves forward: decode creates frames, detection creates targets, tracking associates identities, filters and area rules reduce candidates, and Event Report persists the final result. A downstream node can use only data provided upstream. Therefore:
 
-- 区域判断不能放在产生目标之前；
-- 需要跟踪 ID 的规则不能直接消费未经追踪的单帧结果；
-- 目标分类通常需要上游先检测并裁剪目标；
-- 事件上报应位于最终业务判断之后。
+- Region Alarm cannot precede target creation.
+- A rule that needs a track ID cannot consume raw single-frame detections directly.
+- Object Classification normally needs detected target crops upstream.
+- Event Report should follow the final business decision.
 
-### 1.3 节点排序原则
+### 1.3 Node-Ordering Principles
 
-1. **先产生数据，再应用规则**：没有图像帧就不能推理，没有目标就不能做区域或类别规则。
-2. **尽早过滤无用结果**：在昂贵分类或大模型节点之前过滤无关类别和过小目标。
-3. **一个节点承担一个明确职责**：重复插入同类过滤或判断节点会让结果难以解释。
-4. **先验证最小链路，再逐项增加**：视频解码与检测通过后再加追踪、区域和事件。
-5. **用当前动作目录判断可用节点**：当前视频动作目录没有独立的“视频可视化叠加/OSD”节点。实时展示根据 Pipeline 输出元数据完成渲染；不要因为旧截图或旧说明而添加不存在的组件。
+1. **Produce data before applying a rule**: inference needs frames, and area or class rules need targets.
+2. **Filter early**: remove irrelevant classes and tiny targets before expensive classification or foundation-model work.
+3. **Give each node one clear responsibility**: duplicate filter or decision nodes make output difficult to explain.
+4. **Validate a minimal chain first**: prove decode and detection before restoring tracking, area, and event nodes.
+5. **Use the current action catalog**: it does not contain a standalone Video Visualization Overlay or OSD node. Live Display renders metadata produced by the Pipeline; do not add a nonexistent component because an older guide mentioned one.
 
-## 2. 路径 A：修改已有 Pipeline
+## 2. Path A: Modify an Existing Pipeline
 
-本例调整 **未戴安全帽** 中已经存在的 **类别过滤** 节点。当前模板已有该节点，所以不要重复添加。
+This example adjusts the existing **Category Filter** in No Safety Helmet. The current template already contains the node, so do not add a duplicate.
 
-### 2.1 先定义修改与验收
+### 2.1 Define the Change and Acceptance First
 
-| 项目 | 内容 |
+| Item | Content |
 | --- | --- |
-| 输入 | 同一段包含近处和远处人员的安全帽视频 |
-| 修改前 | 最小行人尺寸为 `60` |
-| 测试配置 | 临时改为 `100` |
-| 预期输出 | 远处小目标减少，近处清晰人员仍进入分类和事件规则 |
-| 验收 | 固定视频、ROI 和起点，对比实时目标与事件；通过后保留，否则恢复 `60` |
+| Input | The same safety-helmet clip containing near and distant people |
+| Before | Minimum Pedestrian Size is `60` |
+| Test setting | Temporarily change it to `100` |
+| Expected output | Fewer distant small targets; clear nearby people still reach classification and event rules |
+| Acceptance | Fix video, ROI, and start time, compare live targets and events, then keep the change or restore `60` |
 
-数值增大使过滤更严格，可能减少小目标噪声，也会增加远处行人漏报。旧版截图中曾把值改为 `40`，这会放宽过滤、让更多小目标通过，不能据此声称误报必然下降。
+Increasing the value makes filtering stricter. It can reduce small-target noise and also miss distant people. An older screenshot changed the value to `40`, which relaxes filtering and admits more small targets; it cannot be used to claim that false positives necessarily decrease.
 
-### 2.2 备份并检查节点
+### 2.2 Back Up and Inspect the Node
 
-1. 记录当前使用该任务的通道、区域、参数和运行状态。
-2. 进入算法编排，点击 **保存并导出**，给导出文件记录任务名、时间和当前版本。
-3. 确认 **类别过滤** 位于追踪之后、分类之前。
-4. 如果任务结构与当前模板不同，先理解差异，不直接套用数值。
+1. Record the channels, areas, parameters, and runtime state using the task.
+2. Enter the Pipeline and click **Save and Export**. Record task name, time, and current version for the file.
+3. Confirm that **Category Filter** is after Tracking and before Object Classification.
+4. If the task differs from the current template, understand the difference before applying a number.
 
-### 2.3 组件插入方法：只用于确实缺少过滤节点的测试副本
+### 2.3 How to Insert a Component: Only for a Test Copy That Truly Lacks the Filter
 
-下面的界面序列恢复了旧版“添加组件”完整操作。当前内置未戴安全帽任务已经有过滤节点；只有自建测试副本确实缺少它时才执行。
+The following UI sequence restores the complete Add Component procedure. The built-in No Safety Helmet task already has the filter; perform this only in a custom test copy that does not.
 
-1. 在目标检测/追踪之后、昂贵分类之前点击加号。
+1. Click the plus sign after detection/tracking and before expensive classification.
 
-   ![在目标链的合适位置点击添加按钮](images/img_05.webp)
+   ![Clicking the add control at the intended location](images/img_05.webp)
 
-2. 点击 **添加组件**。
+2. Click **Add Component**.
 
-   ![从节点操作菜单选择添加组件](images/img_06.webp)
+   ![Selecting Add Component from the node action menu](images/img_06.webp)
 
-3. 面板分为算法动作与业务处理。找到当前界面显示的 **类别过滤**；较早截图可能显示“类别筛选”。
+3. The panel separates algorithm actions from business processing. Find **Category Filter**; an older screenshot may show the earlier Category Selection label.
 
-   ![算法动作与业务处理组件面板](images/img_07.webp)
+   ![The algorithm-action and business-processing component palette](images/img_07.webp)
 
-   ![从业务处理组件中选择类别过滤](images/img_08.webp)
+   ![Selecting Category Filter from business processing](images/img_08.webp)
 
-4. 确认节点插入预期位置，且没有重复过滤节点。
+4. Confirm that it was inserted at the intended position without duplicating another filter.
 
-   ![类别过滤节点插入模型链路](images/img_09.webp)
+   ![Category Filter inserted into the model chain](images/img_09.webp)
 
-5. 打开节点配置。
+5. Open its settings.
 
-   ![类别过滤节点的标签和尺寸配置](images/img_10.webp)
+   ![The Category Filter node and its label and size controls](images/img_10.webp)
 
-6. 目标标签选择行人。
+6. Select the pedestrian target label.
 
-   ![类别过滤节点选择行人标签](images/img_11.webp)
+   ![Selecting the pedestrian label in Category Filter](images/img_11.webp)
 
-7. 开启最小尺寸过滤。该节点的当前模板值为 `60`。
+7. Enable the minimum-size filter. The current template value is `60`.
 
-   ![类别过滤节点启用最小目标尺寸](images/img_12.webp)
+   ![Enabling the minimum target size](images/img_12.webp)
 
-### 2.4 修改参数并保存
+### 2.4 Change the Parameter and Save
 
-当前任务无需新增节点，直接选择现有 **类别过滤**，确认行人标签和最小尺寸开关，然后打开 **参数设置**。
+For the current task, select the existing **Category Filter**, confirm its pedestrian label and size switch, and open **Parameter Settings**.
 
-![参数设置中的模型、追踪、过滤和事件字段](images/img_13.webp)
+![Model, tracking, filter, and event fields under Parameter Settings](images/img_13.webp)
 
-旧版截图展示把最小行人尺寸改为 `40` 的位置；本次可解释试验改为 `100`，方向相反。
+The older screenshot shows where Minimum Pedestrian Size was changed to `40`; this controlled test uses `100`, the opposite direction.
 
-![最小行人尺寸参数的编辑位置](images/img_14.webp)
+![The editing location for Minimum Pedestrian Size](images/img_14.webp)
 
-保存 Pipeline。若页面提示节点未配置、链路断开或缺少原子模型，不要强行继续；先恢复必填项和上游输入。
+Save the Pipeline. If the page reports an unconfigured node, broken chain, or missing atomic model, do not force the save; restore required fields and upstream input first.
 
-![保存修改后的未戴安全帽 Pipeline](images/img_15.webp)
+![Saving the modified No Safety Helmet Pipeline](images/img_15.webp)
 
-### 2.5 启动测试通道并对比
+### 2.5 Start the Test Channel and Compare
 
-1. 返回 **视频接入**，找到绑定该任务的测试通道。
+1. Return to **Video Access** and find the test channel assigned to the task.
 
-   ![在视频接入中找到未戴安全帽测试通道](images/img_16.webp)
+   ![Finding the No Safety Helmet test channel](images/img_16.webp)
 
-2. 启动服务并确认状态“进行中”。
+2. Start the service and confirm **In Progress**.
 
-   ![启动修改后的未戴安全帽服务](images/img_17.webp)
+   ![Starting the modified No Safety Helmet service](images/img_17.webp)
 
-3. 进入实时展示。
+3. Open Live Display.
 
-   ![从运行中的测试通道进入实时展示](images/img_18.webp)
+   ![Opening Live Display from the running test channel](images/img_18.webp)
 
-4. 选择固定通道与同一视频起点。
+4. Select the fixed channel and video start point.
 
-   ![在实时展示中选择固定测试通道](images/img_19.webp)
+   ![Selecting the fixed test channel in Live Display](images/img_19.webp)
 
-5. 打开未戴安全帽算法叠加，记录近处和远处目标以及事件数量。
+5. Enable the No Safety Helmet overlay and record near targets, distant targets, and events.
 
-   ![实时展示中的未戴安全帽目标、分类和节点耗时](images/img_20.webp)
+   ![No Safety Helmet targets, classes, and node timing in Live Display](images/img_20.webp)
 
-通过标准：与修改前相比，远处小目标按预期减少，近处关键目标仍能被检测、分类并产生事件。关键目标漏报时，逐步降低到 `80` 或恢复 `60`，每次使用同一片段复测。不要用不同视频前后对比。
+Pass when distant small targets decrease as expected while critical nearby targets are still detected, classified, and reported. If critical targets are missed, try `80` or restore `60`, rerunning the same clip after every change. Do not compare different videos.
 
-## 3. 路径 B：从零创建区域入侵 Pipeline
+## 3. Path B: Create a Region Intrusion Pipeline from Scratch
 
-当前资源目录已有经过仓库配置验证的 **区域入侵** 模板。这里按它的实际最小闭环创建：
+The current resource tree contains a repository-validated **Region Intrusion** template. This guide recreates its actual minimum business loop:
 
-1. 视频解码
-2. 目标检测算法
-3. 追踪算法
-4. 类别过滤
-5. 区域告警判断
-6. 事件上报
+1. Video Decode
+2. Object Detection
+3. Tracking
+4. Category Filter
+5. Region Alarm
+6. Event Report
 
-当前模板**没有灵敏度计算节点**。区域告警判断自身提供检测时间与单位。后文保留灵敏度组件的操作说明，但不把它加入本例基线。
+The current template has **no Sensitivity Calculation node**. Region Alarm already contains Detection Time and Detection Time Unit. The optional sensitivity operation is retained later for explanation but is not added to the baseline.
 
-### 3.1 定义输入、配置、输出和验收
+### 3.1 Define Input, Configuration, Output, and Acceptance
 
-| 项目 | 内容 |
+| Item | Content |
 | --- | --- |
-| 输入 | 能正常播放且有人进出指定区域的视频通道 |
-| 模型 | 已安装的 `PedestrianDetection` 行人检测原子模型 |
-| 规则 | 追踪行人、保留行人类别、判断目标是否在主区域停留 |
-| 输出 | 带行人目标的区域入侵事件和抓拍图 |
-| 正样本 | 人员清晰进入区域并满足检测时间 |
-| 负样本 | 人员只在区域外经过 |
-| 验收 | 正样本有目标和事件；负样本无入侵事件；任务重启后仍运行 |
+| Input | A playable channel in which a person enters and leaves a designated area |
+| Model | Installed `PedestrianDetection` atomic model |
+| Rule | Track people, keep the pedestrian class, and evaluate target dwell in the primary area |
+| Output | Region Intrusion event with target and captured image |
+| Positive sample | A clearly visible person enters and satisfies Detection Time |
+| Negative sample | A person passes only outside the area |
+| Acceptance | Positive sample has target and event; negative sample has no intrusion event; task still works after restart |
 
-### 3.2 创建任务
+### 3.2 Create the Task
 
-1. 进入 **场景任务**。
+1. Open **Scenario Task**.
 
-   ![进入包含现有任务的场景任务页面](images/img_21.webp)
+   ![Opening the Scenario Task page with existing tasks](images/img_21.webp)
 
-2. 点击 **新建任务**。
+2. Click **New Task**.
 
-   ![在场景任务页面点击新建任务](images/img_22.webp)
+   ![Clicking New Task](images/img_22.webp)
 
-3. 在新建任务对话框中填写：任务名称“区域入侵检测-验证”、数据源类型“视频分析”、任务类型“检测/分析”。
+3. Enter task name “Region Intrusion Validation,” data source **Video Analysis**, and task type **Detection/Analysis**.
 
-   ![创建视频分析类型的区域入侵任务](images/img_23.webp)
+   ![Creating a video-analysis Region Intrusion task](images/img_23.webp)
 
-   ![填写区域入侵任务名称、数据源和任务类型](images/img_24.webp)
+   ![Entering the Region Intrusion name, source, and task type](images/img_24.webp)
 
-4. 确认保存，任务出现在列表中。
+4. Confirm. The new task appears in the list.
 
-   ![新建的区域入侵任务出现在场景任务列表](images/img_25.webp)
+   ![The new Region Intrusion task in the task list](images/img_25.webp)
 
-### 3.3 打开空白 Pipeline
+### 3.3 Open the Empty Pipeline
 
-1. 点击新任务的 **算法编排**。
+1. Click **Pipeline Orchestration** for the new task.
 
-   ![打开新建区域入侵任务的算法编排](images/img_26.webp)
+   ![Opening Pipeline Orchestration for the new task](images/img_26.webp)
 
-2. 空白流程只有开始和结束。
+2. The blank flow contains only Start and End.
 
-   ![只有开始和结束节点的空白 Pipeline](images/img_27.webp)
+   ![An empty Pipeline containing only Start and End](images/img_27.webp)
 
-3. 点击开始与结束之间的加号。
+3. Click the plus sign between them.
 
-   ![在空白 Pipeline 的节点之间点击加号](images/img_28.webp)
+   ![Clicking the plus sign in the empty Pipeline](images/img_28.webp)
 
-4. 选择 **添加组件**。
+4. Select **Add Component**.
 
-   ![从空白流程操作菜单选择添加组件](images/img_29.webp)
+   ![Selecting Add Component for the empty flow](images/img_29.webp)
 
-5. 组件面板中“算法动作”是模型能力，“业务处理”是解码、过滤、规则与上报。
+5. Algorithm Actions are model capabilities; Business Processing contains decode, filter, rule, and report nodes.
 
-   ![算法动作和业务处理组件面板](images/img_30.webp)
+   ![The algorithm-action and business-processing component palette](images/img_30.webp)
 
-### 3.4 按顺序添加基础节点
+### 3.4 Add the Baseline Nodes in Order
 
-#### 第一步：视频解码
+#### Step 1: Video Decode
 
-从业务处理组件选择 **视频解码**。
+Select **Video Decode** from Business Processing.
 
-![从业务处理组件中选择视频解码](images/img_31.webp)
+![Selecting Video Decode from business processing](images/img_31.webp)
 
-节点插入后应位于最前。
+It must be first.
 
-![视频解码节点位于 Pipeline 起点之后](images/img_32.webp)
+![Video Decode placed after Start](images/img_32.webp)
 
-打开节点确认其职责与输入；通常不需要业务参数。
+Open the node to confirm its input responsibility; it normally needs no business parameter.
 
-![检查视频解码节点配置](images/img_33.webp)
+![Inspecting the Video Decode configuration](images/img_33.webp)
 
-#### 第二步：目标检测算法
+#### Step 2: Object Detection
 
-在视频解码之后添加 **目标检测算法**。
+Add **Object Detection** after Video Decode.
 
-![从算法动作中选择目标检测算法](images/img_34.webp)
+![Selecting Object Detection from algorithm actions](images/img_34.webp)
 
-确认节点顺序为视频解码 → 目标检测。
+Confirm the order Video Decode → Object Detection.
 
-![目标检测节点连接在视频解码之后](images/img_35.webp)
+![Object Detection connected after Video Decode](images/img_35.webp)
 
-选择原子模型 `PedestrianDetection`（原子代码 `1001003`）和 `pedestrian` 标签。当前模板标签阈值约为 `0.63`；已安装模型页面值优先，不要复制其他模型的阈值。
+Select atomic model `PedestrianDetection` (atomic code `1001003`) and the `pedestrian` label. The current template label threshold is about `0.63`; the installed model's UI value takes precedence.
 
-![为目标检测节点选择行人原子模型和标签](images/img_36.webp)
+![Selecting the pedestrian atomic model and label](images/img_36.webp)
 
-#### 第三步：追踪算法
+#### Step 3: Tracking
 
-添加 **追踪算法**。
+Add **Tracking**.
 
-![从算法动作中选择追踪算法](images/img_37.webp)
+![Selecting Tracking from algorithm actions](images/img_37.webp)
 
-确认它位于目标检测之后。
+Place it after Object Detection.
 
-![追踪算法连接在目标检测之后](images/img_38.webp)
+![Tracking connected after Object Detection](images/img_38.webp)
 
-追踪输入选择 `PedestrianDetection`。当前区域入侵模板只暴露行人检测追踪半径 `2.3`；旧截图中的“运动状态/形变状态”来自当时动作配置，不应无条件照抄。
+Select `PedestrianDetection` as the tracking input. The current Region Intrusion template exposes only Pedestrian Detection Tracking Radius `2.3`; Movement State and Shape Change in the older screenshot came from an earlier action version and should not be copied automatically.
 
-![为追踪节点选择行人检测输入](images/img_39.webp)
+![Selecting pedestrian-detection input for Tracking](images/img_39.webp)
 
-#### 第四步：类别过滤
+#### Step 4: Category Filter
 
-在追踪后添加 **类别过滤**，保留 `pedestrian`，开启最小尺寸并从模板值 `60` 开始。操作方法与 2.3 节相同。它必须位于区域判断之前，避免非行人或过小目标进入业务规则。
+Add **Category Filter** after Tracking, keep `pedestrian`, enable the minimum size, and begin with template value `60`. Follow Section 2.3 for the controls. The node must precede Region Alarm so that non-pedestrian and tiny targets do not enter the rule.
 
-#### 第五步：区域告警判断
+#### Step 5: Region Alarm
 
-添加 **区域告警判断**。
+Add **Region Alarm**.
 
-![从业务处理组件中选择区域告警判断](images/img_40.webp)
+![Selecting Region Alarm from business processing](images/img_40.webp)
 
-确认它连接在类别过滤之后。
+Connect it after Category Filter.
 
-![区域告警判断连接在检测和过滤之后](images/img_41.webp)
+![Region Alarm connected after detection and filtering](images/img_41.webp)
 
-当前区域入侵模板的业务配置是：输出目的 **异常告警**、区域规则 **目标区域停留**、输入区域 **主区域**、停留开始条件 **目标位于区域内**。
+The current Region Intrusion template uses output purpose **Exception Alarm**, region rule
+**Target Region Stay**, input area **Primary Area**, and start condition **Target Inside Area**.
 
-![区域告警判断选择异常告警、目标区域停留和主区域](images/img_42.png)
+![Selecting Exception Alarm, Target Region Stay, and Primary Region in Region Alarm](images/img_42.png)
 
-旧版同位置截图曾使用“数量限制（离岗/聚集）”，那是另一类区域规则，不是区域入侵基线。区域入侵只使用当前页面的目标区域停留配置。
+An older screenshot at this step used Quantity Limit for absence and gathering. That is a different region rule, not the Region Intrusion baseline.
 
-#### 可选理解：灵敏度计算为何不在基线中
+#### Optional Concept: Why Sensitivity Is Not in the Baseline
 
-旧版流程曾在区域判断后添加 **灵敏度计算-计数**：
+An earlier flow added **Sensitivity Calculation - Counter** after Region Alarm:
 
-![从业务处理组件中选择灵敏度计算](images/img_43.webp)
+![Selecting Sensitivity Calculation from business processing](images/img_43.webp)
 
-![灵敏度计算节点插入区域判断之后](images/img_44.webp)
+![Sensitivity Calculation inserted after Region Alarm](images/img_44.webp)
 
-![配置灵敏度计算-计数节点](images/img_45.webp)
+![Configuring Sensitivity Calculation - Counter](images/img_45.webp)
 
-当前区域入侵模板已经在区域告警判断中提供 **检测时间** 和 **检测时间单位**，因此基线不再额外添加灵敏度节点。只有明确需要“命中数 / 窗口总数”语义、当前动作字段与运行实现已验证，并且正负样本证明有收益时，才在测试副本中添加；否则重复时间/计数规则会让触发条件难以解释。
+The current template already supplies **Detection Time** and **Detection Time Unit** under Region Alarm. Do not add a second sensitivity node unless the hit-count/window contract is verified in the current runtime and fixed positive and negative samples demonstrate a benefit. Otherwise duplicated time and count rules make the trigger difficult to explain.
 
-#### 第六步：事件上报
+#### Step 6: Event Report
 
-在最终规则之后添加 **事件上报**。
+Add **Event Report** after the final rule.
 
-![从业务处理组件中选择事件上报](images/img_46.webp)
+![Selecting Event Report from business processing](images/img_46.webp)
 
-确认事件上报位于结束节点之前。
+It must precede End.
 
-![事件上报连接在最终业务规则之后](images/img_47.webp)
+![Event Report connected after the final business rule](images/img_47.webp)
 
-选择 **带目标跟踪** 的触发类事件。是否附带视频片段会增加存储和传输；本地验收至少保留抓拍图。大模型审核是额外验证路径，本例关闭，避免把基础链路与二次审核同时引入。
+Select a tracked-target trigger event. Adding a video clip increases storage and transfer use; keep at least a captured image for local acceptance. LLM Review is an extra path and remains off so that it is not introduced together with the baseline chain.
 
-![配置区域入侵事件的跟踪和视频片段上报](images/img_48.webp)
+![Configuring tracking and video-clip reporting for Region Intrusion](images/img_48.webp)
 
-### 3.5 配置当前真实参数
+### 3.5 Configure Current Real Parameters
 
-打开 **参数设置**。
+Open **Parameter Settings**.
 
-![区域入侵 Pipeline 的参数设置入口](images/img_49.webp)
+![Opening Parameter Settings for the Region Intrusion Pipeline](images/img_49.webp)
 
-当前区域入侵模板的基线字段是：
+The current baseline fields are:
 
-| 节点 | 当前参数 | 模板值 | 作用 |
+| Node | Current parameter | Template value | Purpose |
 | --- | --- | ---: | --- |
-| 目标检测 | pedestrian 置信度/偏移 | 由模型阈值提供 | 控制行人候选是否接受 |
-| 目标检测 | pedestrian 检测方式 | 底部 | 用检测框底部、中心或顶部判断区域位置 |
-| 追踪 | 行人检测追踪半径 | 2.3 | 控制跨帧目标关联；这是算法尺度参数，不能直接解释为现实世界 2.3 米 |
-| 类别过滤 | 最小行人尺寸 | 60 | 过滤小于约 `60 × 60` 像素的行人 |
-| 区域告警判断 | 检测时间 | 0 | 目标在区域内需要持续的时间数值 |
-| 区域告警判断 | 检测时间单位 | 秒 | 与检测时间组合，支持毫秒、秒、分钟和小时 |
-| 事件上报 | 告警时间间隔（秒） | 3 | 相邻目标事件的最短间隔 |
-| 事件上报 | 告警次数 | 1 | 同类目标事件上报次数；`0` 表示不限 |
-| 事件上报 | 静止目标去重 | 关闭 | 是否抑制静止目标的重复事件 |
-| 事件上报 | 静止目标重叠率 | 0.2 | 静止目标相似判断参数 |
-| 事件上报 | 静止目标去重时间(小时) | 6 | 同一静止目标不重复上报的时长 |
-| 事件上报 | 全景图叠加轨迹 | 关闭 | 抓拍全景图是否显示目标轨迹 |
+| Object Detection | pedestrian confidence / offset | Supplied by model threshold | Accepts pedestrian candidates |
+| Object Detection | pedestrian Detection Position | Bottom | Uses box bottom, center, or top for area inclusion |
+| Tracking | Pedestrian Detection Tracking Radius | 2.3 | Cross-frame association scale; it must not be interpreted directly as 2.3 physical meters |
+| Category Filter | Minimum Pedestrian Size | 60 | Removes people smaller than about `60 × 60` pixels |
+| Region Alarm | Detection Time | 0 | Duration value for the target inside the area |
+| Region Alarm | Detection Time Unit | Seconds | Combines with Detection Time; milliseconds, seconds, minutes, and hours are available |
+| Event Report | Alarm Interval (seconds) | 3 | Minimum interval between target events |
+| Event Report | Alarm Count | 1 | Reports for the same target type; `0` is unlimited |
+| Event Report | Static Target Deduplication | Off | Suppresses repeated events from a stationary target |
+| Event Report | Static Target Overlap | 0.2 | Similarity parameter for a stationary target |
+| Event Report | Static Target Deduplication Time (hours) | 6 | Period during which a stationary target is not repeated |
+| Event Report | Overlay Trajectory on Panorama | Off | Draws a target trajectory on the captured panorama |
 
-![编辑行人置信度和检测框位置参数](images/img_50.webp)
+![Editing pedestrian confidence and detection position](images/img_50.webp)
 
-![编辑追踪历史字段与追踪半径的位置](images/img_51.webp)
+![Location of tracking history fields and tracking radius](images/img_51.webp)
 
-::: warning 截图字段存在版本差异
-下面旧截图中的“区域中目标数限制”和灵敏度字段来自旧版数量限制 + 灵敏度试验链，不属于当前区域入侵模板。当前区域入侵应配置 **检测时间 / 检测时间单位**，不要把离岗/聚集人数规则复制进来。
+::: warning Screenshot fields differ by version
+The older screenshots below show target-count limits and sensitivity from a Quantity Limit plus Sensitivity experiment. Those fields do not belong to the current Region Intrusion template. Configure **Detection Time / Detection Time Unit** instead of copying absence or gathering counts.
 :::
 
-![旧版区域规则参数位置与当前版本差异说明](images/img_52.webp)
+![Older region-rule parameter location and current-version warning](images/img_52.webp)
 
-![旧版灵敏度计数字段位置，仅用于识别可选节点](images/img_53.webp)
+![Older sensitivity-counter fields for identifying the optional node only](images/img_53.webp)
 
-事件上报参数仍用于控制间隔、次数、去重和轨迹。
+Event Report still controls interval, count, deduplication, and trajectory.
 
-![事件上报中的间隔、次数、去重和轨迹参数](images/img_54.webp)
+![Event Report interval, count, deduplication, and trajectory fields](images/img_54.webp)
 
-首次验证使用模板值和 **检测时间 = 0 秒**，先证明链路；需要排除瞬时进入时，再改为可解释的 1–3 秒并复测。不要同时增加检测时间、灵敏度和去重。
+For the first test, use template values and **Detection Time = 0 seconds** to prove the chain. To suppress a transient entry, then set an explainable 1–3 seconds and rerun. Do not increase Detection Time, Sensitivity, and deduplication at the same time.
 
-### 3.6 分配到视频通道
+### 3.6 Assign the Pipeline to a Video Channel
 
-1. 打开 **视频接入**。
+1. Open **Video Access**.
 
-   ![打开视频接入准备区域入侵测试通道](images/img_55.webp)
+   ![Opening Video Access for the Region Intrusion test channel](images/img_55.webp)
 
-2. 点击添加，创建离线视频通道并上传测试素材。
+2. Add an offline channel and upload the test media.
 
-   ![创建区域入侵离线视频通道并上传文件](images/img_56.webp)
+   ![Creating the Region Intrusion offline channel and uploading a file](images/img_56.webp)
 
-   ::: warning 截图中的上传限制已过时
-   截图显示“最大 1 GB”，当前版本采用分片上传并根据设备实时安全可用空间接纳文件。容量不足时以当前页面显示的所需空间、可用空间和建议动作为准。
+   ::: warning The upload limit shown in the screenshot is obsolete
+   The image says “maximum 1 GB.” The current version uses chunked upload and admits a file according to the device's real-time safe available space. Use current required-space, available-space, and suggested-action messages.
    :::
 
-3. 从通道操作进入 **场景任务分配**。
+3. Open **Scenario Task Assignment** from the channel.
 
-   ![从区域入侵测试通道进入场景任务分配](images/img_57.webp)
+   ![Opening Scenario Task Assignment from the test channel](images/img_57.webp)
 
-4. 页面显示可选任务与当前服务配置。
+4. The page displays available tasks and current service configuration.
 
-   ![区域入侵测试通道的场景任务分配页面](images/img_58.webp)
+   ![Scenario Task Assignment for the Region Intrusion test channel](images/img_58.webp)
 
-5. 选择 **区域入侵检测-验证**。
+5. Select **Region Intrusion Validation**.
 
-   ![选择刚创建的区域入侵检测任务](images/img_59.webp)
+   ![Selecting the new Region Intrusion task](images/img_59.webp)
 
-6. 在 **检测区域** 中点击 **新增区域**。
+6. Under **Detection Area**, click **Add Area**.
 
-   ![为区域入侵任务新增主区域](images/img_60.webp)
+   ![Adding the Region Intrusion primary area](images/img_60.webp)
 
-7. 输入区域名称。
+7. Enter an area name.
 
-   ![填写区域入侵主区域名称](images/img_61.webp)
+   ![Naming the Region Intrusion primary area](images/img_61.webp)
 
-8. 调整多边形，使正样本人员会进入而负样本人员保持在外。
+8. Adjust the polygon so that the positive sample enters and the negative sample remains outside.
 
-   ![调整区域入侵主区域位置](images/img_62.webp)
+   ![Adjusting the Region Intrusion primary area](images/img_62.webp)
 
-9. 在 **运行策略** 中选择当前有效时段。离线视频播放次数允许 `0–100`：`0` 表示无限循环，`1–100` 表示总播放次数。
+9. Make the current time active under **Running Strategy**. Offline Video Play Count accepts `0–100`:
+   `0` loops indefinitely, while `1–100` is the total number of plays.
 
-   ![设置区域入侵任务的离线视频运行策略](images/img_63.webp)
+   ![Setting the offline-video running strategy](images/img_63.webp)
 
-10. 保存并启用服务。
+10. Save and enable the service.
 
-    ![保存并启用区域入侵任务](images/img_64.webp)
+    ![Enabling and saving the Region Intrusion task on a channel](images/img_64.webp)
 
-### 3.7 验收输入、输出和重启
+### 3.7 Accept Input, Output, and Restart
 
-1. 进入 **实时展示**。
+1. Open **Live Display**.
 
-   ![从运行中的区域入侵通道进入实时展示](images/img_65.webp)
+   ![Opening Live Display for the running Region Intrusion channel](images/img_65.webp)
 
-2. 选择测试通道。
+2. Select the test channel.
 
-   ![在实时展示中选择区域入侵测试通道](images/img_66.webp)
+   ![Selecting the Region Intrusion channel in Live Display](images/img_66.webp)
 
-3. 开启该任务的算法叠加，确认区域和行人目标。
+3. Enable the task overlay and verify the area and pedestrian target.
 
-   ![区域入侵任务的目标框与区域叠加](images/img_67.webp)
+   ![Region Intrusion target and area overlays](images/img_67.webp)
 
-4. 播放负样本，区域外人员不应形成入侵事件；播放正样本，人员进入区域并满足检测时间后应出现事件。
+4. Play the negative sample; a person outside the area must not create an intrusion event. Play the positive sample; a person entering and satisfying Detection Time should create one.
 
-   ![区域内人员触发的实时事件提示](images/img_68.webp)
+   ![A live event indication caused by a person inside the region](images/img_68.webp)
 
-5. 在事件中心核对事件类型、通道、抓拍图和时间。
+5. Check event type, channel, capture, and time in Event Center.
 
-   ![事件中心保存的区域入侵记录](images/img_69.webp)
+   ![The persisted Region Intrusion record in Event Center](images/img_69.webp)
 
-6. 停止并重新启动任务，重复一段正样本。
+6. Stop and restart the task, then replay a positive segment.
 
-最终通过标准：节点持久化且无断链，正样本有行人目标和一条可解释事件，负样本无入侵事件，重启后仍能处理视频和输出事件。
+Pass when nodes persist without a broken connection, the positive sample has a pedestrian target and one explainable event, the negative sample has no intrusion event, and restart preserves processing and output.
 
-## 4. 当前节点速查
+## 4. Current Node Reference
 
-当前视频动作目录包含下列能力；图片分析还有对应的图片动作变体。
+The current video action catalog contains the following capabilities; Image Analysis has corresponding image-action variants.
 
-图片编排使用图片目标筛选、目标/整图判断、条件分支、图片库比对、双图特征比对和图片结果输出，不沿用下表的视频解码、跟踪、区域与多帧节点。具体顺序和限制见[图片编排说明](../../guide/image-analysis.md#调整图片编排)，返回协议见[图片 API 指南](../../reference/image-detection-api.md)。
+Image workflows use image target filters, target/image rules, branches, library matching, two-image feature comparison, and image result output. They do not reuse the video decoding, tracking, region, or multi-frame nodes below. See [image orchestration](../../guide/image-analysis.md#adjust-image-orchestration) for ordering and constraints, and the [image API guide](../../reference/image-detection-api.md) for results.
 
-| 类型 | 当前节点 | 典型输入与输出 |
+| Type | Current nodes | Typical input and output |
 | --- | --- | --- |
-| 输入 | 视频解码 | 视频 → 帧 |
-| 基础推理 | 目标检测、目标分类、关键点、特征提取、文字识别 | 帧或目标 → 框、类别、关键点、特征或文字 |
-| 追踪 | 追踪算法 | 跨帧目标 → 关联 ID 和状态 |
-| 大模型 | 检测视觉大模型、分割视觉大模型、语言视觉大模型 | 图像与提示词 → 框、分割或语义判断 |
-| 过滤与判断 | 类别过滤、目标判断、区域告警判断 | 上游目标 → 过滤或业务命中结果 |
-| 多帧容错 | 灵敏度计算-计时、灵敏度计算-计数 | 连续结果 → 计时或计数后的命中 |
-| 输出 | 事件上报 | 业务结果 → 事件、抓拍和可选视频片段 |
+| Input | Video Decode | Video → frames |
+| Basic inference | Object Detection, Object Classification, Keypoint, Feature Extraction, Text Recognition | Frame or target → boxes, classes, keypoints, features, or text |
+| Tracking | Tracking | Cross-frame targets → associated IDs and state |
+| Foundation models | Detection, Segmentation, and Vision-Language foundation models | Image and prompt → boxes, masks, or semantic decisions |
+| Filter and evaluation | Category Filter, Target Evaluation, Region Alarm | Upstream targets → filtered or business-matched output |
+| Multi-frame tolerance | Sensitivity Calculation - Timer / Counter | Continuous output → time- or count-qualified match |
+| Output | Event Report | Business result → event, capture, and optional clip |
 
-没有独立 OSD 动作。实时展示能否显示框、标签、轨迹和耗时，取决于上游元数据、任务是否启用可视化以及当前渲染实现，不应通过添加不存在的节点排障。
+There is no standalone OSD action. Whether Live Display shows boxes, labels, trajectories, and timing depends on upstream metadata, task visualization, and the current renderer. Do not troubleshoot by adding a nonexistent node.
 
-## 5. 可复用 Pipeline 形态
+## 5. Reusable Pipeline Shapes
 
-这些是职责顺序，不是可以无条件复制的固定模板：
+These are responsibility orders, not fixed templates to copy without validation.
 
-### 检测与事件
+### Detection and Event
 
-视频解码 → 目标检测 → 可选追踪/类别过滤 → 事件上报。
+Video Decode → Object Detection → optional Tracking / Category Filter → Event Report.
 
-适用于输出固定类别目标，但事件上报是否需要业务判断取决于项目。
+Use for fixed-class output, but whether business evaluation is required before reporting depends on the task.
 
-### 检测与区域规则
+### Detection and Region Rule
 
-视频解码 → 目标检测 → 追踪 → 类别过滤 → 区域告警判断 → 事件上报。
+Video Decode → Object Detection → Tracking → Category Filter → Region Alarm → Event Report.
 
-适用于区域入侵；聚集、离岗和绊线会使用区域告警判断的其他规则与参数，不能只改任务名。
+Use for Region Intrusion. Gathering, absence, and tripwire use other Region Alarm rules and parameters; changing only the task name is insufficient.
 
-### 检测后分类
+### Detect Then Classify
 
-视频解码 → 目标检测 → 追踪 → 类别过滤 → 目标分类 → 目标判断 → 可选灵敏度 → 事件上报。
+Video Decode → Object Detection → Tracking → Category Filter → Object Classification → Target Evaluation → optional Sensitivity → Event Report.
 
-适用于安全帽、工服等先找人再分类的任务。分类模型输入契约必须与检测裁剪结果一致。
+Use for helmet or workwear tasks. The classifier input contract must match the detected target crop.
 
-### 提示词任务
+### Prompt-Driven Task
 
-视频解码 → 检测/分割/语言视觉大模型 → 可选业务规则 → 事件上报。
+Video Decode → Detection / Segmentation / Vision-Language foundation model → optional business rule → Event Report.
 
-提示词模式、ROI、取帧频率和远程服务边界见上一页。
+See the previous guide for prompt mode, ROI, frame rate, and remote-service boundaries.
 
-## 6. 常见问题
+## 6. Troubleshooting
 
-### 配置无效
+### A Configuration Change Has No Effect
 
-1. 重新进入编排页，确认修改已持久化。
-2. 检查测试通道绑定的是否为刚修改的任务，而不是同名旧任务。
-3. 检查通道开关和运行策略。
-4. 确认参数修改发生在实际使用的节点和标签上。
-5. 用导出包或修改记录比对当前配置。
+1. Reopen the Pipeline and confirm persistence.
+2. Confirm that the test channel is assigned to the modified task, not an older task with the same name.
+3. Check channel switch and running strategy.
+4. Confirm that the changed field belongs to the actual node and label in use.
+5. Compare the current configuration with the export or change record.
 
-### 节点未运行
+### A Node Does Not Run
 
-1. 从视频解码开始逐层确认输出。
-2. 检查原子模型已安装并与当前设备后端匹配。
-3. 检查节点顺序和上游输入类型。
-4. 找到日志中第一个失败节点；下游无输出通常只是上游失败结果。
-5. 缩减为视频解码 + 目标检测，通过后逐个恢复规则节点。
+1. Confirm output layer by layer from Video Decode.
+2. Check that the atomic model is installed and matches the device backend.
+3. Check node order and upstream input type.
+4. Find the first failing node in logs; downstream silence is usually a result of upstream failure.
+5. Reduce to Video Decode + Object Detection, then restore rule nodes one at a time.
 
-### 有检测但没有事件
+### Detection Works but No Event Is Emitted
 
-1. 确认类别过滤没有删除全部目标。
-2. 确认目标实际进入区域，检测框位置选项正确。
-3. 把检测时间和告警抑制恢复为基线。
-4. 确认事件上报位于最终规则之后，并选择正确的跟踪/触发类型。
-5. 检查事件中心筛选条件、设备时间和存储空间。
+1. Confirm that Category Filter did not remove every target.
+2. Confirm that the target enters the area and Detection Position is appropriate.
+3. Restore Detection Time and event suppression to the baseline.
+4. Confirm that Event Report follows the final rule and uses the correct tracked/trigger type.
+5. Check Event Center filters, device time, and storage.
 
-### 实时画面没有框
+### Live Display Has No Boxes
 
-不要寻找旧文档中的“视频可视化叠加”组件。先确认目标检测节点有输出、任务支持并开启可视化、实时展示选择了正确叠加层，再看渲染与编码日志。
+Do not search for the older “Video Visualization Overlay” component. Confirm Object Detection output, task visualization support and selection, the correct overlay in Live Display, and renderer/encoder logs.
 
-### 保存失败或节点连接错误
+### Saving Fails or Node Connections Are Invalid
 
-记录页面错误，不连续重复保存。检查未配置模型节点、缺少上游数据、重复规则节点和导入任务引用的不存在模型。无法快速定位时回退导出版本，再一次只加入一个变化。
+Record the page error instead of saving repeatedly. Check unconfigured model nodes, missing upstream data, duplicate rule nodes, and imported references to unavailable models. If diagnosis is not quick, restore the exported version and add one change at a time.
 
-## 7. 节点设计与交付检查表
+## 7. Pipeline Design and Delivery Checklist
 
-- [ ] 输入节点能够独立产生帧。
-- [ ] 每个模型节点在当前设备上有可用原子模型。
-- [ ] 每个规则节点需要的目标、类别或跟踪 ID 都由上游提供。
-- [ ] 过滤发生在昂贵下游处理之前。
-- [ ] 事件上报位于最终判定之后。
-- [ ] 没有根据旧说明添加当前目录不存在的节点。
-- [ ] 每个示例有固定输入、配置、预期输出和正负样本。
-- [ ] 修改前已有可恢复的导出包和配置记录。
-- [ ] 保存后重新进入页面确认持久化，并完成任务重启验证。
+- [ ] The input node can produce frames independently.
+- [ ] Every model node has an atomic model available on this device.
+- [ ] Every rule receives its required target, class, or track ID upstream.
+- [ ] Filtering occurs before expensive downstream work.
+- [ ] Event Report follows the final decision.
+- [ ] No node absent from the current catalog was added from an older description.
+- [ ] Every example has fixed input, configuration, expected output, and positive and negative samples.
+- [ ] A recoverable export and configuration record exist before modification.
+- [ ] Persistence is confirmed by reopening the page, and restart acceptance passes.
 
-## 下一步
+## Next Step
 
-阅读[第三方模型接入](../05-model-porting/model-porting.md)，将新的模型能力转换、上传并接入可验证的 Pipeline。
+Read [Third-Party Model Integration](../05-model-porting/model-porting.md) to convert, upload, and connect a new model to a verifiable Pipeline.

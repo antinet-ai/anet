@@ -33,7 +33,7 @@ namespace {
     bool ParseJudgeYesNoTrue(const std::string& text) {
         const auto r = ParseJudgeYesNo(text);
         if (r == LlmJudgeYesNo::Unknown) {
-            LOG_WARN("{}Qwen3VL: Unrecognized judge answer (expected 是/否): {}", kTag, text);
+            LOG_WARN("{}Qwen3VL: Unrecognized judge answer (expected yes/no): {}", kTag, text);
         }
         return r == LlmJudgeYesNo::Yes;
     }
@@ -41,9 +41,9 @@ namespace {
     std::string BuildJudgePrompt(const std::string& keywords, bool advanced_mode = false) {
         std::ostringstream ss;
         if (advanced_mode) {
-            ss << keywords << "，回答是或者否,不要换行，不要其他内容。";
+            ss << keywords << kJudgeYesNoInstruction;
         } else {
-            ss << "判断图片中是否存在【" << keywords << "】目标，回答是或者否,不要换行，不要其他内容。";
+            ss << "Determine whether the image contains the target [" << keywords << "]." << kJudgeYesNoInstruction;
         }
         return ss.str();
     }
@@ -83,7 +83,7 @@ void Qwen3VLWorker::CollectInferEntries(std::vector<AlgDataPtr>& alg_datas,
         }
 
         auto task_params   = GetTaskParams(tid);
-        std::string kw     = task_params.prompt.empty() ? std::string("目标") : task_params.prompt;
+        std::string kw     = task_params.prompt.empty() ? std::string("target") : task_params.prompt;
         std::string prompt = BuildJudgePrompt(kw, task_params.advanced_mode);
 
         std::vector<MsgTaskArea> areas;
@@ -222,7 +222,7 @@ void Qwen3VLWorker::ProcessInferResults(std::vector<InferEntry>& entries,
 
         std::string tid  = entry.resolved_task_id;
         auto task_params = entry.parameters;
-        std::string kw   = task_params.prompt.empty() ? std::string("目标") : task_params.prompt;
+        std::string kw   = task_params.prompt.empty() ? std::string("target") : task_params.prompt;
 
         LOG_INFO("{}[{} {}] Qwen3VL judge taskId:{} crop_roi:[{},{},{},{}] isDetBox:{} is_valid:{} text:{}",
                  kTag, alg_code_, uuid, tid, entry.crop_info.roi.x, entry.crop_info.roi.y,

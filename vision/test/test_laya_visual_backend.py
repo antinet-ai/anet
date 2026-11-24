@@ -27,7 +27,7 @@ class Tokenizer:
         return [ord(c) + 10 for c in text]
 
 
-def spec(ident="helmet", text="帽?"):
+def spec(ident="helmet", text="Helmet?"):
     return {"id": ident, "version": 1, "type": "noul", "instructions": text}
 
 
@@ -75,7 +75,7 @@ class VisualBackendTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.cache = QuestionCache(self.directory.name)
         self.compiler = QuestionCompiler(Tokenizer(), CONFIG, "b" * 64)
-        self.packs = [self.compiler.compile(spec()), self.compiler.compile(spec("fire", "火?"))]
+        self.packs = [self.compiler.compile(spec()), self.compiler.compile(spec("fire", "Fire?"))]
         for p in self.packs:
             self.cache.put(p)
         self.graphs = {k: Graph(k) for k in ("tower", "adapter", "decision")}

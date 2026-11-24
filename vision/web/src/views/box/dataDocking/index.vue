@@ -121,7 +121,7 @@ const mqttFormData = reactive({
 })
 
 /**
- * 校验数据对接页面的 MQTT 端口，并在超出 TCP 端口范围时显示字段级提示。
+ * Validates the MQTT port on the data docking page and shows a field-level hint when it is outside the TCP port range.
  */
 const validateMqttPort = (_rule, value, callback) => {
   if (value === '' || value === null || value === undefined) {
@@ -201,14 +201,14 @@ const normalizeSwitchValue = (data) => {
   return value === true || value === 1 || value === '1'
 }
 
-// 修改运行模式切换的处理函数
+// Handle a run mode switch
 const handleRunModeChange = (newVal) => {
-  // 如果新值与当前值相同，不做处理
+  // Do nothing when the new value equals the current one
   if (newVal === runMode.value) {
     return
   }
 
-  // 显示确认对话框
+  // Show the confirmation dialog
   proxy.$confirm(
     t('boxOther.changeRunModeConfirm'),
     t('common.notice'),
@@ -243,7 +243,7 @@ const handleRunModeChange = (newVal) => {
         })
     })
     .catch(() => {
-      // 用户取消，恢复到原来的值
+      // The user cancelled: restore the previous value
       tempRunMode.value = runMode.value
     })
 }

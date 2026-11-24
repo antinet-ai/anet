@@ -9,7 +9,7 @@ const routes = [
     name: 'boxLogin',
     component: LoginPage
   },
-  // 大屏页面 - 独立路由，不包含主布局
+  // Dashboard screen: a standalone route without the main layout
   {
     path: '/bigScreen/warnningScreen',
     name: 'WarnningScreen',
@@ -119,26 +119,26 @@ const routes = [
         name: 'LinkageStrategy',
         component: () => import('@/views/box/strategyManagement/linkageStrategy/index.vue')
       },
-      // 系统管理
-      // 系统设置
+      // System management
+      // System settings
       {
         path: '/systemManagement/systemConfig',
         name: 'systemConfig',
         component: () => import('@/views/box/systemManagement/systemConfig/index.vue')
       },
-      // 网络设置
+      // Network settings
       {
         path: '/systemManagement/netConfig',
         name: 'netConfig',
         component: () => import('@/views/box/systemManagement/netConfig/index.vue')
       },
-      // 系统维护
+      // System maintenance
       {
         path: '/systemManagement/systemMaintain',
         name: 'systemMaintain',
         component: () => import('@/views/box/systemManagement/systemMaintain/index.vue')
       },
-      // 个性化设置
+      // Personalization
       {
         path: '/systemManagement/customConfig',
         name: 'customConfig',
@@ -146,16 +146,16 @@ const routes = [
       },
     ]
   },
-  // 404 捕获路由 - 必须放在最后
+  // 404 catch-all route: must come last
   {
     path: '/:pathMatch(.*)*',
     name: 'NotFound',
     redirect: (to) => {
-      // 如果是访问根路径，重定向到登录页
+      // The root path redirects to the login page
       if (to.path === '/') {
         return '/boxLogin'
       }
-      // 其他未匹配的路由重定向到首页
+      // Any other unmatched route redirects to the home page
       return '/home'
     }
   }
@@ -166,15 +166,15 @@ const router = createRouter({
   routes
 })
 
-// 添加路由守卫
+// Route guard
 router.beforeEach((to, from, next) => {
-  console.log('路由跳转:', from.path, '->', to.path)
+  console.log('Route change:', from.path, '->', to.path)
 
   const token = isSignedIn()
 
-  // 如果访问登录页，直接放行
+  // The login page is always allowed
   if (to.path === '/boxLogin') {
-    // 如果已经登录，重定向到首页
+    // Already signed in: redirect to the home page
     if (token) {
       next('/home')
     } else {
@@ -183,19 +183,19 @@ router.beforeEach((to, from, next) => {
     return
   }
 
-  // 如果访问其他页面但没有 token，重定向到登录页
+  // Any other page without a token redirects to the login page
   if (!token) {
     next('/boxLogin')
     return
   }
 
-  // 有 token，正常访问
+  // A token is present: continue
   next()
 })
 
-// 添加错误处理
+// Router error handling
 router.onError((error) => {
-  console.error('路由错误:', error)
+  console.error('Router error:', error)
 })
 
 export default router

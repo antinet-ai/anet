@@ -70,7 +70,7 @@
         <span v-else>{{ t('basePic.batchImportComplete') }}</span>
 
         <div v-if="!isAllSuccess" class="not-all-success-detail">
-          （{{ t('basePic.importSuccessLabel') }} <span class="success-num">{{successNum}}</span> {{ t('basePic.importFailLabel') }} <span class="error-num">{{failedNum}}</span>）
+          ({{ t('basePic.importSuccessLabel') }} <span class="success-num">{{successNum}}</span> {{ t('basePic.importFailLabel') }} <span class="error-num">{{failedNum}}</span>)
         </div>
       </div>
 
@@ -99,7 +99,7 @@ import {
   UploadPurpose
 } from '@/utils/chunkUpload'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'ImportDialog'
 })
@@ -128,18 +128,18 @@ const formInline = reactive({
 })
 
 const uploadingDialogVisible = ref(false)
-const uploadProgress = ref(0) // 上传进度
-const processedNumber = ref(0) // 已上传个数
-const totalNumber = ref(0) // 上传总个数
-const successNum = ref(0) // 上传成功个数
-const failedNum = ref(0) // 上传失败个数
-const failedUrl = ref('') // 查询失败原因 url
+const uploadProgress = ref(0) // Upload progress
+const processedNumber = ref(0) // Number uploaded so far
+const totalNumber = ref(0) // Total number to upload
+const successNum = ref(0) // Number uploaded successfully
+const failedNum = ref(0) // Number that failed to upload
+const failedUrl = ref('') // URL to query failure reasons
 const stopServerTipDialogVisible = ref(false)
 const tipDialogVisible = ref(false)
 const isBeginUpload = ref(false)
 const successDialogVisible = ref(false)
 const isAllSuccess = ref(true)
-const isShowDialog = ref(false) // 批量上传中时，控制 dialog 是否显示
+const isShowDialog = ref(false) // Controls whether the dialog shows during a batch upload
 
 // Methods
 function open() {
@@ -196,7 +196,7 @@ async function httpRequest(event) {
     failedNum.value = 0
 
     getImportStatus()
-    // 清除
+    // Clear
     setTimeout(() => {
       const upload = uploadRef.value
       upload.clearFiles()
@@ -218,7 +218,7 @@ async function httpRequest(event) {
 
 function getImportStatus() {
   const params = {
-    importType: 2 // 1：升级包，2：人员批量导入
+    importType: 2 // 1: upgrade package, 2: batch person import
   }
   proxy.$API.queryImportStatus(params).then((res) => {
     const {
@@ -232,8 +232,8 @@ function getImportStatus() {
     } = res.resData.importStatus
     switch (status) {
       case 0:
-        // 未完成
-        // 设置进度条
+        // Not finished
+        // Update the progress bar
         uploadProgress.value = progress
         processedNumber.value = processed
         totalNumber.value = total
@@ -252,8 +252,8 @@ function getImportStatus() {
         emit('update-status', true)
         break
       case 1:
-        // 上传完成
-        // 导出失败为 0
+        // Upload finished
+        // No failed exports
 
         failedUrl.value = failUrl
         successNum.value = successNumber
@@ -268,7 +268,7 @@ function getImportStatus() {
         emit('update-status', false)
         break
       case 2:
-        // 上传失败，接口其他错误
+        // Upload failed: other API error
         isBeginUpload.value = false
         proxy.$message.error(
           res.resData.importStatus.statusMsg || t('basePic.importError')

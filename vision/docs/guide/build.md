@@ -1,68 +1,74 @@
 ---
-title: 构建指南
-description: x86 Docker、Sophon、Rockchip 和 CPU 测试构建路径。
+title: Build Guide
+description: Confirmed build paths for x86 Docker, Sophon, Rockchip, CPU tests, and docs.
 prev:
-  text: 文档首页
+  text: Documentation Home
   link: /
 next:
-  text: RK3576 / RKNN 集成
+  text: RK3576 / RKNN Integration
   link: /guide/rk3576-rknn-development
 ---
 
-# 构建指南
+# Build Guide
 
-先确认**宿主环境**（在哪台电脑执行命令），再选择**目标平台**（产物在哪里运行）。
-本文记录当前仓库的构建入口；只执行与你的宿主和目标相符的一组命令。
+Choose the **host environment** (where you run the commands), then the **target platform**
+(where the output runs). This guide describes the current repository entry points.
+Run only the command group for your host and target.
 
-## 构建路径总览
+## Build Path Overview
 
-| 使用目的 | 宿主环境 | 目标平台 | 入口与结果 |
+| Purpose | Host environment | Target platform | Entry point and result |
 | --- | --- | --- | --- |
-| 本地体验 | Linux x86_64 | x86 CPU | [Linux Compose](#linux-x86-64)，启动服务；`build_output/` |
-| 本地体验 | Windows x86_64 / Docker Desktop | x86 CPU | [Windows Compose](#windows-x86-64)，启动服务；`build_output/` |
-| 本地体验 | Apple Silicon macOS | amd64 仿真 | [Mac Preview](#apple-silicon-macos-preview)，启动服务；`build_output/macos-x86/` |
-| 构建安装包 | Linux x86_64 或 Windows x86_64 / PowerShell | BM1688 | [Sophon BM1688](#bm1688)；`build_output/public-runtime/bm1688/` |
-| 构建安装包 | Linux x86_64 或 Windows x86_64 / PowerShell | CV186X | [Sophon CV186X](#cv186x)；`build_output/public-runtime/cv186x/` |
-| 构建安装包 | Linux x86_64 / Bash | RK3576 | [Rockchip RK3576](#rk3576)；`build_output/rk3576/` |
-| 构建安装包 | Linux x86_64 / Bash | RV1126B | [Rockchip RV1126B](#rv1126b)；`build_output/rv1126b/` |
-| C++ 单元测试 | Linux x86_64 / 构建容器 | x86 CPU | [CPU 测试](#cpu-测试构建)；`build_cpu/anet-vision-tests` |
+| Local trial | Linux x86_64 | x86 CPU | [Linux Compose](#linux-x86-64); starts services; `build_output/` |
+| Local trial | Windows x86_64 / Docker Desktop | x86 CPU | [Windows Compose](#windows-x86-64); starts services; `build_output/` |
+| Local trial | Apple Silicon macOS | amd64 emulation | [Mac Preview](#apple-silicon-macos-preview); starts services; `build_output/macos-x86/` |
+| Installation package | Linux x86_64 or Windows x86_64 / PowerShell | BM1688 | [Sophon BM1688](#bm1688); `build_output/public-runtime/bm1688/` |
+| Installation package | Linux x86_64 or Windows x86_64 / PowerShell | CV186X | [Sophon CV186X](#cv186x); `build_output/public-runtime/cv186x/` |
+| Installation package | Linux x86_64 / Bash | RK3576 | [Rockchip RK3576](#rk3576); `build_output/rk3576/` |
+| Installation package | Linux x86_64 / Bash | RV1126B | [Rockchip RV1126B](#rv1126b); `build_output/rv1126b/` |
+| C++ unit tests | Linux x86_64 / build container | x86 CPU | [CPU tests](#cpu-test-build); `build_cpu/anet-vision-tests` |
 
-## 公共准备
+## Common Preparation
 
-宿主机需要 Git、可用的 Docker 和对应 Compose 入口；Windows 使用 Docker Desktop
-的 Linux 容器模式。Mac 先阅读 [Preview 的环境要求](./macos-docker-preview.md)。
-首次构建需要访问镜像仓库和依赖源。交叉编译在宿主机的构建容器中进行，不在设备上编译。
+The host needs Git, working Docker, and the appropriate Compose entry point. Use Docker
+Desktop's Linux container mode on Windows. Mac users should first read the
+[Preview requirements](./macos-docker-preview.md). Initial builds need access to image
+registries and dependency sources. Cross-compilation runs in a build container on the host,
+not on the target device.
 
-首次获取源码（Bash 或 PowerShell）：
+For a new checkout, use Bash or PowerShell:
 
 ```sh
 git clone https://github.com/antinet-ai/anet-vision.git
 cd anet-vision
 ```
 
-已有工作副本时直接进入其根目录，不必再次克隆。下文所有宿主机命令均从仓库根目录执行。
-默认构建当前 `main`；需要正式版时，在构建前单独选择对应标签，例如：
+For an existing checkout, enter its root instead of cloning again. All host commands below
+run from the repository root. The default is current `main`; to build a stable release,
+select its tag separately before building, for example:
 
 ```sh
 git checkout v1.2.0
 ```
 
-标签构建使用该标签的文档和脚本。包名中的版本由源码和 Git 状态决定，安装时使用构建
-日志及 `SHA256SUMS` 中的实际文件名，不要套用教程里的旧版本号。
+Use the documentation and scripts from that tag. Package versions depend on the source and
+Git state. Install the actual filename reported by the build and `SHA256SUMS`, not an old
+version copied from a tutorial.
 
-Linux 的 Compose 命令统一通过 `./scripts/docker-compose.sh` 执行，它自动选择 V2/V1，
-并在账号无权访问 Docker daemon 时请求 sudo。Windows 命令使用 PowerShell；Sophon
-PowerShell 脚本和 Mac Preview 需要 Compose V2。各节普通构建均按默认
-Open（`public-runtime`）、`ANET_VISION_PACKAGE_MODELS=include` 说明；若曾设置覆盖变量，
-先恢复这些默认值。高级配置见[文末](#高级构建选项)。
+Linux Compose commands use `./scripts/docker-compose.sh`, which selects V2/V1 and requests
+sudo when the account cannot access the daemon. Windows commands use PowerShell; the Sophon
+PowerShell script and Mac Preview require Compose V2. Ordinary builds below assume the
+Open (`public-runtime`) and `ANET_VISION_PACKAGE_MODELS=include` defaults. Restore those defaults
+if you previously set overrides. See [advanced options](#advanced-build-options) for other profiles.
 
-## x86 Docker 开发运行环境
+## x86 Docker Development Runtime
 
-用于本地体验和开发，使用 ONNX Runtime CPU 后端。以下三个入口按宿主环境任选一个。
+Use this ONNX Runtime CPU path for local evaluation and development. Select one of the
+following three host environments.
 
 ### Linux x86_64
 
-在 Linux 宿主机的 Bash 中运行：
+Run in Bash on the Linux host:
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.x86.yml up -d --build
@@ -71,7 +77,7 @@ Open（`public-runtime`）、`ANET_VISION_PACKAGE_MODELS=include` 说明；若�
 
 ### Windows x86_64
 
-在已启动 Docker Desktop 的宿主机 PowerShell 中运行：
+Start Docker Desktop, then run in host PowerShell:
 
 ```powershell
 docker compose -f docker-compose.x86.windows.yml up -d --build
@@ -80,25 +86,27 @@ docker compose -f docker-compose.x86.windows.yml ps
 
 ### Apple Silicon macOS Preview
 
-在 Mac 终端执行准入检查，通过后再启动：
+Run admission in the Mac terminal and start only after it succeeds:
 
 ```bash
 ./scripts/macos-docker-preview.sh doctor && ./scripts/macos-docker-preview.sh up
 ./scripts/macos-docker-preview.sh status
 ```
 
-Mac 使用 `linux/amd64` 仿真和独立卷，只绑定回环地址；源码变化后需要显式运行
-`./scripts/macos-docker-preview.sh up --build`。完整限制见 [macOS Docker Preview](./macos-docker-preview.md)。
+Mac uses `linux/amd64` emulation and isolated volumes, with loopback-only ports. After source
+changes, explicitly run `./scripts/macos-docker-preview.sh up --build`. See
+[macOS Docker Preview](./macos-docker-preview.md) for the complete scope.
 
-### 启动结果与数据
+### Startup Result and Data
 
-确认容器运行且浏览器可打开 `http://127.0.0.1:8080`。Linux/Windows 的发布包导出到
-`build_output/`，Mac 导出到 `build_output/macos-x86/`。容器运行数据和模型资源分别保存
-在命名卷中；停止、升级与数据保留见[部署指南](./deployment.md#x86-docker-运行环境)。
+Confirm the container is running and `http://127.0.0.1:8080` opens in the browser. Linux/Windows
+export packages to `build_output/`; Mac exports to `build_output/macos-x86/`. Runtime data
+and model resources use separate named volumes. See the
+[Deployment Guide](./deployment.md#x86-docker-runtime) for stopping, updating, and retaining data.
 
-`Dockerfile.x86` 调用 `scripts/build_cpu.sh`，主要参数为：
+`Dockerfile.x86` calls `scripts/build_cpu.sh` with these main settings:
 
-| 参数 | 值 |
+| Parameter | Value |
 | --- | --- |
 | `ANET_VISION_TARGET_ARCH` | `x86_64` |
 | `ANET_VISION_NN_USE_SOPHON_BACKEND` | `OFF` |
@@ -107,55 +115,59 @@ Mac 使用 `linux/amd64` 仿真和独立卷，只绑定回环地址；源码变�
 | `ANET_VISION_DEV_MODE` | `ON` |
 | `RESOURCE_DIR` | `data/resource/visionboxresource_x86` |
 
-这条路径不启用 Model Guard；本地 CPU 或 Mac 仿真结果不代表目标 NPU 的性能。
+This path does not enable Model Guard. Local CPU and Mac emulation results do not establish target NPU performance.
 
-## Sophon 构建产物
+## Sophon Artifacts
 
-为已准备好 Sophon Linux 基础系统和运行依赖的设备生成 Open 安装包。先选芯片，再选
-宿主环境。用户无需传入模型路径，脚本会选择对应资源目录。以下命令只构建和导出，不启动设备服务。
+Build an Open installation package for a device with its Sophon Linux base system and runtime
+dependencies already prepared. Select the chip, then the host. The script selects the matching
+model resource directory; users do not supply a model path. These commands build and export
+artifacts without starting device services.
 
 ### BM1688
 
-**Linux x86_64 / Bash：**
+**Linux x86_64 / Bash:**
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.sophon.yml \
   run --rm anet-vision-sophon-package --chip bm1688
 ```
 
-**Windows x86_64 / PowerShell：**
+**Windows x86_64 / PowerShell:**
 
 ```powershell
 .\scripts\build_sophon_package.ps1 -Chip bm1688
 ```
 
-产物目录：`build_output/public-runtime/bm1688/`。
+Output: `build_output/public-runtime/bm1688/`.
 
 ### CV186X
 
-**Linux x86_64 / Bash：**
+**Linux x86_64 / Bash:**
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.sophon.yml \
   run --rm anet-vision-sophon-package --chip cv186x
 ```
 
-**Windows x86_64 / PowerShell：**
+**Windows x86_64 / PowerShell:**
 
 ```powershell
 .\scripts\build_sophon_package.ps1 -Chip cv186x
 ```
 
-产物目录：`build_output/public-runtime/cv186x/`。设备身份和首次检测见
-[CV186X 快速开始](./cv186x-quick-start.md)。省略芯片参数时脚本默认 BM1688；上面的示例显式选型。
+Output: `build_output/public-runtime/cv186x/`. See [CV186X Quick Start](./cv186x-quick-start.md)
+for device identity and the first detection. The script defaults to BM1688 when the chip is
+omitted; the examples above always select it explicitly.
 
-### 将 Sophon 构建包交给部署流程
+### Hand a Sophon Build to the Deployment Workflow
 
-成功时目标目录包含唯一的 `anet-vision-V<版本号>-<32位md5>.tar.gz`、`TARGET_CHIP` 和
-`SHA256SUMS`，包内还有 `share/anet_vision/target-chip.txt`。必须核对实际设备与芯片标记；
-即使部分模型字节相同，也不能跨芯片复用完整包。
+A successful output directory contains exactly one `anet-vision-V<version>-<32-char-md5>.tar.gz`,
+`TARGET_CHIP`, and `SHA256SUMS`. The archive also contains `share/anet_vision/target-chip.txt`.
+Match the chip marker to the actual device. Matching bytes in some models do not make
+complete packages interchangeable between chips.
 
-**Linux / Bash 校验**（本例选择 BM1688；CV186X 将 `chip` 改为 `cv186x`）：
+**Linux / Bash verification** (BM1688 example; change `chip` to `cv186x` for CV186X):
 
 ```bash
 chip=bm1688
@@ -163,7 +175,7 @@ chip=bm1688
  cd "build_output/public-runtime/${chip}" && sha256sum -c SHA256SUMS)
 ```
 
-**Windows / PowerShell 校验**（同样只选择一个芯片）：
+**Windows / PowerShell verification** (select the same single chip):
 
 ```powershell
 $chip = 'bm1688'
@@ -182,22 +194,24 @@ if ($actualHash -ne $expectedHash) { throw 'SHA-256 mismatch' }
 Write-Output "Verified $chip package: $packageName"
 ```
 
-校验通过后，按[部署指南的 SSH 安装路径](./deployment.md#ssh-安装路径)或 Web 升级流程
-使用这个实际包名。构建同时生成 `build/anet-vision-tests`（aarch64），但不执行它；测试通过和
-设备业务验收必须分别取得执行证据。
+After verification, use that actual filename in the
+[SSH installation path](./deployment.md#ssh-installation-path) or web upgrade flow.
+The build also generates the aarch64 `build/anet-vision-tests` binary but does not execute it.
+Passing tests and device business acceptance each require their own execution evidence.
 
-## Rockchip 构建产物
+## Rockchip Artifacts
 
-以下路径在 **Linux x86_64 宿主机的 Bash、仓库根目录**执行，为 RK3576 或 RV1126B
-生成 aarch64 Open 安装包。本节不提供 Windows 或 macOS 交叉编译入口。
+Run these commands in **Bash at the repository root on a Linux x86_64 host** to build an
+aarch64 Open package for RK3576 or RV1126B. This section does not provide a Windows or
+macOS cross-compilation entry point.
 
-先拉取仓库固定 digest 的共享构建镜像，此步骤只需对本次使用的镜像执行一次：
+First pull the shared builder pinned by digest in the repository. Do this once for the image in use:
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.rockchip.yml pull anet-vision-rockchip-package
 ```
 
-再选择以下一个芯片构建。
+Then choose one chip below.
 
 ### RK3576
 
@@ -206,15 +220,16 @@ ANET_VISION_TARGET_CHIP=rk3576 ./scripts/docker-compose.sh \
   -f docker-compose.rockchip.yml run --rm anet-vision-rockchip-package
 ```
 
-成功后在宿主机校验，确认标记为 `rk3576` 且 SHA-256 检查通过：
+After success, verify on the host that the marker is `rk3576` and the SHA-256 check passes:
 
 ```bash
 cat build_output/rk3576/TARGET_CHIP
 (cd build_output/rk3576 && sha256sum -c SHA256SUMS)
 ```
 
-产物目录：`build_output/rk3576/`。需要 Protected 时见[RK3576 Protected 构建](#rk3576-protected-构建)。RKLLM Runtime v1.3.0 及许可证为此包的强制依赖；
-Qwen3.5 模型不随 Open 包分发，模型与运行时约定见 [RK3576 / RKNN 集成指南](./rk3576-rknn-development.md)。
+Output: `build_output/rk3576/`. For Protected, see [RK3576 Protected Build](#rk3576-protected-build). RKLLM Runtime v1.3.0 and its license are mandatory in this
+package. Qwen3.5 models are not distributed with the Open package; see
+[RK3576 / RKNN Integration](./rk3576-rknn-development.md) for model and runtime contracts.
 
 ### RV1126B
 
@@ -223,34 +238,39 @@ ANET_VISION_TARGET_CHIP=rv1126b ./scripts/docker-compose.sh \
   -f docker-compose.rockchip.yml run --rm anet-vision-rockchip-package
 ```
 
-成功后在宿主机校验，确认标记为 `rv1126b` 且 SHA-256 检查通过：
+After success, verify on the host that the marker is `rv1126b` and the SHA-256 check passes:
 
 ```bash
 cat build_output/rv1126b/TARGET_CHIP
 (cd build_output/rv1126b && sha256sum -c SHA256SUMS)
 ```
 
-产物目录：`build_output/rv1126b/`。默认 `include` 从平台清单自动生成并验证模型 overlay，
-无需手动准备。默认清单中的两个 AGPL-3.0 社区示例模型仅用于公开示例和 CI，不属于商业
-模型交付；包内保留 `resource/model-bundle.json` 和许可证。此包不包含 RKLLM。
+Output: `build_output/rv1126b/`. The default `include` route generates and verifies the model
+overlay automatically from the platform manifest; no manual overlay preparation is needed.
+The default manifest's two AGPL-3.0 community example models are for public examples and CI,
+not commercial model delivery. The package retains `resource/model-bundle.json` and the
+licenses. It does not contain RKLLM.
 
-### 产物与安装
+### Artifacts and Installation
 
-每个芯片目录包含唯一安装包、`TARGET_CHIP`、`MEDIA_RUNTIME_PROFILE` 和 `SHA256SUMS`。
-校验后使用[统一 SSH 安装入口](./deployment.md#ssh-安装路径)，从所选芯片目录取包。
-Rockchip 的默认持久化数据根为 `/userdata/anet/vision`；基础系统和运行依赖须事先就绪。
+Each chip directory contains exactly one package, `TARGET_CHIP`, `MEDIA_RUNTIME_PROFILE`,
+and `SHA256SUMS`. After verification, use the
+[shared SSH installation entry](./deployment.md#ssh-installation-path) with the package from
+your selected chip directory. Rockchip defaults to `/userdata/anet/vision` for persistent
+data; the base system and runtime dependencies must already be prepared.
 
-构建器在 `linux/amd64` 容器中清理 `build_rknn/`，调用 `scripts/build_rknn.sh -c <chip> -T`。
-同时生成 `build_rknn/anet-vision-tests`、`anet-vision-rknn-backend-smoke` 和 `anet-vision-rknn-fastpath-qualify`
-三个 aarch64 程序，但不执行它们，也不启动应用。构建和包审计不能替代设备验收。
+The builder cleans `build_rknn/` in its `linux/amd64` container and calls
+`scripts/build_rknn.sh -c <chip> -T`. It also generates three aarch64 programs:
+`build_rknn/anet-vision-tests`, `anet-vision-rknn-backend-smoke`, and `anet-vision-rknn-fastpath-qualify`.
+It does not execute them or start the application. Build and package audits do not establish device acceptance.
 
-## CPU 测试构建
+## CPU Test Build
 
-适用于 **Linux x86_64 宿主机**。在仓库根目录使用与 CPU CI 相同的构建镜像；
-它提供 CMake、编译器、Rust、pkg-config 和 OpenH264 等依赖。与 aarch64 的 `build/`
-保持隔离，CPU 产物位于 `build_cpu/`。
+Use a **Linux x86_64 host**. From the repository root, run the same build image as CPU CI.
+It provides CMake, compilers, Rust, pkg-config, OpenH264, and other build dependencies.
+CPU output uses `build_cpu/`, separate from the aarch64 `build/` directory.
 
-### 构建测试程序
+### Build the Test Binary
 
 ```bash
 docker run --rm --platform linux/amd64 \
@@ -261,11 +281,12 @@ docker run --rm --platform linux/amd64 \
   bash -c 'bash scripts/build_cpu_test.sh'
 ```
 
-成功结果是 `build_cpu/anet-vision-tests`；脚本启用 CPU 后端和 `BUILD_TESTS=ON`，不运行测试、不生成安装包。
+Success produces `build_cpu/anet-vision-tests`. The script enables the CPU backend and
+`BUILD_TESTS=ON`; it does not run tests or create an installation package.
 
-### 执行测试
+### Run the Tests
 
-构建成功后，仍在同一仓库根目录执行。以下运行库路径与 CPU CI 一致：
+After a successful build, run from the same repository root. These library paths match CPU CI:
 
 ```bash
 docker run --rm --platform linux/amd64 \
@@ -285,36 +306,40 @@ docker run --rm --platform linux/amd64 \
   '
 ```
 
-以测试汇总和退出码判断结果。CPU 测试通过不代表 Sophon 或 Rockchip 真机行为通过。
+Use the test summary and exit code to determine success. Passing CPU tests does not qualify
+Sophon or Rockchip device behavior.
 
-## 高级构建选项
+## Advanced Build Options
 
-### 各平台 Open 与 Protected
+### Open and Protected by Platform
 
-| 目标平台 | Open（`public-runtime`） | Protected（`production-release`） |
+| Target platform | Open (`public-runtime`) | Protected (`production-release`) |
 | --- | --- | --- |
-| BM1688 | 支持 | 支持，使用 Sophon Guard SDK |
-| CV186X | 支持 | 支持，使用 Sophon Guard SDK |
-| RK3576 | 支持 | 支持，使用 RKNN Guard SDK |
-| RV1126B | 支持 | 不支持，配置与包审计均拒绝 |
-| x86 / macOS Preview | CPU 开发模式 | 不支持 Model Guard |
+| BM1688 | Supported | Supported with the Sophon Guard SDK |
+| CV186X | Supported | Supported with the Sophon Guard SDK |
+| RK3576 | Supported | Supported with the RKNN Guard SDK |
+| RV1126B | Supported | Unsupported; rejected by configuration and package auditing |
+| x86 / macOS Preview | CPU development mode | Model Guard unsupported |
 
-Open 使用明文模型，无需设备授权，也不包含授权工具。Protected 使用对应平台的
-Guard 运行时和 `anet-vision-model-provision`，受保护模型需要设备授权。三个受支持目标的
-Protected 产物均位于 `build_output/production-release/<chip>/`；Open 目录见上方各平台小节。
+Open uses plaintext models without device authorization or provisioning tools. Protected uses
+the target platform's Guard runtime and `anet-vision-model-provision`; protected models require
+device authorization. All three supported Protected targets export to
+`build_output/production-release/<chip>/`. Open directories are listed in the platform sections above.
 
-两种配置均使用 `anet-vision-V<版本号>-<32位md5>.tar.gz` 和同一升级流程；应用包不签名。
-Protected 的 CPack 包可直接用于管理页面升级，不需要离线应用签名步骤。
-包中模型必须符合所选配置；SDK 不会把默认明文模型自动转换成加密模型。
+Both profiles use `anet-vision-V<version>-<32-char-md5>.tar.gz` and the same upgrade lifecycle.
+Application archives are not signed. A Protected CPack archive can be uploaded directly
+through the management page without an offline application-signing step. Models in a package
+must match its profile; the SDK does not automatically encrypt the default plaintext models.
 
-### Sophon Protected 构建
+### Sophon Protected Build
 
-当前授权 fork 在 `prebuild/model-guard-v2/` 中提供完整 Sophon Guard SDK，包含 runtime、
-头文件、配套授权工具和 `SDK-MANIFEST.json`。两种配置默认使用它，只有显式设置
-`ANET_VISION_MODEL_GUARD_SDK_ROOT` 才会覆盖；该路径必须在容器内可访问。
-`build_output/model-guard-sdk-production/` 不再自动优先。
+The authorized fork delivers the complete Sophon Guard SDK in `prebuild/model-guard-v2/`,
+including runtime, headers, matching provisioning tool, and `SDK-MANIFEST.json`. Both profiles
+use it by default. Only an explicit `ANET_VISION_MODEL_GUARD_SDK_ROOT` overrides it, and that path
+must be accessible inside the container. `build_output/model-guard-sdk-production/` is no
+longer selected automatically.
 
-在 Linux Bash 中构建 **CV186X Protected 应用更新包**的示例；不携带模型权重：
+Example for a **CV186X Protected application update** in Linux Bash, without model weights:
 
 ```bash
 ANET_VISION_MODEL_GUARD_BUILD_PROFILE=production-release \
@@ -323,22 +348,27 @@ ANET_VISION_PACKAGE_MODELS=preserve \
   run --rm anet-vision-sophon-package --chip cv186x
 ```
 
-目标为 BM1688 时把 `--chip` 值改为 `bm1688`。Protected 在编译前校验完整 SDK 清单和
-runtime、授权工具配套哈希，整包审计再次检查。默认 `include` 要求预设模型已经加密，
-完整 SDK 不会自动加密模型。上述 `preserve` 示例保留已安装模型，不能用于空白设备初始化
-或模型交付验收。需要随包交付已准备好的加密模型时，将策略改为 `ANET_VISION_PACKAGE_MODELS=include`。
+For BM1688, change `--chip` to `bm1688`. Before compilation, Protected validates the complete
+SDK manifest and paired runtime/provisioner hashes; package auditing checks them again.
+The default `include` policy requires encrypted preset models; the complete SDK does not
+automatically encrypt them. The `preserve` example above retains installed models and cannot
+initialize a blank device or establish model-delivery acceptance. To package already prepared
+encrypted models, change the policy to `ANET_VISION_PACKAGE_MODELS=include`.
 
-完整 SDK 的入库授权仅适用于当前 fork，不构成向其他位置发布或广泛重授权。
-Guard 设备证书和模型加密秘密仍是受控输入，不得写入公开仓库。
+Permission to check in the complete SDK applies only to this fork, not to publication elsewhere
+or general relicensing. Guard device certificates and model-encryption secrets remain
+controlled inputs and must not enter the public repository.
 
-### RK3576 Protected 构建
+### RK3576 Protected Build
 
-宿主环境为 Linux x86_64 / Bash，使用同一 Rockchip Compose 入口。默认 SDK 为
-`prebuild/model-guard-v2-rknn-abi1/`（Model Guard v2.4 RKNN ABI 1），包含对应头文件、
-`libanet_vision_model_guard_rknn.so.1.0.0`、授权工具和清单。构建前校验 SDK，打包后检查运行时、
-授权工具和模型策略；不能用 Sophon SDK 替代。
+Use Linux x86_64 / Bash and the same Rockchip Compose entry. The default SDK is
+`prebuild/model-guard-v2-rknn-abi1/` (Model Guard v2.4 RKNN ABI 1), containing the matching
+header, `libanet_vision_model_guard_rknn.so.1.0.0`, provisioning tool, and manifest. Configuration
+validates the SDK; package auditing checks the runtime, provisioner, and model policy.
+A Sophon SDK cannot replace this RKNN SDK.
 
-下面是**保留设备已有模型、仅更新应用**的构建命令。该包部署后依赖设备已有的授权和模型；编译时无需连接设备：
+This command **updates the application while retaining installed models**. Deployment relies on
+the device's existing authorization and models; compilation does not require a device connection:
 
 ```bash
 ANET_VISION_TARGET_CHIP=rk3576 \
@@ -347,36 +377,44 @@ ANET_VISION_PACKAGE_MODELS=preserve \
   ./scripts/docker-compose.sh -f docker-compose.rockchip.yml run --rm anet-vision-rockchip-package
 ```
 
-构建成功后校验，并从此目录取包：
+After success, verify and take the package from this directory:
 
 ```bash
 cat build_output/production-release/rk3576/TARGET_CHIP
 (cd build_output/production-release/rk3576 && sha256sum -c SHA256SUMS)
 ```
 
-该示例不携带模型，不用于空白设备初始化或模型交付验收。需要随包交付模型时使用
-`ANET_VISION_PACKAGE_MODELS=include`，并通过 `ANET_VISION_RKNN_MODELS_DIR` 和
-`ANET_VISION_RKNN_RESOURCE_OVERLAY_DIR` 提供匹配 RK3576 的加密模型及资源目录；这些路径必须
-在容器内可访问。仓库默认明文 `.rknn` 模型不能直接用于 Protected 包，包审计会拒绝。
+This example carries no models and cannot initialize a blank device or establish model-delivery
+acceptance. To deliver models in the package, use `ANET_VISION_PACKAGE_MODELS=include` and supply
+matching RK3576 encrypted models and resources through `ANET_VISION_RKNN_MODELS_DIR` and
+`ANET_VISION_RKNN_RESOURCE_OVERLAY_DIR`. The paths must be accessible inside the container.
+The repository's default plaintext `.rknn` models cannot be used directly in a Protected
+package; the package audit rejects them.
 
-`ANET_VISION_MODEL_GUARD_SDK_ROOT` 可覆盖 RKNN SDK 路径，但仍必须通过同样的配套校验。
-此 SDK 的 fork 授权和发布边界以其随附说明为准；构建支持不代表本次已完成设备验收。
-RV1126B 当前不能通过改芯片参数得到 Protected 包。
+`ANET_VISION_MODEL_GUARD_SDK_ROOT` may override the RKNN SDK path, subject to the same compatibility
+checks. Its accompanying terms govern fork authorization and distribution. Build support does
+not establish device acceptance for this run. Changing the chip parameter to RV1126B does
+not produce a supported Protected package.
 
-### 构建镜像、缓存与自定义模型
+### Builder Images, Cache, and Custom Models
 
-Sophon 使用 `docker-compose.sophon.yml` 中的
-`ghcr.io/antinet-ai/anet_vision-build-env_sophon:v1`。入口脚本调用
-`scripts/build.sh -T -c <chip>`；Windows PowerShell 入口先同步到 Linux 卷并恢复 `.so` 软链接。
+Sophon uses `ghcr.io/antinet-ai/anet_vision-build-env_sophon:v1` from
+`docker-compose.sophon.yml`. Its entry script calls `scripts/build.sh -T -c <chip>`.
+The Windows PowerShell entry first syncs the source into a Linux volume and restores `.so` symlinks.
 
-Sophon 与 Rockchip 在同一工作目录中共享 Compose npm 缓存。首次按锁文件串行填充，
-随后离线安装；删除缓存卷会重新下载。构建服务使用宿主机网络解析依赖，不发布应用端口。
+Sophon and Rockchip builds in the same working directory share the Compose npm cache.
+The first build fills it serially from the lockfile, then installs offline. Removing the
+cache volume causes downloads again. Build services use host networking for dependencies
+without publishing application ports.
 
-Rockchip 镜像的 builder lock 必须与源码 checkout 一致。RK3576 与 RV1126B 使用隔离的
-MPP/RGA 根目录；RV1126B sysroot 由源码版本、ELF 属性和文件哈希封印，构建路径映射避免
-临时目录进入二进制。包审计检查固定上游 MPP Apache-2.0/MIT 与 RGA `COPYING` 许可证。
-旧 `docker-compose.rk3576.yml` 仅保留为薄兼容入口。
+The Rockchip image's builder lock must match the source checkout. RK3576 and RV1126B use
+isolated MPP/RGA roots. RV1126B sysroots are sealed to source revisions, ELF properties,
+and hashes; path mapping keeps temporary directories out of binaries. Package auditing
+checks the pinned upstream MPP Apache-2.0/MIT and RGA `COPYING` licenses.
+`docker-compose.rk3576.yml` remains a thin compatibility entry.
 
-RV1126B 商业或专有模型通过 `ANET_VISION_RKNN_ARTIFACT_MANIFEST` 指定独立清单，并接受相同的
-芯片、大小和哈希审计；清单及材料存放在任务私有目录，必须挂载为容器可访问路径。
-`preserve` 不携带模型权重，不能初始化空白设备，也不能凭构建结果替代带模型的设备验收。
+For commercial or proprietary RV1126B models, select an independent manifest through
+`ANET_VISION_RKNN_ARTIFACT_MANIFEST`; it receives the same chip, size, and hash audit. Keep the
+manifest and materials in the private task directory and mount it at a container-accessible
+path. `preserve` carries no model weights and cannot initialize a blank device or turn a build
+result into acceptance with models on a device.

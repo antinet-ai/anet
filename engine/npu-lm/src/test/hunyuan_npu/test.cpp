@@ -6,7 +6,7 @@
 ///       cleared before each prompt and the history never accumulates. Each
 ///       prompt is the fixed translation instruction followed by the source text.
 ///       The harness first burns a few turns as a separate warm-up pass whose
-///       timings are thrown away, then walks the whole danmaku corpus in
+///       timings are thrown away, then walks the whole live-chat corpus in
 ///       bench_samples.hpp as measured turns -- the warm-up samples included, so
 ///       every line of the corpus contributes to the reported distribution.
 
@@ -36,8 +36,8 @@ anet_npu_lm_rt::device npu_device_global;
 /// \note the model prepends this to every prompt itself, so the user turn below
 ///       carries the source text alone.
 static const std::string kSystemPrompt =
-    "将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释。"
-    "输出必须全部使用英语，不要输出源语言或原文";
+    "Translate the following text into German. Output only the translation, without additional explanation. "
+    "The output must be entirely in German; do not repeat the source language or the original text.";
 
 /// \brief turns run before the measured pass, with their timings discarded
 /// \note the first calls pay for the lazy xclbin / weight paging, so they sit an
@@ -48,7 +48,7 @@ static const int kDefaultWarmup = 3;
 
 /// \brief one measured translation turn
 struct turn_result_t {
-    std::string source;       ///< the danmaku line that was translated
+    std::string source;       ///< the live-chat line that was translated
     std::string translation;  ///< what the model produced, trimmed
     double prefill_ms = 0.0;  ///< wall clock spent inserting the prompt (ttft floor)
     double decode_ms = 0.0;   ///< wall clock spent generating
@@ -487,7 +487,7 @@ int main(int argc, char* argv[]) {
         std::ofstream csv(csv_path, std::ios::binary);
         if (csv.is_open()) {
             // Excel decodes a BOM-less CSV in the system ANSI codepage and mangles
-            // the Chinese columns, so the UTF-8 BOM is written up front
+            // the non-ASCII columns, so the UTF-8 BOM is written up front
             csv << "\xEF\xBB\xBF";
             csv << "index,prompt_tokens,gen_tokens,prefill_ms,decode_ms,e2e_ms,e2e_tok_per_s,source,translation\n";
             for (size_t i = 0; i < results.size(); i++) {

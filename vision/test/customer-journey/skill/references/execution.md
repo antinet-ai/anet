@@ -1,20 +1,20 @@
-# 执行与记录
+# Execution and recording
 
-## 可迁移资源包优先
+## Portable resource kit first
 
-先检查环境变量 `ANET_VISION_JOURNEY_RESOURCE_ROOT`，其次读取 ignored 的 `output/agent-runs/anetvision-test-kit/resource-root.local.json`。存在根目录配置时，使用该目录下的 `resources.private.json`，不要退回旧的绝对路径配置。新机器只需在仓库根执行 `python <资源包根目录>/kit.py configure`；包内工具可兼容尚未包含资源根目录功能的仓库版本。
+First check the environment variable `ANET_VISION_JOURNEY_RESOURCE_ROOT`, then read the ignored `output/agent-runs/anetvision-test-kit/resource-root.local.json`. When a root is configured, use `resources.private.json` in that directory and do not fall back to the old absolute-path configuration. A new machine only needs `python <resource kit root>/kit.py configure` run once in the repository root; the tools in the kit also work with repository versions that do not yet have the resource root feature.
 
-开始或换机续测前执行 `python <资源包根目录>/kit.py check --network`；首次迁移加 `--full` 做 SHA-256 校验。读取 `checks/latest.json`，按资源编号把缺口绑定到依赖用例，端口可达不代表登录或业务验收。`kit.py` 的 `init/preflight/next/record/report` 参数与下列工具一致。包内 `runtime/` 是工具快照，不是另一份用例库；正式用例仍读取当前仓库 XLSX。
+Before starting, or before resuming on another machine, run `python <resource kit root>/kit.py check --network`; on the first migration add `--full` for SHA-256 verification. Read `checks/latest.json` and bind each gap to its dependent cases by resource ID; a reachable port does not mean login or business acceptance. The `init/preflight/next/record/report` arguments of `kit.py` match the tools below. The `runtime/` folder in the kit is a snapshot of the tools, not a second casebook; the maintained cases are still read from the current repository XLSX.
 
-新轮次复制私有配置后仅覆盖 DUT；保持 `portableVersion`、`kitId` 和素材相对路径，先配置资源根目录再初始化。不要把远端 `workspace/script/sampleRoot` 改写为本地素材路径。新格式运行已保存本轮私有配置快照，迁移完整 run 后重新配置相同 kitId 的根目录即可读取；旧格式运行要单独核对绝对配置/证据引用，不能声称自动迁移完成。
+For a new run, copy the private configuration and overwrite only DUT; keep `portableVersion`, `kitId` and the relative material paths, and configure the resource root before initializing. Do not rewrite the remote `workspace/script/sampleRoot` as local material paths. New-format runs keep a snapshot of the run's private configuration, so after moving a complete run, reconfiguring the root of the same kitId is enough to read it; old-format runs need their absolute configuration and evidence references checked separately, and must not be claimed as migrated automatically.
 
-## 常规命令
+## Common commands
 
-以下命令在仓库根执行。`<run>` 必须在 `output/agent-runs/`，例如按时间创建的新目录；不要复用历史run执行另一台设备。私有配置采用 `test/customer-journey/resources.example.json` 的结构，一次配置以后由技能复用。当前用户的既有设备、账号、国标原始字段和素材路径已填入默认私有配置。
+Run these commands in the repository root. `<run>` must be inside `output/agent-runs/`, for example a new directory named by time; never reuse a historical run for another device. The private configuration follows the structure of `test/customer-journey/resources.example.json`; configure it once and the skill reuses it. The current user's existing devices, accounts, raw GB28181 fields and material paths are already in the default private configuration.
 
 ```text
 python tools/customer_journey.py validate
-python tools/customer_journey.py init --run <run> --profile <私有配置>
+python tools/customer_journey.py init --run <run> --profile <private configuration>
 python tools/customer_journey.py preflight --run <run>
 python tools/customer_journey.py next --run <run> --limit 1
 python tools/customer_journey.py template --run <run> --case CAM-003 --output <run>/case-input.json
@@ -22,59 +22,59 @@ python tools/customer_journey.py record --run <run> --case CAM-003 --result <run
 python tools/customer_journey.py report --run <run>
 ```
 
-主要功能快测沿用 `next/template/record/report`，初始化时选另一份冻结用例，报告文件名为 `AnetVision-主要功能逐用例测试结果.xlsx`：
+The core feature quick test uses the same `next/template/record/report`, selects the other frozen casebook at initialization, and names its report file `AnetVision-Core-Feature-Per-Case-Test-Results.xlsx`:
 
 ```text
-python tools/customer_journey.py validate --suite test/customer-journey/AnetVision-主要功能客户旅程测试用例.xlsx
-python tools/customer_journey.py check-resources --suite test/customer-journey/AnetVision-主要功能客户旅程测试用例.xlsx
-python tools/customer_journey.py init --run <新的快测run> --suite test/customer-journey/AnetVision-主要功能客户旅程测试用例.xlsx --profile <本轮私有配置>
-python tools/customer_journey.py preflight --run <新的快测run>
-python tools/customer_journey.py next --run <新的快测run> --limit 1
-python tools/customer_journey.py report --run <新的快测run>
+python tools/customer_journey.py validate --suite test/customer-journey/AnetVision-Core-Feature-Customer-Journey-Test-Cases.xlsx
+python tools/customer_journey.py check-resources --suite test/customer-journey/AnetVision-Core-Feature-Customer-Journey-Test-Cases.xlsx
+python tools/customer_journey.py init --run <new quick test run> --suite test/customer-journey/AnetVision-Core-Feature-Customer-Journey-Test-Cases.xlsx --profile <this run's private configuration>
+python tools/customer_journey.py preflight --run <new quick test run>
+python tools/customer_journey.py next --run <new quick test run> --limit 1
+python tools/customer_journey.py report --run <new quick test run>
 ```
 
-快测逐条执行 Q 编号和步骤验收，共 28 条、95 步。`VLM-MODEL` 与 `DINO-MODEL` 独立检查；原始模型文件或模板存在不代表设备可运行。未具备兼容模型时写明 Q26/Q27 的资源阻塞，继续其他用例。快测结果不写回全量用例，也不声称覆盖其设备、参数和接口矩阵。旧资源包自带 `runtime/` 是先前工具快照；快测应使用拉取最新代码后的仓库 `tools/customer_journey.py`，资源包只提供私有配置和素材。
+The quick test executes the Q IDs and their step checks one by one: 28 cases, 95 steps. `VLM-MODEL` and `DINO-MODEL` are checked separately; a raw model file or template being present does not mean the device can run it. When no compatible model is available, record the resource block for Q26/Q27 and continue with the other cases. Quick test results are never written back to full-suite cases and never claim to cover the full device, parameter and API matrices. The `runtime/` shipped in an old resource kit is a snapshot of earlier tools; the quick test must use the repository's `tools/customer_journey.py` after pulling the latest code, and the resource kit only provides the private configuration and material.
 
-用户补充资源后修改私有配置，运行 `refresh-profile --run <run>` 保存配置哈希变更记录，再 `preflight`。既有失败/阻塞项不会自动变绿；直接按其ID生成模板并重新执行。每次 `record` 保留上一轮尝试，报告展示历史失败。
+After the user supplies resources, edit the private configuration, run `refresh-profile --run <run>` to record the configuration hash change, then run `preflight`. Existing fail/blocked items do not turn green automatically; generate a template by their ID and execute again. Every `record` keeps the previous attempt, and the report shows historical failures.
 
-`init` 默认直接读取正式 XLSX，校验列名、编号、资源和矩阵引用，并保存 `casebook.snapshot.xlsx`、`suite.snapshot.json` 及哈希。继续测试时不重新导入当前主库；主库更新必须新建 run。复制结果工作簿作为主库会被拒绝。
+By default `init` reads the maintained XLSX directly, validates column names, IDs, resources and matrix references, and saves `casebook.snapshot.xlsx`, `suite.snapshot.json` and their hashes. Resuming a run does not re-import the current casebook; a casebook update needs a new run. Using a copy of a result workbook as the casebook is rejected.
 
-ENV-001 查明版本并保存证据后，执行 `set-version --run <run> --version <实测版本> --evidence evidence/<版本证据文件>`。升级后再次登记；每条新记录保存当时版本，既有记录的版本不会被后续升级覆盖。无法确认则保持 UNVERIFIED。
+After ENV-001 has identified the version and saved evidence, run `set-version --run <run> --version <measured version> --evidence evidence/<version evidence file>`. Register again after an upgrade; every new record keeps the version current at that time, and later upgrades never overwrite the version of existing records. When the version cannot be confirmed, keep UNVERIFIED.
 
-每次 `record` 更新 HTML/JSON。最终或需要阶段性 XLSX 时执行 `report`，输出 `AnetVision-逐用例测试结果.xlsx`；它按编号回填，因此排序不改变结果归属。导出使用 Codex 随附的 `@oai/artifact-tool`；缺少运行时需定位已有依赖，不能把只有 HTML 说成已生成 XLSX。
+Every `record` updates the HTML/JSON. For the final XLSX, or an interim one, run `report`, which outputs `AnetVision-Per-Case-Test-Results.xlsx`; it writes back by ID, so sorting does not change which result belongs to which case. The export uses the `@oai/artifact-tool` bundled with Codex; when the runtime is missing, locate the existing dependency, and never describe an HTML-only result as a generated XLSX.
 
-`init` / `next` / `preflight` 都不是执行完成证明。preflight只检查配置与本地文件，不能证明远端协议、声音、视频真值或连接可用。
+`init` / `next` / `preflight` never prove that execution is complete. preflight only checks configuration and local files; it cannot prove that remote protocols, audio, video ground truth or connections work.
 
-## 证据记录
+## Evidence
 
-在 `<run>/evidence/` 保存脱敏DOM摘录、截图（工具支持时）、API结果、视频统计、脚本结果、创建对象及清理核对。已有证据不等于已验证全部步骤，逐步注明实际观察。
+Save redacted DOM excerpts, screenshots (when the tool supports them), API results, video statistics, script results, created objects and cleanup checks in `<run>/evidence/`. Having evidence does not mean every step was verified; note the actual observation for each step.
 
-结果输入字段：
+Result input fields:
 
-- `status`：PASS / FAIL / BLOCKED / PARTIAL / NOT_EXECUTED / NOT_APPLICABLE。
-- `reasonCode`：PRODUCT_DEFECT / RESOURCE_MISSING / RESOURCE_INVALID / CONFIGURATION / AUTHORIZATION / HARDWARE_REQUIRED / GROUND_TRUTH / ACCEPTANCE_UNDEFINED / TOOL_FAILURE / INCOMPLETE / NOT_APPLICABLE / NONE。
-- `reason`：具体结论理由；失败写预期与实际差异，阻塞写缺少哪项和谁来补充。
-- `actual`：本条实际操作及结果，不写推测。
-- `evidence`：run内已存在的相对文件路径。文件不能引用外部或尚未生成的证据。
-- `steps` / `assertions`：每项的 `id,status,actual,evidence`。ID以冻结用例为准。
-- `cleanup`：`status: VERIFIED | NOT_REQUIRED | PENDING`，以及 `note,evidence`。无写入才可用NOT_REQUIRED；有写入需核对恢复。
+- `status`: PASS / FAIL / BLOCKED / PARTIAL / NOT_EXECUTED / NOT_APPLICABLE.
+- `reasonCode`: PRODUCT_DEFECT / RESOURCE_MISSING / RESOURCE_INVALID / CONFIGURATION / AUTHORIZATION / HARDWARE_REQUIRED / GROUND_TRUTH / ACCEPTANCE_UNDEFINED / TOOL_FAILURE / INCOMPLETE / NOT_APPLICABLE / NONE.
+- `reason`: the specific reason for the conclusion; for a fail, the difference between expected and actual; for a block, which item is missing and who supplies it.
+- `actual`: what was actually done in this case and the result, with no speculation.
+- `evidence`: relative paths of files that already exist inside the run. Never reference external evidence or evidence not yet produced.
+- `steps` / `assertions`: `id,status,actual,evidence` for each item. IDs follow the frozen cases.
+- `cleanup`: `status: VERIFIED | NOT_REQUIRED | PENDING`, plus `note,evidence`. NOT_REQUIRED is allowed only when nothing was written; after writes, the restore must be checked.
 
-通过必须完成所有步骤、所有适用断言且有证据和清理。`NOT_APPLICABLE` 子断言必须说明实际能力依据并留证。批量API矩阵中的写操作必须按接口契约准备隔离对象，不能用同一空请求“扫描通过”。
+A pass needs every step and every applicable assertion completed, with evidence and cleanup. A `NOT_APPLICABLE` sub-assertion must state the actual capability basis and keep evidence. Write operations in the bulk API matrix must prepare isolated objects according to the API contract; the same empty request cannot "scan to a pass".
 
-## 未通过原因与补测
+## Failure reasons and retests
 
-不能只写“未执行”“部分完成”或重复状态。新结果可带 `analysis`；已有记录用 `explain --run <run> --case <ID> --input <分析JSON>` 补充，保留原实测记录和上次分析。字段为 `category`（原因类别）、`cause`（具体原因与已知事实）、`certainty`（CONFIRMED / PARTLY_CONFIRMED / UNKNOWN）、`remaining`（尚缺哪些步骤/参数/样本）、`nextAction`（具体动作）、`owner`（由谁处理）、`evidence`（run 内证据路径）；可另加 `conditions` 和 `caseDesign`。
+Never write only "Not executed", "Partial" or a repeat of the status. New results may carry `analysis`; for existing records use `explain --run <run> --case <ID> --input <analysis JSON>` to add it, which keeps the original measured record and the previous analysis. The fields are `category` (cause category), `cause` (specific cause and known facts), `certainty` (CONFIRMED / PARTLY_CONFIRMED / UNKNOWN), `remaining` (which steps/parameters/samples are still missing), `nextAction` (the concrete action), `owner` (who handles it) and `evidence` (evidence paths inside the run); `conditions` and `caseDesign` may be added.
 
-无历史中止记录时写“未完成执行，停止原因未记录”，责任方是 Codex 补测，不得推断用户缺资源。配置缺项是待核对线索，不能自动作为历史阻塞原因。已出现失败现象但尚未定位代码/模型根因，使用 PARTLY_CONFIRMED 并说明复现动作。
+When there is no record of why a historical run stopped, write "Execution not completed; stop cause not recorded", with Codex retesting as the owner; never infer that the user lacked resources. A missing configuration item is a lead to check, not automatically the historical block cause. When a failure has appeared but the code/model root cause is not yet located, use PARTLY_CONFIRMED and describe the reproduction steps.
 
-报告的“原因与补测”表覆盖全部未通过项；HTML 同时显示动作与处理方。最终核对 `unexplainedCases`；仍有 UNKNOWN 时明确列出，不宣称原因全部查明。补充原因分析不改变执行状态，也不能替代继续执行可测用例。
+The report's "Causes and Follow-up" sheet covers every not-passed item; the HTML shows the actions and owners too. Finally check `unexplainedCases`; when UNKNOWN items remain, list them explicitly and never claim every cause is known. Added cause analysis does not change the execution status and never replaces continuing to execute testable cases.
 
-## 精度资源
+## Accuracy resources
 
-读取私有配置 `PRECISION-SERVER`。先读脚本、核对默认目标、清理行为和报告输出路径；显式指向本轮DUT。用户给出的样本数、采集时长、并发数等作为初始配置，不视为容量或质量验收门槛。选择与设备实际算法语义相符的场景，不能按历史ID猜测。
+Read `PRECISION-SERVER` from the private configuration. First read the script and check its default target, cleanup behaviour and report output path; point it explicitly at this run's DUT. Sample counts, capture durations, concurrency and similar values given by the user are starting configuration, not capacity or quality acceptance thresholds. Choose scenes that match the device's actual algorithm semantics; never guess from historical IDs.
 
-精度结果绑定 `ACC-*` 和对应 `ALG-*`；首轮与重测分别保留，损坏输入列为资源异常，不计作算法漏检。身份识别、区域、人数、工服、大模型等缺真值时只可验证流程，不能给准确率通过。
+Accuracy results bind to `ACC-*` and the matching `ALG-*`; the first round and retests are kept separately, and corrupt input is listed as a resource problem, not counted as an algorithm miss. Without ground truth for identity recognition, areas, people counts, uniforms, large models and so on, only the flow can be verified; never report an accuracy pass.
 
-## 历史迁移
+## Historical migration
 
-`import-legacy --run <run> --source <旧执行目录>` 只可用于全新空 run 的历史报告修正。随后运行 `report` 回填历史结果 XLSX。保留旧状态，记录来源标明历史迁移，原记录缺失的逐步骤结果和执行时间留空或标为未记录；新增用例保持未执行。不得用它录入本轮新测试，也不生成任何新的产品通过结论。
+`import-legacy --run <run> --source <old execution directory>` is only for correcting historical reports in a brand-new empty run. Then run `report` to write the historical results back into the XLSX. Old statuses are kept, the record source states it was a historical migration, per-step results and execution times missing from the original records stay empty or are marked not recorded, and new cases stay not executed. Never use it to enter new tests from this run, and it never produces any new product pass conclusion.

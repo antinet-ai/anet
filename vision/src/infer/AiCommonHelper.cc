@@ -33,25 +33,25 @@ const std::unordered_map<char, char> kCharReplacement{
 
 // License plate regex rules (based on Chinese plate standards)
 const std::vector<std::wregex> kPlateRules{
-    // Standard civilian plate (e.g. 浙A12345)
+    // Standard civilian plate: province character, letter, then 5 or 6 characters
     {std::wregex(
         L"^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领]{1}[A-HJ-NP-Z]{1}[A-HJ-NP-"
         L"Z0-9]{4,5}[A-HJ-NP-Z0-9挂学警港澳]{1}$")},
 
-    // New energy vehicle plate (e.g. 浙AD12345 or 浙A12345D)
+    // New energy vehicle plate: province character, letter, then D/F plus 5 characters or 5 digits plus D/F
     {std::wregex(
         L"^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领]{1}[A-HJ-NP-Z]{1}([DF]{1}["
         L"A-HJ-NP-Z0-9]{5}|[0-9]{5}[DF]{1})$")},
 
-    // Police plate (e.g. 浙A1234警)
+    // Police plate: province character, letter, 4 characters, then the police character
     {std::wregex(
         L"^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼]{1}[A-HJ-NP-Z]{1}[A-HJ-NP-Z0-"
         L"9]{4}警$")},
 
-    // Embassy plate (e.g. 使A12345)
+    // Embassy plate: embassy character, digit, letter, then 5 digits
     {std::wregex(L"^使[0-9]{1}[A-HJ-NP-Z]{1}[0-9]{5}$")},
 
-    // Hong Kong / Macau plate (e.g. 粤Z1234港)
+    // Hong Kong / Macau plate: Guangdong character, Z, 4 characters, then the Hong Kong or Macau character
     {std::wregex(L"^粤[Z]{1}[A-HJ-NP-Z0-9]{4}[港澳]{1}$")}};
 
 const std::wstring kValidChars =

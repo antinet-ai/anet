@@ -23,7 +23,7 @@ qualify this release or newly added features.
   (#181)
 - Management v1 APIs for versioned model, scene, channel, schedule, and task delivery, with
   resumable uploads, content deduplication, operation recovery, explicit task activation,
-  and status readback. See the [Management API guide](docs/en/reference/management.md).
+  and status readback. See the [Management API guide](docs/reference/management.md).
   (#182)
 - Native BM1688 Laya-V integration through the model repository and local VLM service, with
   alarm review, image/video ROI questions, multiple questions per ROI, persisted results,
@@ -35,10 +35,10 @@ qualify this release or newly added features.
 - Opt-in alarm-image privacy masking for new scene images and target crops before encoding,
   storage, and delivery. Missing detection evidence or processing failures preserve the event
   while withholding affected images. Preview, recordings, historical images, and images sent
-  to external VLM services are outside this scope. See [Configuration](docs/en/guide/configuration.md).
+  to external VLM services are outside this scope. See [Configuration](docs/guide/configuration.md).
 - Alarm-output linkage with configurable logical channels and hold times; repeated alarms
   extend the active output until it resets. Physical output requires the board's GPIO mapping,
-  initialization, and write access. See [Configuration](docs/en/guide/configuration.md).
+  initialization, and write access. See [Configuration](docs/guide/configuration.md).
 - Single-record and current-page batch deletion for detection, face/body, and vehicle alarms,
   including associated media cleanup and protection for events still being recorded.
   (#262)
@@ -46,8 +46,8 @@ qualify this release or newly added features.
   match details, face/workwear library identification, and pair comparison. Pair comparison
   requires exactly one valid target per image and returns a similarity score or threshold
   decision; matching model weights must be installed separately. See
-  [Image Analysis](docs/en/guide/image-analysis.md) and the
-  [Image Detection API](docs/en/reference/image-detection-api.md).
+  [Image Analysis](docs/guide/image-analysis.md) and the
+  [Image Detection API](docs/reference/image-detection-api.md).
 - Video-sample event measurement with `anet-vision-accuracy`, including reproducible suites,
   real-device trial orchestration, reports, and comparisons. This measures sample/event
   outcomes rather than frame-level Precision, Recall, or mAP.
@@ -77,7 +77,7 @@ qualify this release or newly added features.
   AnetVision training-assistance Skill
   and AnetVision Connect MCP project.
   Their versions, changelogs, installation, and validation scope remain separate from the
-  engine release; Connect is an Alpha source preview. See [Companion Projects](docs/en/guide/companion-projects.md).
+  engine release; Connect is an Alpha source preview. See [Companion Projects](docs/guide/companion-projects.md).
 
 ### Fixed
 
@@ -225,7 +225,7 @@ First stable public release: a security and CI hardening pass plus feature, refa
 - Sophon BM1688 safety-helmet detection algorithm and models.
 - x86 preset algorithm pack with ONNX models.
 - Error-message i18n infrastructure for the web console.
-- mirror workflow, dual-repo README, and `MIRRORING.md`.
+- Repository mirror workflow.
 - Default-password forced-change flow.
 - Nightly Sophon build/test workflow and an x86 `anet-vision-tests` CI job.
 
@@ -297,10 +297,3 @@ Initial public open-source baseline.
 [1.1.0]: https://github.com/antinet-ai/anet-vision/releases/tag/v1.1.0
 [1.0.0]: https://github.com/antinet-ai/anet-vision/releases/tag/v1.0.0
 [0.1.0]: https://github.com/antinet-ai/anet-vision/releases
-
-<!-- mirrors -->
-[Unreleased (Mirror)]: https://mirror.com/antinet-ai/anet-vision/compare/v1.2.0...master
-[1.2.0 (Mirror)]: https://mirror.com/antinet-ai/anet-vision/releases
-[1.1.0 (Mirror)]: https://mirror.com/antinet-ai/anet-vision/releases
-[1.0.0 (Mirror)]: https://mirror.com/antinet-ai/anet-vision/releases
-[0.1.0 (Mirror)]: https://mirror.com/antinet-ai/anet-vision/releases

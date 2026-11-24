@@ -62,8 +62,8 @@ test('capacity uses only the passing prefix that starts at one channel', () => {
   assert.equal(summary.maxStableChannelsExact, false);
   assert.equal(summary.capacityMeasured, false);
   assert.equal(summary.capacityExclusionReason, 'execution-blocked');
-  assert.match(summary.conclusion, /执行受阻/);
-  assert.doesNotMatch(summary.conclusion, /容量上限：6 路/);
+  assert.match(summary.conclusion, /execution blocked/);
+  assert.doesNotMatch(summary.conclusion, /Capacity limit: 6 channels/);
 });
 
 test('capacity is exact only when the next channel after the passing prefix fails', () => {
@@ -90,8 +90,8 @@ test('capacity is exact only when the next channel after the passing prefix fail
   assert.equal(summary.maxStableChannels, 2);
   assert.equal(summary.maxStableChannelsExact, true);
   assert.equal(summary.capacityMeasured, true);
-  assert.match(summary.conclusion, /容量上限：2 路/);
-  assert.match(summary.conclusion, /3 路.*未通过容量门禁/);
+  assert.match(summary.conclusion, /Capacity limit: 2 channels/);
+  assert.match(summary.conclusion, /step \d+ \(3 channels\) failed the capacity gate/);
 });
 
 test('a report-only adjacent failure without a raw runtime bottleneck is execution-blocked', () => {
@@ -121,7 +121,7 @@ test('a report-only adjacent failure without a raw runtime bottleneck is executi
   assert.ok(summary.capacityExecutionIssues.includes(
     'report-failure-without-runtime-bottleneck',
   ));
-  assert.doesNotMatch(summary.conclusion, /容量上限：2 路/);
+  assert.doesNotMatch(summary.conclusion, /Capacity limit: 2 channels/);
 });
 
 test('a quick-fuse partial hold cannot become an exact capacity boundary', () => {
@@ -167,7 +167,7 @@ test('a quick-fuse partial hold cannot become an exact capacity boundary', () =>
   assert.ok(summary.capacityExecutionIssues.some((issue) =>
     issue.includes('hold-sample-count-incomplete')));
   assert.ok(summary.capacityExecutionIssues.includes('runtime-stop:quick-fuse'));
-  assert.doesNotMatch(summary.conclusion, /容量上限：2 路/);
+  assert.doesNotMatch(summary.conclusion, /Capacity limit: 2 channels/);
 });
 
 test('passing every configured channel produces a lower bound instead of an exact capacity', () => {
@@ -189,8 +189,8 @@ test('passing every configured channel produces a lower bound instead of an exac
   assert.equal(summary.maxStableChannels, 4);
   assert.equal(summary.maxStableChannelsExact, false);
   assert.equal(summary.capacityMeasured, true);
-  assert.match(summary.conclusion, /容量下界：≥4 路/);
-  assert.doesNotMatch(summary.conclusion, /容量上限/);
+  assert.match(summary.conclusion, /capacity lower bound: ≥4 channels/);
+  assert.doesNotMatch(summary.conclusion, /Capacity limit/);
 });
 
 test('task binding blocks are execution failures, not capacity failures', () => {
@@ -213,7 +213,7 @@ test('task binding blocks are execution failures, not capacity failures', () => 
       stepNumber: 3,
       channels: 3,
       phase: 'ramp',
-      reason: '任务绑定失败: task-3',
+      reason: 'Task binding failed: task-3',
     },
   }, steps);
 
@@ -223,8 +223,8 @@ test('task binding blocks are execution failures, not capacity failures', () => 
   assert.equal(summary.capacityMeasured, false);
   assert.equal(summary.capacityExecutionBlocked, true);
   assert.equal(summary.capacityExclusionReason, 'execution-blocked');
-  assert.match(summary.conclusion, /阻断不计为容量失败/);
-  assert.doesNotMatch(summary.conclusion, /容量上限：/);
+  assert.match(summary.conclusion, /block does not count as a capacity failure/);
+  assert.doesNotMatch(summary.conclusion, /Capacity limit:/);
 });
 
 test('readiness timeouts and device execution aborts never become capacity failures', () => {
@@ -251,8 +251,8 @@ test('readiness timeouts and device execution aborts never become capacity failu
     assert.equal(summary.capacityMeasured, false);
     assert.equal(summary.capacityExecutionBlocked, true);
     assert.equal(summary.capacityExclusionReason, 'execution-blocked');
-    assert.match(summary.conclusion, /执行中断不计为容量失败/);
-    assert.doesNotMatch(summary.conclusion, /容量上限：/);
+    assert.match(summary.conclusion, /interruption does not count as a capacity failure/);
+    assert.doesNotMatch(summary.conclusion, /Capacity limit:/);
   }
 });
 
@@ -310,12 +310,12 @@ test('VLM report with a disabled throughput gate never claims capacity', () => {
   assert.equal(summary.maxStableChannels, null);
   assert.equal(summary.maxStableChannelsExact, false);
   assert.equal(summary.maxVerifiedPassedChannels, 6);
-  assert.match(summary.conclusion, /不形成容量结论/);
-  assert.doesNotMatch(summary.conclusion, /容量上限/);
+  assert.match(summary.conclusion, /no capacity conclusion/);
+  assert.doesNotMatch(summary.conclusion, /Capacity limit/);
 
   const html = writer._renderHtml(runResult, steps, summary);
-  assert.match(html, /VLM 吞吐门禁未启用/);
-  assert.doesNotMatch(html, /可直接给出容量上限/);
+  assert.match(html, /VLM throughput gate disabled/);
+  assert.doesNotMatch(html, /a capacity limit can be given directly/);
 });
 
 test('summary preserves per-step VLM task-local readiness evidence', () => {
@@ -431,7 +431,7 @@ test('HTML rendering estimates sampling interval from stable in-step samples', (
     conclusion: 'ok',
   });
 
-  assert.match(html, /约每 3s 采样一次/);
+  assert.match(html, /Sampled about every 3s/);
 });
 
 test('HTML rendering splits ramp-only bottleneck samples by observed channels', () => {
@@ -446,7 +446,7 @@ test('HTML rendering splits ramp-only bottleneck samples by observed channels', 
       ts: index * 3000,
       channels: Array.from({ length: activeChannels }, (_, channelIndex) => ({
         taskKey: 'helmet-7463',
-        taskDisplayName: '安全帽检测 7463',
+        taskDisplayName: 'Helmet detection 7463',
         taskType: 'cv',
         algorithmId: '7463',
         channelId: `ch-${channelIndex + 1}`,
@@ -492,7 +492,7 @@ test('HTML rendering splits ramp-only bottleneck samples by observed channels', 
   assert.deepEqual(summary.rampProbeChannels, [1, 2, 3, 4, 5, 6, 7]);
 
   const html = writer._renderHtml(runResult, stepSummaries, summary);
-  const routeTable = html.match(/<h2>路数结果<\/h2>[\s\S]*?<h2>媒体与预览分阶段指标<\/h2>/)[0];
+  const routeTable = html.match(/<h2>Channel Results<\/h2>[\s\S]*?<h2>Media and Preview Stage Metrics<\/h2>/)[0];
   assert.equal((routeTable.match(/<tr>/g) ?? []).length - 1, 7);
   assert.match(routeTable, /<td>7<\/td>[\s\S]*<td class="warn">STOPPED<\/td>/);
   assert.match(routeTable, /<td class="na">PROBE<\/td>/);

@@ -21,7 +21,7 @@
 #include "util/Exception.h"
 #include "util/MsgBaseTypes.h"  // For MessageFromType
 
-// 为了测试，我们需要使用 ApiRouter 的基本结构
+// The test needs the basic ApiRouter structure
 using namespace anet::vision;
 
 TEST_CASE("ApiRouter: Actionable transfer errors retain machine-readable facts",
@@ -74,7 +74,7 @@ TEST_CASE("ApiRouter: Actionable transfer errors retain machine-readable facts",
 
 TEST_CASE("ApiRouter: Basic Routing and Dispatch", "[ApiRouter]") {
     anet::vision::test::ApiRouterTestDependencies mocks;
-    // 构建 ApiRouter，来源选择 Client (通常为 HTTP 来源)
+    // Build the ApiRouter with Client as the source (usually HTTP)
     ApiRouter router(anet::vision::MessageFromType::MessageFromHttp);
 
     SECTION("Init correctly") {

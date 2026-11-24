@@ -132,7 +132,7 @@ util::ErrorEnum FaceManager::ExportPersonToPath(const std::string& query_id,
 std::ostream& FaceManager::WriteHeader(std::ostream& os) {
     unsigned char szUTF_8BOM[] = {0xEF, 0xBB, 0xBF, 0};
     os << szUTF_8BOM;
-    os << "\"序号\",\"姓名\",\"人员编号\",\"脸库\",\"照片地址\"\n";
+    os << "\"No.\",\"Name\",\"Person ID\",\"Face Library\",\"Photo URL\"\n";
     return os;
 }
 

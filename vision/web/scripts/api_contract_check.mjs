@@ -29,7 +29,7 @@ const cases = [
   ['pTaskCreate', '/gtw/vision/visionhost/PTaskCreate', { timeout: 120000 }]
 ]
 for (const [name, url, options = {}] of cases) {
-  const data = { id: 0, name: '测试 "quoted"', values: [] }
+  const data = { id: 0, name: 'Test "quoted"', values: [] }
   assert.equal(api[name](data), result, `${name} must return the request promise`)
   const config = calls.pop()
   assert.equal(config.data, data, `${name} must forward the original payload`)

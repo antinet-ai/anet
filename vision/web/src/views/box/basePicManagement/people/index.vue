@@ -2,7 +2,7 @@
   <div class="people-management ui-admin-page">
     <header class="ui-page-heading"><h1>{{ t('nav.faceLibrary') }}</h1></header>
     <div class="template-container">
-      <!-- 左侧模板列表 -->
+      <!-- Library list on the left -->
       <div class="template-list">
         <div class="list-header">
           <span class="title">{{ t('basePic.allFaceLibs') }}</span>
@@ -19,7 +19,7 @@
         </div>
       </div>
 
-      <!-- 右侧编辑区域 -->
+      <!-- Edit area on the right -->
       <div class="template-body">
         <TopBar ref="topBarRef" :dataSouce="topBarData" :formData="formData" :labelWidth="60" @search="searchList" />
         <div class="search-result-body">
@@ -122,7 +122,7 @@ import InfoCreate from './components/infoCreate.vue'
 import ImportDialog from './components/ImportDialog.vue'
 import { t, localeColon, currentLocale } from '@/i18n'
 
-// 定义组件名称
+// Component name
 defineOptions({
   name: 'PeopleManagement'
 })
@@ -194,7 +194,7 @@ const tableData = ref([])
 const faceDialogVisible = ref(false)
 const faceDialogTitle = ref('')
 const isEditFaceLib = ref(false)
-const currentFaceLib = ref({}) // 右侧显示的脸库
+const currentFaceLib = ref({}) // Face library shown on the right
 const faceLibIdList = ref([])
 const addPeopleDialogTitle = ref('')
 const addPeopleDialogVisible = ref(false)
@@ -248,7 +248,7 @@ function searchList() {
   queryFaces()
 }
 
-// 重置
+// Reset
 function handleReset() {
   formData.personName = ''
   formData.serialNumber = ''
@@ -259,7 +259,7 @@ function handleSelectFaceLib(item) {
   currentFaceLib.value = item
 }
 
-// 添加
+// Add
 function handleAdd() {
   if (faceLibList.value.length >= 100) {
     return proxy.$message.warning(t('basePic.faceLibLimitWarning'))
@@ -273,7 +273,7 @@ function handleAdd() {
 }
 
 function handleInput(val, key) {
-  // 使用正则表达式替换非数字字符
+  // Strip non-digit characters with a regular expression
   faceFormData[key] = val.replace(/[^\d]/g, '')
 }
 
@@ -328,7 +328,7 @@ function handleAddPeopleDialogClose() {
   searchList()
 }
 
-// 批量导入
+// Batch import
 function handleBatchImport() {
   const upload = batchUpload.value
   upload.open()
@@ -346,7 +346,7 @@ function showUploadingDialog() {
   upload.openUploadingDialog()
 }
 
-// 删除
+// Delete
 function handleDelete(item) {
   if (item.personNumber) {
     proxy.$confirm(t('basePic.faceLibHasFaces'), t('common.notice'), {
@@ -364,7 +364,7 @@ function handleDelete(item) {
       proxy.$API.deleteFaceLib(params).then(() => {
         proxy.$message.success(t('common.operationSucceeded'))
         queryFaceLib().then(() => {
-          // 删除后选中第一个人脸库
+          // After deleting, select the first face library
           if (faceLibList.value.length > 0) {
             currentFaceLib.value = faceLibList.value[0]
           } else {
@@ -376,7 +376,7 @@ function handleDelete(item) {
   }
 }
 
-// 清空
+// Clear all
 function handleClear() {
   proxy.$confirm(t('basePic.clearPersonConfirm'), t('common.notice'), {
     type: 'warning'
@@ -393,7 +393,7 @@ function handleClear() {
   })
 }
 
-// 编辑
+// Edit
 function handleEdit(item) {
   faceDialogTitle.value = t('basePic.editFaceLib')
   isEditFaceLib.value = true
@@ -403,7 +403,7 @@ function handleEdit(item) {
   faceDialogVisible.value = true
 }
 
-// 删除单个
+// Delete one
 function handleRemovePeople(ids) {
   proxy.$confirm(t('validate.deleteConfirm'), t('common.notice'), {
     type: 'warning'
@@ -436,13 +436,13 @@ function handleGridSelect(checked, item) {
   }
 }
 
-// 分页大小改变
+// Page size changed
 function handleSizeChange(val) {
   pageData.pageSize = val
   queryFaces()
 }
 
-// 页码改变
+// Page number changed
 function handleCurrentChange(val) {
   pageData.pageNum = val
   queryFaces()
@@ -831,7 +831,7 @@ onMounted(() => {
   }
 }
 
-// 滚动条样式优化
+// Scrollbar styling
 :deep(.search-result-container::-webkit-scrollbar) {
   width: 6px;
 }
@@ -852,7 +852,7 @@ onMounted(() => {
 
 
 
-// 表单样式优化
+// Form styling
 :deep(.el-form-item__label) {
   font-weight: 500;
   color: var(--text-secondary);

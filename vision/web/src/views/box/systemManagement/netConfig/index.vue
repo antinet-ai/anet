@@ -135,7 +135,7 @@ const dnsFormRef = ref(null)
 const detectFormRef = ref(null)
 const editFormRefs = reactive({})
 
-// 图片资源
+// Image assets
 const img1Url = new URL('@/assets/img1.png', import.meta.url).href
 const img2Url = new URL('@/assets/img2.png', import.meta.url).href
 const img3Url = new URL('@/assets/img3.png', import.meta.url).href
@@ -175,7 +175,7 @@ const rules = {
   ]
 }
 
-// 校验 DNS 表单中的可选 IPv4 地址；DNS1 和 DNS2 共用该规则，空值保持允许。
+// Validates the optional IPv4 addresses in the DNS form; DNS1 and DNS2 share this rule and empty values stay allowed.
 const validateDnsAddress = (rule, value, callback) => {
   if (isValidOptionalDnsAddress(value)) {
     callback()
@@ -226,14 +226,14 @@ const dialogVisible = ref(false)
 const imgState = ref(1)
 const dialogContent = ref('')
 
-// 设置表单 ref
+// Set the form ref
 const setEditFormRef = (el, index) => {
   if (el) {
     editFormRefs[`editForm${index}`] = el
   }
 }
 
-// 查询网卡
+// Query network interfaces
 const queryNetCard = () => {
   proxy.$API.queryNetCard().then((res) => {
     const { resData } = res
@@ -248,7 +248,7 @@ const queryNetCard = () => {
   })
 }
 
-// 查询 DNS
+// Query DNS
 const queryNetDns = () => {
   proxy.$API.queryNetDns().then((res) => {
     const { resData } = res
@@ -257,7 +257,7 @@ const queryNetDns = () => {
   })
 }
 
-// 检查是否更新
+// Check whether anything changed
 const isUpdate = (item, index) => {
   let updateFlag = false
   for (const key in item) {
@@ -273,7 +273,7 @@ const isUpdate = (item, index) => {
   return updateFlag
 }
 
-// 提交 API
+// Submit to the API
 const submitApi = (item, params, index) => {
   if (!isUpdate(params.netCard, index)) {
     item.isEdit = false
@@ -305,7 +305,7 @@ const submitApi = (item, params, index) => {
   })
 }
 
-// 编辑
+// Edit
 const handleEdit = (item, index) => {
   if (netCardList.value[index].isEdit) {
     const params = {
@@ -334,7 +334,7 @@ const handleEdit = (item, index) => {
   }
 }
 
-// 检测 IP 是否已被占用
+// Check whether the IP is already in use
 const handleTest = (ip, index) => {
   const formRef = editFormRefs[`editForm${index}`]
   formRef?.validateField('ipAddr', (valid) => {
@@ -375,14 +375,14 @@ const handleTest = (ip, index) => {
   })
 }
 
-// DNS 默认
+// DNS defaults
 const handleCancel = () => {
   dnsConfig.dns1 = '114.114.114.114'
   dnsConfig.dns2 = ''
   handleDnsSave()
 }
 
-// DNS 保存
+// Save DNS
 const handleDnsSave = () => {
   dnsFormRef.value?.validate((valid) => {
     if (valid) {
@@ -398,7 +398,7 @@ const handleDnsSave = () => {
   })
 }
 
-// 网络检测
+// Network check
 const handleDetect = () => {
   detectFormRef.value?.validate((valid) => {
     if (valid) {
@@ -428,7 +428,7 @@ watch(activeName, (val) => {
   }
 })
 
-// 生命周期
+// Lifecycle
 onMounted(() => {
   queryNetCard()
   queryNetDns()

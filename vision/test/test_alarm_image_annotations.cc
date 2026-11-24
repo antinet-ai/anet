@@ -141,8 +141,8 @@ TEST_CASE("Alarm class translation requires a signed bundle and model label iden
     model.id           = "2001003";
     model.bundleDigest = std::string(64, 'a');
     model.labels.push_back({"fire", "fire", "0"});
-    const nlohmann::json translations = {{"resource.label.2001003.fire.2001003.0.fire.namecn", "火焰"}};
-    CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "火焰");
+    const nlohmann::json translations = {{"resource.label.2001003.fire.2001003.0.fire.namecn", "Flame"}};
+    CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "Flame");
     SECTION("A model that came from no bundle keeps its raw name") {
         model.bundleDigest.clear();
         CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "fire");
@@ -158,34 +158,34 @@ TEST_CASE("Alarm class translation requires a signed bundle and model label iden
         CHECK(alarm::ResolveAlarmTargetLabel(annotation, {}, translations) == "fire");
         annotation.label = "category1";
         CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "category1");
-        annotation.label = "客户中文类别";
-        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "客户中文类别");
+        annotation.label = "customer category";
+        CHECK(alarm::ResolveAlarmTargetLabel(annotation, model, translations) == "customer category");
     }
 }
 
 TEST_CASE("Alarm score formatting displays measured probabilities and omits invalid scores",
           "[alarm][annotations]") {
-    CHECK(alarm::FormatAlarmTargetLabel("火焰", 0.923F) == "火焰 92.3%");
-    CHECK(alarm::FormatAlarmTargetLabel("火焰", 0.0F) == "火焰 0.0%");
-    CHECK(alarm::FormatAlarmTargetLabel("火焰", 1.0F) == "火焰 100.0%");
+    CHECK(alarm::FormatAlarmTargetLabel("Flame", 0.923F) == "Flame 92.3%");
+    CHECK(alarm::FormatAlarmTargetLabel("Flame", 0.0F) == "Flame 0.0%");
+    CHECK(alarm::FormatAlarmTargetLabel("Flame", 1.0F) == "Flame 100.0%");
     for (const auto score :
          {-1.0F, 1.1F, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
-        CHECK(alarm::FormatAlarmTargetLabel("火焰", score) == "火焰");
-    CHECK(alarm::FormatAlarmTargetLabel("火焰", std::nullopt) == "火焰");
+        CHECK(alarm::FormatAlarmTargetLabel("Flame", score) == "Flame");
+    CHECK(alarm::FormatAlarmTargetLabel("Flame", std::nullopt) == "Flame");
     CHECK(alarm::FormatAlarmTargetLabel("", 0.9F).empty());
 }
 
 TEST_CASE("Alarm label layout preserves dimensions and stays within image edges at both renderer scales",
           "[alarm][annotations][layout]") {
     AnnotationMetrics renderer;
-    const std::vector<alarm::AlarmImageTargetText> targets = {{{-5, 0, 20, 20}, {"火焰 92.3%"}},
-                                                              {{315, 175, 5, 5}, {"烟雾 88.0%"}}};
+    const std::vector<alarm::AlarmImageTargetText> targets = {{{-5, 0, 20, 20}, {"Flame 92.3%"}},
+                                                              {{315, 175, 5, 5}, {"Smoke 88.0%"}}};
     for (const float scale : {1.0F, 1.5F}) {
         const auto text = alarm::BuildAlarmImageTextLayout(targets, 320, 180, true, renderer, scale);
         REQUIRE(text.size() == 4);
-        CHECK(text[0].text == "火焰 92.3%");
+        CHECK(text[0].text == "Flame 92.3%");
         CHECK(text[1].text == "20x20");
-        CHECK(text[2].text == "烟雾 88.0%");
+        CHECK(text[2].text == "Smoke 88.0%");
         CHECK(text[3].text == "5x5");
         for (const auto& line : text) {
             const auto metrics = renderer.RenderString(line.text, line.fontSize * scale);
@@ -202,7 +202,7 @@ TEST_CASE("Alarm label layout preserves dimensions and stays within image edges 
 TEST_CASE("Alarm layout bounds long UTF-8 labels and preserves their score suffix",
           "[alarm][annotations][layout]") {
     AnnotationMetrics renderer;
-    const std::string longName = "这是一个很长很长的用户定义中文目标类别名称";
+    const std::string longName = "Ünïcödé very, very long user-defined target class name €€";
     const std::vector<alarm::AlarmImageTargetText> targets = {
         {{150, 50, 10, 10}, {alarm::FormatAlarmTargetLabel(longName, 0.923F)}}};
     const auto text = alarm::BuildAlarmImageTextLayout(targets, 180, 160, false, renderer, 1.0F);
@@ -219,11 +219,11 @@ TEST_CASE("Alarm heading reserves a bounded top margin without dropping the titl
           "[alarm][annotations][layout]") {
     AnnotationMetrics renderer;
     for (const float scale : {1.0F, 1.5F}) {
-        const std::vector<alarm::AlarmImageTargetText> targets = {{{20, 0, 120, 120}, {"火焰 92.3%"}}};
+        const std::vector<alarm::AlarmImageTargetText> targets = {{{20, 0, 120, 120}, {"Flame 92.3%"}}};
         const auto text =
-            alarm::BuildAlarmImageTextLayout(targets, 1920, 1080, true, renderer, scale, "火焰烟雾");
+            alarm::BuildAlarmImageTextLayout(targets, 1920, 1080, true, renderer, scale, "Flame and smoke");
         REQUIRE(text.size() == 3);
-        CHECK(text[0].text == "火焰烟雾");
+        CHECK(text[0].text == "Flame and smoke");
         // The reviewed 1080p camera places its timestamp in the top 32 px.
         // Include background/outline padding when checking for overlap.
         CHECK(text[0].y - 5 > 32);
@@ -253,7 +253,7 @@ TEST_CASE("Alarm text byte bounds and narrow images preserve the measured score"
     AnnotationMetrics renderer;
     std::string longName;
     for (int i = 0; i < 100; ++i)
-        longName += "中文";
+        longName += "é€";
     const auto formatted = alarm::FormatAlarmTargetLabel(longName, 0.923F);
     REQUIRE(formatted.size() < 256);
     REQUIRE(formatted.find("92.3%") != std::string::npos);
@@ -271,11 +271,11 @@ TEST_CASE("Alarm text byte bounds and narrow images preserve the measured score"
 TEST_CASE("Alarm annotation sessions finish before encoding and release on drawing failure",
           "[alarm][annotations][osd]") {
     AnnotationOSD osd;
-    const std::vector<alarm::AlarmImageText> text = {{"火焰 92.3%", 5, 5, 18}, {"20x20", 5, 30, 14}};
+    const std::vector<alarm::AlarmImageText> text = {{"Flame 92.3%", 5, 5, 18}, {"20x20", 5, 30, 14}};
     REQUIRE(alarm::DrawAlarmImageText(osd, {}, text));
     CHECK(osd.begins == 1);
     CHECK(osd.ends == 1);
-    CHECK(osd.drawn == std::vector<std::string>{"火焰 92.3%", "20x20"});
+    CHECK(osd.drawn == std::vector<std::string>{"Flame 92.3%", "20x20"});
     osd.throwDraw = true;
     CHECK_THROWS_AS(alarm::DrawAlarmImageText(osd, {}, text), std::runtime_error);
     CHECK(osd.ends == 2);
@@ -371,7 +371,7 @@ TEST_CASE("TaskAlarm pictures retain dimensions and JPEG settings without burnin
     unit.box       = {60, 80, 40, 50};
     unit.ocrString = "private VLM prompt must not be drawn";
     unit.boxs.emplace_back(unit.box);
-    unit.boxs.back().annotations.push_back({"火焰", "", 0.923F, AiAnnotationSource::Detection});
+    unit.boxs.back().annotations.push_back({"Flame", "", 0.923F, AiAnnotationSource::Detection});
     // A synthetic event target is deliberately present; the picture must ignore it.
     CMsgOnEventsTarget synthetic;
     synthetic.label      = unit.ocrString;
@@ -380,14 +380,14 @@ TEST_CASE("TaskAlarm pictures retain dimensions and JPEG settings without burnin
     CMsgOnEventsReq event;
     event.messageId     = "annotation-test";
     event.itimestamp    = 1;
-    event.algorithmName = "测试任务";
+    event.algorithmName = "Test task";
 
     SECTION("Normal target") {
         task.HandPicture(event, frame, unit);
         REQUIRE(fixture.codec.encoded.size() == 3);
         CHECK(fixture.codec.encoded[0].text.empty());
         CHECK(fixture.codec.encoded[1].text.empty());
-        CHECK(fixture.codec.encoded[2].text == std::vector<std::string>{"火焰 92.3%", "40x50"});
+        CHECK(fixture.codec.encoded[2].text == std::vector<std::string>{"Flame 92.3%", "40x50"});
         CHECK(fixture.codec.encoded[0].quality == 95);
         CHECK(fixture.codec.encoded[1].quality == 95);
         CHECK(fixture.codec.encoded[2].quality == 77);
@@ -409,7 +409,7 @@ TEST_CASE("TaskAlarm pictures retain dimensions and JPEG settings without burnin
         current.box        = {30, 30, 10, 10};
         unit.targetHistory = {previous, current};
         unit.boxs.emplace_back(util::Box{150, 80, 30, 40});
-        unit.boxs.back().annotations.push_back({"烟雾", "", 0.81F, AiAnnotationSource::Detection});
+        unit.boxs.back().annotations.push_back({"Smoke", "", 0.81F, AiAnnotationSource::Detection});
         task.HandPicture(event, frame, unit);
         CHECK(fixture.osd.immediateLines == 0);
         CHECK(fixture.osd.begins == 1);
@@ -421,13 +421,13 @@ TEST_CASE("TaskAlarm pictures retain dimensions and JPEG settings without burnin
     SECTION("Size switch hides only dimensions") {
         fixture.settings.targetSizeOverview = false;
         task.HandPicture(event, frame, unit);
-        CHECK(fixture.osd.drawn == std::vector<std::string>{"火焰 92.3%"});
+        CHECK(fixture.osd.drawn == std::vector<std::string>{"Flame 92.3%"});
     }
     SECTION("Box switch hides target labels and dimensions while title remains configurable") {
         fixture.settings.targetBoxOverview = false;
         fixture.settings.alarmTypeOverview = true;
         task.HandPicture(event, frame, unit);
-        CHECK(fixture.osd.drawn == std::vector<std::string>{"测试任务"});
+        CHECK(fixture.osd.drawn == std::vector<std::string>{"Test task"});
     }
     SECTION("Full-frame VLM keeps its existing decoration suppression") {
         unit.bLlmPrejudged = true;
@@ -476,7 +476,7 @@ TEST_CASE("TaskAlarm pictures retain dimensions and JPEG settings without burnin
         unit.boxs[0].annotations[0].atomic_code = "unavailable";
         task.HandPicture(event, frame, unit);
         REQUIRE(fixture.codec.encoded.size() == 3);
-        CHECK(fixture.codec.encoded.back().text == std::vector<std::string>{"火焰 92.3%", "40x50"});
+        CHECK(fixture.codec.encoded.back().text == std::vector<std::string>{"Flame 92.3%", "40x50"});
     }
     SECTION("A missing font keeps native title and size fallback inside the line session") {
         fixture.renderer.ready             = false;
@@ -485,7 +485,7 @@ TEST_CASE("TaskAlarm pictures retain dimensions and JPEG settings without burnin
         CHECK(fixture.osd.immediateLines == 0);
         CHECK(fixture.osd.begins == 1);
         CHECK(fixture.osd.ends == 1);
-        CHECK(fixture.osd.fallbackDrawn == std::vector<std::string>{"40x50", "测试任务"});
+        CHECK(fixture.osd.fallbackDrawn == std::vector<std::string>{"40x50", "Test task"});
         CHECK(fixture.osd.drawn.empty());
     }
     SECTION("Best snapshots use their frozen annotation after their original and crop are encoded") {
@@ -504,14 +504,14 @@ TEST_CASE("TaskAlarm pictures retain dimensions and JPEG settings without burnin
         best.bActive     = true;
         best.box         = {100, 70, 30, 60};
         best.bestFrame   = fixture.Frame();
-        best.annotations = {{"人员", "", 0.812F, AiAnnotationSource::Detection}};
+        best.annotations = {{"Person", "", 0.812F, AiAnnotationSource::Detection}};
         unit.bestInfos.push_back(best);
         fixture.codec.emitBytes = true;
         task.HandBestInfoPicture(event, frame, unit, {}, {}, 77);
         REQUIRE(fixture.codec.encoded.size() == 3);
         CHECK(fixture.codec.encoded[0].text.empty());
         CHECK(fixture.codec.encoded[1].text.empty());
-        CHECK(fixture.codec.encoded[2].text == std::vector<std::string>{"人员 81.2%", "30x60"});
+        CHECK(fixture.codec.encoded[2].text == std::vector<std::string>{"Person 81.2%", "30x60"});
         CHECK(fixture.codec.encoded[2].quality == 77);
         CHECK(fixture.osd.immediateLines == 0);
         CHECK(fixture.osd.operations == std::vector<std::string>{"encode", "begin", "lines", "end", "encode",

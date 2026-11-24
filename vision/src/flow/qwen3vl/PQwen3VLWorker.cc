@@ -289,8 +289,9 @@ util::ErrorEnum PQwen3VLWorker::HandPic(AlgDataPtr alg_data) {
         targets_input  = target_input_;
         question       = prompt_;
         prompt         = advanced_mode_
-                             ? prompt_ + "，回答是或者否,不要换行，不要其他内容。"
-                             : "判断图片中是否存在【" + prompt_ + "】目标，回答是或者否,不要换行，不要其他内容。";
+                             ? prompt_ + kJudgeYesNoInstruction
+                             : "Determine whether the image contains the target [" + prompt_ + "]." +
+                                   kJudgeYesNoInstruction;
     }
     if (open_ai_config.provider == "laya_v") {
         if (!visual || !visual->Run()->Active())

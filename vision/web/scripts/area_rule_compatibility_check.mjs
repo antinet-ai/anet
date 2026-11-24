@@ -8,7 +8,6 @@ import {
   inferAreaRuleUiType,
   mergeParamsPreservingUnknown
 } from '../src/views/gam/countManagement/arrangeDetail/flow/areaRuleCompatibility.js'
-import zhCN from '../src/i18n/locales/zh-CN.js'
 import enUS from '../src/i18n/locales/en-US.js'
 
 const createTranslator = (messages) => (key, params = {}) => {
@@ -20,7 +19,6 @@ const createTranslator = (messages) => (key, params = {}) => {
   )
 }
 
-const zhT = createTranslator(zhCN)
 const enT = createTranslator(enUS)
 
 const legacy = [

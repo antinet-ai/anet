@@ -55,7 +55,7 @@
     "sourceFps": 24
   },
   "prompt": {
-    "text": "判断有没有人",
+    "text": "Determine whether a person is present",
     "generationStyle": "standard",
     "provider": "local-model"
   },

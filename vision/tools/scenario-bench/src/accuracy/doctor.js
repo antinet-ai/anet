@@ -14,7 +14,7 @@ export async function runAccuracyDoctor({
   targetChip,
   device = null,
   auth = null,
-  lang = 'zh-CN',
+  lang = 'en-US',
   clientFactory = null,
   mediaProbe = inspectLocalMedia,
   selection = null,

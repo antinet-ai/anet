@@ -3,7 +3,7 @@
     <div class="container">
       <div class="wrap-left">
         <div class="cardleft">
-          <!-- 摄像机列表 -->
+          <!-- Camera list -->
           <div class="select-area" :class="{ 'expanded': cameraDrawerVisible }">
             <div v-if="cameraDrawerVisible" class="camera-list-wrap">
               <div class="title">
@@ -283,7 +283,7 @@ const save = () => {
   }
 }
 
-// 预览
+// Preview
 .empty-camera-icon { width: 72px; height: 72px; color: var(--text-secondary); }
 .nodataImg {
   width: 684px;

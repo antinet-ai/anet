@@ -144,8 +144,8 @@ TEST_CASE("Visual task plan binds ROI overrides and preserves question order thr
     Decisions decisions;
     test::ScopedServiceOverride<IVisualQuestionService> q(questions);
     test::ScopedServiceOverride<IVisualDecisionService> d(decisions);
-    Json one = {{"id", "one"}, {"version", 1}, {"type", "noul"}, {"instructions", "火焰?"}};
-    Json two = {{"id", "two"}, {"version", 2}, {"type", "noul"}, {"instructions", "安全帽?"}};
+    Json one = {{"id", "one"}, {"version", 1}, {"type", "noul"}, {"instructions", "Flame?"}};
+    Json two = {{"id", "two"}, {"version", 2}, {"type", "noul"}, {"instructions", "Hard hat?"}};
     std::vector<MsgDynamicKeyValue> parameters{Parameter("visual.question.one", one.dump()),
                                                Parameter("visual.question.two", two.dump()),
                                                Parameter("visual.questions", "[\"one\"]")};
@@ -234,7 +234,8 @@ TEST_CASE("Alarm visual configuration preserves legacy subject priority and prep
     CHECK(custom.Decide(unit, "frame", "roi", Image).AllCompleted());
     CHECK(SelectAlarmReviewSubject({}, "", "").source == "generic");
     CHECK(AlarmReviewInstruction(SelectAlarmReviewSubject({}, "", "")) ==
-          "告警审核。图片为按告警框裁剪后的目标图。判断图片中是否存在有效目标或对应行为。");
+          "Alarm review. The image is the target cropped to the alarm box. Determine whether the image contains a "
+          "valid target or the corresponding behavior.");
 }
 
 TEST_CASE(

@@ -27,9 +27,9 @@ class PreparationTests(unittest.TestCase):
         self.compiler = QuestionCompiler(Tokenizer(), self.config, "b" * 64)
         self.binding = {"manifest_sha256": "c" * 64, "assets": {
             "tokenizer_sha256": "a" * 64, "model_config_sha256": "b" * 64}, "implementation": {"test": "d" * 64}}
-        self.question = {"id": "helmet", "version": 1, "type": "choice", "instructions": "帽?",
-                         "criteria": [{"label": "yes", "description": "有"},
-                                      {"label": "no", "description": "无"}]}
+        self.question = {"id": "helmet", "version": 1, "type": "choice", "instructions": "Helmet?",
+                         "criteria": [{"label": "yes", "description": "present"},
+                                      {"label": "no", "description": "absent"}]}
 
     def encoded(self, question=None):
         return json.dumps({"questions": [{"question": question or self.question, "text_state": ""}]},
@@ -90,7 +90,7 @@ class PreparationTests(unittest.TestCase):
         edited = copy.deepcopy(self.question)
         edited["criteria"].reverse()
         second = prepare_cached(self.encoded(edited), self.binding, self.cache, lambda: self.compiler)
-        edited["instructions"] = "火?"
+        edited["instructions"] = "Fire?"
         third = prepare_cached(self.encoded(edited), self.binding, self.cache, lambda: self.compiler)
         identities = {r["questions"][0]["compiled_sha256"] for r in (first, second, third)}
         self.assertEqual(len(identities), 3)

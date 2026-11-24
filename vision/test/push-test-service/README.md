@@ -1,14 +1,14 @@
-# AI Box 推送测试服务
+# AI Box Push Test Service
 
-这个小服务用于联调平台对外推送能力：
+This small service is for integration testing of the platform's outbound push features:
 
-- HTTP：接收事件推送，打印关键字段，并返回平台期望的 JSON。
-- MQTT：内置一个本地 MQTT broker，接收设备注册、心跳、业务消息，并按协议自动回包。
-- 图片分析：登录 AnetVision 设备，选择图片分析算法，上传图片并展示检测框、置信度及原始响应。
+- HTTP: receives event pushes, prints the key fields, and returns the JSON the platform expects.
+- MQTT: runs a built-in local MQTT broker, receives device registration, heartbeat and business messages, and replies automatically per the protocol.
+- Image analysis: logs in to an AnetVision device, picks an image analysis algorithm, uploads an image and shows the detection boxes, confidence and raw response.
 
-图片分析代理使用 Node.js 内置的 `fetch`、`FormData` 和 `Blob`，请使用 Node.js 18 或更高版本。
+The image analysis proxy uses the built-in Node.js `fetch`, `FormData` and `Blob`; use Node.js 18 or later.
 
-## 启动
+## Starting
 
 ```bash
 cd test/push-test-service
@@ -16,30 +16,30 @@ npm install
 npm start
 ```
 
-默认监听：
+Default listeners:
 
 - HTTP: `http://127.0.0.1:18080/events`
 - MQTT: `127.0.0.1:1883`
 
-浏览器打开 `http://127.0.0.1:18080` 后，可使用顶部的四个测试页面：
+Open `http://127.0.0.1:18080` in a browser to use the four test pages at the top:
 
-- **HTTP 告警可视化**：查看设备主动推送的事件。
-- **图片分析测试**：连接一台 AnetVision 设备，执行同步图片推理。
-- **MQTT 接口测试**：连接 broker 并发送 MQTT 指令。
-- **MQTT 自动化测试**：运行 MQTT 协议用例。
+- **HTTP Alarm View**: view events pushed by the device.
+- **Image Analysis Test**: connect to an AnetVision device and run synchronous image inference.
+- **MQTT Interface Test**: connect to the broker and send MQTT commands.
+- **MQTT Automated Tests**: run the MQTT protocol cases.
 
-## 图片分析测试
+## Image analysis test
 
-1. 打开 **图片分析测试**。
-2. 填写 AnetVision 设备地址、账号和密码，点击 **连接并加载算法**。
-3. 选择数据源类型为“图片分析”的算法，并选择 JPEG、PNG 或 BMP 图片。
-4. 点击 **开始分析**。测试服务会依次调用登录、`PTaskCreate`、图片分片上传和 `PTaskDetectPic`。
-5. 页面展示目标数量、人脸数量、检测框、置信度、设备标注图和原始响应。
-6. 测试结束后点击 **释放任务**，调用 `PTaskCancle` 释放模型资源。
+1. Open **Image Analysis Test**.
+2. Enter the AnetVision device address, account and password, then click **Connect and load algorithms**.
+3. Pick an algorithm whose data source type is image analysis, and pick a JPEG, PNG or BMP image.
+4. Click **Start analysis**. The test service calls login, `PTaskCreate`, the chunked image upload and `PTaskDetectPic` in turn.
+5. The page shows the target count, face count, detection boxes, confidence, the device's annotated image and the raw response.
+6. When the test is done, click **Release task** to call `PTaskCancle` and free the model resources.
 
-测试服务作为同源代理访问设备，因此浏览器不需要设备开放 CORS。账号密码只用于当次登录请求，不会写入浏览器存储、服务端状态或测试报告；`mtk` 仅保存在当前页面内存中。请只在可信测试网络中使用，跨不可信网络时应为测试服务和设备配置 HTTPS。
+The test service reaches the device as a same-origin proxy, so the device does not need to allow CORS for the browser. The account and password are used only for that login request and are never written to browser storage, server state or test reports; `mtk` is kept only in the current page's memory. Use it only on a trusted test network; across an untrusted network, configure HTTPS for the test service and the device.
 
-可以通过环境变量调整：
+Environment variables adjust the ports:
 
 ```bash
 HTTP_PORT=18080 MQTT_PORT=1883 npm start
@@ -51,30 +51,30 @@ Windows PowerShell:
 $env:HTTP_PORT="18080"; $env:MQTT_PORT="1883"; npm start
 ```
 
-## 平台侧配置建议
+## Suggested platform configuration
 
-HTTP 推送地址配置为：
-
-```text
-http://测试机IP:18080/events
-```
-
-MQTT 地址配置为：
+Set the HTTP push address to:
 
 ```text
-测试机IP:1883
+http://TEST_HOST_IP:18080/events
 ```
 
-测试服务会关注这些 MQTT topic：
+Set the MQTT address to:
+
+```text
+TEST_HOST_IP:1883
+```
+
+The test service watches these MQTT topics:
 
 - `/d2p/visionbox`
 - `/d2p/visionbox/heartbeat`
 - `/p2d/visionbox/{sn}`
 - `/p2d/visionbox/heartbeat/{sn}`
 
-## 常用验证
+## Common checks
 
-HTTP 手工发送一条事件：
+Send one HTTP event by hand:
 
 ```bash
 curl -X POST http://127.0.0.1:18080/events \
@@ -82,22 +82,22 @@ curl -X POST http://127.0.0.1:18080/events \
   -d "{\"messageId\":\"msg-1\",\"recordId\":\"rec-1\",\"devId\":\"box-1\",\"algorithmCode\":\"face\",\"property\":{\"face\":{\"confidence\":0.98}}}"
 ```
 
-携带检测目标（`targets`，对应入侵/越界等检测类告警，commit `3fcabdc8`）：
+With detection targets (`targets`, used by detection alarms such as intrusion and line crossing, commit `3fcabdc8`):
 
 ```bash
 curl -X POST http://127.0.0.1:18080/events \
   -H "Content-Type: application/json" \
-  -d "{\"messageId\":\"msg-2\",\"recordId\":\"rec-2\",\"devId\":\"box-1\",\"algorithmName\":\"入侵检测\",\"category\":\"alarm\",\"targets\":[{\"label\":\"person\",\"confidence\":0.93,\"trackId\":\"T12\",\"box\":{\"x\":120,\"y\":80,\"width\":240,\"height\":360}}],\"property\":{}}"
+  -d "{\"messageId\":\"msg-2\",\"recordId\":\"rec-2\",\"devId\":\"box-1\",\"algorithmName\":\"Intrusion Detection\",\"category\":\"alarm\",\"targets\":[{\"label\":\"person\",\"confidence\":0.93,\"trackId\":\"T12\",\"box\":{\"x\":120,\"y\":80,\"width\":240,\"height\":360}}],\"property\":{}}"
 ```
 
-页面上每条告警卡片会展示：
+Each alarm card on the page shows:
 
-- 头部算法名旁的 `🎯 N` 徽标 = 本事件的检测目标数量；
-- 「检测目标」行：每个目标一个徽标，含类别、置信度、跟踪 ID，鼠标悬停可看像素目标框 `(x, y, w, h)`。
+- the `🎯 N` badge next to the algorithm name in the header = the number of detection targets in this event;
+- the "Detection targets" row: one badge per target with class, confidence and track ID; hover to see the pixel box `(x, y, w, h)`.
 
-无独立目标的统计类事件（如人流统计）设备端不下发 `targets`，卡片上不显示该区块。
+For statistics events without individual targets (such as people counting) the device sends no `targets`, and the card does not show that section.
 
-服务正常时返回：
+When the service is working it returns:
 
 ```json
 {"resCode":1,"resMsg":[]}

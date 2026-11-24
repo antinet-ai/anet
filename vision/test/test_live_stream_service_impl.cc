@@ -52,11 +52,11 @@ struct LiveStreamDependencies {
 
 }  // namespace
 
-TEST_CASE("LiveStreamServiceImpl: 视频流管理核心逻辑", "[live-stream]") {
+TEST_CASE("LiveStreamServiceImpl: video stream management core logic", "[live-stream]") {
     LiveStreamDependencies mocks;
     LiveStreamServiceImpl sut;
 
-    SECTION("ViewerCreate 返回 CameraNotExist 当 Channel 不存在") {
+    SECTION("ViewerCreate returns CameraNotExist when the channel does not exist") {
         ALLOW_CALL(mocks.cameraSvc, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
         REQUIRE(sut.ViewerCreate("non_exist_channel", "alg_code") == anet::vision::util::ErrorEnum::CameraNotExist);
         auto reader = std::make_shared<anet::vision::LiveFlvReader>(1024, [] {});
@@ -67,7 +67,7 @@ TEST_CASE("LiveStreamServiceImpl: 视频流管理核心逻辑", "[live-stream]")
         CHECK(streamInfo.flvUrl.empty());
     }
 
-    SECTION("ViewerCreate 拒绝未绑定到 Channel 的算法") {
+    SECTION("ViewerCreate rejects an algorithm not bound to the channel") {
         anet::vision::ActionNode dummyAction;
         auto mockChannel =
             std::make_shared<anet::vision::AlgChannel>("channel_1", "task_1", dummyAction, "rtsp://url");
@@ -78,7 +78,7 @@ TEST_CASE("LiveStreamServiceImpl: 视频流管理核心逻辑", "[live-stream]")
         REQUIRE(sut.ViewerCreate("channel_1", "invalid_alg") == anet::vision::util::ErrorEnum::TaskNotExist);
     }
 
-    SECTION("ViewerCreate 快速拒绝已停止的 OSD 任务") {
+    SECTION("ViewerCreate quickly rejects a stopped OSD task") {
         anet::vision::ActionNode dummyAction;
         auto mockChannel =
             std::make_shared<anet::vision::AlgChannel>("channel_1", "task_1", dummyAction, "rtsp://url");
@@ -138,11 +138,11 @@ TEST_CASE("LiveStreamServiceImpl: 视频流管理核心逻辑", "[live-stream]")
         CHECK(sut.viewers_.empty());
     }
 
-    SECTION("ViewerDelete 可以安全处理不存在的 Viewer") {
+    SECTION("ViewerDelete safely handles a nonexistent viewer") {
         REQUIRE(sut.ViewerDelete("non_exist_channel", "alg_code") == true);
     }
 
-    SECTION("启动中的多客户端仅在最后一个客户端离开时取消") {
+    SECTION("A starting stream with several clients is cancelled only when the last client leaves") {
         auto gate                    = std::make_shared<LiveStreamServiceImpl::ViewerStartGate>();
         gate->participants           = 2;
         gate->channel_id             = "pending_channel";

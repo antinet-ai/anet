@@ -1,152 +1,157 @@
 ---
-title: 运行配置
-description: 当前 Compose、运行脚本和 CMake 中可确认的环境变量、目录、端口及构建选项。
+title: Runtime Configuration
+description: Environment variables, directories, ports, and build settings confirmed by the current Compose, runtime scripts, and CMake files.
 prev:
-  text: 部署指南
+  text: Deployment Guide
   link: /guide/deployment
 next:
-  text: 故障排查
+  text: Troubleshooting
   link: /guide/troubleshooting
 ---
 
-# 运行配置
+# Runtime Configuration
 
-本文只记录当前仓库可以从 Docker Compose、Dockerfile、CMake 和启动脚本确认的配置。
-平台构建入口和完整命令见[构建指南](./build.md)，安装与升级见[部署指南](./deployment.md)。
+This page includes only settings confirmed by the current Docker Compose, Dockerfile, CMake, and startup scripts.
+See the [Build Guide](./build.md) for complete build entry points and the [Deployment Guide](./deployment.md)
+for installation and upgrade.
 
-## Docker Compose 入口
+## Docker Compose Entry Points
 
-| 用途 | 文件 / 入口 | 服务 |
+| Purpose | File / entry point | Service |
 | --- | --- | --- |
 | x86 Linux | `docker-compose.x86.yml` | `anet-vision-x86` |
 | x86 Windows | `docker-compose.x86.windows.yml` | `anet-vision-x86` |
 | Apple Silicon macOS Preview | `scripts/macos-docker-preview.sh` → `docker-compose.x86.macos.yml` | `anet-vision-x86-macos` |
-| Sophon 发布包 | `docker-compose.sophon.yml` | `anet-vision-sophon-package` |
-| Rockchip 发布包 | `docker-compose.rockchip.yml` | `anet-vision-rockchip-package` |
+| Sophon package | `docker-compose.sophon.yml` | `anet-vision-sophon-package` |
+| Rockchip package | `docker-compose.rockchip.yml` | `anet-vision-rockchip-package` |
 
-优先使用 `scripts/docker-compose.sh` 调用一次性构建服务；它会选择当前可用的 Compose V2/V1。
+Prefer `scripts/docker-compose.sh` for one-shot build services. It selects an available Compose V2/V1 implementation.
 
-## x86 Docker 配置
+## x86 Docker Settings
 
-`Dockerfile.x86` 的主要构建参数：
+Main `Dockerfile.x86` build arguments:
 
-| 参数 | 默认值 | 说明 |
+| Argument | Default | Description |
 | --- | --- | --- |
-| `RESOURCE_DIR` | `data/resource/visionboxresource_x86` | 安装到运行镜像的资源目录 |
-| `ANET_VISION_BUILD_JOBS` | 未设置时由构建脚本使用 `nproc` | CPU 构建并行度；Mac Preview 默认覆盖为 `1` |
+| `RESOURCE_DIR` | `data/resource/visionboxresource_x86` | Resource directory installed into the runtime image |
+| `ANET_VISION_BUILD_JOBS` | The build script uses `nproc` when unset | CPU build parallelism; Mac Preview overrides it to `1` by default |
 
-运行镜像设置：
+The runtime image sets:
 
-| 变量 | 默认值 | 说明 |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `INSTALLPATH` | `/opt/anet/vision` | 主安装目录 |
-| `ANET_VISION_PLATFORM_TYPE` | `x86_64` | 运行平台类型 |
+| `INSTALLPATH` | `/opt/anet/vision` | Main installation directory |
+| `ANET_VISION_PLATFORM_TYPE` | `x86_64` | Runtime platform type |
 
-Windows 和 macOS Preview 支持以下宿主机覆盖：
+Windows and macOS Preview support these host overrides:
 
-| 变量 | 默认值 | 说明 |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `ANET_VISION_X86_WEB_PORT` | `8080` | Web 主机端口；Mac 仍只绑定 `127.0.0.1` |
-| `ANET_VISION_X86_BUILD_JOBS` | `1`（仅 Mac Preview） | amd64 仿真构建并行度 |
+| `ANET_VISION_X86_WEB_PORT` | `8080` | Host web port; Mac remains bound to `127.0.0.1` |
+| `ANET_VISION_X86_BUILD_JOBS` | `1` (Mac Preview only) | Build parallelism under amd64 emulation |
 
-`scripts/docker-entrypoint.x86.sh` 创建数据和日志目录后执行：
+`scripts/docker-entrypoint.x86.sh` creates data and log directories, then executes:
 
 ```bash
 ${INSTALLPATH}/scripts/run_start.sh start /data/anet/vision/log/logs/INTE_RUN_container.log
 ```
 
-## 管理平台签名凭据
+## Management-Platform Signing Credentials
 
-向管理平台发送签名请求时，运行环境必须同时配置以下变量；变量值是凭据文件的绝对路径：
+Signed requests to the management platform require both variables below. Each value is an absolute credential-file path:
 
-| 变量 | 说明 |
+| Variable | Description |
 | --- | --- |
-| `ANET_VISION_APP_KEY_FILE` | App Key 文件 |
-| `ANET_VISION_APP_SECRET_FILE` | App Secret 文件 |
+| `ANET_VISION_APP_KEY_FILE` | App Key file |
+| `ANET_VISION_APP_SECRET_FILE` | App Secret file |
 
-两个文件都必须是普通文件，大小不超过 4096 字节，并且只包含一行非空内容。建议以只读
-方式挂载并限制权限，不要把实际凭据写入镜像、Compose 文件或仓库。两个变量均未设置时，
-签名管理平台请求保持禁用；只配置一个变量、使用相对路径或无效文件时，请求会被拒绝。
+Both files must be regular files, no larger than 4096 bytes, with one non-empty line. Mount them read-only with
+restricted permissions; never place credentials in images, Compose files, or the repository. When both variables
+are absent, signed management-platform requests remain disabled. A partial setting, relative path, or invalid file is rejected.
 
-## Sophon 构建配置
+## Sophon Build Settings
 
-芯片型号通过 Compose 服务后的 `--chip <型号>` 传入：
+Pass the chip after the Compose service as `--chip <model>`:
 
-| 参数 | 支持值 | 默认值 |
+| Argument | Supported values | Default |
 | --- | --- | --- |
-| `--chip` | `bm1688`、`cv186x` | `bm1688` |
+| `--chip` | `bm1688`, `cv186x` | `bm1688` |
 
-`docker-compose.sophon.yml` 向构建容器传入：
+`docker-compose.sophon.yml` passes these values into the build container:
 
-| 变量 | 默认值 | 说明 |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `ANET_VISION_MODEL_GUARD_BUILD_PROFILE` | `public-runtime` | `public-runtime`（Open）或 `production-release`（Protected） |
-| `ANET_VISION_PACKAGE_MODELS` | `include` | `include` 或 `preserve`；公开可部署包使用 `include` |
-| `NPM_CONFIG_MAXSOCKETS` | `1` | npm 最大并发连接数 |
-| `NPM_CONFIG_PROGRESS` | `false` | 关闭 npm 进度输出 |
-| `NPM_CONFIG_FETCH_RETRIES` | `3` | npm 拉取重试次数 |
-| `NPM_CONFIG_FETCH_TIMEOUT` | `120000` | npm 拉取超时，单位毫秒 |
-| `NPM_CONFIG_PREFER_OFFLINE` | `true` | 优先使用 Compose npm 缓存 |
-| `NPM_CONFIG_UPDATE_NOTIFIER` | `false` | 关闭 npm 更新提示 |
+| `ANET_VISION_MODEL_GUARD_BUILD_PROFILE` | `public-runtime` | `public-runtime` (Open) or `production-release` (Protected) |
+| `ANET_VISION_PACKAGE_MODELS` | `include` | `include` or `preserve`; public deployable packages use `include` |
+| `NPM_CONFIG_MAXSOCKETS` | `1` | Maximum npm connections |
+| `NPM_CONFIG_PROGRESS` | `false` | Disable npm progress output |
+| `NPM_CONFIG_FETCH_RETRIES` | `3` | npm fetch retries |
+| `NPM_CONFIG_FETCH_TIMEOUT` | `120000` | npm fetch timeout in milliseconds |
+| `NPM_CONFIG_PREFER_OFFLINE` | `true` | Prefer the Compose npm cache |
+| `NPM_CONFIG_UPDATE_NOTIFIER` | `false` | Disable the npm update notifier |
 
-该 Compose 服务直接使用预构建 GHCR 镜像，不再提供旧文档中的 apt、Node 或 Rustup
-镜像下载变量。网络排查应关注 GHCR 镜像拉取、npm 缓存填充和当前构建日志。
+This Compose service uses a prebuilt GHCR image and no longer exposes the apt, Node, or Rustup mirror
+variables described by older guides. Diagnose GHCR pulls, npm-cache population, and the current build log instead.
 
-## Rockchip 构建配置
+## Rockchip Build Settings
 
-| 变量 / 参数 | 默认值 | 说明 |
+| Variable / argument | Default | Description |
 | --- | --- | --- |
-| `ANET_VISION_TARGET_CHIP` | `rk3576` | `rk3576` 或 `rv1126b`；Compose 将它传给 `--chip` |
-| `ANET_VISION_MODEL_GUARD_BUILD_PROFILE` | `public-runtime` | Open；`production-release` 仅支持 RK3576 Protected |
-| `ANET_VISION_MODEL_GUARD_SDK_ROOT` | 未覆盖时使用仓库 RKNN SDK | Protected 使用 `prebuild/model-guard-v2-rknn-abi1/`；覆盖路径须在容器内可访问 |
-| `ANET_VISION_PACKAGE_MODELS` | `include` | `include` 携带模型；`preserve` 保留设备已有模型，不用于空白设备初始化 |
-| `ANET_VISION_BUILD_JOBS` | `4` | 交叉构建并行度 |
-| `ANET_VISION_ROCKCHIP_BUILDER_IMAGE` | 仓库固定 digest 的 GHCR 镜像 | 受控覆盖构建镜像 |
-| `ANET_VISION_RKNN_ARTIFACT_MANIFEST` | 平台 profile 中的清单 | 选择带来源、哈希、用途和许可证的模型 bundle；商业/专有输入应指向 ignored 任务目录中的独立清单 |
+| `ANET_VISION_TARGET_CHIP` | `rk3576` | `rk3576` or `rv1126b`; Compose passes it to `--chip` |
+| `ANET_VISION_MODEL_GUARD_BUILD_PROFILE` | `public-runtime` | Open; `production-release` supports RK3576 Protected only |
+| `ANET_VISION_MODEL_GUARD_SDK_ROOT` | Repository RKNN SDK when not overridden | Protected uses `prebuild/model-guard-v2-rknn-abi1/`; overrides must be container-accessible |
+| `ANET_VISION_PACKAGE_MODELS` | `include` | `include` carries models; `preserve` retains installed models and cannot initialize a blank device |
+| `ANET_VISION_BUILD_JOBS` | `4` | Cross-build parallelism |
+| `ANET_VISION_ROCKCHIP_BUILDER_IMAGE` | Repository-pinned GHCR digest | Controlled builder-image override |
+| `ANET_VISION_RKNN_ARTIFACT_MANIFEST` | Manifest from the platform profile | Selects a model bundle with source, hash, usage, and license identity; commercial or proprietary inputs use a separate manifest in an ignored task directory |
 
-构建器还使用与 Sophon 相同的 npm 缓存/重试变量。RV1126B 的 `include` 构建会从
-选定 artifact manifest 生成并校验 `output/platform-artifacts/rv1126b/resource-overlay`；
-`preserve` 不携带模型，构建结果不能替代模型交付或设备验收。仓库默认清单是 AGPL-3.0
-社区示例，不属于商业模型交付；商业/专有模型必须使用独立清单和许可记录。
+The builder also uses the npm cache/retry variables listed for Sophon. An RV1126B `include` build generates
+and verifies `output/platform-artifacts/rv1126b/resource-overlay` from the selected artifact manifest;
+`preserve` carries no models; build results do not establish model delivery or device acceptance. The repository default is
+an AGPL-3.0 community example bundle, not a commercial model deliverable. Commercial or proprietary models
+require an independent manifest and license record.
 
-Protected 命令和各芯片支持范围见[高级构建选项](./build.md#高级构建选项)。
+See [advanced build options](./build.md#advanced-build-options) for Protected commands and chip support.
 
-## 资源目录
+## Resource Directories
 
-| 构建路径 | 资源目录 |
+| Build path | Resource directory |
 | --- | --- |
 | x86 Docker | `data/resource/visionboxresource_x86` |
 | Sophon BM1688 | `data/resource/visionboxresource_bm1688` |
 | Sophon CV186X | `data/resource/visionboxresource_cv186x` |
 | Rockchip RK3576 | `data/resource/visionboxresource_rknn` |
-| Rockchip RV1126B | `data/resource/visionboxresource_rknn` 共享模板 + `model-artifacts/rv1126b` 社区示例清单；目标 overlay 自动生成 |
+| Rockchip RV1126B | Shared `data/resource/visionboxresource_rknn` templates plus the `model-artifacts/rv1126b` community example manifest; the target overlay is generated |
 
-构建脚本把选定目录作为 `RESOURCE_DIR` 交给安装规则。不同芯片的二进制产物仍必须
-独立生成和验证，但算法、配置模板及 staging 代码保持共享。模型包会携带
-`resource/model-bundle.json` 及对应许可证，包审计同时校验模型清单、大小和 SHA-256。
+The build scripts pass the selected path as `RESOURCE_DIR` to the install rules. Binary models for different
+chips still require separate conversion and validation, while algorithm/config templates and staging code remain
+shared. Packages retain `resource/model-bundle.json` and the applicable license, and package audit verifies model
+inventory, size, and SHA-256.
 
-## 运行目录
+## Runtime Directories
 
-| 路径 | 说明 |
+| Path | Description |
 | --- | --- |
-| `/opt/anet/vision` | 默认应用安装目录 |
-| `/data/anet/vision` | Sophon 和 x86 默认用户数据根；x86 挂载命名卷 |
-| `/userdata/anet/vision` | RK3576 / RV1126B 默认用户数据根 |
-| `<数据根>/log/logs` | 应用日志 |
-| `<数据根>/upgrade` | 升级暂存目录 |
-| `<数据根>/tmp/*` | nginx 临时目录 |
+| `/opt/anet/vision` | Default application installation directory |
+| `/data/anet/vision` | Default Sophon and x86 data root; x86 mounts a named volume |
+| `/userdata/anet/vision` | Default RK3576 / RV1126B data root |
+| `<data-root>/log/logs` | Application logs |
+| `<data-root>/upgrade` | Upgrade staging directory |
+| `<data-root>/tmp/*` | nginx temporary directories |
 
-设备部署可以通过 `ANET_VISION_APP_DATA_DIR` 和 `ANET_VISION_DATA_DIR` 覆盖应用/数据根目录；覆盖值必须是
-受控的绝对路径，并与服务配置和持久化策略一致。
+Device deployments may override the application and data roots with `ANET_VISION_APP_DATA_DIR` and `ANET_VISION_DATA_DIR`.
+Overrides must be controlled absolute paths consistent with the service and persistence policy.
 
-## 告警输出联动
+## Alarm Output Linkage
 
-在联动策略的“业务处理”中添加“告警输出联动”，接在绑定算法的告警数据节点之后。
-组件参数为逻辑输出通道（1–64）和持续时长（1–600 秒，默认 5 秒）。通道编号范围不代表
-设备实际输出数量。同一通道重复告警会延长保持时间，到期后复位，各通道独立计时。
+Add **Alarm Output Linkage** under business processing, after an alarm-data node bound to an algorithm.
+The component accepts a logical output channel (1–64) and duration (1–600 seconds, default 5).
+The channel range does not describe the number of physical outputs. Repeated alarms extend the hold
+time on the same channel; channels reset independently when their deadlines expire.
 
-板卡接线配置位于用户数据根目录下的 `conf/linkAge/alarmOutputs.json`，修改后需重启应用。
-以下仅说明配置格式，GPIO 编号和有效电平必须来自实际板卡确认：
+Configure board wiring in `conf/linkAge/alarmOutputs.json` under the user data root and restart the
+application after changes. This example illustrates the format only; confirm the GPIO number and
+active polarity against the actual board:
 
 ```json
 {
@@ -156,62 +161,71 @@ Protected 命令和各芯片支持范围见[高级构建选项](./build.md#高�
 }
 ```
 
-`id` 对应组件中的通道编号，`gpio` 为已导出的 Linux sysfs GPIO 编号，`activeLow` 为
-必填布尔值。通道编号和 GPIO 编号都必须唯一。应用需要对该
-GPIO 的 `value` 文件具有写权限，且板卡已将其设为输出方向；应用不会自动导出 GPIO、
-修改方向或修改内核 `active_low`。网络策略只引用逻辑通道，不接收 GPIO 路径。
+`id` is the logical channel, `gpio` is an already exported Linux sysfs GPIO number, and `activeLow`
+is a required boolean. Both channel IDs and GPIO numbers must be unique.
+The board must configure the GPIO as an output and grant the application write access to its `value`
+file. The application does not export GPIOs or change direction or kernel `active_low` settings.
+Network strategies reference logical channels only, never GPIO paths.
 
-| `activeLow` | 告警期间的 GPIO 物理电平 | 空闲时的 GPIO 物理电平 |
+| `activeLow` | Physical GPIO level during an alarm | Physical GPIO level while idle |
 | --- | --- | --- |
-| `false`（高电平有效） | 1 | 0 |
-| `true`（低电平有效） | 0 | 1 |
+| `false` (active high) | 1 | 0 |
+| `true` (active low) | 0 | 1 |
 
-表中是板卡控制引脚的物理电平，不是 ALARMOUT 端子向外提供的电压。内核 `active_low=1`
-会反转 sysfs `value` 的含义，控制器会进行换算；不能只根据读到的 `value` 判断物理电平。
-高电平有效且内核 `active_low=0` 时，一次 5 秒告警应使 `value` 从 0 变为 1，最后一次
-触发至少 5 秒后恢复为 0。后续告警会延长保持时间。
+These are physical levels at the board control pin, not voltages supplied by the ALARMOUT terminals.
+Kernel `active_low=1` inverts the meaning of sysfs `value`; the controller compensates for that
+inversion. A `value` readback alone does not establish the physical level. With active-high wiring
+and kernel `active_low=0`, a five-second alarm changes `value` from 0 to 1, then back to 0 at least
+five seconds after the last trigger. Further alarms extend the hold time.
 
-### 部署与启动状态
+### Deployment and startup state
 
-应用加载映射时不会主动复位所有引脚；缺少映射也不会将已有硬件输出置为空闲。
-板卡初始化必须在应用启动前完成 GPIO 导出、方向设置和空闲电平设置，并确保冷启动、
-应用重启及升级后的初始化顺序一致。例如，高电平有效的输出应初始化为 0。
-如果板卡通过独立服务初始化 GPIO，应用服务应在该服务完成初始化后再启动。
+Loading the mapping does not proactively reset every pin. A missing mapping also does not return
+existing hardware outputs to idle. Board initialization must export GPIOs, set their direction and
+establish the idle level before the application starts. Keep that ordering across cold boots,
+application restarts and upgrades. For example, active-high outputs need an initial level of 0.
+If a separate service initializes the GPIOs, start the application after that initialization finishes.
 
-通用应用包不预设板卡引脚或改写板卡启动脚本。同为 RK3576 等芯片的不同整机也可能有不同
-接线和有效电平。板卡专用升级流程应核对实际板型、现有映射及启动配置，备份改动文件，
-在应用停止后设置空闲电平，并在安装失败时恢复配置。保留已有模型、授权和策略启停状态；
-关闭的策略需要明确开启后才能触发联动。
+Generic application packages do not assign board pins or rewrite board startup scripts. Devices
+using the same SoC, including RK3576, may have different wiring and polarity. A board-specific
+upgrade must check the board, existing mapping and startup configuration, back up changed files,
+set idle levels with the application stopped, and restore configuration if installation fails.
+Preserve existing models, authorization and strategy enable states; a disabled strategy must be
+explicitly enabled before it can trigger an output.
 
-### 联动验收与排查
+### Linkage acceptance and troubleshooting
 
-确认策略开启且告警匹配绑定的算法和通道，再观察输出变化和持续时间后的复位。
-算法产生告警本身不代表该策略已执行；策略开关也不代表物理输出当前处于有效状态。
-出现 `AlarmOut ... has no board mapping` 时检查本地配置并重启应用；其他 `AlarmOut`
-错误应结合输出方向、写权限以及激活或复位失败信息排查。
+Confirm that the strategy is enabled and the alarm matches its bound algorithm and channel, then
+observe activation and reset after the configured duration. An algorithm alarm alone does not
+prove that the strategy executed, and the strategy switch does not indicate the current physical
+output state. For `AlarmOut ... has no board mapping`, check the local configuration and restart
+the application. Investigate other `AlarmOut` errors using GPIO direction, write permissions and
+the reported activation or reset failure.
 
-GPIO 读回只能确认控制侧状态，端子的实际通断或输出电气形式仍需按整机原理图测量。
-隔离开关型输出通常只接通或断开外部回路，并不主动提供供电电压；固态光继电器也不能以
-是否发出机械动作声作为验收依据。
+GPIO readback verifies the control side only. Measure terminal behavior according to the device
+schematic to establish continuity and the electrical output type. An isolated switch output
+typically opens or closes an external circuit rather than supplying power. Mechanical clicking
+is not an acceptance criterion for a solid-state photorelay.
 
-缺少或无效的板卡配置不会启用输出；权限不足或写入失败会记录错误。运行期间复位失败
-会重试，正常停止时会尝试复位。强制终止、断电或硬件故障时的触点状态需要由板卡设计保障。
+Missing or invalid board configuration leaves outputs unavailable. Permission and write failures
+are logged. Failed resets are retried while running; normal shutdown attempts to reset active
+outputs. Contact states after forced termination, power loss, or hardware failure depend on the board.
 
-## 端口
+## Ports
 
-| 端口 | 说明 |
+| Port | Description |
 | --- | --- |
-| `8080` | x86 Docker 默认 Web 主机端口 |
-| `80` | 容器内 nginx |
-| `8000` | 后端 HTTP；x86 Compose 对主机只发布同号 UDP 设备发现端口 |
-| `9000` | 后端 WebSocket；通常经 nginx 访问 |
+| `8080` | Default x86 Docker host web port |
+| `80` | nginx inside the container |
+| `8000` | Backend HTTP; x86 Compose publishes only same-number UDP device discovery directly to the host |
+| `9000` | Backend WebSocket; normally accessed through nginx |
 | `1936` | SRS RTMP |
 | `1985` | SRS API |
 | `18088` | SRS HTTP stream |
 
-## 流媒体变量
+## Stream Variables
 
-`scripts/run_start.sh` 设置以下默认值：
+`scripts/run_start.sh` sets these defaults:
 
 ```bash
 ANET_VISION_STREAM_PLAY_MODE=srs
@@ -220,45 +234,45 @@ ANET_VISION_STREAM_RTC_API_PORT=1985
 ANET_VISION_STREAM_HTTP_PORT=18088
 ```
 
-macOS Preview 覆盖 `ANET_VISION_STREAM_PLAY_MODE=httpflv-srs`，并继续使用 `18088` 播放 HTTP-FLV。
+macOS Preview overrides `ANET_VISION_STREAM_PLAY_MODE=httpflv-srs` and continues to use `18088` for HTTP-FLV playback.
 
-## CMake Cache 设置
+## CMake Cache Settings
 
-以下值可通过 `-D<名称>=<值>` 配置，但推荐通过仓库构建脚本选择兼容组合：
+These values can be configured with `-D<name>=<value>`, but repository build scripts should select compatible combinations:
 
-| 名称 | 类型 / 默认值 | 说明 |
+| Name | Type / default | Description |
 | --- | --- | --- |
-| `ANET_VISION_TARGET_ARCH` | `STRING` / `aarch64` | `aarch64` 或 `x86_64` |
-| `ANET_VISION_TARGET_CHIP` | `STRING` / 空 | 记录目标芯片；后端脚本传入受支持值 |
-| `BUILD_TESTS` | `BOOL` / `OFF` | 构建 `anet-vision-tests` |
-| `ANET_VISION_ENABLE_COVERAGE` | `BOOL` / `OFF` | 为测试构建启用 gcov |
-| `ANET_VISION_DEV_MODE` | `BOOL` / `OFF` | 关闭看门狗等生产行为，并启用开发日志输出 |
-| `ANET_VISION_NN_USE_SOPHON_BACKEND` | `BOOL` / `ON` | Sophon 推理后端 |
-| `ANET_VISION_NN_USE_CPU_BACKEND` | `BOOL` / `OFF` | ONNX Runtime CPU 后端 |
-| `ANET_VISION_NN_USE_RKNN_BACKEND` | `BOOL` / `OFF` | Rockchip RKNN 后端 |
-| `ANET_VISION_MEDIA_USE_SOPHON_BACKEND` | `BOOL` / 派生默认 | Sophon 媒体后端 |
-| `ANET_VISION_MEDIA_USE_CPU_BACKEND` | `BOOL` / 派生默认 | FFmpeg 软件媒体后端 |
-| `ANET_VISION_MEDIA_USE_ROCKCHIP_BACKEND` | `BOOL` / 派生默认 | Rockchip MPP/RGA 媒体后端 |
-| `ANET_VISION_ENABLE_OPENH264` | `BOOL` / 派生默认 | x86 CPU 媒体路径默认开启，可显式配置 |
-| `ANET_VISION_MODEL_GUARD_BUILD_PROFILE` | `STRING` / `public-runtime` | `public-runtime` 或 `production-release` |
-| `ANET_VISION_PACKAGE_MODELS` | `STRING` / `include` | `include` 或 `preserve` |
+| `ANET_VISION_TARGET_ARCH` | `STRING` / `aarch64` | `aarch64` or `x86_64` |
+| `ANET_VISION_TARGET_CHIP` | `STRING` / empty | Records the target chip; backend scripts pass supported values |
+| `BUILD_TESTS` | `BOOL` / `OFF` | Build `anet-vision-tests` |
+| `ANET_VISION_ENABLE_COVERAGE` | `BOOL` / `OFF` | Enable gcov for the test build |
+| `ANET_VISION_DEV_MODE` | `BOOL` / `OFF` | Disable watchdog and related production behavior and enable development log output |
+| `ANET_VISION_NN_USE_SOPHON_BACKEND` | `BOOL` / `ON` | Sophon inference backend |
+| `ANET_VISION_NN_USE_CPU_BACKEND` | `BOOL` / `OFF` | ONNX Runtime CPU backend |
+| `ANET_VISION_NN_USE_RKNN_BACKEND` | `BOOL` / `OFF` | Rockchip RKNN backend |
+| `ANET_VISION_MEDIA_USE_SOPHON_BACKEND` | `BOOL` / derived default | Sophon media backend |
+| `ANET_VISION_MEDIA_USE_CPU_BACKEND` | `BOOL` / derived default | FFmpeg software media backend |
+| `ANET_VISION_MEDIA_USE_ROCKCHIP_BACKEND` | `BOOL` / derived default | Rockchip MPP/RGA media backend |
+| `ANET_VISION_ENABLE_OPENH264` | `BOOL` / derived default | Enabled by default for x86 CPU media and explicitly configurable |
+| `ANET_VISION_MODEL_GUARD_BUILD_PROFILE` | `STRING` / `public-runtime` | `public-runtime` or `production-release` |
+| `ANET_VISION_PACKAGE_MODELS` | `STRING` / `include` | `include` or `preserve` |
 
-三个 NN 后端必须且只能启用一个；三个媒体后端也必须且只能启用一个。Sophon 媒体后端要求
-Sophon 推理运行时，Rockchip 媒体后端要求 aarch64 目标。
+Exactly one NN backend and exactly one media backend must be enabled. Sophon media requires the Sophon runtime;
+Rockchip media requires an aarch64 target.
 
-以下为自动派生或固定内部值，不应由调用者覆盖：
+These values are derived or fixed internally and should not be overridden by callers:
 
-| 名称 | 当前行为 |
+| Name | Current behavior |
 | --- | --- |
-| `ANET_VISION_OPENH264_USE_ASM` | 固定为 `OFF` |
-| `ANET_VISION_MODEL_GUARD` | Sophon 推理后端为 `ON`，其他推理后端为 `OFF` |
+| `ANET_VISION_OPENH264_USE_ASM` | Always `OFF` |
+| `ANET_VISION_MODEL_GUARD` | `ON` for the Sophon inference backend, `OFF` for other inference backends |
 
-## 告警图片隐私保护
+## Alarm image privacy
 
-在视频接入中选择摄像头，打开具体服务的服务配置，进入“告警图片隐私保护”。默认关闭；启用后可选择打码类别和马赛克强度。设置按摄像头及服务保存，不需要另外部署检测算法。
+Select a camera in Video Access, open the configuration for its specific service, and choose Alarm Image Privacy. Protection is disabled by default. Enable it to select target classes and mosaic strength. Settings are saved per camera and service; no additional detection model is required.
 
-系统使用告警图片同一帧的完整检测框，对选中类别的整个目标打马赛克，包括告警区域外和未触发告警的目标。红色告警框仍表达原来的告警含义。打码在图片编码、保存和推送之前完成，告警场景图及其目标裁剪图均使用处理后的副本。
+The service uses complete detections from the exact image frame to mosaic each selected target's whole bounding box, including targets outside the alarm region and targets that did not trigger the event. Red alarm boxes retain their existing meaning. Mosaics are applied to private copies before encoding, storage and push delivery, including alarm scene images and target crops.
 
-如果缺少同帧完整检测结果、所选类别不可用或图片处理失败，保留告警事件，但不保存或提供受影响的图片。有效的零目标检测与检测结果缺失会分别处理。模型漏检的目标无法自动打码，请用实际场景确认覆盖效果。
+If complete matching detections are missing, a selected class is unavailable, or processing fails, the event is retained while affected images are omitted. A valid zero-target result is distinguished from missing results. Targets missed by the detector cannot be masked automatically; validate coverage with representative scenes.
 
-此设置仅作用于新告警图片，不处理历史告警、实时预览、录像、发给外部大模型的请求图片或注册底库图片。开启前请按实际业务确认这些输出的使用范围。
+This setting applies only to new alarm images. It does not modify historical alarms, live preview, recordings, image requests sent to external VLM services, or enrollment library images. Review those outputs separately for the intended deployment.

@@ -231,7 +231,7 @@ TEST_CASE("Live labels fit measured UTF-8 text and retain score near the image e
     StreamOverviewTextEl label;
     label.attrPriority = VideoOverviewAttrPriority::kConfidence;
     label.hasBgColor   = true;
-    label.text = "很长的中文自定义检测类别名称用于测试不会被边缘裁切 92.0% #7";
+    label.text = "Very long custom ünïcödé detection class name that must not be clipped at the edge 92.0% #7";
     StreamViewerOverview::OverviewInfo data;
     StreamOverviewText block;
     block.pos = {295, 250};
@@ -676,7 +676,7 @@ TEST_CASE("Fine label clipping preserves Unicode boundaries and separate numeric
     MsgTarget target{};
     target.trackId        = 7;
     target.visionBox          = {295, 160, 40, 60};
-    const std::string raw = "原始标签很长但是百分号99%和井号#literal并不是分数字段";
+    const std::string raw = "Raw label is long, and its percent 99% and hash #literal are not score fields €";
     target.confidence.push_back({raw, 0.92F, true});
     viewer.LiveDataHandTarget(0, 1, 1000, target);
     StreamViewerOverview::OverviewInfo info;

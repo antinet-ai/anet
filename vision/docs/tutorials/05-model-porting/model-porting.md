@@ -1,123 +1,125 @@
 ---
-title: 第三方模型接入：转换、上传与验证
-description: 确认第三方模型的支持条件，完成转换、上传、配置、运行和端到端验收。
+title: "Third-Party Model Integration: Convert, Upload, and Validate"
+description: Confirm support conditions for a third-party model, then convert, upload, configure, run, and accept it end to end.
 prev:
-  text: 算法编排
+  text: Pipeline Orchestration
   link: /tutorials/04-pipeline-orchestration/pipeline-orchestration
 next: false
 ---
 
-# 第三方模型接入：转换、上传与验证
+# Third-Party Model Integration: Convert, Upload, and Validate
 
-| 项目 | 说明 |
+| Item | Details |
 | --- | --- |
-| 适合谁 | 需要把自有检测或分类模型接入 AnetVision 的算法工程师和集成开发者 |
-| 完成后能做什么 | 判断模型是否满足运行条件，转换并上传模型，配置解析参数，完成图片、视频和持续运行验证 |
-| 使用前提 | 已理解 Pipeline；掌握模型输入、输出、预处理、后处理和标签顺序 |
-| 预计时间 | x86 ONNX 路径约 40–60 分钟；Sophon 或 Rockchip 转换路径通常需要额外 30–60 分钟 |
-| 是否需要设备 | x86 路径需要 ONNX Runtime 版 AnetVision；Sophon 与 Rockchip 路径需要目标芯片设备及匹配转换工具链 |
-| 最终验收结果 | 模型可加载、推理输出可解析、图片与视频结果正确，并在目标设备上持续运行无资源错误 |
+| Who this is for | ML engineers and integration developers bringing a custom detector or classifier to AnetVision |
+| What you will accomplish | Evaluate runtime compatibility, convert and upload a model, configure parsing, and complete image, video, and sustained-run validation |
+| Prerequisites | Understand Pipelines and know the model input, output, preprocessing, postprocessing, and label order |
+| Estimated time | About 40–60 minutes for x86 ONNX; Sophon or Rockchip conversion commonly adds 30–60 minutes |
+| Device required | x86 requires an ONNX Runtime AnetVision build; Sophon and Rockchip require the actual target device and matching conversion toolchain |
+| Final acceptance result | The model loads, its output is parsed correctly, image and video results pass, and it runs without resource failure on the target device |
 
-第三方模型接入按以下顺序完成：
+Complete third-party integration in this order:
 
-1. 确认支持条件和模型契约。
-2. 导出 ONNX；Sophon 设备转换为目标芯片的 `bmodel`，Rockchip 设备转换为目标芯片的 `rknn`。
-3. 在转换主机上检查产物。
-4. 上传并配置模型。
-5. 先做正负图片验证。
-6. 接入视频 Pipeline。
-7. 验证模型加载、结果解析、事件和持续运行。
+1. Confirm support conditions and the model contract.
+2. Export ONNX; convert it into a chip-specific `bmodel` for Sophon or `rknn` for Rockchip.
+3. Validate the artifact on the conversion host.
+4. Upload and configure the model.
+5. Run positive and negative image tests first.
+6. Connect it to a video Pipeline.
+7. Validate loading, parsing, events, and sustained operation.
 
-“文件上传成功”只证明文件被接收，不证明算子、输入形状、输出布局和后处理与 AnetVision
-兼容。
+“Upload succeeded” proves only that the file was accepted. It does not prove that operators, input shape,
+output layout, and postprocessing are compatible with AnetVision.
 
-## 1. 确认支持条件
+## 1. Confirm Support Conditions
 
-### 1.1 当前后端和文件格式
+### 1.1 Current Backends and File Formats
 
-| 目标后端 | “添加模型”接受的文件 | 模型包导入时的主文件 | 当前运行方式 | 设备条件 |
+| Target backend | File accepted by Add Model | Main file in an imported model package | Current runtime | Device condition |
 | --- | --- | --- | --- | --- |
-| x86 CPU | `.onnx` | `model.onnx` | ONNX Runtime CPU | x86_64 主机和对应 AnetVision 构建 |
-| Sophon | `.bmodel` | `model.nn` | Sophon BMRT | BM1688 或 CV186X，转换产物必须匹配芯片 |
-| Rockchip RKNN | `.rknn` | `model.rknn` | RKNN Runtime | RK3576 或 RV1126B，转换产物必须匹配实际芯片 |
+| x86 CPU | `.onnx` | `model.onnx` | ONNX Runtime CPU | x86_64 host and matching AnetVision build |
+| Sophon | `.bmodel` | `model.nn` | Sophon BMRT | BM1688 or CV186X; the artifact must target the actual chip |
+| Rockchip RKNN | `.rknn` | `model.rknn` | RKNN Runtime | RK3576 or RV1126B; the artifact must target the actual chip |
 
-`model.nn` 是 AnetVision 模型包中的内部文件名，封装的是设备侧模型；通过页面单独添加
-Sophon 模型时应选择 `.bmodel`，不要把文件扩展名手工改成 `.nn`。
+`model.nn` is the internal file name in a AnetVision model package. It wraps the device model. When adding
+an individual Sophon model in the UI, select its `.bmodel`; do not rename an extension to `.nn`.
 
-PyTorch `.pt`、TensorFlow SavedModel 或其他训练框架产物不能直接上传。它们必须先导出
-为 ONNX；Sophon 还要使用匹配工具链把 ONNX 转为目标芯片的 `.bmodel`，Rockchip 则转换
-为目标芯片的 `.rknn`。RK3576 与 RV1126B 的 `.rknn` 不是可互换模型。
+PyTorch `.pt`, TensorFlow SavedModel, and other training-framework artifacts cannot be uploaded directly.
+Export them to ONNX first. Sophon deployments then convert ONNX into a chip-specific `.bmodel`, while
+Rockchip deployments produce a chip-specific `.rknn`. RK3576 and RV1126B `.rknn` artifacts are not interchangeable.
 
-### 1.2 格式之外还要匹配的契约
+### 1.2 Contracts Beyond the File Format
 
-| 契约 | 接入前必须知道 |
+| Contract | Required information |
 | --- | --- |
-| 模型类型 | 检测、分类、关键点、特征或其他；页面子类型决定使用哪种解析器 |
-| 输入 | 名称、数据类型、形状、批量、动态维度是否固定 |
-| 预处理 | RGB/BGR、缩放方式、补边颜色、归一化均值和缩放系数 |
-| 输出 | 张量名称、形状、维度顺序、是否已包含 NMS |
-| 后处理 | 模型家族、置信度、NMS/IoU、坐标格式和最大保留数 |
-| 标签 | 类别 ID 与名称的精确顺序 |
-| 资源 | 模型文件大小、运行内存、并发路数和目标帧率 |
-| 许可 | 模型权重、训练数据和导出工具是否允许目标使用和分发方式 |
+| Model type | Detection, classification, keypoint, feature, or another type; the UI subtype selects a parser |
+| Input | Name, type, shape, batch, and whether dynamic dimensions are fixed |
+| Preprocessing | RGB/BGR, resize, padding color, normalization mean, and scale |
+| Output | Tensor names, shapes, dimension order, and whether NMS is built in |
+| Postprocessing | Model family, confidence, NMS/IoU, coordinate format, and maximum results |
+| Labels | Exact class-ID and class-name order |
+| Resources | File size, runtime memory, channel concurrency, and target frame rate |
+| License | Whether model weights, training data, and export tools permit the intended use and distribution |
 
-AnetVision 当前已有 `YOLOV8_DET` 等解析路径，但“任意 ONNX”并不自动兼容。自定义输出、
-内置 NMS、动态形状或未支持算子可能需要新的解析器或运行时代码。
+AnetVision currently includes parsers such as `YOLOV8_DET`, but “any ONNX file” is not automatically
+compatible. Custom output, built-in NMS, dynamic shape, or unsupported operators may require a new parser
+or runtime code.
 
-### 1.3 已验证能力与条件性兼容
+### 1.3 Verified Capability vs Conditional Compatibility
 
-- **由当前代码直接支持**：x86 添加 `.onnx`、Sophon 添加 `.bmodel`，以及模型包中的
-  `model.onnx` / `model.nn`；RKNN 构建添加 `.rknn`，模型包中使用 `model.rknn`。
-- **仓库中已有参考证据**：YOLOv8 检测模型在 x86 ONNX 路径完成过模型导入、实时叠加
-  和事件输出。
-- **仍需在目标候选版本上验证**：你的具体模型、Sophon 转换产物、性能、资源占用、
-  多路并发和长期稳定性。
-- **不能仅凭格式承诺**：其他 ONNX 模型家族、其他输出布局或未经验证的芯片/量化组合。
+- **Directly supported by current code**: Add `.onnx` on x86, add `.bmodel` on Sophon, and import packages
+  containing `model.onnx` or `model.nn`; RKNN builds add `.rknn` and package it as `model.rknn`.
+- **Reference evidence in this repository**: a YOLOv8 detector has completed x86 ONNX import, live overlay,
+  and event output.
+- **Still required on the target candidate**: validate your exact model, Sophon artifact, performance,
+  resource usage, concurrency, and long-term stability.
+- **Not promised from format alone**: other ONNX model families, other output layouts, and untested
+  chip/quantization combinations.
 
-### 1.4 最小 ONNX 模型接入清单
+### 1.4 Minimal ONNX Porting Checklist
 
-上传模型或提议新增解析器、适配器之前，先填写以下清单。无法从导出日志、模型说明或
-`tools/check_onnx_model.py` 等检查结果中确认的项，应记为未知，不要猜测。第 2 节以
-YOLOv8n 为例给出了每一项的填写结果。
+Fill in this checklist before uploading a model or proposing a new parser or adapter. If an item cannot be
+answered from the export log, the model card, or a check such as `tools/check_onnx_model.py`, treat it as
+unknown rather than guessing. Section 2 shows each item filled in for YOLOv8n.
 
-- [ ] **模型文件**：一个 `.onnx` 文件，以及来源、版本、导出命令、opset 和 SHA-256。
-- [ ] **许可**：权重、训练数据和导出工具允许目标使用和再分发方式。
-- [ ] **标签/类别**：类别数量，以及从源模型获取的类别 ID 与名称的精确顺序。
-- [ ] **输入维度**：输入名称、数据类型和 `N × C × H × W` 形状；动态维度已固定，或已记录
-      测试所用的值。
-- [ ] **预处理假设**：RGB 或 BGR、缩放方式（拉伸或保持宽高比）、补边颜色、归一化均值和
-      缩放系数。
-- [ ] **输出与后处理**：输出名称、形状和维度顺序；坐标格式（`xyxy` 或 `xywh`，像素或
-      归一化）；是否内置 NMS；匹配哪个现有子类型（如 `YOLOV8_DET`），或说明为什么需要
-      新的解析器。
-- [ ] **验证记录**：`onnx.checker` 和 ONNX Runtime 加载结果、测试所用后端和 AnetVision
-      版本、正负样本结果，以及尚未验证的内容。
+- [ ] **Model file**: one `.onnx` file with its source, version, export command, opset, and SHA-256.
+- [ ] **License**: the weights, training data, and export tools permit the intended use and redistribution.
+- [ ] **Labels/classes**: the class count and the exact class-ID-to-name order, taken from the source model.
+- [ ] **Input dimensions**: input name, data type, and `N × C × H × W` shape; dynamic dimensions are fixed or
+      their test values are recorded.
+- [ ] **Preprocessing assumptions**: RGB or BGR, resize mode (stretch or keep aspect ratio), padding color,
+      normalization mean and scale.
+- [ ] **Output and postprocessing**: output names, shapes, and dimension order; coordinate format (`xyxy` or
+      `xywh`, pixels or normalized); whether NMS is built in; and which existing subtype, such as
+      `YOLOV8_DET`, matches it, or why a new parser is needed.
+- [ ] **Validation notes**: the `onnx.checker` and ONNX Runtime load result, the tested backend and AnetVision
+      version, positive and negative sample results, and anything not yet verified.
 
-::: warning 不要提交模型权重或私有链接
-除非维护者明确同意，不要把大体积模型权重（`.onnx`、`.pt`、`.bmodel`、`.rknn` 等）、
-私有数据集，或私有、带签名的下载链接提交到仓库。在 Issue 和 Pull Request 中，用公开来源、
-版本、许可和 SHA-256 描述模型。
+::: warning Do Not Commit Model Weights or Private Links
+Do not commit large model weights (`.onnx`, `.pt`, `.bmodel`, `.rknn`, and similar files), private datasets,
+or private or signed download links to the repository unless maintainers explicitly approve it. In issues
+and pull requests, describe the model by its public source, version, license, and SHA-256 instead.
 :::
 
-## 2. 可复现实例：x86 YOLOv8n 人员检测
+## 2. Reproducible Example: YOLOv8n Person Detection on x86
 
-本例使用固定 Ultralytics 版本导出公开的 YOLOv8n 权重，在
-`data/test-video/Safety Helmet.mp4` 中检测 COCO 类别 `person`。它验证单阶段目标检测接入，
-不等同于“未戴安全帽”分类任务。
+This example exports the public YOLOv8n weights with fixed Ultralytics packages and detects COCO class
+`person` in `data/test-video/Safety Helmet.mp4`. It validates single-stage detection, not the separate
+No Safety Helmet classification task.
 
-### 2.1 准备固定环境和模型
+### 2.1 Prepare a Fixed Environment and Model
 
-参考环境：
+Reference environment:
 
-| 项目 | 版本 |
+| Item | Version |
 | --- | --- |
 | Python | `3.13.11` |
 | Ultralytics | `8.2.84` |
 | ONNX | `1.20.1` |
 | ONNX Runtime | `1.26.0` |
-| 导出输入 | `1 × 3 × 640 × 640` |
+| Export input | `1 × 3 × 640 × 640` |
 
-创建隔离环境：
+Create an isolated environment:
 
 ```bash
 python -m venv .venv
@@ -129,7 +131,7 @@ python -m pip install \
   "onnxruntime==1.26.0"
 ```
 
-下载固定发布资产并记录来源文件哈希：
+Download the pinned release asset and record the source hash:
 
 ```bash
 curl -L \
@@ -138,9 +140,9 @@ curl -L \
 sha256sum yolov8n.pt
 ```
 
-macOS 可用 `shasum -a 256 yolov8n.pt`。
+On macOS, use `shasum -a 256 yolov8n.pt`.
 
-导出并记录 ONNX 哈希：
+Export and record the ONNX hash:
 
 ```bash
 yolo export \
@@ -152,46 +154,47 @@ yolo export \
 sha256sum yolov8n.onnx
 ```
 
-保留命令输出、Python 和包版本、源权重哈希与 ONNX 哈希。即使文件名相同，哈希不同也应
-视为不同候选模型。
+Keep the command output, Python and package versions, source-weight hash, and ONNX hash. Two files with the
+same name but different hashes are different model candidates.
 
-### 2.2 转换前检查
+### 2.2 Pre-Conversion Checks
 
-在仓库根目录使用统一检查脚本，让 ONNX checker 和 ONNX Runtime 完成一次零输入加载与推理：
+From the repository root, run the shared checker for ONNX validation and one zero-input inference:
 
 ```bash
 python tools/check_onnx_model.py yolov8n.onnx
 ```
 
-动态输入可重复传入 `--shape images=1,3,640,640`；需要机器可读记录时使用
-`--json <输出路径>`。脚本会记录实际依赖版本和模型 SHA-256，不保存推理张量。
+For dynamic inputs, repeat `--shape images=1,3,640,640`. Add `--json <output-path>` for a
+machine-readable record. The script records dependency versions and the model SHA-256 without saving
+inference tensors.
 
-通过标准：
+Pass criteria:
 
-- `onnx.checker` 无错误；
-- ONNX Runtime 能创建会话并执行一次推理；
-- 输入是预期的 `1 × 3 × 640 × 640` 浮点张量；
-- 输出形状与实际导出日志一致。
+- `onnx.checker` reports no error;
+- ONNX Runtime creates a session and performs one inference;
+- input is the expected `1 × 3 × 640 × 640` float tensor;
+- output shapes match the export log.
 
-零输入测试只验证图可加载，不验证检测准确性。
+A zero-input test verifies loading, not detection accuracy.
 
-### 2.3 准备模型元数据
+### 2.3 Prepare Model Metadata
 
-本例采用 YOLOv8 原始检测输出：
+This example uses raw YOLOv8 detection output:
 
-| 配置 | 本例值 |
+| Configuration | Example value |
 | --- | --- |
-| 主类型 | 检测算法 |
-| 子类型 | `YOLOV8_DET` |
-| 输入尺寸 | `[640, 640]`，顺序按页面的“高、宽”说明 |
-| 缩放 | 等比缩放并居中补边 |
-| 补边色 | `114, 114, 114` |
-| 颜色 | RGB |
-| 归一化 | `0–1`，缩放系数约 `1/255` |
-| 输出 | YOLOv8 原始检测张量，由 AnetVision 执行阈值和 NMS |
-| 标签 | COCO 80 类原始顺序；本例在 Pipeline 中只启用 ID `0` 的 `person` |
+| Main type | Detection |
+| Subtype | `YOLOV8_DET` |
+| Input size | `[640, 640]`, following the UI's height/width order |
+| Resize | Keep aspect ratio and center-pad |
+| Padding color | `114, 114, 114` |
+| Color | RGB |
+| Normalization | `0–1`, scale approximately `1/255` |
+| Output | Raw YOLOv8 detection tensor; AnetVision applies thresholds and NMS |
+| Labels | Original COCO 80-class order; only ID `0`, `person`, is enabled in the example Pipeline |
 
-从导出模型打印标签，避免手工重排：
+Print labels from the source model instead of reordering them manually:
 
 ```bash
 python - <<'PY'
@@ -201,72 +204,84 @@ for class_id, name in YOLO("yolov8n.pt").names.items():
 PY
 ```
 
-如果实际 ONNX 输出已经包含 NMS、形状不是导出记录中的 YOLOv8 原始布局，或者标签数量
-不一致，应停止上传并修正导出或实现匹配解析器。
+Stop and correct the export or implement a matching parser if the ONNX output already contains NMS, does
+not use the expected raw YOLOv8 layout, or has a different label count.
 
-::: tip 关于下方旧版 VisDrone 截图
-为保留完整操作路径，本页恢复了旧版 VisDrone 示例的全部界面截图。它的十个标签是
-`pedestrian`、`people`、`bicycle`、`car`、`van`、`truck`、`tricycle`、
-`awning-tricycle`、`bus`、`motor`，不能复制给本页的 COCO YOLOv8n。若复用 VisDrone，
-还需固定模型来源、版本、哈希、输入输出和许可；截图本身不是可复现性证据。
+::: tip About the Earlier VisDrone Screenshots Below
+This page restores every UI screenshot from the earlier VisDrone walkthrough so that no operational step is
+lost. Its ten labels are `pedestrian`, `people`, `bicycle`, `car`, `van`, `truck`, `tricycle`,
+`awning-tricycle`, `bus`, and `motor`; do not copy them to the COCO YOLOv8n example. If you reuse VisDrone,
+pin the model source, version, hash, I/O contract, and license. A screenshot is not reproducibility evidence.
 :::
 
-## 3. Sophon 路径：把同一 ONNX 转为 bmodel
+## 3. Sophon Path: Convert the Same ONNX to bmodel
 
-仅在目标设备为 Sophon 时执行本节。转换工具版本、目标芯片和模型候选必须一起记录。
+Run this section only for a Sophon target. Record the conversion tool version, target chip, and model
+candidate together.
 
-如果把任务交给编码智能体，先阅读[智能体辅助二次开发](/development/agent-assisted-development)。
-普通用户只需说明目标设备、模型物料、业务偏好和期望交付。智能体应生成本次运行的任务契约，
-先执行 `python3 tools/agent_workflow.py start` 复制所指物料、生成任务记录并选择路径；任务或授权变化后重跑
-`python3 tools/agent_workflow.py assess`，再在实际 Linux 执行环境运行 `python3 tools/agent_workflow.py doctor`。环境满足后，
-通过 `python3 tools/conversion_workflow_dispatch.py convert` 和 `python3 tools/conversion_workflow_dispatch.py verify` 留下工具链、命令、哈希与分层证据。用户无需手工选择版本、
-镜像或命令；下面的内容仅是高级人工执行和排障参考。
+When delegating the task to a coding agent, first read
+[Agent-Assisted Development](/development/agent-assisted-development). An ordinary user states the target
+device, model materials, business preference, and expected deliverable. The agent generates the run-local
+contract through `python3 tools/agent_workflow.py start`, which copies named materials and selects a route. It reruns
+`python3 tools/agent_workflow.py assess` after task or authority changes, then runs `python3 tools/agent_workflow.py doctor` in the actual Linux execution
+environment. Once admitted, `python3 tools/conversion_workflow_dispatch.py convert` and `python3 tools/conversion_workflow_dispatch.py verify` record the toolchain, commands, hashes, and
+layered evidence. Users do not hand-pick releases, images, or commands; the content below is an advanced
+manual and troubleshooting reference.
 
-如果用户给出隔离 Linux 开发机的地址、账户、密码并明确要求连接，这已经是本任务的远程执行
-确认。智能体应生成脱敏记录并通过 `python3 tools/remote_access.py` 的 OpenSSH 交互提示使用密码，不重复
-要求 SSH Key 或授权表；安装、提权和设备写入仍在实际需要时单独确认。
+When the user supplies an isolated Linux development host, account, and password and explicitly asks to
+connect, that already confirms this task's remote execution. The agent creates a sanitized record and uses
+the password only through `python3 tools/remote_access.py`'s interactive OpenSSH prompt; it does not ask again for
+an SSH key or authorization form. Installation, privilege elevation, and device writes remain separate
+decisions when they become necessary.
 
-当前正式执行器从 ONNX 开始。`.pt`/`.pth` 可作为待评估物料，但训练框架导出 ONNX 必须作为独立
-阶段请求或评估；路径评估未就绪时，`doctor`、转换和证据链不会放行。不要先安装 Ultralytics、
-临时导出一次，再把该过程写成仓库已经支持的固定能力。
+The formal executor currently begins with ONNX. `.pt` and `.pth` may be assessed as materials, but exporting
+ONNX from the training framework is a separate requested or assessed stage. `doctor`, conversion, and the
+evidence chain remain blocked while route assessment is unresolved. Do not install Ultralytics first,
+perform one ad hoc export, and describe that as a fixed repository capability.
 
-先把“官方支持的安装路径”“本机是否具备能力”和“本次实际身份”分开。执行时应以算能
-[TPU-MLIR 官方安装说明](https://github.com/sophgo/tpu-mlir#-installation)为准：其支持的 wheel、
-源码或预构建 Docker 路径都可以进入候选，不要求与本页某个精确版本或目录布局一致。候选路径
-只有在 `tpu_mlir` 可导入、转换入口可调用、运行库完整且实际候选可预检时才是 `READY`；准入后
-再冻结包版本、镜像 ID/摘要、Python、命令路径与哈希。
+Separate an officially supported installation route, local capability, and this run's resolved identity.
+Use the current [official TPU-MLIR installation instructions](https://github.com/sophgo/tpu-mlir#-installation)
+at execution time. Supported wheel, source, and prebuilt-Docker routes are all candidates; they need not
+match one exact release or directory layout from this page. A route becomes `READY` only when `tpu_mlir`
+imports, compiler entries are callable, runtime libraries are intact, and the actual candidate passes
+preflight. Admission then freezes package release, image ID/digest, Python, command paths, and hashes.
 
-Sophon 转换工具链按官方路径运行在 Linux 环境。Windows 可以用于智能体编排和物料整理，但应把
-本节转换路由到隔离的 Linux x86_64 开发环境。兼容层只有在用户明确接受风险时才作为实验路径。
+The official Sophon compiler path executes on Linux. Windows remains suitable for agent orchestration and
+material preparation, but route this section's conversion to an isolated Linux x86_64 environment. Use a
+compatibility layer only as an experimental route with explicitly accepted risk.
 
-官方开发镜像只代表基础执行环境；镜像中是否已经包含完整编译器，要以实际能力检查为准。拉取、
-启动和安装仍需单独授权，且必须记录解析后的镜像身份。下方 v3.2 镜像是仓库的可复用示例，
-不是所有任务的唯一准入版本；其他上游支持路径仍按实际可调用能力评估。
+An official development image represents a base execution environment; capability checks determine whether
+it also contains a complete compiler. Pulling, starting, or changing it requires separate authority, and
+the resolved image identity must be recorded. The v3.2 image below is a reusable repository example, not
+the only admitted version for every task; other upstream-supported routes are assessed by callable
+capabilities.
 
-### 3.1 安装并验证 Docker
+### 3.1 Install and Verify Docker
 
-根据目标操作系统使用 [Docker Engine 官方安装说明](https://docs.docker.com/engine/install/)。
-不要把旧教程中的单条 `apt` 或 `yum` 命令当作所有系统都适用的安装方法。
+Follow the [official Docker Engine installation instructions](https://docs.docker.com/engine/install/) for
+the target operating system. Do not treat the earlier tutorial's single `apt` or `yum` command as a
+universal installation method.
 
-![旧版教程中的 Docker 安装过程示意](images/img_01.webp)
+![Docker installation process shown in the earlier walkthrough](images/img_01.webp)
 
-安装后检查客户端和守护进程：
+Check both the client and daemon after installation:
 
 ```bash
 docker --version
 docker info
 ```
 
-![通过 docker --version 检查 Docker 安装](images/img_02.webp)
+![Checking the Docker installation with docker --version](images/img_02.webp)
 
-Linux 若希望普通用户执行 Docker，可按官方安装后步骤配置 `docker` 用户组，然后重新登录；
-该用户组等同于授予较高主机权限，应遵循本机安全策略。
+On Linux, if non-root users must run Docker, follow Docker's post-install instructions for the `docker`
+group and sign in again. Membership grants high host privileges, so follow the host security policy.
 
-![旧版教程中的 Docker 用户组配置示意](images/img_03.webp)
+![Docker user-group configuration in the earlier walkthrough](images/img_03.webp)
 
-### 3.2 下载并载入固定转换镜像
+### 3.2 Download and Load the Pinned Conversion Image
 
-下面命令对应仓库现有参考工具链 v3.2。先下载并记录压缩包哈希：
+The commands below use the repository's existing v3.2 reference toolchain. Download the archive and record
+its hash:
 
 ```bash
 curl -L \
@@ -275,30 +290,30 @@ curl -L \
 sha256sum sophgo-tpuc_dev-v3.2_191a433358ad.tar.gz
 ```
 
-![下载固定版本的 Sophon TPU-MLIR 镜像压缩包](images/img_04.webp)
+![Downloading the pinned Sophon TPU-MLIR image archive](images/img_04.webp)
 
-载入并确认镜像标签：
+Load the image and confirm its tag:
 
 ```bash
 docker load -i sophgo-tpuc_dev-v3.2_191a433358ad.tar.gz
 docker images sophgo/tpuc_dev
 ```
 
-![使用 docker load 载入 Sophon 转换镜像](images/img_05.webp)
+![Loading the Sophon conversion image with docker load](images/img_05.webp)
 
-![转换镜像载入成功后的终端输出](images/img_06.webp)
+![Terminal output after the conversion image loads](images/img_06.webp)
 
-常用命令：
+Common commands:
 
-| 命令 | 作用 |
+| Command | Purpose |
 | --- | --- |
-| `docker images` | 查看本地镜像和标签 |
-| `docker run --rm -it -v "$PWD:/workspace" sophgo/tpuc_dev:v3.2 bash` | 启动固定镜像并挂载当前目录 |
-| `exit` | 退出容器；使用 `--rm` 时同时删除已停止的临时容器 |
+| `docker images` | List local images and tags |
+| `docker run --rm -it -v "$PWD:/workspace" sophgo/tpuc_dev:v3.2 bash` | Start the pinned image and mount the current directory |
+| `exit` | Leave the container; `--rm` also removes the stopped temporary container |
 
-### 3.3 启动容器并确认工具
+### 3.3 Start the Container and Check the Tools
 
-将 `yolov8n.onnx` 放在当前目录后启动容器：
+Put `yolov8n.onnx` in the current directory and start the container:
 
 ```bash
 docker run --rm -it \
@@ -308,16 +323,18 @@ docker run --rm -it \
   bash
 ```
 
-![挂载模型目录并启动 Sophon 转换容器](images/img_07.webp)
+![Starting the Sophon conversion container with a mounted model directory](images/img_07.webp)
 
-镜像应已包含转换工具。先用 `model_transform --help`、`model_deploy --help` 和版本信息确认；
-只有固定镜像确实缺少工具时才安装额外包，并记录包版本和来源，不要无条件覆盖镜像环境。
+The image should contain the conversion tools. Check `model_transform --help`, `model_deploy --help`, and
+version output first. Install another package only if the pinned image actually lacks the commands, and
+record its source and version instead of silently replacing the image environment.
 
-![旧版教程中的 TPU-MLIR 环境检查界面](images/img_08.webp)
+![TPU-MLIR environment check shown in the earlier walkthrough](images/img_08.webp)
 
-### 3.4 转换为 MLIR
+### 3.4 Transform to MLIR
 
-以下命令面向固定的 v3.2 参考镜像；升级工具链时先查看对应命令的 `--help`。在容器内执行：
+The following command is for the pinned v3.2 reference image. Check the relevant `--help` before changing
+toolchain versions. Inside the container, run:
 
 ```bash
 cd /workspace
@@ -329,16 +346,16 @@ model_transform \
   --mlir yolov8n.mlir
 ```
 
-![旧版 VisDrone 示例执行 model_transform 的命令位置](images/img_09.webp)
+![Where model_transform is run in the earlier VisDrone example](images/img_09.webp)
 
-![model_transform 完成并生成 MLIR 的终端输出](images/img_10.webp)
+![Terminal output after model_transform creates the MLIR](images/img_10.webp)
 
-若模型需要显式输出名、均值、缩放或测试输入，应以实际导出契约和该版本工具帮助为准，
-不能照抄截图中的 VisDrone 参数。
+If the model needs explicit output names, mean, scale, or a test input, use the actual export contract and
+that tool version's help. Do not copy VisDrone-specific arguments from the screenshot.
 
-### 3.5 编译为目标芯片 bmodel
+### 3.5 Compile a bmodel for the Target Chip
 
-BM1688 F16 示例：
+BM1688 F16 example:
 
 ```bash
 model_deploy \
@@ -351,58 +368,64 @@ model_tool --info yolov8n_bm1688_f16.bmodel
 sha256sum yolov8n_bm1688_f16.bmodel
 ```
 
-通过较新 ONNX 环境完成 x86 预检，不代表同一文件一定被所选 TPU-MLIR 接受。应结合
-[ONNX 版本规则](https://onnx.ai/onnx/repo-docs/Versioning.html)和
-[ONNX Runtime 兼容性说明](https://onnxruntime.ai/docs/reference/compatibility.html)，再用本次冻结的
-工具链检查实际候选的 IR、opset 和算子；不兼容时应从源权重重新导出受支持的 ONNX，不得直接
-篡改 `ir_version` 冒充兼容。
+Passing x86 preflight in a newer ONNX environment does not prove that the same file is accepted by the
+selected TPU-MLIR. Combine the [ONNX versioning rules](https://onnx.ai/onnx/repo-docs/Versioning.html) and
+[ONNX Runtime compatibility guidance](https://onnxruntime.ai/docs/reference/compatibility.html) with checks
+of the actual candidate's IR, opset, and operators in the frozen compiler. If incompatible, re-export a
+supported ONNX from the source weights; do not edit `ir_version` to pretend it is compatible.
 
-![旧版 VisDrone 示例执行 model_deploy 的命令位置](images/img_11.webp)
+![Where model_deploy is run in the earlier VisDrone example](images/img_11.webp)
 
-![转换完成后生成 bmodel 文件](images/img_12.webp)
+![The generated bmodel after conversion completes](images/img_12.webp)
 
-CV186X 必须使用支持该芯片的工具链和芯片参数，不能把 BM1688 产物上传到 CV186X 设备。
-如果工具报告未支持算子、输出不一致或编译失败，转换没有完成；更换文件扩展名不能解决。
+CV186X requires a toolchain and chip option that support CV186X. A BM1688 artifact cannot be used on a
+CV186X device. Unsupported operators, output mismatches, or compilation errors mean conversion failed;
+renaming the extension does not fix them.
 
-### 3.6 转换后校验
+### 3.6 Validate After Conversion
 
-先检查模型元数据：
+Inspect model metadata first:
 
 ```bash
 model_tool --info yolov8n_bm1688_f16.bmodel
 ```
 
-再使用工具链提供的模型运行器和同一张固定测试图片，对比源框架、ONNX 与 bmodel 的框、
-类别和分数。转换证据至少包括：
+Then use the toolchain's model runner and one fixed test image to compare boxes, classes, and scores across
+the source framework, ONNX, and bmodel. Post-conversion evidence must include:
 
-- 工具链版本、芯片参数和完整命令；
-- ONNX、MLIR 和 `.bmodel` 哈希；
-- 输入形状、输出张量与模型信息检查；
-- 有测试输入时，按用户覆盖容差或当前工具默认容差完成转换前后张量比对并记录策略；
-- 获得设备授权后，同一张图片在源框架、ONNX 和目标设备上的框、类别与分数对比；
-- F16 或量化造成的精度差异。
+- toolchain version, chip option, and full command;
+- ONNX, MLIR, and `.bmodel` hashes;
+- input shape, output tensors, and model inspection;
+- when test input exists, pre/post-conversion tensor comparison using a user override or the current tool's
+  default tolerance policy, with that policy recorded;
+- after device authorization, box, class, and score comparison across the source framework, ONNX, and
+  target device on the same image;
+- any F16 or quantization accuracy difference.
 
-智能体执行路径会把这些结果写入当前运行的 `execution-manifest.json` 和 `evidence.md`。
-每次重跑都会把上次清单归档到私有运行目录；新一轮 `UNVERIFIED` 不会抹掉之前的失败，只有新的
-实测 `PASS` 或用户明确确认并记录理由的豁免可以解释后续结论。远程执行时还要记录脱敏的数据流
-状态，但不能保存传输凭据。
-只有使用固定工具链完成两次真实录制、通过张量比对、状态为 `conversion-verified`、生命周期为
-`active` 且印章仍然有效，记录才可作为官方实例使用。短码只是印章引用；被标记为 `revoked` 的
-实例保留历史录制和印章，但不得再用于选择或兼容性声明。普通候选仍可按自己的任务目标交付，
-但不得借用其他实例的固定形状或哈希宣称成功。
+The agent path writes these results to the current run's `execution-manifest.json` and `evidence.md`.
+Each rerun archives the prior manifest in the private run. A new `UNVERIFIED` result cannot erase a prior
+failure; only a new measured `PASS` or an explicitly user-confirmed waiver with a reason explains the later
+conclusion. Remote execution also records sanitized data-flow status without storing transfer credentials.
+An entry is eligible as an official example only after two real recordings with a fixed toolchain, passing
+tensor comparison, `conversion-verified` status, `active` lifecycle, and a still-valid verification seal.
+The short code is only a seal reference. A `revoked` example keeps its historical recordings and seal but
+cannot be selected or cited for compatibility. A normal candidate can still be delivered against its own
+task acceptance, but it must not borrow another example's fixed shapes or hashes as proof.
 
-Sophon 添加模型页面会要求 `.bmodel` 文件，实际页面见下一节的添加模型表单。
+The Sophon Add Model page requires a `.bmodel` file.
 
-## Rockchip RKNN 路径：共享后端、目标专用产物
+## Rockchip RKNN Path: Shared Backend, Target-Specific Artifacts
 
-RK3576 与 RV1126B 共用同一套 AnetVision RKNN 推理实现、Rockchip 媒体接口和模型契约；
-芯片差异由 `config/rknn/platforms/<chip>.json` 平台 profile 提供。模型 spec 不写死芯片，
-但每次转换必须绑定一个 profile，因此输出的 `.rknn` 仍是目标专用产物，不能跨芯片复制使用。
+RK3576 and RV1126B share one AnetVision RKNN inference implementation, Rockchip media interface, and model
+contract. Chip differences come from `config/rknn/platforms/<chip>.json`. A model spec does not hard-code a
+chip, but every conversion binds one platform profile, so the resulting `.rknn` remains target-specific and
+must not be copied between chips.
 
-智能体辅助流程统一使用 `python3 tools/conversion_workflow_dispatch.py convert` 与 `python3 tools/conversion_workflow_dispatch.py verify`。执行器按任务合同选择
-RKNN Toolkit2，冻结 Python、wheel、平台 profile、模型 spec、校准集和产物哈希。RK3576 与
-RV1126B 不各自维护一套转换脚本。手工排障时可参考
-[RK3576 RKNN 开发说明](/guide/rk3576-rknn-development)，并把平台参数换成实际目标：
+The agent-assisted flow always enters through `python3 tools/conversion_workflow_dispatch.py convert` and `python3 tools/conversion_workflow_dispatch.py verify`. It selects
+RKNN Toolkit2 from the task contract and freezes Python, wheel, platform profile, model spec, calibration
+set, and artifact hashes. RK3576 and RV1126B do not maintain separate conversion scripts. For manual
+diagnosis, follow the [RK3576 RKNN development guide](/guide/rk3576-rknn-development) and select the
+actual target profile:
 
 ```bash
 python tools/rknn/convert_model.py \
@@ -413,313 +436,326 @@ python tools/rknn/convert_model.py \
   --quantize --dataset calibration/dataset.txt
 ```
 
-转换主机通过不等于设备验收。必须在对应设备上继续验证 Runtime/驱动、数值输出、图片与视频
-后处理、OSD、规则、告警、5 FPS 目标以及稳定性；这些结果应绑定目标芯片和产物 SHA-256。
+Conversion-host success is not device acceptance. Validate the matching Runtime/driver, numerical output,
+image and video postprocessing, OSD, rules, alerts, the 5 FPS target, and stability on the actual device,
+with results bound to the target chip and artifact SHA-256.
 
-## 4. 上传并配置模型
+## 4. Upload and Configure the Model
 
-### 4.1 进入模型仓库
+### 4.1 Open Model Repository
 
-打开 **模型仓库**，在列表中可以搜索模型、查看类型和关联任务。
+Open **Model Repository**. Its list supports search and shows each model's type and related tasks.
 
-![模型仓库列表和添加模型入口](images/img_13.webp)
+![The model list and Add Model entry in Model Repository](images/img_13.webp)
 
-点击 **添加模型**。**导入模型** 用于完整模型包，不是本节的单文件上传路径。
+Select **Add Model**. **Import Model** is for a complete model package, not the single-file path used here.
 
-![从模型仓库进入添加模型页面](images/img_14.webp)
+![Opening Add Model from Model Repository](images/img_14.webp)
 
-### 4.2 填写并上传
+### 4.2 Enter Details and Upload
 
-1. 主类型选择 **检测算法**。
-2. 子类型选择与输出解析契约一致的 `YOLOV8_DET`。
-3. 填写可区分候选版本的模型名称和说明。
-4. 选择归一化方式和颜色通道。
-5. x86 上传 `yolov8n.onnx`；Sophon 上传目标芯片对应的 `.bmodel`。
-6. 保存。
+1. Set the main type to **Detection**.
+2. Select `YOLOV8_DET` only when it matches the output parsing contract.
+3. Use a model name and description that identify the candidate version.
+4. Select normalization and color channel.
+5. Upload `yolov8n.onnx` on x86 or a bmodel compiled for the exact Sophon chip.
+6. Save.
 
-![旧版 VisDrone bmodel 的添加模型表单示意](images/img_15.webp)
+![The Add Model form for the earlier VisDrone bmodel](images/img_15.webp)
 
-::: warning 截图与本例的差异
-截图使用 Sophon VisDrone 模型，因此显示 `.bmodel` 和 VisDrone 名称；x86 本例应上传
-`yolov8n.onnx`。两种后端都必须使用与实际产物相符的预处理和标签。
+::: warning Screenshot Difference
+The screenshot uses a Sophon VisDrone model, so it shows a `.bmodel` and VisDrone name. The x86 example on
+this page uploads `yolov8n.onnx`. Both backends must use preprocessing and labels that match the artifact.
 :::
 
-上传完成后确认条目出现在列表，并记录系统分配的模型 ID。此时仍不能判定推理可用。
+Confirm that the entry appears in the list and record the model ID assigned by the system. The model is not
+yet proven runnable.
 
-![新模型出现在模型仓库列表中](images/img_16.webp)
+![The newly added model in Model Repository](images/img_16.webp)
 
-### 4.3 配置输入、后处理和标签
+### 4.3 Configure Input, Postprocessing, and Labels
 
-打开模型 **配置**，逐项与导出记录核对：
+Open **Configure** and compare every item with the export record:
 
-- 输入尺寸和缩放、补边方式；
-- RGB/BGR 和归一化；
-- 检测置信度和 NMS 阈值；
-- 最大保留目标数；
-- 类别 ID、名称和顺序；
-- 页面显示的输出或高级配置。
+- input size and resize/padding;
+- RGB/BGR and normalization;
+- confidence and NMS thresholds;
+- maximum retained targets;
+- class IDs, names, and order;
+- output or advanced settings shown by the page.
 
-![配置模型输入尺寸、置信度和 NMS 参数](images/img_17.webp)
+![Configuring input size, confidence, and NMS](images/img_17.webp)
 
-![配置模型类别 ID、阈值和标签名称](images/img_18.webp)
+![Configuring class IDs, thresholds, and label names](images/img_18.webp)
 
-保存后再次进入配置页，确认值已持久化。截图中的 VisDrone 十类只适用于对应模型；本页
-YOLOv8n 必须保留 COCO 80 类原始顺序，视频 Pipeline 中再只启用 `person`。
+Save and reopen the page to prove persistence. The ten VisDrone labels in the screenshot apply only to that
+model. Keep the original 80-class COCO order for this YOLOv8n, then enable only `person` in the video
+Pipeline.
 
-## 5. 图片验证：先证明加载和解析
+## 5. Image Validation: Prove Loading and Parsing First
 
-图片路径能把视频解码、跟踪和事件规则排除在外，适合先定位模型与解析问题。
+The image path removes video decoding, tracking, and event rules from the problem, making model and parser
+faults easier to isolate.
 
-### 5.1 创建图片分析任务
+### 5.1 Create an Image-Analysis Task
 
-进入 **任务配置**，点击 **新建任务**。
+Open **Task Configuration** and select **New Task**.
 
-![任务配置列表中的新建任务入口](images/img_19.webp)
+![The New Task entry in Task Configuration](images/img_19.webp)
 
-填写：
+Enter:
 
-- 任务名称：`YOLOv8n 人员图片验证`；
-- 数据源类型：**图片分析**；
-- 任务类型：**检测/分析**。
+- task name: `YOLOv8n Person Image Validation`;
+- data source type: **Image Analysis**;
+- task type: **Detection / Analysis**.
 
-![创建图片分析任务并填写基础信息](images/img_20.webp)
+![Entering the basic settings for an image-analysis task](images/img_20.webp)
 
-保存后确认任务出现在列表，状态正常。
+Save and confirm that the task appears in the list with a normal status.
 
-![新建的图片分析任务出现在任务列表](images/img_21.webp)
+![The new image-analysis task in the task list](images/img_21.webp)
 
-### 5.2 编排最小图片链路
+### 5.2 Arrange the Minimum Image Chain
 
-点击任务的 **算法编排**。
+Select **Arrange Algorithm** for the task.
 
-![从图片分析任务进入算法编排](images/img_22.webp)
+![Opening Algorithm Arrangement from the image-analysis task](images/img_22.webp)
 
-业务流程中只添加 **目标检测算法**，保持因果链最短。
+Add only **Object Detection** to keep the causal chain short.
 
-![图片分析任务中的目标检测算法节点](images/img_23.webp)
+![The Object Detection node in an image-analysis task](images/img_23.webp)
 
-选择刚上传的 YOLOv8n，只启用 `person` 标签，然后保存。
+Select the uploaded YOLOv8n, enable only `person`, and save.
 
-![在目标检测节点中选择第三方模型和标签](images/img_24.webp)
+![Selecting the third-party model and labels in Object Detection](images/img_24.webp)
 
-### 5.3 上传正负样本并分析
+### 5.3 Upload Positive and Negative Samples
 
-打开 **图片分析**，选择 `YOLOv8n 人员图片验证`。
+Open **Image Analysis** and choose `YOLOv8n Person Image Validation`.
 
-![在图片分析页面选择刚创建的算法](images/img_25.webp)
+![Selecting the newly created algorithm in Image Analysis](images/img_25.webp)
 
-至少准备：
+Prepare at least:
 
-- 一张人员清晰、尺寸足够的正样本；
-- 一张不含人员的负样本；
-- 可选：小目标、遮挡和边缘位置样本。
+- one clear positive image containing a sufficiently large person;
+- one negative image without a person;
+- optionally, small, occluded, and edge-position targets.
 
-上传图片。
+Upload the images.
 
-![图片上传后处于待分析状态](images/img_26.webp)
+![An uploaded image waiting for analysis](images/img_26.webp)
 
-点击 **开始分析**，等待状态变为已完成。
+Select **Start Analysis** and wait for the completed status.
 
-![图片分析完成并显示检测类别](images/img_27.webp)
+![Completed image analysis with detected classes](images/img_27.webp)
 
-打开结果详情，检查框、类别、置信度和结果列表。
+Open details and inspect boxes, classes, confidence, and the result list.
 
-![图片分析结果详情中的框、类别和置信度](images/img_28.webp)
+![Boxes, classes, and confidence in image-analysis details](images/img_28.webp)
 
-通过标准：
+Pass criteria:
 
-- 模型初始化没有报错；
-- 正样本的人员框位置合理，类别显示 `person` 而不是错误 ID；
-- 负样本没有大量人员误框；
-- 置信度是有限且合理的数值，不是空值、NaN 或固定异常值。
+- model initialization reports no error;
+- the positive image has a reasonably placed box labeled `person`, not an incorrect ID;
+- the negative image does not produce many person boxes;
+- confidence values are finite and plausible, not empty, NaN, or a fixed abnormal value.
 
-图片验证失败时不要继续创建视频任务。
+Do not proceed to video while image validation fails.
 
-## 6. 接入视频 Pipeline
+## 6. Connect the Model to a Video Pipeline
 
-### 6.1 创建视频分析任务
+### 6.1 Create a Video-Analysis Task
 
-回到 **任务配置** 新建任务。
+Return to **Task Configuration** and create another task.
 
-![新建视频分析任务的基础信息表单](images/img_29.webp)
+![Entering the basic settings for a video-analysis task](images/img_29.webp)
 
-填写：
+Enter:
 
-- 任务名称：`YOLOv8n 人员检测验证`；
-- 数据源类型：**视频分析**；
-- 任务类型：**检测/分析**。
+- task name: `YOLOv8n Person Detection Validation`;
+- data source type: **Video Analysis**;
+- task type: **Detection / Analysis**.
 
-保存并确认新任务出现在列表。
+Save and confirm that the new task appears in the list.
 
-![视频分析任务创建成功并出现在列表](images/img_30.webp)
+![The new video-analysis task in the task list](images/img_30.webp)
 
-### 6.2 搭建最小可验收链路
+### 6.2 Build the Minimum Acceptable Chain
 
-点击 **算法编排**，从空白流程开始。
+Select **Arrange Algorithm** and start from the empty flow.
 
-![新视频任务的空白算法编排页面](images/img_31.webp)
+![The empty Algorithm Arrangement page for the new video task](images/img_31.webp)
 
-按顺序配置：
+Configure these components in order:
 
-1. **视频解码**。
-2. **目标检测算法**：选择上传的 YOLOv8n，只启用 `person`。
-3. **追踪算法**。
-4. **类别过滤**：保留 `person`，最小行人尺寸可从 `60` 起步。
-5. **区域告警判断**：输入主区域，配置检测时间。
-6. **事件上报**：首次验证保留抓拍图。
+1. **Video Decode**.
+2. **Object Detection**: select the uploaded YOLOv8n and enable only `person`.
+3. **Tracking**.
+4. **Category Filter**: keep `person`; start **Min Pedestrian Size** at `60`.
+5. **Region Alarm**: use the main area and configure detection time.
+6. **Event Report**: retain a snapshot for the first validation.
 
-![在视频 Pipeline 中选择第三方模型、标签和取帧频率](images/img_32.webp)
+![Selecting the third-party model, labels, and frame sampling](images/img_32.webp)
 
-![在第三方检测后连接追踪节点](images/img_33.webp)
+![Connecting Tracking after the third-party detector](images/img_33.webp)
 
-![旧版数量限制区域规则的界面位置示意](images/img_34.webp)
+![The earlier quantity-limit region rule and its UI location](images/img_34.webp)
 
-::: warning 当前区域规则与旧截图不同
-旧截图展示“数量限制”区域规则，适合离岗或聚集类业务；本页人员入区验证应使用当前
-**区域告警判断** 的主区域与检测时间语义。不要把旧截图的数量阈值机械复制到入区链路。
+::: warning Current Rule vs Earlier Screenshot
+The screenshot shows a quantity-limit rule suited to off-post or gathering use cases. This person-entry
+validation should use the current **Region Alarm** semantics for the main area and detection time. Do not
+copy the old quantity threshold into an intrusion chain mechanically.
 :::
 
-![在 Pipeline 末端添加事件上报](images/img_35.webp)
+![Adding Event Report at the end of the Pipeline](images/img_35.webp)
 
-在 **参数配置** 复核模型、追踪、区域规则和事件字段，再保存。
+Review model, tracking, region-rule, and event fields under **Parameter Configuration**, then save.
 
-![旧版详细参数页中的模型追踪和区域规则字段](images/img_36.webp)
+![Model, tracking, and region fields in the earlier detailed parameter page](images/img_36.webp)
 
-当前界面没有必须手工添加的独立 OSD 节点；实时框由结果元数据和展示端渲染。先验证
-“视频解码 → 目标检测”能稳定出框，再逐个恢复跟踪、过滤、区域与上报节点，便于定位问题。
+The current action catalog has no standalone OSD component that must be inserted manually. Live boxes are
+rendered from result metadata. First prove that **Video Decode → Object Detection** produces stable boxes,
+then restore tracking, filtering, region, and report nodes one by one to isolate failures.
 
-## 7. 端到端验收
+## 7. End-to-End Acceptance
 
-### 7.1 添加测试通道
+### 7.1 Add a Test Channel
 
-准备一段含人员的测试视频。可直接使用仓库中的
-`data/test-video/Safety Helmet.mp4`。进入 **视频接入**，添加 **离线视频** 通道。
+Prepare a video containing people. You can use `data/test-video/Safety Helmet.mp4` from this repository.
+Open **Video Access** and add an **Offline Video** channel.
 
-![添加离线视频通道并上传测试视频](images/img_37.webp)
+![Adding an offline channel and uploading a test video](images/img_37.webp)
 
-::: warning 上传容量以当前界面为准
-截图来自旧版，其中“最大 1GB”不是当前固定限制。当前上传采用分片和安全空间检查；
-是否接纳由设备当时的安全可用空间决定，容量不足时按界面给出的所需空间、可用空间和
-建议动作处理。
+::: warning Use the Current Capacity Message
+The screenshot is from an earlier version, and its “maximum 1 GB” text is not a current fixed limit. Upload
+now uses chunks and a safe-space check. Admission depends on the device's safe available space at that
+moment; if capacity is insufficient, follow the required-space, available-space, and suggested-action
+message in the UI.
 :::
 
-等待上传和通道处理完成，再点击 **服务分配**。
+Wait for upload and channel processing to complete, then select **Service Assignment**.
 
-![离线视频通道创建完成后的服务分配入口](images/img_38.webp)
+![The Service Assignment entry after the offline channel is ready](images/img_38.webp)
 
-### 7.2 分配任务、区域和运行策略
+### 7.2 Assign the Task, Region, and Running Strategy
 
-在场景任务列表中选择 `YOLOv8n 人员检测验证`。
+Choose `YOLOv8n Person Detection Validation` from the task list.
 
-![在服务分配页选择第三方模型验证任务](images/img_39.webp)
+![Selecting the third-party model validation task in Service Assignment](images/img_39.webp)
 
-新增一个覆盖人员活动范围的检测区域；区域过小会造成“模型有框但不告警”。
+Add a detection region that covers where people move. If the region is too small, the model can draw boxes
+without producing an event.
 
-![为验证任务绘制并保存检测区域](images/img_40.webp)
+![Drawing and saving the detection region](images/img_40.webp)
 
-在 **运行策略** 中确保当前时间位于有效时段。离线视频播放次数允许填写 `0–100`：
-`0` 表示无限循环，`1–100` 表示总播放次数。
+Under **Running Strategy**, ensure the current time is in an active period. Offline Video Play Count accepts
+`0–100`: `0` loops indefinitely, while `1–100` is the total number of plays.
 
-![配置离线视频运行策略和播放次数](images/img_41.webp)
+![Configuring offline-video strategy and repeat count](images/img_41.webp)
 
-保存并启用服务。
+Save and enable the service.
 
-### 7.3 检查实时推理
+### 7.3 Check Live Inference
 
-打开 **实时展示** 并选择测试通道。
+Open **Live Display** and choose the test channel.
 
-![在实时展示中选择第三方模型测试通道](images/img_42.webp)
+![Selecting the third-party model test channel in Live Display](images/img_42.webp)
 
-在算法叠加设置中选择验证任务。
+Select the validation task in algorithm-overlay settings.
 
-![选择第三方模型任务的算法叠加](images/img_43.webp)
+![Selecting the third-party task as an algorithm overlay](images/img_43.webp)
 
-检查：
+Check that:
 
-- 视频持续播放；
-- 人员位置出现框；
-- 类别为 `person`，分数和坐标随画面变化；
-- 无人员片段不出现大量固定框；
-- 跟踪开启时，同一目标的结果保持合理连续。
+- video keeps playing;
+- boxes appear at person locations;
+- the class is `person`, and scores and coordinates vary with the image;
+- segments without people do not show many fixed boxes;
+- when tracking is enabled, one target remains reasonably continuous.
 
-### 7.4 检查告警和事件中心
+### 7.4 Check the Alert and Event Center
 
-目标满足区域与检测时间规则后，应出现告警提示。
+An alert should appear after a target satisfies the region and detection-time rules.
 
-![第三方模型任务触发的告警弹窗](images/img_44.webp)
+![An alert pop-up triggered by the third-party model task](images/img_44.webp)
 
-进入 **事件中心 → 检测/分析**，按任务和通道查询事件。
+Open **Event Center → Detection / Analysis** and query by task and channel.
 
-![事件中心中的第三方模型检测记录](images/img_45.webp)
+![Third-party model detection records in Event Center](images/img_45.webp)
 
-确认事件抓拍图中的框、类别、通道、区域和时间正确。实时出框但无事件时，优先检查区域、
-检测时间、运行策略和事件上报节点，不要先修改模型。
+Confirm that the event snapshot has the correct box, class, channel, region, and time. If live boxes appear
+but no event does, check the region, detection time, running strategy, and Event Report before changing the
+model.
 
-### 7.5 持续运行
+### 7.5 Sustained Operation
 
-至少让离线视频完整循环一次，并在项目验收中设置明确的持续运行窗口。期间记录：
+Run at least one full loop of the offline video and define a longer project-specific soak window. Record:
 
-- 进程是否重启或崩溃；
-- 推理耗时和实际帧率是否稳定；
-- 主机内存、设备内存和磁盘是否持续增长；
-- 事件是否能持续解析，而不是只成功第一帧；
-- 停止并再次启动任务后能否恢复。
+- process restart or crash;
+- stable inference time and effective frame rate;
+- host memory, device memory, and disk growth;
+- continued parsing beyond the first frame;
+- recovery after stopping and starting the task.
 
-生产使用还必须按目标并发路数、分辨率和运行时长重新做容量与稳定性验收。单路功能成功
-不能证明生产容量。
+Production use must repeat capacity and stability acceptance at the target channel count, resolution, and
+duration. A single-channel functional pass does not prove production capacity.
 
-## 8. 失败路径
+## 8. Failure Paths
 
-### 上传成功但模型无法运行
+### Upload Succeeds but the Model Cannot Run
 
-1. 对比上传后文件哈希和导出产物。
-2. 确认 x86 使用 ONNX、Sophon 使用目标芯片对应的 bmodel。
-3. 查看第一个模型初始化错误：未支持算子、形状、文件损坏或资源不足。
-4. 在转换主机重新执行 ONNX Runtime 或目标工具检查。
-5. 确认 Pipeline 选择的是新模型 ID。
+1. Compare the uploaded-file hash with the export artifact.
+2. Confirm ONNX for x86 and a bmodel for the exact Sophon chip.
+3. Find the first model-initialization error: unsupported operator, shape, corruption, or insufficient memory.
+4. Repeat ONNX Runtime or target-tool validation on the conversion host.
+5. Confirm that the Pipeline selects the new model ID.
 
-### 能运行但输出格式不匹配
+### The Model Runs but Output Parsing Is Wrong
 
-典型表现是零目标、坐标越界、类别全部相同或置信度异常。按顺序核对：
+Typical symptoms are no targets, out-of-range coordinates, one class for every target, or abnormal
+confidence. Check:
 
-1. 子类型是否选择正确解析器；
-2. 输出名称、数量、形状和维度顺序；
-3. 导出是否内置 NMS；
-4. 坐标是 `xywh` 还是 `xyxy`，是否已经归一化；
-5. 标签数量和顺序；
-6. 预处理的 RGB/BGR、缩放、补边和归一化。
+1. subtype and parser;
+2. output names, counts, shapes, and dimension order;
+3. whether export built NMS into the graph;
+4. `xywh` versus `xyxy` and normalized versus pixel coordinates;
+5. label count and order;
+6. RGB/BGR, resize, padding, and normalization.
 
-若输出契约与现有解析器不同，需要实现或适配后处理，不应通过随意改阈值掩盖。
+If the output contract differs from an existing parser, implement or adapt postprocessing instead of hiding
+the mismatch with arbitrary thresholds.
 
-### 资源不足
+### Resources Are Insufficient
 
-1. 停止其他模型任务，验证单模型最小链路。
-2. 记录加载前后内存和设备内存。
-3. 降低取帧频率不一定降低模型常驻内存；模型本身无法加载时应换更小模型或适当精度。
-4. Sophon 量化或 F16 转换必须重新检查精度。
-5. 按目标并发路数做容量准入，不要从单路结果线性外推。
+1. Stop other model tasks and test the minimum single-model chain.
+2. Record memory before and after loading.
+3. Lower frame rate only reduces work; it may not reduce resident model memory. Use a smaller model or
+   suitable precision when the model itself cannot load.
+4. Recheck accuracy after Sophon F16 or quantization.
+5. Admit capacity at the target channel count instead of extrapolating linearly from one channel.
 
-### 图片正确但视频错误
+### Images Work but Video Fails
 
-检查视频预处理是否与图片路径一致、ROI 是否覆盖目标、取帧频率是否合理，以及跟踪、过滤
-或事件规则是否删除了正确检测结果。把 Pipeline 暂时缩减到“视频解码 + 目标检测”，再
-逐个恢复规则节点。
+Check whether video preprocessing matches the image path, whether the ROI covers the target, whether frame
+sampling is reasonable, and whether tracking, filtering, or event rules remove correct detections. Reduce
+the Pipeline temporarily to **Video Decode + Object Detection**, then restore rule nodes one at a time.
 
-### 实时有框但没有告警
+### Live Boxes Appear but No Alert Is Created
 
-按“当前时间是否在运行策略内 → ROI 是否覆盖目标 → 区域规则是否匹配 → 检测时间是否已
-满足 → 事件上报是否连接 → 服务是否启用”的顺序排查。图片分析成功不能证明事件规则已生效。
+Check in this order: the current time is in the running strategy; the ROI covers the target; the region rule
+matches; detection time has elapsed; Event Report is connected; and the service is enabled. A successful
+image analysis does not prove the event rule is active.
 
-## 完成验收
+## Acceptance Checklist
 
-- [ ] 候选模型有来源、版本、输入输出说明和 SHA-256。
-- [ ] 文件格式、目标后端和设备芯片匹配。
-- [ ] 转换前和转换后检查均通过。
-- [ ] 模型配置与预处理、后处理和标签顺序一致。
-- [ ] 正负图片样本验证通过。
-- [ ] 视频 Pipeline 输出正确的框、类别和事件。
-- [ ] 持续运行窗口内无崩溃、资源持续增长或解析中断。
-- [ ] 验收记录绑定 AnetVision 版本、模型哈希、设备和配置。
+- [ ] The candidate has a source, version, input/output record, and SHA-256.
+- [ ] File format, target backend, and device chip match.
+- [ ] Pre-conversion and post-conversion checks pass.
+- [ ] Model configuration matches preprocessing, postprocessing, and label order.
+- [ ] Positive and negative image samples pass.
+- [ ] The video Pipeline outputs correct boxes, classes, and events.
+- [ ] The soak window has no crash, unbounded resource growth, or parsing interruption.
+- [ ] Evidence is bound to the AnetVision version, model hash, device, and configuration.
 
-完成以上八项，才表示“第三方模型接入”闭环通过；仅完成模型上传或单张图片出框不算最终
-验收。
+All eight checks are required for a complete third-party integration. A successful upload or one correct
+image result alone is not final acceptance.

@@ -116,7 +116,7 @@
         </span>
       </template>
     </el-dialog>
-    <!-- 重置参数 -->
+    <!-- Reset parameters -->
     <el-dialog :title="t('common.notice')" v-model="parameterVisible" center width="550px" class="ui-admin-dialog">
       <div style="text-align: center">{{ t('validate.resetParamsConfirm') }}</div>
       <template #footer>
@@ -126,7 +126,7 @@
         </span>
       </template>
     </el-dialog>
-    <!-- 批量应用 -->
+    <!-- Batch apply -->
     <Batch v-if="config && config.channelId" v-model:BatchApplication="BatchApplication" @confirm="BatchConfirm" :algorithmId="algorithmId" :channelId="config.channelId"></Batch>
 
     <el-dialog :title="t('common.notice')" v-model="warningVisible" width="400px" center class="ui-admin-dialog">
@@ -295,9 +295,9 @@ const parm = ref(null)
 
 // Map backend default schedule names → i18n keys
 const SCHEDULE_NAME_MAP = {
-  '全天候': 'boxOther.scheduleNameAllDay',
-  '工作日': 'boxOther.scheduleNameWeekday',
-  '周末工作': 'boxOther.scheduleNameWeekend'
+  'Full Time': 'boxOther.scheduleNameAllDay',
+  'Weekday': 'boxOther.scheduleNameWeekday',
+  'Weekend Work': 'boxOther.scheduleNameWeekend'
 }
 const resolveScheduleName = (name) => {
   const key = SCHEDULE_NAME_MAP[name]
@@ -449,11 +449,11 @@ const getServeTypes = () => {
     ? window.localStorage.getItem('taskCustId')
     : window.localStorage.getItem('currentCustId')
 
-  // 使用 algorithmInquire 获取场景任务列表（与场景任务管理页面一致）
+  // Fetch the scene task list with algorithmInquire (same as the scene task management page)
   const params = {
     algorithmId: '',
     algorithmCategory: '',
-    algorithmUsage: '1',  // 仅视频分析类型
+    algorithmUsage: '1',  // Video analysis type only
     algorithmName: '',
     supplier: '',
     engineTypeList: [],
@@ -461,7 +461,7 @@ const getServeTypes = () => {
     pageSize: 9999
   }
 
-  // 同时查询当前通道已分配的任务ID列表
+  // Also fetch the task IDs already assigned to this channel
   const channelParam = {
     channelId: config.value.channelId,
     algorithmUsage: algorithmUsage,
@@ -476,7 +476,7 @@ const getServeTypes = () => {
     const rows = algRes.resData?.rows || []
     const savedAlgIds = channelRes.resData?.algorithmIds || []
 
-    // 按 algorithmCategory 分组，构建与场景任务页面一致的树结构
+    // Group by algorithmCategory into the same tree as the scene task page
     const groupMap = Object.fromEntries(
       algorithmCategoryGroups.value.map((group) => [
         group.key,

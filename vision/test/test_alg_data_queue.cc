@@ -1,6 +1,6 @@
 #include "catch_amalgamated.hpp"
 /*
- * test_alg_data_queue.cc - AlgDataQueue 单元测试
+ * test_alg_data_queue.cc - AlgDataQueue unit tests
  */
 #include <chrono>
 #include <thread>

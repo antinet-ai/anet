@@ -210,14 +210,14 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
     // CPU
     const auto raw_cpu_utl = hw_res_state_->GetCpuUtilization();
     const auto cpu_utl     = ClampRatio(raw_cpu_utl);
-    items.push_back({"cpuUtilization", "CPU使用率", static_cast<int>(std::lround(cpu_utl * 100)),
+    items.push_back({"cpuUtilization", "CPU usage", static_cast<int>(std::lround(cpu_utl * 100)),
                      ANET_VISION_FORMAT("{:.0f}%", cpu_utl * 100), ANET_VISION_FORMAT("{:.0f}%", (1 - cpu_utl) * 100),
                      std::isfinite(raw_cpu_utl) && raw_cpu_utl >= 0.0 ? 1 : 0, ""});
 
     // Memory
     const auto mem_utl   = hw_res_state_->GetMemoryUtilization();
     const auto mem_usage = GetCapacityUsage(mem_utl.memtotal, mem_utl.memavailable);
-    items.push_back({"generalMemoryUtilization", "系统内存使用率", mem_usage.percent,
+    items.push_back({"generalMemoryUtilization", "System memory usage", mem_usage.percent,
                      FormatBinaryBytes(mem_usage.used), FormatBinaryBytes(mem_usage.available),
                      mem_usage.valid ? 1 : 0, "system"});
 
@@ -227,12 +227,12 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
     const auto gpu_usage     = ClampRatio(raw_gpu_usage);
     gpu_utl.gpuusage         = gpu_usage;
     if (gpu_utl.gpuusageAvailable) {
-        items.push_back({"npuUtilization", "NPU负载", static_cast<int>(std::lround(gpu_usage * 100)),
+        items.push_back({"npuUtilization", "NPU load", static_cast<int>(std::lround(gpu_usage * 100)),
                          ANET_VISION_FORMAT("{:.0f}%", gpu_usage * 100),
                          ANET_VISION_FORMAT("{:.0f}%", (1 - gpu_usage) * 100),
                          std::isfinite(raw_gpu_usage) && raw_gpu_usage >= 0.0 ? 1 : 0, ""});
     } else {
-        items.push_back({"npuUtilization", "NPU负载", 0, "--", "--", 0, ""});
+        items.push_back({"npuUtilization", "NPU load", 0, "--", "--", 0, ""});
     }
 
     // GPU memory details
@@ -248,20 +248,20 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
     // admission and wire compatibility, but never emit a second UI capacity.
     if (gpu_utl.memoryDomain != "shared-system") {
         if (2 == gpu_utl.gpudevusage.size()) {
-            add_gpu_mem_item("modelMemoryUtilization", "模型内存使用率", "accelerator-heap-0",
+            add_gpu_mem_item("modelMemoryUtilization", "Model memory usage", "accelerator-heap-0",
                              gpu_utl.gpudevusage[0]);
-            add_gpu_mem_item("pictureMemoryUtilization", "图片内存使用率", "accelerator-heap-1",
+            add_gpu_mem_item("pictureMemoryUtilization", "Image memory usage", "accelerator-heap-1",
                              gpu_utl.gpudevusage[1]);
         } else if (3 == gpu_utl.gpudevusage.size()) {
-            add_gpu_mem_item("modelMemoryUtilization", "heap 0 内存使用率", "accelerator-heap-0",
+            add_gpu_mem_item("modelMemoryUtilization", "Heap 0 memory usage", "accelerator-heap-0",
                              gpu_utl.gpudevusage[0]);
-            add_gpu_mem_item("pictureMemoryUtilization", "heap 1 内存使用率", "accelerator-heap-1",
+            add_gpu_mem_item("pictureMemoryUtilization", "Heap 1 memory usage", "accelerator-heap-1",
                              gpu_utl.gpudevusage[1]);
-            add_gpu_mem_item("TPPMemoryUtilization", "heap 2 内存使用率", "accelerator-heap-2",
+            add_gpu_mem_item("TPPMemoryUtilization", "Heap 2 memory usage", "accelerator-heap-2",
                              gpu_utl.gpudevusage[2]);
         } else {
             const auto gpu_mem_usage = GetCapacityUsage(gpu_utl.gpumemtotal, gpu_utl.gpumemavailable);
-            items.push_back({"specialMemoryUtilization", "芯片内存使用率", gpu_mem_usage.percent,
+            items.push_back({"specialMemoryUtilization", "Chip memory usage", gpu_mem_usage.percent,
                              FormatBinaryMebibytes(gpu_mem_usage.used),
                              FormatBinaryMebibytes(gpu_mem_usage.available), gpu_mem_usage.valid ? 1 : 0,
                              "accelerator"});
@@ -272,7 +272,7 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
     const auto disk_utl   = hw_res_state_->GetDiskUtilization();
     const auto disk_usage = GetCapacityUsage(disk_utl.disktotal, disk_utl.diskavailable);
     items.push_back(
-        {"eMMCUtilization", "eMMC使用率", disk_usage.percent,
+        {"eMMCUtilization", "eMMC usage", disk_usage.percent,
          ANET_VISION_FORMAT("{:.2f} GB", static_cast<double>(disk_usage.used) / 1024 / 1024 / 1024),
          ANET_VISION_FORMAT("{:.2f} GB", static_cast<double>(disk_usage.available) / 1024 / 1024 / 1024),
          disk_usage.valid ? 1 : 0, ""});
@@ -287,9 +287,9 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
         used_percent = static_cast<double>(packet_discard) / packet_total;
     }
     used_percent = ClampRatio(used_percent);
-    items.push_back({"packetDiscardUtilization", "丢包率", static_cast<int>(std::lround(used_percent * 100)),
-                     ANET_VISION_FORMAT("{}个", packet_discard),
-                     ANET_VISION_FORMAT("{}个", packet_total - packet_discard), 1, ""});
+    items.push_back({"packetDiscardUtilization", "Packet loss rate", static_cast<int>(std::lround(used_percent * 100)),
+                     ANET_VISION_FORMAT("{} packets", packet_discard),
+                     ANET_VISION_FORMAT("{} packets", packet_total - packet_discard), 1, ""});
     LOG_DEBUG("continuesDiscardSec:{} packetDiscard:{}", continues_discard_sec, packet_discard);
 
     std::vector<anet::vision::GpuMemSnapshot> devs;

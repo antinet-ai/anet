@@ -28,14 +28,14 @@ VisualQuestionCompilerOptions Options() {
     return result;
 }
 std::vector<VisualQuestionSpec> Specs() {
-    return {{"helmet", {{"id", "helmet"}, {"version", 2}, {"type", "noul"}, {"instructions", "帽?"}}, ""},
+    return {{"helmet", {{"id", "helmet"}, {"version", 2}, {"type", "noul"}, {"instructions", "Helmet?"}}, ""},
             {"choice",
              {{"id", "classification"},
               {"version", 3},
               {"type", "choice"},
-              {"instructions", "哪类?"},
-              {"criteria", Json::array({{{"label", "yes"}, {"description", "有"}},
-                                        {{"label", "no"}, {"description", "无"}}})}},
+              {"instructions", "Which class?"},
+              {"criteria", Json::array({{{"label", "yes"}, {"description", "present"}},
+                                        {{"label", "no"}, {"description", "absent"}}})}},
              ""}};
 }
 Json Receipt(const std::string& input) {
@@ -115,7 +115,7 @@ TEST_CASE("Visual configuration keeps order and binds receipts to the exact sour
     });
     auto result = service.Prepare(Specs(), Run(), 5s).get();
     REQUIRE(result.ready == (fault == 0));
-    REQUIRE(std::find(arguments.begin(), arguments.end(), "帽?") == arguments.end());
+    REQUIRE(std::find(arguments.begin(), arguments.end(), "Helmet?") == arguments.end());
     if (fault == 0) {
         REQUIRE(result.questions.size() == 2);
         REQUIRE(result.questions[1].orderedOptions == std::vector<std::string>{"yes", "no"});
@@ -133,7 +133,7 @@ TEST_CASE("Visual configuration rejects ambiguous option maps before spawning co
         return Output(Receipt(input));
     });
     auto specs                    = Specs();
-    specs[1].question["criteria"] = {{"yes", "有"}, {"no", "无"}};
+    specs[1].question["criteria"] = {{"yes", "present"}, {"no", "absent"}};
     REQUIRE(service.Prepare(specs, Run(), 5s).get().reason == "choice_requires_ordered_criteria");
     specs           = Specs();
     specs[1].itemId = specs[0].itemId;
@@ -351,7 +351,7 @@ TEST_CASE("Visual startup admits independent configurations with one physical co
     CHECK(pending["queued"] == 18);
     CHECK(pending["active"]["attempts"] == 1);
     CHECK(pending["pending"].size() == 18);
-    CHECK(pending.dump().find("帽?") == std::string::npos);
+    CHECK(pending.dump().find("Helmet?") == std::string::npos);
     release = true;
     for (auto& result : results)
         CHECK(result.get().ready);

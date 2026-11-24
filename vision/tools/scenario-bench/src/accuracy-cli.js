@@ -109,7 +109,7 @@ async function commandDoctor(args) {
     targetChip: args['target-chip'],
     device: args.device,
     auth,
-    lang: args.lang ?? 'zh-CN',
+    lang: args.lang ?? 'en-US',
     selection: options.selection,
     concurrency: options.concurrency,
   });
@@ -148,7 +148,7 @@ async function commandRun(args) {
     targetChip: args['target-chip'],
     device: args.device,
     auth,
-    lang: args.lang ?? 'zh-CN',
+    lang: args.lang ?? 'en-US',
     selection,
     concurrency,
   });
@@ -181,7 +181,7 @@ async function commandRun(args) {
   const client = new AnetVisionClient({
     base: args.device,
     ...auth,
-    lang: args.lang ?? 'zh-CN',
+    lang: args.lang ?? 'en-US',
     signal: abortController.signal,
   });
   try {

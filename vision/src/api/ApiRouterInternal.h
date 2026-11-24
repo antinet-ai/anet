@@ -111,7 +111,7 @@ namespace detail {
                 MsgResBase resMsg;
                 resMsg.msgCode    = std::to_string(errc.value());
                 resMsg.messageKey = "api.error.Success";
-                resMsg.msgText    = "操作成功";
+                resMsg.msgText    = "Success";
                 ret.resMsg.push_back(resMsg);
             } else {
                 ret.resCode = kServerRspFailed;
@@ -153,7 +153,7 @@ namespace detail {
                 MsgResBase resMsg;
                 resMsg.msgCode    = std::to_string(errc.value());
                 resMsg.messageKey = "api.error.Success";
-                resMsg.msgText    = "操作成功";
+                resMsg.msgText    = "Success";
                 ret.resMsg.push_back(resMsg);
             } else {
                 ret.resCode = kServerRspFailed;

@@ -113,7 +113,7 @@ TEST_CASE("GB parses GB2312 catalog names without corrupting JSON", "[gb28181][g
         "Num=\"1\"><Item><DeviceID>34020000001320000001</DeviceID><Name>\xB2\xE2\xCA\xD4</Name></Item></"
         "DeviceList></Response>");
     REQUIRE(xml.channels.size() == 1);
-    CHECK(xml.channels[0].name == "测试");
+    CHECK(xml.channels[0].name == "Test");
 }
 TEST_CASE("GB offers only PS video over camera-active TCP", "[gb28181][gb-managed]") {
     const auto offer = Offer("34020000002000000001", "192.0.2.10", 9001, "0200001234");

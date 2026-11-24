@@ -1,7 +1,7 @@
 <template>
   <div class="time-template">
     <div class="template-container">
-      <!-- 左侧模板列表 -->
+      <!-- Template list on the left -->
       <div class="template-list">
         <div class="list-header">
           <span class="title">{{ t('boxOther.allTemplates') }}</span>
@@ -18,7 +18,7 @@
         </div>
       </div>
 
-      <!-- 右侧编辑区域 -->
+      <!-- Edit area on the right -->
       <div class="template-edit">
         <div class="edit-header">
           <div class="header-content">
@@ -53,7 +53,7 @@
       </div>
     </div>
 
-    <!-- 新增/编辑弹窗 -->
+    <!-- Add/edit dialog -->
     <el-dialog :title="dialogTitle" v-model="dialogVisible" width="500px" center class="ui-admin-dialog">
       <el-form ref="formRef" :model="formData" :rules="rules" label-width="100px">
         <el-form-item :label="t('boxOther.templateName')" prop="scheduleName">
@@ -138,9 +138,9 @@ const weekLabel = (id) => t(WEEK_I18N_MAP[id])
 
 // Map backend default schedule names → i18n keys
 const SCHEDULE_NAME_MAP = {
-  '全天候': 'boxOther.scheduleNameAllDay',
-  '工作日': 'boxOther.scheduleNameWeekday',
-  '周末工作': 'boxOther.scheduleNameWeekend'
+  'Full Time': 'boxOther.scheduleNameAllDay',
+  'Weekday': 'boxOther.scheduleNameWeekday',
+  'Weekend Work': 'boxOther.scheduleNameWeekend'
 }
 
 const resolveScheduleName = (name) => {

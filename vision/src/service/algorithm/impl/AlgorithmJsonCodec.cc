@@ -140,7 +140,7 @@ void BuildDefaultLayoutJson(nlohmann::json& outDoc, const std::string& algorithm
 
     nlohmann::json default_version;
     default_version["id"]                   = default_version_id;
-    default_version["name"]                 = "默认";
+    default_version["name"]                 = "Default";
     default_version["algorithmCode"]        = algorithmCode;
     default_version["algorithmMetadata"]    = metadata;
     default_version["algorithmProcessdata"] = "[]";

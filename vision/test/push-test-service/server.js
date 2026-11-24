@@ -16,7 +16,7 @@ const {
   cancelImageTask,
 } = require('./image-analysis-client');
 
-// ── MQTT 自动化测试模块 ──────────────────────────────────────────────────
+// ── MQTT automated test module ──────────────────────────────────────────────────
 const testCasesModule = require('./test-cases');
 const { TestOrchestrator } = require('./mqtt-test-runner');
 
@@ -37,12 +37,12 @@ const state = {
   mqttClients: new Map(), // clientId -> client
 };
 
-// ── MQTT 自动化测试状态 ──────────────────────────────────────────────────
+// ── MQTT automated test state ──────────────────────────────────────────────────
 const testState = {
-  orchestrator: null,   // TestOrchestrator 实例
+  orchestrator: null,   // TestOrchestrator instance
   running: false,
-  currentResult: null,  // 当前/最后一次结果汇总
-  history: [],          // 历史报告列表 [{ summary, filename, results }]
+  currentResult: null,  // current or latest result summary
+  history: [],          // report history [{ summary, filename, results }]
 };
 
 const app = express();
@@ -182,7 +182,7 @@ app.get('/api/state', (req, res) => {
   });
 });
 
-// --- 图片分析测试代理 ---
+// --- Image analysis test proxy ---
 
 function sendImageAnalysisError(res, error) {
   const deviceError = error instanceof DeviceApiError;
@@ -213,7 +213,7 @@ app.post(
       try {
         fileName = decodeURIComponent(req.get('x-anet-vision-file-name') || fileName);
       } catch (_) {
-        throw new DeviceApiError('图片文件名编码无效');
+        throw new DeviceApiError('Invalid image file name encoding');
       }
       const result = await runImageAnalysis({
         baseUrl: req.get('x-anet-vision-base-url'),
@@ -388,20 +388,20 @@ function localAddresses() {
   return addresses;
 }
 
-// ── 确保 test-results 目录存在 ───────────────────────────────────────────
+// ── Ensure the test-results directory exists ───────────────────────────────────────────
 const testResultsDir = path.join(__dirname, 'test-results');
 if (!fs.existsSync(testResultsDir)) {
   fs.mkdirSync(testResultsDir, { recursive: true });
 }
 
-// ── MQTT 自动化测试 API ──────────────────────────────────────────────────
+// ── MQTT automated test API ──────────────────────────────────────────────────
 
-// 获取所有可测试的分类
+// List all testable categories
 app.get('/api/mqtt/test/categories', (req, res) => {
   res.json(testCasesModule.getCategories());
 });
 
-// 获取历史测试报告列表
+// List historical test reports
 app.get('/api/mqtt/test/history', (req, res) => {
   const dir = path.join(__dirname, 'test-results');
   if (!fs.existsSync(dir)) {
@@ -411,7 +411,7 @@ app.get('/api/mqtt/test/history', (req, res) => {
     .filter(f => f.endsWith('.json'))
     .sort()
     .reverse()
-    .slice(0, 20);  // 最近 20 条
+    .slice(0, 20);  // latest 20
 
   const list = files.map(f => {
     const raw = fs.readFileSync(path.join(dir, f), 'utf8');
@@ -425,29 +425,29 @@ app.get('/api/mqtt/test/history', (req, res) => {
   res.json(list);
 });
 
-// 获取指定历史报告的完整内容
+// Get the full content of one historical report
 app.get('/api/mqtt/test/history/:filename', (req, res) => {
   const filepath = path.join(__dirname, 'test-results', req.params.filename);
   if (!fs.existsSync(filepath)) {
-    return res.status(404).json({ error: '报告不存在' });
+    return res.status(404).json({ error: 'Report not found' });
   }
-  // 安全检查：防止目录遍历
+  // Safety check: prevent directory traversal
   if (req.params.filename.includes('..') || req.params.filename.includes('/')) {
-    return res.status(403).json({ error: '非法文件名' });
+    return res.status(403).json({ error: 'Invalid file name' });
   }
   const raw = fs.readFileSync(filepath, 'utf8');
   res.json(JSON.parse(raw));
 });
 
-// 启动测试
+// Start tests
 app.post('/api/mqtt/test/start', async (req, res) => {
   if (testState.running) {
-    return res.status(409).json({ error: '测试已在运行中' });
+    return res.status(409).json({ error: 'Tests are already running' });
   }
 
   const { categories, deviceSn: reqDeviceSn } = req.body || {};
   const mqttBrokerUrl = `mqtt://127.0.0.1:${MQTT_PORT}`;
-  // 使用前端选择的设备 SN，如果没有传则用默认测试 SN
+  // Use the device SN chosen in the front end, or the default test SN when none is sent
   const deviceSn = reqDeviceSn || testCasesModule.TEST_DEVICE_SN;
 
   const orchestrator = new TestOrchestrator(mqttBrokerUrl, deviceSn, testCasesModule, {
@@ -458,27 +458,27 @@ app.post('/api/mqtt/test/start', async (req, res) => {
   testState.running = true;
   testState.currentResult = null;
 
-  // 转发日志
+  // Forward logs
   orchestrator.on('log', (entry) => {
     broadcast('test_log', entry);
   });
 
-  // 测试开始
+  // Test started
   orchestrator.on('test_start', (info) => {
     broadcast('test_start', info);
   });
 
-  // 进度更新
+  // Progress update
   orchestrator.on('progress', (info) => {
     broadcast('test_progress', info);
   });
 
-  // 单条结果
+  // Single result
   orchestrator.on('result', (result) => {
     broadcast('test_result', result);
   });
 
-  // 测试完成
+  // Test finished
   orchestrator.on('test_done', (report) => {
     testState.running = false;
     testState.currentResult = report;
@@ -487,22 +487,22 @@ app.post('/api/mqtt/test/start', async (req, res) => {
       results: report.results,
       timestamp: report.summary.timestamp,
     });
-    // 保留最近 50 条历史
+    // Keep the latest 50 history entries
     if (testState.history.length > 50) {
       testState.history = testState.history.slice(0, 50);
     }
     broadcast('test_done', report);
   });
 
-  res.json({ success: true, message: '测试已启动' });
+  res.json({ success: true, message: 'Tests started' });
 
-  // 异步执行测试
+  // Run tests asynchronously
   try {
     await orchestrator.start();
     const result = await orchestrator.runAll(
       categories && categories.length > 0 ? categories : null
     );
-    // 清理
+    // Clean up
     await orchestrator.stop();
     testState.orchestrator = null;
   } catch (err) {
@@ -516,23 +516,23 @@ app.post('/api/mqtt/test/start', async (req, res) => {
   }
 });
 
-// 停止测试
+// Stop tests
 app.post('/api/mqtt/test/stop', async (req, res) => {
   if (!testState.running || !testState.orchestrator) {
-    return res.status(409).json({ error: '没有正在运行的测试' });
+    return res.status(409).json({ error: 'No tests are running' });
   }
 
   try {
     await testState.orchestrator.stop();
     testState.running = false;
-    broadcast('test_stopped', { message: '测试已被用户停止' });
-    res.json({ success: true, message: '测试已停止' });
+    broadcast('test_stopped', { message: 'Tests stopped by the user' });
+    res.json({ success: true, message: 'Tests stopped' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 获取当前测试状态
+// Get the current test status
 app.get('/api/mqtt/test/status', (req, res) => {
   res.json({
     running: testState.running,
@@ -549,7 +549,7 @@ app.use((err, req, res, next) => {
   res.status(status).json({
     success: false,
     error: err.type === 'entity.too.large'
-      ? '请求体超过测试工具 50 MB 上限'
+      ? 'Request body exceeds the test tool limit of 50 MB'
       : (err.message || String(err)),
   });
 });
@@ -567,7 +567,7 @@ mqttServer.listen(MQTT_PORT, HOST, () => {
 function shutdown(signal) {
   console.log(`\n[${now()}] Received ${signal}, closing servers...`);
 
-  // 先停止测试
+  // Stop tests first
   if (testState.orchestrator) {
     testState.orchestrator.stop().catch(() => {});
     testState.orchestrator = null;

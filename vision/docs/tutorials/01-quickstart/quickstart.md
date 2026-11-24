@@ -1,114 +1,107 @@
 ---
-title: 快速开始：部署、登录与首次检测
-description: 部署或连接 AnetVision，完成网络与时间设置、登录、视频接入、场景任务配置，并验证第一条 AI 检测结果。
+title: "Quick Start: Deployment, Sign-In, and First Detection"
+description: Deploy or connect to AnetVision, configure device networking and time, sign in, add video, assign a scenario task, and verify the first AI result.
 prev:
-  text: 系统使用总览
+  text: Using AnetVision
   link: /tutorials/
 next:
-  text: 场景任务配置
+  text: Scenario Task Configuration
   link: /tutorials/02-scenario-config/scenario-config
 ---
 
-# 快速开始：部署、登录与首次检测
+# Quick Start: Deployment, Sign-In, and First Detection
 
-## 你准备如何开始？ {#choose-path}
+## How would you like to start? {#choose-path}
 
 <div class="start-path-cards">
-<a href="#computer"><strong>在电脑上体验</strong><span>准备 Docker 与项目代码，用测试视频了解系统流程。</span></a>
-<a href="#device"><strong>使用预装设备</strong><span>连接设备，接入视频并启动随附任务。</span></a>
-<a href="#self-deploy"><strong>在自有边缘硬件上部署</strong><span>先确认平台与基础系统，再选择对应安装方式。</span></a>
+<a href="#computer"><strong>Try it on a computer</strong><span>Prepare Docker and the repository, then explore with a sample video.</span></a>
+<a href="#device"><strong>Use a provisioned device</strong><span>Connect your device, add video and start an included task.</span></a>
+<a href="#self-deploy"><strong>Deploy on your edge hardware</strong><span>Check the platform and base system, then choose an installation path.</span></a>
 </div>
 
-选择下面对应的步骤展开；电脑体验无需配置设备静态 IP。
+Expand the steps for your path below. Computer previews do not require device static-IP setup.
 
 
-| 项目 | 说明 |
+| Item | Details |
 | --- | --- |
-| 适合谁 | 第一次部署或使用 AnetVision 的用户、实施人员和开发者 |
-| 完成后能做什么 | 部署或连接系统，完成设备网络与时间设置，接入视频，分配算法并验证结果 |
-| 使用前提 | x86 主机已安装 Docker，Apple Silicon Mac 已准备 Docker Desktop Preview 环境，或已有预装 AnetVision 的边缘设备 |
-| 预计时间 | 原生 x86 首次构建约 15–30 分钟；Mac amd64 仿真可能更久；预装设备约 15–25 分钟 |
-| 是否需要设备 | 三选一：x86 Docker 主机、Apple Silicon Mac Preview，或预装 AnetVision 的边缘设备；首次检测不要求摄像机 |
-| 最终验收结果 | 通道处于运行状态，实时展示出现算法叠加结果，事件中心可查询到符合规则的事件或统计结果 |
+| Who this is for | First-time AnetVision users, deployment engineers, and developers |
+| What you will accomplish | Deploy or connect to the system, configure device network and time, add video, assign an algorithm, and verify its output |
+| Prerequisites | Docker is installed on an x86 host, an Apple Silicon Mac has the Docker Desktop Preview environment, or a AnetVision edge device is provisioned |
+| Estimated time | About 15–30 minutes for a native x86 first build; Mac amd64 emulation can take longer; about 15–25 minutes for a provisioned device |
+| Device required | Choose an x86 Docker host, an Apple Silicon Mac Preview, or a provisioned edge device; a camera is not required for the first test |
+| Final acceptance result | The channel is running, Live Display shows the algorithm overlay, and Event Center contains a matching event or count result |
 
-本页目标不是“把页面打开”，而是完成一次**可验证的首次检测**。完整路径是：
+The goal is not merely to open the UI. It is to complete a **verifiable first detection**:
 
-1. 选择 x86 Docker、macOS Preview 或边缘设备路径并让系统可访问。
-2. 如果使用默认静态 IP 的边缘设备，先配置电脑 IP，再登录并调整设备网络与时间。
-3. 接入一段离线测试视频。
-4. 为视频分配一个场景任务并启动分析。
-5. 在实时展示和事件中心验证结果。
+1. Make AnetVision reachable through the x86 Docker, macOS Preview, or edge-device path.
+2. For an edge device at its default static address, configure the computer first, then sign in and set the device network and time.
+3. Add an offline test video.
+4. Assign a scenario task and start analysis.
+5. Verify the output in Live Display and Event Center.
 
-默认密码修改、边缘设备网络设置和时间校对是正式使用前的必要操作；人流量统计示例属于完整补充练习，不阻塞“未戴安全帽”首次检测的验收。
+Changing the default password, setting the device network, and correcting device time are required before production use. The people-counting walkthrough later on this page is a complete additional exercise and does not block the first No Safety Helmet acceptance test.
 
-## 1. 部署或连接系统
+## 1. Deploy or Connect to AnetVision
 
 <details id="computer" class="start-path">
-<summary>在电脑上体验：Linux、Windows、Mac Preview</summary>
+<summary>Computer preview: Linux, Windows and Mac Preview</summary>
 
-### 1.1 路径 A：x86 主机使用 Docker
+### 1.1 Path A: Docker on an x86 Host
 
-适用于 Linux x86_64 主机。Windows 用户使用仓库中的
-`docker-compose.x86.windows.yml`。Apple Silicon Mac 使用下一节的独立 Preview 路径。
+Use this path on a Linux x86_64 host. On Windows, use
+`docker-compose.x86.windows.yml`. Apple Silicon Macs use the separate Preview
+path in the next section.
 
-旧版教程记录过一套已验证环境：Ubuntu 22.04.2、Intel Core i9-13900F、64 GB 内存、
-Docker 29.1.3 和 Docker Compose v5.1.4。它只是一次验证快照，不是最低配置要求；实际支持情况以仓库根目录的 README、当前 Compose 文件和目标模型资源占用为准。
+An earlier validated setup used Ubuntu 22.04.2, an Intel Core i9-13900F, 64 GB of memory,
+Docker 29.1.3, and Docker Compose v5.1.4. This is a recorded validation environment, not a minimum requirement. Use the root README, the current Compose files, and the resource requirements of your selected models as the current source of truth.
 
-Docker Compose V2 使用 `docker compose`。若环境仍安装独立的旧版 Compose，需要把命令中的
-`docker compose` 替换为 `docker-compose`。
+Docker Compose V2 uses `docker compose`. If the host still uses the standalone legacy Compose binary, replace `docker compose` with `docker-compose`.
 
-中国大陆网络建议从 Mirror 获取代码：
-
-```bash
-git clone https://mirror.com/antinet-ai/anet-vision.git
-cd anet-vision
-```
-
-也可以从 GitHub 主仓获取：
+Get the source from the GitHub source of truth:
 
 ```bash
 git clone https://github.com/antinet-ai/anet-vision.git
 cd anet-vision
 ```
 
-Linux：
+Linux:
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.x86.yml up -d --build
 ./scripts/docker-compose.sh -f docker-compose.x86.yml ps
 ```
 
-Windows PowerShell：
+Windows PowerShell:
 
 ```powershell
 docker compose -f docker-compose.x86.windows.yml up -d --build
 docker compose -f docker-compose.x86.windows.yml ps
 ```
 
-首次构建会下载依赖并编译，耗时取决于网络和主机性能。
+The first build downloads dependencies and compiles the project. Duration depends on the network and host.
 
-![Docker 正在构建 AnetVision 服务镜像](images/build.webp)
+![Docker building the AnetVision service images](images/build.webp)
 
-成功状态：
+Success conditions:
 
-- `docker compose ... ps` 中服务为 `Up` 或 `running`；
-- 浏览器可以打开 `http://127.0.0.1:8080`；
-- 远程访问时，将 `127.0.0.1` 替换为 x86 主机 IP，并确认主机防火墙允许 TCP 8080。
+- `docker compose ... ps` reports the services as `Up` or `running`;
+- `http://127.0.0.1:8080` opens on the host;
+- for remote access, replace `127.0.0.1` with the x86 host IP and allow TCP 8080 through the host firewall.
 
-![AnetVision 容器处于运行状态](images/container.webp)
+![AnetVision containers in the running state](images/container.webp)
 
-### 1.2 路径 B：Apple Silicon macOS Preview
+### 1.2 Path B: Apple Silicon macOS Preview
 
-如果尚未获取代码，先执行以下命令；已进入仓库目录则跳过：
+If you have not obtained the repository yet, run the following first. Skip this step if you are already in its directory:
 
 ```bash
-git clone https://mirror.com/antinet-ai/anet-vision.git
-# 也可使用 https://github.com/antinet-ai/anet-vision.git
+git clone https://github.com/antinet-ai/anet-vision.git
 cd anet-vision
 ```
 
-Mac 使用隔离的 `linux/amd64` Docker Preview。先阅读
-[Mac 准入、许可和能力边界](/guide/macos-docker-preview)，再运行：
+The Mac path uses an isolated `linux/amd64` Docker Preview. Read its
+[admission, licensing, and capability boundaries](/guide/macos-docker-preview),
+then run:
 
 ```bash
 ./scripts/macos-docker-preview.sh doctor
@@ -116,336 +109,332 @@ Mac 使用隔离的 `linux/amd64` Docker Preview。先阅读
 ./scripts/macos-docker-preview.sh status
 ```
 
-成功后只从本机打开 `http://127.0.0.1:8080`。这条路径面向单路离线视频体验，
-不是原生 macOS 二进制、Sophon/Rockchip NPU 部署或生产性能证据。
+When healthy, open `http://127.0.0.1:8080` on the same Mac. This path is for
+single-video local evaluation; it is not a native macOS binary, a Sophon or
+Rockchip NPU deployment, or production performance evidence.
 
 </details>
 
 <details id="device" class="start-path">
-<summary>使用预装设备：连接网络与电源</summary>
+<summary>Provisioned device: connect network and power</summary>
 
-### 1.3 路径 C：预装 AnetVision 的边缘设备
+### 1.3 Path C: A Provisioned Edge Device
 
-本节以 BM1688 预装设备演示首次连接。其他机型请按对应交付说明操作；完整平台支持与安装方式见[平台支持表](/guide/build#构建路径总览)。下图为旧版教程使用的 BM1688 双网口设备，外壳、接口标识和参数以实际设备标签与交付清单为准。
+This section demonstrates first connection using a provisioned BM1688 device. Follow the delivery instructions for other models; see the [platform support table](/guide/build#build-path-overview). The images show an earlier BM1688 dual-Ethernet device. Use the actual label and delivery list for its enclosure, connectors and specifications.
 
-![BM1688 边缘设备接口面板示例](images/img_01.webp)
+![Example BM1688 edge-device connector panel](images/img_01.webp)
 
-![BM1688 边缘设备指示灯和扩展接口示例](images/img_02.webp)
+![Example BM1688 edge-device indicators and expansion ports](images/img_02.webp)
 
-旧版示例设备的标称配置如下，保留用于识别同型号设备，不把它作为所有 AnetVision 设备的通用要求：
+The earlier example device had the following advertised configuration. It is retained to identify that model, not as a universal AnetVision hardware requirement:
 
-| 硬件 | 旧版示例规格 |
+| Component | Earlier example specification |
 | --- | --- |
-| 处理器 | Sophon BM1688 |
-| 主控 | 8 核 ARM Cortex-A53，最高 1.6 GHz |
-| 内存 | 8 GB LPDDR4 |
-| 存储 | 64 GB |
-| AI 算力 | 标称 16 TOPS |
-| 网络 | 2 个 10/100/1000 Mbps 自适应网口 |
-| 其他接口 | USB 3.0 × 2、USB Type-C × 1、HDMI × 1、TF × 1、SIM × 1 |
+| Processor | Sophon BM1688 |
+| Host CPU | 8-core ARM Cortex-A53, up to 1.6 GHz |
+| Memory | 8 GB LPDDR4 |
+| Storage | 64 GB |
+| AI compute | Advertised 16 TOPS |
+| Network | Two 10/100/1000 Mbps adaptive Ethernet ports |
+| Other I/O | Two USB 3.0, one USB Type-C, one HDMI, one TF, and one SIM slot |
 
-开源软件无需购买设备。需要开箱即用的认证设备时，可查看
-[AnetVision-ready 认证设备](https://item.taobao.com/item.htm?id=1066672051450)；项目部署咨询可联系
-the Antinet maintainers (see SECURITY.md at the repository root)。
+The open-source software does not require a hardware purchase. For international purchases of ready devices, contact us by email; international online checkout is not currently available.
+Explore hardware configurations or use your own compatible hardware.
+Contact the Antinet maintainers (see SECURITY.md at the repository root) for purchase enquiries or to discuss project deployment.
 
-#### 连接电源和网络
+#### Connect Network and Power
 
-1. 用网线连接设备的以太网口与路由器、交换机或操作电脑。首次设置推荐电脑与设备直连，减少 DHCP、VLAN 和防火墙变量。
+1. Connect an Ethernet cable from the device to a router, switch, or the setup computer. A direct computer-to-device connection is recommended for initial setup because it removes DHCP, VLAN, and firewall variables.
 
-   ![网线连接到边缘设备以太网口](images/img_03.webp)
+   ![Connecting Ethernet to the edge device](images/img_03.webp)
 
-2. 连接设备匹配的电源适配器。
+2. Connect the matching power adapter.
 
-   ![电源适配器连接到边缘设备电源接口](images/img_04.webp)
+   ![Connecting the power adapter to the edge device](images/img_04.webp)
 
-3. 通电后等待约 60 秒。示例设备启动完成时，PWR 指示灯常亮，网络指示灯在有数据传输时闪烁；不同机型的颜色和灯位以硬件说明为准。
+3. Wait about 60 seconds after power-on. On the example unit, PWR remains lit and the network indicator flashes during traffic. Indicator colors and positions are model-specific.
 
-   ![示例设备的 PWR 电源指示灯](images/img_05.webp)
+   ![PWR indicator on the example edge device](images/img_05.webp)
 
-   ![示例设备的网络连接指示灯](images/img_06.webp)
+   ![Network-link indicator on the example edge device](images/img_06.webp)
 
-#### 为直连电脑配置静态 IP
+#### Configure a Static Address on a Directly Connected Computer
 
-::: warning 默认地址不是 DHCP 地址
-当前 BM1688 发行包的默认管理 IP 是 `192.168.100.1`，子网掩码是
-`255.255.255.0`。电脑直连时必须先把电脑网卡设为同网段地址，例如
-`192.168.100.10/24`。不要把电脑设为 `192.168.100.1`，否则会发生 IP 冲突。
+::: warning The default address is not a DHCP lease
+The current BM1688 release package uses `192.168.100.1` with subnet mask
+`255.255.255.0` by default. For a direct connection, first assign the computer an address such as
+`192.168.100.10/24`. Do not assign `192.168.100.1` to the computer, because that would create an IP conflict.
 :::
 
-Windows 操作路径：
+On Windows:
 
-1. 打开 **设置或控制面板 → 网络和 Internet → 网络连接/更改适配器设置**，找到与设备相连的以太网卡。
+1. Open **Settings or Control Panel → Network and Internet → Network Connections / Change adapter settings**, then select the Ethernet adapter connected to the device.
 
-   ![在 Windows 网络连接中选择与设备直连的以太网卡](images/img_07.webp)
+   ![Selecting the directly connected Ethernet adapter in Windows](images/img_07.webp)
 
-2. 打开该网卡属性，选择 **Internet 协议版本 4（TCP/IPv4）**。
+2. Open the adapter properties and select **Internet Protocol Version 4 (TCP/IPv4)**.
 
-   ![打开 Windows 以太网卡的 IPv4 属性](images/img_08.webp)
+   ![Opening the IPv4 properties of the Windows Ethernet adapter](images/img_08.webp)
 
-3. 选择手动地址，填写一个未占用的 `192.168.100.x` 地址、子网掩码
-   `255.255.255.0`，然后保存。直连调试不要求填写默认网关和 DNS。
+3. Select manual addressing, enter an unused `192.168.100.x` address and subnet mask
+   `255.255.255.0`, and save. A gateway and DNS server are not required for direct setup.
 
-   ![把操作电脑配置为 192.168.100.x 静态地址](images/img_09.webp)
+   ![Assigning a 192.168.100.x static address to the setup computer](images/img_09.webp)
 
-macOS 或 Linux 的目标相同：只修改与设备相连的网卡，为它配置一个未占用的
-`192.168.100.x/24` 地址。保留原网络参数记录，完成设备网络迁移后再恢复。
+The goal is the same on macOS or Linux: assign an unused `192.168.100.x/24` address only to the adapter connected to the device. Record the original settings so that they can be restored after the device is moved to the production LAN.
 
 
 </details>
 
 <details id="self-deploy" class="start-path">
-<summary>在自有边缘硬件上部署</summary>
+<summary>Deploy on your edge hardware</summary>
 
-先查看[平台构建入口](/guide/build#构建路径总览)，确认目标芯片和基础系统，再按[部署指南](/guide/deployment)安装。安装包需要与芯片匹配；已准备好的 Linux 设备可以按对应安装步骤操作。软件安装包不是任意硬件的操作系统镜像。
+Check [platforms and installation paths](/guide/build#build-path-overview), confirm the target chip and base system, then follow the [deployment guide](/guide/deployment). The package must match your chip and prepared Linux environment; it is not an operating-system image for arbitrary hardware.
 
-安装后确认控制台可访问，并检查本例需要的模型与场景任务，再继续下面的登录和首次检测。
+After installation, confirm that the console is reachable and the models and scenario for this example are available, then continue with sign-in and first detection below.
 
 </details>
 
-## 2. 登录并完成首次系统设置
+## 2. Sign In and Complete Initial System Settings
 
-### 2.1 打开登录页
+### 2.1 Open the Sign-In Page
 
-- x86 本机：`http://127.0.0.1:8080`
-- x86 远程主机：`http://<主机 IP>:8080`
-- 默认 BM1688 设备：`http://192.168.100.1`
-- 已修改网络的设备：`http://<设备当前 IP>`
+- x86 on the same host: `http://127.0.0.1:8080`
+- remote x86 host: `http://<host-ip>:8080`
+- BM1688 device at its default address: `http://192.168.100.1`
+- device whose network has been changed: `http://<current-device-ip>`
 
-推荐使用最新版 Chrome 或 Edge。初始账号为：
+Use a current Chrome or Edge browser. Initial credentials are:
 
-- 用户名：`admin`
-- 密码：`admin`
+- Username: `admin`
+- Password: `admin`
 
-![AnetVision 登录页及用户名和密码输入框](images/x86-login.webp)
+![AnetVision sign-in page with username and password fields](images/x86-login.webp)
 
-登录后应进入系统首页或运行总览。首次登录完成后应修改默认密码。
+After sign-in, the system home page or runtime overview should appear. Change the default password after the first successful sign-in.
 
-![登录后进入 AnetVision 系统首页](images/img_11.webp)
+![AnetVision system home page after sign-in](images/img_11.webp)
 
-系统首页可用于快速观察 CPU、内存或显存、NPU、存储和网络等资源指标。指标名称会随硬件后端变化；它们用于判断负载和健康状态，不等同于业务检测验收。
+The home page provides a quick view of resources such as CPU, memory or accelerator memory, NPU, storage, and network health. Labels differ by hardware backend. These indicators help diagnose load and health; they are not by themselves business-result acceptance.
 
-### 2.2 校对设备时间
+### 2.2 Correct Device Time
 
-告警查询、录像和日志都依赖正确时间。设备直连且不能访问 NTP 时，打开
-**系统管理 → 系统设置 → 时间设置**，选择手动校时并使用 **与计算机同步**。
-设备接入可联网局域网后，正式环境优先配置可达的 NTP 服务器。
+Event queries, recordings, and logs all depend on correct time. When the device is directly connected and cannot reach NTP, open **System Management → System Settings → Time Settings**, select manual calibration, and use **Sync with PC**. Once the device is on a network, a reachable NTP server is preferable for production.
 
-![在系统设置中把设备时间与操作电脑同步](images/img_12.webp)
+![Synchronizing device time with the setup computer](images/img_12.webp)
 
-成功状态：设备时间、时区与部署地点一致；随后产生的事件时间与操作电脑一致。
+Success condition: device time and time zone match the deployment site, and subsequent events have the same time as the setup computer.
 
-### 2.3 把设备 IP 迁移到业务局域网
+### 2.3 Move the Device to the Production LAN
 
-若设备以后要同时访问摄像机、NTP 或外部服务，打开 **系统管理 → 网络设置**，把设备地址改为业务局域网中预留且未占用的固定 IP，并填写正确的子网掩码、网关和 DNS。
+If the device must reach cameras, NTP, or external services, open **System Management → Network Settings**. Assign an unused reserved IP on the production LAN and enter the correct subnet mask, gateway, and DNS servers.
 
-![在网络设置中把设备 IP 调整到业务局域网](images/img_13.webp)
+![Changing the device address in Network Settings](images/img_13.webp)
 
-保存网络设置前：
+Before saving:
 
-1. 记录旧地址、新地址、掩码、网关和 DNS。
-2. 确认新地址未被占用，并确认操作电脑能到达新网段。
-3. 保存后等待网络服务重启，再用新地址重新登录。
-4. 若电脑此前使用 `192.168.100.x` 直连地址，恢复电脑原有网络配置。
+1. Record the old address, new address, subnet mask, gateway, and DNS servers.
+2. Confirm that the new address is unused and that the setup computer can reach the new subnet.
+3. Save, wait for networking to restart, then sign in through the new address.
+4. If the computer used a temporary `192.168.100.x` address, restore its original network settings.
 
-::: warning 修改后旧地址会失效
-网络设置生效后，`192.168.100.1` 通常不再可访问。不要立即恢复出厂设置；先把电脑切到新网段并访问新地址。
+::: warning The old address normally stops responding
+After the network change takes effect, `192.168.100.1` will normally be unreachable. Move the computer to the new subnet and try the new address before considering a factory reset.
 :::
 
-无法访问管理页时依次检查：电脑和设备是否同网段、网线和指示灯、电脑代理设置、地址是否冲突、浏览器访问的是 `http` 还是 `https`，以及本机是否同时存在优先级更高的 VPN 路由。
+If the page is unreachable, check in this order: computer and device subnet, cable and link indicators, proxy settings, address conflicts, `http` versus `https`, and whether a VPN route is taking priority over the directly connected adapter.
 
-## 3. 添加测试视频
+## 3. Add the Test Video
 
-本例使用“未戴安全帽 / No Safety Helmet”场景任务，以及人员检测和安全帽分类两个模型。默认 x86 与 Mac Preview 构建使用仓库内的 ONNX 示例资源；Mac Preview 面向单路离线视频，不提供本地 VLM。预装设备请先按交付清单确认对应芯片的模型和场景任务。
+This example uses the “No Safety Helmet” scenario, a person detector and a helmet classifier. Default x86 and Mac Preview builds use the repository’s ONNX example resources. Mac Preview covers a single offline stream and does not provide local VLM inference. For a provisioned device, confirm the chip-specific models and scenario in its delivery list.
 
-如果任务列表中没有该场景，先查看[模型资源说明](/reference/models)，核对已安装资源与平台；使用自己的模型时按[模型接入教程](/tutorials/05-model-porting/model-porting)准备。模板文件本身不包含模型权重。
+If the scenario is missing, check the [model resources](/reference/models) and confirm the installed assets match your platform. For your own models, follow the [integration guide](/tutorials/05-model-porting/model-porting). Template files do not contain model weights.
 
-下载安全帽测试视频（MP4，19.1 MiB）
+Download the safety-helmet sample video (MP4, 19.1 MiB)
 
-GitHub 固定版本备用下载。已克隆仓库的用户也可使用下面的本地文件。
+Alternative: fixed-version GitHub download. If you cloned the repository, you can use the local file below.
 
 
-仓库内提供可复现的安全帽测试素材：
+The repository contains a reproducible safety-helmet sample:
 
 ```text
 data/test-video/Safety Helmet.mp4
 ```
 
-已克隆仓库的用户直接使用该文件。只拿到设备的用户可从项目仓库的同一路径下载文件；
-旧版教程还提供过 `v1.0-videos` 发布包，其中包含人流量统计演示素材。
+Use the local file if the repository is already cloned. Device-only users can download the same path from the project repository. An earlier `v1.0-videos` release bundle also contains the people-counting sample used later on this page.
 
-1. 打开 **视频接入**。
-2. 点击 **添加**。
-3. 接入类型选择 **离线视频**。
-4. 输入通道名称，例如“安全帽首次检测”。
-5. 上传 `Safety Helmet.mp4`，然后保存。
+1. Open **Video Access**.
+2. Click **Add**.
+3. Select **Offline Video** as the access type.
+4. Enter a channel name such as “First Safety Helmet Test.”
+5. Upload `Safety Helmet.mp4` and save.
 
-![从视频接入页面添加一个新通道](images/img_14.webp)
+![Opening Add Channel from Video Access](images/img_14.webp)
 
-![填写离线视频通道名称并上传 MP4 文件](images/img_15.webp)
+![Naming an offline channel and uploading an MP4 file](images/img_15.webp)
 
-成功状态：列表中出现新通道，并且没有持续显示连接、上传或解码错误。
+Success condition: the new channel appears without a persistent connection, upload, or decode error.
 
-::: tip 使用摄像机是后续可选项
-完成首次检测后，可把离线视频替换为 RTSP/RTSPS 网络视频源。先用本地素材排除网络、账号和摄像机编码差异，能更快确认系统本身是否正常。
+::: tip A camera is optional at this stage
+After the first detection works, replace the offline video with an RTSP/RTSPS source. A local sample removes network, credential, and camera-codec differences from the initial system test.
 :::
 
-## 4. 创建首次检测任务
+## 4. Create the First Detection Task
 
-1. 在新增通道的操作区进入 **场景任务分配**。
+1. Open **Scenario Task Assignment** from the new channel's action area.
 
-   ![从视频通道操作区进入场景任务分配](images/img_16.webp)
+   ![Opening Scenario Task Assignment from a video channel](images/img_16.webp)
 
-2. 页面包含三个主要区域：左侧是可选算法服务，中间是已分配服务及启停操作，右侧是所选服务的检测区域、参数和运行策略。不同版本的布局位置可能变化，但职责不变。
+2. The page has three responsibilities: available algorithm services, services assigned to this channel with start/stop actions, and the selected service's region, parameters, and running strategy. Exact layout positions can change, but these responsibilities remain.
 
-   ![场景任务分配页面的算法列表、已选服务和配置区](images/img_17.webp)
+   ![Available algorithms, assigned services, and configuration area](images/img_17.webp)
 
-   ![场景任务分配页面主要功能区说明](images/img_18.webp)
+   ![The main functional areas of Scenario Task Assignment](images/img_18.webp)
 
-3. 从“所有服务”中选择 **未戴安全帽**。
-4. 在 **检测区域** 中覆盖需要分析的主要作业区域。
-5. 首次验证保持内置默认参数和运行策略。
-6. 点击 **保存**。保存会创建通道与算法的关联并启动分析。
+3. Select **No Safety Helmet** from the available services.
+4. Under **Detection Area**, cover the main work area in the frame.
+5. Keep the built-in parameters and running strategy for the first test.
+6. Click **Save**. Saving associates the task with the channel and starts analysis.
 
-![选择场景任务后显示对应的区域和参数配置](images/img_19.webp)
+![The area and parameter controls shown for the selected task](images/img_19.webp)
 
-返回视频接入列表，确认通道运行开关已开启。
+Return to Video Access and confirm that the channel is enabled.
 
-![保存场景任务并启动视频分析](images/img_25.webp)
+![Saving the scenario task and starting analysis](images/img_25.webp)
 
-![视频接入列表中的通道处于进行中状态](images/img_26.webp)
+![The channel shown as in progress in Video Access](images/img_26.webp)
 
-成功状态：
+Success conditions:
 
-- 通道已关联“未戴安全帽”；
-- 运行开关为开启或状态显示“进行中”；
-- 页面没有持续出现启动失败提示。
+- **No Safety Helmet** is assigned to the channel;
+- the run switch is on or the status is **In Progress**;
+- no persistent startup failure appears.
 
-## 5. 验证首次检测结果
+## 5. Verify the First Detection
 
-### 5.1 实时展示
+### 5.1 Live Display
 
-打开 **实时展示**。页面通常由通道列表、视频与算法叠加画面、实时事件列表组成，
-并可切换单画面或多画面布局。
+Open **Live Display**. It normally contains the channel list, the video and algorithm-overlay area, and a live event list. Single-view and multi-view layouts may be available.
 
-![从左侧导航进入实时展示](images/img_27.webp)
+![Opening Live Display from the navigation](images/img_27.webp)
 
-![实时展示中的通道区、画面区和事件区](images/img_28.webp)
+![Channel, video, and event areas in Live Display](images/img_28.webp)
 
-选择刚创建的通道，等待视频播放和模型初始化。
+Select the new channel and allow time for playback and model initialization.
 
-![在实时展示中选择要播放的测试通道](images/img_29.webp)
+![Selecting the test channel in Live Display](images/img_29.webp)
 
-选择需要显示的算法叠加层。可见内容由 Pipeline 中的检测、追踪、规则和渲染能力决定。
+Select the algorithm overlay to display. Visible output depends on the Pipeline's detection, tracking, rule, and rendering capabilities.
 
-![在实时展示中选择算法结果叠加](images/img_30.webp)
+![Selecting an algorithm-result overlay in Live Display](images/img_30.webp)
 
-![实时画面中的算法叠加和统计信息](images/img_31.webp)
+![Algorithm overlays and statistics in the live video](images/img_31.webp)
 
-安全帽示例的预期效果如下：
+The safety-helmet sample should look similar to this:
 
-![实时展示中的安全帽检测叠加结果](images/x86-helmet-result.webp)
+![Safety-helmet inference overlays in the live view](images/res.webp)
 
-通过标准：
+Acceptance conditions:
 
-- 视频持续播放；
-- 画面出现目标框、标签、追踪 ID、算法状态或统计值中的相应结果；
-- 刷新页面后仍能重新进入该通道；
-- 资源指标没有持续达到上限，通道没有反复重启。
+- video keeps playing;
+- the matching boxes, labels, tracking IDs, algorithm state, or counts appear;
+- the channel can be reopened after refreshing the page;
+- resources do not remain saturated and the channel does not repeatedly restart.
 
-### 5.2 事件中心
+### 5.2 Event Center
 
-打开 **事件中心**，按通道、算法服务和时间范围查询。只有画面命中检测条件并满足告警时间、次数和去重规则时才会产生事件，因此“有实时框”与“有事件记录”是两个不同检查点。
+Open **Event Center** and query by channel, service, and time range. An event is created only when the image matches the detection condition and also satisfies alarm duration, count, interval, and deduplication rules. “Boxes are visible” and “an event exists” are separate checkpoints.
 
-![事件中心中的检测事件或计数统计入口](images/img_32.webp)
+![Event or counting entry in Event Center](images/img_32.webp)
 
-![按通道和算法服务查询事件或统计结果](images/img_33.webp)
+![Querying events or counts by channel and algorithm service](images/img_33.webp)
 
 <details class="start-path">
-<summary>补充：从源码构建 Sophon 升级包</summary>
+<summary>Additional: build a Sophon upgrade package from source</summary>
 
-在构建主机按[构建指南](/guide/build#sophon-构建产物)选择 BM1688 或 CV186X，再选择
-Linux Bash 或 Windows PowerShell 入口。只执行对应目标的一组命令；默认 Open 包会
-自动选择该芯片的模型资源。
+On the build host, use the [Build Guide](/guide/build#sophon-artifacts) to select BM1688 or
+CV186X, then Linux Bash or Windows PowerShell. Run only the group matching that target.
+The default Open build selects the chip's model resources automatically.
 
-从 `build_output/public-runtime/<chip>/` 核对 `TARGET_CHIP` 和 `SHA256SUMS`，使用清单中的
-实际包名。BM1688 与 CV186X 的完整安装包不可互换。
+Verify `TARGET_CHIP` and `SHA256SUMS` in `build_output/public-runtime/<chip>/` and use the
+manifest's actual filename. Complete BM1688 and CV186X packages are not interchangeable.
 
-随后按[部署指南：SSH 安装路径](/guide/deployment#ssh-安装路径)传输、安装和重启。
-已有 AnetVision 的设备也可在 **系统管理 → 系统维护 → 软件升级** 上传同一包。
-恢复后核对软件版本与目标包一致，再完成首次检测；基础系统、备份和恢复条件见部署指南。
+Then follow the [SSH installation path](/guide/deployment#ssh-installation-path) for transfer,
+installation, and reboot. Existing AnetVision devices can also upload the same archive through
+**System Management → System Maintenance → Software Upgrade**. After recovery, match the
+software version to the package before completing first detection. Base-system, backup, and
+recovery requirements are maintained in the Deployment Guide.
 
 </details>
 
-## 6. 完整补充示例：人流量统计
+## 6. Complete Additional Example: People Counting
 
-本节恢复旧版教程的人流量统计全流程。它用于理解“检测线、方向、追踪和统计结果”的关系；
-如果当前资源中没有 **人流量统计** 服务，可以先完成前面的安全帽验收，再到
-[算法编排](../04-pipeline-orchestration/pipeline-orchestration.md)确认相应模板和模型是否已经导入。
+This section restores the complete people-counting workflow. It explains how a tripwire, direction, tracking, and count results fit together. If **People Counting** is not present in the current resources, finish the safety-helmet acceptance first, then use
+[Pipeline Orchestration](../04-pipeline-orchestration/pipeline-orchestration.md) to confirm that the required template and model have been imported.
 
-### 6.1 准备通道并选择服务
+### 6.1 Prepare the Channel and Select the Service
 
-1. 从仓库 `v1.0-videos` 标签的发布素材或自己的合法测试素材中选择一段有人穿过固定位置的视频。
-2. 按第 3 节创建离线视频通道，例如“1 号教学楼东侧通道”。
-3. 进入 **场景任务分配**，在 **计数统计** 分类中选择 **人流量统计**。
+1. Use a video of people crossing a fixed point from the repository's `v1.0-videos` tag or another sample you are authorized to use.
+2. Create an offline channel as described in Section 3, for example “Building 1 East Entrance.”
+3. Open **Scenario Task Assignment** and select **People Counting** under **Counting Statistics**.
 
-### 6.2 绘制检测线
+### 6.2 Draw the Tripwire
 
-人流量统计的关键区域不是多边形，而是一条带方向的检测线：
+The key region for people counting is a directional line, not a polygon:
 
-- **绘制**：在画面中依次确定起点和终点；
-- **方向切换**：改变哪一侧穿越被计为进入或离开；
-- **删除**：移除错误的检测线后重新绘制。
+- **Draw**: click the start point and the end point in the frame;
+- **Switch Direction**: change which crossing direction is interpreted as entry or exit;
+- **Delete**: remove an incorrect line before drawing again.
 
-![人流量统计任务的检测线配置入口](images/img_20.webp)
+![Tripwire configuration for People Counting](images/img_20.webp)
 
-点击 **绘制**，在业务位置先后点击两次确定检测线起点和终点。箭头方向用于区分进入和离开。
+Click **Draw**, then click twice in the business-relevant location to set the start and end points. The arrow separates entry from exit.
 
-![在人流量统计画面中绘制带方向的检测线](images/img_21.webp)
+![Drawing a directional people-counting line](images/img_21.webp)
 
-![通过两个端点确定人流量统计检测线](images/img_22.webp)
+![Defining the tripwire with its two endpoints](images/img_22.webp)
 
-确认位置和方向正确后，点击 **完成绘制**。
+When position and direction are correct, click **Finish Drawing**.
 
-![完成人流量统计检测线绘制](images/img_23.webp)
+![Finishing the people-counting tripwire](images/img_23.webp)
 
-### 6.3 设置离线视频运行策略
+### 6.3 Set the Offline-Video Running Strategy
 
-需要重复观察同一素材时，使用页面显示的 **离线视频播放次数**。表单允许 `0–100`：
-`0` 表示无限循环，`1–100` 表示总播放次数。
+To observe the same sample repeatedly, use **Offline Video Play Count**. The form accepts `0–100`:
+`0` loops indefinitely, while `1–100` is the total number of plays.
 
-![设置离线测试视频的播放次数和运行策略](images/img_24.webp)
+![Setting offline-video play count and running strategy](images/img_24.webp)
 
-保存并确认通道处于“进行中”。然后在实时展示中选择通道和 **人流量统计** 叠加层。
-正常结果可能包含：
+Save and confirm that the channel is **In Progress**. In Live Display, select the channel and the
+**People Counting** overlay. A working result can include:
 
-1. 行人类别与置信度；
-2. 追踪目标 ID；
-3. 相关算法节点耗时；
-4. `IN`、`OUT` 等过线统计结果。
+1. pedestrian class and confidence;
+2. a tracking ID;
+3. relevant algorithm-node timings;
+4. `IN` and `OUT` crossing counts.
 
-最后进入 **事件中心 → 计数统计**，按通道和算法服务查询。界面中的离开客流通常对应
-`OUT`，净流入或进入统计对应 `IN`；以当前算法模板和页面字段为准。
+Finally open **Event Center → Counting Statistics** and query by channel and service. Exit traffic normally corresponds to `OUT`, while entry or net inflow is represented by `IN`; use the current template and field labels as the source of truth.
 
-## 7. 首次检测验收清单
+## 7. First-Detection Acceptance Checklist
 
-- [ ] 已记录部署方式、当前访问地址和本次验证时间。
-- [ ] x86 服务处于 `Up/running`，或边缘设备的电源和网络状态正常。
-- [ ] 使用默认设备 IP 时，电脑已配置为不冲突的 `192.168.100.x/24` 地址。
-- [ ] 已登录系统并修改默认密码；设备时间和时区正确。
-- [ ] 设备迁移到业务网段后，可以通过新地址重新登录。
-- [ ] `Safety Helmet.mp4` 已创建为离线视频通道。
-- [ ] 通道已分配“未戴安全帽”任务并处于运行状态。
-- [ ] 实时展示可以连续播放视频并显示算法结果。
-- [ ] 使用命中规则的片段时，事件中心可以查询到对应事件。
-- [ ] 若完成补充练习，检测线方向与 `IN/OUT` 统计结果一致。
+- [ ] Deployment method, current access address, and validation time are recorded.
+- [ ] x86 services are `Up/running`, or the edge device has normal power and network state.
+- [ ] When using the default device IP, the computer has a non-conflicting `192.168.100.x/24` address.
+- [ ] The system is accessible, the default password has been changed, and device time and time zone are correct.
+- [ ] After moving the device to the production LAN, the new address can be used to sign in.
+- [ ] `Safety Helmet.mp4` exists as an offline channel.
+- [ ] **No Safety Helmet** is assigned and the channel is running.
+- [ ] Live Display plays continuously and shows algorithm output.
+- [ ] A clip that matches the rule creates a queryable event in Event Center.
+- [ ] If the additional exercise was completed, tripwire direction matches the `IN/OUT` results.
 
-以上与所选部署路径相关的项目全部完成，才算完成“首次检测”。
+Complete every item that applies to the selected deployment path before treating the first detection as accepted.
 
-## 8. 常见问题
+## 8. Troubleshooting
 
-### 容器没有启动
+### Containers Do Not Start
 
-按顺序检查：
+Check in this order:
 
 ```bash
 ./scripts/docker-compose.sh -f docker-compose.x86.yml ps
@@ -453,50 +442,48 @@ Linux Bash 或 Windows PowerShell 入口。只执行对应目标的一组命令�
 docker system df
 ```
 
-确认 Docker 服务正在运行、磁盘空间足够、端口 8080 未被占用。更完整的入口见
-[故障排查](../../guide/troubleshooting.md)。
+Confirm that Docker is running, disk space is available, and port 8080 is free. See
+[Troubleshooting](../../guide/troubleshooting.md) for the broader diagnostic entry point.
 
-### 默认设备地址打不开
+### The Default Device Address Does Not Open
 
-1. 确认电脑网卡地址是未占用的 `192.168.100.x/24`，不是 `192.168.100.1`。
-2. 临时关闭该网卡之外的 VPN 或代理，检查路由是否把 `192.168.100.0/24` 发往其他接口。
-3. 电脑与设备直连，重新检查网线和网络指示灯。
-4. 访问 `http://192.168.100.1`，不要自动改成 HTTPS。
-5. 若设备地址曾被修改，使用记录的新地址，不要把恢复出厂设置作为第一步。
+1. Confirm that the computer uses an unused `192.168.100.x/24` address, not `192.168.100.1`.
+2. Temporarily disable VPNs or proxies for that adapter and check whether another route owns `192.168.100.0/24`.
+3. Connect the computer and device directly, then recheck the cable and link indicator.
+4. Open `http://192.168.100.1`; do not force HTTPS.
+5. If the address was changed earlier, use the recorded address instead of starting with a factory reset.
 
-### 修改设备 IP 后失联
+### The Device Is Unreachable After an IP Change
 
-把电脑切换到新设备 IP 所在网段，再访问新地址；检查网关、掩码和地址冲突。
-如果新旧地址都不可达，保留当前现场，不要连续断电或恢复出厂，先根据交付手册使用本地串口、显示器或维护入口核对网络配置。
+Move the computer to the new device subnet and retry the new address. Check subnet mask, gateway, and address conflicts. If neither the old nor new address is reachable, preserve the current state and use the delivery manual's console, display, or maintenance path to inspect the network settings before power cycling repeatedly or resetting the device.
 
-### 登录页打不开或无法登录
+### The Sign-In Page Does Not Open or Authentication Fails
 
-1. x86 部署确认访问的是主机端口 `8080`，不是容器内部端口。
-2. 远程访问检查主机 IP、防火墙和网段。
-3. 首次登录使用 `admin` / `admin`；若密码已修改，使用新密码而不是重建容器。
-4. 登录成功但页面时间异常时，先校对时间，再排查证书或会话过期问题。
+1. For x86, confirm that the browser uses host port `8080`, not an internal container port.
+2. For remote access, check the host IP, firewall, and subnet.
+3. Use `admin` / `admin` only for a first sign-in. If the password has changed, use the new password instead of rebuilding containers.
+4. If sign-in works but timestamps or sessions behave abnormally, correct device time first.
 
-### 视频保存后没有画面
+### The Saved Video Has No Picture
 
-按“文件可读 → 通道状态 → 解码日志 → 算法状态”的顺序检查：
+Diagnose in the order “file readability → channel state → decode logs → algorithm state”:
 
-1. 先使用仓库内的 MP4，避免同时排查 RTSP 网络问题。
-2. 确认视频上传完成且通道已启用。
-3. 查看服务日志中是否有文件读取、编码格式或解码错误。
-4. 若实时视频正常但无算法叠加，重新检查场景任务是否已经保存并运行。
+1. Start with the repository MP4 instead of introducing RTSP network variables.
+2. Confirm that upload completed and the channel is enabled.
+3. Check service logs for file-read, codec, or decode errors.
+4. If video is present but overlays are absent, confirm that the scenario task was saved and started.
 
-### 有检测框但没有事件
+### Live Detections Appear but No Event Is Created
 
-这通常不是连接故障。确认测试片段确实命中规则，再检查告警时间间隔、告警次数、
-检测持续时间和静止目标去重。下一篇将逐项解释这些设置。
+This is usually not a connectivity problem. Confirm that the clip actually matches the business rule, then inspect alarm interval, alarm count, detection duration, and static-target deduplication. The next guide explains these settings.
 
-### 人流量统计方向相反或数值不更新
+### People-Counting Direction Is Reversed or Counts Do Not Update
 
-1. 使用 **方向切换** 校正检测线箭头。
-2. 确认行人完整穿过检测线，而不是只在线的一侧移动。
-3. 确认追踪 ID 在穿线过程中连续，没有因遮挡或目标过小反复变化。
-4. 重新点击查询刷新统计结果，并检查所选通道、算法和时间范围。
+1. Use **Switch Direction** to correct the tripwire arrow.
+2. Confirm that people cross the line completely instead of moving only on one side.
+3. Confirm that tracking IDs remain stable across the crossing and do not reset because of occlusion or a very small target.
+4. Run the query again to refresh the result, and recheck the selected channel, service, and time range.
 
-## 下一步
+## Next Step
 
-继续阅读[场景任务配置](../02-scenario-config/scenario-config.md)，学习如何精确设置检测区域、参数、运行策略和告警规则。
+Continue with [Scenario Task Configuration](../02-scenario-config/scenario-config.md) to set detection areas, parameters, running strategies, and alarm rules precisely.

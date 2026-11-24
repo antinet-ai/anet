@@ -1,9 +1,9 @@
 #include "catch_amalgamated.hpp"
 /*
- * test_algorithm_service_impl.cc - AlgorithmServiceImpl 核心路径单元测试
+ * test_algorithm_service_impl.cc - AlgorithmServiceImpl core path unit tests
  *
- * 测试策略: 不调用 Init()（需要文件系统+DI），
- * 仅测试不依赖外部状态的纯逻辑路径。
+ * Strategy: Init() is not called (it needs the file system and DI);
+ * only pure logic paths that do not depend on external state are tested.
  */
 #include <atomic>
 #include <cstdint>
@@ -121,7 +121,7 @@ bool WriteStoredZip(const std::filesystem::path& archive_path, std::string_view 
 }  // namespace
 
 // ============================================================
-// 查询参数校验
+// Query parameter validation
 // ============================================================
 
 TEST_CASE("AlgorithmServiceImpl: Query with invalid pagination returns empty", "[AlgorithmService]") {
@@ -154,7 +154,7 @@ TEST_CASE("AlgorithmServiceImpl: Query with valid pages but no algorithms return
 }
 
 // ============================================================
-// 非存在算法操作
+// Operations on a nonexistent algorithm
 // ============================================================
 
 TEST_CASE("AlgorithmServiceImpl: operations on non-existent algorithm", "[AlgorithmService]") {
@@ -187,7 +187,7 @@ TEST_CASE("AlgorithmServiceImpl: operations on non-existent algorithm", "[Algori
 }
 
 // ============================================================
-// Add(AlgorithmPacketInfo) 直接写入并查询
+// Add(AlgorithmPacketInfo) writes directly, then queries
 // ============================================================
 
 TEST_CASE("AlgorithmServiceImpl: Add and Query packet info", "[AlgorithmService]") {
@@ -256,7 +256,7 @@ TEST_CASE("AlgorithmServiceImpl: Add and Query packet info", "[AlgorithmService]
 
         size_t total = 0;
         auto results = svc.Query("", "", "", "", "", 1, 100, total);
-        REQUIRE(total == 1);  // 不是2，因为是覆盖
+        REQUIRE(total == 1);  // Not 2, because it overwrites
     }
 
     SECTION("GetAlgorithmsByModelId returns matching algorithm") {
@@ -553,7 +553,7 @@ TEST_CASE("AlgorithmPacketLoader validates archives before extraction",
 }
 
 // ============================================================
-// Update 已存在的算法
+// Update an existing algorithm
 // ============================================================
 
 TEST_CASE("AlgorithmServiceImpl: Update existing algorithm name", "[AlgorithmService]") {
@@ -574,13 +574,13 @@ TEST_CASE("AlgorithmServiceImpl: Update existing algorithm name", "[AlgorithmSer
 }
 
 // ============================================================
-// 分页测试
+// Pagination
 // ============================================================
 
 TEST_CASE("AlgorithmServiceImpl: Query pagination", "[AlgorithmService]") {
     AlgorithmServiceImpl svc;
 
-    // 插入 5 个算法
+    // Insert 5 algorithms
     for (int i = 0; i < 5; i++) {
         anet::vision::service::algorithm::AlgorithmPacketInfo packet;
         packet.id             = "pag_" + std::to_string(i);
@@ -619,7 +619,7 @@ TEST_CASE("AlgorithmServiceImpl: Query pagination", "[AlgorithmService]") {
 }
 
 // ============================================================
-// 并发安全
+// Concurrency safety
 // ============================================================
 
 TEST_CASE("AlgorithmServiceImpl: concurrent Query and Add are safe", "[AlgorithmService][concurrency]") {
@@ -628,7 +628,7 @@ TEST_CASE("AlgorithmServiceImpl: concurrent Query and Add are safe", "[Algorithm
     std::atomic<bool> stop{false};
     std::atomic<int> opCount{0};
 
-    // 读线程
+    // Reader thread
     std::vector<std::thread> threads;
     for (int i = 0; i < 3; i++) {
         threads.emplace_back([&]() {
@@ -641,7 +641,7 @@ TEST_CASE("AlgorithmServiceImpl: concurrent Query and Add are safe", "[Algorithm
         });
     }
 
-    // 写线程
+    // Writer thread
     threads.emplace_back([&]() {
         for (int i = 0; i < 50 && !stop.load(std::memory_order_relaxed); i++) {
             anet::vision::service::algorithm::AlgorithmPacketInfo p;

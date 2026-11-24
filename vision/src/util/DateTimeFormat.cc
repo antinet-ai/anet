@@ -206,12 +206,8 @@ std::string YMDDate::ToYMD(std::string_view separator) const {
     return ANET_VISION_FORMAT("{:04}{}{:02}{}{:02}", year_, separator, month_, separator, day_);
 }
 
-std::string YMDDate::ToYMDZH() const {
-    return ANET_VISION_FORMAT("{:04}年{:02}月{:02}日", year_, month_, day_);
-}
-
-std::string YMDDate::ToYMZH() const {
-    return ANET_VISION_FORMAT("{:04}年{:02}月", year_, month_);
+std::string YMDDate::ToYM() const {
+    return ANET_VISION_FORMAT("{:04}-{:02}", year_, month_);
 }
 
 int YMDDate::WeekDay() const {
@@ -433,10 +429,10 @@ std::string GetYearWeek(const YMDDate& date) {
         int jan1_iso_dow  = jan1_week_day == 0 ? 7 : jan1_week_day;
         bool has_week_53  = jan1_iso_dow == 4 || (IsLeapYear(date.Year()) && jan1_iso_dow == 3);
         if (!has_week_53) {
-            return ANET_VISION_FORMAT("{}年第{}周", date.Year() + 1, 1);
+            return ANET_VISION_FORMAT("{}-W{:02}", date.Year() + 1, 1);
         }
     }
-    return ANET_VISION_FORMAT("{}年第{}周", date.Year(), week);
+    return ANET_VISION_FORMAT("{}-W{:02}", date.Year(), week);
 }
 
 DateTime GetDateTime(int64_t timestamp) {

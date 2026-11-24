@@ -27,8 +27,8 @@ private:
 
 }  // namespace
 
-TEST_CASE("ScheduleServiceImpl: 时间模板 CRUD", "[schedule-service]") {
-    // 设置测试专用的隔离目录
+TEST_CASE("ScheduleServiceImpl: time template CRUD", "[schedule-service]") {
+    // Set up an isolated directory for this test
     std::string testBaseDir =
         "/tmp/anet_vision_test_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
     std::filesystem::create_directories(testBaseDir);
@@ -37,17 +37,17 @@ TEST_CASE("ScheduleServiceImpl: 时间模板 CRUD", "[schedule-service]") {
     anet::vision::test::ScopedPathOverride path_override(testBaseDir, testBaseDir);
     ScheduleServiceImpl sut;
 
-    SECTION("Init 能够加载默认的模板") {
+    SECTION("Init loads the default templates") {
         std::string defaultId = sut.GetDefaultId();
         REQUIRE(defaultId == "e89c6c6385e5454b35cde0d1653vg");
         REQUIRE(sut.Exist(defaultId) == true);
 
         std::string name;
         REQUIRE(sut.Exist(defaultId, name) == true);
-        REQUIRE(name == "全天候");
+        REQUIRE(name == "Full Time");
     }
 
-    SECTION("Add 和 Query 方法") {
+    SECTION("Add and Query methods") {
         MsgScheduleTemplate tpl;
         tpl.scheduleName = "Test Schedule";
         std::string newId;
@@ -61,7 +61,7 @@ TEST_CASE("ScheduleServiceImpl: 时间模板 CRUD", "[schedule-service]") {
         REQUIRE(total == 4);
         REQUIRE(list.size() == 4);
 
-        SECTION("Update 能够更新用户自定义模板，但不能更新默认模板") {
+        SECTION("Update changes user templates but not default templates") {
             MsgScheduleTemplate updateTpl = tpl;
             updateTpl.scheduleName        = "Updated Schedule";
             updateTpl.scheduleId          = newId;
@@ -73,7 +73,7 @@ TEST_CASE("ScheduleServiceImpl: 时间模板 CRUD", "[schedule-service]") {
             REQUIRE(sut.Update(defTpl) == anet::vision::util::ErrorEnum::DefaultCantBeUpdate);
         }
 
-        SECTION("Delete 可以删除自定义模板，但不能删除默认模板") {
+        SECTION("Delete removes user templates but not default templates") {
             REQUIRE(sut.Delete(newId) == anet::vision::util::ErrorEnum::Success);
             REQUIRE(sut.Exist(newId) == false);
 
@@ -82,9 +82,9 @@ TEST_CASE("ScheduleServiceImpl: 时间模板 CRUD", "[schedule-service]") {
         }
     }
 
-    SECTION("InRunTime 判断逻辑") {
+    SECTION("InRunTime logic") {
         std::string defaultId = sut.GetDefaultId();
-        // 全天候模板无论什么时间都应该是 true
+        // The Full Time template must be true at any time
         REQUIRE(sut.InRunTime(defaultId) == true);
     }
 }

@@ -2,18 +2,18 @@
   "schemaVersion": 1,
   "suiteKind": "quick",
   "version": "0.8.0",
-  "title": "AnetVision主要功能客户旅程用例",
+  "title": "AnetVision core feature customer journey cases",
   "generatedFrom": {
-    "workbook": "AnetVision-主要功能客户旅程测试用例.xlsx",
-    "sha256": "eca2d945859793cb9a7e5560f3e3b0e35a5e6ec0421357914dc5d259e028f8d0",
-    "doNotEdit": "由快速XLSX生成；请修改正式工作簿。"
+    "workbook": "AnetVision-Core-Feature-Customer-Journey-Test-Cases.xlsx",
+    "sha256": "ff4cdb648919422abf508cea039933373396ee655730c6ed3c4866f0e866b4dc",
+    "doNotEdit": "Generated from the quick XLSX; edit the maintained workbook instead."
   },
   "resourceDefinitions": {
     "CAM-DH": {
-      "title": "大华",
+      "title": "Dahua",
       "kind": "remote",
-      "request": "设备地址、账户、协议服务及取流权限。",
-      "owner": "用户/设备管理员",
+      "request": "Device address, account, protocol services and stream access permission.",
+      "owner": "User/device administrator",
       "fields": [
         "host",
         "username",
@@ -21,10 +21,10 @@
       ]
     },
     "CAM-HK-A": {
-      "title": "海康A",
+      "title": "Hikvision A",
       "kind": "remote",
-      "request": "设备地址、账户、协议服务及取流权限。",
-      "owner": "用户/设备管理员",
+      "request": "Device address, account, protocol services and stream access permission.",
+      "owner": "User/device administrator",
       "fields": [
         "host",
         "username",
@@ -32,16 +32,16 @@
       ]
     },
     "DINO-MODEL": {
-      "title": "视觉检测大模型运行资源",
+      "title": "Vision detection model runtime resources",
       "kind": "hardware",
-      "request": "目标芯片可运行的 DINO 模型包、词表及设备加载结果。",
-      "owner": "测试执行者/模型提供方"
+      "request": "A DINO model package and vocabulary that run on the target chip, plus the device load result.",
+      "owner": "Test executor / model provider"
     },
     "DUT": {
-      "title": "被测AnetVision",
+      "title": "AnetVision under test",
       "kind": "remote",
-      "request": "设备IP、平台用户名和密码。",
-      "owner": "用户/设备管理员",
+      "request": "Device IP, platform username and password.",
+      "owner": "User/device administrator",
       "fields": [
         "host",
         "username",
@@ -49,64 +49,64 @@
       ]
     },
     "FACE-VIDEO": {
-      "title": "人脸视频",
+      "title": "Face video",
       "kind": "file",
-      "request": "可解码的人脸视频。",
-      "owner": "用户/设备管理员"
+      "request": "Decodable face video.",
+      "owner": "User/device administrator"
     },
     "FACE-ZIP": {
-      "title": "人脸入库照片包",
+      "title": "Face enrolment photo package",
       "kind": "file",
-      "request": "合法人脸照片ZIP。",
-      "owner": "用户/设备管理员"
+      "request": "Valid face photo ZIP.",
+      "owner": "User/device administrator"
     },
     "GB-SETTINGS": {
-      "title": "国标注册与目录配置",
+      "title": "GB28181 registration and catalog configuration",
       "kind": "configuration",
-      "request": "SIP监听端口、realm、认证ID/SIP密码；提供可注册的NVR及四通道与画面映射。注册参数由Codex读取。",
-      "owner": "用户/设备管理员"
+      "request": "SIP listening port, realm, auth ID/SIP password; provide a registrable NVR with four channels and their view mapping. Codex reads the registration parameters.",
+      "owner": "User/device administrator"
     },
     "GENERATED-FIXTURES": {
-      "title": "边界与异常测试素材",
+      "title": "Boundary and error test material",
       "kind": "generated",
-      "request": "Codex在私有目录生成空文件、坏图/坏ZIP、长文件名、短音频、已知结构夹具；不要求用户准备。",
-      "owner": "Codex可生成"
+      "request": "Codex generates empty files, broken images/broken ZIPs, long file names, short audio and known-structure fixtures in the private directory; the user does not need to prepare them.",
+      "owner": "Codex can generate"
     },
     "HTTP-RECEIVER": {
-      "title": "HTTP测试接收端",
+      "title": "HTTP test receiver",
       "kind": "remote",
-      "request": "可记录成功/失败/超时的隔离HTTP接收端。可复用已有测试服务器，需确认接收敏感告警的具体目的地和数据范围。",
-      "owner": "用户/设备管理员"
+      "request": "Isolated HTTP receiver that records success/failure/timeout. An existing test server may be reused; confirm the specific destination and data scope for receiving sensitive alerts.",
+      "owner": "User/device administrator"
     },
     "IMAGE-MEDIA": {
-      "title": "图片目录",
+      "title": "Image directory",
       "kind": "directory",
-      "request": "现有图片目录。",
-      "owner": "用户/设备管理员"
+      "request": "Existing image directory.",
+      "owner": "User/device administrator"
     },
     "MODEL-INVENTORY": {
-      "title": "运行版本模型与模板盘点",
+      "title": "Inventory of running version, models and templates",
       "kind": "discovered",
-      "request": "Codex读取实际版本、模板、模型、缺失依赖与能力，不沿用上次ID。",
-      "owner": "Codex运行前盘点"
+      "request": "Codex reads the actual version, templates, models, missing dependencies and capabilities; previous IDs are not reused.",
+      "owner": "Codex pre-run inventory"
     },
     "MODEL-PACKAGES": {
-      "title": "有效模型包与依赖",
+      "title": "Valid model packages and dependencies",
       "kind": "directory",
-      "request": "目标芯片兼容Open模型包；补齐缺失依赖；DINO/SAM/OCR/VLM配套模型按适用功能提供。",
-      "owner": "用户/设备管理员"
+      "request": "Open model packages compatible with the target chip; fill in missing dependencies; supply the matching DINO/SAM/OCR/VLM models for the applicable features.",
+      "owner": "User/device administrator"
     },
     "MQTT-BROKER": {
-      "title": "MQTT测试Broker",
+      "title": "MQTT test broker",
       "kind": "remote",
-      "request": "Broker地址、端口、认证、Topic与订阅观测方式，允许断连/恢复的隔离环境。",
-      "owner": "用户/设备管理员"
+      "request": "Broker address, port, authentication, topic and subscription observation method, in an isolated environment that allows disconnect/recovery.",
+      "owner": "User/device administrator"
     },
     "NVR-A": {
-      "title": "NVR四路",
+      "title": "NVR four channels",
       "kind": "remote",
-      "request": "设备地址、账户、协议服务及取流权限。",
-      "owner": "用户/设备管理员",
+      "request": "Device address, account, protocol services and stream access permission.",
+      "owner": "User/device administrator",
       "fields": [
         "host",
         "username",
@@ -114,149 +114,149 @@
       ]
     },
     "ONVIF-SETTINGS": {
-      "title": "ONVIF独立账户/服务",
+      "title": "Separate ONVIF account/service",
       "kind": "configuration",
-      "request": "有效ONVIF账户与权限；NVR的ONVIF服务、端口和可查询Profile。无需重复提供已接通设备。",
-      "owner": "用户/设备管理员"
+      "request": "Valid ONVIF account and permissions; the NVR's ONVIF service, port and queryable Profiles. Devices already connected need not be provided again.",
+      "owner": "User/device administrator"
     },
     "OPENAI-VLM": {
-      "title": "OpenAI兼容多模态审核服务",
+      "title": "OpenAI-compatible multimodal review service",
       "kind": "network",
-      "request": "可用的多模态chat/completions服务；核对/v1基地址、实际served-model-name、认证及图像输入。地址、API Key、并发限制只放私有配置。",
-      "owner": "用户/服务维护者",
+      "request": "A usable multimodal chat/completions service; verify the /v1 base URL, actual served-model-name, authentication and image input. Address, API Key and concurrency limit go only in the private configuration.",
+      "owner": "User/service maintainer",
       "fields": [
         "baseUrl",
         "model",
         "apiKey"
       ],
-      "note": "为事件上报审核的接口模式单独预检；不以普通文本或TCP连通代替图像请求通过。"
+      "note": "Separate pre-check for the API mode of event report review; a plain text request or TCP connectivity does not replace a passing image request."
     },
     "PEOPLE-MEDIA": {
-      "title": "行人图片/视频目录",
+      "title": "Pedestrian image/video directory",
       "kind": "directory",
-      "request": "现有行人图片与视频目录。",
-      "owner": "用户/设备管理员"
+      "request": "Existing pedestrian image and video directory.",
+      "owner": "User/device administrator"
     },
     "PUSH-AUTHORIZATION": {
-      "title": "告警传输范围确认",
+      "title": "Alert transfer scope confirmation",
       "kind": "authorization",
-      "request": "确认允许将测试告警图片和人员信息发送到指定HTTP/MQTT测试目的地。已有明确授权可复用，不重复询问。",
-      "owner": "用户/设备管理员"
+      "request": "Confirm that test alert images and personnel information may be sent to the specified HTTP/MQTT test destinations. An existing explicit authorization can be reused without asking again.",
+      "owner": "User/device administrator"
     },
     "UNIFORM-IMAGE": {
-      "title": "工服底库图片",
+      "title": "Uniform library images",
       "kind": "file",
-      "request": "工服底库图片。",
-      "owner": "用户/设备管理员"
+      "request": "Uniform library images.",
+      "owner": "User/device administrator"
     },
     "USB-CAMERA": {
-      "title": "USB摄像头",
+      "title": "USB camera",
       "kind": "hardware",
-      "request": "必测硬件：将受支持USB摄像头接在被测设备上，核对枚举、设备标识与实时画面。资源就绪状态记入私有配置，不沿用旧缺口跳过。",
-      "owner": "用户/设备管理员"
+      "request": "Required hardware: connect a supported USB camera to the device under test and verify enumeration, device identifier and live view. Record resource readiness in the private configuration; do not skip it because of an old gap.",
+      "owner": "User/device administrator"
     },
     "VLM-MODEL": {
-      "title": "视觉语言大模型运行资源",
+      "title": "Vision-language model runtime resources",
       "kind": "hardware",
-      "request": "目标芯片可运行的 VLM 模型包、分词器及设备加载结果；原始 bmodel 不等于可导入模型。",
-      "owner": "测试执行者/模型提供方"
+      "request": "A VLM model package and tokenizer that run on the target chip, plus the device load result; a raw bmodel is not an importable model.",
+      "owner": "Test executor / model provider"
     }
   },
   "modules": [
     {
-      "code": "准备与登录",
-      "name": "准备与登录",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Preparation and login",
+      "name": "Preparation and login",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "模型与场景",
-      "name": "模型与场景",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Models and scenes",
+      "name": "Models and scenes",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "视频接入",
-      "name": "视频接入",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Video Access",
+      "name": "Video Access",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "任务与规则",
-      "name": "任务与规则",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Tasks and rules",
+      "name": "Tasks and rules",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "底库与识别",
-      "name": "底库与识别",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Libraries and recognition",
+      "name": "Libraries and recognition",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "图片分析",
-      "name": "图片分析",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Image Analysis",
+      "name": "Image Analysis",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "大模型算法",
-      "name": "大模型算法",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Large model algorithms",
+      "name": "Large model algorithms",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "事件与展示",
-      "name": "事件与展示",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Events and display",
+      "name": "Events and display",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "数据对接",
-      "name": "数据对接",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Data integration",
+      "name": "Data integration",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "系统管理",
-      "name": "系统管理",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "System management",
+      "name": "System management",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "必要补充",
-      "name": "必要补充",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Required extras",
+      "name": "Required extras",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     },
     {
-      "code": "收尾交付",
-      "name": "收尾交付",
-      "journey": "主要功能快测",
-      "route": "主要用例",
-      "source": "全量库映射"
+      "code": "Wrap-up and handover",
+      "name": "Wrap-up and handover",
+      "journey": "Core feature quick test",
+      "route": "Core Cases",
+      "source": "Full-suite mapping"
     }
   ],
   "cases": [
     {
       "id": "Q01",
       "revision": 1,
-      "title": "资源预检、登录及首页基线",
-      "module": "准备与登录",
+      "title": "Resource precheck, login and home page baseline",
+      "module": "Preparation and login",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "本轮目标已明确；资源包已配置；不沿用上轮登录态。",
+      "journey": "Core feature quick test",
+      "preconditions": "This run's target is defined; the resource kit is configured; the previous run's login session is not reused.",
       "requires": [
         "DUT",
         "MODEL-INVENTORY"
@@ -265,37 +265,37 @@
       "steps": [
         {
           "id": "Q01-S01",
-          "text": "运行资源包快速预检；首次迁移先做完整哈希校验。记录目标版本、设备类型、浏览器和本轮标识。"
+          "text": "Run the resource kit quick precheck; on first migration, do a full hash check first. Record the target version, device type, browser and run ID."
         },
         {
           "id": "Q01-S02",
-          "text": "登录页试一次错误密码，再使用本轮正确账户登录；刷新首页。"
+          "text": "On the login page, try a wrong password once, then log in with this run's correct account; refresh the home page."
         },
         {
           "id": "Q01-S03",
-          "text": "核对已有通道、任务、底库数量及设备资源；逐个打开本轮涉及的主要菜单。"
+          "text": "Check the counts of existing channels, tasks and libraries and the device resources; open each main menu used in this run."
         }
       ],
       "assertions": [
         {
           "id": "Q01-A01",
-          "text": "输出缺口及影响用例；没有把远端端口可达当作协议验证；设备版本可追溯。"
+          "text": "Gaps and affected cases are output; remote port reachability is not treated as protocol verification; the device version is traceable."
         },
         {
           "id": "Q01-A02",
-          "text": "错误登录被拒绝且可再次提交；正确登录成功；刷新不无故掉线。"
+          "text": "The wrong login is rejected and can be resubmitted; the correct login succeeds; refreshing does not log out unexpectedly."
         },
         {
           "id": "Q01-A03",
-          "text": "主要菜单可访问；记录原有对象清单；不把“页面能打开”算作后续业务通过。"
+          "text": "Main menus are accessible; the list of existing objects is recorded; \"the page opens\" does not count as a pass for later business checks."
         }
       ],
-      "expected": "输出缺口及影响用例；没有把远端端口可达当作协议验证；设备版本可追溯。\n错误登录被拒绝且可再次提交；正确登录成功；刷新不无故掉线。\n主要菜单可访问；记录原有对象清单；不把“页面能打开”算作后续业务通过。",
-      "cleanup": "只读记录基线；最后在 Q24 退出登录。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Gaps and affected cases are output; remote port reachability is not treated as protocol verification; the device version is traceable.\nThe wrong login is rejected and can be resubmitted; the correct login succeeds; refreshing does not log out unexpectedly.\nMain menus are accessible; the list of existing objects is recorded; \"the page opens\" does not count as a pass for later business checks.",
+      "cleanup": "Record the baseline read-only; log out at the end in Q24.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：ENV-001、ENV-007、AUTH-001、AUTH-002、HOME-001",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: ENV-001, ENV-007, AUTH-001, AUTH-002, HOME-001",
       "sourceCaseIds": [
         "ENV-001",
         "ENV-007",
@@ -303,9 +303,9 @@
         "AUTH-002",
         "HOME-001"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q01-S01：预检 JSON、版本页、时间和本轮标识。\nQ01-S02：两次登录提示和首页截图；不记录密码。\nQ01-S03：首页基线和原有对象清单。",
+      "evidenceRequirements": "Q01-S01: Precheck JSON, version page, time and run ID.\nQ01-S02: Screenshots of both login messages and the home page; do not record the password.\nQ01-S03: Home page baseline and existing object list.",
       "estimatedMinutes": [
         3,
         5
@@ -314,11 +314,11 @@
     {
       "id": "Q02",
       "revision": 1,
-      "title": "模型新增、查询、修改、导出及删除",
-      "module": "模型与场景",
+      "title": "Model add, query, edit, export and delete",
+      "module": "Models and scenes",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "选择兼容、未安装且可删除的小模型包；优先不超过100MB。不能覆盖在用或预置模型。",
+      "journey": "Core feature quick test",
+      "preconditions": "Choose a compatible, not yet installed and deletable small model package, preferably no larger than 100MB. Do not overwrite a model in use or a preinstalled model.",
       "requires": [
         "DUT",
         "MODEL-PACKAGES"
@@ -327,45 +327,45 @@
       "steps": [
         {
           "id": "Q02-S01",
-          "text": "导入1个小模型包；等待上传、解包和入库完成。"
+          "text": "Import 1 small model package; wait for upload, unpacking and storage to complete."
         },
         {
           "id": "Q02-S02",
-          "text": "分别按名称、编号查询；切换分类后核对同一模型；修改允许编辑的名称/说明并刷新。"
+          "text": "Query by name and by ID; switch categories and check the same model; edit the editable name/description and refresh."
         },
         {
           "id": "Q02-S03",
-          "text": "通过临时兼容场景调用该模型，对1张可用图片做分析；导出模型包并核对归档可读和元信息。"
+          "text": "Call the model through a temporary compatible scene and analyze 1 usable image; export the model package and check that the archive is readable and the metadata is correct."
         },
         {
           "id": "Q02-S04",
-          "text": "删除临时场景和该模型，刷新并按编号再查询。"
+          "text": "Delete the temporary scene and the model, refresh, and query again by ID."
         }
       ],
       "assertions": [
         {
           "id": "Q02-A01",
-          "text": "模型可检索，类型、编号和版本与包内容一致；仅上传完成不算入库完成。"
+          "text": "The model is searchable, and its type, ID and version match the package contents; upload completion alone does not count as storage complete."
         },
         {
           "id": "Q02-A02",
-          "text": "查询定位到同一对象；分类切换不改变版本显示；修改保存且其他模型不受影响。"
+          "text": "Queries locate the same object; switching categories does not change the displayed version; edits save and other models are unaffected."
         },
         {
           "id": "Q02-A03",
-          "text": "加载和推理成功，有结构化结果；导出文件非空、归档可读、模型身份一致。"
+          "text": "Loading and inference succeed with structured results; the export file is non-empty, the archive is readable and the model identity matches."
         },
         {
           "id": "Q02-A04",
-          "text": "临时模型消失；原有模型数量恢复；如在用删除有保护，应先解除引用再成功删除。"
+          "text": "The temporary model is gone; the original model count is restored; if deletion is protected while the model is in use, remove the reference first and then delete it successfully."
         }
       ],
-      "expected": "模型可检索，类型、编号和版本与包内容一致；仅上传完成不算入库完成。\n查询定位到同一对象；分类切换不改变版本显示；修改保存且其他模型不受影响。\n加载和推理成功，有结构化结果；导出文件非空、归档可读、模型身份一致。\n临时模型消失；原有模型数量恢复；如在用删除有保护，应先解除引用再成功删除。",
-      "cleanup": "删除临时调用场景后删除该模型；保持原模型不变。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The model is searchable, and its type, ID and version match the package contents; upload completion alone does not count as storage complete.\nQueries locate the same object; switching categories does not change the displayed version; edits save and other models are unaffected.\nLoading and inference succeed with structured results; the export file is non-empty, the archive is readable and the model identity matches.\nThe temporary model is gone; the original model count is restored; if deletion is protected while the model is in use, remove the reference first and then delete it successfully.",
+      "cleanup": "Delete the temporary scene that calls the model, then delete the model; keep the original models unchanged.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：MODEL-001、MODEL-002、MODEL-003、MODEL-007、MODEL-008、MODEL-012、MODEL-014",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: MODEL-001, MODEL-002, MODEL-003, MODEL-007, MODEL-008, MODEL-012, MODEL-014",
       "sourceCaseIds": [
         "MODEL-001",
         "MODEL-002",
@@ -375,9 +375,9 @@
         "MODEL-012",
         "MODEL-014"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q02-S01：包校验值、导入结果和模型详情。\nQ02-S02：查询和刷新后的详情。\nQ02-S03：推理结果和导出文件大小/哈希/目录。\nQ02-S04：删除结果及前后对象清单。",
+      "evidenceRequirements": "Q02-S01: Package checksum, import result and model details.\nQ02-S02: Details after query and refresh.\nQ02-S03: Inference result and export file size/hash/directory.\nQ02-S04: Deletion result and object lists before and after.",
       "estimatedMinutes": [
         6,
         10
@@ -386,11 +386,11 @@
     {
       "id": "Q03",
       "revision": 1,
-      "title": "场景创建、编排、查询、修改和删除",
-      "module": "模型与场景",
+      "title": "Scene create, orchestrate, query, edit and delete",
+      "module": "Models and scenes",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "使用已就绪基础检测模型。建立1个视频场景与1个图片场景；后续用例复用。",
+      "journey": "Core feature quick test",
+      "preconditions": "Use a ready basic detection model. Create 1 video scene and 1 image scene; later cases reuse them.",
       "requires": [
         "DUT",
         "MODEL-INVENTORY"
@@ -399,45 +399,45 @@
       "steps": [
         {
           "id": "Q03-S01",
-          "text": "从可用模板创建1个视频场景，再创建1个图片场景；统一使用本轮前缀命名。"
+          "text": "Create 1 video scene from an available template, then 1 image scene; name them all with this run's prefix."
         },
         {
           "id": "Q03-S02",
-          "text": "打开编排，新增再删除1个可选节点，保持有效的输入、检测和输出链；保存后重新打开。"
+          "text": "Open orchestration, add and then delete 1 optional node, keeping a valid input, detection and output chain; save and reopen."
         },
         {
           "id": "Q03-S03",
-          "text": "修改名称、说明和1个有效场景默认阈值；按名称及类型查询；刷新页面。"
+          "text": "Edit the name, description and 1 valid scene default threshold; query by name and by type; refresh the page."
         },
         {
           "id": "Q03-S04",
-          "text": "在后续视频/图片用例实际运行两类场景；完成后按 Q24 解除引用并删除，再检查选择列表。"
+          "text": "Run both scene types in the later video/image cases; afterwards, remove references and delete them per Q24, then check the selection lists."
         }
       ],
       "assertions": [
         {
           "id": "Q03-A01",
-          "text": "两类场景分别出现在相应选择列表；名称和任务类型正确，不混用图片/视频类型。"
+          "text": "Both scene types appear in their selection lists; names and task types are correct; image and video types are not mixed."
         },
         {
           "id": "Q03-A02",
-          "text": "编排能保存并回读；节点、连接和模型引用保持一致，无无效断链。"
+          "text": "Orchestration saves and reads back; nodes, connections and model references stay consistent, with no invalid broken links."
         },
         {
           "id": "Q03-A03",
-          "text": "编辑持久化；不同场景互不污染；图片分析的选项同步更新。"
+          "text": "Edits persist; scenes do not affect each other; the options in image analysis update accordingly."
         },
         {
           "id": "Q03-A04",
-          "text": "场景真实可执行；删除后列表不保留失效选项；未删除时本例保持部分完成。"
+          "text": "Scenes really run; after deletion, the lists keep no stale options; while not deleted, this case stays Partial."
         }
       ],
-      "expected": "两类场景分别出现在相应选择列表；名称和任务类型正确，不混用图片/视频类型。\n编排能保存并回读；节点、连接和模型引用保持一致，无无效断链。\n编辑持久化；不同场景互不污染；图片分析的选项同步更新。\n场景真实可执行；删除后列表不保留失效选项；未删除时本例保持部分完成。",
-      "cleanup": "Q24 删除临时场景并回填本例删除结果；此前不得记为完整通过。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Both scene types appear in their selection lists; names and task types are correct; image and video types are not mixed.\nOrchestration saves and reads back; nodes, connections and model references stay consistent, with no invalid broken links.\nEdits persist; scenes do not affect each other; the options in image analysis update accordingly.\nScenes really run; after deletion, the lists keep no stale options; while not deleted, this case stays Partial.",
+      "cleanup": "Q24 deletes the temporary scenes and writes this case's deletion result back; until then this case must not be recorded as a full pass.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：SCENE-001、SCENE-002、SCENE-003、SCENE-007、SCENE-009、FLOW-001、FLOW-002、SCENE-010",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: SCENE-001, SCENE-002, SCENE-003, SCENE-007, SCENE-009, FLOW-001, FLOW-002, SCENE-010",
       "sourceCaseIds": [
         "SCENE-001",
         "SCENE-002",
@@ -448,9 +448,9 @@
         "FLOW-002",
         "SCENE-010"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q03-S01：创建记录和类型筛选截图。\nQ03-S02：保存前后编排截图。\nQ03-S03：场景参数及筛选结果。\nQ03-S04：关联 Q04/Q14 运行证据及 Q24 删除证据。",
+      "evidenceRequirements": "Q03-S01: Creation records and type filter screenshot.\nQ03-S02: Orchestration screenshots before and after saving.\nQ03-S03: Scene parameters and filter results.\nQ03-S04: Link the Q04/Q14 run evidence and the Q24 deletion evidence.",
       "estimatedMinutes": [
         5,
         8
@@ -459,11 +459,11 @@
     {
       "id": "Q04",
       "revision": 1,
-      "title": "RTSP 摄像机与 NVR 取流跑算法",
-      "module": "视频接入",
+      "title": "RTSP camera and NVR streams running an algorithm",
+      "module": "Video Access",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "摄像机1路、NVR子通道1路；使用同一基础检测场景，逐路串行。已有等价测试通道可复用。",
+      "journey": "Core feature quick test",
+      "preconditions": "1 camera channel and 1 NVR sub-channel; use the same basic detection scene, one channel at a time. An existing equivalent test channel may be reused.",
       "requires": [
         "DUT",
         "CAM-HK-A",
@@ -473,37 +473,37 @@
       "steps": [
         {
           "id": "Q04-S01",
-          "text": "添加摄像机 RTSP 地址，预览并抓拍；修改显示名称并刷新查询。"
+          "text": "Add the camera RTSP address, preview and capture; edit the display name, refresh and query."
         },
         {
           "id": "Q04-S02",
-          "text": "绑定基础检测场景并启用；观察30–60秒，取一帧有目标画面。"
+          "text": "Bind the basic detection scene and enable it; observe for 30-60 seconds and take one frame with a target."
         },
         {
           "id": "Q04-S03",
-          "text": "添加 NVR 1个独立子通道 RTSP，重复预览和同场景推理。"
+          "text": "Add 1 independent NVR sub-channel over RTSP; repeat preview and inference with the same scene."
         }
       ],
       "assertions": [
         {
           "id": "Q04-A01",
-          "text": "画面属于目标摄像机且有更新时间；抓拍是当前源；修改持久化。"
+          "text": "The image belongs to the target camera and its timestamp is updating; the capture is from the current source; the edit persists."
         },
         {
           "id": "Q04-A02",
-          "text": "解码和推理持续运行；有检测框/结构化目标结果，不能只看运行状态。"
+          "text": "Decoding and inference run continuously; there are detection boxes/structured target results; the running status alone is not enough."
         },
         {
           "id": "Q04-A03",
-          "text": "NVR目标子通道画面正确；真实输出检测结果；未串到其他通道。"
+          "text": "The NVR target sub-channel image is correct; real detection results are output; no crossover to other channels."
         }
       ],
-      "expected": "画面属于目标摄像机且有更新时间；抓拍是当前源；修改持久化。\n解码和推理持续运行；有检测框/结构化目标结果，不能只看运行状态。\nNVR目标子通道画面正确；真实输出检测结果；未串到其他通道。",
-      "cleanup": "保留本轮通道供后续测试；Q24 停任务并删除。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The image belongs to the target camera and its timestamp is updating; the capture is from the current source; the edit persists.\nDecoding and inference run continuously; there are detection boxes/structured target results; the running status alone is not enough.\nThe NVR target sub-channel image is correct; real detection results are output; no crossover to other channels.",
+      "cleanup": "Keep this run's channels for later tests; Q24 stops the tasks and deletes them.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：CAM-001、CAM-002、CAM-005、TASK-001、LIVE-001",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: CAM-001, CAM-002, CAM-005, TASK-001, LIVE-001",
       "sourceCaseIds": [
         "CAM-001",
         "CAM-002",
@@ -511,9 +511,9 @@
         "TASK-001",
         "LIVE-001"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q04-S01：脱敏地址、通道ID和带时间的抓拍。\nQ04-S02：算法画面、目标结果和时间窗。\nQ04-S03：NVR通道映射和推理结果。",
+      "evidenceRequirements": "Q04-S01: Redacted address, channel ID and timestamped capture.\nQ04-S02: Algorithm frame, target results and time window.\nQ04-S03: NVR channel mapping and inference results.",
       "estimatedMinutes": [
         5,
         8
@@ -522,11 +522,11 @@
     {
       "id": "Q05",
       "revision": 1,
-      "title": "ONVIF 自动发现及手动添加跑算法",
-      "module": "视频接入",
+      "title": "ONVIF auto discovery and manual add running an algorithm",
+      "module": "Video Access",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "选1台已知可用ONVIF设备；自动和手动添加分别操作，可复用同一台设备。",
+      "journey": "Core feature quick test",
+      "preconditions": "Choose 1 known working ONVIF device; perform auto discovery and manual add separately; the same device may be reused.",
       "requires": [
         "DUT",
         "CAM-HK-A",
@@ -537,46 +537,46 @@
       "steps": [
         {
           "id": "Q05-S01",
-          "text": "执行 ONVIF 搜索，选择发现设备并填写协议账号；确认码流信息后添加。"
+          "text": "Run an ONVIF search, select a discovered device and fill in the protocol account; confirm the stream information and add it."
         },
         {
           "id": "Q05-S02",
-          "text": "预览抓拍后绑定同一基础检测场景，观察30–60秒。"
+          "text": "After preview and capture, bind the same basic detection scene and observe for 30-60 seconds."
         },
         {
           "id": "Q05-S03",
-          "text": "用手动IP/端口方式再添加1路，验证预览及推理；随后删除该重复测试通道。"
+          "text": "Add 1 more channel by manual IP/port and verify preview and inference; then delete this duplicate test channel."
         }
       ],
       "assertions": [
         {
           "id": "Q05-A01",
-          "text": "能发现并正确认证；通道建立成功；失败明确提示认证或协议问题，不冒充添加成功。"
+          "text": "The device is discovered and authenticated correctly; the channel is created; a failure clearly reports an authentication or protocol problem and does not pretend the add succeeded."
         },
         {
           "id": "Q05-A02",
-          "text": "源画面正确；实际推理输出目标/检测框，且能定位到此通道。"
+          "text": "The source image is correct; inference actually outputs targets/detection boxes that can be traced to this channel."
         },
         {
           "id": "Q05-A03",
-          "text": "手动入口也能完成业务；不将自动添加结果当作手动入口通过；重复通道正确清理。"
+          "text": "The manual entry also completes the business flow; the auto-add result does not count as a pass for the manual entry; the duplicate channel is cleaned up correctly."
         }
       ],
-      "expected": "能发现并正确认证；通道建立成功；失败明确提示认证或协议问题，不冒充添加成功。\n源画面正确；实际推理输出目标/检测框，且能定位到此通道。\n手动入口也能完成业务；不将自动添加结果当作手动入口通过；重复通道正确清理。",
-      "cleanup": "保留1路后续复用；重复临时通道随测删除，其余 Q24 清理。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The device is discovered and authenticated correctly; the channel is created; a failure clearly reports an authentication or protocol problem and does not pretend the add succeeded.\nThe source image is correct; inference actually outputs targets/detection boxes that can be traced to this channel.\nThe manual entry also completes the business flow; the auto-add result does not count as a pass for the manual entry; the duplicate channel is cleaned up correctly.",
+      "cleanup": "Keep 1 channel for later reuse; delete duplicate temporary channels during the test; Q24 cleans up the rest.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：ONVIF-001、ONVIF-002、ONVIF-005、TASK-001",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: ONVIF-001, ONVIF-002, ONVIF-005, TASK-001",
       "sourceCaseIds": [
         "ONVIF-001",
         "ONVIF-002",
         "ONVIF-005",
         "TASK-001"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q05-S01：发现列表、添加结果和通道ID。\nQ05-S02：算法结果与时间窗。\nQ05-S03：手动添加、算法结果及删除记录。",
+      "evidenceRequirements": "Q05-S01: Discovery list, add result and channel ID.\nQ05-S02: Algorithm results and time window.\nQ05-S03: Manual add, algorithm results and deletion record.",
       "estimatedMinutes": [
         5,
         8
@@ -585,11 +585,11 @@
     {
       "id": "Q06",
       "revision": 1,
-      "title": "GB28181 IPC 注册、点播及算法",
-      "module": "视频接入",
+      "title": "GB28181 IPC registration, on-demand playback and algorithm",
+      "module": "Video Access",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "1台已配置到本轮DUT的国标IPC；仅测当前正常SIP/媒体组合，不遍历TCP/UDP矩阵。",
+      "journey": "Core feature quick test",
+      "preconditions": "1 GB28181 IPC configured to this run's DUT; test only the current working SIP/media combination; do not iterate the TCP/UDP matrix.",
       "requires": [
         "DUT",
         "CAM-HK-A",
@@ -599,46 +599,46 @@
       "steps": [
         {
           "id": "Q06-S01",
-          "text": "核对平台国标参数与摄像机注册状态，刷新设备目录。"
+          "text": "Check the platform GB28181 parameters and the camera registration status; refresh the device catalog."
         },
         {
           "id": "Q06-S02",
-          "text": "从目录选择1路添加为业务通道，点播预览和抓拍。"
+          "text": "Select 1 channel from the catalog and add it as a business channel; play it on demand, preview and capture."
         },
         {
           "id": "Q06-S03",
-          "text": "绑定基础检测场景，观察30–60秒并记录结果。"
+          "text": "Bind the basic detection scene, observe for 30-60 seconds and record the results."
         }
       ],
       "assertions": [
         {
           "id": "Q06-A01",
-          "text": "目标IPC在线；设备和通道编码对应；不是依赖历史在线缓存。"
+          "text": "The target IPC is online; device and channel codes match; the result does not rely on a historical online cache."
         },
         {
           "id": "Q06-A02",
-          "text": "添加状态、媒体接收及画面正确；无媒体不能记通过。"
+          "text": "Add status, media reception and image are correct; without media it cannot be recorded as a pass."
         },
         {
           "id": "Q06-A03",
-          "text": "在国标媒体链路上完成真实推理并输出目标；不能用 RTSP 同源结果替代。"
+          "text": "Real inference completes on the GB28181 media path and outputs targets; RTSP results from the same source cannot substitute."
         }
       ],
-      "expected": "目标IPC在线；设备和通道编码对应；不是依赖历史在线缓存。\n添加状态、媒体接收及画面正确；无媒体不能记通过。\n在国标媒体链路上完成真实推理并输出目标；不能用 RTSP 同源结果替代。",
-      "cleanup": "不改摄像机永久注册参数；Q24 删除本轮业务通道和任务。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The target IPC is online; device and channel codes match; the result does not rely on a historical online cache.\nAdd status, media reception and image are correct; without media it cannot be recorded as a pass.\nReal inference completes on the GB28181 media path and outputs targets; RTSP results from the same source cannot substitute.",
+      "cleanup": "Do not change the camera's permanent registration parameters; Q24 deletes this run's business channels and tasks.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：GB-001、GB-002、GB-008、TASK-001",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: GB-001, GB-002, GB-008, TASK-001",
       "sourceCaseIds": [
         "GB-001",
         "GB-002",
         "GB-008",
         "TASK-001"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q06-S01：平台配置摘要及设备目录。\nQ06-S02：通道ID和实际画面。\nQ06-S03：国标通道的推理结果。",
+      "evidenceRequirements": "Q06-S01: Platform configuration summary and device catalog.\nQ06-S02: Channel ID and actual image.\nQ06-S03: Inference results for the GB28181 channel.",
       "estimatedMinutes": [
         5,
         8
@@ -647,11 +647,11 @@
     {
       "id": "Q07",
       "revision": 1,
-      "title": "GB28181 NVR 两路独立算法",
-      "module": "视频接入",
+      "title": "GB28181 NVR with two independent algorithm channels",
+      "module": "Video Access",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "NVR已注册到DUT；快测抽2个不同通道，不遍历全部4路。",
+      "journey": "Core feature quick test",
+      "preconditions": "NVR registered to the DUT; the quick test samples 2 different channels and does not iterate all 4.",
       "requires": [
         "DUT",
         "NVR-A",
@@ -661,46 +661,46 @@
       "steps": [
         {
           "id": "Q07-S01",
-          "text": "刷新NVR目录，记录父设备及2个不同子通道编码；分别添加。"
+          "text": "Refresh the NVR catalog and record the parent device and 2 different sub-channel codes; add each."
         },
         {
           "id": "Q07-S02",
-          "text": "分别预览/抓拍，核对两路画面来源。"
+          "text": "Preview/capture each and check the image source of both channels."
         },
         {
           "id": "Q07-S03",
-          "text": "两路分别运行同一算法；若容量允许短时同时启用，否则串行验证并注明。"
+          "text": "Run the same algorithm on both channels; enable them briefly at the same time if capacity allows, otherwise verify them one after the other and note it."
         }
       ],
       "assertions": [
         {
           "id": "Q07-A01",
-          "text": "父子对应正确；两路独立存在，没有以同一通道重复充数。"
+          "text": "Parent-child mapping is correct; both channels exist independently; the same channel is not counted twice."
         },
         {
           "id": "Q07-A02",
-          "text": "每路画面与实际映射一致；抓拍失败不沿用另一路或旧图。"
+          "text": "Each channel's image matches the actual mapping; a failed capture does not reuse the other channel's image or an old one."
         },
         {
           "id": "Q07-A03",
-          "text": "两路均有独立推理结果，事件通道归属正确；串行通过不声称并发容量通过。"
+          "text": "Both channels have independent inference results and correct event channel attribution; a serial pass does not claim a concurrent capacity pass."
         }
       ],
-      "expected": "父子对应正确；两路独立存在，没有以同一通道重复充数。\n每路画面与实际映射一致；抓拍失败不沿用另一路或旧图。\n两路均有独立推理结果，事件通道归属正确；串行通过不声称并发容量通过。",
-      "cleanup": "停掉两路本轮任务；Q24 删除业务通道。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Parent-child mapping is correct; both channels exist independently; the same channel is not counted twice.\nEach channel's image matches the actual mapping; a failed capture does not reuse the other channel's image or an old one.\nBoth channels have independent inference results and correct event channel attribution; a serial pass does not claim a concurrent capacity pass.",
+      "cleanup": "Stop this run's tasks on both channels; Q24 deletes the business channels.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：GB-003、GB-008、CAM-002、EVENT-008",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: GB-003, GB-008, CAM-002, EVENT-008",
       "sourceCaseIds": [
         "GB-003",
         "GB-008",
         "CAM-002",
         "EVENT-008"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q07-S01：父子编码映射及两个通道ID。\nQ07-S02：两张有通道标识及时间的抓拍。\nQ07-S03：每路运行结果、并发/串行方式。",
+      "evidenceRequirements": "Q07-S01: Parent-child code mapping and both channel IDs.\nQ07-S02: Two captures with channel identifiers and timestamps.\nQ07-S03: Run results per channel and the concurrent/serial method.",
       "estimatedMinutes": [
         5,
         8
@@ -709,11 +709,11 @@
     {
       "id": "Q08",
       "revision": 1,
-      "title": "本地视频上传、循环和告警",
-      "module": "视频接入",
+      "title": "Local video upload, looping and alerts",
+      "module": "Video Access",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "选30–60秒可解码行人片段，必要时由现有视频生成并保存哈希；使用已就绪检测/入侵场景。",
+      "journey": "Core feature quick test",
+      "preconditions": "Choose a decodable 30-60 second pedestrian clip; if needed, generate it from an existing video and save its hash; use a ready detection/intrusion scene.",
       "requires": [
         "DUT",
         "FACE-VIDEO",
@@ -723,46 +723,46 @@
       "steps": [
         {
           "id": "Q08-S01",
-          "text": "在本地视频入口上传短片段，建立通道并设置有限循环。"
+          "text": "Upload a short clip through the local video entry, create a channel and set a finite loop."
         },
         {
           "id": "Q08-S02",
-          "text": "播放并启用算法；让明确有人的片段经过检测区域。"
+          "text": "Play the video and enable the algorithm; let a clip with a clearly visible person pass through the detection area."
         },
         {
           "id": "Q08-S03",
-          "text": "确认至少一次回放/循环，再暂停并恢复任务。"
+          "text": "Confirm at least one replay/loop, then pause and resume the task."
         }
       ],
       "assertions": [
         {
           "id": "Q08-A01",
-          "text": "上传、解码、通道创建全部完成；文件名和实际画面对应。"
+          "text": "Upload, decoding and channel creation all complete; the file name matches the actual image."
         },
         {
           "id": "Q08-A02",
-          "text": "产生真实检测结果及至少1条可追溯事件；无事件需定位触发条件，不能只看任务在线。"
+          "text": "Real detection results and at least 1 traceable event are produced; if there is no event, locate the trigger condition; do not judge by the task being online alone."
         },
         {
           "id": "Q08-A03",
-          "text": "循环按已设规则发生；恢复后继续输出；没有新建重复任务。"
+          "text": "Looping happens per the configured rule; output continues after resuming; no duplicate task is created."
         }
       ],
-      "expected": "上传、解码、通道创建全部完成；文件名和实际画面对应。\n产生真实检测结果及至少1条可追溯事件；无事件需定位触发条件，不能只看任务在线。\n循环按已设规则发生；恢复后继续输出；没有新建重复任务。",
-      "cleanup": "保留该可重复视频用于参数、事件和推送测试；Q24 清理。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Upload, decoding and channel creation all complete; the file name matches the actual image.\nReal detection results and at least 1 traceable event are produced; if there is no event, locate the trigger condition; do not judge by the task being online alone.\nLooping happens per the configured rule; output continues after resuming; no duplicate task is created.",
+      "cleanup": "Keep this repeatable video for the parameter, event and push tests; Q24 cleans it up.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：CAM-003、CAM-004、TASK-001、ALG-3",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: CAM-003, CAM-004, TASK-001, ALG-3",
       "sourceCaseIds": [
         "CAM-003",
         "CAM-004",
         "TASK-001",
         "ALG-3"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q08-S01：素材哈希、上传结果和通道ID。\nQ08-S02：带时间的目标结果和事件ID。\nQ08-S03：循环和恢复的时序记录。",
+      "evidenceRequirements": "Q08-S01: Clip hash, upload result and channel ID.\nQ08-S02: Timestamped target results and event IDs.\nQ08-S03: Timing records of looping and resume.",
       "estimatedMinutes": [
         4,
         6
@@ -771,11 +771,11 @@
     {
       "id": "Q25",
       "revision": 1,
-      "title": "USB 摄像头发现、预览及运行算法",
-      "module": "视频接入",
+      "title": "USB camera discovery, preview and running an algorithm",
+      "module": "Video Access",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "USB 摄像头为必测资源，现有硬件开测时核对设备枚举、标识和实时画面；使用已就绪基础检测场景。不得沿用历史“资源不足/暂不测试”跳过；异常需保存本轮证据。",
+      "journey": "Core feature quick test",
+      "preconditions": "The USB camera is a required resource; when testing starts on the existing hardware, check the device enumeration, identifier and live image; use a ready basic detection scene. Do not skip based on a past \"Insufficient resources / not tested for now\"; save this run's evidence for any fault.",
       "requires": [
         "DUT",
         "USB-CAMERA",
@@ -785,53 +785,53 @@
       "steps": [
         {
           "id": "Q25-S01",
-          "text": "刷新 USB 摄像头列表，核对连接设备数量、名称及设备节点或唯一标识；拔插操作仅在现场条件允许时进行。"
+          "text": "Refresh the USB camera list and check the number of connected devices, their names, and device nodes or unique identifiers; unplug and replug only when site conditions allow."
         },
         {
           "id": "Q25-S02",
-          "text": "选择该摄像头添加为视频通道，预览并抓拍；核对画面来源与当前时间。"
+          "text": "Select the camera and add it as a video channel, preview and capture; check the image source and the current time."
         },
         {
           "id": "Q25-S03",
-          "text": "绑定基础检测场景并启动任务，让目标进入画面；观察 30–60 秒。"
+          "text": "Bind a basic detection scene and start the task; let a target enter the frame; observe for 30–60 seconds."
         },
         {
           "id": "Q25-S04",
-          "text": "停止任务并确认无新增结果，再启动并观察新结果；最后删除本轮任务和通道。"
+          "text": "Stop the task and confirm no new results appear, then start it and watch for new results; finally delete this round's task and channel."
         }
       ],
       "assertions": [
         {
           "id": "Q25-A01",
-          "text": "列表与实际接入硬件一致；未识别时记录具体状态和原因，不以空列表判通过。"
+          "text": "The list matches the hardware actually connected; if a camera is not recognised, record the specific status and reason; an empty list does not count as a pass."
         },
         {
           "id": "Q25-A02",
-          "text": "通道建立成功，预览连续更新，抓拍来自当前 USB 画面，不复用旧图。"
+          "text": "Channel is created, preview updates continuously, and the capture comes from the current USB image without reusing an old image."
         },
         {
           "id": "Q25-A03",
-          "text": "USB 实时画面持续解码并产生检测框或结构化目标结果；仅任务显示运行不算通过。"
+          "text": "The live USB image is decoded continuously and produces detection boxes or structured target results; the task merely showing as running does not count as a pass."
         },
         {
           "id": "Q25-A04",
-          "text": "停止与恢复符合预期，重新启动产生新时间戳结果；清理后不留重复通道或任务。"
+          "text": "Stop and resume behave as expected; restarting produces results with new timestamps; no duplicate channels or tasks remain after cleanup."
         }
       ],
-      "expected": "列表与实际接入硬件一致；未识别时记录具体状态和原因，不以空列表判通过。\n通道建立成功，预览连续更新，抓拍来自当前 USB 画面，不复用旧图。\nUSB 实时画面持续解码并产生检测框或结构化目标结果；仅任务显示运行不算通过。\n停止与恢复符合预期，重新启动产生新时间戳结果；清理后不留重复通道或任务。",
-      "cleanup": "停止本轮 USB 任务，删除本轮通道；保留用户原有配置。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The list matches the hardware actually connected; if a camera is not recognised, record the specific status and reason; an empty list does not count as a pass.\nChannel is created, preview updates continuously, and the capture comes from the current USB image without reusing an old image.\nThe live USB image is decoded continuously and produces detection boxes or structured target results; the task merely showing as running does not count as a pass.\nStop and resume behave as expected; restarting produces results with new timestamps; no duplicate channels or tasks remain after cleanup.",
+      "cleanup": "Stop this run's USB task and delete this run's channel; keep the user's existing configuration.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：CAM-010、TASK-001、LIVE-001",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: CAM-010, TASK-001, LIVE-001",
       "sourceCaseIds": [
         "CAM-010",
         "TASK-001",
         "LIVE-001"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q25-S01：USB 硬件和页面设备标识、刷新前后截图。\nQ25-S02：通道 ID、预览时间和当前抓拍。\nQ25-S03：算法画面、目标结果、任务 ID 和时间窗。\nQ25-S04：启停时序、新结果及清理后列表。",
+      "evidenceRequirements": "Q25-S01: USB hardware and on-page device identifiers, screenshots before and after refresh.\nQ25-S02: Channel ID, preview time and current capture.\nQ25-S03: Algorithm view, target results, task ID and time window.\nQ25-S04: Start/stop timing, new results and the list after cleanup.",
       "estimatedMinutes": [
         5,
         8
@@ -840,11 +840,11 @@
     {
       "id": "Q09",
       "revision": 1,
-      "title": "任务增删改查与启停恢复",
-      "module": "任务与规则",
+      "title": "Task create, read, update, delete, start/stop and recovery",
+      "module": "Tasks and rules",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "复用已通的视频源；创建1个独立临时任务，不修改用户已有任务。",
+      "journey": "Core feature quick test",
+      "preconditions": "Reuse a working video source; create 1 independent temporary task; do not modify the user's existing tasks.",
       "requires": [
         "DUT"
       ],
@@ -852,54 +852,54 @@
       "steps": [
         {
           "id": "Q09-S01",
-          "text": "为测试通道添加场景任务，按通道/场景查询并读取详情。"
+          "text": "Add a scene task for the test channel, query by channel/scene and read its details."
         },
         {
           "id": "Q09-S02",
-          "text": "启动，观察实际检测；停止后记录在途事件截止点，再重新启动。"
+          "text": "Start and observe actual detection; after stopping, record the cutoff point of in-flight events, then restart."
         },
         {
           "id": "Q09-S03",
-          "text": "运行中修改1个可用业务参数，保存刷新并观察其结果；核对同场景另一任务。"
+          "text": "While the task runs, change 1 usable business parameter, save, refresh and observe its effect on results; check another task in the same scene."
         },
         {
           "id": "Q09-S04",
-          "text": "删除此临时任务，刷新查询并检查原始视频源。"
+          "text": "Delete this temporary task, refresh the query and check the original video source."
         }
       ],
       "assertions": [
         {
           "id": "Q09-A01",
-          "text": "绑定到正确场景和源；详情参数与初始设置一致。"
+          "text": "Bound to the correct scene and source; detail parameters match the initial settings."
         },
         {
           "id": "Q09-A02",
-          "text": "启停状态正确；停止后不持续产生新事件；重启后推理恢复。"
+          "text": "Start/stop status is correct; no new events keep appearing after stop; inference resumes after restart."
         },
         {
           "id": "Q09-A03",
-          "text": "新值持久化并在结果中体现；另一任务参数未被隐式修改。"
+          "text": "The new value persists and shows in the results; the other task's parameters are not implicitly changed."
         },
         {
           "id": "Q09-A04",
-          "text": "任务消失且不再运行；源仍可预览；其他任务继续可用。"
+          "text": "The task is gone and no longer runs; the source still previews; other tasks remain usable."
         }
       ],
-      "expected": "绑定到正确场景和源；详情参数与初始设置一致。\n启停状态正确；停止后不持续产生新事件；重启后推理恢复。\n新值持久化并在结果中体现；另一任务参数未被隐式修改。\n任务消失且不再运行；源仍可预览；其他任务继续可用。",
-      "cleanup": "本例末尾删除该独立任务；保留其他快测任务。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Bound to the correct scene and source; detail parameters match the initial settings.\nStart/stop status is correct; no new events keep appearing after stop; inference resumes after restart.\nThe new value persists and shows in the results; the other task's parameters are not implicitly changed.\nThe task is gone and no longer runs; the source still previews; other tasks remain usable.",
+      "cleanup": "Delete this independent task at the end of this case; keep the other quick test tasks.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：TASK-001、TASK-012、TASK-014、TASK-013",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: TASK-001, TASK-012, TASK-014, TASK-013",
       "sourceCaseIds": [
         "TASK-001",
         "TASK-012",
         "TASK-014",
         "TASK-013"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q09-S01：任务ID、绑定关系及查询结果。\nQ09-S02：启停时间窗及前后结果。\nQ09-S03：参数前后值和另一任务的读回。\nQ09-S04：删除、源预览和其他任务状态。",
+      "evidenceRequirements": "Q09-S01: Task ID, bindings and query results.\nQ09-S02: Start/stop time window and results before and after.\nQ09-S03: Parameter values before and after, and the other task's readback.\nQ09-S04: Deletion, source preview and status of other tasks.",
       "estimatedMinutes": [
         5,
         8
@@ -908,11 +908,11 @@
     {
       "id": "Q10",
       "revision": 1,
-      "title": "区域、阈值与时间计划生效",
-      "module": "任务与规则",
+      "title": "Area, threshold and time schedule take effect",
+      "module": "Tasks and rules",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "固定短视频及1个检测/区域入侵任务；取样1个阈值、1个ROI和1个计划，不遍历所有参数。",
+      "journey": "Core feature quick test",
+      "preconditions": "A fixed short video and 1 detection/area intrusion task; sample 1 threshold, 1 ROI and 1 schedule; do not iterate all parameters.",
       "requires": [
         "DUT",
         "PEOPLE-MEDIA"
@@ -921,45 +921,45 @@
       "steps": [
         {
           "id": "Q10-S01",
-          "text": "绘制包含目标路径的ROI并保存，重开确认；回放固定片段。"
+          "text": "Draw an ROI covering the target path and save; reopen to confirm; replay the fixed clip."
         },
         {
           "id": "Q10-S02",
-          "text": "把ROI移到目标路径之外；调整一个有明确语义的阈值并再次回放。"
+          "text": "Move the ROI outside the target path; adjust a threshold with a clear meaning and replay again."
         },
         {
           "id": "Q10-S03",
-          "text": "创建并查询时间计划，先设当前时间无效，再编辑为当前有效；绑定测试任务。"
+          "text": "Create and query a time schedule, first set so that the current time is inactive, then edit it so that the current time is active; bind the test task."
         },
         {
           "id": "Q10-S04",
-          "text": "恢复原参数；解绑并删除时间计划；重新读回场景默认值。"
+          "text": "Restore the original parameters; unbind and delete the time schedule; read back the scene defaults again."
         }
       ],
       "assertions": [
         {
           "id": "Q10-A01",
-          "text": "区域坐标持久化；区域内的目标可触发约定检测/事件。"
+          "text": "Area coordinates persist; targets inside the area can trigger the agreed detection/event."
         },
         {
           "id": "Q10-A02",
-          "text": "区域外事件被排除；阈值生效可由目标/事件变化或实际运行参数证实；只保存成功不足以判通过。"
+          "text": "Events outside the area are excluded; the threshold taking effect is proven by target/event changes or actual runtime parameters; a successful save alone is not enough to pass."
         },
         {
           "id": "Q10-A03",
-          "text": "无效时段不出新业务结果；有效时段恢复；计划修改和查询一致，不需要等待跨天。"
+          "text": "No new business results in the inactive period; output resumes in the active period; schedule changes and queries agree; no need to wait across days."
         },
         {
           "id": "Q10-A04",
-          "text": "原参数恢复；测试计划删除；任务级操作未污染场景默认值。"
+          "text": "Original parameters restored; test schedule deleted; task-level operations did not pollute the scene defaults."
         }
       ],
-      "expected": "区域坐标持久化；区域内的目标可触发约定检测/事件。\n区域外事件被排除；阈值生效可由目标/事件变化或实际运行参数证实；只保存成功不足以判通过。\n无效时段不出新业务结果；有效时段恢复；计划修改和查询一致，不需要等待跨天。\n原参数恢复；测试计划删除；任务级操作未污染场景默认值。",
-      "cleanup": "恢复阈值和ROI；解绑并删除本轮时间计划。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Area coordinates persist; targets inside the area can trigger the agreed detection/event.\nEvents outside the area are excluded; the threshold taking effect is proven by target/event changes or actual runtime parameters; a successful save alone is not enough to pass.\nNo new business results in the inactive period; output resumes in the active period; schedule changes and queries agree; no need to wait across days.\nOriginal parameters restored; test schedule deleted; task-level operations did not pollute the scene defaults.",
+      "cleanup": "Restore the threshold and ROI; unbind and delete this run's time schedule.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：ROI-001、TASK-002、SCH-001、SCH-002、SCH-005、SCENE-009",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: ROI-001, TASK-002, SCH-001, SCH-002, SCH-005, SCENE-009",
       "sourceCaseIds": [
         "ROI-001",
         "TASK-002",
@@ -968,9 +968,9 @@
         "SCH-005",
         "SCENE-009"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q10-S01：区域截图与对应结果。\nQ10-S02：固定输入、变更值和对照结果。\nQ10-S03：设备时间、两段配置及观测窗口。\nQ10-S04：恢复、删除及默认值读回。",
+      "evidenceRequirements": "Q10-S01: Area screenshot and the corresponding results.\nQ10-S02: Fixed input, changed values and comparison results.\nQ10-S03: Device time, both configurations and the observation windows.\nQ10-S04: Restore, deletion and defaults readback.",
       "estimatedMinutes": [
         5,
         8
@@ -979,11 +979,11 @@
     {
       "id": "Q11",
       "revision": 1,
-      "title": "人脸底库及人员入库增删改查",
-      "module": "底库与识别",
+      "title": "Face library and person enrolment CRUD",
+      "module": "Libraries and recognition",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "从已有照片ZIP抽3–5张合格照片构成小包；保留1张单图，不做全量人员导入。",
+      "journey": "Core feature quick test",
+      "preconditions": "Draw 3-5 qualifying photos from the existing photo ZIP into a small package; keep 1 single image; do not import all persons.",
       "requires": [
         "DUT",
         "FACE-ZIP"
@@ -992,45 +992,45 @@
       "steps": [
         {
           "id": "Q11-S01",
-          "text": "新增人脸分组；修改名称并搜索；删除一个空的临时分组验证删除入口。"
+          "text": "Add a face group; rename it and search; delete an empty temporary group to verify the delete entry."
         },
         {
           "id": "Q11-S02",
-          "text": "单图新增1名人员，再用3–5张小ZIP批量导入；等待后台完成。"
+          "text": "Add 1 person from a single image, then batch import 3–5 images in a small ZIP; wait for background processing to finish."
         },
         {
           "id": "Q11-S03",
-          "text": "编辑1名测试人员名称/编号并搜索；删除1名测试人员，刷新检查。"
+          "text": "Edit the name/ID of 1 test person and search; delete 1 test person, refresh and check."
         },
         {
           "id": "Q11-S04",
-          "text": "选择保留人员的原入库图，准备 Q15 同图识别；完成后 Q24 删除剩余人员和分组。"
+          "text": "Select the original enrollment image of the retained person to prepare Q15 same-image recognition; after that, Q24 deletes the remaining persons and groups."
         }
       ],
       "assertions": [
         {
           "id": "Q11-A01",
-          "text": "分组新增、编辑、查询及空组删除生效。"
+          "text": "Group add, edit, query and empty-group deletion take effect."
         },
         {
           "id": "Q11-A02",
-          "text": "成功/失败人数清楚；成功人员可查询且有有效图片/特征状态；不能把提交任务成功当作全部入库。"
+          "text": "Success and failure counts are clear; enrolled persons are searchable and have a valid image/feature status; a successful task submission does not mean all persons were enrolled."
         },
         {
           "id": "Q11-A03",
-          "text": "编辑持久化、搜索准确、删除后不可再查；保留后续识别所需人员。"
+          "text": "Edits persist, search is accurate, the deleted person can no longer be found; keep the persons needed for later recognition."
         },
         {
           "id": "Q11-A04",
-          "text": "样本与人员ID可对应；最终残留为零，Q24 未完成时本例不记完整通过。"
+          "text": "Samples map to person IDs; final residue is zero; this case is not recorded as a full pass until Q24 is done."
         }
       ],
-      "expected": "分组新增、编辑、查询及空组删除生效。\n成功/失败人数清楚；成功人员可查询且有有效图片/特征状态；不能把提交任务成功当作全部入库。\n编辑持久化、搜索准确、删除后不可再查；保留后续识别所需人员。\n样本与人员ID可对应；最终残留为零，Q24 未完成时本例不记完整通过。",
-      "cleanup": "保留1组及2–3名人员供 Q12/Q15；Q24 删除并回填本例。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Group add, edit, query and empty-group deletion take effect.\nSuccess and failure counts are clear; enrolled persons are searchable and have a valid image/feature status; a successful task submission does not mean all persons were enrolled.\nEdits persist, search is accurate, the deleted person can no longer be found; keep the persons needed for later recognition.\nSamples map to person IDs; final residue is zero; this case is not recorded as a full pass until Q24 is done.",
+      "cleanup": "Keep 1 group and 2-3 persons for Q12/Q15; Q24 deletes them and writes this case back.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：FACE-001、FACE-002、FACE-003、FACE-012、FACE-015",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: FACE-001, FACE-002, FACE-003, FACE-012, FACE-015",
       "sourceCaseIds": [
         "FACE-001",
         "FACE-002",
@@ -1038,9 +1038,9 @@
         "FACE-012",
         "FACE-015"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q11-S01：分组ID及操作前后列表。\nQ11-S02：导入任务终态和逐人状态。\nQ11-S03：人员字段读回及删除结果。\nQ11-S04：人员样本映射和最终清理证据。",
+      "evidenceRequirements": "Q11-S01: Group ID and list before and after the operations.\nQ11-S02: Final state of the import task and per-person status.\nQ11-S03: Person field readback and deletion result.\nQ11-S04: Person-to-sample mapping and final cleanup evidence.",
       "estimatedMinutes": [
         6,
         10
@@ -1049,11 +1049,11 @@
     {
       "id": "Q12",
       "revision": 1,
-      "title": "人脸视频识别功能返回",
-      "module": "底库与识别",
+      "title": "Face recognition results from video",
+      "module": "Libraries and recognition",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "Q11 底库就绪，复用本地视频通道。没有身份标注，只验收识别流程和返回语义。",
+      "journey": "Core feature quick test",
+      "preconditions": "Q11 library ready; reuse the local video channel. There are no identity labels; check only the recognition flow and the meaning of the returned results.",
       "requires": [
         "DUT",
         "FACE-VIDEO"
@@ -1062,45 +1062,45 @@
       "steps": [
         {
           "id": "Q12-S01",
-          "text": "创建人脸识别任务，绑定 Q11 分组并保存刷新。"
+          "text": "Create a face recognition task, bind the Q11 group, save and refresh."
         },
         {
           "id": "Q12-S02",
-          "text": "播放含清晰人脸的片段，观察抓拍、特征提取和比对输出。"
+          "text": "Play a clip with clear faces; observe capture, feature extraction and comparison output."
         },
         {
           "id": "Q12-S03",
-          "text": "在事件/抓拍页面查看同一结果，核对通道、分组及时间。"
+          "text": "View the same result on the event/capture page; check channel, group and time."
         }
       ],
       "assertions": [
         {
           "id": "Q12-A01",
-          "text": "模型和分组加载成功；绑定的分组ID正确，不误选其他底库。"
+          "text": "Model and group load successfully; the bound group ID is correct and no other library is selected by mistake."
         },
         {
           "id": "Q12-A02",
-          "text": "至少获得一条真实的人脸比对返回；区分命中、未命中与处理错误。只有抓拍没有比对返回不算完成。"
+          "text": "At least one real face comparison response is obtained; hit, miss and processing error are distinguished. A capture without a comparison response does not count as done."
         },
         {
           "id": "Q12-A03",
-          "text": "显示与算法返回一致；未标注视频不据此计算正确率；识别链路错误明确失败。"
+          "text": "Display matches the algorithm response; accuracy is not computed from unlabelled video; recognition pipeline errors fail explicitly."
         }
       ],
-      "expected": "模型和分组加载成功；绑定的分组ID正确，不误选其他底库。\n至少获得一条真实的人脸比对返回；区分命中、未命中与处理错误。只有抓拍没有比对返回不算完成。\n显示与算法返回一致；未标注视频不据此计算正确率；识别链路错误明确失败。",
-      "cleanup": "恢复原底库绑定，停止本轮人脸任务。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Model and group load successfully; the bound group ID is correct and no other library is selected by mistake.\nAt least one real face comparison response is obtained; hit, miss and processing error are distinguished. A capture without a comparison response does not count as done.\nDisplay matches the algorithm response; accuracy is not computed from unlabelled video; recognition pipeline errors fail explicitly.",
+      "cleanup": "Restore the original library binding and stop this run's face task.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：FACE-009、TASK-008、ALG-7602",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: FACE-009, TASK-008, ALG-7602",
       "sourceCaseIds": [
         "FACE-009",
         "TASK-008",
         "ALG-7602"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q12-S01：任务及底库绑定关系。\nQ12-S02：带时间的人脸结果及比对字段。\nQ12-S03：跨页面一致性证据；精度未验收说明。",
+      "evidenceRequirements": "Q12-S01: Task and library binding.\nQ12-S02: Timestamped face results and comparison fields.\nQ12-S03: Cross-page consistency evidence; note that accuracy was not accepted.",
       "estimatedMinutes": [
         4,
         6
@@ -1109,11 +1109,11 @@
     {
       "id": "Q13",
       "revision": 1,
-      "title": "工服底库增删改查及视频算法",
-      "module": "底库与识别",
+      "title": "Uniform library CRUD and video algorithm",
+      "module": "Libraries and recognition",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "使用已有工服图片和可解码行人片段；模型齐备；无标注不验收误报漏报率。",
+      "journey": "Core feature quick test",
+      "preconditions": "Use existing uniform images and a decodable pedestrian clip; models complete; with no labels, false positive and missed detection rates are not checked.",
       "requires": [
         "DUT",
         "UNIFORM-IMAGE",
@@ -1123,45 +1123,45 @@
       "steps": [
         {
           "id": "Q13-S01",
-          "text": "新增工服分组，修改名称并查询；上传指定工服图，选择有效人体区域完成入库。"
+          "text": "Add a uniform group, rename it and query; upload the specified uniform image, select a valid body area and complete enrollment."
         },
         {
           "id": "Q13-S02",
-          "text": "再建一个可删除样本/空分组，执行删除并刷新；编辑保留样本的可编辑信息。"
+          "text": "Create another deletable sample/empty group, delete it and refresh; edit the editable information of the retained sample."
         },
         {
           "id": "Q13-S03",
-          "text": "绑定保留工服库运行短视频，查看工服比对和未穿工服业务结果。"
+          "text": "Bind the retained uniform library, run a short video, and view the uniform comparison and No Uniform business results."
         },
         {
           "id": "Q13-S04",
-          "text": "准备同图样本供图片比对；后续在 Q24 解除引用并删掉剩余分组。"
+          "text": "Prepare same-image samples for image comparison; later, in Q24, remove the references and delete the remaining groups."
         }
       ],
       "assertions": [
         {
           "id": "Q13-A01",
-          "text": "分组编辑可回读；图片检测、特征提取、保存完成，底库有有效样本。"
+          "text": "Group edits read back; image detection, feature extraction and save complete; the library has a valid sample."
         },
         {
           "id": "Q13-A02",
-          "text": "可编辑字段持久化；被删对象不再出现；保留样本有效。"
+          "text": "Editable fields persist; deleted objects no longer appear; the retained sample remains valid."
         },
         {
           "id": "Q13-A03",
-          "text": "发生真实比对且返回内容可追溯；明确相似度/命中与业务告警的含义，不能只有人体检测框。"
+          "text": "A real comparison happens and the response is traceable; the meaning of similarity/hit versus business alert is clear; body detection boxes alone are not enough."
         },
         {
           "id": "Q13-A04",
-          "text": "同图链路可复核；最终清理完成前本例保留部分完成。"
+          "text": "The same-image pipeline can be reviewed; this case stays Partial until final cleanup is done."
         }
       ],
-      "expected": "分组编辑可回读；图片检测、特征提取、保存完成，底库有有效样本。\n可编辑字段持久化；被删对象不再出现；保留样本有效。\n发生真实比对且返回内容可追溯；明确相似度/命中与业务告警的含义，不能只有人体检测框。\n同图链路可复核；最终清理完成前本例保留部分完成。",
-      "cleanup": "保留一个工服样本供 Q15/Q16；Q24 删除剩余样本/分组。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Group edits read back; image detection, feature extraction and save complete; the library has a valid sample.\nEditable fields persist; deleted objects no longer appear; the retained sample remains valid.\nA real comparison happens and the response is traceable; the meaning of similarity/hit versus business alert is clear; body detection boxes alone are not enough.\nThe same-image pipeline can be reviewed; this case stays Partial until final cleanup is done.",
+      "cleanup": "Keep one uniform sample for Q15/Q16; Q24 deletes the remaining samples/groups.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：UNIFORM-001、UNIFORM-002、UNIFORM-005、UNIFORM-008、UNIFORM-009",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: UNIFORM-001, UNIFORM-002, UNIFORM-005, UNIFORM-008, UNIFORM-009",
       "sourceCaseIds": [
         "UNIFORM-001",
         "UNIFORM-002",
@@ -1169,9 +1169,9 @@
         "UNIFORM-008",
         "UNIFORM-009"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q13-S01：分组ID、入库目标和样本状态。\nQ13-S02：编辑及删除前后状态。\nQ13-S03：任务绑定、比对返回和业务结果。\nQ13-S04：样本关系及最终删除证据。",
+      "evidenceRequirements": "Q13-S01: Group ID, enrolled target and sample status.\nQ13-S02: State before and after edit and delete.\nQ13-S03: Task binding, comparison response and business results.\nQ13-S04: Sample relationships and final deletion evidence.",
       "estimatedMinutes": [
         6,
         10
@@ -1180,11 +1180,11 @@
     {
       "id": "Q14",
       "revision": 1,
-      "title": "单图、批量图片和临时参数",
-      "module": "图片分析",
+      "title": "Single image, batch images and temporary parameters",
+      "module": "Image Analysis",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "选2张可解码、目标清晰的图片；Q03图片场景可用。核对模型类别，准备分值介于0和1的稳定目标用于阈值对照；OBB已部署时优先抽样，专项另执行ALG-38874。",
+      "journey": "Core feature quick test",
+      "preconditions": "Choose 2 decodable images with clear targets; the Q03 image scene is available. Check the model classes and prepare a stable target with a score between 0 and 1 for the threshold comparison; when OBB is deployed, sample it first; ALG-38874 is run separately as a dedicated test.",
       "requires": [
         "DUT",
         "IMAGE-MEDIA",
@@ -1194,37 +1194,37 @@
       "steps": [
         {
           "id": "Q14-S01",
-          "text": "选择图片场景，检查参数面板和编排，再上传1张图片提交分析。"
+          "text": "Select an image scene, check the parameter panel and orchestration, then upload 1 image and submit it for analysis."
         },
         {
           "id": "Q14-S02",
-          "text": "更换图片，再一次加入2张做批量分析；逐张打开结果。"
+          "text": "Replace the image, then add 2 images at once for batch analysis; open each result."
         },
         {
           "id": "Q14-S03",
-          "text": "记录稳定目标分值，用其两侧的直接置信度阈值重测同一图；刷新检查默认值。保存并重新打开场景，再检查参数声明。"
+          "text": "Record the score of a stable target and retest the same image with direct confidence thresholds on either side of it; refresh and check the defaults. Save and reopen the scene, then check the parameter declarations."
         }
       ],
       "assertions": [
         {
           "id": "Q14-A01",
-          "text": "无视频区域/布防配置和无效置信度偏移；直接置信度阈值可用。输出与当前图片对应；若为OBB，核对旋转框和原图，不沿用旧结果。"
+          "text": "No video area/arming schedule configuration and no invalid confidence offset; the direct confidence threshold is usable. Output corresponds to the current image; for OBB, check the rotated boxes against the original image; old results are not reused."
         },
         {
           "id": "Q14-A02",
-          "text": "替换后旧图结果清除；批量每张有独立结果或明确失败原因，不串图。"
+          "text": "Old image results are cleared after replacement; each image in the batch has its own result or a clear failure reason; no mixing between images."
         },
         {
           "id": "Q14-A03",
-          "text": "低阈值保留、高阈值过滤同一目标；临时值不改默认，保存重开不恢复旧字段。缺边界样本明确记录缺口；不能只以请求成功判定阈值生效。"
+          "text": "The low threshold keeps and the high threshold filters the same target; temporary values do not change the defaults; saving and reopening does not restore old fields. A missing boundary sample is recorded as a gap; a successful request alone does not prove the threshold took effect."
         }
       ],
-      "expected": "无视频区域/布防配置和无效置信度偏移；直接置信度阈值可用。输出与当前图片对应；若为OBB，核对旋转框和原图，不沿用旧结果。\n替换后旧图结果清除；批量每张有独立结果或明确失败原因，不串图。\n低阈值保留、高阈值过滤同一目标；临时值不改默认，保存重开不恢复旧字段。缺边界样本明确记录缺口；不能只以请求成功判定阈值生效。",
-      "cleanup": "清空本轮图片及临时设置；任务按页面/接口生命周期释放。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "No video area/arming schedule configuration and no invalid confidence offset; the direct confidence threshold is usable. Output corresponds to the current image; for OBB, check the rotated boxes against the original image; old results are not reused.\nOld image results are cleared after replacement; each image in the batch has its own result or a clear failure reason; no mixing between images.\nThe low threshold keeps and the high threshold filters the same target; temporary values do not change the defaults; saving and reopening does not restore old fields. A missing boundary sample is recorded as a gap; a successful request alone does not prove the threshold took effect.",
+      "cleanup": "Clear this run's images and temporary settings; tasks are released according to the page/API lifecycle.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：IMAGE-001、IMAGE-002、IMAGE-003、IMAGE-011、SCENE-010、IMAGE-007、ALG-38874",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: IMAGE-001, IMAGE-002, IMAGE-003, IMAGE-011, SCENE-010, IMAGE-007, ALG-38874",
       "sourceCaseIds": [
         "IMAGE-001",
         "IMAGE-002",
@@ -1234,9 +1234,9 @@
         "IMAGE-007",
         "ALG-38874"
       ],
-      "suite": "主要功能快测",
-      "review": "v0.8补充旧字段与直接阈值对照；这里只抽样，不能替代ALG-38874全项验收。",
-      "evidenceRequirements": "Q14-S01：参数与编排截图、输入哈希、场景及模型标识、原始结果与标注图。\nQ14-S02：两张输入与逐项结果。\nQ14-S03：同一目标两次阈值、请求与返回对照；默认值回读；保存重开后的参数截图。",
+      "suite": "Core feature quick test",
+      "review": "v0.8 adds the legacy field and direct threshold comparison; this is a sample only and cannot replace the full ALG-38874 acceptance.",
+      "evidenceRequirements": "Q14-S01: Parameter and orchestration screenshots, input hash, scene and model identifiers, raw result and annotated image.\nQ14-S02: Both inputs and per-item results.\nQ14-S03: Both thresholds on the same target, request versus response comparison; defaults readback; parameter screenshot after save and reopen.",
       "estimatedMinutes": [
         6,
         9
@@ -1245,11 +1245,11 @@
     {
       "id": "Q15",
       "revision": 1,
-      "title": "图片人脸与工服底库命中",
-      "module": "图片分析",
+      "title": "Image face and uniform library hits",
+      "module": "Image Analysis",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "分别使用Q11/Q13已入库原图；各1张。同图用于功能自洽，不代表独立精度验证。",
+      "journey": "Core feature quick test",
+      "preconditions": "Use the original images enrolled in Q11/Q13 respectively, 1 each. Using the same image checks functional self-consistency and does not count as an independent accuracy check.",
       "requires": [
         "DUT",
         "FACE-ZIP",
@@ -1259,46 +1259,46 @@
       "steps": [
         {
           "id": "Q15-S01",
-          "text": "选择图片人脸比对场景和Q11底库，上传对应原图执行分析。"
+          "text": "Select the \"Image: Face Comparison\" scene and the Q11 library; upload the corresponding original image and run the analysis."
         },
         {
           "id": "Q15-S02",
-          "text": "选择图片工服比对场景和Q13底库，上传对应原图分析。"
+          "text": "Select the image uniform comparison scene and the Q13 library; upload the corresponding original image and analyse."
         },
         {
           "id": "Q15-S03",
-          "text": "对其中一类改用空测试组或不含有效目标的图片再提交，然后恢复有效输入。"
+          "text": "For one of them, resubmit with an empty test group or an image without valid targets, then restore valid input."
         }
       ],
       "assertions": [
         {
           "id": "Q15-A01",
-          "text": "返回可核对的测试人员、分组、比对分值/结果及参考图；不只返回检测框。"
+          "text": "The response contains the verifiable test person, group, comparison score/result and reference image; not just detection boxes."
         },
         {
           "id": "Q15-A02",
-          "text": "返回关联的工服样本、分组和比对信息；页面正确展示命中详情。"
+          "text": "The response includes the linked uniform sample, group and comparison information; the page shows the hit details correctly."
         },
         {
           "id": "Q15-A03",
-          "text": "未命中、无有效目标、处理错误有明确区分；不沿用上一次成功结果；恢复后正常。"
+          "text": "Miss, no valid target and processing error are clearly distinguished; the previous successful result is not reused; behaviour is normal after restore."
         }
       ],
-      "expected": "返回可核对的测试人员、分组、比对分值/结果及参考图；不只返回检测框。\n返回关联的工服样本、分组和比对信息；页面正确展示命中详情。\n未命中、无有效目标、处理错误有明确区分；不沿用上一次成功结果；恢复后正常。",
-      "cleanup": "释放本轮图片任务；保留底库至 Q24。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The response contains the verifiable test person, group, comparison score/result and reference image; not just detection boxes.\nThe response includes the linked uniform sample, group and comparison information; the page shows the hit details correctly.\nMiss, no valid target and processing error are clearly distinguished; the previous successful result is not reused; behaviour is normal after restore.",
+      "cleanup": "Release this run's image tasks; keep the libraries until Q24.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：IMAGE-004、IMAGE-005、FACE-015、UNIFORM-009",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: IMAGE-004, IMAGE-005, FACE-015, UNIFORM-009",
       "sourceCaseIds": [
         "IMAGE-004",
         "IMAGE-005",
         "FACE-015",
         "UNIFORM-009"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q15-S01：人员/分组对应关系和原始返回。\nQ15-S02：工服样本、分组及详情。\nQ15-S03：异常和恢复的两次结果。",
+      "evidenceRequirements": "Q15-S01: Person/group mapping and raw response.\nQ15-S02: Uniform sample, group and details.\nQ15-S03: The two results for the error and the restore.",
       "estimatedMinutes": [
         5,
         8
@@ -1307,11 +1307,11 @@
     {
       "id": "Q16",
       "revision": 1,
-      "title": "双图人脸与工服比对",
-      "module": "图片分析",
+      "title": "Two-image face and uniform comparison",
+      "module": "Image Analysis",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "双图能力已部署且对应模型齐备；人脸、工服各1对，允许同图做功能自洽。",
+      "journey": "Core feature quick test",
+      "preconditions": "Two-image capability is deployed and the matching models are complete; 1 pair each for face and uniform; using the same image for functional self-consistency is allowed.",
       "requires": [
         "DUT",
         "FACE-ZIP",
@@ -1321,45 +1321,45 @@
       "steps": [
         {
           "id": "Q16-S01",
-          "text": "选择双图人脸场景，为A/B两侧放入同一张有效脸图，执行比对。"
+          "text": "Select the two-image face scene, put the same valid face image on both sides A/B and run the comparison."
         },
         {
           "id": "Q16-S02",
-          "text": "用工服图对执行双图工服比对。"
+          "text": "Run \"Two-image Workwear Comparison\" with a uniform image pair."
         },
         {
           "id": "Q16-S03",
-          "text": "清掉其中一侧后提交，再补回并重试。"
+          "text": "Clear one side and submit, then fill it back in and retry."
         }
       ],
       "assertions": [
         {
           "id": "Q16-A01",
-          "text": "结果包含双侧目标对应及比对返回；两侧图片和结果归属清楚。"
+          "text": "The result includes the target mapping for both sides and the comparison response; which side each image and result belongs to is clear."
         },
         {
           "id": "Q16-A02",
-          "text": "工服比对完成并显示明确结果；不得用人脸场景结果代替。"
+          "text": "Uniform comparison completes and shows a clear result; face scene results must not substitute for it."
         },
         {
           "id": "Q16-A03",
-          "text": "缺侧输入被阻止或返回明确缺侧原因；不沿用旧成功状态；补齐后恢复。"
+          "text": "Input with a missing side is blocked or returns a clear missing-side reason; the old success status is not reused; it recovers once both sides are filled."
         }
       ],
-      "expected": "结果包含双侧目标对应及比对返回；两侧图片和结果归属清楚。\n工服比对完成并显示明确结果；不得用人脸场景结果代替。\n缺侧输入被阻止或返回明确缺侧原因；不沿用旧成功状态；补齐后恢复。",
-      "cleanup": "清空两侧测试图并释放临时任务。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The result includes the target mapping for both sides and the comparison response; which side each image and result belongs to is clear.\nUniform comparison completes and shows a clear result; face scene results must not substitute for it.\nInput with a missing side is blocked or returns a clear missing-side reason; the old success status is not reused; it recovers once both sides are filled.",
+      "cleanup": "Clear the test images on both sides and release the temporary task.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：IMAGE-008、IMAGE-010、IMAGE-011",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: IMAGE-008, IMAGE-010, IMAGE-011",
       "sourceCaseIds": [
         "IMAGE-008",
         "IMAGE-010",
         "IMAGE-011"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q16-S01：双侧输入哈希和人脸比对结果。\nQ16-S02：工服双图返回。\nQ16-S03：缺侧提示和恢复结果。",
+      "evidenceRequirements": "Q16-S01: Input hashes for both sides and the face comparison result.\nQ16-S02: Two-image uniform response.\nQ16-S03: Missing-side message and recovery result.",
       "estimatedMinutes": [
         4,
         7
@@ -1368,11 +1368,11 @@
     {
       "id": "Q26",
       "revision": 1,
-      "title": "视觉语言大模型：图片判断、视频任务与事件",
-      "module": "大模型算法",
+      "title": "Vision-language model: image judgement, video task and events",
+      "module": "Large model algorithms",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "先核对目标芯片兼容且可在设备加载的 VLM 模型、分词器等配套资源；现有 Qwen 原始文件不能直接等同可导入包。固定含清晰行人与不含行人的图片各1张，复用 Q08 行人视频；提示词及预期结果先记录。",
+      "journey": "Core feature quick test",
+      "preconditions": "First check for a VLM model, tokenizer and other companion resources that are compatible with the target chip and loadable on the device; the existing raw Qwen files are not the same as an importable package. Fix 1 image with a clear pedestrian and 1 without; reuse the Q08 pedestrian video; record the prompts and expected results first.",
       "requires": [
         "DUT",
         "VLM-MODEL",
@@ -1384,53 +1384,53 @@
       "steps": [
         {
           "id": "Q26-S01",
-          "text": "在模型仓库核对 VLM 模型的芯片、版本、配套文件和加载状态；没有可运行模型时写明缺口及受阻步骤。"
+          "text": "In \"Model Repository\", check the VLM model's chip, version, companion files and load status; if there is no runnable model, record the gap and the blocked steps."
         },
         {
           "id": "Q26-S02",
-          "text": "创建图片 VLM 任务，开启高级提示词模式，设置单一问题“画面中是否有清晰可见的行人”；用固定正图与负图分别分析。"
+          "text": "Create an image VLM task, enable advanced prompt mode, set a single question \"Is there a clearly visible pedestrian in the image\"; analyse a fixed positive image and a fixed negative image separately."
         },
         {
           "id": "Q26-S03",
-          "text": "用同一模型与提示词创建视频 VLM 任务，绑定 Q08 视频并设低频取帧；至少观察两次已完成推理和一条符合规则的新事件。"
+          "text": "Create a video VLM task with the same model and prompt, bind the Q08 video and set a low frame rate; observe at least two completed inferences and one new event that meets the rule."
         },
         {
           "id": "Q26-S04",
-          "text": "修改一项提示词或取帧参数并保存刷新，用同一固定输入复测；最后停止并清理本轮任务/场景。"
+          "text": "Change one prompt or frame-rate parameter, save and refresh, and retest with the same fixed input; finally stop and clean up this round's tasks/scenes."
         }
       ],
       "assertions": [
         {
           "id": "Q26-A01",
-          "text": "只有在模型可选择且能完成初始化后才继续；文件存在或模板可见不算模型可用。"
+          "text": "Continue only when the model is selectable and completes initialisation; files existing or the template being visible does not mean the model is usable."
         },
         {
           "id": "Q26-A02",
-          "text": "两次请求均结束并返回与当前图片对应的明确是/否结果及耗时；若判断与人工可见事实不符，记录为失败或待分析，不能只因有返回判通过。"
+          "text": "Both requests finish and return a clear yes/no result for the current image and the elapsed time; if the judgement contradicts what is visibly true to a person, record it as failed or pending analysis; a response alone does not mean a pass."
         },
         {
           "id": "Q26-A03",
-          "text": "推理持续完成，无反复初始化或持续超时；判断、抓拍、视频帧时间、事件 ID 相互对应；VLM 无检测框属于正常输出形态。"
+          "text": "Inference keeps completing without repeated initialisation or persistent timeouts; judgement, capture, video frame time and event ID correspond; VLM output without detection boxes is the normal output form."
         },
         {
           "id": "Q26-A04",
-          "text": "读回为新值，后续结果标明当前配置且非上一次缓存；清理后原业务不受影响。"
+          "text": "Readback shows the new value; later results reflect the current configuration and are not cached from the previous run; the original business is unaffected after cleanup."
         }
       ],
-      "expected": "只有在模型可选择且能完成初始化后才继续；文件存在或模板可见不算模型可用。\n两次请求均结束并返回与当前图片对应的明确是/否结果及耗时；若判断与人工可见事实不符，记录为失败或待分析，不能只因有返回判通过。\n推理持续完成，无反复初始化或持续超时；判断、抓拍、视频帧时间、事件 ID 相互对应；VLM 无检测框属于正常输出形态。\n读回为新值，后续结果标明当前配置且非上一次缓存；清理后原业务不受影响。",
-      "cleanup": "删除本轮图片/视频 VLM 场景与任务，恢复原模型和参数；不删除用户已有模型。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Continue only when the model is selectable and completes initialisation; files existing or the template being visible does not mean the model is usable.\nBoth requests finish and return a clear yes/no result for the current image and the elapsed time; if the judgement contradicts what is visibly true to a person, record it as failed or pending analysis; a response alone does not mean a pass.\nInference keeps completing without repeated initialisation or persistent timeouts; judgement, capture, video frame time and event ID correspond; VLM output without detection boxes is the normal output form.\nReadback shows the new value; later results reflect the current configuration and are not cached from the previous run; the original business is unaffected after cleanup.",
+      "cleanup": "Delete this run's image/video VLM scenes and tasks and restore the original models and parameters; do not delete the user's existing models.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：ALG-89336、ALG-92034707、ALG-34707",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: ALG-89336, ALG-92034707, ALG-34707",
       "sourceCaseIds": [
         "ALG-89336",
         "ALG-92034707",
         "ALG-34707"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q26-S01：模型详情、配套文件清单、设备加载结果。\nQ26-S02：两张输入哈希、提示词/模式、原始结果及耗时。\nQ26-S03：取帧频率、完成时间、判断、抓拍和事件详情。\nQ26-S04：修改前后配置、复测结果和清理清单。",
+      "evidenceRequirements": "Q26-S01: Model details, companion file list, device load result.\nQ26-S02: Both input hashes, prompt/mode, raw results and elapsed time.\nQ26-S03: Frame rate, completion time, judgement, capture and event details.\nQ26-S04: Configuration before and after, retest results and cleanup list.",
       "estimatedMinutes": [
         12,
         22
@@ -1439,11 +1439,11 @@
     {
       "id": "Q27",
       "revision": 1,
-      "title": "视觉检测大模型：开放类别检测与事件",
-      "module": "大模型算法",
+      "title": "Visual detection large model: open-vocabulary detection and events",
+      "module": "Large model algorithms",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "核对当前后端可运行的 DINO 检测模型及词表等配套文件；已有 BM1688 GroundingDINO 包是候选，仍须在目标设备验证。选清晰有人正图、无人负图和 Q08 行人视频，提示词固定为英文 person。",
+      "journey": "Core feature quick test",
+      "preconditions": "Check for a DINO detection model, vocabulary and other companion files the current backend can run; the existing BM1688 GroundingDINO package is a candidate but must still be verified on the target device. Choose a clear positive image with a person, a negative image without people and the Q08 pedestrian video; fix the prompt to the English word person.",
       "requires": [
         "DUT",
         "DINO-MODEL",
@@ -1455,52 +1455,52 @@
       "steps": [
         {
           "id": "Q27-S01",
-          "text": "在模型仓库核对 DINO 模型的芯片、包元信息、词表与加载状态，选择或导入一个兼容模型。"
+          "text": "In \"Model Repository\", check the DINO model's chip, package metadata, vocabulary and load status; select or import a compatible model."
         },
         {
           "id": "Q27-S02",
-          "text": "创建图片 DINO 场景，以 person 为目标词分析固定正图和负图，分别查看标注图与结构化结果。"
+          "text": "Create an image DINO scene, analyse a fixed positive image and a fixed negative image with person as the target word, and view the annotated image and structured results for each."
         },
         {
           "id": "Q27-S03",
-          "text": "创建视频 DINO 任务，绑定 Q08 视频和有效区域，观察新帧检测与至少一条符合条件的事件。"
+          "text": "Create a video DINO task, bind the Q08 video and a valid area, and observe detection on new frames and at least one qualifying event."
         },
         {
           "id": "Q27-S04",
-          "text": "修改目标置信度或目标词，保存刷新并用固定输入复测；再恢复设置并清理测试对象。"
+          "text": "Change the \"Object Confidence\" or the target word, save, refresh and retest with the fixed input; then restore the settings and clean up the test objects."
         }
       ],
       "assertions": [
         {
           "id": "Q27-A01",
-          "text": "模型可选择、加载并绑定到检测视觉大模型节点；仅有原始 bmodel 或模板不算就绪。"
+          "text": "The model can be selected, loaded and bound to the \"Visual Detection (VLM)\" node; having only a raw bmodel or a template does not count as ready."
         },
         {
           "id": "Q27-A02",
-          "text": "正图的行人位置有对应 person 框、类别和分数；负图不得沿用旧框；误框如实记录，不把返回非空当作通过。"
+          "text": "Pedestrian positions in the positive image have matching person boxes, category and score; the negative image must not reuse old boxes; false boxes are recorded truthfully; a non-empty response is not a pass."
         },
         {
           "id": "Q27-A03",
-          "text": "推理持续完成；person 框与可见目标位置及当前帧相符；事件归属、时间和抓拍与任务一致。"
+          "text": "Inference keeps completing; person boxes match the visible target positions and the current frame; event ownership, time and capture match the task."
         },
         {
           "id": "Q27-A04",
-          "text": "实际运行参数与读回一致，结果来自本次输入；恢复后原任务和模型不受影响。"
+          "text": "Actual runtime parameters match the readback, and results come from this input; the original task and model are unaffected after restore."
         }
       ],
-      "expected": "模型可选择、加载并绑定到检测视觉大模型节点；仅有原始 bmodel 或模板不算就绪。\n正图的行人位置有对应 person 框、类别和分数；负图不得沿用旧框；误框如实记录，不把返回非空当作通过。\n推理持续完成；person 框与可见目标位置及当前帧相符；事件归属、时间和抓拍与任务一致。\n实际运行参数与读回一致，结果来自本次输入；恢复后原任务和模型不受影响。",
-      "cleanup": "停止并删除本轮 DINO 图片/视频场景及任务；仅删除本轮导入的临时模型，保留原模型。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The model can be selected, loaded and bound to the \"Visual Detection (VLM)\" node; having only a raw bmodel or a template does not count as ready.\nPedestrian positions in the positive image have matching person boxes, category and score; the negative image must not reuse old boxes; false boxes are recorded truthfully; a non-empty response is not a pass.\nInference keeps completing; person boxes match the visible target positions and the current frame; event ownership, time and capture match the task.\nActual runtime parameters match the readback, and results come from this input; the original task and model are unaffected after restore.",
+      "cleanup": "Stop and delete this run's DINO image/video scenes and tasks; delete only the temporary models imported in this run and keep the original models.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：ALG-8533、ALG-2935",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: ALG-8533, ALG-2935",
       "sourceCaseIds": [
         "ALG-8533",
         "ALG-2935"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q27-S01：候选包校验值、模型详情及加载结果。\nQ27-S02：输入哈希、目标词、两张标注图和原始结果。\nQ27-S03：任务配置、帧时间、检测框、事件 ID 和抓拍。\nQ27-S04：参数前后值、复测结果、恢复与清理记录。",
+      "evidenceRequirements": "Q27-S01: Candidate package checksum, model details and load result.\nQ27-S02: Input hashes, target word, both annotated images and raw results.\nQ27-S03: Task configuration, frame time, detection boxes, event ID and capture.\nQ27-S04: Parameter values before and after, retest results, restore and cleanup records.",
       "estimatedMinutes": [
         10,
         18
@@ -1509,11 +1509,11 @@
     {
       "id": "Q17",
       "revision": 1,
-      "title": "事件查询、重置、详情和导出",
-      "module": "事件与展示",
+      "title": "Event query, reset, details and export",
+      "module": "Events and display",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "复用Q08/Q12/Q13本轮事件；普通告警和人脸结果各抽1类。若某类模型排除，只跳过其对应子步。",
+      "journey": "Core feature quick test",
+      "preconditions": "Reuse this run's events from Q08/Q12/Q13; sample 1 type each of ordinary alerts and face results. If a model type is excluded, skip only its substep.",
       "requires": [
         "DUT"
       ],
@@ -1521,45 +1521,45 @@
       "steps": [
         {
           "id": "Q17-S01",
-          "text": "按本轮时间、通道和场景组合筛选，翻页后点重置。"
+          "text": "Filter by this round's time, channel and scene combined, page through, then click \"Reset\"."
         },
         {
           "id": "Q17-S02",
-          "text": "打开1条本轮告警详情，再查看1条本轮人脸抓拍/识别结果。"
+          "text": "Open the details of 1 alert from this round, then view 1 face capture/recognition result from this round."
         },
         {
           "id": "Q17-S03",
-          "text": "下载该告警图片；若当前场景启用告警录像，播放并下载短录像。"
+          "text": "Download the alert image; if the current scene has \"Alarm Video\" enabled, play and download the short recording."
         },
         {
           "id": "Q17-S04",
-          "text": "导出当前小范围筛选结果，打开导出文件核对至少1条及总数。"
+          "text": "Export the current narrow filter results; open the exported file and check at least 1 record and the total count."
         }
       ],
       "assertions": [
         {
           "id": "Q17-A01",
-          "text": "筛选结果属于指定对象；重置后控件和查询结果同步恢复；操作不误跳实时大屏。"
+          "text": "Filter results belong to the specified objects; after reset, controls and query results reset together; no action jumps to the real-time big screen by mistake."
         },
         {
           "id": "Q17-A02",
-          "text": "通道、场景、时间、目标或人员字段与来源一致；详情能打开。"
+          "text": "Channel, scene, time, target or person fields match the source; details open."
         },
         {
           "id": "Q17-A03",
-          "text": "文件非空可打开；录像属于对应时间窗。未开启录像时仅该子检查记不适用并说明。"
+          "text": "Files are non-empty and open; the recording belongs to the matching time window. If recording is not enabled, mark only that sub-check Not applicable and explain why."
         },
         {
           "id": "Q17-A04",
-          "text": "导出字段、中文、时间和筛选范围正确；不能仅检查下载请求成功。"
+          "text": "Exported fields, Chinese text, times and filter range are correct; checking only that the download request succeeded is not enough."
         }
       ],
-      "expected": "筛选结果属于指定对象；重置后控件和查询结果同步恢复；操作不误跳实时大屏。\n通道、场景、时间、目标或人员字段与来源一致；详情能打开。\n文件非空可打开；录像属于对应时间窗。未开启录像时仅该子检查记不适用并说明。\n导出字段、中文、时间和筛选范围正确；不能仅检查下载请求成功。",
-      "cleanup": "保留必要证据，不清理用户历史事件。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Filter results belong to the specified objects; after reset, controls and query results reset together; no action jumps to the real-time big screen by mistake.\nChannel, scene, time, target or person fields match the source; details open.\nFiles are non-empty and open; the recording belongs to the matching time window. If recording is not enabled, mark only that sub-check Not applicable and explain why.\nExported fields, Chinese text, times and filter range are correct; checking only that the download request succeeded is not enough.",
+      "cleanup": "Keep the necessary evidence; do not clean up the user's historical events.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：EVENT-001、EVENT-003、EVENT-004、EVENT-005、REG-010、REG-011",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: EVENT-001, EVENT-003, EVENT-004, EVENT-005, REG-010, REG-011",
       "sourceCaseIds": [
         "EVENT-001",
         "EVENT-003",
@@ -1568,9 +1568,9 @@
         "REG-010",
         "REG-011"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q17-S01：筛选条件、事件ID及重置前后画面。\nQ17-S02：两类详情与来源记录。\nQ17-S03：下载文件哈希和打开/播放证据。\nQ17-S04：导出文件与筛选记录比对。",
+      "evidenceRequirements": "Q17-S01: Filter conditions, event IDs and screens before and after reset.\nQ17-S02: Both kinds of details and their source records.\nQ17-S03: Downloaded file hashes and open/playback evidence.\nQ17-S04: Exported file compared with the filtered records.",
       "estimatedMinutes": [
         5,
         8
@@ -1579,11 +1579,11 @@
     {
       "id": "Q28",
       "revision": 1,
-      "title": "大屏多路预览与算法叠加",
-      "module": "事件与展示",
+      "title": "Big screen multi-channel preview and algorithm overlays",
+      "module": "Events and display",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "复用至少2路已建立且有有效算法任务的测试通道；记录通道与任务映射及大屏原布局。以本轮新画面和新推理结果验收。",
+      "journey": "Core feature quick test",
+      "preconditions": "Reuse at least 2 established test channels with valid algorithm tasks; record the channel-to-task mapping and the original big screen layout. Accept based on this run's new frames and new inference results.",
       "requires": [
         "DUT",
         "MODEL-INVENTORY"
@@ -1592,53 +1592,53 @@
       "steps": [
         {
           "id": "Q28-S01",
-          "text": "进入实时告警大屏，先用单窗打开一路，再切四窗并在两个窗口分别选不同测试通道。"
+          "text": "Open the real-time alert big screen, first open one stream in a single window, then switch to four windows and choose different test channels in two of them."
         },
         {
           "id": "Q28-S02",
-          "text": "在第一窗口选择“无”叠加，再选择该通道已运行的检测算法；同时核对原始画面与算法画面。"
+          "text": "In the first window choose the \"None\" overlay, then choose a detection algorithm already running on that channel; compare the raw image with the algorithm view."
         },
         {
           "id": "Q28-S03",
-          "text": "在第二窗口选择其运行算法，并切换窗口焦点、通道或算法叠加选项。"
+          "text": "In the second window choose its running algorithm, and switch window focus, channel or algorithm overlay options."
         },
         {
           "id": "Q28-S04",
-          "text": "切换单窗/四窗、窗口放大/退出和页面全屏/退出；保持目标运动并比较叠加位置。"
+          "text": "Switch between single and four windows, zoom a window in and out, and enter and exit page fullscreen; keep the targets moving and compare overlay positions."
         },
         {
           "id": "Q28-S05",
-          "text": "关闭其中一个测试窗口再重新打开，随后刷新大屏并恢复原布局。"
+          "text": "Close one test window and reopen it, then refresh the big screen and restore the original layout."
         }
       ],
       "assertions": [
         {
           "id": "Q28-A01",
-          "text": "每窗显示对应通道名称和持续更新的当前画面；空窗明确显示无信号，不把旧通道帧当新通道成功。"
+          "text": "Each window shows the matching channel name and a continuously updating current image; empty windows clearly show no signal; frames from an old channel are not taken as success for the new channel."
         },
         {
           "id": "Q28-A02",
-          "text": "无叠加时不残留旧框；选择后出现当前目标的框/标签，位置和时间与实际结果相符；任务未运行时不伪造可选算法。"
+          "text": "With no overlay, no old boxes remain; after selection, boxes/labels for current targets appear, with position and time matching the actual results; no algorithm is falsely offered when its task is not running."
         },
         {
           "id": "Q28-A03",
-          "text": "各窗口叠加归属各自通道和任务；切换后旧框、旧标签和旧时间不串到新通道；区域/轨迹如该任务支持，也与实际元数据一致。"
+          "text": "Each window's overlay belongs to its own channel and task; after switching, old boxes, labels and times do not leak into the new channel; areas/tracks, if the task supports them, also match the actual metadata."
         },
         {
           "id": "Q28-A04",
-          "text": "视频与框/标签随尺寸同步缩放，不明显漂移或裁切；切回后通道和可用叠加仍能正常选择。"
+          "text": "Video and boxes/labels scale together with the size, without obvious drift or cropping; after switching back, channels and available overlays can still be selected normally."
         },
         {
           "id": "Q28-A05",
-          "text": "另一窗口持续可播；关闭的窗口会释放并可恢复，不出现永久黑屏、重复播放器或过期叠加；原布局恢复。"
+          "text": "The other window keeps playing; the closed window is released and can be restored, with no permanent black screen, duplicate players or stale overlays; the original layout is restored."
         }
       ],
-      "expected": "每窗显示对应通道名称和持续更新的当前画面；空窗明确显示无信号，不把旧通道帧当新通道成功。\n无叠加时不残留旧框；选择后出现当前目标的框/标签，位置和时间与实际结果相符；任务未运行时不伪造可选算法。\n各窗口叠加归属各自通道和任务；切换后旧框、旧标签和旧时间不串到新通道；区域/轨迹如该任务支持，也与实际元数据一致。\n视频与框/标签随尺寸同步缩放，不明显漂移或裁切；切回后通道和可用叠加仍能正常选择。\n另一窗口持续可播；关闭的窗口会释放并可恢复，不出现永久黑屏、重复播放器或过期叠加；原布局恢复。",
-      "cleanup": "关闭本轮预览并恢复进入前布局；不停止其他已有客户端或业务任务。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Each window shows the matching channel name and a continuously updating current image; empty windows clearly show no signal; frames from an old channel are not taken as success for the new channel.\nWith no overlay, no old boxes remain; after selection, boxes/labels for current targets appear, with position and time matching the actual results; no algorithm is falsely offered when its task is not running.\nEach window's overlay belongs to its own channel and task; after switching, old boxes, labels and times do not leak into the new channel; areas/tracks, if the task supports them, also match the actual metadata.\nVideo and boxes/labels scale together with the size, without obvious drift or cropping; after switching back, channels and available overlays can still be selected normally.\nThe other window keeps playing; the closed window is released and can be restored, with no permanent black screen, duplicate players or stale overlays; the original layout is restored.",
+      "cleanup": "Close this run's previews and restore the layout from before entry; do not stop other existing clients or business tasks.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：LIVE-001、LIVE-002、LIVE-003、LIVE-005、LIVE-006",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: LIVE-001, LIVE-002, LIVE-003, LIVE-005, LIVE-006",
       "sourceCaseIds": [
         "LIVE-001",
         "LIVE-002",
@@ -1646,9 +1646,9 @@
         "LIVE-005",
         "LIVE-006"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q28-S01：单窗/四窗画面、通道映射和带时间抓拍。\nQ28-S02：叠加前后画面、任务ID及对应原始元数据。\nQ28-S03：两窗并列截图、算法选项及切换前后结果。\nQ28-S04：布局与全屏前后同目标画面。\nQ28-S05：关闭/恢复时序及最终画面。",
+      "evidenceRequirements": "Q28-S01: Single-window/four-window images, channel mapping and timestamped captures.\nQ28-S02: Images before and after the overlay, task ID and the corresponding raw metadata.\nQ28-S03: Side-by-side screenshot of both windows, algorithm options and results before and after switching.\nQ28-S04: Images of the same target before and after layout and fullscreen changes.\nQ28-S05: Close/restore timing and final image.",
       "estimatedMinutes": [
         6,
         10
@@ -1657,11 +1657,11 @@
     {
       "id": "Q18",
       "revision": 1,
-      "title": "实时告警与首页统计显示",
-      "module": "事件与展示",
+      "title": "Real-time alerts and home page statistics",
+      "module": "Events and display",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "复用已运行检测任务和本轮事件；统计只验证已部署且能生成测试数据的指标。",
+      "journey": "Core feature quick test",
+      "preconditions": "Reuse running detection tasks and this run's events; verify only the statistics that are deployed and can generate test data.",
       "requires": [
         "DUT"
       ],
@@ -1669,37 +1669,37 @@
       "steps": [
         {
           "id": "Q18-S01",
-          "text": "触发1条本轮新告警，在实时告警大屏打开该条详情。"
+          "text": "Trigger 1 new alert in this round and open its details on the real-time alert big screen."
         },
         {
           "id": "Q18-S02",
-          "text": "查看首页资源/通道/任务计数及有数据的事件统计，刷新后与清单核对。"
+          "text": "View the home page resource/channel/task counts and the event statistics that have data; refresh and check them against the lists."
         }
       ],
       "assertions": [
         {
           "id": "Q18-A01",
-          "text": "新告警可见且详情对应事件ID；不是历史数据假刷新。"
+          "text": "The new alert is visible and its details match the event ID; it is not a fake refresh of historical data."
         },
         {
           "id": "Q18-A02",
-          "text": "对象计数及所选范围统计自洽；不将资源图短时波动作为性能验收。"
+          "text": "Object counts and statistics for the selected range are self-consistent; short-term fluctuation in the resource charts is not used for performance acceptance."
         }
       ],
-      "expected": "新告警可见且详情对应事件ID；不是历史数据假刷新。\n对象计数及所选范围统计自洽；不将资源图短时波动作为性能验收。",
-      "cleanup": "退出大屏并恢复原布局，不遗留无用播放连接。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "The new alert is visible and its details match the event ID; it is not a fake refresh of historical data.\nObject counts and statistics for the selected range are self-consistent; short-term fluctuation in the resource charts is not used for performance acceptance.",
+      "cleanup": "Exit the big screen and restore the original layout, leaving no stale playback connections.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：LIVE-004、HOME-001、EVENT-007",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: LIVE-004, HOME-001, EVENT-007",
       "sourceCaseIds": [
         "LIVE-004",
         "HOME-001",
         "EVENT-007"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q18-S01：事件产生与大屏接收时间。\nQ18-S02：计数与对象清单对照。",
+      "evidenceRequirements": "Q18-S01: Event generation time and big-screen receipt time.\nQ18-S02: Counts compared with the object lists.",
       "estimatedMinutes": [
         2,
         4
@@ -1708,11 +1708,11 @@
     {
       "id": "Q19",
       "revision": 1,
-      "title": "HTTP 告警推送闭环",
-      "module": "数据对接",
+      "title": "HTTP alert push end to end",
+      "module": "Data integration",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "隔离接收服务已可达并可查看请求记录；沿用已授权目的地。接收端不可用只阻塞本例。",
+      "journey": "Core feature quick test",
+      "preconditions": "An isolated receiver is reachable and its request log can be viewed; keep the authorized destination. An unavailable receiver blocks only this case.",
       "requires": [
         "DUT",
         "HTTP-RECEIVER",
@@ -1722,45 +1722,45 @@
       "steps": [
         {
           "id": "Q19-S01",
-          "text": "记录原配置，启用HTTP推送并填入测试接收地址；保存刷新。"
+          "text": "Record the original configuration, enable HTTP push and enter the test receiver address; save and refresh."
         },
         {
           "id": "Q19-S02",
-          "text": "触发一条新的测试告警，在接收端找到对应请求。"
+          "text": "Trigger a new test alert and find the matching request at the receiver."
         },
         {
           "id": "Q19-S03",
-          "text": "验证推送中的图片/媒体引用可按约定访问；关闭推送后再触发一条事件。"
+          "text": "Verify that the image/media references in the push are accessible as agreed; disable push and trigger another event."
         }
       ],
       "assertions": [
         {
           "id": "Q19-A01",
-          "text": "地址、开关等持久化；不把配置保存作为闭环通过。"
+          "text": "Address, switch and other fields persist; saving the configuration is not treated as an end-to-end pass."
         },
         {
           "id": "Q19-A02",
-          "text": "确实收到本轮事件；设备标识、通道、场景、时间/事件ID与事件中心一致。"
+          "text": "This round's event was actually received; device identifier, channel, scene, time/event ID match \"Event Center\"."
         },
         {
           "id": "Q19-A03",
-          "text": "本轮媒体可获取；关闭后不再新增推送；事件中心仍正常记录。"
+          "text": "This round's media can be retrieved; no new pushes after disabling; \"Event Center\" still records normally."
         }
       ],
-      "expected": "地址、开关等持久化；不把配置保存作为闭环通过。\n确实收到本轮事件；设备标识、通道、场景、时间/事件ID与事件中心一致。\n本轮媒体可获取；关闭后不再新增推送；事件中心仍正常记录。",
-      "cleanup": "恢复测试前HTTP配置；不要改用未授权外部接收站。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Address, switch and other fields persist; saving the configuration is not treated as an end-to-end pass.\nThis round's event was actually received; device identifier, channel, scene, time/event ID match \"Event Center\".\nThis round's media can be retrieved; no new pushes after disabling; \"Event Center\" still records normally.",
+      "cleanup": "Restore the HTTP configuration from before the test; do not switch to an unauthorized external receiver.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：PUSH-001、PUSH-003、PUSH-009",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: PUSH-001, PUSH-003, PUSH-009",
       "sourceCaseIds": [
         "PUSH-001",
         "PUSH-003",
         "PUSH-009"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q19-S01：脱敏配置读回。\nQ19-S02：接收端请求记录及事件中心记录。\nQ19-S03：媒体访问结果和关闭后的观测窗口。",
+      "evidenceRequirements": "Q19-S01: Masked configuration readback.\nQ19-S02: Receiver request log and \"Event Center\" record.\nQ19-S03: Media access result and the observation window after disabling.",
       "estimatedMinutes": [
         5,
         8
@@ -1769,11 +1769,11 @@
     {
       "id": "Q20",
       "revision": 1,
-      "title": "MQTT 注册、心跳与业务响应",
-      "module": "数据对接",
+      "title": "MQTT registration, heartbeat and business responses",
+      "module": "Data integration",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "隔离 Broker 及订阅端可用；按当前控制协议确定 topic、设备标识和心跳周期。主动告警由 HTTP 推送，在 Q19 验证。",
+      "journey": "Core feature quick test",
+      "preconditions": "An isolated broker and subscriber are available; determine the topic, device identifier and heartbeat period from the current control protocol. Active alerts are pushed over HTTP and verified in Q19.",
       "requires": [
         "DUT",
         "MQTT-BROKER",
@@ -1783,45 +1783,45 @@
       "steps": [
         {
           "id": "Q20-S01",
-          "text": "记录原配置，填写Broker、端口及必要认证，启用并保存刷新。"
+          "text": "Record the original configuration, fill in the Broker, port and required authentication, enable, save and refresh."
         },
         {
           "id": "Q20-S02",
-          "text": "观察注册和至少两次心跳；下发一次只读设备信息请求。"
+          "text": "Observe registration and at least two heartbeats; send one read-only device information request."
         },
         {
           "id": "Q20-S03",
-          "text": "核对只读设备信息响应中的业务结果；停止本轮订阅/请求，恢复原 MQTT 配置并刷新读回。"
+          "text": "Check the business result in the read-only device information response; stop this round's subscriptions/requests, restore the original MQTT configuration, refresh and read back."
         }
       ],
       "assertions": [
         {
           "id": "Q20-A01",
-          "text": "配置持久化；端口未被错误截断；连接状态和Broker观测一致。"
+          "text": "Configuration persists; the port is not wrongly truncated; connection status matches what the Broker observes."
         },
         {
           "id": "Q20-A02",
-          "text": "注册/心跳设备标识正确；响应topic和requestId与该请求匹配；超出快测预算记录实际等待原因。"
+          "text": "Registration/heartbeat device identifiers are correct; the response topic and requestId match the request; if the quick test budget is exceeded, record the actual reason for the wait."
         },
         {
           "id": "Q20-A03",
-          "text": "只读响应业务结果成功且内容与设备一致；原 MQTT 配置可读回。主动告警由 Q19 的 HTTP 闭环覆盖，不要求 MQTT 主动发布告警。"
+          "text": "The read-only response's business result succeeds and its content matches the device; the original MQTT configuration reads back. Active alerts are covered by the Q19 HTTP loop; MQTT is not required to actively publish alerts."
         }
       ],
-      "expected": "配置持久化；端口未被错误截断；连接状态和Broker观测一致。\n注册/心跳设备标识正确；响应topic和requestId与该请求匹配；超出快测预算记录实际等待原因。\n只读响应业务结果成功且内容与设备一致；原 MQTT 配置可读回。主动告警由 Q19 的 HTTP 闭环覆盖，不要求 MQTT 主动发布告警。",
-      "cleanup": "停止本轮订阅/请求并恢复原MQTT配置。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Configuration persists; the port is not wrongly truncated; connection status matches what the Broker observes.\nRegistration/heartbeat device identifiers are correct; the response topic and requestId match the request; if the quick test budget is exceeded, record the actual reason for the wait.\nThe read-only response's business result succeeds and its content matches the device; the original MQTT configuration reads back. Active alerts are covered by the Q19 HTTP loop; MQTT is not required to actively publish alerts.",
+      "cleanup": "Stop this run's subscriptions/requests and restore the original MQTT configuration.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：PUSH-004、PUSH-005、PUSH-006",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: PUSH-004, PUSH-005, PUSH-006",
       "sourceCaseIds": [
         "PUSH-004",
         "PUSH-005",
         "PUSH-006"
       ],
-      "suite": "主要功能快测",
-      "review": "v0.6：按已确认的 HTTP 告警、MQTT 控制设计修正预期；不要求 MQTT 主动发布告警。",
-      "evidenceRequirements": "Q20-S01：脱敏配置、连接日志。\nQ20-S02：注册、心跳、请求响应关联记录。\nQ20-S03：只读业务响应、设备信息核对结果、恢复配置证据。",
+      "suite": "Core feature quick test",
+      "review": "v0.6: expectations corrected to the confirmed HTTP alert and MQTT control design; MQTT is not required to publish alerts actively.",
+      "evidenceRequirements": "Q20-S01: Masked configuration, connection log.\nQ20-S02: Correlated records of registration, heartbeat, request and response.\nQ20-S03: Read-only business response, device information check result, restored configuration evidence.",
       "estimatedMinutes": [
         5,
         8
@@ -1830,11 +1830,11 @@
     {
       "id": "Q21",
       "revision": 1,
-      "title": "系统设置保存、刷新及恢复",
-      "module": "系统管理",
+      "title": "System settings save, refresh and restore",
+      "module": "System management",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "记录原系统设置；仅选可恢复配置，不修改管理IP、密码或设备时间。",
+      "journey": "Core feature quick test",
+      "preconditions": "Record the original system settings; choose only restorable settings; do not change the management IP, password or device time.",
       "requires": [
         "DUT"
       ],
@@ -1842,46 +1842,46 @@
       "steps": [
         {
           "id": "Q21-S01",
-          "text": "核对设备信息；修改系统显示名称，保存后刷新或重进页面。"
+          "text": "Check the device information; change the system display name, save, then refresh or re-enter the page."
         },
         {
           "id": "Q21-S02",
-          "text": "选择1项截图/告警叠加设置或录像时长，修改后触发一条受该配置影响的事件。"
+          "text": "Choose 1 capture/alert overlay setting or the recording duration, change it, then trigger an event affected by that configuration."
         },
         {
           "id": "Q21-S03",
-          "text": "恢复原值并刷新，再确认主要页面及测试任务可用。"
+          "text": "Restore the original value and refresh, then confirm the main pages and test tasks are usable."
         }
       ],
       "assertions": [
         {
           "id": "Q21-A01",
-          "text": "系统信息可读；名称修改持久化并在对应界面体现。"
+          "text": "System information is readable; the name change persists and appears in the matching UI."
         },
         {
           "id": "Q21-A02",
-          "text": "业务输出体现该配置；不能仅凭配置页读回判定生效。"
+          "text": "Business output reflects the configuration; readback on the configuration page alone does not prove it took effect."
         },
         {
           "id": "Q21-A03",
-          "text": "原值恢复；现有任务和页面无异常。"
+          "text": "Original value restored; existing tasks and pages show no anomalies."
         }
       ],
-      "expected": "系统信息可读；名称修改持久化并在对应界面体现。\n业务输出体现该配置；不能仅凭配置页读回判定生效。\n原值恢复；现有任务和页面无异常。",
-      "cleanup": "本例内恢复全部原值；清理由测试生成的个性化图片。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "System information is readable; the name change persists and appears in the matching UI.\nBusiness output reflects the configuration; readback on the configuration page alone does not prove it took effect.\nOriginal value restored; existing tasks and pages show no anomalies.",
+      "cleanup": "Restore all original values within this case; clean up custom images generated by the test.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：SYS-001、SYS-003、SYS-004、SYS-007",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: SYS-001, SYS-003, SYS-004, SYS-007",
       "sourceCaseIds": [
         "SYS-001",
         "SYS-003",
         "SYS-004",
         "SYS-007"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q21-S01：原值、变更值和刷新结果。\nQ21-S02：设置及对应媒体结果。\nQ21-S03：恢复设置及页面状态。",
+      "evidenceRequirements": "Q21-S01: Original value, changed value and refresh result.\nQ21-S02: Setting and the corresponding media result.\nQ21-S03: Restored settings and page status.",
       "estimatedMinutes": [
         4,
         6
@@ -1890,11 +1890,11 @@
     {
       "id": "Q22",
       "revision": 1,
-      "title": "设备日志下载与网络状态",
-      "module": "系统管理",
+      "title": "Device log download and network status",
+      "module": "System management",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "系统已有测试期间日志；网络只读，不做IP/DHCP切换。",
+      "journey": "Core feature quick test",
+      "preconditions": "The system already has logs from the test period; network is read-only; no IP/DHCP switching.",
       "requires": [
         "DUT"
       ],
@@ -1902,46 +1902,46 @@
       "steps": [
         {
           "id": "Q22-S01",
-          "text": "读取网卡、IP、网关/DNS及网络状态，与本次访问目标核对。"
+          "text": "Read the NIC, IP, gateway/DNS and network status, and check them against the target accessed in this run."
         },
         {
           "id": "Q22-S02",
-          "text": "保持一个短视频任务产生正常日志，执行设备日志导出并打开归档。"
+          "text": "Keep a short video task producing normal logs, export the device logs and open the archive."
         },
         {
           "id": "Q22-S03",
-          "text": "导出结束后返回任务及事件页面，查询本轮对象。"
+          "text": "After the export finishes, return to the task and event pages and query this round's objects."
         }
       ],
       "assertions": [
         {
           "id": "Q22-A01",
-          "text": "显示配置与实际管理目标一致；字段可读，不把只读检查作为改网验收。"
+          "text": "Displayed configuration matches the actual management target; fields are readable; this read-only check is not used as acceptance of network changes."
         },
         {
           "id": "Q22-A02",
-          "text": "持续写日志时仍可完成下载；归档可读且包含本轮时间段，不能是错误文本伪装文件。"
+          "text": "The download completes while logs are written continuously; the archive is readable and covers this round's time period; it is not error text disguised as a file."
         },
         {
           "id": "Q22-A03",
-          "text": "导出未使平台长时间不可用；任务/事件仍可正常读取。"
+          "text": "The export did not make the platform unavailable for long; tasks/events still read normally."
         }
       ],
-      "expected": "显示配置与实际管理目标一致；字段可读，不把只读检查作为改网验收。\n持续写日志时仍可完成下载；归档可读且包含本轮时间段，不能是错误文本伪装文件。\n导出未使平台长时间不可用；任务/事件仍可正常读取。",
-      "cleanup": "保存脱敏日志证据；不清空设备日志。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Displayed configuration matches the actual management target; fields are readable; this read-only check is not used as acceptance of network changes.\nThe download completes while logs are written continuously; the archive is readable and covers this round's time period; it is not error text disguised as a file.\nThe export did not make the platform unavailable for long; tasks/events still read normally.",
+      "cleanup": "Save redacted log evidence; do not clear the device log.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：SYS-006、NET-001、NET-006、REG-008",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: SYS-006, NET-001, NET-006, REG-008",
       "sourceCaseIds": [
         "SYS-006",
         "NET-001",
         "NET-006",
         "REG-008"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q22-S01：脱敏网络状态。\nQ22-S02：文件大小/哈希、归档目录和本轮日志片段。\nQ22-S03：页面恢复与任务状态。",
+      "evidenceRequirements": "Q22-S01: Masked network status.\nQ22-S02: File size/hash, archive directory and a log excerpt from this round.\nQ22-S03: Page recovery and task status.",
       "estimatedMinutes": [
         3,
         5
@@ -1950,11 +1950,11 @@
     {
       "id": "Q23",
       "revision": 1,
-      "title": "常见错误提示及恢复",
-      "module": "必要补充",
+      "title": "Common error messages and recovery",
+      "module": "Required extras",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "使用本轮隔离对象；只选无效RTSP地址和空必填字段各1个，不做资源压满或安全扫描。",
+      "journey": "Core feature quick test",
+      "preconditions": "Use this run's isolated objects; choose only 1 invalid RTSP address and 1 empty required field; no resource exhaustion or security scanning.",
       "requires": [
         "DUT",
         "GENERATED-FIXTURES"
@@ -1963,46 +1963,46 @@
       "steps": [
         {
           "id": "Q23-S01",
-          "text": "在新增通道表单留空必填字段尝试保存；再输入一个无效RTSP地址提交/试连接。"
+          "text": "In the add channel form, leave required fields empty and try to save; then enter an invalid RTSP address and submit/test the connection."
         },
         {
           "id": "Q23-S02",
-          "text": "更正为已知可用地址再试；确认按钮恢复并可正常创建/预览。"
+          "text": "Correct it to a known working address and retry; confirm the button recovers and creation/preview works normally."
         },
         {
           "id": "Q23-S03",
-          "text": "本例产生的临时通道立即删除；检查主要页面无遗留错误状态。"
+          "text": "Delete the temporary channel created by this case immediately; check that the main pages have no leftover error state."
         }
       ],
       "assertions": [
         {
           "id": "Q23-A01",
-          "text": "空值校验明确；无效源有失败原因，不显示旧抓拍冒充新源成功。"
+          "text": "Empty-value validation is clear; the invalid source has a failure reason; an old capture is not shown as fake success for the new source."
         },
         {
           "id": "Q23-A02",
-          "text": "错误后页面可继续操作；无重复通道/永久加载态；恢复路径真实可用。"
+          "text": "The page remains usable after errors; no duplicate channels or permanent loading state; the recovery path really works."
         },
         {
           "id": "Q23-A03",
-          "text": "错误输入未污染已运行通道；清理完成。"
+          "text": "Bad input did not pollute running channels; cleanup is done."
         }
       ],
-      "expected": "空值校验明确；无效源有失败原因，不显示旧抓拍冒充新源成功。\n错误后页面可继续操作；无重复通道/永久加载态；恢复路径真实可用。\n错误输入未污染已运行通道；清理完成。",
-      "cleanup": "删除失败占位对象；恢复有效配置。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Empty-value validation is clear; the invalid source has a failure reason; an old capture is not shown as fake success for the new source.\nThe page remains usable after errors; no duplicate channels or permanent loading state; the recovery path really works.\nBad input did not pollute running channels; cleanup is done.",
+      "cleanup": "Delete the failed placeholder objects; restore a valid configuration.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：CAM-006、AUTH-005、HOME-005、REG-009",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: CAM-006, AUTH-005, HOME-005, REG-009",
       "sourceCaseIds": [
         "CAM-006",
         "AUTH-005",
         "HOME-005",
         "REG-009"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q23-S01：字段提示、失败结果及对象列表。\nQ23-S02：更正与成功恢复记录。\nQ23-S03：清理后对象清单。",
+      "evidenceRequirements": "Q23-S01: Field hints, failure result and object list.\nQ23-S02: Correction and successful recovery record.\nQ23-S03: Object list after cleanup.",
       "estimatedMinutes": [
         3,
         5
@@ -2011,11 +2011,11 @@
     {
       "id": "Q24",
       "revision": 1,
-      "title": "依赖清理、退出与逐项报告",
-      "module": "收尾交付",
+      "title": "Dependency cleanup, logout and item-by-item report",
+      "module": "Wrap-up and handover",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "仅处理本轮前缀对象。保留最小复现对象需要明确记录，不能默认为已清理。",
+      "journey": "Core feature quick test",
+      "preconditions": "Handle only objects with this run's prefix. A minimal reproduction object that is kept must be recorded explicitly and cannot be assumed cleaned.",
       "requires": [
         "DUT"
       ],
@@ -2023,37 +2023,37 @@
       "steps": [
         {
           "id": "Q24-S01",
-          "text": "按任务、通道、场景、样本/底库、模型的依赖顺序删除本轮对象；恢复系统及对接配置。"
+          "text": "Delete this round's objects in dependency order: tasks, channels, scenes, samples/libraries, models; restore the system and data integration configuration."
         },
         {
           "id": "Q24-S02",
-          "text": "检查至少1路原有/约定保留业务仍可用，退出登录并刷新受保护页面。"
+          "text": "Check that at least 1 pre-existing/agreed retained business flow still works, log out and refresh a protected page."
         },
         {
           "id": "Q24-S03",
-          "text": "汇总28条及所有步骤结果，对失败/阻塞/部分完成写具体步骤、原因、证据和下一步。"
+          "text": "Summarise all 28 cases and all step results; for Fail/Blocked/Partial, write the specific step, reason, evidence and next step."
         }
       ],
       "assertions": [
         {
           "id": "Q24-A01",
-          "text": "可删除对象按预期删除；原有对象不受影响；回填Q03/Q11/Q13等延后删除的结果。"
+          "text": "Deletable objects are deleted as expected; pre-existing objects are unaffected; write back the results of the deferred deletions for Q03/Q11/Q13 and others."
         },
         {
           "id": "Q24-A02",
-          "text": "约定业务恢复；退出后不能直接读取受保护业务，重新登录仍正常。"
+          "text": "The agreed business flow has recovered; after logout, protected business data cannot be read directly; logging in again works normally."
         },
         {
           "id": "Q24-A03",
-          "text": "无未执行冒充通过；USB、视觉语言与视觉检测大模型、大屏预览叠加均为必测项；缺设备或模型时逐项记录阻塞原因；快速版结果不覆盖全量主用例状态。"
+          "text": "No Not executed case is passed off as Pass; USB, the vision-language and visual detection large models, and the big-screen preview overlay are all mandatory; when a device or model is missing, record the blocking reason item by item; quick test results do not overwrite the status of the full-suite core cases."
         }
       ],
-      "expected": "可删除对象按预期删除；原有对象不受影响；回填Q03/Q11/Q13等延后删除的结果。\n约定业务恢复；退出后不能直接读取受保护业务，重新登录仍正常。\n无未执行冒充通过；USB、视觉语言与视觉检测大模型、大屏预览叠加均为必测项；缺设备或模型时逐项记录阻塞原因；快速版结果不覆盖全量主用例状态。",
-      "cleanup": "对照Q01基线；所有未恢复项单列，不把保留对象当清理完成。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Deletable objects are deleted as expected; pre-existing objects are unaffected; write back the results of the deferred deletions for Q03/Q11/Q13 and others.\nThe agreed business flow has recovered; after logout, protected business data cannot be read directly; logging in again works normally.\nNo Not executed case is passed off as Pass; USB, the vision-language and visual detection large models, and the big-screen preview overlay are all mandatory; when a device or model is missing, record the blocking reason item by item; quick test results do not overwrite the status of the full-suite core cases.",
+      "cleanup": "Compare against the Q01 baseline; list every unrestored item separately; do not count kept objects as cleaned.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：REG-005、REG-006、AUTH-001、CAM-009、TASK-014、SCENE-007",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: REG-005, REG-006, AUTH-001, CAM-009, TASK-014, SCENE-007",
       "sourceCaseIds": [
         "REG-005",
         "REG-006",
@@ -2062,9 +2062,9 @@
         "TASK-014",
         "SCENE-007"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q24-S01：清理明细及前后数量差异。\nQ24-S02：恢复、退出及访问结果。\nQ24-S03：逐条报告和待处理问题清单。",
+      "evidenceRequirements": "Q24-S01: Cleanup details and count differences before and after.\nQ24-S02: Recovery, logout and access results.\nQ24-S03: Per-case report and open issues list.",
       "estimatedMinutes": [
         4,
         6
@@ -2073,11 +2073,11 @@
     {
       "id": "Q29",
       "revision": 1,
-      "title": "事件上报大模型审核（本地模型与OpenAI接口）",
-      "module": "事件与展示",
+      "title": "Event report large model review (local model and OpenAI API)",
+      "module": "Events and display",
       "priority": "P1",
-      "journey": "主要功能快测",
-      "preconditions": "使用FACE-VIDEO固定视频及人工可见的人物特征正负片段；本地VLM与OpenAI接口分别预检。审核由事件上报组件执行，普通行人检测产生候选，HTTP接收就绪。",
+      "journey": "Core feature quick test",
+      "preconditions": "Use the FACE-VIDEO fixed video and positive/negative clips with person features visible to a human; precheck the local VLM and the OpenAI API separately. The review is performed by the event report component; ordinary pedestrian detection produces the candidates; the HTTP receiver is ready.",
       "requires": [
         "DUT",
         "FACE-VIDEO",
@@ -2091,77 +2091,77 @@
       "steps": [
         {
           "id": "Q29-S01",
-          "text": "核对 FACE-VIDEO 固定视频和本地/接口两种审核资源；人工标注匹配与不匹配人物ROI、时间段。提示词可用“穿红色衣服的人”，缺红衣正例则选择实际可见特征。"
+          "text": "Check the FACE-VIDEO fixed video and both local and API review resources; manually annotate the ROIs and time ranges of matching and non-matching persons. The prompt can be \"person wearing red clothes\"; if there is no positive example in red clothes, choose a feature that is actually visible."
         },
         {
           "id": "Q29-S02",
-          "text": "复制行人检测/区域入侵场景，使用事件上报组件BA_00004；关闭审核，从相同起点重播正负片段建立基线。"
+          "text": "Copy the Pedestrian Detection/Area Intrusion scene and use the \"Event Report\" component BA_00004; turn review off and replay the positive and negative clips from the same start point to build the baseline."
         },
         {
           "id": "Q29-S03",
-          "text": "开启本地模型审核，填写人物特征提示词并保存刷新；串行重播正负片段，逐目标对账审核日志、事件中心及HTTP接收。"
+          "text": "Enable local model review, fill in the person-feature prompt, save and refresh; replay the positive and negative clips one at a time and reconcile the review log, \"Event Center\" and HTTP receipt per target."
         },
         {
           "id": "Q29-S04",
-          "text": "切换OpenAI兼容接口模式，按私有配置填写基地址、served-model-name与认证；保存刷新，按服务并发限制串行重播同一正负片段。"
+          "text": "Switch to OpenAI-compatible API mode and fill in the base URL, served-model-name and authentication from the private configuration; save and refresh, then replay the same positive and negative clips one at a time within the service's concurrency limit."
         },
         {
           "id": "Q29-S05",
-          "text": "把同一目标的匹配提示词改成明显不匹配的衣着特征，保存刷新并停启任务，再重播同一片段；分别核对已测两种模式。"
+          "text": "Change the matching prompt for the same target to a clearly mismatching clothing feature, save, refresh, stop and start the task, then replay the same clip; check both tested modes separately."
         },
         {
           "id": "Q29-S06",
-          "text": "仅在本轮接口配置中暂填无效API Key，触发一次审核；记录认证失败后恢复正确值并重播正负片段。"
+          "text": "In this round's API configuration only, temporarily enter an invalid API Key and trigger one review; record the authentication failure, then restore the correct value and replay the positive and negative clips."
         },
         {
           "id": "Q29-S07",
-          "text": "关闭审核再重播原负例确认基线上报恢复；停止删除本轮任务、通道和复制场景，恢复原推送与参数。"
+          "text": "Turn review off and replay the original negative to confirm baseline reporting resumes; stop and delete this round's task, channel and copied scene; restore the original push and parameters."
         }
       ],
       "assertions": [
         {
           "id": "Q29-A01",
-          "text": "正负事实可从当前目标裁剪图独立确认；未出现的特征不编造正例；两种模式分别记录资源与结果，缺一不影响另一模式可执行步骤。"
+          "text": "Positive and negative facts can be confirmed independently from the current target crop; do not invent positives for features that do not appear; record resources and results for each mode separately; a missing one does not affect the executable steps of the other mode."
         },
         {
           "id": "Q29-A02",
-          "text": "正负候选均实际触发基线上报；固定ROI、告警间隔、去重和播放次数。独立VLM节点输出不能代替事件上报组件审核。"
+          "text": "Both positive and negative candidates actually trigger baseline reports; fix the ROI, alert interval, deduplication and play count. A standalone VLM node output cannot replace review in the \"Event Report\" component."
         },
         {
           "id": "Q29-A03",
-          "text": "本地模式真实执行：“是”对应事件放行，“否”有审核过滤证据且无该候选普通告警。不能以无检测或去重冒充审核过滤。"
+          "text": "Local mode actually runs: \"yes\" lets the matching event through, \"no\" has review filtering evidence and no normal alert for that candidate. No detection or deduplication must not be passed off as review filtering."
         },
         {
           "id": "Q29-A04",
-          "text": "图像请求实际发往所配服务，“是”放行、“否”过滤；结果关联当前目标与帧，接口请求失败不当作否定判断。"
+          "text": "Image requests actually go to the configured service; \"yes\" lets the event through and \"no\" filters it; results are tied to the current target and frame; an API request failure is not taken as a negative judgement."
         },
         {
           "id": "Q29-A05",
-          "text": "回读和实际审核使用新提示词；结果符合人工标注且不是上次缓存。同帧其他人的特征不替代当前目标。"
+          "text": "Readback and the actual review use the new prompt; results match the manual annotation and are not cached from the previous run. Features of other people in the same frame do not stand in for the current target."
         },
         {
           "id": "Q29-A06",
-          "text": "认证错误与模型否定分开记录；当前普通接口路径错误时降级放行并留日志，恢复后真实审核再次生效，其他业务不受影响。"
+          "text": "Authentication errors are recorded separately from model negatives; on errors in the current normal API path, the event degrades to pass-through and a log is kept; after restore, real review takes effect again; other business is unaffected."
         },
         {
           "id": "Q29-A07",
-          "text": "关闭审核后恢复原上报规则；两种模式结果分别留证。清理不影响原业务，不修改或停止共享模型服务。"
+          "text": "The original reporting rules resume after review is turned off; keep evidence for each mode's results separately. Cleanup does not affect the original business and does not modify or stop the shared model service."
         }
       ],
-      "expected": "正负事实可从当前目标裁剪图独立确认；未出现的特征不编造正例；两种模式分别记录资源与结果，缺一不影响另一模式可执行步骤。\n正负候选均实际触发基线上报；固定ROI、告警间隔、去重和播放次数。独立VLM节点输出不能代替事件上报组件审核。\n本地模式真实执行：“是”对应事件放行，“否”有审核过滤证据且无该候选普通告警。不能以无检测或去重冒充审核过滤。\n图像请求实际发往所配服务，“是”放行、“否”过滤；结果关联当前目标与帧，接口请求失败不当作否定判断。\n回读和实际审核使用新提示词；结果符合人工标注且不是上次缓存。同帧其他人的特征不替代当前目标。\n认证错误与模型否定分开记录；当前普通接口路径错误时降级放行并留日志，恢复后真实审核再次生效，其他业务不受影响。\n关闭审核后恢复原上报规则；两种模式结果分别留证。清理不影响原业务，不修改或停止共享模型服务。",
-      "cleanup": "停止并删除本轮视频任务、临时通道与复制场景；恢复原推送、审核参数和视频播放配置。保留原有业务及历史事件，不修改共享模型服务。",
-      "method": "Codex逐步操作与证据记录",
+      "expected": "Positive and negative facts can be confirmed independently from the current target crop; do not invent positives for features that do not appear; record resources and results for each mode separately; a missing one does not affect the executable steps of the other mode.\nBoth positive and negative candidates actually trigger baseline reports; fix the ROI, alert interval, deduplication and play count. A standalone VLM node output cannot replace review in the \"Event Report\" component.\nLocal mode actually runs: \"yes\" lets the matching event through, \"no\" has review filtering evidence and no normal alert for that candidate. No detection or deduplication must not be passed off as review filtering.\nImage requests actually go to the configured service; \"yes\" lets the event through and \"no\" filters it; results are tied to the current target and frame; an API request failure is not taken as a negative judgement.\nReadback and the actual review use the new prompt; results match the manual annotation and are not cached from the previous run. Features of other people in the same frame do not stand in for the current target.\nAuthentication errors are recorded separately from model negatives; on errors in the current normal API path, the event degrades to pass-through and a log is kept; after restore, real review takes effect again; other business is unaffected.\nThe original reporting rules resume after review is turned off; keep evidence for each mode's results separately. Cleanup does not affect the original business and does not modify or stop the shared model service.",
+      "cleanup": "Stop and delete this round's video task, temporary channel and copied scene; restore the original push, review parameters and video playback configuration. Keep existing business and historical events; do not modify the shared model service.",
+      "method": "Codex step-by-step operation and evidence recording",
       "executor": "codex-ui-and-evidence",
-      "applicability": "当前部署具备对应功能",
-      "source": "全量库用例：EVENT-012、EVENT-013、EVENT-014",
+      "applicability": "The current deployment has the matching feature",
+      "source": "Full-suite cases: EVENT-012, EVENT-013, EVENT-014",
       "sourceCaseIds": [
         "EVENT-012",
         "EVENT-013",
         "EVENT-014"
       ],
-      "suite": "主要功能快测",
+      "suite": "Core feature quick test",
       "review": "",
-      "evidenceRequirements": "Q29-S01：视频哈希、片段/帧/目标框标注、提示词、本地模型及脱敏接口资源。\nQ29-S02：场景链、组件配置、候选目标/帧、基线事件与HTTP接收记录。\nQ29-S03：本地模式配置、目标裁剪图、审核结果、事件ID和HTTP对账。\nQ29-S04：脱敏模式/模型配置、服务图像请求应答、审核过滤记录和事件/HTTP关联。\nQ29-S05：修改前后提示词、停启与实际请求、目标ROI、判断及事件变化。\nQ29-S06：脱敏认证错误、故障期事件、恢复配置及恢复后正负审核证据。\nQ29-S07：开关关闭后的事件、两种模式结论及清理恢复清单。",
+      "evidenceRequirements": "Q29-S01: Video hash, clip/frame/target box annotations, prompt, local model and masked API resources.\nQ29-S02: Scene chain, component configuration, candidate targets/frames, baseline events and HTTP receiver records.\nQ29-S03: Local mode configuration, target crops, review results, event IDs and HTTP reconciliation.\nQ29-S04: Masked mode/model configuration, service image request and response, review filtering records and event/HTTP correlation.\nQ29-S05: Prompts before and after, stop/start and actual requests, target ROI, judgements and event changes.\nQ29-S06: Masked authentication error, events during the fault, restored configuration and post-restore positive/negative review evidence.\nQ29-S07: Events after the switch is turned off, conclusions for both modes and the cleanup/restore list.",
       "estimatedMinutes": [
         16,
         28

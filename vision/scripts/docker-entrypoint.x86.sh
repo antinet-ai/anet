@@ -14,7 +14,7 @@ mkdir -p /data/anet/vision/upgrade
 mkdir -p /appfs/antinet/tools
 mkdir -p /etc/netplan
 
-# 复制发布包到宿主机挂载目录
+# Copy the release package to the host-mounted directory
 if [ -d "/anet-vision-packages" ] && [ -d "/build_output" ]; then
     echo "Copying release packages to /build_output..."
     cp -f /anet-vision-packages/* /build_output/ 2>/dev/null || true

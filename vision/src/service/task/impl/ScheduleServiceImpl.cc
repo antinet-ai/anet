@@ -47,9 +47,9 @@ ScheduleServiceImpl::ScheduleServiceImpl() {
 }
 
 void ScheduleServiceImpl::SetDefault() {
-    config_default_.push_back(MakeDefaultSchedule("全天候", "e89c6c6385e5454b35cde0d1653vg", 0, 7));
-    config_default_.push_back(MakeDefaultSchedule("工作日", "e89c6c6385e545e935cde0d1653vw", 1, 6));
-    config_default_.push_back(MakeDefaultSchedule("周末工作", "ec04a56542d347ef993ebf46a9317", 6, 8));
+    config_default_.push_back(MakeDefaultSchedule("Full Time", "e89c6c6385e5454b35cde0d1653vg", 0, 7));
+    config_default_.push_back(MakeDefaultSchedule("Weekday", "e89c6c6385e545e935cde0d1653vw", 1, 6));
+    config_default_.push_back(MakeDefaultSchedule("Weekend Work", "ec04a56542d347ef993ebf46a9317", 6, 8));
 }
 
 std::string ScheduleServiceImpl::GetDefaultId() {

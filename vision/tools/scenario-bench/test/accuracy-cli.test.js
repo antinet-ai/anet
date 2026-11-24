@@ -88,10 +88,10 @@ test('init-suite creates a review-required draft and hashed legacy cases', async
   try {
     const input = path.join(root, 'input');
     const output = path.join(root, 'output');
-    const folder = path.join(input, '未戴安全帽');
+    const folder = path.join(input, 'No Safety Helmet');
     fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, '未戴安全帽（正检）_1.mp4'), 'positive');
-    fs.writeFileSync(path.join(folder, '未戴安全帽（误检）_1.mp4'), 'negative');
+    fs.writeFileSync(path.join(folder, 'No Safety Helmet (positive)_1.mp4'), 'positive');
+    fs.writeFileSync(path.join(folder, 'No Safety Helmet (negative)_1.mp4'), 'negative');
     assert.equal(await main(['init-suite', '--input-root', input, '--output', output]), 0);
     const draft = fs.readFileSync(path.join(output, 'suite.draft.yml'), 'utf8');
     const cases = fs.readFileSync(path.join(output, 'cases.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
@@ -117,8 +117,8 @@ test('render works entirely offline', async () => {
     const report = path.join(root, 'report.html');
     fs.writeFileSync(summary, JSON.stringify(renderableSummary()));
     assert.equal(await main(['render', '--input', summary, '--output', report]), 0);
-    assert.match(fs.readFileSync(report, 'utf8'), /AnetVision 视频样本级算法效果评测/);
-    assert.match(fs.readFileSync(report, 'utf8'), /算法 ID/);
+    assert.match(fs.readFileSync(report, 'utf8'), /AnetVision Video Sample Algorithm Evaluation/);
+    assert.match(fs.readFileSync(report, 'utf8'), /Algorithm ID/);
 
     const invalid = path.join(root, 'invalid.json');
     const invalidReport = path.join(root, 'invalid.html');

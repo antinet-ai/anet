@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { h, reactive } from 'vue'
 import { mountComponent } from './helpers/mount_behavior_component.mjs'
 
-for (const answer of ['是', '否', 'uncertain', '<script>example</script>']) {
+for (const answer of ['yes', 'no', 'uncertain', '<script>example</script>']) {
   const panel = await mountComponent('components/VlmResults.vue', {
     props: { results: [{ nodeId: 'vlm', targetId: 'vlm:0', question: 'Is a person visible?', answer, durationMs: 12.5 }] }
   })

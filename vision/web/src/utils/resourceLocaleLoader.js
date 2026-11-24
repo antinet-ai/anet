@@ -10,9 +10,11 @@
 // nested objects, so we convert flat keys to a nested structure before merging.
 // This ensures both te() and t() work correctly for the resolver.
 //
+// Only the English resource file is shipped; every UI locale (English, and the
+// pseudo locale in development) merges it.
+//
 // Usage:
-//   - At app startup:  await loadResourceLocale('zh-CN')
-//   - On locale switch: loadResourceLocale('en-US')  (fire-and-forget is OK)
+//   - At app startup:  await loadResourceLocale('en-US')
 
 import { i18n } from '@/i18n'
 
@@ -48,12 +50,12 @@ function flatToNested(obj) {
  * - Uses `import.meta.env.BASE_URL` to build the fetch URL.
  * - Validates that the fetched JSON is a plain object before merging.
  * - Converts flat dot-keys to nested structure for te() compatibility.
- * - On failure, logs a warning and silently falls back (resolvers will use
- *   the original Chinese text via their fallback logic).
+ * - On failure, logs a warning and falls back (resolvers then show the
+ *   backend's original text).
  * - Concurrent calls for the same locale share the same Promise.
  * - Already-loaded locales return immediately.
  *
- * @param {string} [locale] - e.g. 'zh-CN' or 'en-US'. Defaults to current.
+ * @param {string} [locale] - e.g. 'en-US'. Defaults to current.
  * @returns {Promise<void>}
  */
 export async function loadResourceLocale(locale) {
@@ -63,7 +65,7 @@ export async function loadResourceLocale(locale) {
   // In-flight — reuse the existing promise
   if (cache[lang] instanceof Promise) return cache[lang]
 
-  const url = `${import.meta.env.BASE_URL}resource-i18n/resource.${lang}.json`
+  const url = `${import.meta.env.BASE_URL}resource-i18n/resource.en-US.json`
 
   const promise = (async () => {
     try {

@@ -406,7 +406,7 @@ const emit = defineEmits(['input', 'update-reference'])
 
 // Reactive data
 const canvasContext = ref(null)
-const selectPoints = ref([]) // 当前选中的多边形的6个点
+const selectPoints = ref([]) // The 6 points of the currently selected polygon
 const referenceAreaPoints = ref([])
 
 // Computed

@@ -47,7 +47,7 @@ public:
 };
 class ConfigLlm final : public anet::vision::service::ILlmInferService {
 public:
-    std::string reply{"否"};
+    std::string reply{"no"};
     bool EnsureInit(const std::string&) override {
         return true;
     }
@@ -150,9 +150,9 @@ TEST_CASE("Video VLM configuration replacement preserves other tasks and honors 
         REQUIRE(worker.GetQueue()->Insert(data));
         return llm.Wait(sequence);
     };
-    const std::string suffix = "，回答是或者否,不要换行，不要其他内容。";
+    const std::string suffix = " Answer only yes or no, on one line, with nothing else.";
     CHECK(infer("task-a", "camera-a") == "helmet" + suffix);
-    CHECK(infer("task-b", "camera-b") == "判断图片中是否存在【smoke】目标" + suffix);
+    CHECK(infer("task-b", "camera-b") == "Determine whether the image contains the target [smoke]." + suffix);
 
     SECTION("Positive answers retain their source frame and negative answers do not create alarms") {
         // Wait for the first negative frame to leave the worker before changing the fake reply.
@@ -160,7 +160,7 @@ TEST_CASE("Video VLM configuration replacement preserves other tasks and honors 
         auto negative = output->Pop();
         REQUIRE(negative->taskDataAlarm.alarmData);
         CHECK(negative->taskDataAlarm.alarmData->alarms.empty());
-        llm.reply = "是";
+        llm.reply = "yes";
         CHECK(infer("task-a", "camera-a") == "helmet" + suffix);
         REQUIRE(output->WaitForData(3000));
         auto positive = output->Pop();
@@ -169,7 +169,7 @@ TEST_CASE("Video VLM configuration replacement preserves other tasks and honors 
         const auto& answers = positive->taskDataAlarm.alarmData->alarms.front().vlmResults;
         REQUIRE(answers.size() == 1);
         CHECK(answers[0].question == "helmet");
-        CHECK(answers[0].answer == "是");
+        CHECK(answers[0].answer == "yes");
         CHECK(answers[0].durationMs == 12.5);
         CHECK(answers[0].frameIndex == std::to_string(sequence));
         CHECK(answers[0].timestamp == std::to_string(positive->chanDataDec.frame->GetTimestamp()));
@@ -185,26 +185,26 @@ TEST_CASE("Video VLM configuration replacement preserves other tasks and honors 
         auto clear =
             std::vector<anet::vision::MsgDynamicKeyValue>{Param("keywords", ""), Param("advanced_mode", "false")};
         REQUIRE(worker.SetParam("camera-a", "task-a", clear));
-        CHECK(infer("task-a", "camera-a") == "判断图片中是否存在【目标】目标" + suffix);
-        CHECK(infer("task-b", "camera-b") == "判断图片中是否存在【smoke】目标" + suffix);
+        CHECK(infer("task-a", "camera-a") == "Determine whether the image contains the target [target]." + suffix);
+        CHECK(infer("task-b", "camera-b") == "Determine whether the image contains the target [smoke]." + suffix);
     }
     SECTION("Full replacement resets omitted fields on only the named task") {
         auto replace = std::vector<anet::vision::MsgDynamicKeyValue>{Param("keywords", "fire")};
         REQUIRE(worker.SetParam("camera-a", "task-a", replace));
-        CHECK(infer("task-a", "camera-a") == "判断图片中是否存在【fire】目标" + suffix);
-        CHECK(infer("task-b", "camera-b") == "判断图片中是否存在【smoke】目标" + suffix);
+        CHECK(infer("task-a", "camera-a") == "Determine whether the image contains the target [fire]." + suffix);
+        CHECK(infer("task-b", "camera-b") == "Determine whether the image contains the target [smoke]." + suffix);
     }
     SECTION("Partial edits retain omitted fields") {
         auto patch = std::vector<anet::vision::MsgDynamicKeyValue>{Param("keywords", "fire")};
         REQUIRE(worker.ModifyParam("camera-a", "task-a", patch));
         CHECK(infer("task-a", "camera-a") == "fire" + suffix);
-        CHECK(infer("task-b", "camera-b") == "判断图片中是否存在【smoke】目标" + suffix);
+        CHECK(infer("task-b", "camera-b") == "Determine whether the image contains the target [smoke]." + suffix);
     }
     SECTION("Removed task cannot inherit its previous configuration when re-added") {
         REQUIRE(worker.RemoveTask("camera-a", "task-a"));
         REQUIRE(worker.AddTask("camera-a", "task-a"));
-        CHECK(infer("task-a", "camera-a") == "判断图片中是否存在【目标】目标" + suffix);
-        CHECK(infer("task-b", "camera-b") == "判断图片中是否存在【smoke】目标" + suffix);
+        CHECK(infer("task-a", "camera-a") == "Determine whether the image contains the target [target]." + suffix);
+        CHECK(infer("task-b", "camera-b") == "Determine whether the image contains the target [smoke]." + suffix);
     }
     worker.Stop();
 #endif

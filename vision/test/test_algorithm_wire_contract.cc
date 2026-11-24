@@ -13,9 +13,9 @@ TEST_CASE("Algorithm response envelopes retain protocol keys", "[algorithm-contr
         CHECK(nlohmann::json(response) == expected);
         response.msgSendType = MsgSendType::ChinaMobile;
         response.resultCode  = "1";
-        response.resultMsg   = "完成";
+        response.resultMsg   = "Done";
         expected             = {
-            {"resultCode", "1"}, {"resultMsg", "完成"}, {"resData", nlohmann::json::parse(R"({"list":[]})")}};
+            {"resultCode", "1"}, {"resultMsg", "Done"}, {"resData", nlohmann::json::parse(R"({"list":[]})")}};
         CHECK(nlohmann::json(response) == expected);
         auto decoded        = decltype(response){};
         decoded.msgSendType = MsgSendType::ChinaMobile;
