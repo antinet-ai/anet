@@ -146,7 +146,7 @@ static void RegisterInfrastructureServices(EventSink event_sink) {
 
     registry.Register<anet::vision::service::IDbService>(std::make_unique<anet::vision::service::DbServiceImpl>());
 
-    // OSD TrueType text renderer (Source Han Sans) — must be registered before IVideoFrameService,
+    // OSD TrueType text renderer (DejaVu Sans) — must be registered before IVideoFrameService,
     // because VideoFrameServiceImpl → VideoFrameProc → VideoFrameProcSophon needs IOsdTextRenderer.
     registry.Register<anet::vision::media::IOsdTextRenderer>(std::make_unique<anet::vision::media::OsdTextRenderer>());
 
@@ -341,10 +341,10 @@ static void InitializeServices() {
     // OSD TrueType text renderer initialization
     auto& osd                               = registry.Get<anet::vision::media::IOsdTextRenderer>();
     constexpr std::string_view kFontPaths[] = {
-        "../font/SOURCEHANSANSCN-REGULAR.OTF",                             // deploy: bin/../font/
-        "/data/anet-vision-deploy/font/SOURCEHANSANSCN-REGULAR.OTF",      // device deploy dir
-        "/opt/anet/vision/font/SOURCEHANSANSCN-REGULAR.OTF",  // device system font
-        "data/SOURCEHANSANSCN-REGULAR.OTF",                                // dev env (project root)
+        "../font/DejaVuSans.ttf",                         // deploy: bin/../font/
+        "/data/anet-vision-deploy/font/DejaVuSans.ttf",  // device deploy dir
+        "/opt/anet/vision/font/DejaVuSans.ttf",          // device system font
+        "data/DejaVuSans.ttf",                           // dev env (project root)
     };
     bool fontLoaded = false;
     for (const auto& fp : kFontPaths) {

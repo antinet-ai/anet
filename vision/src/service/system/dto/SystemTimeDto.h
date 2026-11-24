@@ -31,8 +31,8 @@ struct MsgQueryTimeSend : public MsgSendHead {
     struct TimeStatus {
         int64_t timestamp{0};
         std::string timeString{"0000-00-00 00:00:00"};
-        std::string timeZoneValue{"+08:00"};
-        int timeZoneId{75};
+        std::string timeZoneValue{"+00:00"};
+        int timeZoneId{35};
         Ntp ntp;
         friend void to_json(nlohmann::json& j, const TimeStatus& v);
         friend void from_json(const nlohmann::json& j, TimeStatus& v);

@@ -4,7 +4,7 @@
 |---|---|
 | Status | Approved |
 | Implements | The two findings recorded in TODO.md on 2026-11-24 while removing Chinese text |
-| Affects | `vision/src/service/system/impl/TimeServiceImpl.cc`, `vision/src/service/system/dto/SystemTimeDto.h`, `vision/src/service/system/ITimeService.h`, `vision/test/test_time_service_impl.cc`, `vision/web/src/views/box/systemManagement/systemConfig/components/TimeConfigSet.vue`, `vision/src/app/app_init.cc`, `vision/CMakeLists.txt`, `vision/third-party.lock`, `vision/.gitignore`, `security/threat-model.md`, `TODO.md` |
+| Affects | `vision/src/service/system/impl/TimeServiceImpl.cc`, `vision/src/service/system/dto/SystemTimeDto.h`, `vision/src/service/system/ITimeService.h`, `vision/test/test_time_service_impl.cc`, `vision/web/src/views/box/systemManagement/systemConfig/components/TimeConfigSet.vue`, `vision/src/app/app_init.cc`, `vision/CMakeLists.txt`, `vision/third-party.lock`, `vision/.gitignore`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-24 ("Yes, fix both") |
 
 ## Problem and outcome
@@ -50,8 +50,8 @@ Out: whether a site may run NTP from the worker at all (host changes stay refuse
 | VND-2 | `test_time_service_impl.cc`: a service with no config files reports `timeZoneId 35` and `+00:00` | Owed, as VND-1 |
 | VND-3 | `test_time_service_impl.cc`: a stored `{"enable":0,"ntpServer":""}` is kept as written | Owed, as VND-1 |
 | VND-4 | Existing test "rejects invalid NTP configuration at service boundary" | Owed, as VND-1 |
-| VND-5 | Read the changed line; `vite build` | |
-| VND-6 | `fetch-third-party` with the new lock fetches and checks the font; search of the repo for the old file name finds only history | |
+| VND-5 | Read the changed line; `vite build` | 2026-11-24: `npx vite build` in `vision/web` passes |
+| VND-6 | `fetch-third-party` with the new lock fetches and checks the font; search of the repo for the old file name finds only history | 2026-11-24: `fetch-third-party --item font-dejavu-sans` fetched the archive, matched its SHA-256 and copied `data/DejaVuSans.ttf` (739 KB, SHA-256 `7da195a7…8954`, equal to the release's `ttf/DejaVuSans.ttf`); `rg -i sourcehans` over the repo finds only this spec, and `rg -i "source han"` only specs/0030's history. The renderer loading the file on a device is owed with VND-1 |
 
 ## Design
 
@@ -69,3 +69,4 @@ Out: whether a site may run NTP from the worker at all (host changes stay refuse
 ## Status log
 
 - 2026-11-24: Draft and Approved (Ibrahim Rayamah, "Yes, fix both").
+- 2026-11-24: Implemented in code. `clang++ -std=c++20 -fsyntax-only` passes on `TimeServiceImpl.cc` and `test_time_service_impl.cc` against the fetched third-party headers. The Catch2 suites stay owed until Docker Desktop runs here, so the status stays Approved.

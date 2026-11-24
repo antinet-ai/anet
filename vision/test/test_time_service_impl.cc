@@ -14,6 +14,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -81,11 +82,11 @@ struct TimeServiceTestConfig {
         // TimeZoneInfo.json — timezone persistence
         WriteJsonFile(
             cfgDir + "/TimeZoneInfo.json",
-            R"({"m_nTzWest":0,"m_nTZOffset":800,"m_nTZCitys":75,"m_strContent":"Beijing","m_value":"+08:00"})");
+            R"({"m_nTzWest":0,"m_nTZOffset":0,"m_nTZCitys":35,"m_strContent":"(UTC+00:00) Coordinated Universal Time","m_value":"+00:00"})");
 
         // NTPStatusConfig.json — NTP config
         WriteJsonFile(cfgDir + "/NTPStatusConfig.json",
-                      R"({"enable":0,"ntpServer":"ntp.aliyun.com","NTPPort":123,"interval":60})");
+                      R"({"enable":0,"ntpServer":"ntp.example","NTPPort":123,"interval":60})");
     }
 
     ~TimeServiceTestConfig() {
@@ -138,7 +139,7 @@ TEST_CASE("TimeServiceImpl: SyncNtp updates in-memory state", "[time][service]")
     SECTION("SyncNtp with enable=0 disables NTP in memory") {
         anet::vision::service::NtpConfig ntpCfg;
         ntpCfg.enable   = 0;
-        ntpCfg.server   = "ntp.aliyun.com";
+        ntpCfg.server   = "ntp.example";
         ntpCfg.port     = 123;
         ntpCfg.interval = 60;
 
@@ -285,14 +286,14 @@ TEST_CASE("TimeServiceImpl: persistence failure does not split runtime configura
     std::vector<anet::vision::service::TimeZoneItem> zones;
     const auto status = timeSvc.GetTimeStatus(zones);
     REQUIRE(status.ntp.enable == 0);
-    REQUIRE(status.ntp.server == "ntp.aliyun.com");
-    REQUIRE(status.timeZoneId == 75);
+    REQUIRE(status.ntp.server == "ntp.example");
+    REQUIRE(status.timeZoneId == 35);
     REQUIRE((std::getenv("TZ") == nullptr ? "" : std::getenv("TZ")) == old_environment);
 
     std::ifstream ntp_file(cfg.dir + "/conf/NTPStatusConfig.json");
     const auto persisted = nlohmann::json::parse(ntp_file);
     REQUIRE(persisted.at("enable") == 0);
-    REQUIRE(persisted.at("ntpServer") == "ntp.aliyun.com");
+    REQUIRE(persisted.at("ntpServer") == "ntp.example");
 }
 
 TEST_CASE("TimeServiceImpl: NTP synchronisation sends no query while host changes are refused",
@@ -345,10 +346,10 @@ TEST_CASE("TimeServiceImpl: invalid persisted configuration is sanitized", "[tim
     anet::vision::service::TimeServiceImpl timeSvc;
     std::vector<anet::vision::service::TimeZoneItem> zones;
     const auto status = timeSvc.GetTimeStatus(zones);
-    REQUIRE(status.timeZoneId == 75);
-    REQUIRE(status.timeZoneValue == "+08:00");
+    REQUIRE(status.timeZoneId == 35);
+    REQUIRE(status.timeZoneValue == "+00:00");
     REQUIRE(status.ntp.enable == 0);
-    REQUIRE(status.ntp.server == "ntp.aliyun.com");
+    REQUIRE(status.ntp.server.empty());
     REQUIRE(status.ntp.port == 123);
     REQUIRE(status.ntp.interval == 60);
 }
@@ -369,11 +370,26 @@ TEST_CASE("TimeServiceImpl: Construction with missing config files", "[time][ser
         std::vector<anet::vision::service::TimeZoneItem> zones;
         auto status = timeSvc.GetTimeStatus(zones);
 
-        // Default timezone is Beijing (+08:00), ID=75
-        REQUIRE(status.timeZoneId == 75);
-        REQUIRE(status.timeZoneValue == "+08:00");
-        // Default NTP is enabled
-        REQUIRE(status.ntp.enable == 1);
+        REQUIRE(status.timeZoneId == 35);
+        REQUIRE(status.timeZoneValue == "+00:00");
+        REQUIRE(status.ntp.enable == 0);
+        REQUIRE(status.ntp.server.empty());
+    }
+
+    SECTION("Keeps a stored configuration that is off and names no server") {
+        const std::string ntp_path = emptyDir + "/conf/NTPStatusConfig.json";
+        const std::string stored   = R"({"NTPPort":123,"enable":0,"interval":60,"ntpServer":""})";
+        WriteJsonFile(ntp_path, stored);
+
+        anet::vision::service::TimeServiceImpl timeSvc;
+        std::vector<anet::vision::service::TimeZoneItem> zones;
+        auto status = timeSvc.GetTimeStatus(zones);
+        REQUIRE(status.ntp.enable == 0);
+        REQUIRE(status.ntp.server.empty());
+
+        std::ifstream ntp_file(ntp_path);
+        const std::string after((std::istreambuf_iterator<char>(ntp_file)), std::istreambuf_iterator<char>());
+        REQUIRE(after == stored);
     }
 
     fs::remove_all(emptyDir);

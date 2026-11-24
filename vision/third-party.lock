@@ -473,20 +473,24 @@
       ]
     },
     {
-      "name": "font-source-han-sans-cn-regular",
-      "version": "unknown",
-      "licence": "OFL-1.1",
+      "name": "font-dejavu-sans",
+      "version": "2.37",
+      "licence": "Bitstream-Vera",
       "kind": "font",
-      "origin": "artifact-store",
-      "store_path": "font-source-han-sans-cn-regular.tar.gz",
-      "sha256": "6db702e2e7c68af0347a68ecc2b8b24b6ddc34410f928a7cc866278e642ebee9",
+      "origin": "upstream",
+      "url": "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2",
+      "sha256": "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7",
       "unpack": "tar",
-      "strip": 0,
-      "destination": ".",
-      "owns": [
-        "data/SOURCEHANSANSCN-REGULAR.OTF"
+      "strip": 1,
+      "take": "ttf",
+      "select": [
+        "DejaVuSans.ttf"
       ],
-      "note": "Source Han Sans CN Regular, used for on-screen text."
+      "destination": "data/font",
+      "owns": [
+        "data/font"
+      ],
+      "note": "DejaVu Sans, used for on-screen and alarm-picture text (Latin, Greek, Cyrillic)."
     },
     {
       "name": "rknn-runtime-library",
@@ -655,8 +659,8 @@
       "mode": "copy"
     },
     {
-      "path": "data/SOURCEHANSANSCN-REGULAR.OTF",
-      "target": "data/SOURCEHANSANSCN-REGULAR.OTF",
+      "path": "data/DejaVuSans.ttf",
+      "target": "data/font/DejaVuSans.ttf",
       "mode": "copy"
     },
     {

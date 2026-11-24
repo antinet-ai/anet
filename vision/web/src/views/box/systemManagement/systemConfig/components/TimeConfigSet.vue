@@ -167,7 +167,7 @@ watch(() => formData.value.syncWithPC, (val) => {
 })
 
 const updateDeviceTime = () => {
-  const timeZoneOffset = formData.value.timeZoneValue || '+08:00'
+  const timeZoneOffset = formData.value.timeZoneValue || '+00:00'
   const baseTime = moment(Number(formData.value.timestamp))
   formData.value.deviceTime = baseTime
     .utcOffset(timeZoneOffset)

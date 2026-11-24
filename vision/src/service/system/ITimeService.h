@@ -21,8 +21,8 @@ struct NtpConfig {
 
 /// Timezone descriptor for UI selection.
 struct TimeZoneItem {
-    std::string name;   ///< Timezone display name (e.g. "Asia/Shanghai").
-    std::string value;  ///< Timezone offset value (e.g. "+08:00").
+    std::string name;   ///< Timezone display name (e.g. "(UTC+00:00) Coordinated Universal Time").
+    std::string value;  ///< Timezone offset value (e.g. "+00:00").
     int id{0};          ///< Timezone numeric identifier.
 };
 
