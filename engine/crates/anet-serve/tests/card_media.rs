@@ -15,6 +15,30 @@ fn stub_card_chat_worker() {
     }
 }
 
+/// The models `/v1/models` lists, by name.
+async fn listed(
+    connection: &mut common::Connection,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let (status, list) = connection.request("GET", "/v1/models", None).await;
+    assert_eq!(status, 200, "{list}");
+    list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| (model["id"].as_str().unwrap().to_string(), model.clone()))
+        .collect()
+}
+
+/// A clip of one of anet-media's reference fixtures.
+fn media_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../anet-media/tests/fixtures")
+            .join(name),
+    )
+    .unwrap()
+}
+
 /// specs/0096 CVL-3 and CVL-4: images reach a card vision-language model as frames of the size it
 /// reported, each as an image part where it stood, on the three routes; audio and tools to it, and
 /// images to a text model, are refused before the worker is asked.
@@ -26,6 +50,11 @@ async fn the_card_vision_model_reads_images_as_frames() {
     let asked_path = directory.join("asked.jsonl");
     let running = start(&site, Some(stub_executable(&directory, &asked_path))).await;
     let mut connection = running.connect().await;
+    // specs/0099 SPL-6: the configuration names the media before the model loads.
+    let models = listed(&mut connection).await;
+    assert_eq!(models[VISION_MODEL]["media"], serde_json::json!(["vision"]));
+    assert_eq!(models[VISION_MODEL]["loaded"], false);
+    assert_eq!(models[CARD_MODEL]["media"], serde_json::json!([]));
     let image = png_data_url(40);
     let frame_bytes = (STUB_FRAME.width * STUB_FRAME.height * 3) as u64;
 
@@ -163,6 +192,12 @@ async fn the_card_transcribes_and_translates_wav_clips() {
     let running = start(&site, Some(stub_executable(&directory, &asked_path))).await;
     let mut connection = running.connect().await;
     let clip = tone_wav(0.5, 16_000);
+    // specs/0099 SPL-5: the speech model is listed before its first clip.
+    let speech = listed(&mut connection).await[SPEECH_MODEL].clone();
+    assert_eq!(speech["role"], "transcription");
+    assert_eq!(speech["media"], serde_json::json!(["audio"]));
+    assert_eq!(speech["loaded"], false);
+    assert_eq!(speech["estimated_bytes"], 2 * STUB_MODEL_BYTES as u64);
 
     let (status, kind, body) = post_audio(
         &mut connection,
@@ -201,8 +236,32 @@ async fn the_card_transcribes_and_translates_wav_clips() {
     assert_eq!(answer["segments"][1]["start"], 1.5);
     assert_eq!(answer["segments"][1]["text"], " is leaking.");
 
+    // specs/0099 SPL-3: a 44.1 kHz WAV and an M4A clip reach the worker resampled to 16 kHz.
+    for (clip, samples) in [
+        (tone_wav(0.5, 44_100), 8000),
+        (media_fixture("tone-440.m4a"), 0),
+    ] {
+        let (status, _, body) = post_audio(
+            &mut connection,
+            "/v1/audio/transcriptions",
+            &[("model", SPEECH_MODEL)],
+            Some(&clip),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let reached = asked(&asked_path).pop().unwrap()["samples"][0]
+            .as_u64()
+            .unwrap();
+        if samples > 0 {
+            assert!(reached.abs_diff(samples) <= 1, "{reached} samples");
+        } else {
+            assert!((15_000..=18_500).contains(&reached), "{reached} samples");
+        }
+    }
+    assert_eq!(listed(&mut connection).await[SPEECH_MODEL]["loaded"], true);
+
     let asked = asked(&asked_path);
-    assert_eq!(asked.len(), 3);
+    assert_eq!(asked.len(), 5);
     assert_eq!(asked[0]["transcribe"], "transcribe");
     assert_eq!(asked[0]["language"], "de");
     assert_eq!(asked[0]["samples"], serde_json::json!([8000]));
@@ -230,8 +289,8 @@ async fn speech_refusals_and_a_worker_that_dies() {
     let refusals: [Refusal; 5] = [
         (
             &[("model", SPEECH_MODEL)],
-            Some(tone_wav(0.5, 44_100)),
-            "16000",
+            Some(media_fixture("tone-440.opus")),
+            "Opus",
         ),
         (
             &[("model", SPEECH_MODEL)],
@@ -304,5 +363,51 @@ async fn speech_without_the_card_worker_is_refused() {
     .await;
     assert_ne!(status, 200, "{body}");
     assert!(body.contains("--npu-card-worker"), "{body}");
+    running.stop().await;
+}
+
+/// specs/0099 SPL-6: a card model whose configuration does not fit its role is left out of the
+/// list, beside the models that are listed.
+#[tokio::test]
+#[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
+async fn card_models_of_the_wrong_role_are_left_out_of_the_list() {
+    use anet_npu_card::testing::{SPEECH_CONFIGURATION, TEXT_CONFIGURATION, compiled_model_bytes};
+    use anet_trust::sign::BundleSpec;
+    use anet_trust::{BundleKind, ModelRole};
+    let site = speech_site();
+    import_language_model(
+        &site,
+        "speech-as-chat.hef",
+        4,
+        &compiled_model_bytes(SPEECH_CONFIGURATION, 4096, 0),
+    );
+    let source = common::site_directory(&site, "source-chat-as-speech");
+    std::fs::write(
+        source.join("chat-as-speech.hef"),
+        compiled_model_bytes(TEXT_CONFIGURATION, 4096, 0),
+    )
+    .unwrap();
+    common::import_bundle(
+        &site,
+        &source,
+        &BundleSpec {
+            role: ModelRole::transcription(),
+            kind: BundleKind::Base,
+            version: 2,
+            base_bundle: None,
+            entry: "chat-as-speech.hef".to_string(),
+        },
+    );
+    let running = start(&site, None).await;
+    let mut connection = running.connect().await;
+    let names: Vec<String> = listed(&mut connection).await.into_keys().collect();
+    assert_eq!(
+        names,
+        [
+            CARD_MODEL.to_string(),
+            SPEECH_MODEL.to_string(),
+            anet_test_support::SIGNED_MODEL_NAME.to_string()
+        ]
+    );
     running.stop().await;
 }

@@ -4,14 +4,16 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "Decodes the images (PNG, JPEG) and audio (WAV) a chat request carries into pixels and samples through Rust decoders only, checking the header's size against the site's bounds before any pixel or sample is read (specs/0026, VIS-2)"
+description = "Decodes the images (PNG, JPEG) and audio (WAV, FLAC, MP3, AAC, Vorbis) a request carries into pixels and samples through Rust decoders only, checking the header's size against the site's bounds before any pixel or sample is read (specs/0026, VIS-2; specs/0099)"
 
 [package.metadata.anet]
 release = true
 
 [dependencies]
-hound = "3.5.1"
 png = "0.18.1"
+rubato = "5.1.0"
+# Only the containers and codecs of specs/0099 SPL-1; no metadata readers, no SIMD.
+symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "adpcm", "flac", "mp3", "isomp4", "aac", "ogg", "vorbis"] }
 thiserror = "2.0.3"
 # 0.5.15 panics on crafted baseline JPEGs (zune-image issue 409, found by this
 # crate's fuzz target on 2026-11-08); the fix is in the 0.5.16 release
@@ -19,6 +21,7 @@ thiserror = "2.0.3"
 zune-jpeg = "0.5.16-rc3"
 
 [dev-dependencies]
+hound = "3.5.1"
 jpeg-encoder = "0.7.1"
 
 [lints]

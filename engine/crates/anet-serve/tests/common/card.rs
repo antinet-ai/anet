@@ -9,6 +9,9 @@ use anet_npu_card::protocol::{
     CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, Frame, FromWorker, GeneratedCall, GenerationEnd,
     LanguageKind, SpeechSegment, ToWorker,
 };
+use anet_npu_card::testing::{
+    SPEECH_CONFIGURATION, TEXT_CONFIGURATION, VISION_CONFIGURATION, compiled_model_bytes,
+};
 use anet_serve::NpuCardConfig;
 use anet_serve::worker::protocol::Packet;
 pub use anet_test_support::SignedModelSite as Site;
@@ -258,7 +261,7 @@ pub fn card_site() -> Site {
         &site,
         &format!("{CARD_MODEL}.hef"),
         2,
-        &vec![0x5a; STUB_MODEL_BYTES],
+        &compiled_model_bytes(TEXT_CONFIGURATION, STUB_MODEL_BYTES, 0x5a),
     );
     site
 }
@@ -384,7 +387,7 @@ pub fn vision_site() -> Site {
         &site,
         &format!("{VISION_MODEL}.hef"),
         3,
-        &vec![0x3c; STUB_MODEL_BYTES],
+        &compiled_model_bytes(VISION_CONFIGURATION, STUB_MODEL_BYTES, 0x3c),
     );
     site
 }
@@ -395,7 +398,11 @@ pub fn speech_site() -> Site {
     let site = card_site();
     let source = super::site_directory(&site, "source-speech");
     let entry = format!("{SPEECH_MODEL}.hef");
-    std::fs::write(source.join(&entry), vec![0x2a; STUB_MODEL_BYTES]).unwrap();
+    std::fs::write(
+        source.join(&entry),
+        compiled_model_bytes(SPEECH_CONFIGURATION, STUB_MODEL_BYTES, 0x2a),
+    )
+    .unwrap();
     super::import_bundle(
         &site,
         &source,

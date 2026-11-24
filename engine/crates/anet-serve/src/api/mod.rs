@@ -544,10 +544,16 @@ async fn models(
     headers: HeaderMap,
 ) -> Result<Json<ModelList>, ApiError> {
     let session = state.authenticate(&connection, &headers)?;
-    let models = state
+    let mut models = state
         .engine
         .models(&session)
         .map_err(|error| state.settle(&connection, error))?;
+    models.extend(
+        state
+            .transcriptions
+            .models(&session)
+            .map_err(|error| state.settle(&connection, error))?,
+    );
     Ok(Json(ModelList {
         object: "list",
         data: models.into_iter().map(model_object).collect(),

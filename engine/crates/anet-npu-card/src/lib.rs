@@ -7,8 +7,11 @@
     all(feature = "runtime", target_os = "linux", card_language_models)
 ))]
 mod answer;
+pub mod compiled;
 pub mod protocol;
 pub mod streams;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 #[cfg(all(feature = "runtime", target_os = "linux"))]
 mod bridge;

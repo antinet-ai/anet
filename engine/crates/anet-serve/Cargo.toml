@@ -61,6 +61,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [dev-dependencies]
+anet-npu-card = { path = "../anet-npu-card", features = ["test-support"] }
 anet-client = { path = "../anet-client" }
 anet-test-support = { path = "../anet-test-support" }
 anet-sensors = { path = "../anet-sensors" }

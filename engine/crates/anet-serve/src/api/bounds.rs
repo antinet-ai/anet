@@ -38,6 +38,10 @@ pub struct BoundedRequest {
     pub tool_plan: Option<ToolPlan>,
 }
 
+/// The `input_audio.format` names the audio decoder reads (specs/0099 SPL-4); the decoder
+/// recognises the clip from its bytes.
+const CHAT_AUDIO_FORMATS: [&str; 7] = ["wav", "mp3", "flac", "m4a", "mp4", "aac", "ogg"];
+
 fn bound(field: &'static str, reason: impl Into<String>) -> ServeError {
     ServeError::Bound {
         field,
@@ -211,7 +215,7 @@ impl<'settings> MediaCollector<'settings> {
     }
 
     /// A user message's content: a string, or parts of `text`, `image_url`
-    /// (a `data:` URL of a PNG or JPEG) and `input_audio` (base64 WAV);
+    /// (a `data:` URL of a PNG or JPEG) and `input_audio` (base64 audio, specs/0099);
     /// each medium becomes the marker in the text and an item here.
     fn user_content(
         &mut self,
@@ -263,8 +267,14 @@ impl<'settings> MediaCollector<'settings> {
                         bound("messages", name("an input_audio part needs input_audio"))
                     })?;
                     let format = audio.get("format").and_then(serde_json::Value::as_str);
-                    if format != Some("wav") {
-                        return Err(bound("messages", name("input_audio.format must be wav")));
+                    if !format.is_some_and(|format| CHAT_AUDIO_FORMATS.contains(&format)) {
+                        return Err(bound(
+                            "messages",
+                            name(&format!(
+                                "input_audio.format must be one of {}",
+                                CHAT_AUDIO_FORMATS.join(", ")
+                            )),
+                        ));
                     }
                     let data = audio
                         .get("data")
@@ -384,11 +394,10 @@ impl<'settings> MediaCollector<'settings> {
         name: &dyn Fn(&str) -> String,
     ) -> Result<(), ServeError> {
         self.check_count(name)?;
-        let audio = anet_media::decode_wav(
+        let audio = anet_media::decode_audio(
             bytes,
             &anet_media::AudioBounds {
                 max_seconds: f64::from(self.settings.max_audio_seconds),
-                required_sample_rate: None,
             },
         )
         .map_err(|error| bound("messages", name(&error.to_string())))?;
@@ -738,6 +747,76 @@ mod tests {
             tool_choice: None,
             parallel_tool_calls: None,
         }
+    }
+
+    fn audio_request(format: &str, clip: &[u8]) -> ChatCompletionRequest {
+        use base64::Engine;
+        serde_json::from_value(serde_json::json!({
+            "model": "assistant",
+            "messages": [{ "role": "user", "content": [
+                { "type": "text", "text": "What is said?" },
+                { "type": "input_audio", "input_audio": {
+                    "format": format,
+                    "data": base64::engine::general_purpose::STANDARD.encode(clip),
+                } }
+            ]}],
+        }))
+        .unwrap()
+    }
+
+    fn media_fixture(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../anet-media/tests/fixtures")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// specs/0099 SPL-4: a FLAC clip reaches the conversation as samples at its own rate, which the
+    /// model's projector then checks; a format the decoder does not read is refused by name.
+    #[test]
+    fn chat_audio_takes_the_decoders_formats() {
+        let bounded = bound_request(
+            audio_request("flac", &media_fixture("tone-440.flac")),
+            &ServeSettings::default(),
+        )
+        .unwrap();
+        match &bounded.conversation.media[..] {
+            [
+                MediaItem {
+                    kind:
+                        MediaKind::Audio {
+                            sample_rate,
+                            samples,
+                        },
+                    ..
+                },
+            ] => {
+                assert_eq!(*sample_rate, 22_050);
+                assert!(samples.len() > 20_000, "{} samples", samples.len());
+            }
+            other => panic!("expected one audio item, found {other:?}"),
+        }
+        let Err(refused) = bound_request(
+            audio_request("opus", &media_fixture("tone-440.opus")),
+            &ServeSettings::default(),
+        ) else {
+            panic!("the format opus was taken");
+        };
+        assert!(
+            refused
+                .to_string()
+                .contains("input_audio.format must be one of"),
+            "{refused}"
+        );
+        let Err(refused) = bound_request(
+            audio_request("ogg", &media_fixture("tone-440.opus")),
+            &ServeSettings::default(),
+        ) else {
+            panic!("an Opus clip was taken");
+        };
+        assert!(refused.to_string().contains("Opus"), "{refused}");
     }
 
     /// specs/0091 TPD-3 and TPD-4.

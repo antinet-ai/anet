@@ -1,6 +1,6 @@
 //! OpenAI's speech-to-text routes (specs/0097 CST-3, CST-4): `POST /v1/audio/transcriptions` and
-//! `POST /v1/audio/translations` take a `multipart/form-data` body with a WAV `file` at 16 kHz and
-//! a `model`, and answer with the text as JSON, as plain text, or with its segments.
+//! `POST /v1/audio/translations` take a `multipart/form-data` body with an audio `file` (WAV, FLAC, MP3,
+//! AAC or Vorbis, resampled to 16 kHz, specs/0099) and a `model`, and answer with the text as JSON, as plain text, or with its segments.
 
 use super::{ApiError, AppState, ConnectionInfo};
 use crate::errors::ServeError;
@@ -120,7 +120,7 @@ async fn read_form(headers: &HeaderMap, body: Bytes) -> Result<AudioForm, ServeE
         }
     }
     Ok(AudioForm {
-        file: file.ok_or_else(|| bound("file", "a WAV file is required"))?,
+        file: file.ok_or_else(|| bound("file", "an audio file is required"))?,
         model: model.ok_or_else(|| bound("model", "a model name is required"))?,
         language,
         format: format.unwrap_or(AnswerFormat::Json),
@@ -202,21 +202,25 @@ async fn speech_to_text(
         state.refuse_recorded(&session, super::bounds::bound_model_name(Some(form.model)))?;
     let audio = state.refuse_recorded(
         &session,
-        anet_media::decode_wav(
+        anet_media::decode_audio(
             &form.file,
             &anet_media::AudioBounds {
                 max_seconds: f64::from(settings.max_audio_seconds),
-                required_sample_rate: Some(SPEECH_SAMPLE_RATE),
             },
         )
         .map_err(|error| bound("file", error.to_string())),
     )?;
+    let samples = state.refuse_recorded(
+        &session,
+        anet_media::resample_mono(&audio.samples, audio.sample_rate, SPEECH_SAMPLE_RATE)
+            .map_err(|error| bound("file", error.to_string())),
+    )?;
     let _slot = state.take_slot(&session, settings.max_requests_per_session)?;
-    let duration_seconds = audio.samples.len() as f64 / f64::from(SPEECH_SAMPLE_RATE);
+    let duration_seconds = samples.len() as f64 / f64::from(SPEECH_SAMPLE_RATE);
     let transcriptions = Arc::clone(&state.transcriptions);
     let language = form.language.clone();
     let segments = tokio::task::spawn_blocking(move || {
-        transcriptions.transcribe(&session, &model, &audio.samples, task, language)
+        transcriptions.transcribe(&session, &model, &samples, task, language)
     })
     .await
     .map_err(|error| ServeError::Engine(format!("the transcription stopped: {error}")))??;

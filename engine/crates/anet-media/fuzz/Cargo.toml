@@ -24,8 +24,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "decode_wav"
-path = "fuzz_targets/decode_wav.rs"
+name = "decode_audio"
+path = "fuzz_targets/decode_audio.rs"
 test = false
 doc = false
 bench = false
