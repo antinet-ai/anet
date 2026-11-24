@@ -1,8 +1,8 @@
-//! The tensors that cross between the service and the card worker (specs/0088 NPC-5): float32
+//! The tensors that cross between the service and an accelerator worker (specs/0088 NPC-5): float32
 //! values, little-endian, one binary part per stream, every stream of the model once and in the
 //! model's order.
 
-use crate::protocol::StreamDescription;
+use crate::StreamDescription;
 
 const FLOAT_BYTES: usize = std::mem::size_of::<f32>();
 

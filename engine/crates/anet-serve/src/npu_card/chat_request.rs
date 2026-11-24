@@ -8,13 +8,15 @@ use crate::errors::ServeError;
 use anet_decide::elsewhere::ElsewhereError;
 use anet_explain::chat::{CompletionRequest, Message, Role};
 use anet_explain::tokenizer::{MediaItem, MediaKind, Tokenizer};
-use anet_npu_card::protocol::{Frame, GeneratedCall, GenerationSettings, ToWorker};
+use anet_worker_protocol::{Frame, GeneratedCall, GenerationSettings, ToWorker};
 use std::collections::BTreeMap;
 
-pub(crate) fn not_on_the_card(what: &str) -> ServeError {
+/// A request the worker's runtime cannot answer, refused naming where the model runs (`host`,
+/// such as "an NPU card").
+pub(crate) fn not_on(host: &str, what: &str) -> ServeError {
     ServeError::Bound {
         field: "model",
-        reason: format!("the model runs on an NPU card, which cannot {what}"),
+        reason: format!("the model runs on {host}, which cannot {what}"),
     }
 }
 
@@ -41,16 +43,17 @@ pub(super) fn generate_message(
     request: &CompletionRequest,
     tools: Option<&TemplateTools>,
     frame: Option<Frame>,
+    host: &str,
 ) -> Result<(ToWorker, Vec<Vec<u8>>), ServeError> {
     let frames = match frame {
         None if !request.media.is_empty() => {
-            return Err(not_on_the_card("read images or audio with a text model"));
+            return Err(not_on(host, "read images or audio with a text model"));
         }
         None => Vec::new(),
         Some(_) if tools.is_some() => {
-            return Err(not_on_the_card("call tools with a vision-language model"));
+            return Err(not_on(host, "call tools with a vision-language model"));
         }
-        Some(frame) => card_frames(&request.media, frame)?,
+        Some(frame) => card_frames(&request.media, frame, host)?,
     };
     let sampler = request.sampler_config.plain_settings();
     let unsupported = sampler
@@ -58,22 +61,23 @@ pub(super) fn generate_message(
         .iter()
         .find(|step| !(tools.is_some() && **step == GRAMMAR_STEP));
     if let Some(step) = unsupported {
-        return Err(not_on_the_card(&format!(
-            "apply the sampling step {step}, which response formats need"
-        )));
+        return Err(not_on(
+            host,
+            &format!("apply the sampling step {step}, which response formats need"),
+        ));
     }
     let max_tokens = request
         .max_response_tokens
         .ok_or_else(|| ServeError::Bound {
             field: "max_tokens",
-            reason: "a model on an NPU card needs a token limit".to_string(),
+            reason: format!("a model on {host} needs a token limit"),
         })?;
     let temperature = if sampler.greedy {
         0.0
     } else {
         sampler.temperature.ok_or_else(|| ServeError::Bound {
             field: "temperature",
-            reason: "a sampled answer on an NPU card needs a temperature".to_string(),
+            reason: format!("a sampled answer on {host} needs a temperature"),
         })?
     };
     let top_k = match sampler.top_k {
@@ -154,7 +158,7 @@ fn vision_message(role: &str, content: &str) -> String {
 }
 
 /// Each image resized to the model's frame (CVL-3); audio is refused (CVL-4).
-fn card_frames(media: &[MediaItem], frame: Frame) -> Result<Vec<Vec<u8>>, ServeError> {
+fn card_frames(media: &[MediaItem], frame: Frame, host: &str) -> Result<Vec<Vec<u8>>, ServeError> {
     media
         .iter()
         .map(|item| match &item.kind {
@@ -171,7 +175,7 @@ fn card_frames(media: &[MediaItem], frame: Frame) -> Result<Vec<Vec<u8>>, ServeE
                         reason: error.to_string(),
                     })
             }
-            MediaKind::Audio { .. } => Err(not_on_the_card("read audio")),
+            MediaKind::Audio { .. } => Err(not_on(host, "read audio")),
         })
         .collect()
 }

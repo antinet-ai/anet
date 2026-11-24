@@ -21,20 +21,19 @@ use crate::errors::ServeError;
 use anet_decide::elsewhere::{ElsewhereError, ModelElsewhere, StartElsewhere, StartedElsewhere};
 use anet_decide::errors::InferError;
 use anet_decide::{ElementKind, NamedTensor, TensorSpec};
-use anet_npu_card::protocol::StreamDescription;
 use anet_trust::{Sha256Digest, VerifiedBundle};
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-use std::path::Path;
+use anet_worker_protocol::StreamDescription;
 use std::path::PathBuf;
 
-/// Records a model's load on the card, or its refusal, with the device and the worker's SHA-256
-/// (specs/0094 CCR-2, specs/0097 CST-5).
+/// Records a model's load in a worker, or its refusal, with the device and the worker's SHA-256
+/// (specs/0094 CCR-2, specs/0097 CST-5, specs/0100 ILM-4).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn record_card_load(
+pub(crate) fn record_worker_load(
     log: &anet_trust::SecurityLog,
     bundle: Sha256Digest,
     role: &anet_trust::ModelRole,
     version: u64,
+    device: &str,
     outcome: Result<Sha256Digest, &ServeError>,
 ) -> Result<(), ServeError> {
     use anet_trust::{SecurityEvent, SecurityEventKind};
@@ -47,7 +46,7 @@ pub(crate) fn record_card_load(
         .field("bundle", bundle)
         .field("role", role.as_str())
         .field("version", version)
-        .field("device", "npu-card");
+        .field("device", device);
     let event = match outcome {
         Ok(runtime) => event.field("runtime", runtime),
         Err(error) => event.display_field("error", error),
@@ -55,6 +54,33 @@ pub(crate) fn record_card_load(
     log.record(event)?;
     Ok(())
 }
+
+/// How a worker process is started (specs/0088 NPC-8, specs/0100 ILM-4): the executable, the
+/// cgroup directory it is capped under, the name of its group and of the worker in messages, the
+/// CPU it may use, and the only environment it gets.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Launch<'a> {
+    pub(crate) executable: &'a std::path::Path,
+    pub(crate) cgroup_directory: &'a std::path::Path,
+    pub(crate) group_name: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) cpu_cores: Option<f64>,
+    pub(crate) environment: &'a [(&'a str, &'a str)],
+}
+
+/// The card runtime's setting for its log files, and the value that switches them off: the
+/// runtime writes a log file in the working directory unless told not to; the worker's runtime
+/// logs to standard error only, which the service passes on (seen 2026-11-23).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const CARD_ENVIRONMENT: [(&str, &str); 1] = [("ANET_ACCEL_RT_LOGGER_PATH", "NONE")];
+
+/// The CPU a card worker may use: it moves frames and quantizes them; the card computes.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const CARD_WORKER_CPU_CORES: f64 = 1.0;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const CARD_WORKER_LABEL: &str = "the NPU card worker";
 
 /// What `anet serve --npu-card-worker <file> --npu-card-cgroup <dir>` names.
 #[derive(Debug, Clone)]
@@ -69,20 +95,37 @@ pub struct NpuCardConfig {
 /// recorded as the runtime of every model on a card (NPC-9).
 #[derive(Debug, Clone)]
 pub struct CardWorkers {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     config: NpuCardConfig,
     pub(crate) digest: Sha256Digest,
 }
 
 impl CardWorkers {
-    pub fn new(config: NpuCardConfig) -> Result<Self, ServeError> {
-        if !cfg!(any(target_os = "linux", target_os = "android")) {
-            return Err(ServeError::WorkerConfig(
-                "the NPU card worker runs on Linux only".to_string(),
-            ));
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn launch(&self) -> Launch<'_> {
+        Launch {
+            executable: &self.config.executable,
+            cgroup_directory: &self.config.cgroup_directory,
+            group_name: "anet-npu-card",
+            label: CARD_WORKER_LABEL,
+            cpu_cores: Some(CARD_WORKER_CPU_CORES),
+            environment: &CARD_ENVIRONMENT,
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn new(config: NpuCardConfig) -> Result<Self, ServeError> {
         crate::worker::cap::check_configuration(Some(&config.cgroup_directory))?;
         let digest = crate::typed::runner::executable_digest(&config.executable)?;
         Ok(Self { config, digest })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pub fn new(config: NpuCardConfig) -> Result<Self, ServeError> {
+        Err(ServeError::WorkerConfig(format!(
+            "the NPU card worker {} runs on Linux only",
+            config.executable.display()
+        )))
     }
 }
 
@@ -93,12 +136,7 @@ impl StartElsewhere for CardWorkers {
         entry: &str,
         memory_bytes: u64,
     ) -> Result<StartedElsewhere, ElsewhereError> {
-        let (mut worker, started) = CardWorker::start(
-            &self.config.executable,
-            &self.config.cgroup_directory,
-            bundle,
-            memory_bytes,
-        )?;
+        let (mut worker, started) = self.start_worker(bundle, memory_bytes)?;
         let loaded = worker.load(entry)?;
         let precision = native_types(&loaded.inputs);
         let inputs = tensor_specs(&loaded.inputs)?;
@@ -111,15 +149,35 @@ impl StartElsewhere for CardWorkers {
             outputs,
             precision,
             target: loaded.card,
-            runtime_name: format!("anet-npu-card (runtime line {})", started.line),
+            runtime_name: format!("anet-npu-card ({})", started.runtime),
             runtime_digest: self.digest,
         })
     }
 }
 
+impl CardWorkers {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn start_worker(
+        &self,
+        bundle: VerifiedBundle,
+        memory_bytes: u64,
+    ) -> Result<(CardWorker, Started), ElsewhereError> {
+        CardWorker::start(self.launch(), bundle, memory_bytes)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn start_worker(
+        &self,
+        _bundle: VerifiedBundle,
+        _memory_bytes: u64,
+    ) -> Result<(CardWorker, Started), ElsewhereError> {
+        Err(failed("runs on Linux only"))
+    }
+}
+
 /// What the worker said when it started.
-struct Started {
-    line: u32,
+pub(crate) struct Started {
+    pub(crate) runtime: String,
 }
 
 /// What the worker said once the model was on the card.
@@ -129,8 +187,12 @@ struct Loaded {
     outputs: Vec<StreamDescription>,
 }
 
+/// A worker process speaking the worker protocol: the NPU card worker, or the Intel
+/// language-model worker (specs/0100).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-struct CardWorker {
+pub(crate) struct CardWorker {
+    /// How the worker is named in failures, such as "the NPU card worker".
+    label: &'static str,
     child: std::process::Child,
     reader: crate::worker::transport::ChannelReader,
     writer: crate::worker::transport::ChannelWriter,
@@ -145,7 +207,7 @@ struct CardWorker {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-struct CardWorker {
+pub(crate) struct CardWorker {
     inputs: Vec<StreamDescription>,
     outputs: Vec<StreamDescription>,
 }
@@ -156,15 +218,6 @@ fn failed(what: impl std::fmt::Display) -> ElsewhereError {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 impl CardWorker {
-    fn start(
-        _executable: &Path,
-        _cgroup_directory: &Path,
-        _bundle: VerifiedBundle,
-        _memory_bytes: u64,
-    ) -> Result<(Self, Started), ElsewhereError> {
-        Err(failed("runs on Linux only"))
-    }
-
     fn load(&mut self, _entry: &str) -> Result<Loaded, ElsewhereError> {
         Err(failed("runs on Linux only"))
     }

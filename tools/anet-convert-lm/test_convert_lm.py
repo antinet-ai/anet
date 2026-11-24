@@ -57,10 +57,24 @@ def test_the_command_refuses_a_non_empty_output(tmp_path: Path) -> None:
     out.mkdir()
     (out / "left-over").write_text("x")
     completed = subprocess.run(
-        [sys.executable, str(Path(convert_lm.__file__)), str(checkpoint), str(out), "--weights", "int4"],
+        [sys.executable, str(Path(convert_lm.__file__)), str(checkpoint), str(out), "--weights", "int4", "--name", "qwen3"],
         capture_output=True,
         text=True,
         check=False,
     )
     assert completed.returncode == 1
     assert "is not empty" in completed.stderr
+
+
+@pytest.mark.parametrize("name", ["", "../up", "openvino_model", "has space", "-dash"])
+def test_a_name_the_service_cannot_list_is_refused(name: str) -> None:
+    with pytest.raises(convert_lm.ConversionError, match="is not a model name"):
+        convert_lm.check_name(name)
+
+
+def test_the_model_files_take_the_name(tmp_path: Path) -> None:
+    for extension in ("xml", "bin"):
+        (tmp_path / f"openvino_model.{extension}").write_text(extension)
+    renamed = convert_lm.name_model_files(tmp_path, "qwen3-0.6b")
+    assert renamed == {"openvino_model.xml": "qwen3-0.6b.xml", "openvino_model.bin": "qwen3-0.6b.bin"}
+    assert (tmp_path / "qwen3-0.6b.xml").read_text() == "xml"

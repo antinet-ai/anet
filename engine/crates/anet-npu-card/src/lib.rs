@@ -1,6 +1,6 @@
-//! Decision models on NPU cards (specs/0088): what the anet service and its card worker say to
-//! each other, the check of the tensors that cross between them, and, with the `runtime`
-//! feature, the worker itself, built against one line of the card runtime.
+//! Models on NPU cards (specs/0088): the reader of a compiled model's configuration and, with the
+//! `runtime` feature, the card worker itself, built against one line of the card runtime. The
+//! worker speaks `anet-worker-protocol`.
 
 #[cfg(any(
     test,
@@ -8,8 +8,6 @@
 ))]
 mod answer;
 pub mod compiled;
-pub mod protocol;
-pub mod streams;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 

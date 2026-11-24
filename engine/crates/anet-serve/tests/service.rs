@@ -110,6 +110,7 @@ impl Site {
             console: None,
             typed_runner: None,
             npu_card: None,
+            lm_worker: None,
             socket_group: None,
             release: None,
             memory_bytes: 1 << 30,
@@ -369,7 +370,7 @@ impl StubEngine {
             loaded: *self.loaded.lock().unwrap(),
             media: Vec::new(),
             prefix_store_megabytes: 0,
-            runs_on_card: false,
+            host: anet_serve::engine::ModelHost::Engine,
         }
     }
 }

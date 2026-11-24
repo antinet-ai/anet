@@ -1,0 +1,16 @@
+[package]
+name = "anet-worker-protocol"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The protocol between the anet service and its accelerator workers, the NPU card worker and the Intel language-model worker (specs/0088, specs/0100 ILM-3)"
+
+[dependencies]
+anet-worker-channel = { path = "../anet-worker-channel" }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = "1.0.140"
+thiserror = "2.0.3"
+
+[lints]
+workspace = true

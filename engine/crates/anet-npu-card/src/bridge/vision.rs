@@ -2,7 +2,7 @@
 
 use super::language::{AnswerSink, forward_piece, forward_prompted, raw_settings};
 use super::{BridgeError, MESSAGE_BYTES, OK, error_from};
-use crate::protocol::{Frame, GenerationEnd, GenerationSettings};
+use anet_worker_protocol::{Frame, GenerationEnd, GenerationSettings};
 use std::ffi::{CString, c_char, c_int, c_void};
 
 #[repr(C)]
@@ -98,7 +98,7 @@ impl VisionModel {
         let expected = self.frame.bytes();
         if let Some(frame) = frames.iter().find(|frame| frame.len() as u64 != expected) {
             return Err(BridgeError::Refused {
-                code: crate::protocol::RefusalCode::InvalidInput,
+                code: anet_worker_protocol::RefusalCode::InvalidInput,
                 message: format!(
                     "a frame of {} bytes was sent; the model takes {}x{} RGB frames of {expected}",
                     frame.len(),

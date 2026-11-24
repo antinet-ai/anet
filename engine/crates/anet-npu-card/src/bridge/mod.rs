@@ -2,7 +2,7 @@
 //! a raw pointer: one call to list the cards, one to read a compiled model, and a model on the card
 //! that runs frames and closes itself when dropped.
 
-use crate::protocol::{RefusalCode, StreamDescription};
+use anet_worker_protocol::{RefusalCode, StreamDescription};
 use serde::Deserialize;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 

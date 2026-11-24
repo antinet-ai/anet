@@ -53,9 +53,17 @@ pub struct ModelInfo {
     /// for its stored prefixes, counted in `estimated_bytes`; 0 for an
     /// embedding model (specs/0077, EFM-10).
     pub prefix_store_megabytes: u32,
-    /// The entry is compiled for an NPU card and loads through the card
-    /// worker (specs/0094, CCR-1).
-    pub runs_on_card: bool,
+    /// Where the model runs: the engine, the NPU card worker (specs/0094,
+    /// CCR-1) or the Intel language worker (specs/0100, ILM-4).
+    pub host: ModelHost,
+}
+
+/// The runtime a language model loads in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelHost {
+    Engine,
+    NpuCard,
+    IntelWorker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -552,12 +560,19 @@ impl ManagedEngine<WithCard<InProcessRuntime>> {
         log: Arc<SecurityLog>,
         budget: Arc<EngineBudget>,
         card_workers: Option<CardWorkers>,
+        intel_workers: Option<crate::lm_worker::IntelWorkers>,
     ) -> Self {
         let runtime = InProcessRuntime {
             store: Arc::clone(&store),
             budget: Arc::clone(&budget),
         };
-        let runtime = WithCard::new(runtime, card_workers, Arc::clone(&store), budget);
+        let runtime = WithCard::new(
+            runtime,
+            card_workers,
+            intel_workers,
+            Arc::clone(&store),
+            budget,
+        );
         Self::with_runtime(store, access, log, runtime)
     }
 }
@@ -650,6 +665,9 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             return card_model_info(name, summary, loaded);
         }
         let settings = self.access.settings().serve;
+        if crate::lm_worker::runs_on_intel(&summary.entry) {
+            return intel_model_info(name, summary, loaded, settings.context_tokens);
+        }
         let repack = matches!(settings.device, ServeDevice::Cpu) && settings.repack;
         // A chat model's context has a sequence for every request it
         // computes at once (specs/0063), and its load reserves the store
@@ -701,7 +719,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             loaded,
             media,
             prefix_store_megabytes,
-            runs_on_card: false,
+            host: ModelHost::Engine,
         })
     }
 
@@ -806,8 +824,36 @@ pub(crate) fn card_listing(
         loaded,
         media,
         prefix_store_megabytes: 0,
-        runs_on_card: true,
+        host: ModelHost::NpuCard,
     }
+}
+
+/// A language model in OpenVINO IR, listed with what its load on the Intel worker reserves
+/// (specs/0100 ILM-4); a bundle whose weights or configuration cannot be read is left out.
+fn intel_model_info(
+    name: &str,
+    summary: BundleSummary,
+    loaded: bool,
+    context_tokens: u32,
+) -> Result<ModelInfo, ServeError> {
+    let estimated_bytes = crate::lm_worker::estimated_bytes(&summary.entry_path, context_tokens)
+        .map_err(|reason| ServeError::IntelModel {
+            model: name.to_string(),
+            reason,
+        })?;
+    Ok(ModelInfo {
+        name: name.to_string(),
+        role: summary.role,
+        digest: summary.digest,
+        version: summary.version,
+        signer: summary.signer,
+        bytes: summary.bytes,
+        estimated_bytes,
+        loaded,
+        media: Vec::new(),
+        prefix_store_megabytes: 0,
+        host: ModelHost::IntelWorker,
+    })
 }
 
 /// The media a projector's header says it reads (specs/0026, VIS-8).
@@ -844,7 +890,11 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             let digest = summary.digest;
             match self.info_of(&name, summary, is_loaded) {
                 Ok(info) => models.push(info),
-                Err(error @ (ServeError::Estimate { .. } | ServeError::CompiledModel { .. })) => {
+                Err(
+                    error @ (ServeError::Estimate { .. }
+                    | ServeError::CompiledModel { .. }
+                    | ServeError::IntelModel { .. }),
+                ) => {
                     tracing::warn!(model = %name, bundle = %digest, %error, "model left out of the list");
                 }
                 Err(error) => return Err(error),

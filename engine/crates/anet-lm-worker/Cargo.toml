@@ -1,0 +1,28 @@
+[package]
+name = "anet-lm-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "The Intel language-model worker (specs/0100): language models in OpenVINO IR, read from sealed copies, answered through the engine/lm runtime on the CPU or an Intel GPU"
+
+[dependencies]
+anet-worker-channel = { path = "../anet-worker-channel" }
+anet-worker-protocol = { path = "../anet-worker-protocol" }
+serde_json = "1.0.140"
+thiserror = "2.0.3"
+
+[build-dependencies]
+cc = { version = "1.2.61", optional = true }
+
+[features]
+# Builds the worker executable against the runtime named by ANET_LM_RUNTIME (include/ and lib/)
+# and the OpenVINO archive named by ANET_LM_OPENVINO; off, the crate holds the file selection only.
+runtime = ["dep:cc"]
+
+[[bin]]
+name = "anet-lm-worker"
+required-features = ["runtime"]
+
+[lints]
+workspace = true

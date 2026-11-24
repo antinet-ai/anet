@@ -41,6 +41,7 @@ impl ManagedEngine<WithCard<WorkerRuntime>> {
         budget: Arc<EngineBudget>,
         config: WorkerConfig,
         card_workers: Option<CardWorkers>,
+        intel_workers: Option<crate::lm_worker::IntelWorkers>,
     ) -> Result<Self, ServeError> {
         let supervisor = Arc::new(Supervisor::new(
             config,
@@ -52,7 +53,13 @@ impl ManagedEngine<WithCard<WorkerRuntime>> {
             budget: Arc::clone(&budget),
             supervisor,
         };
-        let runtime = WithCard::new(runtime, card_workers, Arc::clone(&store), budget);
+        let runtime = WithCard::new(
+            runtime,
+            card_workers,
+            intel_workers,
+            Arc::clone(&store),
+            budget,
+        );
         Ok(Self::with_runtime(store, access, log, runtime))
     }
 }

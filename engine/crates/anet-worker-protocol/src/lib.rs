@@ -1,6 +1,8 @@
-//! The card worker's protocol, version 3 (specs/0088 NPC-1, specs/0092 CLM-3, specs/0094 CCR-7). The service greets
-//! the worker, hands it one compiled model as a sealed descriptor, a decision model or a language
-//! model, then asks one inference or one answer at a time; the worker answers each in order.
+//! The protocol of anet's accelerator workers, version 7 (specs/0088 NPC-1, specs/0092 CLM-3,
+//! specs/0094 CCR-7, specs/0100 ILM-3), spoken by the NPU card worker and the Intel language-model
+//! worker. The service greets the worker, hands it one model as sealed descriptors, a decision
+//! model or a language model, then asks one inference or one answer at a time; the worker answers
+//! each in order.
 //! Tensors travel as binary parts of little-endian float32 values, in the order the message names
 //! them. An answer travels as `Prompted` (once the prompt is read), `Piece` messages, then
 //! `Generated`, all with the request number of its `Generate`.
@@ -9,11 +11,13 @@ use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const CARD_PROTOCOL_VERSION: u32 = 6;
+pub const WORKER_PROTOCOL_VERSION: u32 = 7;
+
+pub mod streams;
 
 /// The most one packet may hold either way. A compiled model arrives as a descriptor, not as
 /// bytes, so only tensors fill packets: 64 MiB is a 2048 × 2048 image of four float channels.
-pub const CARD_PACKET_LIMITS: PacketLimits = PacketLimits {
+pub const WORKER_PACKET_LIMITS: PacketLimits = PacketLimits {
     max_bytes: 64 << 20,
     max_parts: 64,
 };
@@ -37,6 +41,9 @@ pub enum RefusalCode {
     OutOfOrder,
     /// A model kind the worker's runtime line does not run, such as a language model on line 4.
     UnsupportedModel,
+    /// The runtime lists no device of the name asked for (specs/0100), such as a GPU on a machine
+    /// without one.
+    NoDevice,
 }
 
 impl RefusalCode {
@@ -49,6 +56,7 @@ impl RefusalCode {
             Self::InvalidInput => "invalid-input",
             Self::OutOfOrder => "out-of-order",
             Self::UnsupportedModel => "unsupported-model",
+            Self::NoDevice => "no-device",
         }
     }
 }
@@ -96,6 +104,15 @@ pub enum ToWorker {
         bytes: u64,
         file: WireFile,
     },
+    /// A language model of several files, each a sealed descriptor in the order of `files`, run on
+    /// `device` (specs/0100 ILM-4): the Intel worker's IR model, weights, tokenizer and detokenizer.
+    LanguageModelFiles {
+        entry: String,
+        device: String,
+        /// The compute threads the model may use, the engine's thread budget.
+        threads: u32,
+        files: Vec<SealedFile>,
+    },
     /// One answer to the chat messages, each a JSON object with a role and content (CLM-5). For a
     /// vision-language model the packet's binary parts are one frame per image part, in order
     /// (specs/0096 CVL-5).
@@ -117,6 +134,15 @@ pub enum ToWorker {
         language: Option<String>,
     },
     Shutdown,
+}
+
+/// One file of a model, handed as a sealed descriptor of `bytes` bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedFile {
+    pub name: String,
+    pub bytes: u64,
+    pub file: WireFile,
 }
 
 /// What a speech-to-text model is asked to write.
@@ -228,19 +254,20 @@ pub enum GenerationEnd {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FromWorker {
-    /// The runtime line the worker is built against, and the architecture of each card found;
-    /// `scan_failure` names why the cards could not be listed, when they could not.
+    /// The runtime the worker is built against, and each device it found (a card's architecture,
+    /// or a device the Intel runtime lists); `scan_failure` names why the devices could not be
+    /// listed, when they could not.
     Started {
         version: u32,
-        line: u32,
-        cards: Vec<String>,
+        runtime: String,
+        devices: Vec<String>,
         scan_failure: Option<String>,
     },
     /// The model is on the card: the architectures it was compiled for, the one of the card it
     /// runs on, and its streams.
     Loaded {
         compiled_for: Vec<String>,
-        card: String,
+        device: String,
         inputs: Vec<StreamDescription>,
         outputs: Vec<StreamDescription>,
     },
@@ -252,10 +279,10 @@ pub enum FromWorker {
     Inferred {
         outputs: Vec<String>,
     },
-    /// The language model is on the card; `resources` are the embedded tokenizer and configuration
-    /// read from the model without a card.
+    /// The language model is loaded on `device`; `resources` are the tokenizer and configuration
+    /// it was read with.
     LanguageModelLoaded {
-        card: String,
+        device: String,
         resources: Vec<String>,
         /// What the model is, read from its own configuration (specs/0096 CVL-2, specs/0097 CST-2).
         kind: LanguageKind,
@@ -314,7 +341,7 @@ mod tests {
     #[test]
     fn every_message_comes_back_as_sent() {
         round_trip_to_worker(ToWorker::Hello {
-            version: CARD_PROTOCOL_VERSION,
+            version: WORKER_PROTOCOL_VERSION,
         });
         round_trip_to_worker(ToWorker::Model {
             name: "model.hef".to_string(),
@@ -323,6 +350,23 @@ mod tests {
         });
         round_trip_to_worker(ToWorker::Infer {
             inputs: vec!["input_layer1".to_string()],
+        });
+        round_trip_to_worker(ToWorker::LanguageModelFiles {
+            entry: "openvino_model.xml".to_string(),
+            device: "GPU".to_string(),
+            threads: 4,
+            files: vec![
+                SealedFile {
+                    name: "openvino_model.xml".to_string(),
+                    bytes: 2_900_000,
+                    file: WireFile::Descriptor { index: 0 },
+                },
+                SealedFile {
+                    name: "openvino_model.bin".to_string(),
+                    bytes: 385_000_000,
+                    file: WireFile::Descriptor { index: 1 },
+                },
+            ],
         });
         round_trip_to_worker(ToWorker::LanguageModel {
             name: "model.hef".to_string(),
@@ -344,14 +388,14 @@ mod tests {
         }
         round_trip_to_worker(ToWorker::Shutdown);
         round_trip_from_worker(FromWorker::Started {
-            version: CARD_PROTOCOL_VERSION,
-            line: 4,
-            cards: vec!["CARD8".to_string()],
+            version: WORKER_PROTOCOL_VERSION,
+            runtime: "runtime line 4".to_string(),
+            devices: vec!["CARD8".to_string()],
             scan_failure: None,
         });
         round_trip_from_worker(FromWorker::Loaded {
             compiled_for: vec!["CARD8".to_string()],
-            card: "CARD8".to_string(),
+            device: "CARD8".to_string(),
             inputs: vec![stream("input_layer1")],
             outputs: vec![stream("fc1")],
         });
@@ -373,12 +417,12 @@ mod tests {
             outputs: vec!["fc1".to_string()],
         });
         round_trip_from_worker(FromWorker::LanguageModelLoaded {
-            card: "CARD10H".to_string(),
+            device: "CARD10H".to_string(),
             resources: vec!["tokenizer.json".to_string()],
             kind: LanguageKind::Text,
         });
         round_trip_from_worker(FromWorker::LanguageModelLoaded {
-            card: "CARD10H".to_string(),
+            device: "CARD10H".to_string(),
             resources: vec!["tokenizer.json".to_string()],
             kind: LanguageKind::Vision {
                 frame: Frame {
@@ -388,7 +432,7 @@ mod tests {
             },
         });
         round_trip_from_worker(FromWorker::LanguageModelLoaded {
-            card: "CARD10H".to_string(),
+            device: "CARD10H".to_string(),
             resources: vec!["tokenizer.json".to_string()],
             kind: LanguageKind::Speech,
         });
@@ -476,7 +520,7 @@ mod tests {
         assert!(packet.parse::<ToWorker>().is_err());
         let packet = Packet {
             request: 1,
-            body: br#"{"type":"started","version":1,"line":5,"cards":[],"scan_failure":null,"extra":1}"#.to_vec(),
+            body: br#"{"type":"started","version":1,"runtime":"runtime line 5","devices":[],"scan_failure":null,"extra":1}"#.to_vec(),
             blobs: Vec::new(),
         };
         assert!(packet.parse::<FromWorker>().is_err());

@@ -6,12 +6,12 @@ use super::{LINE, Worker, refusal, refused};
 use super::{WorkerError, bridge_refusal};
 #[cfg(card_language_models)]
 use crate::bridge;
-#[cfg(card_language_models)]
-use crate::protocol::LanguageKind;
-use crate::protocol::{FromWorker, RefusalCode};
 use crate::worker::Refusal;
 use anet_worker_channel::framing::WireFile;
 use anet_worker_channel::transport::ReceivedDescriptor;
+#[cfg(card_language_models)]
+use anet_worker_protocol::LanguageKind;
+use anet_worker_protocol::{FromWorker, RefusalCode};
 
 #[cfg(card_language_models)]
 /// One `Generate` as the worker reads it.
@@ -20,7 +20,7 @@ pub(crate) struct Generation {
     pub(crate) messages: Vec<String>,
     pub(crate) template_settings: std::collections::BTreeMap<String, bool>,
     pub(crate) tools: Vec<String>,
-    pub(crate) settings: crate::protocol::GenerationSettings,
+    pub(crate) settings: anet_worker_protocol::GenerationSettings,
     /// One packed RGB frame per image part, for a vision-language model (specs/0096 CVL-5).
     pub(crate) frames: Vec<Vec<u8>>,
 }
@@ -95,7 +95,7 @@ impl Worker {
             )
         };
         let loaded = FromWorker::LanguageModelLoaded {
-            card: self.cards.join(", "),
+            device: self.cards.join(", "),
             resources: description.resources,
             kind,
         };
@@ -140,7 +140,7 @@ impl Worker {
     #[cfg(card_language_models)]
     pub(super) fn transcribe(
         &mut self,
-        task: crate::protocol::SpeechTask,
+        task: anet_worker_protocol::SpeechTask,
         language: Option<&str>,
         blobs: &[Vec<u8>],
     ) -> FromWorker {
@@ -162,7 +162,7 @@ impl Worker {
     #[cfg(not(card_language_models))]
     pub(super) fn transcribe(
         &mut self,
-        _task: crate::protocol::SpeechTask,
+        _task: anet_worker_protocol::SpeechTask,
         _language: Option<&str>,
         _blobs: &[Vec<u8>],
     ) -> FromWorker {

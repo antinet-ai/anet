@@ -12,10 +12,6 @@
 
 use anet_decide::errors::{InferError, LoadDecisionModelError};
 use anet_decide::{DecisionModel, Device, NamedTensor, TensorValue};
-use anet_npu_card::protocol::{
-    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, FromWorker, GenerationSettings, RefusalCode,
-    StreamDescription, ToWorker,
-};
 use anet_serve::NpuCardConfig;
 use anet_serve::npu_card::CardWorkers;
 use anet_serve::worker::protocol::{Packet, WireFile};
@@ -26,6 +22,10 @@ use anet_trust::{
     SiteKey, TrustAnchor, TrustAnchors, VerifiedBundle, security_log,
 };
 use anet_worker_channel::transport::{inherited_channel, service_channel};
+use anet_worker_protocol::{
+    FromWorker, GenerationSettings, RefusalCode, StreamDescription, ToWorker, WORKER_PACKET_LIMITS,
+    WORKER_PROTOCOL_VERSION,
+};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -65,15 +65,15 @@ fn stub_npu_card_worker() {
             .unwrap();
     };
     loop {
-        let received = reader.receive(&CARD_PACKET_LIMITS).unwrap();
+        let received = reader.receive(&WORKER_PACKET_LIMITS).unwrap();
         let request = received.packet.request;
         match received.packet.parse::<ToWorker>().unwrap() {
             ToWorker::Hello { .. } => reply(
                 request,
                 &FromWorker::Started {
-                    version: CARD_PROTOCOL_VERSION,
-                    line: 4,
-                    cards: vec!["STUB".to_string()],
+                    version: WORKER_PROTOCOL_VERSION,
+                    runtime: "runtime line 4".to_string(),
+                    devices: vec!["STUB".to_string()],
                     scan_failure: None,
                 },
             ),
@@ -88,7 +88,7 @@ fn stub_npu_card_worker() {
                     request,
                     &FromWorker::Loaded {
                         compiled_for: vec!["STUB".to_string()],
-                        card: "STUB".to_string(),
+                        device: "STUB".to_string(),
                         inputs: vec![stream("pixels")],
                         outputs: vec![stream("scores")],
                     },
@@ -96,6 +96,7 @@ fn stub_npu_card_worker() {
             }
             ToWorker::Infer { .. } => std::process::exit(3),
             ToWorker::LanguageModel { .. }
+            | ToWorker::LanguageModelFiles { .. }
             | ToWorker::Generate { .. }
             | ToWorker::Transcribe { .. } => reply(
                 request,
@@ -371,7 +372,7 @@ fn a_language_model_without_a_card_is_read_then_refused() {
     );
     let sealed = sealed_copy(&language_model);
     let answer = worker.ask(&language_message(language_model.len()), Some(&sealed));
-    if worker.line == 4 {
+    if worker.runtime == "runtime line 4" {
         assert!(
             matches!(
                 &answer,
@@ -453,7 +454,7 @@ struct RawWorker {
     writer: anet_worker_channel::transport::ChannelWriter,
     child: std::process::Child,
     next_request: u64,
-    line: u32,
+    runtime: String,
     cards: Vec<String>,
 }
 
@@ -473,18 +474,20 @@ impl RawWorker {
             writer,
             child,
             next_request: 1,
-            line: 0,
+            runtime: String::new(),
             cards: Vec::new(),
         };
         match worker.ask(
             &ToWorker::Hello {
-                version: CARD_PROTOCOL_VERSION,
+                version: WORKER_PROTOCOL_VERSION,
             },
             None,
         ) {
-            FromWorker::Started { line, cards, .. } => {
-                worker.line = line;
-                worker.cards = cards;
+            FromWorker::Started {
+                runtime, devices, ..
+            } => {
+                worker.runtime = runtime;
+                worker.cards = devices;
             }
             other => panic!("the worker answered its greeting with {other:?}"),
         }
@@ -501,7 +504,7 @@ impl RawWorker {
                 &descriptors,
             )
             .unwrap();
-        let received = match self.reader.receive(&CARD_PACKET_LIMITS) {
+        let received = match self.reader.receive(&WORKER_PACKET_LIMITS) {
             Ok(received) => received,
             Err(error) => panic!(
                 "the worker gave no answer ({error}) and ended with {:?}",

@@ -7,7 +7,7 @@ use super::{CardWorker, failed};
 use crate::errors::ServeError;
 use anet_decide::elsewhere::ElsewhereError;
 use anet_explain::MemoryReservation;
-use anet_npu_card::protocol::{FromWorker, LanguageKind, SpeechSegment, SpeechTask, ToWorker};
+use anet_worker_protocol::{FromWorker, LanguageKind, SpeechSegment, SpeechTask, ToWorker};
 use std::sync::{Mutex, PoisonError};
 
 pub struct CardSpeechModel {

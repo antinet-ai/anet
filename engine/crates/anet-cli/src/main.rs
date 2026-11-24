@@ -38,6 +38,7 @@ const USAGE: &str = "usage:
               --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86> [--host-helper <socket>]]
              [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--console <dir>]]
              [--typed-runner <anet-typed file>] [--npu-card-worker <anet-npu-card file> --npu-card-cgroup <dir>]
+             [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
@@ -77,7 +78,10 @@ it is built for; all seven are required together.
 started from that executable. `--npu-card-worker` runs each task model compiled
 for an NPU card (Linux) in a card worker started from that executable, capped
 under a group of its own in the delegated cgroup directory `--npu-card-cgroup`;
-the task's settings name the device `npu-card`. `anet typed import` sends a directory holding one
+the task's settings name the device `npu-card`. `--lm-worker` runs each language
+model whose bundle holds OpenVINO IR (Linux) in a worker started from that
+executable, on the site's `serve.device` (cpu or gpu), capped under a group of
+its own in `--lm-cgroup`. `anet typed import` sends a directory holding one
 .onnx graph, its weight files, tokenizer.json, decision.json and, optionally,
 calibration.json; the service signs it with the site key. `anet import` given
 a directory sends a bundle already signed by a key the site trusts, such as a
@@ -256,6 +260,8 @@ struct Options {
     typed_runner: Option<PathBuf>,
     npu_card_worker: Option<PathBuf>,
     npu_card_cgroup: Option<PathBuf>,
+    lm_worker: Option<PathBuf>,
+    lm_cgroup: Option<PathBuf>,
     description: Option<String>,
     home: Option<PathBuf>,
     admin: Option<String>,
@@ -330,6 +336,8 @@ impl Options {
                 "--npu-card-cgroup" => {
                     options.npu_card_cgroup = Some(PathBuf::from(value("--npu-card-cgroup")?))
                 }
+                "--lm-worker" => options.lm_worker = Some(PathBuf::from(value("--lm-worker")?)),
+                "--lm-cgroup" => options.lm_cgroup = Some(PathBuf::from(value("--lm-cgroup")?)),
                 "--description" => options.description = Some(value("--description")?),
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
@@ -618,23 +626,28 @@ async fn serve_until(
     };
     // specs/0088 NPC-8: every card worker is capped in a group of its own, so the worker needs the
     // delegated cgroup directory.
-    let npu_card = match (&options.npu_card_worker, &options.npu_card_cgroup) {
-        (Some(executable), Some(cgroup_directory)) => Some(anet_serve::NpuCardConfig {
-            executable: executable.clone(),
-            cgroup_directory: cgroup_directory.clone(),
-        }),
-        (Some(_), None) => {
-            return Err(CliError::Usage(
-                "--npu-card-worker needs --npu-card-cgroup".to_string(),
-            ));
-        }
-        (None, Some(_)) => {
-            return Err(CliError::Usage(
-                "--npu-card-cgroup needs --npu-card-worker".to_string(),
-            ));
-        }
-        (None, None) => None,
-    };
+    let npu_card = worker_and_cgroup(
+        &options.npu_card_worker,
+        &options.npu_card_cgroup,
+        "--npu-card-worker",
+        "--npu-card-cgroup",
+    )?
+    .map(|(executable, cgroup_directory)| anet_serve::NpuCardConfig {
+        executable,
+        cgroup_directory,
+    });
+    let lm_worker = worker_and_cgroup(
+        &options.lm_worker,
+        &options.lm_cgroup,
+        "--lm-worker",
+        "--lm-cgroup",
+    )?
+    .map(
+        |(executable, cgroup_directory)| anet_serve::LmWorkerConfig {
+            executable,
+            cgroup_directory,
+        },
+    );
     let config = ServeConfig {
         listener_path: options.socket(),
         store_root: folders.store,
@@ -657,6 +670,7 @@ async fn serve_until(
         console: options.console.clone(),
         typed_runner: options.typed_runner.clone(),
         npu_card,
+        lm_worker,
         socket_group: options.socket_group.clone(),
         release,
     };
@@ -1333,6 +1347,28 @@ async fn typed_load(options: &Options, name: &str, action: &str) -> Result<(), C
         .await?;
     println!("{name}: {action} done");
     Ok(())
+}
+
+/// A worker executable and the delegated cgroup directory its processes are capped under, which
+/// are given together or not at all.
+fn worker_and_cgroup(
+    worker: &Option<PathBuf>,
+    cgroup: &Option<PathBuf>,
+    worker_flag: &str,
+    cgroup_flag: &str,
+) -> Result<Option<(PathBuf, PathBuf)>, CliError> {
+    match (worker, cgroup) {
+        (Some(executable), Some(cgroup_directory)) => {
+            Ok(Some((executable.clone(), cgroup_directory.clone())))
+        }
+        (Some(_), None) => Err(CliError::Usage(format!(
+            "{worker_flag} needs {cgroup_flag}"
+        ))),
+        (None, Some(_)) => Err(CliError::Usage(format!(
+            "{cgroup_flag} needs {worker_flag}"
+        ))),
+        (None, None) => Ok(None),
+    }
 }
 
 #[cfg(test)]
