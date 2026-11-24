@@ -61,8 +61,8 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| ILM-1 | Convert Qwen3-0.6B here (int4 and f16); a checkpoint naming remote code is refused. | Owed. |
-| ILM-2 | The agreement figures of both conversions. | Owed. |
+| ILM-1 | Convert Qwen3-0.6B here (int4 and f16); a checkpoint naming remote code is refused. | 2026-11-24, macOS arm64 (the build machine's role): `convert_lm.py` converted Qwen3-0.6B (local checkpoint) to IR at f16, int8 and int4 with transformers 5.5.4, optimum-intel 2.2.0, nncf 3.4.0, OpenVINO and its tokenizer converter 2026.4.1, writing the model, tokenizer, detokenizer, configuration and chat template (f16 1.1 GB, int8 603 MB). `test_convert_lm.py` (5 passed): a checkpoint or tokenizer naming its own code is refused, a folder without a configuration and a non-empty output are refused, and the isolated environment is offline with the exporter's telemetry declined (without that, its telemetry library counts a missing consent file as consent). Found: OpenVINO's code generator needs executable memory, so the conversion cannot run under the macOS sandbox (TODO finding of 2026-11-21). |
+| ILM-2 | The agreement figures of both conversions. | 2026-11-24: greedy next token at every prefix of 8 prompts (77 positions) against the f32 checkpoint: f16 77 of 77 (1.0, passes); int8 65 of 77 (0.844) and int4 48 of 77 (0.623) with the exporter's default weight compression, both below this spec's floors, so the tool refused them. The floors stand until Ibrahim Rayamah decides them: they were set in this spec before any measurement. |
 | ILM-3 | The card's tests pass unchanged on Linux arm64 (stub worker); protocol round trips. | Owed. |
 | ILM-4 | Linux tests with a stub worker: listing, a load recorded, the cap, the refusal without the option. | Owed. |
 | ILM-5 | The real worker on Linux arm64 in Docker loads the converted Qwen3-0.6B from sealed copies with the model directory absent; a bundle missing the detokenizer is refused naming it. | Owed. |
@@ -88,5 +88,7 @@ Out of scope:
 - **Converter size:** the exporter needs PyTorch on the build machine (about 1 GB of environment); it never ships.
 
 ## Status log
+
+- 2026-11-24: Converter built and run (ILM-1, ILM-2). int8 and int4 fall below the floors of ILM-2 with the exporter's defaults on a 0.6B model; the floors are put to Ibrahim Rayamah. Stopped here for this session: the protocol move, the worker, its build and the service path remain.
 
 - 2026-11-24: Drafted and approved by Ibrahim Rayamah's instruction of that day ("do these"), with the IR option taken under his rule for delegated choices.
