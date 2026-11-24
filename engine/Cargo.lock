@@ -260,6 +260,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-lm-worker"
+version = "0.1.0"
+dependencies = [
+ "anet-worker-channel",
+ "anet-worker-protocol",
+ "cc",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "anet-media"
 version = "0.1.0"
 dependencies = [
@@ -277,6 +288,7 @@ name = "anet-npu-card"
 version = "0.1.0"
 dependencies = [
  "anet-worker-channel",
+ "anet-worker-protocol",
  "cc",
  "libc",
  "serde",
@@ -390,6 +402,7 @@ dependencies = [
  "anet-typed-decision",
  "anet-typed-protocol",
  "anet-worker-channel",
+ "anet-worker-protocol",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
@@ -509,6 +522,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "anet-worker-protocol"
+version = "0.1.0"
+dependencies = [
+ "anet-worker-channel",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

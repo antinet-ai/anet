@@ -6,8 +6,8 @@ use crate::engine::{ModelInfo, card_listing, model_name, runs_on_card};
 use crate::errors::ServeError;
 use crate::npu_card::CardWorkers;
 use anet_explain::EngineBudget;
-use anet_npu_card::protocol::{SpeechSegment, SpeechTask};
 use anet_trust::{AccessControl, Action, BundleKind, ModelStore, Resource, SecurityLog, Session};
+use anet_worker_protocol::{SpeechSegment, SpeechTask};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -186,17 +186,18 @@ impl Transcriptions {
             .map_err(|error| ServeError::Budget(error.to_string()))?;
         let source = CardModelSource {
             runtime_digest: workers.digest,
-            workers: workers.clone(),
+            launcher: crate::npu_card::chat::LanguageLauncher::Card(workers.clone()),
             store: Arc::clone(&self.store),
             digest: summary.digest,
             memory_bytes,
         };
         let loaded = SpeechModel::load(source, reservation);
-        crate::npu_card::record_card_load(
+        crate::npu_card::record_worker_load(
             &self.log,
             summary.digest,
             &anet_trust::ModelRole::transcription(),
             summary.version,
+            "npu-card",
             loaded.as_ref().map(SpeechModel::runtime_digest),
         )?;
         loaded

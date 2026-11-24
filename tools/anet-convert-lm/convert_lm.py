@@ -1,13 +1,14 @@
 """Converts a local Hugging Face language-model checkpoint to OpenVINO IR on the build machine
 (specs/0100 ILM-1, ILM-2).
 
-    uv run --locked python convert_lm.py <checkpoint> <out> --weights int4|int8|f16
+    uv run --locked python convert_lm.py <checkpoint> <out> --weights int4|int8|f16 --name <name>
 
 The export runs in a child process with no home directory, so the exporter's usage telemetry finds
 no consent and stays off, and with the Hugging Face libraries offline; a checkpoint that names code
 of its own is refused. The IR is then checked against the checkpoint: for each prefix of fixed
 prompts, the greedy next token of the IR must equal the checkpoint's in the share the weight format
-allows, and the figures are written to `<out>/agreement.json`.
+allows, and the figures are written to `<out>/agreement.json`. The model's files are then named
+`<name>.xml` and `<name>.bin`, the name the service lists the model by (specs/0100 ILM-4).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +36,8 @@ PROMPTS = [
     "A short note for the next shift: the filter",
 ]
 ISOLATED = "ANET_CONVERT_LM_ISOLATED"
+# A name the service can list and a file system can hold: the model names of anet's bundles.
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 REQUIRED_OUTPUTS = [
     "openvino_model.xml",
     "openvino_model.bin",
@@ -173,14 +177,39 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def child(checkpoint: Path, out: Path, weights: str) -> None:
+def check_name(name: str) -> None:
+    if not MODEL_NAME.match(name) or name.startswith("openvino_"):
+        raise ConversionError(
+            f"{name!r} is not a model name: letters, digits, dots, dashes and underscores, "
+            "starting with a letter or digit, not openvino_"
+        )
+
+
+def name_model_files(out: Path, name: str) -> dict[str, str]:
+    """Renames the model's IR and weights after the model; returns each file's final name."""
+    renamed = {}
+    for extension in ("xml", "bin"):
+        source = out / f"openvino_model.{extension}"
+        target = out / f"{name}.{extension}"
+        source.rename(target)
+        renamed[source.name] = target.name
+    return renamed
+
+
+def child(checkpoint: Path, out: Path, weights: str, name: str) -> None:
     if not telemetry_declined():
         raise ConversionError("the exporter's telemetry is not declined in the isolated environment")
     export(checkpoint, out, weights)
     figures = agreement(checkpoint, out)
     figures["weights"] = weights
     figures["floor"] = AGREEMENT_FLOOR[weights]
-    figures["files"] = {name: sha256_of(out / name) for name in REQUIRED_OUTPUTS}
+    if figures["share"] >= AGREEMENT_FLOOR[weights]:
+        renamed = name_model_files(out, name)
+    else:
+        renamed = {}
+    figures["files"] = {
+        renamed.get(file, file): sha256_of(out / renamed.get(file, file)) for file in REQUIRED_OUTPUTS
+    }
     (out / "agreement.json").write_text(json.dumps(figures, indent=2) + "\n")
     if figures["share"] < AGREEMENT_FLOOR[weights]:
         raise ConversionError(
@@ -195,13 +224,15 @@ def main() -> int:
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--weights", choices=sorted(WEIGHT_FORMATS), required=True)
+    parser.add_argument("--name", required=True, help="the name the service lists the model by")
     arguments = parser.parse_args()
     checkpoint = arguments.checkpoint.resolve()
     out = arguments.out.resolve()
     try:
         refuse_remote_code(checkpoint)
+        check_name(arguments.name)
         if os.environ.get(ISOLATED) == "1":
-            child(checkpoint, out, arguments.weights)
+            child(checkpoint, out, arguments.weights, arguments.name)
             return 0
         if out.exists() and any(out.iterdir()):
             raise ConversionError(f"{out} is not empty")

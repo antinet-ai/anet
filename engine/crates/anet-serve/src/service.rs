@@ -53,6 +53,8 @@ pub struct EngineParts {
     /// The card worker `--npu-card-worker` names, for language models on
     /// the card (specs/0094).
     pub card_workers: Option<CardWorkers>,
+    /// The Intel worker `--lm-worker` names, for language models in OpenVINO IR (specs/0100).
+    pub intel_workers: Option<crate::lm_worker::IntelWorkers>,
 }
 
 impl Service {
@@ -65,6 +67,7 @@ impl Service {
                     parts.log,
                     parts.budget,
                     parts.card_workers,
+                    parts.intel_workers,
                 ));
                 Ok(engine)
             }),
@@ -76,6 +79,7 @@ impl Service {
                     parts.budget,
                     worker,
                     parts.card_workers,
+                    parts.intel_workers,
                 )?);
                 Ok(engine)
             }),
@@ -124,12 +128,17 @@ impl Service {
             Some(npu_card) => Some(CardWorkers::new(npu_card)?),
             None => None,
         };
+        let intel_workers = match config.lm_worker {
+            Some(lm_worker) => Some(crate::lm_worker::IntelWorkers::new(lm_worker)?),
+            None => None,
+        };
         let engine = make_engine(EngineParts {
             store: Arc::clone(&store),
             access: Arc::clone(&access),
             log: Arc::clone(&log),
             budget: Arc::clone(&budget),
             card_workers: card_workers.clone(),
+            intel_workers,
         })?;
         let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
         let import_directory = config.store_root.join(IMPORTS_DIRECTORY);

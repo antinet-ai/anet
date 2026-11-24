@@ -799,6 +799,7 @@ impl Site {
             console: None,
             typed_runner: None,
             npu_card: None,
+            lm_worker: None,
             socket_group: None,
             release: None,
         }

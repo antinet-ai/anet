@@ -14,6 +14,7 @@ name = "anet-worker"
 path = "src/bin/anet-worker.rs"
 
 [dependencies]
+anet-worker-protocol = { path = "../anet-worker-protocol" }
 anet-decide = { path = "../anet-decide" }
 anet-explain = { path = "../anet-explain" }
 anet-gguf = { path = "../anet-gguf" }

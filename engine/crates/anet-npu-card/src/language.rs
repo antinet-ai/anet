@@ -8,11 +8,11 @@ use crate::answer::{ConversationKey, PendingText, may_continue};
 use crate::bridge::{
     AnswerPrompt, AnswerSink, BridgeError, LanguageModel, SpeechModel, VisionModel,
 };
-use crate::protocol::RefusalCode;
-use crate::protocol::{FromWorker, SpeechTask};
 use crate::worker::{Generation, Mapping, WorkerError, refusal, refused};
 use anet_worker_channel::framing::{Packet, ProtocolError};
 use anet_worker_channel::transport::ChannelWriter;
+use anet_worker_protocol::RefusalCode;
+use anet_worker_protocol::{FromWorker, SpeechTask};
 
 /// The language model a worker holds: a text model through the chat library, or a
 /// vision-language model through the runtime's vision path (specs/0096).

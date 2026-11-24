@@ -33,8 +33,10 @@ if [ ! -d "$repository/vendor/accelerators/$externals" ]; then
 fi
 
 release_image="anet-release-build:${platform}"
-docker build --platform "$docker_platform" --build-arg "BASE=$base" -t "$release_image" \
-  "$repository/release/linux-build" >/dev/null
+if ! docker image inspect "$release_image" >/dev/null 2>&1; then
+  docker build --platform "$docker_platform" --build-arg "BASE=$base" -t "$release_image" \
+    "$repository/release/linux-build" >/dev/null
+fi
 mkdir -p "$output"
 docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e "LINE=$line" -e "LINE_NUMBER=$line_number" \

@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Builds the Intel language-model worker `anet-lm-worker` (specs/0100 ILM-8) for one Linux platform,
+# with the engine/lm runtime it links, on Debian 12 (engine/lm/docker/worker-build.Dockerfile): the
+# OpenVINO 2026.4.1 archives the worker links need GCC 12's C++ runtime (GLIBCXX_3.4.30), newer than
+# the release image of specs/0079 has, so the worker runs on hosts whose C++ runtime is GCC 12's or
+# newer (Debian 12, Ubuntu 22.04, RHEL 10 and later); nothing in the folder needs a glibc newer than
+# anet's floor of 2.34, which the script checks. Debian 12's own C++ runtime cannot ship beside the
+# worker: it needs glibc 2.36. The runtime builds offline from the repository, the pinned
+# externals of vendor/lm and the platform's OpenVINO 2026.4.1 archive; the crates come from the
+# network with the locked digests, as in a release build. Writes the worker, the runtime's
+# libraries and the OpenVINO libraries and plugins it loads, with their SHA-256, to the output
+# folder; the worker finds them beside itself.
+#
+# Usage: engine/lm/scripts/build-lm-worker <linux-aarch64|linux-x86_64> <output folder>
+set -euo pipefail
+
+platform="${1:?linux-aarch64 or linux-x86_64}"
+output="${2:?an output folder}"
+repository="$(cd "$(dirname "$0")/../../.." && pwd)"
+case "$platform" in
+  linux-x86_64)
+    docker_platform="linux/amd64"
+    base="rust@sha256:0097cc72a939f26665ab11380e995aa9476735ec9516867e14ff5dfa8318b068"
+    openvino="$repository/vendor/openvino-runtime/2026.4.1-linux-x86_64"
+    openvino_libraries="intel64" ;;
+  linux-aarch64)
+    docker_platform="linux/arm64"
+    base="rust@sha256:a907ee6504cebdce35fa8cce0c33291a57f629b9de0fde3edd76d908d0a05b60"
+    openvino="$repository/vendor/openvino-runtime/2026.4.1-linux-arm64"
+    openvino_libraries="aarch64" ;;
+  *) echo "build-lm-worker: unknown platform $platform; expected linux-aarch64 or linux-x86_64" >&2; exit 2 ;;
+esac
+
+missing=$(python3 -I - "$repository/engine/lm/third-party.lock" "$repository/vendor/lm" <<'PY'
+import json, sys
+from pathlib import Path
+lock, root = json.load(open(sys.argv[1])), Path(sys.argv[2])
+for item in lock["items"]:
+    if not (root / item["destination"]).is_dir():
+        print(item["name"])
+PY
+)
+if [ -n "$missing" ]; then
+  echo "build-lm-worker: not fetched: $(echo $missing | tr ' ' ',') (run engine/lm/scripts/fetch-third-party)" >&2
+  exit 1
+fi
+if [ ! -f "$openvino/runtime/cmake/OpenVINOConfig.cmake" ]; then
+  echo "build-lm-worker: the OpenVINO 2026.4.1 archive for $platform is not unpacked at $openvino" >&2
+  exit 1
+fi
+
+build_image="anet-lm-worker-build:${platform}"
+if ! docker image inspect "$build_image" >/dev/null 2>&1; then
+  docker build --platform "$docker_platform" --build-arg "BASE_IMAGE=$base" -t "$build_image" \
+    -f "$repository/engine/lm/docker/worker-build.Dockerfile" "$repository/engine/lm/docker" >/dev/null
+fi
+mkdir -p "$output"
+docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e "OPENVINO_LIBRARIES=$openvino_libraries" \
+  -e CARGO_TARGET_DIR=/tmp/target -e CARGO_HOME=/tmp/cargo-home \
+  -v "$repository:/source:ro" \
+  -v "$repository/vendor/lm:/externals-source:ro" \
+  -v "$openvino:/openvino:ro" \
+  -v "$(cd "$output" && pwd):/out" \
+  -w /source/engine "$build_image" bash -c '
+    set -euo pipefail
+    # The build edits xgrammar'"'"'s configuration in place and xgrammar expects dlpack as its
+    # submodule, so the externals are copied to a writable folder first.
+    cp -r /externals-source /tmp/externals
+    mkdir -p /tmp/externals/xgrammar/3rdparty
+    rm -rf /tmp/externals/xgrammar/3rdparty/dlpack
+    cp -r /tmp/externals/dlpack /tmp/externals/xgrammar/3rdparty/dlpack
+    # Some pinned externals ask for compatibility with CMake releases before 3.5; the policy floor
+    # keeps their builds as they were, and pcre2'"'"'s install directories are named for it. The
+    # runtime is built without search paths: a RUNPATH naming this machine'"'"'s folders would hide
+    # the worker'"'"'s own path to the libraries beside it.
+    cmake -S /source/engine/lm -B /tmp/lm-build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DCMAKE_INSTALL_BINDIR=bin -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_INCLUDEDIR=include \
+      -DCMAKE_SKIP_RPATH=ON \
+      -DOpenVINO_DIR=/openvino/runtime/cmake \
+      -DENABLE_PYTHON=OFF -DENABLE_JS=OFF -DENABLE_SAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF \
+      -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+      -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/tmp/externals/nlohmann-json \
+      -DFETCHCONTENT_SOURCE_DIR_MINJA=/tmp/externals/minja \
+      -DFETCHCONTENT_SOURCE_DIR_SAFETENSORS.H=/tmp/externals/safetensors-h \
+      -DFETCHCONTENT_SOURCE_DIR_GGUFLIB=/tmp/externals/gguflib \
+      -DFETCHCONTENT_SOURCE_DIR_XGRAMMAR=/tmp/externals/xgrammar \
+      -DFETCHCONTENT_SOURCE_DIR_SENTENCEPIECE=/tmp/externals/sentencepiece \
+      -DFETCHCONTENT_SOURCE_DIR_PCRE2=/tmp/externals/pcre2 \
+      >/tmp/configure.log 2>&1 || { tail -60 /tmp/configure.log; exit 1; }
+    # Four jobs: some files need over 1.5 GB to compile.
+    cmake --build /tmp/lm-build -j4 >/tmp/build.log 2>&1 || { tail -60 /tmp/build.log; exit 1; }
+    mkdir -p /tmp/runtime/lib
+    cp -r /source/engine/lm/src/cpp/include /tmp/runtime/include
+    for name in libanet_lm.so libanet_lm_tokenizers.so; do
+      found="$(find /tmp/lm-build -path /tmp/lm-build/_deps -prune -o -name "$name*" -print)"
+      [ -n "$found" ] || { echo "build-lm-worker: $name was not built" >&2; exit 1; }
+      printf "%s\n" "$found" | xargs -I{} cp -P {} /tmp/runtime/lib/
+    done
+    ANET_LM_RUNTIME=/tmp/runtime ANET_LM_OPENVINO=/openvino \
+      cargo build --release --locked -p anet-lm-worker --features runtime --bin anet-lm-worker
+    cp /tmp/target/release/anet-lm-worker /out/
+    cp -P /tmp/runtime/lib/* /out/
+    # OpenVINO, its IR reader and its device plugins, which it looks for beside itself.
+    cp -P /openvino/runtime/lib/$OPENVINO_LIBRARIES/libopenvino.so* \
+      /openvino/runtime/lib/$OPENVINO_LIBRARIES/libopenvino_ir_frontend.so* \
+      /openvino/runtime/lib/$OPENVINO_LIBRARIES/libopenvino_*_plugin.so /out/
+    if [ -f /openvino/runtime/lib/$OPENVINO_LIBRARIES/plugins.xml ]; then
+      cp /openvino/runtime/lib/$OPENVINO_LIBRARIES/plugins.xml /out/
+    fi
+    if [ -d /openvino/runtime/3rdparty/tbb/lib ]; then
+      cp -P /openvino/runtime/3rdparty/tbb/lib/libtbb*.so* /out/
+    fi
+    newest_glibc="$(for file in /out/*; do objdump -T "$file" 2>/dev/null; done \
+      | grep -oE "GLIBC_2\.[0-9]+" | sort -uV | tail -1)"
+    [ "$(printf "%s\nGLIBC_2.34\n" "$newest_glibc" | sort -V | tail -1)" = "GLIBC_2.34" ] \
+      || { echo "build-lm-worker: the worker needs $newest_glibc, above the 2.34 floor" >&2; exit 1; }
+    for library in /out/libanet_lm*.so*; do
+      if readelf -d "$library" | grep -qE "RPATH|RUNPATH"; then
+        echo "build-lm-worker: $library carries a search path" >&2; exit 1
+      fi
+    done
+    needed="$(readelf -d /out/anet-lm-worker | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p")"
+    for library in $needed; do
+      case "$library" in
+        libc.so*|libm.so*|libgcc_s.so*|libstdc++.so*|libpthread.so*|libdl.so*|ld-linux*) ;;
+        *) [ -e "/out/$library" ] || { echo "build-lm-worker: $library is not beside the worker" >&2; exit 1; } ;;
+      esac
+    done
+    (cd /out && find . -maxdepth 1 -type f | sort | sed "s|^\./||" | xargs sha256sum | tee SHA256SUMS)
+  '

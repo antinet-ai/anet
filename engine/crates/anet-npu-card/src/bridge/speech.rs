@@ -1,7 +1,7 @@
 //! Speech-to-text models on the card (specs/0097).
 
 use super::{BridgeError, MESSAGE_BYTES, OK, error_from, take_json};
-use crate::protocol::{SpeechSegment, SpeechTask};
+use anet_worker_protocol::{SpeechSegment, SpeechTask};
 use std::ffi::{CString, c_char, c_int, c_void};
 
 #[repr(C)]

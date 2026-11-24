@@ -2,41 +2,41 @@
 //! no new privileges and its memory and CPU capped in a control group of its own, greeted, handed
 //! the sealed copy, and asked one request at a time over the worker channel.
 
-use super::{CardWorker, Loaded, Started, failed};
+use super::{CardWorker, Launch, Loaded, Started};
 use anet_decide::TensorValue;
 use anet_decide::elsewhere::ElsewhereError;
 use anet_decide::errors::InferError;
 use anet_decide::{ElementKind, NamedTensor};
-use anet_npu_card::protocol::{CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, FromWorker, ToWorker};
-use anet_npu_card::streams;
 use anet_trust::VerifiedBundle;
-use std::path::Path;
+use anet_worker_protocol::streams;
+use anet_worker_protocol::{FromWorker, ToWorker, WORKER_PACKET_LIMITS, WORKER_PROTOCOL_VERSION};
 
-const RUNTIME_LOG_FILES_OFF: &str = "NONE";
-
-/// The card runtime's setting for its log files, and the value that switches them off.
-const RUNTIME_LOG_PATH_VARIABLE: &str = "ANET_ACCEL_RT_LOGGER_PATH";
-
-/// The CPU a card worker may use: it moves frames and quantizes them; the card computes.
-const WORKER_CPU_CORES: f64 = 1.0;
+fn failed_as(label: &str, what: impl std::fmt::Display) -> ElsewhereError {
+    ElsewhereError::Failed(format!("{label} {what}"))
+}
 
 impl CardWorker {
-    pub(super) fn start(
-        executable: &Path,
-        cgroup_directory: &Path,
+    pub(crate) fn failed(&self, what: impl std::fmt::Display) -> ElsewhereError {
+        failed_as(self.label, what)
+    }
+
+    pub(crate) fn start(
+        launch: Launch<'_>,
         bundle: VerifiedBundle,
         memory_bytes: u64,
     ) -> Result<(Self, Started), ElsewhereError> {
         use std::process::{Command, Stdio};
+        let failed = |what: String| failed_as(launch.label, what);
+        let executable = launch.executable;
         let (reader, writer, worker_end) = crate::worker::transport::service_channel()
             .map_err(|error| failed(format!("channel could not be made: {error}")))?;
         let mut command = Command::new(executable);
-        // The card runtime writes a log file in the working directory unless told not to; the
-        // worker's runtime logs to standard error only, which the service passes on, and starts in
-        // the root directory, which it cannot write (seen 2026-11-23).
+        // The worker starts in the root directory, which it cannot write (seen 2026-11-23).
+        command.env_clear();
+        for (name, value) in launch.environment {
+            command.env(name, value);
+        }
         command
-            .env_clear()
-            .env(RUNTIME_LOG_PATH_VARIABLE, RUNTIME_LOG_FILES_OFF)
             .current_dir("/")
             .stdin(Stdio::from(worker_end))
             .stdout(Stdio::null())
@@ -54,9 +54,9 @@ impl CardWorker {
         let cap = match crate::worker::cap::apply(
             &child,
             memory_bytes,
-            Some(WORKER_CPU_CORES),
-            Some(cgroup_directory),
-            "anet-npu-card",
+            launch.cpu_cores,
+            Some(launch.cgroup_directory),
+            launch.group_name,
         ) {
             Ok(cap) => cap,
             Err(error) => {
@@ -65,6 +65,7 @@ impl CardWorker {
             }
         };
         let mut worker = Self {
+            label: launch.label,
             child,
             reader,
             writer,
@@ -77,19 +78,19 @@ impl CardWorker {
         };
         let started = match worker.ask(
             &ToWorker::Hello {
-                version: CARD_PROTOCOL_VERSION,
+                version: WORKER_PROTOCOL_VERSION,
             },
             Vec::new(),
             &[],
         )? {
             (
                 FromWorker::Started {
-                    version: CARD_PROTOCOL_VERSION,
-                    line,
+                    version: WORKER_PROTOCOL_VERSION,
+                    runtime,
                     ..
                 },
                 _,
-            ) => Started { line },
+            ) => Started { runtime },
             (other, _) => return Err(failed(format!("greeted with {}", describe(&other)))),
         };
         Ok((worker, started))
@@ -107,14 +108,14 @@ impl CardWorker {
         match self.ask(&message, Vec::new(), &[file.as_fd()])? {
             (
                 FromWorker::Loaded {
-                    card,
+                    device,
                     inputs,
                     outputs,
                     ..
                 },
                 _,
             ) => Ok(Loaded {
-                card,
+                card: device,
                 inputs,
                 outputs,
             }),
@@ -122,11 +123,8 @@ impl CardWorker {
                 code: code.to_string(),
                 message,
             }),
-            (FromWorker::Failed { message }, _) => Err(failed(format!("failed: {message}"))),
-            (other, _) => Err(failed(format!(
-                "answered the model with {}",
-                describe(&other)
-            ))),
+            (FromWorker::Failed { message }, _) => Err(self.failed(format!("failed: {message}"))),
+            (other, _) => Err(self.failed(format!("answered the model with {}", describe(&other)))),
         }
     }
 
@@ -135,7 +133,7 @@ impl CardWorker {
     pub(super) fn load_language(
         &mut self,
         entry: &str,
-    ) -> Result<anet_npu_card::protocol::LanguageKind, ElsewhereError> {
+    ) -> Result<anet_worker_protocol::LanguageKind, ElsewhereError> {
         use std::os::fd::AsFd;
         let (size, file) = self.sealed_entry(entry)?;
         let message = ToWorker::LanguageModel {
@@ -149,8 +147,57 @@ impl CardWorker {
                 code: code.to_string(),
                 message,
             }),
-            (FromWorker::Failed { message }, _) => Err(failed(format!("failed: {message}"))),
-            (other, _) => Err(failed(format!(
+            (FromWorker::Failed { message }, _) => Err(self.failed(format!("failed: {message}"))),
+            (other, _) => Err(self.failed(format!(
+                "answered the language model with {}",
+                describe(&other)
+            ))),
+        }
+    }
+
+    /// specs/0100 ILM-4: every file of the verified bundle as its sealed copy, for a worker whose
+    /// model is several files, loaded on `device`; returns the model's kind.
+    pub(crate) fn load_language_files(
+        &mut self,
+        entry: &str,
+        device: &str,
+        threads: u32,
+    ) -> Result<anet_worker_protocol::LanguageKind, ElsewhereError> {
+        use std::os::fd::AsFd;
+        let names: Vec<String> = self
+            .bundle
+            .files()
+            .iter()
+            .map(|file| file.name.clone())
+            .collect();
+        let mut sealed = Vec::with_capacity(names.len());
+        let mut handles = Vec::with_capacity(names.len());
+        for (index, name) in names.iter().enumerate() {
+            let (bytes, file) = self.sealed_entry(name)?;
+            let index = u32::try_from(index)
+                .map_err(|_| self.failed("cannot be handed a bundle of so many files"))?;
+            sealed.push(anet_worker_protocol::SealedFile {
+                name: name.clone(),
+                bytes,
+                file: anet_worker_channel::framing::WireFile::Descriptor { index },
+            });
+            handles.push(file);
+        }
+        let descriptors: Vec<_> = handles.iter().map(|file| file.as_fd()).collect();
+        let message = ToWorker::LanguageModelFiles {
+            entry: entry.to_string(),
+            device: device.to_string(),
+            threads,
+            files: sealed,
+        };
+        match self.ask(&message, Vec::new(), &descriptors)? {
+            (FromWorker::LanguageModelLoaded { kind, .. }, _) => Ok(kind),
+            (FromWorker::Refused { code, message }, _) => Err(ElsewhereError::Refused {
+                code: code.to_string(),
+                message,
+            }),
+            (FromWorker::Failed { message }, _) => Err(self.failed(format!("failed: {message}"))),
+            (other, _) => Err(self.failed(format!(
                 "answered the language model with {}",
                 describe(&other)
             ))),
@@ -177,10 +224,10 @@ impl CardWorker {
         let request = self.next_request;
         self.next_request += 1;
         let packet = crate::worker::protocol::Packet::message(request, message, blobs)
-            .map_err(|error| failed(format!("message could not be written: {error}")))?;
+            .map_err(|error| self.failed(format!("message could not be written: {error}")))?;
         self.writer
             .send(&packet, descriptors)
-            .map_err(|error| failed(format!("channel failed: {error}")))?;
+            .map_err(|error| self.failed(format!("channel failed: {error}")))?;
         Ok(request)
     }
 
@@ -191,13 +238,13 @@ impl CardWorker {
     ) -> Result<(FromWorker, Vec<Vec<u8>>), ElsewhereError> {
         let received = self
             .reader
-            .receive(&CARD_PACKET_LIMITS)
-            .map_err(|error| failed(format!("channel failed: {error}")))?;
+            .receive(&WORKER_PACKET_LIMITS)
+            .map_err(|error| self.failed(format!("channel failed: {error}")))?;
         if !received.descriptors.is_empty() {
-            return Err(failed("sent descriptors"));
+            return Err(self.failed("sent descriptors"));
         }
         if received.packet.request != request {
-            return Err(failed(format!(
+            return Err(self.failed(format!(
                 "answered request {} when {request} was asked",
                 received.packet.request
             )));
@@ -205,16 +252,16 @@ impl CardWorker {
         let reply = received
             .packet
             .parse::<FromWorker>()
-            .map_err(|error| failed(format!("answered what does not parse: {error}")))?;
+            .map_err(|error| self.failed(format!("answered what does not parse: {error}")))?;
         Ok((reply, received.packet.blobs))
     }
 
     /// NPC-8 and CCR-2: the bundle's entry as the sealed copy the store hashed, with its size.
     pub(super) fn sealed_entry(&self, entry: &str) -> Result<(u64, std::fs::File), ElsewhereError> {
         if !self.bundle.is_sealed_in_memory() {
-            return Err(failed(
-                "cannot be handed the model: the bundle's files are not sealed copies",
-            ));
+            return Err(
+                self.failed("cannot be handed the model: the bundle's files are not sealed copies")
+            );
         }
         let size = self
             .bundle
@@ -223,16 +270,18 @@ impl CardWorker {
             .find(|file| file.name == entry)
             .map(|file| file.size)
             .ok_or_else(|| {
-                failed(format!(
+                self.failed(format!(
                     "cannot be handed {entry}: the bundle lists no such file"
                 ))
             })?;
         let file = self
             .bundle
             .file_handle(entry)
-            .ok_or_else(|| failed(format!("cannot be handed {entry}: no sealed copy is held")))?
+            .ok_or_else(|| {
+                self.failed(format!("cannot be handed {entry}: no sealed copy is held"))
+            })?
             .try_clone()
-            .map_err(|error| failed(format!("cannot be handed {entry}: {error}")))?;
+            .map_err(|error| self.failed(format!("cannot be handed {entry}: {error}")))?;
         Ok((size, file))
     }
 
@@ -266,7 +315,8 @@ impl CardWorker {
             FromWorker::Inferred { outputs } => {
                 streams::check(&self.outputs, &outputs, &parts).map_err(|error| {
                     InferError::FailedElsewhere(format!(
-                        "the NPU card worker answered outputs that do not match the model: {error}"
+                        "{} answered outputs that do not match the model: {error}",
+                        self.label
                     ))
                 })?;
                 Ok(self
@@ -285,10 +335,12 @@ impl CardWorker {
                 message,
             }),
             FromWorker::Failed { message } => Err(InferError::FailedElsewhere(format!(
-                "the NPU card worker failed: {message}"
+                "{} failed: {message}",
+                self.label
             ))),
             other => Err(InferError::FailedElsewhere(format!(
-                "the NPU card worker answered an inference with {}",
+                "{} answered an inference with {}",
+                self.label,
                 describe(&other)
             ))),
         }
@@ -306,7 +358,7 @@ impl Drop for CardWorker {
             if let Ok(packet) = shutdown
                 && let Err(error) = self.writer.send(&packet, &[])
             {
-                tracing::debug!(%error, "the NPU card worker was gone before its shutdown");
+                tracing::debug!(%error, worker = self.label, "the worker was gone before its shutdown");
             }
         }
         end(&mut self.child);
@@ -315,10 +367,10 @@ impl Drop for CardWorker {
 
 pub(super) fn end(child: &mut std::process::Child) {
     if let Err(error) = child.kill() {
-        tracing::debug!(%error, "the NPU card worker was already gone when it was ended");
+        tracing::debug!(%error, "the worker was already gone when it was ended");
     }
     if let Err(error) = child.wait() {
-        tracing::warn!(%error, "the NPU card worker could not be reaped");
+        tracing::warn!(%error, "the worker could not be reaped");
     }
 }
 

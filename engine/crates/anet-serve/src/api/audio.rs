@@ -4,7 +4,7 @@
 
 use super::{ApiError, AppState, ConnectionInfo};
 use crate::errors::ServeError;
-use anet_npu_card::protocol::{SPEECH_SAMPLE_RATE, SpeechSegment, SpeechTask};
+use anet_worker_protocol::{SPEECH_SAMPLE_RATE, SpeechSegment, SpeechTask};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};

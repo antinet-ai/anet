@@ -329,6 +329,19 @@ The service decodes WAV, FLAC, MP3, AAC in MP4 or M4A and Vorbis in Ogg from cha
 | A crafted or replaced card bundle in the store crashes or stalls the model list | The list reads at most a 56-byte header, a description of at most 64 MiB scanned only at its top level, and a configuration of at most 1 MiB whose xxh3 checksum is checked, each bound checked against the file's length before reading; any failure leaves that bundle out of the list with a warning; the reader has a fuzz target. The listing decides nothing about trust: a load still goes through the signed, verified, sealed copy, and the worker classifies the model again | SPL-6, SPL-7 | macOS (unit tests on crafted files and the three card models, fuzz run); Linux arm64 in Docker (stub worker) |
 | A speech model signed with a chat role, or a chat model signed as `transcription`, is offered to callers | The list leaves out a card bundle whose configuration does not fit its role, as its load is refused | SPL-6 | Linux arm64 in Docker (stub worker) |
 
+### Language models on the Intel worker (specs/0100)
+
+`anet serve --lm-worker <file> --lm-cgroup <dir>` runs a language-model bundle whose entry is OpenVINO IR in a worker process per model, which builds it from the bundle's sealed copies through the engine/lm runtime on the site's device and answers the chat routes. The IR is converted on the build machine by `tools/anet-convert-lm`, never on a site.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A model other than the verified one is loaded, or a file is read by path | The worker is handed each file of the verified bundle as a sealed in-memory copy of the size named, refuses any other, and builds the tokenizer and the pipeline from their memory; it opens no model file | ILM-4, ILM-5 | Linux arm64 in Docker (stub worker; real worker) |
+| A flaw in the runtime's IR or tokenizer parsers is reached through a crafted model | Only signed bundles reach the worker; it runs with the environment cleared, no new privileges, its memory capped at the model's estimate and its CPU at the engine's thread budget in a cgroup of its own; a failure drops the worker and the next request starts another | ILM-4 | Linux arm64 in Docker |
+| One caller's conversation reaches another | Every answer starts from an empty context | ILM-6 | Review |
+| A request asks for constrained output or tools the worker cannot honour | Tools, response formats, media and counts are refused naming the worker before it is asked | ILM-7 | Linux arm64 in Docker (stub worker) |
+| The converter runs remote code or sends usage data from the build machine | A checkpoint or tokenizer naming its own code is refused; the export runs in a child process with no home directory (the exporter's telemetry then declines) and the Hugging Face libraries offline | ILM-1 | macOS (unit tests, conversion run) |
+| A model loads unrecorded or over the budget | The load reserves twice the weights plus the cache at the site's context and writes `model_loaded` or `model_load_refused` with the device and the worker's SHA-256 | ILM-4 | Linux arm64 in Docker (stub worker) |
+
 ### The typed-decision runtime (specs/0046)
 
 `typed/` holds `anet-typed`, a Rust runtime for decision models that answer typed questions, imported whole by specs/0046. Since specs/0047 the service serves its models from signed bundles through the runner, under the service's sessions, roles, queues and records (ways in 12 and 13). Its own daemon, its automatic start, the MCP server over HTTP and the self-update remain a development component: they refuse to run without `ANET_TYPED_DEVELOPMENT=1` (TYP-8), and nothing under `typed/` is in a release while the runner's build downloads ONNX Runtime (TYP-9, MVP item 4).

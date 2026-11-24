@@ -6,10 +6,11 @@
 
 use crate::framing::{Packet, PacketLimits, ProtocolError, read_packet};
 
-/// The most descriptors one packet may carry: a model and its projector.
+/// The most descriptors one packet may carry: a model and its projector, or the files of an
+/// OpenVINO IR language model, twelve as `anet-convert-lm` writes them (specs/0100).
 /// Only Unix packets carry descriptors.
 #[cfg(unix)]
-pub const MAX_DESCRIPTORS_PER_PACKET: usize = 2;
+pub const MAX_DESCRIPTORS_PER_PACKET: usize = 16;
 
 pub struct Received {
     pub packet: Packet,
@@ -55,11 +56,11 @@ mod platform {
     /// Room for the control message of one packet, aligned as the kernel's
     /// control headers need.
     #[repr(C, align(8))]
-    struct ControlBuffer([u8; 64]);
+    struct ControlBuffer([u8; 128]);
 
     fn control_space() -> usize {
         let payload = u32::try_from(MAX_DESCRIPTORS_PER_PACKET * DESCRIPTOR_BYTES)
-            .expect("two descriptors are a few bytes");
+            .expect("16 descriptors are a few bytes");
         let space = unsafe { libc::CMSG_SPACE(payload) } as usize;
         assert!(space <= std::mem::size_of::<ControlBuffer>());
         space
@@ -116,7 +117,7 @@ mod platform {
 
     impl Read for ChannelReader {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            let mut control = ControlBuffer([0; 64]);
+            let mut control = ControlBuffer([0; 128]);
             let mut data = libc::iovec {
                 iov_base: buffer.as_mut_ptr().cast::<libc::c_void>(),
                 iov_len: buffer.len(),
@@ -204,13 +205,13 @@ mod platform {
             if descriptors.len() > MAX_DESCRIPTORS_PER_PACKET {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "a packet carries at most a model and its projector",
+                    "a packet carries at most 16 descriptors",
                 ));
             }
             let payload_bytes = descriptors.len() * DESCRIPTOR_BYTES;
             let payload_length =
-                u32::try_from(payload_bytes).expect("two descriptors are a few bytes");
-            let mut control = ControlBuffer([0; 64]);
+                u32::try_from(payload_bytes).expect("16 descriptors are a few bytes");
+            let mut control = ControlBuffer([0; 128]);
             let mut data = libc::iovec {
                 iov_base: bytes.as_ptr().cast_mut().cast::<libc::c_void>(),
                 iov_len: bytes.len(),
@@ -417,11 +418,9 @@ mod tests {
     fn more_descriptors_than_a_packet_may_carry_are_refused() {
         let (_service_reader, mut service_writer, _worker_end) = service_channel().unwrap();
         let file = tempfile::tempfile().unwrap();
+        let too_many = vec![file.as_fd(); super::MAX_DESCRIPTORS_PER_PACKET + 1];
         let error = service_writer
-            .send(
-                &small_packet(1),
-                &[file.as_fd(), file.as_fd(), file.as_fd()],
-            )
+            .send(&small_packet(1), &too_many)
             .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }

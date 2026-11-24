@@ -1,11 +1,12 @@
-//! Language models on the NPU card behind anet's chat routes (specs/0094): a chat model whose
+//! Language models in a worker behind anet's chat routes (specs/0094, specs/0100): the NPU card
+//! worker, or the Intel language worker, which speaks the same protocol. A chat model whose
 //! answers come from a card worker holding the model. The worker serves one answer at a time; each
 //! answer runs on a thread of its own, which hands the engine the prompt's counts once the worker
 //! reports them and then each piece of text. What the card cannot do (a grammar, media, a count
 //! without generating) is refused before the worker is asked.
 
-use super::chat_request::{generate_message, not_on_the_card, tool_answer_text};
-use super::{CardWorker, CardWorkers, failed};
+use super::chat_request::{generate_message, not_on, tool_answer_text};
+use super::{CardWorker, CardWorkers};
 use crate::engine::{ChatModel, RunningCompletion, TemplateTools};
 use crate::errors::ServeError;
 use anet_decide::elsewhere::ElsewhereError;
@@ -13,8 +14,8 @@ use anet_explain::MemoryReservation;
 use anet_explain::chat::{Completion, CompletionRequest, CompletionStart, TokenStreamAsync};
 use anet_explain::errors::{GenerationFailure, RequestError};
 use anet_explain::llm::WriteOutput;
-use anet_npu_card::protocol::{Frame, FromWorker, GenerationEnd, LanguageKind, ToWorker};
 use anet_trust::{ModelStore, Sha256Digest};
+use anet_worker_protocol::{Frame, FromWorker, GenerationEnd, LanguageKind, ToWorker};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -28,13 +29,61 @@ pub struct CardChatModel {
     runtime_digest: Sha256Digest,
     /// The frame a vision-language model takes images at; `None` for a text model (specs/0096).
     frame: Option<Frame>,
+    /// Where the model runs, for refusals.
+    host: &'static str,
+    refuser: &'static str,
+    takes_tools: bool,
     _reservation: MemoryReservation,
 }
 
-/// What a card language model is told about its model when it loads.
+/// The worker a language model loads in.
+#[derive(Clone)]
+pub(crate) enum LanguageLauncher {
+    Card(CardWorkers),
+    /// The Intel worker, on the runtime device it is asked for, with the engine's thread budget
+    /// (specs/0100 ILM-4).
+    Intel {
+        workers: crate::lm_worker::IntelWorkers,
+        device: &'static str,
+        threads: u32,
+    },
+}
+
+impl LanguageLauncher {
+    /// Where the model runs, as the chat routes name it in refusals.
+    pub(crate) fn host(&self) -> &'static str {
+        match self {
+            Self::Card(_) => "an NPU card",
+            Self::Intel { .. } => crate::lm_worker::INTEL_HOST,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Card(_) => super::CARD_WORKER_LABEL,
+            Self::Intel { .. } => crate::lm_worker::INTEL_WORKER_LABEL,
+        }
+    }
+
+    /// Who a refusal of the model comes from.
+    fn refuser(&self) -> &'static str {
+        match self {
+            Self::Card(_) => "The NPU card",
+            Self::Intel { .. } => "The Intel language worker",
+        }
+    }
+
+    /// The card's chat library reads tool calls in the model's own format (specs/0095); the Intel
+    /// worker takes none yet (specs/0100 ILM-7).
+    fn takes_tools(&self) -> bool {
+        matches!(self, Self::Card(_))
+    }
+}
+
+/// What a worker's language model is told about its model when it loads.
 pub(crate) struct CardModelSource {
     pub(crate) runtime_digest: Sha256Digest,
-    pub(crate) workers: CardWorkers,
+    pub(crate) launcher: LanguageLauncher,
     pub(crate) store: Arc<ModelStore>,
     pub(crate) digest: Sha256Digest,
     pub(crate) memory_bytes: u64,
@@ -47,8 +96,13 @@ impl CardChatModel {
         reservation: MemoryReservation,
     ) -> Result<Self, ServeError> {
         let runtime_digest = source.runtime_digest;
+        let host = source.launcher.host();
+        let refuser = source.launcher.refuser();
+        let takes_tools = source.launcher.takes_tools();
+        let label = source.launcher.label();
         let source = Arc::new(source);
-        let (worker, kind) = start_language_worker(&source).map_err(card_error)?;
+        let (worker, kind) =
+            start_language_worker(&source).map_err(|error| worker_error(refuser, error))?;
         let frame = match kind {
             LanguageKind::Text => None,
             LanguageKind::Vision { frame } => Some(frame),
@@ -63,8 +117,8 @@ impl CardChatModel {
         let reload = Arc::new(move || {
             let (worker, reloaded) = start_language_worker(&reload_source)?;
             if reloaded != kind {
-                return Err(failed(format!(
-                    "loaded the model again as {reloaded:?} instead of {kind:?}"
+                return Err(ElsewhereError::Failed(format!(
+                    "{label} loaded the model again as {reloaded:?} instead of {kind:?}"
                 )));
             }
             Ok(worker)
@@ -74,6 +128,9 @@ impl CardChatModel {
             reload,
             runtime_digest,
             frame,
+            host,
+            refuser,
+            takes_tools,
             _reservation: reservation,
         })
     }
@@ -89,23 +146,47 @@ pub(super) fn start_language_worker(
     let bundle = source
         .store
         .verified_bundle(source.digest)
-        .map_err(|error| failed(format!("cannot be handed the model: {error}")))?;
+        .map_err(|error| {
+            ElsewhereError::Failed(format!(
+                "{} cannot be handed the model: {error}",
+                source.launcher.label()
+            ))
+        })?;
     let entry = bundle.entry_name().to_string();
-    let (mut worker, _started) = CardWorker::start(
-        &source.workers.config.executable,
-        &source.workers.config.cgroup_directory,
-        bundle,
-        source.memory_bytes,
-    )?;
-    let kind = worker.load_language(&entry)?;
-    Ok((worker, kind))
+    match &source.launcher {
+        LanguageLauncher::Card(workers) => {
+            let (mut worker, _started) =
+                CardWorker::start(workers.launch(), bundle, source.memory_bytes)?;
+            let kind = worker.load_language(&entry)?;
+            Ok((worker, kind))
+        }
+        LanguageLauncher::Intel {
+            workers,
+            device,
+            threads,
+        } => {
+            let (mut worker, _started) =
+                CardWorker::start(workers.launch(*threads), bundle, source.memory_bytes)?;
+            let kind = worker.load_language_files(&entry, device, *threads)?;
+            Ok((worker, kind))
+        }
+    }
 }
 
 /// A refusal by the card worker (no card, the wrong card) is the machine's state, answered 503;
 /// a failure of the worker is the engine's.
 pub(crate) fn card_error(error: ElsewhereError) -> ServeError {
+    worker_error("The NPU card", error)
+}
+
+/// A worker's refusal is the machine's state, answered 503; its failure is the engine's.
+pub(crate) fn worker_error(refuser: &'static str, error: ElsewhereError) -> ServeError {
     match error {
-        ElsewhereError::Refused { code, message } => ServeError::CardRefused { code, message },
+        ElsewhereError::Refused { code, message } => ServeError::CardRefused {
+            refuser,
+            code,
+            message,
+        },
         ElsewhereError::Failed(message) => ServeError::Engine(message),
     }
 }
@@ -116,7 +197,10 @@ impl CardChatModel {
         request: CompletionRequest,
         tools: Option<TemplateTools>,
     ) -> Result<RunningCompletion, ServeError> {
-        let (message, frames) = generate_message(&request, tools.as_ref(), self.frame)?;
+        if tools.is_some() && !self.takes_tools {
+            return Err(not_on(self.host, "call tools"));
+        }
+        let (message, frames) = generate_message(&request, tools.as_ref(), self.frame, self.host)?;
         let (started_sender, started) = tokio::sync::oneshot::channel();
         let (tokens, stream) = tokio::sync::mpsc::unbounded_channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -126,15 +210,16 @@ impl CardChatModel {
             message,
             frames,
             with_tools: tools.is_some(),
+            refuser: self.refuser,
             started: Some(started_sender),
             tokens,
             stopped: Arc::clone(&stopped),
         };
         std::thread::Builder::new()
-            .name("anet-serve card answer".to_string())
+            .name("anet-serve worker answer".to_string())
             .spawn(move || answer.run())
             .map_err(|error| {
-                ServeError::Engine(format!("the card answer could not start: {error}"))
+                ServeError::Engine(format!("the worker's answer could not start: {error}"))
             })?;
         Ok(RunningCompletion {
             completion: Completion {
@@ -161,7 +246,8 @@ impl ChatModel for CardChatModel {
     }
 
     fn count(&self, _request: CompletionRequest) -> Result<usize, ServeError> {
-        Err(not_on_the_card(
+        Err(not_on(
+            self.host,
             "count a prompt's tokens without answering it",
         ))
     }
@@ -175,7 +261,7 @@ impl ChatModel for CardChatModel {
     fn ensure_ready(&self) -> Result<(), ServeError> {
         let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
         if worker.is_none() {
-            *worker = Some((self.reload)().map_err(card_error)?);
+            *worker = Some((self.reload)().map_err(|error| worker_error(self.refuser, error))?);
         }
         Ok(())
     }
@@ -190,6 +276,8 @@ struct Answer {
     frames: Vec<Vec<u8>>,
     /// With tools the answer goes back whole in the engine's tool answer format (CTC-3).
     with_tools: bool,
+    /// Who a refusal mid-answer comes from.
+    refuser: &'static str,
     started: Option<tokio::sync::oneshot::Sender<Result<CompletionStart, RequestError>>>,
     tokens: tokio::sync::mpsc::UnboundedSender<WriteOutput>,
     /// Set when the caller stops listening: the card finishes the answer, which is bounded by its
@@ -268,8 +356,10 @@ impl Answer {
                     return Ok(());
                 }
                 FromWorker::Refused { code, message } => {
-                    let refusal =
-                        RequestError::Failed(format!("the NPU card refused ({code}): {message}"));
+                    let refusal = RequestError::Failed(format!(
+                        "{} refused ({code}): {message}",
+                        self.refuser
+                    ));
                     match self.started.take() {
                         Some(started) => {
                             let _ = started.send(Err(refusal));
@@ -283,10 +373,10 @@ impl Answer {
                     return Ok(());
                 }
                 FromWorker::Failed { message } => {
-                    return Err(failed(format!("failed: {message}")));
+                    return Err(worker.failed(format!("failed: {message}")));
                 }
                 other => {
-                    return Err(failed(format!(
+                    return Err(worker.failed(format!(
                         "answered a generation with {}",
                         super::describe(&other)
                     )));

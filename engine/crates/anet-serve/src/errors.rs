@@ -39,6 +39,8 @@ pub enum ServeError {
     },
     #[error("Model {model:?} is compiled for an NPU card and cannot be listed: {reason}")]
     CompiledModel { model: String, reason: String },
+    #[error("Model {model:?} for the Intel language worker cannot be listed: {reason}")]
+    IntelModel { model: String, reason: String },
     #[error("Model {0:?} is busy and its queue is full")]
     QueueFull(String),
     #[error("The session already has its limit of {0} requests in flight")]
@@ -114,9 +116,14 @@ pub enum ServeError {
     WorkerLoad(String),
     #[error("The worker process that held the model is gone: {0}")]
     WorkerExited(String),
-    /// The NPU card worker refused a model, such as for want of a card (specs/0094 CCR-2).
-    #[error("The NPU card refused the model ({code}): {message}")]
-    CardRefused { code: String, message: String },
+    /// A worker refused a model, such as the NPU card worker for want of a card (specs/0094
+    /// CCR-2) or the Intel worker for want of the device (specs/0100).
+    #[error("{refuser} refused the model ({code}): {message}")]
+    CardRefused {
+        refuser: &'static str,
+        code: String,
+        message: String,
+    },
     #[error("The vision worker cannot be used as configured: {0}")]
     VisionConfig(String),
     #[error("The vision worker could not be started: {0}")]
@@ -314,6 +321,7 @@ impl ServeError {
             | ServeError::Load(_)
             | ServeError::Estimate { .. }
             | ServeError::CompiledModel { .. }
+            | ServeError::IntelModel { .. }
             | ServeError::Worker(_)
             | ServeError::Engine(_)
             | ServeError::Embed(_)
@@ -361,6 +369,7 @@ impl ServeError {
             ServeError::Load(_) => "load",
             ServeError::Estimate { .. } => "estimate",
             ServeError::CompiledModel { .. } => "compiled_model",
+            ServeError::IntelModel { .. } => "intel_model",
             ServeError::Worker(_) => "worker",
             ServeError::Engine(_) => "engine",
             ServeError::ModelRole { .. } => "model_role",

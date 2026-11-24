@@ -5,10 +5,6 @@
 //! request it is asked in a file, and answers with fixed pieces.
 
 use super::{Connection, Running};
-use anet_npu_card::protocol::{
-    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, Frame, FromWorker, GeneratedCall, GenerationEnd,
-    LanguageKind, SpeechSegment, ToWorker,
-};
 use anet_npu_card::testing::{
     SPEECH_CONFIGURATION, TEXT_CONFIGURATION, VISION_CONFIGURATION, compiled_model_bytes,
 };
@@ -18,6 +14,10 @@ pub use anet_test_support::SignedModelSite as Site;
 use anet_trust::sign::BundleSpec;
 use anet_trust::{BundleKind, ModelRole};
 use anet_worker_channel::transport::inherited_channel;
+use anet_worker_protocol::{
+    Frame, FromWorker, GeneratedCall, GenerationEnd, LanguageKind, RefusalCode, SpeechSegment,
+    ToWorker, WORKER_PACKET_LIMITS, WORKER_PROTOCOL_VERSION,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -68,22 +68,22 @@ pub fn stub_worker() {
             .unwrap();
     };
     loop {
-        let received = reader.receive(&CARD_PACKET_LIMITS).unwrap();
+        let received = reader.receive(&WORKER_PACKET_LIMITS).unwrap();
         let request = received.packet.request;
         match received.packet.parse::<ToWorker>().unwrap() {
             ToWorker::Hello { .. } => reply(
                 request,
                 &FromWorker::Started {
-                    version: CARD_PROTOCOL_VERSION,
-                    line: 5,
-                    cards: vec!["STUB".to_string()],
+                    version: WORKER_PROTOCOL_VERSION,
+                    runtime: "runtime line 5".to_string(),
+                    devices: vec!["STUB".to_string()],
                     scan_failure: None,
                 },
             ),
             ToWorker::LanguageModel { name, .. } => reply(
                 request,
                 &FromWorker::LanguageModelLoaded {
-                    card: "STUB".to_string(),
+                    device: "STUB".to_string(),
                     resources: Vec::new(),
                     kind: if name.starts_with(VISION_MODEL) {
                         LanguageKind::Vision { frame: STUB_FRAME }
@@ -196,6 +196,41 @@ pub fn stub_worker() {
                     },
                 );
             }
+            // The Intel worker's load (specs/0100): the stub lists the CPU only, as a machine
+            // without an Intel GPU does.
+            ToWorker::LanguageModelFiles {
+                entry,
+                device,
+                threads,
+                files,
+            } => {
+                let record = serde_json::json!({
+                    "entry": entry,
+                    "device": device,
+                    "threads": threads,
+                    "files": files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(),
+                    "descriptors": received.descriptors.len(),
+                });
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&asked)
+                    .unwrap();
+                writeln!(file, "{record}").unwrap();
+                let answer = if device == "CPU" {
+                    FromWorker::LanguageModelLoaded {
+                        device,
+                        resources: Vec::new(),
+                        kind: LanguageKind::Text,
+                    }
+                } else {
+                    FromWorker::Refused {
+                        code: RefusalCode::NoDevice,
+                        message: format!("no device {device} is present; the runtime lists CPU"),
+                    }
+                };
+                reply(request, &answer);
+            }
             ToWorker::Model { .. } | ToWorker::Infer { .. } => {
                 panic!("the stub runs language models only")
             }
@@ -273,6 +308,66 @@ pub async fn start(site: &Site, executable: Option<PathBuf>) -> Running {
         cgroup_directory: variable(CGROUP_VARIABLE),
     });
     Running::start(config).await
+}
+
+/// The service with the Intel worker `executable` (specs/0100) on the site's device.
+pub async fn start_intel(site: &Site, executable: Option<PathBuf>) -> Running {
+    let mut config = super::config(site, 16 << 30);
+    config.lm_worker = executable.map(|executable| anet_serve::LmWorkerConfig {
+        executable,
+        cgroup_directory: variable(CGROUP_VARIABLE),
+    });
+    Running::start(config).await
+}
+
+/// The name of the IR test model, and its weights' size: the worker's cgroup is capped at twice
+/// the weights plus the cache, which the stub (this test binary) must fit in.
+pub const INTEL_MODEL: &str = "intel-model";
+pub const INTEL_WEIGHTS_BYTES: usize = 64 << 20;
+pub const INTEL_CONFIGURATION: &str = r#"{"num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16}"#;
+
+/// The files of a language model in OpenVINO IR as `anet-convert-lm` writes them.
+pub fn intel_files() -> Vec<(String, Vec<u8>)> {
+    vec![
+        (
+            format!("{INTEL_MODEL}.xml"),
+            b"<net name=\"stub\"/>".to_vec(),
+        ),
+        (
+            format!("{INTEL_MODEL}.bin"),
+            vec![0x11; INTEL_WEIGHTS_BYTES],
+        ),
+        ("openvino_tokenizer.xml".to_string(), b"<net/>".to_vec()),
+        ("openvino_tokenizer.bin".to_string(), vec![1; 16]),
+        ("openvino_detokenizer.xml".to_string(), b"<net/>".to_vec()),
+        ("openvino_detokenizer.bin".to_string(), vec![2; 16]),
+        (
+            "config.json".to_string(),
+            INTEL_CONFIGURATION.as_bytes().to_vec(),
+        ),
+        (
+            "generation_config.json".to_string(),
+            br#"{"eos_token_id": [7, 8]}"#.to_vec(),
+        ),
+    ]
+}
+
+/// A site with an IR language model signed as an explanation model, on `device`.
+pub fn intel_site(device: anet_trust::ServeDevice) -> Site {
+    let site = Site::prepare(|fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.device = device;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let source = super::site_directory(&site, "source-intel");
+    for (name, bytes) in intel_files() {
+        std::fs::write(source.join(name), bytes).unwrap();
+    }
+    import_source(&site, &source, &format!("{INTEL_MODEL}.xml"), 2);
+    site
 }
 
 pub fn error_message(body: &serde_json::Value) -> String {

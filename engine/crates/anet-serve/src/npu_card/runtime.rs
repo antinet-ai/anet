@@ -1,13 +1,14 @@
-//! The engine's runtime with language models on the NPU card beside it (specs/0094 CCR-2): a chat
-//! model whose bundle entry is compiled for the card loads through the card worker, and every other
-//! model through the runtime it wraps, so the engine's budget, keep-alive, pins and caller
-//! bookkeeping stay one.
+//! The engine's runtime with language models in workers beside it (specs/0094 CCR-2, specs/0100
+//! ILM-4): a chat model whose bundle entry is compiled for the card loads through the card worker,
+//! one in OpenVINO IR through the Intel language worker, and every other model through the runtime
+//! it wraps, so the engine's budget, keep-alive, pins and caller bookkeeping stay one.
 
 use super::CardWorkers;
 use crate::engine::{
-    ChatModel, ModelInfo, ModelRuntime, RunningCompletion, RuntimeModel, TemplateTools,
+    ChatModel, ModelHost, ModelInfo, ModelRuntime, RunningCompletion, RuntimeModel, TemplateTools,
 };
 use crate::errors::ServeError;
+use crate::lm_worker::IntelWorkers;
 use anet_explain::EngineBudget;
 use anet_explain::chat::CompletionRequest;
 use anet_trust::{ModelStore, ServeSettings, Session};
@@ -18,6 +19,8 @@ pub struct WithCard<R> {
     inner: R,
     /// The card worker `anet serve --npu-card-worker` names; without it a card model is refused.
     card: Option<CardWorkers>,
+    /// The Intel worker `anet serve --lm-worker` names; without it an IR model is refused.
+    intel: Option<IntelWorkers>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     store: Arc<ModelStore>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -28,6 +31,7 @@ impl<R> WithCard<R> {
     pub fn new(
         inner: R,
         card: Option<CardWorkers>,
+        intel: Option<IntelWorkers>,
         store: Arc<ModelStore>,
         budget: Arc<EngineBudget>,
     ) -> Self {
@@ -38,6 +42,7 @@ impl<R> WithCard<R> {
         Self {
             inner,
             card,
+            intel,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             store,
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -108,8 +113,16 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
         info: &ModelInfo,
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
-        if info.runs_on_card {
-            return self.load_on_card(session, info);
+        match info.host {
+            ModelHost::NpuCard => {
+                let workers = self.card_workers(info)?.clone();
+                return self.load_on_card(session, info, workers);
+            }
+            ModelHost::IntelWorker => {
+                let workers = self.intel_workers(info)?.clone();
+                return self.load_on_intel(session, info, workers, settings);
+            }
+            ModelHost::Engine => {}
         }
         Ok(match self.inner.load(session, info, settings)? {
             RuntimeModel::Chat(chat) => RuntimeModel::Chat(Arc::new(MixedChat::Base(chat))),
@@ -138,41 +151,52 @@ impl<R: ModelRuntime> WithCard<R> {
         })
     }
 
+    fn intel_workers(&self, info: &ModelInfo) -> Result<&IntelWorkers, ServeError> {
+        if info.role.is_embedding() {
+            return Err(ServeError::Engine(format!(
+                "model {:?} is an embedding model in OpenVINO IR; the Intel language worker runs chat models only",
+                info.name
+            )));
+        }
+        self.intel.as_ref().ok_or_else(|| {
+            ServeError::Engine(format!(
+                "model {:?} is in OpenVINO IR, and the service was started without --lm-worker",
+                info.name
+            ))
+        })
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn load_on_card(
         &self,
         session: &Session,
         info: &ModelInfo,
+        workers: CardWorkers,
     ) -> Result<RuntimeModel<Self>, ServeError> {
-        use super::chat::{CardChatModel, CardModelSource};
-        use anet_explain::errors::LoadModelError;
-        use anet_explain::llm::authorize_load;
-        let workers = self.card_workers(info)?.clone();
-        let bundle = self.store.verified_bundle(info.digest)?;
-        authorize_load(session, &bundle)?;
-        let security_log = Arc::clone(bundle.security_log());
-        drop(bundle);
-        // A refusal of the budget is the engine's to answer by making room (SRV-16).
-        let reservation = self
-            .budget
-            .reserve(info.estimated_bytes, "A language model on an NPU card")
-            .map_err(LoadModelError::from)?;
-        let source = CardModelSource {
-            runtime_digest: workers.digest,
+        let launcher = super::chat::LanguageLauncher::Card(workers);
+        self.load_in_worker(session, info, launcher, "npu-card")
+    }
+
+    /// specs/0100 ILM-4: on the site's device, with the engine's thread budget.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn load_on_intel(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        workers: IntelWorkers,
+        settings: &ServeSettings,
+    ) -> Result<RuntimeModel<Self>, ServeError> {
+        let launcher = super::chat::LanguageLauncher::Intel {
             workers,
-            store: Arc::clone(&self.store),
-            digest: info.digest,
-            memory_bytes: info.estimated_bytes,
+            device: crate::lm_worker::device_name(settings.device),
+            threads: self.budget.threads().get(),
         };
-        let loaded = CardChatModel::load(source, reservation);
-        super::record_card_load(
-            &security_log,
-            info.digest,
-            &info.role,
-            info.version,
-            loaded.as_ref().map(CardChatModel::runtime_digest),
-        )?;
-        Ok(RuntimeModel::Chat(Arc::new(MixedChat::Card(loaded?))))
+        self.load_in_worker(
+            session,
+            info,
+            launcher,
+            crate::lm_worker::logged_device(settings.device),
+        )
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -180,11 +204,68 @@ impl<R: ModelRuntime> WithCard<R> {
         &self,
         _session: &Session,
         info: &ModelInfo,
+        _workers: CardWorkers,
     ) -> Result<RuntimeModel<Self>, ServeError> {
-        self.card_workers(info)?;
         Err(ServeError::Engine(format!(
             "model {:?} is compiled for an NPU card, which this service runs on Linux only",
             info.name
         )))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn load_on_intel(
+        &self,
+        _session: &Session,
+        info: &ModelInfo,
+        _workers: IntelWorkers,
+        _settings: &ServeSettings,
+    ) -> Result<RuntimeModel<Self>, ServeError> {
+        Err(ServeError::Engine(format!(
+            "model {:?} runs on the Intel language worker, which this service runs on Linux only",
+            info.name
+        )))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn load_in_worker(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+        launcher: super::chat::LanguageLauncher,
+        device: &str,
+    ) -> Result<RuntimeModel<Self>, ServeError> {
+        use super::chat::{CardChatModel, CardModelSource};
+        use anet_explain::errors::LoadModelError;
+        use anet_explain::llm::authorize_load;
+        let bundle = self.store.verified_bundle(info.digest)?;
+        authorize_load(session, &bundle)?;
+        let security_log = Arc::clone(bundle.security_log());
+        drop(bundle);
+        // A refusal of the budget is the engine's to answer by making room (SRV-16).
+        let reservation = self
+            .budget
+            .reserve(info.estimated_bytes, "A language model in a worker")
+            .map_err(LoadModelError::from)?;
+        let runtime_digest = match &launcher {
+            super::chat::LanguageLauncher::Card(workers) => workers.digest,
+            super::chat::LanguageLauncher::Intel { workers, .. } => workers.digest,
+        };
+        let source = CardModelSource {
+            runtime_digest,
+            launcher,
+            store: Arc::clone(&self.store),
+            digest: info.digest,
+            memory_bytes: info.estimated_bytes,
+        };
+        let loaded = CardChatModel::load(source, reservation);
+        super::record_worker_load(
+            &security_log,
+            info.digest,
+            &info.role,
+            info.version,
+            device,
+            loaded.as_ref().map(CardChatModel::runtime_digest),
+        )?;
+        Ok(RuntimeModel::Chat(Arc::new(MixedChat::Card(loaded?))))
     }
 }

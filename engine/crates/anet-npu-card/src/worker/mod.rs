@@ -3,13 +3,13 @@
 //! configures it on the card and answers one inference at a time.
 
 use crate::bridge::{self, BridgeError, CardModel};
-use crate::protocol::{
-    CARD_PACKET_LIMITS, CARD_PROTOCOL_VERSION, FromWorker, RefusalCode, StreamDescription, ToWorker,
-};
-use crate::streams;
 use anet_worker_channel::framing::{Packet, ProtocolError, WireFile};
 use anet_worker_channel::transport::{ChannelReader, ChannelWriter, ReceivedDescriptor};
-use std::os::fd::{AsFd, AsRawFd};
+use anet_worker_protocol::streams;
+use anet_worker_protocol::{
+    FromWorker, RefusalCode, StreamDescription, ToWorker, WORKER_PACKET_LIMITS,
+    WORKER_PROTOCOL_VERSION,
+};
 
 mod language;
 
@@ -26,7 +26,7 @@ pub enum WorkerError {
     #[error("the channel to the service failed: {0}")]
     Protocol(#[from] ProtocolError),
     #[error(
-        "the service's first message was not a greeting of protocol version {CARD_PROTOCOL_VERSION}"
+        "the service's first message was not a greeting of protocol version {WORKER_PROTOCOL_VERSION}"
     )]
     Greeting,
 }
@@ -44,83 +44,12 @@ pub(crate) fn refusal(code: RefusalCode, message: impl Into<String>) -> Refusal 
     }
 }
 
-/// A sealed in-memory file mapped read-only, for as long as the model on the card lives.
-pub(crate) struct Mapping {
-    address: *mut libc::c_void,
-    length: usize,
-    _file: ReceivedDescriptor,
-}
-
-impl Mapping {
-    fn bytes(&self) -> &[u8] {
-        // SAFETY: the mapping is `length` readable bytes of a file sealed against change, and it
-        // lives as long as `self`.
-        unsafe { std::slice::from_raw_parts(self.address.cast::<u8>(), self.length) }
-    }
-}
-
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: the address and length are those mmap returned, unmapped once, here.
-        unsafe { libc::munmap(self.address, self.length) };
-    }
-}
+pub(crate) use anet_worker_channel::sealed::SealedMapping as Mapping;
 
 /// NPC-3: the descriptor must be a sealed in-memory file of exactly the size the service named.
 fn map_sealed(file: ReceivedDescriptor, expected_bytes: u64) -> Result<Mapping, Refusal> {
-    anet_worker_channel::sealed::check_sealed(file.as_fd())
-        .map_err(|error| refusal(RefusalCode::NotSealed, format!("the model's file {error}")))?;
-    let size = std::fs::File::from(file.try_clone().map_err(|error| {
-        refusal(
-            RefusalCode::NotSealed,
-            format!("the model's file could not be kept: {error}"),
-        )
-    })?)
-    .metadata()
-    .map_err(|error| {
-        refusal(
-            RefusalCode::NotSealed,
-            format!("the model's file size is unknown: {error}"),
-        )
-    })?
-    .len();
-    if size != expected_bytes || size == 0 {
-        return Err(refusal(
-            RefusalCode::NotSealed,
-            format!("the model's file holds {size} bytes; the service named {expected_bytes}"),
-        ));
-    }
-    let length = usize::try_from(size).map_err(|_| {
-        refusal(
-            RefusalCode::NotSealed,
-            format!("{size} bytes do not fit this process"),
-        )
-    })?;
-    // SAFETY: a read-only private mapping of a sealed file this process holds open.
-    let address = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            length,
-            libc::PROT_READ,
-            libc::MAP_PRIVATE,
-            file.as_raw_fd(),
-            0,
-        )
-    };
-    if address == libc::MAP_FAILED {
-        return Err(refusal(
-            RefusalCode::NotSealed,
-            format!(
-                "the model's file could not be mapped: {}",
-                std::io::Error::last_os_error()
-            ),
-        ));
-    }
-    Ok(Mapping {
-        address,
-        length,
-        _file: file,
-    })
+    anet_worker_channel::sealed::map_sealed(file, expected_bytes)
+        .map_err(|error| refusal(RefusalCode::NotSealed, format!("the model's file {error}")))
 }
 
 struct LoadedModel {
@@ -163,10 +92,10 @@ impl Worker {
 pub fn run() -> Result<(), WorkerError> {
     let (mut reader, writer) =
         anet_worker_channel::transport::inherited_channel().map_err(WorkerError::Channel)?;
-    let greeting = reader.receive(&CARD_PACKET_LIMITS)?;
+    let greeting = reader.receive(&WORKER_PACKET_LIMITS)?;
     match greeting.packet.parse::<ToWorker>()? {
         ToWorker::Hello {
-            version: CARD_PROTOCOL_VERSION,
+            version: WORKER_PROTOCOL_VERSION,
         } => {}
         _ => return Err(WorkerError::Greeting),
     }
@@ -186,16 +115,14 @@ pub fn run() -> Result<(), WorkerError> {
         language: None,
     };
     let started = FromWorker::Started {
-        version: CARD_PROTOCOL_VERSION,
-        line: LINE
-            .parse()
-            .expect("the build script sets the line to 4 or 5"),
-        cards: worker.cards.clone(),
+        version: WORKER_PROTOCOL_VERSION,
+        runtime: format!("runtime line {LINE}"),
+        devices: worker.cards.clone(),
         scan_failure: worker.scan_failure.clone(),
     };
     worker.reply(greeting.packet.request, &started, Vec::new())?;
     loop {
-        let received = match worker.reader.receive(&CARD_PACKET_LIMITS) {
+        let received = match worker.reader.receive(&WORKER_PACKET_LIMITS) {
             Ok(received) => received,
             Err(ProtocolError::Closed) => return Ok(()),
             Err(error) => return Err(error.into()),
@@ -211,6 +138,15 @@ pub fn run() -> Result<(), WorkerError> {
                 Vec::new(),
             ),
             ToWorker::Shutdown => return Ok(()),
+            ToWorker::LanguageModelFiles { entry, .. } => (
+                refused(refusal(
+                    RefusalCode::UnsupportedModel,
+                    format!(
+                        "{entry}: the card worker runs models compiled for the card, handed as one file"
+                    ),
+                )),
+                Vec::new(),
+            ),
             ToWorker::Model { name, bytes, file } => {
                 match worker.load(&name, bytes, &file, received.descriptors) {
                     Ok(loaded) => (loaded, Vec::new()),
@@ -318,7 +254,7 @@ impl Worker {
         })?;
         let loaded = FromWorker::Loaded {
             compiled_for: description.compiled_for,
-            card: card_architecture,
+            device: card_architecture,
             inputs: description.inputs.clone(),
             outputs: description.outputs.clone(),
         };

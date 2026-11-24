@@ -1,7 +1,7 @@
 //! Language models on the card through the chat library (specs/0092, specs/0094, specs/0095).
 
 use super::{BridgeError, MESSAGE_BYTES, OK, error_from, take_json};
-use crate::protocol::{GeneratedCall, GenerationEnd, GenerationSettings};
+use anet_worker_protocol::{GeneratedCall, GenerationEnd, GenerationSettings};
 use serde::Deserialize;
 use std::ffi::{CString, c_char, c_int, c_void};
 
