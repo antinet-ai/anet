@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Hy-Memory prefill overlay: dequant_mm and attention in ONE xclbin, no context switch.

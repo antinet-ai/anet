@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 /// \file attn_ref.hpp
 /// \brief CPU golden reference for the Hy-MT2-1.8B prefill attention kernel.

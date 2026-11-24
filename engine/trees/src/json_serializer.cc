@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2020-2023 by Contributors
  * \file json_serializer.cc
  * \brief JSON serializer for Tree objects. This is useful for inspecting the content of
  *        Tree objects. Note: we do not provide a deserializer from JSON.

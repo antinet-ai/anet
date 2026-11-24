@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file raw_async_streams_multi_thread_example
  * This example demonstrates using low level async streams over c++
  **/

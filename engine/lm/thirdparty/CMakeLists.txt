@@ -1,7 +1,3 @@
-# Copyright (C) 2024 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
-
 option(BUILD_TOKENIZERS "Build Anet LM Tokenizers together with Anet LM" ON)
 
 if(BUILD_TOKENIZERS)

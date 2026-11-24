@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file text2image.hpp
  * @brief AnetAccelRT GenAI Text to Image API.
  * This API is currently in preview and may undergo further changes.

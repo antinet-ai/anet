@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file softmax_post_process.hpp
  * @brief: Softmax op perform softmax op as described: https://www.tensorflow.org/api_docs/python/tf/nn/softmax
  * A few notes:

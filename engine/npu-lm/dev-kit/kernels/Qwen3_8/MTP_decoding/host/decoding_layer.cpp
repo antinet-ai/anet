@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "decoding_layer.hpp"
 #include "quant_size.hpp"
 

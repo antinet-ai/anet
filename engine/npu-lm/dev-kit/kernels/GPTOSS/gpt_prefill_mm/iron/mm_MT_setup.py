@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from re import L
 from struct import pack
 from threading import stack_size

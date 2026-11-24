@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2017-2023 by Contributors
  * \file typeinfo.cc
  * \brief Utilities for TypeInfo enum
  */

@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from ..model_converter import __Q4NX_Converter
 from ..constants import ModelArch
 from ..gguf_tensor import GGUFTensor

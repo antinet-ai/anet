@@ -1,8 +1,5 @@
 /*
-    Copyright (C) 2014 - 2022 Xilinx, Inc. All rights reserved.
-    Copyright (C) 2022 - 2025 Advanced Micro Devices, Inc. All rights reserved.
     Portions of this file consist of AI-generated content.
-    SPDX-License-Identifier: MIT
 */
 #include "zero.h"
 #include "passThroughCommon.hpp"

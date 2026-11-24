@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_weights.hpp
 /// \brief Views into vision_weight.q4nx.
 ///

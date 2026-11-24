@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gemma_npu_sequence_detail.hpp"
 
 void gemma_npu_sequence::Impl::_send_x(npu_sequence* seq){

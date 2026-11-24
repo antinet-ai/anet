@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // Shared flash-attention prefill body for the fused Gemma4 array.
 //
 // This is the merge of the two standalone Gemma4 prefill kernels

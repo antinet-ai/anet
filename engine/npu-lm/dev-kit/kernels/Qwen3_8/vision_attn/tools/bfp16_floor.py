@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Is the residual error the bfp16 mmul floor, or a bug?
 
 The kernel is built with -DAIE_API_EMULATE_BFLOAT16_MMUL_WITH_BFP16, so every

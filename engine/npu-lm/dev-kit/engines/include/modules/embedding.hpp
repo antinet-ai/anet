@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file embedding.hpp
 /// \brief embedding class
 /// \author AnetNpuLm Team

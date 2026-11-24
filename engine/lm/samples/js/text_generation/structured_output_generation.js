@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import readline from 'readline';
 import { z } from 'zod';
 import { LLMPipeline, StructuredOutputConfig, ChatHistory } from 'openvino-anet_lm-node';

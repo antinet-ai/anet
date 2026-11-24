@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file predictor.cc
  * \brief C API for functions for Predictor
  */

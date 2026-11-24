@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/lm_head.hpp
 /// \brief Final norm + vocabulary projection.
 ///

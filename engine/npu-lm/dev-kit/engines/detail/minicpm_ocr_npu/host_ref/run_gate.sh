@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 # Gate for the NPU path: build the engine with every stage on the host at DEBUG_LEVEL=1, run it on
 # a fixed prompt, rebuild it with the Makefile's NPU defaults, run it again, and score the NPU run

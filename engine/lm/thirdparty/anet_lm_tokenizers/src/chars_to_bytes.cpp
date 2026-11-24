@@ -1,7 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-//
-
 #include "chars_to_bytes.hpp"
 #include "bytes_to_chars.hpp"
 #include "utils.hpp"

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/image_cpu.hpp
 /// \brief The vision tower, driven through the vision_ops seam.
 ///

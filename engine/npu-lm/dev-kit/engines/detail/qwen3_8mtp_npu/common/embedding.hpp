@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/embedding.hpp
 /// \brief Q8_0 token-embedding lookup, shared by the base model and the MTP
 ///        head (mtp_use_dedicated_embeddings is false -- there is no

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // Full (global-causal) attention core, column 0 of the fused Gemma4 prefill
 // array.  Gemma4-E2B's full-attention layers have head_dim 512.
 //

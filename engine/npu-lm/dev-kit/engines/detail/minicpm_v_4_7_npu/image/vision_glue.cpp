@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_glue.cpp
 #include "image/vision_glue.hpp"
 #include "image/vision_common.hpp"

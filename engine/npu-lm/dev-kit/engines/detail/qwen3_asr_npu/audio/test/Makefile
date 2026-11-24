@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 # Standalone host test of the Qwen3-ASR audio encoder (no NPU / XRT needed).  Needs g++-13 and an AVX-512 CPU.

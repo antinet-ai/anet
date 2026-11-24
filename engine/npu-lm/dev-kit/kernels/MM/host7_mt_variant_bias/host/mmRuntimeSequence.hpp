@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __MM_SEQUENCE_HPP__
 #define  __MM_SEQUENCE_HPP__
 #include <cassert>

@@ -1,6 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 def get_tokenizer_configs():
     return {
         # Tokenizer configs from supported models list

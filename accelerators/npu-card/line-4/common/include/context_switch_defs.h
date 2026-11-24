@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
-/**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- **/
 /**
  * @file context_switch_defs.h
  * @brief Declerations of all context switch related structs.

@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // microbenchmark of the Q4 GEMM kernel of the host drafter (unity build to reach the internals): GMAC/s per thread, data in L2/L3.

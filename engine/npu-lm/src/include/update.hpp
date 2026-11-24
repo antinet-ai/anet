@@ -1,5 +1,4 @@
 /*
-*  Copyright (c) 2026 Advanced Micro Devices, Inc.
 *  \file update.hpp
 *  \brief Detect new version
 *  \author AnetNpuLm Team

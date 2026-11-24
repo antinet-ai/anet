@@ -1,5 +1,4 @@
 /*!
- *  Copyright (c) 2026 Advanced Micro Devices, Inc.
  * \file cli_wide.hpp
  * \brief CLI interactive input handling
  * \author AnetNpuLm Team

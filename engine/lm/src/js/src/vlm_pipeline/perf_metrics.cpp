@@ -1,6 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "include/vlm_pipeline/perf_metrics.hpp"
 
 #include "include/addon.hpp"

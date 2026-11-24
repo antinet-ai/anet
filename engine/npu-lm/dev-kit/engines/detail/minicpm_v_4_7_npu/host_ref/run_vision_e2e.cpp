@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file run_vision_e2e.cpp
 /// \brief The engine end to end on an IMAGE prompt, against HF: the reference's
 ///        own pixel_values and prompt ids in, greedy tokens out.

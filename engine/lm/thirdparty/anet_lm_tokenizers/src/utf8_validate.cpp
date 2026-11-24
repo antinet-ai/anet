@@ -1,7 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-//
-
 #include "utf8_validate.hpp"
 #include "openvino/opsets/opset13.hpp"
 using namespace ov;

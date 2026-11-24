@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include <anet_lm/visual_language/pipeline.hpp>
 #include "load_video.hpp"
 #include <iostream>

@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # mlir_bitstream.cmake
 # Must be included after: HOME_DIR, HOST_DIR, DEVICE, ENABLE_CHESSCC, KERNEL_OBJS
 

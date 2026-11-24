@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2021-2023 by Contributors
  * \file test_model_concat.cc
  * \brief C++ tests for model concatenation
  */

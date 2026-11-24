@@ -1,7 +1,4 @@
 #!/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-
 # Ensure the script exits immediately if a command fails
 set -e
 

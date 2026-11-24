@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 # Assert that Linux engine libraries stay inside the manylinux_2_28 ABI.

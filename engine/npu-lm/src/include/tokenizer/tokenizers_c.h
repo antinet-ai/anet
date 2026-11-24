@@ -1,5 +1,4 @@
 /*!
- *  Copyright (c) 2023 by Contributors
  * \file tokenizers_c.h
  * \brief C binding to tokenizers rust library
  */

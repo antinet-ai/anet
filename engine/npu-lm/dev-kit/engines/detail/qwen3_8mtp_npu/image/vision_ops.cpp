@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_ops.cpp
 /// \brief CPU backends for the two vision-tower operators.
 #include "image/vision_ops.hpp"

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/image_module.hpp
 /// \brief The vision tower's surface: views of patches in, language-model rows
 ///        out.

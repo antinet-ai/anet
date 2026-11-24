@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __QWEN3_5_OMNI_VISION_SEQ_GEN__
 #define __QWEN3_5_OMNI_VISION_SEQ_GEN__
 #include "npu_utils/npu_instr_utils.hpp"

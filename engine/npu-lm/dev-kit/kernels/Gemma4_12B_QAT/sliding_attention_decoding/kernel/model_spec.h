@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __MODEL_SPEC__
 #define __MODEL_SPEC__
 

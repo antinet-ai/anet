@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2024 by Contributors
  * \file sax_adapters.cc
  * \brief Adapters to connect RapidJSON and nlohmann/json with the delegated handler
  */

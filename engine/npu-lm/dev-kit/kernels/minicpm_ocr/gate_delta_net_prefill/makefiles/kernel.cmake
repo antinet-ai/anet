@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # kernel.cmake
 # Must include after defining: HOME_DIR, DEVICE, ENABLE_CHESSCC, PEANO_INSTALL_DIR, KERNEL_DIR, KERNEL_O_DIR, KERNEL_SRCS, KERNEL_HEADERS
 

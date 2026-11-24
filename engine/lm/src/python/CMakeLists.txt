@@ -1,7 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
-
 include(FetchContent)
 
 # OpenVINO uses pybind11, and they can conflict.

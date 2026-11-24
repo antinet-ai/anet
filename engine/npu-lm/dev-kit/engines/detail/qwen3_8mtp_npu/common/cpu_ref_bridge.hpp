@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/cpu_ref_bridge.hpp
 /// \brief Glue between the host's LM_Config world and the self-contained fp32
 ///        reference, which knows nothing about it.

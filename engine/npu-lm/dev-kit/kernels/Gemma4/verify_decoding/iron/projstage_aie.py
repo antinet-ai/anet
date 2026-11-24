@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """projstage: projonly with the y de-permute stage (iron/proj_tile.py y_depermute_mt) between the engine and the shim."""

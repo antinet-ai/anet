@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/cpu_ref_delta_net_layer.cpp
 /// \brief Implementation of the CPU gated-delta-net reference; see the header
 ///        for the math and the layout notes.

@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2021-2023 by Contributors
  * \file postprocessor.cc
  * \brief Functions to post-process prediction results
  */

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_par.hpp
 /// \brief How many threads the vision tower's host stages ask for.
 ///

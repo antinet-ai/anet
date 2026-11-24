@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "qwen2vl_npu_sequence.hpp"
 
 qwen2vl_npu_sequence::qwen2vl_npu_sequence(LM_Config config, uint32_t MAX_L){

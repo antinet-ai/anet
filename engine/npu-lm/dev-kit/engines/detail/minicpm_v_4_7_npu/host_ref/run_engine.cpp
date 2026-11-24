@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file run_engine.cpp
 /// \brief Drives libminicpm_v_4_7_npu.so directly on a fixed prompt, so that two builds of the engine
 ///        (all-host and NPU) can be scored against each other (see README.md in this directory).

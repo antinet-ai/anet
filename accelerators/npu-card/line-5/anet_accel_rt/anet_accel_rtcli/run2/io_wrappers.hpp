@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file io_wrappers.hpp
  * @brief Wrappers for Input/Output Stream/VStream. Manages buffer allocation, framerate throttle, latency meter and
  * more.

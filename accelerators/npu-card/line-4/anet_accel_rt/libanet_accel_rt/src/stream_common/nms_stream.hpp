@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file nms_stream.hpp
  * @brief Wraps some stream object that reads bbox/bursts into a stream object that reads nms frames.
  **/

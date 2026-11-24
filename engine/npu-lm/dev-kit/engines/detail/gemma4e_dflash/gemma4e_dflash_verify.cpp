@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Fused 8-row verify for gemma4e_dflash (README.md, "Fused verify").

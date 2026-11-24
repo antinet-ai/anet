@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file verify/npu/attn_sequence.cpp
 /// \brief The gated full-attention pass, descriptor for descriptor.
 ///

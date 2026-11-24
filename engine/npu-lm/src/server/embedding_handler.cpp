@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2026 Advanced Micro Devices, Inc.
  * \file embedding_handler.cpp
  * \brief Embedding model loading and request handling.
  */

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file llm_internal.hpp
  * @brief AnetAccelRT GenAI LLM (Large Language Models) internal API.
  * This API is currently in preview and may undergo further changes.

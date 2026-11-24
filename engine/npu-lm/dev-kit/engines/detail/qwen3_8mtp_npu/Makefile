@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # Qwen3.8-27B MTP engine. `make` on Linux builds the .so with g++-13; under WSL
 # it shells out to CMake for the Windows .dll.
 

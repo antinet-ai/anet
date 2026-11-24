@@ -1,6 +1,3 @@
-# Copyright (C) 2025 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
 # ICU build configuration for charsmap generation
 #
 # This builds ICU only for the generator tool, not for shipping.

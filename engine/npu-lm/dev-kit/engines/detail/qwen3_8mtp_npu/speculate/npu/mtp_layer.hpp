@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file speculate/npu/mtp_layer.hpp
 /// \brief The MTP draft head's fused layer on the NPU.
 ///

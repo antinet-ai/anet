@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file example_common.h
  * Common macros and defines used by AnetAccelRt Examples
  **/

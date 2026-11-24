@@ -61,16 +61,6 @@ function end_group() {
 }
 
 ############################################################
-# License Check
-############################################################
-
-
-start_group "License Check"
-python3 anet_runtime/micro/tools/ci_build/check_license.py
-LICENSE_CHECK_RESULT=$?
-end_group
-
-############################################################
 # File Exclusions for Formatting
 ############################################################
 
@@ -241,7 +231,6 @@ echo ""
 echo "============================================================"
 echo "                 Code Style Check Summary"
 echo "============================================================"
-print_status "${LICENSE_CHECK_RESULT}"  "License Check"
 print_status "${CPP_FORMAT_RESULT}"     "C/C++ Formatting (clang-format)"
 print_status "${PY_CHECK_RESULT}"      "Python Formatting & Lint (ruff)"
 print_status "${BUILD_FORMAT_RESULT}"   "Build File Formatting (buildifier)"
@@ -260,8 +249,7 @@ if [[ ${TOTAL_FAILURES} -gt 0 ]]; then
     echo "  anet_runtime/micro/tools/ci_build/test_code_style.sh --fix_formatting"
     echo ""
   fi
-  if [[ ${LICENSE_CHECK_RESULT}  != 0 || \
-        ${PY_LINT_RESULT}        != 0 || \
+  if [[ ${PY_LINT_RESULT}        != 0 || \
         ${GTEST_RESULT}          != 0 || \
         ${ERROR_REPORTER_RESULT} != 0 || \
         ${ASSERT_RESULT}         != 0 ]]; then

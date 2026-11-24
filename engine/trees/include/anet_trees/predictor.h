@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2021-2023 by Contributors
  * \file predictor.h
  * \brief reference predictor, providing a reference implementation for
  *        predicting with decision trees.

@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # Host-side scoring harness for libminicpm_v_4_7_npu.so. See README.md.
 #
 #   make            build run_engine and run_vision_e2e against ../../../build/lib/libminicpm_v_4_7_npu.so

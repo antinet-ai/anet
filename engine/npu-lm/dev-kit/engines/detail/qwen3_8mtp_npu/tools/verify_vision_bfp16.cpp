@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file tools/verify_vision_bfp16.cpp
 /// \brief The bit-identity gate on `image/npu/vision_bfp16.hpp`.
 ///

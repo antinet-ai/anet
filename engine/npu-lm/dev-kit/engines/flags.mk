@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 # Settings shared by the Linux engine Makefiles (detail/*/Makefile and the

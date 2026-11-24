@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include <cstdlib>
 #include "gemma4e_audio_attention.hpp"
 #include "gemma4e_vision_prefill_helper.hpp"

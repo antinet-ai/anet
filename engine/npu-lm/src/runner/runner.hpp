@@ -1,5 +1,4 @@
 /*!
- *  Copyright (c) 2026 Advanced Micro Devices, Inc.
  * \file main.cpp
  * \brief Main entry point for the ANET_NPU_LM application
  * \author AnetNpuLm Team

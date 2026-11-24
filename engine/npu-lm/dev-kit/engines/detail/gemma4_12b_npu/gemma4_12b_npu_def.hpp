@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file gemma4_12b_npu_def.hpp
 /// \brief Gemma4-12B text backbone config + weight descriptors.
 /// \author AnetNpuLm Team

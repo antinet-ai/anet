@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gpt_oss_gemm.hpp"
 #include <cassert>
 #include <algorithm> // Required for std::max

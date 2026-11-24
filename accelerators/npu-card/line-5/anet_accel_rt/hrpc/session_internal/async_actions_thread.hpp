@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file async_actions_thread.hpp
  * @brief Async Actions Thread - processes async actions from a queue in a dedicated thread
  **/

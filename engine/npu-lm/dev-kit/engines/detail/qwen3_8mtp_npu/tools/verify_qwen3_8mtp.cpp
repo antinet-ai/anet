@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file verify_qwen3_8mtp.cpp
 /// \brief Milestone driver for the Qwen3.8-27B CPU engine.
 ///

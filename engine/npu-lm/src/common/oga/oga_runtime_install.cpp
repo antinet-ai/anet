@@ -1,5 +1,3 @@
-// Copyright (c) 2026 Advanced Micro Devices, Inc.
-
 #include "oga_runtime_install.hpp"
 
 #include "utils/debug_utils.hpp"

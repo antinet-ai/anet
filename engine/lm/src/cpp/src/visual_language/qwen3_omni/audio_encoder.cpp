@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "visual_language/qwen3_omni/audio_encoder.hpp"
 
 #include <algorithm>

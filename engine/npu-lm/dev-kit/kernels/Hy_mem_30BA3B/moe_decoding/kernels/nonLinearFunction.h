@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __NONLINEAR_HPP__
 #define __NONLINEAR_HPP__
 

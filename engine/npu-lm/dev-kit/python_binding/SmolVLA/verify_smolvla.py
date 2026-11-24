@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Compare the NPU SmolVLA against the PyTorch reference over several timesteps.
 
 This replaces an older internal script, which drove an

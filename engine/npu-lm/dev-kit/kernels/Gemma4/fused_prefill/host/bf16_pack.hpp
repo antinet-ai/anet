@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 /// @file bf16_pack.hpp
 /// @brief Pack plain bf16 weights into the stream the fused mm overlay's bf16

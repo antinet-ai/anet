@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from typing import ValuesView
 from matplotlib.pylab import uint
 import numpy as np

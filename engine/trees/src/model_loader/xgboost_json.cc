@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2020-2024 by Contributors
  * \file xgboost_json.cc
  * \brief Model loader for XGBoost model (JSON)
  */

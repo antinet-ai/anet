@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from .qwen38 import qwen38_27b_config
 
 __all__ = [

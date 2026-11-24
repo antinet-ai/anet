@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 cmake_minimum_required(VERSION 3.22)
 project(mha VERSION 1.0.0 LANGUAGES CXX)
 

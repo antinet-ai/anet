@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "packet_control_gen.hpp"
 #include "gptossParam.hpp"
 #include "common_external.hpp"

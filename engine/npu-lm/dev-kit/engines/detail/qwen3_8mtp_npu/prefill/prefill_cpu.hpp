@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/prefill_cpu.hpp
 /// \brief Module 1, the whole-window prefill.
 ///

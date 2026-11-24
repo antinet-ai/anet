@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 #include <algorithm>
 #include "models/gpt_oss/gpt_oss_npu.hpp"

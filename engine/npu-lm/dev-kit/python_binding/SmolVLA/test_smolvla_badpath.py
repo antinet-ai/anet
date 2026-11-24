@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Check that a bad model path raises instead of killing the interpreter.
 
 Needs its own process: the singleton guard in test_smolvla_py.py fires before

@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Qwen3.8-27B vision-tower matmul.
 
 Array mapping: 4 rows split M, 8 cols split N. One array pass therefore covers

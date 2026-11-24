@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file channel_allocator.cpp
  * @brief Allocates vdma channel indexes, allows reusing non-boundary channels between contextes.
  **/

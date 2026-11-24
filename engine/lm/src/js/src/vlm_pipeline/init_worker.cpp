@@ -1,6 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "include/vlm_pipeline/init_worker.hpp"
 
 VLMInitWorker::VLMInitWorker(Function& callback,

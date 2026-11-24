@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Host harness for the LFM3 engine: load a package (config.json + model.q4nx), prefill token ids, write the last-position

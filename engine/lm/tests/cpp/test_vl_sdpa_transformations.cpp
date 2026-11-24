@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 // Unit tests for the VLSDPA enablement helpers used by the Qwen vision encoders:
 //   request_vl_sdpa_transformations() - tags a model with the "QWenVL" hint the GPU plugin keys off.
 //   check_vl_sdpa_transformations()   - reports whether a compiled model exposes the packed

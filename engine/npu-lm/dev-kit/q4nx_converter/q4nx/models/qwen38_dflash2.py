@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """z-lab/Qwen3.8-27B-DFlash2 draft (HF safetensors) -> dflash_weight.q4nx.

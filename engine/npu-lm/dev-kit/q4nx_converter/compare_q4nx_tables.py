@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """cmp_q4nx.py A.q4nx B.q4nx : compare the safetensors-style headers (names, dtype, shape, bytes)."""

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
   * @file logger_fetcher.cpp
  * @brief LoggerFetcher is a base class for fetching logs from different source with get_max_size() and fetch_log() methods.
  **/

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 #include "npu_utils/npu_instr_utils.hpp"
 #include "npu_sequences/image_attention_sequence.hpp"

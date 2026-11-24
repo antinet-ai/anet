@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file usb_transfer_queue.cpp
  * @brief Host-side transfer queue and in-flight USB transfer manager
  **/

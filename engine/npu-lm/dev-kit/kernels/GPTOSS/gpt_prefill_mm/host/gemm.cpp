@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // #include "gemm_detail.hpp"
 // #include <cassert>
 // #include <algorithm> // Required for std::max

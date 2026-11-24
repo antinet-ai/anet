@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/rope.hpp
 /// \brief M-RoPE tables.
 #pragma once

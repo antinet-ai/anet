@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 #include "models/whisper/whisper_npu.hpp"
 #include "whisper_encoder.hpp"

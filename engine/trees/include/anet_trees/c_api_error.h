@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2017-2023 by Contributors
  * \file c_api_error.h
  * \brief Error handling for C API.
  */

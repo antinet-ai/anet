@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "vision/vision_prefill_helper.hpp"
 
 #include "utils/avx512_util.hpp"

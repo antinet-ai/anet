@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __ATTENTION_OPTIMIZE_COMMON_H__
 #define __ATTENTION_OPTIMIZE_COMMON_H__
 #define NOCPP

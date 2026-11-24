@@ -1,6 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 from anet_lm import GenerationResult, GenerationConfig
 
 def compare_generation_result(hf_result: GenerationResult,

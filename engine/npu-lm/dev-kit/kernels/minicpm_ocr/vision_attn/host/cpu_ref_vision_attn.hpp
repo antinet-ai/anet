@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 /// \file cpu_ref_vision_attn.hpp
 /// \brief fp32 CPU golden for the Qwen3-VL vision encoder attention.

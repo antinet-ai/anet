@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __AVX512__UTIL__HPP__
 #define __AVX512__UTIL__HPP__
 

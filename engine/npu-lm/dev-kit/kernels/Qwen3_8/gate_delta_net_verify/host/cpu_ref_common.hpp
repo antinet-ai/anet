@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file cpu_ref_common.hpp
 /// \brief Shared plumbing for the Qwen3.8-27B CPU reference layers.
 ///

@@ -1,6 +1,3 @@
-# Copyright (C) 2025 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
 # Custom FindICU.cmake for charsmap generation
 # Creates imported targets for ICU libraries (Release only)
 

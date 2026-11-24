@@ -1,6 +1,3 @@
-// Copyright (C) 2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "multimodal_embedding_pipeline_impl.hpp"
 
 #include <algorithm>

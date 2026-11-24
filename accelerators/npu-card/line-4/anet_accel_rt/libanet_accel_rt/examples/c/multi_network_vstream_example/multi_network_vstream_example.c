@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file multi_network_vstream_example.c
  * @brief This example demonstrates how to work with multiple networks in a network group, using virtual streams.
  **/

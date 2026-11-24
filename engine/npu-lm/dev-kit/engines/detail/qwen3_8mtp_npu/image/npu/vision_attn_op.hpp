@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/npu/vision_attn_op.hpp
 /// \brief The vision tower's attention on the NPU: one dispatch per block per
 ///        image, behind `qwen38::vision::attn_op`.

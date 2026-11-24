@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __Q8_CORE_H__
 #define __Q8_CORE_H__
 #include "aie_kernel_utils.h"

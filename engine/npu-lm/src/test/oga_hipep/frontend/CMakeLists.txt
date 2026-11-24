@@ -1,5 +1,3 @@
-# Copyright (c) 2026 Advanced Micro Devices, Inc.
-
 cmake_minimum_required(VERSION 3.22)
 project(oga_hipep_frontend_tests LANGUAGES CXX)
 

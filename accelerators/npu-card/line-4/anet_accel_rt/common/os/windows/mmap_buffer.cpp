@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file mmap_buffer.cpp
  * @brief Wrapper around windows memory mapping (mmap). Not implemented yet
  **/

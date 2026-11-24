@@ -1,6 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-
 #ifndef ATTN_KERNEL_H
 #define ATTN_KERNEL_H
 #include <aie_api/aie.hpp>

@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Interleaved A/B of two dequant_mm xclbins (same host sequence): blocks of `iters` dispatches alternate between the two

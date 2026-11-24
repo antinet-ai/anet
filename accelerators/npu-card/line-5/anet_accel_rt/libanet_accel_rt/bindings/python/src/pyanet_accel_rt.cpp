@@ -1,8 +1,3 @@
-/**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-
 /*
  * platform.h must be included before pybind11 (which pulls in Python.h -> windows.h)
  * to ensure Windows architecture macros (_AMD64_) and NOMINMAX are defined first.

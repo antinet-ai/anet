@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __NON_LUT_BASED_OPS_H__
 #define __NON_LUT_BASED_OPS_H__
 #include <aie_api/aie.hpp>

@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """rmsglu: stage design of the 8-row verify layer (plan S6.6 / S6.7, D17): the projection engine + the norm tile with the resident residual +

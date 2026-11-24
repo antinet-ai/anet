@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // CPU-only self-test of the host kernels the d3 engine's prefix_bidir mode and the 27B shapes rely on:

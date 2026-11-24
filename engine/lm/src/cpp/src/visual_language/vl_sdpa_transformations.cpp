@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "visual_language/vl_sdpa_transformations.hpp"
 
 #include "utils.hpp"

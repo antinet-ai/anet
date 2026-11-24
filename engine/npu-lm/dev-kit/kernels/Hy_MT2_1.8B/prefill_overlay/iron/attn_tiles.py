@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Prefill attention (Hy_mem_30BA3B/attention_prefill) DMA chains and locks, on arenas.
 
 Same chains, locks and dimensions as the original attn_tile.py; every buffer is

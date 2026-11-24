@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Merge multiple .safetensors files into one and emit model.safetensors.index.json."""
 
 import argparse

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __TEST_SWA_NON_SKIP_DETAIL_HPP__
 #define __TEST_SWA_NON_SKIP_DETAIL_HPP__
 

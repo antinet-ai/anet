@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file npu_instr_utils.hpp
 /// \brief npu_instr_utils class
 /// \author AnetNpuLm Team, Alfred

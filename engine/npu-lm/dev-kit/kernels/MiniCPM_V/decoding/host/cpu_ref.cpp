@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file cpu_ref.cpp
 /// \brief fp32 CPU reference for one Qwen3.5 decode step; see README.md
 #include "cpu_ref.hpp"

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "anet_npu_lm_override.hpp"
 #ifndef __GEMMA4E_PREFILL_HPP__
 #define __GEMMA4E_PREFILL_HPP__

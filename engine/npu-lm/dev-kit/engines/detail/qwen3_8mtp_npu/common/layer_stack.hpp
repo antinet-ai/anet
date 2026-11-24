@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/layer_stack.hpp
 /// \brief The 64-layer hybrid stack: weights, KV caches and delta-net state.
 #pragma once

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file data_quantization_example.c
  * This example demonstrates using quantization on an HEF network with multiple inputs and multiple outputs
  **/

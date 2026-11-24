@@ -1,7 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-//
-
 #include <algorithm>
 #include <gtest/gtest.h>
 #include <openvino/runtime/properties.hpp>

@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """attn8rope: the two 8-token RoPE tiles on their own (plan S6.5, debug stage).  See iron/attn8_aie.py."""

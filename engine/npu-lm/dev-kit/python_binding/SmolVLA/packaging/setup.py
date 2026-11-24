@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Force a platform-specific wheel tag.
 
 Everything else about this distribution is declared in pyproject.toml. This

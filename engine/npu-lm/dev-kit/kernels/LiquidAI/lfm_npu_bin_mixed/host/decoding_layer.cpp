@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "decoding_layer.hpp"
 
 decoding_layer::decoding_layer(model_list::model_t model_type, LM_Config& lm_config, npu_manager* xclbin_mgr, int context_length)

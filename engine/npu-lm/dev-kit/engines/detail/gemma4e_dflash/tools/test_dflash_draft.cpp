@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // S5.2 test rig for the host DFlash drafter: reads the cases written by tools/ref/draft_case.py, runs inject()+draft(),

@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Round-trip check for MiniCPM-V-4.7-1B's model.q4nx against its source GGUF.

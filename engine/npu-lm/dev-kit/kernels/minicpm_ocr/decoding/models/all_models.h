@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __ALL_MODELS_H__
 #define __ALL_MODELS_H__
 

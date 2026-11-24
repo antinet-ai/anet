@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __NPU_INSTR_UTILS_HPP__
 #define __NPU_INSTR_UTILS_HPP__
 

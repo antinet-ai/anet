@@ -1,7 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-//
-
 #include "string_to_hash_bucket.hpp"
 #include "utils.hpp"
 

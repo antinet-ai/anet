@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __MINICPM_V_PREFILL_XREF_HPP__
 #define __MINICPM_V_PREFILL_XREF_HPP__
 

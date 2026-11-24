@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "include/text2speech_pipeline/perf_metrics.hpp"
 
 #include "include/addon.hpp"

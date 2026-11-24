@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file host.cpp
 /// \brief Bring-up for the Qwen3.8-27B vision-tower matmuls on the NPU.
 ///

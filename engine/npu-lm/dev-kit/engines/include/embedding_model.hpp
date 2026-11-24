@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file causal_lm.hpp
 /// \brief causal_lm class
 /// \author AnetNpuLm Team

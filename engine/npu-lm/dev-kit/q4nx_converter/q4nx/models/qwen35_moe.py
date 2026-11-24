@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from pprint import pp
 
 from ..model_converter import __Q4NX_Converter

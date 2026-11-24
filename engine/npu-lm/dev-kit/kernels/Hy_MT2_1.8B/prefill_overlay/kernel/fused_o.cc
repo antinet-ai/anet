@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // Overlay core program for the odd core rows (3, 5): dequant_mm_o + attention.
 //
 // Both kernel sources go into one object, each inside its own namespace, so

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file transfer_splitter.cpp
  * @brief Splits up a TransferRequest into a vector of TransferChunks for launch.
  **/

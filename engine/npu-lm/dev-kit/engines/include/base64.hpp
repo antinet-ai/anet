@@ -1,7 +1,3 @@
-// Copyright (c) 2019 Tobias Locker
-// SPDX-License-Identifier: MIT
-// From https://github.com/tobiaslocker/base64 (see THIRD_PARTY_NOTICES.txt).
-
 #ifndef BASE64_HPP_
 #define BASE64_HPP_
 

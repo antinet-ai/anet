@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file tokenize_ids.cpp
 /// \brief Writes the token ids of a text file, one per line, with the model's tokenizer (AnetNpuLm's)
 #include <fstream>

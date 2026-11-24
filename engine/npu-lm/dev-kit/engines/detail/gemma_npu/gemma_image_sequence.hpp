@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 //NOTE: this is a directy copy from  https://github.com/joeldushouyu/Template/commits/gemma3-mega-kernel-branch/
 // File mmRuntimeSEquence.hpp and seq_gen.hpp(for Flash attention)
 // commit tag: 2fb4269ad927e16938708c641346a7b0c1710826

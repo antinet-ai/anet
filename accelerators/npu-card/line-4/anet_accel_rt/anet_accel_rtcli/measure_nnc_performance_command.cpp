@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file measure_nnc_performance_command.cpp
 * @brief measure nerual network performance for given network using only the HW components without host SW
  **/

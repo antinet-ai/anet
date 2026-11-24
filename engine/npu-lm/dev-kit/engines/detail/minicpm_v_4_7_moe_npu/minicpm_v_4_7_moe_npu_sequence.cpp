@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "minicpm_v_4_7_moe_npu_sequence.hpp"
 
 minicpm_v_4_7_moe_npu_sequence::minicpm_v_4_7_moe_npu_sequence(minicpm_v_4_7_moe_desc& desc, LM_Config config, uint32_t MAX_L)

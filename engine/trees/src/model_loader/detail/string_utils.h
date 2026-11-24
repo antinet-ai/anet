@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file string_utils.h
  * \brief Helper functions for manipulating strings
  */

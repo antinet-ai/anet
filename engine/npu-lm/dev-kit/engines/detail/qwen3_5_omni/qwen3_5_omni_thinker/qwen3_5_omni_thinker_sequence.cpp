@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "qwen3_5_omni_thinker_sequence.hpp"
 
 qwen3_5_omni_thinker_sequence::qwen3_5_omni_thinker_sequence(qwen3_5_omni_thinker_desc& desc, LM_Config config, uint32_t MAX_L)

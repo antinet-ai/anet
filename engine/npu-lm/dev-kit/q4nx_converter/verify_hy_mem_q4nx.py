@@ -1,5 +1,4 @@
 #!./venv/bin/python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Check a Hy-Memory-30B-A3B model.q4nx against the GGUF it came from.

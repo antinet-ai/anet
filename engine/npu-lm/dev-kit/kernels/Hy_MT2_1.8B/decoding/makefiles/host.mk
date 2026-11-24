@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # Host for this folder: host/bench_decode.cpp, built against the engines engine
 # code (engines/detail/hunyuan_npu) so it runs the same sequences as production.
 

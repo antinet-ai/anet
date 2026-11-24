@@ -1,7 +1,3 @@
-/**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
 #include "common/os/windows/string_conversion.hpp"
 
 #include <vector>

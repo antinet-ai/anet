@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file anet_accel_monitor.cpp
  * @brief AnetAccel monitor that detects device type and dispatches to the appropriate monitor
  **/

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3_5_omni_thinker.hpp
 /// \brief qwen3_5_omni thinker (text LM backbone).
 /// \author AnetNpuLm Team

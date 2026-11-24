@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file cpu_ref.hpp
 /// \brief fp32 CPU reference for one Qwen3.5 decode step (GDN layer, attention layer), weights from model.q4nx
 /// \note See README.md in this folder.

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vdevice_core_op.hpp
  * @brief Class declaration for VDeviceCoreOp, which is used to support multiple CoreOps objects,
  *        that encapsulate the same actual CoreOp.

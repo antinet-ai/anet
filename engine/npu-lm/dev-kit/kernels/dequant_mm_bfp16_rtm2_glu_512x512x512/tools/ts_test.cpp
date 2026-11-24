@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // DIAG: per-phase core-timer timestamps of the dequant_mm kernel (build with kernel -DDIAG_TS, host -DDIAG_BUS_EN) and the

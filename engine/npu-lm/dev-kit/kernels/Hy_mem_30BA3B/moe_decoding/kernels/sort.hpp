@@ -1,6 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
-
 #ifndef __SORT_HPP__
 #define __SORT_HPP__
 

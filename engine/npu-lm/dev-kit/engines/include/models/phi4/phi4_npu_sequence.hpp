@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file phi4_npu_sequence.hpp
 /// \brief phi4_npu_sequence class
 /// \author AnetNpuLm Team

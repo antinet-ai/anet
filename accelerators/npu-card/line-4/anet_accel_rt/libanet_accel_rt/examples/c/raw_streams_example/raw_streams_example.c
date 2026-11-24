@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file raw_streams_example.c
  * This example demonstrates basic usage of AnetAccelRT streaming api.
  * It loads an HEF network with multiple inputs and multiple outputs into a AnetAccel device and performs a

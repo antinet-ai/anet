@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "qwen3vl_flash_sequence.hpp"
 
 void qwen3vl_flash_sequence::_send_x(npu_sequence* seq){

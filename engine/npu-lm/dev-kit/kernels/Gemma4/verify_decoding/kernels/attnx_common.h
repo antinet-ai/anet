@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // attnx: 8-token verify attention that reads every K/V row ONCE per verify (plan stream A, notes/attn_longctx.md).

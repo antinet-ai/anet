@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Bit-accurate emulation of the ANET_NPU_LM Q4_K NPU decoding datapath.
 
 Emulates, operation for operation, what a single AIE core executes for one

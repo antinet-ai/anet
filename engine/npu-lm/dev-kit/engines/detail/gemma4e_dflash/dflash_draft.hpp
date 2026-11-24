@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Host (AVX-512) DFlash drafter for gemma4e_dflash (an NPU drafter can replace it later

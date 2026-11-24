@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __PHI4_MODEL_DEF_HPP__
 #define __PHI4_MODEL_DEF_HPP__
 #include <memory>

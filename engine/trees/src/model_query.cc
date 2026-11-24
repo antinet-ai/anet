@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2024-2026 by Contributors
  * \file model_query.cc
  * \brief Methods for querying various properties of tree models
  */

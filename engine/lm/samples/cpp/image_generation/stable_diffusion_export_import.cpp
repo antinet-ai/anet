@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "imwrite.hpp"
 #include "anet_lm/image_generation/text2image_pipeline.hpp"
 #include "progress_bar.hpp"

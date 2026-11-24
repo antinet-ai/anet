@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Drive d3_npu::encode_state_once with whole requests read from files (M3 / M4 validation): states with images or video

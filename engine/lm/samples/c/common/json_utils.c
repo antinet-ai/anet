@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "json_utils.h"
 
 static int has_capacity(size_t used, size_t capacity, size_t bytes_to_write) {

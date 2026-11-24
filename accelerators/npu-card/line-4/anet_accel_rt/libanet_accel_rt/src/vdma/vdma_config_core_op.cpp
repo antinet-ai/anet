@@ -1,8 +1,3 @@
-/**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-
 #include "utils/profiler/tracer_macros.hpp"
 #include "vdma/vdma_config_core_op.hpp"
 #include "network_group/network_group_internal.hpp"

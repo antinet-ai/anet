@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Host-drafter test cases (S5.2): dump inputs + reference outputs, then check the C++ output.

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "common.h"
 #include "q4_k.h"
 #include "packet_control_gen.hpp"

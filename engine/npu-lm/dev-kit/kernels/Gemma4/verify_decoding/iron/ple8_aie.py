@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """ple8: the per layer input epilogue for 8 token rows on its own (plan S6.8, debug/stage design).

@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 import math
 from matplotlib.pyplot import sca
 import numpy as np

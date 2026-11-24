@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file active_core_op_holder.hpp
  * @brief place_holder stored in ConfigManager indicating which CoreOp is currently active
  *

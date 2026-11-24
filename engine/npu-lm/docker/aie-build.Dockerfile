@@ -1,5 +1,4 @@
 # syntax=docker/dockerfile:1
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 #
 # aie-build: the dev kit's kernel (xclbin) build environment. In it,

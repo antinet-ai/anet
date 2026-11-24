@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __UTILS_HPP__
 #define __UTILS_HPP__
 #include "typedef.hpp"

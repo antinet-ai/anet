@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "audio_utils.hpp"
 #include "anet_lm/automatic_speech_recognition/pipeline.hpp"
 

@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file file_utils.h
  * \brief Helper functions for manipulating files
  */

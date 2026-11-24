@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // The overlay's dispatcher, shared by fused_e.cc (rows 2, 4) and fused_o.cc (rows 3, 5).

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file npu_utils.cpp
 /// \brief NPU manager and utility implementation
 /// \author AnetNpuLm Team

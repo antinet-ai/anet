@@ -1,6 +1,4 @@
 # -*- coding: utf-8 -*-
-# Copyright (C) 2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
 """Shared tokenizer inputs used by end-to-end tests and CLI validation tools."""
 
 ENGLISH_TEST_STRINGS = [

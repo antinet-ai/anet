@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file switch_network_groups_example.c
  * This example demonstrates basic usage of AnetAccelRT streaming api over multiple network groups, using VStreams.
  * It loads several network_groups (via several HEFs) into a AnetAccel VDevice and performs a inferences on all of them in parallel.

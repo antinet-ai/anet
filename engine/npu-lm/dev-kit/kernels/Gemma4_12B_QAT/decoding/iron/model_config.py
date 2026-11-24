@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from typing import Dict
 from .constants import ModelArch, ModelArchNames
 from abc import ABCMeta

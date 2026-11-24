@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __WEIGHT_DESC_HPP__
 #define __WEIGHT_DESC_HPP__
 

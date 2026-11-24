@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "common.h"
 #include "anet_npu_lm_rsqrt.h"
 

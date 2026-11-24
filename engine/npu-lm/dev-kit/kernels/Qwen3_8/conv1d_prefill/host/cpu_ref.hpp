@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file cpu_ref.hpp
 /// \brief fp32 CPU golden reference for the Qwen3.8-27B gated-delta-net conv1d
 ///        prefill stage, plus the random input generator that feeds it.

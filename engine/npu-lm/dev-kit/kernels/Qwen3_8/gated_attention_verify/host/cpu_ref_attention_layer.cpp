@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file cpu_ref_attention_layer.cpp
 /// \brief CPU golden reference for one Qwen3.8-27B gated full-attention block.
 ///

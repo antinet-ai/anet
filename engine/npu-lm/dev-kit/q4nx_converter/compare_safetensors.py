@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """
 Compare two safetensor files tensor-by-tensor using cosine similarity.
 Prints a sorted report (worst first) to help identify badly dequantized tensors.

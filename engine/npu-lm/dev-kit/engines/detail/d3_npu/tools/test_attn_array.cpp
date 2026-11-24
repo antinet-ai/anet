@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Array attention test / microbench of the d3 engine: d3_attn_block::_array_attention (attn.xclbin, one

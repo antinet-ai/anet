@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file minicpm_ocr_model_def.hpp
 /// \brief The contract between model.q4nx on disk and the buffers on the device.
 ///

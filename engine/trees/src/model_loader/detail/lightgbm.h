@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2020-2023 by Contributors
  * \file lightgbm.h
  * \brief Helper functions for loading LightGBM models
  */

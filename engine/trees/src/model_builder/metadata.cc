@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file metadata.cc
  * \brief C++ API for constructing Model metadata
  */

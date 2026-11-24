@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file embedding_view_wrapper.hpp
  * @brief Embedding View Wrapper - an embedding row as a memory view or as a packed table's row decoded on copy
  **/

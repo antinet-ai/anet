@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file npu_cmd_ddr.hpp
 /// \brief npu ddr command
 /// \author AnetNpuLm Team, Alfred

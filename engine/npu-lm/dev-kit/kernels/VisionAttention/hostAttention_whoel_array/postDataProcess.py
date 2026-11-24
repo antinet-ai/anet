@@ -1,8 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
-
-
-
 # # 1. first load all column in resuots.csv
 # # also return a list of all the headers
 # def load_results(file_path):

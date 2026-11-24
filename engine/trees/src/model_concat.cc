@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2022-2023 by Contributors
  * \file model_concat.cc
  * \brief Implementation of model concatenation
  */

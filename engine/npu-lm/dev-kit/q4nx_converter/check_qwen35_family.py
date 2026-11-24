@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """HF-referenced check of a Qwen3.5-family model.q4nx (Qwen3.5 0.8B/2B/4B/9B/27B, Qwen3.6, Qwen3.8).

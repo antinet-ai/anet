@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gemma_text_npu_detail.hpp"
 #include <chrono>
 #include <thread>

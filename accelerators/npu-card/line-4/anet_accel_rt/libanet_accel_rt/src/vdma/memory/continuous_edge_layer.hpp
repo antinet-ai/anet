@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file continuous_edge_layer.hpp
  * @brief Continuous physical vdma edge layer.
  * WARNING! NOT SUPPRTED IN ANET_ACCEL-8! This file will be removed in the future.

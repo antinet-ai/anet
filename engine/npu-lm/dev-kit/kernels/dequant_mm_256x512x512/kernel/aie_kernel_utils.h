@@ -1,6 +1,4 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
-// SPDX-License-Identifier: MIT
 
 #ifndef _AIE_KERNEL_UTILS_
 #define _AIE_KERNEL_UTILS_

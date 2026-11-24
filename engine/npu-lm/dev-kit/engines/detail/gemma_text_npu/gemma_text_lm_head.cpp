@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gemma_text_lm_head_detail.hpp"
 #include "utils/utils.hpp"
 

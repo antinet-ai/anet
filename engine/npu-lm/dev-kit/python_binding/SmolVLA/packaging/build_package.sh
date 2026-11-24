@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #
 # Build the shippable smolvla-npu archive. Run this from the source tree; the
 # archive it produces is what you send.

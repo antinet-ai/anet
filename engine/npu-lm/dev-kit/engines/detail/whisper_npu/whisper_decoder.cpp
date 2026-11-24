@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "whisper_decoder.hpp"
 
 WhisperDecoder::WhisperDecoder(Whisper_Config config, npu_xclbin_manager *npu)

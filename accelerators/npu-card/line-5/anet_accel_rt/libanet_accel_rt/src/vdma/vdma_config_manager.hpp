@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vdma_config_manager.hpp
  * @brief Manager of HEF parsing and vdma-core-op resources for Pcie devices (both single and multi context)
  *

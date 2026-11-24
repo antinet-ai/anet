@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __QUANT_SIZE_HPP__
 #define __QUANT_SIZE_HPP__
 #include <cstddef>

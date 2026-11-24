@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 /**
  * @file vlm_pipeline.c
  * @brief Example demonstrating how to use Anet LM VLM Pipeline C API

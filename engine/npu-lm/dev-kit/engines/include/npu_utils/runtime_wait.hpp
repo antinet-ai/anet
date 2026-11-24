@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file runtime_wait.hpp
 /// \brief Backend-neutral validation for NPU command completion states.
 #pragma once

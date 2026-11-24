@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vdma_device.hpp
  * @brief Base class for devices that uses vdma and comunicate using AnetAccelRTDriver
  *

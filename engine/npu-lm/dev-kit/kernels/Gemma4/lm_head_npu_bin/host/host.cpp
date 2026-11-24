@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "typedef.hpp"
 #include "buffer.hpp"
 #include "npu_utils/npu_utils.hpp"

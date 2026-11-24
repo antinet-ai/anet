@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // =============================================================================
 // File        : safe_tensors.cpp
 // Created     : 2025-03-28

@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from iron.model_config import ModelConfig
 import numpy as np
 import sys

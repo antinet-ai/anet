@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from dataclasses import dataclass
 from ml_dtypes import bfloat16
 from aie.extras.context import mlir_mod_ctx

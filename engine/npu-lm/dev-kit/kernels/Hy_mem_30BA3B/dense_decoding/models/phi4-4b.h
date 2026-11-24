@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 ///@file phi4-4b.h
 ///@brief Define the model parameters for the phi4-4b model
 #ifndef __PHI4_4B_H__

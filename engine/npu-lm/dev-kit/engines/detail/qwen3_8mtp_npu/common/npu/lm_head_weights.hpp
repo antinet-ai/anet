@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/npu/lm_head_weights.hpp
 /// \brief Stage `lm_head.weight` into the layout the lm_head bitstream reads.
 ///

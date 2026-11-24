@@ -1,7 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-//
-
 #include <openvino/op/constant.hpp>
 
 #include "ragged_to_sparse.hpp"

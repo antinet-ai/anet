@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file tools/verify_cpu_simd.cpp
 /// \brief `common/cpu_simd.hpp` against the scalar loops it replaced.
 ///

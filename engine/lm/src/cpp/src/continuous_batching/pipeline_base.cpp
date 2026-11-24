@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "continuous_batching/pipeline_base.hpp"
 #include "generation_stream.hpp"
 

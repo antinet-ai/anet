@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file config.cc
  * \brief Configuration handling logic for Predictor
  */

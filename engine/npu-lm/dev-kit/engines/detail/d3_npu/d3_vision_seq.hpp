@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 /// \file d3_vision_seq.hpp
 /// \brief The vision attention sequence of the d3 vision tower: gen_mha_vision_attention of

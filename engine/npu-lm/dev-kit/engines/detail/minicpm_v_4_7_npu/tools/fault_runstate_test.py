@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """fault_runstate_test.py INSTALL_DIR KIND:K [RECOVER=0|1] [N=8] [PROMPT=short|1k]

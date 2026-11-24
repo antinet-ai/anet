@@ -1,7 +1,3 @@
-# Copyright (c) 2023-2026 The ggml authors
-# SPDX-License-Identifier: MIT
-# Modifications Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
-
 from ..constants import ModelArch
 from ..gguf_tensor import GGUFTensor
 from .qwen35_moe import QWEN35_A3B

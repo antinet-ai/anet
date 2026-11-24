@@ -1,7 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
-
 find_package(Git QUIET)
 
 function(anet_lm_branch_name VAR)

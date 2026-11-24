@@ -1,6 +1,3 @@
-# Copyright (C) 2024-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 from utils.constants import NPUW_CPU_PROPERTIES
 from utils.network import retry_request
 from utils.atomic_download import AtomicDownloadManager

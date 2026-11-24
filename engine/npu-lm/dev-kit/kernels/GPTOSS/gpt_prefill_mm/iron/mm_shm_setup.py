@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from re import L
 from termios import N_SLIP
 from threading import stack_size

@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2024 by Contributors
  * \file sklearn_bulk.cc
  * \brief Bulk model loader for scikit-learn models - optimized for large forests
  *

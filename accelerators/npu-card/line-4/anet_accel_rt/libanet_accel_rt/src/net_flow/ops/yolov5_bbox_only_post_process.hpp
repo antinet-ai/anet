@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file yolov5_bbox_only_post_process.hpp
  * @brief YOLOV5 bbox only post process
  * Output format of yolov5_bbox_only is NHWC - [1, total_proposals, 5 + number_of_classes]

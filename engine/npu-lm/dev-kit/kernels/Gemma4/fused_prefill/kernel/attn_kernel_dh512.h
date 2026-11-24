@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef ATTN_KERNEL_DH512_H
 #define ATTN_KERNEL_DH512_H
 #include <aie_api/aie.hpp>

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "SmolVLA_vision.hpp"
 
 #include "tensor_utils/safe_tensors.hpp"

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file context_switch_actions.cpp
  * @brief Contains classes represents the context switch action (Actions found in the HEFs
  *        and action sent to the fw).

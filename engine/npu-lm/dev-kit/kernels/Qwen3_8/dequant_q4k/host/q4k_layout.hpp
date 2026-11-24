@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef Q4K_LAYOUT_HPP
 #define Q4K_LAYOUT_HPP
 

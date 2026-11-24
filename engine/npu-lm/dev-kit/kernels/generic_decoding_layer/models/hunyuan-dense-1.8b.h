@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 ///@file hunyuan-dense-1.8b.h
 ///@brief Define the model parameters for the Hy-MT2-1.8B model
 ///

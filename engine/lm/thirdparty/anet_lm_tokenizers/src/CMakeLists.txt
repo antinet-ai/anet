@@ -1,7 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
-
 set(TARGET_NAME "anet_lm_tokenizers")
 
 if(POLICY CMP0077)

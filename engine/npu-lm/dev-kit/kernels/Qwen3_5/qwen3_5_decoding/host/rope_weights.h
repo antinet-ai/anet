@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __ROPE_WEIGHTS_H__
 #define __ROPE_WEIGHTS_H__
 

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file expected.hpp
  * @brief Expected type for libanet_accelpp, wrapping tl::expected with anet_accelpp_status
  **/

@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2020-2023 by Contributors
  * \file test_main.cc
  * \brief Launcher for C++ unit tests, using Google Test framework
  */

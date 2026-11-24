@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __BF16_PROJ_H__
 #define __BF16_PROJ_H__
 #include "aie_kernel_utils.h"

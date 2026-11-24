@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file serializer_mixins.h
  * \brief Mix-in classes for serializers
  */

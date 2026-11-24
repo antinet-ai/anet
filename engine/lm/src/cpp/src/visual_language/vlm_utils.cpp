@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "visual_language/vlm_utils.hpp"
 #include "openvino/core/except.hpp"
 #include "utils.hpp"

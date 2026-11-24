@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file speculate/speculate_module.hpp
 /// \brief Module 2: the MTP draft head proposes k tokens.
 ///

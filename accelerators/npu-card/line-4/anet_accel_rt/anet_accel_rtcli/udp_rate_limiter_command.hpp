@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file udp_rate_limiter_command.hpp
  * @brief Tool for limiting the packet sending rate via UDP. Needed to ensure the board will not get more
  * traffic than it can handle, which would cause packet loss.

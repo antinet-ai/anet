@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file bench_verify_lm_head.cpp
 /// \brief Phase-level timing for module 3: where does the verify phase go?
 ///

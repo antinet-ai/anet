@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """attn8attn: RoPE + q park + global/SWA attention columns, stand-alone (plan S6.5-S6.10, debug stage).  See iron/attn8_aie.py."""

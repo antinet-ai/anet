@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Compare two d3_engine_run out.bin files (bf16 [n, D] rows): number of bit-identical rows, cosine min / median / mean.

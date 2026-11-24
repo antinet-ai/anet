@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 ///@file typedef.hpp
 ///@brief Define the typedefs for the kernels
 #ifndef __TYPEDEF_HPP__

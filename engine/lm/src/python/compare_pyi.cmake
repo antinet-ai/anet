@@ -1,7 +1,3 @@
-# Copyright (C) 2024-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
-
 foreach(var IN ITEMS generated_pyi_files_location source_pyi_files_location)
     if(NOT DEFINED ${var})
         message(FATAL_ERROR "Variable ${var} is not defined")

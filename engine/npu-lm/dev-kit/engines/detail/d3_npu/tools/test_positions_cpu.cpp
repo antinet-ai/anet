@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Host-only test of the M-RoPE position planner (d3_positions.hpp) against transformers' Qwen3.5 get_rope_index.

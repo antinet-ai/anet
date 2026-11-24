@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """projonly: the projection engine of the verify layer on its own (plan S6.3/S6.4, debug design).

@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 # anet_npu_lm_xrt_win.cmake — XRT and aiebu locations for the Windows engine build.

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Reference, input generator and scorer for the 8-token PLE stage (host/test_ple8.hpp, `run.exe -t ple8`).

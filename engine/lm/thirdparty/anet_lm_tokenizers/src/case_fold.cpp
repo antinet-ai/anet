@@ -1,7 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-//
-
 #include "case_fold.hpp"
 #include "precompiled_charsmap.hpp" // generated header with precompiled charsmaps
 #include "utils.hpp"

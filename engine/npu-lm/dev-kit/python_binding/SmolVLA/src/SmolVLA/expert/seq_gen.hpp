@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __SMOLVLA__EXPERT__SEQ__GEN__HPP__
 #define __SMOLVLA__EXPERT__SEQ__GEN__HPP__
 #pragma once

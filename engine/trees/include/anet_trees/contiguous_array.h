@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file contiguous_array.h
  * \brief A simple array container, with owned or non-owned (externally allocated) buffer
  */

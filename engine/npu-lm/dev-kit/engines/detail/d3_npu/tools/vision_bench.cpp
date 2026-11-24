@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Vision tower alone (M4 measurements): time encode() for many segments (temporal groups / images) and check that a segment's

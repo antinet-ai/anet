@@ -1,6 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import {

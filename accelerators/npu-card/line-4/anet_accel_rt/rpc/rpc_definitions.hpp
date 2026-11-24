@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file rpc_definitions.hpp
  * @brief Common defines used by anet_accel_rt service and libanet_accel_rt
  **/

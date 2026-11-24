@@ -1,5 +1,3 @@
-// Copyright (c) 2026 Advanced Micro Devices, Inc.
-
 /// \file oga_engine.cpp
 /// \brief Exact-token execution of an OGA model, with the images of its prompts
 #include "oga/oga_engine.hpp"

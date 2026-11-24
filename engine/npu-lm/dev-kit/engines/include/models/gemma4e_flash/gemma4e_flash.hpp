@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file gemma4e_flash.hpp
 /// \brief gemma4e_flash class
 /// \author AnetNpuLm Team

@@ -1,6 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-
 # to print unicode characters, run this:
 # export PYTHONIOENCODING=utf8
 

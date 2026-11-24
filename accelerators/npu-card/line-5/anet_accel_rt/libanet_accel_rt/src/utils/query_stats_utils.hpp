@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file query_stats_utils.hpp
  * @brief QueryStatsUtils is a class for querying the system for performance and health information.
  **/

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/prefill_attn_sequence.cpp
 /// \brief The prefill attention core's pass, descriptor for descriptor.
 ///

@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Request files for the negative tests of encode_state_once's M3 / M4 validation (run on any package with d3_req_run --keep-going).

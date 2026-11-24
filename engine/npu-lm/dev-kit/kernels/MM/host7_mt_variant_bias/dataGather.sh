@@ -1,8 +1,4 @@
 #!/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
-
-
 # some constant variable
 # Set variables
 ENABLE_CHESSCC=1

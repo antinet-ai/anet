@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file test_predictor.cc
  * \brief C++ tests for Predictor
  */

@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // PLE stage for 8 token rows (plan S6.8), up tile: up = W_up . u for 8 tokens, streamed as 80 row blocks.

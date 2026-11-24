@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Qwen3.8-27B -> q4nx.
 
 The GGUF reports `general.architecture = qwen35`, and the layer structure is the

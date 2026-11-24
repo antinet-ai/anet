@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vdevice_genai.hpp
  * @brief This object represents the `VDevice` object for libanet_accel_rt-genai.
  * This is a temporary implementation until the gen-ai will use the hrpc vdevice.

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file anet_accel_rt_common.hpp
  * @brief Common utility functions/macros that help manage anet_accel_rt.h structures
  **/

@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Array GEMM with a large result buffer: d3-turbo's up/gate projection of a 32,768-token prompt is

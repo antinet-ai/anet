@@ -1,5 +1,4 @@
 /*!
- *  Copyright (c) 2026 Advanced Micro Devices, Inc.
  * \file chat_logprobs.hpp
  * \brief Matches the logprobs of the sampled tokens to the content the client sees
  * \author AnetNpuLm Team

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file host.cpp
 /// \brief Drive the Qwen3.8-27B gated-delta-net conv1d prefill on the NPU and
 ///        diff it against the fp32 CPU reference in cpu_ref.hpp.

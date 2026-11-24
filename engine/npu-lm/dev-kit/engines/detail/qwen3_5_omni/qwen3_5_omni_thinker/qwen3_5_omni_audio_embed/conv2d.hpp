@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file conv2d.hpp
 /// \brief AVX-512 BF16 audio patch-embedding: 4× Conv2d(3×3, stride=2, pad=1) + GELU.
 ///

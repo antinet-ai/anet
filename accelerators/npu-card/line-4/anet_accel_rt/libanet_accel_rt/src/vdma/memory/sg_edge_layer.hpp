@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file sg_edge_layer.hpp
  * @brief Scatter-gather vdma buffer, from the user-mode point of view the buffer is continuous,
  *        but not from the physical-memory point of view.

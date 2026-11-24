@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __MVM_BF16_HPP__
 #define __MVM_BF16_HPP__
 

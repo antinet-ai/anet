@@ -1,5 +1,4 @@
 #!/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 #
 # The control-packet switches of d3 (see ../../engines/detail/d3_npu/d3_launch.hpp): the mm, attention and conv1d

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __EMBEDDING_Q8_0_HPP__
 #define __EMBEDDING_Q8_0_HPP__
 #include "buffer.hpp"

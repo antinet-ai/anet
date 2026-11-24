@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file circular_buffer.hpp
  * @brief Manages a Single-Producer Single-Consumer queue. The size of the queue must be a power of 2.
  *  This file exports both low level C struct, and a C++ wrapper.

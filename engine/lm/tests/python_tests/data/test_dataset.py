@@ -1,6 +1,3 @@
-# Copyright (C) 2024-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 from anet_lm import GenerationConfig
 from utils.generation_config import get_greedy, get_beam_search
 from optimum.intel.utils.import_utils import is_transformers_version

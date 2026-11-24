@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Fixtures for tools/test_positions_cpu.cpp: transformers' Qwen3.5 get_rope_index on the real d3-turbo prompts of the

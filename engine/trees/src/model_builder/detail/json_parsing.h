@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file json_parsing.h
  * \brief Helper functions for parsing model spec from JSON
  */

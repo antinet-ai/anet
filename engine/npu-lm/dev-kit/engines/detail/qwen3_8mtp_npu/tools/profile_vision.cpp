@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file tools/profile_vision.cpp
 /// \brief The vision tower at its real operating point, timed, and nothing
 ///        else — the A/B harness for module 4's host half.

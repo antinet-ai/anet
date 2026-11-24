@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/delta_net_sequence.cpp
 /// \brief The one translation unit that defines the delta-net prefill sequence.
 ///

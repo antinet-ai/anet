@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# Copyright (C) 2023-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 from argparse import ArgumentParser
 import json
 import os

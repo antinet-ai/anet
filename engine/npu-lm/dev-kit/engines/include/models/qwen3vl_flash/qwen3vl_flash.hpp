@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3vl_flash.hpp
 /// \brief qwen3vl_flash class
 /// \author AnetNpuLm Team

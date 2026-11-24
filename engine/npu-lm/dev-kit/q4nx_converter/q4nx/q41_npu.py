@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Q4_1 for the mixed Q4_1 / Q8_0 NPU decode (generic_decoding_layer, QUANT_TYPE __Q41_Q80_MIX__).

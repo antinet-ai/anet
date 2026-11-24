@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/npu/vision_bfp16.hpp
 /// \brief The bfp16 pre-round of the `vision_mm` x operand, vectorised, and
 ///        fused with the fp32 -> bf16 narrow that always precedes it.

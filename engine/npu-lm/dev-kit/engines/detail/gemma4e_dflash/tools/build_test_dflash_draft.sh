@@ -1,5 +1,4 @@
 #!/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 # Build the host drafter test rig:  tools/build_test_dflash_draft.sh  ->  ../../../build/gemma4e_dflash/bin/test_dflash_draft

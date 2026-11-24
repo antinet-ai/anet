@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // Qwen3-VL vision encoder attention on the NPU.
 //
 // 16 heads, head_dim 72, no GQA, full bidirectional mask, variable L.

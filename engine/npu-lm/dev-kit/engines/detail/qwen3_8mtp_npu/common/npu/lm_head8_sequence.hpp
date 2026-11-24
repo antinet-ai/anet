@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/npu/lm_head8_sequence.hpp
 /// \brief Instruction sequence for the vocabulary projection at L = 8, the
 ///        verify phase's shape.

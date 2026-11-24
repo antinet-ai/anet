@@ -1,5 +1,3 @@
-# Copyright (C) 2023-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
 import json
 from utils.hugging_face import convert_and_save_tokenizer, download_and_convert_model
 from utils.anet_lm_pipelines import create_ov_pipeline

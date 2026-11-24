@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 import numpy as np
 from aie.ir import IntegerAttr, IntegerType
 import sys

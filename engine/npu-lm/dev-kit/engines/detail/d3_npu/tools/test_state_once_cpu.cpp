@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // CPU-only self-test of the host kernels of the d3 engine's state-once pass (encode_state_once):

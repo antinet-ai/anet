@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 /** Structure holding mean and standard deviation values. */
 export type MeanStdPair = {
   mean: number;

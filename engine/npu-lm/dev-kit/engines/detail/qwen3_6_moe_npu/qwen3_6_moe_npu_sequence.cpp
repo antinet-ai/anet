@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "qwen3_6_moe_npu_sequence.hpp"
 
 qwen3_6_moe_npu_sequence::qwen3_6_moe_npu_sequence(qwen3_6_moe_desc& desc, LM_Config config, uint32_t MAX_L)

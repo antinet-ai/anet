@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __QMM_H__
 #define __QMM_H__
 #include <stdint.h>

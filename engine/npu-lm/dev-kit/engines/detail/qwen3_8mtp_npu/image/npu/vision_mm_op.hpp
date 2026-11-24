@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/npu/vision_mm_op.hpp
 /// \brief The vision tower's matmuls on the NPU: one dispatch per bound weight
 ///        per image, behind `qwen38::vision::mm_op`.

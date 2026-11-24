@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # =============================================================================
 # Host decode speed test for Qwen3.5-2B (see host/README.md)
 # =============================================================================

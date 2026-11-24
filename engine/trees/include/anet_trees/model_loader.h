@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2017-2023 by Contributors
  * \file model_loader.h
  * \brief Functions for loading tree models from disk or file stream
  */

@@ -1,6 +1,3 @@
-// Copyright (C) 2024-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "whisper/whisper_utils.hpp"
 
 #include <algorithm>

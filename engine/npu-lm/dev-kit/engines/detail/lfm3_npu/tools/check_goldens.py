@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Check the LFM3 engine (via lfm3_engine_run) against frozen goldens.

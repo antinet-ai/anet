@@ -1,11 +1,6 @@
-# Copyright (C) 2023-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
 # This file includes utility functions copied from the LongBench repository:
 # https://github.com/THUDM/LongBench
 #
-# Copyright (c) 2023 THU-KEG & Zhipu AI
-# Licensed under the MIT License
 import re
 import string
 

@@ -1,14 +1,7 @@
 /*
  * Trompeloeil C++ mocking framework
  *
- * Copyright (C) Björn Fahller 2014-2021
- * Copyright (C) 2017, 2018 Andrew Paxie
- * Copyright Tore Martin Hagen 2019
  *
- *  Use, modification and distribution is subject to the
- *  Boost Software License, Version 1.0. (See accompanying
- *  file LICENSE_1_0.txt or copy atl
- *  http://www.boost.org/LICENSE_1_0.txt)
  *
  * Project home: https://github.com/rollbear/trompeloeil
  */
@@ -581,7 +574,6 @@ namespace trompeloeil
 
     /* This implementation of make_integer_sequence is from boost/mp11,
      *
-     * Copyright 2015, 2017 Peter Dimov
      *
      * Distributed under the Boost Software License, Version 1.0.
      *

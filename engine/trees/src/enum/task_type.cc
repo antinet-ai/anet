@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file task_type.cc
  * \brief Utilities for TaskType enum
  */

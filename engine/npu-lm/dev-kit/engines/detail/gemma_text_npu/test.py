@@ -1,6 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
-
 def main():
     sliding_window = 16
     for l in range(1, 44):

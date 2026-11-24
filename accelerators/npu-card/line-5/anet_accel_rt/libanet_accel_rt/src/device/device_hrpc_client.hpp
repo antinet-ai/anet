@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file device_hrpc_client.hpp
  * @brief Device HRPC client, represents the user's handle to the Device object (held in the anet_accel_rt server)
  **/

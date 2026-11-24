@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __CPU__FUNCTIONS__HPP__
 #define __CPU__FUNCTIONS__HPP__
 

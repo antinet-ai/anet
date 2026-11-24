@@ -1,6 +1,4 @@
 #!/usr/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # Phase 1 is CPU only: no mha / gemm / dequant / lm_head xclbin modules are
 # linked, so only q4nx (SafeTensors + Q4NX, which causal_lm's header needs)
 # and the engine itself get built.

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // Host-only lifetime tests for AnetNpuLm's HRX executable ownership wrappers.
 
 #include <cstdint>

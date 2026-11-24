@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """SmolVLA on the AMD NPU -- python distribution of the prebuilt extension.
 
 The compiled extension is shipped inside this package directory rather than at

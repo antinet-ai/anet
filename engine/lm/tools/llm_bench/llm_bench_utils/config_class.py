@@ -1,6 +1,4 @@
 # -*- coding: utf-8 -*-
-# Copyright (C) 2023-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
 from transformers import AutoTokenizer
 from transformers import (
     AutoModelForCausalLM,

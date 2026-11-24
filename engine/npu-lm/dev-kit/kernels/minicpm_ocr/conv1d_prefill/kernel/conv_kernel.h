@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef CONV_KERNEL_H
 #define CONV_KERNEL_H
 #include <aie_api/aie.hpp>

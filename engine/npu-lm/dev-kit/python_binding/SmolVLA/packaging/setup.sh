@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #
 # Self-contained installer for the smolvla-npu package.
 #

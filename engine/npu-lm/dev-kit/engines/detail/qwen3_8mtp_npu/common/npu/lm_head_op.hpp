@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/npu/lm_head_op.hpp
 /// \brief The final norm + vocabulary projection on `lm_head.xclbin`, at
 ///        L = 1.

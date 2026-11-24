@@ -1,7 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
-
 if(NOT TARGET gtest)
   set(INSTALL_GTEST OFF CACHE BOOL "")
   set(BUILD_SHARED_LIBS OFF)

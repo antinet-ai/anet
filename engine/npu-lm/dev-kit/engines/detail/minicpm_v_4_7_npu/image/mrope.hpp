@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/mrope.hpp
 /// \brief MiniCPM-V-4.7's "canvas" m-rope: the (t, h, w) position of every
 ///        prompt token when the prompt carries images.

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gemma_image_util.hpp"
 #include "gemma_image_param.hpp"
 #include <thread>

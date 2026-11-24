@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Tile geometry for the two Qwen3.8-27B vision-tower MM designs.
 
 Kept in step with kernel/typedef.hpp by hand - the kernel selects the same

@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "anet_lm/image_generation/flux2_transformer_2d_model.hpp"
 
 #include <fstream>

@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file example.cc
  * \brief Test using AnetTrees as a C++ library
  */

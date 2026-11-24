@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """dequant_mm (kernels/dequant_mm_512x512x512) DMA chains and locks, on arenas.

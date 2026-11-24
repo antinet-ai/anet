@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file measurement_utils.hpp
  * @brief This module provides utility classes for measuring and storing runtime statistics of designated code
  *        blocks/functions.

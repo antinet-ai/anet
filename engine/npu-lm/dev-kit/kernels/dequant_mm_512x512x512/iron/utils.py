@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 import os as _os
 # Mirrors the makefiles' ENABLE_CHESSCC switch, so the generated MLIR can carry
 # Peano-only layout changes.

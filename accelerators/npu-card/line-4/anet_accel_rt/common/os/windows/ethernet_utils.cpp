@@ -1,8 +1,3 @@
-/**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-
 #include "common/ethernet_utils.hpp"
 
 #include "common/socket.hpp"

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // Sliding-window attention core, column 7 of the fused Gemma4 prefill array.
 // Gemma4-E2B's sliding layers have head_dim 256 and a 512-token window.
 //

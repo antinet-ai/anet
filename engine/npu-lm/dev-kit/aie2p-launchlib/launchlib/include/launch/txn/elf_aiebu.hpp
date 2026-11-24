@@ -1,11 +1,5 @@
 //===- elf_aiebu.hpp - one instruction stream as an aiebu ELF -----*- C++ -*-===//
 //
-// This file is licensed under the Apache License v2.0 with LLVM Exceptions.
-// See https://llvm.org/LICENSE.txt for license information.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-//
-// Copyright (C) 2026, Advanced Micro Devices, Inc.
-//
 //===----------------------------------------------------------------------===//
 //
 // What ANET_NPU_LM npu_utils does: aiebu turns a TXN binary into an ELF. txn/elf.hpp

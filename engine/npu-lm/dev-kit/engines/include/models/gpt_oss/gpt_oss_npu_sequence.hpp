@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file gpt_oss_npu_sequence.hpp
 /// \brief gpt_oss_npu_sequence class
 /// \author AnetNpuLm Team

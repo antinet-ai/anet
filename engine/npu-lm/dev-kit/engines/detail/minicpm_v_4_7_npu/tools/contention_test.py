@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """NPU-sharing regression test for the MiniCPM-V engine: another process on the NPU must never turn an answer into garbage.

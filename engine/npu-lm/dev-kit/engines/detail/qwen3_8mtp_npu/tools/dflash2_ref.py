@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Reference for the engine's DFlash2 drafter, from the z-lab/dflash model.py (DFlash2DraftModel), fp32 on CPU.

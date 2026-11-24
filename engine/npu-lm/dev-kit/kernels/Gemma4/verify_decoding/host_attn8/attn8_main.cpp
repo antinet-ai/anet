@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Stand-alone host for the 8-token attention stage designs (plan S6.5 second half / S6.9 / S6.10).

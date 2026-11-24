@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file tools/profile_prefill.cpp
 /// \brief Drive module 1 at a chosen window length and print its per-stage
 ///        wall clock. Build the .so with `make PREFILL_PROFILE=1` first --

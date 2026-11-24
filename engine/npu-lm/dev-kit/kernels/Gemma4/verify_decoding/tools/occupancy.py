@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """L1/L2 occupancy of a built design from build/<root>/bitstream/from_iron/<design>.mlir.prj/input_with_addresses.mlir.

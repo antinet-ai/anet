@@ -1,7 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-//
-
 #include <gtest/gtest.h>
 #include "openvino/runtime/core.hpp"
 #include "continuous_batching/scheduler.hpp"

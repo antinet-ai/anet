@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __CUSTOM_MM_BEHAVIOR_HPP_
 #define __CUSTOM_MM_BEHAVIOR_HPP_
 

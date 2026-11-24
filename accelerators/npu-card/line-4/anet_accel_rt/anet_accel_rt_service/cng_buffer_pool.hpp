@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file cng_buffer_pool.hpp
  * @brief This model represents the buffer pools for the streams of each network group. Used in async API
  **/

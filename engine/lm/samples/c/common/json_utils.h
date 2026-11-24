@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #ifndef SAMPLES_C_COMMON_JSON_UTILS_H_
 #define SAMPLES_C_COMMON_JSON_UTILS_H_
 

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __QWEN3VL_NPU_DETAIL_HPP__
 #define __QWEN3VL_NPU_DETAIL_HPP__
 #include "models/qwen3vl/qwen3vl_npu.hpp"

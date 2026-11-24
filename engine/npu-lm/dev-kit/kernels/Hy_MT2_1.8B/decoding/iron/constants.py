@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from enum import IntEnum, auto
 
 # Packet buffer layout, mirroring kernels/aie_array_layout.h -- change both or

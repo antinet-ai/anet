@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file field_accessor.cc
  * \brief C API for accessing fields in AnetTrees model
  */

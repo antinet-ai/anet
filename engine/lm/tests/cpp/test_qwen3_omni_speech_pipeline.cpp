@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 // Tests for Qwen3-Omni speech pipeline CodePredictor GPU precision fix.
 //
 // Case 1 — GPU device detection: device.find("GPU") != std::string::npos

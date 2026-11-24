@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file q4_npu_eXpress.hpp
 /// \brief Q4NX class
 /// \author AnetNpuLm Team

@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "anet_lm/visual_language/perf_metrics.hpp"
 
 namespace ov::anet_lm {

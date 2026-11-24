@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Worked numbers for refit_example.md.
 
 Compares two ways of moving Q4_K's (FP16 S, uint6 s_j) metadata into

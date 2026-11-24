@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __GPTOSS_PARAM_HPP_
 #define __GPTOSS_PARAM_HPP_
 #include <cstdint>

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file gemma_embedding.hpp
 /// \brief gemma_embedding class
 /// \author AnetNpuLm Team

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 # Build all ANET_NPU_LM engine .so inside the TheRock manylinux_2_28 container against the

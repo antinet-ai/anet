@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2020-2023 by Contributors
  * \file tree.h
  * \brief Implementation for anet_trees/tree.h
  */

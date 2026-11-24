@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Verification script for the smolvla_npu extension module.
 
 Drives the module with the captured reference tensors in

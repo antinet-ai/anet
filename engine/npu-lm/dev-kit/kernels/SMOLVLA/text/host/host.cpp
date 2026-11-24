@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include <bits/stdc++.h>
 #include <boost/program_options.hpp>
 #include <chrono>

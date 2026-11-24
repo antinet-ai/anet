@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/delta_proj.hpp
 /// \brief A gated-delta-net layer's prefill projections on `dequant_mm.xclbin`.
 ///

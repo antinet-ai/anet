@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file multi_process_example.cpp
  * This example is used to demonstrate the multi-process inference functionality on AnetAccel-10H devices.
  * Multi-process inference is supported by default on AnetAccel-10H devices, thus there is no need to enable the multi-process flag.

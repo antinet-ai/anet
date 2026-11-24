@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 ///@file gemma4-e2b.h
 ///@brief Define the model parameters for the gemma4-e2b model
 #ifndef __GEMMA4_E2B_H__

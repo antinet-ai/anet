@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file npu_cmd_write_dma.hpp
 /// \brief npu dma block write command
 /// \author AnetNpuLm Team, Alfred

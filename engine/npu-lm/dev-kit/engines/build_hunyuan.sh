@@ -1,6 +1,4 @@
 #!/usr/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # hunyuan-dense (Hy-MT2-1.8B). No mha/dequant: the engine uses the fused
 # dequant_mm and its own attention, so those modules are not linked.
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1

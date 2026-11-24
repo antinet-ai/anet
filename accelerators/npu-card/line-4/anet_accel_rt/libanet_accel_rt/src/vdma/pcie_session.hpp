@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file pcie_session.hpp
  * @brief Wrapper for 2 BoundaryChannels, one for input and one for output, used as a the transport layer of a
  *        session over PCIe.

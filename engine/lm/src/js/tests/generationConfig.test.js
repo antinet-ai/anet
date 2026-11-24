@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import { LLMPipeline, WhisperPipeline, StopCriteria } from "../dist/index.js";
 
 import assert from "node:assert/strict";

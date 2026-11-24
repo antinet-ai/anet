@@ -1,10 +1,5 @@
 //===- test_columns.cpp - APP[A-B]: the part of an app in some columns -*- C++ -*-===//
 //
-// This file is licensed under the Apache License v2.0 with LLVM Exceptions.
-// See https://llvm.org/LICENSE.txt for license information.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-//
-// Copyright (C) 2026, Advanced Micro Devices, Inc.
 // Portions of this file consist of AI-generated content.
 //
 //===----------------------------------------------------------------------===//

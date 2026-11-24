@@ -1,6 +1,4 @@
 #!/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # =============================================================================
 # File        : setup_venv.sh
 # Created     : 2025-03-27

@@ -1,6 +1,3 @@
-# Copyright (C) 2023-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 find_package(AnetLm REQUIRED
     PATHS
         "${CMAKE_BINARY_DIR}" # Reuse the package from the build.

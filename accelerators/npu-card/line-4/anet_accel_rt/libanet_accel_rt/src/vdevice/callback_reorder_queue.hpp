@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file callback_reorder_queue.hpp
  * @brief When using multiple devices with async API, we may get interrupt for some input/output stream out of order
  *        (For example - the second device may be faster than the first).

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_glue.hpp
 /// \brief The O(L*D) host math around the two device-bound operators.
 ///

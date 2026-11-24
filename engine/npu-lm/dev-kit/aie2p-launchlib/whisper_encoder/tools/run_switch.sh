@@ -1,10 +1,4 @@
 #!/bin/bash
-#
-# This file is licensed under the Apache License v2.0 with LLVM Exceptions.
-# See https://llvm.org/LICENSE.txt for license information.
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-#
-# Copyright (C) 2026, Advanced Micro Devices, Inc.
 # Portions of this file consist of AI-generated content.
 #
 # run_switch.sh SWITCH_DIR OUT [WINDOWS] -- encoder_compare with ANET_NPU_LM_WHISPER_SWITCH_DIR=SWITCH_DIR

@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Converter for the DFlash speculative-decoding draft (llama.cpp GGUF, general.architecture = "dflash").

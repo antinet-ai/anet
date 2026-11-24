@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/delta_net_op.hpp
 /// \brief The gated-delta-net recurrence on the NPU: conv1d then the fold.
 ///

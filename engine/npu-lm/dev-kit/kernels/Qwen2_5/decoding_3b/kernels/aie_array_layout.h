@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __AIE_ARRAY_LAYOUT_H__
 #define __AIE_ARRAY_LAYOUT_H__
 

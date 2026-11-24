@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file contiguous_array.h
  * \brief Implementation for ContiguousArray
  */

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file typedef.hpp
 /// \brief typedef file for the AnetNpuLm project
 /// \author AnetNpuLm Team

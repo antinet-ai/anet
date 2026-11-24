@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from .qwen3 import qwen3_0_6b_config
 from .llama import llama_3_2_1b_config, llama_3_2_3b_config, llama_3_1_8b_config
 from .phi4 import phi4_4b_config

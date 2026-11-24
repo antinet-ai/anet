@@ -1,6 +1,3 @@
-// Copyright (C) 2024-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "continuous_batching/cache/cache_eviction.hpp"
 
 #include <algorithm>

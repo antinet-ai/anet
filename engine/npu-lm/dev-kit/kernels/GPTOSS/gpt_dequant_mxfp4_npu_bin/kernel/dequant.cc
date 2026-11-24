@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "common.h"
 #include "aie_kernel_utils.h"
 #define NPU_M_TILE 32

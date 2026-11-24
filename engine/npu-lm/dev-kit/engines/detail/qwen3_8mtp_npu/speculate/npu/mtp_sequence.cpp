@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file speculate/npu/mtp_sequence.cpp
 /// \brief The MTP draft head's pass, descriptor for descriptor.
 ///

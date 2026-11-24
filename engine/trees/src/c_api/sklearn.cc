@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file sklearn.cc
  * \brief C API for scikit-learn loader functions
  */

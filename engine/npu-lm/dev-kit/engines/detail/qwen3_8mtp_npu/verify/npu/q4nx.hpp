@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file verify/npu/q4nx.hpp
 /// \brief q4nx arithmetic shared by every NPU layer here: the two block-size
 ///        formulae and the row-block interleave.

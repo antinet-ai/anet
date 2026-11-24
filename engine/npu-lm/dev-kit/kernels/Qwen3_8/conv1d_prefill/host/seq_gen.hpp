@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file seq_gen.hpp
 /// \brief Runtime sequence for the Qwen3.8-27B gated-delta-net conv1d prefill.
 ///

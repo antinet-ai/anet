@@ -1,5 +1,4 @@
 ﻿/*!
- *  Copyright (c) 2026 Advanced Micro Devices, Inc.
  * \file multipart.cpp
  * \brief MultiPart/form-data Parser
  * \author AnetNpuLm Team

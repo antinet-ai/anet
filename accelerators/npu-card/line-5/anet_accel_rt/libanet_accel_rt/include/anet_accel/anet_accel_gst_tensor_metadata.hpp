@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file anet_accel_gst_tensor_metadata.hpp
  * @brief Definitions for anet_accel tensor metadata
  **/

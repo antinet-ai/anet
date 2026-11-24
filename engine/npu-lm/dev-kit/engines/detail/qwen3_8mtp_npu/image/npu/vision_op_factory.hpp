@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/npu/vision_op_factory.hpp
 /// \brief Which backend each of the tower's ops gets.
 ///

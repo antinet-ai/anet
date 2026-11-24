@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "utils/utils.hpp"
 #include "lm_config.hpp"
 #include "tensor_utils/q4_npu_eXpress.hpp"

@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2021-2023 by Contributors
  * \file threading_utils.h
  * \brief Helper functions for threading with OpenMP
  */

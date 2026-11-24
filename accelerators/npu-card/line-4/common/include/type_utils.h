@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
-/**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- **/
 /**
  * @file type_utils.h
  * @brief Defines common types.

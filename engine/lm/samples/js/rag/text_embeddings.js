@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import { TextEmbeddingPipeline, PoolingType } from 'openvino-anet_lm-node';
 import { basename } from 'node:path';
 

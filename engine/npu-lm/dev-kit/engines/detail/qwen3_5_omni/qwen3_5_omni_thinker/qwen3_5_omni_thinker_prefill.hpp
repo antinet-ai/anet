@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __QWEN3_5_OMNI_THINKER_PREFILL_HPP__
 #define __QWEN3_5_OMNI_THINKER_PREFILL_HPP__
 #include "qwen3_5_omni_thinker_sequence.hpp"

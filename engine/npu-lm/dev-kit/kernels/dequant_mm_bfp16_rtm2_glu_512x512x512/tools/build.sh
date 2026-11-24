@@ -1,5 +1,4 @@
 #!/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 # build the host tools (gemm_shapes_bench, rtm_test, rtm_bench, ab_bench, ts_test) against the design's host headers and ../host_common

@@ -1,7 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
-
-
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

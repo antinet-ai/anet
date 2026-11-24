@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 def count_through_dims(dims: list[tuple[int, int]]) -> list[int]:
     """
     Generate indices according to the dimensions.

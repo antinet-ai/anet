@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file queued_stream_buffer_pool.hpp
  * @brief Simplest stream buffer pool, just using std::queue with max size for the buffers.
  **/

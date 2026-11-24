@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file host.cpp
 /// \brief Qwen3.5-2B decode speed test: all 24 layers at a random 10K context, timed the way the engine runs them
 /// \note See README.md in this folder.

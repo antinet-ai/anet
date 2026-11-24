@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2020 by Contributors
  * \file test_serializer.cc
  * \brief C++ tests for model serializer
  */

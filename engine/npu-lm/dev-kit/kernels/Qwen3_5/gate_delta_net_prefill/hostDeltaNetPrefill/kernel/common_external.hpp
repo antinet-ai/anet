@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __COMMON_EXTERNAL_HPP__
 #define __COMMON_EXTERNAL_HPP__
 

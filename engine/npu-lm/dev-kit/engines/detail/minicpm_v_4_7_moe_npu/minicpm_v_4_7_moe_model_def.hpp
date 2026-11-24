@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __MINICPM_V_MOE_MODEL_DEF_HPP__
 #define __MINICPM_V_MOE_MODEL_DEF_HPP__
 #include <memory>

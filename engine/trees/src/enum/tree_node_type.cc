@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file tree_node_type.cc
  * \brief Utilities for NodeType enum
  */

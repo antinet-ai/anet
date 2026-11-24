@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Writer of the request files tools/d3_req_run.cpp reads (see the header of d3_req_run.cpp for the layout).

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file cpu_ref_vision_mm.hpp
 /// \brief CPU reference for the Qwen3.8-27B vision-tower matmul.
 ///

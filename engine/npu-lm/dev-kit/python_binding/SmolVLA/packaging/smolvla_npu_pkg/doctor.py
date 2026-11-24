@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Environment check for the prebuilt smolvla_npu extension.
 
 The extension ships as a binary, so the tester cannot read the build flags to

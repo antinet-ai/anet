@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file gemma_npu.hpp
 /// \brief gemma_npu class
 /// \author AnetNpuLm Team

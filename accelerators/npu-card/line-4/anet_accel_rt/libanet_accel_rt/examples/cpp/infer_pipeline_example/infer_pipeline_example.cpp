@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file infer_pipeline_example.cpp
  * This example demonstrates the basic data-path on AnetAccelRT using the high level API - Virtual Stream Pipeline.
  * The program creates a virtual device, generates a random dataset,

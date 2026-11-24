@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_rope.cpp
 #include "image/vision_rope.hpp"
 #include "image/vision_par.hpp"

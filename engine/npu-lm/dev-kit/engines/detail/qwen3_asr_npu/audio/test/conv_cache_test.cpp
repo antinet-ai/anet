@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 /// conv_cache_test: encode a growing recording step by step the way the streaming engine does (closed 8 s windows dropped, the

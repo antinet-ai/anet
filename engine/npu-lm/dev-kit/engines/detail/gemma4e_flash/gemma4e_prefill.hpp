@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __GEMMA4E_PREFILL_HPP__
 #define __GEMMA4E_PREFILL_HPP__
 #include <memory>

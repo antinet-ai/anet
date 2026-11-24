@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "vision/pos_embed_interpolate.hpp"
 #include <vector>
 #include <cmath>

@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Tiles of the 8-row rms/GLU stage design (plan S6.6 / S6.7, D17).

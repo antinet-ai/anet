@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Find what the NPU actually computed, by testing layout hypotheses offline.
 
 Reads the q/k/v/o dumps written by host.cpp and scores the device output

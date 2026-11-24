@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file pybuffer_frame.h
  * \brief Data structure to enable zero-copy exchange in Python
  */

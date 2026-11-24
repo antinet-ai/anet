@@ -1,6 +1,3 @@
-// Copyright (C) 2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 // Unit tests for CandidateGraph.
 // These tests exercise the standalone tree data structure used by TreeSearcher
 // without requiring a live model or KV-cache, making them fast and hermetic.

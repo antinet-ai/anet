@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """check_lm8.py DUMP_DIR [model.q4nx]: exact fp32 reference of the lm_head (rmsnorm*w -> Q4NX GEMM -> softcap 30) from the real

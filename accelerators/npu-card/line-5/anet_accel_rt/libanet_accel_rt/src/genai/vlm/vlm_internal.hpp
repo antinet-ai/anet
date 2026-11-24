@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vlm_internal.hpp
  * @brief AnetAccelRT GenAI VLM (Vision Language Models) internal API.
  * This API is currently in preview and may undergo further changes.

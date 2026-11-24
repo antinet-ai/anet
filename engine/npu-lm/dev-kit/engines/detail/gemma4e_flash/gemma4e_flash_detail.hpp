@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 #include "models/gemma4e_flash/gemma4e_flash.hpp"
 #include "gemma4e_flash_sequence.hpp"

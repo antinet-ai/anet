@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # Assume: HOME_DIR and HOST_DIR are already defined
 # For example:
 # set(HOME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/..)

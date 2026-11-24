@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3_5_omni_talker.cpp
 /// \brief qwen3_5_omni talker implementation — simple stub.
 /// \author AnetNpuLm Team

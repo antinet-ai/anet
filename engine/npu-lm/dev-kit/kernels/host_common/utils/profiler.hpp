@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file profiler.hpp
 /// \brief profiler class
 /// \author AnetNpuLm Team

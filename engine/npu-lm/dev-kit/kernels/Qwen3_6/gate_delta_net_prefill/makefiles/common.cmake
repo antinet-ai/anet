@@ -1,9 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
-# common.cmake
-# Licensed under the Apache License v2.0 with LLVM Exceptions
-# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-
 # Created by Alfred (Converted to CMake)
 
 # User can override AIETOOLS_DIR and AIEOPT_DIR

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include <aie_api/aie.hpp>
 #include <math.h>
 #include "aie_kernel_utils.h"

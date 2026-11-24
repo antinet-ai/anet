@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "aie_kernel_utils.h"
 #include "q4_core.h"
 #include "lut_based_ops.h"

@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "anet_lm/c/chat_history.h"
 #include "anet_lm/c/json_container.h"
 

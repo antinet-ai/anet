@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file logging.cc
  * \brief C API for logging functions
  */

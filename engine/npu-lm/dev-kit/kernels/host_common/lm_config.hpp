@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file lm_config.hpp
 /// \brief lm_config class
 /// \author AnetNpuLm Team

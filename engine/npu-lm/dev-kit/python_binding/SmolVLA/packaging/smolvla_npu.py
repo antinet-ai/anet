@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Top-level ``smolvla_npu`` shim: loads the prebuilt extension and becomes it.
 
 The compiled ``.so`` lives inside ``smolvla_npu_pkg/`` so the wheel owns every

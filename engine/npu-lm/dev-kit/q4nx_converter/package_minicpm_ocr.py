@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Package the non-weight files of MiniCPM-OCR-1.0-NPU2 next to model.q4nx.

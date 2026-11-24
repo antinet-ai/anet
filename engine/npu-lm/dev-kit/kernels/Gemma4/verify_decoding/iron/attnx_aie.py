@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """attnx: stand-alone stage design of the 8-token attention that reads K/V once per verify (stream A, notes/attn_longctx.md).

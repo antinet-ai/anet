@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vdma_config_activated_core_op.cpp
  * @brief VdmaConfigActivatedCoreOp implementation
  **/

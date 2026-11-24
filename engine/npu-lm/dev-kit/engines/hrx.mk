@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 # Shared HRX build flags for the ANET_NPU_LM engine libraries (HRX runtime path).

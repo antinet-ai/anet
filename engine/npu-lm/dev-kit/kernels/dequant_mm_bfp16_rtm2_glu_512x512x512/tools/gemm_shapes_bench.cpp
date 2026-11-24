@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Per-shape timing + accuracy of a dequant_mm xclbin for the MiniCPM-V-4.7-1B prefill projection shapes

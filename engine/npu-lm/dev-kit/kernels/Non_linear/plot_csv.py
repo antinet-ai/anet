@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 import pandas as pd
 import matplotlib.pyplot as plt
 

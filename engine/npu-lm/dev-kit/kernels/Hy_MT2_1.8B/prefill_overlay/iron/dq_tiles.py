@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """dequant_mm DMA chains and locks (from the former ../fused_prefill, deleted 2026-11-12), on arenas.

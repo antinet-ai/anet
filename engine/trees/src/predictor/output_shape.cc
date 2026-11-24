@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file output_shape.cc
  * \brief Compute output shape for Predictor, so that callers can allocate sufficient space
  *        to hold outputs.

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file mapped_buffer.hpp
  * @brief The mapped buffer that is continuous in virtual memory, but not on physical memory.
  *        We map the buffer to the IOMMU.

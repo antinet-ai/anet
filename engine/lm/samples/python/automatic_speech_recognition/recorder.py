@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# Copyright (C) 2024-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 # Setup Instruction
 # 1. Install Dependencies with `pip install pyaudio`
 # 2. Run python recorder.py

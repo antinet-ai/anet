@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file serializer.cc
  * \brief C API for functions to serialize model objects
  */

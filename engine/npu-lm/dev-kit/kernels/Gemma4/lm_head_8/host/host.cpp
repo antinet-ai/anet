@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // lm_head_8 host test: 8 hidden rows -> [8][vocab] logits on the NPU, compared with the shipping single-row lm_head xclbin

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Reference and scorer for the 8-token attention stages (plan S6.5 second half / S6.9 / S6.10; host/test_attn8.hpp, `run.exe -t attn8`).

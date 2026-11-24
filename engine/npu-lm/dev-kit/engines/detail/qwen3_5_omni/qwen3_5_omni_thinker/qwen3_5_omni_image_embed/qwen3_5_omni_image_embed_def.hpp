@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3_5_omni_image_embed_def.hpp
 /// \brief qwen3_5_omni thinker vision encoder config descriptor.
 /// \author AnetNpuLm Team

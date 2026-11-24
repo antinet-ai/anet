@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __SMOLVLA__EXPERT__EXEC__HPP__
 #define __SMOLVLA__EXPERT__EXEC__HPP__
 

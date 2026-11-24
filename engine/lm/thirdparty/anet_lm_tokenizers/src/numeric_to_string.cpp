@@ -1,7 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-//
-
 #include "numeric_to_string.hpp"
 #include <openvino/opsets/opset13.hpp>
 #include <cmath>

@@ -1,6 +1,4 @@
 # -*- coding: utf-8 -*-
-# Copyright (C) 2023-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
 
 
 def create_base_prompt(json_data, key="prompt", optional=False):

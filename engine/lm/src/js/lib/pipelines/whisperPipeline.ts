@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import util from "node:util";
 import { WhisperPipeline as WhisperPipelineWrapper } from "../addon.js";
 import {

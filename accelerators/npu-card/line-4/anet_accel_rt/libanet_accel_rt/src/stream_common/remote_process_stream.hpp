@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file remote_process_stream.hpp
  * @brief Stream wrapper for multi process environment (i.e python api).
  *        Using shared queue to make sure all low level operations are executed

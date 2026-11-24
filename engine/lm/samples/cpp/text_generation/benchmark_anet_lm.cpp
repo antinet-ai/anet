@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "anet_lm/llm_pipeline.hpp"
 #include <cxxopts.hpp>
 #include "read_prompt_from_file.h"

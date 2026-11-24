@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vdma_edge_layer.hpp
  * @brief Abstract layer representing a vdma edge layer (buffer that can be read/written to the device over vdma.)
  *        The buffer can be either non-continuous with attach descriptors list (SgEdgeLayer) or continuous buffer.

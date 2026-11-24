@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file configured_infer_model_hrpc_client.hpp
  * @brief ConfiguredInferModel HRPC client, represents the user's handle to the ConfiguredInferModel object (held in the anet_accel_rt server)
  **/

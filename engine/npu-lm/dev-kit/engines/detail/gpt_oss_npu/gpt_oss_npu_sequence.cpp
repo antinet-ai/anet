@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gpt_oss_npu_sequence_detail.hpp"
 
 void gpt_oss_npu_sequence::Impl::_receive_kv_cache(npu_sequence* seq_ptr, const int L, bool is_sliding_window){

@@ -1,6 +1,5 @@
 /***********************************************************************
 *
-* Copyright (c) 2016-2025 Ansel Sermersheim
 *
 * This file is part of CsLibGuarded.
 *
@@ -11,7 +10,6 @@
 * but WITHOUT ANY WARRANTY; without even the implied warranty of
 * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 *
-* https://opensource.org/licenses/BSD-2-Clause
 *
 ***********************************************************************/
 

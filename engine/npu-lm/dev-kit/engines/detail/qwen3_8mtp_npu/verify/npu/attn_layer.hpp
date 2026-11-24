@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file verify/npu/attn_layer.hpp
 /// \brief One gated full-attention block on the NPU: a third implementation
 ///        of qwen38::decoder_layer, and the one the engine picks whenever it

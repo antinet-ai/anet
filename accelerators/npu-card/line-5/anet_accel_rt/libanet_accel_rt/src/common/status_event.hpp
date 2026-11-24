@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file status_event.hpp
  * @brief Bundles an Event with an atomic outcome status so an async producer
  *        can signal both "ready" and "ready-but-failed" to the waiter.

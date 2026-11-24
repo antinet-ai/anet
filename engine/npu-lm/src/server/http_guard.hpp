@@ -1,5 +1,4 @@
 /*!
- *  Copyright (c) 2026 Advanced Micro Devices, Inc.
  * \file http_guard.hpp
  * \brief Request checks the HTTP server applies before a handler runs: route normalization,
  *        which routes take the NPU queue, Origin/Host policy, CORS headers, and the required

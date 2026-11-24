@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 ///@file attn_role.h
 ///@brief Selects which attention flavor a translation unit is compiled for.
 ///

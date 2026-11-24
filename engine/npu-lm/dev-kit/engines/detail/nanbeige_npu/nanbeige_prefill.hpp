@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __NANBEIGE_PREFILL_HPP__
 #define __NANBEIGE_PREFILL_HPP__
 #include "modules/gemm.hpp"

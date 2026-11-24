@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 ///@file llama3.2-1b.h
 ///@brief Define the model parameters for the llama3.2-1b model
 #ifndef __LLAMA3_2_1B_H__

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 #include "models/qwen3_5_omni/qwen3_5_omni.hpp"
 #include "qwen3_5_omni_thinker.hpp"

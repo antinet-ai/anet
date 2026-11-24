@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __PHI4_CPU_FUNCTIONS_HPP__
 #define __PHI4_CPU_FUNCTIONS_HPP__
 #include <cmath>

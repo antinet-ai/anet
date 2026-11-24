@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 // Regression tests for audio_chunk_frames bounds validation in
 // validate_omni_talker_speech_config(). The criterion requires:
 //   - audio_chunk_frames >= 1 when return_audio is true

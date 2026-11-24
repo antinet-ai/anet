@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file object_pool.hpp
  * @brief ObjectPool is a generic, thread-safe, zero-allocation (after-initialization) pool.
  *        Acquiring from an ObjectPool<T> returns a Pooled<T>; which behaves almost exactly like a std::shared_ptr<T>,

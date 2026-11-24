@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "kokoro_tts_model.hpp"
 
 #if ANET_LM_HAS_MISAKI_CPP

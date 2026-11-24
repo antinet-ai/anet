@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 //
 // make_overlay.cpp - vadd as an overlay app and its op "add" as a state (APP@STATE)

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/cpu_ref_attention_layer.hpp
 /// \brief CPU golden reference for one gated full-attention block, layer i
 ///        where (i+1) % 4 == 0. Byte-identical to the scored reference.

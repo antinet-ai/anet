@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gemma4_12b_npu_sequence.hpp"
 #include "weight_desc.hpp" // anet_npu_lm_q40 / get_quantization_byte_size, for gen_dequant_mm_512
 

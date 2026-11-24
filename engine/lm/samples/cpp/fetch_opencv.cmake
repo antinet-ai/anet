@@ -1,6 +1,3 @@
-# Copyright (C) 2025-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 function(anet_lm_link_opencv target_name)
     set(required_components ${ARGN})
     if(NOT required_components)

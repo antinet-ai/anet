@@ -1,5 +1,4 @@
 /*!
- *  Copyright (c) 2024 by Contributors
  * \file tokenizers_cpp.h
  * \brief A C++ binding to common set of tokenizers
  */

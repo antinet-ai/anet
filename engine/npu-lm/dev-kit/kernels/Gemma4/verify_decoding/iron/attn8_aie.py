@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """attn8: the attention path of the 8-token verify layer as stand-alone debug stages (plan S6.5 second half, S6.9, S6.10).

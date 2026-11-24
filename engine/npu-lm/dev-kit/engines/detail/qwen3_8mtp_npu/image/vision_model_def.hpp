@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_model_def.hpp
 /// \brief Shape definition for the Qwen3.8-27B vision tower.
 ///

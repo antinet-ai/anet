@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file multi_process_example.cpp
  * This example demonstrates the basic usage of AnetAccelRT multi-process service.
  * The program creates a virtual device with multi_process_service flag and uses the AnetAccelRT API to run inference using VStreams.

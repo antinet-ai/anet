@@ -1,7 +1,3 @@
-# Copyright (C) 2025 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
-
 set(PROJECT_COMPANY_NAME "Intel Corporation")
 set(PROJECT_PRODUCT_NAME "Anet LM")
 set(PROJECT_COPYRIGHT "Copyright (C) 2018-2025, Intel Corporation")

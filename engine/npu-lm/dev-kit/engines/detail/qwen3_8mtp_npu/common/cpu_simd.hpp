@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/cpu_simd.hpp
 /// \brief The fp32 <-> bf16 marshalling around every dispatch, vectorised.
 ///

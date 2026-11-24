@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file dma_mapped_buffer.hpp
  * @brief Object that keeps DMA mapping to some device/vdevice alive.
  **/

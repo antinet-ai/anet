@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file dma_able_buffer.hpp
  * @brief A Buffer that can be mapped to some device for dma operations.
  *        There are several options for that buffer:

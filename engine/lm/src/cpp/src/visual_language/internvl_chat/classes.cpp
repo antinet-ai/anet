@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "visual_language/internvl_chat/classes.hpp"
 
 #include "visual_language/clip.hpp"

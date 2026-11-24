@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file cpu_ref_bridge.hpp
 /// \brief Glue between the host's buffer<bf16> / LM_Config world and the
 ///        self-contained fp32 CPU reference in cpu_ref_*.

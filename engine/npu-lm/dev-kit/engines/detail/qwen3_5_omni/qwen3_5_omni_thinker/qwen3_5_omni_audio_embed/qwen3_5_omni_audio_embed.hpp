@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3_5_omni_audio_embed.hpp
 /// \brief qwen3_5_omni audio embedder — simple stub.
 /// \author AnetNpuLm Team

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef PASS_THROUGH_COMMON_HPP
 #define PASS_THROUGH_COMMON_HPP
 

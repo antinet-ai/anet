@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """fused8: the whole 8-row verify layer (plan S6.11, D17), merging the stage designs rmsglu / ple8 / attn8 / projstage.

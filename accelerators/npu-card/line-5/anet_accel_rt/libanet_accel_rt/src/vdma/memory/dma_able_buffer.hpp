@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file dma_able_buffer.hpp
  * @brief A Buffer that can be mapped to some device for dma operations. Either:
  *        1. No allocation - The user gives its own buffer pointer and address. The buffer must be page aligned.

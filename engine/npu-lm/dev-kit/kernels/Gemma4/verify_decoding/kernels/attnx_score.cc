@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // attnx score tile: q.K^T, masked online softmax, P to the two PV tiles of this tile's tokens.  Layouts: kernels/attnx_common.h.

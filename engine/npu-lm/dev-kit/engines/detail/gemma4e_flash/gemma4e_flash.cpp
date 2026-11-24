@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include <omp.h>
 #include "gemma4e_flash_detail.hpp"
 #include "metrices.hpp"

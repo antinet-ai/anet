@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/window.hpp
 /// \brief Per-window scratch, shared by the prefill and verify executors.
 #pragma once

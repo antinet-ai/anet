@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "decoding_layer.hpp"
 
 // Rows per Q4NX weight block. Must match QXNX_ROW_BLOCK_SIZE in models/gemma4-12b.h,

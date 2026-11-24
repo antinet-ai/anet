@@ -1,5 +1,4 @@
 /*!
- *  Copyright (c) 2026 Advanced Micro Devices, Inc.
  * \file streaming_ostream_openai.hpp
  * \brief Custom ostream for streaming
  * \author AnetNpuLm Team

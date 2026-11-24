@@ -1,6 +1,3 @@
-// Copyright (C) 2024-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include <gtest/gtest.h>
 #include "anet_lm/generation_config.hpp"
 #include "anet_lm/parsers.hpp"

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __NANBEIGE_MODEL_DEF_HPP__
 #define __NANBEIGE_MODEL_DEF_HPP__
 #include <memory>

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/conv1d_sequence.hpp
 /// \brief Runtime sequence for `conv.xclbin`, the delta-net prefill conv1d.
 ///

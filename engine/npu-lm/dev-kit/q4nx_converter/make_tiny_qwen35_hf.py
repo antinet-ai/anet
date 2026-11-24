@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Random-weight, small HF checkpoint with Qwen3.5-family geometry, for converter tests.

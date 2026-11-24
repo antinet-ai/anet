@@ -366,7 +366,7 @@ Yes. For training from data, use the independent Training Skill. For an existing
 
 ### License
 
-AnetVision is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 AnetVision Contributors.
+AnetVision is licensed under the [Apache License 2.0](LICENSE).
 
 ---
 

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef SEQ_GEN_HPP
 #define SEQ_GEN_HPP
 

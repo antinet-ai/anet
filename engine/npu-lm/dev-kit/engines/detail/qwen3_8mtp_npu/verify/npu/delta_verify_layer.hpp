@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file verify/npu/delta_verify_layer.hpp
 /// \brief One whole gated-delta-net block on the NPU: a third implementation of
 ///        qwen38::decoder_layer, and the delta-net sibling of

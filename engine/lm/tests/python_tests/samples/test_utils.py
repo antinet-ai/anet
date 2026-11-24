@@ -1,5 +1,3 @@
-# Copyright (C) 2025-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
 from conftest import logger
 import os
 import subprocess # nosec B404

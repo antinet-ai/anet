@@ -1,6 +1,4 @@
 /* eslint-disable @typescript-eslint/no-misused-new */
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
 
 /**
  * Base type for parsers that process complete text content at the end of generation.

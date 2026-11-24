@@ -1,6 +1,3 @@
-# Copyright (C) 2023-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 """
 Usage:
 After running a continuous batching workload with debug dumps enabled, observe a "debug" folder in the working directory;

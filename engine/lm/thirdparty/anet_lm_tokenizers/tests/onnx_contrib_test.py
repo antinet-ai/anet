@@ -1,6 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-
 # Tests for the ai.onnx.contrib ONNX Frontend conversion extensions registered
 # by anet_lm_tokenizers:
 #   * SentencepieceTokenizer (6-input and optional 7-input "fairseq" variant)

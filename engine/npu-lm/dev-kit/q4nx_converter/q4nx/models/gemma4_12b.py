@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from einops import rearrange
 from gguf import GGMLQuantizationType, GGUFReader, dequantize, quantize
 import torch

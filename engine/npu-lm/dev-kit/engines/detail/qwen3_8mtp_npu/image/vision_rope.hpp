@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_rope.hpp
 /// \brief 2-D rotary position embedding for the vision tower.
 ///

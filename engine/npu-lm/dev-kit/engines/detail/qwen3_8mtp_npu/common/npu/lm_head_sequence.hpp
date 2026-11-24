@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/npu/lm_head_sequence.hpp
 /// \brief Instruction sequence for the fused final-norm + vocabulary
 ///        projection, at L = 1.

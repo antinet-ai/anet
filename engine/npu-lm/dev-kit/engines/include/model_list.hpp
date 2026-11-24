@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file model_list.hpp
 /// \brief model_list class
 /// \author AnetNpuLm Team

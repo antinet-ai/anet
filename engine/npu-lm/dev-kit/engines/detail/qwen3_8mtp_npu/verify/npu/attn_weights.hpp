@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file verify/npu/attn_weights.hpp
 /// \brief Device-side buffer layout for one gated full-attention layer, and
 ///        the staging that fills it.

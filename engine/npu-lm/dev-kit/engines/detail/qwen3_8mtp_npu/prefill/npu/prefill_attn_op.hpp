@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/prefill_attn_op.hpp
 /// \brief The prefill attention core on the NPU: one dispatch per window per
 ///        layer, over a KV cache some other object owns.

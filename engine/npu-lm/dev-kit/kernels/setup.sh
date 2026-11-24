@@ -1,5 +1,4 @@
 #!/bin/bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Kernel build environment (Peano). Source it after setting, if the defaults do not fit:
 #   MLIR_AIE_DIR       mlir-aie folder with ironenv/ and install/ (default: ~/mlir-aie)
 #   PEANO_INSTALL_DIR  the llvm-aie (Peano) to build with; see README.md for the pinned version

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_common.hpp
 /// \brief The host-side plumbing the vision tower stands on: bf16 bit
 ///        conversions, a read-only mmap'd safetensors reader, the error

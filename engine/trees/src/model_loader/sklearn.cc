@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2021-2023 by Contributors
  * \file sklearn.cc
  * \brief Model loader for scikit-learn models
  */

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_ops.hpp
 /// \brief The two operators the vision tower spends all its time in, behind an
 ///        abstract interface: matmul and attention.

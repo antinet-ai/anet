@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file multi_sg_edge_layer.cpp
  * @brief Multi-descriptor scatter-gather vdma edge layer for double buffering.
  **/

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file tools/bench_lm_head_rows.cpp
 /// \brief How the host lm_head scales with row count, which is what decides
 ///        whether module 3 wants the L = 8 bitstream.

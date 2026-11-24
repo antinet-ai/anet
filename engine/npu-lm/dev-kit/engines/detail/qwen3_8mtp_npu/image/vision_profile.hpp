@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/vision_profile.hpp
 /// \brief Per-stage timings for the vision tower, behind
 ///        `-DQWEN3_8MTP_VISION_PROFILE` (`make VISION_PROFILE=1`).

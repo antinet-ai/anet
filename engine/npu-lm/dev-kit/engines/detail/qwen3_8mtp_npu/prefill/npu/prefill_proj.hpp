@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/prefill_proj.hpp
 /// \brief A full-attention layer's prefill projections on `dequant_mm.xclbin`.
 ///

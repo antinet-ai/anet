@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-# Copyright (c) 2023-2026 The ggml authors
-# SPDX-License-Identifier: MIT
-# Modifications Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
-
 """ENOB of the MVM datapaths written out in quant.md -- ANET_NPU_LM vs llama.cpp.
 
 This models the *computation graphs*, not just the storage formats.  Every

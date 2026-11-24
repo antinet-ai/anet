@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2017-2023 by Contributors
  * \file xgboost_legacy.cc
  * \brief Model loader for XGBoost model (legacy binary)
  */

@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file model.cc
  * \brief C API for functions to query and modify model objects
  */

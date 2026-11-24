@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file notification_callback_example.cpp
  * This example demonstrates the basic usage of notification callbacks.
  * The program creates a device and then sets and removes a notification callback on it.

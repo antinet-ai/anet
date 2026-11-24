@@ -1,5 +1,3 @@
-// Copyright (c) 2026 Advanced Micro Devices, Inc.
-
 /// \file oga_vision.hpp
 /// \brief The images a prefill hands an OGA engine
 /// \note Standard C++ only: the Qwen3.5 frontend builds these in every build,

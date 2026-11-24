@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gemma_text_gemm_detail.hpp"
 #include "npu_utils/npu_utils.hpp"
 #include <cassert>

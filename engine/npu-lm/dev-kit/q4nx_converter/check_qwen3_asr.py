@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Check a Confucius4-R2T2 / Qwen3-ASR q4nx package against the BF16 HF checkpoint.

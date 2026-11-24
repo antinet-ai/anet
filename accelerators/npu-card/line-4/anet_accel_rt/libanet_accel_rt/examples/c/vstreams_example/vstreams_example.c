@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vstreams_example.c
  * This example demonstrates the basic data-path on AnetAccelRT using the high level API - Virtual Stream Pipeline.
  * The program scans for AnetAccel devices connected to a provided PCIe interface, generates random dataset,

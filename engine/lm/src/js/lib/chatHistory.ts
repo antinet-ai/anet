@@ -1,6 +1,4 @@
 /* eslint-disable @typescript-eslint/no-misused-new */
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
 
 /**
  * Represents a single message in a chat conversation.

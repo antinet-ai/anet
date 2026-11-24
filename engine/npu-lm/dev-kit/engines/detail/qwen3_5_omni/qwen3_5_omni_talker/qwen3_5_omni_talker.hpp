@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3_5_omni_talker.hpp
 /// \brief qwen3_5_omni talker (speech/token-to-audio head) — simple stub.
 /// \author AnetNpuLm Team

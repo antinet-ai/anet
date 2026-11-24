@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Fail the build if a core's deepest call chain can overrun its stack (Peano builds).
 
 Like ../makefiles/check_peano_stack.sh, but it follows the call graph instead of

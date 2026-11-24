@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Qwen3.5-27B (and fine-tunes such as vllm-sr/d3-turbo) -> q4nx.

@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Drive libd3_npu.so over prompts given as token ids: the engine-level harness for accuracy and

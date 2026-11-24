@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __Attention_RUNTIME_SEQUENCE_HPP__
 #define __Attention_RUNTIME_SEQUENCE_HPP__
 

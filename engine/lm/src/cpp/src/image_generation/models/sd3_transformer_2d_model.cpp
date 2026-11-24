@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "anet_lm/image_generation/sd3_transformer_2d_model.hpp"
 #include "image_generation/models/sd3transformer_2d_inference_dynamic.hpp"
 #include "image_generation/models/sd3transformer_2d_inference_static_bs1.hpp"

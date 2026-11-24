@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/cpu_ref_delta_net_layer.hpp
 /// \brief CPU golden reference for one gated-delta-net block.
 ///

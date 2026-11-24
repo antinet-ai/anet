@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file gemma4_12b_mm_projector.cpp
 /// \brief Implementation of the gemma4-12b multi modal projector
 /// \author AnetNpuLm Team

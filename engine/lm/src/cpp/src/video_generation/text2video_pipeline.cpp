@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "anet_lm/video_generation/text2video_pipeline.hpp"
 #include "video_generation/ltx_pipeline.hpp"
 

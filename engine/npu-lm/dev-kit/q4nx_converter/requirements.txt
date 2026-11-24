@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # Pinned environment for the Q4NX converter and its check scripts (setup_venv.sh).
 --extra-index-url https://download.pytorch.org/whl/cpu
 

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gemma4e_dflash_sequence.hpp"
 
 gemma4e_dflash_sequence::gemma4e_dflash_sequence(gemma4e_seq_gen_parameters_t params, uint32_t MAX_L){

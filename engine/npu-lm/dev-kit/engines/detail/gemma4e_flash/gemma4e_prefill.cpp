@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gemma4e_prefill.hpp"
 #include "metrices.hpp"
 

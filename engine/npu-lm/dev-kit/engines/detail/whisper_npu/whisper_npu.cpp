@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "whisper_npu_detail.hpp"
 #include "whisper_prof.hpp"
 

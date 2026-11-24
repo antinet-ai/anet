@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file sinusoids_position_embedding.hpp
 /// \brief Sinusoidal positional embedding for the audio encoder.
 ///

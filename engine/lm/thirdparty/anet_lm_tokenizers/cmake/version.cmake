@@ -1,7 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
-
 find_package(Git QUIET)
 
 function(ov_tokenizer_branch_name VAR)

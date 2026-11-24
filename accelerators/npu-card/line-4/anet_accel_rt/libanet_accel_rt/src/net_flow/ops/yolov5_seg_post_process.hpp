@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file yolov5_seg_post_process.hpp
  * @brief YOLOv5 Instance Segmentation Post-Process
  **/

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __PACKET_CONTROL_GEN_H__
 #define __PACKET_CONTROL_GEN_H__
 #define NOCPP

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file buffer.hpp
 /// \brief Buffer and bytes class for memory management
 /// \author AnetNpuLm Team

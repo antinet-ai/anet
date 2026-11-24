@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "visual_language/nanollava/classes.hpp"
 #include "visual_language/clip.hpp"
 #include "continuous_batching/timer.hpp"

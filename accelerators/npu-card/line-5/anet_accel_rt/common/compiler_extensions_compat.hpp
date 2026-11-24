@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file compiler_extensions_compat.hpp
  * @brief Defines compiler extensions and preprocessor macros that are compatible across MSVC and GNU compilers
  **/

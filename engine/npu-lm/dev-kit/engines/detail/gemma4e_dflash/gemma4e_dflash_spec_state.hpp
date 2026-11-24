@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Shared private state of the DFlash speculation code (gemma4e_dflash_spec.cpp, gemma4e_dflash_verify.cpp).

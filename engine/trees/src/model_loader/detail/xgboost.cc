@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file xgboost.cc
  * \brief Utility functions for XGBoost frontend
  */

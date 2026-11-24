@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 //
 // switch_files.cpp : write the aie2p-launchlib switches of a package for the d3 engine (no NPU, no XRT).

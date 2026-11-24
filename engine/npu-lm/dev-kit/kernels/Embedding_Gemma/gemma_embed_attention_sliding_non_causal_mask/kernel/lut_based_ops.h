@@ -1,12 +1,6 @@
 //===---  exp_lut.h - get exponential values from loopup tables ---===//
 //
-// This file is licensed under the Apache License v2.0 with LLVM Exceptions
-// See https://llvm.org/LICENSE.txt for license information.
-// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-//
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
-//
 //
 //===----------------------------------------------------------------------===//
 // This is the implementation of getting exponential values for a bfloat16

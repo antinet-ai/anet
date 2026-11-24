@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file expected.hpp
  * @brief Expected<T> is either a T or the ::anet_accel_status preventing T to be created.
  *

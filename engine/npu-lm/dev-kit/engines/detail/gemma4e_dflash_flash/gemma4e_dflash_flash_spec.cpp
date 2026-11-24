@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // DFlash speculative decoding for gemma4e_dflash_flash (draft / verify / commit; README.md).

@@ -1,6 +1,3 @@
-// Copyright (C) 2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "word_level_timestamps.hpp"
 
 #include <fstream>

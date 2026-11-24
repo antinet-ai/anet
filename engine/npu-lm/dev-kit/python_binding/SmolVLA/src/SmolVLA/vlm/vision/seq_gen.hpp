@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __SMOLVLA__VISION__SEQ__GEN__HPP__
 #define __SMOLVLA__VISION__SEQ__GEN__HPP__
 #include "npu_utils/npu_utils.hpp"

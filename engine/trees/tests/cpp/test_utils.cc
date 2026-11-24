@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file test_utils.cc
  * \brief C++ tests for utility functions
  */

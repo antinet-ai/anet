@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file network_group.hpp
  * @brief A module describing the base classes for ConfiguredNetworkGroup and ActivatedNetworkGroup 
  **/

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/npu/vision_mm_sequence.hpp
 /// \brief Instruction sequence for the vision tower's matmul array.
 ///

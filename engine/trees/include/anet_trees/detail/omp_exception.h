@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2022-2023 by Contributors
  * \file omp_exception.h
  * \brief Utility to propagate exceptions throws inside an OpenMP block
  */

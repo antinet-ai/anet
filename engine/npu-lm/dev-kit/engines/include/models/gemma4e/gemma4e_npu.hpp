@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3vl_npu.hpp
 /// \brief qwen3vl_npu class
 /// \author AnetNpuLm Team

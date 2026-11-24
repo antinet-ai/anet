@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef ANET_NPU_LM_OVERRIDE_HPP
 #define ANET_NPU_LM_OVERRIDE_HPP
 

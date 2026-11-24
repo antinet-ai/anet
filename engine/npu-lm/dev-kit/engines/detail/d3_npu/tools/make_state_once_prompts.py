@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Synthetic state-once requests for d3_engine_run: per N in --ns one group "g<N>" of N prompts that share their first S

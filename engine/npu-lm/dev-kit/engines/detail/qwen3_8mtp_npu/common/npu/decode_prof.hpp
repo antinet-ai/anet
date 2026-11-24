@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/npu/decode_prof.hpp
 /// \brief Where a decode cycle's wall clock goes, split host vs device.
 ///

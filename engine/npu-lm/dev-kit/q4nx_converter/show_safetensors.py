@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Inspect safetensors / q4nx / gguf files: list metadata + tensors, or dump one tensor.
 
 Usage:

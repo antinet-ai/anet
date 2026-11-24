@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2020-2023 by Contributors
  * \file xgboost.h
  * \brief Helper functions for loading XGBoost models
  */

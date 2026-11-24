@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import util from "node:util";
 import { Tensor } from "openvino-node";
 import { Text2ImagePipeline as Text2ImagePipelineWrapper } from "../addon.js";

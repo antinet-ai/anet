@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file query_performance_and_health_stats_example.cpp
  * This example demonstrates how to get performance and health queries from the device (Supported only on AnetAccel-10/AnetAccel-15 devices running on Linux).
  * User can pass device IDs as arguments, or if no arguments are passed, the example will scan for all available devices.

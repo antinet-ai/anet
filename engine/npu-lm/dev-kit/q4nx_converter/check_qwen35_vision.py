@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Coverage + permutation check of a Qwen3.5-family vision q4nx (`-t vision` output) against the HF checkpoint.

@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file driver_os_specific.hpp
  * @brief Contains some functions for anet_accel_rt driver which have OS specific implementation.
  **/

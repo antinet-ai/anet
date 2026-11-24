@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file multi_model_inference_example.cpp
  * This example demonstrates the concurrent inference of multiple networks using the AnetAccelRT library.
  **/

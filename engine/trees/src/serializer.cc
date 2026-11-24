@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2021-2023 by Contributors
  * \file serializer.cc
  * \brief Implementation for serializers
  */

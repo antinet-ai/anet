@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file vdevice_hrpc_client.hpp
  * @brief VDevice HRPC client, represents the user's handle to the VDevice object (held in the anet_accel_rt server)
  **/

@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // PLE stage for 8 token rows (plan S6.8), norm tile: out[t] = (h[t] + rmsnorm(up[t]) * w_post_pli) * layer_scalar for 8 tokens.

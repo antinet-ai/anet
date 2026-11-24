@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file operator.h
  * \brief Define enum type Operator
  */

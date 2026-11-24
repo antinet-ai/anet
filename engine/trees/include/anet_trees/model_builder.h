@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file model_builder.h
  * \brief C++ API for constructing Model objects
  */

@@ -1,5 +1,3 @@
-// Copyright (c) 2026 Advanced Micro Devices, Inc.
-
 /// \file gemma4_12b_thought.hpp
 /// \brief When Gemma4 12B drops the empty thought channel from a prompt
 #pragma once

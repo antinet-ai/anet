@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from typing import Dict, Optional, Set, Tuple
 from .constants import ModelArch, ModelArchNames, QuantType, QuantBytesPerWeight
 from abc import ABCMeta

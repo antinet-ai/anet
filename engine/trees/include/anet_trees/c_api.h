@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2017-2023 by Contributors
  * \file c_api.h
  * \brief C API of AnetTrees, used for interfacing with other languages
  */

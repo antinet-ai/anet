@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "gamma_image.hpp"
 #include "gemma_image_attention_sequence.hpp"
 #include "gemma_image_sequence.hpp"

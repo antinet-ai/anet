@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/npu/lm_head_sequence.cpp
 /// \brief The lm_head pass, descriptor for descriptor.
 ///

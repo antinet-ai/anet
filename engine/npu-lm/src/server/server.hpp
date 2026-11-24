@@ -1,5 +1,4 @@
 /*!
- *  Copyright (c) 2026 Advanced Micro Devices, Inc.
  * \file server.hpp
  * \brief WebServer class and related declarations
  * \author AnetNpuLm Team

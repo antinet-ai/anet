@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3_8mtp_model_def.hpp
 /// \brief Shape definition for Qwen3.8-27B: the dimensions derived from
 ///        LM_Config, the layer taxonomy, and the MTP head's geometry.

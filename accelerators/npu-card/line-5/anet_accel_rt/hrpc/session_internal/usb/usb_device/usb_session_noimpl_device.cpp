@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file usb_session_noimpl_device.cpp
  * @brief USB AnetAccel Session No Implementation for when USB is not available/needed - device side
  **/

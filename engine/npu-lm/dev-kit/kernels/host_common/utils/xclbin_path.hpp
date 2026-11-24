@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file xclbin_path.hpp
 /// \brief locate a bitstream that ships alongside the binary
 /// \author AnetNpuLm Team, Alfred

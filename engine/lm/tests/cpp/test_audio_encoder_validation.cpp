@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 // Regression tests for unbounded audio tensor / chunk_frames input
 // validation in AudioEncoderQwen3Omni and validate_omni_talker_speech_config().
 //

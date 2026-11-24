@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/delta_weights.hpp
 /// \brief Device-side weight layout for one gated-delta-net layer, and the
 ///        staging that fills it.

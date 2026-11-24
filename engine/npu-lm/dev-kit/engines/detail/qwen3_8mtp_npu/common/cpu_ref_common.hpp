@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/cpu_ref_common.hpp
 /// \brief Shared plumbing for the CPU reference layers: a SafeTensors reader
 ///        (model.q4nx is one, with extra dtypes), the ANET_NPU_LM Q4_K block layout

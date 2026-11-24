@@ -1,6 +1,3 @@
-# Copyright (C) 2018-2026 Intel Corporation
-# SPDX-License-Identifier: Apache-2.0
-#
 if(ENABLE_SAMPLES)
     add_subdirectory(cpp/text_generation)
     add_subdirectory(cpp/image_generation)

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/delta_net_sequence.hpp
 /// \brief The gated-delta-net prefill sequence, declared only.
 ///

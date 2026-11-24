@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file anet_npu_lm_runtime.hpp
 /// \brief Neutral NPU-runtime namespace alias (anet_npu_lm_rt) selecting the active
 ///        backend at build time. ANET_NPU_LM_USE_HRX=ON maps anet_npu_lm_rt to the hrx C++

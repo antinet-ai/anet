@@ -1,6 +1,3 @@
-// Copyright (C) 2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #pragma once
 
 #include "anet_lm/rag/embedding_pipeline.hpp"

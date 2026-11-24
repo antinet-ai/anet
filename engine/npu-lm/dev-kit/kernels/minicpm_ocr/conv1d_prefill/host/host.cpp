@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Standalone test for conv.xclbin: causal conv1d (kernel 4) + SiLU over all D channels,

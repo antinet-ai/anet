@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2020-2024 by Contributors
  * \file delegated_handler.h
  * \brief A delegated handler for loading XGBoost JSON/UBJSON models via SAX parsers.
  *        The delegated handler delegates the parsing of components to sub-handlers.

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 // =============================================================================
 // File        : q4_npu_eXpress.cpp
 // Created     : 2025-03-30

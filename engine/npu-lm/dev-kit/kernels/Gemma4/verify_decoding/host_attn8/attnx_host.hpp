@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // attnx stage host (iron/attnx_aie.py, kernels/attnx_*.cc): rope + q park + the once-per-verify K/V attention.

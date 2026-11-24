@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Memory layout of the Hy-MT2 prefill overlay, shared by the IRON design and the core code.
 
 Each core tile has one arena both ops lay their buffers into (only one op runs at

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __GEMMA4_WEIGHTS_HPP__
 #define __GEMMA4_WEIGHTS_HPP__
 #pragma once

@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2022 by Contributors
  * \file error.h
  * \brief Exception class used throughout the AnetTrees codebase
  */

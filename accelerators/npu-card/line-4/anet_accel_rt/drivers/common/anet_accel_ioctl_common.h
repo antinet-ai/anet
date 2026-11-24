@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: (GPL-2.0 WITH Linux-syscall-note) AND MIT
-/**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- **/
-
 #ifndef _ANET_ACCEL_IOCTL_COMMON_H_
 #define _ANET_ACCEL_IOCTL_COMMON_H_
 

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __PROF_UTILS_HPP__
 #define __PROF_UTILS_HPP__
 

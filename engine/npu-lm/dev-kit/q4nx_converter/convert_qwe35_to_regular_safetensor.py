@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 import torch
 from einops import rearrange
 from safetensors.torch import load_file, save_file

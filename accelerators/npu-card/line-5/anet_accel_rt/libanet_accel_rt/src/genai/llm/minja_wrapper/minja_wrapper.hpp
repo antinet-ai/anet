@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file minja_wrapper.hpp
  * @brief a wrapper for minja library, without exceptions.
  * See https://github.com/google/minja.

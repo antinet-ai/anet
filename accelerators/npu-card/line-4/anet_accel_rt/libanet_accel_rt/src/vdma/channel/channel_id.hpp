@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file channel_index.hpp
  * @brief Struct used for channel identifier - (engine_index, channel_index) pair.
  **/

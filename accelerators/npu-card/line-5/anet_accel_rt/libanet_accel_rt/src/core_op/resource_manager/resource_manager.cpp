@@ -1,8 +1,3 @@
-/**
- * Copyright (c) 2019-2026 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-
 #include "anet_accel/anet_accel_rt_defaults.hpp"
 #include "core_op/resource_manager/resource_manager.hpp"
 #include "vdma/channel/boundary_channel.hpp"

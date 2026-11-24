@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "rot_pos_emb.hpp"
 #include <vector>
 #include <cmath>

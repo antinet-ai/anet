@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #pragma once
 
 #include "image_generation/models/sd3transformer_2d_inference.hpp"

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __GATE_DELTA_NET_PREFILL_HPP__
 #define  __GATE_DELTA_NET_PREFILL_HPP__
 #include <cassert>

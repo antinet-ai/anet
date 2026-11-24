@@ -1,5 +1,3 @@
-// Copyright (c) 2026 Advanced Micro Devices, Inc.
-
 /// \file test_gpt_oss_frontend.cpp
 /// \brief fake-backend regression coverage for the GPT-OSS frontend on OGA
 

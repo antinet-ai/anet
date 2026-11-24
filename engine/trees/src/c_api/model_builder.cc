@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file model_builder.cc
  * \brief C API for frontend functions
  */

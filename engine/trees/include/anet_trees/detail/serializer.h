@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file serializer.h
  * \brief Building blocks for serializers
  */

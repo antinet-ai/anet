@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file image/npu/vision_attn_sequence.cpp
 /// \brief The vision attention core's pass, descriptor for descriptor.
 ///

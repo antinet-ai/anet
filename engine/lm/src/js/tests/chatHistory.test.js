@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { ChatHistory } from "../dist/index.js";

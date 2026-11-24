@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Turn each op's load-time configuration into a C++ table the host can replay.
 
 aiecc --aie-generate-txn writes a design's whole configuration as register

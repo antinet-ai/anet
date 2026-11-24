@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """q park of the 8-token verify design (plan S6.5, S6.9): a memtile that holds the rotated q of all L_TOKENS rows of a layer and hands it to

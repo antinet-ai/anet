@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Memtile pieces of the fused 8-row verify layer (DESIGN=fused8, plan S6.11).

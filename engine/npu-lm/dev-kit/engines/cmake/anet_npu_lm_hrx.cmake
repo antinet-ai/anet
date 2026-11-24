@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # anet_npu_lm_hrx.cmake — HRX runtime configuration for the engine .dll/.so build.
 #
 # On the HRX path the engines call the public hrx_amdxdna_executable_create()

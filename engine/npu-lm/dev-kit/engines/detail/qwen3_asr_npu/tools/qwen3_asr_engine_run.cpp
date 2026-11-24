@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Engine-level harness for libqwen3_asr_npu.so: prefill on the CPU, decode on the NPU, against the frozen goldens.

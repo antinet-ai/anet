@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import { readFile, stat, readdir, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { addon as ov } from "openvino-node";

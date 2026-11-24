@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """What did quantization actually cost MiniCPM-OCR-1.0? Weight-level, q4nx vs HF bf16.

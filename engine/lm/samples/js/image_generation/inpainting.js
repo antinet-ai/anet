@@ -1,6 +1,3 @@
-// Copyright (C) 2023-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import { basename } from "node:path";
 import yargs from "yargs/yargs";
 import { hideBin } from "yargs/helpers";

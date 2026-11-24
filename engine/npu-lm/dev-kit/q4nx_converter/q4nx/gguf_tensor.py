@@ -1,7 +1,3 @@
-# Copyright (c) 2023 Georgi Gerganov
-# SPDX-License-Identifier: MIT
-# Modifications Copyright(C) 2025 - 2026 Advanced Micro Devices, Inc. All rights reserved.
-
 from __future__ import annotations
 from gguf.constants import GGMLQuantizationType
 from gguf import dequantize, quantize

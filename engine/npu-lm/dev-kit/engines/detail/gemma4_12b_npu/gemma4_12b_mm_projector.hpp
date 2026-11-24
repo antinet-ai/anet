@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file gemma4_12b_mm_projector.hpp
 /// \brief The gemma4-12b multi modal projector: raw pixels / raw PCM -> language embeddings
 /// \author AnetNpuLm Team

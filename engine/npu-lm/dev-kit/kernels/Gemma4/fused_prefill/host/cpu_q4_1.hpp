@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __CPU_Q4_1_HPP__
 #define __CPU_Q4_1_HPP__
 #pragma once

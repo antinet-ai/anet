@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 /// Standalone accuracy / speed test of qwen3_asr_audio_encoder against the frozen R2T2 goldens.

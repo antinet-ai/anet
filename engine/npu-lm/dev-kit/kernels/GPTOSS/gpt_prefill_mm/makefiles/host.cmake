@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # Set defaults if not already set
 cmake_minimum_required(VERSION 3.28)
 

@@ -1,5 +1,4 @@
 /*
-*  Copyright (c) 2026 Advanced Micro Devices, Inc.
 *  \file cli_wide.cpp
 *  \brief CLI interactive input implementation using Windows Console API
 *  \author AnetNpuLm Team

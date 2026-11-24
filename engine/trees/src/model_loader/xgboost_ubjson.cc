@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2024 by Contributors
  * \file xgboost_ubjson.cc
  * \brief Model loader for XGBoost model (UBJSON)
  */

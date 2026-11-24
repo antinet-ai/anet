@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file prefill/npu/prefill_attn_sequence.hpp
 /// \brief Instruction sequence for the prefill attention core.
 ///

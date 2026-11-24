@@ -1,6 +1,3 @@
-// Copyright (C) 2018-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 import util from "node:util";
 import { VLMPipeline as VLMPipelineWrapper, type ChatHistory } from "../addon.js";
 import {

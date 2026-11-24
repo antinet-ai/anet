@@ -1,5 +1,3 @@
-// Copyright (c) 2026 Advanced Micro Devices, Inc.
-
 /// \file oga_runtime_install.hpp
 /// \brief Private helpers that find or install the fixed hip-ep runtime for oga-hipep
 #pragma once

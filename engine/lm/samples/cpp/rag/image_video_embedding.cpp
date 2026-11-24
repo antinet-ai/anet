@@ -1,6 +1,3 @@
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include <anet_lm/rag/embedding_pipeline.hpp>
 #include "../visual_language_chat/load_image.hpp"
 #include "../visual_language_chat/load_video.hpp"

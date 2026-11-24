@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2023 by Contributors
  * \file task_type.h
  * \brief Define enum type TaskType
  */

@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3_5_omni_npu.cpp
 /// \brief qwen3_5_omni implementation — barebone skeleton.
 /// \author AnetNpuLm Team

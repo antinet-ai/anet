@@ -1,6 +1,3 @@
-// Copyright (C) 2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
-
 #include "dflash_model_transforms.hpp"
 
 #include <optional>

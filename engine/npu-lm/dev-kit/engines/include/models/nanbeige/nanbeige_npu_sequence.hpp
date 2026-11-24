@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file nanbeige_npu_sequence.hpp
 /// \brief nanbeige_npu_sequence class
 /// \author AnetNpuLm Team

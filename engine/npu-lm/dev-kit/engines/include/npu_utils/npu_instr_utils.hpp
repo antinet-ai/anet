@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #if defined(ANET_NPU_LM_USE_HRX)
 /// \file npu_instr_utils.hpp
 /// \brief npu_instr_utils class

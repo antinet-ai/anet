@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file speculate/npu/mtp_sequence.hpp
 /// \brief Instruction sequence for the MTP draft head's fused layer.
 ///

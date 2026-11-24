@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 ///@file qwen3-5-08b.h
 ///@brief Define the model parameters for the qwen3-5-08b model
 #ifndef __QWEN3_5_08B_H__

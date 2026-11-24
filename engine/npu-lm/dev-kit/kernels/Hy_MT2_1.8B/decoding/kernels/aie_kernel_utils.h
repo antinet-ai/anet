@@ -1,9 +1,3 @@
-/*
-    Copyright (C) 2014 - 2022 Xilinx, Inc. All rights reserved.
-    Copyright (C) 2022 - 2025 Advanced Micro Devices, Inc. All rights reserved.
-    SPDX-License-Identifier: MIT
-*/
-
 #ifndef _AIE_KERNEL_UTILS_
 #define _AIE_KERNEL_UTILS_
 #include "typedef.hpp"

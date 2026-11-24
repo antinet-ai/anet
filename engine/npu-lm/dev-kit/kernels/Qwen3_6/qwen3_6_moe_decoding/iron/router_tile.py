@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 from matplotlib.cbook import ls_mapper
 import numpy as np
 import sys

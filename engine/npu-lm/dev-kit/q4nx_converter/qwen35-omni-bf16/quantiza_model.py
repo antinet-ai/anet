@@ -1,5 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 """Quantize the Qwen3.5-Omni *thinker* LLM (HF bf16 safetensors) to the Q4NX format.
 
 This reads the HF-native ``qwen35-omni-bf16`` checkpoint directly (no GGUF step) and

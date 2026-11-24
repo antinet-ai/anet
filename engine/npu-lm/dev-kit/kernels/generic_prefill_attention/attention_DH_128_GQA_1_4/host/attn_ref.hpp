@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #pragma once
 /// \file attn_ref.hpp
 /// \brief CPU golden reference for the DH=128 GQA 1:4 prefill attention kernel.

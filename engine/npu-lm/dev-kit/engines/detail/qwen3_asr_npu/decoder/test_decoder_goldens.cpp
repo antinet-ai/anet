@@ -1,4 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 // Portions of this file consist of AI-generated content.
 
 // Checks the CPU decoder against the frozen BF16 PyTorch goldens (goldens/<clip>/{meta.json, enc.npy}).

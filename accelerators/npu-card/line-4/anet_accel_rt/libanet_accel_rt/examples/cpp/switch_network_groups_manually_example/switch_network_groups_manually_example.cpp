@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file switch_network_groups_manually_example.cpp
  * This example demonstrates basic usage of AnetAccelRT streaming api over multiple networks, using vstreams.
  * It loads several HEF networks with single/multiple inputs and single/multiple outputs into a AnetAccel VDevice and performs a

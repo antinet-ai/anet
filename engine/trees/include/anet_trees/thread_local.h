@@ -1,5 +1,4 @@
 /*!
- * Copyright (c) 2021 by Contributors
  * \file thread_local.h
  * \brief Helper class for thread-local storage
  */

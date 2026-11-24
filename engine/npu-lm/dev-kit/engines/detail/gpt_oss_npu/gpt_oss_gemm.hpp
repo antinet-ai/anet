@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #ifndef __gemm_detail__
 #define __gemm_detail__
 #include "npu_utils/npu_utils.hpp"

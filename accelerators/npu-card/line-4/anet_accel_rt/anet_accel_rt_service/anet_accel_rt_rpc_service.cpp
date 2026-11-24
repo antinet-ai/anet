@@ -1,8 +1,4 @@
 /**
- * Copyright (c) 2019-2025 AnetAccel Technologies Ltd. All rights reserved.
- * Distributed under the MIT license (https://opensource.org/licenses/MIT)
- **/
-/**
  * @file anet_accel_rt_rpc_service.cpp
  * @brief Implementation of the anet_accel_rt rpc service
  **/

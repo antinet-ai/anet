@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 # Extract the byte address of the rtp_* buffer from a generated design.
 #
 # The address is assigned by the compiler and changes whenever the design

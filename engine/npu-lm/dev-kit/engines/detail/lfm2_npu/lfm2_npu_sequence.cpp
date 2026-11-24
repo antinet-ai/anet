@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 #include "lfm2_npu_sequence.hpp"
 
 void lfm2_npu_sequence::_send_x(npu_sequence* seq){

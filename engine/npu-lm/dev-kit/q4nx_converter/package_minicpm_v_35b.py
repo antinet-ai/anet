@@ -1,4 +1,3 @@
-# Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
 # Portions of this file consist of AI-generated content.
 
 """Package the non-weight files of MiniCPM-V-4.7-35B-A3B-NPU2 next to model.q4nx and vision_weight.q4nx.

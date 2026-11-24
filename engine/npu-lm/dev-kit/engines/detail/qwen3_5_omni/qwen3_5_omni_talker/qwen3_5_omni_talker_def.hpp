@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file qwen3_5_omni_talker_def.hpp
 /// \brief qwen3_5_omni talker head + text backbone config descriptor.
 /// \author AnetNpuLm Team

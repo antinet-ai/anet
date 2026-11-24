@@ -1,6 +1,4 @@
 /* eslint-disable @typescript-eslint/no-misused-new */
-// Copyright (C) 2025-2026 Intel Corporation
-// SPDX-License-Identifier: Apache-2.0
 
 import type { Tensor } from "openvino-node";
 import type { ChatHistory } from "./chatHistory.js";

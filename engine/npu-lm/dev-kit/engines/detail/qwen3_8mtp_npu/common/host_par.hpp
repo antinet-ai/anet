@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file common/host_par.hpp
 /// \brief The one gate that decides whether a host-side row loop gets threads.
 ///

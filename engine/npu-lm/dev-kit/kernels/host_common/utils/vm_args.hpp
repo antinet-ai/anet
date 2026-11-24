@@ -1,5 +1,3 @@
-// Copyright © Advanced Micro Devices, Inc., or its affiliates. All rights reserved.
-
 /// \file vm_args.hpp
 /// \brief vm_args class
 /// \author AnetNpuLm Team
