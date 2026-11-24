@@ -1,0 +1,21 @@
+[project]
+name = "anet-convert-lm"
+version = "0.1.0"
+description = "Converts a local Hugging Face language-model checkpoint to OpenVINO IR on the build machine, with an agreement check against the checkpoint (specs/0100)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.11.0",
+    "transformers==5.5.4",
+    "openvino==2026.4.1",
+    "openvino-tokenizers==2026.4.1.0",
+    "optimum==2.3.0",
+    "optimum-intel==2.2.0",
+    "nncf==3.4.0",
+    "numpy==2.4.4",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
