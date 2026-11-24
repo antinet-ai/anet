@@ -6,7 +6,9 @@ ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
 # The runtime needs CMake 3.26 or later; Debian 12 ships 3.25, its backports a later release.
+# Ninja, not make: GCC's link-time optimisation trips over make's job server under x86-64
+# emulation on an arm64 build machine ("write jobserver: Bad file descriptor", seen 2026-11-24).
 RUN echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/sources.list.d/backports.list \
     && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t bookworm-backports cmake \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t bookworm-backports cmake ninja-build \
     && rm -rf /var/lib/apt/lists/*
