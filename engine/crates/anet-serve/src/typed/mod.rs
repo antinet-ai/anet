@@ -17,7 +17,7 @@ use anet_trust::{
 use anet_typed_decision::{
     Calibration, CalibrationFile, Criteria, Question, Questions, answers_from_raw,
 };
-use runner::{RunnerProcess, RunnerReply};
+use runner::{RunnerProcess, RunnerReply, RunnerRuntime};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -275,12 +275,16 @@ impl TypedModels {
             .get();
         let runtime_digest = self.runtime_digest(session)?;
         let (runtime, runtime_entry) = self.verified_runtime(runtime_digest)?;
+        let device = runner::runner_device(settings.device, &runtime_entry)?;
         let (runner, peak_bytes) = RunnerProcess::start(
             executable,
             bundle,
             &entry,
-            runtime,
-            &runtime_entry,
+            RunnerRuntime {
+                bundle: runtime,
+                entry: &runtime_entry,
+                device,
+            },
             memory_bytes,
             threads,
         )?;
@@ -361,12 +365,17 @@ impl TypedModels {
             check_typed_bundle(&bundle)
                 .map_err(|error| ServeError::TypedBundle(error.to_string()))?;
             let (runtime, runtime_entry) = self.verified_runtime(model.runtime_digest)?;
+            let device =
+                runner::runner_device(self.access.settings().serve.device, &runtime_entry)?;
             let (started, peak_bytes) = RunnerProcess::start(
                 executable,
                 bundle,
                 &model.entry,
-                runtime,
-                &runtime_entry,
+                RunnerRuntime {
+                    bundle: runtime,
+                    entry: &runtime_entry,
+                    device,
+                },
                 model.memory_bytes,
                 model.threads,
             )?;

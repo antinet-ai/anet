@@ -1,3 +1,4 @@
+mod cuda_runtime;
 mod micro_model;
 
 use anet_trust::TypedRuntimeEntry;
@@ -18,6 +19,7 @@ const USAGE: &str = "usage:
                     --out <new bundle directory> --key <signing-key.json> --version <number>
   anet-sign typed-runtime <unpacked ONNX Runtime archive> --platform <linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64>
                           --out <new bundle directory> --key <signing-key.json> --version <number>
+                          [--cuda-libraries <folder of the NVIDIA libraries, files under their SONAMEs>]
   anet-sign vision <model directory with config.json and one model file> --key <signing-key.json> --version <number>
                    --change-report <file> [--provenance <file>] --out <new bundle directory>
   anet-sign vision-archive <vision install directory> <new archive file>
@@ -194,7 +196,8 @@ fn package_typed_runtime(archive: &Path, options: &[String]) -> Result<(), CliEr
             "the typed-decision runtime runs on the CPU and takes no --devices".to_string(),
         ));
     }
-    let options = RuntimeOptions::parse(options)?;
+    let (cuda_libraries, options) = cuda_runtime::take_cuda_libraries(options)?;
+    let options = RuntimeOptions::parse(&options)?;
     let version_path = archive.join("VERSION_NUMBER");
     let version = fs::read_to_string(&version_path)
         .map_err(io_error("read", &version_path))?
@@ -209,11 +212,25 @@ fn package_typed_runtime(archive: &Path, options: &[String]) -> Result<(), CliEr
             source.display()
         )));
     }
+    let (cuda, cuda_files) = match &cuda_libraries {
+        None => (None, Vec::new()),
+        Some(folder) => {
+            if options.platform != anet_decide::Platform::LinuxX86_64 {
+                return Err(CliError::Usage(format!(
+                    "a CUDA typed-decision runtime is packaged for linux-x86_64 only, not {}",
+                    options.platform
+                )));
+            }
+            let (cuda, files) = cuda_runtime::cuda_files(&archive.join("lib"), folder)?;
+            (Some(cuda), files)
+        }
+    };
     let entry = TypedRuntimeEntry {
         format_version: anet_trust::typed::TYPED_RUNTIME_FORMAT_VERSION,
         platform: options.platform.name().to_string(),
         version,
         library: library.clone(),
+        cuda,
     };
     let entry_bytes = serde_json::to_vec_pretty(&entry)
         .map_err(|error| CliError::Usage(format!("the entry could not be written: {error}")))?;
@@ -224,6 +241,10 @@ fn package_typed_runtime(archive: &Path, options: &[String]) -> Result<(), CliEr
     fs::create_dir(&options.out).map_err(io_error("create", &options.out))?;
     let packaged = (|| {
         fs::copy(&source, options.out.join(&library)).map_err(io_error("copy", &source))?;
+        for file in &cuda_files {
+            fs::copy(&file.source, options.out.join(&file.name))
+                .map_err(io_error("copy", &file.source))?;
+        }
         let entry_path = options
             .out
             .join(anet_trust::typed::TYPED_RUNTIME_ENTRY_FILE);

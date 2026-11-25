@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Lays out ONNX Runtime's Linux x86-64 GPU build from its NuGet package for
+`anet-sign typed-runtime --cuda-libraries` (specs/0111, GDR-3), on the build machine.
+
+Usage: engine/scripts/arrange-onnx-gpu-runtime <Microsoft.ML.OnnxRuntime.Gpu.Linux .nupkg> <sha256> <new folder>
+
+Microsoft's GitHub release archives are no longer published, so the GPU build comes from NuGet.
+The package is refused unless its SHA-256 is the one given. The folder gets the layout of
+Microsoft's archives: VERSION_NUMBER, and lib/ with libonnxruntime.so.<version> and the provider
+libraries.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+import sys
+import zipfile
+from pathlib import Path
+
+NATIVE = "runtimes/linux-x64/native/"
+LIBRARIES = ("libonnxruntime.so", "libonnxruntime_providers_shared.so", "libonnxruntime_providers_cuda.so")
+
+
+def fail(message: str) -> None:
+    print(f"arrange-onnx-gpu-runtime: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def main() -> None:
+    if len(sys.argv) != 4:
+        fail("usage: arrange-onnx-gpu-runtime <nupkg> <sha256> <new folder>")
+    package, expected, output = Path(sys.argv[1]), sys.argv[2].lower(), Path(sys.argv[3])
+    digest = hashlib.sha256()
+    with package.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    if digest.hexdigest() != expected:
+        fail(f"{package} has SHA-256 {digest.hexdigest()}, not {expected}")
+    if output.exists():
+        fail(f"{output} already exists")
+    with zipfile.ZipFile(package) as archive:
+        nuspecs = [name for name in archive.namelist() if name.endswith(".nuspec") and "/" not in name]
+        if len(nuspecs) != 1:
+            fail("the package holds no single .nuspec")
+        match = re.search(r"<version>(1\.\d{1,4}\.\d{1,4})</version>", archive.read(nuspecs[0]).decode("utf-8"))
+        if match is None:
+            fail("the .nuspec names no ONNX Runtime release such as 1.28.0")
+        version = match.group(1)
+        (output / "lib").mkdir(parents=True)
+        for name in LIBRARIES:
+            member = NATIVE + name
+            try:
+                info = archive.getinfo(member)
+            except KeyError:
+                shutil.rmtree(output)
+                fail(f"the package holds no {member}")
+            stored = f"libonnxruntime.so.{version}" if name == "libonnxruntime.so" else name
+            with archive.open(info) as source, (output / "lib" / stored).open("wb") as target:
+                shutil.copyfileobj(source, target)
+    (output / "VERSION_NUMBER").write_text(version + "\n", encoding="utf-8")
+    print(f"{output}: ONNX Runtime {version} GPU build for linux-x86_64")
+
+
+if __name__ == "__main__":
+    main()
