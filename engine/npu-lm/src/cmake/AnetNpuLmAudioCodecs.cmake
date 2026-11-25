@@ -10,6 +10,7 @@
 # compiles audio_decoder.cpp.
 include_guard(GLOBAL)
 include(ExternalProject)
+include(${CMAKE_CURRENT_LIST_DIR}/AnetNpuLmArchives.cmake)
 
 set(_anet_npu_lm_audio_prefix ${CMAKE_BINARY_DIR}/audio-codecs)
 if(MSVC)
@@ -38,10 +39,11 @@ endif()
 # Short working directories keep MSBuild under Windows' 260-char MAX_PATH on
 # CI runners with deep work directories (see AnetNpuLmImageCodecs.cmake). `urls` is
 # a list of mirrors tried in order; the SHA-256 pins the exact tarball.
-function(_anet_npu_lm_audio_project name urls sha256 byproduct)
+function(_anet_npu_lm_audio_project name lock_name urls sha256 byproduct)
     set(_work ${CMAKE_BINARY_DIR}/ac/${name})
+    anet_npu_lm_archive_url(_source ${lock_name} ${sha256} "${urls}")
     ExternalProject_Add(anet_npu_lm_${name}
-        URL ${urls}
+        URL ${_source}
         URL_HASH SHA256=${sha256}
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         EXCLUDE_FROM_ALL TRUE
@@ -60,14 +62,14 @@ endfunction()
 # redirects to ftp.osuosl.org, whose certificate's revocation server Windows
 # (schannel) cannot always reach (CRYPT_E_REVOCATION_OFFLINE). The extra
 # mirrors serve the identical tarball under certificates from other CAs.
-_anet_npu_lm_audio_project(opus
+_anet_npu_lm_audio_project(opus opus
     "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz;https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz;https://mirror.csclub.uwaterloo.ca/xiph/releases/opus/opus-1.6.1.tar.gz;https://distfiles.gentoo.org/distfiles/cb/opus-1.6.1.tar.gz"
     6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
     ${_anet_npu_lm_opus_lib}
     -DOPUS_BUILD_PROGRAMS=OFF
     -DOPUS_INSTALL_PKG_CONFIG_MODULE=OFF
     -DOPUS_INSTALL_CMAKE_CONFIG_MODULE=OFF)
-_anet_npu_lm_audio_project(ogg
+_anet_npu_lm_audio_project(ogg libogg
     "https://github.com/xiph/ogg/releases/download/v1.3.6/libogg-1.3.6.tar.gz;https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.gz;https://ftp.osuosl.org/pub/xiph/releases/ogg/libogg-1.3.6.tar.gz"
     83e6704730683d004d20e21b8f7f55dcb3383cdf84c0daedf30bde175f774638
     ${_anet_npu_lm_ogg_lib}
@@ -75,7 +77,7 @@ _anet_npu_lm_audio_project(ogg
 # libvorbis 1.3.7 declares cmake_minimum_required(VERSION 2.8.12), which
 # CMake 4 rejects; let it configure under 3.5 policies (older CMake ignores
 # this variable).
-_anet_npu_lm_audio_project(vorbis
+_anet_npu_lm_audio_project(vorbis libvorbis
     "https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.gz;https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz;https://ftp.osuosl.org/pub/xiph/releases/vorbis/libvorbis-1.3.7.tar.gz"
     0e982409a9c3fc82ee06e08205b1355e5c6aa4c36bca58146ef399621b0ce5ab
     "${_anet_npu_lm_vorbis_lib};${_anet_npu_lm_vorbisfile_lib}"

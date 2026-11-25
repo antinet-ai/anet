@@ -16,6 +16,15 @@ endif()
 # Set build type to Release
 set(CMAKE_BUILD_TYPE Release)
 
+# The AMD NPU language worker's bridge (specs/0107 NAB-7): the folder holding npu_lm_bridge.cc and
+# its header. When named, the runtime and its static dependencies are compiled position-independent
+# so the bridge links them into one shared library.
+set(ANET_NPU_LM_WORKER_BRIDGE "" CACHE PATH
+    "The folder of the AMD NPU language worker's bridge (npu_lm_bridge.cc); empty builds no bridge")
+if(ANET_NPU_LM_WORKER_BRIDGE)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -355,17 +364,17 @@ endif()
 # ———————————————————————————————————————————————
 # Opt-in Windows dependency prefix.
 #
-# Windows otherwise has exactly two routes for Boost/curl: a vcpkg
+# Windows otherwise has exactly two routes for Boost: a vcpkg
 # toolchain, or the bare CI runner's hardcoded C:/dev paths and CI-specific
 # library names. A developer box with neither can point this at one prefix
 # laid out as <prefix>/include + <prefix>/lib -- in practice a conda env's
-# Library dir (conda-forge boost, libcurl) -- and each block that
+# Library dir (conda-forge boost) -- and each block that
 # applies the CI runner's include dirs, definitions, link dirs and library
 # names switches to it.
 # Empty (the default) leaves both existing routes exactly as they were.
 # ———————————————————————————————————————————————
 set(ANET_NPU_LM_WIN_DEPS_PREFIX "" CACHE PATH
-    "Windows only: take Boost/curl from <prefix>/include and <prefix>/lib (e.g. a conda env's Library dir) instead of the CI runner's C:/dev paths")
+    "Windows only: take Boost from <prefix>/include and <prefix>/lib (e.g. a conda env's Library dir) instead of the CI runner's C:/dev paths")
 if(ANET_NPU_LM_WIN_DEPS_PREFIX)
     if(NOT WIN32)
         message(FATAL_ERROR "ANET_NPU_LM_WIN_DEPS_PREFIX is a Windows-only route")
@@ -374,10 +383,10 @@ if(ANET_NPU_LM_WIN_DEPS_PREFIX)
         message(FATAL_ERROR "ANET_NPU_LM_WIN_DEPS_PREFIX and a vcpkg toolchain are two "
                             "different dependency routes; use one")
     endif()
-    # The library names a conda-forge Library dir ships: unversioned Boost and
-    # curl import libs (both are DLL builds).
+    # The library names a conda-forge Library dir ships: the unversioned Boost
+    # import library (a DLL build).
     set(ANET_NPU_LM_WIN_DEPS_PREFIX_LIBS
-        libcurl boost_program_options)
+        boost_program_options)
     foreach(_anet_npu_lm_dep IN LISTS ANET_NPU_LM_WIN_DEPS_PREFIX_LIBS)
         if(NOT EXISTS "${ANET_NPU_LM_WIN_DEPS_PREFIX}/lib/${_anet_npu_lm_dep}.lib")
             message(FATAL_ERROR "ANET_NPU_LM_WIN_DEPS_PREFIX: missing "
@@ -387,60 +396,6 @@ if(ANET_NPU_LM_WIN_DEPS_PREFIX)
     message(STATUS "Windows deps from prefix: ${ANET_NPU_LM_WIN_DEPS_PREFIX}")
 endif()
 
-# ———————————————————————————————————————————————
-# curl on Windows.
-#
-# Every Windows package ships src/lib/libcurl.dll, curl ANET_NPU_LM_CURL_VERSION. The
-# default route (CI, WinSetup.ps1) compiles against the matching headers in
-# third_party/curl and links an import library generated from that DLL's
-# export list (third_party/curl/libcurl.def), so it always links the DLL it
-# ships. The vcpkg-toolchain and ANET_NPU_LM_WIN_DEPS_PREFIX routes bring their own
-# curl and only get a warning when its version differs.
-# Updating the DLL: see third_party/curl/README.md.
-# ———————————————————————————————————————————————
-set(ANET_NPU_LM_CURL_VERSION "8.15.0")
-if(WIN32)
-    set(ANET_NPU_LM_CURL_DIR "${CMAKE_SOURCE_DIR}/../third_party/curl")
-
-    # The x.y.z part of LIBCURL_VERSION in a curlver.h ("" if not found).
-    function(anet_npu_lm_curl_header_version out_var curlver_h)
-        set(_ver "")
-        if(EXISTS "${curlver_h}")
-            file(STRINGS "${curlver_h}" _line REGEX "^#define LIBCURL_VERSION \"")
-            if(_line MATCHES "\"([0-9]+\\.[0-9]+\\.[0-9]+)")
-                set(_ver "${CMAKE_MATCH_1}")
-            endif()
-        endif()
-        set(${out_var} "${_ver}" PARENT_SCOPE)
-    endfunction()
-
-    anet_npu_lm_curl_header_version(_anet_npu_lm_curl_ver "${ANET_NPU_LM_CURL_DIR}/include/curl/curlver.h")
-    if(NOT _anet_npu_lm_curl_ver STREQUAL ANET_NPU_LM_CURL_VERSION)
-        message(FATAL_ERROR "third_party/curl/include is curl '${_anet_npu_lm_curl_ver}', but "
-                            "ANET_NPU_LM_CURL_VERSION (the shipped src/lib/libcurl.dll) is "
-                            "${ANET_NPU_LM_CURL_VERSION}; update them together")
-    endif()
-endif()
-
-if(WIN32 AND NOT VCPKG_TOOLCHAIN AND NOT ANET_NPU_LM_WIN_DEPS_PREFIX)
-    # lib.exe (CMAKE_AR under MSVC) writes the import library; rerun it, and
-    # reconfigure, whenever the .def changes.
-    set(_anet_npu_lm_curl_def "${ANET_NPU_LM_CURL_DIR}/libcurl.def")
-    set(ANET_NPU_LM_CURL_IMPLIB "${CMAKE_BINARY_DIR}/third_party/curl/libcurl.lib")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_anet_npu_lm_curl_def}")
-    if(NOT EXISTS "${ANET_NPU_LM_CURL_IMPLIB}" OR "${_anet_npu_lm_curl_def}" IS_NEWER_THAN "${ANET_NPU_LM_CURL_IMPLIB}")
-        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/third_party/curl")
-        execute_process(
-            COMMAND "${CMAKE_AR}" /nologo /machine:x64 "/def:${_anet_npu_lm_curl_def}" "/out:${ANET_NPU_LM_CURL_IMPLIB}"
-            RESULT_VARIABLE _anet_npu_lm_curl_rc
-            OUTPUT_VARIABLE _anet_npu_lm_curl_out
-            ERROR_VARIABLE _anet_npu_lm_curl_out)
-        if(NOT _anet_npu_lm_curl_rc EQUAL 0)
-            message(FATAL_ERROR "Generating libcurl.lib with '${CMAKE_AR}' failed:\n${_anet_npu_lm_curl_out}")
-        endif()
-    endif()
-    message(STATUS "curl ${ANET_NPU_LM_CURL_VERSION}: third_party/curl headers, import library ${ANET_NPU_LM_CURL_IMPLIB}")
-endif()
 
 if(WIN32)
     if(VCPKG_TOOLCHAIN)
@@ -450,33 +405,16 @@ if(WIN32)
         # correct versioned import-lib names, so this works regardless of the
         # installed Boost version.
         find_package(Boost CONFIG REQUIRED COMPONENTS program_options)
-        find_package(CURL CONFIG REQUIRED)
-        if(NOT CURL_VERSION VERSION_EQUAL ANET_NPU_LM_CURL_VERSION)
-            message(WARNING "vcpkg provides curl ${CURL_VERSION}, but anet_npu_lm ships "
-                            "libcurl.dll ${ANET_NPU_LM_CURL_VERSION}; calls into newer curl "
-                            "APIs would fail to load against the shipped DLL")
-        endif()
-    elseif(ANET_NPU_LM_WIN_DEPS_PREFIX)
-        anet_npu_lm_curl_header_version(_anet_npu_lm_prefix_curl_ver
-            "${ANET_NPU_LM_WIN_DEPS_PREFIX}/include/curl/curlver.h")
-        if(NOT _anet_npu_lm_prefix_curl_ver STREQUAL ANET_NPU_LM_CURL_VERSION)
-            message(WARNING "ANET_NPU_LM_WIN_DEPS_PREFIX provides curl '${_anet_npu_lm_prefix_curl_ver}', "
-                            "but anet_npu_lm ships libcurl.dll ${ANET_NPU_LM_CURL_VERSION}; calls into "
-                            "newer curl APIs would fail to load against the shipped DLL")
-        endif()
     endif()
     # A third, opt-in route (ANET_NPU_LM_WIN_DEPS_PREFIX, declared above) takes Boost
-    # and curl from one local prefix, wired next to each CI-runner block.
+    # from one local prefix, wired next to each CI-runner block.
     # Otherwise (the bare self-hosted CI runner) there is no vcpkg toolchain and
-    # Boost is a standalone b2 build under C:/dev/boost_1_88_0 and curl comes
-    # from third_party/curl (see the curl block above). That path is wired via
+    # Boost is a standalone b2 build under C:/dev/boost_1_88_0. That path is wired via
     # the include/link dirs and library names guarded by NOT VCPKG_TOOLCHAIN
     # below.
 else()
     find_package(Boost CONFIG REQUIRED COMPONENTS program_options)
-    # The Linux build environment installs these via apt, which provides the
-    # CMake FindCURL module and pkg-config files rather than CMake package
-    # configs. Resolve CURL via the module and libedit via pkg-config.
+    # The Linux build environment installs these via apt.
     find_package(Threads REQUIRED)
     find_package(PkgConfig REQUIRED)
     # Line editing comes from libedit (BSD-3-Clause), which implements the
@@ -503,10 +441,9 @@ if(NOT ANET_NPU_LM_USE_HRX)
 endif()
 
 if(WIN32 AND NOT VCPKG_TOOLCHAIN AND NOT ANET_NPU_LM_WIN_DEPS_PREFIX)
-    # Bare CI runner: standalone Boost by absolute path, vendored curl headers.
+    # Bare CI runner: standalone Boost by absolute path.
     target_include_directories(anet_npu_lm PUBLIC
         C:/dev/boost_1_88_0
-        "${ANET_NPU_LM_CURL_DIR}/include"
     )
 elseif(ANET_NPU_LM_WIN_DEPS_PREFIX)
     target_include_directories(anet_npu_lm PUBLIC "${ANET_NPU_LM_WIN_DEPS_PREFIX}/include")
@@ -537,17 +474,16 @@ if(WIN32)
 endif()
 
 if(WIN32 AND NOT VCPKG_TOOLCHAIN AND NOT ANET_NPU_LM_WIN_DEPS_PREFIX)
-    # Bare CI runner: statically link the standalone Boost. curl is the shipped
-    # DLL, so its functions stay declared dllimport (no CURL_STATICLIB).
+    # Bare CI runner: statically link the standalone Boost.
     target_compile_definitions(anet_npu_lm PUBLIC
         BOOST_ALL_NO_LIB
         BOOST_ALL_STATIC_LINK
     )
 elseif(ANET_NPU_LM_WIN_DEPS_PREFIX)
-    # conda-forge Boost and curl are DLL builds. program_options exports data
+    # conda-forge Boost is a DLL build. program_options exports data
     # (boost::program_options::arg, options_description::m_default_line_length)
     # that only resolves through dllimport, so BOOST_ALL_STATIC_LINK would leave
-    # it unresolved at link time; CURL_STATICLIB would mis-declare curl likewise.
+    # it unresolved at link time.
     target_compile_definitions(anet_npu_lm PUBLIC
         BOOST_ALL_NO_LIB
         BOOST_ALL_DYN_LINK
@@ -556,7 +492,7 @@ endif()
 
 target_link_directories(anet_npu_lm PUBLIC
     ${ANET_NPU_LM_ENGINE_LIB_DIR}       # per-backend prebuilt engine libs (lib/xrt or lib/hrx)
-    ${CMAKE_SOURCE_DIR}/lib     # shared third-party runtime libs (curl/... on Windows)
+    ${CMAKE_SOURCE_DIR}/lib     # shared third-party runtime libs (on Windows)
 )
 
 # XRT backend: add the XRT runtime library dir (aiebu ships in lib/<backend>).
@@ -569,7 +505,7 @@ if(NOT ANET_NPU_LM_USE_HRX)
 endif()
 
 if(WIN32 AND NOT VCPKG_TOOLCHAIN AND NOT ANET_NPU_LM_WIN_DEPS_PREFIX)
-    # Bare CI runner: standalone Boost stage libs (curl is linked by full path).
+    # Bare CI runner: standalone Boost stage libs.
     target_link_directories(anet_npu_lm PUBLIC
         C:/dev/boost_1_88_0/stage/lib
     )
@@ -762,7 +698,6 @@ if(WIN32 AND VCPKG_TOOLCHAIN)
     # found above (versioned import-lib names resolved automatically).
     target_link_libraries(anet_npu_lm PUBLIC
         Boost::program_options
-        CURL::libcurl
     )
 elseif(WIN32 AND ANET_NPU_LM_WIN_DEPS_PREFIX)
     # Local prefix: the names it ships (checked at configure time above).
@@ -771,9 +706,8 @@ elseif(WIN32 AND ANET_NPU_LM_WIN_DEPS_PREFIX)
     )
 elseif(WIN32)
     # Bare CI runner: Boost by raw name from the stage lib dir wired above (no
-    # CMake package configs there), curl via the generated import library.
+    # CMake package configs there).
     target_link_libraries(anet_npu_lm PUBLIC
-        "${ANET_NPU_LM_CURL_IMPLIB}"
         libboost_program_options-vc143-mt-x64-1_88
     )
 else()
@@ -986,7 +920,7 @@ elseif(NOT ANET_NPU_LM_USE_HRX AND ANET_NPU_LM_PORTABLE_BUILD)
     # file(GET_RUNTIME_DEPENDENCIES), so copy the whole libxrt*.so* set (plus
     # boost_program_options), re-root each real lib at $ORIGIN, and mirror them
     # under lib/x86_64-linux-gnu for XRT's internal lookup. Other shared deps
-    # (libcurl, libgomp, ...) resolve from the host.
+    # (libgomp, ...) resolve from the host.
     install(TARGETS anet_npu_lm ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
     find_program(PATCHELF_EXECUTABLE patchelf REQUIRED)
     install(CODE "
@@ -1069,8 +1003,8 @@ elseif(NOT ANET_NPU_LM_USE_HRX)
 else()
     # HRX: bundle the NPU runtime (libhrx) and Boost.Program_options into
     # ${CMAKE_INSTALL_LIBDIR} -- the same two third-party libraries the portable
-    # XRT build bundles. Everything else anet_npu_lm and the engine .so link (libcurl and
-    # its TLS/IDN/Kerberos stack, the GCC runtime, glibc's libmvec/libresolv)
+    # XRT build bundles. Everything else anet_npu_lm and the engine .so link (the GCC
+    # runtime, glibc's libmvec/libresolv)
     # resolves from the host, as it does for XRT. Copying the whole closure
     # shipped LGPL libraries (GnuTLS, nettle, GMP, libidn2, librtmp, ...) that
     # THIRD_PARTY_NOTICES.txt does not cover, plus glibc pieces that have to
@@ -1168,3 +1102,27 @@ install(FILES
 # xclbins, which are loaded by shared libraries need to be in location
 # relative to the executable, so we install them relative to the binary.
 install(DIRECTORY xclbins DESTINATION "${ANET_NPU_LM_SHARE_DESTINATION}")
+
+# ———————————————————————————————————————————————
+# The AMD NPU language worker's bridge (specs/0107 NAB-7): the worker's C interface over this
+# runtime as one shared library linked with everything the runtime needs, so the worker links it
+# alone and finds it, and the engine libraries, beside itself.
+# ———————————————————————————————————————————————
+if(ANET_NPU_LM_WORKER_BRIDGE)
+    if(NOT EXISTS "${ANET_NPU_LM_WORKER_BRIDGE}/npu_lm_bridge.cc")
+        message(FATAL_ERROR "ANET_NPU_LM_WORKER_BRIDGE (${ANET_NPU_LM_WORKER_BRIDGE}) holds no npu_lm_bridge.cc")
+    endif()
+    add_library(anet_npu_lm_bridge SHARED "${ANET_NPU_LM_WORKER_BRIDGE}/npu_lm_bridge.cc")
+    target_include_directories(anet_npu_lm_bridge PRIVATE "${ANET_NPU_LM_WORKER_BRIDGE}")
+    # The runtime's headers include the tokenizer's, the grammar library's and the extension
+    # interface's, which it links privately.
+    target_link_libraries(anet_npu_lm_bridge PRIVATE
+        anet_npu_lm tokenizers_cpp anet_npu_lm_xgrammar AnetNpuLm::ModelExtension)
+    # The engine libraries name one another without a path; an RPATH (not a RUNPATH) of the
+    # bridge's own folder reaches them too.
+    set_target_properties(anet_npu_lm_bridge PROPERTIES
+        SKIP_BUILD_RPATH ON
+        INSTALL_RPATH "$ORIGIN"
+        BUILD_WITH_INSTALL_RPATH ON)
+    target_link_options(anet_npu_lm_bridge PRIVATE "-Wl,--disable-new-dtags")
+endif()

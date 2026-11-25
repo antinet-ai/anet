@@ -4,11 +4,12 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
-description = "The Intel language-model worker (specs/0100): language models in OpenVINO IR, read from sealed copies, answered through the engine/lm runtime on the CPU or an Intel GPU"
+description = "The language-model workers: the Intel worker (specs/0100, specs/0108) over the engine/lm runtime and the AMD NPU worker (specs/0107) over the engine/npu-lm runtime, each reading its model from sealed copies"
 
 [dependencies]
 anet-worker-channel = { path = "../anet-worker-channel" }
 anet-worker-protocol = { path = "../anet-worker-protocol" }
+serde = { version = "1.0.215", features = ["derive"] }
 serde_json = "1.0.140"
 thiserror = "2.0.3"
 
@@ -19,10 +20,18 @@ cc = { version = "1.2.61", optional = true }
 # Builds the worker executable against the runtime named by ANET_LM_RUNTIME (include/ and lib/)
 # and the OpenVINO archive named by ANET_LM_OPENVINO; off, the crate holds the file selection only.
 runtime = ["dep:cc"]
+# Builds the AMD NPU worker against the runtime library named by ANET_NPU_LM_RUNTIME (the
+# engine/npu-lm library build, its headers and the engine libraries), specs/0107 NAB-7. The two
+# runtime features are never built together: each executable links one runtime.
+amd-npu = ["dep:cc"]
 
 [[bin]]
 name = "anet-lm-worker"
 required-features = ["runtime"]
+
+[[bin]]
+name = "anet-npu-lm-worker"
+required-features = ["amd-npu"]
 
 [lints]
 workspace = true

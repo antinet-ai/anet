@@ -205,7 +205,7 @@ endif()
 
 # --- test_gemma4_registry ----------------------------------------------------
 # The core backend's traits, its registration under gemma4e, and the shipped
-# catalog and server gates. The engine is corelib's own model behind phi4_core's
+# catalog gate. The engine is corelib's own model behind phi4_core's
 # fake, so nothing here says the model is right.
 find_path(RYZENAI_CORELIB_INCLUDE_DIR NAMES ryzenai/corelib.h
     HINTS "$ENV{RYZENAI_CORELIB_INCLUDE_DIR}")
@@ -238,7 +238,6 @@ if(RYZENAI_CORELIB_INCLUDE_DIR AND BOOST_INCLUDE_DIR AND XRT_INCLUDE_DIR)
         RYZENAI_CORELIB_STATIC=1 USEAVX2=1 DISABLE_ABI_CHECK=1
         _ENABLE_EXTENDED_ALIGNED_STORAGE WIN32_LEAN_AND_MEAN NOMINMAX
         ANET_NPU_LM_ENABLE_CORE=1 ANET_NPU_LM_CORELIB_TESTING=1
-        "ANET_NPU_LM_REST_HANDLER_SOURCE=\"${ANET_NPU_LM_SOURCE_DIR}/server/rest_handler.cpp\""
         "ANET_NPU_LM_ALL_MODELS_SOURCE=\"${ANET_NPU_LM_SOURCE_DIR}/include/AutoModel/all_models.hpp\""
         "ANET_NPU_LM_TEST_MODEL_LIST_PATH=\"${ANET_NPU_LM_SOURCE_DIR}/model_list.json\"")
     target_compile_options(test_gemma4_registry PRIVATE

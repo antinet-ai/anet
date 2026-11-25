@@ -1,11 +1,8 @@
 /// \file test_log_privacy.cpp
-/// \brief WP-15: the server log carries no user text unless ANET_NPU_LM_LOG_CONTENT asks for it, the switches read the
-///        environment as documented, and model downloads verify TLS unless ANET_NPU_LM_INSECURE_DOWNLOAD=1. No NPU needed.
+/// \brief WP-15: the request log carries no user text unless ANET_NPU_LM_LOG_CONTENT asks for it, and the switches read
+///        the environment as documented. No NPU needed.
 #include "utils/json_log.hpp"
 #include "utils/log_privacy.hpp"
-#include "download_tls.hpp"
-
-#include <curl/curl.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -157,53 +154,11 @@ void TestSwitches() {
     set_env("ANET_NPU_LM_LOG_CONTENT", nullptr);
 }
 
-void TestTlsDefaults() {
-    set_env("ANET_NPU_LM_INSECURE_DOWNLOAD", nullptr);
-    const download_utils::TlsSettings tls = download_utils::tls_settings();
-    CHECK(tls.verify_peer == 1);
-    CHECK(tls.verify_host == 2);
-#ifdef _WIN32
-    CHECK(tls.native_ca);
-    CHECK(tls.revoke_best_effort);
-#endif
-    set_env("ANET_NPU_LM_INSECURE_DOWNLOAD", "0");
-    CHECK(download_utils::tls_settings().verify_peer == 1);
-    set_env("ANET_NPU_LM_INSECURE_DOWNLOAD", nullptr);
-}
-
-void TestTlsDowngrade() {
-    set_env("ANET_NPU_LM_INSECURE_DOWNLOAD", "1");
-    const download_utils::TlsSettings tls = download_utils::tls_settings();
-    CHECK(tls.verify_peer == 0);
-    CHECK(tls.verify_host == 0);
-    // a request carrying the Hugging Face token stays verified
-    CHECK(download_utils::verified_tls_settings().verify_peer == 1);
-    CHECK(download_utils::verified_tls_settings().verify_host == 2);
-    set_env("ANET_NPU_LM_INSECURE_DOWNLOAD", nullptr);
-}
-
-void TestTlsFailureMessage() {
-    // the codes is_tls_error names are curl's
-    static_assert(CURLE_SSL_CONNECT_ERROR == 35);
-    static_assert(CURLE_PEER_FAILED_VERIFICATION == 60);
-    static_assert(CURLE_SSL_CACERT_BADFILE == 77);
-    static_assert(CURLE_SSL_ISSUER_ERROR == 83);
-    CHECK(download_utils::is_tls_error(CURLE_PEER_FAILED_VERIFICATION));
-    CHECK(download_utils::is_tls_error(CURLE_SSL_CONNECT_ERROR));
-    CHECK(!download_utils::is_tls_error(CURLE_COULDNT_RESOLVE_HOST));
-    CHECK(!download_utils::is_tls_error(CURLE_OPERATION_TIMEDOUT));
-    CHECK(has(download_utils::tls_failure_hint(), "ANET_NPU_LM_INSECURE_DOWNLOAD=1"));
-    CHECK(has(download_utils::tls_failure_hint(), "root certificate"));
-    CHECK(has(download_utils::tls_failure_hint(), "Hugging Face token"));
-}
 }  // namespace
 
 int main() {
     TestRequestLogHasNoContent();
     TestSwitches();
-    TestTlsDefaults();
-    TestTlsDowngrade();
-    TestTlsFailureMessage();
     if (failures) { std::printf("%d FAILED\n", failures); return 1; }
     std::printf("all passed\n");
     return 0;

@@ -435,6 +435,9 @@ pub(crate) fn runner_device(
             }
             Ok(RunnerDevice::Cuda { index: 0 })
         }
+        anet_trust::ServeDevice::Npu => Err(ServeError::TypedBundle(
+            "the site's device is npu, which runs language models compiled for it (specs/0108); typed-decision models run on cpu or gpu".to_string(),
+        )),
     }
 }
 

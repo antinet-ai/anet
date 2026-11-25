@@ -1,6 +1,6 @@
-//! The protocol of anet's accelerator workers, version 7 (specs/0088 NPC-1, specs/0092 CLM-3,
-//! specs/0094 CCR-7, specs/0100 ILM-3), spoken by the NPU card worker and the Intel language-model
-//! worker. The service greets the worker, hands it one model as sealed descriptors, a decision
+//! The protocol of anet's accelerator workers, version 8 (specs/0088 NPC-1, specs/0092 CLM-3,
+//! specs/0094 CCR-7, specs/0100 ILM-3, specs/0108 INP-1), spoken by the NPU card worker and the
+//! language-model workers (Intel, AMD NPU). The service greets the worker, hands it one model as sealed descriptors, a decision
 //! model or a language model, then asks one inference or one answer at a time; the worker answers
 //! each in order.
 //! Tensors travel as binary parts of little-endian float32 values, in the order the message names
@@ -11,7 +11,7 @@ use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const WORKER_PROTOCOL_VERSION: u32 = 7;
+pub const WORKER_PROTOCOL_VERSION: u32 = 8;
 
 pub mod streams;
 
@@ -111,6 +111,8 @@ pub enum ToWorker {
         device: String,
         /// The compute threads the model may use, the engine's thread budget.
         threads: u32,
+        /// The site's context size in tokens (specs/0108 INP-1), which the load reserves memory for.
+        context_tokens: u32,
         files: Vec<SealedFile>,
     },
     /// One answer to the chat messages, each a JSON object with a role and content (CLM-5). For a
@@ -125,6 +127,16 @@ pub enum ToWorker {
         /// tools (specs/0095 CTC-2).
         tools: Vec<String>,
         settings: GenerationSettings,
+        /// A JSON schema the answer must match: a response format's, or the engine's tool answer's
+        /// (specs/0108 INP-2, INP-3); `None` leaves the answer free.
+        json_schema: Option<String>,
+    },
+    /// The prompt's token count, as `Generate` with the same messages and tools would read it,
+    /// without generating (specs/0108 INP-4); answered by `Counted`.
+    Count {
+        messages: Vec<String>,
+        template_settings: BTreeMap<String, bool>,
+        tools: Vec<String>,
     },
     /// The speech in the packet's one binary part, PCM float32 little-endian, mono, at 16 kHz, as
     /// text (specs/0097 CST-6).
@@ -293,6 +305,10 @@ pub enum FromWorker {
         prompt_tokens: u32,
         cached_tokens: u32,
     },
+    /// The prompt of a `Count` holds `prompt_tokens` tokens.
+    Counted {
+        prompt_tokens: u32,
+    },
     /// One generated token's text.
     Piece {
         text: String,
@@ -355,6 +371,7 @@ mod tests {
             entry: "openvino_model.xml".to_string(),
             device: "GPU".to_string(),
             threads: 4,
+            context_tokens: 4096,
             files: vec![
                 SealedFile {
                     name: "openvino_model.xml".to_string(),
@@ -379,6 +396,12 @@ mod tests {
             template_settings: [("enable_thinking".to_string(), false)].into(),
             tools: vec![r#"{"type":"function","function":{"name":"read_tag"}}"#.to_string()],
             settings: settings(),
+            json_schema: Some(r#"{"type":"object"}"#.to_string()),
+        });
+        round_trip_to_worker(ToWorker::Count {
+            messages: vec![r#"{"role":"user","content":"Name one pump."}"#.to_string()],
+            template_settings: BTreeMap::new(),
+            tools: Vec::new(),
         });
         for task in [SpeechTask::Transcribe, SpeechTask::Translate] {
             round_trip_to_worker(ToWorker::Transcribe {
@@ -407,6 +430,7 @@ mod tests {
             RefusalCode::InvalidInput,
             RefusalCode::OutOfOrder,
             RefusalCode::UnsupportedModel,
+            RefusalCode::NoDevice,
         ] {
             round_trip_from_worker(FromWorker::Refused {
                 code,
@@ -447,6 +471,7 @@ mod tests {
             prompt_tokens: 12,
             cached_tokens: 30,
         });
+        round_trip_from_worker(FromWorker::Counted { prompt_tokens: 17 });
         round_trip_from_worker(FromWorker::Piece {
             text: " pump".to_string(),
         });

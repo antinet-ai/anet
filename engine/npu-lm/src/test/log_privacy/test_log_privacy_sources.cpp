@@ -1,7 +1,7 @@
 /// \file test_log_privacy_sources.cpp
 /// \brief WP-15 source checks: every "Model RAW Output" dump goes through AutoModel::print_raw_output (so the
-///        content switch covers every model), log_raw_output starts from that switch, and no download turns
-///        TLS verification off in code. Reads the source tree; needs no other header of the project.
+///        content switch covers every model), log_raw_output starts from that switch, and no source opens a network
+///        connection (specs/0107 NAB-1). Reads the source tree; needs no other header of the project.
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -38,7 +38,7 @@ const fs::path kSrc = ANET_NPU_LM_SOURCE_DIR;
 
 void TestOneRawOutputHelper() {
     size_t prints = 0;
-    for (const fs::path dir : {kSrc / "common", kSrc / "include", kSrc / "server", kSrc / "runner"}) {
+    for (const fs::path dir : {kSrc / "common", kSrc / "include", kSrc / "detail"}) {
         for (const auto& entry : fs::recursive_directory_iterator(dir)) {
             const auto ext = entry.path().extension();
             if (ext != ".cpp" && ext != ".hpp" && ext != ".h") continue;
@@ -69,24 +69,26 @@ void TestOneRawOutputHelper() {
     CHECK(!std::regex_search(header, std::regex(R"(bool log_raw_output = true)")));
 }
 
-void TestNoInsecureCurlOptions() {
-    const std::regex off(R"(CURLOPT_SSL_VERIFY(PEER|HOST)\s*,\s*0)");
-    for (const auto& entry : fs::recursive_directory_iterator(kSrc / "pull")) {
-        if (entry.path().extension() != ".cpp" && entry.path().extension() != ".hpp") continue;
-        const std::string text = read(entry.path());
-        const bool insecure = std::regex_search(text, off);
-        if (insecure) std::printf("  TLS verification turned off in %s\n", entry.path().string().c_str());
-        CHECK(!insecure);
+void TestNoNetworkClient() {
+    // specs/0107 NAB-1: the model downloader and the server were removed, and nothing may bring a network client back.
+    CHECK(!fs::exists(kSrc / "pull"));
+    CHECK(!fs::exists(kSrc / "server"));
+    const std::regex network_include(R"(#\s*include\s*[<"](curl/curl\.h|httplib\.h|sys/socket\.h|winsock2?\.h|netdb\.h)[>"])");
+    for (const fs::path dir : {kSrc / "common", kSrc / "include", kSrc / "detail"}) {
+        for (const auto& entry : fs::recursive_directory_iterator(dir)) {
+            const auto ext = entry.path().extension();
+            if (ext != ".cpp" && ext != ".hpp" && ext != ".h" && ext != ".cc") continue;
+            const bool network = std::regex_search(read(entry.path()), network_include);
+            if (network) std::printf("  network client included in %s\n", entry.path().string().c_str());
+            CHECK(!network);
+        }
     }
-    // every transfer in download_model.cpp sets its TLS options through apply_tls
-    const std::string dl = read(kSrc / "pull" / "download_model.cpp");
-    CHECK(count(dl, "curl_easy_init()") == count(dl, "apply_tls(curl, tls_settings());"));
 }
 }  // namespace
 
 int main() {
     TestOneRawOutputHelper();
-    TestNoInsecureCurlOptions();
+    TestNoNetworkClient();
     if (failures) { std::printf("%d FAILED\n", failures); return 1; }
     std::printf("all passed\n");
     return 0;

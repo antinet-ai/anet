@@ -137,6 +137,7 @@ impl SamplerConfig {
             top_p: None,
             top_k: None,
             seed: self.seed,
+            json_schema: None,
             unsupported: Vec::new(),
         };
         for step in &self.steps {
@@ -144,7 +145,12 @@ impl SamplerConfig {
                 ShiftStep::TopK { top_k } => settings.top_k = Some(*top_k),
                 ShiftStep::TopP { top_p, .. } => settings.top_p = Some(*top_p),
                 ShiftStep::Temperature { temperature } => settings.temperature = Some(*temperature),
-                ShiftStep::Grammar { .. } => settings.unsupported.push("grammar"),
+                ShiftStep::Grammar { source } => {
+                    if let GrammarSource::JsonSchema(schema) = source {
+                        settings.json_schema = Some(schema.clone());
+                    }
+                    settings.unsupported.push("grammar");
+                }
                 ShiftStep::MinP { .. } => settings.unsupported.push("min_p"),
                 ShiftStep::XTC { .. } => settings.unsupported.push("xtc"),
                 ShiftStep::TypicalP { .. } => settings.unsupported.push("typical_p"),
@@ -329,6 +335,9 @@ pub struct PlainSamplerSettings {
     pub top_p: Option<f32>,
     pub top_k: Option<i32>,
     pub seed: u32,
+    /// The JSON schema of the grammar step, when it is one: a runtime that holds answers to a
+    /// schema takes it in place of the step (specs/0108 INP-3).
+    pub json_schema: Option<serde_json::Value>,
     /// The steps of the chain a plain runtime cannot apply.
     pub unsupported: Vec<&'static str>,
 }
@@ -434,6 +443,20 @@ mod plain_settings_tests {
         assert!(SamplerPresets::greedy().plain_settings().greedy);
         let constrained = SamplerPresets::json().sample(SampleStep::Greedy);
         assert_eq!(constrained.plain_settings().unsupported, vec!["grammar"]);
+        assert_eq!(
+            constrained.plain_settings().json_schema,
+            Some(serde_json::json!({ "type": "object" }))
+        );
+        assert_eq!(settings.json_schema, None);
+    }
+
+    /// specs/0108 INP-3: a grammar in the engine's grammar language has no schema to hand on.
+    #[test]
+    fn a_grammar_without_a_schema_has_none_to_hand_on() {
+        let lark = SamplerPresets::grammar("start: \"yes\" | \"no\"".to_string());
+        let settings = lark.plain_settings();
+        assert_eq!(settings.json_schema, None);
+        assert_eq!(settings.unsupported, vec!["grammar"]);
     }
 }
 

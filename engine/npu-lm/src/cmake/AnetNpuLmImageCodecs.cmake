@@ -14,6 +14,7 @@
 # compiles image_reader.cpp.
 include_guard(GLOBAL)
 include(ExternalProject)
+include(${CMAKE_CURRENT_LIST_DIR}/AnetNpuLmArchives.cmake)
 
 set(ANET_NPU_LM_LIBJPEG_TURBO_VERSION 3.2.0)
 set(_anet_npu_lm_ljt_prefix ${CMAKE_BINARY_DIR}/libjpeg-turbo)
@@ -43,8 +44,11 @@ endif()
 # plus CMake's try-compile and MSBuild's .tlog paths exceeds Windows' 260-char
 # MAX_PATH on CI runners with deep work directories.
 set(_anet_npu_lm_ljt_work ${CMAKE_BINARY_DIR}/ljt)
+anet_npu_lm_archive_url(_anet_npu_lm_ljt_source libjpeg-turbo
+    6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e
+    https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${ANET_NPU_LM_LIBJPEG_TURBO_VERSION}/libjpeg-turbo-${ANET_NPU_LM_LIBJPEG_TURBO_VERSION}.tar.gz)
 ExternalProject_Add(anet_npu_lm_libjpeg_turbo
-    URL https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${ANET_NPU_LM_LIBJPEG_TURBO_VERSION}/libjpeg-turbo-${ANET_NPU_LM_LIBJPEG_TURBO_VERSION}.tar.gz
+    URL ${_anet_npu_lm_ljt_source}
     URL_HASH SHA256=6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL TRUE
@@ -97,8 +101,11 @@ if(CMAKE_C_COMPILER)
     list(APPEND _anet_npu_lm_webp_args -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER})
 endif()
 set(_anet_npu_lm_webp_work ${CMAKE_BINARY_DIR}/wbp)
+anet_npu_lm_archive_url(_anet_npu_lm_webp_source libwebp
+    e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+    https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${ANET_NPU_LM_LIBWEBP_VERSION}.tar.gz)
 ExternalProject_Add(anet_npu_lm_libwebp
-    URL https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${ANET_NPU_LM_LIBWEBP_VERSION}.tar.gz
+    URL ${_anet_npu_lm_webp_source}
     URL_HASH SHA256=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL TRUE

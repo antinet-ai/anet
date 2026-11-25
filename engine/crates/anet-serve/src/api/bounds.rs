@@ -810,13 +810,21 @@ mod tests {
                 .contains("input_audio.format must be one of"),
             "{refused}"
         );
-        let Err(refused) = bound_request(
+        // specs/0104 CFU-5: Opus in Ogg decodes, at Opus's own 48 kHz.
+        let bounded = bound_request(
             audio_request("ogg", &media_fixture("tone-440.opus")),
             &ServeSettings::default(),
-        ) else {
-            panic!("an Opus clip was taken");
-        };
-        assert!(refused.to_string().contains("Opus"), "{refused}");
+        )
+        .expect("an Opus clip in Ogg was refused");
+        match &bounded.conversation.media[..] {
+            [
+                MediaItem {
+                    kind: MediaKind::Audio { sample_rate, .. },
+                    ..
+                },
+            ] => assert_eq!(*sample_rate, 48_000),
+            other => panic!("expected one audio item, found {other:?}"),
+        }
     }
 
     /// specs/0091 TPD-3 and TPD-4.

@@ -1,6 +1,8 @@
-// The Intel language-model worker's bridge to the engine/lm runtime (specs/0100 ILM-5, ILM-6):
-// the tokenizer and the pipeline are built from the sealed copies' memory through the runtime's
-// memory constructors, so no model file is opened by path.
+// The Intel language-model worker's bridge to the engine/lm runtime (specs/0100 ILM-5, ILM-6,
+// specs/0108 INP-2 to INP-4, INP-8): the tokenizer and the pipeline are built from the sealed
+// copies' memory through the runtime's memory constructors, so no model file is opened by path but
+// the NPU blob and its weights, which the runtime imports only by path and the worker names by the
+// sealed copies' /proc/self/fd names.
 #include "bridge.h"
 
 #include <cstdio>
@@ -18,6 +20,7 @@
 #include "anet_lm/llm_pipeline.hpp"
 #include "anet_lm/tokenizer.hpp"
 #include "openvino/openvino.hpp"
+#include "openvino/runtime/intel_npu/properties.hpp"
 
 // The pipeline is neither copied nor moved, so it is built in place behind a pointer.
 struct anet_lm_model {
@@ -71,8 +74,15 @@ ov::Tensor tensor_of(anet_lm_bytes bytes) {
     return ov::Tensor(ov::element::u8, ov::Shape{bytes.size}, const_cast<void *>(bytes.bytes));
 }
 
-ov::AnyMap pipeline_properties(const std::string &device, uint32_t threads) {
+ov::AnyMap pipeline_properties(const std::string &device, uint32_t threads,
+                               const char *npu_blob_path, const char *npu_weights_path) {
     ov::AnyMap properties;
+    if (npu_blob_path != nullptr) {
+        // The runtime's NPU path imports the blob from BLOB_PATH instead of compiling the model;
+        // the blob carries no weights, which the plugin reads from WEIGHTS_PATH.
+        properties["BLOB_PATH"] = std::string(npu_blob_path);
+        properties["WEIGHTS_PATH"] = std::string(npu_weights_path);
+    }
     if (device == "CPU") {
         properties["INFERENCE_NUM_THREADS"] = static_cast<int>(threads);
 #if defined(__aarch64__)
@@ -85,6 +95,21 @@ ov::AnyMap pipeline_properties(const std::string &device, uint32_t threads) {
 #endif
     }
     return properties;
+}
+
+// The prompt the model's chat template renders for the messages and tools, as the model reads it.
+std::string render_prompt(anet_lm_model *model, const char *messages_json,
+                          const char *extra_context_json, const char *tools_json) {
+    const ov::anet_lm::ChatHistory history(
+        ov::anet_lm::JsonContainer::from_json_string(messages_json));
+    const auto extra_context = ov::anet_lm::JsonContainer::from_json_string(extra_context_json);
+    const auto tools = ov::anet_lm::JsonContainer::from_json_string(tools_json);
+    std::optional<ov::anet_lm::JsonContainer> tools_given;
+    if (tools.size() > 0) {
+        tools_given = tools;
+    }
+    return model->tokenizer.apply_chat_template(history, /*add_generation_prompt=*/true, {},
+                                                tools_given, extra_context);
 }
 
 struct Callbacks {
@@ -119,18 +144,35 @@ extern "C" int anet_lm_devices(char **devices_json, char *message, size_t messag
     }
 }
 
+extern "C" int anet_lm_npu_driver_version(uint32_t *version, char *message,
+                                          size_t message_size) {
+    try {
+        ov::Core core;
+        *version = core.get_property("NPU", ov::intel_npu::driver_version);
+        return ANET_LM_OK;
+    } catch (const std::exception &error) {
+        return fail(ANET_LM_FAILED, message, message_size,
+                    std::string("the NPU driver version could not be read: ") + error.what());
+    }
+}
+
 extern "C" int anet_lm_open(anet_lm_bytes model_xml, anet_lm_bytes weights,
                             anet_lm_bytes tokenizer_xml, anet_lm_bytes tokenizer_weights,
                             anet_lm_bytes detokenizer_xml, anet_lm_bytes detokenizer_weights,
-                            const char *device, uint32_t threads, anet_lm_model **model,
-                            char *message, size_t message_size) {
+                            const char *device, uint32_t threads, const char *npu_blob_path,
+                            const char *npu_weights_path, anet_lm_model **model, char *message,
+                            size_t message_size) {
+    if ((npu_blob_path == nullptr) != (npu_weights_path == nullptr)) {
+        return fail(ANET_LM_REFUSED, message, message_size,
+                    "an NPU blob needs both its path and its weights' path");
+    }
     try {
         ov::anet_lm::Tokenizer tokenizer(text_of(tokenizer_xml), tensor_of(tokenizer_weights),
                                          text_of(detokenizer_xml), tensor_of(detokenizer_weights));
         auto handle = std::make_unique<anet_lm_model>(anet_lm_model{tokenizer, nullptr});
         handle->pipeline = std::make_unique<ov::anet_lm::LLMPipeline>(
             text_of(model_xml), tensor_of(weights), handle->tokenizer, device,
-            pipeline_properties(device, threads));
+            pipeline_properties(device, threads, npu_blob_path, npu_weights_path));
         *model = handle.release();
         return ANET_LM_OK;
     } catch (const std::exception &error) {
@@ -140,7 +182,8 @@ extern "C" int anet_lm_open(anet_lm_bytes model_xml, anet_lm_bytes weights,
 }
 
 extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
-                                const char *extra_context_json, const anet_lm_settings *settings,
+                                const char *extra_context_json, const char *tools_json,
+                                const char *json_schema, const anet_lm_settings *settings,
                                 const int64_t *stop_tokens, size_t stop_token_count,
                                 anet_lm_prompted_fn on_prompted, anet_lm_piece_fn on_piece,
                                 void *context, uint32_t *generated_tokens, int *end,
@@ -149,15 +192,25 @@ extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
     *end = ANET_LM_END_FINISHED;
     std::string prompt;
     try {
-        const ov::anet_lm::ChatHistory history(
-            ov::anet_lm::JsonContainer::from_json_string(messages_json));
-        const auto extra_context = ov::anet_lm::JsonContainer::from_json_string(extra_context_json);
-        prompt = model->tokenizer.apply_chat_template(history, /*add_generation_prompt=*/true, {},
-                                                      std::nullopt, extra_context);
+        prompt = render_prompt(model, messages_json, extra_context_json, tools_json);
     } catch (const std::exception &error) {
         return fail(ANET_LM_REFUSED, message, message_size,
                     std::string("the model's chat template does not take the messages: ") +
                         error.what());
+    }
+    std::optional<ov::anet_lm::StructuredOutputConfig> structured;
+    if (json_schema != nullptr) {
+        try {
+            ov::anet_lm::StructuredOutputConfig schema_config;
+            schema_config.json_schema = std::string(json_schema);
+            schema_config.validate(model->tokenizer);
+            structured = schema_config;
+        } catch (const std::exception &error) {
+            return fail(ANET_LM_REFUSED, message, message_size,
+                        std::string("the runtime's grammar library cannot hold the answer to the "
+                                    "JSON schema: ") +
+                            error.what());
+        }
     }
     try {
         // The template already wrote the model's special tokens.
@@ -182,6 +235,7 @@ extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
         for (size_t index = 0; index < stop_token_count; ++index) {
             config.stop_token_ids.insert(stop_tokens[index]);
         }
+        config.structured_output_config = structured;
 
         Callbacks callbacks{on_piece, context, false};
         std::function<ov::anet_lm::StreamingStatus(std::string)> streamer =
@@ -204,6 +258,29 @@ extern "C" int anet_lm_generate(anet_lm_model *model, const char *messages_json,
     } catch (const std::exception &error) {
         return fail(ANET_LM_FAILED, message, message_size,
                     std::string("the answer failed: ") + error.what());
+    }
+}
+
+extern "C" int anet_lm_count(anet_lm_model *model, const char *messages_json,
+                             const char *extra_context_json, const char *tools_json,
+                             uint32_t *prompt_tokens, char *message, size_t message_size) {
+    *prompt_tokens = 0;
+    std::string prompt;
+    try {
+        prompt = render_prompt(model, messages_json, extra_context_json, tools_json);
+    } catch (const std::exception &error) {
+        return fail(ANET_LM_REFUSED, message, message_size,
+                    std::string("the model's chat template does not take the messages: ") +
+                        error.what());
+    }
+    try {
+        // The template already wrote the model's special tokens, as for an answer.
+        const auto inputs = model->tokenizer.encode(prompt, {{"add_special_tokens", false}});
+        *prompt_tokens = static_cast<uint32_t>(inputs.input_ids.get_shape().at(1));
+        return ANET_LM_OK;
+    } catch (const std::exception &error) {
+        return fail(ANET_LM_FAILED, message, message_size,
+                    std::string("the prompt could not be counted: ") + error.what());
     }
 }
 

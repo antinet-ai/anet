@@ -1,14 +1,15 @@
 //! The engine's runtime with language models in workers beside it (specs/0094 CCR-2, specs/0100
-//! ILM-4): a chat model whose bundle entry is compiled for the card loads through the card worker,
-//! one in OpenVINO IR through the Intel language worker, and every other model through the runtime
-//! it wraps, so the engine's budget, keep-alive, pins and caller bookkeeping stay one.
+//! ILM-4, specs/0107 NAB-6): a chat model whose bundle entry is compiled for the card loads through
+//! the card worker, one in OpenVINO IR through the Intel language worker, one in the AMD NPU format
+//! through the AMD NPU language worker, and every other model through the runtime it wraps, so the
+//! engine's budget, keep-alive, pins and caller bookkeeping stay one.
 
 use super::CardWorkers;
 use crate::engine::{
     ChatModel, ModelHost, ModelInfo, ModelRuntime, RunningCompletion, RuntimeModel, TemplateTools,
 };
 use crate::errors::ServeError;
-use crate::lm_worker::IntelWorkers;
+use crate::lm_worker::{LanguageRuntime, LanguageWorkerSet, LanguageWorkers};
 use anet_explain::EngineBudget;
 use anet_explain::chat::CompletionRequest;
 use anet_trust::{ModelStore, ServeSettings, Session};
@@ -19,8 +20,9 @@ pub struct WithCard<R> {
     inner: R,
     /// The card worker `anet serve --npu-card-worker` names; without it a card model is refused.
     card: Option<CardWorkers>,
-    /// The Intel worker `anet serve --lm-worker` names; without it an IR model is refused.
-    intel: Option<IntelWorkers>,
+    /// The language workers `anet serve --lm-worker` and `--npu-lm-worker` name; without a
+    /// runtime's worker its models are refused naming the option.
+    language: LanguageWorkerSet,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     store: Arc<ModelStore>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -31,7 +33,7 @@ impl<R> WithCard<R> {
     pub fn new(
         inner: R,
         card: Option<CardWorkers>,
-        intel: Option<IntelWorkers>,
+        language: LanguageWorkerSet,
         store: Arc<ModelStore>,
         budget: Arc<EngineBudget>,
     ) -> Self {
@@ -42,7 +44,7 @@ impl<R> WithCard<R> {
         Self {
             inner,
             card,
-            intel,
+            language,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             store,
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -118,9 +120,9 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
                 let workers = self.card_workers(info)?.clone();
                 return self.load_on_card(session, info, workers);
             }
-            ModelHost::IntelWorker => {
-                let workers = self.intel_workers(info)?.clone();
-                return self.load_on_intel(session, info, workers, settings);
+            ModelHost::LanguageWorker(runtime) => {
+                let workers = self.language_workers(info, runtime)?.clone();
+                return self.load_on_language_worker(session, info, workers, settings);
             }
             ModelHost::Engine => {}
         }
@@ -151,17 +153,25 @@ impl<R: ModelRuntime> WithCard<R> {
         })
     }
 
-    fn intel_workers(&self, info: &ModelInfo) -> Result<&IntelWorkers, ServeError> {
+    fn language_workers(
+        &self,
+        info: &ModelInfo,
+        runtime: LanguageRuntime,
+    ) -> Result<&LanguageWorkers, ServeError> {
         if info.role.is_embedding() {
             return Err(ServeError::Engine(format!(
-                "model {:?} is an embedding model in OpenVINO IR; the Intel language worker runs chat models only",
-                info.name
+                "model {:?} is an embedding model in {}; {} runs chat models only",
+                info.name,
+                runtime.format(),
+                runtime.label()
             )));
         }
-        self.intel.as_ref().ok_or_else(|| {
+        self.language.get(runtime).ok_or_else(|| {
             ServeError::Engine(format!(
-                "model {:?} is in OpenVINO IR, and the service was started without --lm-worker",
-                info.name
+                "model {:?} is in {}, and the service was started without {}",
+                info.name,
+                runtime.format(),
+                runtime.option()
             ))
         })
     }
@@ -177,25 +187,28 @@ impl<R: ModelRuntime> WithCard<R> {
         self.load_in_worker(session, info, launcher, "npu-card")
     }
 
-    /// specs/0100 ILM-4: on the site's device, with the engine's thread budget.
+    /// specs/0100 ILM-4, specs/0107 NAB-6: on the runtime's device for the site's setting, with
+    /// the engine's thread budget and the site's context size.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn load_on_intel(
+    fn load_on_language_worker(
         &self,
         session: &Session,
         info: &ModelInfo,
-        workers: IntelWorkers,
+        workers: LanguageWorkers,
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
-        let launcher = super::chat::LanguageLauncher::Intel {
+        let runtime = workers.runtime;
+        let launcher = super::chat::LanguageLauncher::Files {
             workers,
-            device: crate::lm_worker::device_name(settings.device),
+            device: crate::lm_worker::device_name(runtime, settings.device),
             threads: self.budget.threads().get(),
+            context_tokens: settings.context_tokens,
         };
         self.load_in_worker(
             session,
             info,
             launcher,
-            crate::lm_worker::logged_device(settings.device),
+            crate::lm_worker::logged_device(runtime, settings.device),
         )
     }
 
@@ -213,16 +226,17 @@ impl<R: ModelRuntime> WithCard<R> {
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    fn load_on_intel(
+    fn load_on_language_worker(
         &self,
         _session: &Session,
         info: &ModelInfo,
-        _workers: IntelWorkers,
+        workers: LanguageWorkers,
         _settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         Err(ServeError::Engine(format!(
-            "model {:?} runs on the Intel language worker, which this service runs on Linux only",
-            info.name
+            "model {:?} runs on {}, which this service runs on Linux only",
+            info.name,
+            workers.runtime.label()
         )))
     }
 
@@ -248,7 +262,7 @@ impl<R: ModelRuntime> WithCard<R> {
             .map_err(LoadModelError::from)?;
         let runtime_digest = match &launcher {
             super::chat::LanguageLauncher::Card(workers) => workers.digest,
-            super::chat::LanguageLauncher::Intel { workers, .. } => workers.digest,
+            super::chat::LanguageLauncher::Files { workers, .. } => workers.digest,
         };
         let source = CardModelSource {
             runtime_digest,

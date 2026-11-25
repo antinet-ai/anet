@@ -254,12 +254,14 @@ pub enum VisionOpenvinoDevice {
     Npu,
 }
 
-/// The device the service loads language models on (specs/0015, SRV-16).
+/// The device the service loads language models on (specs/0015, SRV-16). The NPU runs models on
+/// the Intel language worker from blobs compiled ahead of time (specs/0108 INP-6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServeDevice {
     Cpu,
     Gpu,
+    Npu,
 }
 
 /// The scheduling class the service's models compute in (specs/0065,
@@ -1082,6 +1084,24 @@ impl SessionTable {
             .values()
             .filter(|open| open.session.principal() == principal)
             .count()
+    }
+}
+
+#[cfg(test)]
+mod serve_device_tests {
+    use super::ServeDevice;
+
+    /// specs/0108 INP-6: the NPU is read and written in lower case, as the other devices are.
+    #[test]
+    fn the_npu_is_a_serve_device() {
+        let device: ServeDevice = serde_json::from_str(r#""npu""#).unwrap();
+        assert_eq!(device, ServeDevice::Npu);
+        assert_eq!(
+            serde_json::to_string(&ServeDevice::Npu).unwrap(),
+            r#""npu""#
+        );
+        assert!(serde_json::from_str::<ServeDevice>(r#""NPU""#).is_err());
+        assert!(serde_json::from_str::<ServeDevice>(r#""tpu""#).is_err());
     }
 }
 

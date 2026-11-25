@@ -1,28 +1,59 @@
 //! With the `runtime` feature, compiles the C++ bridge against the engine/lm runtime and links it
 //! with OpenVINO (specs/0100 ILM-8). `ANET_LM_RUNTIME` names a folder holding the runtime's headers
 //! (`include/anet_lm/`) and libraries (`lib/`); `ANET_LM_OPENVINO` the OpenVINO 2026.4.1 archive.
+//!
+//! With the `amd-npu` feature, links the AMD NPU worker's bridge, which the runtime's own build
+//! compiles into `libanet_npu_lm_bridge.so` with every library it needs (specs/0107 NAB-7).
+//! `ANET_NPU_LM_RUNTIME` names the folder holding it and the engine libraries.
 
 fn main() {
+    #[cfg(all(feature = "runtime", feature = "amd-npu"))]
+    panic!(
+        "the features runtime and amd-npu each build one worker against one runtime; build them apart"
+    );
     #[cfg(feature = "runtime")]
     runtime::build();
+    #[cfg(feature = "amd-npu")]
+    amd_npu::build();
+}
+
+#[cfg(any(feature = "runtime", feature = "amd-npu"))]
+fn folder(variable: &str, what: &str) -> std::path::PathBuf {
+    println!("cargo:rerun-if-env-changed={variable}");
+    std::path::PathBuf::from(
+        std::env::var_os(variable).unwrap_or_else(|| panic!("set {variable} to {what}")),
+    )
+}
+
+#[cfg(feature = "amd-npu")]
+mod amd_npu {
+    pub fn build() {
+        let runtime = super::folder(
+            "ANET_NPU_LM_RUNTIME",
+            "the folder holding libanet_npu_lm_bridge.so and the engine libraries",
+        );
+        let bridge = runtime.join("libanet_npu_lm_bridge.so");
+        assert!(
+            bridge.is_file(),
+            "{} holds no libanet_npu_lm_bridge.so",
+            runtime.display()
+        );
+        println!("cargo:rerun-if-changed={}", bridge.display());
+        println!("cargo:rustc-link-search=native={}", runtime.display());
+        println!("cargo:rustc-link-lib=dylib=anet_npu_lm_bridge");
+        // The worker finds the bridge, and through it the engine libraries, beside itself.
+        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
+        println!("cargo:rustc-link-arg-bins=-Wl,--disable-new-dtags");
+    }
 }
 
 #[cfg(feature = "runtime")]
 mod runtime {
-    use std::path::PathBuf;
-
-    fn folder(variable: &str, what: &str) -> PathBuf {
-        println!("cargo:rerun-if-env-changed={variable}");
-        PathBuf::from(
-            std::env::var_os(variable).unwrap_or_else(|| panic!("set {variable} to {what}")),
-        )
-    }
-
     pub fn build() {
         println!("cargo:rerun-if-changed=bridge/bridge.cc");
         println!("cargo:rerun-if-changed=bridge/bridge.h");
-        let runtime = folder("ANET_LM_RUNTIME", "the built runtime (include/ and lib/)");
-        let openvino = folder("ANET_LM_OPENVINO", "the unpacked OpenVINO 2026.4.1 archive");
+        let runtime = super::folder("ANET_LM_RUNTIME", "the built runtime (include/ and lib/)");
+        let openvino = super::folder("ANET_LM_OPENVINO", "the unpacked OpenVINO 2026.4.1 archive");
         let include = runtime.join("include");
         assert!(
             include.join("anet_lm/llm_pipeline.hpp").is_file(),

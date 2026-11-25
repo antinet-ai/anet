@@ -54,7 +54,7 @@ pub struct ModelInfo {
     /// embedding model (specs/0077, EFM-10).
     pub prefix_store_megabytes: u32,
     /// Where the model runs: the engine, the NPU card worker (specs/0094,
-    /// CCR-1) or the Intel language worker (specs/0100, ILM-4).
+    /// CCR-1) or a language worker (specs/0100 ILM-4, specs/0107 NAB-6).
     pub host: ModelHost,
 }
 
@@ -63,7 +63,7 @@ pub struct ModelInfo {
 pub enum ModelHost {
     Engine,
     NpuCard,
-    IntelWorker,
+    LanguageWorker(crate::lm_worker::LanguageRuntime),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,7 +501,7 @@ impl ModelRuntime for InProcessRuntime {
         let model = Arc::new(get_model(
             session,
             self.store.verified_bundle(info.digest)?,
-            compute_device(settings),
+            compute_device(settings)?,
             self.budget.threads(),
             &self.budget,
         )?);
@@ -527,13 +527,17 @@ impl ModelRuntime for InProcessRuntime {
     }
 }
 
-/// The device the site's settings name for language models (SRV-16).
-pub fn compute_device(settings: &ServeSettings) -> ComputeDevice {
+/// The device the site's settings name for language models the engine runs itself (SRV-16); the
+/// NPU runs only models compiled for it on the Intel language worker (specs/0108 INP-6).
+pub fn compute_device(settings: &ServeSettings) -> Result<ComputeDevice, ServeError> {
     match settings.device {
-        ServeDevice::Cpu => ComputeDevice::Cpu {
+        ServeDevice::Cpu => Ok(ComputeDevice::Cpu {
             repack: settings.repack,
-        },
-        ServeDevice::Gpu => ComputeDevice::Gpu,
+        }),
+        ServeDevice::Gpu => Ok(ComputeDevice::Gpu),
+        ServeDevice::Npu => Err(ServeError::Engine(
+            "the site's serve.device is npu, and the engine runs GGUF models on the cpu or gpu only; models for the NPU are OpenVINO IR with an NPU blob compiled on the build machine".to_string(),
+        )),
     }
 }
 
@@ -560,7 +564,7 @@ impl ManagedEngine<WithCard<InProcessRuntime>> {
         log: Arc<SecurityLog>,
         budget: Arc<EngineBudget>,
         card_workers: Option<CardWorkers>,
-        intel_workers: Option<crate::lm_worker::IntelWorkers>,
+        language_workers: crate::lm_worker::LanguageWorkerSet,
     ) -> Self {
         let runtime = InProcessRuntime {
             store: Arc::clone(&store),
@@ -569,7 +573,7 @@ impl ManagedEngine<WithCard<InProcessRuntime>> {
         let runtime = WithCard::new(
             runtime,
             card_workers,
-            intel_workers,
+            language_workers,
             Arc::clone(&store),
             budget,
         );
@@ -665,8 +669,8 @@ impl<R: ModelRuntime> ManagedEngine<R> {
             return card_model_info(name, summary, loaded);
         }
         let settings = self.access.settings().serve;
-        if crate::lm_worker::runs_on_intel(&summary.entry) {
-            return intel_model_info(name, summary, loaded, settings.context_tokens);
+        if let Some(runtime) = crate::lm_worker::LanguageRuntime::of_entry(&summary.entry) {
+            return language_model_info(name, summary, loaded, runtime, settings.context_tokens);
         }
         let repack = matches!(settings.device, ServeDevice::Cpu) && settings.repack;
         // A chat model's context has a sequence for every request it
@@ -828,19 +832,23 @@ pub(crate) fn card_listing(
     }
 }
 
-/// A language model in OpenVINO IR, listed with what its load on the Intel worker reserves
-/// (specs/0100 ILM-4); a bundle whose weights or configuration cannot be read is left out.
-fn intel_model_info(
+/// A language model a language worker runs, listed with what its load there reserves (specs/0100
+/// ILM-4, specs/0107 NAB-6); a bundle whose weights or configuration cannot be read is left out.
+fn language_model_info(
     name: &str,
     summary: BundleSummary,
     loaded: bool,
+    runtime: crate::lm_worker::LanguageRuntime,
     context_tokens: u32,
 ) -> Result<ModelInfo, ServeError> {
-    let estimated_bytes = crate::lm_worker::estimated_bytes(&summary.entry_path, context_tokens)
-        .map_err(|reason| ServeError::IntelModel {
-            model: name.to_string(),
-            reason,
-        })?;
+    let estimated_bytes =
+        crate::lm_worker::estimated_bytes(runtime, &summary.entry_path, context_tokens).map_err(
+            |reason| ServeError::WorkerModel {
+                model: name.to_string(),
+                worker: runtime.label(),
+                reason,
+            },
+        )?;
     Ok(ModelInfo {
         name: name.to_string(),
         role: summary.role,
@@ -852,7 +860,7 @@ fn intel_model_info(
         loaded,
         media: Vec::new(),
         prefix_store_megabytes: 0,
-        host: ModelHost::IntelWorker,
+        host: ModelHost::LanguageWorker(runtime),
     })
 }
 
@@ -893,7 +901,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
                 Err(
                     error @ (ServeError::Estimate { .. }
                     | ServeError::CompiledModel { .. }
-                    | ServeError::IntelModel { .. }),
+                    | ServeError::WorkerModel { .. }),
                 ) => {
                     tracing::warn!(model = %name, bundle = %digest, %error, "model left out of the list");
                 }

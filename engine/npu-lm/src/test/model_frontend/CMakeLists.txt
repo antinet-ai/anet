@@ -100,10 +100,8 @@ file(GENERATE
 
 add_executable(test_model_frontend
     test_model_frontend.cpp
-    test_embedding_handler.cpp
     test_gemma_embedding_request.cpp
     "${ANET_NPU_LM_SOURCE_DIR}/common/AutoEmbeddingModel/modeling_gemma_embedding.cpp"
-    "${ANET_NPU_LM_SOURCE_DIR}/server/embedding_handler.cpp"
     "${ANET_NPU_LM_SOURCE_DIR}/common/AutoModel/model_frontend.cpp"
     "${ANET_NPU_LM_SOURCE_DIR}/common/AutoEmbeddingModel/model_extension_embedding.cpp"
     "${ANET_NPU_LM_SOURCE_DIR}/common/AutoModel/model_extension_backend.cpp"
@@ -190,10 +188,7 @@ target_compile_definitions(test_model_frontend PRIVATE
     ANET_NPU_LM_TEST_EMBEDDING_MANIFEST="$<TARGET_FILE_DIR:fake_embedding_extension>/embedding-extension.json")
 add_dependencies(test_model_frontend fake_embedding_extension)
 
-# Exercise the real embedding HTTP handler with a borrowed fake device and no
-# built-in embedding model. This also keeps the limited-model declarations built.
-target_include_directories(test_model_frontend PRIVATE
-    "${ANET_NPU_LM_SOURCE_DIR}/server" "${ANET_NPU_LM_SOURCE_DIR}/pull")
+# Keep the limited-model declarations built.
 target_compile_definitions(test_model_frontend PRIVATE ANET_NPU_LM_LINUX_LIMITED_MODELS)
 find_package(Threads REQUIRED)
 target_link_libraries(test_model_frontend PRIVATE Threads::Threads)

@@ -1,5 +1,5 @@
-# log_privacy tests: what the server log and the model downloads do by default (WP-15).
-# No NPU, no XRT, no Boost, no libcurl to link, so this builds and runs on Linux CI as well as Windows.
+# log_privacy tests: what the request log does by default (WP-15), and no network client in the sources.
+# No NPU, no XRT, no Boost to link, so this builds and runs on Linux CI as well as Windows.
 #   cmake -S src/test/log_privacy -B build-log-privacy && cmake --build build-log-privacy && ctest --test-dir build-log-privacy
 cmake_minimum_required(VERSION 3.22)
 project(log_privacy_tests LANGUAGES CXX)
@@ -8,14 +8,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(ANET_NPU_LM_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../..")
-set(ANET_NPU_LM_REPO_DIR "${CMAKE_CURRENT_LIST_DIR}/../../..")
 
-# The switches, the request-body redaction and the download TLS settings (headers only; curl.h for its constants).
+# The switches and the request-body redaction (headers only).
 add_executable(test_log_privacy test_log_privacy.cpp)
-target_include_directories(test_log_privacy PRIVATE "${ANET_NPU_LM_SOURCE_DIR}/include" "${ANET_NPU_LM_SOURCE_DIR}/pull"
-                           "${ANET_NPU_LM_REPO_DIR}/third_party/curl/include")
+target_include_directories(test_log_privacy PRIVATE "${ANET_NPU_LM_SOURCE_DIR}/include")
 
-# Source checks: every "Model RAW Output" dump goes through one helper, no transfer turns TLS verification off.
+# Source checks: every "Model RAW Output" dump goes through one helper, no source includes a network client.
 add_executable(test_log_privacy_sources test_log_privacy_sources.cpp)
 target_compile_definitions(test_log_privacy_sources PRIVATE ANET_NPU_LM_SOURCE_DIR="${ANET_NPU_LM_SOURCE_DIR}")
 

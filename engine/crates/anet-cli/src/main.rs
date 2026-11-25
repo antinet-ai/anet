@@ -39,6 +39,7 @@ const USAGE: &str = "usage:
              [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--console <dir>]]
              [--typed-runner <anet-typed file>] [--npu-card-worker <anet-npu-card file> --npu-card-cgroup <dir>]
              [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]
+             [--npu-lm-worker <anet-npu-lm-worker file> --npu-lm-cgroup <dir>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
@@ -80,8 +81,11 @@ for an NPU card (Linux) in a card worker started from that executable, capped
 under a group of its own in the delegated cgroup directory `--npu-card-cgroup`;
 the task's settings name the device `npu-card`. `--lm-worker` runs each language
 model whose bundle holds OpenVINO IR (Linux) in a worker started from that
-executable, on the site's `serve.device` (cpu or gpu), capped under a group of
-its own in `--lm-cgroup`. `anet typed import` sends a directory holding one
+executable, on the site's `serve.device` (cpu, gpu, or npu for a model whose
+bundle holds an NPU blob), capped under a group of its own in `--lm-cgroup`.
+`--npu-lm-worker` runs each language model whose bundle holds weights in the AMD
+NPU format (.q4nx, Linux) in a worker started from that executable, on the NPU,
+capped under a group of its own in `--npu-lm-cgroup`. `anet typed import` sends a directory holding one
 .onnx graph, its weight files, tokenizer.json, decision.json and, optionally,
 calibration.json; the service signs it with the site key. `anet import` given
 a directory sends a bundle already signed by a key the site trusts, such as a
@@ -262,6 +266,8 @@ struct Options {
     npu_card_cgroup: Option<PathBuf>,
     lm_worker: Option<PathBuf>,
     lm_cgroup: Option<PathBuf>,
+    npu_lm_worker: Option<PathBuf>,
+    npu_lm_cgroup: Option<PathBuf>,
     description: Option<String>,
     home: Option<PathBuf>,
     admin: Option<String>,
@@ -338,6 +344,12 @@ impl Options {
                 }
                 "--lm-worker" => options.lm_worker = Some(PathBuf::from(value("--lm-worker")?)),
                 "--lm-cgroup" => options.lm_cgroup = Some(PathBuf::from(value("--lm-cgroup")?)),
+                "--npu-lm-worker" => {
+                    options.npu_lm_worker = Some(PathBuf::from(value("--npu-lm-worker")?))
+                }
+                "--npu-lm-cgroup" => {
+                    options.npu_lm_cgroup = Some(PathBuf::from(value("--npu-lm-cgroup")?))
+                }
                 "--description" => options.description = Some(value("--description")?),
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
@@ -648,6 +660,18 @@ async fn serve_until(
             cgroup_directory,
         },
     );
+    let npu_lm_worker = worker_and_cgroup(
+        &options.npu_lm_worker,
+        &options.npu_lm_cgroup,
+        "--npu-lm-worker",
+        "--npu-lm-cgroup",
+    )?
+    .map(
+        |(executable, cgroup_directory)| anet_serve::LmWorkerConfig {
+            executable,
+            cgroup_directory,
+        },
+    );
     let config = ServeConfig {
         listener_path: options.socket(),
         store_root: folders.store,
@@ -671,6 +695,7 @@ async fn serve_until(
         typed_runner: options.typed_runner.clone(),
         npu_card,
         lm_worker,
+        npu_lm_worker,
         socket_group: options.socket_group.clone(),
         release,
     };
@@ -1378,6 +1403,35 @@ mod tests {
     fn options(arguments: &[&str]) -> Options {
         let arguments: Vec<String> = arguments.iter().map(|text| text.to_string()).collect();
         Options::parse(&arguments).unwrap()
+    }
+
+    /// specs/0107 NAB-6: the AMD NPU worker is named with the cgroup its processes are capped in.
+    #[test]
+    fn the_npu_language_worker_comes_with_its_cgroup() {
+        let both = options(&["--npu-lm-worker", "w", "--npu-lm-cgroup", "g"]);
+        assert_eq!(
+            worker_and_cgroup(
+                &both.npu_lm_worker,
+                &both.npu_lm_cgroup,
+                "--npu-lm-worker",
+                "--npu-lm-cgroup"
+            )
+            .unwrap(),
+            Some((PathBuf::from("w"), PathBuf::from("g")))
+        );
+        let alone = options(&["--npu-lm-worker", "w"]);
+        let error = worker_and_cgroup(
+            &alone.npu_lm_worker,
+            &alone.npu_lm_cgroup,
+            "--npu-lm-worker",
+            "--npu-lm-cgroup",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("--npu-lm-worker needs --npu-lm-cgroup"),
+            "{error}"
+        );
     }
 
     #[test]

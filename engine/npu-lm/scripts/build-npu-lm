@@ -15,7 +15,7 @@ docker_platform="linux/amd64"
 base="ubuntu@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
 image="anet-npu-lm-build:0084-amd64"
 # The runtime's unit tests that need neither an NPU nor a model file.
-unit_tests="top_k sampler http_guard prefix_slot_cache prompt_reuse raw_rgb8 chat_tools chat_continue ignore_eos model_backend model_list_platform"
+unit_tests="top_k sampler prefix_slot_cache prompt_reuse raw_rgb8 chat_tools chat_continue ignore_eos model_backend model_list_platform"
 
 missing=$(python3 -I - "$repository/engine/npu-lm/third-party.lock" "$repository/vendor/npu-lm" <<'PY'
 import json, sys

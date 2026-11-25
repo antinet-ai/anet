@@ -267,6 +267,7 @@ dependencies = [
  "anet-worker-channel",
  "anet-worker-protocol",
  "cc",
+ "serde",
  "serde_json",
  "thiserror",
 ]
