@@ -51,6 +51,15 @@
 #include <google/protobuf/io/zero_copy_stream_impl.h>
 
 
+
+// The header's checksums guard against corruption, not attack: anyone can compute them, so a
+// fuzzing build skips only their comparison to reach the parsing behind them (specs/0104, CFU-1).
+#if defined(FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
+#define ANET_ACCEL_CHECKSUM_MATCHES(matches) ((void)(matches), true)
+#else
+#define ANET_ACCEL_CHECKSUM_MATCHES(matches) (matches)
+#endif
+
 namespace anet_accel_rt
 {
 
@@ -404,7 +413,7 @@ anet_accel_status Hef::Impl::validate_hef_header(const hef__header_t &header, MD
     CHECK(hef_file_residue_size == header.hef_proto_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF file length does not match");
 
-    CHECK(0 == memcmp(&calculated_md5, &header.distinct.v0.expected_md5, sizeof(MD5_SUM_t)), ANET_ACCEL_HEF_FILE_CORRUPTED,
+    CHECK(ANET_ACCEL_CHECKSUM_MATCHES(0 == memcmp(&calculated_md5, &header.distinct.v0.expected_md5, sizeof(MD5_SUM_t))), ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF md5 does not match");
 
     return ANET_ACCEL_SUCCESS;
@@ -421,7 +430,7 @@ anet_accel_status Hef::Impl::validate_hef_header(const hef__header_t &header, co
     CHECK(hef_file_residue_size == header.hef_proto_size + header.distinct.v1.ccws_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF file length does not match");
 
-    CHECK(0 == memcmp(&crc_32, &header.distinct.v1.crc, sizeof(crc_32)), ANET_ACCEL_HEF_FILE_CORRUPTED,
+    CHECK(ANET_ACCEL_CHECKSUM_MATCHES(0 == memcmp(&crc_32, &header.distinct.v1.crc, sizeof(crc_32))), ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF crc does not match");
 
     return ANET_ACCEL_SUCCESS;
@@ -447,7 +456,7 @@ anet_accel_status Hef::Impl::validate_hef_header(const hef__header_t &header, co
     CHECK(hef_file_residue_size == header.hef_proto_size + non_proto_size, ANET_ACCEL_HEF_FILE_CORRUPTED,
        "HEF file length does not match");
 
-    CHECK(0 == memcmp(&calculated_xxh3_64bits, &xxh3_64bits_from_hef, sizeof(calculated_xxh3_64bits)), ANET_ACCEL_HEF_FILE_CORRUPTED,
+    CHECK(ANET_ACCEL_CHECKSUM_MATCHES(0 == memcmp(&calculated_xxh3_64bits, &xxh3_64bits_from_hef, sizeof(calculated_xxh3_64bits))), ANET_ACCEL_HEF_FILE_CORRUPTED,
         "HEF xxhash does not match, calculated: {}, expected: {}", calculated_xxh3_64bits, xxh3_64bits_from_hef);
 
     return ANET_ACCEL_SUCCESS;
@@ -673,6 +682,10 @@ anet_accel_status Hef::Impl::parse_hef_memview(const MemoryView &hef_memview)
     case HEADER_VERSION_1: {
         auto status = fill_v1_hef_header(hef_header, hef_reader);
         CHECK_SUCCESS(status);
+        // Checked before any size below is computed from it, so no subtraction wraps and no hash
+        // reads past the buffer (found by the model-parser fuzz target, specs/0104 CFU-2).
+        CHECK(hef_header.distinct.v1.ccws_size <= hef_memview.size() - HEF_HEADER_SIZE_V1, ANET_ACCEL_HEF_FILE_CORRUPTED,
+            "Invalid HEF - its header states sections larger than the file");
 
         auto proto_and_ccw_buffer = hef_memview.data() + HEF_HEADER_SIZE_V1;
         auto proto_size = hef_memview.size() - HEF_HEADER_SIZE_V1 - hef_header.distinct.v1.ccws_size;
@@ -693,6 +706,10 @@ anet_accel_status Hef::Impl::parse_hef_memview(const MemoryView &hef_memview)
     case HEADER_VERSION_2: {
         auto status = fill_v2_hef_header(hef_header, hef_reader);
         CHECK_SUCCESS(status);
+        // Checked before any size below is computed from it, so no subtraction wraps and no hash
+        // reads past the buffer (found by the model-parser fuzz target, specs/0104 CFU-2).
+        CHECK(hef_header.distinct.v2.ccws_size <= hef_memview.size() - HEF_HEADER_SIZE_V2, ANET_ACCEL_HEF_FILE_CORRUPTED,
+            "Invalid HEF - its header states sections larger than the file");
 
         auto proto_and_ccw_buffer = hef_memview.data() + HEF_HEADER_SIZE_V2;
         auto proto_size = hef_memview.size() - HEF_HEADER_SIZE_V2 - hef_header.distinct.v2.ccws_size;
@@ -713,6 +730,12 @@ anet_accel_status Hef::Impl::parse_hef_memview(const MemoryView &hef_memview)
     {
         auto status = fill_v3_hef_header(hef_header, hef_reader);
         CHECK_SUCCESS(status);
+        // The protobuf and the padding after it must lie inside the buffer before either is hashed
+        // or parsed (found by the model-parser fuzz target, specs/0104 CFU-2).
+        CHECK(hef_header.hef_proto_size <= hef_memview.size() - HEF_HEADER_SIZE_V3, ANET_ACCEL_HEF_FILE_CORRUPTED,
+            "Invalid HEF - its header states sections larger than the file");
+        CHECK(hef_header.distinct.v3.hef_padding_size <= hef_memview.size() - HEF_HEADER_SIZE_V3 - hef_header.hef_proto_size,
+            ANET_ACCEL_HEF_FILE_CORRUPTED, "Invalid HEF - its header states sections larger than the file");
 
         auto proto_and_ccw_buffer = hef_memview.data() + HEF_HEADER_SIZE_V3;
         auto proto_size = hef_memview.size() - HEF_HEADER_SIZE_V3 - hef_header.distinct.v3.ccws_size_with_padding - hef_header.distinct.v3.additional_info_size;
@@ -905,6 +928,11 @@ Expected<CoreOpMetadataPtr> Hef::Impl::create_metadata_per_arch(const ProtoHEFCo
     TRY_V(auto dynamic_contexts, HefUtils::parse_dynamic_contexts(core_op, m_supported_features, get_device_arch(), hef_version, hef_reader, ccws_offset,
                                                                     is_aligned_ccws_on()));
     TRY(auto config_channels_info,  parse_config_channels_info(core_op));
+
+    // A model with no dynamic context would be read past its end below (found by the model-parser
+    // fuzz target, specs/0104 CFU-2).
+    CHECK_AS_EXPECTED(!dynamic_contexts.empty(), ANET_ACCEL_HEF_FILE_CORRUPTED,
+        "Invalid HEF - network group {} has no dynamic context", core_op.network_group_metadata.network_group_name());
 
     // If const input layer is found in the preliminary context, or first dynamic context we can't use fast batch switch
     const auto can_fast_batch_switch =

@@ -106,7 +106,11 @@ Expected<Buffer> Buffer::create(const uint8_t *src, size_t size, const BufferSto
 {
     auto buffer = create(size, params);
     CHECK_EXPECTED(buffer);
-    std::memcpy(static_cast<void*>(buffer->m_data), static_cast<const void*>(src), size);
+    // An empty source may be a null pointer, which memcpy may not be given even for zero bytes
+    // (found by the model-parser fuzz target, specs/0104 CFU-2).
+    if (size != 0) {
+        std::memcpy(static_cast<void*>(buffer->m_data), static_cast<const void*>(src), size);
+    }
     return buffer;
 }
 
