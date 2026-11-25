@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-3 and HWC-5 for the NVIDIA workstation GPU, NVIDIA data-center GPU and Jetson rows (wave 1); specs/0085's "next spec" and specs/0102's CUDA release; TODO.md "Hardware coverage (specs/0080)", item "NVIDIA GPUs and data-center GPUs" (owed: signed CUDA releases, install and update, CUDA libraries and the minimum driver in the SBOM) |
 | Affects | `engine/crates/anet-cli` (engine variants, the release role, a `jetpack6` feature), `engine/crates/anet-explain` (the driver check), `engine/crates/anet-sbom` (CUDA components), `engine/scripts/release.sh`, new `engine/scripts/cuda-settings.sh`, `engine/scripts/build-cuda`, `.github/workflows/release.yml`, `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-25 ("continue, finish everything left for wave one") |
@@ -62,14 +62,14 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| CRL-1 | Unit test of the variant of a build without features; the CUDA builds name theirs. | |
-| CRL-2 | Release tests: a CPU engine refuses a `-cuda` release and a CUDA role is formed. | |
-| CRL-3 | `bash -n`; both scripts read the file. | |
-| CRL-4 | `bash -n`; the compiler-version refusal run on this Mac. | |
-| CRL-5 | `anet-sbom` unit tests of the components. | |
-| CRL-6 | Unit test of the comparison; the CUDA build compiles the driver call. | |
-| CRL-7 | Review of the workflow. | |
-| CRL-8 | Review. | |
+| CRL-1 | Unit test of the variant of a build without features; the CUDA builds name theirs. | 2026-11-25: `an_engine_takes_only_releases_of_its_own_variant` asserts `EngineVariant::of_this_build()` is `Cpu` without features; `jetpack6` implies `cuda` in `anet-cli`, `anet-serve` and `anet-explain`. The CUDA builds' variants are owed with their builds. |
+| CRL-2 | Release tests: a CPU engine refuses a `-cuda` release and a CUDA role is formed. | Run 2026-11-25: `cargo test -p anet-cli --bin anet release::` passes 15 tests; the new test checks the roles `engine-linux-x86-64-cuda` and `engine-linux-aarch64-cuda-jetpack6`, a CPU engine refusing a CUDA release ("its role is engine-linux-x86-64-cuda, and this machine takes engine-linux-x86-64"), a CUDA engine accepting it and refusing a CPU release. |
+| CRL-3 | `bash -n`; both scripts read the file. | 2026-11-25: `bash -n` passes for `cuda-settings.sh`, `build-cuda` and `release.sh`; both source the file, and an unknown variant stops with "no CUDA variant cuda-jetpack7 for linux-aarch64". |
+| CRL-4 | `bash -n`; the refusals. | Run 2026-11-25 from a clean clone: on macOS "CUDA releases are built for Linux only, not macos-aarch64"; in `anet-release-build:linux-aarch64` without nvcc "needs CUDA compiler 13.4.92 on PATH, and there is no nvcc" (the first run exited 127 with no message, since `pipefail` stopped the script inside the command substitution; fixed); with an nvcc reporting V13.2.51 "is built with CUDA compiler 13.4.92, and nvcc on PATH reports 13.2.51". A full CUDA release build is owed. |
+| CRL-5 | `anet-sbom` tests of the components. | Run 2026-11-25: `cargo test -p anet-sbom` passes 13 tests; `accelerator_and_cuda_requirements_are_listed` writes a document with `--cuda-toolkit 13.4.92 --cuda-driver-minimum 13.0` that validates against the CycloneDX 1.7 schema, with `anet-cuda:cublas@13.4.92` (library, `anet:linked` static) and `anet-cuda-driver@13.0` (device-driver, `minimum-cuda`) in the engine's dependencies, and refuses `--cuda-toolkit` alone. |
+| CRL-6 | Unit test of the comparison; the CUDA build compiles the driver call. | Run 2026-11-25: `a_cuda_driver_older_than_the_build_is_refused_naming_both_versions` passes (12.8 refused under 13.0, naming both; 12.6 accepted for 12.6). The driver call compiles only with the CUDA toolkit, whose image did not fit this Mac's disk; owed with the CUDA builds. |
+| CRL-7 | Review of the workflow. | 2026-11-25: job `build-cuda` (three variants) builds in the CUDA images, signs, checks glibc 2.34, verifies `anet version` with the driver stub, signs with Sigstore and uploads; `publish` waits for it and its `anet-<n>-*` pattern takes the CUDA archives. The workflow parses as YAML. A run needs runners with about 18 GB free. |
+| CRL-8 | Review. | 2026-11-25: the driver rows of the CUDA and Jetson sections name CRL-2, CRL-5 and CRL-6; a replaced (hostile) driver stays uncontrolled. |
 | Owed | A CUDA release built, signed and installed on the build machine, its archive size recorded; an update between two CUDA releases; a CPU engine refusing it; the driver refusal on a machine with an old driver; the cause of the non-reproducible CUDA build. | TODO.md "Not yet verified" |
 
 ## Design
@@ -92,3 +92,4 @@ Out of scope:
 ## Status log
 
 - 2026-11-25: Drafted and approved by Ibrahim Rayamah's instruction of that day.
+- 2026-11-25: Implemented. Also: `release/public/install.sh` takes `--variant <cuda|cuda-jetpack6>` and checks `libcuda.so.1` for it, so a site can install a CUDA release (CRL-2 then keeps it there). Owed (TODO.md): a CUDA release built and installed, an update between CUDA releases, the CUDA build compiling CRL-6's driver call, the driver refusal on an old driver, the archive sizes, and the cause of the non-reproducible build.
