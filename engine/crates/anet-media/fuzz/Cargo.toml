@@ -29,3 +29,8 @@ path = "fuzz_targets/decode_audio.rs"
 test = false
 doc = false
 bench = false
+
+# The engine's patch of opus-decoder (specs/0104, CFU-6), so the fuzz target runs the code that
+# ships.
+[patch.crates-io]
+opus-decoder = { path = "../../../patches/opus-decoder" }

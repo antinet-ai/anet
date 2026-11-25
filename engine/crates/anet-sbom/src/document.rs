@@ -2,6 +2,7 @@
 //! field order, sorted lists and a serial number derived from the content,
 //! so the same inputs give the same bytes.
 
+use crate::accelerators_lock::{AcceleratorItems, CardRequirements};
 use crate::bundles::BundleComponent;
 use crate::graph::{CrateOrigin, ResolvedCrate};
 use crate::vision_lock::{ItemSource, VisionItem};
@@ -227,13 +228,34 @@ fn bundle_component(bundle: &BundleComponent) -> Component {
     }
 }
 
-fn vision_item_reference(item: &VisionItem) -> String {
-    format!("anet-vision-lock:{}@{}", item.name, item.version)
+/// The lock a pinned item comes from: the vision tier's (specs/0036) or the
+/// accelerators' (specs/0104).
+#[derive(Clone, Copy)]
+enum PinnedLock {
+    Vision,
+    Accelerators,
 }
 
-/// A pinned item of the vision tier (specs/0036, VRL-10): its type follows
-/// its kind, and its hash is that of what the lock fetched.
-fn vision_item_component(item: &VisionItem) -> Component {
+impl PinnedLock {
+    fn reference_prefix(self) -> &'static str {
+        match self {
+            Self::Vision => "anet-vision-lock",
+            Self::Accelerators => "anet-accelerators-lock",
+        }
+    }
+}
+
+fn pinned_item_reference(item: &VisionItem, lock: PinnedLock) -> String {
+    format!("{}:{}@{}", lock.reference_prefix(), item.name, item.version)
+}
+
+fn vision_item_reference(item: &VisionItem) -> String {
+    pinned_item_reference(item, PinnedLock::Vision)
+}
+
+/// A pinned item of a lock (specs/0036, VRL-10; specs/0104, CFU-3): its type
+/// follows its kind, and its hash is that of what the lock fetched.
+fn pinned_item_component(item: &VisionItem, lock: PinnedLock) -> Component {
     let kind = match item.kind.as_str() {
         "model" => "machine-learning-model",
         "font" => "file",
@@ -254,7 +276,7 @@ fn vision_item_component(item: &VisionItem) -> Component {
     properties.push(property("anet:vision-lock-kind", item.kind.clone()));
     Component {
         kind,
-        bom_ref: vision_item_reference(item),
+        bom_ref: pinned_item_reference(item, lock),
         name: item.name.clone(),
         version: Some(item.version.clone()),
         hashes: vec![sha256(&item.sha256)],
@@ -266,6 +288,59 @@ fn vision_item_component(item: &VisionItem) -> Component {
         components: Vec::new(),
         properties,
     }
+}
+
+fn card_driver_reference(requirements: &CardRequirements) -> String {
+    format!(
+        "anet-npu-card-driver:{}@{}",
+        requirements.line, requirements.driver_version
+    )
+}
+
+fn card_firmware_reference(requirements: &CardRequirements) -> String {
+    format!(
+        "anet-npu-card-firmware:{}@{}",
+        requirements.line, requirements.firmware_major
+    )
+}
+
+/// The site software the card runtime needs (specs/0104, CFU-3): the kernel
+/// driver at exactly the runtime's version, which the runtime checks at
+/// start, and the card firmware of the line's major version.
+fn card_requirement_components(requirements: &CardRequirements) -> [Component; 2] {
+    let requirement =
+        |reference: String, kind: &'static str, name: &str, version: &str, scope: &str| Component {
+            kind,
+            bom_ref: reference,
+            name: name.to_string(),
+            version: Some(version.to_string()),
+            hashes: Vec::new(),
+            licenses: Vec::new(),
+            purl: None,
+            external_references: Vec::new(),
+            components: Vec::new(),
+            properties: vec![
+                property("anet:accelerators-line", requirements.line.clone()),
+                property("anet:required-version", scope),
+                property("anet:installed-by", "site"),
+            ],
+        };
+    [
+        requirement(
+            card_driver_reference(requirements),
+            "device-driver",
+            "npu-card-kernel-driver",
+            &requirements.driver_version,
+            "exact",
+        ),
+        requirement(
+            card_firmware_reference(requirements),
+            "firmware",
+            "npu-card-firmware",
+            &requirements.firmware_major,
+            "major",
+        ),
+    ]
 }
 
 fn engine_component(release: &Release) -> Component {
@@ -312,11 +387,31 @@ pub fn write_bom(
     crates: &[ResolvedCrate],
     bundles: &[BundleComponent],
     vision_items: &[VisionItem],
+    accelerators: Option<&AcceleratorItems>,
 ) -> Result<Vec<u8>, serde_json::Error> {
     let engine = engine_component(release);
     let mut components: Vec<Component> = crates.iter().map(crate_component).collect();
     components.extend(bundles.iter().map(bundle_component));
-    components.extend(vision_items.iter().map(vision_item_component));
+    components.extend(
+        vision_items
+            .iter()
+            .map(|item| pinned_item_component(item, PinnedLock::Vision)),
+    );
+    let accelerator_externals = accelerators.map_or(&[][..], |items| items.externals.as_slice());
+    components.extend(
+        accelerator_externals
+            .iter()
+            .map(|item| pinned_item_component(item, PinnedLock::Accelerators)),
+    );
+    let mut accelerator_references: Vec<String> = accelerator_externals
+        .iter()
+        .map(|item| pinned_item_reference(item, PinnedLock::Accelerators))
+        .collect();
+    if let Some(items) = accelerators {
+        components.extend(card_requirement_components(&items.requirements));
+        accelerator_references.push(card_driver_reference(&items.requirements));
+        accelerator_references.push(card_firmware_reference(&items.requirements));
+    }
     components.sort_by(|left, right| left.bom_ref.cmp(&right.bom_ref));
 
     let mut dependencies: Vec<Dependency> = Vec::with_capacity(components.len() + 1);
@@ -327,11 +422,16 @@ pub fn write_bom(
             .filter(|resolved| resolved.is_workspace_member)
             .map(|resolved| cargo_purl(&resolved.name, &resolved.version))
             .chain(vision_items.iter().map(vision_item_reference))
+            .chain(accelerator_references.iter().cloned())
             .collect(),
     });
-    for item in vision_items {
+    for reference in vision_items
+        .iter()
+        .map(vision_item_reference)
+        .chain(accelerator_references)
+    {
         dependencies.push(Dependency {
-            reference: vision_item_reference(item),
+            reference,
             depends_on: Vec::new(),
         });
     }

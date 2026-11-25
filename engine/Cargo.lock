@@ -210,6 +210,7 @@ dependencies = [
  "anet-engine",
  "anet-gguf",
  "anet-host",
+ "anet-media",
  "anet-test-support",
  "anet-trust",
  "chrono",
@@ -276,6 +277,7 @@ version = "0.1.0"
 dependencies = [
  "hound",
  "jpeg-encoder",
+ "anet-opus",
  "png",
  "rubato",
  "symphonia",
@@ -2469,6 +2471,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anet-opus"
+version = "0.1.1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3188,6 +3197,7 @@ dependencies = [
  "symphonia-codec-vorbis",
  "symphonia-core",
  "symphonia-format-isomp4",
+ "symphonia-format-mkv",
  "symphonia-format-ogg",
  "symphonia-format-riff",
  "symphonia-metadata",
@@ -3294,6 +3304,18 @@ dependencies = [
  "symphonia-common",
  "symphonia-core",
  "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-format-mkv"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d015c5c0558864665894b3f4cbd95e10abb01b9c868e751c72670f326a56360e"
+dependencies = [
+ "lazy_static",
+ "log",
+ "symphonia-common",
+ "symphonia-core",
 ]
 
 [[package]]

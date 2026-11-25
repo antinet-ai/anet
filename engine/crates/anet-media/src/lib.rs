@@ -9,6 +9,7 @@
 //! allocation it asks for.
 
 mod audio;
+mod opus;
 mod resize;
 
 pub use audio::{decode_audio, resample_mono};

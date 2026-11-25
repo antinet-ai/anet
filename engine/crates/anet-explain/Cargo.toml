@@ -14,6 +14,7 @@ cuda = ["anet-lm/cuda"]
 anet-engine = { path = "../anet-engine" }
 anet-gguf = { path = "../anet-gguf" }
 anet-host = { path = "../anet-host" }
+anet-media = { path = "../anet-media" }
 anet-trust = { path = "../anet-trust" }
 encoding_rs = "0.8.34"
 thiserror = "2.0.3"
