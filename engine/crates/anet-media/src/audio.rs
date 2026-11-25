@@ -1,6 +1,7 @@
-//! Audio clips (specs/0026, specs/0099 SPL-1 and SPL-2): WAV, FLAC, MP3, AAC in MP4 or M4A and
-//! Vorbis in Ogg, recognised from the bytes, decoded by `symphonia` into mono f32 samples, and
-//! resampled by `rubato` to the rate a model takes (SPL-3).
+//! Audio clips (specs/0026, specs/0099 SPL-1 and SPL-2): WAV, FLAC, MP3, AAC in MP4 or M4A,
+//! Vorbis in Ogg, and Opus in Ogg or WebM (specs/0104, CFU-5), recognised from the bytes, decoded
+//! by `symphonia` (Opus by `opus-decoder`) into mono f32 samples, and resampled by `rubato` to the
+//! rate a model takes (SPL-3).
 
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -20,7 +21,8 @@ use crate::{AudioBounds, DecodedAudio, MediaError};
 
 const MAX_CHANNELS: usize = 8;
 const MAX_SAMPLE_RATE: u32 = 384_000;
-const SUPPORTED_FORMATS: &str = "WAV, FLAC, MP3, AAC in MP4 or M4A, or Vorbis in Ogg";
+const SUPPORTED_FORMATS: &str =
+    "WAV, FLAC, MP3, AAC in MP4 or M4A, Vorbis in Ogg, or Opus in Ogg or WebM";
 /// Frames per block the resampler works in; it rounds this to a size that suits the two rates.
 const RESAMPLER_CHUNK_FRAMES: usize = 1024;
 
@@ -52,9 +54,12 @@ fn decode_unguarded(bytes: &[u8], bounds: &AudioBounds) -> Result<DecodedAudio, 
         });
     };
     if parameters.codec == CODEC_ID_OPUS {
-        return Err(MediaError::UnsupportedAudioCodec {
-            codec: "Opus".to_owned(),
-        });
+        return crate::opus::decode_opus_track(
+            reader.as_mut(),
+            track_id,
+            parameters.extra_data.as_deref(),
+            bounds,
+        );
     }
     let stated_rate = parameters.sample_rate;
     if let Some(rate) = stated_rate {
@@ -230,7 +235,11 @@ fn check_channels(channels: usize) -> Result<(), MediaError> {
     Ok(())
 }
 
-fn check_duration(frames: u64, rate: u32, bounds: &AudioBounds) -> Result<(), MediaError> {
+pub(crate) fn check_duration(
+    frames: u64,
+    rate: u32,
+    bounds: &AudioBounds,
+) -> Result<(), MediaError> {
     let seconds = frames as f64 / f64::from(rate);
     if seconds > bounds.max_seconds {
         return Err(MediaError::AudioTooLong {

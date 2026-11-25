@@ -172,13 +172,36 @@ fn decodes_each_compressed_format_keeping_the_tone() {
     }
 }
 
+/// specs/0104, CFU-5: Opus in Ogg (mono, as Firefox records) and in WebM (stereo, as Chrome
+/// records), both one second of a 440 Hz sine made by ffmpeg 8.1.1's libopus encoder, decode at
+/// 48 kHz with the encoder's pre-skip dropped.
 #[test]
-fn refuses_opus_naming_it() {
-    let error = decode_audio(&fixture("tone-440.opus"), &BOUNDS).expect_err("Opus");
-    assert!(
-        matches!(&error, MediaError::UnsupportedAudioCodec { codec } if codec == "Opus"),
-        "{error}"
-    );
+fn decodes_opus_in_ogg_and_webm() {
+    for name in ["tone-440.opus", "tone-440-stereo.webm"] {
+        let decoded = decode_audio(&fixture(name), &BOUNDS)
+            .unwrap_or_else(|error| panic!("{name} did not decode: {error}"));
+        assert_eq!(decoded.sample_rate, 48_000, "{name}");
+        let seconds = decoded.samples.len() as f64 / 48_000.0;
+        assert!((0.95..=1.05).contains(&seconds), "{name} lasts {seconds} s");
+        let frequency = tone_frequency(&decoded.samples, 48_000);
+        assert!(
+            (frequency - FIXTURE_TONE_HZ).abs() < 5.0,
+            "{name} holds {frequency} Hz"
+        );
+        assert!(
+            decoded
+                .samples
+                .iter()
+                .all(|sample| (-1.0..=1.0).contains(sample))
+        );
+    }
+}
+
+#[test]
+fn refuses_an_opus_clip_longer_than_the_bound() {
+    let short = AudioBounds { max_seconds: 0.5 };
+    let error = decode_audio(&fixture("tone-440-stereo.webm"), &short).expect_err("too long");
+    assert!(matches!(error, MediaError::AudioTooLong { .. }), "{error}");
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! release (specs/0006): the engine build, every crate compiled into it and
 //! every signed bundle shipped with it.
 
+mod accelerators_lock;
 mod bundles;
 mod document;
 mod graph;
@@ -20,7 +21,8 @@ const USAGE: &str = "usage:
   anet-sbom write --engine <engine directory> --target <triple> --release-version <version>
                   --source-commit <commit> --repository <url> --timestamp <RFC 3339>
                   --key <signing-key.json> --anchors <public-key.json> [--bundle <signed bundle directory>]...
-                  [--vision-lock <third-party.lock> --vision-target <vision target>] --out <file>
+                  [--vision-lock <third-party.lock> --vision-target <vision target>]
+                  [--accelerators-lock <third-party.lock> --accelerators-line <npu-card-5|npu-card-4>] --out <file>
   anet-sbom verify <file> --anchors <public-key.json>";
 
 const ENVELOPE_SUFFIX: &str = ".dsse.json";
@@ -50,6 +52,8 @@ pub enum CliError {
     Bundle(#[from] bundles::BundleError),
     #[error(transparent)]
     VisionLock(#[from] vision_lock::VisionLockError),
+    #[error(transparent)]
+    AcceleratorsLock(#[from] accelerators_lock::AcceleratorsLockError),
     #[error("Could not serialise the bill of materials: {0}")]
     Serialize(#[source] serde_json::Error),
     #[error("{path} is not a bill of materials this tool wrote: {reason}")]
@@ -101,6 +105,7 @@ struct WriteOptions {
     anchors_path: PathBuf,
     bundles: Vec<PathBuf>,
     vision: Option<(PathBuf, String)>,
+    accelerators: Option<(PathBuf, String)>,
     out: PathBuf,
 }
 
@@ -117,6 +122,8 @@ impl WriteOptions {
         let mut bundles = Vec::new();
         let mut vision_lock = None;
         let mut vision_target = None;
+        let mut accelerators_lock = None;
+        let mut accelerators_line = None;
         let mut out = None;
         for (flag, value) in option_pairs(options)? {
             let duplicate = || CliError::Usage(format!("{flag} was given twice"));
@@ -132,6 +139,12 @@ impl WriteOptions {
                 "--bundle" => bundles.push(PathBuf::from(value)),
                 "--vision-lock" => set_once(&mut vision_lock, PathBuf::from(value), duplicate)?,
                 "--vision-target" => set_once(&mut vision_target, value.clone(), duplicate)?,
+                "--accelerators-lock" => {
+                    set_once(&mut accelerators_lock, PathBuf::from(value), duplicate)?
+                }
+                "--accelerators-line" => {
+                    set_once(&mut accelerators_line, value.clone(), duplicate)?
+                }
                 "--out" => set_once(&mut out, PathBuf::from(value), duplicate)?,
                 unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
             }
@@ -170,6 +183,16 @@ impl WriteOptions {
                 _ => {
                     return Err(CliError::Usage(
                         "--vision-lock and --vision-target are given together".to_string(),
+                    ));
+                }
+            },
+            accelerators: match (accelerators_lock, accelerators_line) {
+                (Some(lock), Some(line)) => Some((lock, not_blank(line, "--accelerators-line")?)),
+                (None, None) => None,
+                _ => {
+                    return Err(CliError::Usage(
+                        "--accelerators-lock and --accelerators-line are given together"
+                            .to_string(),
                     ));
                 }
             },
@@ -220,8 +243,18 @@ fn write(options: &WriteOptions) -> Result<(), CliError> {
         Some((lock, target)) => vision_lock::shipped_items(lock, target)?,
         None => Vec::new(),
     };
-    let bytes = document::write_bom(&release, &crates, &bundle_components, &vision_items)
-        .map_err(CliError::Serialize)?;
+    let accelerator_items = match &options.accelerators {
+        Some((lock, line)) => Some(accelerators_lock::shipped_items(lock, line)?),
+        None => None,
+    };
+    let bytes = document::write_bom(
+        &release,
+        &crates,
+        &bundle_components,
+        &vision_items,
+        accelerator_items.as_ref(),
+    )
+    .map_err(CliError::Serialize)?;
     let envelope = sign_envelope(SBOM_PAYLOAD_TYPE, &bytes, &signer)?;
 
     let envelope_path = envelope_path(&options.out);

@@ -483,15 +483,8 @@ impl<'a> Tokenizer<'a> {
                             kind: MediaKindName::Audio,
                         }));
                     }
-                    if let Some(required) = capabilities.audio_sample_rate {
-                        if required != *sample_rate {
-                            return Err(TokenizationError::Refused(Refusal::AudioSampleRate {
-                                found: *sample_rate,
-                                required,
-                            }));
-                        }
-                    }
-                    MtmdBitmap::from_audio_data(samples)?
+                    let samples = at_projector_rate(samples, *sample_rate, capabilities)?;
+                    MtmdBitmap::from_audio_data(&samples)?
                 }
             };
             // The projector names every chunk it makes from this bitmap
@@ -608,9 +601,81 @@ fn with_placeholder_content(message: &Message) -> Message {
     }
 }
 
+/// The clip at the rate the projector takes (specs/0104, CFU-4): the
+/// projector's rate is known only where the model is loaded, so a clip at
+/// another rate is resampled here rather than refused by the service.
+fn at_projector_rate<'samples>(
+    samples: &'samples [f32],
+    sample_rate: u32,
+    capabilities: ProjectorCapabilities,
+) -> Result<std::borrow::Cow<'samples, [f32]>, TokenizationError> {
+    match capabilities.audio_sample_rate {
+        Some(required) if required != sample_rate => {
+            let resampled = anet_media::resample_mono(samples, sample_rate, required).map_err(
+                |error| {
+                    tracing::warn!(%error, found = sample_rate, required, "an audio clip could not be resampled");
+                    TokenizationError::Refused(Refusal::AudioSampleRate {
+                        found: sample_rate,
+                        required,
+                    })
+                },
+            )?;
+            Ok(std::borrow::Cow::Owned(resampled))
+        }
+        _ => Ok(std::borrow::Cow::Borrowed(samples)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn audio_projector(rate: Option<u32>) -> ProjectorCapabilities {
+        ProjectorCapabilities {
+            vision: false,
+            audio: true,
+            audio_sample_rate: rate,
+        }
+    }
+
+    #[test]
+    fn a_clip_at_another_rate_is_resampled_to_the_projectors() {
+        let one_second_at_44100: Vec<f32> = (0..44_100)
+            .map(|frame| (frame as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin())
+            .collect();
+        let resampled =
+            at_projector_rate(&one_second_at_44100, 44_100, audio_projector(Some(16_000)))
+                .expect("the clip was not resampled");
+        assert!(matches!(resampled, std::borrow::Cow::Owned(_)));
+        assert!(
+            (15_990..=16_010).contains(&resampled.len()),
+            "one second at 16 kHz has about 16000 frames, not {}",
+            resampled.len()
+        );
+    }
+
+    #[test]
+    fn a_clip_at_the_projectors_rate_or_without_one_is_passed_through() {
+        let clip = vec![0.25_f32; 1600];
+        let same = at_projector_rate(&clip, 16_000, audio_projector(Some(16_000))).unwrap();
+        assert!(matches!(same, std::borrow::Cow::Borrowed(_)));
+        let unnamed = at_projector_rate(&clip, 22_050, audio_projector(None)).unwrap();
+        assert!(matches!(unnamed, std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_resampled_is_refused_with_both_rates() {
+        let clip = vec![0.25_f32; 16];
+        let refusal = at_projector_rate(&clip, 0, audio_projector(Some(16_000)))
+            .expect_err("a rate of zero was resampled");
+        assert!(matches!(
+            refusal,
+            TokenizationError::Refused(Refusal::AudioSampleRate {
+                found: 0,
+                required: 16_000
+            })
+        ));
+    }
 
     // Test helper functions to create chunks without needing a full model
 

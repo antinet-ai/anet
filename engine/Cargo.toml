@@ -44,6 +44,9 @@ resolver = "2"
 # already rewritten token_to_piece_bytes.
 [patch.crates-io]
 llama-cpp-2 = { path = "patches/llama-cpp-2" }
+# opus-decoder 0.1.1 with the collapse-mask shift of celt/vq.rs bounded as libopus bounds it
+# (specs/0104, CFU-6); drop once a release carries the fix.
+opus-decoder = { path = "patches/opus-decoder" }
 
 # The Rust rules table in AGENTS.md, enforced for every crate. Lints that are
 # allow-by-default (dbg_macro, unchecked_time_subtraction) are listed too, so

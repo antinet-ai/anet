@@ -154,7 +154,7 @@ pub enum Refusal {
     MediaNotSupported,
     #[error("The model's projector reads no {kind}")]
     MediaKindNotSupported { kind: MediaKindName },
-    #[error("An audio clip is sampled at {found} Hz, but the projector takes {required} Hz")]
+    #[error("An audio clip sampled at {found} Hz could not be resampled to the {required} Hz the projector takes")]
     AudioSampleRate { found: u32, required: u32 },
     #[error(
         "A message spells the media marker, which only the engine may write for a medium, so the conversation was refused"

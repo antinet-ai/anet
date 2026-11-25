@@ -12,8 +12,11 @@ release = true
 [dependencies]
 png = "0.18.1"
 rubato = "5.1.0"
-# Only the containers and codecs of specs/0099 SPL-1; no metadata readers, no SIMD.
-symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "adpcm", "flac", "mp3", "isomp4", "aac", "ogg", "vorbis"] }
+# Opus in safe Rust, chosen by the RFC 8251 test vectors (specs/0104, CFU-5).
+opus-decoder = "=0.1.1"
+# Only the containers and codecs of specs/0099 SPL-1, and WebM for Opus (specs/0104); no metadata
+# readers, no SIMD.
+symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "adpcm", "flac", "mp3", "isomp4", "aac", "ogg", "vorbis", "mkv"] }
 thiserror = "2.0.3"
 # 0.5.15 panics on crafted baseline JPEGs (zune-image issue 409, found by this
 # crate's fuzz target on 2026-11-08); the fix is in the 0.5.16 release
