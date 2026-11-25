@@ -90,10 +90,10 @@ Waves:
 | GPU | Jetson Orin NX 16 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | CUDA builds for JetPack 6 and 7.2 (0102), not yet run on a Jetson | 1 |
 | GPU | Jetson AGX Orin 64 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | CUDA builds for JetPack 6 and 7.2 (0102), not yet run on a Jetson | 1 |
 | GPU | Jetson Thor T4000 / T5000 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | CUDA build for JetPack 7.2 (0102), not yet run on a Jetson | 1 |
-| GPU | Intel iGPU / Arc | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✓ | Decision models built (0025), not yet run on Intel hardware | 1 |
+| GPU | Intel iGPU / Arc | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✓ | Decision models (0025) and language models (0100, 0108) built, not yet run on Intel hardware | 1 |
 | GPU | AMD Radeon | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ | ✓ | None | 2 |
-| Built-in NPU | Intel Core Ultra NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ static, INT4 | ◐ 26–30B MoE | ◐ | Decision models built (0025), not yet run on Intel hardware | 1 |
-| Built-in NPU | AMD Ryzen AI NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ ≤27B, 4k context | ◐ 35B MoE | ◐ | None | 1 |
+| Built-in NPU | Intel Core Ultra NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ static, INT4 | ◐ 26–30B MoE | ◐ | Decision models (0025) and language models with NPU blobs (0100, 0108) built, not yet run on Intel hardware | 1 |
+| Built-in NPU | AMD Ryzen AI NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ ≤27B, 4k context | ◐ 35B MoE | ◐ | Language-model worker built (0084, 0107), kernels and an NPU run owed | 1 |
 | Built-in NPU | Qualcomm Snapdragon X | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ fixed context | ✗ | ✓ | None | 2 |
 | Built-in NPU | Qualcomm QCS6490 | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ◐ 1B | ✗ | ✗ | ? | None | 2 |
 | Built-in NPU | Apple Neural Engine | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ◐ | ◐ | ✗ | ? | None | 3 |
