@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-5 and HWC-11 for the Jetson Orin Nano 8 GB, Orin NX 16 GB, AGX Orin 64 GB and Jetson Thor T4000 / T5000 rows (wave 1): language models, vision-language models and embedding encoders through llama.cpp's CUDA backend; TODO.md "Hardware coverage (specs/0080)", item "Jetson Orin Nano, Orin NX, AGX Orin and Thor" |
 | Affects | `engine/scripts/build-cuda` (Orin and Thor kernels, a JetPack 6 platform), new `release/linux-build/cuda-jetpack6.Dockerfile`, `engine/crates/anet-explain` (the reservation of a GPU that shares the host's memory), `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-25 ("finish what is left for wave one … If you can't run the test here, just write the code, forget the test, put it in to do") |
@@ -69,12 +69,12 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| JET-1 | The architecture list in `build-cuda`; `build-cuda linux-aarch64` builds with it. | |
-| JET-2 | The image builds for arm64; a changed digest stops it. | |
-| JET-3 | `build-cuda linux-aarch64-jetpack6`; the needed-library check. | |
-| JET-4 | The library tests in each image with the driver stub. | |
-| JET-5 | Unit tests of the reservation for an integrated and a discrete GPU. | |
-| JET-6 | Review. | |
+| JET-1 | The architecture list in `build-cuda`; `build-cuda linux-aarch64` builds with it. | 2026-11-25: `build-cuda` adds `87-real;110-real` for `linux-aarch64` only (x86-64 has no Jetson). The full arm64 rebuild with the two new architectures is owed: it needs about 17 GB (the 8.5 GB CUDA image and the 8.7 GB target volume of specs/0085), and this Mac had 11 GB free; TODO.md. |
+| JET-2 | The image builds for arm64; a changed digest stops it. | 2026-11-25: `anet-cuda-build:0102-linux-aarch64-jetpack6` built from the five archives (nvcc 12.6.85, cudart 12.6.77, cccl 12.6.77, profiler API 12.6.77, cuBLAS 12.6.4.1), each checked; with one digit of the nvcc digest changed the build stopped at `sha256sum -c` ("archive.tar.xz: FAILED"). The first build was empty: the legacy image builder in use does not take a heredoc in `RUN`, so the list is inline and the step now ends by testing that `nvcc` and `libcublas_static.a` exist. |
+| JET-3 | `build-cuda linux-aarch64-jetpack6`; the needed-library check. | 2026-11-25, from a `git archive` snapshot of a5f7269e: `anet` 05a0d2cc… and `anet-worker` 8cb1516a… (CUDAARCHS `87-real`, host compiler GCC 13.3 for nvcc), both passing the check that `libcuda.so.1` is the only CUDA library needed. |
+| JET-4 | The library tests in each image with the driver stub. | 2026-11-25: JetPack 6 image, `cargo test --release -p anet-explain --features cuda --lib` with Qwen3-0.6B, bge-small and gemma-3-270m: 103 of 103 in 520 s; llama.cpp logged "CUDA driver is a stub library" and answered on the CPU, as designed. The arm64 CUDA 13 image's run is owed with JET-1. |
+| JET-5 | Unit tests of the reservation for an integrated and a discrete GPU. | 2026-11-25: `memory::tests` pass 6 of 6 on macOS arm64, among them `a_gpu_sharing_the_host_memory_reserves_the_device_copy_too`, `a_discrete_gpu_reserves_the_entry_size` and `an_integrated_gpu_shares_the_host_memory_and_a_discrete_one_does_not`. |
+| JET-6 | Review. | 2026-11-25: `security/threat-model.md` section "The Jetson builds of the engine (specs/0102)". |
 | Owed | A Jetson Orin on JetPack 6, one on JetPack 7.2 and a Jetson Thor each load the Qwen3-0.6B test model on `CUDA0`, answer as the CPU does, and report the host memory of the load. | TODO.md "Not yet verified" |
 
 ## Design
@@ -101,3 +101,4 @@ Out of scope:
 ## Status log
 
 - 2026-11-25: Drafted and approved by Ibrahim Rayamah's instruction of that day.
+- 2026-11-25: Implemented. Found on the way: the build mounts the working tree, so an edit made while it runs breaks it; Jetson builds now run from a `git archive` snapshot of the commit. A half-configured CMake folder left in the target volume by a failed configure stops later runs ("No rule to make target 'Makefile'"); removing the volume clears it. Owed (TODO.md): the full arm64 CUDA 13 rebuild and its tests (disk), and the runs on Jetson Orin (JetPack 6 and 7.2) and Thor.

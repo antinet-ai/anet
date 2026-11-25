@@ -254,6 +254,17 @@ With the `cuda` feature, `anet` and `anet-worker` carry llama.cpp's CUDA backend
 | A CUDA library the site does not control is loaded at run time | The build fails if `anet` or `anet-worker` needs any CUDA library but the driver | CUD-4 | Linux arm64 in Docker |
 | The driver on the site is not one the build supports, or is replaced | Not controlled yet: the driver is the site's; the next spec records the minimum driver version with the CUDA release and in the SBOM | next spec | Not controlled |
 
+### The Jetson builds of the engine (specs/0102)
+
+The arm64 CUDA build carries kernels for Jetson Orin (8.7) and Thor (11.0) beside the server GPUs, for JetPack 7.2. A second build for Orin on JetPack 6 links CUDA 12.6.3's runtime and cuBLAS statically from NVIDIA's Jetson redistributable archives. On a Jetson the only CUDA code loaded is JetPack's driver, and the GPU's memory is the module's RAM.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A changed Jetson CUDA archive enters the build | Each archive is taken only at the SHA-256 pinned from NVIDIA's manifest; the image build stops on a mismatch | JET-2 | Linux arm64 in Docker |
+| A CUDA library the site does not control is loaded at run time | The build fails if `anet` or `anet-worker` needs any CUDA library but the driver | JET-3 | Linux arm64 in Docker |
+| A load on a GPU that shares the host's RAM takes memory the budget did not count, starving the vendor's software | The load reserves the device's copy as well as the host's share | JET-5 | Unit tests on macOS arm64 |
+| JetPack's driver is not one the build supports, or is replaced | Not controlled yet: the driver is the site's; the signed CUDA release spec records the minimum driver | next spec | Not controlled |
+
 ### The AMD NPU language-model runtime (specs/0084)
 
 `engine/npu-lm/` holds the language-model runtime for AMD Ryzen AI NPUs, its NPU engine libraries, the sources of its NPU kernels, its launch library and its GGUF-to-Q4NX weight converter, imported whole and renamed as Antinet's (`anet_npu_lm`). It reads GGUF, Q4NX and tokenizer files and parses chat templates and grammars; the kernels it loads are programs the NPU executes. The upstream tree's prebuilt engine libraries and kernels are left out, and Antinet builds both from source. As imported, its command line and server carry a model downloader and an update check that reach the internet; neither is built.
