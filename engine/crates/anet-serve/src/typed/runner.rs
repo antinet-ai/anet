@@ -9,7 +9,9 @@ use crate::worker::protocol::{Packet, ProtocolError, WireFile};
 use crate::worker::transport::{ChannelReader, ChannelWriter, SentDescriptor};
 use anet_trust::{Sha256Digest, TypedModelEntry, TypedRuntimeEntry, VerifiedBundle};
 use anet_typed_decision::RawDecision;
-use anet_typed_protocol::{FromRunner, RUNNER_PACKET_LIMITS, RUNNER_PROTOCOL_VERSION, ToRunner};
+use anet_typed_protocol::{
+    FromRunner, RUNNER_PACKET_LIMITS, RUNNER_PROTOCOL_VERSION, RunnerDevice, ToRunner,
+};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
@@ -41,6 +43,13 @@ pub(crate) fn executable_digest(executable: &Path) -> Result<Sha256Digest, Serve
             path: executable.to_path_buf(),
             source: error,
         })
+}
+
+/// The verified runtime bundle a runner loads, its entry, and the device to load on.
+pub(crate) struct RunnerRuntime<'a> {
+    pub(crate) bundle: VerifiedBundle,
+    pub(crate) entry: &'a TypedRuntimeEntry,
+    pub(crate) device: RunnerDevice,
 }
 
 pub(crate) struct RunnerProcess {
@@ -82,11 +91,15 @@ impl RunnerProcess {
         executable: &Path,
         bundle: VerifiedBundle,
         entry: &TypedModelEntry,
-        runtime: VerifiedBundle,
-        runtime_entry: &TypedRuntimeEntry,
+        runtime: RunnerRuntime<'_>,
         memory_bytes: u64,
         threads: u32,
     ) -> Result<(Self, u64), ServeError> {
+        let RunnerRuntime {
+            bundle: runtime,
+            entry: runtime_entry,
+            device,
+        } = runtime;
         let mut command = Command::new(executable);
         command
             .arg("runner")
@@ -139,7 +152,7 @@ impl RunnerProcess {
             bundle,
             runtime,
         };
-        match runner.set_up(entry, runtime_entry, threads) {
+        match runner.set_up(entry, runtime_entry, threads, device) {
             Ok(peak_resident_bytes) => Ok((runner, peak_resident_bytes)),
             Err(error) => {
                 end(&mut runner.child);
@@ -153,6 +166,7 @@ impl RunnerProcess {
         entry: &TypedModelEntry,
         runtime_entry: &TypedRuntimeEntry,
         threads: u32,
+        device: RunnerDevice,
     ) -> Result<u64, ServeError> {
         match self.ask(
             &ToRunner::Hello {
@@ -171,7 +185,17 @@ impl RunnerProcess {
             entry.decision.as_str(),
         ];
         names.extend(entry.weights.iter().map(String::as_str));
-        self.hand_over(HandedBundle::Runtime, &runtime_entry.library)?;
+        for name in runtime_entry.runtime_files() {
+            self.hand_over(HandedBundle::Runtime, name)?;
+        }
+        let cuda_libraries = match device {
+            RunnerDevice::Cpu => Vec::new(),
+            RunnerDevice::Cuda { .. } => runtime_entry
+                .cuda
+                .as_ref()
+                .map(|cuda| cuda.libraries.clone())
+                .unwrap_or_default(),
+        };
         for name in names {
             self.hand_over(HandedBundle::Model, name)?;
         }
@@ -182,6 +206,8 @@ impl RunnerProcess {
                 tokenizer: entry.tokenizer.clone(),
                 decision: entry.decision.clone(),
                 threads,
+                device,
+                cuda_libraries,
             },
             &[],
         )? {
@@ -390,4 +416,62 @@ fn unexpected(what: &str, reply: &FromRunner) -> ServeError {
     ServeError::WorkerExited(format!(
         "the typed-decision runner answered {what} with {reply:?}"
     ))
+}
+
+/// specs/0111 GDR-6: the runner's device from the site's setting. A GPU site needs a runtime
+/// bundle with the CUDA provider; a CPU-only bundle is refused naming it, never used instead.
+pub(crate) fn runner_device(
+    site_device: anet_trust::ServeDevice,
+    runtime_entry: &TypedRuntimeEntry,
+) -> Result<RunnerDevice, ServeError> {
+    match site_device {
+        anet_trust::ServeDevice::Cpu => Ok(RunnerDevice::Cpu),
+        anet_trust::ServeDevice::Gpu => {
+            if runtime_entry.cuda.is_none() {
+                return Err(ServeError::TypedBundle(format!(
+                    "the site's device is gpu, and the typed-decision runtime bundle (ONNX Runtime {} for {}) carries no CUDA provider; import the CUDA runtime bundle or set the device to cpu",
+                    runtime_entry.version, runtime_entry.platform
+                )));
+            }
+            Ok(RunnerDevice::Cuda { index: 0 })
+        }
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    fn runtime_entry(cuda: bool) -> TypedRuntimeEntry {
+        TypedRuntimeEntry {
+            format_version: anet_trust::typed::TYPED_RUNTIME_FORMAT_VERSION,
+            platform: "linux-x86_64".to_string(),
+            version: "1.28.0".to_string(),
+            library: "libonnxruntime.so.1.28.0".to_string(),
+            cuda: cuda.then(|| anet_trust::TypedRuntimeCuda {
+                providers: vec!["libonnxruntime_providers_cuda.so".to_string()],
+                libraries: vec!["libcudart.so.13".to_string()],
+            }),
+        }
+    }
+
+    /// specs/0111 GDR-6: a GPU site loads on CUDA device 0 with a CUDA runtime, is refused with a
+    /// CPU-only one, and a CPU site loads on the CPU whatever the runtime carries.
+    #[test]
+    fn the_device_follows_the_site_and_the_runtime() {
+        assert_eq!(
+            runner_device(anet_trust::ServeDevice::Gpu, &runtime_entry(true)).unwrap(),
+            RunnerDevice::Cuda { index: 0 }
+        );
+        let refused = runner_device(anet_trust::ServeDevice::Gpu, &runtime_entry(false))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("no CUDA provider"), "{refused}");
+        for cuda in [false, true] {
+            assert_eq!(
+                runner_device(anet_trust::ServeDevice::Cpu, &runtime_entry(cuda)).unwrap(),
+                RunnerDevice::Cpu
+            );
+        }
+    }
 }

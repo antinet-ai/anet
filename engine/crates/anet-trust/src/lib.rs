@@ -34,8 +34,8 @@ pub use security_log::{
 };
 pub use store::{BundleSummary, CheckedManifest, ModelStore, PROJECTOR_FILE_NAME};
 pub use typed::{
-    TypedBundleError, TypedModelEntry, TypedRuntimeEntry, check_typed_bundle, check_typed_manifest,
-    check_typed_runtime_bundle,
+    TypedBundleError, TypedModelEntry, TypedRuntimeCuda, TypedRuntimeEntry, check_typed_bundle,
+    check_typed_manifest, check_typed_runtime_bundle,
 };
 pub use vision::{VisionBundleFiles, VisionChip, VisionRole};
 

@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use anet_typed_decision::{RawDecision, RawQuestion};
 use anet_typed_protocol::{
-    FromRunner, INVALID_REQUEST, RUNNER_PACKET_LIMITS, RUNNER_PROTOCOL_VERSION, TOO_MANY_OPTIONS,
-    ToRunner,
+    FromRunner, INVALID_REQUEST, RUNNER_PACKET_LIMITS, RUNNER_PROTOCOL_VERSION, RunnerDevice,
+    TOO_MANY_OPTIONS, ToRunner,
 };
 use anet_worker_channel::framing::{Packet, ProtocolError, WireFile};
 use anet_worker_channel::transport::{ChannelReader, ChannelWriter, ReceivedDescriptor};
@@ -427,7 +427,20 @@ pub fn run_channel() -> Result<(), Error> {
                 tokenizer,
                 decision,
                 threads,
-            } => match load_from(&files, &runtime, &graph, &tokenizer, &decision, threads) {
+                device,
+                cuda_libraries,
+            } => match load_from(
+                &files,
+                &LoadRequest {
+                    runtime: &runtime,
+                    graph: &graph,
+                    tokenizer: &tokenizer,
+                    decision: &decision,
+                    threads,
+                    device,
+                    cuda_libraries: &cuda_libraries,
+                },
+            ) {
                 Ok((loaded, reply)) => {
                     model = Some(loaded);
                     reply
@@ -450,14 +463,88 @@ pub fn run_channel() -> Result<(), Error> {
     Ok(())
 }
 
+/// What a `Load` asks for, by the names the files were handed under.
+struct LoadRequest<'a> {
+    runtime: &'a str,
+    graph: &'a str,
+    tokenizer: &'a str,
+    decision: &'a str,
+    threads: u32,
+    device: RunnerDevice,
+    cuda_libraries: &'a [String],
+}
+
+/// specs/0111 GDR-5: the CUDA provider has no RUNPATH and the runner's environment is cleared, so
+/// each NVIDIA library is loaded by its full path first; a library already loaded satisfies the
+/// provider's NEEDED entry of the same SONAME.
+#[cfg(all(unix, feature = "cuda"))]
+fn load_cuda_libraries(paths: &[PathBuf]) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    for path in paths {
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| format!("{} holds a NUL byte", path.display()))?;
+        // SAFETY: a NUL-terminated path; the library stays loaded for the life of the runner.
+        let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+        if handle.is_null() {
+            // SAFETY: dlerror returns the thread's last loader error as a C string, or null.
+            let reason = unsafe { libc::dlerror() };
+            let reason = if reason.is_null() {
+                "no reason given".to_string()
+            } else {
+                // SAFETY: a non-null dlerror result is a NUL-terminated string.
+                unsafe { std::ffi::CStr::from_ptr(reason) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            return Err(format!("{} could not be loaded: {reason}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(all(unix, feature = "cuda")))]
+fn load_cuda_libraries(_paths: &[PathBuf]) -> Result<(), String> {
+    Err("this runner was built without CUDA; the service asked for a CUDA device".to_string())
+}
+
+/// The engine's device request for a `Load`, with the libraries loaded first for CUDA.
+fn device_for(files: &Files, request: &LoadRequest<'_>) -> Result<DeviceRequest, String> {
+    match request.device {
+        RunnerDevice::Cpu => {
+            if !request.cuda_libraries.is_empty() {
+                return Err("a CPU load names CUDA libraries".to_string());
+            }
+            Ok(DeviceRequest::Cpu)
+        }
+        RunnerDevice::Cuda { index } => {
+            if request.cuda_libraries.is_empty() {
+                return Err("a CUDA load names no CUDA libraries".to_string());
+            }
+            let paths = request
+                .cuda_libraries
+                .iter()
+                .map(|name| files.path(name))
+                .collect::<Result<Vec<_>, _>>()?;
+            load_cuda_libraries(&paths)?;
+            let index =
+                i32::try_from(index).map_err(|_| format!("{index} is not a device index"))?;
+            Ok(DeviceRequest::Cuda(index))
+        }
+    }
+}
+
 fn load_from(
     files: &Files,
-    runtime: &str,
-    graph: &str,
-    tokenizer: &str,
-    decision: &str,
-    threads: u32,
+    request: &LoadRequest<'_>,
 ) -> Result<(Box<dyn Engine>, FromRunner), String> {
+    let LoadRequest {
+        runtime,
+        graph,
+        tokenizer,
+        decision,
+        threads,
+        ..
+    } = *request;
     files.check_one_directory(runtime)?;
     let threads = usize::try_from(threads)
         .ok()
@@ -474,7 +561,7 @@ fn load_from(
         decision: files.path(decision)?,
         arch: None,
         weights: Vec::new(),
-        device: DeviceRequest::Cpu,
+        device: device_for(files, request)?,
         threads: Some(threads),
     };
     load_runtime(&files.path(runtime)?)?;

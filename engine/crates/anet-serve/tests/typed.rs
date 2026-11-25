@@ -76,6 +76,7 @@ fn import_runtime(site: &Site) -> Sha256Digest {
         platform: platform.name().to_string(),
         version,
         library,
+        cuda: None,
     };
     std::fs::write(
         source.join(TYPED_RUNTIME_ENTRY_FILE),

@@ -257,8 +257,27 @@ pub struct TypedRuntimeEntry {
     pub platform: String,
     /// The ONNX Runtime release, `1.<minor>.<patch>`.
     pub version: String,
-    /// The library file, the bundle's only other file.
+    /// The library file; without `cuda`, the bundle's only other file.
     pub library: String,
+    /// The CUDA provider and the NVIDIA libraries a GPU build carries (specs/0111, GDR-1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cuda: Option<TypedRuntimeCuda>,
+}
+
+/// The files beside the library of ONNX Runtime's GPU build: its provider libraries, and the
+/// NVIDIA libraries in the order the runner loads them (specs/0111, GDR-1 and GDR-5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypedRuntimeCuda {
+    pub providers: Vec<String>,
+    pub libraries: Vec<String>,
+}
+
+fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['/', '\\', '\0', ':'])
+        && !name.starts_with('.')
+        && name != TYPED_RUNTIME_ENTRY_FILE
 }
 
 impl ModelRole {
@@ -317,24 +336,51 @@ impl TypedRuntimeEntry {
                 ),
             ));
         }
-        let plain = !entry.library.is_empty()
-            && !entry.library.contains(['/', '\\', '\0', ':'])
-            && !entry.library.starts_with('.')
-            && entry.library != TYPED_RUNTIME_ENTRY_FILE;
-        if !plain {
+        if !is_plain_file_name(&entry.library) {
             return Err(invalid(
                 "library",
                 format!("{:?} is not a plain file name", entry.library),
             ));
         }
+        if let Some(cuda) = &entry.cuda {
+            if cuda.providers.is_empty() || cuda.libraries.is_empty() {
+                return Err(invalid(
+                    "cuda",
+                    "a CUDA runtime names its providers and its NVIDIA libraries".to_string(),
+                ));
+            }
+            let mut seen = std::collections::BTreeSet::from([entry.library.as_str()]);
+            for name in cuda.providers.iter().chain(&cuda.libraries) {
+                if !is_plain_file_name(name) {
+                    return Err(invalid(
+                        "cuda",
+                        format!("{name:?} is not a plain file name"),
+                    ));
+                }
+                if !seen.insert(name.as_str()) {
+                    return Err(invalid("cuda", format!("{name:?} is named twice")));
+                }
+            }
+        }
         Ok(entry)
     }
 
-    /// The bundle lists exactly the entry and the library.
+    /// Every file the runner is handed: the library, then the CUDA files when the build has them.
+    pub fn runtime_files(&self) -> Vec<&str> {
+        let mut files = vec![self.library.as_str()];
+        if let Some(cuda) = &self.cuda {
+            files.extend(cuda.providers.iter().map(String::as_str));
+            files.extend(cuda.libraries.iter().map(String::as_str));
+        }
+        files
+    }
+
+    /// The bundle lists exactly the entry and the runtime's files.
     pub fn check_files(&self, listed: &[FileEntry]) -> Result<(), TypedBundleError> {
         let mut names: Vec<&str> = listed.iter().map(|file| file.name.as_str()).collect();
         names.sort_unstable();
-        let mut expected = vec![TYPED_RUNTIME_ENTRY_FILE, self.library.as_str()];
+        let mut expected = self.runtime_files();
+        expected.push(TYPED_RUNTIME_ENTRY_FILE);
         expected.sort_unstable();
         if names != expected {
             return Err(invalid(
@@ -372,6 +418,47 @@ mod tests {
     use super::*;
     use crate::digest::Sha256Digest;
     use serde_json::json;
+
+    fn cuda_entry() -> serde_json::Value {
+        json!({
+            "format_version": 1,
+            "platform": "linux-x86_64",
+            "version": "1.28.0",
+            "library": "libonnxruntime.so.1.28.0",
+            "cuda": {
+                "providers": ["libonnxruntime_providers_shared.so", "libonnxruntime_providers_cuda.so"],
+                "libraries": ["libcudart.so.13", "libcublasLt.so.13", "libcublas.so.13"]
+            }
+        })
+    }
+
+    /// specs/0111 GDR-1: a CUDA runtime lists exactly its library, providers and NVIDIA
+    /// libraries; repeated, pathed or missing names are refused.
+    #[test]
+    fn a_cuda_runtime_lists_exactly_its_files() {
+        let entry = TypedRuntimeEntry::parse(&serde_json::to_vec(&cuda_entry()).unwrap()).unwrap();
+        assert_eq!(entry.runtime_files().len(), 6);
+        let mut names = entry.runtime_files();
+        names.push(TYPED_RUNTIME_ENTRY_FILE);
+        entry.check_files(&listed(&names)).unwrap();
+        assert!(
+            entry
+                .check_files(&listed(&names[..names.len() - 2]))
+                .is_err()
+        );
+        let mut repeated = cuda_entry();
+        repeated["cuda"]["libraries"] = json!(["libcudart.so.13", "libcudart.so.13"]);
+        assert!(TypedRuntimeEntry::parse(&serde_json::to_vec(&repeated).unwrap()).is_err());
+        let mut pathed = cuda_entry();
+        pathed["cuda"]["providers"] = json!(["../libonnxruntime_providers_cuda.so"]);
+        assert!(TypedRuntimeEntry::parse(&serde_json::to_vec(&pathed).unwrap()).is_err());
+        let mut empty = cuda_entry();
+        empty["cuda"]["libraries"] = json!([]);
+        assert!(TypedRuntimeEntry::parse(&serde_json::to_vec(&empty).unwrap()).is_err());
+        let mut library_again = cuda_entry();
+        library_again["cuda"]["libraries"] = json!(["libonnxruntime.so.1.28.0"]);
+        assert!(TypedRuntimeEntry::parse(&serde_json::to_vec(&library_again).unwrap()).is_err());
+    }
 
     fn listed(names: &[&str]) -> Vec<FileEntry> {
         names

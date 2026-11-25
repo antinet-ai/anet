@@ -267,6 +267,15 @@ The arm64 CUDA build carries kernels for Jetson Orin (8.7) and Thor (11.0) besid
 | A load on a GPU that shares the host's RAM takes memory the budget did not count, starving the vendor's software | The load reserves the device's copy as well as the host's share | JET-5 | Unit tests on macOS arm64 |
 | JetPack's driver is older than the build supports | The JetPack 6 build refuses a GPU load below CUDA 12.6 and the JetPack 7.2 build below 13.0, and the SBOM states the minimum | CRL-5, CRL-6 | Unit tests on macOS arm64 |
 
+### The CUDA typed-decision runtime (specs/0111)
+
+A typed-decision runtime bundle may carry ONNX Runtime's GPU build with its CUDA provider and the NVIDIA libraries the provider needs (CUDA runtime, cuBLAS, cuRAND, cuDNN). The runner loads each NVIDIA library by its path among the handed sealed copies before ONNX Runtime, so no search path is consulted.
+
+| Threat | Control | IDs | Shown on |
+|---|---|---|---|
+| A changed or added NVIDIA library is loaded into the runner | The bundle lists exactly the entry, the library, the providers and the libraries the entry names, under the release's signature; the runner loads only the handed sealed copies by full path; links are refused at packaging | GDR-1, GDR-2, GDR-5 | macOS arm64 (tests); the GPU run is owed |
+| A GPU site silently runs decisions on the CPU | A GPU site with a CPU-only runtime bundle is refused naming it | GDR-6 | macOS arm64 (tests) |
+
 ### The AMD NPU language-model runtime (specs/0084)
 
 `engine/npu-lm/` holds the language-model runtime for AMD Ryzen AI NPUs, its NPU engine libraries, the sources of its NPU kernels, its launch library and its GGUF-to-Q4NX weight converter, imported whole and renamed as Antinet's (`anet_npu_lm`). It reads GGUF, Q4NX and tokenizer files and parses chat templates and grammars; the kernels it loads are programs the NPU executes. The upstream tree's prebuilt engine libraries and kernels are left out, and Antinet builds both from source. As imported, its command line and server carry a model downloader and an update check that reach the internet; neither is built.

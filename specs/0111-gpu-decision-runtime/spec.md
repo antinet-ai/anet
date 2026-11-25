@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2 for the NVIDIA workstation GPU and NVIDIA data-center GPU rows (wave 1), the families Tr through Enc as ONNX graphs; TODO.md "Hardware coverage (specs/0080)", item "NVIDIA GPUs and data-center GPUs" (owed: "ONNX Runtime with the TensorRT and CUDA providers for the other families") |
 | Affects | `engine/crates/anet-trust` (the CUDA files of a typed-decision runtime bundle), `engine/crates/anet-sign` (`typed-runtime --cuda-libraries`), `typed/crates/anet-typed-protocol` (the device of a load), `typed/crates/anet-typed-runner` (the CUDA load from the handed files), `engine/crates/anet-serve` (the device chosen from the site's setting), new `engine/scripts/arrange-onnx-gpu-runtime`, `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-25 ("continue, finish everything left for wave one") |
@@ -59,13 +59,13 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| GDR-1 | `anet-trust` unit tests: a CUDA entry and its files; a missing, extra, repeated or pathed file refused; the CPU entry unchanged. | |
-| GDR-2 | `anet-sign` test packaging a fixture archive and library folder; each refusal. | |
-| GDR-3 | The script on the NuGet package; a wrong digest refused. | |
-| GDR-4 | Protocol round-trip tests. | |
-| GDR-5 | Unit test of the load order; the runner built with `runtime-from-bundle,cuda` compiles. | |
-| GDR-6 | `anet-serve` unit tests of the device choice and refusal. | |
-| GDR-7 | Review. | |
+| GDR-1 | `anet-trust` unit tests: a CUDA entry and its files; a missing, extra, repeated or pathed file refused; the CPU entry unchanged. | Run 2026-11-25: `cargo test -p anet-trust --lib typed::` passes 7 of 7; `a_cuda_runtime_lists_exactly_its_files` checks the six runtime files, a bundle missing two refused, and a repeated, a pathed, an empty and a library-repeating CUDA list each refused; the six tests of specs/0048 pass unchanged. |
+| GDR-2 | `anet-sign` tests; packaging the real GPU build. | Run 2026-11-25: `cargo test -p anet-sign` passes 14 tests, among them the load order (cudart, cublasLt, cublas, curand, cuDNN graph, the other cuDNN libraries sorted, cuDNN last), a missing library and a link refused ("never a link"), and the option taken once. `anet-sign typed-runtime` on the arranged NuGet build with placeholder NVIDIA files wrote and signed a bundle of 11 files whose entry names the providers and the eight libraries in that order (digest 4a54dfa7…); `--platform linux-aarch64` was refused. |
+| GDR-3 | The script on the NuGet package; a wrong digest refused. | Run 2026-11-25: on `Microsoft.ML.OnnxRuntime.Gpu.Linux` 1.28.0 (6d82b065…) the script wrote `VERSION_NUMBER` 1.28.0 and `lib/` with `libonnxruntime.so.1.28.0` (27,648,080 bytes), `libonnxruntime_providers_cuda.so` and `libonnxruntime_providers_shared.so`; with an all-zero digest it stopped naming both digests. |
+| GDR-4 | Protocol round-trip tests. | Run 2026-11-25: `cargo test -p anet-typed-protocol` passes; CPU and CUDA loads round-trip, and a load with an unknown device field is refused. |
+| GDR-5 | The runner built with `runtime-from-bundle` and with `runtime-from-bundle,cuda`. | Run 2026-11-25: both `cargo check -p anet-typed-runner` builds pass and `cargo clippy ... --features runtime-from-bundle,cuda -- -D warnings` reports nothing. The load order is the entry's (GDR-2); a CPU load naming CUDA libraries and a CUDA load naming none are refused in `device_for`. The CUDA load itself is owed (no GPU). |
+| GDR-6 | `anet-serve` unit tests of the device choice and refusal. | Run 2026-11-25: `the_device_follows_the_site_and_the_runtime` passes: GPU site with a CUDA runtime gets CUDA device 0, with a CPU-only runtime it is refused ("carries no CUDA provider"), a CPU site gets the CPU either way. The service hands every runtime file and the libraries' order to the runner. |
+| GDR-7 | Review. | 2026-11-25: `security/threat-model.md`, typed decisions, the CUDA runtime row. |
 | Owed | A typed decision model answering on an NVIDIA GPU from the signed CUDA runtime, its answers against the CPU's, and its memory. | TODO.md "Not yet verified" |
 
 ## Design
@@ -90,3 +90,4 @@ Out of scope:
 ## Status log
 
 - 2026-11-25: Drafted and approved by Ibrahim Rayamah's instruction of that day.
+- 2026-11-25: Implemented. The runner protocol is version 3; the runner and the service move together, as every release ships both. Owed (TODO.md): the real NVIDIA libraries packaged (from NVIDIA's CUDA 13 and cuDNN 9 redistributables), a typed model answering on an NVIDIA GPU from the bundle, its answers against the CPU's and its memory; arm64 GPU builds.

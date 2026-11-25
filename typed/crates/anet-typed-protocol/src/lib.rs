@@ -7,8 +7,20 @@ use anet_worker_channel::framing::{PacketLimits, WireFile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Version 2 (specs/0048) names the runtime in the load and reports the peak memory.
-pub const RUNNER_PROTOCOL_VERSION: u32 = 2;
+/// Version 2 (specs/0048) names the runtime in the load and reports the peak memory; version 3
+/// (specs/0111, GDR-4) names the device.
+pub const RUNNER_PROTOCOL_VERSION: u32 = 3;
+
+/// Where the runner loads its model (specs/0111, GDR-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RunnerDevice {
+    Cpu,
+    /// A CUDA device by its index, with the runtime bundle's NVIDIA libraries.
+    Cuda {
+        index: u32,
+    },
+}
 
 /// The most one packet may hold either way: a request body is bounded by the service first, and
 /// a reply carries scores for at most 256 questions of at most 255 options.
@@ -33,14 +45,17 @@ pub enum ToRunner {
         file: WireFile,
     },
     /// Load ONNX Runtime from the handed runtime library, then the model from the files handed
-    /// over: the graph, its tokenizer and its decision configuration, on the CPU with this many
-    /// threads.
+    /// over: the graph, its tokenizer and its decision configuration, on the device named, with
+    /// this many CPU threads.
     Load {
         runtime: String,
         graph: String,
         tokenizer: String,
         decision: String,
         threads: u32,
+        device: RunnerDevice,
+        /// The runtime bundle's NVIDIA libraries in the order to load them; empty for the CPU.
+        cuda_libraries: Vec<String>,
     },
     /// Score every question about the state; `questions` is the engine's question JSON.
     Decide {
@@ -96,6 +111,17 @@ mod tests {
                 tokenizer: "tokenizer.json".into(),
                 decision: "decision.json".into(),
                 threads: 3,
+                device: RunnerDevice::Cpu,
+                cuda_libraries: Vec::new(),
+            },
+            ToRunner::Load {
+                runtime: "libonnxruntime.so.1.28.0".into(),
+                graph: "model.onnx".into(),
+                tokenizer: "tokenizer.json".into(),
+                decision: "decision.json".into(),
+                threads: 3,
+                device: RunnerDevice::Cuda { index: 0 },
+                cuda_libraries: vec!["libcudart.so.13".into(), "libcublas.so.13".into()],
             },
             ToRunner::Decide {
                 state: json!("hello"),
