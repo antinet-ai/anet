@@ -45,26 +45,21 @@ done
 release_image="anet-release-build:${release_platform}"
 docker build --platform "$docker_platform" --build-arg "BASE=$base" -t "$release_image" \
   "$repository/release/linux-build" >/dev/null
+# shellcheck source=engine/scripts/cuda-settings.sh
+. "$repository/engine/scripts/cuda-settings.sh"
 if [ "$platform" = linux-aarch64-jetpack6 ]; then
   cuda_image="anet-cuda-build:0102-${platform}"
   docker build --platform "$docker_platform" --build-arg "RELEASE_IMAGE=$release_image" -t "$cuda_image" \
     -f "$repository/release/linux-build/cuda-jetpack6.Dockerfile" "$repository/release/linux-build" >/dev/null
-  # JetPack 6 runs only on Orin.
-  cuda_architectures="87-real"
+  cuda_settings cuda-jetpack6 linux-aarch64
 else
   cuda_image="anet-cuda-build:0085-${platform}"
   docker build --platform "$docker_platform" --build-arg "RELEASE_IMAGE=$release_image" \
     --build-arg "CUDA_REPOSITORY_ARCH=$cuda_repository_arch" -t "$cuda_image" \
     -f "$repository/release/linux-build/cuda.Dockerfile" "$repository/release/linux-build" >/dev/null
-  # Turing (75) to Blackwell (121), with PTX for 120 so a newer GPU compiles the kernels at load
-  # time.
-  cuda_architectures="75-real;80-real;86-real;89-real;90-real;100-real;120;121-real"
-  if [ "$platform" = linux-aarch64 ]; then
-    # Jetson Orin (87) and Thor (110) on JetPack 7.2 get real kernels only: its driver (CUDA 13.2)
-    # cannot compile PTX made by this newer toolkit (specs/0102 JET-1).
-    cuda_architectures="$cuda_architectures;87-real;110-real"
-  fi
+  cuda_settings cuda "$platform"
 fi
+cuda_architectures="$ANET_CUDA_ARCHITECTURES"
 mkdir -p "$output"
 model_mounts=()
 model_names=(chat embedding sliding-window)
@@ -87,7 +82,7 @@ if [ -n "${ANET_CUDA_BUILD_JOBS:-}" ]; then
 fi
 docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
   ${jobs_setting[@]+"${jobs_setting[@]}"} \
-  -e "CUDAARCHS=$cuda_architectures" -e "CUDAFLAGS=-Xcompiler=-fPIC" -e "RUN_TESTS=${test_models[*]:+yes}" \
+  -e "CUDAARCHS=$cuda_architectures" -e "CUDA_FEATURES=$ANET_CUDA_FEATURES" -e "CUDA_EXPLAIN_FEATURE=$ANET_CUDA_EXPLAIN_FEATURE" -e "CUDAFLAGS=-Xcompiler=-fPIC" -e "RUN_TESTS=${test_models[*]:+yes}" \
   -e CARGO_TARGET_DIR=/tmp/target -e CARGO_HOME=/tmp/cargo-home \
   -v "$repository:/source:ro" \
   -v "$target_volume:/tmp/target" \
@@ -95,7 +90,7 @@ docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME
   ${model_mounts[@]+"${model_mounts[@]}"} \
   -w /source/engine "$cuda_image" bash -c '
     set -euo pipefail
-    cargo build --release --locked -p anet-cli -p anet-serve --features anet-cli/cuda,anet-serve/cuda \
+    cargo build --release --locked -p anet-cli -p anet-serve --features "$CUDA_FEATURES" \
       --bin anet --bin anet-worker
     for executable in anet anet-worker; do
       needed="$(readelf -d "/tmp/target/release/$executable" | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p")"
@@ -120,6 +115,6 @@ docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME
       LD_LIBRARY_PATH=/tmp/driver-stub TEST_MODEL=/tmp/test-models/chat.gguf \
         ANET_TEST_EMBEDDING_MODEL=/tmp/test-models/embedding.gguf \
         ANET_TEST_SLIDING_WINDOW_MODEL=/tmp/test-models/sliding-window.gguf \
-        cargo test --release --locked -p anet-explain --features cuda --lib
+        cargo test --release --locked -p anet-explain --features "$CUDA_EXPLAIN_FEATURE" --lib
     fi
   '

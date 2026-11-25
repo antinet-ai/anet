@@ -8,6 +8,8 @@ description = "The anet command line: setup, serve, run, list, status and import
 
 [features]
 cuda = ["anet-serve/cuda"]
+# The CUDA build for Jetson Orin on JetPack 6 (specs/0102, specs/0106 CRL-1).
+jetpack6 = ["cuda", "anet-serve/jetpack6"]
 
 [[bin]]
 name = "anet"

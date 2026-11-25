@@ -105,7 +105,10 @@ fn a_release_lists_its_platforms_files() {
     assert_eq!(windows.len(), 11);
     assert!(!windows.contains("anet-host-helper.exe") && !windows.contains("anet-host-helper"));
     assert!(release_files(Platform::MacosAarch64).contains("libanet_client.dylib"));
-    assert_eq!(role(Platform::LinuxAarch64), "engine-linux-aarch64");
+    assert_eq!(
+        role(Platform::LinuxAarch64, EngineVariant::Cpu),
+        "engine-linux-aarch64"
+    );
 }
 
 #[test]
@@ -378,8 +381,14 @@ fn a_linux_release_carries_the_vision_tier_and_installs_it_unpacked() {
 
     // VRL-7: the installed folder checks with its tree, and every change
     // to the tree is found.
-    let reinstalled =
-        check_release_folder(&installed, &anchors_of(&release.keys), PLATFORM, true).unwrap();
+    let reinstalled = check_release_folder(
+        &installed,
+        &anchors_of(&release.keys),
+        PLATFORM,
+        EngineVariant::Cpu,
+        true,
+    )
+    .unwrap();
     verify_files_in_place(&reinstalled).unwrap();
     verify_vision_in_place(&reinstalled).unwrap();
     std::fs::write(vision.join("lib/extra.so"), b"planted").unwrap();
@@ -486,4 +495,50 @@ fn a_damaged_vision_archive_installs_nothing() {
     assert!(!release_folder(prefix.path(), 6).exists());
     assert!(!prefix.path().join("releases/6.partial").exists());
     assert!(ReleaseState::read(prefix.path()).unwrap().is_none());
+}
+
+/// specs/0106, CRL-1 and CRL-2: a build without the CUDA features is the
+/// CPU variant, CUDA roles carry their variant, and an engine refuses a
+/// release of another variant naming both roles.
+#[test]
+fn an_engine_takes_only_releases_of_its_own_variant() {
+    assert_eq!(EngineVariant::of_this_build(), EngineVariant::Cpu);
+    assert_eq!(
+        role(Platform::LinuxX86_64, EngineVariant::Cuda),
+        "engine-linux-x86-64-cuda"
+    );
+    assert_eq!(
+        role(Platform::LinuxAarch64, EngineVariant::CudaJetpack6),
+        "engine-linux-aarch64-cuda-jetpack6"
+    );
+    let names: Vec<String> = release_files(PLATFORM).into_iter().collect();
+    let cuda = signed_with(&names, "engine-linux-x86-64-cuda", BundleKind::Base, 2);
+    let reason = refusal(check_release(
+        &cuda.folder,
+        &anchors_of(&cuda.keys),
+        PLATFORM,
+    ));
+    assert!(
+        reason.contains("its role is engine-linux-x86-64-cuda")
+            && reason.contains("takes engine-linux-x86-64"),
+        "{reason}"
+    );
+    let accepted = check_release_folder(
+        &cuda.folder,
+        &anchors_of(&cuda.keys),
+        PLATFORM,
+        EngineVariant::Cuda,
+        false,
+    )
+    .unwrap();
+    assert_eq!(accepted.number, 2);
+    let cpu = signed(3);
+    let reason = refusal(check_release_folder(
+        &cpu.folder,
+        &anchors_of(&cpu.keys),
+        PLATFORM,
+        EngineVariant::Cuda,
+        false,
+    ));
+    assert!(reason.contains("engine-linux-x86-64-cuda"), "{reason}");
 }
