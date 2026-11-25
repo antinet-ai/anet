@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# This file contains code copied from the flash-linear-attention project.
+# The original source code was licensed under the MIT license and included
+# the following copyright notice:
+# Copyright (c) 2023-2025, Songlin Yang, Yu Zhang

@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Fetches every item of engine/rack-llm/third-party.lock into vendor/rack-llm/ with the micro
+tier's fetcher, which checks each archive's SHA-256 and installs nothing that differs
+(specs/0110 RLR-7). Submodule trees sit inside their parent's folder, so the lock lists each parent
+before its submodules.
+
+Usage: engine/rack-llm/scripts/fetch-third-party [--item <name>]...
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+RACK_LLM_ROOT = Path(__file__).resolve().parent.parent
+REPOSITORY_ROOT = RACK_LLM_ROOT.parent.parent
+FETCHER = REPOSITORY_ROOT / "micro" / "scripts" / "fetch-third-party"
+VENDOR_ROOT = REPOSITORY_ROOT / "vendor" / "rack-llm"
+
+
+def main(arguments: list[str]) -> int:
+    command = [sys.executable, "-I", str(FETCHER), "--lock", str(RACK_LLM_ROOT / "third-party.lock"),
+               "--output", str(VENDOR_ROOT), *arguments]
+    return subprocess.run(command, check=False).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

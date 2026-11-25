@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Triton image-mask and FlashInfer causal attention composite."""
+
+from anet_rack_llm.v1.attention.backends.composite import (
+    MMPrefixAttentionRouting,
+    create_composite_attention_backend,
+)
+from anet_rack_llm.v1.attention.backends.flashinfer import FlashInferBackend
+from anet_rack_llm.v1.attention.backends.triton_attn import TritonAttentionBackend
+
+TritonFlashInferBackend = create_composite_attention_backend(
+    TritonAttentionBackend,
+    FlashInferBackend,
+    name="TritonFlashInferBackend",
+    backend_name="TRITON_FLASHINFER",
+    module=__name__,
+    routing_policy=MMPrefixAttentionRouting,
+    head_sizes=(256, 512),
+    kernel_block_sizes=(64,),
+    device_major=10,
+)

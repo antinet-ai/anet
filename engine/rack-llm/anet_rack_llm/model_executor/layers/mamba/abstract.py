@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+from abc import abstractmethod
+from collections.abc import Iterable
+from math import lcm, prod
+
+import torch
+
+from anet_rack_llm.config import AnetRackLlmConfig, get_layers_from_anet_rack_llm_config
+from anet_rack_llm.model_executor.layers.attention_layer_base import AttentionLayerBase
+from anet_rack_llm.utils.math_utils import round_up
+from anet_rack_llm.utils.torch_utils import get_dtype_size
+from anet_rack_llm.v1.attention.backend import AttentionBackend
+from anet_rack_llm.v1.attention.backends.registry import MambaAttentionBackendEnum
+from anet_rack_llm.v1.attention.selector import get_mamba_attn_backend
+from anet_rack_llm.v1.kv_cache_interface import KVCacheSpec, MambaSpec
+
+
+class MambaBase(AttentionLayerBase):
+    """Base class for Mamba-like layers which support the v1 engine.
+    Inherit from this class if you implement a custom layer.
+    """
+
+    # Contains the KV cache (mamba state) for the layer
+    # in the shape specified by `self.get_state_shape`.
+    kv_cache: tuple[torch.Tensor, ...]
+    supports_dcp: bool = False
+    use_replayssm: bool = False
+    use_flashinfer_replayssm: bool = False
+    state_alignment: int = 1
+    _replayssm_ring_start: torch.Tensor
+    _replayssm_prev_num_accepted: torch.Tensor
+
+    def bind_kv_cache(self, kv_cache: torch.Tensor) -> None:
+        """Unpack a raw ``[B, 1, 1, C]`` int8 page view into per-state views.
+
+        Each block's ``C`` bytes hold the layer's states (e.g. conv, ssm)
+        packed by dtype/shape with the layer's state alignment.
+        """
+        pages = kv_cache.squeeze(dim=(1, 2))
+        states: list[torch.Tensor] = []
+        offset = 0
+        for shape, dtype in zip(self.get_state_shape(), self.get_state_dtype()):
+            nbytes = prod(shape) * get_dtype_size(dtype)
+            state = pages[:, offset : offset + nbytes].view(dtype)
+            states.append(state.view(-1, *shape))
+            offset += round_up(nbytes, self.state_alignment)
+        self.kv_cache = tuple(states)
+
+    @abstractmethod
+    def get_state_shape(self) -> Iterable[tuple[int, ...]]:
+        """Defines the shape of the state.
+        For mamba layers this is usually a (conv_state, ssm_state) tuple.
+        In this case, returns (conv_state_shape, ssm_state_shape).
+        """
+        pass
+
+    @property
+    @abstractmethod
+    def mamba_type(self) -> MambaAttentionBackendEnum:
+        pass
+
+    @property
+    def is_kv_cache_tp_replicated(self) -> bool:
+        return False
+
+    @abstractmethod
+    def get_state_dtype(self) -> tuple[torch.dtype, ...]:
+        pass
+
+    def get_prefill_checkpoint_alignment(self) -> int | None:
+        """Token alignment of the checkpoint offsets this layer can export from
+        inside a prefill, if any; in align mode, the platform makes Mamba blocks
+        multiples of it.
+        """
+        return None
+
+    def get_kv_cache_spec(self, anet_rack_llm_config: AnetRackLlmConfig) -> KVCacheSpec | None:
+        mamba_block_size = anet_rack_llm_config.cache_config.mamba_block_size
+        assert mamba_block_size is not None
+        page_size_padded = anet_rack_llm_config.cache_config.mamba_page_size_padded
+        return MambaSpec(
+            shapes=tuple(self.get_state_shape()),
+            dtypes=self.get_state_dtype(),
+            state_alignment=self.state_alignment,
+            block_stride_alignment=self.state_alignment,
+            block_size=mamba_block_size,
+            page_size_padded=page_size_padded,
+            mamba_type=self.mamba_type,
+            tp_replicated=self.is_kv_cache_tp_replicated,
+            mamba_cache_mode=anet_rack_llm_config.cache_config.mamba_cache_mode,
+            # ReplaySSM verifies the whole window off one checkpoint, so it
+            # never writes the baseline's per-draft-token state slots.
+            num_speculative_blocks=(
+                0
+                if anet_rack_llm_config.cache_config.use_replayssm
+                else anet_rack_llm_config.num_speculative_tokens
+            ),
+        )
+
+    def get_attn_backend(self) -> type[AttentionBackend]:
+        """Get the attention backend class for this Mamba layer."""
+        return get_mamba_attn_backend(self.mamba_type)
+
+
+def get_mamba_prefill_checkpoint_alignment(anet_rack_llm_config: AnetRackLlmConfig) -> int | None:
+    """LCM of the Mamba layers' prefill checkpoint alignments.
+
+    None unless every Mamba layer declares one: the scheduler takes internal
+    checkpoints only when every Mamba group can export them.
+    """
+    alignment = 1
+    for layer in get_layers_from_anet_rack_llm_config(
+        anet_rack_llm_config,
+        MambaBase,  # type: ignore[type-abstract]
+    ).values():
+        layer_alignment = layer.get_prefill_checkpoint_alignment()
+        if layer_alignment is None:
+            return None
+        alignment = lcm(alignment, layer_alignment)
+    return alignment
+
+
+def get_mamba_prefill_checkpoint_grid(anet_rack_llm_config: AnetRackLlmConfig) -> int:
+    """Token grid every Mamba layer keeps its prefill checkpoint offsets on.
+
+    Prefix-cache boundaries, made multiples of the layers' checkpoint alignment
+    (the platform already keeps blocks on it). The scheduler checks offsets
+    against one alignment, so every Mamba spec must use this one.
+    """
+    alignment = get_mamba_prefill_checkpoint_alignment(anet_rack_llm_config)
+    assert alignment is not None
+    cache_config = anet_rack_llm_config.cache_config
+    if cache_config.prefix_match_unit is not None:
+        return lcm(cache_config.prefix_match_unit, alignment)
+    assert cache_config.mamba_block_size is not None
+    return cache_config.mamba_block_size

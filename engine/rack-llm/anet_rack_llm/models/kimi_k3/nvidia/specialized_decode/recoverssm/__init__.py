@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The specialized decode's deferred RecoverSSM (backend ``fp32_deferred``)."""

@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Builds the rack language-model runtime's wheel for Linux (specs/0110 RLR-8) in the CUDA 13.4.3
+# release build image of specs/0085 extended by engine/rack-llm/docker/build.Dockerfile.
+#
+# Two steps, each in its own container:
+#   1. The locked environment: `uv sync --locked` installs every Python package uv.lock pins, each
+#      checked against its SHA-256, wheels only, into a named volume. This is the only step that
+#      reaches the network, and only the package indexes uv.lock names.
+#   2. The wheel, with `--network none`: the CUDA and C++ externals come from vendor/rack-llm (filled
+#      by engine/rack-llm/scripts/fetch-third-party from third-party.lock), CMake never downloads
+#      (FETCHCONTENT_FULLY_DISCONNECTED), the wheel is installed into the locked environment and the
+#      verified-descriptor tests run on Linux.
+#
+# Usage: engine/rack-llm/scripts/build-rack-llm <linux-x86_64|linux-aarch64> <output folder>
+#
+# ANET_RACK_LLM_BUILD_JOBS limits the parallel compile jobs (MAX_JOBS); each CUDA kernel job takes
+# several gigabytes of memory.
+set -euo pipefail
+
+platform="${1:?linux-x86_64 or linux-aarch64}"
+output="${2:?an output folder}"
+repository="$(cd "$(dirname "$0")/../../.." && pwd)"
+rack="$repository/engine/rack-llm"
+vendor="$repository/vendor/rack-llm"
+case "$platform" in
+  linux-x86_64)
+    docker_platform="linux/amd64"
+    base="quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650"
+    cuda_repository_arch="x86_64"
+    uv_arch="x86_64" ;;
+  linux-aarch64)
+    docker_platform="linux/arm64"
+    base="quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb"
+    cuda_repository_arch="sbsa"
+    uv_arch="aarch64" ;;
+  *) echo "build-rack-llm: unknown platform $platform; expected linux-x86_64 or linux-aarch64" >&2; exit 2 ;;
+esac
+
+# Every external must be fetched before Docker starts; name the missing ones.
+missing="$(python3 -I - "$rack/third-party.lock" "$vendor" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+lock_path, vendor_root = Path(sys.argv[1]), Path(sys.argv[2])
+items = json.loads(lock_path.read_text(encoding="utf-8"))["items"]
+print(" ".join(item["name"] for item in items if not (vendor_root / item["destination"]).is_dir()))
+PYTHON
+)"
+if [ -n "$missing" ]; then
+  echo "build-rack-llm: not fetched: $missing (run engine/rack-llm/scripts/fetch-third-party)" >&2
+  exit 1
+fi
+
+release_image="anet-release-build:${platform}"
+cuda_image="anet-cuda-build:0085-${platform}"
+rack_image="anet-rack-llm-build:0110-${platform}"
+docker build --platform "$docker_platform" --build-arg "BASE=$base" -t "$release_image" \
+  "$repository/release/linux-build" >/dev/null
+docker build --platform "$docker_platform" --build-arg "RELEASE_IMAGE=$release_image" \
+  --build-arg "CUDA_REPOSITORY_ARCH=$cuda_repository_arch" -t "$cuda_image" \
+  -f "$repository/release/linux-build/cuda.Dockerfile" "$repository/release/linux-build" >/dev/null
+docker build --platform "$docker_platform" --build-arg "CUDA_IMAGE=$cuda_image" \
+  --build-arg "UV_ARCH=$uv_arch" -t "$rack_image" \
+  -f "$rack/docker/build.Dockerfile" "$rack/docker" >/dev/null
+
+mkdir -p "$output"
+environment_volume="anet-rack-llm-environment-${platform}"
+docker volume create "$environment_volume" >/dev/null
+docker run --rm --platform "$docker_platform" -v "$environment_volume:/environment" "$rack_image" \
+  chown "$(id -u):$(id -g)" /environment
+
+docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e UV_PROJECT_ENVIRONMENT=/environment/venv -e UV_CACHE_DIR=/environment/uv-cache \
+  -v "$rack:/source:ro" \
+  -v "$environment_volume:/environment" \
+  -w /source "$rack_image" \
+  uv sync --locked --no-install-project --group build --no-build
+
+# Turing (7.5) to Blackwell (12.1), PTX for 12.0 so a newer GPU compiles the kernels at load time,
+# as the engine's own CUDA build (engine/scripts/cuda-settings.sh).
+cuda_architectures="7.5 8.0 8.6 8.9 9.0 10.0 12.0+PTX 12.1"
+docker run --rm --platform "$docker_platform" --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e "MAX_JOBS=${ANET_RACK_LLM_BUILD_JOBS:-}" -e NVCC_THREADS=1 -e CMAKE_BUILD_TYPE=Release \
+  -e "TORCH_CUDA_ARCH_LIST=$cuda_architectures" -e ANET_RACK_LLM_TARGET_DEVICE=cuda \
+  -e ANET_RACK_LLM_CUTLASS_SRC_DIR=/tmp/vendor/cutlass \
+  -e ANET_RACK_LLM_FLASH_ATTN_SRC_DIR=/tmp/vendor/flash-attention \
+  -e FLASH_MLA_SRC_DIR=/tmp/vendor/flashmla \
+  -e DEEPGEMM_SRC_DIR=/tmp/vendor/deepgemm \
+  -e FLASH_KDA_SRC_DIR=/tmp/vendor/flashkda \
+  -e TML_FA4_SRC_DIR=/tmp/vendor/tml-fa4 \
+  -e FMHA_SM100_SRC_DIR=/tmp/vendor/fmha-sm100 \
+  -e DEEPSELECT_SRC_DIR=/tmp/vendor/deepselect \
+  -e TRITON_KERNELS_SRC_DIR=/tmp/vendor/triton/python/triton_kernels/triton_kernels \
+  -e UV_OFFLINE=1 -e UV_CACHE_DIR=/environment/uv-cache \
+  -v "$rack:/source:ro" \
+  -v "$vendor:/vendor-fetched:ro" \
+  -v "$environment_volume:/environment" \
+  -v "$(cd "$output" && pwd):/out" \
+  "$rack_image" bash -c '
+    set -euo pipefail
+    if [ -z "$MAX_JOBS" ]; then unset MAX_JOBS; fi
+    export CUDA_HOME="$CUDA_PATH"
+    # The build writes its version module and CMake tree beside the sources, so it runs on a copy.
+    cp -a /source /tmp/source
+    cd /tmp/source
+    /environment/venv/bin/python -I /tmp/source/scripts/assemble-third-party \
+      /tmp/source/third-party.lock /vendor-fetched /tmp/vendor
+    rm -f /out/anet_rack_llm-*.whl /out/SHA256SUMS
+    uv build --wheel --no-build-isolation --python /environment/venv/bin/python --out-dir /out .
+    uv pip install --python /environment/venv/bin/python --no-deps --reinstall /out/anet_rack_llm-*.whl
+    /environment/venv/bin/python -I -m unittest discover -s /tmp/source/tests -v
+    (cd /out && sha256sum anet_rack_llm-*.whl | tee SHA256SUMS)
+  '
