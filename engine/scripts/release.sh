@@ -78,7 +78,11 @@ if [ -n "$cuda" ]; then
     # shellcheck source=engine/scripts/cuda-settings.sh
     . "$repository_root/engine/scripts/cuda-settings.sh"
     cuda_settings "$cuda" "$platform" || exit 1
-    compiler_release="$(nvcc --version 2>/dev/null | sed -n 's/.*, V\([0-9.]*\)$/\1/p')"
+    command -v nvcc >/dev/null || {
+        echo "release.sh: the $cuda variant needs CUDA compiler $ANET_CUDA_COMPILER_VERSION on PATH, and there is no nvcc" >&2
+        exit 1
+    }
+    compiler_release="$(nvcc --version | sed -n 's/.*, V\([0-9.]*\)$/\1/p')"
     [ "$compiler_release" = "$ANET_CUDA_COMPILER_VERSION" ] || {
         echo "release.sh: the $cuda variant is built with CUDA compiler $ANET_CUDA_COMPILER_VERSION, and nvcc on PATH reports ${compiler_release:-none}" >&2
         exit 1
