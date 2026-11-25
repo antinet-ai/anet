@@ -39,8 +39,12 @@ pub enum ServeError {
     },
     #[error("Model {model:?} is compiled for an NPU card and cannot be listed: {reason}")]
     CompiledModel { model: String, reason: String },
-    #[error("Model {model:?} for the Intel language worker cannot be listed: {reason}")]
-    IntelModel { model: String, reason: String },
+    #[error("Model {model:?} for {worker} cannot be listed: {reason}")]
+    WorkerModel {
+        model: String,
+        worker: &'static str,
+        reason: String,
+    },
     #[error("Model {0:?} is busy and its queue is full")]
     QueueFull(String),
     #[error("The session already has its limit of {0} requests in flight")]
@@ -321,7 +325,7 @@ impl ServeError {
             | ServeError::Load(_)
             | ServeError::Estimate { .. }
             | ServeError::CompiledModel { .. }
-            | ServeError::IntelModel { .. }
+            | ServeError::WorkerModel { .. }
             | ServeError::Worker(_)
             | ServeError::Engine(_)
             | ServeError::Embed(_)
@@ -369,7 +373,7 @@ impl ServeError {
             ServeError::Load(_) => "load",
             ServeError::Estimate { .. } => "estimate",
             ServeError::CompiledModel { .. } => "compiled_model",
-            ServeError::IntelModel { .. } => "intel_model",
+            ServeError::WorkerModel { .. } => "worker_model",
             ServeError::Worker(_) => "worker",
             ServeError::Engine(_) => "engine",
             ServeError::ModelRole { .. } => "model_role",

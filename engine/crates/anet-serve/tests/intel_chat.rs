@@ -110,6 +110,7 @@ async fn the_intel_worker_answers_on_the_chat_routes() {
     assert_eq!(load["entry"], format!("{INTEL_MODEL}.xml"));
     assert_eq!(load["device"], "CPU");
     assert!(load["threads"].as_u64().unwrap() >= 1, "{load}");
+    assert_eq!(load["context_tokens"], context_tokens(&site), "{load}");
     let mut handed: Vec<String> = load["files"]
         .as_array()
         .unwrap()
@@ -135,10 +136,12 @@ async fn the_intel_worker_answers_on_the_chat_routes() {
     running.stop().await;
 }
 
-/// ILM-7: tools, images and counts are refused naming the Intel worker before it is asked.
+/// specs/0108 INP-2 to INP-4: tools reach the worker with their definitions and the tool answer
+/// schema, and its answer comes back as a tool call; a response format's schema reaches it and its
+/// answer comes back as written; a count is the worker's.
 #[tokio::test]
 #[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
-async fn what_the_intel_worker_cannot_do_is_refused_before_it_is_asked() {
+async fn tools_schemas_and_counts_reach_the_intel_worker() {
     let site = intel_site(ServeDevice::Cpu);
     let directory = common::site_directory(&site, "stub");
     let asked_path = directory.join("asked.jsonl");
@@ -147,20 +150,44 @@ async fn what_the_intel_worker_cannot_do_is_refused_before_it_is_asked() {
 
     let mut with_tools = intel_chat_body(READ_TAG);
     with_tools["tools"] = read_tag_tool();
-    let mut with_image = intel_chat_body("");
-    with_image["messages"][0]["content"] = serde_json::json!([
-        { "type": "text", "text": "Which gauge?" },
-        { "type": "image_url", "image_url": { "url": png_data_url(8) } }
-    ]);
-    for (body, named) in [(with_tools, "call tools"), (with_image, "read images")] {
-        let (status, answer) = connection
-            .request("POST", "/v1/chat/completions", Some(body))
-            .await;
-        assert_eq!(status, 400, "{answer}");
-        let message = error_message(&answer);
-        assert!(message.contains("the Intel language worker"), "{message}");
-        assert!(message.contains(named), "{message}");
-    }
+    let (status, body) = connection
+        .request("POST", "/v1/chat/completions", Some(with_tools))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let call = &body["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(call["function"]["name"], "read_tag", "{body}");
+    let arguments: serde_json::Value =
+        serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments, serde_json::json!({ "tag": "PT-101" }));
+    let generation = asked(&asked_path).pop().unwrap();
+    assert_eq!(generation["tools"].as_array().unwrap().len(), 1);
+    let schema = generation["json_schema"]
+        .as_str()
+        .expect("the tool answer schema");
+    assert!(schema.contains("tool_calls"), "{schema}");
+
+    let answer_schema = serde_json::json!({
+        "type": "object",
+        "properties": { "answer": { "type": "string" } },
+        "required": ["answer"],
+    });
+    let mut with_format = intel_chat_body("Which valve?");
+    with_format["response_format"] = serde_json::json!({
+        "type": "json_schema",
+        "json_schema": { "name": "answer", "schema": answer_schema },
+    });
+    let (status, body) = connection
+        .request("POST", "/v1/chat/completions", Some(with_format))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let content: serde_json::Value =
+        serde_json::from_str(body["choices"][0]["message"]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(content, serde_json::json!({ "answer": ANSWER }));
+    let generation = asked(&asked_path).pop().unwrap();
+    let sent: serde_json::Value =
+        serde_json::from_str(generation["json_schema"].as_str().unwrap()).unwrap();
+    assert_eq!(sent, answer_schema);
+
     let (status, answer) = connection
         .request(
             "POST",
@@ -171,16 +198,70 @@ async fn what_the_intel_worker_cannot_do_is_refused_before_it_is_asked() {
             })),
         )
         .await;
-    assert_ne!(status, 200, "{answer}");
-    assert!(
-        error_message(&answer).contains("the Intel language worker"),
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        answer["input_tokens"], PROMPT_TOKENS_PER_MESSAGE,
         "{answer}"
     );
+    let count = asked(&asked_path).pop().unwrap();
+    assert_eq!(count["count"].as_array().unwrap().len(), 1, "{count}");
+    running.stop().await;
+}
+
+/// specs/0108 INP-5: an image for a model without a vision part is refused naming the worker and
+/// the missing part, before the worker is asked.
+#[tokio::test]
+#[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
+async fn images_are_refused_naming_the_missing_vision_part() {
+    let site = intel_site(ServeDevice::Cpu);
+    let directory = common::site_directory(&site, "stub");
+    let asked_path = directory.join("asked.jsonl");
+    let running = start_intel(&site, Some(stub_executable(&directory, &asked_path))).await;
+    let mut connection = running.connect().await;
+    let mut with_image = intel_chat_body("");
+    with_image["messages"][0]["content"] = serde_json::json!([
+        { "type": "text", "text": "Which gauge?" },
+        { "type": "image_url", "image_url": { "url": png_data_url(8) } }
+    ]);
+    let (status, answer) = connection
+        .request("POST", "/v1/chat/completions", Some(with_image))
+        .await;
+    assert_eq!(status, 400, "{answer}");
+    let message = error_message(&answer);
+    assert!(message.contains("the Intel language worker"), "{message}");
+    assert!(message.contains("no vision part"), "{message}");
     let generated = asked(&asked_path)
         .into_iter()
         .filter(|record| record.get("messages").is_some())
         .count();
     assert_eq!(generated, 0);
+    running.stop().await;
+}
+
+/// specs/0108 INP-6: with `serve.device` `npu` the IR model loads on the device `NPU`, recorded as
+/// `npu`.
+#[tokio::test]
+#[ignore = "needs TEST_MODEL and ANET_TEST_NPU_CARD_CGROUP"]
+async fn the_npu_setting_loads_the_intel_model_on_the_npu() {
+    let site = intel_site(ServeDevice::Npu);
+    let directory = common::site_directory(&site, "stub");
+    let asked_path = directory.join("asked.jsonl");
+    let running = start_intel(&site, Some(stub_executable(&directory, &asked_path))).await;
+    let mut connection = running.connect().await;
+    let (status, body) = connection
+        .request(
+            "POST",
+            "/v1/chat/completions",
+            Some(intel_chat_body("Which valve?")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(asked(&asked_path)[0]["device"], "NPU");
+    let loads = common::events_named(&site, &running.log, "model_loaded");
+    assert!(
+        loads.iter().any(|event| event["fields"]["device"] == "npu"),
+        "{loads:?}"
+    );
     running.stop().await;
 }
 

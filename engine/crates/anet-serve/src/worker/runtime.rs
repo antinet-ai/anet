@@ -41,7 +41,7 @@ impl ManagedEngine<WithCard<WorkerRuntime>> {
         budget: Arc<EngineBudget>,
         config: WorkerConfig,
         card_workers: Option<CardWorkers>,
-        intel_workers: Option<crate::lm_worker::IntelWorkers>,
+        language_workers: crate::lm_worker::LanguageWorkerSet,
     ) -> Result<Self, ServeError> {
         let supervisor = Arc::new(Supervisor::new(
             config,
@@ -56,7 +56,7 @@ impl ManagedEngine<WithCard<WorkerRuntime>> {
         let runtime = WithCard::new(
             runtime,
             card_workers,
-            intel_workers,
+            language_workers,
             Arc::clone(&store),
             budget,
         );
@@ -110,12 +110,13 @@ impl ModelRuntime for WorkerRuntime {
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         let embedding = info.role.is_embedding();
+        let device = compute_device(settings)?;
         let model = Arc::new_cyclic(|this| WorkerModel {
             parameters: LoadParameters {
                 name: info.name.clone(),
                 bundle: info.digest,
                 embedding,
-                device: compute_device(settings),
+                device,
                 context_tokens: settings.context_tokens,
                 engine: WireEngineSettings::of(settings, info.prefix_store_megabytes),
             },

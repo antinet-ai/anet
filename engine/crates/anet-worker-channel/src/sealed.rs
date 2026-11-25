@@ -37,7 +37,7 @@ pub fn check_sealed(descriptor: BorrowedFd<'_>) -> Result<(), SealError> {
 pub struct SealedMapping {
     address: *mut libc::c_void,
     length: usize,
-    _file: OwnedFd,
+    file: OwnedFd,
 }
 
 // SAFETY: the mapping is read-only and its file sealed against change, so it may be read from any
@@ -50,6 +50,12 @@ impl SealedMapping {
         // SAFETY: the mapping is `length` readable bytes of a file sealed against change, and it
         // lives as long as `self`.
         unsafe { std::slice::from_raw_parts(self.address.cast::<u8>(), self.length) }
+    }
+
+    /// The sealed file itself, which a worker can name as `/proc/self/fd/<n>` for a runtime that
+    /// reads its model by path (specs/0107 NAB-3): the name resolves to this same sealed file.
+    pub fn descriptor(&self) -> BorrowedFd<'_> {
+        self.file.as_fd()
     }
 }
 
@@ -95,6 +101,42 @@ pub fn map_sealed(file: OwnedFd, expected_bytes: u64) -> Result<SealedMapping, S
     Ok(SealedMapping {
         address,
         length,
-        _file: file,
+        file,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+
+    fn sealed_file(bytes: &[u8]) -> OwnedFd {
+        // SAFETY: memfd_create takes a NUL-terminated name and flags; the result is checked.
+        let raw = unsafe { libc::memfd_create(c"sealed-test".as_ptr(), libc::MFD_ALLOW_SEALING) };
+        assert!(
+            raw >= 0,
+            "memfd_create: {}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: `raw` is a descriptor this test just opened and owns.
+        let file = unsafe { OwnedFd::from_raw_fd(raw) };
+        std::fs::File::from(file.try_clone().unwrap())
+            .write_all(bytes)
+            .unwrap();
+        // SAFETY: F_ADD_SEALS on a descriptor this test owns.
+        let added = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, ALL_SEALS) };
+        assert_eq!(added, 0, "F_ADD_SEALS: {}", std::io::Error::last_os_error());
+        file
+    }
+
+    /// specs/0107 NAB-3: the mapping's descriptor names the same sealed file under /proc/self/fd.
+    #[test]
+    fn the_descriptor_names_the_sealed_file() {
+        let mapping = map_sealed(sealed_file(b"weights"), 7).unwrap();
+        let name = format!("/proc/self/fd/{}", mapping.descriptor().as_raw_fd());
+        assert_eq!(std::fs::read(&name).unwrap(), b"weights");
+        assert_eq!(mapping.bytes(), b"weights");
+        check_sealed(mapping.descriptor()).unwrap();
+    }
 }

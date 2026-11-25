@@ -100,6 +100,7 @@ pub fn stub_worker() {
                 template_settings,
                 tools,
                 settings,
+                json_schema,
             } => {
                 let record = serde_json::json!({
                     "owner": owner,
@@ -107,6 +108,7 @@ pub fn stub_worker() {
                     "template_settings": template_settings,
                     "tools": tools,
                     "settings": settings,
+                    "json_schema": json_schema,
                     "frames": received.packet.blobs.iter().map(Vec::len).collect::<Vec<_>>(),
                 });
                 let mut file = std::fs::OpenOptions::new()
@@ -124,6 +126,28 @@ pub fn stub_worker() {
                         cached_tokens: 0,
                     },
                 );
+                // A worker held to a schema (specs/0108) writes the schema's answer as text: the
+                // engine's tool answer with tools, else an object with the answer.
+                if json_schema.is_some() {
+                    let text = match last["content"].as_str() {
+                        Some(READ_TAG) if !tools.is_empty() => serde_json::json!({
+                            "tool_calls": [{ "name": "read_tag", "arguments": { "tag": "PT-101" } }]
+                        }),
+                        Some(_) if !tools.is_empty() => serde_json::json!({ "response": ANSWER }),
+                        _ => serde_json::json!({ "answer": ANSWER }),
+                    }
+                    .to_string();
+                    reply(request, &FromWorker::Piece { text });
+                    reply(
+                        request,
+                        &FromWorker::Generated {
+                            end: GenerationEnd::Finished,
+                            pieces: 1,
+                            tool_calls: Vec::new(),
+                        },
+                    );
+                    continue;
+                }
                 // A model that calls a tool writes no content the chat library lets through.
                 let call = |name: &str| {
                     vec![GeneratedCall {
@@ -196,18 +220,43 @@ pub fn stub_worker() {
                     },
                 );
             }
-            // The Intel worker's load (specs/0100): the stub lists the CPU only, as a machine
-            // without an Intel GPU does.
+            ToWorker::Count {
+                messages,
+                template_settings,
+                tools,
+            } => {
+                let record = serde_json::json!({
+                    "count": messages,
+                    "template_settings": template_settings,
+                    "tools": tools,
+                });
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&asked)
+                    .unwrap();
+                writeln!(file, "{record}").unwrap();
+                reply(
+                    request,
+                    &FromWorker::Counted {
+                        prompt_tokens: PROMPT_TOKENS_PER_MESSAGE * messages.len() as u32,
+                    },
+                );
+            }
+            // A language worker's load (specs/0100, specs/0107): the stub lists the CPU and an
+            // NPU, as a machine without an Intel GPU does.
             ToWorker::LanguageModelFiles {
                 entry,
                 device,
                 threads,
+                context_tokens,
                 files,
             } => {
                 let record = serde_json::json!({
                     "entry": entry,
                     "device": device,
                     "threads": threads,
+                    "context_tokens": context_tokens,
                     "files": files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(),
                     "descriptors": received.descriptors.len(),
                 });
@@ -217,7 +266,7 @@ pub fn stub_worker() {
                     .open(&asked)
                     .unwrap();
                 writeln!(file, "{record}").unwrap();
-                let answer = if device == "CPU" {
+                let answer = if device == "CPU" || device == "NPU" {
                     FromWorker::LanguageModelLoaded {
                         device,
                         resources: Vec::new(),
@@ -226,7 +275,9 @@ pub fn stub_worker() {
                 } else {
                     FromWorker::Refused {
                         code: RefusalCode::NoDevice,
-                        message: format!("no device {device} is present; the runtime lists CPU"),
+                        message: format!(
+                            "no device {device} is present; the runtime lists CPU, NPU"
+                        ),
                     }
                 };
                 reply(request, &answer);
@@ -318,6 +369,46 @@ pub async fn start_intel(site: &Site, executable: Option<PathBuf>) -> Running {
         cgroup_directory: variable(CGROUP_VARIABLE),
     });
     Running::start(config).await
+}
+
+/// The service with the AMD NPU worker `executable` (specs/0107).
+pub async fn start_npu_lm(site: &Site, executable: Option<PathBuf>) -> Running {
+    let mut config = super::config(site, 16 << 30);
+    config.npu_lm_worker = executable.map(|executable| anet_serve::LmWorkerConfig {
+        executable,
+        cgroup_directory: variable(CGROUP_VARIABLE),
+    });
+    Running::start(config).await
+}
+
+/// The name of the AMD NPU test model: weights the size of the IR test model's, the same
+/// configuration, its tokenizer, catalog entry and a kernel.
+pub const NPU_LM_MODEL: &str = "npu-lm-model";
+
+/// A site with a language model in the AMD NPU format signed as an explanation model.
+pub fn npu_lm_site() -> Site {
+    let site = Site::prepare(|_| {});
+    let source = super::site_directory(&site, "source-npu-lm");
+    for (name, bytes) in [
+        (
+            format!("{NPU_LM_MODEL}.q4nx"),
+            vec![0x22; INTEL_WEIGHTS_BYTES],
+        ),
+        (
+            "config.json".to_string(),
+            INTEL_CONFIGURATION.as_bytes().to_vec(),
+        ),
+        ("tokenizer.json".to_string(), b"{}".to_vec()),
+        (
+            "model_info.json".to_string(),
+            br#"{"details":{"family":"qwen3"}}"#.to_vec(),
+        ),
+        ("layer.xclbin".to_string(), vec![3; 16]),
+    ] {
+        std::fs::write(source.join(name), bytes).unwrap();
+    }
+    import_source(&site, &source, &format!("{NPU_LM_MODEL}.q4nx"), 2);
+    site
 }
 
 /// The name of the IR test model, and its weights' size: the worker's cgroup is capped at twice

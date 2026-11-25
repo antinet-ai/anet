@@ -111,6 +111,7 @@ impl Site {
             typed_runner: None,
             npu_card: None,
             lm_worker: None,
+            npu_lm_worker: None,
             socket_group: None,
             release: None,
             memory_bytes: 1 << 30,

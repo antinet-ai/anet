@@ -2,7 +2,7 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    match anet_lm_worker::worker::run() {
+    match anet_lm_worker::worker::run::<anet_lm_worker::intel::IntelBackend>() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("anet-lm-worker: {error}");

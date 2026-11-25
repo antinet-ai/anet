@@ -1,20 +1,21 @@
-//! The Intel language-model worker (specs/0100 ILM-4 to ILM-7): started by `anet serve` with the
-//! private channel as its standard input, it lists the runtime's devices, takes one language model
-//! as sealed in-memory files, builds it on the device asked for, and answers one chat request at a
-//! time with its pieces as they come.
+//! The language-model worker's protocol loop (specs/0100 ILM-4 to ILM-7, specs/0107 NAB-5,
+//! specs/0108 INP-1): started by `anet serve` with the private channel as its standard input, it
+//! lists the runtime's devices, takes one language model as sealed in-memory files, opens it on the
+//! device asked for, and answers one chat request or count at a time, with the answer's pieces as
+//! they come. The runtime is a `LanguageBackend`.
 
-use crate::bridge::{self, AnswerEnd, BridgeError, LanguageModel, ModelBytes, Settings};
-use crate::files;
+use crate::backend::{
+    AnswerEnd, AnswerEvents, AnswerRequest, LanguageBackend, ModelFiles, Prompt, Refusal,
+    RuntimeError, refusal,
+};
 use anet_worker_channel::framing::{Packet, ProtocolError, WireFile};
 use anet_worker_channel::sealed::{SealedMapping, map_sealed};
 use anet_worker_channel::transport::{ChannelReader, ChannelWriter, ReceivedDescriptor};
 use anet_worker_protocol::{
-    FromWorker, GenerationEnd, GenerationSettings, LanguageKind, RefusalCode, SealedFile, ToWorker,
+    FromWorker, GenerationEnd, GenerationSettings, RefusalCode, SealedFile, ToWorker,
     WORKER_PACKET_LIMITS, WORKER_PROTOCOL_VERSION,
 };
 use std::collections::BTreeMap;
-
-const RUNTIME: &str = "anet_lm 2026.4.1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
@@ -28,18 +29,6 @@ pub enum WorkerError {
     Greeting,
 }
 
-struct Refusal {
-    code: RefusalCode,
-    message: String,
-}
-
-fn refusal(code: RefusalCode, message: impl Into<String>) -> Refusal {
-    Refusal {
-        code,
-        message: message.into(),
-    }
-}
-
 fn refused(refusal: Refusal) -> FromWorker {
     FromWorker::Refused {
         code: refusal.code,
@@ -47,23 +36,16 @@ fn refused(refusal: Refusal) -> FromWorker {
     }
 }
 
-/// The model and the sealed copies its weights are read from, which live as long as it does.
-struct Loaded {
-    model: LanguageModel,
-    stop_tokens: Vec<i64>,
-    _mappings: Vec<SealedMapping>,
-}
-
-struct Worker {
+struct Worker<B> {
     reader: ChannelReader,
     writer: ChannelWriter,
     devices: Vec<String>,
     scan_failure: Option<String>,
-    loaded: Option<Loaded>,
+    model: Option<B>,
 }
 
 /// Serves the service until it says to stop or closes the channel.
-pub fn run() -> Result<(), WorkerError> {
+pub fn run<B: LanguageBackend>() -> Result<(), WorkerError> {
     let (mut reader, writer) =
         anet_worker_channel::transport::inherited_channel().map_err(WorkerError::Channel)?;
     let greeting = reader.receive(&WORKER_PACKET_LIMITS)?;
@@ -73,22 +55,22 @@ pub fn run() -> Result<(), WorkerError> {
         } => {}
         _ => return Err(WorkerError::Greeting),
     }
-    let (devices, scan_failure) = match bridge::devices() {
+    let (devices, scan_failure) = match B::devices() {
         Ok(devices) => (devices, None),
-        Err(BridgeError::Refused(message) | BridgeError::Failed(message)) => {
+        Err(RuntimeError::Refused(message) | RuntimeError::Failed(message)) => {
             (Vec::new(), Some(message))
         }
     };
-    let mut worker = Worker {
+    let mut worker = Worker::<B> {
         reader,
         writer,
         devices,
         scan_failure,
-        loaded: None,
+        model: None,
     };
     let started = FromWorker::Started {
         version: WORKER_PROTOCOL_VERSION,
-        runtime: RUNTIME.to_string(),
+        runtime: B::RUNTIME.to_string(),
         devices: worker.devices.clone(),
         scan_failure: worker.scan_failure.clone(),
     };
@@ -107,27 +89,50 @@ pub fn run() -> Result<(), WorkerError> {
                 entry,
                 device,
                 threads,
+                context_tokens,
                 files,
-            } => match worker.load(&entry, &device, threads, &files, received.descriptors) {
-                Ok(loaded) => loaded,
-                Err(refusal) => refused(refusal),
-            },
+            } => {
+                let loaded = worker.load(
+                    &entry,
+                    &device,
+                    threads,
+                    context_tokens,
+                    &files,
+                    received.descriptors,
+                );
+                loaded.unwrap_or_else(refused)
+            }
             ToWorker::Generate {
                 messages,
                 template_settings,
                 tools,
                 settings,
+                json_schema,
                 ..
             } => {
-                if !received.packet.blobs.is_empty() {
+                if received.packet.blobs.is_empty() {
+                    worker.generate(
+                        request,
+                        &messages,
+                        &template_settings,
+                        &tools,
+                        &settings,
+                        json_schema.as_deref(),
+                    )?
+                } else {
                     refused(refusal(
                         RefusalCode::InvalidInput,
-                        "the Intel language worker reads no images",
+                        format!("{} reads no images: the model has no vision part", B::LABEL),
                     ))
-                } else {
-                    worker.generate(request, &messages, &template_settings, &tools, &settings)?
                 }
             }
+            ToWorker::Count {
+                messages,
+                template_settings,
+                tools,
+            } => worker
+                .count(&messages, &template_settings, &tools)
+                .unwrap_or_else(refused),
             ToWorker::Hello { .. } => refused(refusal(
                 RefusalCode::OutOfOrder,
                 "the worker was greeted twice",
@@ -137,14 +142,14 @@ pub fn run() -> Result<(), WorkerError> {
             | ToWorker::LanguageModel { .. }
             | ToWorker::Transcribe { .. } => refused(refusal(
                 RefusalCode::UnsupportedModel,
-                "the Intel language worker runs language models in OpenVINO IR handed as their files",
+                format!("{} runs language models handed as their files", B::LABEL),
             )),
         };
         worker.reply(request, &answer)?;
     }
 }
 
-impl Worker {
+impl<B: LanguageBackend> Worker<B> {
     fn reply(&mut self, request: u64, message: &FromWorker) -> Result<(), WorkerError> {
         let packet = Packet::message(request, message, Vec::new())?;
         self.writer
@@ -152,16 +157,18 @@ impl Worker {
             .map_err(|error| WorkerError::Protocol(ProtocolError::Io(error)))
     }
 
-    /// ILM-5: every file a sealed copy of the size named, the model built from their memory.
+    /// Every file a sealed copy of the size named, the model opened from them on a device the
+    /// runtime lists.
     fn load(
         &mut self,
         entry: &str,
         device: &str,
         threads: u32,
+        context_tokens: u32,
         files: &[SealedFile],
         descriptors: Vec<ReceivedDescriptor>,
     ) -> Result<FromWorker, Refusal> {
-        if self.loaded.is_some() {
+        if self.model.is_some() {
             return Err(refusal(
                 RefusalCode::OutOfOrder,
                 "the worker already holds a model",
@@ -177,44 +184,24 @@ impl Worker {
                 format!("no device {device} is present; {listed}"),
             ));
         }
-        let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
-        let selected = files::select(entry, &names)
-            .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?;
         let mappings = map_all(files, descriptors)?;
-        let stop_tokens = match selected.generation_configuration {
-            Some(position) => files::stop_tokens(mappings[position].bytes())
-                .map_err(|reason| refusal(RefusalCode::UnsupportedModel, reason))?,
-            None => Vec::new(),
-        };
-        let bytes = ModelBytes {
-            model_xml: mappings[selected.model].bytes(),
-            weights: mappings[selected.weights].bytes(),
-            tokenizer_xml: mappings[selected.tokenizer_model].bytes(),
-            tokenizer_weights: mappings[selected.tokenizer_weights].bytes(),
-            detokenizer_xml: mappings[selected.detokenizer_model].bytes(),
-            detokenizer_weights: mappings[selected.detokenizer_weights].bytes(),
-        };
-        let model = LanguageModel::open(&bytes, device, threads).map_err(|error| match error {
-            BridgeError::Refused(message) => refusal(RefusalCode::UnsupportedModel, message),
-            BridgeError::Failed(message) => refusal(RefusalCode::NotACompiledModel, message),
+        let opened = B::open(ModelFiles {
+            entry,
+            device,
+            threads,
+            context_tokens,
+            names: files.iter().map(|file| file.name.clone()).collect(),
+            mappings,
         })?;
-        self.loaded = Some(Loaded {
-            model,
-            stop_tokens,
-            _mappings: mappings,
-        });
+        self.model = Some(opened.model);
         Ok(FromWorker::LanguageModelLoaded {
             device: device.to_string(),
-            resources: vec![
-                files::TOKENIZER_MODEL.to_string(),
-                files::DETOKENIZER_MODEL.to_string(),
-            ],
-            kind: LanguageKind::Text,
+            resources: opened.resources,
+            kind: opened.kind,
         })
     }
 
-    /// ILM-6: the prompt's count, then each piece as it comes; the returned message ends it. Every
-    /// answer starts from an empty context, so nothing of one caller's conversation reaches another.
+    /// The prompt's count, then each piece as it comes; the returned message ends it.
     fn generate(
         &mut self,
         request: u64,
@@ -222,35 +209,32 @@ impl Worker {
         template_settings: &BTreeMap<String, bool>,
         tools: &[String],
         settings: &GenerationSettings,
+        json_schema: Option<&str>,
     ) -> Result<FromWorker, WorkerError> {
-        if !tools.is_empty() {
-            return Ok(refused(refusal(
-                RefusalCode::InvalidInput,
-                "the Intel language worker takes no tools",
-            )));
-        }
         if let Err(reason) = settings.check() {
             return Ok(refused(refusal(RefusalCode::InvalidInput, reason)));
         }
-        let Some(loaded) = self.loaded.as_mut() else {
+        let Some(model) = self.model.as_mut() else {
             return Ok(refused(refusal(
                 RefusalCode::OutOfOrder,
                 "an answer was asked before a language model",
             )));
         };
-        let messages_json = match messages_array(messages) {
-            Ok(json) => json,
-            Err(reason) => return Ok(refused(refusal(RefusalCode::InvalidInput, reason))),
+        let (messages_json, tools_json) = match (json_array(messages), json_array(tools)) {
+            (Ok(messages), Ok(tools)) => (messages, tools),
+            (Err(reason), _) | (_, Err(reason)) => {
+                return Ok(refused(refusal(RefusalCode::InvalidInput, reason)));
+            }
         };
-        let extra_context = serde_json::to_string(template_settings)
-            .map_err(|error| ProtocolError::Io(std::io::Error::other(error)))?;
-        let runtime_settings = Settings {
-            max_tokens: settings.max_tokens,
-            temperature: settings.temperature,
-            top_p: settings.top_p.unwrap_or(-1.0),
-            top_k: settings.top_k.unwrap_or(0),
-            has_seed: i32::from(settings.seed.is_some()),
-            seed: settings.seed.unwrap_or(0),
+        let answer_request = AnswerRequest {
+            prompt: Prompt {
+                messages_json: &messages_json,
+                tools_json: &tools_json,
+                template_settings,
+                has_tools: !tools.is_empty(),
+            },
+            settings,
+            json_schema,
         };
         let sender = std::cell::RefCell::new(AnswerSender {
             writer: &mut self.writer,
@@ -268,13 +252,12 @@ impl Worker {
                 text: text.to_string(),
             })
         };
-        let answer = loaded.model.generate(
-            &messages_json,
-            &extra_context,
-            &runtime_settings,
-            &loaded.stop_tokens,
-            &mut on_prompted,
-            &mut on_piece,
+        let answer = model.generate(
+            &answer_request,
+            AnswerEvents {
+                on_prompted: &mut on_prompted,
+                on_piece: &mut on_piece,
+            },
         );
         if let Some(error) = sender.into_inner().failure {
             return Err(WorkerError::Protocol(ProtocolError::Io(error)));
@@ -289,11 +272,41 @@ impl Worker {
                 pieces,
                 tool_calls: Vec::new(),
             },
-            Err(BridgeError::Refused(message)) => {
+            Err(RuntimeError::Refused(message)) => {
                 refused(refusal(RefusalCode::InvalidInput, message))
             }
-            Err(BridgeError::Failed(message)) => FromWorker::Failed { message },
+            Err(RuntimeError::Failed(message)) => FromWorker::Failed { message },
         })
+    }
+
+    /// specs/0108 INP-4: the prompt's token count as the chat template renders it.
+    fn count(
+        &mut self,
+        messages: &[String],
+        template_settings: &BTreeMap<String, bool>,
+        tools: &[String],
+    ) -> Result<FromWorker, Refusal> {
+        let Some(model) = self.model.as_mut() else {
+            return Err(refusal(
+                RefusalCode::OutOfOrder,
+                "a count was asked before a language model",
+            ));
+        };
+        let messages_json =
+            json_array(messages).map_err(|reason| refusal(RefusalCode::InvalidInput, reason))?;
+        let tools_json =
+            json_array(tools).map_err(|reason| refusal(RefusalCode::InvalidInput, reason))?;
+        let prompt = Prompt {
+            messages_json: &messages_json,
+            tools_json: &tools_json,
+            template_settings,
+            has_tools: !tools.is_empty(),
+        };
+        match model.count(&prompt) {
+            Ok(prompt_tokens) => Ok(FromWorker::Counted { prompt_tokens }),
+            Err(RuntimeError::Refused(message)) => Err(refusal(RefusalCode::InvalidInput, message)),
+            Err(RuntimeError::Failed(message)) => Ok(FromWorker::Failed { message }),
+        }
     }
 }
 
@@ -370,15 +383,16 @@ fn map_all(
     Ok(mappings)
 }
 
-/// The service sends each chat message as a JSON object; the template takes them as one array.
-fn messages_array(messages: &[String]) -> Result<String, String> {
-    let parsed = messages
+/// The service sends each chat message and tool definition as a JSON object; the chat template
+/// takes them as one array.
+fn json_array(objects: &[String]) -> Result<String, String> {
+    let parsed = objects
         .iter()
-        .map(|message| {
-            serde_json::from_str::<serde_json::Value>(message)
+        .map(|object| {
+            serde_json::from_str::<serde_json::Value>(object)
                 .ok()
                 .filter(serde_json::Value::is_object)
-                .ok_or_else(|| "a chat message is not a JSON object".to_string())
+                .ok_or_else(|| "a chat message or tool is not a JSON object".to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
     serde_json::to_string(&parsed).map_err(|error| error.to_string())

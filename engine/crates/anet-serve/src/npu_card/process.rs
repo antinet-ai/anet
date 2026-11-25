@@ -162,6 +162,7 @@ impl CardWorker {
         entry: &str,
         device: &str,
         threads: u32,
+        context_tokens: u32,
     ) -> Result<anet_worker_protocol::LanguageKind, ElsewhereError> {
         use std::os::fd::AsFd;
         let names: Vec<String> = self
@@ -188,6 +189,7 @@ impl CardWorker {
             entry: entry.to_string(),
             device: device.to_string(),
             threads,
+            context_tokens,
             files: sealed,
         };
         match self.ask(&message, Vec::new(), &descriptors)? {
@@ -382,6 +384,7 @@ pub(super) fn describe(message: &FromWorker) -> String {
         FromWorker::Inferred { .. } => "an inference".to_string(),
         FromWorker::LanguageModelLoaded { .. } => "a loaded language model".to_string(),
         FromWorker::Prompted { .. } => "the counts of a prompt".to_string(),
+        FromWorker::Counted { .. } => "a prompt's count".to_string(),
         FromWorker::Transcribed { .. } => "a transcription".to_string(),
         FromWorker::Piece { .. } => "a piece of an answer".to_string(),
         FromWorker::Generated { .. } => "the end of an answer".to_string(),

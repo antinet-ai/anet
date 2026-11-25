@@ -37,6 +37,7 @@ fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         typed_runner: None,
         npu_card: None,
         lm_worker: None,
+        npu_lm_worker: None,
         socket_group: None,
         release: None,
     }
@@ -251,6 +252,34 @@ async fn keep_alive_zero_unloads_after_the_request_and_records_it() {
     assert_eq!(unloaded.len(), 1, "{unloaded:?}");
     assert_eq!(unloaded[0]["fields"]["reason"], "idle");
     assert_eq!(unloaded[0]["fields"]["model"], MODEL_NAME);
+    running.stop().await;
+}
+
+/// specs/0108 INP-6: with `serve.device` `npu` a GGUF model is refused naming the setting, never
+/// run on another device instead.
+#[tokio::test]
+async fn a_gguf_model_on_the_npu_setting_is_refused_naming_it() {
+    let site = Site::prepare(|fixture| {
+        let mut settings = fixture.control.settings();
+        settings.serve.device = anet_trust::ServeDevice::Npu;
+        fixture
+            .control
+            .set_settings(&fixture.configure_admin, settings)
+            .unwrap();
+    });
+    let running = Running::start(&site, 16 << 30).await;
+    let (status, body) = post(
+        &site.socket_path,
+        "/v1/chat/completions",
+        chat(
+            serde_json::json!([{ "role": "user", "content": "Say hello." }]),
+            4,
+        ),
+    )
+    .await;
+    assert_ne!(status, 200, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("serve.device is npu"), "{message}");
     running.stop().await;
 }
 

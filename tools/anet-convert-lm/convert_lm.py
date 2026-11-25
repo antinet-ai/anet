@@ -1,7 +1,9 @@
 """Converts a local Hugging Face language-model checkpoint to OpenVINO IR on the build machine
-(specs/0100 ILM-1, ILM-2).
+(specs/0100 ILM-1, ILM-2), and with `--npu-platform` compiles it for an Intel NPU (specs/0108 INP-7).
 
     uv run --locked python convert_lm.py <checkpoint> <out> --weights int4|int8|f16 --name <name>
+        [--npu-platform <platform> --npu-driver-version <version>
+         [--npu-max-prompt 1024] [--npu-min-response 128]]
 
 The export runs in a child process with no home directory, so the exporter's usage telemetry finds
 no consent and stays off, and with the Hugging Face libraries offline; a checkpoint that names code
@@ -9,11 +11,19 @@ of its own is refused. The IR is then checked against the checkpoint: for each p
 prompts, the greedy next token of the IR must equal the checkpoint's in the share the weight format
 allows, and the figures are written to `<out>/agreement.json`. The model's files are then named
 `<name>.xml` and `<name>.bin`, the name the service lists the model by (specs/0100 ILM-4).
+
+With `--npu-platform`, the IR is compiled for that NPU with the NPU plugin's own compiler, with the
+properties the runtime's NPU language-model path compiles it with, and the blob is written without
+weights as `npu_model.blob` beside `npu_model.json`, which records what the site's worker checks
+before importing it: the platform and the NPU driver version the blob is made for. The blob runs
+only on that driver (specs/0108 INP-8), so a site whose driver changes needs the model compiled
+again.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
@@ -49,8 +59,25 @@ REQUIRED_OUTPUTS = [
 ]
 
 
+# The platforms the NPU plugin's compiler of OpenVINO 2026.4.1 names (specs/0108 Context).
+NPU_PLATFORMS = ("NPU3720", "NPU4000", "NPU5010", "NPU5020", "NPU6010")
+NPU_BLOB = "npu_model.blob"
+NPU_PROVENANCE = "npu_model.json"
+# The runtime's own prompt and answer lengths on the NPU (`get_npu_model_config` in engine/lm).
+NPU_DEFAULT_MAX_PROMPT = 1024
+NPU_DEFAULT_MIN_RESPONSE = 128
+
+
 class ConversionError(Exception):
     pass
+
+
+@dataclasses.dataclass(frozen=True)
+class NpuTarget:
+    platform: str
+    driver_version: int
+    max_prompt_len: int
+    min_response_len: int
 
 
 def refuse_remote_code(checkpoint: Path) -> None:
@@ -196,7 +223,97 @@ def name_model_files(out: Path, name: str) -> dict[str, str]:
     return renamed
 
 
-def child(checkpoint: Path, out: Path, weights: str, name: str) -> None:
+def check_npu_target(
+    platform: str | None, driver_version: int | None, max_prompt_len: int, min_response_len: int
+) -> NpuTarget | None:
+    """The NPU the blob is compiled for, or None when no NPU is asked for."""
+    if platform is None and driver_version is None:
+        return None
+    if platform is None or driver_version is None:
+        raise ConversionError("--npu-platform and --npu-driver-version are given together")
+    if platform not in NPU_PLATFORMS:
+        raise ConversionError(
+            f"{platform!r} is not an NPU platform the compiler names; it names {', '.join(NPU_PLATFORMS)}"
+        )
+    if driver_version <= 0:
+        raise ConversionError(f"--npu-driver-version {driver_version} is not a driver version")
+    if max_prompt_len <= 0 or min_response_len <= 0:
+        raise ConversionError("--npu-max-prompt and --npu-min-response are positive token counts")
+    return NpuTarget(platform, driver_version, max_prompt_len, min_response_len)
+
+
+def kv_cache_axes(model) -> tuple[int, int]:
+    """The batch and sequence axes of the model's key-value cache, read as the runtime reads them
+    (`get_kv_axes_pos` in engine/lm): from the first four-dimensional ReadValue, whose sequence
+    axis is the one of length 0 and whose batch axis is the dynamic one; [batch, heads, sequence,
+    head size] when the model has none."""
+    batch, sequence = 0, 2
+    for operation in model.get_ops():
+        if operation.get_type_name() != "ReadValue" or operation.get_input_size() < 1:
+            continue
+        shape = operation.get_input_partial_shape(0)
+        if shape.rank.is_dynamic or shape.rank.get_length() != 4:
+            continue
+        for axis in range(4):
+            dimension = shape[axis]
+            if dimension.is_static and dimension.get_length() == 0:
+                sequence = axis
+            elif dimension.is_dynamic:
+                batch = axis
+        break
+    return batch, sequence
+
+
+def npu_compile_properties(target: NpuTarget, batch_axis: int, sequence_axis: int) -> dict[str, str]:
+    """The runtime's NPU language-model properties (`update_npu_config` in engine/lm), compiled by
+    the plugin's own compiler for the named platform and exported without weights."""
+    return {
+        "NPU_USE_NPUW": "YES",
+        "NPUW_LLM": "YES",
+        "NPUW_LLM_BATCH_DIM": str(batch_axis),
+        "NPUW_LLM_SEQ_LEN_DIM": str(sequence_axis),
+        "NPUW_LLM_MAX_PROMPT_LEN": str(target.max_prompt_len),
+        "NPUW_LLM_MIN_RESPONSE_LEN": str(target.min_response_len),
+        "NPU_COMPILER_TYPE": "PLUGIN",
+        "NPU_PLATFORM": target.platform,
+        "CACHE_MODE": "OPTIMIZE_SIZE",
+    }
+
+
+def write_npu_provenance(
+    out: Path, target: NpuTarget, openvino_version: str, compiler_version: int
+) -> dict:
+    provenance = {
+        "platform": target.platform,
+        "driver_version": target.driver_version,
+        "openvino_version": openvino_version,
+        "compiler_version": compiler_version,
+        "max_prompt_len": target.max_prompt_len,
+        "min_response_len": target.min_response_len,
+        "blob_sha256": sha256_of(out / NPU_BLOB),
+    }
+    (out / NPU_PROVENANCE).write_text(json.dumps(provenance, indent=2) + "\n")
+    return provenance
+
+
+def compile_for_npu(out: Path, name: str, target: NpuTarget) -> dict:
+    import openvino
+
+    core = openvino.Core()
+    model = core.read_model(out / f"{name}.xml")
+    batch_axis, sequence_axis = kv_cache_axes(model)
+    properties = npu_compile_properties(target, batch_axis, sequence_axis)
+    compiled = core.compile_model(model, "NPU", properties)
+    (out / NPU_BLOB).write_bytes(compiled.export_model())
+    compiler_version = int(
+        core.get_property(
+            "NPU", "NPU_COMPILER_VERSION", {"NPU_COMPILER_TYPE": "PLUGIN", "NPU_PLATFORM": target.platform}
+        )
+    )
+    return write_npu_provenance(out, target, openvino.get_version(), compiler_version)
+
+
+def child(checkpoint: Path, out: Path, weights: str, name: str, npu_target: NpuTarget | None) -> None:
     if not telemetry_declined():
         raise ConversionError("the exporter's telemetry is not declined in the isolated environment")
     export(checkpoint, out, weights)
@@ -216,7 +333,11 @@ def child(checkpoint: Path, out: Path, weights: str, name: str) -> None:
             f"the IR agrees with the checkpoint on {figures['share']:.3f} of next tokens, "
             f"below {AGREEMENT_FLOOR[weights]} for {weights}"
         )
-    print(json.dumps({key: figures[key] for key in ("weights", "positions", "share")}))
+    summary = {key: figures[key] for key in ("weights", "positions", "share")}
+    if npu_target is not None:
+        provenance = compile_for_npu(out, name, npu_target)
+        summary["npu"] = {key: provenance[key] for key in ("platform", "driver_version", "blob_sha256")}
+    print(json.dumps(summary))
 
 
 def main() -> int:
@@ -225,14 +346,24 @@ def main() -> int:
     parser.add_argument("out", type=Path)
     parser.add_argument("--weights", choices=sorted(WEIGHT_FORMATS), required=True)
     parser.add_argument("--name", required=True, help="the name the service lists the model by")
+    parser.add_argument("--npu-platform", help=f"compile for this Intel NPU: {', '.join(NPU_PLATFORMS)}")
+    parser.add_argument("--npu-driver-version", type=int, help="the site's NPU driver version the blob is for")
+    parser.add_argument("--npu-max-prompt", type=int, default=NPU_DEFAULT_MAX_PROMPT)
+    parser.add_argument("--npu-min-response", type=int, default=NPU_DEFAULT_MIN_RESPONSE)
     arguments = parser.parse_args()
     checkpoint = arguments.checkpoint.resolve()
     out = arguments.out.resolve()
     try:
         refuse_remote_code(checkpoint)
         check_name(arguments.name)
+        npu_target = check_npu_target(
+            arguments.npu_platform,
+            arguments.npu_driver_version,
+            arguments.npu_max_prompt,
+            arguments.npu_min_response,
+        )
         if os.environ.get(ISOLATED) == "1":
-            child(checkpoint, out, arguments.weights, arguments.name)
+            child(checkpoint, out, arguments.weights, arguments.name, npu_target)
             return 0
         if out.exists() and any(out.iterdir()):
             raise ConversionError(f"{out} is not empty")

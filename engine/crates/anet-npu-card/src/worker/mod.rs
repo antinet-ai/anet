@@ -167,6 +167,23 @@ pub fn run() -> Result<(), WorkerError> {
                 worker.transcribe(task, language.as_deref(), &received.packet.blobs),
                 Vec::new(),
             ),
+            ToWorker::Count { .. } => (
+                refused(refusal(
+                    RefusalCode::InvalidInput,
+                    "the card worker cannot count a prompt's tokens without answering it",
+                )),
+                Vec::new(),
+            ),
+            ToWorker::Generate {
+                json_schema: Some(_),
+                ..
+            } => (
+                refused(refusal(
+                    RefusalCode::InvalidInput,
+                    "the card worker cannot hold an answer to a JSON schema",
+                )),
+                Vec::new(),
+            ),
             #[cfg(card_language_models)]
             ToWorker::Generate {
                 owner,
@@ -174,6 +191,7 @@ pub fn run() -> Result<(), WorkerError> {
                 template_settings,
                 tools,
                 settings,
+                json_schema: None,
             } => (
                 worker.generate(
                     request,
