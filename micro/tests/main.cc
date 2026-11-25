@@ -13,6 +13,13 @@ const TestCase kTests[] = {
     {"sha256 matches the standard examples", Sha256MatchesTheStandardExamples},
     {"sha256 handles every padding boundary", Sha256HandlesEveryPaddingBoundary},
     {"sha256 of a million bytes", Sha256OfAMillionBytes},
+    {"a signed model verifies under its device key", ASignedModelVerifiesUnderItsDeviceKey},
+    {"a changed model, signature or key is refused", AChangedModelSignatureOrKeyIsRefused},
+    {"a model changed after verifying is caught", AModelChangedAfterVerifyingIsCaught},
+#if defined(ANET_MICRO_STM32N6_NPU)
+    {"a verified file that is not a relocatable model is refused",
+     AVerifiedFileThatIsNotARelocatableModelIsRefused},
+#endif
     {"the test model loads and carries its digest", TheTestModelLoadsAndCarriesItsDigest},
     {"null and misaligned arguments are refused", NullAndMisalignedArgumentsAreRefused},
     {"a truncated model is refused", ATruncatedModelIsRefused},
