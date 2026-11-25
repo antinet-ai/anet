@@ -4,6 +4,7 @@
 
 mod accelerators_lock;
 mod bundles;
+mod cuda;
 mod document;
 mod graph;
 mod vision_lock;
@@ -22,7 +23,8 @@ const USAGE: &str = "usage:
                   --source-commit <commit> --repository <url> --timestamp <RFC 3339>
                   --key <signing-key.json> --anchors <public-key.json> [--bundle <signed bundle directory>]...
                   [--vision-lock <third-party.lock> --vision-target <vision target>]
-                  [--accelerators-lock <third-party.lock> --accelerators-line <npu-card-5|npu-card-4>] --out <file>
+                  [--accelerators-lock <third-party.lock> --accelerators-line <npu-card-5|npu-card-4>]
+                  [--cuda-toolkit <version> --cuda-driver-minimum <CUDA version>] --out <file>
   anet-sbom verify <file> --anchors <public-key.json>";
 
 const ENVELOPE_SUFFIX: &str = ".dsse.json";
@@ -54,6 +56,8 @@ pub enum CliError {
     VisionLock(#[from] vision_lock::VisionLockError),
     #[error(transparent)]
     AcceleratorsLock(#[from] accelerators_lock::AcceleratorsLockError),
+    #[error(transparent)]
+    Cuda(#[from] cuda::CudaError),
     #[error("Could not serialise the bill of materials: {0}")]
     Serialize(#[source] serde_json::Error),
     #[error("{path} is not a bill of materials this tool wrote: {reason}")]
@@ -106,6 +110,7 @@ struct WriteOptions {
     bundles: Vec<PathBuf>,
     vision: Option<(PathBuf, String)>,
     accelerators: Option<(PathBuf, String)>,
+    cuda: Option<cuda::CudaRelease>,
     out: PathBuf,
 }
 
@@ -124,6 +129,8 @@ impl WriteOptions {
         let mut vision_target = None;
         let mut accelerators_lock = None;
         let mut accelerators_line = None;
+        let mut cuda_toolkit = None;
+        let mut cuda_driver_minimum = None;
         let mut out = None;
         for (flag, value) in option_pairs(options)? {
             let duplicate = || CliError::Usage(format!("{flag} was given twice"));
@@ -144,6 +151,10 @@ impl WriteOptions {
                 }
                 "--accelerators-line" => {
                     set_once(&mut accelerators_line, value.clone(), duplicate)?
+                }
+                "--cuda-toolkit" => set_once(&mut cuda_toolkit, value.clone(), duplicate)?,
+                "--cuda-driver-minimum" => {
+                    set_once(&mut cuda_driver_minimum, value.clone(), duplicate)?
                 }
                 "--out" => set_once(&mut out, PathBuf::from(value), duplicate)?,
                 unknown => return Err(CliError::Usage(format!("unknown option {unknown}"))),
@@ -193,6 +204,17 @@ impl WriteOptions {
                     return Err(CliError::Usage(
                         "--accelerators-lock and --accelerators-line are given together"
                             .to_string(),
+                    ));
+                }
+            },
+            cuda: match (cuda_toolkit, cuda_driver_minimum) {
+                (Some(toolkit), Some(minimum)) => {
+                    Some(cuda::CudaRelease::parse(&toolkit, &minimum)?)
+                }
+                (None, None) => None,
+                _ => {
+                    return Err(CliError::Usage(
+                        "--cuda-toolkit and --cuda-driver-minimum are given together".to_string(),
                     ));
                 }
             },
@@ -253,6 +275,7 @@ fn write(options: &WriteOptions) -> Result<(), CliError> {
         &bundle_components,
         &vision_items,
         accelerator_items.as_ref(),
+        options.cuda.as_ref(),
     )
     .map_err(CliError::Serialize)?;
     let envelope = sign_envelope(SBOM_PAYLOAD_TYPE, &bytes, &signer)?;

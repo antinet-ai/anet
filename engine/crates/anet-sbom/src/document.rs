@@ -4,6 +4,7 @@
 
 use crate::accelerators_lock::{AcceleratorItems, CardRequirements};
 use crate::bundles::BundleComponent;
+use crate::cuda::CudaRelease;
 use crate::graph::{CrateOrigin, ResolvedCrate};
 use crate::vision_lock::{ItemSource, VisionItem};
 use anet_trust::Sha256Digest;
@@ -343,6 +344,54 @@ fn card_requirement_components(requirements: &CardRequirements) -> [Component; 2
     ]
 }
 
+fn cuda_library_reference(name: &str, cuda: &CudaRelease) -> String {
+    format!("anet-cuda:{name}@{}", cuda.toolkit_version)
+}
+
+fn cuda_driver_reference(cuda: &CudaRelease) -> String {
+    format!("anet-cuda-driver@{}", cuda.driver_minimum)
+}
+
+/// The CUDA runtime and cuBLAS linked statically into a CUDA release, and
+/// the driver it needs (specs/0106, CRL-5).
+fn cuda_components(cuda: &CudaRelease) -> Vec<Component> {
+    let library = |name: &str| Component {
+        kind: "library",
+        bom_ref: cuda_library_reference(name, cuda),
+        name: name.to_string(),
+        version: Some(cuda.toolkit_version.clone()),
+        hashes: Vec::new(),
+        licenses: Vec::new(),
+        purl: None,
+        external_references: Vec::new(),
+        components: Vec::new(),
+        properties: vec![
+            property("anet:linked", "static"),
+            property("anet:cuda-toolkit", cuda.toolkit_version.clone()),
+        ],
+    };
+    vec![
+        library("cuda-runtime"),
+        library("cublas"),
+        library("cublaslt"),
+        Component {
+            kind: "device-driver",
+            bom_ref: cuda_driver_reference(cuda),
+            name: "nvidia-driver".to_string(),
+            version: Some(cuda.driver_minimum.clone()),
+            hashes: Vec::new(),
+            licenses: Vec::new(),
+            purl: None,
+            external_references: Vec::new(),
+            components: Vec::new(),
+            properties: vec![
+                property("anet:required-version", "minimum-cuda"),
+                property("anet:installed-by", "site"),
+            ],
+        },
+    ]
+}
+
 fn engine_component(release: &Release) -> Component {
     let bom_ref = format!("{ENGINE_NAME}@{}", release.version);
     Component {
@@ -388,6 +437,7 @@ pub fn write_bom(
     bundles: &[BundleComponent],
     vision_items: &[VisionItem],
     accelerators: Option<&AcceleratorItems>,
+    cuda: Option<&CudaRelease>,
 ) -> Result<Vec<u8>, serde_json::Error> {
     let engine = engine_component(release);
     let mut components: Vec<Component> = crates.iter().map(crate_component).collect();
@@ -411,6 +461,13 @@ pub fn write_bom(
         components.extend(card_requirement_components(&items.requirements));
         accelerator_references.push(card_driver_reference(&items.requirements));
         accelerator_references.push(card_firmware_reference(&items.requirements));
+    }
+    if let Some(cuda) = cuda {
+        components.extend(cuda_components(cuda));
+        for name in ["cuda-runtime", "cublas", "cublaslt"] {
+            accelerator_references.push(cuda_library_reference(name, cuda));
+        }
+        accelerator_references.push(cuda_driver_reference(cuda));
     }
     components.sort_by(|left, right| left.bom_ref.cmp(&right.bom_ref));
 

@@ -545,3 +545,61 @@ fn bad_inputs_are_refused_without_output() {
         "a temporary file was left behind"
     );
 }
+
+/// specs/0104 CFU-3 and specs/0106 CRL-5: the card runtime's externals, its
+/// driver and firmware, and a CUDA release's runtime, cuBLAS and minimum
+/// driver, in a document that still validates against the schema; and the
+/// paired options refused alone.
+#[test]
+fn accelerator_and_cuda_requirements_are_listed() {
+    let vendor = Vendor::new();
+    let out = vendor.out_path("cuda.cdx.json");
+    let lock = engine_dir().join("../accelerators/third-party.lock");
+    let mut arguments = vendor.write_arguments(&out, &[]);
+    arguments.extend(
+        [
+            "--accelerators-lock",
+            lock.to_str().unwrap(),
+            "--accelerators-line",
+            "npu-card-5",
+            "--cuda-toolkit",
+            "13.4.92",
+            "--cuda-driver-minimum",
+            "13.0",
+        ]
+        .map(str::to_string),
+    );
+    run_ok(&arguments);
+    let document = read_document(&out);
+    let errors: Vec<String> = schema_validator()
+        .iter_errors(&document)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "schema errors: {errors:#?}");
+
+    let cublas = component(&document, "anet-cuda:cublas@13.4.92");
+    assert_eq!(cublas["type"], "library");
+    assert_eq!(property(cublas, "anet:linked"), Some("static"));
+    let driver = component(&document, "anet-cuda-driver@13.0");
+    assert_eq!(driver["type"], "device-driver");
+    assert_eq!(
+        property(driver, "anet:required-version"),
+        Some("minimum-cuda")
+    );
+    let firmware = document["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["type"] == "firmware")
+        .expect("the card firmware is listed");
+    assert_eq!(firmware["version"], "5");
+    let engine = document["metadata"]["component"]["bom-ref"]
+        .as_str()
+        .unwrap();
+    let engine_dependencies = dependencies_of(&document, engine);
+    assert!(engine_dependencies.contains(&"anet-cuda-driver@13.0"));
+
+    let mut alone = vendor.write_arguments(&vendor.out_path("alone.cdx.json"), &[]);
+    alone.extend(["--cuda-toolkit", "13.4.92"].map(str::to_string));
+    assert!(run_refused(&alone).contains("--cuda-driver-minimum"));
+}

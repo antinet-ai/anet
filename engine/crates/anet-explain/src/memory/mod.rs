@@ -89,8 +89,69 @@ fn find_cpu_device() -> Option<llama_cpp_2::LlamaBackendDevice> {
         .find(|d| matches!(d.device_type, llama_cpp_2::LlamaBackendDeviceType::Cpu))
 }
 
+/// The oldest CUDA the driver must support for this build (specs/0106,
+/// CRL-6), as the driver reports it (`1000 * major + 10 * minor`): CUDA
+/// 13.0 for the CUDA 13 build, whose static runtime runs on any 13.x driver,
+/// and 12.6 for the JetPack 6 build.
+#[cfg(feature = "cuda")]
+const MINIMUM_CUDA_DRIVER_VERSION: i32 = if cfg!(feature = "jetpack6") {
+    12060
+} else {
+    13000
+};
+
+/// Refuses a driver older than `required` (specs/0106, CRL-6).
+#[cfg(any(feature = "cuda", test))]
+fn check_cuda_driver(found: i32, required: i32) -> Result<(), MemoryError> {
+    if found >= required {
+        return Ok(());
+    }
+    Err(MemoryError::CudaDriverTooOld {
+        found_major: found / 1000,
+        found_minor: (found % 1000) / 10,
+        required_major: required / 1000,
+        required_minor: (required % 1000) / 10,
+    })
+}
+
+#[cfg(feature = "cuda")]
+mod cuda_driver {
+    // The driver API's version query; the CUDA build links libcuda.so.1 already
+    // (specs/0085 CUD-4).
+    unsafe extern "C" {
+        fn cuDriverGetVersion(driver_version: *mut i32) -> i32;
+    }
+
+    pub(super) fn version() -> Result<i32, super::MemoryError> {
+        let mut version = 0;
+        // The call writes one int through a pointer to a live local.
+        let status = unsafe { cuDriverGetVersion(&mut version) };
+        if status != 0 {
+            return Err(super::MemoryError::CudaDriverUnreadable(status));
+        }
+        Ok(version)
+    }
+}
+
+/// Checks the driver before a load on a CUDA device; other backends and
+/// builds without CUDA have nothing to check.
+fn check_driver_for(gpu: &llama_cpp_2::LlamaBackendDevice) -> Result<(), MemoryError> {
+    if gpu.backend != CUDA_BACKEND {
+        return Ok(());
+    }
+    #[cfg(feature = "cuda")]
+    {
+        check_cuda_driver(cuda_driver::version()?, MINIMUM_CUDA_DRIVER_VERSION)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        Ok(())
+    }
+}
+
 pub(crate) fn plan_gpu_offload(model_bytes: u64) -> Result<GpuOffload, MemoryError> {
     let gpu = select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
+    check_driver_for(&gpu)?;
     let gpu_free = device_free(&gpu);
 
     if model_bytes > gpu_free {
@@ -203,6 +264,17 @@ mod tests {
     fn a_gpu_sharing_the_host_memory_reserves_the_device_copy_too() {
         assert_eq!(super::gpu_model_reservation(500 << 20, true), 1000 << 20);
         assert_eq!(super::gpu_model_reservation(u64::MAX, true), u64::MAX);
+    }
+
+    #[test]
+    fn a_cuda_driver_older_than_the_build_is_refused_naming_both_versions() {
+        assert!(super::check_cuda_driver(13020, 13000).is_ok());
+        assert!(super::check_cuda_driver(13000, 13000).is_ok());
+        let refused = super::check_cuda_driver(12080, 13000).unwrap_err();
+        let text = refused.to_string();
+        assert!(text.contains("12.8") && text.contains("13.0"), "{text}");
+        assert!(super::check_cuda_driver(12060, 12060).is_ok());
+        assert!(super::check_cuda_driver(12020, 12060).is_err());
     }
 
     #[test]

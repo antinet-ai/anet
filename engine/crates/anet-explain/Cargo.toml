@@ -9,6 +9,8 @@ description = "Local GGUF inference for the anet engine: chat with streaming"
 [features]
 # llama.cpp with its CUDA backend for NVIDIA GPUs (specs/0085, CUD-1).
 cuda = ["llama-cpp-2/cuda"]
+# The JetPack 6 CUDA build, whose driver minimum is CUDA 12.6 (specs/0106, CRL-6).
+jetpack6 = ["cuda"]
 
 [dependencies]
 anet-engine = { path = "../anet-engine" }

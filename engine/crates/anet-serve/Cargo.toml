@@ -8,6 +8,7 @@ description = "The anet engine as a local service: an authenticated socket or na
 
 [features]
 cuda = ["anet-explain/cuda"]
+jetpack6 = ["cuda", "anet-explain/jetpack6"]
 
 [[bin]]
 name = "anet-worker"

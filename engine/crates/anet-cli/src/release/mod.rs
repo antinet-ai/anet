@@ -211,10 +211,48 @@ pub fn platform_takes_vision(platform: Platform) -> bool {
     matches!(platform, Platform::LinuxX86_64 | Platform::LinuxAarch64)
 }
 
-/// `engine-` and the platform's name in kebab case, as roles are written
-/// (`engine-linux-x86-64`).
-pub fn role(platform: Platform) -> String {
-    format!("engine-{}", platform.name().replace('_', "-"))
+/// Which build of the engine a release carries (specs/0106, CRL-1): the
+/// CPU and Vulkan build, the CUDA build, or the CUDA build for Jetson Orin
+/// on JetPack 6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineVariant {
+    Cpu,
+    Cuda,
+    CudaJetpack6,
+}
+
+impl EngineVariant {
+    /// The variant this binary was built as.
+    pub const fn of_this_build() -> Self {
+        if cfg!(feature = "jetpack6") {
+            Self::CudaJetpack6
+        } else if cfg!(feature = "cuda") {
+            Self::Cuda
+        } else {
+            Self::Cpu
+        }
+    }
+
+    /// What the release role carries after the platform; nothing for the
+    /// CPU build, whose roles are older than variants.
+    fn role_suffix(self) -> &'static str {
+        match self {
+            Self::Cpu => "",
+            Self::Cuda => "-cuda",
+            Self::CudaJetpack6 => "-cuda-jetpack6",
+        }
+    }
+}
+
+/// `engine-`, the platform's name in kebab case and the variant, as roles
+/// are written (`engine-linux-x86-64`, `engine-linux-aarch64-cuda`;
+/// specs/0106, CRL-2).
+pub fn role(platform: Platform, variant: EngineVariant) -> String {
+    format!(
+        "engine-{}{}",
+        platform.name().replace('_', "-"),
+        variant.role_suffix()
+    )
 }
 
 /// REL-3: the envelope verifies against `anchors`, names this platform's
@@ -226,7 +264,13 @@ pub fn check_release(
     anchors: &TrustAnchors,
     platform: Platform,
 ) -> Result<Release, ReleaseError> {
-    check_release_folder(folder, anchors, platform, false)
+    check_release_folder(
+        folder,
+        anchors,
+        platform,
+        EngineVariant::of_this_build(),
+        false,
+    )
 }
 
 /// REL-3 for a release folder, which besides its files holds the unpacked
@@ -236,6 +280,7 @@ fn check_release_folder(
     folder: &Path,
     anchors: &TrustAnchors,
     platform: Platform,
+    variant: EngineVariant,
     unpacked_vision: bool,
 ) -> Result<Release, ReleaseError> {
     let refused = |reason: String| ReleaseError::NotARelease {
@@ -254,7 +299,7 @@ fn check_release_folder(
             manifest.kind
         )));
     }
-    let expected_role = role(platform);
+    let expected_role = role(platform, variant);
     if manifest.role.as_str() != expected_role || !verified.signer.may_sign_role(&manifest.role) {
         return Err(refused(format!(
             "its role is {}, and this machine takes {expected_role}",
@@ -389,7 +434,13 @@ pub fn running_release() -> Result<Option<Release>, ReleaseError> {
             ));
         }
     }
-    let release = check_release_folder(folder, &release_anchors()?, host_platform()?, true)?;
+    let release = check_release_folder(
+        folder,
+        &release_anchors()?,
+        host_platform()?,
+        EngineVariant::of_this_build(),
+        true,
+    )?;
     verify_files_in_place(&release)?;
     verify_vision_in_place(&release)?;
     Ok(Some(release))

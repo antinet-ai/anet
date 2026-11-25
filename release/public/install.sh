@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Installs a signed anet preview release (specs/0079 PUB-7, PUB-12, PUB-17).
 #
-#   install.sh [--release <n>] [--no-provenance]
-#   install.sh --archive <anet-<n>-<platform>.tar.gz> --bundle <its .sigstore.json> --trusted-root <file>
+#   install.sh [--release <n>] [--variant <cuda|cuda-jetpack6>] [--no-provenance]
+#   install.sh --archive <anet-<n>-<platform>[-<variant>].tar.gz> --bundle <its .sigstore.json> --trusted-root <file>
 #
+# --variant installs the build with NVIDIA's CUDA backend on Linux (specs/0106): cuda for NVIDIA
+# GPUs with a driver for CUDA 13.0 or later and Jetson on JetPack 7.2, cuda-jetpack6 for Jetson Orin
+# on JetPack 6. Later updates stay on the variant installed.
 # Downloads the archive for this machine from the public release page, checks
 # its SHA-256 and its Sigstore signature (made by Antinet's release workflow),
 # checks that the engine carries the release key pinned below, then installs
@@ -22,7 +25,7 @@ public_repository="antinet-ai/anet"
 source_repository="antinet-ai/antinet"
 
 usage() {
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 fail() {
@@ -30,10 +33,11 @@ fail() {
     exit 1
 }
 
-release="" archive="" bundle="" trusted_root="" check_provenance=yes
+release="" archive="" bundle="" trusted_root="" check_provenance=yes variant=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --release) release="${2:?--release needs a value}"; shift 2 ;;
+        --variant) variant="${2:?--variant needs a value}"; shift 2 ;;
         --archive) archive="${2:?--archive needs a value}"; shift 2 ;;
         --bundle) bundle="${2:?--bundle needs a value}"; shift 2 ;;
         --trusted-root) trusted_root="${2:?--trusted-root needs a value}"; shift 2 ;;
@@ -52,6 +56,13 @@ case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) platform=macos-aarch64 ;;
     *) fail "there is no anet release for $(uname -s) $(uname -m); the previews are for Linux x86-64 and arm64 and macOS on Apple silicon" ;;
 esac
+
+case "$platform:$variant" in
+    *:) variant_suffix="" ;;
+    linux-x86_64:cuda | linux-aarch64:cuda | linux-aarch64:cuda-jetpack6) variant_suffix="-$variant" ;;
+    *) fail "there is no $variant release for $platform; the CUDA builds are cuda (Linux x86-64 and arm64) and cuda-jetpack6 (Linux arm64)" ;;
+esac
+name_tail="$platform$variant_suffix"
 
 sha256_of() {
     if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -74,6 +85,9 @@ if [ "${platform%%-*}" = linux ]; then
     missing=""
     library_is_installed libgomp.so.1 || missing="$missing libgomp.so.1 (Debian and Ubuntu: libgomp1; Fedora and RHEL: libgomp)"
     library_is_installed libvulkan.so.1 || missing="$missing libvulkan.so.1 (Debian and Ubuntu: libvulkan1; Fedora and RHEL: vulkan-loader)"
+    if [ -n "$variant" ]; then
+        library_is_installed libcuda.so.1 || missing="$missing libcuda.so.1 (NVIDIA's driver, or JetPack on a Jetson)"
+    fi
     [ -z "$missing" ] || fail "install these libraries first:$missing"
 fi
 
@@ -83,8 +97,8 @@ trap 'rm -rf "$work"' EXIT
 if [ -n "$archive" ]; then
     [ -f "$archive" ] || fail "$archive is not a file"
     file_name="$(basename "$archive")"
-    pattern="^anet-([1-9][0-9]*)-$platform\\.tar\\.gz$"
-    [[ "$file_name" =~ $pattern ]] || fail "$file_name is not an anet archive for $platform"
+    pattern="^anet-([1-9][0-9]*)-$name_tail\\.tar\\.gz$"
+    [[ "$file_name" =~ $pattern ]] || fail "$file_name is not an anet archive for $name_tail"
     release="${BASH_REMATCH[1]}"
     [ -f "$archive.sha256" ] || fail "$archive.sha256 is missing; carry it in with the archive"
     cp "$archive" "$archive.sha256" "$work/"
@@ -101,7 +115,7 @@ else
         [ -n "$release" ] || fail "no release found on $public_repository"
     fi
     case "$release" in '' | *[!0-9]* | 0*) fail "--release must be a positive whole number, not $release" ;; esac
-    file_name="anet-$release-$platform.tar.gz"
+    file_name="anet-$release-$name_tail.tar.gz"
     base="https://github.com/$public_repository/releases/download/release-$release"
     for file in "$file_name" "$file_name.sha256" "$file_name.sigstore.json"; do
         curl -fsSL -o "$work/$file" "$base/$file" || fail "cannot download $base/$file"
@@ -131,10 +145,10 @@ fi
 
 # The archive must hold exactly one folder of plain relative paths.
 top_level="$(tar -tzf "$work/$file_name" | cut -d/ -f1 | sort -u)"
-[ "$top_level" = "anet-$release-$platform" ] || fail "$file_name does not hold only anet-$release-$platform/"
+[ "$top_level" = "anet-$release-$name_tail" ] || fail "$file_name does not hold only anet-$release-$name_tail/"
 tar -tzf "$work/$file_name" | grep -qE '(^/|(^|/)\.\.(/|$))' && fail "$file_name holds a path outside its folder"
 tar -C "$work" -xzf "$work/$file_name"
-folder="$work/anet-$release-$platform"
+folder="$work/anet-$release-$name_tail"
 
 # `anet version` run from the folder checks every file against the release
 # key compiled into it (specs/0054 REL-3 and REL-10).

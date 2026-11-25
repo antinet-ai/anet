@@ -167,6 +167,105 @@ jobs:
             ${{ runner.temp }}/out/anet-sign-${{ env.NUMBER }}-${{ matrix.platform }}.tar.gz.sha256
             ${{ runner.temp }}/out/anet-sign-${{ env.NUMBER }}-${{ matrix.platform }}.tar.gz.sigstore.json
 
+  # The CUDA variants of the Linux releases (specs/0106 CRL-7), built in the
+  # CUDA build images of specs/0085 and specs/0102 and signed with their own
+  # roles, so a CUDA site updates only to CUDA releases. The CUDA image and
+  # target folder take about 18 GB, more than a standard runner has free.
+  build-cuda:
+    needs: prepare
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            variant: cuda
+            runner: ubuntu-24.04
+            build_image_base: quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650
+          - platform: linux-aarch64
+            variant: cuda
+            runner: ubuntu-24.04-arm
+            build_image_base: quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb
+          - platform: linux-aarch64
+            variant: cuda-jetpack6
+            runner: ubuntu-24.04-arm
+            build_image_base: quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb
+    runs-on: ${{ matrix.runner }}
+    env:
+      NUMBER: ${{ needs.prepare.outputs.number }}
+      NAME: anet-${{ needs.prepare.outputs.number }}-${{ matrix.platform }}-${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the CUDA build image
+        run: |
+          docker build --build-arg BASE="${{ matrix.build_image_base }}" --build-arg RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
+            -t anet-release-build release/linux-build
+          if [ "${{ matrix.variant }}" = cuda-jetpack6 ]; then
+            docker build --build-arg RELEASE_IMAGE=anet-release-build -t anet-cuda-build \
+              -f release/linux-build/cuda-jetpack6.Dockerfile release/linux-build
+          else
+            case "${{ matrix.platform }}" in
+              linux-x86_64) repository_arch=x86_64 ;;
+              linux-aarch64) repository_arch=sbsa ;;
+            esac
+            docker build --build-arg RELEASE_IMAGE=anet-release-build --build-arg CUDA_REPOSITORY_ARCH="$repository_arch" \
+              -t anet-cuda-build -f release/linux-build/cuda.Dockerfile release/linux-build
+          fi
+      - name: Write the release key for this job only
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo "::error::the environment has no RELEASE_SIGNING_KEY"; exit 1; }
+          key_directory="$RUNNER_TEMP/release-key"
+          (umask 077 && mkdir "$key_directory" && printf '%s' "$RELEASE_SIGNING_KEY" >"$key_directory/signing-key.json")
+          cp release/public-key.json "$key_directory/public-key.json"
+      - name: Build and sign the CUDA release
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:/source" -v "$RUNNER_TEMP/release-key:/release-key:ro" -v "$RUNNER_TEMP/out:/out" \
+            -w /source anet-cuda-build \
+            engine/scripts/release.sh --version "$NUMBER" --key /release-key \
+              --repository "https://github.com/$PUBLIC_REPOSITORY" --out "/out/$NAME" --cuda "${{ matrix.variant }}"
+      - name: The CUDA release needs glibc 2.34 at most
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/out:/out:ro" -v "$GITHUB_WORKSPACE/release/linux-build:/check:ro" \
+            anet-release-build /check/check-glibc.sh "/out/$NAME" 2.34
+      - name: Remove the release key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/release-key"
+      - name: The release verifies against the key compiled into it
+        run: |
+          # The runner has no NVIDIA driver; the toolkit's driver stub lets the
+          # executable load, as in the build's own tests (specs/0085 CUD-5).
+          printed="$(docker run --rm -v "$RUNNER_TEMP/out:/out:ro" anet-cuda-build bash -c \
+            'mkdir -p /tmp/stub && ln -s "$CUDA_PATH/lib64/stubs/libcuda.so" /tmp/stub/libcuda.so.1 && LD_LIBRARY_PATH=/tmp/stub "/out/$0/anet" version' "$NAME")"
+          echo "$printed"
+          echo "$printed" | grep -qx "release $NUMBER (.*)" || { echo "::error::the release does not verify as release $NUMBER"; exit 1; }
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      - name: Sign the archive with Sigstore (keyless, this workflow's identity)
+        run: |
+          cosign sign-blob --yes --bundle "$RUNNER_TEMP/out/$NAME.tar.gz.sigstore.json" "$RUNNER_TEMP/out/$NAME.tar.gz"
+          cosign verify-blob "$RUNNER_TEMP/out/$NAME.tar.gz" \
+            --bundle "$RUNNER_TEMP/out/$NAME.tar.gz.sigstore.json" \
+            --certificate-identity "https://github.com/$SOURCE_REPOSITORY/.github/workflows/release.yml@refs/tags/$GITHUB_REF_NAME" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz.sha256
+            ${{ runner.temp }}/out/${{ env.NAME }}.tar.gz.sigstore.json
+
   # The decision models of the release page, built from pinned inputs and
   # signed with the models key (specs/0086 PSM-9 to PSM-11).
   models:
@@ -230,7 +329,7 @@ jobs:
             ${{ runner.temp }}/models/antinet-models-key.json.sigstore.json
 
   publish:
-    needs: [prepare, build, models]
+    needs: [prepare, build, build-cuda, models]
     environment: release
     runs-on: ubuntu-24.04
     permissions:

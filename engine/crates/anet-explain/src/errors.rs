@@ -18,6 +18,19 @@ pub enum MemoryError {
     #[error("GPU was requested, but no GPU device is available")]
     NoGpuDevice,
 
+    #[error(
+        "The NVIDIA driver supports CUDA up to {found_major}.{found_minor}, and this CUDA build of the engine needs {required_major}.{required_minor} or later; update the driver or run the engine's CPU build (specs/0106, CRL-6)"
+    )]
+    CudaDriverTooOld {
+        found_major: i32,
+        found_minor: i32,
+        required_major: i32,
+        required_minor: i32,
+    },
+
+    #[error("The NVIDIA driver did not report its CUDA version (driver error {0})")]
+    CudaDriverUnreadable(i32),
+
     #[error("GPU device {0} chosen at load time is no longer available")]
     GpuDeviceMissing(usize),
 

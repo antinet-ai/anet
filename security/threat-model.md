@@ -253,7 +253,8 @@ With the `cuda` feature, `anet` and `anet-worker` carry llama.cpp's CUDA backend
 |---|---|---|---|
 | A changed CUDA toolkit enters the build | The build image takes NVIDIA's repository key only at its pinned SHA-256, installs with package signatures checked, and pins every CUDA package by version | CUD-3 | Linux arm64 in Docker |
 | A CUDA library the site does not control is loaded at run time | The build fails if `anet` or `anet-worker` needs any CUDA library but the driver | CUD-4 | Linux arm64 in Docker |
-| The driver on the site is not one the build supports, or is replaced | Not controlled yet: the driver is the site's; the next spec records the minimum driver version with the CUDA release and in the SBOM | next spec | Not controlled |
+| The driver on the site is not one the build supports | The SBOM of a CUDA release names the minimum CUDA version the driver must support, and the engine refuses a GPU load when the driver reports less, naming both (no fallback to another device); a CUDA engine installs and updates only to releases of its own variant's role | CRL-2, CRL-5, CRL-6 | Unit tests on macOS arm64; the CUDA build's run is owed |
+| The driver on the site is replaced by a hostile one | Not controlled: the driver is site software running with kernel rights, outside what the engine can check | — | Not controlled |
 
 ### The Jetson builds of the engine (specs/0102)
 
@@ -264,7 +265,7 @@ The arm64 CUDA build carries kernels for Jetson Orin (8.7) and Thor (11.0) besid
 | A changed Jetson CUDA archive enters the build | Each archive is taken only at the SHA-256 pinned from NVIDIA's manifest; the image build stops on a mismatch | JET-2 | Linux arm64 in Docker |
 | A CUDA library the site does not control is loaded at run time | The build fails if `anet` or `anet-worker` needs any CUDA library but the driver | JET-3 | Linux arm64 in Docker |
 | A load on a GPU that shares the host's RAM takes memory the budget did not count, starving the vendor's software | The load reserves the device's copy as well as the host's share | JET-5 | Unit tests on macOS arm64 |
-| JetPack's driver is not one the build supports, or is replaced | Not controlled yet: the driver is the site's; the signed CUDA release spec records the minimum driver | next spec | Not controlled |
+| JetPack's driver is older than the build supports | The JetPack 6 build refuses a GPU load below CUDA 12.6 and the JetPack 7.2 build below 13.0, and the SBOM states the minimum | CRL-5, CRL-6 | Unit tests on macOS arm64 |
 
 ### The AMD NPU language-model runtime (specs/0084)
 

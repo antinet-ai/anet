@@ -6,6 +6,10 @@
 #
 #   engine/scripts/release.sh --version <release number> --key <key directory> \
 #       --repository <url> --out <new release folder> [--vision <vision install>]
+#       [--cuda <cuda|cuda-jetpack6>]
+#
+# --cuda builds the variant with llama.cpp's CUDA backend (specs/0106 CRL-4): Linux only, with the
+# CUDA compiler of engine/scripts/cuda-settings.sh on PATH, signed with the variant's role.
 #
 # --vision adds the vision tier, built by vision/scripts for this machine's
 # architecture from the same commit, as anet-vision.tar (specs/0036, VRL-4).
@@ -16,11 +20,11 @@
 set -euo pipefail
 
 usage() {
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
-version="" key_directory="" repository="" out="" vision=""
+version="" key_directory="" repository="" out="" vision="" cuda=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) version="${2:?--version needs a value}"; shift 2 ;;
@@ -28,6 +32,7 @@ while [ $# -gt 0 ]; do
         --repository) repository="${2:?--repository needs a value}"; shift 2 ;;
         --out) out="${2:?--out needs a value}"; shift 2 ;;
         --vision) vision="${2:?--vision needs a value}"; shift 2 ;;
+        --cuda) cuda="${2:?--cuda needs a value}"; shift 2 ;;
         *) echo "release.sh: unknown argument $1" >&2; usage ;;
     esac
 done
@@ -63,6 +68,33 @@ case "$host" in
     *) echo "release.sh: $host has no engine releases" >&2; exit 1 ;;
 esac
 role="engine-${platform//_/-}"
+release_name="anet-$version-$platform"
+cuda_features=() cuda_sbom=()
+if [ -n "$cuda" ]; then
+    case "$platform" in
+        linux-x86_64 | linux-aarch64) ;;
+        *) echo "release.sh: CUDA releases are built for Linux only, not $platform" >&2; exit 1 ;;
+    esac
+    # shellcheck source=engine/scripts/cuda-settings.sh
+    . "$repository_root/engine/scripts/cuda-settings.sh"
+    cuda_settings "$cuda" "$platform" || exit 1
+    compiler_release="$(nvcc --version 2>/dev/null | sed -n 's/.*, V\([0-9.]*\)$/\1/p')"
+    [ "$compiler_release" = "$ANET_CUDA_COMPILER_VERSION" ] || {
+        echo "release.sh: the $cuda variant is built with CUDA compiler $ANET_CUDA_COMPILER_VERSION, and nvcc on PATH reports ${compiler_release:-none}" >&2
+        exit 1
+    }
+    export CUDAARCHS="$ANET_CUDA_ARCHITECTURES"
+    # The binding gives CMake -fPIC for C and C++ only (specs/0085 status log).
+    export CUDAFLAGS="-Xcompiler=-fPIC"
+    cuda_features=(--features "$ANET_CUDA_FEATURES")
+    case "$cuda" in
+        cuda) driver_minimum="13.0" ;;
+        cuda-jetpack6) driver_minimum="12.6" ;;
+    esac
+    cuda_sbom=(--cuda-toolkit "$ANET_CUDA_COMPILER_VERSION" --cuda-driver-minimum "$driver_minimum")
+    role="$role-$cuda"
+    release_name="$release_name-$cuda"
+fi
 
 # The vision install must be the worker for this architecture, built from
 # this commit with no local changes (VRL-4, VRL-9).
@@ -102,7 +134,8 @@ echo "release.sh: building release $version for $platform from $commit" >&2
     # build; a fresh build machine has only what it compiled.
     cargo fetch --locked
     ANET_RELEASE_KEYS="$public_key_path" cargo build --release --locked \
-        -p anet-cli -p anet-serve -p anet-access -p anet-audit -p anet-sbom -p anet-sign -p anet-client-c
+        -p anet-cli -p anet-serve -p anet-access -p anet-audit -p anet-sbom -p anet-sign -p anet-client-c \
+        ${cuda_features[@]+"${cuda_features[@]}"}
     # The privileged host helper of specs/0039 runs on Linux only.
     case "$platform" in
         linux-*) cargo build --release --locked -p anet-host-helper ;;
@@ -119,6 +152,17 @@ trap 'rm -rf "$staging"' EXIT
 for executable in anet anet-worker anet-access anet-audit; do
     cp "$engine_target/release/$executable$suffix" "$staging/"
 done
+if [ -n "$cuda" ]; then
+    # The CUDA runtime and cuBLAS are linked statically; the driver is the only CUDA library a
+    # site provides (specs/0085 CUD-4).
+    for executable in anet anet-worker; do
+        needed="$(readelf -d "$staging/$executable" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
+        extra="$(printf '%s\n' "$needed" | grep -E '^lib(cu|nv)' | grep -vx 'libcuda.so.1' || true)"
+        [ -z "$extra" ] || { echo "release.sh: $executable needs CUDA libraries besides the driver: $(echo $extra)" >&2; exit 1; }
+        printf '%s\n' "$needed" | grep -qx 'libcuda.so.1' ||
+            { echo "release.sh: $executable does not link the CUDA driver; the CUDA backend is missing" >&2; exit 1; }
+    done
+fi
 cp "$typed_target/release/anet-typed$suffix" "$staging/"
 case "$platform" in
     linux-*) cp "$engine_target/release/anet-host-helper" "$staging/" ;;
@@ -144,6 +188,7 @@ fi
     --key "$signing_key" \
     --anchors "$public_key" \
     ${vision_sbom[@]+"${vision_sbom[@]}"} \
+    ${cuda_sbom[@]+"${cuda_sbom[@]}"} \
     --out "$staging/sbom.cdx.json"
 
 "$engine_target/release/anet-sign$suffix" bundle "$staging" \
@@ -155,7 +200,12 @@ fi
 
 mv "$staging" "$out"
 trap - EXIT
-"$repository_root/engine/scripts/release-archive.sh" "$out" "anet-$version-$platform" "$(dirname "$out")"
+"$repository_root/engine/scripts/release-archive.sh" "$out" "$release_name" "$(dirname "$out")"
+if [ -n "$cuda" ]; then
+    # The CPU release of the same number carries anet-sign beside it.
+    echo "release.sh: release $version ($cuda) for $platform is in $out" >&2
+    exit 0
+fi
 # anet-sign goes beside the release, not in it: an installed engine checks
 # that a release folder holds exactly its listed files, so a new file there
 # would make every older engine refuse the update (specs/0086 PSM-8).
