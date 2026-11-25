@@ -57,6 +57,26 @@ fn gpu_preference(d: &anet_lm::LmBackendDevice) -> (bool, bool, u64) {
     (is_discrete, is_cuda, device_free(d))
 }
 
+/// Whether a GPU's memory is the host's own RAM (an integrated GPU such as
+/// a Jetson's). Metal reports Apple GPUs as discrete.
+pub(crate) fn shares_host_memory(d: &anet_lm::LmBackendDevice) -> bool {
+    matches!(
+        d.device_type,
+        anet_lm::LmBackendDeviceType::IntegratedGpu
+    )
+}
+
+/// What a language model load on a GPU reserves of the engine's budget
+/// (specs/0102, JET-5): the entry size for the host's share, and on a GPU
+/// that shares the host's memory the copy on the device as well.
+pub(crate) fn gpu_model_reservation(entry_bytes: u64, gpu_shares_host_memory: bool) -> u64 {
+    if gpu_shares_host_memory {
+        entry_bytes.saturating_mul(2)
+    } else {
+        entry_bytes
+    }
+}
+
 fn find_device(device_index: usize) -> Option<anet_lm::LmBackendDevice> {
     anet_lm::list_runtime_backend_devices()
         .into_iter()
@@ -177,6 +197,25 @@ mod tests {
             device(1, "CUDA", LmBackendDeviceType::Gpu, 11 << 30),
         ];
         assert_eq!(preferred(&devices), 1);
+    }
+
+    #[test]
+    fn a_gpu_sharing_the_host_memory_reserves_the_device_copy_too() {
+        assert_eq!(super::gpu_model_reservation(500 << 20, true), 1000 << 20);
+        assert_eq!(super::gpu_model_reservation(u64::MAX, true), u64::MAX);
+    }
+
+    #[test]
+    fn a_discrete_gpu_reserves_the_entry_size() {
+        assert_eq!(super::gpu_model_reservation(500 << 20, false), 500 << 20);
+    }
+
+    #[test]
+    fn an_integrated_gpu_shares_the_host_memory_and_a_discrete_one_does_not() {
+        let integrated = device(0, "CUDA", LmBackendDeviceType::IntegratedGpu, 8 << 30);
+        let discrete = device(1, "CUDA", LmBackendDeviceType::Gpu, 8 << 30);
+        assert!(super::shares_host_memory(&integrated));
+        assert!(!super::shares_host_memory(&discrete));
     }
 
     #[test]

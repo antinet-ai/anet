@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Builds `anet` and its model worker `anet-worker` with the runtime's CUDA backend for Linux
-# (specs/0085 CUD-4), in the release build image extended with CUDA 13.4.3, and fails if either
+# (specs/0085 CUD-4), in the release build image extended with CUDA 13.4.3 (or, for Jetson Orin on
+# JetPack 6, with CUDA 12.6.3 for Jetson; specs/0102 JET-3), and fails if either
 # executable needs a CUDA library other than the driver's libcuda.so.1. Given the three GGUF test
 # models of anet-explain's library tests (a chat model, an embedding model and a model with
 # sliding-window layers), it then runs those tests with the CUDA backend, with the toolkit's driver
 # stub standing in for NVIDIA's driver (CUD-5).
 #
-# Usage: engine/scripts/build-cuda <linux-x86_64|linux-aarch64> <output folder>
+# Usage: engine/scripts/build-cuda <linux-x86_64|linux-aarch64|linux-aarch64-jetpack6> <output folder>
 #          [<chat model> <embedding model> <sliding-window model>]
 #
 # ANET_CUDA_BUILD_JOBS limits the parallel compile jobs; under x86-64 emulation in Docker's 8 GB
@@ -14,7 +15,7 @@
 # (seen 2026-11-23), and 3 jobs fit.
 set -euo pipefail
 
-platform="${1:?linux-x86_64 or linux-aarch64}"
+platform="${1:?linux-x86_64, linux-aarch64 or linux-aarch64-jetpack6}"
 output="${2:?an output folder}"
 test_models=("${@:3}")
 repository="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -23,12 +24,13 @@ case "$platform" in
     docker_platform="linux/amd64"
     base="quay.io/pypa/manylinux_2_34_x86_64@sha256:eaf34dc7cfdff5db7109a92c87b4f797b8bbd1f9ed8da48c02c4025b6ea76650"
     cuda_repository_arch="x86_64" ;;
-  linux-aarch64)
+  linux-aarch64|linux-aarch64-jetpack6)
     docker_platform="linux/arm64"
     base="quay.io/pypa/manylinux_2_34_aarch64@sha256:f87b0720c0cd324fb712d229700c6ca6a5f3248de5828cd3d0e87b32c29f9abb"
     cuda_repository_arch="sbsa" ;;
-  *) echo "build-cuda: unknown platform $platform; expected linux-x86_64 or linux-aarch64" >&2; exit 2 ;;
+  *) echo "build-cuda: unknown platform $platform; expected linux-x86_64, linux-aarch64 or linux-aarch64-jetpack6" >&2; exit 2 ;;
 esac
+release_platform="${platform%-jetpack6}"
 if [ "${#test_models[@]}" -ne 0 ] && [ "${#test_models[@]}" -ne 3 ]; then
   echo "build-cuda: give all three test models (chat, embedding, sliding-window) or none" >&2
   exit 2
@@ -40,16 +42,29 @@ for test_model in ${test_models[@]+"${test_models[@]}"}; do
   fi
 done
 
-release_image="anet-release-build:${platform}"
-cuda_image="anet-cuda-build:0085-${platform}"
+release_image="anet-release-build:${release_platform}"
 docker build --platform "$docker_platform" --build-arg "BASE=$base" -t "$release_image" \
   "$repository/release/linux-build" >/dev/null
-docker build --platform "$docker_platform" --build-arg "RELEASE_IMAGE=$release_image" \
-  --build-arg "CUDA_REPOSITORY_ARCH=$cuda_repository_arch" -t "$cuda_image" \
-  -f "$repository/release/linux-build/cuda.Dockerfile" "$repository/release/linux-build" >/dev/null
-
-# Turing (75) to Blackwell (121), with PTX for 120 so a newer GPU compiles the kernels at load time.
-cuda_architectures="75-real;80-real;86-real;89-real;90-real;100-real;120;121-real"
+if [ "$platform" = linux-aarch64-jetpack6 ]; then
+  cuda_image="anet-cuda-build:0102-${platform}"
+  docker build --platform "$docker_platform" --build-arg "RELEASE_IMAGE=$release_image" -t "$cuda_image" \
+    -f "$repository/release/linux-build/cuda-jetpack6.Dockerfile" "$repository/release/linux-build" >/dev/null
+  # JetPack 6 runs only on Orin.
+  cuda_architectures="87-real"
+else
+  cuda_image="anet-cuda-build:0085-${platform}"
+  docker build --platform "$docker_platform" --build-arg "RELEASE_IMAGE=$release_image" \
+    --build-arg "CUDA_REPOSITORY_ARCH=$cuda_repository_arch" -t "$cuda_image" \
+    -f "$repository/release/linux-build/cuda.Dockerfile" "$repository/release/linux-build" >/dev/null
+  # Turing (75) to Blackwell (121), with PTX for 120 so a newer GPU compiles the kernels at load
+  # time.
+  cuda_architectures="75-real;80-real;86-real;89-real;90-real;100-real;120;121-real"
+  if [ "$platform" = linux-aarch64 ]; then
+    # Jetson Orin (87) and Thor (110) on JetPack 7.2 get real kernels only: its driver (CUDA 13.2)
+    # cannot compile PTX made by this newer toolkit (specs/0102 JET-1).
+    cuda_architectures="$cuda_architectures;87-real;110-real"
+  fi
+fi
 mkdir -p "$output"
 model_mounts=()
 model_names=(chat embedding sliding-window)
