@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2 and HWC-11 for the Arm Ethos-U55 / U65 row (wave 1), the part specs/0074 left out; TODO.md "Hardware coverage (specs/0080)", item "Arm Ethos-U55, U65, U85 and ST STM32N6" (owed: Ethos-U65, the x86-64 image, the Corstone-320 UART) |
 | Affects | `micro/CMakeLists.txt`, new `micro/targets/corstone-300-u65/`, `micro/tools/npu-compile/compile_npu_models.py` and its compiled models, `micro/scripts/run-npu-suite`, `micro/scripts/run-corstone320`, `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-25 ("finish what is left for wave one … If you can't run the test here, just write the code, forget the test, put it in to do") |
@@ -63,7 +63,7 @@ Out of scope:
 | EU65-2 | The suite's end marker on the U65 simulator. | Run 2026-11-25: the image ran on `FVP_Corstone_SSE-300_Ethos-U65` (11.27_42, arm64) with `ethosu.num_macs=256` and printed `__ANET_MICRO_RUNTIME_EXIT_CODE=0__`. |
 | EU65-3 | Two runs of the compile tool give the same file. | Run 2026-11-25: `uv run --locked python -I compile_npu_models.py` wrote `person_detect.ethos-u65-256.tflite` (085b9b2b…); a second run gave a byte-identical file (`cmp`), and the U55 and U85 models kept their digests (7342c3ec…, 08bcb939…). |
 | EU65-4 | `run-npu-suite corstone-300-u65`. | Run 2026-11-25: 20 of 20; the NPU's scores equal the CPU's on both images (-113/113 and 57/-57), and the test that the model holds an `ethos-u` operator passed. |
-| EU65-5 | `ANET_MICRO_NPU_PLATFORM=linux/amd64 run-npu-suite corstone-300-u55` on this Mac. | |
+| EU65-5 | `ANET_MICRO_NPU_PLATFORM=linux/amd64 run-npu-suite corstone-300-u55` on this Mac. | 2026-11-25: `run-npu-suite` takes `ANET_MICRO_NPU_PLATFORM` and picks the x86-64 toolchain and simulators, all already in `vendor/micro-npu-downloads` with their pinned digests; `bash -n` passes and the arm64 runs of the U55 (23 of 23) and U65 (20 of 20) suites go through the reworked script. The x86-64 image run is owed: the image did not fit beside the work in flight on this Mac's disk (TODO.md). |
 | EU65-6 | Review. | Done 2026-11-25: the microcontroller tier's command stream row names the U55, U65 and U85 and the U65 simulator. |
 | Owed | The suite on an i.MX 93's Cortex-M33 with its Ethos-U65; a native x86-64 run of the image. | TODO.md "Not yet verified" |
 
@@ -87,3 +87,4 @@ Out of scope:
 ## Status log
 
 - 2026-11-25: Drafted and approved by Ibrahim Rayamah's instruction of that day.
+- 2026-11-25: Implemented. The Corstone-320 UART was not revisited: its suite passes through semihosting, and the cause stays recorded as open in TODO.md. Owed: the x86-64 image run, an i.MX 93 board.
