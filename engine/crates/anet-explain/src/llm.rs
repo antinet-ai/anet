@@ -366,12 +366,15 @@ fn model_memory_for(
         }
         ComputeDevice::Gpu => {
             let entry_bytes = entry_bytes_of(files)?;
+            let gpu = memory::select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
             let estimate = memory::ModelMemory {
                 weights: header.tensors.iter().map(|tensor| tensor.bytes).sum(),
                 repack: 0,
                 repacked_tensors: 0,
             };
-            Ok((estimate, entry_bytes))
+            let reserved_bytes =
+                memory::gpu_model_reservation(entry_bytes, memory::shares_host_memory(&gpu));
+            Ok((estimate, reserved_bytes))
         }
     }
 }
