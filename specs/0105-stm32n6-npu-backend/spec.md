@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0080 HWC-2, HWC-5 and HWC-11 for the ST STM32N6 row (wave 1); TODO.md "Hardware coverage (specs/0080)", item "Arm Ethos-U55, U65, U85 and ST STM32N6" (STM32N6 remains) |
 | Affects | `micro/third-party.lock` and `micro/scripts/fetch-third-party` (ST's NPU runtime and device files, Monocypher), new `micro/targets/stm32n6570-dk/`, new `micro/src/stm32n6/`, new `micro/tests/test_model_signature.cc`, `engine/crates/anet-sign` (a detached signature for device models), `security/threat-model.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-25 ("finish what is left for wave one … If you can't run the test here, just write the code, forget the test, put it in to do") |
@@ -55,7 +55,7 @@ Out of scope:
 | ID | Requirement |
 |---|---|
 | N6-1 | `micro/third-party.lock` SHALL pin ST's STM32N6 application archive and Monocypher 4.0.2 by SHA-256, and `fetch-third-party` SHALL unpack only the paths an item's `include` list names, refusing an item whose `include` matches nothing. |
-| N6-2 | `micro/targets/stm32n6570-dk` SHALL provide a Cortex-M55 toolchain file, a memory layout for an image the debugger loads into AXISRAM1 and 2 (the board's development boot), ST's start-up and system files, and a bring-up that enables the NPU clock and reset, the NPU RAMs and the NPU cache before `main`. |
+| N6-2 | `micro/targets/stm32n6570-dk` SHALL provide a Cortex-M55 toolchain file, a memory layout for an image the debugger loads in the board's development boot, ST's start-up and system files, and a bring-up that enables the NPU clock and reset, the NPU RAMs and the NPU cache before `main`. |
 | N6-3 | `anet_micro_n6_verify_model` SHALL accept a model only if its 64-byte Ed25519 signature verifies, under the 32-byte device key, over the message `"anet micro model v1\n"` followed by the model's SHA-512 digest. |
 | N6-4 | `anet_micro_n6_install` SHALL take only a model that `anet_micro_n6_verify_model` accepted in the same call chain, and SHALL refuse, before any byte of the model runs, a model whose size, magic or loader report does not fit the executable RAM and external RAM given. |
 | N6-5 | `anet_micro_n6_run` SHALL copy each input into the model's input buffer after checking its size, run the network's epochs until done, and copy each output out after checking its size; IF any size differs, THEN it SHALL fail naming the buffer. |
@@ -68,15 +68,15 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| N6-1 | `fetch-third-party --item stm32n6-npu-runtime --item monocypher`; an `include` that matches nothing fails. | |
-| N6-2 | The image links with the target's layout; the map file places the vector table and code in AXISRAM1. | |
-| N6-3 | Host tests with RFC 8032 test vectors and the domain message. | |
-| N6-4 | Review against `ll_aton_reloc_network.h`; host build of the size checks. | |
-| N6-5 | Review; host build. | |
-| N6-6 | `anet-sign` unit test. | |
-| N6-7 | The host test with the committed signature fixture. | |
-| N6-8 | The image build in the NPU build image. | |
-| N6-9 | Review. | |
+| N6-1 | `fetch-third-party --item stm32n6-npu-runtime --item monocypher`; an `include` that matches nothing fails. | Run 2026-11-25: both items installed from their pinned archives (ST's, SHA-256 4b0efff5…, unpacked to 46 MB of the four included folders plus `Middlewares/stedgeai-lib/Inc`; Monocypher 38d07179…). A lock naming `no-such-folder` stopped with "include path no-such-folder matches nothing in the archive" and installed nothing. Items without `include` keep their stamps, so nothing else is fetched again. |
+| N6-2 | The image links with the target's layout; the map file places the vector table and code in AXISRAM1. | Run 2026-11-25: the map places ST's vector table at 0x34000000 and code at 0x34000350 (1.21 MB, AXISRAM1 and 2), data, zeroed memory and the 64 KiB stack at 0x34200000 to 0x3439A000 (AXISRAM3 to 6), with the data's initial copy in AXISRAM2; the entry is our `Reset_Handler`. The suite's buffers (1.69 MB) do not fit beside its code in AXISRAM1 and 2, so the reset path switches the NPU RAMs on first (a clock and a power bit each, no timer) and an image that runs NPU models will put its data elsewhere (status log). |
+| N6-3 | Host tests with the cross-language fixture and changed inputs. | Run 2026-11-25: the micro host suite passes 47 of 47 with `a signed model verifies under its device key`, `a changed model, signature or key is refused` and `a model changed after verifying is caught`; the same three pass on the Corstone-300 simulator's Cortex-M55 (`run-npu-suite corstone-300-u55`, 23 of 23). The domain and SHA-512 are checked in `anet-trust` against FIPS 180-2's SHA-512("abc"). |
+| N6-4 | Review against `ll_aton_reloc_network.h`; the board test. | 2026-11-25: reviewed against ST's loader (magic `0x4E49424E`, 4-byte file alignment, 8-byte executable RAM, `rt_ram_copy` and `ext_ram_sz` from `ll_aton_reloc_get_info`); the install re-hashes the bytes before reading them, checks the header's code and weight sizes against the file, then copies in copy mode with cache maintenance. The board test `a verified file that is not a relocatable model is refused` links into the image; its run is owed. |
+| N6-5 | Review; the image links. | 2026-11-25: reviewed: buffer counts and every size are checked before any copy; the epoch loop waits on `LL_ATON_RT_WFE`. `anet_micro_n6_run` links into the board image; its run is owed. |
+| N6-6 | `anet-trust` unit tests; the command. | Run 2026-11-25: `cargo test -p anet-trust --lib micro_model` passes 3 of 3, with the fixture's device key and signature equal to those made independently by Python's `cryptography` Ed25519. `anet-sign micro-model` wrote a 64-byte signature and a 32-byte key and refused to overwrite an existing signature file. |
+| N6-7 | The host test with the committed signature fixture; a signature made by the command. | Run 2026-11-25: the fixture test passes (N6-3); a model signed by `anet-sign micro-model` with a newly generated key verified with the C code ("ok") and was refused after one bit of the model changed ("the model's signature does not verify"). |
+| N6-8 | The image build in the NPU build image. | Run 2026-11-25 in `anet-micro-npu:0074-arm64` with GCC 15.2: the image links (text 1,208,252, data 1,112, bss 1,687,664 bytes; SHA-256 22a4877e…) with ST's runtime built bare-metal for relocatable models, the CPU suite and the backend; `nm` shows `ll_aton_reloc_install`, `ll_aton_reloc_get_info`, `LL_ATON_RT_RunEpochBlock`, `npu_cache_enable`, `HAL_RAMCFG_EnableAXISRAM`, `NPU0_IRQHandler` and the backend's functions. |
+| N6-9 | Review. | 2026-11-25: `security/threat-model.md`, microcontroller tier, the relocatable model row. |
 | Owed | `stedgeai generate --relocatable` of the suite's person-detection model on the build machine; the signed model installed and run on an STM32N6570-DK, its scores against the CPU's; a refused altered model on the board. | TODO.md "Not yet verified" |
 
 ## Design
@@ -102,3 +102,4 @@ Out of scope:
 ## Status log
 
 - 2026-11-25: Drafted and approved by Ibrahim Rayamah's instruction of that day.
+- 2026-11-25: Implemented. Decisions while implementing: N6-2's wording no longer fixes the memories, because the suite's buffers do not fit beside its code in AXISRAM1 and 2; the suite image keeps code there and data in the NPU RAMs, switched on in the reset path before data is copied. The image starts at its own `Reset_Handler` with ST's vector table (ST's is weak), so it ends runs with an exit code over semihosting like the other device images. ST's secure system file needs `-mcmse`, and the layout keeps an (empty) secure gateway section as ST's scripts do. ST's software-fallback kernels need `Middlewares/stedgeai-lib/Inc`, added to the lock's `include`. Owed (TODO.md): `stedgeai generate --relocatable` of a model (ST's compiler needs a sign-in at st.com), and on an STM32N6570-DK the suite, the signed model's install and run against the CPU's scores, and an altered model refused.

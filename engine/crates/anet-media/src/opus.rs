@@ -95,9 +95,9 @@ pub(crate) fn decode_opus_track(
             })?;
         let skipped = frames.min(frames_to_skip);
         frames_to_skip -= skipped;
-        for frame in pcm[skipped * DECODED_CHANNELS..frames * DECODED_CHANNELS]
-            .chunks_exact(DECODED_CHANNELS)
-        {
+        let (decoded_frames, _) = pcm[skipped * DECODED_CHANNELS..frames * DECODED_CHANNELS]
+            .as_chunks::<DECODED_CHANNELS>();
+        for frame in decoded_frames {
             let left = f32::from(frame[0]) / 32_768.0;
             let right = f32::from(frame[1]) / 32_768.0;
             let mono = (left + right) / 2.0 * header.output_gain;

@@ -502,6 +502,19 @@ impl SignerKeyPair {
         )
     }
 
+    pub(crate) fn ed25519_public_key(&self) -> &[u8] {
+        self.ed25519.public_key().as_ref()
+    }
+
+    /// A signer whose Ed25519 half comes from a fixed seed, for test fixtures only.
+    #[cfg(test)]
+    pub(crate) fn from_ed25519_seed_for_tests(seed: &[u8; 32]) -> Self {
+        Self {
+            ed25519: Ed25519KeyPair::from_seed_unchecked(seed).expect("a 32-byte seed"),
+            ml_dsa_65: PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).expect("ML-DSA-65 key"),
+        }
+    }
+
     pub(crate) fn sign_ed25519(&self, message: &[u8]) -> Vec<u8> {
         self.ed25519.sign(message).as_ref().to_vec()
     }

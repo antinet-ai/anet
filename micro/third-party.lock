@@ -45,6 +45,35 @@
       "sha256": "e300ca07fca91044b7d303e17f440484787f800f65bf5e5807ca89b851f6bf66",
       "unpack": "tar",
       "destination": "ethos-u-core-driver"
+    },
+    {
+      "name": "stm32n6-npu-runtime",
+      "version": "STM32N6-GettingStarted-ReID v1.2.0 (c56432e0), NPU runtime atonn-v1.1.5-11-g0746bc9c",
+      "licence": "LicenseRef-ST-SLA0044 AND Apache-2.0 AND BSD-3-Clause",
+      "url": "https://github.com/STMicroelectronics/STM32N6-GettingStarted-ReID/archive/c56432e0a9a3b87a49a235ecf5683a337a429d12.tar.gz",
+      "sha256": "4b0efff54ebda88df71f018b08641b969dc40f6deca2d7275c43ebfa4e5167dc",
+      "unpack": "tar",
+      "destination": "stm32n6",
+      "include": [
+        "Middlewares/stedgeai-lib/Inc",
+        "Middlewares/stedgeai-lib/Npu/ll_aton",
+        "Middlewares/stedgeai-lib/Npu/Devices/STM32N6xx",
+        "STM32Cube_FW_N6/Drivers/CMSIS/Device/ST/STM32N6xx",
+        "STM32Cube_FW_N6/Drivers/STM32N6xx_HAL_Driver"
+      ]
+    },
+    {
+      "name": "monocypher",
+      "version": "4.0.2",
+      "licence": "CC0-1.0 OR BSD-2-Clause",
+      "url": "https://monocypher.org/download/monocypher-4.0.2.tar.gz",
+      "sha256": "38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c",
+      "unpack": "tar",
+      "destination": "monocypher",
+      "include": [
+        "src",
+        "LICENCE.md"
+      ]
     }
   ]
 }

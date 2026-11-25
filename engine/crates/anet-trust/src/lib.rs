@@ -5,6 +5,7 @@ pub mod envelope;
 pub mod errors;
 pub mod keys;
 pub mod manifest;
+pub mod micro_model;
 pub mod platform;
 pub mod protected_file;
 pub mod security_log;

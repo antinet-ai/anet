@@ -2,7 +2,8 @@
 """Fetches every item of micro/third-party.lock into vendor/micro/ (specs/0069).
 
 Each archive is downloaded once into vendor/micro/.downloads, checked against the SHA-256 in
-the lock, unpacked with its single top-level folder removed, and patched from
+the lock, unpacked with its single top-level folder removed (only the paths an item's optional
+`include` list names, specs/0105 N6-1), and patched from
 micro/patches/<item>/ in file-name order. Unpacking and patching happen in a staging folder;
 the item's destination is replaced only when every step has succeeded, so a refused item never
 leaves a copy behind.
@@ -60,6 +61,14 @@ def read_lock(lock_path: Path) -> list[dict]:
         destination = PurePosixPath(item["destination"])
         if destination.is_absolute() or ".." in destination.parts or len(destination.parts) != 1:
             raise FetchError(f"{item['name']}: destination must be one plain folder name")
+        include = item.get("include")
+        if include is not None:
+            if not isinstance(include, list) or not include or not all(isinstance(path, str) and path for path in include):
+                raise FetchError(f"{item['name']}: include must be a list of paths")
+            for path in include:
+                parsed = PurePosixPath(path)
+                if parsed.is_absolute() or ".." in parsed.parts:
+                    raise FetchError(f"{item['name']}: include path {path!r} points outside the archive")
         if item["name"] in seen_names or item["destination"] in seen_destinations:
             raise FetchError(f"{item['name']}: name or destination used twice in the lock")
         seen_names.add(item["name"])
@@ -107,14 +116,29 @@ def create_contained_symlink(link_path: Path, link_target: str, root: Path, item
     link_path.symlink_to(link_target)
 
 
-def unpack_tar(archive_path: Path, target: Path, item_name: str) -> None:
+def included_paths(item: dict) -> tuple[PurePosixPath, ...] | None:
+    include = item.get("include")
+    return None if include is None else tuple(PurePosixPath(path) for path in include)
+
+
+def is_included(relative: PurePosixPath, include: tuple[PurePosixPath, ...] | None) -> bool:
+    return include is None or any(relative == path or relative.is_relative_to(path) for path in include)
+
+
+def check_includes_matched(target: Path, include: tuple[PurePosixPath, ...] | None, item_name: str) -> None:
+    for path in include or ():
+        if not (target / path).exists():
+            raise FetchError(f"{item_name}: include path {path} matches nothing in the archive")
+
+
+def unpack_tar(archive_path: Path, target: Path, item_name: str, include: tuple[PurePosixPath, ...] | None = None) -> None:
     with tarfile.open(archive_path, "r:*") as archive:
         top_folders = {PurePosixPath(member.name).parts[0] for member in archive.getmembers()}
         if len(top_folders) != 1:
             raise FetchError(f"{item_name}: archive has {len(top_folders)} top folders, expected 1")
         for member in archive.getmembers():
             relative = member_path_inside(member.name, item_name)
-            if relative is None:
+            if relative is None or not is_included(relative, include):
                 continue
             destination = target / relative
             if member.islnk():
@@ -135,7 +159,7 @@ def unpack_tar(archive_path: Path, target: Path, item_name: str) -> None:
                 raise FetchError(f"{item_name}: archive member {member.name!r} is not a file")
 
 
-def unpack_zip(archive_path: Path, target: Path, item_name: str) -> None:
+def unpack_zip(archive_path: Path, target: Path, item_name: str, include: tuple[PurePosixPath, ...] | None = None) -> None:
     with zipfile.ZipFile(archive_path) as archive:
         names = archive.namelist()
         top_folders = {PurePosixPath(name).parts[0] for name in names}
@@ -143,7 +167,7 @@ def unpack_zip(archive_path: Path, target: Path, item_name: str) -> None:
             raise FetchError(f"{item_name}: archive has {len(top_folders)} top folders, expected 1")
         for info in archive.infolist():
             relative = member_path_inside(info.filename, item_name)
-            if relative is None:
+            if relative is None or not is_included(relative, include):
                 continue
             unix_mode = info.external_attr >> 16
             destination = target / relative
@@ -189,7 +213,10 @@ def apply_patches(item_name: str, patches: list[Path], target: Path) -> None:
 
 def stamp_text(item: dict, patches: list[Path]) -> str:
     patch_digests = [f"{patch.name}:{sha256_of_file(patch)}" for patch in patches]
-    return json.dumps({"sha256": item["sha256"], "patches": patch_digests}, sort_keys=True) + "\n"
+    stamp = {"sha256": item["sha256"], "patches": patch_digests}
+    if item.get("include") is not None:
+        stamp["include"] = item["include"]
+    return json.dumps(stamp, sort_keys=True) + "\n"
 
 
 def fetch_item(item: dict, output_root: Path) -> None:
@@ -207,10 +234,12 @@ def fetch_item(item: dict, output_root: Path) -> None:
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
     try:
+        include = included_paths(item)
         if item["unpack"] == "tar":
-            unpack_tar(archive_path, staging, item["name"])
+            unpack_tar(archive_path, staging, item["name"], include)
         else:
-            unpack_zip(archive_path, staging, item["name"])
+            unpack_zip(archive_path, staging, item["name"], include)
+        check_includes_matched(staging, include, item["name"])
         apply_patches(item["name"], patches, staging)
     except BaseException:
         shutil.rmtree(staging)

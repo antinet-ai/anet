@@ -1,3 +1,5 @@
+mod micro_model;
+
 use anet_trust::TypedRuntimeEntry;
 use anet_trust::errors::{DigestError, KeyError, SignError, VisionBundleError};
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
@@ -18,7 +20,8 @@ const USAGE: &str = "usage:
                           --out <new bundle directory> --key <signing-key.json> --version <number>
   anet-sign vision <model directory with config.json and one model file> --key <signing-key.json> --version <number>
                    --change-report <file> [--provenance <file>] --out <new bundle directory>
-  anet-sign vision-archive <vision install directory> <new archive file>";
+  anet-sign vision-archive <vision install directory> <new archive file>
+  anet-sign micro-model <model file> --key <signing-key.json> --out <new signature file> [--public-out <new device key file>]";
 
 const SIGNING_KEY_FILE: &str = "signing-key.json";
 const PUBLIC_KEY_FILE: &str = "public-key.json";
@@ -77,6 +80,9 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         }
         [command, model_directory, options @ ..] if command == "vision" => {
             sign_vision_model(Path::new(model_directory), options)
+        }
+        [command, model, options @ ..] if command == "micro-model" => {
+            micro_model::sign(Path::new(model), options)
         }
         [command, install_directory, archive] if command == "vision-archive" => {
             write_vision_archive(Path::new(install_directory), Path::new(archive))

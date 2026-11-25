@@ -39,15 +39,23 @@ endif()
 # An NPU the device image drives (specs/0074, ETU-2): Arm's Ethos-U driver is built for the
 # configuration named here and the runtime's Ethos-U kernel runs the operator Vela writes. Empty
 # leaves the build as it was, with the operator registered but empty.
-set(ANET_MICRO_NPU "" CACHE STRING "NPU of the device image: empty, ethos-u55-128, ethos-u65-256 or ethos-u85-256")
-set_property(CACHE ANET_MICRO_NPU PROPERTY STRINGS "" ethos-u55-128 ethos-u65-256 ethos-u85-256)
+set(ANET_MICRO_NPU "" CACHE STRING
+  "NPU of the device image: empty, ethos-u55-128, ethos-u65-256, ethos-u85-256 or stm32n6-neural-art")
+set_property(CACHE ANET_MICRO_NPU PROPERTY STRINGS "" ethos-u55-128 ethos-u65-256 ethos-u85-256 stm32n6-neural-art)
+set(ANET_MICRO_ETHOS_U OFF)
+if(ANET_MICRO_NPU MATCHES "^ethos-u")
+  set(ANET_MICRO_ETHOS_U ON)
+endif()
 if(ANET_MICRO_NPU)
-  if(NOT ANET_MICRO_NPU MATCHES "^(ethos-u55-128|ethos-u65-256|ethos-u85-256)$")
-    message(FATAL_ERROR "ANET_MICRO_NPU must be empty, ethos-u55-128, ethos-u65-256 or ethos-u85-256, not ${ANET_MICRO_NPU}")
+  if(NOT ANET_MICRO_NPU MATCHES "^(ethos-u55-128|ethos-u65-256|ethos-u85-256|stm32n6-neural-art)$")
+    message(FATAL_ERROR
+      "ANET_MICRO_NPU must be empty, ethos-u55-128, ethos-u65-256, ethos-u85-256 or stm32n6-neural-art, not ${ANET_MICRO_NPU}")
   endif()
   if(NOT ANET_MICRO_DEVICE)
     message(FATAL_ERROR "ANET_MICRO_NPU needs a device build: use a target's toolchain file")
   endif()
+endif()
+if(ANET_MICRO_ETHOS_U)
   if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/ethos-u-core-driver")
     message(FATAL_ERROR "ethos-u-core-driver is missing: run micro/scripts/fetch-third-party")
   endif()
@@ -79,6 +87,55 @@ target_include_directories(anet_micro PUBLIC include PRIVATE src)
 target_link_libraries(anet_micro PUBLIC anet_micro_runtime::micro anet_micro_runtime::signal)
 target_compile_options(anet_micro PRIVATE ${ANET_MICRO_WARNINGS}
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+
+# ST's Neural-ART runtime, built bare-metal for relocatable models, and the backend that installs
+# and runs them (specs/0105, N6-4, N6-5 and N6-8). The runtime is ST's, fetched and unedited, so its
+# warnings are not the tier's.
+if(ANET_MICRO_NPU STREQUAL "stm32n6-neural-art")
+  set(ANET_MICRO_ST_NPU "${ANET_MICRO_THIRD_PARTY}/stm32n6/Middlewares/stedgeai-lib/Npu")
+  if(NOT IS_DIRECTORY "${ANET_MICRO_ST_NPU}/ll_aton")
+    message(FATAL_ERROR "stm32n6-npu-runtime is missing: run micro/scripts/fetch-third-party")
+  endif()
+  set(ANET_MICRO_ST_NPU_SOURCES "")
+  foreach(source IN ITEMS ecloader.c ll_aton.c ll_aton_cipher.c ll_aton_dbgtrc.c ll_aton_debug.c
+                          ll_aton_lib.c ll_aton_lib_sw_operators.c ll_aton_profiler.c
+                          ll_aton_reloc_network.c ll_aton_rt_main.c ll_aton_runtime.c ll_aton_util.c
+                          ll_sw_float.c ll_sw_integer.c)
+    list(APPEND ANET_MICRO_ST_NPU_SOURCES "${ANET_MICRO_ST_NPU}/ll_aton/${source}")
+  endforeach()
+  list(APPEND ANET_MICRO_ST_NPU_SOURCES
+    "${ANET_MICRO_ST_NPU}/Devices/STM32N6xx/npu_cache.c"
+    "${ANET_MICRO_ST_NPU}/Devices/STM32N6xx/mcu_cache.c")
+  add_library(anet_micro_n6_npu STATIC ${ANET_MICRO_ST_NPU_SOURCES} src/stm32n6/npu_backend.c)
+  target_include_directories(anet_micro_n6_npu SYSTEM PUBLIC
+    "${ANET_MICRO_ST_NPU}/ll_aton" "${ANET_MICRO_ST_NPU}/Devices/STM32N6xx" "${ANET_MICRO_ST_NPU}/../Inc")
+  target_compile_definitions(anet_micro_n6_npu PUBLIC
+    LL_ATON_PLATFORM=LL_ATON_PLAT_STM32N6
+    LL_ATON_OSAL=LL_ATON_OSAL_BARE_METAL
+    LL_ATON_RT_MODE=LL_ATON_RT_ASYNC
+    LL_ATON_SW_FALLBACK
+    LL_ATON_RT_RELOC
+    LL_ATON_EB_DBG_INFO
+    LL_ATON_DBG_BUFFER_INFO_EXCLUDED=1)
+  target_link_libraries(anet_micro_n6_npu PUBLIC anet_micro_model_signature anet_micro_stm32n6_board)
+  set_source_files_properties(${ANET_MICRO_ST_NPU_SOURCES} PROPERTIES COMPILE_OPTIONS
+    "-std=gnu11;-w")
+  set_source_files_properties(src/stm32n6/npu_backend.c PROPERTIES COMPILE_OPTIONS "${ANET_MICRO_WARNINGS}")
+endif()
+
+# The device-side check of a model's signature (specs/0105, N6-3), on every target: Monocypher's
+# Ed25519 and SHA-512, fetched like the tier's other items.
+if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/monocypher")
+  message(FATAL_ERROR "monocypher is missing: run micro/scripts/fetch-third-party")
+endif()
+add_library(anet_micro_model_signature STATIC
+  src/stm32n6/model_signature.c
+  "${ANET_MICRO_THIRD_PARTY}/monocypher/src/monocypher.c"
+  "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional/monocypher-ed25519.c")
+target_include_directories(anet_micro_model_signature
+  PUBLIC src
+  PRIVATE "${ANET_MICRO_THIRD_PARTY}/monocypher/src" "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional")
+set_source_files_properties(src/stm32n6/model_signature.c PROPERTIES COMPILE_OPTIONS "${ANET_MICRO_WARNINGS}")
 
 enable_testing()
 

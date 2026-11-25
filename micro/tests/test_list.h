@@ -11,6 +11,12 @@ struct TestCase {
 void Sha256MatchesTheStandardExamples();
 void Sha256HandlesEveryPaddingBoundary();
 void Sha256OfAMillionBytes();
+void ASignedModelVerifiesUnderItsDeviceKey();
+void AChangedModelSignatureOrKeyIsRefused();
+void AModelChangedAfterVerifyingIsCaught();
+#if defined(ANET_MICRO_STM32N6_NPU)
+void AVerifiedFileThatIsNotARelocatableModelIsRefused();
+#endif
 
 void TheTestModelLoadsAndCarriesItsDigest();
 void NullAndMisalignedArgumentsAreRefused();
