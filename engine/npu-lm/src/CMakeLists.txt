@@ -244,8 +244,10 @@ include("${CMAKE_SOURCE_DIR}/common/chat/chat_sources.cmake")
 # ———————————————————————————————————————————————
 # Gather your sources
 # ———————————————————————————————————————————————
-file(GLOB SOURCES "src/*.cpp" "runner/*.cpp" "common/*.cpp" "common/*/*.cpp" "server/*.cpp" "pull/*.cpp" )
-file(GLOB HEADERS "include/*.hpp" "runner/*.hpp" "common/*.hpp" "common/*/*.hpp" "server/*.hpp" "pull/*.hpp")
+# The model library only (specs/0107 NAB-1, NAB-2): the command line, server, runner and model
+# downloader are not part of Antinet; anet is the server.
+file(GLOB SOURCES "common/*.cpp" "common/*/*.cpp")
+file(GLOB HEADERS "include/*.hpp" "common/*.hpp" "common/*/*.hpp")
 list(FILTER SOURCES EXCLUDE REGEX ".*/common/core/.*\\.cpp$")
 list(FILTER SOURCES EXCLUDE REGEX ".*/common/oga/.*\\.cpp$")
 
@@ -290,7 +292,7 @@ else()
 endif()
 
 
-add_executable(anet_npu_lm ${SOURCES} ${HEADERS})
+add_library(anet_npu_lm STATIC ${SOURCES} ${HEADERS})
 
 if(ANET_NPU_LM_ENABLE_CORE)
     include("${CMAKE_SOURCE_DIR}/common/core/core_sources.cmake")
@@ -343,7 +345,6 @@ endif()
 if(ANET_NPU_LM_ENABLE_OGA_HIPEP)
     target_sources(anet_npu_lm PRIVATE
         "${CMAKE_SOURCE_DIR}/common/oga/oga_api.cpp"
-        "${CMAKE_SOURCE_DIR}/common/oga/oga_runtime_install.cpp"
         "${CMAKE_SOURCE_DIR}/common/oga/oga_engine.cpp"
         "${CMAKE_SOURCE_DIR}/common/oga/oga_hipep_backend.cpp")
     target_compile_definitions(anet_npu_lm PRIVATE ANET_NPU_LM_ENABLE_OGA_HIPEP=1)
@@ -476,16 +477,12 @@ else()
     # The Linux build environment installs these via apt, which provides the
     # CMake FindCURL module and pkg-config files rather than CMake package
     # configs. Resolve CURL via the module and libedit via pkg-config.
-    find_package(CURL REQUIRED)
     find_package(Threads REQUIRED)
     find_package(PkgConfig REQUIRED)
     # Line editing comes from libedit (BSD-3-Clause), which implements the
     # readline API; GNU readline is GPL-3 and must not be linked. Portable builds
     # skip it (the CLI falls back to a plain line reader via the
     # ANET_NPU_LM_USE_READLINE guard) so the tarball needs no libedit at runtime.
-    if(NOT ANET_NPU_LM_PORTABLE_BUILD)
-        pkg_check_modules(libedit REQUIRED IMPORTED_TARGET libedit)
-    endif()
 endif()
 
 # ———————————————————————————————————————————————
@@ -493,9 +490,6 @@ endif()
 # ———————————————————————————————————————————————
 target_include_directories(anet_npu_lm PUBLIC
     ${CMAKE_SOURCE_DIR}/include
-    ${CMAKE_SOURCE_DIR}/runner
-    ${CMAKE_SOURCE_DIR}/server
-    ${CMAKE_SOURCE_DIR}/pull
 )
 target_link_libraries(anet_npu_lm PRIVATE AnetNpuLm::ModelExtension)
 
@@ -783,22 +777,12 @@ elseif(WIN32)
         libboost_program_options-vc143-mt-x64-1_88
     )
 else()
-    target_link_libraries(anet_npu_lm PUBLIC
-        Boost::program_options
-        CURL::libcurl
-    )
+    target_link_libraries(anet_npu_lm PUBLIC Boost::program_options)
 endif()
 
 if(NOT WIN32)
     target_compile_options(anet_npu_lm PUBLIC -mavx -mavx2)
 
-    # libedit (readline API) is only linked for non-portable builds (see the
-    # discovery block); the CLI compiles a plain line-reader fallback when the
-    # macro is undefined.
-    if(NOT ANET_NPU_LM_PORTABLE_BUILD)
-        target_compile_definitions(anet_npu_lm PUBLIC ANET_NPU_LM_USE_READLINE=1)
-        target_link_libraries(anet_npu_lm PUBLIC PkgConfig::libedit)
-    endif()
 
     # Link with dl library for dlopen() support (used for preloading bundled libraries)
     target_link_libraries(anet_npu_lm PUBLIC dl)
@@ -1003,7 +987,7 @@ elseif(NOT ANET_NPU_LM_USE_HRX AND ANET_NPU_LM_PORTABLE_BUILD)
     # boost_program_options), re-root each real lib at $ORIGIN, and mirror them
     # under lib/x86_64-linux-gnu for XRT's internal lookup. Other shared deps
     # (libcurl, libgomp, ...) resolve from the host.
-    install(TARGETS anet_npu_lm RUNTIME DESTINATION "${ANET_NPU_LM_BIN_DESTINATION}")
+    install(TARGETS anet_npu_lm ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
     find_program(PATCHELF_EXECUTABLE patchelf REQUIRED)
     install(CODE "
         # Locate a directory that actually holds the XRT runtime libraries.
@@ -1081,7 +1065,7 @@ elseif(NOT ANET_NPU_LM_USE_HRX)
     # System XRT (.deb): XRT is an external dependency (the libxrt-npu2 package)
     # and anet_npu_lm's other shared libraries are resolved from the system via
     # ${shlibs:Depends}. Nothing is bundled here.
-    install(TARGETS anet_npu_lm RUNTIME DESTINATION "${ANET_NPU_LM_BIN_DESTINATION}")
+    install(TARGETS anet_npu_lm ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 else()
     # HRX: bundle the NPU runtime (libhrx) and Boost.Program_options into
     # ${CMAKE_INSTALL_LIBDIR} -- the same two third-party libraries the portable
@@ -1097,7 +1081,7 @@ else()
     # the RUNPATH-patched install above), so a dependency the build host cannot
     # resolve still fails the install. The engine names are still POST_EXCLUDEd
     # as a guard for the case of one engine lib depending on another.
-    install(TARGETS anet_npu_lm RUNTIME DESTINATION "${ANET_NPU_LM_BIN_DESTINATION}")
+    install(TARGETS anet_npu_lm ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
     install(CODE "
         set(_anet_npu_lm_engine_libs \"${so_libs}\")
         set(_anet_npu_lm_engine_post_exclude \"${_anet_npu_lm_engine_post_exclude}\")
