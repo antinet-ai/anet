@@ -1,0 +1,61 @@
+diff --git a/kernelSrcs/xqa/mha.cu b/kernelSrcs/xqa/mha.cu
+index 69d93e9..c96b505 100644
+--- a/kernelSrcs/xqa/mha.cu
++++ b/kernelSrcs/xqa/mha.cu
+@@ -84,10 +84,10 @@ constexpr uint32_t cvtExpansion = exactDiv(inputElemSize, cacheElemSize);
+ constexpr uint32_t preferedKHeadPartBytes = 64;
+ __constant__ constexpr uint32_t cacheVTileSeqLen = 32;
+ #else
+-#if __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890 || __CUDA_ARCH__ == 1200
++#if __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890 || __CUDA_ARCH__ == 1200 || __CUDA_ARCH__ == 1210
+ constexpr uint32_t preferedKHeadPartBytes = 64;
+ __constant__ constexpr uint32_t cacheVTileSeqLen = 32;
+-#elif __CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 870 || __CUDA_ARCH__ == 900
++#elif __CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 870 || __CUDA_ARCH__ == 900 || __CUDA_ARCH__ == 1010
+ constexpr uint32_t preferedKHeadPartBytes = 128;
+ __constant__ constexpr uint32_t cacheVTileSeqLen = 64;
+ #else
+@@ -1256,11 +1256,12 @@ __device__ inline void smemQKPartGemmV(Warp const& warp, WarpAcc& acc, typename
+         VSlice const vSlice = [&]()
+         {
+             VSlice ret;
+-            if constexpr (mha::is_same_v<InputElem, VElemType>)
+-            {
+-                ret = vSliceOrig;
+-            }
+-            else if constexpr (isLowPrecCacheElem<VElemType>)
++// NVRTC still type-checks the direct-copy branch for low-precision cache kernels,
++// where VSlice and vSliceOrig intentionally have different element widths.
++#if CACHE_ELEM_ENUM == 0
++            ret = vSliceOrig;
++#else
++            if constexpr (isLowPrecCacheElem<VElemType>)
+             {
+ #pragma unroll
+                 for (uint32_t m = 0; m < ret.rows; m++)
+@@ -1297,6 +1300,7 @@ __device__ inline void smemQKPartGemmV(Warp const& warp, WarpAcc& acc, typename
+                 assert(!"not implemented");
+                 trap();
+             }
++#endif
+             return ret;
+         }();
+ // compute
+diff --git a/kernelSrcs/xqa/utils.cuh b/kernelSrcs/xqa/utils.cuh
+index 2ec5b40..6938be8 100644
+--- a/kernelSrcs/xqa/utils.cuh
++++ b/kernelSrcs/xqa/utils.cuh
+@@ -35,11 +35,11 @@ inline constexpr int32_t kBAD_PAGE_INDEX = -1;
+ __constant__ constexpr float kE4M3_MAX = 448.F;
+ 
+ #ifdef __CUDA_ARCH__
+-#if __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890 || __CUDA_ARCH__ == 1200
++#if __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890 || __CUDA_ARCH__ == 1200 || __CUDA_ARCH__ == 1210
+ constexpr uint32_t kMAX_SMEM_SIZE = (99u << 10);
+ #elif __CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 870
+ constexpr uint32_t kMAX_SMEM_SIZE = (163u << 10);
+-#elif __CUDA_ARCH__ == 900
++#elif __CUDA_ARCH__ == 900 || __CUDA_ARCH__ == 1010
+ constexpr uint32_t kMAX_SMEM_SIZE = (227u << 10);
+ #endif
+ #endif
