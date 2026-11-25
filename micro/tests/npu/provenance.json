@@ -16,6 +16,19 @@
       ]
     },
     {
+      "model": "person_detect.ethos-u65-256.tflite",
+      "sha256": "085b9b2b98c0f502c78a5b644c5ee4b4be832c54f817631f650628bf4f0eef15",
+      "source": "runtime/anet_runtime/micro/models/person_detect.tflite",
+      "source_sha256": "808cfdfc0cf3a6fa6f6fa26bfa379ea97c16d5db7334637766e39c3408502e9d",
+      "accelerator": "ethos-u65-256",
+      "options": [
+        "--system-config",
+        "Ethos_U65_High_End",
+        "--memory-mode",
+        "Shared_Sram"
+      ]
+    },
+    {
       "model": "person_detect.ethos-u85-256.tflite",
       "sha256": "08bcb939ae47bec0bf7370c9daace5b2b35999e21157a3157a751b362f8957cf",
       "source": "runtime/anet_runtime/micro/models/person_detect.tflite",

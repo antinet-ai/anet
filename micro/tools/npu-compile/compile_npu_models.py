@@ -25,6 +25,7 @@ SOURCES = {
 OUTPUT = MICRO_ROOT / "tests" / "npu"
 CONFIGURATIONS = {
     "ethos-u55-128": ["--system-config", "Ethos_U55_High_End_Embedded", "--memory-mode", "Shared_Sram"],
+    "ethos-u65-256": ["--system-config", "Ethos_U65_High_End", "--memory-mode", "Shared_Sram"],
     "ethos-u85-256": ["--system-config", "Ethos_U85_SYS_DRAM_Mid", "--memory-mode", "Shared_Sram"],
 }
 
