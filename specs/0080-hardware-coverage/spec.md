@@ -85,11 +85,11 @@ Waves:
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | CPU | x86-64 industrial PC | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ RAM | ◐ RAM, slow | ✓ | Decision models, LLMs, VLMs, vision | Have |
 | CPU | ARM64 board or industrial PC | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ | ✗ | ◐ | Trees, CNN, RNN, encoders, LLMs up to 14B (0081 records on macOS arm64); binary nets refused, no arm64 kernel | Have |
-| GPU | NVIDIA workstation GPU | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ VRAM | ✓ | LLMs over Vulkan (GTX 1650, specs/0004); no CUDA | 1 |
-| GPU | Jetson Orin Nano 8 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ 8B edge | ✗ | ✓ | None | 1 |
-| GPU | Jetson Orin NX 16 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | None | 1 |
-| GPU | Jetson AGX Orin 64 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | None | 1 |
-| GPU | Jetson Thor T4000 / T5000 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | None | 1 |
+| GPU | NVIDIA workstation GPU | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ VRAM | ✓ | LLMs over Vulkan and CUDA (GTX 1650, specs/0004, 0085); signed CUDA releases (0106) and decision models on CUDA (0111) built, not yet run | 1 |
+| GPU | Jetson Orin Nano 8 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ 8B edge | ✗ | ✓ | CUDA builds for JetPack 6 and 7.2 (0102), not yet run on a Jetson | 1 |
+| GPU | Jetson Orin NX 16 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | CUDA builds for JetPack 6 and 7.2 (0102), not yet run on a Jetson | 1 |
+| GPU | Jetson AGX Orin 64 GB | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | CUDA builds for JetPack 6 and 7.2 (0102), not yet run on a Jetson | 1 |
+| GPU | Jetson Thor T4000 / T5000 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | CUDA build for JetPack 7.2 (0102), not yet run on a Jetson | 1 |
 | GPU | Intel iGPU / Arc | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✓ | Decision models built (0025), not yet run on Intel hardware | 1 |
 | GPU | AMD Radeon | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ | ✓ | None | 2 |
 | Built-in NPU | Intel Core Ultra NPU | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ◐ static, INT4 | ◐ 26–30B MoE | ◐ | Decision models built (0025), not yet run on Intel hardware | 1 |
@@ -103,8 +103,8 @@ Waves:
 | Built-in NPU | Rockchip RV1126B | ◐ | ✓ | ✓ | ◐ | ◐ | ◐ | ◐ | ✗ | ✗ | ? | Vision built (0030, 0031); run in an arm64 container without the NPU | 2, factory only |
 | Built-in NPU | Sophgo BM1684X | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✓ | ◐ multi-chip | ✓ | None | 3, factory only |
 | Built-in NPU | Sophgo BM1688 / CV186X | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ? | ✗ | ◐ | Vision built (0030), VLMs included; not yet run on the board | 2, factory only |
-| Plug-in accelerator | Hailo-8 / 8L | ✗ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ no DRAM | ✗ | ✗ | ✗ | None | 1 |
-| Plug-in accelerator | Hailo-10H | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✗ vendor list stops at 4B | ✗ | ✓ | None | 1 |
+| Plug-in accelerator | Hailo-8 / 8L | ✗ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ no DRAM | ✗ | ✗ | ✗ | Decision models on the card worker built (0088), parser fuzzed (0104); not yet run on a card | 1 |
+| Plug-in accelerator | Hailo-10H | ◐ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✗ vendor list stops at 4B | ✗ | ✓ | Decision, chat, tools, vision and speech on the card worker built (0088, 0092–0097, 0104); not yet run on a card | 1 |
 | Plug-in accelerator | Axelera Metis | ◐ | ✓ | ✓ | ◐ | ◐ | ◐ | ✓ | ◐ 8B, 4k context | ✗ | ? | None | Dropped |
 | Plug-in accelerator | Google Coral Edge TPU | ✗ | ✓ | ◐ | ✗ | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3, legacy |
 | Plug-in accelerator | DeepX DX-M1 | ✗ | ✓ | ✓ | ◐ | ◐ | ? | ✗ | ✗ | ✗ | ✗ | None | 3 |
@@ -116,9 +116,9 @@ Waves:
 | DSP | TI TDA4 / AM62A / AM68A | ✓ᶜ | ✓ | ✓ | ◐ | ◐ | ◐ | ◐ᶜ | ✗ | ✗ | ✗ | None | 2 |
 | DSP | Cadence / CEVA NPU IP (inside other chips) | ◐ | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ᵛ | ✗ | ✗ | ✗ | None | 3 |
 | MCU | Cortex-M without NPU | ✓ | ✓ | ◐ | ◐ | ✓ | ◐ tiny | ✗ | ✗ | ✗ | ✗ | Micro tier on Cortex-M55, run under QEMU (0069) | Have |
-| MCU | Arm Ethos-U55 / U65 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | Simulator only (0074): a Vela-compiled CNN on the Corstone-300 Ethos-U55; no board yet | 1 |
+| MCU | Arm Ethos-U55 / U65 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | Simulator only (0074, 0103): a Vela-compiled CNN on the Corstone-300 Ethos-U55 and Ethos-U65; no board yet | 1 |
 | MCU | Arm Ethos-U85 | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ small | ◐ 1.1B, external DRAM | ✗ | ✗ | ✗ | Simulator only (0074): a Vela-compiled CNN on the Corstone-320 Ethos-U85; no board yet | 1 |
-| MCU | ST STM32N6 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | None | 1 |
+| MCU | ST STM32N6 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | NPU backend with signed relocatable models built (0105), not yet run on the board | 1 |
 | MCU | NXP MCX N | ✓ | ✓ | ◐ | ✓ LSTM | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 2 |
 | MCU | ADI MAX78000 / 78002 | ✓ | ✓ | ◐ | ◐ | ◐ binary weights | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3 |
 | In-sensor | Sony IMX500 / IMX501 | ✗ | ◐ | ◐ 8 MB | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3 |
@@ -134,7 +134,7 @@ Waves:
 | Handheld / browser | Rugged Android | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ◐ | Reaches the site over the SDKs | 3 |
 | Handheld / browser | iOS / iPadOS | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ◐ | Reaches the site over the SDKs | 3 |
 | Handheld / browser | Browser (WebGPU, WebAssembly) | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ◐ | Reaches the site over the SDKs | 3 |
-| Server | NVIDIA data-center GPU | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | None | 1 |
+| Server | NVIDIA data-center GPU | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | CUDA build (0085), signed CUDA releases (0106) and decision models on CUDA (0111) built, not yet run on a data-center GPU | 1 |
 | Server | AMD Instinct | ✓ᶜ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | None | 2 |
 | Server | Intel Gaudi 3 | ✓ᶜ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | None | 3 |
 | Server | Qualcomm Cloud AI 100 Ultra | ✓ᶜ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | None | 3 |
@@ -266,3 +266,4 @@ Research of 2026-11-21, for the language-model, VLM and Closed cells:
 - 2026-11-21: Approved by Ibrahim Rayamah, who added that `engine/` is the computer sub-engine and the largest, since llama.cpp is built for computers; Jetson and NVIDIA GPUs therefore go into `engine/`. Wave-1 items added to TODO.md (HWC-10).
 - 2026-11-21: Ibrahim Rayamah decided the architecture: one sub-engine per device class, cloned from that class's specialist project, behind the one Antinet service; no cover-all runtime. Design rewritten and HWC-11 added.
 - 2026-11-21: Drafted at Ibrahim Rayamah's request. Matrix cells checked against vendor documentation the same day. The draft table had several cells wrong, now corrected: Sophgo BM1684X runs 7–14B and multi-chip 32B models, Axelera runs language models up to 8B, the i.MX 95 NPU runs only a 0.5B language model, Kria's DPU is CNN-only and deprecated, and Bosch BHI260AP and Rockwell LogixAI are closed.
+- 2026-11-25: "Antinet today" updated for the work of specs/0102 to 0106 and 0111 (builds, not runs, except the GTX 1650 CUDA run of specs/0085), copied into AGENTS.md; the two matrix blocks compared byte for byte, equal.
