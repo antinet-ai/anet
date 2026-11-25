@@ -39,11 +39,11 @@ endif()
 # An NPU the device image drives (specs/0074, ETU-2): Arm's Ethos-U driver is built for the
 # configuration named here and the runtime's Ethos-U kernel runs the operator Vela writes. Empty
 # leaves the build as it was, with the operator registered but empty.
-set(ANET_MICRO_NPU "" CACHE STRING "NPU of the device image: empty, ethos-u55-128 or ethos-u85-256")
-set_property(CACHE ANET_MICRO_NPU PROPERTY STRINGS "" ethos-u55-128 ethos-u85-256)
+set(ANET_MICRO_NPU "" CACHE STRING "NPU of the device image: empty, ethos-u55-128, ethos-u65-256 or ethos-u85-256")
+set_property(CACHE ANET_MICRO_NPU PROPERTY STRINGS "" ethos-u55-128 ethos-u65-256 ethos-u85-256)
 if(ANET_MICRO_NPU)
-  if(NOT ANET_MICRO_NPU MATCHES "^(ethos-u55-128|ethos-u85-256)$")
-    message(FATAL_ERROR "ANET_MICRO_NPU must be empty, ethos-u55-128 or ethos-u85-256, not ${ANET_MICRO_NPU}")
+  if(NOT ANET_MICRO_NPU MATCHES "^(ethos-u55-128|ethos-u65-256|ethos-u85-256)$")
+    message(FATAL_ERROR "ANET_MICRO_NPU must be empty, ethos-u55-128, ethos-u65-256 or ethos-u85-256, not ${ANET_MICRO_NPU}")
   endif()
   if(NOT ANET_MICRO_DEVICE)
     message(FATAL_ERROR "ANET_MICRO_NPU needs a device build: use a target's toolchain file")

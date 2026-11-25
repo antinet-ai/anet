@@ -59,12 +59,12 @@ Out of scope:
 
 | ID | Check | Evidence |
 |---|---|---|
-| EU65-1 | The U65 device build configures and links. | |
-| EU65-2 | The suite's end marker on the U65 simulator. | |
-| EU65-3 | Two runs of the compile tool give the same file. | |
-| EU65-4 | `run-npu-suite corstone-300-u65`. | |
+| EU65-1 | The U65 device build configures and links. | Run 2026-11-25: `run-npu-suite corstone-300-u65` configured `micro/` with `ANET_MICRO_NPU=ethos-u65-256`, built the driver for it and linked the suite image with GCC 15.2. |
+| EU65-2 | The suite's end marker on the U65 simulator. | Run 2026-11-25: the image ran on `FVP_Corstone_SSE-300_Ethos-U65` (11.27_42, arm64) with `ethosu.num_macs=256` and printed `__ANET_MICRO_RUNTIME_EXIT_CODE=0__`. |
+| EU65-3 | Two runs of the compile tool give the same file. | Run 2026-11-25: `uv run --locked python -I compile_npu_models.py` wrote `person_detect.ethos-u65-256.tflite` (085b9b2b…); a second run gave a byte-identical file (`cmp`), and the U55 and U85 models kept their digests (7342c3ec…, 08bcb939…). |
+| EU65-4 | `run-npu-suite corstone-300-u65`. | Run 2026-11-25: 20 of 20; the NPU's scores equal the CPU's on both images (-113/113 and 57/-57), and the test that the model holds an `ethos-u` operator passed. |
 | EU65-5 | `ANET_MICRO_NPU_PLATFORM=linux/amd64 run-npu-suite corstone-300-u55` on this Mac. | |
-| EU65-6 | Review. | |
+| EU65-6 | Review. | Done 2026-11-25: the microcontroller tier's command stream row names the U55, U65 and U85 and the U65 simulator. |
 | Owed | The suite on an i.MX 93's Cortex-M33 with its Ethos-U65; a native x86-64 run of the image. | TODO.md "Not yet verified" |
 
 ## Design
