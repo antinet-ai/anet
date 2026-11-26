@@ -41,7 +41,7 @@ void anet_micro_n6_bring_up_npu(void) {
   npu_cache_enable();
 }
 
-anet_micro_n6_status anet_micro_n6_install(const anet_micro_n6_verified_model* verified,
+anet_micro_n6_status anet_micro_n6_install(const anet_micro_verified_model* verified,
                                            const anet_micro_n6_memory* memory,
                                            anet_micro_n6_model* model) {
   if (verified == NULL || memory == NULL || model == NULL || memory->exec_ram == NULL) {
@@ -49,9 +49,14 @@ anet_micro_n6_status anet_micro_n6_install(const anet_micro_n6_verified_model* v
   }
   model->installed = 0;
   // The bytes are hashed again so a model changed after its signature verified never runs.
-  anet_micro_n6_status still = anet_micro_n6_still_verified(verified);
-  if (still != ANET_MICRO_N6_OK) {
-    return still;
+  switch (anet_micro_still_verified(verified)) {
+    case ANET_MICRO_SIGNATURE_OK:
+      break;
+    case ANET_MICRO_SIGNATURE_MODEL_CHANGED:
+      return ANET_MICRO_N6_MODEL_CHANGED;
+    case ANET_MICRO_SIGNATURE_INVALID_ARGUMENT:
+    case ANET_MICRO_SIGNATURE_DOES_NOT_VERIFY:
+      return ANET_MICRO_N6_INVALID_ARGUMENT;
   }
   const uintptr_t file = (uintptr_t)verified->model;
   if (verified->size < sizeof(uint32_t) || (file % RELOC_FILE_ALIGNMENT) != 0) {
@@ -152,4 +157,18 @@ anet_micro_n6_status anet_micro_n6_run(anet_micro_n6_model* model,
     memcpy(outputs[index], LL_Buffer_addr_start(buffer), output_sizes[index]);
   }
   return ANET_MICRO_N6_OK;
+}
+
+const char* anet_micro_n6_status_name(anet_micro_n6_status status) {
+  switch (status) {
+    case ANET_MICRO_N6_OK: return "ok";
+    case ANET_MICRO_N6_INVALID_ARGUMENT: return "invalid argument";
+    case ANET_MICRO_N6_MODEL_CHANGED: return "the model changed after its signature verified";
+    case ANET_MICRO_N6_NOT_RELOCATABLE: return "the file is not a relocatable model this runtime loads";
+    case ANET_MICRO_N6_MEMORY_TOO_SMALL: return "the memory given is smaller than the model needs";
+    case ANET_MICRO_N6_INSTALL_FAILED: return "the runtime refused to install the model";
+    case ANET_MICRO_N6_BUFFER_INDEX: return "the model has no buffer with that index";
+    case ANET_MICRO_N6_BUFFER_SIZE: return "the buffer's size differs from the model's";
+  }
+  return "unknown status";
 }

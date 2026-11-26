@@ -7,8 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(ANET_MICRO_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/micro"
     CACHE PATH "Folder filled by micro/scripts/fetch-third-party")
-set(ANET_MICRO_KERNELS "reference" CACHE STRING "Kernel library: reference or cmsis_nn")
-set_property(CACHE ANET_MICRO_KERNELS PROPERTY STRINGS reference cmsis_nn)
+set(ANET_MICRO_KERNELS "reference" CACHE STRING "Kernel library: reference, cmsis_nn or esp_nn")
+set_property(CACHE ANET_MICRO_KERNELS PROPERTY STRINGS reference cmsis_nn esp_nn)
 option(ANET_MICRO_BUILD_TESTS "Build the anet-micro test program" ON)
 option(ANET_MICRO_FUZZ "Build the libFuzzer target (clang only)" OFF)
 option(ANET_MICRO_BUILD_REPLAY "Build the program that replays fuzz inputs (not with ANET_MICRO_FUZZ)" ON)
@@ -32,8 +32,16 @@ if(ANET_MICRO_KERNELS STREQUAL "cmsis_nn")
   endif()
   add_subdirectory("${ANET_MICRO_THIRD_PARTY}/cmsis-nn" cmsis-nn EXCLUDE_FROM_ALL SYSTEM)
   set(ANET_MICRO_RUNTIME_OPTIMIZED_KERNELS "cmsis_nn" CACHE STRING "" FORCE)
+elseif(ANET_MICRO_KERNELS STREQUAL "esp_nn")
+  # ESP-NN's kernels are Xtensa assembly built inside ESP-IDF, so only the esp32s3 toolchain file,
+  # which brings ESP-IDF in, may choose them (specs/0112, ES3-3).
+  if(NOT ANET_MICRO_ESP32S3)
+    message(FATAL_ERROR "ANET_MICRO_KERNELS=esp_nn needs micro/targets/esp32s3/toolchain.cmake")
+  endif()
+  set(ANET_MICRO_RUNTIME_OPTIMIZED_KERNELS "esp_nn" CACHE STRING "" FORCE)
+  set(ANET_MICRO_RUNTIME_BACKEND_TARGETS "idf::esp-nn;idf::esp_timer" CACHE STRING "" FORCE)
 elseif(NOT ANET_MICRO_KERNELS STREQUAL "reference")
-  message(FATAL_ERROR "ANET_MICRO_KERNELS must be reference or cmsis_nn")
+  message(FATAL_ERROR "ANET_MICRO_KERNELS must be reference, cmsis_nn or esp_nn")
 endif()
 
 # An NPU the device image drives (specs/0074, ETU-2): Arm's Ethos-U driver is built for the
@@ -123,19 +131,19 @@ if(ANET_MICRO_NPU STREQUAL "stm32n6-neural-art")
   set_source_files_properties(src/stm32n6/npu_backend.c PROPERTIES COMPILE_OPTIONS "${ANET_MICRO_WARNINGS}")
 endif()
 
-# The device-side check of a model's signature (specs/0105, N6-3), on every target: Monocypher's
-# Ed25519 and SHA-512, fetched like the tier's other items.
+# The device-side check of a model's signature (specs/0105 N6-3, specs/0112 ES3-6), on every target:
+# Monocypher's Ed25519 and SHA-512, fetched like the tier's other items.
 if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/monocypher")
   message(FATAL_ERROR "monocypher is missing: run micro/scripts/fetch-third-party")
 endif()
 add_library(anet_micro_model_signature STATIC
-  src/stm32n6/model_signature.c
+  src/model_signature.c
   "${ANET_MICRO_THIRD_PARTY}/monocypher/src/monocypher.c"
   "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional/monocypher-ed25519.c")
 target_include_directories(anet_micro_model_signature
   PUBLIC src
   PRIVATE "${ANET_MICRO_THIRD_PARTY}/monocypher/src" "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional")
-set_source_files_properties(src/stm32n6/model_signature.c PROPERTIES COMPILE_OPTIONS "${ANET_MICRO_WARNINGS}")
+set_source_files_properties(src/model_signature.c PROPERTIES COMPILE_OPTIONS "${ANET_MICRO_WARNINGS}")
 
 enable_testing()
 
