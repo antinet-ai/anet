@@ -22,6 +22,7 @@ members = [
     "crates/anet-host",
     "crates/anet-host-helper",
     "crates/anet-media",
+    "crates/anet-micro-link",
     "crates/anet-npu-card",
     "crates/anet-lm-worker",
     "crates/anet-worker-protocol",
