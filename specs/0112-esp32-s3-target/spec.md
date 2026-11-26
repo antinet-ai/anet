@@ -43,12 +43,13 @@ Make the ESP32-S3 a micro-tier target that runs every model family it can hold, 
   - **ESP-IDF** v6.1.1, released 2026-11-16, is the newest stable release. Its `tools/tools.json` pins:
     - toolchain `xtensa-esp-elf` esp-15.2.0_20251204 (GCC 15.2), for linux-amd64, linux-arm64 and macos-arm64, each with a SHA-256;
     - Espressif's QEMU `esp_develop_9.2.2_20260417`, whose release binaries include an `esp32s3` machine.
-  - **emlearn** (MIT, 776 stars, release 0.21.1): the established library for tree ensembles on microcontrollers. Its `eml_trees` layout is flat node arrays (feature, threshold, left, right) with leaves for each class.
+  - **emlearn** (MIT, 776 stars, release 0.21.1): the established library for tree ensembles on microcontrollers. Its `eml_trees` layout is flat node arrays (feature, threshold, left, right) with leaves for each class. Read in full on 2026-11-26 while implementing: thresholds and inputs are int16, a node tests only `<`, there is no missing-value branch or category list, and a prediction is a vote, a class-proportion mean or a regression mean. It cannot hold a gradient-boosted model, which sums leaf values, adds base scores and applies a sigmoid or softmax.
   - **Espressif advisory AR2025-004** (2025-05-22): the undocumented Bluetooth HCI debug commands reported as CVE-2025-27840 exist only on the original ESP32. For the S series, ESP-IDF added an API that keeps vendor HCI commands off by default.
 - **Read from source:**
   - specs/0105 added the device-model signature (N6-3): Ed25519 over `"anet micro model v1\n"` followed by the model's SHA-512, made by `anet-sign micro-model`, and checked in C with Monocypher 4.0.2. The C check lives in `micro/src/stm32n6/` but nothing in it is specific to the STM32N6.
   - specs/0076 FUP-1 requires every kernel source under `micro/runtime/` to be compiled by a build. A target that brings a backend back brings its toolchain and its tests on a device.
   - `micro/` has no tree evaluator. `engine/crates/anet-trees` (specs/0081) loads `.trees` files through the tree library's C API.
+  - The tree library's predictor (`engine/trees/src/predictor/predict.cc` and `postprocessor.cc`, read 2026-11-26) walks each tree from node 0. At each node, a missing input goes to the default child, a categorical node tests membership in its category list, and a numerical node compares the input with the threshold, in the threshold's type, by the node's operator (`<`, `<=`, `==`, `>`, `>=`). It adds each leaf's value or vector into the output for the tree's target and class, in tree order and in the input's type. It then divides by the tree count per output where the model averages, adds the base scores (stored as double), and applies one of ten named post-processors. Those use `exp`, `exp2`, `log1p` and `copysign`.
   - No spec yet covers signed device bundles (0072) or the device gateway in `anet-serve` (0073).
 
 ## Scope
@@ -60,7 +61,7 @@ In scope:
 - The shared signature check.
 - Two model slots with rollback.
 - A framed serial protocol, its fuzz target and the host-side link crate.
-- A tree evaluator with a validating loader, plus the `.trees` converter.
+- A tree evaluator with a validating loader, plus the `.trees` converter (ES3-16).
 - Generated test models for each family.
 - Runs on the board at hand.
 - The threat model entry.
@@ -86,12 +87,14 @@ Out of scope:
 | ES3-7 | The firmware SHALL keep two model slots in flash. WHEN a model is written to the inactive slot and verifies (ES3-6), it SHALL become active and the earlier model SHALL stay in the other slot. WHEN rollback is asked, the firmware SHALL verify the other slot again and make it active only if it verifies. IF no slot verifies at boot, THEN the firmware SHALL serve no model and SHALL say so to every request. |
 | ES3-8 | The firmware SHALL accept requests only as frames carrying a type, a sequence number, a length no larger than the request's limit, and a CRC-32. IF a frame is malformed, too long, out of sequence or fails its CRC, THEN the firmware SHALL answer with an error frame and change no state. A libFuzzer target SHALL pass arbitrary bytes to the frame parser and the request handlers on Linux with AddressSanitizer and UndefinedBehaviorSanitizer. |
 | ES3-9 | WHEN a model loads or answers, the firmware SHALL send a record holding: the target `esp32s3`, the kernel library, the precision, the model's SHA-256, the slot, the arena bytes used, the latency in microseconds and, for an answer, the output tensors. |
-| ES3-10 | `micro/src/trees/` SHALL evaluate tree ensembles in emlearn's node layout, cloned and renamed as Antinet's, behind a loader that checks the whole file before any prediction. IF any of the following holds, THEN the loader SHALL refuse the file with an error naming the check: a node index is out of range; a child does not come after its parent; a feature index is beyond the input count; the depth exceeds 64; a leaf's class is out of range; or the file's size disagrees with its counts. `anet-trees` SHALL convert a `.trees` model into this file on the build machine. The predictions SHALL equal those of `anet-trees` in f32 on the specs/0081 fixtures, and the loader SHALL have its own fuzz target. |
-| ES3-11 | `micro/tools/model-fixtures` SHALL pin its Python environment and generate an MLP, an LSTM, a binary net (int8 weights limited to ±1) and a two-layer transformer encoder, with seeds fixed, so that a second run reproduces each file byte for byte. On the board, these four, the person detection CNN and a converted tree ensemble SHALL each load from a signed slot and answer. The flash size, internal-RAM and PSRAM arena bytes, and median and worst latency over 100 runs SHALL be recorded for each. Their outputs SHALL be within one int8 step of the host's reference kernels, or equal for the tree. |
+| ES3-10 | Withdrawn on 2026-11-26, replaced by ES3-16: emlearn's layout cannot hold the models `anet-trees` runs (Context). Original text: `micro/src/trees/` SHALL evaluate tree ensembles in emlearn's node layout, cloned and renamed as Antinet's, behind a loader that checks the whole file before any prediction; the loader SHALL refuse a node index out of range, a child that does not come after its parent, a feature index beyond the input count, a depth over 64, a leaf class out of range, or a size that disagrees with the counts; `anet-trees` SHALL convert a `.trees` model into this file; the predictions SHALL equal those of `anet-trees` in f32 on the specs/0081 fixtures; the loader SHALL have its own fuzz target. |
+| ES3-11 | Withdrawn on 2026-11-26, replaced by ES3-17, because the board's `expf` need not round as the host's does. Original text: as ES3-17, except that the tree's outputs SHALL equal the host's. |
 | ES3-12 | The inference task SHALL run on one core at a priority set at build time, by default just above idle, and ESP-NN's dual-core mode SHALL be off unless the build enables it. IF one invoke runs longer than its build-time bound (default 30 s), THEN the task watchdog SHALL reset the board, and the next boot's record SHALL name the reset. |
 | ES3-13 | `engine/crates/anet-micro-link` SHALL implement the host side of ES3-8 with four commands: `info`; `put <model> <signature>`, which writes to the inactive slot; `infer <input>`; and `rollback`. It SHALL refuse a device frame that breaks ES3-8 and return typed errors. Its binary SHALL take the serial port by path and open no other device. |
 | ES3-14 | `security/threat-model.md` SHALL list three ways in, each with its control: the USB serial link (ES3-6, ES3-8), the model slots (ES3-6, ES3-7) and physical access to an ESP32-S3 without secure boot (ES3-15). It SHALL also record that the radios are left out (ES3-5). |
 | ES3-15 | No script or build under `micro/` SHALL burn eFuses or enable secure boot or flash encryption. The firmware integration notes SHALL say that physical access to download mode can replace the firmware and its device key, and that secure boot V2 with flash encryption closes this at the cost of a one-way eFuse change made by the site. |
+| ES3-16 | `micro/src/trees/` SHALL evaluate a tree ensemble with the arithmetic of the tree library's predictor (Context), ported to C without a heap, from a micro tree file. `anet-trees` SHALL write that file from a `.trees` model on the build machine. The loader SHALL check the whole file before any prediction, and IF any of the following holds, THEN it SHALL refuse the file with an error naming the check: a bad magic or version; a size that disagrees with the counts; a split feature beyond the feature count; a child that is not after its parent or is out of the tree's nodes; a leaf vector or category list outside its pool; a target or class beyond the model's counts; an unknown operator or post-processor; or a tree deeper than 64. On the host, the predictions SHALL equal those of `anet-trees` in f32, bit for bit, on the five specs/0081 fixtures. The loader SHALL have its own fuzz target. |
+| ES3-17 | `micro/tools/model-fixtures` SHALL pin its Python environment and generate an MLP, an LSTM, a binary net (int8 weights limited to ±1) and a two-layer transformer encoder, with seeds fixed, so that a second run reproduces each file byte for byte. On the board, these four, the person detection CNN and the five tree fixtures converted by ES3-16 SHALL each load from a signed slot and answer. The flash size, internal-RAM and PSRAM arena bytes, and median and worst latency over 100 runs SHALL be recorded for each. The networks' outputs SHALL be within one int8 step of the host's reference kernels. A tree's sums before post-processing SHALL equal the host's, and its outputs SHALL be within 4 units in the last place of the host's. |
 
 ## Verification
 
@@ -106,8 +109,9 @@ Out of scope:
 | ES3-7 | On the board: put A, put B, rollback to A, a planted corrupt slot refused on rollback, and a board with both slots erased answering "no model". | Owed. |
 | ES3-8 | Host unit tests for each refusal; the fuzz run with its time and executions recorded; on the board, a corrupt frame answered with an error frame and the state unchanged. | Owed. |
 | ES3-9 | Records captured from the board runs of ES3-11. | Owed. |
-| ES3-10 | Host tests against the specs/0081 fixtures; a planted file for each refusal; a fuzz run. | Owed. |
-| ES3-11 | Two runs of `uv run --locked` reproduce the files; the board table of sizes, arenas and latencies, with a chart. | Owed. |
+| ES3-10, ES3-11 | Withdrawn. | |
+| ES3-16 | Host tests against the five specs/0081 fixtures; a planted file for each refusal; a fuzz run. | Owed. |
+| ES3-17 | Two runs of `uv run --locked` reproduce the files; the board table of sizes, arenas and latencies, with a chart. | Owed. |
 | ES3-12 | On the board: a planted model with a WHILE loop that never ends triggers the watchdog reset, and the next boot names it. | Owed. |
 | ES3-13 | `cargo test -p anet-micro-link`; the board runs of ES3-6 to ES3-11 driven through it; `cargo test --workspace` with every test setting in place, because a crate is added. | Owed. |
 | ES3-14, ES3-15 | Review; `grep` for `espefuse`, `burn_` and the secure-boot settings under `micro/`. | Owed. |
@@ -133,7 +137,7 @@ Out of scope:
 
 **Records, not a log.** The device has no secure clock and no store for a tamper-evident log, so it sends records and `anet` writes the log (specs/0073). Until then, `anet-micro-link` prints the records, and the evidence keeps them.
 
-**Trees through emlearn's layout.** Trees are ✓ on every microcontroller, and the micro runtime has no tree operator. emlearn's flat layout is the known form for microcontrollers. The loader is ours, because emlearn trusts its input, while a model here arrives from outside.
+**Trees through the engine's own predictor.** Trees are ✓ on every microcontroller, and the micro runtime has no tree operator. The source to clone is the tree library already in `engine/trees`, whose predictor `anet-trees` runs on computers. Its arithmetic is ported to C over a flat file, so a model answers the same on a board as on a server. emlearn's layout was the first choice and was dropped when it was read in full (ES3-10). The loader is new, because the file arrives from outside. Children are stored as absolute indices that must come after their parent, so every walk ends.
 
 **Binary nets as int8.** No ESP32-S3 kernel packs 1-bit weights. A binary net with ±1 weights runs as int8 and gives exact answers, but none of the size or speed gain, which is why it is ◐.
 
@@ -161,3 +165,4 @@ Out of scope:
 
 - 2026-11-26: Drafted after reading the board at hand (ES3 context) and the current releases of ESP-IDF, ESP-NN, esp-tflite-micro, Espressif's toolchain and QEMU, and emlearn.
 - 2026-11-26: Approved by Ibrahim Rayamah as written, wave 1 with no factory-only limit.
+- 2026-11-26: While implementing, under Ibrahim Rayamah's instruction of that day to start and complete the work: ES3-10 was withdrawn for ES3-16, because emlearn's layout cannot hold gradient-boosted or multi-output models and compares in int16. ES3-11 was withdrawn for ES3-17, because a tree's post-processor calls the board's `expf`, which need not round as the host's does.
