@@ -28,6 +28,12 @@ bool LoadSlot(anet_micro_device_service* service, int slot, Failure* failure) {
     *failure = {ANET_MICRO_LINK_ERROR_NO_MODEL, "the slot holds no model"};
     return false;
   }
+  // A record the chat firmware wrote names a chat model, which this firmware does not run.
+  if (record.kind != ANET_MICRO_MODEL_RUNTIME && record.kind != ANET_MICRO_MODEL_TREES) {
+    service->slot_status[slot] = kRefused;
+    *failure = {ANET_MICRO_LINK_ERROR_MODEL, "the slot holds a model this firmware does not run"};
+    return false;
+  }
   const uint64_t started = platform.now_microseconds(platform.context);
   const uint8_t* bytes = platform.slot_view(platform.context, slot, record.size);
   if (bytes == nullptr) {
@@ -120,7 +126,8 @@ bool SwitchTo(anet_micro_device_service* service, int slot, Failure* failure) {
   if (LoadSlot(service, slot, failure)) {
     StateRecord updated = service->state;
     updated.active_slot = static_cast<uint8_t>(slot);
-    if (anet_micro_link::WriteStateRecord(service->platform, &updated, &service->newest_copy)) {
+    if (anet_micro_link::WriteStateRecord(StorageOf(service->platform), &updated,
+                                          &service->newest_copy)) {
       service->state = updated;
       return true;
     }
@@ -155,7 +162,8 @@ bool HandlePutBegin(anet_micro_device_service* service, ByteReader* reader, Fail
   if (service->state.slots[slot].present) {
     StateRecord updated = service->state;
     updated.slots[slot] = anet_micro_link::SlotRecord{};
-    if (!anet_micro_link::WriteStateRecord(service->platform, &updated, &service->newest_copy)) {
+    if (!anet_micro_link::WriteStateRecord(StorageOf(service->platform), &updated,
+                                           &service->newest_copy)) {
       *failure = {ANET_MICRO_LINK_ERROR_STORAGE, "the state record could not be written"};
       return false;
     }

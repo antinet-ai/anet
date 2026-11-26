@@ -39,7 +39,7 @@ bool Decode(const uint8_t* bytes, StateRecord* record) {
     const uint8_t zero_two = reader.U8();
     slot.size = reader.U32();
     reader.Bytes(slot.signature, sizeof(slot.signature));
-    if (present > 1 || zero_one != 0 || zero_two != 0 || slot.kind > ANET_MICRO_MODEL_TREES) {
+    if (present > 1 || zero_one != 0 || zero_two != 0 || slot.kind > ANET_MICRO_MODEL_CHAT) {
       return false;
     }
     slot.present = present == 1;
@@ -71,14 +71,13 @@ void Encode(const StateRecord& record, uint8_t* bytes) {
 
 }  // namespace
 
-void ReadStateRecord(const anet_micro_device_platform& platform, StateRecord* record,
-                     int* newest_copy) {
+void ReadStateRecord(const StateStorage& storage, StateRecord* record, int* newest_copy) {
   *record = StateRecord{};
   *newest_copy = -1;
   static uint8_t bytes[ANET_MICRO_STATE_COPY_BYTES];
   for (int copy = 0; copy < 2; ++copy) {
     StateRecord candidate;
-    if (platform.state_read(platform.context, copy, bytes) != 0 || !Decode(bytes, &candidate)) {
+    if (storage.read(storage.context, copy, bytes) != 0 || !Decode(bytes, &candidate)) {
       continue;
     }
     if (*newest_copy == -1 || candidate.generation > record->generation) {
@@ -88,13 +87,12 @@ void ReadStateRecord(const anet_micro_device_platform& platform, StateRecord* re
   }
 }
 
-bool WriteStateRecord(const anet_micro_device_platform& platform, StateRecord* record,
-                      int* newest_copy) {
+bool WriteStateRecord(const StateStorage& storage, StateRecord* record, int* newest_copy) {
   static uint8_t bytes[ANET_MICRO_STATE_COPY_BYTES];
   const int target_copy = *newest_copy == 0 ? 1 : 0;
   record->generation += 1;
   Encode(*record, bytes);
-  if (platform.state_write(platform.context, target_copy, bytes) != 0) {
+  if (storage.write(storage.context, target_copy, bytes) != 0) {
     record->generation -= 1;
     return false;
   }

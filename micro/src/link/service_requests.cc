@@ -247,7 +247,8 @@ extern "C" anet_micro_device_service* anet_micro_device_service_start(
   auto* service = new (storage) anet_micro_device_service();
   service->platform = *platform;
   anet_micro_link_parser_init(&service->parser, service->frame_buffer);
-  anet_micro_link::ReadStateRecord(service->platform, &service->state, &service->newest_copy);
+  anet_micro_link::ReadStateRecord(anet_micro_link::StorageOf(service->platform), &service->state,
+                                   &service->newest_copy);
   for (int slot = 0; slot < ANET_MICRO_SLOT_COUNT; ++slot) {
     service->slot_status[slot] = service->state.slots[slot].present
                                      ? static_cast<uint8_t>(anet_micro_link::kNotChecked)

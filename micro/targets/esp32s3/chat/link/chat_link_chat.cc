@@ -1,0 +1,149 @@
+#include <cstring>
+
+#include "chat_link_internal.h"
+
+namespace anet_chat_service {
+
+using anet_micro_link::ByteReader;
+using anet_micro_link::ByteWriter;
+
+namespace {
+
+constexpr uint8_t kPartText = 0;
+constexpr uint8_t kPartRecord = 1;
+
+// What one reply's callbacks share.
+struct Turn {
+  ::anet_chat_link* link;
+  uint32_t sequence;
+  const anet_chat_turn_stats* stats;
+  uint64_t prompt_started;
+  uint64_t prompt_ended;
+};
+
+// Each piece of reply text goes to the host as soon as it is a whole UTF-8 character (ES3C-5).
+void SendText(void* context, const uint8_t* bytes, int count) {
+  Turn* turn = static_cast<Turn*>(context);
+  ::anet_chat_link* link = turn->link;
+  if (link->send_failed || count <= 0) {
+    return;
+  }
+  ByteWriter writer(link->answer_payload, sizeof(link->answer_payload));
+  writer.U8(kPartText);
+  writer.Bytes(bytes, static_cast<size_t>(count));
+  if (writer.Failed()) {
+    link->send_failed = true;
+    return;
+  }
+  SendAnswer(link, anet_micro_link_answer_type(ANET_MICRO_LINK_CHAT), turn->sequence,
+             writer.Size());
+}
+
+// Called after every forward step of a turn: each step restarts the watchdog's bound (ES3C-7),
+// and a byte from the host or a host that is gone stops the reply.
+int AfterStep(void* context) {
+  Turn* turn = static_cast<Turn*>(context);
+  const anet_chat_link_platform& platform = turn->link->platform;
+  platform.watch_step(platform.context);
+  if (turn->stats->new_tokens == 0) {
+    turn->prompt_ended = platform.now_microseconds(platform.context);
+  }
+  return turn->link->send_failed || platform.stop_requested(platform.context) != 0 ? 1 : 0;
+}
+
+uint8_t ReplyEnd(int stop) {
+  switch (stop) {
+    case ANET_CHAT_STOP_MAXNEW: return ANET_CHAT_LINK_END_TOKEN_LIMIT;
+    case ANET_CHAT_STOP_CTX: return ANET_CHAT_LINK_END_FULL_CONTEXT;
+    case ANET_CHAT_STOP_ABORT: return ANET_CHAT_LINK_END_STOP_REQUEST;
+    default: return ANET_CHAT_LINK_END_OF_TURN;
+  }
+}
+
+uint32_t TokensPerSecondTimesThousand(int tokens, uint32_t microseconds) {
+  if (tokens <= 0 || microseconds == 0) {
+    return 0;
+  }
+  const uint64_t rate = static_cast<uint64_t>(tokens) * 1000000000ULL / microseconds;
+  return rate > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(rate);
+}
+
+}  // namespace
+
+bool HandleChat(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, Failure* failure) {
+  size_t size = 0;
+  const uint8_t* text = reader->Rest(&size);
+  if (!link->serving) {
+    *failure = {ANET_MICRO_LINK_ERROR_NO_MODEL, link->reason};
+    return false;
+  }
+  if (size == 0 || size > ANET_CHAT_LINK_MAX_TEXT) {
+    *failure = {ANET_MICRO_LINK_ERROR_PAYLOAD, "a message must hold 1 to 1024 bytes"};
+    return false;
+  }
+  const anet_chat_link_platform& platform = link->platform;
+  anet_chat_turn_stats stats{};
+  Turn turn{link, sequence, &stats, platform.now_microseconds(platform.context), 0};
+  turn.prompt_ended = turn.prompt_started;
+  platform.watch_begin(platform.context);
+  const int result = anet_dialogue_turn(&link->dialogue, reinterpret_cast<const char*>(text), size,
+                                        SendText, AfterStep, &turn, &stats);
+  platform.watch_end(platform.context);
+  const uint64_t ended = platform.now_microseconds(platform.context);
+  if (result < 0) {
+    anet_dialogue_reset(&link->dialogue);
+    *failure = {ANET_MICRO_LINK_ERROR_INFERENCE,
+                "the model failed while replying; the conversation was reset"};
+    return false;
+  }
+  if (stats.stop == ANET_CHAT_STOP_TOOLONG) {
+    *failure = {ANET_MICRO_LINK_ERROR_PAYLOAD,
+                "the message does not fit the context even with every earlier turn dropped"};
+    return false;
+  }
+  if (link->send_failed) {
+    return true;
+  }
+  const uint32_t prompt_microseconds =
+      static_cast<uint32_t>(turn.prompt_ended - turn.prompt_started > UINT32_MAX
+                                ? UINT32_MAX
+                                : turn.prompt_ended - turn.prompt_started);
+  const uint32_t reply_microseconds = static_cast<uint32_t>(
+      ended - turn.prompt_ended > UINT32_MAX ? UINT32_MAX : ended - turn.prompt_ended);
+  ByteWriter writer(link->answer_payload, sizeof(link->answer_payload));
+  writer.U8(kPartRecord);
+  WriteRecordOrigin(link, &writer);
+  writer.Bytes(link->model_sha256, sizeof(link->model_sha256));
+  writer.U32(static_cast<uint32_t>(stats.prompt_tokens));
+  writer.U32(static_cast<uint32_t>(stats.new_tokens));
+  writer.U32(prompt_microseconds);
+  writer.U32(reply_microseconds);
+  writer.U32(TokensPerSecondTimesThousand(stats.new_tokens, reply_microseconds));
+  writer.U32(static_cast<uint32_t>(link->dialogue.n_hist));
+  writer.U32(static_cast<uint32_t>(link->buffers.seq_len));
+  writer.U32(static_cast<uint32_t>(stats.dropped_turns));
+  writer.U8(ReplyEnd(stats.stop));
+  writer.U32(anet_dialogue_hist_fnv1a(&link->dialogue));
+  SendAnswer(link, anet_micro_link_answer_type(ANET_MICRO_LINK_CHAT), sequence, writer.Size());
+  return true;
+}
+
+bool HandleChatReset(::anet_chat_link* link, uint32_t sequence, ByteReader* reader,
+                     Failure* failure) {
+  if (!reader->AtEnd()) {
+    *failure = {ANET_MICRO_LINK_ERROR_PAYLOAD, "a reset carries no payload"};
+    return false;
+  }
+  if (!link->serving) {
+    *failure = {ANET_MICRO_LINK_ERROR_NO_MODEL, link->reason};
+    return false;
+  }
+  anet_dialogue_reset(&link->dialogue);
+  ByteWriter writer(link->answer_payload, sizeof(link->answer_payload));
+  writer.U32(static_cast<uint32_t>(link->dialogue.n_hist));
+  SendAnswer(link, anet_micro_link_answer_type(ANET_MICRO_LINK_CHAT_RESET), sequence,
+             writer.Size());
+  return true;
+}
+
+}  // namespace anet_chat_service

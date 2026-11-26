@@ -36,6 +36,9 @@ typedef enum anet_micro_link_type {
   ANET_MICRO_LINK_PUT_END = 0x04,
   ANET_MICRO_LINK_INFER = 0x05,
   ANET_MICRO_LINK_ROLLBACK = 0x06,
+  // The chat firmware's requests (specs/0113, ES3C-5).
+  ANET_MICRO_LINK_CHAT = 0x07,
+  ANET_MICRO_LINK_CHAT_RESET = 0x08,
   ANET_MICRO_LINK_ERROR = 0x7F
 } anet_micro_link_type;
 
