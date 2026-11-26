@@ -34,6 +34,10 @@
 #include "anet_chat.h"
 #include "anet_chat_tok.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define ANET_DIALOGUE_MAX_NEW 256      /* reply cap (new tokens) */
 #define ANET_DIALOGUE_NGRAM 4          /* loop breaker n (output-only no-repeat n-gram ban); 0 = off */
 #ifndef ANET_DIALOGUE_PRIOR_NGRAM
@@ -143,5 +147,9 @@ int anet_dialogue_utf8_complete(const uint8_t *b, int n);
 
 /* FNV-1a 32 over hist[0..n_hist) as little-endian u16 bytes. */
 uint32_t anet_dialogue_hist_fnv1a(const anet_dialogue *c);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

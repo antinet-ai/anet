@@ -3,6 +3,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Pack format v3 (little-endian). Written by anet_chat_py/pack.py.
  *
  * Versions: v2 = v1 + the Q2 weight type (type 3); v3 = v2 + the BLOB type (type 4), used only by
@@ -46,7 +50,7 @@
  * (norms are F32 rows=1); n_tensors = 2 + 9 * n_layers, plus 1 when "tokenizer" is present (v3).
  * type values match anet_chat_wtype: 0 F32, 1 I8, 2 T158, 3 Q2 (v2); and 4 BLOB (v3).
  */
-#define ANET_CHAT_MAGIC 0x4D4C4C45u /* "ANET_CHAT" little-endian */
+#define ANET_CHAT_MAGIC 0x4D4C4C45u /* the model file's own four-byte magic, little-endian */
 #define ANET_CHAT_VERSION 3 /* newest version read and written; v1 and v2 images load too */
 #define ANET_CHAT_BLOB 4    /* tensor type of the "tokenizer" blob (v3) */
 
@@ -74,5 +78,9 @@ uint32_t anet_chat_fnv1a32(const uint8_t *p, size_t n);
  * anet_chat_crc32(anet_chat_crc32(0, a, na), b, nb) == crc of a||b (same as Python zlib.crc32(b, crc)).
  * header.crc32 covers the image [0, payload_off + payload_len) with the crc32 field zeroed. */
 uint32_t anet_chat_crc32(uint32_t crc, const uint8_t *p, size_t n);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
