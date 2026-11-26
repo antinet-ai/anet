@@ -76,6 +76,15 @@ bool Request(Link* link, uint8_t type, const uint8_t* payload, size_t size, Repl
   return frame_size > 0 && SendBytes(link, request, frame_size, reply);
 }
 
+// A record's first bytes name the target and kernels (u8 length + bytes each); returns what
+// follows them.
+const uint8_t* AfterOrigin(const uint8_t* record) {
+  const uint8_t* at = record;
+  at += 1 + at[0];
+  at += 1 + at[0];
+  return at;
+}
+
 uint16_t ErrorCode(const Reply& reply) {
   return reply.type == ANET_MICRO_LINK_ERROR
              ? static_cast<uint16_t>(reply.payload[0] | (reply.payload[1] << 8))
@@ -94,7 +103,7 @@ bool Upload(Link* link, const uint8_t* model, size_t size, uint8_t kind, Reply* 
     SignWithFixtureKey(model, size, begin + 8);
   }
   if (!Request(link, ANET_MICRO_LINK_PUT_BEGIN, begin, sizeof(begin), reply) ||
-      reply->type != (ANET_MICRO_LINK_PUT_BEGIN | ANET_MICRO_LINK_ANSWER_BIT)) {
+      reply->type != anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_BEGIN)) {
     return false;
   }
   constexpr size_t kChunk = 8 * 1024;
@@ -103,7 +112,7 @@ bool Upload(Link* link, const uint8_t* model, size_t size, uint8_t kind, Reply* 
     PutU32(request_payload, static_cast<uint32_t>(offset));
     std::memcpy(request_payload + 4, model + offset, count);
     if (!Request(link, ANET_MICRO_LINK_PUT_CHUNK, request_payload, count + 4, reply) ||
-        reply->type != (ANET_MICRO_LINK_PUT_CHUNK | ANET_MICRO_LINK_ANSWER_BIT)) {
+        reply->type != anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_CHUNK)) {
       return false;
     }
   }
@@ -127,11 +136,11 @@ bool TreeAnswersRowZero(Link* link) {
   }
   Reply reply;
   if (!Request(link, ANET_MICRO_LINK_INFER, request_payload, 4 * fixture.feature_count, &reply) ||
-      reply.type != (ANET_MICRO_LINK_INFER | ANET_MICRO_LINK_ANSWER_BIT)) {
+      reply.type != anet_micro_link_answer_type(ANET_MICRO_LINK_INFER)) {
     return false;
   }
-  // Answer record: digest (32), slot, precision, time (4), count (4), then two outputs.
-  const uint8_t* at = reply.payload + 32 + 2 + 4;
+  // Answer record: origin, digest (32), slot, precision, time (4), count (4), then two outputs.
+  const uint8_t* at = AfterOrigin(reply.payload) + 32 + 2 + 4;
   if (U32At(at) != 2) {
     return false;
   }
@@ -201,8 +210,10 @@ void ASignedTreeUploadAnswersAsAnetTrees() {
   const TreeFixture& fixture = FirstFloatTree();
   Reply reply;
   ANET_CHECK(Upload(&link, fixture.file, *fixture.file_size, ANET_MICRO_MODEL_TREES, &reply));
-  ANET_CHECK(reply.type == (ANET_MICRO_LINK_PUT_END | ANET_MICRO_LINK_ANSWER_BIT));
-  ANET_CHECK(reply.payload[0] == 0 && reply.payload[1] == ANET_MICRO_MODEL_TREES);
+  ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_END));
+  const uint8_t* record = AfterOrigin(reply.payload);
+  ANET_CHECK(reply.payload[0] == 4 && std::memcmp(reply.payload + 1, "test", 4) == 0);
+  ANET_CHECK(record[0] == 0 && record[1] == ANET_MICRO_MODEL_TREES);
   ANET_CHECK(TreeAnswersRowZero(&link));
   ANET_CHECK(link.board.watch_begins == 1 && link.board.watch_ends == 1);
 }
@@ -231,12 +242,12 @@ void UploadsSwitchSlotsAndRollBack() {
   ANET_CHECK(Upload(&link, fixture.file, *fixture.file_size, ANET_MICRO_MODEL_TREES, &reply));
   ANET_CHECK(Upload(&link, anet_test_person_model, anet_test_person_model_size,
                     ANET_MICRO_MODEL_RUNTIME, &reply));
-  ANET_CHECK(reply.type == (ANET_MICRO_LINK_PUT_END | ANET_MICRO_LINK_ANSWER_BIT));
+  ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_END));
   // The person model is in slot 1 and, with 16 KiB of internal arena, in the external one.
-  ANET_CHECK(reply.payload[0] == 1 && reply.payload[3] == 1);
+  ANET_CHECK(AfterOrigin(reply.payload)[0] == 1 && AfterOrigin(reply.payload)[3] == 1);
   ANET_CHECK(Request(&link, ANET_MICRO_LINK_ROLLBACK, nullptr, 0, &reply));
-  ANET_CHECK(reply.type == (ANET_MICRO_LINK_ROLLBACK | ANET_MICRO_LINK_ANSWER_BIT));
-  ANET_CHECK(reply.payload[0] == 0);
+  ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_ROLLBACK));
+  ANET_CHECK(AfterOrigin(reply.payload)[0] == 0);
   ANET_CHECK(TreeAnswersRowZero(&link));
   // A damaged earlier model is refused on rollback, and the current one keeps answering.
   LinkSlotBytes(1)[1000] ^= 1;
@@ -259,7 +270,7 @@ void ARestartServesTheActiveSlotOnlyIfItVerifies() {
   ANET_CHECK(Request(&link, ANET_MICRO_LINK_INFER, request_payload, 4, &reply));
   ANET_CHECK(ErrorCode(reply) == ANET_MICRO_LINK_ERROR_NO_MODEL);
   ANET_CHECK(Request(&link, ANET_MICRO_LINK_INFO, nullptr, 0, &reply));
-  ANET_CHECK(reply.type == (ANET_MICRO_LINK_INFO | ANET_MICRO_LINK_ANSWER_BIT));
+  ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_INFO));
 }
 
 void BadFramesAndSequencesChangeNothing() {

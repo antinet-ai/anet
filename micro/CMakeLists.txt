@@ -173,6 +173,8 @@ enable_testing()
 
 if(ANET_MICRO_BUILD_TESTS)
   add_subdirectory(tests)
+elseif(ANET_MICRO_ESP32S3)
+  add_subdirectory(targets/esp32s3/firmware)
 endif()
 
 if(ANET_MICRO_FUZZ)

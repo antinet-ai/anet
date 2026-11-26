@@ -7,7 +7,8 @@ set(INSTRUMENTATION -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-re
 
 # The runtime and the library are instrumented too, so a fault inside the runtime is caught where
 # it happens rather than when it reaches our code.
-foreach(instrumented anet_micro anet_micro_runtime_micro anet_micro_runtime_signal)
+foreach(instrumented anet_micro anet_micro_runtime_micro anet_micro_runtime_signal anet_micro_link
+                     anet_micro_model_signature)
   target_compile_options(${instrumented} PRIVATE ${INSTRUMENTATION})
 endforeach()
 
@@ -67,4 +68,17 @@ target_link_options(anet_micro_fuzz_trees PRIVATE ${FUZZ_SANITIZERS})
 add_test(NAME anet_micro_fuzz_trees_regression
   COMMAND anet_micro_fuzz_trees -runs=0 "${CMAKE_CURRENT_SOURCE_DIR}/regression-trees")
 set_tests_properties(anet_micro_fuzz_trees_regression PROPERTIES ENVIRONMENT
+  "ASAN_OPTIONS=detect_leaks=${ANET_MICRO_DETECT_LEAKS}:abort_on_error=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+
+# The device side of the serial link (specs/0112, ES3-8): raw bytes into the service, and fuzzed
+# models signed with the test key so the loaders behind the signature check read them.
+add_executable(anet_micro_fuzz_link link.cc)
+target_include_directories(anet_micro_fuzz_link PRIVATE
+  "${ANET_MICRO_THIRD_PARTY}/monocypher/src" "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional")
+target_link_libraries(anet_micro_fuzz_link PRIVATE anet_micro_link)
+target_compile_options(anet_micro_fuzz_link PRIVATE ${ANET_MICRO_WARNINGS} ${FUZZ_SANITIZERS})
+target_link_options(anet_micro_fuzz_link PRIVATE ${FUZZ_SANITIZERS})
+add_test(NAME anet_micro_fuzz_link_regression
+  COMMAND anet_micro_fuzz_link -runs=0 "${CMAKE_CURRENT_SOURCE_DIR}/regression-link")
+set_tests_properties(anet_micro_fuzz_link_regression PROPERTIES ENVIRONMENT
   "ASAN_OPTIONS=detect_leaks=${ANET_MICRO_DETECT_LEAKS}:abort_on_error=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")

@@ -14,6 +14,8 @@
 //   ERROR      code (u16), next sequence the device accepts (u32), message length (u8), message
 // Precision and output types are anet_micro_type codes, with ANET_MICRO_LINK_TYPE_FLOAT64 for a
 // 64-bit tree model.
+// Load and answer records start with the target and kernels names (u8 length + bytes each), so
+// each record names the hardware and kernel library that produced it (ES3-9).
 // Load record: slot (u8), kind (u8), precision (u8), arena (u8: 0 internal, 1 external, 2 none),
 //   model SHA-256 (32), arena bytes used (u32), verify and load time in microseconds (u32),
 //   model size (u32).

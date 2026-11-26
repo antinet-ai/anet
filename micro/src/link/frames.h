@@ -39,6 +39,11 @@ typedef enum anet_micro_link_type {
   ANET_MICRO_LINK_ERROR = 0x7F
 } anet_micro_link_type;
 
+// The type of the answer to a request of `request_type`.
+static inline uint8_t anet_micro_link_answer_type(uint8_t request_type) {
+  return (uint8_t)(request_type | ANET_MICRO_LINK_ANSWER_BIT);
+}
+
 typedef enum anet_micro_link_parse_status {
   // More bytes are needed before a frame is complete.
   ANET_MICRO_LINK_PARSE_PENDING = 0,

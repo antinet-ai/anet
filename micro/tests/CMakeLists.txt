@@ -73,3 +73,10 @@ else()
 endif()
 
 add_test(NAME anet_micro_tests COMMAND anet_micro_tests)
+
+# The host reference a board's answers are compared with (specs/0112, ES3-17).
+if(NOT ANET_MICRO_DEVICE)
+  add_executable(anet_micro_run run_model_main.cc)
+  target_link_libraries(anet_micro_run PRIVATE anet_micro)
+  target_compile_options(anet_micro_run PRIVATE ${ANET_MICRO_WARNINGS})
+endif()

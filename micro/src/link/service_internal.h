@@ -38,6 +38,9 @@ struct anet_micro_device_service {
   alignas(16) uint8_t frame_buffer[ANET_MICRO_LINK_MAX_FRAME];
   alignas(16) uint8_t answer_payload[ANET_MICRO_LINK_MAX_PAYLOAD];
   alignas(16) uint8_t input_scratch[ANET_MICRO_LINK_MAX_PAYLOAD];
+  // A tree's outputs and sums are computed here, aligned for their element type, and then copied
+  // into the answer, where they follow names of any length.
+  alignas(16) uint8_t output_scratch[ANET_MICRO_LINK_MAX_PAYLOAD];
 
   bool uploading = false;
   int upload_slot = 0;
@@ -65,6 +68,7 @@ namespace anet_micro_link {
 uint32_t ElapsedMicroseconds(const anet_micro_device_platform& platform, uint64_t since);
 void Unload(anet_micro_device_service* service);
 bool LoadSlot(anet_micro_device_service* service, int slot, Failure* failure);
+void WriteRecordOrigin(const anet_micro_device_service* service, ByteWriter* writer);
 void WriteLoadRecord(const anet_micro_device_service* service, ByteWriter* writer);
 bool HandlePutBegin(anet_micro_device_service* service, ByteReader* reader, Failure* failure,
                     ByteWriter* writer);
