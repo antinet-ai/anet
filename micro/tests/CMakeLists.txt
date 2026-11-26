@@ -4,6 +4,15 @@ set(EMBEDDED_ASSETS
   "anet_test_person_image|${RUNTIME_EXAMPLES}/examples/person_detection/testdata/person.bmp"
   "anet_test_no_person_image|${RUNTIME_EXAMPLES}/examples/person_detection/testdata/no_person.bmp")
 
+# The specs/0081 tree fixtures as micro tree files (specs/0112, ES3-16).
+foreach(tree_fixture IN ITEMS xgboost-classifier lightgbm-regressor lightgbm-random-forest
+                              sklearn-random-forest-classifier
+                              sklearn-hist-gradient-boosting-regressor)
+  string(REPLACE "-" "_" tree_symbol "${tree_fixture}")
+  list(APPEND EMBEDDED_ASSETS
+    "anet_test_tree_${tree_symbol}|${CMAKE_CURRENT_SOURCE_DIR}/trees/${tree_fixture}.micro-trees")
+endforeach()
+
 # The NPU model for the device's configuration, compiled on the build machine (specs/0074, ETU-4).
 if(ANET_MICRO_ETHOS_U)
   list(APPEND EMBEDDED_ASSETS
@@ -33,9 +42,16 @@ add_executable(anet_micro_tests
   test_tensors.cc
   test_subgraph_calls.cc
   test_model_signature.cc
+  test_trees.cc
+  trees/tree_fixtures_generated.cc
+  test_link.cc
+  link_platform.cc
   ${embedded_sources})
 target_include_directories(anet_micro_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(anet_micro_tests PRIVATE anet_micro anet_micro_model_signature)
+target_link_libraries(anet_micro_tests PRIVATE anet_micro anet_micro_model_signature anet_micro_link)
+# The link tests sign their models at run time with the fixture's test key.
+target_include_directories(anet_micro_tests PRIVATE
+  "${ANET_MICRO_THIRD_PARTY}/monocypher/src" "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional")
 target_compile_options(anet_micro_tests PRIVATE ${ANET_MICRO_WARNINGS})
 
 if(ANET_MICRO_ETHOS_U)

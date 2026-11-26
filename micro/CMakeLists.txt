@@ -19,6 +19,12 @@ if(ANET_MICRO_DEVICE)
   include("${ANET_MICRO_TARGET_SUPPORT}")
 endif()
 
+# ESP-IDF's C library headers declare ssize_t and the stdio cookie types only with GNU extensions,
+# which ESP-IDF builds everything with (specs/0112).
+if(ANET_MICRO_ESP32S3)
+  set(CMAKE_CXX_EXTENSIONS ON)
+endif()
+
 foreach(item flatbuffers kissfft)
   if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/${item}")
     message(FATAL_ERROR
@@ -33,13 +39,18 @@ if(ANET_MICRO_KERNELS STREQUAL "cmsis_nn")
   add_subdirectory("${ANET_MICRO_THIRD_PARTY}/cmsis-nn" cmsis-nn EXCLUDE_FROM_ALL SYSTEM)
   set(ANET_MICRO_RUNTIME_OPTIMIZED_KERNELS "cmsis_nn" CACHE STRING "" FORCE)
 elseif(ANET_MICRO_KERNELS STREQUAL "esp_nn")
-  # ESP-NN's kernels are Xtensa assembly built inside ESP-IDF, so only the esp32s3 toolchain file,
-  # which brings ESP-IDF in, may choose them (specs/0112, ES3-3).
+  # ESP-NN's kernels are Xtensa assembly built inside ESP-IDF, so only the esp32s3 settings, which
+  # bring ESP-IDF in, may choose them (specs/0112, ES3-3).
   if(NOT ANET_MICRO_ESP32S3)
-    message(FATAL_ERROR "ANET_MICRO_KERNELS=esp_nn needs micro/targets/esp32s3/toolchain.cmake")
+    message(FATAL_ERROR "ANET_MICRO_KERNELS=esp_nn needs micro/targets/esp32s3/settings.cmake")
   endif()
   set(ANET_MICRO_RUNTIME_OPTIMIZED_KERNELS "esp_nn" CACHE STRING "" FORCE)
   set(ANET_MICRO_RUNTIME_BACKEND_TARGETS "idf::esp-nn;idf::esp_timer" CACHE STRING "" FORCE)
+elseif(ANET_MICRO_KERNELS STREQUAL "reference" AND ANET_MICRO_ESP32S3)
+  # The runtime is compiled against ESP-IDF's C library either way. With no ESP-IDF target linked
+  # to it, CMake 4.0.3 refuses to generate ESP-IDF's xtensa component (found 2026-11-27), so the
+  # reference build links ESP-IDF's timer as the ESP-NN build does.
+  set(ANET_MICRO_RUNTIME_BACKEND_TARGETS "idf::esp_timer" CACHE STRING "" FORCE)
 elseif(NOT ANET_MICRO_KERNELS STREQUAL "reference")
   message(FATAL_ERROR "ANET_MICRO_KERNELS must be reference, cmsis_nn or esp_nn")
 endif()
@@ -90,7 +101,8 @@ add_library(anet_micro STATIC
   src/model_check.cc
   src/subgraph_calls.cc
   src/operators.cc
-  src/sha256.cc)
+  src/sha256.cc
+  src/trees/trees.cc)
 target_include_directories(anet_micro PUBLIC include PRIVATE src)
 target_link_libraries(anet_micro PUBLIC anet_micro_runtime::micro anet_micro_runtime::signal)
 target_compile_options(anet_micro PRIVATE ${ANET_MICRO_WARNINGS}
@@ -144,6 +156,18 @@ target_include_directories(anet_micro_model_signature
   PUBLIC src
   PRIVATE "${ANET_MICRO_THIRD_PARTY}/monocypher/src" "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional")
 set_source_files_properties(src/model_signature.c PROPERTIES COMPILE_OPTIONS "${ANET_MICRO_WARNINGS}")
+
+# The device side of the serial link (specs/0112, ES3-6 to ES3-9): frames, two signed model
+# slots and the requests that run them, on any target.
+add_library(anet_micro_link STATIC
+  src/link/frames.c
+  src/link/state_record.cc
+  src/link/service.cc
+  src/link/service_requests.cc)
+target_include_directories(anet_micro_link PUBLIC src)
+target_link_libraries(anet_micro_link PUBLIC anet_micro anet_micro_model_signature)
+target_compile_options(anet_micro_link PRIVATE ${ANET_MICRO_WARNINGS}
+  $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 
 enable_testing()
 

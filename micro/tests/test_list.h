@@ -14,6 +14,18 @@ void Sha256OfAMillionBytes();
 void ASignedModelVerifiesUnderItsDeviceKey();
 void AChangedModelSignatureOrKeyIsRefused();
 void AModelChangedAfterVerifyingIsCaught();
+void TreeFixturesAnswerAsAnetTrees();
+void ABuiltTreeFileLoadsAndWalksEveryBranch();
+void EachTreeFileCheckRefusesItsFault();
+void ATreeDeeperThanTheLimitIsRefused();
+void FramesRoundTripAndRefuseDamage();
+void AFreshBoardServesNoModel();
+void ASignedTreeUploadAnswersAsAnetTrees();
+void AnUnsignedOrChangedUploadIsRefusedAndTheModelStays();
+void UploadsSwitchSlotsAndRollBack();
+void ARestartServesTheActiveSlotOnlyIfItVerifies();
+void BadFramesAndSequencesChangeNothing();
+void AFailedStateWriteKeepsTheEarlierModel();
 #if defined(ANET_MICRO_STM32N6_NPU)
 void AVerifiedFileThatIsNotARelocatableModelIsRefused();
 #endif
