@@ -5,7 +5,10 @@ Each build directory must hold the compile_commands.json CMake writes with
 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON. A kernel source is any .c or .cc file under the runtime's two
 kernel folders; the folders the spec leaves out are named in EXCLUDED_FOLDERS with the reason.
 
-Usage: micro/scripts/check-kernel-coverage <build dir> [<build dir>...]
+Usage: micro/scripts/check-kernel-coverage [--map FROM=TO]... <build dir> [<build dir>...]
+
+--map rewrites a source path prefix, for builds made in a container where the repository is
+mounted elsewhere (specs/0112: `--map /antinet=<repository>` for the ESP32-S3 build).
 Exit status: 0 when every kernel source is compiled by some build, 1 otherwise.
 """
 
@@ -41,25 +44,44 @@ def kernel_sources() -> set[Path]:
     return sources
 
 
-def compiled_sources(build_directory: Path) -> set[Path]:
+def mapped(path: str, prefix_maps: list[tuple[str, str]]) -> str:
+    for source_prefix, target_prefix in prefix_maps:
+        if path == source_prefix or path.startswith(source_prefix + "/"):
+            return target_prefix + path[len(source_prefix):]
+    return path
+
+
+def compiled_sources(build_directory: Path, prefix_maps: list[tuple[str, str]]) -> set[Path]:
     commands_path = build_directory / "compile_commands.json"
     if not commands_path.is_file():
         raise CoverageError(f"{commands_path} is missing: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
     compiled = set()
     for entry in json.loads(commands_path.read_text()):
-        source = Path(entry["file"])
+        source = Path(mapped(entry["file"], prefix_maps))
         if not source.is_absolute():
-            source = Path(entry["directory"]) / source
+            source = Path(mapped(entry["directory"], prefix_maps)) / source
         compiled.add(source.resolve())
     return compiled
 
 
 def main(arguments: list[str]) -> int:
-    if not arguments:
+    prefix_maps = []
+    build_directories = []
+    remaining = iter(arguments)
+    for argument in remaining:
+        if argument == "--map":
+            pair = next(remaining, "")
+            if "=" not in pair:
+                raise CoverageError("--map needs FROM=TO")
+            source_prefix, target_prefix = pair.split("=", 1)
+            prefix_maps.append((source_prefix.rstrip("/"), target_prefix.rstrip("/")))
+        else:
+            build_directories.append(argument)
+    if not build_directories:
         raise CoverageError("give at least one build directory")
     compiled = set()
-    for build_directory in arguments:
-        compiled |= compiled_sources(Path(build_directory))
+    for build_directory in build_directories:
+        compiled |= compiled_sources(Path(build_directory), prefix_maps)
     expected = kernel_sources()
     missing = sorted(expected - compiled)
     for source in missing:

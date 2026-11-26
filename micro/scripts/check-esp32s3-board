@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Checks the link firmware's refusals, slots, rollback and watchdog on a board (specs/0112, ES3-6,
+ES3-7 and ES3-12).
+
+Usage: micro/scripts/check-esp32s3-board --board <serial port> --signing-key <signing-key.json>
+         --other-signing-key <another signing-key.json> --anet-sign <path> --link <path>
+         --esptool <command, e.g. "uvx --from esptool==5.7.0 esptool">
+
+Steps, each of which must give the stated result or the check stops:
+  1. model A (a tree file) and model B (the MLP) are uploaded; B is served.
+  2. refused uploads, B still served: A signed for another model, A with one byte changed after
+     signing, A signed by another key.
+  3. rollback: A is served; rollback again: B is served.
+  4. the inactive slot (A's) is damaged with esptool; rollback is refused and B still answers.
+  5. both slots are erased with esptool; after the restart the board serves no model.
+  6. the endless WHILE model is uploaded and run; the board restarts within the watchdog's 30 s,
+     and its information names the watchdog.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+MICRO = Path(__file__).resolve().parents[1]
+TREE_MODEL = MICRO / "tests" / "trees" / "xgboost-classifier.micro-trees"
+MLP_MODEL = MICRO / "tests" / "families" / "mlp.tflite"
+MLP_INPUT = MICRO / "tests" / "families" / "mlp.input.bin"
+ENDLESS_MODEL = MICRO / "tests" / "families" / "endless_while.tflite"
+ENDLESS_INPUT = MICRO / "tests" / "families" / "endless_while.input.bin"
+# micro/targets/esp32s3/partitions.csv
+SLOT_OFFSETS = (0x210000, 0x810000)
+SLOT_BYTES = 0x600000
+SIGNATURE_REFUSED = 7
+NO_MODEL = 9
+
+
+class CheckError(Exception):
+    pass
+
+
+class Board:
+    def __init__(self, arguments, scratch: Path):
+        self.arguments = arguments
+        self.scratch = scratch
+        self.esptool = shlex.split(arguments.esptool)
+
+    def link(self, *command: str, expect_error: int | None = None) -> dict:
+        completed = subprocess.run([self.arguments.link, "--port", self.arguments.board, *command],
+                                   capture_output=True, text=True, check=False)
+        if expect_error is None:
+            if completed.returncode != 0:
+                raise CheckError(f"{' '.join(command)} failed: {completed.stderr.strip()}")
+            return json.loads(completed.stdout)
+        if completed.returncode == 0 or f"(code {expect_error})" not in completed.stderr:
+            raise CheckError(f"{' '.join(command)} should be refused with code {expect_error}; "
+                             f"got: {completed.stderr.strip() or completed.stdout.strip()}")
+        return {}
+
+    def sign(self, model: Path, key: str, name: str) -> Path:
+        signature = self.scratch / f"{name}.sig"
+        subprocess.run([self.arguments.anet_sign, "micro-model", str(model), "--key", key,
+                        "--out", str(signature)], check=True, capture_output=True)
+        return signature
+
+    def put(self, model: Path, signature: Path, kind: str, expect_error: int | None = None) -> dict:
+        return self.link("put", str(model), "--signature", str(signature), "--kind", kind,
+                         expect_error=expect_error)
+
+    def served_sha256(self) -> str | None:
+        info = self.link("info")
+        if not info["serving"]:
+            return None
+        return info["slots"][info["active_slot"]]["sha256"]
+
+    def esptool_run(self, *command: str) -> None:
+        subprocess.run([*self.esptool, "--chip", "esp32s3", "--port", self.arguments.board,
+                        "--before", "default-reset", "--after", "watchdog-reset", *command],
+                       check=True, capture_output=True)
+        time.sleep(3)
+
+
+def step(number: int, text: str) -> None:
+    print(f"step {number}: {text}", flush=True)
+
+
+def check(arguments) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory)
+        board = Board(arguments, scratch)
+        tree_signature = board.sign(TREE_MODEL, arguments.signing_key, "tree")
+        mlp_signature = board.sign(MLP_MODEL, arguments.signing_key, "mlp")
+
+        step(1, "upload A (tree file) and B (MLP)")
+        model_a = board.put(TREE_MODEL, tree_signature, "trees")["model_sha256"]
+        model_b = board.put(MLP_MODEL, mlp_signature, "runtime")["model_sha256"]
+        if board.served_sha256() != model_b:
+            raise CheckError("B is not served after its upload")
+
+        step(2, "a wrong signature, a changed model and another key are refused; B stays")
+        board.put(TREE_MODEL, mlp_signature, "trees", expect_error=SIGNATURE_REFUSED)
+        changed = scratch / "changed.micro-trees"
+        changed_bytes = bytearray(TREE_MODEL.read_bytes())
+        changed_bytes[100] ^= 1
+        changed.write_bytes(bytes(changed_bytes))
+        board.put(changed, tree_signature, "trees", expect_error=SIGNATURE_REFUSED)
+        other_signature = board.sign(TREE_MODEL, arguments.other_signing_key, "other")
+        board.put(TREE_MODEL, other_signature, "trees", expect_error=SIGNATURE_REFUSED)
+        if board.served_sha256() != model_b:
+            raise CheckError("B is not served after the refused uploads")
+        board.link("infer", str(MLP_INPUT))
+
+        step(3, "rollback serves A, rollback again serves B")
+        # The refused uploads erased the inactive slot, so A is uploaded again first.
+        model_a = board.put(TREE_MODEL, tree_signature, "trees")["model_sha256"]
+        board.put(MLP_MODEL, mlp_signature, "runtime")
+        if board.link("rollback")["model_sha256"] != model_a:
+            raise CheckError("rollback did not serve A")
+        if board.link("rollback")["model_sha256"] != model_b:
+            raise CheckError("the second rollback did not serve B")
+
+        step(4, "a damaged earlier model is refused on rollback; B still answers")
+        info = board.link("info")
+        inactive = 1 - info["active_slot"]
+        damage = scratch / "damage.bin"
+        damage.write_bytes(b"\x00" * 16)
+        board.esptool_run("write-flash", hex(SLOT_OFFSETS[inactive] + 64), str(damage))
+        board.link("rollback", expect_error=SIGNATURE_REFUSED)
+        if board.served_sha256() != model_b:
+            raise CheckError("B is not served after the refused rollback")
+        board.link("infer", str(MLP_INPUT))
+
+        step(5, "with both slots erased the board serves no model after its restart")
+        for offset in SLOT_OFFSETS:
+            board.esptool_run("erase-region", hex(offset), hex(SLOT_BYTES))
+        info = board.link("info")
+        if info["serving"]:
+            raise CheckError("the board serves a model with both slots erased")
+        board.link("infer", str(MLP_INPUT), expect_error=NO_MODEL)
+
+        step(6, "a model that never ends is stopped by the watchdog")
+        endless_signature = board.sign(ENDLESS_MODEL, arguments.signing_key, "endless")
+        board.put(ENDLESS_MODEL, endless_signature, "runtime")
+        started = time.monotonic()
+        completed = subprocess.run([arguments.link, "--port", arguments.board, "infer",
+                                    str(ENDLESS_INPUT)], capture_output=True, text=True, check=False)
+        if completed.returncode == 0:
+            raise CheckError("the endless model answered")
+        time.sleep(5)
+        info = board.link("info")
+        if not info["reset_by_watchdog"]:
+            raise CheckError(f"the board did not restart by the watchdog (reason {info['reset_reason']})")
+        print(f"  restarted by the watchdog; the run ended after {time.monotonic() - started:.0f} s "
+              f"(reset reason {info['reset_reason']})", flush=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    for flag in ("--board", "--signing-key", "--other-signing-key", "--anet-sign", "--link", "--esptool"):
+        parser.add_argument(flag, required=True)
+    arguments = parser.parse_args()
+    try:
+        check(arguments)
+    except (CheckError, subprocess.CalledProcessError) as error:
+        print(f"check-esp32s3-board: {error}", file=sys.stderr)
+        return 1
+    print("check-esp32s3-board: every step gave its result")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

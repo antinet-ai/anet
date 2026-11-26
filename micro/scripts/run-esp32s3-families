@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Runs every model family the ESP32-S3 row holds on a board flashed with the link firmware
+(specs/0112, ES3-17), and records what each costs.
+
+Usage: micro/scripts/run-esp32s3-families --board <serial port> --signing-key <signing-key.json>
+         --anet-sign <path> --link <path> --host-run <path> --out <report.json>
+
+Each model is signed with the key, uploaded through anet-micro-link into the board's inactive slot,
+and asked 100 times for one input. The board's answer is compared with the host's: a network's
+int8 outputs with anet_micro_run's (the host's reference kernels) within one step, a tree's sums
+before the post-processor bit for bit and its outputs within 4 units in the last place against
+the tree fixtures. The report holds, per model, the file size, the arena and where it went, the
+load time and the median and worst run times. Any comparison that fails stops the run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+MICRO = Path(__file__).resolve().parents[1]
+FAMILIES = MICRO / "tests" / "families"
+TREES = MICRO / "tests" / "trees"
+RUNS = 100
+TREE_FIXTURES = {
+    "xgboost-classifier": "kXgboostClassifier",
+    "lightgbm-regressor": "kLightgbmRegressor",
+    "lightgbm-random-forest": "kLightgbmRandomForest",
+    "sklearn-random-forest-classifier": "kSklearnRandomForestClassifier",
+    "sklearn-hist-gradient-boosting-regressor": "kSklearnHistGradientBoostingRegressor",
+}
+
+
+class FamilyError(Exception):
+    pass
+
+
+def run(command: list[str]) -> str:
+    completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    if completed.returncode != 0:
+        raise FamilyError(f"{' '.join(command)} failed: {completed.stderr.strip()}")
+    return completed.stdout
+
+
+def person_input() -> bytes:
+    bitmap = (MICRO / "runtime" / "anet_runtime" / "micro" / "examples" / "person_detection" /
+              "testdata" / "person.bmp").read_bytes()
+    offset = struct.unpack_from("<I", bitmap, 10)[0]
+    height = struct.unpack_from("<i", bitmap, 22)[0]
+    rows = [bitmap[offset + row * 96: offset + (row + 1) * 96] for row in range(96)]
+    return b"".join(reversed(rows) if height > 0 else rows)
+
+
+def tree_fixture_arrays() -> dict[str, list[int]]:
+    source = (TREES / "tree_fixtures_generated.cc").read_text()
+    arrays = {}
+    for name, body in re.findall(r"constexpr uint64_t (\w+)\[\] = \{(.*?)\};", source, re.S):
+        arrays[name] = [int(value.rstrip("u"), 16) for value in re.findall(r"0x[0-9a-f]+u", body)]
+    return arrays
+
+
+def upload_and_time(arguments, scratch: Path, name: str, model: Path, kind: str, input_bytes: bytes):
+    signature = scratch / f"{name}.sig"
+    run([arguments.anet_sign, "micro-model", str(model), "--key", str(arguments.signing_key),
+         "--out", str(signature)])
+    load = json.loads(run([arguments.link, "--port", arguments.board, "put", str(model),
+                           "--signature", str(signature), "--kind", kind]))
+    input_path = scratch / f"{name}.input"
+    input_path.write_bytes(input_bytes)
+    timed = json.loads(run([arguments.link, "--port", arguments.board, "infer", str(input_path),
+                            "--repeat", str(RUNS)]))
+    return load, timed
+
+
+def check_network(arguments, name: str, model: Path, input_path: Path, answer: dict) -> int:
+    host = json.loads(run([arguments.host_run, str(model), str(input_path)]))
+    worst_step = 0
+    for host_output, board_output in zip(host["outputs"], answer["outputs"], strict=True):
+        host_values = [struct.unpack("b", bytes([byte]))[0] for byte in bytes.fromhex(host_output["hex"])]
+        if host_output["type"] != 7 or len(host_values) != len(board_output["values"]):
+            raise FamilyError(f"{name}: the board's outputs have another shape than the host's")
+        for host_value, board_value in zip(host_values, board_output["values"], strict=True):
+            worst_step = max(worst_step, abs(host_value - int(board_value)))
+    if worst_step > 1:
+        raise FamilyError(f"{name}: the board answers {worst_step} int8 steps from the host")
+    return worst_step
+
+
+def units_apart(left: int, right: int, bits: int) -> int:
+    sign = 1 << (bits - 1)
+    if left == right:
+        return 0
+    if (left & sign) != (right & sign):
+        return 1 << 62
+    return abs(left - right)
+
+
+def check_tree(arguments, scratch: Path, name: str, prefix: str, arrays: dict) -> int:
+    inputs, raws, outputs = arrays[prefix + "Input"], arrays[prefix + "Raw"], arrays[prefix + "Output"]
+    model = TREES / f"{name}.micro-trees"
+    rows = 8
+    features = len(inputs) // rows
+    per_row = len(outputs) // rows
+    bits = 32 if all(value < (1 << 32) for value in inputs) else 64
+    worst = 0
+    for row in range(rows):
+        packed = b"".join(struct.pack("<I" if bits == 32 else "<Q", value)
+                          for value in inputs[row * features:(row + 1) * features])
+        path = scratch / f"{name}.row{row}"
+        path.write_bytes(packed)
+        answer = json.loads(run([arguments.link, "--port", arguments.board, "infer", str(path)]))["answer"]
+        board_outputs, board_raw = (output["values"] for output in answer["outputs"])
+        for index in range(per_row):
+            expected_raw = raws[row * per_row + index]
+            expected_out = outputs[row * per_row + index]
+            to_bits = (lambda v: struct.unpack("<I", struct.pack("<f", v))[0]) if bits == 32 else \
+                (lambda v: struct.unpack("<Q", struct.pack("<d", v))[0])
+            if to_bits(board_raw[index]) != expected_raw:
+                raise FamilyError(f"{name} row {row}: a sum before the post-processor differs")
+            worst = max(worst, units_apart(to_bits(board_outputs[index]), expected_out, bits))
+    if worst > 4:
+        raise FamilyError(f"{name}: the board answers {worst} units in the last place from anet-trees")
+    del model
+    return worst
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    for flag in ("--board", "--signing-key", "--anet-sign", "--link", "--host-run", "--out"):
+        parser.add_argument(flag, required=True)
+    arguments = parser.parse_args()
+    report = {"board": arguments.board, "runs_per_model": RUNS, "models": []}
+    networks = [(name, FAMILIES / f"{name}.tflite", (FAMILIES / f"{name}.input.bin").read_bytes())
+                for name in ("mlp", "lstm", "binary", "encoder")]
+    networks.append(("person_detect", MICRO / "runtime" / "anet_runtime" / "micro" / "models" /
+                     "person_detect.tflite", person_input()))
+    arrays = tree_fixture_arrays()
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            for name, model, input_bytes in networks:
+                load, timed = upload_and_time(arguments, scratch, name, model, "runtime", input_bytes)
+                step = check_network(arguments, name, model, scratch / f"{name}.input", timed["answer"])
+                report["models"].append({"model": name, "family": "network", "load": load,
+                                         "median_microseconds": timed["median_microseconds"],
+                                         "worst_microseconds": timed["worst_microseconds"],
+                                         "largest_int8_step_from_host": step})
+                print(f"{name}: {timed['median_microseconds']} us median, arena {load['arena_bytes']} "
+                      f"bytes in {load['arena']} RAM, {step} step(s) from the host", flush=True)
+            for name, prefix in TREE_FIXTURES.items():
+                first_row = scratch / "first"
+                bits_input = arrays[prefix + "Input"]
+                features = len(bits_input) // 8
+                bits = 32 if all(value < (1 << 32) for value in bits_input) else 64
+                first_row_bytes = b"".join(struct.pack("<I" if bits == 32 else "<Q", value)
+                                           for value in bits_input[:features])
+                load, timed = upload_and_time(arguments, scratch, name, TREES / f"{name}.micro-trees",
+                                              "trees", first_row_bytes)
+                ulps = check_tree(arguments, scratch, name, prefix, arrays)
+                report["models"].append({"model": name, "family": "trees", "load": load,
+                                         "median_microseconds": timed["median_microseconds"],
+                                         "worst_microseconds": timed["worst_microseconds"],
+                                         "largest_ulps_from_anet_trees": ulps})
+                print(f"{name}: {timed['median_microseconds']} us median, {ulps} ulp(s) from anet-trees",
+                      flush=True)
+                del first_row
+    except FamilyError as error:
+        print(f"run-esp32s3-families: {error}", file=sys.stderr)
+        return 1
+    Path(arguments.out).write_text(json.dumps(report, indent=2) + "\n")
+    print(f"run-esp32s3-families: {len(report['models'])} models answered; report in {arguments.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

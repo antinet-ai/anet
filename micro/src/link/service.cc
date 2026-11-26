@@ -93,7 +93,13 @@ bool LoadSlot(anet_micro_device_service* service, int slot, Failure* failure) {
   return true;
 }
 
+void WriteRecordOrigin(const anet_micro_device_service* service, ByteWriter* writer) {
+  writer->Name(service->platform.target_name);
+  writer->Name(service->platform.kernels_name);
+}
+
 void WriteLoadRecord(const anet_micro_device_service* service, ByteWriter* writer) {
+  WriteRecordOrigin(service, writer);
   writer->U8(static_cast<uint8_t>(service->serving_slot));
   writer->U8(service->serving_kind);
   writer->U8(service->serving_precision);

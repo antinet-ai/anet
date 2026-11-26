@@ -1,0 +1,10 @@
+[project]
+name = "anet-micro-fixtures"
+version = "0.1.0"
+description = "Writes the ESP32-S3 family test models of specs/0112 (ES3-17) as int8 .tflite files with fixed seeds"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "tensorflow==2.21.0",
+    "tf-keras==2.21.0",
+    "numpy<2.3",
+]

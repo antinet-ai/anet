@@ -74,6 +74,7 @@ bool InferWithRuntime(anet_micro_device_service* service, const uint8_t* input, 
     *failure = {ANET_MICRO_LINK_ERROR_INFERENCE, "the model failed while running"};
     return false;
   }
+  WriteRecordOrigin(service, writer);
   writer->Bytes(digest.bytes, sizeof(digest.bytes));
   writer->U8(static_cast<uint8_t>(service->serving_slot));
   writer->U8(service->serving_precision);
@@ -111,6 +112,7 @@ bool InferWithTrees(anet_micro_device_service* service, const uint8_t* input, si
   }
   // The frame's payload is aligned to 4 bytes only; doubles are read from an aligned copy.
   std::memcpy(service->input_scratch, input, input_size);
+  WriteRecordOrigin(service, writer);
   writer->Bytes(service->slot_sha256[service->serving_slot], anet_micro::kSha256DigestBytes);
   writer->U8(static_cast<uint8_t>(service->serving_slot));
   writer->U8(service->serving_precision);
@@ -127,6 +129,13 @@ bool InferWithTrees(anet_micro_device_service* service, const uint8_t* input, si
     *failure = {ANET_MICRO_LINK_ERROR_ANSWER_TOO_LARGE, "the outputs do not fit in one answer"};
     return false;
   }
+  const size_t output_bytes = outputs * element_bytes;
+  if (2 * output_bytes > sizeof(service->output_scratch)) {
+    *failure = {ANET_MICRO_LINK_ERROR_ANSWER_TOO_LARGE, "the outputs do not fit in one answer"};
+    return false;
+  }
+  uint8_t* aligned_output = service->output_scratch;
+  uint8_t* aligned_raw = service->output_scratch + output_bytes;
   const anet_micro_device_platform& platform = service->platform;
   const uint64_t started = platform.now_microseconds(platform.context);
   platform.watch_begin(platform.context);
@@ -134,11 +143,12 @@ bool InferWithTrees(anet_micro_device_service* service, const uint8_t* input, si
   if (trees.element_bits == 32) {
     status = anet_micro_trees_predict_f32(
         &trees, reinterpret_cast<const float*>(service->input_scratch), trees.feature_count,
-        reinterpret_cast<float*>(output), outputs, reinterpret_cast<float*>(raw));
+        reinterpret_cast<float*>(aligned_output), outputs, reinterpret_cast<float*>(aligned_raw));
   } else {
     status = anet_micro_trees_predict_f64(
         &trees, reinterpret_cast<const double*>(service->input_scratch), trees.feature_count,
-        reinterpret_cast<double*>(output), outputs, reinterpret_cast<double*>(raw));
+        reinterpret_cast<double*>(aligned_output), outputs,
+        reinterpret_cast<double*>(aligned_raw));
   }
   platform.watch_end(platform.context);
   ByteWriter elapsed_writer(elapsed_at, 4);
@@ -147,6 +157,8 @@ bool InferWithTrees(anet_micro_device_service* service, const uint8_t* input, si
     *failure = {ANET_MICRO_LINK_ERROR_INFERENCE, "the tree model could not predict"};
     return false;
   }
+  std::memcpy(output, aligned_output, output_bytes);
+  std::memcpy(raw, aligned_raw, output_bytes);
   return true;
 }
 
@@ -214,7 +226,7 @@ size_t Answer(anet_micro_device_service* service, const anet_micro_link_frame& f
                        {ANET_MICRO_LINK_ERROR_ANSWER_TOO_LARGE, "the answer does not fit"},
                        answer, answer_capacity);
   }
-  return anet_micro_link_encode(static_cast<uint8_t>(frame.type | ANET_MICRO_LINK_ANSWER_BIT),
+  return anet_micro_link_encode(anet_micro_link_answer_type(frame.type),
                                 frame.sequence, service->answer_payload, writer.Size(), answer,
                                 answer_capacity);
 }
