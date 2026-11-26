@@ -10,12 +10,16 @@
 #include <exception>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <anet_trees/enum/typeinfo.h>
 #include <anet_trees/model_check.h>
 #include <anet_trees/predictor.h>
 #include <anet_trees/tree.h>
+
+#include "./micro_tree_file.h"
 
 struct AnetTreesEngineModel {
   std::unique_ptr<anet_trees::Model> model;
@@ -50,7 +54,8 @@ int Guarded(char* error, size_t error_capacity, Body body) {
 
 template <typename ElementT>
 int Predict(AnetTreesEngineModel const* model, ElementT const* input, uint64_t rows,
-    ElementT* output, char* error, size_t error_capacity) {
+    ElementT* output, char* error, size_t error_capacity,
+    anet_trees::predictor::PredictKind kind = anet_trees::predictor::PredictKind::kPredictDefault) {
   bool const wants_f64 = sizeof(ElementT) == sizeof(double);
   if (static_cast<bool>(model->shape.uses_f64) != wants_f64) {
     WriteError(error, error_capacity, "the input's element type differs from the model's");
@@ -59,7 +64,7 @@ int Predict(AnetTreesEngineModel const* model, ElementT const* input, uint64_t r
   return Guarded(error, error_capacity, [&] {
     anet_trees::predictor::Configuration configuration;
     configuration.nthread = 1;
-    configuration.pred_kind = anet_trees::predictor::PredictKind::kPredictDefault;
+    configuration.pred_kind = kind;
     anet_trees::predictor::Predict<ElementT>(*model->model, input, rows, output, configuration);
   });
 }
@@ -99,6 +104,32 @@ extern "C" int anet_trees_engine_predict_f32(AnetTreesEngineModel const* model,
 extern "C" int anet_trees_engine_predict_f64(AnetTreesEngineModel const* model,
     double const* input, uint64_t rows, double* output, char* error, size_t error_capacity) {
   return Predict(model, input, rows, output, error, error_capacity);
+}
+
+extern "C" int anet_trees_engine_predict_raw_f32(AnetTreesEngineModel const* model,
+    float const* input, uint64_t rows, float* output, char* error, size_t error_capacity) {
+  return Predict(model, input, rows, output, error, error_capacity,
+      anet_trees::predictor::PredictKind::kPredictRaw);
+}
+
+extern "C" int anet_trees_engine_predict_raw_f64(AnetTreesEngineModel const* model,
+    double const* input, uint64_t rows, double* output, char* error, size_t error_capacity) {
+  return Predict(model, input, rows, output, error, error_capacity,
+      anet_trees::predictor::PredictKind::kPredictRaw);
+}
+
+extern "C" int anet_trees_engine_micro_file(AnetTreesEngineModel const* model, uint8_t* buffer,
+    size_t capacity, size_t* size, char* error, size_t error_capacity) {
+  return Guarded(error, error_capacity, [&] {
+    std::vector<std::uint8_t> const file = anet_trees::WriteMicroTreeFile(*model->model);
+    if (buffer != nullptr) {
+      if (capacity < file.size()) {
+        throw std::runtime_error("the buffer is smaller than the micro tree file");
+      }
+      std::memcpy(buffer, file.data(), file.size());
+    }
+    *size = file.size();
+  });
 }
 
 extern "C" void anet_trees_engine_free(AnetTreesEngineModel* model) {

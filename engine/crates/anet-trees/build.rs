@@ -13,6 +13,7 @@ const RUNTIME_SOURCES: &[&str] = &[
     "src/enum/tree_node_type.cc",
     "src/enum/typeinfo.cc",
     "src/logging.cc",
+    "src/micro_tree_file.cc",
     "src/model_check.cc",
     "src/predictor/output_shape.cc",
     "src/predictor/postprocessor.cc",

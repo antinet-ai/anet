@@ -58,3 +58,13 @@ add_test(NAME anet_micro_fuzz_detection_regression
 set_tests_properties(anet_micro_fuzz_decode_regression anet_micro_fuzz_detection_regression
   PROPERTIES ENVIRONMENT
   "ASAN_OPTIONS=detect_leaks=${ANET_MICRO_DETECT_LEAKS}:abort_on_error=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+
+# Micro tree files (specs/0112, ES3-16): the loader's checks and the predictor on whatever loads.
+add_executable(anet_micro_fuzz_trees trees.cc)
+target_link_libraries(anet_micro_fuzz_trees PRIVATE anet_micro)
+target_compile_options(anet_micro_fuzz_trees PRIVATE ${ANET_MICRO_WARNINGS} ${FUZZ_SANITIZERS})
+target_link_options(anet_micro_fuzz_trees PRIVATE ${FUZZ_SANITIZERS})
+add_test(NAME anet_micro_fuzz_trees_regression
+  COMMAND anet_micro_fuzz_trees -runs=0 "${CMAKE_CURRENT_SOURCE_DIR}/regression-trees")
+set_tests_properties(anet_micro_fuzz_trees_regression PROPERTIES ENVIRONMENT
+  "ASAN_OPTIONS=detect_leaks=${ANET_MICRO_DETECT_LEAKS}:abort_on_error=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")

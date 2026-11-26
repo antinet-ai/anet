@@ -39,6 +39,19 @@ int anet_trees_engine_predict_f32(AnetTreesEngineModel const* model, float const
 int anet_trees_engine_predict_f64(AnetTreesEngineModel const* model, double const* input,
     uint64_t rows, double* output, char* error, size_t error_capacity);
 
+/* The same rows before the post-processor (the tree sums after averaging and base scores), which
+   a microcontroller's answer is checked against bit for bit (specs/0112, ES3-17). */
+int anet_trees_engine_predict_raw_f32(AnetTreesEngineModel const* model, float const* input,
+    uint64_t rows, float* output, char* error, size_t error_capacity);
+int anet_trees_engine_predict_raw_f64(AnetTreesEngineModel const* model, double const* input,
+    uint64_t rows, double* output, char* error, size_t error_capacity);
+
+/* Writes the model as the micro tree file a microcontroller reads (specs/0112, ES3-16). With buffer
+   null, *size receives the bytes the file needs; otherwise capacity must be at least that, and
+   *size receives the bytes written. Same return and error convention as load. */
+int anet_trees_engine_micro_file(AnetTreesEngineModel const* model, uint8_t* buffer,
+    size_t capacity, size_t* size, char* error, size_t error_capacity);
+
 void anet_trees_engine_free(AnetTreesEngineModel* model);
 
 #ifdef __cplusplus
