@@ -1,7 +1,8 @@
 {
   "forbidden": {
     "4": [
-      "ecfd3eac90b715b5efc92c773f21dd3a1fe94b542cba54ad99cc04e5988547a9"
+      "ecfd3eac90b715b5efc92c773f21dd3a1fe94b542cba54ad99cc04e5988547a9",
+      "362430499ffb56f77acd7849d31e2e4f9c65f5519699fd8d35b2c9d79a3e8dca"
     ],
     "6": [
       "4684827b9527e5220d1b261641ddf9da67b3c151d3ce03ff495d3629ab70d54c",
@@ -24,6 +25,10 @@
     {
       "length": 28,
       "sha256": "af7df0cd1b70c75748f3b343025fe9f25bd4098af9de92ea90858fc39f6f4ebf"
+    },
+    {
+      "length": 22,
+      "sha256": "606a88b402506a0274990e1e14e754bcb7f3b57b88f2d8698cfb38e60b42ad04"
     }
   ]
 }

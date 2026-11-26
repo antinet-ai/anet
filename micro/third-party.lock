@@ -80,6 +80,16 @@
       ]
     },
     {
+      "name": "antinet-codon",
+      "version": "1.0.0-beta.1 (Antinet Codon Beta; source commit 880b2d86662e251460691b8d09eea688782eec11)",
+      "licence": "LicenseRef-not-stated",
+      "url": "https://raw.githubusercontent.com/ViezeVingertjes/esp32s3-chat-llm/880b2d86662e251460691b8d09eea688782eec11/model/model-cp-chat-512.ellm",
+      "sha256": "fbbbad2d501a141888368de6262d61dade60ea9e3104d7db43727937c3f10c6c",
+      "unpack": "file",
+      "filename": "antinet-codon-1.0.0-beta.1-54m-2bit.bin",
+      "destination": "antinet-codon"
+    },
+    {
       "name": "monocypher",
       "version": "4.0.2",
       "licence": "CC0-1.0 OR BSD-2-Clause",

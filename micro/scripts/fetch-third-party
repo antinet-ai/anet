@@ -3,7 +3,8 @@
 
 Each archive is downloaded once into vendor/micro/.downloads, checked against the SHA-256 in
 the lock, unpacked with its single top-level folder removed (only the paths an item's optional
-`include` list names, specs/0105 N6-1), and patched from
+`include` list names, specs/0105 N6-1), or, for an item of kind `file`, installed as the one file
+its `filename` names (specs/0112 ES3C-2), and patched from
 micro/patches/<item>/ in file-name order. Unpacking and patching happen in a staging folder;
 the item's destination is replaced only when every step has succeeded, so a refused item never
 leaves a copy behind.
@@ -56,8 +57,17 @@ def read_lock(lock_path: Path) -> list[dict]:
         missing = [field for field in REQUIRED_ITEM_FIELDS if not item.get(field)]
         if missing:
             raise FetchError(f"{lock_path}: item {item.get('name')!r} lacks {', '.join(missing)}")
-        if item["unpack"] not in ("tar", "zip"):
+        if item["unpack"] not in ("tar", "zip", "file"):
             raise FetchError(f"{item['name']}: unknown unpack kind {item['unpack']!r}")
+        if item["unpack"] == "file":
+            filename = PurePosixPath(str(item.get("filename", "")))
+            if len(filename.parts) != 1 or filename.is_absolute() or filename.name in ("", ".", ".."):
+                raise FetchError(f"{item['name']}: a file item needs a plain filename")
+            if item.get("include") is not None:
+                raise FetchError(f"{item['name']}: a file item takes no include list")
+        mirrors = item.get("mirrors", [])
+        if not isinstance(mirrors, list) or not all(isinstance(url, str) and url.startswith("https://") for url in mirrors):
+            raise FetchError(f"{item['name']}: mirrors must be a list of https URLs")
         destination = PurePosixPath(item["destination"])
         if destination.is_absolute() or ".." in destination.parts or len(destination.parts) != 1:
             raise FetchError(f"{item['name']}: destination must be one plain folder name")
@@ -81,11 +91,23 @@ def download(item: dict, cache_directory: Path) -> Path:
     archive_path = cache_directory / f"{item['name']}-{item['sha256']}.{item['unpack']}"
     if not archive_path.exists():
         partial_path = archive_path.with_suffix(archive_path.suffix + ".partial")
-        print(f"[download] {item['name']} <- {item['url']}", flush=True)
-        with urllib.request.urlopen(item["url"], timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
-            with partial_path.open("wb") as handle:
-                shutil.copyfileobj(response, handle)
-        partial_path.replace(archive_path)
+        # Mirrors are tried first and the item's own URL last; a source that cannot be reached is
+        # skipped, but bytes that arrive are always checked below, whichever source sent them.
+        sources = [*item.get("mirrors", []), item["url"]]
+        failures = []
+        for source in sources:
+            print(f"[download] {item['name']} <- {source}", flush=True)
+            try:
+                with urllib.request.urlopen(source, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+                    with partial_path.open("wb") as handle:
+                        shutil.copyfileobj(response, handle)
+            except OSError as error:
+                failures.append(f"{source}: {error}")
+                continue
+            partial_path.replace(archive_path)
+            break
+        else:
+            raise FetchError(f"{item['name']}: no source could be downloaded: {'; '.join(failures)}")
     actual = sha256_of_file(archive_path)
     if actual != item["sha256"]:
         archive_path.unlink()
@@ -237,8 +259,10 @@ def fetch_item(item: dict, output_root: Path) -> None:
         include = included_paths(item)
         if item["unpack"] == "tar":
             unpack_tar(archive_path, staging, item["name"], include)
-        else:
+        elif item["unpack"] == "zip":
             unpack_zip(archive_path, staging, item["name"], include)
+        else:
+            shutil.copyfile(archive_path, staging / item["filename"])
         check_includes_matched(staging, include, item["name"])
         apply_patches(item["name"], patches, staging)
     except BaseException:
