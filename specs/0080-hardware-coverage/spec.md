@@ -119,6 +119,7 @@ Waves:
 | MCU | Arm Ethos-U55 / U65 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | Simulator only (0074, 0103): a Vela-compiled CNN on the Corstone-300 Ethos-U55 and Ethos-U65; no board yet | 1 |
 | MCU | Arm Ethos-U85 | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ small | ◐ 1.1B, external DRAM | ✗ | ✗ | ✗ | Simulator only (0074): a Vela-compiled CNN on the Corstone-320 Ethos-U85; no board yet | 1 |
 | MCU | ST STM32N6 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | NPU backend with signed relocatable models built (0105), not yet run on the board | 1 |
+| MCU | Espressif ESP32-S3 | ✓ | ✓ | ◐ ≤ 8 MB PSRAM | ◐ | ◐ int8 ±1 | ◐ tiny | ✗ | ✗ | ✗ | ✗ | Trees, MLP, CNN, LSTM, binary net and two-layer encoder loaded from signed slots and answered on an ESP32-S3R8 board with ESP-NN (0112) | 1 |
 | MCU | NXP MCX N | ✓ | ✓ | ◐ | ✓ LSTM | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 2 |
 | MCU | ADI MAX78000 / 78002 | ✓ | ✓ | ◐ | ◐ | ◐ binary weights | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3 |
 | In-sensor | Sony IMX500 / IMX501 | ✗ | ◐ | ◐ 8 MB | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3 |
@@ -255,6 +256,7 @@ Research of 2026-11-21, for the language-model, VLM and Closed cells:
 
 ## Status log
 
+- 2026-11-27: Espressif ESP32-S3 row added by specs/0112 (approved by Ibrahim Rayamah on 2026-11-26, wave 1 with no factory-only limit), copied into AGENTS.md. Language and vision-language models are ✗ for a physical limit: the board has 512 KB of internal SRAM, 8 MB of PSRAM and 16 MB of flash, and the smallest useful language model, about 0.5B parameters at 4 bits, needs about 300 MB. CNN is ◐ because a model's arena past the internal SRAM runs from PSRAM; RNN is ◐ because ESP-NN has no recurrent kernel and LSTMs run on the reference kernels; binary nets are ◐ because no kernel packs 1-bit weights, so ±1 weights run as int8; encoders are ◐ for size. "Antinet today" names the families that loaded and answered on the board, recorded in specs/0112 (HWC-3).
 - 2026-11-22: Ethos-U55 and Ethos-U85 rows: "Antinet today" records the specs/0074 simulator runs, marked simulator only, since no board has run them (HWC-3).
 - 2026-11-21: ARM64 CPU row's "Antinet today" updated from the specs/0081 records (trees, LSTM and GRU, a 14B language model, the binary convolution refused).
 - 2026-11-21: Axelera Metis dropped by Ibrahim Rayamah: its runtime and compiler are closed binaries, so no specialist can be cloned under HWC-11. The new wave "Dropped" records it.
