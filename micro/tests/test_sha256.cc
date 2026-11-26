@@ -16,7 +16,7 @@ bool DigestOfTextIs(const char* text, size_t size, const char* expected_hex) {
 }
 
 constexpr size_t kMillion = 1000000;
-uint8_t million_letters[kMillion];
+ANET_MICRO_LARGE_BUFFER uint8_t million_letters[kMillion];
 
 }  // namespace
 

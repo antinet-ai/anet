@@ -1,0 +1,7 @@
+# The ESP32-S3 N16R8 layout of specs/0112: one app, a state record and two model slots (ES3-7).
+# There is no NVS or PHY partition, because the image has no radio (ES3-5).
+# Name,       Type, SubType, Offset,   Size
+model_state,  data, 0x40,    0x9000,   0x2000
+factory,      app,  factory, 0x10000,  0x200000
+model_a,      data, 0x41,    0x210000, 0x600000
+model_b,      data, 0x41,    0x810000, 0x600000

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Fails when an ESP32-S3 image links any radio or network-stack code (specs/0112, ES3-5).
+
+Usage: micro/scripts/check-esp32s3-radio <image.elf> [--nm <nm program>]
+
+The symbols of ESP-IDF's Wi-Fi, Bluetooth, IEEE 802.15.4, ESP-NOW, network-interface and TCP/IP
+components carry the prefixes below; an image that defines or calls any of them is refused, and
+the first such symbol is named. Absolute symbols are skipped: ESP-IDF's ROM linker scripts give
+every function in the chip's mask ROM, the radio's included, a fixed address, and naming an
+address links no code into the image.
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+
+RADIO_SYMBOL_PREFIXES = (
+    "esp_wifi_",
+    "wifi_",
+    "esp_bt_",
+    "esp_ble_",
+    "btdm_",
+    "ble_",
+    "bt_",
+    "esp_ieee802154_",
+    "ieee802154_",
+    "esp_now_",
+    "esp_netif_",
+    "lwip_",
+    "tcpip_",
+    "esp_phy_",
+    "phy_",
+    "esp_coex_",
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("image")
+    parser.add_argument("--nm", default="xtensa-esp32s3-elf-nm")
+    arguments = parser.parse_args()
+    listing = subprocess.run(
+        [arguments.nm, "--format=posix", arguments.image],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    symbol_count = 0
+    for line in listing.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        name = fields[0]
+        symbol_type = fields[1] if len(fields) > 1 else ""
+        if symbol_type in ("A", "a"):
+            continue
+        symbol_count += 1
+        if name.startswith(RADIO_SYMBOL_PREFIXES):
+            print(f"check-esp32s3-radio: {arguments.image} links radio symbol {name}", file=sys.stderr)
+            return 1
+    if symbol_count == 0:
+        print(f"check-esp32s3-radio: {arguments.image} has no symbols to check", file=sys.stderr)
+        return 1
+    print(f"check-esp32s3-radio: {symbol_count} symbols, none from a radio or network stack")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

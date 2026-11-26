@@ -2,11 +2,13 @@
 
 #include <cstring>
 
+#include "check.h"
+
 namespace anet_micro_test {
 namespace {
 
-alignas(16) uint8_t arena[kArenaBytes];
-alignas(16) uint8_t model_copy[kModelCopyBytes];
+ANET_MICRO_LARGE_BUFFER alignas(16) uint8_t arena[kArenaBytes];
+ANET_MICRO_LARGE_BUFFER alignas(16) uint8_t model_copy[kModelCopyBytes];
 
 constexpr size_t kBitmapHeaderBytes = 54;
 
