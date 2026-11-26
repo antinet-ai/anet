@@ -6,7 +6,7 @@
 use super::*;
 use std::path::PathBuf;
 
-const MODELS: [&str; 5] = [
+pub(crate) const MODELS: [&str; 5] = [
     "xgboost-classifier",
     "lightgbm-regressor",
     "lightgbm-random-forest",
@@ -20,20 +20,20 @@ fn data_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn model_bytes(name: &str) -> Vec<u8> {
+pub(crate) fn model_bytes(name: &str) -> Vec<u8> {
     std::fs::read(data_path(&format!("{name}.trees"))).expect("the fixture exists")
 }
 
-struct Expected {
-    precision: String,
-    rows: u64,
-    num_feature: u32,
-    output_shape: Vec<u64>,
-    input: Vec<f64>,
-    expected: Vec<f64>,
+pub(crate) struct Expected {
+    pub(crate) precision: String,
+    pub(crate) rows: u64,
+    pub(crate) num_feature: u32,
+    pub(crate) output_shape: Vec<u64>,
+    pub(crate) input: Vec<f64>,
+    pub(crate) expected: Vec<f64>,
 }
 
-fn expected(name: &str) -> Expected {
+pub(crate) fn expected(name: &str) -> Expected {
     let text = std::fs::read_to_string(data_path(&format!("{name}.expected.json")))
         .expect("the fixture exists");
     let value: serde_json_free::Value = serde_json_free::parse(&text);

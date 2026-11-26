@@ -54,6 +54,30 @@ mod ffi {
             error: *mut c_char,
             error_capacity: usize,
         ) -> i32;
+        pub fn anet_trees_engine_predict_raw_f32(
+            model: *const EngineModel,
+            input: *const f32,
+            rows: u64,
+            output: *mut f32,
+            error: *mut c_char,
+            error_capacity: usize,
+        ) -> i32;
+        pub fn anet_trees_engine_predict_raw_f64(
+            model: *const EngineModel,
+            input: *const f64,
+            rows: u64,
+            output: *mut f64,
+            error: *mut c_char,
+            error_capacity: usize,
+        ) -> i32;
+        pub fn anet_trees_engine_micro_file(
+            model: *const EngineModel,
+            buffer: *mut u8,
+            capacity: usize,
+            size: *mut usize,
+            error: *mut c_char,
+            error_capacity: usize,
+        ) -> i32;
         pub fn anet_trees_engine_free(model: *mut EngineModel);
     }
 }
@@ -74,6 +98,8 @@ pub enum TreesError {
     OutputTooLarge { rows: u64, outputs_per_row: u64 },
     #[error("this model computes in {model}, and the input is {input}")]
     ElementType { model: Precision, input: Precision },
+    #[error("the micro tree file could not be written: {0}")]
+    MicroFile(String),
 }
 
 /// The floating-point type a model's thresholds, leaves, inputs and outputs share.
@@ -169,15 +195,68 @@ impl TreeModel {
 
     /// Predicts `rows` rows of a model whose precision is f32.
     pub fn predict_f32(&self, input: &[f32], rows: u64) -> Result<Vec<f32>, TreesError> {
-        self.expect_precision(Precision::F32)?;
+        self.predict_with(
+            Precision::F32,
+            ffi::anet_trees_engine_predict_f32,
+            input,
+            rows,
+        )
+    }
+
+    /// Predicts `rows` rows of a model whose precision is f64.
+    pub fn predict_f64(&self, input: &[f64], rows: u64) -> Result<Vec<f64>, TreesError> {
+        self.predict_with(
+            Precision::F64,
+            ffi::anet_trees_engine_predict_f64,
+            input,
+            rows,
+        )
+    }
+
+    /// The f32 rows before the post-processor: tree sums after averaging and base scores.
+    pub fn predict_raw_f32(&self, input: &[f32], rows: u64) -> Result<Vec<f32>, TreesError> {
+        self.predict_with(
+            Precision::F32,
+            ffi::anet_trees_engine_predict_raw_f32,
+            input,
+            rows,
+        )
+    }
+
+    /// The f64 rows before the post-processor.
+    pub fn predict_raw_f64(&self, input: &[f64], rows: u64) -> Result<Vec<f64>, TreesError> {
+        self.predict_with(
+            Precision::F64,
+            ffi::anet_trees_engine_predict_raw_f64,
+            input,
+            rows,
+        )
+    }
+
+    fn predict_with<T: Copy + Default>(
+        &self,
+        precision: Precision,
+        predict: unsafe extern "C" fn(
+            *const ffi::EngineModel,
+            *const T,
+            u64,
+            *mut T,
+            *mut c_char,
+            usize,
+        ) -> i32,
+        input: &[T],
+        rows: u64,
+    ) -> Result<Vec<T>, TreesError> {
+        self.expect_precision(precision)?;
         let outputs = self.output_len(input.len(), rows)?;
-        let mut output = vec![0.0f32; outputs];
+        let mut output = vec![T::default(); outputs];
         let mut error = [0 as c_char; ERROR_CAPACITY];
         // SAFETY: the input holds rows * num_feature values and the output rows * num_target *
         // max_num_class (checked by output_len), which is exactly what the library reads and
-        // writes; the model handle is live for &self.
+        // writes; T matches the model's precision (expect_precision); the model handle is live
+        // for &self.
         let status = unsafe {
-            ffi::anet_trees_engine_predict_f32(
+            predict(
                 self.handle.as_ptr(),
                 input.as_ptr(),
                 rows,
@@ -192,27 +271,50 @@ impl TreeModel {
         Ok(output)
     }
 
-    /// Predicts `rows` rows of a model whose precision is f64.
-    pub fn predict_f64(&self, input: &[f64], rows: u64) -> Result<Vec<f64>, TreesError> {
-        self.expect_precision(Precision::F64)?;
-        let outputs = self.output_len(input.len(), rows)?;
-        let mut output = vec![0.0f64; outputs];
+    /// The model as the micro tree file a microcontroller loads (specs/0112, ES3-16), written on
+    /// the build machine.
+    pub fn micro_file(&self) -> Result<Vec<u8>, TreesError> {
         let mut error = [0 as c_char; ERROR_CAPACITY];
-        // SAFETY: as in predict_f32.
+        let mut size = 0usize;
+        // SAFETY: a null buffer asks only for the size; `size` and `error` are writable and the
+        // model handle is live for &self.
         let status = unsafe {
-            ffi::anet_trees_engine_predict_f64(
+            ffi::anet_trees_engine_micro_file(
                 self.handle.as_ptr(),
-                input.as_ptr(),
-                rows,
-                output.as_mut_ptr(),
+                std::ptr::null_mut(),
+                0,
+                &mut size,
                 error.as_mut_ptr(),
                 ERROR_CAPACITY,
             )
         };
         if status != 0 {
-            return Err(TreesError::Prediction(message(&error)));
+            return Err(TreesError::MicroFile(message(&error)));
         }
-        Ok(output)
+        let mut file = vec![0u8; size];
+        let mut written = 0usize;
+        // SAFETY: `file` holds the `size` bytes the library just reported, which it checks against
+        // `capacity` before writing.
+        let status = unsafe {
+            ffi::anet_trees_engine_micro_file(
+                self.handle.as_ptr(),
+                file.as_mut_ptr(),
+                file.len(),
+                &mut written,
+                error.as_mut_ptr(),
+                ERROR_CAPACITY,
+            )
+        };
+        if status != 0 {
+            return Err(TreesError::MicroFile(message(&error)));
+        }
+        if written != file.len() {
+            return Err(TreesError::MicroFile(format!(
+                "the library wrote {written} bytes after asking for {}",
+                file.len()
+            )));
+        }
+        Ok(file)
     }
 
     fn expect_precision(&self, input: Precision) -> Result<(), TreesError> {
@@ -276,3 +378,6 @@ fn message(buffer: &[c_char]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod micro_fixtures_tests;
