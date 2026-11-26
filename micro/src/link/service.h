@@ -47,7 +47,9 @@ extern "C" {
 
 typedef enum anet_micro_model_kind {
   ANET_MICRO_MODEL_RUNTIME = 0,
-  ANET_MICRO_MODEL_TREES = 1
+  ANET_MICRO_MODEL_TREES = 1,
+  // A chat model, served only by the chat firmware (specs/0113).
+  ANET_MICRO_MODEL_CHAT = 2
 } anet_micro_model_kind;
 
 typedef enum anet_micro_link_error {

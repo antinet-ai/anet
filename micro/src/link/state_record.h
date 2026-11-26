@@ -26,14 +26,23 @@ struct StateRecord {
   SlotRecord slots[ANET_MICRO_SLOT_COUNT];
 };
 
+// Where a firmware keeps the record's two copies, each ANET_MICRO_STATE_COPY_BYTES.
+struct StateStorage {
+  void* context;
+  int (*read)(void* context, int copy, uint8_t* bytes);
+  int (*write)(void* context, int copy, const uint8_t* bytes);
+};
+
+inline StateStorage StorageOf(const anet_micro_device_platform& platform) {
+  return StateStorage{platform.context, platform.state_read, platform.state_write};
+}
+
 // Reads both copies and keeps the valid one with the higher generation; with neither valid, the
 // record is empty (no active slot, no slot present) and *newest_copy is -1.
-void ReadStateRecord(const anet_micro_device_platform& platform, StateRecord* record,
-                     int* newest_copy);
+void ReadStateRecord(const StateStorage& storage, StateRecord* record, int* newest_copy);
 
 // Writes record, with the generation after the newest copy's, into the other copy.
-bool WriteStateRecord(const anet_micro_device_platform& platform, StateRecord* record,
-                      int* newest_copy);
+bool WriteStateRecord(const StateStorage& storage, StateRecord* record, int* newest_copy);
 
 }  // namespace anet_micro_link
 

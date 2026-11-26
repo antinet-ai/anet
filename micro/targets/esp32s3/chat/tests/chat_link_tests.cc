@@ -1,0 +1,276 @@
+// The chat service's checks on the host (specs/0113, ES3C-4 to ES3C-8), with Antinet Codon Beta:
+//
+//   anet_chat_tests <model file>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "chat_session.h"
+
+namespace anet_chat_test {
+namespace {
+
+std::vector<uint8_t> loaded_model;
+
+std::vector<uint8_t> Text(const std::string& text) {
+  return std::vector<uint8_t>(text.begin(), text.end());
+}
+
+// A board that already holds the model signed with `seed_byte`, as a finished upload leaves it.
+void StoreSigned(Session* session, const std::vector<uint8_t>& model, uint8_t seed_byte) {
+  const Signed made = SignWith(seed_byte, model);
+  session->board.StoreModel(model.data(), model.size(), made.signature);
+}
+
+Info AskInfo(Session* session) {
+  const std::vector<SentFrame> frames = session->Send(ANET_MICRO_LINK_INFO, {});
+  if (frames.size() != 1) {
+    return Info{};
+  }
+  return DecodeInfo(frames[0]);
+}
+
+void ASignedModelIsServedAndRepliesStreamWithARecord() {
+  Session session{MemoryBoardOptions{}};
+  StoreSigned(&session, Model(), kSiteSeed);
+  session.Start();
+  const Info info = AskInfo(&session);
+  CHAT_CHECK(info.model_state == ANET_CHAT_LINK_MODEL_SERVED);
+  CHAT_CHECK(info.context_size == 512);
+  CHAT_CHECK(info.reason.empty());
+  const std::vector<SentFrame> frames = session.Send(ANET_MICRO_LINK_CHAT, Text("Hello!"));
+  CHAT_CHECK(frames.size() >= 2);
+  bool in_order = false;
+  const Reply reply = DecodeReply(frames, &in_order);
+  CHAT_CHECK(in_order);
+  CHAT_CHECK(reply.recorded);
+  CHAT_CHECK(!reply.text.empty());
+  CHAT_CHECK(reply.target == "host");
+  CHAT_CHECK(reply.reply_tokens > 0);
+  CHAT_CHECK(reply.prompt_tokens > 0);
+  CHAT_CHECK(reply.context_size == 512);
+  CHAT_CHECK(reply.context_used > info.context_used);
+  CHAT_CHECK(reply.end == ANET_CHAT_LINK_END_OF_TURN ||
+             reply.end == ANET_CHAT_LINK_END_TOKEN_LIMIT);
+  // Every step of the reply restarted the watchdog's bound, inside one watched turn (ES3C-7).
+  CHAT_CHECK(session.board.watch_begins == 1 && session.board.watch_ends == 1);
+  CHAT_CHECK(session.board.watch_steps >= reply.prompt_tokens + reply.reply_tokens - 1);
+  // The same message in a new conversation gives the same reply, token for token.
+  CHAT_CHECK(session.Send(ANET_MICRO_LINK_CHAT_RESET, {}).size() == 1);
+  const Reply again = DecodeReply(session.Send(ANET_MICRO_LINK_CHAT, Text("Hello!")), &in_order);
+  CHAT_CHECK(again.text == reply.text && again.history_fnv1a == reply.history_fnv1a);
+}
+
+void UnsignedChangedOrForeignModelsAreRefused() {
+  struct Case {
+    const char* name;
+    uint8_t seed;
+    bool change_byte;
+    bool zero_signature;
+  };
+  const Case cases[] = {{"unsigned", kSiteSeed, false, true},
+                        {"one byte changed", kSiteSeed, true, false},
+                        {"signed by another key", kOtherSeed, false, false}};
+  for (const Case& refused : cases) {
+    Session session{MemoryBoardOptions{}};
+    Signed made = SignWith(refused.seed, Model());
+    if (refused.zero_signature) {
+      std::memset(made.signature, 0, sizeof(made.signature));
+    }
+    session.board.StoreModel(Model().data(), Model().size(), made.signature);
+    if (refused.change_byte) {
+      session.board.ModelBytes()[Model().size() / 2] ^= 0x01;
+    }
+    session.Start();
+    const Info info = AskInfo(&session);
+    CHAT_CHECK(info.model_state == ANET_CHAT_LINK_MODEL_REFUSED);
+    CHAT_CHECK(info.reason == "the model's signature does not verify");
+    const std::vector<SentFrame> chat = session.Send(ANET_MICRO_LINK_CHAT, Text("Hi"));
+    CHAT_CHECK(chat.size() == 1 && ErrorCode(chat[0]) == ANET_MICRO_LINK_ERROR_NO_MODEL);
+    CHAT_CHECK(ErrorMessage(chat[0]) == "the model's signature does not verify");
+    // The same refusal comes back over an upload.
+    Session uploaded{MemoryBoardOptions{}};
+    uploaded.Start();
+    std::vector<uint8_t> model = Model();
+    if (refused.change_byte) {
+      model[model.size() / 2] ^= 0x01;
+    }
+    const std::vector<SentFrame> end = uploaded.Upload(model, made.signature);
+    CHAT_CHECK(end.size() == 1 && ErrorCode(end[0]) == ANET_MICRO_LINK_ERROR_SIGNATURE);
+    CHAT_CHECK(AskInfo(&uploaded).model_state == ANET_CHAT_LINK_MODEL_REFUSED);
+    // A restart after the refused upload serves nothing either.
+    uploaded.Start();
+    CHAT_CHECK(AskInfo(&uploaded).model_state == ANET_CHAT_LINK_MODEL_NONE);
+  }
+}
+
+void BadRequestsAreRefused() {
+  Session empty{MemoryBoardOptions{}};
+  empty.Start();
+  std::vector<SentFrame> frames = empty.Send(ANET_MICRO_LINK_CHAT, Text("Hi"));
+  CHAT_CHECK(frames.size() == 1 && ErrorCode(frames[0]) == ANET_MICRO_LINK_ERROR_NO_MODEL);
+  CHAT_CHECK(ErrorMessage(frames[0]) == "no chat model has been uploaded");
+
+  Session session{MemoryBoardOptions{}};
+  StoreSigned(&session, Model(), kSiteSeed);
+  session.Start();
+  frames = session.Send(ANET_MICRO_LINK_CHAT, std::vector<uint8_t>(1025, 'a'));
+  CHAT_CHECK(frames.size() == 1 && ErrorCode(frames[0]) == ANET_MICRO_LINK_ERROR_PAYLOAD);
+  frames = session.Send(ANET_MICRO_LINK_CHAT, {});
+  CHAT_CHECK(frames.size() == 1 && ErrorCode(frames[0]) == ANET_MICRO_LINK_ERROR_PAYLOAD);
+  // Each digit is its own token, so 1,024 digits cannot fit a 512-token context.
+  frames = session.Send(ANET_MICRO_LINK_CHAT, std::vector<uint8_t>(1024, '7'));
+  CHAT_CHECK(frames.size() == 1 && ErrorCode(frames[0]) == ANET_MICRO_LINK_ERROR_PAYLOAD);
+  frames = session.Send(ANET_MICRO_LINK_ROLLBACK, {});
+  CHAT_CHECK(frames.size() == 1 && ErrorCode(frames[0]) == ANET_MICRO_LINK_ERROR_NO_MODEL);
+  frames = session.Send(ANET_MICRO_LINK_INFER, Text("x"));
+  CHAT_CHECK(frames.size() == 1 && ErrorCode(frames[0]) == ANET_MICRO_LINK_ERROR_UNKNOWN_REQUEST);
+  std::vector<uint8_t> damaged =
+      anet_chat_host::Request(ANET_MICRO_LINK_CHAT, session.sequence, Text("Hi"));
+  damaged[damaged.size() - 1] ^= 0xFF;
+  frames = session.SendRaw(damaged);
+  CHAT_CHECK(frames.size() == 1 && ErrorCode(frames[0]) == ANET_MICRO_LINK_ERROR_FRAME);
+  // None of these changed the conversation: a message still gets a reply.
+  bool in_order = false;
+  const Reply reply = DecodeReply(session.Send(ANET_MICRO_LINK_CHAT, Text("Hi")), &in_order);
+  CHAT_CHECK(in_order && reply.recorded && reply.dropped_turns == 0);
+}
+
+void AStopRequestAndTheTokenLimitEndAReply() {
+  MemoryBoardOptions limited;
+  limited.max_reply_tokens = 3;
+  Session session{limited};
+  StoreSigned(&session, Model(), kSiteSeed);
+  session.Start();
+  bool in_order = false;
+  Reply reply =
+      DecodeReply(session.Send(ANET_MICRO_LINK_CHAT, Text("Tell me a long story.")), &in_order);
+  CHAT_CHECK(in_order && reply.recorded);
+  CHAT_CHECK(reply.end == ANET_CHAT_LINK_END_TOKEN_LIMIT && reply.reply_tokens == 3);
+
+  MemoryBoardOptions stopping;
+  stopping.stop_after_steps = 40;
+  Session stopped{stopping};
+  StoreSigned(&stopped, Model(), kSiteSeed);
+  stopped.Start();
+  reply = DecodeReply(stopped.Send(ANET_MICRO_LINK_CHAT, Text("Tell me a long story.")), &in_order);
+  CHAT_CHECK(in_order && reply.recorded);
+  CHAT_CHECK(reply.end == ANET_CHAT_LINK_END_STOP_REQUEST);
+  CHAT_CHECK(reply.prompt_tokens + reply.reply_tokens <= 41);
+}
+
+void AResetStartsANewConversation() {
+  Session session{MemoryBoardOptions{}};
+  StoreSigned(&session, Model(), kSiteSeed);
+  session.Start();
+  const uint32_t system_turn = AskInfo(&session).context_used;
+  bool in_order = false;
+  const Reply reply = DecodeReply(session.Send(ANET_MICRO_LINK_CHAT, Text("Hi")), &in_order);
+  CHAT_CHECK(reply.context_used > system_turn);
+  const std::vector<SentFrame> reset = session.Send(ANET_MICRO_LINK_CHAT_RESET, {});
+  CHAT_CHECK(reset.size() == 1 && reset[0].payload.size() == 4);
+  const uint32_t used = static_cast<uint32_t>(reset[0].payload[0] | (reset[0].payload[1] << 8));
+  CHAT_CHECK(used == system_turn);
+}
+
+void UploadsReplaceTheModelAndAStoppedUploadServesNothing() {
+  Session session{MemoryBoardOptions{}};
+  session.Start();
+  const Signed made = SignWith(kSiteSeed, Model());
+  std::vector<SentFrame> end = session.Upload(Model(), made.signature);
+  CHAT_CHECK(end.size() == 1 &&
+             end[0].type == anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_END));
+  CHAT_CHECK(AskInfo(&session).model_state == ANET_CHAT_LINK_MODEL_SERVED);
+  session.Start();
+  CHAT_CHECK(AskInfo(&session).model_state == ANET_CHAT_LINK_MODEL_SERVED);
+
+  // An upload stopped after two chunks leaves nothing served, now and after a restart (ES3C-8).
+  session.Upload(Model(), made.signature, 2);
+  Info info = AskInfo(&session);
+  CHAT_CHECK(info.model_state == ANET_CHAT_LINK_MODEL_UPLOADING);
+  std::vector<SentFrame> chat = session.Send(ANET_MICRO_LINK_CHAT, Text("Hi"));
+  CHAT_CHECK(chat.size() == 1 && ErrorCode(chat[0]) == ANET_MICRO_LINK_ERROR_NO_MODEL);
+  session.Start();
+  info = AskInfo(&session);
+  CHAT_CHECK(info.model_state == ANET_CHAT_LINK_MODEL_NONE);
+  CHAT_CHECK(info.reason == "no chat model has been uploaded");
+
+  // Rollback is an upload of the earlier signed version.
+  end = session.Upload(Model(), made.signature);
+  CHAT_CHECK(end.size() == 1 && ErrorCode(end[0]) == 0);
+  bool in_order = false;
+  const Reply reply = DecodeReply(session.Send(ANET_MICRO_LINK_CHAT, Text("Hi")), &in_order);
+  CHAT_CHECK(in_order && reply.recorded);
+}
+
+void AFailedStateWriteServesNothingAfterRestart() {
+  Session session{MemoryBoardOptions{}};
+  session.Start();
+  // The empty board writes no record when the upload begins, so the failed write is PUT_END's.
+  session.board.fail_next_state_write = 1;
+  const std::vector<SentFrame> end =
+      session.Upload(Model(), SignWith(kSiteSeed, Model()).signature);
+  CHAT_CHECK(end.size() == 1 && ErrorCode(end[0]) == ANET_MICRO_LINK_ERROR_STORAGE);
+  CHAT_CHECK(AskInfo(&session).model_state == ANET_CHAT_LINK_MODEL_REFUSED);
+  session.Start();
+  CHAT_CHECK(AskInfo(&session).model_state == ANET_CHAT_LINK_MODEL_NONE);
+}
+
+void ADecisionModelIsNeitherServedNorTaken() {
+  // The state record a decision firmware left: its active slot holds a runtime model.
+  Session session{MemoryBoardOptions{}};
+  const Signed made = SignWith(kSiteSeed, Model());
+  session.board.StoreModel(Model().data(), Model().size(), made.signature,
+                           ANET_MICRO_MODEL_RUNTIME);
+  session.Start();
+  Info info = AskInfo(&session);
+  CHAT_CHECK(info.model_state == ANET_CHAT_LINK_MODEL_REFUSED);
+  CHAT_CHECK(info.reason == "the stored model is not a chat model; upload a chat model");
+  // An upload of any other kind is refused before anything is erased.
+  std::vector<uint8_t> begin = {ANET_MICRO_MODEL_RUNTIME, 0, 0, 0, 1, 0, 0, 0};
+  begin.insert(begin.end(), made.signature, made.signature + sizeof(made.signature));
+  const std::vector<SentFrame> refused = session.Send(ANET_MICRO_LINK_PUT_BEGIN, begin);
+  CHAT_CHECK(refused.size() == 1 && ErrorCode(refused[0]) == ANET_MICRO_LINK_ERROR_PAYLOAD);
+  CHAT_CHECK(AskInfo(&session).model_state == ANET_CHAT_LINK_MODEL_REFUSED);
+}
+
+struct TestCase {
+  const char* name;
+  void (*run)();
+};
+
+const TestCase kTests[] = {
+    {"a signed model is served and replies stream with a record",
+     ASignedModelIsServedAndRepliesStreamWithARecord},
+    {"unsigned, changed or foreign models are refused", UnsignedChangedOrForeignModelsAreRefused},
+    {"bad requests are refused", BadRequestsAreRefused},
+    {"a stop request and the token limit end a reply", AStopRequestAndTheTokenLimitEndAReply},
+    {"a reset starts a new conversation", AResetStartsANewConversation},
+    {"uploads replace the model and a stopped upload serves nothing",
+     UploadsReplaceTheModelAndAStoppedUploadServesNothing},
+    {"a failed state write serves nothing after restart",
+     AFailedStateWriteServesNothingAfterRestart},
+    {"a decision model is neither served nor taken", ADecisionModelIsNeitherServedNorTaken},
+};
+
+}  // namespace
+
+const std::vector<uint8_t>& Model() { return loaded_model; }
+
+}  // namespace anet_chat_test
+
+int main(int argc, char** argv) {
+  if (argc != 2) {
+    std::fprintf(stderr, "usage: anet_chat_tests <model file>\n");
+    return 2;
+  }
+  anet_chat_test::loaded_model = anet_chat_host::ReadFile(argv[1]);
+  for (const anet_chat_test::TestCase& test : anet_chat_test::kTests) {
+    const int before = anet_chat_test::failures;
+    test.run();
+    std::printf("%s %s\n", anet_chat_test::failures == before ? "ok  " : "FAIL", test.name);
+  }
+  std::printf("%d failure(s)\n", anet_chat_test::failures);
+  return anet_chat_test::failures == 0 ? 0 : 1;
+}

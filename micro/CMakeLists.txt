@@ -96,15 +96,32 @@ endif()
 
 set(ANET_MICRO_WARNINGS -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -Werror)
 
+# The device-side checks of a model's bytes, on every target: its signature (specs/0105 N6-3,
+# specs/0112 ES3-6) through Monocypher's Ed25519 and SHA-512, fetched like the tier's other items,
+# and the SHA-256 its records carry.
+if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/monocypher")
+  message(FATAL_ERROR "monocypher is missing: run micro/scripts/fetch-third-party")
+endif()
+add_library(anet_micro_model_signature STATIC
+  src/model_signature.c
+  src/sha256.cc
+  "${ANET_MICRO_THIRD_PARTY}/monocypher/src/monocypher.c"
+  "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional/monocypher-ed25519.c")
+target_include_directories(anet_micro_model_signature
+  PUBLIC src
+  PRIVATE "${ANET_MICRO_THIRD_PARTY}/monocypher/src" "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional")
+set_source_files_properties(src/model_signature.c src/sha256.cc PROPERTIES COMPILE_OPTIONS
+  "${ANET_MICRO_WARNINGS}")
+
 add_library(anet_micro STATIC
   src/anet_micro.cc
   src/model_check.cc
   src/subgraph_calls.cc
   src/operators.cc
-  src/sha256.cc
   src/trees/trees.cc)
 target_include_directories(anet_micro PUBLIC include PRIVATE src)
-target_link_libraries(anet_micro PUBLIC anet_micro_runtime::micro anet_micro_runtime::signal)
+target_link_libraries(anet_micro PUBLIC anet_micro_runtime::micro anet_micro_runtime::signal
+  PRIVATE anet_micro_model_signature)
 target_compile_options(anet_micro PRIVATE ${ANET_MICRO_WARNINGS}
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 
@@ -143,36 +160,46 @@ if(ANET_MICRO_NPU STREQUAL "stm32n6-neural-art")
   set_source_files_properties(src/stm32n6/npu_backend.c PROPERTIES COMPILE_OPTIONS "${ANET_MICRO_WARNINGS}")
 endif()
 
-# The device-side check of a model's signature (specs/0105 N6-3, specs/0112 ES3-6), on every target:
-# Monocypher's Ed25519 and SHA-512, fetched like the tier's other items.
-if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/monocypher")
-  message(FATAL_ERROR "monocypher is missing: run micro/scripts/fetch-third-party")
-endif()
-add_library(anet_micro_model_signature STATIC
-  src/model_signature.c
-  "${ANET_MICRO_THIRD_PARTY}/monocypher/src/monocypher.c"
-  "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional/monocypher-ed25519.c")
-target_include_directories(anet_micro_model_signature
-  PUBLIC src
-  PRIVATE "${ANET_MICRO_THIRD_PARTY}/monocypher/src" "${ANET_MICRO_THIRD_PARTY}/monocypher/src/optional")
-set_source_files_properties(src/model_signature.c PROPERTIES COMPILE_OPTIONS "${ANET_MICRO_WARNINGS}")
-
-# The device side of the serial link (specs/0112, ES3-6 to ES3-9): frames, two signed model
-# slots and the requests that run them, on any target.
-add_library(anet_micro_link STATIC
+# The serial link's frames and its state record (specs/0112, ES3-7 and ES3-8), shared by every
+# firmware that speaks the link, the chat firmware of specs/0113 included.
+add_library(anet_micro_link_frames STATIC
   src/link/frames.c
-  src/link/state_record.cc
+  src/link/state_record.cc)
+target_include_directories(anet_micro_link_frames PUBLIC src)
+target_link_libraries(anet_micro_link_frames PUBLIC anet_micro_model_signature)
+target_compile_options(anet_micro_link_frames PRIVATE ${ANET_MICRO_WARNINGS}
+  $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+
+# The device side of the serial link (specs/0112, ES3-6 to ES3-9): two signed model slots and the
+# requests that run them, on any target.
+add_library(anet_micro_link STATIC
   src/link/service.cc
   src/link/service_requests.cc)
 target_include_directories(anet_micro_link PUBLIC src)
-target_link_libraries(anet_micro_link PUBLIC anet_micro anet_micro_model_signature)
+target_link_libraries(anet_micro_link PUBLIC anet_micro anet_micro_link_frames)
 target_compile_options(anet_micro_link PRIVATE ${ANET_MICRO_WARNINGS}
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 
 enable_testing()
 
+# The ESP32-S3's chat firmware (specs/0113) and its host checks, with Antinet Codon Beta.
+set(ANET_CHAT_TEST_MODEL
+  "${ANET_MICRO_THIRD_PARTY}/antinet-codon/antinet-codon-1.0.0-beta.1-54m-2bit.bin"
+  CACHE FILEPATH "The chat model the host checks run")
+set(ANET_MICRO_ESP32S3_IMAGE "decision" CACHE STRING
+  "The ESP32-S3 image the build makes: decision (specs/0112) or chat (specs/0113)")
+set_property(CACHE ANET_MICRO_ESP32S3_IMAGE PROPERTY STRINGS decision chat)
+if(NOT ANET_MICRO_ESP32S3_IMAGE MATCHES "^(decision|chat)$")
+  message(FATAL_ERROR "ANET_MICRO_ESP32S3_IMAGE must be decision or chat")
+endif()
+if(NOT ANET_MICRO_DEVICE OR ANET_MICRO_ESP32S3)
+  add_subdirectory(targets/esp32s3/chat)
+endif()
+
 if(ANET_MICRO_BUILD_TESTS)
   add_subdirectory(tests)
+elseif(ANET_MICRO_ESP32S3 AND ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat")
+  add_subdirectory(targets/esp32s3/chat/firmware)
 elseif(ANET_MICRO_ESP32S3)
   add_subdirectory(targets/esp32s3/firmware)
 endif()
