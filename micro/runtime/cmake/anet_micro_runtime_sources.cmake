@@ -42,7 +42,7 @@ list(REMOVE_ITEM ANET_MICRO_RUNTIME_MICRO_KERNEL_SRCS
   "${PROJECT_SOURCE_DIR}/anet_runtime/micro/kernels/kernel_util.cc"
   ${ANET_MICRO_RUNTIME_TEST_SUPPORT_SRCS})
 
-foreach(_backend IN ITEMS cmsis_nn ethos_u hexagon xtensa)
+foreach(_backend IN ITEMS cmsis_nn esp_nn ethos_u hexagon xtensa)
   string(TOUPPER "${_backend}" _upper)
   set(_bdir "${PROJECT_SOURCE_DIR}/anet_runtime/micro/kernels/${_backend}")
   file(GLOB_RECURSE ANET_MICRO_RUNTIME_MICRO_KERNEL_SRCS_${_upper} CONFIGURE_DEPENDS

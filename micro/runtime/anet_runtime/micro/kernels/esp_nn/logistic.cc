@@ -167,7 +167,7 @@ AnetRuntimeStatus LogisticEval(AnetRuntimeContext* context, AnetRuntimeNode* nod
 }
 
 AnetRuntimeStatus LogisticPrepareLut(AnetRuntimeContext* context, AnetRuntimeNode* node) {
-  AnetRuntimeStatus status = LogisticPrepare(context, node);
+  AnetRuntimeStatus status = LogisticPrepareReference(context, node);
 #if ESP_NN
   if (status != kAnetRuntimeOk) {
     return status;

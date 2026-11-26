@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Builds the micro tier's suite for the ESP32-S3 and, given a board, runs it there (specs/0112,
+# ES3-2, ES3-4 and ES3-5).
+#
+# Usage: micro/scripts/run-esp32s3-suite [--kernels esp_nn|reference] [--board <serial port>]
+#
+# ESP-IDF, the Xtensa toolchain and CMake are read from vendor/micro-esp32s3-downloads and checked by
+# SHA-256 when the image is built; the build itself runs with --network none. The board is flashed
+# and read from this machine with the esptool version the image pins, because a container on macOS
+# cannot reach a USB serial port.
+set -euo pipefail
+
+kernels="esp_nn"
+board=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --kernels) kernels="${2:?--kernels needs esp_nn or reference}"; shift 2 ;;
+    --board) board="${2:?--board needs a serial port}"; shift 2 ;;
+    *) echo "run-esp32s3-suite: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+case "$kernels" in
+  esp_nn|reference) ;;
+  *) echo "run-esp32s3-suite: --kernels must be esp_nn or reference" >&2; exit 2 ;;
+esac
+
+repository="$(cd "$(dirname "$0")/../.." && pwd)"
+downloads="$repository/vendor/micro-esp32s3-downloads"
+target_directory="$repository/micro/targets/esp32s3"
+output="${ANET_MICRO_ESP32S3_OUT:-${TMPDIR:-/tmp}/anet-micro-esp32s3}"
+esptool_version="5.7.0"
+
+idf_archive="esp-idf-v6.1.1.zip"
+idf_sha256="07572e75dd4ea96aea493af1614f3314ea90c5e205259b485d2c809e8d45986d"
+case "$(uname -m)" in
+  arm64|aarch64)
+    platform="linux/arm64"
+    base="ubuntu@sha256:c92376659a7f14cc1f51615d73c9f4b7d8e18d59f370e02b4ed683ab4485c66c"
+    toolchain="xtensa-esp-elf-15.2.0_20251204-aarch64-linux-gnu.tar.xz"
+    toolchain_sha256="c8a8255009803036ba3def98a97a7134ee5a8ac5db048425e126fcf07f27ce1c"
+    cmake_archive="cmake-4.0.3-linux-aarch64.tar.gz"
+    cmake_sha256="391da1544ef50ac31300841caaf11db4de3976cdc4468643272e44b3f4644713"
+    ;;
+  x86_64)
+    platform="linux/amd64"
+    base="ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec"
+    toolchain="xtensa-esp-elf-15.2.0_20251204-x86_64-linux-gnu.tar.xz"
+    toolchain_sha256="3d50f5cd5f173acfd524e07c1cd69bc99585731a415ca2e5bce879997fe602b8"
+    cmake_archive="cmake-4.0.3-linux-x86_64.tar.gz"
+    cmake_sha256="585ae9e013107bc8e7c7c9ce872cbdcbdff569e675b07ef57aacfb88c886faac"
+    ;;
+  *) echo "run-esp32s3-suite: unsupported host $(uname -m)" >&2; exit 2 ;;
+esac
+
+for archive in "$idf_archive" "$toolchain" "$cmake_archive"; do
+  if [ ! -f "$downloads/$archive" ]; then
+    echo "run-esp32s3-suite: $downloads/$archive is missing; download it from the URL in micro/docker/esp32s3.Dockerfile's notes" >&2
+    exit 1
+  fi
+done
+cp "$target_directory/idf-python-requirements.txt" "$target_directory/espidf.constraints.v6.1.txt" "$downloads/"
+
+image="anet-micro-esp32s3:0112-${platform#linux/}"
+if ! image_log=$(docker build --platform "$platform" -t "$image" -f "$repository/micro/docker/esp32s3.Dockerfile" \
+    --build-arg "BASE_IMAGE=$base" \
+    --build-arg "IDF_ARCHIVE=$idf_archive" --build-arg "IDF_SHA256=$idf_sha256" \
+    --build-arg "TOOLCHAIN_ARCHIVE=$toolchain" --build-arg "TOOLCHAIN_SHA256=$toolchain_sha256" \
+    --build-arg "CMAKE_ARCHIVE=$cmake_archive" --build-arg "CMAKE_SHA256=$cmake_sha256" \
+    "$downloads" 2>&1); then
+  echo "$image_log" >&2
+  echo "run-esp32s3-suite: the image did not build" >&2
+  exit 1
+fi
+
+build="$output/suite-$kernels"
+mkdir -p "$output"
+rm -rf "$build"
+docker run --rm --network none --platform "$platform" \
+  -v "$repository:/antinet:ro" -v "$output:/out" "$image" bash -c "
+    set -euo pipefail
+    cmake -S /antinet/micro -B /out/suite-$kernels -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DANET_MICRO_THIRD_PARTY=/antinet/vendor/micro -DANET_MICRO_KERNELS=$kernels \
+      -C /antinet/micro/targets/esp32s3/settings.cmake \
+      -DCMAKE_TOOLCHAIN_FILE=\$IDF_PATH/tools/cmake/toolchain-esp32s3.cmake \
+      >/out/suite-$kernels.configure.log 2>&1 || { tail -60 /out/suite-$kernels.configure.log; exit 1; }
+    cmake --build /out/suite-$kernels \
+      >/out/suite-$kernels.build.log 2>&1 || { grep -n -E 'error|FAILED|undefined' /out/suite-$kernels.build.log | head -60; exit 1; }
+    python3 -I /antinet/micro/scripts/check-esp32s3-radio /out/suite-$kernels/tests/anet_micro_tests
+  "
+echo "run-esp32s3-suite: built $build/anet_micro_tests.bin"
+
+if [ -z "$board" ]; then
+  exit 0
+fi
+
+esptool=(uvx --from "esptool==$esptool_version" esptool)
+# The watchdog reset restarts the chip into the program without the reset lines, whose state on
+# this USB unit also sets the boot strap.
+"${esptool[@]}" --chip esp32s3 --port "$board" --before default-reset --after watchdog-reset write-flash \
+  --flash-mode keep --flash-freq keep --flash-size keep \
+  0x0 "$build/bootloader/bootloader.bin" \
+  0x8000 "$build/partition_table/partition-table.bin" \
+  0x10000 "$build/anet_micro_tests.bin"
+uvx --from "esptool==$esptool_version" python -I "$repository/micro/scripts/esp32s3-console" \
+  --port "$board" --timeout "${ANET_MICRO_ESP32S3_TIMEOUT:-600}"

@@ -63,6 +63,23 @@
       ]
     },
     {
+      "name": "esp-nn",
+      "version": "1.5.0 (ace42ac7721119cd543fc40ffe719e601fa8f20f)",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/espressif/esp-nn/archive/ace42ac7721119cd543fc40ffe719e601fa8f20f.tar.gz",
+      "sha256": "fab9506e6f3bfb05da4b24005103eda1d01bf2041ad83e395f31644b22dd13aa",
+      "unpack": "tar",
+      "destination": "esp-nn",
+      "include": [
+        "include",
+        "src",
+        "CMakeLists.txt",
+        "Kconfig.projbuild",
+        "idf_component.yml",
+        "LICENSE"
+      ]
+    },
+    {
       "name": "monocypher",
       "version": "4.0.2",
       "licence": "CC0-1.0 OR BSD-2-Clause",
