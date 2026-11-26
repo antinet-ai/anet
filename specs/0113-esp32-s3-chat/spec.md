@@ -25,7 +25,7 @@ Run a small chat model on the ESP32-S3 under Antinet's signing, records and link
 - **Decided by Ibrahim Rayamah, 2026-11-27:**
   - Bring the ESP32-S3 chat project into Antinet, under the ESP32-S3 target in a `chat/` folder, and host the model on Hugging Face.
   - **Model naming.** Antinet's own models are named after genetics, ranked by its natural scale and mapped to hardware tiers: Codon (microcontroller), Gene (edge box or NPU), Helix (PC floor), Chromosome (GPU workstation), Genome (rack). A site's own tuned variant of a model is its *allele*; a model's chain of signed versions is its *lineage*. A name always appears with the brand ("Antinet Codon"), so another company using the same word does not matter.
-  - **This model is Antinet Codon Beta**: exact version `1.0.0-beta.1` (`beta.2` and so on for fixes, `1.0.0` when it meets a quality bar Antinet sets), Hugging Face repository `antinet-ai/codon` with versions as tags, file `antinet-codon-1.0.0-beta.1-54m-2bit.bin`. The spoken name carries no size; the file name and model card carry size (54M parameters) and precision (2-bit).
+  - **This model is Antinet Codon Beta**: exact version `1.0.0-beta.1` (`beta.2` and so on for fixes, `1.0.0` when it meets a quality bar Antinet sets), Hugging Face repository `Antinet/codon` (huggingface.co/Antinet/codon) with versions as tags, file `antinet-codon-1.0.0-beta.1-54m-2bit.bin`. The spoken name carries no size; the file name and model card carry size (54M parameters) and precision (2-bit).
 - **Read from source, 2026-11-27** (`github.com/ViezeVingertjes/esp32s3-chat-llm`, commit `880b2d86662e251460691b8d09eea688782eec11`, the repository's only commit, dated 2026-11-15; its README calls it "a snapshot, not a maintained project"):
   - **Runtime** (`runtime/`, about 2,000 lines of C): a transformer runtime with 2-bit, ternary, int8 and f32 weight kernels, a tokenizer and a chat loop. Decoding is greedy (the highest logit, the lowest id on ties), so a prompt always gives the same reply. It builds on a host with plain C kernels; Xtensa paths are behind `__XTENSA__`.
   - **Model file format:** a header with magic `ELLM`, a tensor table and a payload, with a CRC-32 over the whole image and an FNV-1a fingerprint over the payload. The loader checks the CRC, every shape against fixed limits, every tensor's offsets against the file and the tokenizer blob's frame before any weight is read.
@@ -50,14 +50,14 @@ Out of scope:
 - Training or converting chat models (the format's writer is not published).
 - A chat model and decision models on one board at the same time (flash, see Context).
 - Wiring chat records into `anet`'s log (specs/0073).
-- Publishing the Hugging Face mirror `antinet-ai/codon`: that is a publication Ibrahim Rayamah makes from Antinet's account (ES3C-2 takes its URL once it exists).
+- Publishing the Hugging Face mirror `Antinet/codon` (huggingface.co/Antinet/codon): that is a publication Ibrahim Rayamah makes from Antinet's account (ES3C-2 takes its URL once it exists).
 
 ## Requirements
 
 | ID | Requirement |
 |---|---|
 | ES3C-1 | The ESP32-S3 row of specs/0080 and `AGENTS.md` SHALL show LLM-S as "◐ Codon Beta 54M, 2-bit, small talk", and specs/0080's status log SHALL record the limits with figures: 54M parameters at 2 bits, 512-token context, about 2.6 tokens/s, unreliable facts, and one model filling the board's flash. "Antinet today" SHALL change only under HWC-3. |
-| ES3C-2 | `micro/third-party.lock` SHALL pin Antinet Codon Beta (`1.0.0-beta.1`) by SHA-256 `fbbbad2d…`, fetched from the source repository at commit `880b2d8` and installed as `antinet-codon-1.0.0-beta.1-54m-2bit.bin`. WHERE the Antinet mirror `antinet-ai/codon` is published, the lock SHALL name it as the first URL and the source repository as the second, both under the same SHA-256. A model card beside the build scripts SHALL state the name, version, SHA-256, size, precision, source and limits. The model file SHALL NOT be committed to the repository. |
+| ES3C-2 | `micro/third-party.lock` SHALL pin Antinet Codon Beta (`1.0.0-beta.1`) by SHA-256 `fbbbad2d…`, fetched from the source repository at commit `880b2d8` and installed as `antinet-codon-1.0.0-beta.1-54m-2bit.bin`. WHERE the Antinet mirror `Antinet/codon` (huggingface.co/Antinet/codon) is published, the lock SHALL name it as the first URL and the source repository as the second, both under the same SHA-256. A model card beside the build scripts SHALL state the name, version, SHA-256, size, precision, source and limits. The model file SHALL NOT be committed to the repository. |
 | ES3C-3 | `micro/targets/esp32s3/chat/` SHALL hold the runtime and firmware of commit `880b2d8`, renamed so that `check-names` finds no name of the project, with the status-display component left out. The import commit SHALL change only names; every later edit SHALL be its own commit. The model file's own magic strings (`ELLM`, `ETOK`) stay, as strings a model file carries. |
 | ES3C-4 | The chat firmware SHALL accept a chat model only if its Ed25519 signature (specs/0105 N6-3's message, made by `anet-sign micro-model`) verifies under the device key built into the image, at upload and at every start, before the runtime reads any byte of it. IF it does not verify, THEN the firmware SHALL serve no chat and SHALL say so to every request. |
 | ES3C-5 | The chat firmware SHALL take requests only as frames of specs/0112 ES3-8, adding a chat request (the user's text, at most 1,024 bytes) and a reset request (a new conversation). The reply SHALL stream as answer parts carrying complete UTF-8 text, followed by a final answer holding the reply record. A chat request with no model served, with text over the limit, or that cannot fit the context even after earlier turns are dropped SHALL be refused with an error frame. |
@@ -112,10 +112,11 @@ Out of scope:
 - **Quality:** the model's facts are unreliable and it often drifts or refuses. It is for small talk at a machine, not for answers anyone acts on.
 - **Provenance:** the format's writer is not published, so the model cannot be rebuilt or retrained here; a fix to it depends on the source.
 - **Host parity:** greedy decoding on Xtensa kernels and on plain C may part on a near-tie between two logits; ES3C-10 will show whether they do.
-- **Hugging Face mirror:** `antinet-ai/codon`, owed to Ibrahim Rayamah's account.
+- **Hugging Face mirror:** `Antinet/codon` (huggingface.co/Antinet/codon) was created by Ibrahim Rayamah on 2026-11-27; the model file is owed there.
 - **The name on a borrowed model:** Codon Beta is distilled by a third party and its facts are unreliable; the Beta label and the model card say so, and `1.0.0` waits for a model Antinet has tested against its own bar.
 
 ## Status log
 
 - 2026-11-27: Drafted after reading the source at commit `880b2d8`, at Ibrahim Rayamah's request.
 - 2026-11-27: Ibrahim Rayamah chose the genetics naming and the name Antinet Codon Beta (`1.0.0-beta.1`), and approved the spec.
+- 2026-11-27: Ibrahim Rayamah created the Hugging Face repository as `Antinet/codon` (not `antinet-ai/codon`); the spec names it. At creation it held only a README, without the model file.
