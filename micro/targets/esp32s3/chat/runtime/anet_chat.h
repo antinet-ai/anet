@@ -1,13 +1,17 @@
 #ifndef ANET_CHAT_H
 #define ANET_CHAT_H
 /* Llama forward pass over a pack v1/v2/v3 image (runtime/anet_chat_pack.h). Plain C99, shared by the host
- * (libanet_chat.so via anet_chat_capi.c) and the ESP32-S3 firmware. No allocation, no IO in anet_chat.c:
+ * (anet_chat_host_state.c) and the ESP32-S3 firmware. No allocation, no IO in anet_chat.c:
  * the model points into the caller's image, the state buffers are provided by the caller
  * (anet_chat_state_alloc on the host, the firmware fills the fields itself). */
 #include <stddef.h>
 #include <stdint.h>
 #include "anet_chat_kernels.h"
 #include "anet_chat_pack.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define ANET_CHAT_MAX_LAYERS 32
 #define ANET_CHAT_MAX_HEAD_DIM 128
@@ -79,9 +83,11 @@ struct anet_chat_state {
     float *value_s;       /* [n_layers][seq_len][n_kv_heads] */
 };
 
-/* Host only (anet_chat_capi.c): malloc every buffer the model needs (others NULL). 0 or
+/* Host only (anet_chat_host_state.c): malloc every buffer the model needs (others NULL). 0 or
  * ANET_CHAT_ERR_NOMEM / ANET_CHAT_ERR_POS (seq_len < 1). */
 int anet_chat_state_alloc(anet_chat_state *s, const anet_chat_model *m, int seq_len);
+/* Host only: the bytes anet_chat_state_alloc takes for this model and context (0 if seq_len < 1). */
+size_t anet_chat_state_bytes(const anet_chat_model *m, int seq_len);
 void anet_chat_state_free(anet_chat_state *s);
 
 /* One decoder step for token at pos; KV for positions < pos must already be in the cache.
@@ -128,5 +134,9 @@ extern void (*anet_chat_attn_hook)(const anet_chat_model *m, anet_chat_state *s,
  * e.g. to split the groups across cores. It must leave the same table and set a->lut_type = type,
  * like the builder it replaces. NULL on the host. */
 extern void (*anet_chat_lut_hook)(anet_chat_act *a, int type);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

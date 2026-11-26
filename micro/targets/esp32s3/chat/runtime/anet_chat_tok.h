@@ -49,6 +49,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define ANET_CHAT_TOK_EOT 0       /* <|endoftext|> */
 #define ANET_CHAT_TOK_IM_START 1  /* <|im_start|> */
 #define ANET_CHAT_TOK_IM_END 2    /* <|im_end|> */
@@ -92,5 +96,9 @@ int anet_chat_tok_encode(const anet_chat_tok *t, const char *text, size_t len, u
  * n, -1 if cap < n, or ANET_CHAT_ERR_TOKEN for an id outside [0, vocab). Bytes of a multi-byte UTF-8
  * character may be split across tokens. */
 int anet_chat_tok_decode(const anet_chat_tok *t, int id, uint8_t *out, int cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

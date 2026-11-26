@@ -10,6 +10,10 @@
 #define ANET_CHAT_HOT
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum { ANET_CHAT_F32 = 0, ANET_CHAT_I8 = 1, ANET_CHAT_T158 = 2, ANET_CHAT_Q2 = 3 } anet_chat_wtype;
 
 typedef struct {
@@ -80,5 +84,9 @@ void anet_chat_act_build_lut_q2(anet_chat_act *a); /* sets a->lut_type = ANET_CH
 void anet_chat_act_build_lut_q2_groups(const anet_chat_act *a, int g_lo, int g_hi);
 void anet_chat_matvec(const anet_chat_tensor *w, const anet_chat_act *a, float *out, int row_lo, int row_hi);
 void anet_chat_matvec_naive(const anet_chat_tensor *w, const anet_chat_act *a, float *out, int row_lo, int row_hi);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
