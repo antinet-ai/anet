@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Writes small, valid chat model files into a directory, as seeds for the chat loader's fuzz
+target (specs/0113, ES3C-11), so the fuzzer starts past the header, table and shape checks and
+reaches the forward step. The layout is micro/targets/esp32s3/chat/runtime/anet_chat_pack.h's.
+
+Usage: micro/fuzz/make-chat-loader-seeds <directory>
+"""
+
+from __future__ import annotations
+
+import random
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+F32, I8, T158, Q2 = 0, 1, 2, 3
+MAGIC = 0x4D4C4C45
+HEADER = struct.Struct("<II8iffiiIIIII")
+ENTRY = struct.Struct("<24siiiiIII")
+
+
+def pad(value: int, unit: int) -> int:
+    return (value + unit - 1) // unit * unit
+
+
+def fnv1a(data: bytes) -> int:
+    value = 0x811C9DC5
+    for byte in data:
+        value = ((value ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return value
+
+
+def tensor(kind: int, rows: int, cols: int, generator: random.Random) -> tuple:
+    if kind == F32:
+        cols_pad, row_bytes = cols, 4 * cols
+        data = b"".join(struct.pack("<f", generator.uniform(-0.5, 0.5)) for _ in range(rows * cols))
+    elif kind == I8:
+        cols_pad = pad(cols, 20)
+        row_bytes = cols_pad
+        data = bytes((generator.randrange(-100, 100) & 0xFF) if c < cols else 0
+                     for _ in range(rows) for c in range(cols_pad))
+    elif kind == T158:
+        cols_pad = pad(cols, 20)
+        row_bytes = cols_pad // 5
+        data = bytes(generator.randrange(243) for _ in range(rows * row_bytes))
+    else:
+        cols_pad = pad(cols, 16)
+        row_bytes = cols_pad // 4
+        data = bytes(generator.randrange(256) for _ in range(rows * row_bytes))
+    scales = b"" if kind == F32 else b"".join(struct.pack("<f", 0.05) for _ in range(rows))
+    return kind, rows, cols, cols_pad, row_bytes, data, scales
+
+
+def model_file(kinds: dict, kv_type: int, seed: int) -> bytes:
+    generator = random.Random(seed)
+    dim, hidden, layers, heads, kv_heads, head_dim, vocab, context = 8, 12, 1, 2, 1, 4, 10, 8
+    q_dim, kv_dim = heads * head_dim, kv_heads * head_dim
+    shapes = [("embed", vocab, dim, kinds.get("embed", F32)), ("norm_final", 1, dim, F32)]
+    for layer in range(layers):
+        for name, rows, cols in (("attn_norm", 1, dim), ("wq", q_dim, dim), ("wk", kv_dim, dim),
+                                 ("wv", kv_dim, dim), ("wo", dim, q_dim), ("ffn_norm", 1, dim),
+                                 ("w_gate", hidden, dim), ("w_up", hidden, dim),
+                                 ("w_down", dim, hidden)):
+            kind = F32 if name.endswith("norm") else kinds.get(name, F32)
+            shapes.append((f"L{layer}.{name}", rows, cols, kind))
+    table_off = pad(HEADER.size, 64)
+    payload_off = pad(table_off + len(shapes) * ENTRY.size, 64)
+    payload = bytearray()
+    entries = []
+    for name, rows, cols, kind in shapes:
+        kind, rows, cols, cols_pad, row_bytes, data, scales = tensor(kind, rows, cols, generator)
+        data_off = payload_off + len(payload)
+        payload += data + bytes(pad(len(data), 64) - len(data))
+        scale_off = 0
+        if scales:
+            scale_off = payload_off + len(payload)
+            payload += scales + bytes(pad(len(scales), 64) - len(scales))
+        entries.append(ENTRY.pack(name.encode(), kind, rows, cols, cols_pad, row_bytes, data_off,
+                                  scale_off))
+    version = 2 if Q2 in kinds.values() else 1
+    fields = [MAGIC, version, dim, hidden, layers, heads, kv_heads, head_dim, vocab, context,
+              10000.0, 1e-5, kv_type, len(shapes), table_off, payload_off, len(payload), 0,
+              fnv1a(bytes(payload))]
+    image = bytearray(payload_off + len(payload))
+    image[table_off:table_off + len(entries) * ENTRY.size] = b"".join(entries)
+    image[payload_off:] = payload
+    image[0:HEADER.size] = HEADER.pack(*fields)
+    fields[17] = zlib.crc32(bytes(image))
+    image[0:HEADER.size] = HEADER.pack(*fields)
+    return bytes(image)
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    directory = Path(sys.argv[1])
+    directory.mkdir(parents=True, exist_ok=True)
+    quantized = {"embed": I8, "wq": I8, "wk": I8, "wv": I8, "wo": I8, "w_gate": T158,
+                 "w_up": T158, "w_down": Q2}
+    (directory / "f32-float-cache").write_bytes(model_file({}, 0, 1))
+    (directory / "f32-int8-cache").write_bytes(model_file({}, 1, 2))
+    (directory / "quantized-int8-cache").write_bytes(model_file(quantized, 1, 3))
+    (directory / "quantized-float-cache").write_bytes(model_file(quantized, 0, 4))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
