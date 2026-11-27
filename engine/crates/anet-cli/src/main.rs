@@ -41,9 +41,10 @@ const USAGE: &str = "usage:
              [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]
              [--npu-lm-worker <anet-npu-lm-worker file> --npu-lm-cgroup <dir>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
+  anet board key <file> [--as <person>] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
   anet status [--as <person>] [--socket <path>]
-  anet import <gguf file> --name <name> --version <n> [--role explanation|embedding] [--projector <mmproj gguf>]
+  anet import <model file> --name <name> --version <n> [--role explanation|embedding|micro-chat] [--projector <mmproj gguf>]
              [--as <person>] [--socket <path>]
   anet import <signed bundle directory> [--as <person>] [--socket <path>]
   anet vision import <signed vision bundle directory> [--as <person>] [--socket <path>]
@@ -211,6 +212,7 @@ async fn run(arguments: &[String]) -> Result<(), CliError> {
         Some((command, rest)) if command == "run" => chat(rest).await,
         Some((command, rest)) if command == "list" => list(rest).await,
         Some((command, rest)) if command == "status" => status(rest).await,
+        Some((command, rest)) if command == "board" => board(rest).await,
         Some((command, rest)) if command == "import" => import(rest).await,
         Some((command, rest)) if command == "vision" => vision(rest).await,
         Some((command, rest)) if command == "typed" => typed(rest).await,
@@ -939,6 +941,43 @@ async fn status(arguments: &[String]) -> Result<(), CliError> {
             model["idle_seconds"]
         );
     }
+    Ok(())
+}
+
+/// `anet board key <file>` (specs/0073, DGW-2): writes the site's 32-byte device key, which the
+/// board firmware is built with (`micro/scripts/run-esp32s3-suite --chat <file>`).
+async fn board(arguments: &[String]) -> Result<(), CliError> {
+    let options = Options::parse(arguments)?;
+    let [command, file] = options.positional.as_slice() else {
+        return Err(CliError::Usage("usage: anet board key <file>".to_string()));
+    };
+    if command != "key" {
+        return Err(CliError::Usage(format!(
+            "unknown board command {command}; usage: anet board key <file>"
+        )));
+    }
+    let mut client = connect(&options).await?;
+    let body = client.request_json("GET", "/v1/board/key", None).await?;
+    let hex = body["device_key"]
+        .as_str()
+        .ok_or_else(|| AnetError::Answer(format!("the answer names no device key: {body}")))?;
+    let key = (0..hex.len())
+        .step_by(2)
+        .map(|at| {
+            hex.get(at..at + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        })
+        .collect::<Option<Vec<u8>>>()
+        .filter(|key| key.len() == 32)
+        .ok_or_else(|| {
+            AnetError::Answer(format!("the device key {hex:?} is not 32 bytes of hex"))
+        })?;
+    std::fs::write(file, &key).map_err(|source| CliError::Io {
+        action: "write",
+        path: PathBuf::from(file),
+        source,
+    })?;
+    println!("wrote the site's device key to {file}");
     Ok(())
 }
 

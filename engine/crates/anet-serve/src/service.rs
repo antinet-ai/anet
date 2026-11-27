@@ -114,6 +114,7 @@ impl Service {
                     ModelRole::embedding(),
                     ModelRole::typed_decision(),
                     ModelRole::transcription(),
+                    ModelRole::micro_chat(),
                 ])?,
             )?);
         }

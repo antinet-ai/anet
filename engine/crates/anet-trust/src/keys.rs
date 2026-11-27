@@ -185,6 +185,10 @@ impl SignerPublicKeys {
 
     /// Key ids only narrow which trusted key to try; they are never treated
     /// as proof of who signed.
+    pub(crate) fn ed25519_bytes(&self) -> &[u8] {
+        &self.ed25519_bytes
+    }
+
     pub fn ed25519_key_id(&self) -> String {
         format!("ed25519:{}", Sha256Digest::of_bytes(&self.ed25519_bytes))
     }
