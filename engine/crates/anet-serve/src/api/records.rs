@@ -71,6 +71,13 @@ pub fn record_json(record: ReadRecord) -> Result<serde_json::Value, ServeError> 
             "explanation",
             serde_json::to_value(record).map_err(engine)?,
         ),
+        ReadRecord::BoardReply { seq, id, record } => {
+            let mut value = serde_json::to_value(record).map_err(engine)?;
+            if let Some(object) = value.as_object_mut() {
+                object.insert("id".to_string(), serde_json::json!(id.to_string()));
+            }
+            (seq, "board_reply", value)
+        }
         ReadRecord::Shredded {
             seq,
             event,

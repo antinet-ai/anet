@@ -43,6 +43,7 @@ pub fn config(site: &Site, memory_bytes: u64) -> ServeConfig {
         lm_worker: None,
         npu_lm_worker: None,
         socket_group: None,
+        board_port: None,
         release: None,
     }
 }

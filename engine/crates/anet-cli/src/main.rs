@@ -40,6 +40,7 @@ const USAGE: &str = "usage:
              [--typed-runner <anet-typed file>] [--npu-card-worker <anet-npu-card file> --npu-card-cgroup <dir>]
              [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]
              [--npu-lm-worker <anet-npu-lm-worker file> --npu-lm-cgroup <dir>]
+             [--board-port <serial port>]
   anet run <model> [prompt] [--as <person>] [--system <text>] [--max-tokens <n>] [--think] [--socket <path>]
   anet board key <file> [--as <person>] [--socket <path>]
   anet list [--as <person>] [--socket <path>]
@@ -274,6 +275,7 @@ struct Options {
     home: Option<PathBuf>,
     admin: Option<String>,
     socket_group: Option<String>,
+    board_port: Option<String>,
     service: bool,
 }
 
@@ -356,6 +358,7 @@ impl Options {
                 "--home" => options.home = Some(PathBuf::from(value("--home")?)),
                 "--admin" => options.admin = Some(value("--admin")?),
                 "--socket-group" => options.socket_group = Some(value("--socket-group")?),
+                "--board-port" => options.board_port = Some(value("--board-port")?),
                 "--service" => options.service = true,
                 "--vision-data" => {
                     options.vision_data = Some(PathBuf::from(value("--vision-data")?))
@@ -699,6 +702,7 @@ async fn serve_until(
         lm_worker,
         npu_lm_worker,
         socket_group: options.socket_group.clone(),
+        board_port: options.board_port.clone(),
         release,
     };
     // Without a vendor key the site signing key is the only anchor, which

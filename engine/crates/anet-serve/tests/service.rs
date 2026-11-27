@@ -113,6 +113,7 @@ impl Site {
             lm_worker: None,
             npu_lm_worker: None,
             socket_group: None,
+            board_port: None,
             release: None,
             memory_bytes: 1 << 30,
             threads: NonZeroU32::new(2).unwrap(),

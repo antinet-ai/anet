@@ -19,6 +19,7 @@ pub const MAX_MESSAGE_BYTES: usize = 1024;
 const STOP_BYTE: u8 = 0x03;
 const TEXT_PART: u8 = 0;
 const RECORD_PART: u8 = 1;
+const PROMPT_PART: u8 = 2;
 /// A long message's prompt steps come before the first part, each bounded by the board's
 /// watchdog; later parts follow one step apart.
 const FIRST_PART_LIMIT: Duration = Duration::from_secs(600);
@@ -38,6 +39,13 @@ pub struct ChatInfo {
     pub context_used: u32,
     pub device_key: String,
     pub not_served_because: String,
+}
+
+/// What the board says once a reply's prompt is read, before any text (specs/0073, DGW-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PromptRead {
+    pub prompt_tokens: u32,
+    pub context_used: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -146,12 +154,14 @@ pub fn decode_chat_record(payload: &[u8]) -> Result<ChatRecord, LinkError> {
 }
 
 impl<T: Read + Write> Link<T> {
-    /// Sends a message and streams the reply: `on_text` gets each part as it arrives, always
-    /// whole UTF-8 characters, and the reply's record ends it. When `should_stop` first returns
-    /// true, the board is asked to stop, and the record then says so.
+    /// Sends a message and streams the reply: `on_prompt` learns the prompt's size once it is
+    /// read, `on_text` gets each part as it arrives, always whole UTF-8 characters, and the
+    /// reply's record ends it. When `should_stop` first returns true, the board is asked to stop,
+    /// and the record then says so.
     pub fn chat(
         &mut self,
         message: &[u8],
+        mut on_prompt: impl FnMut(PromptRead),
         mut on_text: impl FnMut(&[u8]),
         mut should_stop: impl FnMut() -> bool,
     ) -> Result<ChatRecord, LinkError> {
@@ -164,6 +174,7 @@ impl<T: Read + Write> Link<T> {
         self.send_request(RequestType::Chat, sequence, message)?;
         let mut resent = false;
         let mut stop_sent = false;
+        let mut prompt_read = false;
         let mut limit = FIRST_PART_LIMIT;
         loop {
             let frame = self.read_frame(Instant::now() + limit, limit)?;
@@ -192,8 +203,21 @@ impl<T: Read + Write> Link<T> {
             self.sequence = sequence;
             limit = NEXT_PART_LIMIT;
             match frame.payload.split_first() {
-                Some((&TEXT_PART, text)) => on_text(text),
-                Some((&RECORD_PART, record)) => return decode_chat_record(record),
+                Some((&PROMPT_PART, prompt)) if !prompt_read => {
+                    prompt_read = true;
+                    let mut reader = Reader::new(prompt);
+                    let read = PromptRead {
+                        prompt_tokens: reader.u32()?,
+                        context_used: reader.u32()?,
+                    };
+                    reader.finish()?;
+                    on_prompt(read);
+                }
+                Some((&TEXT_PART, text)) if prompt_read => on_text(text),
+                Some((&RECORD_PART, record)) if prompt_read => return decode_chat_record(record),
+                Some((&PROMPT_PART | &TEXT_PART | &RECORD_PART, _)) => {
+                    return Err(LinkError::Record("the reply's parts are out of order"));
+                }
                 _ => return Err(LinkError::Record("an answer part of an unknown kind")),
             }
             if !stop_sent && should_stop() {

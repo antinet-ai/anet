@@ -55,6 +55,9 @@ pub struct ServeConfig {
     /// The group whose members may open the socket (Unix, specs/0053,
     /// SVC-9); without one the socket is the engine account's alone.
     pub socket_group: Option<String>,
+    /// The serial port of the board chat models run on (specs/0073, DGW-4); without it the one
+    /// ESP32-S3 plugged in over USB is found by its USB IDs.
+    pub board_port: Option<String>,
     /// The signed release this executable was installed from (specs/0054,
     /// REL-9); `None` for a development build.
     pub release: Option<RunningRelease>,

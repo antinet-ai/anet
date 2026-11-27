@@ -10,9 +10,10 @@ pub mod records;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-pub use chat::{ChatInfo, ChatLoadRecord, ChatRecord};
+pub use chat::{ChatInfo, ChatLoadRecord, ChatRecord, PromptRead};
 use frame::{ANSWER_BIT, ERROR_TYPE, Frame, Parsed, Parser, RequestType};
 pub use records::{Answer, DeviceError, Info, LoadRecord};
+pub use serialport::SerialPort;
 
 /// The device's code for a request that is out of sequence; its answer names the next sequence.
 pub(crate) const SEQUENCE_ERROR: u16 = 2;

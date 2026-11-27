@@ -5,6 +5,7 @@
 //! a worker process (specs/0028).
 
 pub mod api;
+pub mod board;
 mod cache_owners;
 pub mod config;
 pub mod decisions;

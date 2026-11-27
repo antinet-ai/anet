@@ -264,6 +264,7 @@ fn chat<T: std::io::Read + std::io::Write>(
         let mut display_error = None;
         let record = link.chat(
             line.as_bytes(),
+            |_| {},
             |text| {
                 reply.extend_from_slice(text);
                 if !options.json

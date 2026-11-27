@@ -49,6 +49,10 @@ void ASignedModelIsServedAndRepliesStreamWithARecord() {
   CHAT_CHECK(reply.target == "host");
   CHAT_CHECK(reply.reply_tokens > 0);
   CHAT_CHECK(reply.prompt_tokens > 0);
+  // The prompt part comes once, before the text, and agrees with the record (DGW-13).
+  CHAT_CHECK(reply.prompt_parts == 1);
+  CHAT_CHECK(reply.announced_prompt_tokens == reply.prompt_tokens);
+  CHAT_CHECK(reply.announced_context_used > info.context_used);
   CHAT_CHECK(reply.context_size == 512);
   CHAT_CHECK(reply.context_used > info.context_used);
   CHAT_CHECK(reply.end == ANET_CHAT_LINK_END_OF_TURN ||

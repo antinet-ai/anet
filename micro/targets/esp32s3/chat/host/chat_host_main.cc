@@ -151,6 +151,9 @@ int main(int argc, char** argv) {
       if (frame.payload.empty() || recorded) {
         Fail("the reply's parts are out of order");
       }
+      if (frame.payload[0] == 2) {
+        continue;
+      }
       if (frame.payload[0] == 0) {
         reply.insert(reply.end(), frame.payload.begin() + 1, frame.payload.end());
         continue;

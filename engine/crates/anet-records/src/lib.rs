@@ -15,7 +15,7 @@ pub mod store;
 pub use errors::RecordsError;
 pub use keys::SiteKey;
 pub use records::{
-    ActionInput, ActionRecord, Answer, DecisionId, DecisionInput, DecisionRecord,
+    ActionInput, ActionRecord, Answer, BoardReplyRecord, DecisionId, DecisionInput, DecisionRecord,
     ExplanationOutcome, ExplanationRecord, GenerationFacts, InputReference, ModelReference,
     OperatorAction, OperatorPseudonym, ReadRecord,
 };

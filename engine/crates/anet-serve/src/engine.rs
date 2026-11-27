@@ -63,6 +63,8 @@ pub struct ModelInfo {
 pub enum ModelHost {
     Engine,
     NpuCard,
+    /// A board plugged in over USB (specs/0073, DGW-3).
+    Board,
     LanguageWorker(crate::lm_worker::LanguageRuntime),
 }
 
@@ -565,6 +567,7 @@ impl ManagedEngine<WithCard<InProcessRuntime>> {
         budget: Arc<EngineBudget>,
         card_workers: Option<CardWorkers>,
         language_workers: crate::lm_worker::LanguageWorkerSet,
+        boards: crate::board::Boards,
     ) -> Self {
         let runtime = InProcessRuntime {
             store: Arc::clone(&store),
@@ -574,6 +577,7 @@ impl ManagedEngine<WithCard<InProcessRuntime>> {
             runtime,
             card_workers,
             language_workers,
+            boards,
             Arc::clone(&store),
             budget,
         );
@@ -632,7 +636,7 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     fn catalogue(&self, session: &Session) -> Result<Vec<(String, BundleSummary)>, ServeError> {
         let mut by_name: HashMap<String, BundleSummary> = HashMap::new();
         for summary in self.store.list(session)? {
-            if !summary.role.is_language_model() {
+            if !summary.role.is_language_model() && !summary.role.is_micro_chat() {
                 continue;
             }
             let name = model_name(&summary.entry);
@@ -665,6 +669,9 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         summary: BundleSummary,
         loaded: bool,
     ) -> Result<ModelInfo, ServeError> {
+        if summary.role.is_micro_chat() {
+            return Ok(board_model_info(name, summary, loaded));
+        }
         if runs_on_card(&summary.entry) {
             return card_model_info(name, summary, loaded);
         }
@@ -811,6 +818,24 @@ fn card_model_info(
 }
 
 /// The listing of a bundle whose entry runs on the card, reserving twice the entry.
+/// A chat model on a board (specs/0073, DGW-3): it runs on the board, so it reserves nothing of the
+/// engine's budget; the service holds the file only while it uploads it.
+fn board_model_info(name: &str, summary: BundleSummary, loaded: bool) -> ModelInfo {
+    ModelInfo {
+        name: name.to_string(),
+        role: summary.role,
+        digest: summary.digest,
+        version: summary.version,
+        signer: summary.signer,
+        bytes: summary.bytes,
+        estimated_bytes: 0,
+        loaded,
+        media: Vec::new(),
+        prefix_store_megabytes: 0,
+        host: ModelHost::Board,
+    }
+}
+
 pub(crate) fn card_listing(
     name: &str,
     summary: BundleSummary,

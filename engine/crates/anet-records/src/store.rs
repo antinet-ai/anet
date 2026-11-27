@@ -4,8 +4,8 @@
 use crate::errors::RecordsError;
 use crate::keys::{DayKey, SiteKey, key_file_key};
 use crate::records::{
-    ActionInput, ActionRecord, DecisionId, DecisionInput, DecisionRecord, ExplanationRecord,
-    OperatorPseudonym, ReadRecord,
+    ActionInput, ActionRecord, BoardReplyRecord, DecisionId, DecisionInput, DecisionRecord,
+    ExplanationRecord, OperatorPseudonym, ReadRecord,
 };
 use crate::sealing::{open, seal};
 use anet_trust::security_log::InitialKey;
@@ -26,6 +26,7 @@ const KEY_FILE_VERSION: u32 = 1;
 const DECISION_EVENT: &str = "decision_recorded";
 const ACTION_EVENT: &str = "operator_action_recorded";
 const EXPLANATION_EVENT: &str = "explanation_recorded";
+const BOARD_REPLY_EVENT: &str = "board_reply_recorded";
 
 /// One decision in this many is held out of training (REC-7).
 pub const HELD_OUT_ONE_IN: u8 = 10;
@@ -172,6 +173,21 @@ impl DecisionRecords {
         )
     }
 
+    /// Appends a board's reply (specs/0073, DGW-8). Its id is the digest of the record, which
+    /// seals it as a decision's id does.
+    pub fn record_board_reply(&self, record: BoardReplyRecord) -> Result<DecisionId, RecordsError> {
+        let body = serde_json::to_vec(&record).map_err(RecordsError::Serialize)?;
+        let id = DecisionId(anet_trust::Sha256Digest::of_bytes(&body));
+        self.append(
+            SecurityEventKind::BoardReplyRecorded,
+            BOARD_REPLY_EVENT,
+            id,
+            record.time,
+            &body,
+        )?;
+        Ok(id)
+    }
+
     fn append(
         &self,
         kind: SecurityEventKind,
@@ -246,7 +262,11 @@ impl DecisionRecords {
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| unreadable("a record without an event name".to_string()))?
             .to_string();
-        if event != DECISION_EVENT && event != ACTION_EVENT && event != EXPLANATION_EVENT {
+        if event != DECISION_EVENT
+            && event != ACTION_EVENT
+            && event != EXPLANATION_EVENT
+            && event != BOARD_REPLY_EVENT
+        {
             return Ok(ReadRecord::Other { seq, event });
         }
         let field = |name: &str| -> Result<&str, RecordsError> {
@@ -290,6 +310,15 @@ impl DecisionRecords {
             Ok(ReadRecord::Decision {
                 seq,
                 record: Box::new(record),
+            })
+        } else if event == BOARD_REPLY_EVENT {
+            let record: BoardReplyRecord = serde_json::from_slice(&body).map_err(|error| {
+                unreadable(format!("the board reply body is malformed: {error}"))
+            })?;
+            Ok(ReadRecord::BoardReply {
+                seq,
+                id: decision,
+                record,
             })
         } else if event == ACTION_EVENT {
             let record: ActionRecord = serde_json::from_slice(&body)
