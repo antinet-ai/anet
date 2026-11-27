@@ -250,12 +250,16 @@ def check(arguments) -> None:
         board.flash_app(arguments.watchdog_firmware)
         if board.info()["model_state"] != "served":
             raise CheckError("the 1 ms build does not serve the stored model")
-        # The board restarts mid-reply, so the port goes away and the command fails.
-        completed = subprocess.run([arguments.link, "--port", arguments.board, "chat", "--json"],
-                                   input="Hello!\n", capture_output=True, text=True, check=False,
-                                   timeout=120)
-        if completed.returncode == 0:
-            raise CheckError("the 1 ms build replied")
+        # The board restarts mid-reply; its USB port stays open, so the command waits for an answer
+        # that never comes and is stopped here. The board's next information decides the step.
+        try:
+            completed = subprocess.run([arguments.link, "--port", arguments.board, "chat", "--json"],
+                                       input="Hello!\n", capture_output=True, text=True,
+                                       check=False, timeout=40)
+            if completed.returncode == 0:
+                raise CheckError("the 1 ms build replied")
+        except subprocess.TimeoutExpired:
+            pass
         time.sleep(5)
         info = board.wait_for_board()
         if not info["reset_by_watchdog"]:
