@@ -10,7 +10,9 @@ use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_trust::BundleKind;
 use anet_trust::PROJECTOR_FILE_NAME;
+use anet_trust::micro_model::MICRO_DEVICE_SIGNATURE_FILE;
 use anet_trust::sign::{BundleSpec, sign_bundle_directory};
+use anet_trust::{ModelRole, SignerKeyPair};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
@@ -30,8 +32,18 @@ fn refused(reason: impl Into<String>) -> ServeError {
 /// The files to stage, in the order their bytes arrive, under the names the
 /// bundle uses: `<name>.gguf` for the model and `mmproj.gguf` for a
 /// projector (TMF-5).
+/// The name the model file is stored under: a board model is no GGUF file (specs/0073, DGW-1).
+fn entry_name(name: &str, role: &ModelRole) -> String {
+    if role.is_micro_chat() {
+        format!("{name}.bin")
+    } else {
+        format!("{name}.gguf")
+    }
+}
+
 fn staged_files(
     description: &ModelImportDescription,
+    role: &ModelRole,
     max_total_bytes: u64,
 ) -> Result<Vec<(String, u64)>, ServeError> {
     let mut model_seen = false;
@@ -42,7 +54,10 @@ fn staged_files(
         let staged_name = match file.name.as_str() {
             MODEL_IMPORT_FILE if !model_seen => {
                 model_seen = true;
-                format!("{}.gguf", description.name)
+                entry_name(&description.name, role)
+            }
+            PROJECTOR_FILE_NAME if role.is_micro_chat() => {
+                return Err(refused("a board model takes no projector"));
             }
             PROJECTOR_FILE_NAME if !projector_seen => {
                 projector_seen = true;
@@ -78,12 +93,27 @@ fn staged_files(
 
 /// The description's checks, for the request-body fuzz target
 /// (specs/0067, TMF-13).
+/// The board's signature of the model (specs/0105's device signature), made here while the importer
+/// holds the site key and kept beside the model, so an upload later needs no key (DGW-1, DGW-5).
+fn write_device_signature(
+    staging: &std::path::Path,
+    entry: &str,
+    signer: &SignerKeyPair,
+) -> Result<(), ServeError> {
+    let model_path = staging.join(entry);
+    let model = std::fs::read(&model_path).map_err(ServeError::io("read", &model_path))?;
+    let signature_path = staging.join(MICRO_DEVICE_SIGNATURE_FILE);
+    std::fs::write(&signature_path, signer.sign_micro_model(&model))
+        .map_err(ServeError::io("write", &signature_path))
+}
+
 #[cfg(fuzzing)]
 pub(super) fn fuzz_description(body: &[u8], max_total_bytes: u64) {
     if let Ok(description) = serde_json::from_slice::<ModelImportDescription>(body) {
         let _ = validate_model_name(&description.name);
-        let _ = import_role(description.role.as_deref());
-        let _ = staged_files(&description, max_total_bytes);
+        if let Ok(role) = import_role(description.role.as_deref()) {
+            let _ = staged_files(&description, &role, max_total_bytes);
+        }
     }
 }
 
@@ -115,7 +145,7 @@ pub(super) async fn import(
     .await?;
     validate_model_name(&description.name)?;
     let role = import_role(description.role.as_deref())?;
-    let files = staged_files(&description, settings.model_max_import_bytes)?;
+    let files = staged_files(&description, &role, settings.model_max_import_bytes)?;
     let staging = crate::service::private_subdirectory(&state.import_directory)?;
     let outcome = async {
         stage_files(&mut reader, &staging, &files).await?;
@@ -127,9 +157,12 @@ pub(super) async fn import(
             kind: BundleKind::Base,
             version: description.version,
             base_bundle: None,
-            entry: format!("{}.gguf", description.name),
+            entry: entry_name(&description.name, &role),
         };
         tokio::task::spawn_blocking(move || {
+            if spec.role.is_micro_chat() {
+                write_device_signature(&staged_directory, &spec.entry, &signer)?;
+            }
             sign_bundle_directory(&staged_directory, &spec, &signer)?;
             Ok::<_, ServeError>(store.import(&session_for_import, &staged_directory)?)
         })
@@ -170,8 +203,12 @@ mod tests {
 
     #[test]
     fn the_model_and_projector_are_staged_under_the_bundle_names() {
-        let staged =
-            staged_files(&description(&[("model.gguf", 10), ("mmproj.gguf", 5)]), 100).unwrap();
+        let staged = staged_files(
+            &description(&[("model.gguf", 10), ("mmproj.gguf", 5)]),
+            &ModelRole::explanation(),
+            100,
+        )
+        .unwrap();
         assert_eq!(
             staged,
             vec![
@@ -184,7 +221,7 @@ mod tests {
     #[test]
     fn bad_descriptions_are_refused() {
         let refusal = |files: &[(&str, u64)], limit: u64| {
-            staged_files(&description(files), limit)
+            staged_files(&description(files), &ModelRole::explanation(), limit)
                 .unwrap_err()
                 .to_string()
         };
@@ -207,5 +244,22 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_board_model_is_staged_as_bin_and_takes_no_projector() {
+        let role = ModelRole::micro_chat();
+        assert_eq!(
+            staged_files(&description(&[("model.gguf", 10)]), &role, 100).unwrap(),
+            vec![("site-model.bin".to_string(), 10)]
+        );
+        assert!(matches!(
+            staged_files(
+                &description(&[("model.gguf", 10), ("mmproj.gguf", 5)]),
+                &role,
+                100
+            ),
+            Err(ServeError::ModelImportRefused(_))
+        ));
     }
 }

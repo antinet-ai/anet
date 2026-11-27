@@ -4,6 +4,7 @@
 //! shape or, on `/v1/messages`, the Anthropic Messages shape.
 
 mod audio;
+mod board;
 mod body;
 pub mod bounds;
 mod bundles;
@@ -373,6 +374,7 @@ pub fn router(state: AppState) -> Router {
             post(model_import::import).layer(DefaultBodyLimit::disable()),
         )
         .route("/v1/status", get(status))
+        .route("/v1/board/key", get(board::device_key))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/messages", post(messages::messages))
         .route("/v1/messages/count_tokens", post(messages::count_tokens))
@@ -667,10 +669,11 @@ pub(super) fn import_role(role: Option<&str>) -> Result<ModelRole, ServeError> {
     match role {
         None | Some(ModelRole::EXPLANATION) => Ok(ModelRole::explanation()),
         Some(ModelRole::EMBEDDING) => Ok(ModelRole::embedding()),
+        Some(ModelRole::MICRO_CHAT) => Ok(ModelRole::micro_chat()),
         Some(other) => Err(ServeError::Bound {
             field: "role",
             reason: format!(
-                "{other:?} is not a role a site may import; explanation and embedding are"
+                "{other:?} is not a role a site may import; explanation, embedding and micro-chat are"
             ),
         }),
     }

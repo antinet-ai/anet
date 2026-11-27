@@ -12,6 +12,9 @@ use crate::keys::SignerKeyPair;
 pub const MICRO_MODEL_DOMAIN: &[u8] = b"anet micro model v1\n";
 pub const MICRO_MODEL_SIGNATURE_BYTES: usize = 64;
 pub const MICRO_DEVICE_KEY_BYTES: usize = 32;
+/// The bundle file that holds a board model's device signature beside the model, so the bundle's
+/// own signature covers it (specs/0073, DGW-1).
+pub const MICRO_DEVICE_SIGNATURE_FILE: &str = "device.sig";
 
 /// The message a model's signature covers: the domain string, then the model's SHA-512.
 pub fn micro_model_message(model: &[u8]) -> Vec<u8> {
@@ -19,6 +22,15 @@ pub fn micro_model_message(model: &[u8]) -> Vec<u8> {
     message.extend_from_slice(MICRO_MODEL_DOMAIN);
     message.extend_from_slice(digest(&SHA512, model).as_ref());
     message
+}
+
+impl crate::keys::SignerPublicKeys {
+    /// The key a device holds to check model signatures this signer makes.
+    pub fn micro_device_key(&self) -> [u8; MICRO_DEVICE_KEY_BYTES] {
+        let mut fixed = [0u8; MICRO_DEVICE_KEY_BYTES];
+        fixed.copy_from_slice(self.ed25519_bytes());
+        fixed
+    }
 }
 
 impl SignerKeyPair {

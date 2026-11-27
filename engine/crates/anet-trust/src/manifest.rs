@@ -38,6 +38,8 @@ impl ModelRole {
     pub const EMBEDDING: &'static str = "embedding";
     /// A model that turns speech into text (specs/0097).
     pub const TRANSCRIPTION: &'static str = "transcription";
+    /// A chat model that runs on a microcontroller board plugged in over USB (specs/0073, DGW-1).
+    pub const MICRO_CHAT: &'static str = "micro-chat";
 
     pub fn new(name: impl Into<String>) -> Result<Self, ManifestError> {
         let name = name.into();
@@ -71,6 +73,10 @@ impl ModelRole {
         Self(Self::TRANSCRIPTION.to_string())
     }
 
+    pub fn micro_chat() -> Self {
+        Self(Self::MICRO_CHAT.to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -89,6 +95,10 @@ impl ModelRole {
 
     pub fn is_transcription(&self) -> bool {
         self.0 == Self::TRANSCRIPTION
+    }
+
+    pub fn is_micro_chat(&self) -> bool {
+        self.0 == Self::MICRO_CHAT
     }
 
     /// Whether the chat runtime loads bundles of this role: explanation
