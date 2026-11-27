@@ -4,7 +4,7 @@
 |---|---|
 | Status | Approved |
 | Implements | specs/0069's planned 0073 (the device gateway), for boards plugged into the site's machine over USB; specs/0080 HWC-11 ("one service, one model store, one log"); specs/0113 Out of scope ("wiring chat records into `anet`'s log") |
-| Affects | `engine/crates/anet-serve` (a board host for chat models), `engine/crates/anet-cli` (`anet import --role micro-chat`, `anet board key`), `engine/crates/anet-trust` (the `micro-chat` role, the site key's device key), `engine/crates/anet-records` (board replies), `engine/crates/anet-micro-link` (used by the service; fuzz targets for its decoders), `security/threat-model.md`, `docs/micro-esp32s3.md`, `TODO.md` |
+| Affects | `engine/crates/anet-serve` (a board host for chat models), `engine/crates/anet-cli` (`anet import --role micro-chat`, `anet board key`), `engine/crates/anet-trust` (the `micro-chat` role, the site key's device key), `engine/crates/anet-records` (board replies), `engine/crates/anet-micro-link` (used by the service; fuzz targets for its decoders; the prompt part), `micro/targets/esp32s3/chat/link` (the prompt part, DGW-13), `security/threat-model.md`, `docs/micro-esp32s3.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-28 ("Approve as drafted") |
 
 ## Problem and outcome
@@ -59,6 +59,7 @@ Out of scope:
 | DGW-5 | WHEN the board does not hold the requested model (its SHA-256 differs) and the caller may load models, the service SHALL upload the model with the device signature its bundle carries, and serve the request once the board has verified and loaded it. IF the caller may not load models, THEN the request SHALL be refused, as for any model not loaded. |
 | DGW-6 | The service SHALL serve a request whose messages are the board's current conversation plus one new user message by sending that message alone, and a request holding one user message by starting a new conversation on the board first. IF a request's messages fit neither, or its system prompt is not the board's, THEN it SHALL be refused with an error naming why, and the board's conversation SHALL be left as it was. |
 | DGW-7 | The reply SHALL stream to the caller as the board writes it. WHEN the caller goes away or stops the reply, the service SHALL stop the board's reply. |
+| DGW-13 | The chat firmware SHALL send, once per reply and before its first text part (or its record, for a reply with no text), an answer part of kind 2 holding the prompt's token count and the context used (u32 each), so the service reports the prompt's tokens when the reply starts streaming, as for every other model. `anet-micro-link` SHALL decode it. |
 | DGW-8 | WHEN a board reply ends, the service SHALL record it in `anet`'s records with the time, the model's name, version and digest, the board's target and kernels, the prompt and reply token counts, the tokens per second, the context used and why the reply ended. The message and the reply text SHALL NOT be recorded. |
 | DGW-9 | The service SHALL log in the security log every upload to a board (who, which model and version, the result) and every request refused by DGW-4, DGW-5 or DGW-6. |
 | DGW-10 | One board SHALL serve one request at a time; a second request while one runs SHALL wait or be refused as the engine's other single-model runtimes do. |
@@ -74,6 +75,7 @@ Out of scope:
 | DGW-4 to DGW-7, DGW-10 | Service tests against `anet-micro-link`'s scripted device: a new conversation, a follow-on message, a mismatched history and a foreign system prompt refused, a stopped reply, an upload when the digest differs, an Operator refused an upload, none and several boards. Then on the ESP32-S3R8 board: `anet run codon` uploads once, chats, and a second `anet run codon` starts at once; running an earlier version uploads it. | Owed. |
 | DGW-8, DGW-9 | Service tests read the records and the security log after a reply, an upload and each refusal; the board run's records are checked too. | Owed. |
 | DGW-11 | The fuzz target's run, with time and executions recorded. | Owed. |
+| DGW-13 | The chat link tests (host) and `anet-micro-link`'s tests: the part arrives once, before the first text; the board's parity run still gives 10 of 10. | Owed. |
 | DGW-12 | Review. | Owed. |
 
 ## Design
@@ -106,3 +108,4 @@ Out of scope:
 - 2026-11-28: Drafted at Ibrahim Rayamah's request ("do it then"), after he chose `anet run codon` over renaming the link tool.
 - 2026-11-28: Approved by Ibrahim Rayamah as drafted: no encryption on the USB cable link, one board per machine, the board's built-in system prompt.
 - 2026-11-28: Corrected during implementation, before any code: the device signature is made at `anet import` and kept in the bundle (DGW-1, DGW-5), because the site key may be used only by principals allowed `ImportBundle`, while uploads are made by principals allowed `LoadModel` (product programs among them, who may not import). Approved by Ibrahim Rayamah ("Approve the fix").
+- 2026-11-28: Found during implementation, before any engine code: the API reports a request's prompt tokens when the reply starts, but the board gave them only in its final record, which would mean a false 0 or a reply held back until it ends. DGW-13 adds a prompt part the firmware sends before the first text. Approved by Ibrahim Rayamah ("Approve DGW-13").
