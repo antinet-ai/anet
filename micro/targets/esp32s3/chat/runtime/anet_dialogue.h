@@ -1,6 +1,6 @@
 #ifndef ANET_DIALOGUE_H
 #define ANET_DIALOGUE_H
-/* Chat engine: SmolLM2 chat template, token history, context policy, greedy decoding with the
+/* Chat engine: ChatML chat template, token history, context policy, greedy decoding with the
  * output-only n-gram loop breaker and the prior-reply n-gram ban, UTF-8-safe streaming. Plain C99, shared by the host
  * (libanet_chat.so, tools/chat_host.py) and the ESP32-S3 firmware. No allocation and no IO: the
  * history is caller-provided, every other buffer (encode scratch, token bytes) lives in the
@@ -52,7 +52,7 @@ extern "C" {
 #define ANET_DIALOGUE_MAX_USER 1024    /* longest user message in bytes (longer: ANET_CHAT_STOP_TOOLONG) */
 #define ANET_DIALOGUE_TOK_BYTES 64     /* token byte strings the engine can stream (>= max_tok_bytes) */
 #define ANET_DIALOGUE_PIECE 16         /* longest template piece (E("\n"), E("assistant\n")) in ids */
-#define ANET_DIALOGUE_SYSTEM "You are a helpful AI assistant named SmolLM, trained by Hugging Face"
+#define ANET_DIALOGUE_SYSTEM "You are Antinet Codon, a helpful AI assistant made by Antinet"
 
 #define ANET_CHAT_ERR_LOGITS -11        /* the forward produced a NaN or infinite logit */
 
