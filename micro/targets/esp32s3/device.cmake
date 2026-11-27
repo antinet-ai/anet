@@ -7,11 +7,19 @@ if(NOT IS_DIRECTORY "${ANET_MICRO_THIRD_PARTY}/esp-nn")
   message(FATAL_ERROR "esp-nn is missing: run micro/scripts/fetch-third-party")
 endif()
 
+# The chat image (specs/0113) has its own partition table and settings over the shared ones.
+set(ANET_MICRO_ESP32S3_PARTITIONS "${ANET_MICRO_DEVICE_DIRECTORY}/partitions.csv")
+set(ANET_MICRO_ESP32S3_IMAGE_DEFAULTS "")
+if(ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat")
+  set(ANET_MICRO_ESP32S3_PARTITIONS "${ANET_MICRO_DEVICE_DIRECTORY}/chat/firmware/partitions.csv")
+  set(ANET_MICRO_ESP32S3_IMAGE_DEFAULTS "${ANET_MICRO_DEVICE_DIRECTORY}/chat/firmware/sdkconfig.defaults")
+endif()
+
 # Kconfig takes the partition table's path as a string, so it is written with this checkout's
 # absolute path beside the build's sdkconfig.
 set(ANET_MICRO_ESP32S3_PARTITION_DEFAULTS "${CMAKE_BINARY_DIR}/sdkconfig.partitions")
 file(WRITE "${ANET_MICRO_ESP32S3_PARTITION_DEFAULTS}"
-  "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"${ANET_MICRO_DEVICE_DIRECTORY}/partitions.csv\"\n")
+  "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"${ANET_MICRO_ESP32S3_PARTITIONS}\"\n")
 
 include("$ENV{IDF_PATH}/tools/cmake/idf.cmake")
 idf_build_component("${ANET_MICRO_THIRD_PARTY}/esp-nn")
@@ -28,10 +36,14 @@ idf_build_process(esp32s3
     freertos
     vfs
     spi_flash
+    heap
+    esp_rom
+    esp_hw_support
     esp-nn
   SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig"
   SDKCONFIG_DEFAULTS
     "${ANET_MICRO_DEVICE_DIRECTORY}/sdkconfig.defaults"
+    ${ANET_MICRO_ESP32S3_IMAGE_DEFAULTS}
     "${ANET_MICRO_ESP32S3_PARTITION_DEFAULTS}"
   BUILD_DIR "${CMAKE_BINARY_DIR}")
 

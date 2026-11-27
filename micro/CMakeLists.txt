@@ -192,7 +192,7 @@ set_property(CACHE ANET_MICRO_ESP32S3_IMAGE PROPERTY STRINGS decision chat)
 if(NOT ANET_MICRO_ESP32S3_IMAGE MATCHES "^(decision|chat)$")
   message(FATAL_ERROR "ANET_MICRO_ESP32S3_IMAGE must be decision or chat")
 endif()
-if(NOT ANET_MICRO_DEVICE OR ANET_MICRO_ESP32S3)
+if(NOT ANET_MICRO_DEVICE OR (ANET_MICRO_ESP32S3 AND ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat"))
   add_subdirectory(targets/esp32s3/chat)
 endif()
 

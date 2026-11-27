@@ -201,6 +201,8 @@ static size_t pretok_end(const anet_chat_tok *t, const uint8_t *s, size_t n, siz
 /* ---- BPE ---- */
 
 static uint16_t merge_rank(const anet_chat_tok *t, uint16_t a, uint16_t b, uint16_t *id) {
+    /* Set on every path: callers merge only pairs whose rank they found, which GCC cannot see. */
+    *id = 0xFFFF;
     uint32_t key = (uint32_t)a << 16 | b, mask = (1u << t->hash_bits) - 1;
     uint32_t h = (uint32_t)(key * HASH_MUL) >> (32 - t->hash_bits);
     for (uint32_t probe = 0; probe <= mask; probe++) {

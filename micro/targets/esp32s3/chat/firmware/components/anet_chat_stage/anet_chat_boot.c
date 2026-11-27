@@ -6,7 +6,6 @@
 #include <string.h>
 #include "esp32s3/rom/cache.h"
 #include "esp_heap_caps.h"
-#include "esp_partition.h"
 #include "esp_timer.h"
 
 static size_t al16(size_t n) { return (n + 15) & ~(size_t)15; }
@@ -18,29 +17,6 @@ static int fail(char *err, size_t n, const char *fmt, ...) {
     vsnprintf(err, n, fmt, ap);
     va_end(ap);
     return -1;
-}
-
-int anet_chat_boot_load(anet_chat_model *m, anet_chat_boot_info *bi, char *err, size_t err_n) {
-    const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "model");
-    if (!part) return fail(err, err_n, "no 'model' partition");
-    bi->part_addr = part->address;
-    anet_chat_header hdr;
-    if (esp_partition_read(part, 0, &hdr, sizeof hdr) != ESP_OK || hdr.magic != ANET_CHAT_MAGIC)
-        return fail(err, err_n, "no pack in 'model' partition @0x%" PRIx32 " (magic 0x%08" PRIx32 ")", part->address,
-                    hdr.magic);
-    bi->img_len = (size_t)hdr.payload_off + hdr.payload_len;
-    if (bi->img_len > part->size)
-        return fail(err, err_n, "pack length %u exceeds partition %u", (unsigned)bi->img_len, (unsigned)part->size);
-    esp_partition_mmap_handle_t mh;
-    int64_t t0 = esp_timer_get_time();
-    esp_err_t e = esp_partition_mmap(part, 0, bi->img_len, ESP_PARTITION_MMAP_DATA, &bi->img, &mh);
-    bi->t_map_us = esp_timer_get_time() - t0;
-    if (e != ESP_OK) return fail(err, err_n, "mmap %u B: %s", (unsigned)bi->img_len, esp_err_to_name(e));
-    t0 = esp_timer_get_time();
-    int r = anet_chat_model_init(m, bi->img, bi->img_len);
-    bi->t_init_us = esp_timer_get_time() - t0;
-    if (r) return fail(err, err_n, "anet_chat_model_init = %d", r);
-    return 0;
 }
 
 // Bump allocator over one block (never freed); an overflow sets bad and returns the base.
@@ -107,11 +83,15 @@ int anet_chat_boot_stage(anet_chat_model *m, anet_chat_state *s, const anet_chat
     size_t f_n = (size_t)h->dim * 2 + xb + q_dim + (size_t)h->n_heads * seq + (size_t)h->hidden * 2 + kv_dim * 2;
     bi->in_bytes = al16(lut_b) + al16((size_t)m->act_npad) + f_n * sizeof(float) + 16 * 12;
     bump in = {heap_caps_malloc(bi->in_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), 0, bi->in_bytes, 0};
+    bi->internal = in.base;
     bi->arena = heap_caps_aligned_alloc(64, bi->arena_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bump ps = {bi->arena, 0, bi->arena_bytes, 0};
-    if (!in.base || !ps.base)
-        return fail(err, err_n, "alloc internal %u B (%s), psram arena %u B (%s)", (unsigned)bi->in_bytes,
-                    in.base ? "ok" : "failed", (unsigned)bi->arena_bytes, ps.base ? "ok" : "failed");
+    if (!in.base || !ps.base) {
+        int r = fail(err, err_n, "alloc internal %u B (%s), psram arena %u B (%s)", (unsigned)bi->in_bytes,
+                     in.base ? "ok" : "failed", (unsigned)bi->arena_bytes, ps.base ? "ok" : "failed");
+        anet_chat_boot_release(bi);
+        return r;
+    }
     memset(in.base, 0, bi->in_bytes);
 
     // core units: flash mmap -> PSRAM arena (priority order), the model points there; the rest
@@ -119,8 +99,11 @@ int anet_chat_boot_stage(anet_chat_model *m, anet_chat_state *s, const anet_chat
     int64_t t0 = esp_timer_get_time();
     size_t staged = anet_chat_stage_apply(m, &bi->plan, bi->arena);
     bi->t_copy_us = esp_timer_get_time() - t0;
-    if (staged != bi->plan.psram_bytes)
-        return fail(err, err_n, "core copy %u B != planned %u B", (unsigned)staged, (unsigned)bi->plan.psram_bytes);
+    if (staged != bi->plan.psram_bytes) {
+        int r = fail(err, err_n, "core copy %u B != planned %u B", (unsigned)staged, (unsigned)bi->plan.psram_bytes);
+        anet_chat_boot_release(bi);
+        return r;
+    }
     ps.used = staged;
     memset(bi->arena + staged, 0, bi->arena_bytes - staged);
 
@@ -141,11 +124,17 @@ int anet_chat_boot_stage(anet_chat_model *m, anet_chat_state *s, const anet_chat
     s->key_s = take(&ps, bi->kvs_bytes, 64);
     s->value_s = take(&ps, bi->kvs_bytes, 64);
     s->logits = take(&ps, bi->logit_bytes, 64);
-    if (in.bad || ps.bad)
-        return fail(err, err_n, "%s overflow (internal %u/%u, arena %u/%u)", in.bad ? "internal block" : "arena",
-                    (unsigned)in.used, (unsigned)in.size, (unsigned)ps.used, (unsigned)ps.size);
-    if (!anet_chat_attn_simd_ok(m, s)) // never run the slow portable attention silently
-        return fail(err, err_n, "attn SIMD off: %s", anet_chat_attn_simd_off_reason(m, s));
+    if (in.bad || ps.bad) {
+        int r = fail(err, err_n, "%s overflow (internal %u/%u, arena %u/%u)", in.bad ? "internal block" : "arena",
+                     (unsigned)in.used, (unsigned)in.size, (unsigned)ps.used, (unsigned)ps.size);
+        anet_chat_boot_release(bi);
+        return r;
+    }
+    if (!anet_chat_attn_simd_ok(m, s)) { // never run the slow portable attention silently
+        int r = fail(err, err_n, "attn SIMD off: %s", anet_chat_attn_simd_off_reason(m, s));
+        anet_chat_boot_release(bi);
+        return r;
+    }
     return 0;
 }
 
@@ -161,4 +150,13 @@ int anet_chat_boot_autoload(const anet_chat_boot_info *bi, int on) {
     int e = Cache_Config_DCache_Region_Autoload(&r0);
     Cache_Enable_DCache_Autoload();
     return e;
+}
+
+void anet_chat_boot_release(anet_chat_boot_info *bi) {
+    anet_chat_boot_autoload(bi, 0);
+    heap_caps_free(bi->arena);
+    heap_caps_free(bi->internal);
+    bi->arena = NULL;
+    bi->internal = NULL;
+    bi->arena_bytes = 0;
 }

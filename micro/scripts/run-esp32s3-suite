@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Builds the micro tier's suite for the ESP32-S3 and, given a board, runs it there (specs/0112,
 # ES3-2, ES3-4 and ES3-5). With --firmware, builds the link firmware with the given 32-byte device
-# key instead and, given a board, flashes it and leaves it running.
+# key instead and, given a board, flashes it and leaves it running. With --chat, builds the chat
+# firmware of specs/0113 the same way; --step-bound-ms sets its watchdog's bound on each step.
 #
 # Usage: micro/scripts/run-esp32s3-suite [--kernels esp_nn|reference] [--board <serial port>]
-#          [--firmware <device key file>]
+#          [--firmware <device key file> | --chat <device key file> [--step-bound-ms <ms>]]
 #
 # ESP-IDF, the Xtensa toolchain and CMake are read from vendor/micro-esp32s3-downloads and checked by
 # SHA-256 when the image is built; the build itself runs with --network none. The board is flashed
@@ -15,17 +16,24 @@ set -euo pipefail
 kernels="esp_nn"
 board=""
 device_key=""
+image="decision"
+step_bound_ms="30000"
 while [ $# -gt 0 ]; do
   case "$1" in
     --kernels) kernels="${2:?--kernels needs esp_nn or reference}"; shift 2 ;;
     --board) board="${2:?--board needs a serial port}"; shift 2 ;;
     --firmware) device_key="${2:?--firmware needs a device key file}"; shift 2 ;;
+    --chat) device_key="${2:?--chat needs a device key file}"; image="chat"; shift 2 ;;
+    --step-bound-ms) step_bound_ms="${2:?--step-bound-ms needs milliseconds}"; shift 2 ;;
     *) echo "run-esp32s3-suite: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 case "$kernels" in
   esp_nn|reference) ;;
   *) echo "run-esp32s3-suite: --kernels must be esp_nn or reference" >&2; exit 2 ;;
+esac
+case "$step_bound_ms" in
+  ''|*[!0-9]*|0*) echo "run-esp32s3-suite: --step-bound-ms must be a whole number above zero" >&2; exit 2 ;;
 esac
 
 repository="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -64,20 +72,26 @@ for archive in "$idf_archive" "$toolchain" "$cmake_archive"; do
 done
 cp "$target_directory/idf-python-requirements.txt" "$target_directory/espidf.constraints.v6.1.txt" "$downloads/"
 
-image="anet-micro-esp32s3:0112-${platform#linux/}"
-if ! image_log=$(docker build --platform "$platform" -t "$image" -f "$repository/micro/docker/esp32s3.Dockerfile" \
+build_image="anet-micro-esp32s3:0112-${platform#linux/}"
+if ! image_log=$(docker build --platform "$platform" -t "$build_image" -f "$repository/micro/docker/esp32s3.Dockerfile" \
     --build-arg "BASE_IMAGE=$base" \
     --build-arg "IDF_ARCHIVE=$idf_archive" --build-arg "IDF_SHA256=$idf_sha256" \
     --build-arg "TOOLCHAIN_ARCHIVE=$toolchain" --build-arg "TOOLCHAIN_SHA256=$toolchain_sha256" \
     --build-arg "CMAKE_ARCHIVE=$cmake_archive" --build-arg "CMAKE_SHA256=$cmake_sha256" \
     "$downloads" 2>&1); then
   echo "$image_log" >&2
-  echo "run-esp32s3-suite: the image did not build" >&2
+  echo "run-esp32s3-suite: the build image did not build" >&2
   exit 1
 fi
 
 mkdir -p "$output"
-if [ -n "$device_key" ]; then
+if [ "$image" = "chat" ]; then
+  name="chat-firmware-$step_bound_ms"
+  program="anet_chat_firmware"
+  elf="targets/esp32s3/chat/firmware/anet_chat_firmware"
+  cp "$device_key" "$output/device.key"
+  options="-DANET_MICRO_BUILD_TESTS=OFF -DANET_MICRO_ESP32S3_IMAGE=chat -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key -DANET_CHAT_STEP_BOUND_MS=$step_bound_ms"
+elif [ -n "$device_key" ]; then
   name="firmware-$kernels"
   program="anet_micro_firmware"
   elf="targets/esp32s3/firmware/anet_micro_firmware"
@@ -92,7 +106,7 @@ fi
 build="$output/$name"
 rm -rf "$build"
 docker run --rm --network none --platform "$platform" \
-  -v "$repository:/antinet:ro" -v "$output:/out" "$image" bash -c "
+  -v "$repository:/antinet:ro" -v "$output:/out" "$build_image" bash -c "
     set -euo pipefail
     cmake -S /antinet/micro -B /out/$name -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
       -DANET_MICRO_THIRD_PARTY=/antinet/vendor/micro -DANET_MICRO_KERNELS=$kernels $options \
