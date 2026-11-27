@@ -1,18 +1,21 @@
 //! The host side of a microcontroller's serial link (specs/0112, ES3-13). It sends the requests of
-//! micro/src/link/service.h, one at a time, and refuses any answer that breaks the frame rules or
-//! answers another request. Bytes outside frames are the device's log and are kept apart.
+//! micro/src/link/service.h, and the chat requests of specs/0113, one at a time, and refuses any
+//! answer that breaks the frame rules or answers another request. Bytes outside frames are the
+//! device's log and are kept apart.
 
+pub mod chat;
 pub mod frame;
 pub mod records;
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+pub use chat::{ChatInfo, ChatLoadRecord, ChatRecord};
 use frame::{ANSWER_BIT, ERROR_TYPE, Frame, Parsed, Parser, RequestType};
 pub use records::{Answer, DeviceError, Info, LoadRecord};
 
 /// The device's code for a request that is out of sequence; its answer names the next sequence.
-const SEQUENCE_ERROR: u16 = 2;
+pub(crate) const SEQUENCE_ERROR: u16 = 2;
 const CHUNK_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +40,10 @@ pub enum LinkError {
     Record(&'static str),
     #[error("the model is empty")]
     EmptyModel,
+    #[error("a chat model is uploaded with put_chat, whose record is the chat firmware's")]
+    ChatModelThroughPut,
+    #[error("a message of {size} bytes is outside the 1 to 1024 bytes the board takes")]
+    MessageSize { size: usize },
 }
 
 /// What kind of model an upload carries.
@@ -44,12 +51,22 @@ pub enum LinkError {
 pub enum ModelKind {
     Runtime = 0,
     Trees = 1,
+    Chat = 2,
+}
+
+/// What a device's information request answers: the decision firmware's record or the chat
+/// firmware's, told apart by the record's version.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum DeviceInfo {
+    Decision(Info),
+    Chat(ChatInfo),
 }
 
 pub struct Link<T: Read + Write> {
-    transport: T,
+    pub(crate) transport: T,
     parser: Parser,
-    sequence: u32,
+    pub(crate) sequence: u32,
     device_log: Vec<u8>,
 }
 
@@ -68,7 +85,11 @@ impl<T: Read + Write> Link<T> {
         std::mem::take(&mut self.device_log)
     }
 
-    fn read_frame(&mut self, deadline: Instant, limit: Duration) -> Result<Frame, LinkError> {
+    pub(crate) fn read_frame(
+        &mut self,
+        deadline: Instant,
+        limit: Duration,
+    ) -> Result<Frame, LinkError> {
         let mut byte = [0u8; 1];
         loop {
             if Instant::now() > deadline {
@@ -88,7 +109,7 @@ impl<T: Read + Write> Link<T> {
         }
     }
 
-    fn exchange(
+    pub(crate) fn exchange(
         &mut self,
         request: RequestType,
         payload: &[u8],
@@ -126,7 +147,7 @@ impl<T: Read + Write> Link<T> {
 
     /// Sends a request, and when the device answers that it expects another sequence (after
     /// either side restarted), sends it once more with that sequence.
-    fn request(
+    pub(crate) fn request(
         &mut self,
         request: RequestType,
         payload: &[u8],
@@ -145,6 +166,16 @@ impl<T: Read + Write> Link<T> {
         records::decode_info(&self.request(RequestType::Info, &[], Duration::from_secs(10))?)
     }
 
+    pub fn device_info(&mut self) -> Result<DeviceInfo, LinkError> {
+        let payload = self.request(RequestType::Info, &[], Duration::from_secs(10))?;
+        match payload.get(..2) {
+            Some([low, high]) if u16::from_le_bytes([*low, *high]) == chat::CHAT_INFO_VERSION => {
+                Ok(DeviceInfo::Chat(chat::decode_chat_info(&payload)?))
+            }
+            _ => Ok(DeviceInfo::Decision(records::decode_info(&payload)?)),
+        }
+    }
+
     /// Writes a signed model into the device's inactive slot; the device verifies it and serves
     /// it, or refuses it and keeps serving the model it had.
     pub fn put(
@@ -153,6 +184,20 @@ impl<T: Read + Write> Link<T> {
         signature: &[u8; 64],
         kind: ModelKind,
     ) -> Result<LoadRecord, LinkError> {
+        if kind == ModelKind::Chat {
+            return Err(LinkError::ChatModelThroughPut);
+        }
+        records::decode_load(&self.upload(model, signature, kind, Duration::from_secs(120))?)
+    }
+
+    /// Sends an upload's begin, chunks and end, and gives the end's answer.
+    pub(crate) fn upload(
+        &mut self,
+        model: &[u8],
+        signature: &[u8; 64],
+        kind: ModelKind,
+        end_limit: Duration,
+    ) -> Result<Vec<u8>, LinkError> {
         if model.is_empty() {
             return Err(LinkError::EmptyModel);
         }
@@ -169,7 +214,7 @@ impl<T: Read + Write> Link<T> {
             payload.extend_from_slice(chunk);
             self.request(RequestType::PutChunk, &payload, Duration::from_secs(30))?;
         }
-        records::decode_load(&self.request(RequestType::PutEnd, &[], Duration::from_secs(120))?)
+        self.request(RequestType::PutEnd, &[], end_limit)
     }
 
     pub fn infer(&mut self, input: &[u8]) -> Result<Answer, LinkError> {

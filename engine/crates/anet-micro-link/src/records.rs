@@ -120,13 +120,13 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
-    fn name(&mut self) -> Result<String, LinkError> {
+    pub(crate) fn name(&mut self) -> Result<String, LinkError> {
         let length = usize::from(self.u8()?);
         String::from_utf8(self.take(length)?.to_vec())
             .map_err(|_| LinkError::Record("a name is not UTF-8"))
     }
 
-    fn hex(&mut self, count: usize) -> Result<String, LinkError> {
+    pub(crate) fn hex(&mut self, count: usize) -> Result<String, LinkError> {
         Ok(self
             .take(count)?
             .iter()
@@ -147,6 +147,7 @@ fn kind_name(kind: u8) -> Result<&'static str, LinkError> {
     match kind {
         0 => Ok("runtime"),
         1 => Ok("trees"),
+        2 => Ok("chat"),
         _ => Err(LinkError::Record("an unknown model kind")),
     }
 }

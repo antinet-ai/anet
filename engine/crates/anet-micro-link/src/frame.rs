@@ -18,6 +18,8 @@ pub enum RequestType {
     PutEnd = 0x04,
     Infer = 0x05,
     Rollback = 0x06,
+    Chat = 0x07,
+    ChatReset = 0x08,
 }
 
 pub const ERROR_TYPE: u8 = 0x7F;
