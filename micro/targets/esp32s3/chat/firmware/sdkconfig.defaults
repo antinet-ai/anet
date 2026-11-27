@@ -1,0 +1,15 @@
+# The chat firmware's settings over micro/targets/esp32s3/sdkconfig.defaults (specs/0113).
+
+# The model's core and its KV cache take most of the PSRAM, sized from what the heap reports free,
+# so no variable of the image is placed there.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=n
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=n
+CONFIG_SPIRAM_RODATA=n
+CONFIG_SPIRAM_XIP_FROM_PSRAM=n
+
+# The cache the runtime's staging and prefetch were measured with.
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+CONFIG_FREERTOS_HZ=1000

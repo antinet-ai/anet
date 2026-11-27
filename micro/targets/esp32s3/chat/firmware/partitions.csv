@@ -1,0 +1,7 @@
+# The ESP32-S3 N16R8 layout of the chat firmware (specs/0113): one app, the state record of
+# specs/0112 at the same place as the decision firmware's, and one chat model filling the rest of
+# the 16 MB flash (ES3C-8). There is no NVS or PHY partition, because the image has no radio.
+# Name,       Type, SubType, Offset,   Size
+model_state,  data, 0x40,    0x9000,   0x2000
+factory,      app,  factory, 0x10000,  0x180000
+chat_model,   data, 0x42,    0x190000, 0xE70000

@@ -1,4 +1,5 @@
 #include "anet_chat_dual.h"
+#include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -37,12 +38,13 @@ void anet_chat_dual_init(void) {
     if (s_task) return;
     s_go = xSemaphoreCreateBinary();
     s_done = xSemaphoreCreateBinary();
-    configASSERT(s_go && s_done);
+    /* configASSERT is compiled out of release builds, so a failure must stop the board here. */
+    if (!s_go || !s_done) ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
     /* stack: anet_chat_attn_heads' frame is ~3.5 KiB (4 V rows as float, 2 KiB at head_dim 128, plus
      * the int8 q buffer of up to 8 heads, ~1.2 KiB); dprobe prints the high-water mark */
     BaseType_t ok = xTaskCreatePinnedToCore(worker, "anet_chat_w1", 6144, NULL,
                                             configMAX_PRIORITIES - 2, &s_task, 1);
-    configASSERT(ok == pdPASS);
+    if (ok != pdPASS) ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
 }
 
 TaskHandle_t anet_chat_dual_worker(void) { return s_task; }

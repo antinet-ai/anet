@@ -1,6 +1,6 @@
 #ifndef ANET_CHAT_BOOT_H
 #define ANET_CHAT_BOOT_H
-/* Device boot shared by firmware/app and firmware/chat (ESP32-S3 only): mmap the pack, stage the
+/* Device staging for the chat firmware (ESP32-S3 only): stage the
  * core into one PSRAM arena (anet_chat_stage.h policy, flash spill when it does not all fit), allocate
  * the state, and the DCache autoload over exactly that arena. No printing: each firmware reports
  * from anet_chat_boot_info and handles failures its own way (err holds one line, no "ANET_CHAT FAIL" prefix).
@@ -28,15 +28,11 @@ typedef struct {
 } anet_chat_boot_cfg;
 
 typedef struct {
-    /* anet_chat_boot_load */
-    const void *img;
-    size_t img_len;
-    uint32_t part_addr;
-    int64_t t_map_us, t_init_us;
     /* anet_chat_boot_stage */
     size_t ps_free, ps_big;  /* PSRAM free / largest block before staging */
     anet_chat_stage_plan plan;    /* core: psram_bytes staged, flash_bytes spilled */
     uint8_t *arena;          /* 64-aligned */
+    uint8_t *internal;       /* the internal block (LUT, activations, floats) */
     size_t arena_bytes;      /* multiple of 64 */
     size_t kv_bytes;         /* each of S.key_q / S.value_q */
     size_t kvs_bytes;        /* each of S.key_s / S.value_s */
@@ -48,9 +44,6 @@ typedef struct {
     int64_t t_copy_us;       /* core copy flash -> PSRAM */
 } anet_chat_boot_info;
 
-/* mmap the whole pack from the `model` partition and anet_chat_model_init (full-image CRC32). */
-int anet_chat_boot_load(anet_chat_model *m, anet_chat_boot_info *bi, char *err, size_t err_n);
-
 /* Stage the core and fill every buffer of s (seq_len, LUT, activations, floats, KV, logits);
  * anet_chat_attn_simd_ok must hold. 0 or -1 (err set). */
 int anet_chat_boot_stage(anet_chat_model *m, anet_chat_state *s, const anet_chat_boot_cfg *cfg, anet_chat_boot_info *bi, char *err,
@@ -59,5 +52,9 @@ int anet_chat_boot_stage(anet_chat_model *m, anet_chat_state *s, const anet_chat
 /* DCache autoload (miss trigger, size 3) over exactly the arena (on), or disabled (off). Returns the
  * ROM region-config result (0 ok). */
 int anet_chat_boot_autoload(const anet_chat_boot_info *bi, int on);
+
+/* Frees what anet_chat_boot_stage took (the autoload is switched off first), so a new model can
+ * be staged; the model and state that pointed into it must not be used again. */
+void anet_chat_boot_release(anet_chat_boot_info *bi);
 
 #endif
