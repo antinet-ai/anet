@@ -49,7 +49,7 @@ In:
 Out:
 - `windows-x86_64` releases, added when the Windows pass of specs/0053 and 0054 has run (TODO.md).
 - The vision tier in public releases (`release.sh --vision`), which waits for 0044 and its build images in the registry.
-- Runtime bundles (OpenVINO, ONNX Runtime) and models. A self-serve site signs them with its own vendor key, as `examples/home-site/setup-site.sh` does; shipping signed ones is its own spec.
+- Runtime bundles (OpenVINO, ONNX Runtime) and models. A self-serve site signs them with its own vendor key using `anet-sign`; shipping signed ones is its own spec.
 - A way to withdraw a bad release (specs/0054, out).
 - The gates of TODO.md "Release gates", owed for 1.0.
 

@@ -59,7 +59,7 @@ impl ScoringModes {
 }
 
 /// Each sensor is judged against its own noise floor, keyed by the sensor
-/// name its cases carry (specs/0078, MORE-2).
+/// name its cases carry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatternTaskConfig {
     pub floors: BTreeMap<String, NoiseFloor>,
@@ -92,8 +92,7 @@ impl PatternTask {
     }
 
     /// The noise floor of `sensor`; a sensor the settings give no
-    /// reference for is refused, never judged against another's floor
-    /// (specs/0078, MORE-3).
+    /// reference for is refused, never judged against another's floor.
     pub fn floor_for(&self, sensor: &str) -> Result<NoiseFloor, TaskError> {
         self.config.floors.get(sensor).copied().ok_or_else(|| {
             TaskError::Case(format!(
@@ -261,8 +260,8 @@ impl Task for PatternTask {
     }
 }
 
-/// The task's site settings `config` over the service (specs/0023, VEN-1;
-/// specs/0078, MORE-2): a reference series and scale for each sensor, the
+/// The task's site settings `config` over the service (specs/0023, VEN-1):
+/// a reference series and scale for each sensor, the
 /// urgency bands and the scoring modes. `floors` is a list so a repeated
 /// sensor name is seen, where a JSON object would keep the last silently.
 #[derive(Debug, Deserialize)]
@@ -340,7 +339,7 @@ impl JsonTask for PatternTask {
     fn from_config(config: &serde_json::Value) -> Result<Self, TaskError> {
         if config.get("floor").is_some() {
             return Err(TaskError::Config(
-                "floor: one reference for the whole task is no longer taken; give floors, a list of {sensor, reference, scale}, one per sensor (specs/0078)".to_string(),
+                "floor: one reference for the whole task is no longer taken; give floors, a list of {sensor, reference, scale}, one per sensor".to_string(),
             ));
         }
         let parsed: ConfigJson = serde_json::from_value(config.clone())
@@ -590,7 +589,7 @@ mod tests {
         }
     }
 
-    /// MORE-2: one window, judged against each sensor's own floor.
+    /// One window, judged against each sensor's own floor.
     #[test]
     fn each_sensor_is_judged_against_its_own_floor() {
         let task = PatternTask::from_config(&config_with(serde_json::json!([
@@ -612,7 +611,7 @@ mod tests {
         assert!(noisy.confidence > 0.95, "{}", noisy.confidence);
     }
 
-    /// MORE-3: a sensor with no reference is refused before the model
+    /// A sensor with no reference is refused before the model
     /// runs and again when its outputs are read.
     #[test]
     fn a_sensor_without_a_reference_is_refused() {
@@ -632,7 +631,7 @@ mod tests {
         }
     }
 
-    /// MORE-3: empty, unnamed, repeated and unsound floors and the old
+    /// Empty, unnamed, repeated and unsound floors and the old
     /// single-reference form are refused, naming the sensor.
     #[test]
     fn unsound_floors_are_refused() {

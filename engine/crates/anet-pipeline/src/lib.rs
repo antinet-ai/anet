@@ -67,7 +67,7 @@ pub trait Task: Send + Sync {
     fn name(&self) -> &str;
     fn build_input(&self, case: &Self::Case) -> Result<TaskInput, TaskError>;
     /// Reads the model's outputs for `case`, the case `build_input` was
-    /// given (specs/0078, MORE-1).
+    /// given.
     fn interpret(&self, case: &Self::Case, outputs: &[NamedTensor]) -> Result<Verdict, TaskError>;
     /// What the explainer is told about the case.
     fn summarise(&self, case: &Self::Case) -> String;

@@ -35,7 +35,7 @@ Make the bind error say what actually happened, and give the test's long sensor 
 
 In scope: the bind error message; the test's settings.
 
-Out of scope: the floor rule itself (specs/0078 kept it on purpose), and the socket path limit.
+Out of scope: the floor rule itself (a sensor without its own reference is refused on purpose), and the socket path limit.
 
 ## Requirements
 
