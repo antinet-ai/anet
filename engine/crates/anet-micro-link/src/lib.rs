@@ -241,8 +241,13 @@ const ESP32S3_USB_SERIAL_JTAG: u16 = 0x1001;
 /// product IDs. With none or several plugged in, the caller must name the port, since picking
 /// one would talk to a board nobody chose.
 pub fn find_board() -> Result<String, LinkError> {
-    let ports =
-        serialport::available_ports().map_err(|error| LinkError::ListPorts(error.to_string()))?;
+    pick_board(
+        serialport::available_ports().map_err(|error| LinkError::ListPorts(error.to_string()))?,
+    )
+}
+
+/// The one ESP32-S3 among `ports`, as `find_board` chooses it.
+fn pick_board(ports: Vec<serialport::SerialPortInfo>) -> Result<String, LinkError> {
     let mut boards: Vec<String> = ports
         .into_iter()
         .filter(|port| {

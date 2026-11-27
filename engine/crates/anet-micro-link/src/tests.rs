@@ -343,3 +343,41 @@ fn text_before_the_prompt_part_is_refused() {
         Err(LinkError::Record("the reply's parts are out of order"))
     ));
 }
+
+fn usb_port(name: &str, vid: u16, pid: u16) -> serialport::SerialPortInfo {
+    serialport::SerialPortInfo {
+        port_name: name.to_string(),
+        port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
+            vid,
+            pid,
+            serial_number: None,
+            manufacturer: None,
+            product: None,
+        }),
+    }
+}
+
+#[test]
+fn the_one_board_is_found_and_none_or_several_are_named() {
+    let board = || usb_port("/dev/cu.usbmodem101", 0x303A, 0x1001);
+    let other = usb_port("/dev/cu.usbserial-1", 0x1A86, 0x7523);
+    assert_eq!(
+        pick_board(vec![
+            board(),
+            usb_port("/dev/tty.usbmodem101", 0x303A, 0x1001),
+            other.clone(),
+        ])
+        .expect("one board"),
+        "/dev/cu.usbmodem101"
+    );
+    assert!(matches!(pick_board(vec![other]), Err(LinkError::NoBoard)));
+    match pick_board(vec![
+        board(),
+        usb_port("/dev/cu.usbmodem201", 0x303A, 0x1001),
+    ]) {
+        Err(LinkError::SeveralBoards(ports)) => {
+            assert_eq!(ports, vec!["/dev/cu.usbmodem101", "/dev/cu.usbmodem201"]);
+        }
+        other => panic!("expected several boards, got {other:?}"),
+    }
+}
