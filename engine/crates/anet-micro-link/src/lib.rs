@@ -44,6 +44,12 @@ pub enum LinkError {
     ChatModelThroughPut,
     #[error("a message of {size} bytes is outside the 1 to 1024 bytes the board takes")]
     MessageSize { size: usize },
+    #[error("the serial ports could not be listed: {0}")]
+    ListPorts(String),
+    #[error("no ESP32-S3 board is plugged in over USB; plug one in, or name its port with --port")]
+    NoBoard,
+    #[error("several ESP32-S3 boards are plugged in ({}); name one with --port", .0.join(", "))]
+    SeveralBoards(Vec<String>),
 }
 
 /// What kind of model an upload carries.
@@ -223,6 +229,35 @@ impl<T: Read + Write> Link<T> {
 
     pub fn rollback(&mut self) -> Result<LoadRecord, LinkError> {
         records::decode_load(&self.request(RequestType::Rollback, &[], Duration::from_secs(120))?)
+    }
+}
+
+/// Espressif's USB serial and JTAG unit, which every ESP32-S3 board answers on.
+const ESPRESSIF_USB_VENDOR: u16 = 0x303A;
+const ESP32S3_USB_SERIAL_JTAG: u16 = 0x1001;
+
+/// The serial port of the one ESP32-S3 board plugged in over USB, found by its USB vendor and
+/// product IDs. With none or several plugged in, the caller must name the port, since picking
+/// one would talk to a board nobody chose.
+pub fn find_board() -> Result<String, LinkError> {
+    let ports =
+        serialport::available_ports().map_err(|error| LinkError::ListPorts(error.to_string()))?;
+    let mut boards: Vec<String> = ports
+        .into_iter()
+        .filter(|port| {
+            matches!(&port.port_type, serialport::SerialPortType::UsbPort(usb)
+                if usb.vid == ESPRESSIF_USB_VENDOR && usb.pid == ESP32S3_USB_SERIAL_JTAG)
+        })
+        .map(|port| port.port_name)
+        // macOS lists each device twice; its call-out device (/dev/cu.*) is the one to open.
+        .filter(|name| !name.starts_with("/dev/tty."))
+        .collect();
+    boards.sort();
+    boards.dedup();
+    match boards.len() {
+        0 => Err(LinkError::NoBoard),
+        1 => Ok(boards.remove(0)),
+        _ => Err(LinkError::SeveralBoards(boards)),
     }
 }
 
