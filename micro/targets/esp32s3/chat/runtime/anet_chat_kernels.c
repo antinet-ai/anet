@@ -1,5 +1,6 @@
 #include "anet_chat_kernels.h"
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -28,9 +29,19 @@ void anet_chat_act_quant(anet_chat_act *a, const float *x, int n) {
     a->f = x;
     a->lut_type = ANET_CHAT_LUT_NONE;
     float absmax = 0.0f;
+    int finite = 1;
     for (int i = 0; i < n; i++) {
         float v = fabsf(x[i]);
+        if (!(v <= FLT_MAX)) finite = 0;
         if (v > absmax) absmax = v;
+    }
+    /* A NaN or infinite input has no int8 value (the conversion is undefined behaviour, found by
+     * the loader fuzz target, specs/0113 ES3C-11); the NaN scale carries it through every product,
+     * so the logits come out non-finite and the reply is refused (ANET_CHAT_ERR_LOGITS). */
+    if (!finite) {
+        a->scale = NAN;
+        memset(a->q, 0, (size_t)a->n_pad);
+        return;
     }
     if (absmax == 0.0f) {
         a->scale = 0.0f;
@@ -38,8 +49,12 @@ void anet_chat_act_quant(anet_chat_act *a, const float *x, int n) {
         return;
     }
     float inv = 127.0f / absmax;
+    /* A range so small that 127 / absmax overflows would make 0 * inf a NaN (found by the loader
+     * fuzz target); dividing first keeps every ratio within [-1, 1]. Normal ranges keep the
+     * multiply, so their values, and the board's replies, are unchanged. */
+    const int tiny_range = !(inv <= FLT_MAX);
     for (int i = 0; i < n; i++) {
-        float r = round_half_away(x[i] * inv);
+        float r = round_half_away(tiny_range ? (x[i] / absmax) * 127.0f : x[i] * inv);
         if (r > 127.0f) r = 127.0f;
         if (r < -127.0f) r = -127.0f;
         a->q[i] = (int8_t)r;
