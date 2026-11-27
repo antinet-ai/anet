@@ -1,20 +1,30 @@
 //! `anet-micro-link`: talks to one microcontroller over the serial port named on the command line
-//! (specs/0112, ES3-13) and prints each record the device answers with as JSON.
+//! (specs/0112, ES3-13, and specs/0113, ES3C-12) and prints each record the device answers with
+//! as JSON.
 //!
 //! Usage:
 //!   anet-micro-link --port <path> info
-//!   anet-micro-link --port <path> put <model> --signature <file> --kind runtime|trees
+//!   anet-micro-link --port <path> put <model> --signature <file> --kind runtime|trees|chat
 //!   anet-micro-link --port <path> infer <input file> [--repeat <runs>]
 //!   anet-micro-link --port <path> rollback
+//!   anet-micro-link --port <path> chat [--reset] [--json]
+//!
+//! `chat` sends each line read from standard input as a message: the reply prints as it streams,
+//! then its record. A line `/reset` starts a new conversation, as `--reset` does before the first
+//! message. With `--json`, each reply prints once, as one JSON line holding the message, the reply
+//! and its record. Pressing Enter at a terminal while a reply streams stops it.
 
-use std::io::Write;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::mpsc;
 
 use anet_micro_link::{Link, LinkError, ModelKind, open_serial};
 
 const USAGE: &str = "usage: anet-micro-link --port <path> info | put <model> --signature <file> \
-                     --kind runtime|trees | infer <input file> [--repeat <runs>] | rollback";
+                     --kind runtime|trees|chat | infer <input file> [--repeat <runs>] | rollback \
+                     | chat [--reset] [--json]";
+const RESET_LINE: &str = "/reset";
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
@@ -29,6 +39,8 @@ enum CliError {
     Link(#[from] LinkError),
     #[error("the record could not be printed: {0}")]
     Print(#[from] serde_json::Error),
+    #[error("standard output could not be written: {0}")]
+    Write(std::io::Error),
 }
 
 fn read(path: &str) -> Result<Vec<u8>, CliError> {
@@ -74,7 +86,7 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
     let mut stdout = std::io::stdout();
     match command.as_slice() {
         [name] if name.as_str() == "info" => {
-            let info = link.info();
+            let info = link.device_info();
             print_device_log(&mut link);
             serde_json::to_writer_pretty(&mut stdout, &info?)?;
         }
@@ -87,15 +99,23 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
             let kind = match option(arguments, "--kind")? {
                 Some("runtime") => ModelKind::Runtime,
                 Some("trees") => ModelKind::Trees,
+                Some("chat") => ModelKind::Chat,
                 _ => {
                     return Err(CliError::Usage(
-                        "put needs --kind runtime|trees".to_string(),
+                        "put needs --kind runtime|trees|chat".to_string(),
                     ));
                 }
             };
-            let record = link.put(&read(model)?, &signature, kind);
-            print_device_log(&mut link);
-            serde_json::to_writer_pretty(&mut stdout, &record?)?;
+            let model = read(model)?;
+            if kind == ModelKind::Chat {
+                let record = link.put_chat(&model, &signature);
+                print_device_log(&mut link);
+                serde_json::to_writer_pretty(&mut stdout, &record?)?;
+            } else {
+                let record = link.put(&model, &signature, kind);
+                print_device_log(&mut link);
+                serde_json::to_writer_pretty(&mut stdout, &record?)?;
+            }
         }
         [name, input] if name.as_str() == "infer" => {
             let input = read(input)?;
@@ -123,6 +143,13 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
             });
             serde_json::to_writer_pretty(&mut stdout, &summary)?;
         }
+        [name] if name.as_str() == "chat" => {
+            return chat(
+                &mut link,
+                arguments.iter().any(|argument| argument == "--reset"),
+                arguments.iter().any(|argument| argument == "--json"),
+            );
+        }
         [name] if name.as_str() == "rollback" => {
             let record = link.rollback();
             print_device_log(&mut link);
@@ -135,6 +162,100 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         source,
     })?;
     Ok(())
+}
+
+/// Standard input's lines, read on their own thread so a line typed while a reply streams can
+/// stop it.
+fn input_lines() -> mpsc::Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+fn chat<T: std::io::Read + std::io::Write>(
+    link: &mut Link<T>,
+    reset_first: bool,
+    json: bool,
+) -> Result<(), CliError> {
+    let at_terminal = std::io::stdin().is_terminal();
+    let lines = input_lines();
+    let mut stdout = std::io::stdout();
+    let written = |result: std::io::Result<()>| result.map_err(CliError::Write);
+    if reset_first {
+        let used = link.chat_reset();
+        print_device_log(link);
+        eprintln!("(new conversation: the system turn uses {} tokens)", used?);
+    }
+    loop {
+        if at_terminal && !json {
+            eprint!("> ");
+        }
+        let Ok(line) = lines.recv() else {
+            return Ok(());
+        };
+        if line.is_empty() {
+            continue;
+        }
+        if line == RESET_LINE {
+            let used = link.chat_reset();
+            print_device_log(link);
+            eprintln!("(new conversation: the system turn uses {} tokens)", used?);
+            continue;
+        }
+        let mut reply = Vec::new();
+        let mut display_error = None;
+        let record = link.chat(
+            line.as_bytes(),
+            |text| {
+                reply.extend_from_slice(text);
+                if !json && display_error.is_none() {
+                    if let Err(error) = stdout.write_all(text).and_then(|()| stdout.flush()) {
+                        display_error = Some(error);
+                    }
+                }
+            },
+            || at_terminal && lines.try_recv().is_ok(),
+        );
+        print_device_log(link);
+        let record = record?;
+        if let Some(error) = display_error {
+            return Err(CliError::Write(error));
+        }
+        if json {
+            // One flat line, with the same fields as anet-chat-host prints for the host build.
+            let mut line_record = serde_json::to_value(&record)?;
+            let fields = line_record
+                .as_object_mut()
+                .ok_or_else(|| CliError::Usage("a chat record is not a JSON object".into()))?;
+            fields.insert("prompt".into(), line.clone().into());
+            fields.insert(
+                "reply".into(),
+                String::from_utf8_lossy(&reply).into_owned().into(),
+            );
+            fields.insert(
+                "reply_hex".into(),
+                reply
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+                    .into(),
+            );
+            serde_json::to_writer(&mut stdout, &line_record)?;
+            written(writeln!(stdout))?;
+        } else {
+            written(writeln!(stdout))?;
+            serde_json::to_writer(&mut stdout, &record)?;
+            written(writeln!(stdout))?;
+        }
+        written(stdout.flush())?;
+    }
 }
 
 fn main() -> ExitCode {

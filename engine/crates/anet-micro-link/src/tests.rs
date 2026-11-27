@@ -3,18 +3,25 @@
 use super::*;
 use std::collections::VecDeque;
 
+/// One frame a scripted device answers with: type, its own sequence or the request's, payload.
+type Scripted = (u8, Option<u32>, Vec<u8>);
+
 /// Records what the host writes and answers each request with the next scripted reply, encoded
-/// with the request's sequence unless the reply names its own.
+/// with the request's sequence unless the reply names its own. A streamed reply is several frames.
 struct ScriptedDevice {
     written: Vec<u8>,
-    replies: VecDeque<(u8, Option<u32>, Vec<u8>)>,
+    replies: VecDeque<Vec<Scripted>>,
     pending: VecDeque<u8>,
     parser: Parser,
     noise: Vec<u8>,
 }
 
 impl ScriptedDevice {
-    fn new(replies: Vec<(u8, Option<u32>, Vec<u8>)>) -> Self {
+    fn new(replies: Vec<Scripted>) -> Self {
+        Self::streaming(replies.into_iter().map(|reply| vec![reply]).collect())
+    }
+
+    fn streaming(replies: Vec<Vec<Scripted>>) -> Self {
         Self {
             written: Vec::new(),
             replies: replies.into(),
@@ -42,13 +49,14 @@ impl Write for ScriptedDevice {
         self.written.extend_from_slice(bytes);
         for byte in bytes {
             if let Some(Parsed::Frame(request)) = self.parser.push(*byte) {
-                let (frame_type, sequence, payload) =
-                    self.replies.pop_front().expect("a scripted reply");
+                let frames = self.replies.pop_front().expect("a scripted reply");
                 self.pending.extend(self.noise.drain(..));
-                let reply =
-                    frame::encode(frame_type, sequence.unwrap_or(request.sequence), &payload)
-                        .expect("encodes");
-                self.pending.extend(reply);
+                for (frame_type, sequence, payload) in frames {
+                    let reply =
+                        frame::encode(frame_type, sequence.unwrap_or(request.sequence), &payload)
+                            .expect("encodes");
+                    self.pending.extend(reply);
+                }
             }
         }
         Ok(bytes.len())
@@ -171,4 +179,136 @@ fn an_empty_model_is_refused_before_anything_is_sent() {
         Err(LinkError::EmptyModel)
     ));
     assert!(link.transport.written.is_empty());
+}
+
+fn name_bytes(bytes: &mut Vec<u8>, text: &str) {
+    bytes.push(text.len() as u8);
+    bytes.extend_from_slice(text.as_bytes());
+}
+
+fn chat_part(text: &str) -> Scripted {
+    let mut payload = vec![0];
+    payload.extend_from_slice(text.as_bytes());
+    (RequestType::Chat as u8 | ANSWER_BIT, None, payload)
+}
+
+fn chat_record(end: u8) -> Scripted {
+    let mut payload = vec![1];
+    name_bytes(&mut payload, "esp32s3");
+    name_bytes(&mut payload, "anet-chat esp32s3 simd, two cores");
+    payload.extend([0x22; 32]);
+    for value in [40u32, 9, 3_000_000, 3_500_000, 2_571, 81, 512, 0] {
+        payload.extend(value.to_le_bytes());
+    }
+    payload.push(end);
+    payload.extend(0x93db_9cd8u32.to_le_bytes());
+    (RequestType::Chat as u8 | ANSWER_BIT, None, payload)
+}
+
+#[test]
+fn a_reply_streams_its_parts_then_its_record() {
+    let device = ScriptedDevice::streaming(vec![vec![
+        chat_part("The capital "),
+        chat_part("is Berlin."),
+        chat_record(0),
+    ]]);
+    let mut link = Link::new(device);
+    let mut parts = Vec::new();
+    let record = link
+        .chat(
+            b"Capital of Germany?",
+            |text| parts.push(text.to_vec()),
+            || false,
+        )
+        .expect("a reply");
+    assert_eq!(
+        parts,
+        vec![b"The capital ".to_vec(), b"is Berlin.".to_vec()]
+    );
+    assert_eq!((record.prompt_tokens, record.reply_tokens), (40, 9));
+    assert_eq!(record.end, "end of turn");
+    assert_eq!(record.history_fnv1a, "93db9cd8");
+    assert!((record.tokens_per_second - 2.571).abs() < 1e-9);
+    assert_eq!(link.sequence, 1);
+}
+
+#[test]
+fn a_stop_is_one_byte_sent_once() {
+    let device = ScriptedDevice::streaming(vec![vec![
+        chat_part("Once"),
+        chat_part(" upon"),
+        chat_record(3),
+    ]]);
+    let mut link = Link::new(device);
+    let record = link.chat(b"A story", |_| {}, || true).expect("a reply");
+    assert_eq!(record.end, "stop request");
+    let stops = link
+        .transport
+        .written
+        .iter()
+        .filter(|byte| **byte == 0x03)
+        .count();
+    assert_eq!(stops, 1);
+}
+
+#[test]
+fn a_refusal_during_a_reply_is_the_devices_error() {
+    let device = ScriptedDevice::streaming(vec![vec![
+        chat_part("Hel"),
+        (ERROR_TYPE, None, error_payload(10, 2)),
+    ]]);
+    let mut link = Link::new(device);
+    match link.chat(b"Hi", |_| {}, || false) {
+        Err(LinkError::Device(error)) => assert_eq!(error.code, 10),
+        other => panic!("expected the device's refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_message_outside_the_boards_limits_is_refused_before_sending() {
+    let mut link = Link::new(ScriptedDevice::new(vec![]));
+    assert!(matches!(
+        link.chat(&[], |_| {}, || false),
+        Err(LinkError::MessageSize { size: 0 })
+    ));
+    assert!(matches!(
+        link.chat(&[b'a'; 1025], |_| {}, || false),
+        Err(LinkError::MessageSize { size: 1025 })
+    ));
+    assert!(matches!(
+        link.put(&[1], &[0; 64], ModelKind::Chat),
+        Err(LinkError::ChatModelThroughPut)
+    ));
+    assert!(link.transport.written.is_empty());
+}
+
+#[test]
+fn the_chat_firmwares_information_is_told_apart_by_version() {
+    let mut payload = 2u16.to_le_bytes().to_vec();
+    name_bytes(&mut payload, "esp32s3");
+    name_bytes(&mut payload, "anet-chat esp32s3 simd, two cores");
+    name_bytes(
+        &mut payload,
+        "anet-micro esp32s3 chat firmware (specs/0113)",
+    );
+    payload.extend(3u32.to_le_bytes());
+    payload.extend([0, 2]);
+    payload.extend(14_488_320u32.to_le_bytes());
+    payload.extend([0x33; 32]);
+    payload.extend(0u32.to_le_bytes());
+    payload.extend(0u32.to_le_bytes());
+    payload.extend([0x44; 32]);
+    name_bytes(&mut payload, "the model's signature does not verify");
+    let device = ScriptedDevice::new(vec![(RequestType::Info as u8 | ANSWER_BIT, None, payload)]);
+    let mut link = Link::new(device);
+    match link.device_info().expect("decodes") {
+        DeviceInfo::Chat(info) => {
+            assert_eq!(info.model_state, "refused");
+            assert_eq!(
+                info.not_served_because,
+                "the model's signature does not verify"
+            );
+        }
+        other => panic!("expected the chat firmware's record, got {other:?}"),
+    }
 }
