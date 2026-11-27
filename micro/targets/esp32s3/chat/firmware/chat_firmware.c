@@ -13,6 +13,8 @@
 #include "chat_link.h"
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
+#include "esp32s3/rom/cache.h"
+#include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
@@ -52,6 +54,17 @@ typedef struct {
   anet_chat_boot_info staging;
   int send_gave_up;
 } Board;
+
+// ESP-IDF's restart, which its panic handler also takes, turns the data cache off but leaves the
+// cache's autoload on, and a restart resets only the CPUs. The next boot then enabled the cache with
+// autoload still aimed at the PSRAM arena before PSRAM was mapped, and the board hung where not even
+// a reset over USB reached it (found 2026-11-28 with a 1 ms watchdog bound, specs/0113 ES3C-7).
+// The link option -Wl,--wrap=esp_restart_noos routes every restart through here first.
+void __real_esp_restart_noos(void) __attribute__((noreturn));
+void IRAM_ATTR __attribute__((noreturn)) __wrap_esp_restart_noos(void) {
+  Cache_Disable_DCache_Autoload();
+  __real_esp_restart_noos();
+}
 
 static Board board;
 static anet_chat_link_platform platform;

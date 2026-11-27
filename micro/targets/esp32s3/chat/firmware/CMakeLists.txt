@@ -43,5 +43,7 @@ target_compile_definitions(anet_chat_firmware PRIVATE
   ANET_CHAT_SERVICE_PRIORITY=${ANET_CHAT_SERVICE_PRIORITY}
   ANET_CHAT_PREFETCH=${prefetch})
 target_compile_options(anet_chat_firmware PRIVATE ${ANET_MICRO_WARNINGS})
+# Every restart, a panic's included, switches the cache autoload off first (chat_firmware.c).
+target_link_options(anet_chat_firmware PRIVATE "-Wl,--wrap=esp_restart_noos")
 cmake_language(EVAL CODE
   "cmake_language(DEFER DIRECTORY [[${CMAKE_SOURCE_DIR}]] CALL idf_build_executable anet_chat_firmware)")
