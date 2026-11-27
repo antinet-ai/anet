@@ -181,7 +181,8 @@ def stopped_from_a_terminal(arguments) -> dict:
     """Runs `chat` with a terminal as its input, presses Enter once the reply streams, and gives
     the reply's record."""
     controller, terminal = pty.openpty()
-    process = subprocess.Popen([arguments.link, "--port", arguments.board, "chat"], stdin=terminal,
+    process = subprocess.Popen([arguments.link, "--port", arguments.board, "chat", "--records"],
+                               stdin=terminal,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     os.close(terminal)
     try:
