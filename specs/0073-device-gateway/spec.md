@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | specs/0069's planned 0073 (the device gateway), for boards plugged into the site's machine over USB; specs/0080 HWC-11 ("one service, one model store, one log"); specs/0113 Out of scope ("wiring chat records into `anet`'s log") |
 | Affects | `engine/crates/anet-serve` (a board host for chat models), `engine/crates/anet-cli` (`anet import --role micro-chat`, `anet board key`), `engine/crates/anet-trust` (the `micro-chat` role, the site key's device key), `engine/crates/anet-records` (board replies), `engine/crates/anet-micro-link` (used by the service; fuzz targets for its decoders), `security/threat-model.md`, `docs/micro-esp32s3.md`, `TODO.md` |
-| Approved by | |
+| Approved by | Ibrahim Rayamah, 2026-11-28 ("Approve as drafted") |
 
 ## Problem and outcome
 
@@ -95,12 +95,13 @@ Out of scope:
 
 ## Risks and open questions
 
-- **For the reviewer: encryption on the USB link.** The rules ask for encrypted traffic between components. The board is reached only over a USB cable to the machine running `anet`, with no network; physical access to the board is already not covered (specs/0112 ES3-15). This spec does not encrypt the cable link. Accept, or require an authenticated, encrypted session in the firmware first?
-- **For the reviewer: several boards.** One board per machine keeps the choice unambiguous. Several boards need a board identity (its MAC address in the board's information) and a way to name one; left for a later spec unless wanted now.
-- **For the reviewer: the system prompt.** The board's system prompt is built into the firmware, so `--system` and API system messages other than it are refused (DGW-6).
+- **Decided 2026-11-28 (approved as drafted): encryption on the USB link.** The rules ask for encrypted traffic between components. The board is reached only over a USB cable to the machine running `anet`, with no network; physical access to the board is already not covered (specs/0112 ES3-15). This spec does not encrypt the cable link. Accepted: no encryption on the cable link.
+- **Decided 2026-11-28 (approved as drafted): several boards.** One board per machine keeps the choice unambiguous. Several boards need a board identity (its MAC address in the board's information) and a way to name one; left for a later spec.
+- **Decided 2026-11-28 (approved as drafted): the system prompt.** The board's system prompt is built into the firmware, so `--system` and API system messages other than it are refused (DGW-6).
 - **Serial-port access for the service account.** On Linux the `anet` service account needs the serial device (the `dialout` group); `anet service install` must grant it, which widens the account's rights by one device class.
 - **Upload time.** The first `anet run codon` waits about two minutes for the upload and the board's load.
 
 ## Status log
 
 - 2026-11-28: Drafted at Ibrahim Rayamah's request ("do it then"), after he chose `anet run codon` over renaming the link tool.
+- 2026-11-28: Approved by Ibrahim Rayamah as drafted: no encryption on the USB cable link, one board per machine, the board's built-in system prompt.
