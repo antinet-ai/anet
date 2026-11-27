@@ -18,6 +18,25 @@ size_t anet_chat_lut_bytes(int n_pad) { return (size_t)(n_pad / 5) * 256 * sizeo
 size_t anet_chat_lut_q2_bytes(int n) { return (size_t)(anet_chat_pad16(n) / 4) * 256 * sizeof(int16_t); }
 uint32_t anet_chat_t158_row_bytes(int cols_pad) { return (uint32_t)(cols_pad / 5); }
 uint32_t anet_chat_q2_row_bytes(int cols_pad) { return (uint32_t)(cols_pad / 4); }
+size_t anet_chat_planes_bytes(int n) { return (size_t)((n + 63) / 64 * 64); }
+
+int anet_chat_q2_simd_eligible(int32_t type, uint32_t row_bytes) {
+    return ANET_CHAT_Q2_SIMD && type == ANET_CHAT_Q2 && row_bytes % 16 == 0;
+}
+
+void anet_chat_act_build_planes(anet_chat_act *a) {
+    int32_t sum = 0;
+    for (int column = 0; column < a->n; column++) sum += a->q[column];
+    const int blocks = (int)(anet_chat_planes_bytes(a->n) / 64);
+    for (int block = 0; block < blocks; block++)
+        for (int plane = 0; plane < 4; plane++)
+            for (int lane = 0; lane < 16; lane++) {
+                const int column = 64 * block + 4 * lane + plane;
+                a->planes[64 * block + 16 * plane + lane] = column < a->n ? a->q[column] : 0;
+            }
+    a->q_sum = sum;
+    a->planes_ready = 1;
+}
 
 static float round_half_away(float v) {
     return v < 0 ? -floorf(-v + 0.5f) : floorf(v + 0.5f);
@@ -28,6 +47,7 @@ void anet_chat_act_quant(anet_chat_act *a, const float *x, int n) {
     a->n_pad = anet_chat_pad20(n);
     a->f = x;
     a->lut_type = ANET_CHAT_LUT_NONE;
+    a->planes_ready = 0;
     float absmax = 0.0f;
     int finite = 1;
     for (int i = 0; i < n; i++) {
@@ -276,6 +296,20 @@ static ANET_CHAT_HOT void matvec_lut(const anet_chat_tensor *w, const anet_chat_
     }
 }
 
+#if ANET_CHAT_Q2_SIMD
+int32_t anet_chat_q2_simd_dot(const uint8_t *row, const int8_t *planes, int blocks);
+
+static ANET_CHAT_HOT void matvec_q2_simd(const anet_chat_tensor *w, const anet_chat_act *a, float *out, int lo, int hi) {
+    const int blocks = (int)(w->row_bytes / 16);
+    const int32_t code_offset = 3 * a->q_sum;
+    for (int r = lo; r < hi; r++) {
+        const uint8_t *row = w->data + (size_t)r * w->row_bytes;
+        const int32_t acc = 2 * anet_chat_q2_simd_dot(row, a->planes, blocks) - code_offset;
+        out[r] = (float)acc * w->scale[r] * a->scale;
+    }
+}
+#endif
+
 static ANET_CHAT_HOT void matvec_i8(const anet_chat_tensor *w, const anet_chat_act *a, float *out, int lo, int hi) {
     for (int r = lo; r < hi; r++) {
         const int8_t *p = (const int8_t *)(w->data + (size_t)r * w->row_bytes);
@@ -320,8 +354,16 @@ ANET_CHAT_HOT void anet_chat_matvec(const anet_chat_tensor *w, const anet_chat_a
     assert(anet_chat_lut_ok(w, a)); /* once per call: a T158 table cannot serve a Q2 matrix, or vice versa */
 #endif
     switch (w->type) {
-    case ANET_CHAT_T158:
-    case ANET_CHAT_Q2: matvec_lut(w, a, out, row_lo, row_hi); break;
+    case ANET_CHAT_Q2:
+#if ANET_CHAT_Q2_SIMD
+        if (w->simd) {
+            matvec_q2_simd(w, a, out, row_lo, row_hi);
+            break;
+        }
+#endif
+        matvec_lut(w, a, out, row_lo, row_hi);
+        break;
+    case ANET_CHAT_T158: matvec_lut(w, a, out, row_lo, row_hi); break;
     case ANET_CHAT_I8: matvec_i8(w, a, out, row_lo, row_hi); break;
     default: matvec_f32(w, a, out, row_lo, row_hi); break;
     }

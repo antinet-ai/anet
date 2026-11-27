@@ -15,6 +15,7 @@ target_compile_options(anet_chat_runtime PRIVATE -ffp-contract=off -Wall -Wextra
 if(ANET_MICRO_ESP32S3)
   # The board's half: both cores, the PSRAM staging of the model's core and the cache prefetch.
   target_sources(anet_chat_runtime PRIVATE
+    runtime/anet_chat_q2_simd.S
     firmware/components/anet_chat/anet_chat_dual.c
     firmware/components/anet_chat_stage/anet_chat_stage.c
     firmware/components/anet_chat_stage/anet_chat_boot.c)
@@ -56,4 +57,9 @@ if(NOT ANET_MICRO_DEVICE)
   target_link_libraries(anet_chat_tests PRIVATE anet_chat_memory_board)
   target_compile_options(anet_chat_tests PRIVATE ${ANET_MICRO_WARNINGS})
   add_test(NAME anet_chat_tests COMMAND anet_chat_tests "${ANET_CHAT_TEST_MODEL}")
+
+  add_executable(anet_chat_kernel_tests tests/chat_kernel_tests.c)
+  target_link_libraries(anet_chat_kernel_tests PRIVATE anet_chat_runtime)
+  target_compile_options(anet_chat_kernel_tests PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME anet_chat_kernel_tests COMMAND anet_chat_kernel_tests "${ANET_CHAT_TEST_MODEL}")
 endif()

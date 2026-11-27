@@ -6,7 +6,7 @@
 #include "anet_chat.h"
 
 typedef struct {
-    size_t x, xb, xb2, q, att, hb, hb2, logits, xq, lut, key_cache, value_cache, kf, vf, key_q,
+    size_t x, xb, xb2, q, att, hb, hb2, logits, xq, lut, planes, key_cache, value_cache, kf, vf, key_q,
         value_q, key_s, value_s;
 } state_sizes;
 
@@ -27,6 +27,7 @@ static void sizes_for(const anet_chat_model *m, int seq_len, state_sizes *z) {
     z->logits = (size_t)h->vocab * sizeof(float);
     z->xq = m->need_q ? (size_t)m->act_npad : 0;
     z->lut = m->need_lut ? m->lut_bytes : 0;
+    z->planes = m->need_planes ? m->planes_bytes : 0;
     if (h->kv_type == 0) {
         z->key_cache = layers * seq * kv_dim * sizeof(float);
         z->value_cache = z->key_cache;
@@ -44,7 +45,7 @@ size_t anet_chat_state_bytes(const anet_chat_model *m, int seq_len) {
     if (seq_len < 1) return 0;
     state_sizes z;
     sizes_for(m, seq_len, &z);
-    return z.x + z.xb + z.xb2 + z.q + z.att + z.hb + z.hb2 + z.logits + z.xq + z.lut + z.key_cache +
+    return z.x + z.xb + z.xb2 + z.q + z.att + z.hb + z.hb2 + z.logits + z.xq + z.lut + z.planes + z.key_cache +
            z.value_cache + z.kf + z.vf + z.key_q + z.value_q + z.key_s + z.value_s;
 }
 
@@ -74,6 +75,7 @@ int anet_chat_state_alloc(anet_chat_state *s, const anet_chat_model *m, int seq_
     s->logits = take(z.logits, &failed);
     s->xq = take(z.xq, &failed);
     s->lut = take(z.lut, &failed);
+    s->planes = take(z.planes, &failed);
     s->key_cache = take(z.key_cache, &failed);
     s->value_cache = take(z.value_cache, &failed);
     s->kf = take(z.kf, &failed);
@@ -100,6 +102,7 @@ void anet_chat_state_free(anet_chat_state *s) {
     free(s->logits);
     free(s->xq);
     free(s->lut);
+    free(s->planes);
     free(s->key_cache);
     free(s->value_cache);
     free(s->kf);

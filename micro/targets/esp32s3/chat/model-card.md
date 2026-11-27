@@ -27,7 +27,7 @@ A chat model that lives entirely on a microcontroller. Antinet Codon Beta runs o
 | Parameters | 54 million, at 2 bits (ternary and 2-bit weights, int8 key-value cache) |
 | Shape | 20 layers, width 576, feed-forward 768, 8 query heads sharing 1 key-value head, 24,576-token vocabulary, 512-token context |
 | Runs on | Antinet's ESP32-S3 chat firmware: an ESP32-S3 with 16 MB of flash and 8 MB of octal PSRAM |
-| Speed on the board | 2.3 to 2.5 tokens/s; the first reply text 3 to 5 s after a message |
+| Speed on the board | 2.6 to 2.75 tokens/s; the first reply text 3 to 5 s after a message |
 
 ## Why it matters
 

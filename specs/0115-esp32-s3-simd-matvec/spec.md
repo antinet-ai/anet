@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | specs/0113 ES3C-10 (the same replies, made faster) |
 | Affects | `micro/targets/esp32s3/chat/runtime/` (a 2-bit SIMD kernel in assembly, the activation layout it reads, the choice between it and the table kernel), `micro/targets/esp32s3/chat/firmware/` (the dual-core split, a bandwidth probe and a kernel self-test), `micro/targets/esp32s3/chat/tests/`, `micro/targets/esp32s3/chat/model-card.md` (the speed line), `docs/micro-esp32s3.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-27 |
@@ -25,7 +25,7 @@ Run the chat model's 2-bit matrix-vector products on the ESP32-S3's SIMD unit, w
 - **Cited (ESP32-S3 Technical Reference Manual, PIE chapter):** eight 128-bit Q registers; `ee.vld.128.ip` loads 16 aligned bytes and post-increments; `ee.vsr.32` shifts each 32-bit lane right by SAR; `ee.andq` masks; `ee.vmulas.s8.accx` multiplies sixteen signed byte pairs and adds them into the 40-bit ACCX accumulator, exactly; `ee.vmulas.s8.accx.ld.ip` also loads the next operand in the same instruction.
 - **Read from source (existing open-source ESP32-S3 kernels):** a published 4-bit dot-product kernel unpacks 16 packed bytes with one `ee.vsr.32` and two `ee.andq`, then feeds them straight to `ee.vmulas.s8.accx`; a published int8 dot product pipelines its loads into `ee.vmulas.s8.accx.ld.ip`. The 2-bit case is the same loop with three shifts by 2 and four masks with `0x03`.
 - **Read from source (`anet_chat.c`):** the attention's SIMD code already relies on ESP-IDF v6.1 saving each task's PIE registers on a context switch and on one chat task per core.
-- **Not measured yet:** how fast the board can stream the weights. About 10 MB of the weights are read from PSRAM (octal, 80 MHz) and 3.9 MB, the output layer, from flash (QIO, 80 MHz) for every token. At 2.4 tokens/s that is about 24 MB/s from PSRAM and 9.4 MB/s from flash; if the chip's ceiling sits close to that, a faster kernel gains little. SMV-1 measures it before any kernel work.
+- **Measured by SMV-1 (2026-11-27), replacing an estimate made before it:** each token reads 5,971,968 matrix bytes from PSRAM and 7,520,256 from flash (the output layer and about 4 MB of layer matrices that do not fit beside the KV cache in 8 MB of PSRAM). The cheapest possible read loop reaches 89.6 to 91.2 MB/s from PSRAM (the same on one core and on two) and 32.4 MB/s from flash, so reading every weight once takes 298 ms: a ceiling of 3.34 tokens/s before any other work.
 
 ## Scope
 
@@ -51,22 +51,24 @@ Out:
 | SMV-3 | The SIMD kernel's integer sum for every row SHALL equal the sum `anet_chat_matvec_naive` computes for that row, for every column count the pack format allows and for rows of any count split across both cores. |
 | SMV-4 | WHEN a Q2 matrix's row size is not a multiple of 16 bytes, or the matrix is ternary, or the build is not for the ESP32-S3, the runtime SHALL use the table kernel, chosen once per matrix from its shape and type at load time. |
 | SMV-5 | WHEN an activation vector is quantized for Q2 matrices that use the SIMD kernel, the runtime SHALL build its SIMD layout and its sum Σ x once, and SHALL build the Q2 table only if a table-kernel Q2 matrix reads that vector. |
-| SMV-6 | IF the SIMD kernel is handed a matrix row or an activation layout that is not 16-byte aligned, THEN the runtime SHALL stop with an assertion naming the tensor, never read it unaligned. |
+| SMV-6 | Withdrawn 2026-11-27: the tensor's name is not known where the buffers are used, and an assertion is compiled out of release builds. Replaced by SMV-9. |
 | SMV-7 | WHEN the 10 parity prompts run, the board and the host build SHALL give the same reply bytes, token counts, ends and history FNV-1a as recorded for specs/0113 ES3C-10. |
-| SMV-8 | WHEN the 10 parity prompts run on the board, the generation speed SHALL be at least 3.0 tokens/s on every prompt, unless SMV-1 shows a ceiling below 3.0 tokens/s, in which case SMV-8 is withdrawn with the measured figures. |
+| SMV-8 | Withdrawn 2026-11-27 with the measured figures: the matrix work already runs at 97% of the read ceiling of SMV-1 with either kernel, and reading the weights (298 ms) plus the work outside the matrices (42 ms) allows at most about 2.93 tokens/s, so no kernel reaches 3.0. |
+| SMV-9 | IF a model needs the SIMD activation layout and the state supplies a layout buffer that is missing or not 16-byte aligned, THEN the forward pass SHALL return `ANET_CHAT_ERR_UNSUPPORTED` and compute nothing; matrix rows are covered by the loader's existing refusal of data not 64-byte aligned. |
 
 ## Verification
 
 | ID | Check | Evidence |
 |---|---|---|
-| SMV-1 | Probe build on the ESP32-S3R8 board with Codon Beta loaded; the result is recorded here with a chart before SMV-2 work begins. | Not run. |
-| SMV-2 | Disassembly of the firmware's kernel shows the `ee.vmulas.s8.accx` loop; the self-test of SMV-3 runs through it. | Not run. |
-| SMV-3 | Board self-test: random Q2 matrices with column counts 16 to 1024 in steps of 16, row counts 1 to 67, random int8 activations including −128 and 127, all codes 0 to 3, each through the SIMD kernel on one core and split over both, compared integer for integer against `anet_chat_matvec_naive`. Host unit test of the layout builder and Σ x. | Not run. |
-| SMV-4 | Host and board tests that a 144-byte row takes the SIMD kernel, a 4-byte-multiple row that is not a 16-byte multiple takes the table kernel, and a T158 matrix takes the table kernel. | Not run. |
-| SMV-5 | Test that a model with only SIMD-eligible Q2 matrices allocates no Q2 table, and the freed internal RAM is recorded from the heap report. | Not run. |
-| SMV-6 | Host test with a misaligned view: the assertion fires and names the tensor. | Not run. |
-| SMV-7 | `anet-micro-link chat --json` on the board and `anet-chat-host` on the 10 prompts of `micro/targets/esp32s3/chat/tests/parity-prompts.txt`, compared with the ES3C-10 record. | Not run. |
-| SMV-8 | Same run as SMV-7; tokens/s per prompt before and after, as a table and a chart. | Not run. |
+| SMV-1 | Probe build on the ESP32-S3R8 board with Codon Beta loaded; the result is recorded here with a chart before SMV-2 work begins. | Done 2026-11-27 on the ESP32-S3R8 board with Codon Beta (diagnostics build, `run-esp32s3-suite --chat <key> --diagnostics`): PSRAM 89.6 MB/s on one core and on two, flash 32.4 MB/s; 5.97 MB of matrices in PSRAM and 7.52 MB in flash; 299 ms to read them, a ceiling of 3.34 tokens/s. With the table kernel a step at positions 0 to 2 took 376 ms: layer matrices 196 ms, output layer 114 ms, table builds 27 ms, the rest 38 ms (2.66 tokens/s). The ceiling is above 3.0, so the kernel work went ahead. |
+| SMV-2 | Disassembly of the firmware's kernel shows the `ee.vmulas.s8.accx` loop; the self-test of SMV-3 runs through it. | Done: `xtensa-esp32s3-elf-objdump --disassemble=anet_chat_q2_simd_dot` shows the kernel in IRAM (0x40376748) with its loop of two `ee.vld.128.ip`, four `ee.andq`, three `ee.vsr.32`, three `ee.vmulas.s8.accx.ld.ip` and one `ee.vmulas.s8.accx`; the board self-test ran through it (SMV-3). |
+| SMV-3 | Board self-test: random Q2 matrices with column counts 16 to 1024 in steps of 16, row counts 1 to 67, random int8 activations including −128 and 127, all codes 0 to 3, each through the SIMD kernel on one core and split over both, compared integer for integer against `anet_chat_matvec_naive`. Host unit test of the layout builder and Σ x. | Done 2026-11-27: board self-test, 384 random Q2 matrices (column counts 16 to 1024 in steps of 16, row counts 1, 2, 3, 5, 17 and 67, activations including −128 and 127), 96 of them on the SIMD kernel, each on one core and split over both: 0 rows differ from `anet_chat_matvec_naive`, bit for bit. Host: `anet_chat_kernel_tests` checks the layout index by index for 10 widths, Σ x, and the kernel's sum formed lane by lane from the layout against `anet_chat_matvec_naive` on random matrices: 0 failures. |
+| SMV-4 | Host and board tests that a 144-byte row takes the SIMD kernel, a 4-byte-multiple row that is not a 16-byte multiple takes the table kernel, and a T158 matrix takes the table kernel. | Done: the same self-test sent the 288 matrices whose rows are not a whole number of 16 bytes through the table kernel, with 0 differences; `anet_chat_kernel_tests` checks that a 144- and a 192-byte Q2 row are eligible only on the ESP32-S3 build and that a 148-byte Q2 row, a T158 and an I8 matrix never are. The host build keeps the table kernel, and `anet_chat_tests` passes 8 of 8 on it. |
+| SMV-5 | Test that a model with only SIMD-eligible Q2 matrices allocates no Q2 table, and the freed internal RAM is recorded from the heap report. | Done 2026-11-27 (diagnostics build): with Codon Beta the board allocates no Q2 table (0 bytes) and a 768-byte layout; the internal block is 33,760 bytes, against about 131,300 bytes with the 98,304-byte table (computed from the same sizing code), so about 97.5 KB of internal RAM is freed; 242,491 bytes of internal RAM stay free after staging. The table-build time per step went from 27 ms to 0. |
+| SMV-6 | Withdrawn. | Withdrawn; see SMV-9. |
+| SMV-7 | `anet-micro-link chat --json` on the board and `anet-chat-host` on the 10 prompts of `micro/targets/esp32s3/chat/tests/parity-prompts.txt`, compared with the ES3C-10 record. | Done 2026-11-27: the 10 prompts of `micro/targets/esp32s3/chat/tests/parity-prompts.txt`, each in a new conversation, gave the same reply bytes, prompt and reply token counts, context used, dropped turns, ends, history FNV-1a and model SHA-256 on the board (`anet-micro-link chat --json`, `/reset` before each) and on the host (`anet-chat-host`): 10 of 10, with the SIMD firmware and again with the table-kernel firmware. |
+| SMV-8 | Same run as SMV-7; tokens/s per prompt before and after, as a table and a chart. | Withdrawn with figures. Measured on the board the same day, table-kernel firmware then SIMD firmware, tokens/s per prompt: Hello 2.57 → 2.73, capital of Germany 2.58 → 2.74, largest planet 2.56 → 2.72, three focus tips 2.54 → 2.70, thermometer 2.56 → 2.72, rain poem 2.44 → 2.59, days in a week 2.46 → 2.61, pump 2.56 → 2.73, sky colour 2.43 → 2.58, goodbye 2.58 → 2.75: 6.3% faster on average. A step at positions 0 to 2 went from 376 to 350 ms; the matrix time did not change (196 → 193 ms, 114 → 114 ms), the saving is the table build. |
+| SMV-9 | `anet_chat_kernel_tests`: Codon Beta marked as needing the layout, with a layout one byte off 16-byte alignment, then aligned. | Done 2026-11-27: the misaligned layout gives `ANET_CHAT_ERR_UNSUPPORTED`, the aligned one a normal step; 0 failures. |
 
 ## Design
 
@@ -91,11 +93,14 @@ Out:
 
 ## Risks and open questions
 
-- **Bandwidth ceiling:** if SMV-1 shows the weight reads already cap the speed near 2.5 tokens/s, the kernel cannot reach SMV-8; the spec then records the ceiling and stops, and the next lever is the memory clock (out of scope here).
-- **Cache behaviour:** the SIMD loads hit PSRAM through the 64 KiB data cache like the table kernel's; the SIMD kernel no longer competes with a 96 KiB table for the cache, which may help, but this is not measured.
+- **Bandwidth ceiling (found):** the matrix work is bound by reading the weights, not by arithmetic; flash reads take 232 of the 350 ms of a step. The next lever is the memory clocks (flash or PSRAM at 120 MHz), out of scope here and recorded in TODO.md.
+- **Diagnostics build:** `ANET_CHAT_DIAGNOSTICS` prints on the link's serial port before the link serves, so it is for measuring only; it is off by default and never in a release.
 - **Shapes:** only 16-byte-multiple rows take the SIMD kernel; a future model with other widths falls back to the table kernel by shape, which SMV-4 tests.
 
 ## Status log
 
 - 2026-11-27: Drafted at Ibrahim Rayamah's request ("lets do that"), after reading the chat's kernels and the open-source ESP32-S3 SIMD kernels.
 - 2026-11-27: Approved by Ibrahim Rayamah ("Approve, start").
+- 2026-11-27: Probe run (SMV-1): read ceiling 3.34 tokens/s, above 3.0, so the kernel work went ahead.
+- 2026-11-27: Amended, approved by Ibrahim Rayamah ("Approve, commit"): SMV-6 withdrawn and replaced by SMV-9 (an explicit refusal instead of an assertion compiled out of release builds); SMV-8 withdrawn with the measured figures (the matrix work runs at 97% of the read ceiling with either kernel).
+- 2026-11-27: Implemented: every evidence row records a check run on the board or the host.

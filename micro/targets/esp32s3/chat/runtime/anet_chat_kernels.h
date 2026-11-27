@@ -5,9 +5,17 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
+#include "sdkconfig.h"
 #define ANET_CHAT_HOT IRAM_ATTR
 #else
 #define ANET_CHAT_HOT
+#endif
+
+/* 1 where Q2 rows run on the ESP32-S3's SIMD unit (anet_chat_q2_simd.S), 0 elsewhere. */
+#if defined(__XTENSA__) && defined(CONFIG_IDF_TARGET_ESP32S3)
+#define ANET_CHAT_Q2_SIMD 1
+#else
+#define ANET_CHAT_Q2_SIMD 0
 #endif
 
 #ifdef __cplusplus
@@ -22,6 +30,7 @@ typedef struct {
     const uint8_t *data; /* 64-byte aligned (pack invariant); T158: row_bytes = cols_pad/5, cols_pad % 20 == 0;
                             Q2: row_bytes = cols_pad/4, cols_pad % 16 == 0 (both: rows multiple of 4 bytes) */
     const float *scale; /* NULL for F32 */
+    int32_t simd;       /* Q2 rows run on the SIMD kernel (anet_chat_q2_simd_eligible), set by the loader */
 } anet_chat_tensor;
 
 typedef struct {
@@ -33,6 +42,9 @@ typedef struct {
     const float *f;
     int32_t lut_type; /* anet_chat_wtype the table in lut was built for (ANET_CHAT_T158 / ANET_CHAT_Q2) or
                          ANET_CHAT_LUT_NONE: set by the full LUT builders, cleared by anet_chat_act_quant */
+    int8_t *planes;   /* caller-allocated, 16-byte aligned, anet_chat_planes_bytes(n) bytes, for SIMD Q2 rows */
+    int32_t q_sum;    /* sum of q[0..n), set with planes */
+    int32_t planes_ready; /* set by anet_chat_act_build_planes, cleared by anet_chat_act_quant */
 } anet_chat_act;
 
 #define ANET_CHAT_LUT_NONE 0
@@ -41,6 +53,7 @@ typedef struct {
  * n_pad == w->cols_pad, Q2 a Q2 table with n == w->cols. anet_chat_matvec asserts it once per call
  * (not per row) unless ANET_CHAT_LUT_CHECK is 0 (default: 0 under NDEBUG, else 1). */
 static inline int anet_chat_lut_ok(const anet_chat_tensor *w, const anet_chat_act *a) {
+    if (w->simd) return a->planes_ready && a->n == w->cols;
     if (w->type == ANET_CHAT_T158) return a->lut_type == ANET_CHAT_T158 && a->n_pad == w->cols_pad;
     if (w->type == ANET_CHAT_Q2) return a->lut_type == ANET_CHAT_Q2 && a->n == w->cols;
     return 1;
@@ -69,6 +82,14 @@ static inline int anet_chat_lut_ok(const anet_chat_tensor *w, const anet_chat_ac
  *    four lanes exactly once, so the biases cancel in each word and acc is exact; the bias lets
  *    the builder write two entries with one 32-bit add (no borrow between the int16 fields).
  *    anet_chat_matvec needs the Q2 LUT of a vector with a->n == w->cols. */
+/* SIMD Q2 kernel (ANET_CHAT_Q2_SIMD builds): acc = 2 * sum(c * q) - 3 * q_sum over the row, the
+ * same integer as the table kernel. It reads 64 columns per 16 row bytes, so it takes Q2 rows of a
+ * whole number of 16 bytes; the activations are read as planes: for each 64-column block b,
+ *     planes[64 b + 16 k + j] = q[64 b + 4 j + k]   (0 for columns >= n)
+ * so plane k of block b meets the codes at bits 2k..2k+1 of the block's 16 row bytes. */
+int anet_chat_q2_simd_eligible(int32_t type, uint32_t row_bytes);
+size_t anet_chat_planes_bytes(int n);
+void anet_chat_act_build_planes(anet_chat_act *a); /* sets planes, q_sum and planes_ready */
 int anet_chat_pad20(int n);
 int anet_chat_pad16(int n);
 size_t anet_chat_lut_bytes(int n_pad);  /* T158 LUT for n_pad = pad20(n) activations */

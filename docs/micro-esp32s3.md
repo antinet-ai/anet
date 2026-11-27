@@ -50,13 +50,14 @@ The first `anet run codon` uploads the model to the board (about two minutes) wh
 |---|---|---|
 | Fetch the model | Build machine | `micro/scripts/fetch-third-party` (installs `vendor/micro/antinet-codon/antinet-codon-1.0.0-beta.1-54m-2bit.bin`, checked by SHA-256) |
 | Build and flash the firmware | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chat <device key> --board <port>` |
+| Measure read speeds and step times, and self-test the kernels (never for a site) | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chat <device key> --diagnostics --board <port>` |
 | Sign the model | Build machine | `anet-sign micro-model <model> --key <signing-key.json> --out <signature>` |
 | Upload it | The host the board is plugged into | `anet-micro-link put <model> --signature <signature> --kind chat` |
 | Chat | The same host | `anet-micro-link chat` |
 
 `chat` sends each line typed as a message, and the reply prints as it streams. `/reset` starts a new conversation, and pressing Enter while a reply streams stops it. Each reply's record stays out of the conversation: `/record` prints the last one, `--records` prints each after its reply, and `--log <file>` appends each to a file as one JSON line, without the message or the reply. `--json` prints one JSON line a reply, record included, instead.
 
-**Limits.** The model has 54 million parameters at 2 bits and a 512-token context. It writes about 2.3 to 2.5 tokens a second, with the first text 3 to 5 seconds after a message, and the board takes about 20 seconds after a start to verify and load it. Its facts are often wrong: it is for small talk at a machine, and nobody may act on what it says. See `micro/targets/esp32s3/chat/model-card.md`.
+**Limits.** The model has 54 million parameters at 2 bits and a 512-token context. It writes about 2.6 to 2.75 tokens a second, with the first text 3 to 5 seconds after a message, and the board takes about 20 seconds after a start to verify and load it. Its facts are often wrong: it is for small talk at a machine, and nobody may act on what it says. See `micro/targets/esp32s3/chat/model-card.md`.
 
 **Signing and rollback.** The board verifies the model's signature at upload and at every start, before any byte of it is read, and serves nothing (saying why) when it does not verify. It keeps one model: an upload empties the slot before writing, so a stopped upload leaves nothing served, and an earlier version comes back by uploading it again from `anet`'s model store.
 

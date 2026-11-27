@@ -38,9 +38,11 @@ typedef struct {
     float inv_freq[ANET_CHAT_MAX_HEAD_DIM / 2]; /* RoPE: rope_theta^(-2i/head_dim), set by init */
     int act_npad;  /* pad20(max(dim, q_dim, hidden)): size of anet_chat_state.xq (set by init) */
     int need_q;    /* some matvec weight is I8/T158/Q2: anet_chat_state.xq required */
-    int need_lut;  /* some matvec weight is T158/Q2: anet_chat_state.lut required (lut_bytes) */
+    int need_lut;  /* some matvec weight is T158 or a table-kernel Q2: anet_chat_state.lut required (lut_bytes) */
     size_t lut_bytes; /* size of anet_chat_state.lut: max of anet_chat_lut_bytes(act_npad) if any weight is T158
                          and anet_chat_lut_q2_bytes(max(dim, q_dim, hidden)) if any is Q2; 0 if neither */
+    int need_planes;  /* some Q2 weight runs on the SIMD kernel: anet_chat_state.planes required */
+    size_t planes_bytes; /* size of anet_chat_state.planes: anet_chat_planes_bytes(max(dim, q_dim, hidden)) */
 } anet_chat_model;
 
 /* Validates the image (CRC32 over header+table+payload, alignment, geometry, shapes) and points
@@ -72,6 +74,7 @@ struct anet_chat_state {
     float *logits;        /* [vocab] */
     int8_t *xq;           /* [m->act_npad] if m->need_q */
     int16_t *lut;         /* m->lut_bytes bytes, 4-byte aligned, if m->need_lut */
+    int8_t *planes;       /* m->planes_bytes bytes, 16-byte aligned, if m->need_planes */
     /* kv_type 0 */
     float *key_cache;     /* [n_layers][seq_len][kv_dim], K stored after RoPE */
     float *value_cache;   /* [n_layers][seq_len][kv_dim] */
