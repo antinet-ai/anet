@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Checks the chat firmware's refusals, stop, watchdog and uploads on a board (specs/0113, ES3C-4
+to ES3C-8 and ES3C-12).
+
+Usage: uv run --with pyserial==3.5 micro/scripts/check-esp32s3-chat --board <serial port>
+         --model <chat model> --signing-key <signing-key.json>
+         --other-signing-key <another signing-key.json> --anet-sign <path> --link <path>
+         --esptool <command, e.g. "uvx --from esptool==5.7.0 esptool">
+         --firmware <chat firmware build directory>
+         --watchdog-firmware <chat firmware build directory with a 1 ms step bound>
+
+The board must run the chat firmware built in --firmware, with the signing key's device key.
+Steps, each of which must give the stated result or the check stops:
+  1. the signed model is uploaded unless it is served; a message gets streamed parts and a record.
+  2. refused requests, the model still served: a 1,025-byte message, an empty one, 1,024 digits
+     that cannot fit the context, a damaged frame, an inference and a rollback.
+  3. a reply is stopped from a terminal by pressing Enter, and its record says so.
+  4. the 1 ms build restarts by the watchdog on the first step of a reply and says so; the normal
+     build flashed back serves the model again after verifying it at start.
+  5. one byte of the stored model is changed with esptool; after the restart the model is refused
+     and every message is answered with why.
+  6. an upload stopped partway leaves the board serving nothing, now and after a restart.
+  7. refused uploads leave nothing served: unsigned, one byte changed, signed by another key.
+  8. the signed model uploaded again is served and answers (rollback by upload, ES3C-8).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pty
+import select
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+from pathlib import Path
+
+import serial
+
+# micro/targets/esp32s3/chat/firmware/partitions.csv
+MODEL_OFFSET = 0x190000
+FLASH_SECTOR = 4096
+ERROR_FRAME = 1
+ERROR_UNKNOWN_REQUEST = 3
+ERROR_PAYLOAD = 4
+ERROR_SIGNATURE = 7
+ERROR_NO_MODEL = 9
+SEQUENCE_ERROR = 2
+CHAT = 0x07
+INFER = 0x05
+ERROR_TYPE = 0x7F
+
+
+class CheckError(Exception):
+    pass
+
+
+def step(number: int, text: str) -> None:
+    print(f"step {number}: {text}", flush=True)
+
+
+class Board:
+    def __init__(self, arguments, scratch: Path):
+        self.arguments = arguments
+        self.scratch = scratch
+        self.esptool = shlex.split(arguments.esptool)
+
+    def link(self, *command: str, expect_error: int | None = None, stdin: str | None = None):
+        completed = subprocess.run([self.arguments.link, "--port", self.arguments.board, *command],
+                                   capture_output=True, text=True, check=False, input=stdin)
+        if expect_error is None:
+            if completed.returncode != 0:
+                raise CheckError(f"{' '.join(command)} failed: {completed.stderr.strip()}")
+            return completed.stdout
+        if completed.returncode == 0 or f"(code {expect_error})" not in completed.stderr:
+            raise CheckError(f"{' '.join(command)} should be refused with code {expect_error}; "
+                             f"got: {completed.stderr.strip() or completed.stdout.strip()}")
+        return completed.stderr
+
+    def info(self) -> dict:
+        return json.loads(self.link("info"))
+
+    def wait_for_board(self) -> dict:
+        """After a restart the board verifies and loads the stored model, about 20 s for Codon
+        Beta, before it serves the link; this waits for its first answer."""
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                return self.info()
+            except CheckError:
+                if time.monotonic() > deadline:
+                    raise
+
+    def sign(self, model: Path, key: str, name: str) -> Path:
+        signature = self.scratch / f"{name}.sig"
+        subprocess.run([self.arguments.anet_sign, "micro-model", str(model), "--key", key,
+                        "--out", str(signature)], check=True, capture_output=True)
+        return signature
+
+    def put(self, model: Path, signature: Path, expect_error: int | None = None):
+        output = self.link("put", str(model), "--signature", str(signature), "--kind", "chat",
+                           expect_error=expect_error)
+        return json.loads(output) if expect_error is None else output
+
+    def chat(self, message: str, expect_error: int | None = None):
+        # Each message starts a new conversation, so its reply does not depend on earlier ones.
+        reset = "" if expect_error is not None else "/reset\n"
+        output = self.link("chat", "--json", stdin=reset + message + "\n", expect_error=expect_error)
+        return json.loads(output.strip().splitlines()[-1]) if expect_error is None else output
+
+    def esptool_run(self, *command: str) -> None:
+        subprocess.run([*self.esptool, "--chip", "esp32s3", "--port", self.arguments.board,
+                        "--before", "default-reset", "--after", "watchdog-reset", *command],
+                       check=True, capture_output=True)
+        time.sleep(3)
+        self.wait_for_board()
+
+    def flash_app(self, build: str) -> None:
+        self.esptool_run("write-flash", "--flash-mode", "keep", "--flash-freq", "keep",
+                         "--flash-size", "keep", "0x10000", str(Path(build) / "anet_chat_firmware.bin"))
+
+    def restart(self) -> None:
+        self.esptool_run("chip-id")
+
+    def raw_error(self, frame_type: int, payload: bytes, damage: bool = False) -> int:
+        """Sends one request as raw bytes, at the sequence the board expects, and gives the code
+        of the error frame it answers with."""
+        port = serial.Serial()
+        port.port = self.arguments.board
+        port.baudrate = 115200
+        port.timeout = 0.3
+        port.open()
+        # Releasing RTS before DTR keeps the USB serial unit from resetting the chip.
+        port.rts = False
+        port.dtr = False
+        try:
+            sequence = 0xFFFFFFFF
+            for _ in range(2):
+                port.write(encode(frame_type, sequence, payload, damage))
+                answer = read_frame(port, 30.0)
+                if answer[0] != ERROR_TYPE:
+                    raise CheckError(f"a request of type {frame_type:#04x} was answered, not refused")
+                code, next_sequence = struct.unpack_from("<HI", answer[2])
+                if code == SEQUENCE_ERROR and not damage:
+                    sequence = next_sequence
+                    continue
+                return code
+            raise CheckError("the board kept answering out of sequence")
+        finally:
+            port.close()
+
+
+def encode(frame_type: int, sequence: int, payload: bytes, damage: bool) -> bytes:
+    head = bytes([0xA5, 0x4E, frame_type, 0]) + struct.pack("<II", sequence, len(payload)) + payload
+    frame = bytearray(head + struct.pack("<I", zlib.crc32(head)))
+    if damage:
+        frame[-1] ^= 0xFF
+    return bytes(frame)
+
+
+def read_frame(port, limit: float) -> tuple[int, int, bytes]:
+    data = bytearray()
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        data += port.read(4096)
+        start = data.find(b"\xa5\x4e")
+        if start >= 0 and len(data) >= start + 12:
+            length = struct.unpack_from("<I", data, start + 8)[0]
+            if len(data) >= start + 16 + length:
+                sequence = struct.unpack_from("<I", data, start + 4)[0]
+                return data[start + 2], sequence, bytes(data[start + 12:start + 12 + length])
+    raise CheckError("the board sent no frame")
+
+
+def stopped_from_a_terminal(arguments) -> dict:
+    """Runs `chat` with a terminal as its input, presses Enter once the reply streams, and gives
+    the reply's record."""
+    controller, terminal = pty.openpty()
+    process = subprocess.Popen([arguments.link, "--port", arguments.board, "chat"], stdin=terminal,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    os.close(terminal)
+    try:
+        os.write(controller, b"Tell me a long story about a lighthouse keeper.\n")
+        output = b""
+        pressed = False
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([process.stdout], [], [], 1.0)
+            if ready:
+                output += os.read(process.stdout.fileno(), 4096)
+            if output and not pressed:
+                os.write(controller, b"\n")
+                pressed = True
+            for line in output.decode("utf-8", "replace").splitlines():
+                if line.startswith("{") and '"end"' in line:
+                    return json.loads(line)
+        raise CheckError("the stopped reply gave no record")
+    finally:
+        os.close(controller)
+        process.wait(timeout=30)
+
+
+def check(arguments) -> None:
+    model = Path(arguments.model)
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory)
+        board = Board(arguments, scratch)
+        signature = board.sign(model, arguments.signing_key, "model")
+
+        step(1, "the signed model is served and a message gets parts and a record")
+        info = board.info()
+        if info.get("model_state") != "served":
+            board.put(model, signature)
+        sha256 = board.info()["model_sha256"]
+        reply = board.chat("What is the capital of Germany?")
+        if not reply["reply"] or reply["end"] != "end of turn" or reply["model_sha256"] != sha256:
+            raise CheckError(f"the reply is not a whole streamed reply with its record: {reply}")
+        print(f"  {reply['reply']!r}, {reply['reply_tokens']} tokens at "
+              f"{reply['tokens_per_second']:.2f} tokens/s", flush=True)
+
+        step(2, "an over-long, empty or unfitting message, a damaged frame, an inference and a "
+                "rollback are refused")
+        for name, frame_type, payload, damage, code in (
+            ("1,025 bytes", CHAT, b"a" * 1025, False, ERROR_PAYLOAD),
+            ("empty", CHAT, b"", False, ERROR_PAYLOAD),
+            ("1,024 digits", CHAT, b"7" * 1024, False, ERROR_PAYLOAD),
+            ("damaged frame", CHAT, b"Hi", True, ERROR_FRAME),
+            ("inference", INFER, b"\x00", False, ERROR_UNKNOWN_REQUEST),
+        ):
+            got = board.raw_error(frame_type, payload, damage)
+            if got != code:
+                raise CheckError(f"{name}: code {got}, not {code}")
+            print(f"  {name}: refused with code {got}", flush=True)
+        board.link("rollback", expect_error=ERROR_NO_MODEL)
+        if board.info()["model_state"] != "served":
+            raise CheckError("the model is not served after the refusals")
+
+        step(3, "Enter pressed at a terminal stops a streaming reply")
+        record = stopped_from_a_terminal(arguments)
+        if record["end"] != "stop request":
+            raise CheckError(f"the reply ended by {record['end']}, not a stop request")
+        print(f"  stopped after {record['reply_tokens']} tokens", flush=True)
+
+        step(4, "a step over the 1 ms bound restarts the board by the watchdog")
+        board.flash_app(arguments.watchdog_firmware)
+        if board.info()["model_state"] != "served":
+            raise CheckError("the 1 ms build does not serve the stored model")
+        # The board restarts mid-reply, so the port goes away and the command fails.
+        completed = subprocess.run([arguments.link, "--port", arguments.board, "chat", "--json"],
+                                   input="Hello!\n", capture_output=True, text=True, check=False,
+                                   timeout=120)
+        if completed.returncode == 0:
+            raise CheckError("the 1 ms build replied")
+        time.sleep(5)
+        info = board.wait_for_board()
+        if not info["reset_by_watchdog"]:
+            raise CheckError(f"the board did not restart by the watchdog (reason {info['reset_reason']})")
+        print(f"  restarted by the watchdog (reset reason {info['reset_reason']})", flush=True)
+        board.flash_app(arguments.firmware)
+        if board.info()["model_state"] != "served":
+            raise CheckError("the normal build does not serve the model after the restart")
+
+        step(5, "a stored model with one byte changed is refused at start")
+        sector = MODEL_OFFSET + (7_000_000 // FLASH_SECTOR) * FLASH_SECTOR
+        original = scratch / "sector.bin"
+        board.esptool_run("read-flash", hex(sector), hex(FLASH_SECTOR), str(original))
+        changed = bytearray(original.read_bytes())
+        changed[100] ^= 0x01
+        (scratch / "changed-sector.bin").write_bytes(bytes(changed))
+        board.esptool_run("write-flash", "--flash-mode", "keep", "--flash-freq", "keep",
+                          "--flash-size", "keep", hex(sector), str(scratch / "changed-sector.bin"))
+        info = board.info()
+        if info["model_state"] != "refused" or "signature" not in info["not_served_because"]:
+            raise CheckError(f"the changed model is not refused at start: {info}")
+        refusal = board.chat("Hi", expect_error=ERROR_NO_MODEL)
+        print(f"  refused: {info['not_served_because']}; a message: {refusal.strip()}", flush=True)
+
+        step(6, "an upload stopped partway serves nothing, now and after a restart")
+        process = subprocess.Popen([arguments.link, "--port", arguments.board, "put", str(model),
+                                    "--signature", str(signature), "--kind", "chat"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(30)
+        process.kill()
+        process.wait()
+        time.sleep(2)
+        info = board.wait_for_board()
+        if info["model_state"] != "upload in progress":
+            raise CheckError(f"the board does not say an upload is in progress: {info}")
+        board.chat("Hi", expect_error=ERROR_NO_MODEL)
+        board.restart()
+        info = board.info()
+        if info["model_state"] != "none":
+            raise CheckError(f"the board serves something after a stopped upload: {info}")
+        print(f"  after the restart: {info['not_served_because']}", flush=True)
+
+        step(7, "unsigned, changed and foreign uploads are refused and leave nothing served")
+        unsigned = scratch / "unsigned.sig"
+        unsigned.write_bytes(bytes(64))
+        changed_model = scratch / "changed.bin"
+        changed_bytes = bytearray(model.read_bytes())
+        changed_bytes[len(changed_bytes) // 2] ^= 0x01
+        changed_model.write_bytes(bytes(changed_bytes))
+        other = board.sign(model, arguments.other_signing_key, "other")
+        for name, upload, upload_signature in (("unsigned", model, unsigned),
+                                               ("one byte changed", changed_model, signature),
+                                               ("another key", model, other)):
+            board.put(upload, upload_signature, expect_error=ERROR_SIGNATURE)
+            if board.info()["model_state"] != "refused":
+                raise CheckError(f"{name}: the refused model is served")
+            board.chat("Hi", expect_error=ERROR_NO_MODEL)
+            print(f"  {name}: refused", flush=True)
+        board.restart()
+        if board.info()["model_state"] != "none":
+            raise CheckError("a refused upload is served after a restart")
+
+        step(8, "the signed model uploaded again is served and answers")
+        loaded = board.put(model, signature)
+        reply = board.chat("What is the capital of Germany?")
+        if loaded["model_sha256"] != sha256 or not reply["reply"]:
+            raise CheckError("the model uploaded again does not answer")
+        print(f"  served again: {reply['reply']!r}", flush=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    for flag in ("--board", "--model", "--signing-key", "--other-signing-key", "--anet-sign",
+                 "--link", "--esptool", "--firmware", "--watchdog-firmware"):
+        parser.add_argument(flag, required=True)
+    arguments = parser.parse_args()
+    try:
+        check(arguments)
+    except (CheckError, subprocess.CalledProcessError, subprocess.TimeoutExpired,
+            serial.SerialException) as error:
+        print(f"check-esp32s3-chat: {error}", file=sys.stderr)
+        return 1
+    print("check-esp32s3-chat: every step gave its result")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

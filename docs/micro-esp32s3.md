@@ -1,6 +1,6 @@
 # The ESP32-S3 on the microcontroller tier
 
-`micro/` runs models on an Espressif ESP32-S3 with Espressif's ESP-NN kernels (specs/0112). The board needs 16 MB of flash, and 8 MB of PSRAM for models whose arena does not fit in internal RAM. It runs trees, small dense nets, CNNs, LSTMs, binary nets and small encoders; it holds no language model.
+`micro/` runs models on an Espressif ESP32-S3 with Espressif's ESP-NN kernels (specs/0112). The board needs 16 MB of flash, and 8 MB of PSRAM for models whose arena does not fit in internal RAM. It runs trees, small dense nets, CNNs, LSTMs, binary nets and small encoders. A separate chat firmware runs one small language model, Antinet Codon Beta (specs/0113, below).
 
 ## What runs where
 
@@ -26,3 +26,23 @@ Each load and each answer comes back as a record naming the target, the kernel l
 - A model that runs longer than 30 seconds restarts the board through the task watchdog, and `info` then names the watchdog as the reset reason.
 - **Physical access is not covered by the firmware.** On a board whose eFuses are unburned, anyone who can put the chip into its download mode can write any firmware, with any device key. Secure boot V2 with flash encryption closes this, at the cost of a one-way eFuse change made by the site. No script or build in `micro/` burns eFuses or enables either; doing so is the site's decision, made with Espressif's tools.
 - Antinet only advises: the firmware never drives a pin or an output.
+
+## Chat firmware: Antinet Codon Beta
+
+The chat firmware (specs/0113) replaces the decision firmware on the board: one 13.8 MB chat model fills the 16 MB flash, so a board runs one or the other. Flashing the decision firmware back takes one command, and the chat model in flash stays where it is.
+
+| Step | Where | Command |
+|---|---|---|
+| Fetch the model | Build machine | `micro/scripts/fetch-third-party` (installs `vendor/micro/antinet-codon/antinet-codon-1.0.0-beta.1-54m-2bit.bin`, checked by SHA-256) |
+| Build and flash the firmware | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chat <device key> --board <port>` |
+| Sign the model | Build machine | `anet-sign micro-model <model> --key <signing-key.json> --out <signature>` |
+| Upload it | The host the board is plugged into | `anet-micro-link --port <port> put <model> --signature <signature> --kind chat` |
+| Chat | The same host | `anet-micro-link --port <port> chat` |
+
+`chat` sends each line typed as a message; the reply prints as it streams, then its record. `/reset` starts a new conversation, and pressing Enter while a reply streams stops it. `--json` prints one JSON line a reply instead.
+
+**Limits.** The model has 54 million parameters at 2 bits and a 512-token context. It writes about 2.3 to 2.5 tokens a second, with the first text 3 to 5 seconds after a message, and the board takes about 20 seconds after a start to verify and load it. Its facts are often wrong: it is for small talk at a machine, and nobody may act on what it says. See `micro/targets/esp32s3/chat/model-card.md`.
+
+**Signing and rollback.** The board verifies the model's signature at upload and at every start, before any byte of it is read, and serves nothing (saying why) when it does not verify. It keeps one model: an upload empties the slot before writing, so a stopped upload leaves nothing served, and an earlier version comes back by uploading it again from `anet`'s model store.
+
+**Records.** Each reply ends with a record naming the target, the kernels, the model's SHA-256, the prompt and reply token counts, the time each took, the tokens per second, the context used, the earlier turns dropped and why the reply ended. The record's history FNV-1a equals the host build's when every token matched: `anet-chat-host` (built with the micro host build) answers the same prompts on a computer for that comparison.
