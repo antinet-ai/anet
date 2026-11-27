@@ -7,6 +7,7 @@ set(ANET_CHAT_STEP_BOUND_MS 30000 CACHE STRING
 set(ANET_CHAT_SERVICE_PRIORITY 1 CACHE STRING
   "FreeRTOS priority of the task that serves the link and generates replies; 1 is just above idle")
 option(ANET_CHAT_PREFETCH "Prefetch the staged model through the data cache's autoload" ON)
+option(ANET_CHAT_DIAGNOSTICS "Measure read speeds and step timings at boot instead of serving silently (specs/0115)" OFF)
 
 if(NOT ANET_MICRO_DEVICE_KEY_FILE OR NOT EXISTS "${ANET_MICRO_DEVICE_KEY_FILE}")
   message(FATAL_ERROR "the firmware needs ANET_MICRO_DEVICE_KEY_FILE, a 32-byte device key file")
@@ -25,6 +26,13 @@ if(ANET_CHAT_PREFETCH)
 else()
   set(prefetch 0)
 endif()
+if(ANET_CHAT_DIAGNOSTICS)
+  set(diagnostics 1)
+  set(diagnostics_source chat_diagnostics.c)
+else()
+  set(diagnostics 0)
+  set(diagnostics_source "")
+endif()
 
 set(device_key_source "${CMAKE_CURRENT_BINARY_DIR}/anet_device_key.cc")
 add_custom_command(
@@ -34,14 +42,15 @@ add_custom_command(
   DEPENDS "${ANET_MICRO_DEVICE_KEY_FILE}" "${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake"
   VERBATIM)
 
-add_executable(anet_chat_firmware chat_firmware.c "${device_key_source}")
+add_executable(anet_chat_firmware chat_firmware.c ${diagnostics_source} "${device_key_source}")
 target_link_libraries(anet_chat_firmware PRIVATE anet_chat_link
   idf::freertos idf::esp_system idf::esp_timer idf::esp_psram idf::esp_partition
   idf::esp_driver_usb_serial_jtag idf::vfs idf::heap)
 target_compile_definitions(anet_chat_firmware PRIVATE
   ANET_CHAT_STEP_BOUND_MS=${ANET_CHAT_STEP_BOUND_MS}u
   ANET_CHAT_SERVICE_PRIORITY=${ANET_CHAT_SERVICE_PRIORITY}
-  ANET_CHAT_PREFETCH=${prefetch})
+  ANET_CHAT_PREFETCH=${prefetch}
+  ANET_CHAT_DIAGNOSTICS=${diagnostics})
 target_compile_options(anet_chat_firmware PRIVATE ${ANET_MICRO_WARNINGS})
 # Every restart, a panic's included, switches the cache autoload off first (chat_firmware.c).
 target_link_options(anet_chat_firmware PRIVATE "-Wl,--wrap=esp_restart_noos")

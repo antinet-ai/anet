@@ -2,10 +2,12 @@
 # Builds the micro tier's suite for the ESP32-S3 and, given a board, runs it there (specs/0112,
 # ES3-2, ES3-4 and ES3-5). With --firmware, builds the link firmware with the given 32-byte device
 # key instead and, given a board, flashes it and leaves it running. With --chat, builds the chat
-# firmware of specs/0113 the same way; --step-bound-ms sets its watchdog's bound on each step.
+# firmware of specs/0113 the same way; --step-bound-ms sets its watchdog's bound on each step, and
+# --diagnostics builds it to print the read speeds and step timings of specs/0115 once the stored
+# model is staged, then prints that console.
 #
 # Usage: micro/scripts/run-esp32s3-suite [--kernels esp_nn|reference] [--board <serial port>]
-#          [--firmware <device key file> | --chat <device key file> [--step-bound-ms <ms>]]
+#          [--firmware <device key file> | --chat <device key file> [--step-bound-ms <ms>] [--diagnostics]]
 #
 # ESP-IDF, the Xtensa toolchain and CMake are read from vendor/micro-esp32s3-downloads and checked by
 # SHA-256 when the image is built; the build itself runs with --network none. The board is flashed
@@ -18,6 +20,7 @@ board=""
 device_key=""
 image="decision"
 step_bound_ms="30000"
+diagnostics="OFF"
 while [ $# -gt 0 ]; do
   case "$1" in
     --kernels) kernels="${2:?--kernels needs esp_nn or reference}"; shift 2 ;;
@@ -25,6 +28,7 @@ while [ $# -gt 0 ]; do
     --firmware) device_key="${2:?--firmware needs a device key file}"; shift 2 ;;
     --chat) device_key="${2:?--chat needs a device key file}"; image="chat"; shift 2 ;;
     --step-bound-ms) step_bound_ms="${2:?--step-bound-ms needs milliseconds}"; shift 2 ;;
+    --diagnostics) diagnostics="ON"; shift ;;
     *) echo "run-esp32s3-suite: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -86,11 +90,11 @@ fi
 
 mkdir -p "$output"
 if [ "$image" = "chat" ]; then
-  name="chat-firmware-$step_bound_ms"
+  name="chat-firmware-$step_bound_ms-diagnostics-$diagnostics"
   program="anet_chat_firmware"
   elf="targets/esp32s3/chat/firmware/anet_chat_firmware"
   cp "$device_key" "$output/device.key"
-  options="-DANET_MICRO_BUILD_TESTS=OFF -DANET_MICRO_ESP32S3_IMAGE=chat -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key -DANET_CHAT_STEP_BOUND_MS=$step_bound_ms"
+  options="-DANET_MICRO_BUILD_TESTS=OFF -DANET_MICRO_ESP32S3_IMAGE=chat -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key -DANET_CHAT_STEP_BOUND_MS=$step_bound_ms -DANET_CHAT_DIAGNOSTICS=$diagnostics"
 elif [ -n "$device_key" ]; then
   name="firmware-$kernels"
   program="anet_micro_firmware"
@@ -132,7 +136,7 @@ esptool=(uvx --from "esptool==$esptool_version" esptool)
   0x0 "$build/bootloader/bootloader.bin" \
   0x8000 "$build/partition_table/partition-table.bin" \
   0x10000 "$build/$program.bin"
-if [ -n "$device_key" ]; then
+if [ -n "$device_key" ] && [ "$diagnostics" = "OFF" ]; then
   exit 0
 fi
 uvx --from "esptool==$esptool_version" python -I "$repository/micro/scripts/esp32s3-console" \

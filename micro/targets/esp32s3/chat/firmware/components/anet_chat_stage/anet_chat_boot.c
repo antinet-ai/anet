@@ -81,8 +81,9 @@ int anet_chat_boot_stage(anet_chat_model *m, anet_chat_state *s, const anet_chat
 
     size_t lut_b = m->lut_bytes;
     size_t f_n = (size_t)h->dim * 2 + xb + q_dim + (size_t)h->n_heads * seq + (size_t)h->hidden * 2 + kv_dim * 2;
-    bi->in_bytes = al16(lut_b) + al16((size_t)m->act_npad) + f_n * sizeof(float) + 16 * 12;
-    bump in = {heap_caps_malloc(bi->in_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), 0, bi->in_bytes, 0};
+    bi->in_bytes = al16(lut_b) + al16(m->planes_bytes) + al16((size_t)m->act_npad) + f_n * sizeof(float) + 16 * 13;
+    /* take() aligns offsets from the base, so the base itself is 16-aligned for the SIMD planes. */
+    bump in = {heap_caps_aligned_alloc(16, bi->in_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), 0, bi->in_bytes, 0};
     bi->internal = in.base;
     bi->arena = heap_caps_aligned_alloc(64, bi->arena_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bump ps = {bi->arena, 0, bi->arena_bytes, 0};
@@ -110,6 +111,7 @@ int anet_chat_boot_stage(anet_chat_model *m, anet_chat_state *s, const anet_chat
     s->seq_len = (int)seq;
     s->lut = take(&in, lut_b, 16);
     s->xq = take(&in, (size_t)m->act_npad, 16);
+    s->planes = take(&in, m->planes_bytes, 16);
     s->x = take(&in, (size_t)h->dim * sizeof(float), 16);
     s->xb = take(&in, xb * sizeof(float), 16);
     s->xb2 = take(&in, (size_t)h->dim * sizeof(float), 16);

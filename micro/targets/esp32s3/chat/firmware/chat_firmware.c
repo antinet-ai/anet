@@ -11,6 +11,9 @@
 #include "anet_chat_dual.h"
 #include "anet_dialogue.h"
 #include "chat_link.h"
+#if ANET_CHAT_DIAGNOSTICS
+#include "chat_diagnostics.h"
+#endif
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp32s3/rom/cache.h"
@@ -212,7 +215,7 @@ static int Stage(void* context, anet_chat_model* model, anet_chat_state* state, 
                  anet_chat_link_staging* staging, char* reason, size_t reason_size) {
   Board* chat_board = context;
   // The board's kernels are the int8 KV cache and the ternary and 2-bit weights.
-  if (model->h.kv_type != 1 || !model->need_q || !model->need_lut) {
+  if (model->h.kv_type != 1 || !model->need_q || !(model->need_lut || model->need_planes)) {
     snprintf(reason, reason_size, "this firmware runs int8-cache, 2-bit or ternary chat models");
     return 1;
   }
@@ -245,6 +248,9 @@ static int Stage(void* context, anet_chat_model* model, anet_chat_state* state, 
     snprintf(reason, reason_size, "the cache prefetch could not be set (code %d)", autoload);
     return 1;
   }
+#if ANET_CHAT_DIAGNOSTICS
+  anet_chat_diagnostics_run(model, state, &chat_board->staging);
+#endif
   staging->moved_bytes = chat_board->staging.plan.psram_bytes;
   staging->stored_bytes = chat_board->staging.plan.flash_bytes;
   return 0;

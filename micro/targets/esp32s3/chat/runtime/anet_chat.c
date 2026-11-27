@@ -18,8 +18,10 @@ void (*anet_chat_matvec_hook)(const anet_chat_tensor *, const anet_chat_act *, f
 void (*anet_chat_attn_hook)(const anet_chat_model *, anet_chat_state *, int, int) = NULL;
 void (*anet_chat_lut_hook)(anet_chat_act *, int) = NULL;
 
-#define TBIT(t) (1u << (unsigned)(t).type)
-#define QUANT_TYPES ((1u << ANET_CHAT_I8) | (1u << ANET_CHAT_T158) | (1u << ANET_CHAT_Q2)) /* read anet_chat_act.q */
+/* A Q2 matrix on the SIMD kernel reads the activation planes, not the Q2 table, so it has its own bit. */
+#define PLANES_BIT (1u << 4)
+#define TBIT(t) ((t).simd ? PLANES_BIT : 1u << (unsigned)(t).type)
+#define QUANT_TYPES ((1u << ANET_CHAT_I8) | (1u << ANET_CHAT_T158) | (1u << ANET_CHAT_Q2) | PLANES_BIT) /* read anet_chat_act.q */
 #define LUT_TYPES ((1u << ANET_CHAT_T158) | (1u << ANET_CHAT_Q2))                    /* read anet_chat_act.lut */
 
 /* ---------------------------------------------------------------- loader */
@@ -86,6 +88,7 @@ static int set_tensor(anet_chat_tensor *t, const anet_chat_tensor_entry *e, cons
     t->row_bytes = e->row_bytes;
     t->data = image + e->data_off;
     t->scale = e->scale_off ? (const float *)(const void *)(image + e->scale_off) : NULL;
+    t->simd = anet_chat_q2_simd_eligible(e->type, e->row_bytes);
     return 0;
 }
 
@@ -190,6 +193,8 @@ int anet_chat_model_init(anet_chat_model *m, const uint8_t *image, size_t len) {
     size_t lb = (types & (1u << ANET_CHAT_T158)) ? anet_chat_lut_bytes(m->act_npad) : 0;
     size_t lb2 = (types & (1u << ANET_CHAT_Q2)) ? anet_chat_lut_q2_bytes(mx) : 0;
     m->lut_bytes = lb > lb2 ? lb : lb2;
+    m->need_planes = (types & PLANES_BIT) != 0;
+    m->planes_bytes = m->need_planes ? anet_chat_planes_bytes(mx) : 0;
 
     /* HF LlamaRotaryEmbedding (default rope): inv_freq[i] = 1 / theta^(2i/head_dim), float32.
      * pow in double, rounded once: platform-independent (no float libm), mirrored by quantsim. */
@@ -294,7 +299,9 @@ static void prep_act(anet_chat_act *a, anet_chat_state *s, const float *x, int n
     if (types & QUANT_TYPES) {
         a->q = s->xq;
         a->lut = s->lut;
+        a->planes = s->planes;
         anet_chat_act_quant(a, x, n);
+        if (types & PLANES_BIT) anet_chat_act_build_planes(a);
         int lt = (types & (1u << ANET_CHAT_T158)) ? ANET_CHAT_T158 : (types & (1u << ANET_CHAT_Q2)) ? ANET_CHAT_Q2 : ANET_CHAT_LUT_NONE;
         if (lt != ANET_CHAT_LUT_NONE && anet_chat_lut_hook)
             anet_chat_lut_hook(a, lt);
@@ -604,6 +611,7 @@ static int state_ok(const anet_chat_model *m, const anet_chat_state *s) {
     if (!s->x || !s->xb || !s->xb2 || !s->q || !s->att || !s->hb || !s->hb2 || !s->logits) return 0;
     if (m->need_q && !s->xq) return 0;
     if (m->need_lut && !s->lut) return 0;
+    if (m->need_planes && (!s->planes || ((uintptr_t)s->planes & 15u))) return 0;
     if (m->h.kv_type == 0) return s->key_cache && s->value_cache;
     return s->kf && s->vf && s->key_q && s->value_q && s->key_s && s->value_s;
 }
