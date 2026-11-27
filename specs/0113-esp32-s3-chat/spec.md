@@ -66,7 +66,7 @@ Out of scope:
 | ES3C-9 | The chat image SHALL link no radio or network code (specs/0112 ES3-5's check). |
 | ES3C-10 | Done 2026-11-28 and again after the system prompt changed to Antinet Codon's (`72beb7e5`): the 10 prompts of `micro/targets/esp32s3/chat/tests/parity-prompts.txt`, each in a new conversation, gave the same reply bytes, token counts, context, ends and history FNV-1a on the board (`anet-micro-link chat --json`) and on the host (`anet-chat-host`): 10 of 10 both times. Board speed 2.35 to 2.50 tokens/s, first text after 3.0 to 5.2 s. |
 | ES3C-11 | libFuzzer targets SHALL pass arbitrary bytes to the model file loader, to the tokenizer's encoding of user text and to the chat requests over frames, on Linux or macOS with AddressSanitizer and UndefinedBehaviorSanitizer. |
-| ES3C-12 | `anet-micro-link chat --port <path>` SHALL send each line typed as a chat request, print the reply as it streams and print the record after it; `--reset` starts a new conversation. |
+| ES3C-12 | `anet-micro-link chat --port <path>` SHALL send each line typed as a chat request and print the reply as it streams, with no record in between; the line `/record` SHALL print the last reply's record, `--records` SHALL print each record after its reply, and `--log <file>` SHALL append each record to the file as one JSON line without the message or the reply; `--reset` starts a new conversation. |
 | ES3C-13 | `security/threat-model.md` SHALL list the chat model as a signed device model, user text as input from outside, and the replies as unreliable output that only advises; `docs/micro-esp32s3.md` SHALL state the model's limits and that its facts are unreliable. |
 
 ## Verification
@@ -125,3 +125,4 @@ Out of scope:
 - 2026-11-27: At Ibrahim Rayamah's instruction the public model card presents the model and how to run it, without a limits section; the limits stay in `docs/micro-esp32s3.md` and the threat model.
 - 2026-11-28: The watchdog finding fixed (`3d94b608`); `check-esp32s3-chat` passed every step on the board, and the parity run passed again with the new system prompt. Every requirement has its evidence: Implemented.
 - 2026-11-27: Ibrahim Rayamah dropped Chromosome (too long) and *lineage* from the naming, and added Strand, Locus and Operon as model names. The GPU workstation tier takes one of them when its first model exists.
+- 2026-11-28: At Ibrahim Rayamah's request ("it shouldn't be appearing on every chat"), ES3C-12 changed: replies print without their record by default, which `/record`, `--records` and `--log <file>` give instead.

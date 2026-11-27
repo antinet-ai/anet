@@ -39,7 +39,7 @@ The chat firmware (specs/0113) replaces the decision firmware on the board: one 
 | Upload it | The host the board is plugged into | `anet-micro-link --port <port> put <model> --signature <signature> --kind chat` |
 | Chat | The same host | `anet-micro-link --port <port> chat` |
 
-`chat` sends each line typed as a message; the reply prints as it streams, then its record. `/reset` starts a new conversation, and pressing Enter while a reply streams stops it. `--json` prints one JSON line a reply instead.
+`chat` sends each line typed as a message, and the reply prints as it streams. `/reset` starts a new conversation, and pressing Enter while a reply streams stops it. Each reply's record stays out of the conversation: `/record` prints the last one, `--records` prints each after its reply, and `--log <file>` appends each to a file as one JSON line, without the message or the reply. `--json` prints one JSON line a reply, record included, instead.
 
 **Limits.** The model has 54 million parameters at 2 bits and a 512-token context. It writes about 2.3 to 2.5 tokens a second, with the first text 3 to 5 seconds after a message, and the board takes about 20 seconds after a start to verify and load it. Its facts are often wrong: it is for small talk at a machine, and nobody may act on what it says. See `micro/targets/esp32s3/chat/model-card.md`.
 
