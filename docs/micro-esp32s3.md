@@ -10,7 +10,9 @@
 | Run the test suite on a board | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --board <port>` |
 | Write a tree model for the board | Build machine | `anet-micro-trees <model.trees> <file>` |
 | Sign a model | Build machine | `anet-sign micro-model <model> --key <signing-key.json> --out <signature>` |
-| Upload, run, roll back | The host the board is plugged into | `anet-micro-link --port <port> put / infer / rollback / info` |
+| Upload, run, roll back | The host the board is plugged into | `anet-micro-link put / infer / rollback / info` |
+
+`anet-micro-link` finds the one ESP32-S3 board plugged in over USB by its USB IDs; with none or several plugged in it says so, and `--port <path>` names the port.
 
 The device key is the 32-byte public half of the site's signing key (`anet-sign micro-model ... --public-out <file>`). It is built into the firmware; the board serves only models whose signature verifies under it.
 
@@ -36,8 +38,8 @@ The chat firmware (specs/0113) replaces the decision firmware on the board: one 
 | Fetch the model | Build machine | `micro/scripts/fetch-third-party` (installs `vendor/micro/antinet-codon/antinet-codon-1.0.0-beta.1-54m-2bit.bin`, checked by SHA-256) |
 | Build and flash the firmware | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chat <device key> --board <port>` |
 | Sign the model | Build machine | `anet-sign micro-model <model> --key <signing-key.json> --out <signature>` |
-| Upload it | The host the board is plugged into | `anet-micro-link --port <port> put <model> --signature <signature> --kind chat` |
-| Chat | The same host | `anet-micro-link --port <port> chat` |
+| Upload it | The host the board is plugged into | `anet-micro-link put <model> --signature <signature> --kind chat` |
+| Chat | The same host | `anet-micro-link chat` |
 
 `chat` sends each line typed as a message, and the reply prints as it streams. `/reset` starts a new conversation, and pressing Enter while a reply streams stops it. Each reply's record stays out of the conversation: `/record` prints the last one, `--records` prints each after its reply, and `--log <file>` appends each to a file as one JSON line, without the message or the reply. `--json` prints one JSON line a reply, record included, instead.
 

@@ -42,7 +42,7 @@ A chat model that lives entirely on a microcontroller. Antinet Codon Beta runs o
 2. Sign it with the site's key: `anet-sign micro-model <file> --key <signing-key.json> --out <signature>`.
 3. Flash the chat firmware, built with that key's device key: `micro/scripts/run-esp32s3-suite --chat <device key> --board <port>`.
 4. Upload and chat from the host the board is plugged into:
-   `anet-micro-link --port <port> put <file> --signature <signature> --kind chat`, then
-   `anet-micro-link --port <port> chat`.
+   `anet-micro-link put <file> --signature <signature> --kind chat`, then
+   `anet-micro-link chat`.
 
 Replies stream as they are generated.

@@ -3,30 +3,33 @@
 //! as JSON.
 //!
 //! Usage:
-//!   anet-micro-link --port <path> info
-//!   anet-micro-link --port <path> put <model> --signature <file> --kind runtime|trees|chat
-//!   anet-micro-link --port <path> infer <input file> [--repeat <runs>]
-//!   anet-micro-link --port <path> rollback
-//!   anet-micro-link --port <path> chat [--reset] [--records] [--log <file>] [--json]
+//!   anet-micro-link info
+//!   anet-micro-link put <model> --signature <file> --kind runtime|trees|chat
+//!   anet-micro-link infer <input file> [--repeat <runs>]
+//!   anet-micro-link rollback
+//!   anet-micro-link chat [--records] [--log <file>] [--json]
 //!
-//! `chat` sends each line read from standard input as a message, and the reply prints as it
-//! streams. Each reply's record (specs/0113, ES3C-6) is kept apart from the conversation: the line
-//! `/record` prints the last one, `--records` prints each after its reply, and `--log <file>`
-//! appends each to the file as one JSON line, without the message or the reply. A line `/reset`
-//! starts a new conversation, as `--reset` does before the first message. With `--json`, each
-//! reply prints once, as one JSON line holding the message, the reply and its record. Pressing
-//! Enter at a terminal while a reply streams stops it.
+//! Every command talks to the one ESP32-S3 board plugged in over USB; `--port <path>` names the
+//! port when none or several are found.
+//!
+//! `chat` starts a new conversation and sends each line read from standard input as a message,
+//! and the reply prints as it streams. Each reply's record (specs/0113, ES3C-6) is kept apart from
+//! the conversation: the line `/record` prints the last one, `--records` prints each after its
+//! reply, and `--log <file>` appends each to the file as one JSON line, without the message or the
+//! reply. A line `/reset` starts a new conversation. With `--json`, each reply prints once, as one
+//! JSON line holding the message, the reply and its record. Pressing Enter at a terminal while a
+//! reply streams stops it.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
 
-use anet_micro_link::{ChatRecord, Link, LinkError, ModelKind, open_serial};
+use anet_micro_link::{ChatRecord, Link, LinkError, ModelKind, find_board, open_serial};
 
-const USAGE: &str = "usage: anet-micro-link --port <path> info | put <model> --signature <file> \
+const USAGE: &str = "usage: anet-micro-link [--port <path>] info | put <model> --signature <file> \
                      --kind runtime|trees|chat | infer <input file> [--repeat <runs>] | rollback \
-                     | chat [--reset] [--records] [--log <file>] [--json]";
+                     | chat [--records] [--log <file>] [--json]";
 const RESET_LINE: &str = "/reset";
 const RECORD_LINE: &str = "/record";
 
@@ -72,7 +75,6 @@ fn print_device_log<T: std::io::Read + std::io::Write>(link: &mut Link<T>) {
 }
 
 fn run(arguments: &[String]) -> Result<(), CliError> {
-    let port = option(arguments, "--port")?.ok_or_else(|| CliError::Usage(USAGE.to_string()))?;
     let command: Vec<&String> = arguments
         .iter()
         .enumerate()
@@ -86,7 +88,14 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         })
         .map(|(_, argument)| argument)
         .collect();
-    let mut link = Link::new(open_serial(port)?);
+    if command.is_empty() {
+        return Err(CliError::Usage(USAGE.to_string()));
+    }
+    let port = match option(arguments, "--port")? {
+        Some(port) => port.to_string(),
+        None => find_board()?,
+    };
+    let mut link = Link::new(open_serial(&port)?);
     let mut stdout = std::io::stdout();
     match command.as_slice() {
         [name] if name.as_str() == "info" => {
@@ -150,7 +159,6 @@ fn run(arguments: &[String]) -> Result<(), CliError> {
         [name] if name.as_str() == "chat" => {
             let flag = |name: &str| arguments.iter().any(|argument| argument == name);
             let options = ChatOptions {
-                reset_first: flag("--reset"),
                 json: flag("--json"),
                 records: flag("--records"),
                 log: option(arguments, "--log")?.map(PathBuf::from),
@@ -187,7 +195,6 @@ fn input_lines() -> mpsc::Receiver<String> {
 }
 
 struct ChatOptions {
-    reset_first: bool,
     json: bool,
     records: bool,
     log: Option<PathBuf>,
@@ -227,9 +234,8 @@ fn chat<T: std::io::Read + std::io::Write>(
     let mut stdout = std::io::stdout();
     let written = |result: std::io::Result<()>| result.map_err(CliError::Write);
     let mut last_record: Option<ChatRecord> = None;
-    if options.reset_first {
-        new_conversation(link)?;
-    }
+    // Each chat starts a new conversation, so it never continues one an earlier session left.
+    new_conversation(link)?;
     loop {
         if at_terminal && !options.json {
             eprint!("> ");
