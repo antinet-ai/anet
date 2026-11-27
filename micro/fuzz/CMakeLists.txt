@@ -82,3 +82,24 @@ add_test(NAME anet_micro_fuzz_link_regression
   COMMAND anet_micro_fuzz_link -runs=0 "${CMAKE_CURRENT_SOURCE_DIR}/regression-link")
 set_tests_properties(anet_micro_fuzz_link_regression PROPERTIES ENVIRONMENT
   "ASAN_OPTIONS=detect_leaks=${ANET_MICRO_DETECT_LEAKS}:abort_on_error=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+
+# The chat firmware's model file loader, Antinet Codon's tokenizer on user text, and the chat link
+# over raw bytes (specs/0113, ES3C-11). The tokenizer and link targets read the model file named
+# by ANET_CHAT_FUZZ_MODEL.
+foreach(instrumented anet_chat_runtime anet_chat_link anet_chat_memory_board)
+  target_compile_options(${instrumented} PRIVATE ${INSTRUMENTATION})
+endforeach()
+foreach(chat_target chat_loader chat_tokenizer chat_link)
+  set(fuzz_executable anet_micro_fuzz_${chat_target})
+  add_executable(${fuzz_executable} ${chat_target}.cc)
+  target_link_libraries(${fuzz_executable} PRIVATE anet_chat_memory_board)
+  target_compile_options(${fuzz_executable} PRIVATE ${ANET_MICRO_WARNINGS} ${FUZZ_SANITIZERS})
+  target_link_options(${fuzz_executable} PRIVATE ${FUZZ_SANITIZERS})
+endforeach()
+foreach(chat_target chat_loader chat_tokenizer chat_link)
+  string(REPLACE "_" "-" chat_corpus "${chat_target}")
+  add_test(NAME anet_micro_fuzz_${chat_target}_regression
+    COMMAND anet_micro_fuzz_${chat_target} -runs=0 "${CMAKE_CURRENT_SOURCE_DIR}/regression-${chat_corpus}")
+  set_tests_properties(anet_micro_fuzz_${chat_target}_regression PROPERTIES ENVIRONMENT
+    "ANET_CHAT_FUZZ_MODEL=${ANET_CHAT_TEST_MODEL};ASAN_OPTIONS=detect_leaks=${ANET_MICRO_DETECT_LEAKS}:abort_on_error=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+endforeach()
