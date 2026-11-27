@@ -208,6 +208,8 @@ pub enum SecurityEventKind {
     DecisionRecorded,
     OperatorActionRecorded,
     ExplanationRecorded,
+    /// A reply a board gave through the device gateway (specs/0073, DGW-8).
+    BoardReplyRecorded,
     RecordsShredded,
     /// The decision records stream was created (specs/0049, SET-7).
     RecordsCreated,
@@ -282,6 +284,7 @@ impl SecurityEventKind {
             Self::DecisionRecorded => "decision_recorded",
             Self::OperatorActionRecorded => "operator_action_recorded",
             Self::ExplanationRecorded => "explanation_recorded",
+            Self::BoardReplyRecorded => "board_reply_recorded",
             Self::RecordsShredded => "records_shredded",
             Self::RecordsCreated => "records_created",
             Self::LogCreated => "log_created",
@@ -352,6 +355,7 @@ impl SecurityEventKind {
             Self::DecisionRecorded
             | Self::OperatorActionRecorded
             | Self::ExplanationRecorded
+            | Self::BoardReplyRecorded
             | Self::RecordsShredded
             | Self::RecordsCreated => EventCategory::Decision,
             Self::LogCreated | Self::LogOpened | Self::LogRotated | Self::LogStorageWarning => {
@@ -408,6 +412,7 @@ impl SecurityEventKind {
             | Self::DecisionRecorded
             | Self::OperatorActionRecorded
             | Self::ExplanationRecorded
+            | Self::BoardReplyRecorded
             | Self::RecordsShredded
             | Self::RecordsCreated
             | Self::LogCreated
@@ -479,6 +484,7 @@ impl SecurityEventKind {
             Self::DecisionRecorded => "Recorded a decision",
             Self::OperatorActionRecorded => "Recorded an operator's action on a decision",
             Self::ExplanationRecorded => "Recorded the explanation written for a decision",
+            Self::BoardReplyRecorded => "Recorded a reply a board gave",
             Self::RecordsShredded => "Removed the key of a day of records past retention",
             Self::RecordsCreated => "Created the decision records stream",
             Self::LogCreated => "Created the security log",

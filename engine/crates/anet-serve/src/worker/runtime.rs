@@ -42,6 +42,7 @@ impl ManagedEngine<WithCard<WorkerRuntime>> {
         config: WorkerConfig,
         card_workers: Option<CardWorkers>,
         language_workers: crate::lm_worker::LanguageWorkerSet,
+        boards: crate::board::Boards,
     ) -> Result<Self, ServeError> {
         let supervisor = Arc::new(Supervisor::new(
             config,
@@ -57,6 +58,7 @@ impl ManagedEngine<WithCard<WorkerRuntime>> {
             runtime,
             card_workers,
             language_workers,
+            boards,
             Arc::clone(&store),
             budget,
         );

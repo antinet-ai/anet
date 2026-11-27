@@ -25,6 +25,7 @@ anet-onnx = { path = "../anet-onnx" }
 anet-host = { path = "../anet-host" }
 anet-host-helper = { path = "../anet-host-helper" }
 anet-pipeline = { path = "../anet-pipeline" }
+anet-micro-link = { path = "../anet-micro-link" }
 anet-records = { path = "../anet-records" }
 anet-trust = { path = "../anet-trust" }
 anet-worker-channel = { path = "../anet-worker-channel" }

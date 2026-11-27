@@ -802,6 +802,7 @@ impl Site {
             lm_worker: None,
             npu_lm_worker: None,
             socket_group: None,
+            board_port: None,
             release: None,
         }
     }

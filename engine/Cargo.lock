@@ -405,6 +405,7 @@ dependencies = [
  "anet-host",
  "anet-host-helper",
  "anet-media",
+ "anet-micro-link",
  "anet-npu-card",
  "anet-onnx",
  "anet-pipeline",

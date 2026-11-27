@@ -192,6 +192,13 @@ fn chat_part(text: &str) -> Scripted {
     (RequestType::Chat as u8 | ANSWER_BIT, None, payload)
 }
 
+fn chat_prompt() -> Scripted {
+    let mut payload = vec![2];
+    payload.extend(40u32.to_le_bytes());
+    payload.extend(61u32.to_le_bytes());
+    (RequestType::Chat as u8 | ANSWER_BIT, None, payload)
+}
+
 fn chat_record(end: u8) -> Scripted {
     let mut payload = vec![1];
     name_bytes(&mut payload, "esp32s3");
@@ -208,19 +215,29 @@ fn chat_record(end: u8) -> Scripted {
 #[test]
 fn a_reply_streams_its_parts_then_its_record() {
     let device = ScriptedDevice::streaming(vec![vec![
+        chat_prompt(),
         chat_part("The capital "),
         chat_part("is Berlin."),
         chat_record(0),
     ]]);
     let mut link = Link::new(device);
     let mut parts = Vec::new();
+    let mut prompts = Vec::new();
     let record = link
         .chat(
             b"Capital of Germany?",
+            |read| prompts.push(read),
             |text| parts.push(text.to_vec()),
             || false,
         )
         .expect("a reply");
+    assert_eq!(
+        prompts,
+        vec![PromptRead {
+            prompt_tokens: 40,
+            context_used: 61
+        }]
+    );
     assert_eq!(
         parts,
         vec![b"The capital ".to_vec(), b"is Berlin.".to_vec()]
@@ -235,12 +252,15 @@ fn a_reply_streams_its_parts_then_its_record() {
 #[test]
 fn a_stop_is_one_byte_sent_once() {
     let device = ScriptedDevice::streaming(vec![vec![
+        chat_prompt(),
         chat_part("Once"),
         chat_part(" upon"),
         chat_record(3),
     ]]);
     let mut link = Link::new(device);
-    let record = link.chat(b"A story", |_| {}, || true).expect("a reply");
+    let record = link
+        .chat(b"A story", |_| {}, |_| {}, || true)
+        .expect("a reply");
     assert_eq!(record.end, "stop request");
     let stops = link
         .transport
@@ -254,11 +274,12 @@ fn a_stop_is_one_byte_sent_once() {
 #[test]
 fn a_refusal_during_a_reply_is_the_devices_error() {
     let device = ScriptedDevice::streaming(vec![vec![
+        chat_prompt(),
         chat_part("Hel"),
         (ERROR_TYPE, None, error_payload(10, 2)),
     ]]);
     let mut link = Link::new(device);
-    match link.chat(b"Hi", |_| {}, || false) {
+    match link.chat(b"Hi", |_| {}, |_| {}, || false) {
         Err(LinkError::Device(error)) => assert_eq!(error.code, 10),
         other => panic!("expected the device's refusal, got {other:?}"),
     }
@@ -268,11 +289,11 @@ fn a_refusal_during_a_reply_is_the_devices_error() {
 fn a_message_outside_the_boards_limits_is_refused_before_sending() {
     let mut link = Link::new(ScriptedDevice::new(vec![]));
     assert!(matches!(
-        link.chat(&[], |_| {}, || false),
+        link.chat(&[], |_| {}, |_| {}, || false),
         Err(LinkError::MessageSize { size: 0 })
     ));
     assert!(matches!(
-        link.chat(&[b'a'; 1025], |_| {}, || false),
+        link.chat(&[b'a'; 1025], |_| {}, |_| {}, || false),
         Err(LinkError::MessageSize { size: 1025 })
     ));
     assert!(matches!(
@@ -311,4 +332,14 @@ fn the_chat_firmwares_information_is_told_apart_by_version() {
         }
         other => panic!("expected the chat firmware's record, got {other:?}"),
     }
+}
+
+#[test]
+fn text_before_the_prompt_part_is_refused() {
+    let device = ScriptedDevice::streaming(vec![vec![chat_part("Hi"), chat_record(0)]]);
+    let mut link = Link::new(device);
+    assert!(matches!(
+        link.chat(b"Hi", |_| {}, |_| {}, || false),
+        Err(LinkError::Record("the reply's parts are out of order"))
+    ));
 }

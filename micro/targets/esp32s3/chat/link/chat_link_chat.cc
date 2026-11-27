@@ -11,6 +11,7 @@ namespace {
 
 constexpr uint8_t kPartText = 0;
 constexpr uint8_t kPartRecord = 1;
+constexpr uint8_t kPartPrompt = 2;
 
 // What one reply's callbacks share.
 struct Turn {
@@ -19,13 +20,33 @@ struct Turn {
   const anet_chat_turn_stats* stats;
   uint64_t prompt_started;
   uint64_t prompt_ended;
+  bool prompt_sent;
 };
+
+// Once a reply's prompt is read, the host learns its size before any text (specs/0073, DGW-13).
+void SendPromptOnce(Turn* turn) {
+  ::anet_chat_link* link = turn->link;
+  if (turn->prompt_sent || link->send_failed) {
+    return;
+  }
+  turn->prompt_sent = true;
+  ByteWriter writer(link->answer_payload, sizeof(link->answer_payload));
+  writer.U8(kPartPrompt);
+  writer.U32(static_cast<uint32_t>(turn->stats->prompt_tokens));
+  writer.U32(static_cast<uint32_t>(link->dialogue.n_hist));
+  SendAnswer(link, anet_micro_link_answer_type(ANET_MICRO_LINK_CHAT), turn->sequence,
+             writer.Size());
+}
 
 // Each piece of reply text goes to the host as soon as it is a whole UTF-8 character (ES3C-5).
 void SendText(void* context, const uint8_t* bytes, int count) {
   Turn* turn = static_cast<Turn*>(context);
   ::anet_chat_link* link = turn->link;
   if (link->send_failed || count <= 0) {
+    return;
+  }
+  SendPromptOnce(turn);
+  if (link->send_failed) {
     return;
   }
   ByteWriter writer(link->answer_payload, sizeof(link->answer_payload));
@@ -83,7 +104,7 @@ bool HandleChat(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, F
   }
   const anet_chat_link_platform& platform = link->platform;
   anet_chat_turn_stats stats{};
-  Turn turn{link, sequence, &stats, platform.now_microseconds(platform.context), 0};
+  Turn turn{link, sequence, &stats, platform.now_microseconds(platform.context), 0, false};
   turn.prompt_ended = turn.prompt_started;
   platform.watch_begin(platform.context);
   const int result = anet_dialogue_turn(&link->dialogue, reinterpret_cast<const char*>(text), size,
@@ -101,6 +122,7 @@ bool HandleChat(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, F
                 "the message does not fit the context even with every earlier turn dropped"};
     return false;
   }
+  SendPromptOnce(&turn);
   if (link->send_failed) {
     return true;
   }

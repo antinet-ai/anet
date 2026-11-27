@@ -23,6 +23,10 @@ pub struct WithCard<R> {
     /// The language workers `anet serve --lm-worker` and `--npu-lm-worker` name; without a
     /// runtime's worker its models are refused naming the option.
     language: LanguageWorkerSet,
+    /// The board chat models run on (specs/0073).
+    boards: crate::board::Boards,
+    /// The store a board model's file and device signature are read from.
+    board_store: Arc<ModelStore>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     store: Arc<ModelStore>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -34,9 +38,11 @@ impl<R> WithCard<R> {
         inner: R,
         card: Option<CardWorkers>,
         language: LanguageWorkerSet,
+        boards: crate::board::Boards,
         store: Arc<ModelStore>,
         budget: Arc<EngineBudget>,
     ) -> Self {
+        let board_store = Arc::clone(&store);
         // Elsewhere the card worker is refused when the service starts, so
         // no card model loads and nothing here needs the store or budget.
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -45,6 +51,8 @@ impl<R> WithCard<R> {
             inner,
             card,
             language,
+            boards,
+            board_store,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             store,
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -58,6 +66,7 @@ pub enum MixedChat<C> {
     Base(Arc<C>),
     #[cfg(any(target_os = "linux", target_os = "android"))]
     Card(super::chat::CardChatModel),
+    Board(crate::board::BoardChatModel),
 }
 
 impl<C: ChatModel> ChatModel for MixedChat<C> {
@@ -66,6 +75,7 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
             Self::Base(chat) => chat.complete(request),
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Self::Card(chat) => chat.complete(request),
+            Self::Board(chat) => chat.complete(request),
         }
     }
 
@@ -74,6 +84,7 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
             Self::Base(chat) => chat.count(request),
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Self::Card(chat) => chat.count(request),
+            Self::Board(chat) => chat.count(request),
         }
     }
 
@@ -82,6 +93,7 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
             Self::Base(chat) => chat.forget_owner(owner),
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Self::Card(chat) => chat.forget_owner(owner),
+            Self::Board(chat) => chat.forget_owner(owner),
         }
     }
 
@@ -90,6 +102,7 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
             Self::Base(chat) => chat.ensure_ready(),
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Self::Card(chat) => chat.ensure_ready(),
+            Self::Board(chat) => chat.ensure_ready(),
         }
     }
     fn complete_with_tools(
@@ -101,6 +114,7 @@ impl<C: ChatModel> ChatModel for MixedChat<C> {
             Self::Base(chat) => chat.complete_with_tools(request, tools),
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Self::Card(chat) => chat.complete_with_tools(request, tools),
+            Self::Board(chat) => chat.complete_with_tools(request, tools),
         }
     }
 }
@@ -124,6 +138,7 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
                 let workers = self.language_workers(info, runtime)?.clone();
                 return self.load_on_language_worker(session, info, workers, settings);
             }
+            ModelHost::Board => return self.load_on_board(session, info),
             ModelHost::Engine => {}
         }
         Ok(match self.inner.load(session, info, settings)? {
@@ -138,6 +153,37 @@ impl<R: ModelRuntime> ModelRuntime for WithCard<R> {
 }
 
 impl<R: ModelRuntime> WithCard<R> {
+    /// specs/0073 DGW-5: a board model loads only for a caller permitted to load it, and its bytes
+    /// and device signature come from the verified bundle.
+    fn load_on_board(
+        &self,
+        session: &Session,
+        info: &ModelInfo,
+    ) -> Result<RuntimeModel<Self>, ServeError> {
+        let bundle = self.board_store.verified_bundle(info.digest)?;
+        // The engine's own load check also asks for a GGUF role, so a board model is checked for
+        // the permission and its own role here.
+        bundle.access().authorize(
+            session,
+            anet_trust::access::Action::LoadModel,
+            anet_trust::access::Resource::Engine,
+        )?;
+        if !bundle.role().is_micro_chat() || bundle.kind() != anet_trust::BundleKind::Base {
+            return Err(ServeError::Engine(format!(
+                "bundle {} is a {} model, not a base micro-chat model",
+                info.digest,
+                bundle.role()
+            )));
+        }
+        let model = std::fs::read(bundle.entry_path())
+            .map_err(ServeError::io("read", bundle.entry_path()))?;
+        let signature = crate::board::device_signature(&bundle)?;
+        let log = Arc::clone(bundle.security_log());
+        drop(bundle);
+        let chat = self.boards.load(session, info, model, signature, log)?;
+        Ok(RuntimeModel::Chat(Arc::new(MixedChat::Board(chat))))
+    }
+
     fn card_workers(&self, info: &ModelInfo) -> Result<&CardWorkers, ServeError> {
         if info.role.is_embedding() {
             return Err(ServeError::Engine(format!(

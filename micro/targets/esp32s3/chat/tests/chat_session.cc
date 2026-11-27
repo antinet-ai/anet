@@ -126,9 +126,25 @@ Reply DecodeReply(const std::vector<SentFrame>& frames, bool* parts_in_order) {
       *parts_in_order = false;
       continue;
     }
+    if (frame.payload[0] == 2) {
+      anet_micro_link::ByteReader prompt(frame.payload.data() + 1, frame.payload.size() - 1);
+      reply.announced_prompt_tokens = prompt.U32();
+      reply.announced_context_used = prompt.U32();
+      if (prompt.Failed() || !prompt.AtEnd() || reply.prompt_parts > 0 || !reply.text.empty()) {
+        *parts_in_order = false;
+      }
+      ++reply.prompt_parts;
+      continue;
+    }
     if (frame.payload[0] == 0) {
+      if (reply.prompt_parts == 0) {
+        *parts_in_order = false;
+      }
       reply.text.append(frame.payload.begin() + 1, frame.payload.end());
       continue;
+    }
+    if (reply.prompt_parts != 1) {
+      *parts_in_order = false;
     }
     reply.recorded = true;
     anet_micro_link::ByteReader reader(frame.payload.data() + 1, frame.payload.size() - 1);

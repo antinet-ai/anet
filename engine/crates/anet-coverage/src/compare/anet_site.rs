@@ -63,7 +63,9 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
         typed_runner: None,
         npu_card: None,
         lm_worker: None,
+        npu_lm_worker: None,
         socket_group: None,
+        board_port: None,
         release: None,
     };
     std::fs::write(

@@ -56,6 +56,8 @@ pub struct EngineParts {
     /// The language workers `--lm-worker` (OpenVINO IR, specs/0100) and `--npu-lm-worker` (the
     /// AMD NPU format, specs/0107) name.
     pub language_workers: crate::lm_worker::LanguageWorkerSet,
+    /// The board chat models run on (specs/0073).
+    pub boards: crate::board::Boards,
 }
 
 impl Service {
@@ -69,6 +71,7 @@ impl Service {
                     parts.budget,
                     parts.card_workers,
                     parts.language_workers,
+                    parts.boards,
                 ));
                 Ok(engine)
             }),
@@ -81,6 +84,7 @@ impl Service {
                     worker,
                     parts.card_workers,
                     parts.language_workers,
+                    parts.boards,
                 )?);
                 Ok(engine)
             }),
@@ -144,16 +148,6 @@ impl Service {
                 None => None,
             },
         };
-        let engine = make_engine(EngineParts {
-            store: Arc::clone(&store),
-            access: Arc::clone(&access),
-            log: Arc::clone(&log),
-            budget: Arc::clone(&budget),
-            card_workers: card_workers.clone(),
-            language_workers,
-        })?;
-        let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
-        let import_directory = config.store_root.join(IMPORTS_DIRECTORY);
         let records = match &config.records_directory {
             Some(directory) => Some(Arc::new(DecisionRecords::open(
                 directory,
@@ -163,6 +157,17 @@ impl Service {
             )?)),
             None => None,
         };
+        let engine = make_engine(EngineParts {
+            store: Arc::clone(&store),
+            access: Arc::clone(&access),
+            log: Arc::clone(&log),
+            budget: Arc::clone(&budget),
+            card_workers: card_workers.clone(),
+            language_workers,
+            boards: crate::board::Boards::new(config.board_port.clone(), records.clone()),
+        })?;
+        let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
+        let import_directory = config.store_root.join(IMPORTS_DIRECTORY);
         #[cfg(unix)]
         let vision = open_vision(config.vision, &store, &log, &access, records.clone())?;
         #[cfg(not(unix))]

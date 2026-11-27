@@ -33,6 +33,19 @@ Each load and each answer comes back as a record naming the target, the kernel l
 
 The chat firmware (specs/0113) replaces the decision firmware on the board: one 13.8 MB chat model fills the 16 MB flash, so a board runs one or the other. Flashing the decision firmware back takes one command, and the chat model in flash stays where it is.
 
+**Through `anet` (specs/0073).** With the board plugged into the machine that runs `anet`:
+
+| Step | Who | Command |
+|---|---|---|
+| Write the site's device key, once | Anyone signed in | `anet board key device.key` |
+| Build and flash the chat firmware with it, once | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chat device.key --board <port>` |
+| Import the model, once | An Engineer | `anet import antinet-codon-1.0.0-beta.1-54m-2bit.bin --name codon --version 1 --role micro-chat` |
+| Chat | An Engineer the first time, as it loads the model; then an Operator too | `anet run codon` |
+
+The first `anet run codon` uploads the model to the board (about two minutes) when the board holds another one; later runs start at once. Running an earlier version from the store uploads it, which is how a board rolls back. The board's system prompt is built into its firmware, so a request with its own system prompt is refused, as is a conversation the board did not hold: `anet run` always continues the board's conversation one message at a time. Every reply is in `anet`'s records, without the message or the reply text.
+
+**Without `anet`.** `anet-micro-link` talks to the board directly, for development and the factory:
+
 | Step | Where | Command |
 |---|---|---|
 | Fetch the model | Build machine | `micro/scripts/fetch-third-party` (installs `vendor/micro/antinet-codon/antinet-codon-1.0.0-beta.1-54m-2bit.bin`, checked by SHA-256) |

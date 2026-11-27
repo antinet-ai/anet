@@ -195,6 +195,26 @@ pub struct ExplanationRecord {
     pub outcome: ExplanationOutcome,
 }
 
+/// A reply a board plugged in over USB gave through the device gateway (specs/0073, DGW-8): which
+/// model on which board, and how the reply went. The message and the reply are never recorded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoardReplyRecord {
+    pub time: DateTime<Utc>,
+    pub model_name: String,
+    pub model_version: u64,
+    pub model_digest: Sha256Digest,
+    pub target: String,
+    pub kernels: String,
+    pub prompt_tokens: u32,
+    pub reply_tokens: u32,
+    pub tokens_per_second: f64,
+    pub context_used: u32,
+    pub context_size: u32,
+    /// Why the reply ended, as the board says: end of turn, reply token limit, full context or
+    /// stop request.
+    pub end: String,
+}
+
 /// One record as read back from the stream.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadRecord {
@@ -211,6 +231,11 @@ pub enum ReadRecord {
     Explanation {
         seq: u64,
         record: ExplanationRecord,
+    },
+    BoardReply {
+        seq: u64,
+        id: DecisionId,
+        record: BoardReplyRecord,
     },
     /// A record whose day key was shredded: only its plaintext fields remain.
     Shredded {

@@ -73,6 +73,10 @@ std::string ErrorMessage(const SentFrame& frame);
 struct Reply {
   std::string text;
   bool recorded = false;
+  // The prompt part (specs/0073, DGW-13): seen once, before any text.
+  int prompt_parts = 0;
+  uint32_t announced_prompt_tokens = 0;
+  uint32_t announced_context_used = 0;
   uint32_t prompt_tokens = 0;
   uint32_t reply_tokens = 0;
   uint32_t context_used = 0;

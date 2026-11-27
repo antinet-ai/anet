@@ -9,8 +9,9 @@
 //   PUT_CHUNK   offset (u32), bytes -> bytes written so far (u32)
 //   PUT_END     nothing -> load record
 //   CHAT        the user's text, 1 to ANET_CHAT_LINK_MAX_TEXT bytes -> answer parts, each part
-//               kind (u8) then its bytes: kind 0 carries reply text that ends on a whole UTF-8
-//               character, and the last part, kind 1, carries the reply record
+//               kind (u8) then its bytes: first kind 2, the prompt's token count and the context
+//               used (u32 each, specs/0073 DGW-13); then kind 0 parts, reply text that ends on a
+//               whole UTF-8 character; and last kind 1, the reply record
 //   CHAT_RESET  nothing -> context used (u32): a new conversation
 //   ERROR       as in micro/src/link/service.h
 // INFER and ROLLBACK are refused: this firmware runs no decision model and keeps no earlier
