@@ -84,8 +84,7 @@ pub fn signals() -> Signals {
     }
 }
 
-/// Every sensor name the service tests send, each with the same reference
-/// (specs/0078, MORE-2).
+/// Every sensor name the service tests send, each with the same reference.
 pub const TEST_SENSORS: [&str; 3] = ["TIC-101", "MARKER-SENSOR-5e2d", "rust-sdk-sensor"];
 
 pub fn task_config(reference: &[f32]) -> serde_json::Value {
