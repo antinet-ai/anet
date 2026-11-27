@@ -10,7 +10,7 @@
 | Parameters | 54 million stored, at 2 bits (ternary and 2-bit weights, int8 key-value cache) |
 | Shape | 20 layers, width 576, feed-forward 768, 8 query heads sharing 1 key-value head, 24,576-token vocabulary, 512-token context |
 | Source | Distilled from SmolLM2-135M-Instruct by a third party; file `model/model-cp-chat-512.ellm` of `github.com/ViezeVingertjes/esp32s3-chat-llm` at commit `880b2d86662e251460691b8d09eea688782eec11`, fetched by `micro/scripts/fetch-third-party` and checked by SHA-256 |
-| Mirror | `huggingface.co/Antinet/codon` (the same file, once published there) |
+| Mirror | `huggingface.co/Antinet/codon-beta`, commit `54fa3d1dfaef6b1cf2e647aed4b60f29c89f168d` (the same file, the lock's first source) |
 | Runs on | The ESP32-S3 chat firmware (specs/0113): ESP32-S3 with 16 MB flash and 8 MB octal PSRAM |
 | Speed on the board | About 2.3 to 2.5 tokens/s; the first reply text 3 to 5 s after a message; 20 s to verify and load at start |
 

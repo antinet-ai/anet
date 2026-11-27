@@ -83,6 +83,9 @@
       "name": "antinet-codon",
       "version": "1.0.0-beta.1 (Antinet Codon Beta; source commit 880b2d86662e251460691b8d09eea688782eec11)",
       "licence": "LicenseRef-not-stated",
+      "mirrors": [
+        "https://huggingface.co/Antinet/codon-beta/resolve/54fa3d1dfaef6b1cf2e647aed4b60f29c89f168d/antinet-codon-1.0.0-beta.1-54m-2bit.bin"
+      ],
       "url": "https://raw.githubusercontent.com/ViezeVingertjes/esp32s3-chat-llm/880b2d86662e251460691b8d09eea688782eec11/model/model-cp-chat-512.ellm",
       "sha256": "fbbbad2d501a141888368de6262d61dade60ea9e3104d7db43727937c3f10c6c",
       "unpack": "file",
