@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented: change not kept (the SPF-1 gate, 2026-11-27) |
 | Implements | specs/0115's finding (the chat is bound by reading weights from flash); TODO.md "Chat speed: the memory clocks" |
 | Affects | `micro/targets/esp32s3/chat/firmware/components/anet_chat_stage/` (a second autoload region over the mapped model), `micro/targets/esp32s3/chat/firmware/chat_firmware.c` (the region switched off before the model is unmapped or the board restarts), `micro/targets/esp32s3/chat/firmware/chat_diagnostics.c`, `micro/targets/esp32s3/chat/model-card.md` (the speed line), `docs/micro-esp32s3.md`, `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-27 |
@@ -49,7 +49,7 @@ Out:
 | SPF-4 | WHEN the board restarts by any path (a watchdog, a panic, a requested restart), the firmware SHALL switch all autoload off before the restart, as specs/0113 does for region 0. |
 | SPF-5 | IF the ROM refuses the region (a non-zero result), THEN the firmware SHALL refuse to serve the model with a reason naming the flash prefetch and the ROM's code, as it does for region 0. |
 | SPF-6 | WHEN the 10 parity prompts run, the board and the host build SHALL give the same reply bytes, token counts, ends and history FNV-1a as recorded for specs/0115 SMV-7. |
-| SPF-7 | WHEN the 10 parity prompts run on the board with the prefetch on, each prompt's tokens/s SHALL be higher than with it off, measured the same day, unless SPF-1 shows the flash read rate up by less than 5%, in which case the change is not kept and SPF-7 is withdrawn with the figures. |
+| SPF-7 | Withdrawn 2026-11-27 by its own clause: SPF-1 showed the flash read rate up by 0% (32.40 → 32.38 MB/s). |
 | SPF-8 | WHEN the board is restarted by its watchdog and by an upload while the prefetch is on, it SHALL boot, verify and serve the model again, as `check-esp32s3-chat` checks today. |
 | SPF-9 | WHERE a site builds the firmware with `ANET_CHAT_FLASH_PREFETCH` off, the firmware SHALL leave region 1 off and behave as before this spec. |
 
@@ -57,15 +57,15 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| SPF-1 | Diagnostics build on the ESP32-S3R8 board, region 1 on and off, back to back; table and chart. | Not run. |
-| SPF-2 | The diagnostics build prints both regions' start and size read back from the cache registers, against the mapped view's address and length. | Not run. |
-| SPF-3 | `check-esp32s3-chat`'s upload step with the prefetch on, and a host-side review of every `DropView` caller. | Not run. |
-| SPF-4 | `check-esp32s3-chat`'s watchdog step with the prefetch on: the board comes back without BOOT and RESET. | Not run. |
-| SPF-5 | A diagnostics run with region 1 given an invalid region number: the link's info names the reason. | Not run. |
-| SPF-6 | `anet-micro-link chat --json` against `anet-chat-host` on `micro/targets/esp32s3/chat/tests/parity-prompts.txt`. | Not run. |
-| SPF-7 | Same run, the firmware with the prefetch off then on, tokens/s per prompt, table and chart. | Not run. |
-| SPF-8 | `check-esp32s3-chat`, all steps, with the prefetch on. | Not run. |
-| SPF-9 | The image built with `-DANET_CHAT_FLASH_PREFETCH=OFF`: the diagnostics build reports region 1 off. | Not run. |
+| SPF-1 | Diagnostics build on the ESP32-S3R8 board, region 1 on and off, back to back; table and chart. | Done 2026-11-27, diagnostics build on the ESP32-S3R8 board, one boot: with regions 0 and 1 on, flash 32.38 MB/s and PSRAM 89.6 MB/s on two cores, a step 351.6 ms (2.84 tokens/s); then with all autoload off, flash 32.40 MB/s, PSRAM 89.8 MB/s, a step 352.0 ms. The flash read rate rose by 0%, under the 5% gate, so the change was not kept and its code reverted. The off phase had region 0 off as well (see the finding in the status log), which shows the PSRAM prefetch also changes nothing measurable here (0.1%). |
+| SPF-2 | The diagnostics build prints both regions' start and size read back from the cache registers, against the mapped view's address and length. | Done 2026-11-27: the registers read back section 0 at 0x3c05d780 + 7,823,872 bytes (the arena) and section 1 at 0x3c850000 + 14,548,992 bytes (the mapped model), both enabled, matching the addresses the firmware passed. |
+| SPF-3 | `check-esp32s3-chat`'s upload step with the prefetch on, and a host-side review of every `DropView` caller. | Not run: the change was not kept (the SPF-1 gate), so there is nothing on the board to check. |
+| SPF-4 | `check-esp32s3-chat`'s watchdog step with the prefetch on: the board comes back without BOOT and RESET. | Not run: the change was not kept (the SPF-1 gate), so there is nothing on the board to check. |
+| SPF-5 | A diagnostics run with region 1 given an invalid region number: the link's info names the reason. | Done in part 2026-11-27: the ROM answered 1 (refused) for region 2. The refusal message in the link was not checked, since the change was not kept. |
+| SPF-6 | `anet-micro-link chat --json` against `anet-chat-host` on `micro/targets/esp32s3/chat/tests/parity-prompts.txt`. | Not run: the change was not kept (the SPF-1 gate), so there is nothing on the board to check. |
+| SPF-7 | Same run, the firmware with the prefetch off then on, tokens/s per prompt, table and chart. | Withdrawn by its own clause: SPF-1 showed the flash read rate up by 0%. |
+| SPF-8 | `check-esp32s3-chat`, all steps, with the prefetch on. | Not run: the change was not kept (the SPF-1 gate), so there is nothing on the board to check. |
+| SPF-9 | The image built with `-DANET_CHAT_FLASH_PREFETCH=OFF`: the diagnostics build reports region 1 off. | Not run: the change was not kept (the SPF-1 gate), so there is nothing on the board to check. |
 
 ## Design
 
@@ -92,3 +92,4 @@ Out:
 
 - 2026-11-27: Drafted at Ibrahim Rayamah's request ("Draft it", then "Flash prefetch" over 120 MHz clocks), after reading ESP-IDF v6.1.1's flash and PSRAM speed rules.
 - 2026-11-27: Approved by Ibrahim Rayamah ("Approve, start").
+- 2026-11-27: SPF-1 run on the board: the flash prefetch region was set exactly over the mapped model but flash reads stayed at 32.4 MB/s and a step at 352 ms. Under the 5% gate, so the change was not kept: its code was reverted and the board returned to the specs/0115 firmware, serving again. Found on the way: the ROM refuses region 1 switched off with address 0 (non-zero result), so the off path of the reverted code also switched region 0 off; with every autoload off a step took the same time, so the existing PSRAM prefetch (`ANET_CHAT_PREFETCH`) gains about 0.1% on this firmware. Both recorded in TODO.md. The remaining lever for this chat is hardware: a module with octal flash.
