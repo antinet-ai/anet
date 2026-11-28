@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | TODO.md item 12, "Several requests at once in deep contexts"; replaces specs/0063 SCH-5 |
 | Affects | `engine/crates/anet-engine` (`scheduler.rs`, `scheduler_types.rs`, `scheduler_tests.rs`; `chunk_sizer.rs` removed), `engine/crates/anet-explain` (`engine_thread.rs`, `engine_timing_tests.rs`), `engine/crates/anet-trust/src/access/sessions.rs` (the default of `prompt_chunk_tokens` and its description), `engine/crates/anet-coverage/src/compare/` (two workloads and their rows), `specs/0063-inference-engine-layer/spec.md` (SCH-5 withdrawn), `specs/0064-engine-comparison/` (`run-tier1.sh`, results), `TODO.md` |
-| Approved by | |
+| Approved by | Ibrahim Rayamah, 2026-11-28, with the default at 512 ("Approve, 512") |
 
 ## Problem and outcome
 
@@ -97,7 +97,7 @@ Out:
 
 ## Risks and open questions
 
-- **For the reviewer: the default.** 512 is proposed; 256 is the alternative with shorter pauses and a 19% longer total.
+- **The default.** Decided at approval: 512. 256 was the alternative, with shorter pauses and a 19% longer total.
 - **Slow machines and larger models.** On the x86 floor with a 4B model one 512-token piece may take tens of seconds, during which running answers get no token. Not measured; goes to `TODO.md` under "Not yet verified" with the floor machine, and the deployment guide must name the setting.
 - **Figures from one desktop.** The Mac has no fan and wide spreads; PRC-7 and PRC-8 are judged on medians of rounds taken in turns.
 - **Threat model.** Its line that a long prompt is read in bounded pieces between the others' tokens stays true; the bound is now the site's setting at every depth.
@@ -106,3 +106,4 @@ Out:
 ## Status log
 
 - 2026-11-27: Drafted at Ibrahim Rayamah's request ("Write the spec"), after the measurements in Context.
+- 2026-11-28: Approved by Ibrahim Rayamah with the default of `prompt_chunk_tokens` at 512 ("Approve, 512"). specs/0063 SCH-5 marked withdrawn there.
