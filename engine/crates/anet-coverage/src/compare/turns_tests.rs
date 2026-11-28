@@ -1,4 +1,5 @@
 use super::*;
+use crate::compare::deep_at_once::END_OF_THE_REPORT;
 use crate::compare::stub_engine::start_stub_engine;
 
 fn planned(name: &str, start: String, target: &Target) -> PlannedEngine {
@@ -112,7 +113,7 @@ async fn engines_are_started_and_stopped_in_turn_every_round_and_get_the_same_re
     let one_at_a_time = |texts: &[String]| -> Vec<String> {
         texts
             .iter()
-            .filter(|text| !text.starts_with("Task at_once"))
+            .filter(|text| !text.starts_with("Task at_once") && !text.contains(END_OF_THE_REPORT))
             .cloned()
             .collect()
     };
@@ -124,6 +125,8 @@ async fn engines_are_started_and_stopped_in_turn_every_round_and_get_the_same_re
             "start.first_answer",
             "memory.peak",
             "short_prompt.output_rate",
+            "at_once_4_deep_1000.seconds_for_all",
+            "at_once_4_deep_2000.slowest_first_token",
         ] {
             assert!(
                 matches!(record.cells[row], Cell::Measured { .. }),

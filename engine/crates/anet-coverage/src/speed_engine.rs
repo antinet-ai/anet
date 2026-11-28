@@ -139,7 +139,7 @@ fn engine_with(model: &Arc<Model>, max_draft_tokens: u32) -> Result<ModelEngine,
             max_waiting: 16,
             waiting_limit: Duration::from_secs(30),
             output_reserve_cells: ANSWER_TOKENS,
-            starting_prompt_chunk: 256,
+            prompt_chunk_beside_answers: 256,
             max_draft_tokens,
         },
     )

@@ -166,7 +166,7 @@ impl WireEngineSettings {
             max_waiting: self.max_waiting,
             waiting_limit: std::time::Duration::from_secs(u64::from(self.waiting_limit_seconds)),
             output_reserve_cells: self.output_reserve_tokens,
-            starting_prompt_chunk: self.prompt_chunk_tokens,
+            prompt_chunk_beside_answers: self.prompt_chunk_tokens,
             max_draft_tokens: self.draft_tokens,
         }
     }

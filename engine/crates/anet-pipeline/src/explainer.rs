@@ -114,7 +114,7 @@ impl ModelExplainer {
                 max_waiting: WAITING_EXPLANATIONS,
                 waiting_limit: EXPLANATION_WAITING_LIMIT,
                 output_reserve_cells: config.max_explanation_tokens.get(),
-                starting_prompt_chunk: PROMPT_CHUNK,
+                prompt_chunk_beside_answers: PROMPT_CHUNK,
                 max_draft_tokens: 0,
             },
         )?;

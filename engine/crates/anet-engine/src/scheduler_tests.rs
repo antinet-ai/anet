@@ -6,8 +6,6 @@ use crate::scheduler_types::*;
 use std::collections::HashMap;
 use std::time::Duration;
 
-const STEP_SECONDS: f64 = 0.01;
-
 pub(crate) fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSettings {
     SchedulerSettings {
         sequence_count,
@@ -15,13 +13,18 @@ pub(crate) fn settings(sequence_count: u32, context_cells: u32) -> SchedulerSett
         max_waiting: 8,
         waiting_limit: Duration::from_secs(30),
         output_reserve_cells: 16,
-        starting_prompt_chunk: 256,
-        lone_prompt_chunk: 512,
+        prompt_chunk_beside_answers: 256,
+        prompt_chunk_without_answers: 512,
         max_draft_tokens: 0,
     }
 }
 
-fn request(id: u64, class: RequestClass, prompt_tokens: u32, output_limit: u32) -> NewRequest {
+pub(crate) fn request(
+    id: u64,
+    class: RequestClass,
+    prompt_tokens: u32,
+    output_limit: u32,
+) -> NewRequest {
     NewRequest {
         id: RequestId(id),
         class,
@@ -125,12 +128,10 @@ impl Simulation {
             }
         }
         self.ended.extend(plan.ended.iter().copied());
-        self.ended.extend(self.scheduler.record_step(
-            &plan,
-            STEP_SECONDS,
-            &outcomes,
-            &mut self.keeper,
-        ));
+        self.ended.extend(
+            self.scheduler
+                .record_step(&plan, &outcomes, &mut self.keeper),
+        );
         self.plans.push(plan.clone());
         Some(plan)
     }

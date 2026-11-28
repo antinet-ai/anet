@@ -4,6 +4,7 @@
 mod anet_site;
 mod chart;
 mod client;
+mod deep_at_once;
 mod process;
 mod record;
 #[cfg(test)]

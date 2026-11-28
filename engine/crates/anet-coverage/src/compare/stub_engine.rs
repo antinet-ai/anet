@@ -1,5 +1,6 @@
 //! A stand-in engine for the comparison's tests: it answers every chat
-//! request with three tokens after a known wait.
+//! request with three tokens after a known wait and says the answer ended
+//! at its limit.
 
 use super::target::Target;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -90,6 +91,10 @@ async fn answer(mut stream: TcpStream, seen: Arc<Seen>, reports_usage: bool) {
             .await
             .unwrap();
     }
+    stream
+        .write_all(b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n")
+        .await
+        .unwrap();
     if reports_usage {
         stream
             .write_all(

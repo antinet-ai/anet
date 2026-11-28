@@ -26,11 +26,13 @@ pub struct SchedulerSettings {
     /// The cells kept free for a request's answer at admission, where its
     /// own token limit is not smaller (SCH-9).
     pub output_reserve_cells: u32,
-    pub starting_prompt_chunk: u32,
-    /// The most prompt tokens one step reads for a request that is alone
-    /// in the model, where no other request's next token waits on it: the
-    /// size the runtime computes in at once.
-    pub lone_prompt_chunk: u32,
+    /// The most prompt tokens one step reads while some request is
+    /// decoding and waits on the step for its next token (specs/0117,
+    /// PRC-2).
+    pub prompt_chunk_beside_answers: u32,
+    /// The most prompt tokens one step reads while no request is
+    /// decoding: the size the runtime computes in at once (PRC-1).
+    pub prompt_chunk_without_answers: u32,
     /// The most tokens that may be drafted beside a request's next token
     /// in one step (SPD-1); 0 switches drafting off.
     pub max_draft_tokens: u32,

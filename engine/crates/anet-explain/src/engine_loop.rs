@@ -33,7 +33,9 @@ pub struct EngineSettings {
     pub max_waiting: u32,
     pub waiting_limit: Duration,
     pub output_reserve_cells: u32,
-    pub starting_prompt_chunk: u32,
+    /// The most prompt tokens one step reads while some request is
+    /// decoding (specs/0117, PRC-2).
+    pub prompt_chunk_beside_answers: u32,
     /// The most tokens drafted beside a request's next token (specs/0063,
     /// SPD-1); 0 switches drafting off.
     pub max_draft_tokens: u32,

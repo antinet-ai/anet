@@ -205,8 +205,7 @@ impl EngineThread<'_> {
                 active: &mut self.active,
                 first_error: &mut keeper_error,
             };
-            self.scheduler
-                .record_step(plan, step_seconds, &outcomes, &mut keeper)
+            self.scheduler.record_step(plan, &outcomes, &mut keeper)
         };
         if let Some(error) = keeper_error {
             return Err(error);

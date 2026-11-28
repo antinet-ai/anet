@@ -10,7 +10,7 @@ use std::path::Path;
 pub const OUR_ENGINE: &str = "anet";
 
 /// The rows in the order they are shown, with what each one is.
-const ROWS: [(&str, &str); 15] = [
+const ROWS: [(&str, &str); 19] = [
     (
         "short_prompt.first_token",
         "One request, short prompt: first token",
@@ -56,6 +56,22 @@ const ROWS: [(&str, &str); 15] = [
     (
         "at_once_16.first_token_95th",
         "16 requests at once: first token, 95th percentile",
+    ),
+    (
+        "at_once_4_deep_1000.seconds_for_all",
+        "4 requests at once, each 1,000 tokens deep: all answered",
+    ),
+    (
+        "at_once_4_deep_1000.slowest_first_token",
+        "4 requests at once, each 1,000 tokens deep: slowest first token",
+    ),
+    (
+        "at_once_4_deep_2000.seconds_for_all",
+        "4 requests at once, each 2,000 tokens deep: all answered",
+    ),
+    (
+        "at_once_4_deep_2000.slowest_first_token",
+        "4 requests at once, each 2,000 tokens deep: slowest first token",
     ),
     ("start.first_answer", "Start command to first answer"),
     (
