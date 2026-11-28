@@ -119,7 +119,7 @@ fn engine(model: Arc<Model>, context_cells: u32) -> ModelEngine {
             max_waiting: 4,
             waiting_limit: std::time::Duration::from_secs(30),
             output_reserve_cells: 6,
-            starting_prompt_chunk: 256,
+            prompt_chunk_beside_answers: 256,
             max_draft_tokens: 0,
         },
     )

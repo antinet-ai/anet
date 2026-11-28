@@ -94,7 +94,6 @@ fn next_draft_budget(simulation: &mut Simulation, last: Option<EntryOutcome>) ->
     };
     simulation.ended.extend(simulation.scheduler.record_step(
         &plan,
-        0.01,
         &[(entry.request, outcome)],
         &mut simulation.keeper,
     ));
@@ -148,24 +147,4 @@ fn a_reproducible_request_is_never_given_a_draft_budget() {
     });
     next_draft_budget(&mut simulation, None);
     assert_eq!(next_draft_budget(&mut simulation, None), Some(0));
-}
-
-#[test]
-fn a_request_alone_in_the_model_reads_its_prompt_in_larger_chunks() {
-    let mut simulation = Simulation::new(settings(4, 4096));
-    simulation.submit(standard(0, 1000, 4));
-
-    let alone = simulation.step().expect("a step");
-    assert_eq!(
-        alone.entries[0].work,
-        PlannedWork::ReadPrompt { tokens: 512 }
-    );
-
-    simulation.submit(standard(1, 10, 4));
-    let with_company = simulation.step().expect("a step");
-    assert_eq!(
-        with_company.entries[0].work,
-        PlannedWork::ReadPrompt { tokens: 256 },
-        "a second request shortens the chunks again"
-    );
 }

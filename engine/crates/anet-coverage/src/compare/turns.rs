@@ -3,6 +3,7 @@
 //! recorded pass, and stops it; the order rotates by one engine a round.
 
 use super::client::{ChatCall, call};
+use super::deep_at_once::DeepSamples;
 use super::process::{EngineProcess, MemorySampler};
 use super::record::{Better, Cell, EngineFacts, EngineRecord, ModelFacts, RECORD_FORMAT, measured};
 use super::target::Target;
@@ -153,6 +154,7 @@ pub fn turn_order(engine_count: usize, rounds: usize) -> Vec<(usize, usize)> {
 #[derive(Default)]
 struct EngineSamples {
     workloads: Samples,
+    deep_at_once: DeepSamples,
     seconds_to_first_answer: Vec<f64>,
     peak_memory_bytes: Vec<Option<u64>>,
 }
@@ -247,6 +249,12 @@ async fn take_turn(
         samples
             .peak_memory_bytes
             .push(memory_sampler.and_then(MemorySampler::finish));
+        // After the memory figure is taken, so that figure stays the
+        // peak with the short requests, as its row says.
+        samples
+            .deep_at_once
+            .take_round(&target, &settings, round)
+            .await?;
         Ok::<(), CompareError>(())
     }
     .await;
@@ -261,6 +269,7 @@ fn record_of(
     samples: EngineSamples,
 ) -> Result<EngineRecord, CompareError> {
     let mut results = samples.workloads.summarise()?;
+    samples.deep_at_once.summarise_into(&mut results);
     results.cells.insert(
         "start.first_answer".to_string(),
         measured(&samples.seconds_to_first_answer, "s", Better::Lower),

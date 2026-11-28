@@ -1,5 +1,5 @@
 //! How long a prompt that arrives mid-answer holds up that answer, on the
-//! test model (specs/0063, SCH-4 and SCH-5).
+//! test model (specs/0063 SCH-4 and specs/0117 PRC-4).
 
 use super::*;
 use std::sync::mpsc;
@@ -38,7 +38,10 @@ fn report_token_times(
 
 #[test]
 fn a_long_prompt_arriving_mid_answer_is_read_in_chunks_between_the_answers_tokens() {
-    let engine = engine(8192, 2);
+    let engine_settings = settings(8192, 2);
+    let prompt_chunk = engine_settings.prompt_chunk_beside_answers;
+    let engine = ModelEngine::start(test_utils::load_test_model(), engine_settings)
+        .expect("the engine starts");
     let answering = engine.complete(request_that_runs_to_its_limit(4000), RequestClass::Standard);
     let (token_times_tx, token_times) = mpsc::channel();
     let answer_reader = report_token_times(answering.completion, token_times_tx);
@@ -87,15 +90,21 @@ fn a_long_prompt_arriving_mid_answer_is_read_in_chunks_between_the_answers_token
         gaps_while_reading.len(),
     );
     // A prompt read in one piece would hold the answer for the whole
-    // reading time. Read in chunks of at most a quarter of it, the answer
-    // gets a token between every two chunks.
+    // reading time. Read in chunks, the answer gets a token with every
+    // chunk, so it waits about one chunk's share of the reading time; the
+    // bound allows twice that for the spread between steps.
+    let prompt_chunks = long_prompt_start.prompt_tokens.div_ceil(prompt_chunk);
     assert!(
-        gaps_while_reading.len() >= 4,
-        "the answer got {} tokens while the prompt was read",
+        prompt_chunks >= 4,
+        "a prompt of {prompt_chunks} chunks does not show chunked reading"
+    );
+    assert!(
+        gaps_while_reading.len() as u32 >= prompt_chunks - 1,
+        "the answer got {} tokens while a prompt of {prompt_chunks} chunks was read",
         gaps_while_reading.len()
     );
     assert!(
-        longest_gap * 4 <= reading_time,
-        "the answer waited {longest_gap:?} for a token while a prompt was read in {reading_time:?}"
+        longest_gap * prompt_chunks <= reading_time * 2,
+        "the answer waited {longest_gap:?} for a token while a prompt of {prompt_chunks} chunks was read in {reading_time:?}"
     );
 }

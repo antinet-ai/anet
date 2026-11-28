@@ -16,11 +16,11 @@ const SCHEMA: &str = "schema";
 /// Qwen3's switch for an answer without a thinking block. It is part of
 /// the text, so every engine gets it the same way whatever its template
 /// options are.
-const NO_THINKING: &str = " /no_think";
-const LONG_ANSWER_REQUEST: &str =
+pub(super) const NO_THINKING: &str = " /no_think";
+pub(super) const LONG_ANSWER_REQUEST: &str =
     "Write a detailed description of how a centrifugal pump works, part by part.";
 const SCHEMA_REQUEST: &str = "Describe one piece of workshop equipment as JSON.";
-const FILLER_SENTENCE: &str = "The maintenance crew checked the conveyor bearings on the second shift and logged the readings. ";
+pub(super) const FILLER_SENTENCE: &str = "The maintenance crew checked the conveyor bearings on the second shift and logged the readings. ";
 const FILLER_SENTENCES_IN_THE_LONG_PROMPT: usize = 112;
 
 fn equipment_schema() -> serde_json::Value {
@@ -57,7 +57,7 @@ fn unavailable(reason: impl Into<String>) -> Cell {
 }
 
 /// Why a call gave no figure, where it gave none.
-fn failure_of(result: &CallResult) -> Option<String> {
+pub(super) fn failure_of(result: &CallResult) -> Option<String> {
     if result.status != 200 {
         let body = result.refusal.as_deref().unwrap_or("");
         let shown: String = body.chars().take(200).collect();
@@ -102,9 +102,9 @@ pub struct WorkloadResults {
     pub notes: BTreeMap<String, String>,
 }
 
-struct ConcurrentPass {
-    seconds: f64,
-    results: Vec<CallResult>,
+pub(super) struct ConcurrentPass {
+    pub(super) seconds: f64,
+    pub(super) results: Vec<CallResult>,
 }
 
 /// Every recorded call of every round, kept until the run ends so that
@@ -187,7 +187,11 @@ impl Samples {
 
         before_concurrency();
         for &level in &settings.concurrency_levels {
-            let concurrent = send_together(target, settings, level, pass).await?;
+            let name = format!("at_once_{level}");
+            let texts = (0..level)
+                .map(|request| short_prompt(&name, pass, request))
+                .collect();
+            let concurrent = send_together(target, settings, texts).await?;
             self.at_once.entry(level).or_default().push(concurrent);
         }
         Ok(())
@@ -225,21 +229,19 @@ impl Samples {
     }
 }
 
-/// Workload (c): `level` requests sent together.
-async fn send_together(
+/// One request for each of `user_texts`, all sent together.
+pub(super) async fn send_together(
     target: &Target,
     settings: &WorkloadSettings,
-    level: usize,
-    pass: usize,
+    user_texts: Vec<String>,
 ) -> Result<ConcurrentPass, CompareError> {
-    let name = format!("at_once_{level}");
     let started_at = Instant::now();
-    let calls = (0..level).map(|request| {
-        let chat_call = chat(settings, short_prompt(&name, pass, request));
+    let mut results = Vec::with_capacity(user_texts.len());
+    let calls = user_texts.into_iter().map(|user_text| {
+        let chat_call = chat(settings, user_text);
         let target = target.clone();
         tokio::spawn(async move { call(&target, &chat_call).await })
     });
-    let mut results = Vec::with_capacity(level);
     for running in calls.collect::<Vec<_>>() {
         results.push(running.await.map_err(|_| CompareError::CallAborted)??);
     }
@@ -249,7 +251,7 @@ async fn send_together(
     })
 }
 
-fn put_figures(
+pub(super) fn put_figures(
     results: &mut WorkloadResults,
     name: &str,
     figures: Result<Vec<f64>, String>,

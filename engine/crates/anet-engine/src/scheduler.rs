@@ -5,7 +5,6 @@
 
 use std::time::Duration;
 
-use crate::chunk_sizer::PromptChunkSizer;
 use crate::scheduler_state::{Running, Waiting};
 use crate::scheduler_types::{
     Departure, EndReason, EndedRequest, EntryOutcome, NewRequest, PlannedWork, RequestClass,
@@ -19,13 +18,10 @@ pub struct Scheduler {
     arrivals: u64,
     admissions: u64,
     last_step_was_exact: bool,
-    chunk_sizer: PromptChunkSizer,
 }
 
 impl Scheduler {
     pub fn new(settings: SchedulerSettings) -> Self {
-        let chunk_sizer =
-            PromptChunkSizer::new(settings.starting_prompt_chunk, settings.context_cells);
         Self {
             settings,
             waiting: Vec::new(),
@@ -33,7 +29,6 @@ impl Scheduler {
             arrivals: 0,
             admissions: 0,
             last_step_was_exact: false,
-            chunk_sizer,
         }
     }
 
@@ -138,7 +133,6 @@ impl Scheduler {
     pub fn record_step(
         &mut self,
         plan: &StepPlan,
-        seconds: f64,
         outcomes: &[(RequestId, EntryOutcome)],
         keeper: &mut dyn SequenceKeeper,
     ) -> Vec<EndedRequest> {
@@ -148,12 +142,6 @@ impl Scheduler {
                 .find(|(outcome_request, _)| *outcome_request == request)
                 .map(|(_, outcome)| *outcome)
         };
-        if let [only_entry] = plan.entries.as_slice()
-            && let Some(EntryOutcome::PromptRead { tokens }) = outcome_of(only_entry.request)
-        {
-            self.chunk_sizer
-                .record(only_entry.first_position, tokens, seconds);
-        }
         let mut ended = Vec::new();
         let mut step_was_exact = false;
         for entry in &plan.entries {
@@ -358,7 +346,7 @@ impl Scheduler {
             return;
         };
         if !exact.is_decoding() {
-            let budget = self.prompt_budget_at(exact.next_position());
+            let budget = self.prompt_budget();
             plan.entries.push(exact.read_prompt_entry(budget));
             return;
         }
@@ -400,10 +388,7 @@ impl Scheduler {
                 .min(spare_cells_each) as u32;
             plan.entries.push(running.decode_entry(draft_budget));
         }
-        let Some(first_reader) = still_running.iter().find(|running| !running.is_decoding()) else {
-            return;
-        };
-        let mut prompt_budget = self.prompt_budget_at(first_reader.next_position());
+        let mut prompt_budget = self.prompt_budget();
         for running in still_running
             .iter()
             .filter(|running| !running.is_decoding())
@@ -419,15 +404,17 @@ impl Scheduler {
         }
     }
 
-    /// The prompt tokens one step may read from `depth` on. Chunks are
-    /// kept short so that other requests' tokens are not held back
-    /// (SCH-4, SCH-5); a request alone in the model holds nobody back and
-    /// reads at the size the runtime computes in.
-    fn prompt_budget_at(&self, depth: u32) -> u32 {
-        if self.running.len() == 1 {
-            return self.settings.lone_prompt_chunk.max(1);
-        }
-        self.chunk_sizer.limit_at(depth)
+    /// The prompt tokens one step may read (specs/0117, PRC-1 and PRC-2).
+    /// A decoding request gets one token for each step, so beside one the
+    /// step is kept to the site's chunk; where nothing is decoding nobody
+    /// waits on the step and it reads at the size the runtime computes in.
+    fn prompt_budget(&self) -> u32 {
+        let budget = if self.running.iter().any(Running::is_decoding) {
+            self.settings.prompt_chunk_beside_answers
+        } else {
+            self.settings.prompt_chunk_without_answers
+        };
+        budget.max(1)
     }
 
     fn standard_by_admission(&self) -> Vec<Running> {

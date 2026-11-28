@@ -83,7 +83,7 @@ mod tests {
                 max_waiting: 4,
                 waiting_limit: std::time::Duration::from_secs(30),
                 output_reserve_cells: 16,
-                starting_prompt_chunk: 256,
+                prompt_chunk_beside_answers: 256,
                 max_draft_tokens: 0,
             }
         }

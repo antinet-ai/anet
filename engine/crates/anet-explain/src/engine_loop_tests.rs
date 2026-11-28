@@ -27,7 +27,7 @@ fn settings(context_cells: u32, sequence_count: u32) -> EngineSettings {
         max_waiting: 8,
         waiting_limit: Duration::from_secs(30),
         output_reserve_cells: 16,
-        starting_prompt_chunk: 256,
+        prompt_chunk_beside_answers: 256,
         max_draft_tokens: 0,
     }
 }

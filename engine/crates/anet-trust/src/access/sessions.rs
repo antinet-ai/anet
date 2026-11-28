@@ -423,8 +423,11 @@ pub struct ServeSettings {
     /// admitted, where its own token limit is not smaller (SCH-9).
     #[serde(default = "output_reserve_tokens_default")]
     pub output_reserve_tokens: u32,
-    /// The most prompt tokens one step reads before the engine has timed
-    /// the model's own steps (SCH-5).
+    /// The most prompt tokens one step reads while some request of the
+    /// model is decoding (specs/0117, PRC-2). The decoding requests get
+    /// one token for each such step, so a smaller value shortens the
+    /// pauses in a running answer and lengthens the time until every
+    /// answer is done.
     #[serde(default = "prompt_chunk_tokens_default")]
     pub prompt_chunk_tokens: u32,
     /// The most tokens the engine drafts from a request's own context and
@@ -471,7 +474,7 @@ fn output_reserve_tokens_default() -> u32 {
 }
 
 fn prompt_chunk_tokens_default() -> u32 {
-    256
+    512
 }
 
 fn repack_default() -> bool {
@@ -1362,5 +1365,43 @@ mod vision_bound_tests {
             change(&mut settings);
             assert!(settings.validate().is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod prompt_chunk_tests {
+    use super::ServeSettings;
+
+    /// specs/0117 PRC-3: settings that do not name the chunk mean 512
+    /// tokens, and a site may set it from 16 up.
+    #[test]
+    fn the_prompt_chunk_defaults_to_512_and_is_settable_from_16() {
+        assert_eq!(ServeSettings::default().prompt_chunk_tokens, 512);
+        let mut written = serde_json::to_value(ServeSettings::default()).unwrap();
+        written
+            .as_object_mut()
+            .unwrap()
+            .remove("prompt_chunk_tokens");
+        let unnamed: ServeSettings = serde_json::from_value(written).unwrap();
+        assert_eq!(unnamed.prompt_chunk_tokens, 512);
+
+        assert_eq!(ServeSettings::MIN_PROMPT_CHUNK_TOKENS, 16);
+        let smallest = ServeSettings {
+            prompt_chunk_tokens: ServeSettings::MIN_PROMPT_CHUNK_TOKENS,
+            ..ServeSettings::default()
+        };
+        smallest.validate().unwrap();
+
+        let too_small = ServeSettings {
+            prompt_chunk_tokens: ServeSettings::MIN_PROMPT_CHUNK_TOKENS - 1,
+            ..ServeSettings::default()
+        };
+        assert!(
+            too_small
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("the prompt chunk must be at least 16 tokens")
+        );
     }
 }
