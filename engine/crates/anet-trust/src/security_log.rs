@@ -264,6 +264,12 @@ pub enum SecurityEventKind {
     VisionEgress,
     /// The network listener opened (specs/0035, NET-5).
     NetworkListenerStarted,
+    /// The running network listener took a replaced certificate and key
+    /// into use for new connections (specs/0119, CRL-2).
+    NetworkCertificateReloaded,
+    /// The running network listener kept its certificate because the
+    /// replaced files were refused (specs/0119, CRL-3).
+    NetworkCertificateRefused,
     /// A request from a program on a certificate-bound connection that
     /// carried the platform's request ID (specs/0118, PCC-10).
     ProgramRequest,
@@ -336,6 +342,8 @@ impl SecurityEventKind {
             Self::VisionHostChange => "vision_host_change",
             Self::VisionEgress => "vision_egress",
             Self::NetworkListenerStarted => "network_listener_started",
+            Self::NetworkCertificateReloaded => "network_certificate_reloaded",
+            Self::NetworkCertificateRefused => "network_certificate_refused",
             Self::ProgramRequest => "program_request",
             Self::TypedRunnerOverBudget => "typed_runner_over_budget",
         }
@@ -402,7 +410,9 @@ impl SecurityEventKind {
             | Self::VisionListenersChanged
             | Self::VisionHostChange
             | Self::VisionEgress
-            | Self::NetworkListenerStarted => EventCategory::Serve,
+            | Self::NetworkListenerStarted
+            | Self::NetworkCertificateReloaded
+            | Self::NetworkCertificateRefused => EventCategory::Serve,
             Self::VisionBundleImportRefused => EventCategory::Store,
             Self::VisionModelsChanged => EventCategory::Model,
         }
@@ -454,6 +464,7 @@ impl SecurityEventKind {
             | Self::VisionHostChange
             | Self::VisionEgress
             | Self::NetworkListenerStarted
+            | Self::NetworkCertificateReloaded
             | Self::ProgramRequest => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
@@ -466,6 +477,7 @@ impl SecurityEventKind {
             | Self::AccessRefused
             | Self::PeerRefused
             | Self::RequestRefused
+            | Self::NetworkCertificateRefused
             | Self::VisionWorkerStartRefused
             | Self::VisionBundleImportRefused => EventOutcome::Refused,
             Self::BundleVerificationFailed
@@ -545,6 +557,12 @@ impl SecurityEventKind {
             Self::VisionHostChange => "The vision worker asked for a host change",
             Self::VisionEgress => "The vision worker opened outbound connections",
             Self::NetworkListenerStarted => "Opened the network listener over TLS",
+            Self::NetworkCertificateReloaded => {
+                "The network listener took a replaced certificate into use"
+            }
+            Self::NetworkCertificateRefused => {
+                "The network listener refused a replaced certificate and kept its own"
+            }
             Self::ProgramRequest => "A bound program sent a request with the platform's request ID",
             Self::TypedRunnerOverBudget => {
                 "Stopped a typed-decision runner that held more memory than its model reserved"

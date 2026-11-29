@@ -573,6 +573,11 @@ fn network_config(options: &Options) -> Result<Option<NetworkConfig>, CliError> 
                     .map_err(io_error("read", certificate))?,
                 key: zeroize::Zeroizing::new(std::fs::read(key).map_err(io_error("read", key))?),
                 client_authority,
+                reload_from: Some(anet_serve::CertificateFiles {
+                    certificate_chain: certificate.clone(),
+                    key: key.clone(),
+                    check_every: anet_serve::CERTIFICATE_CHECK_INTERVAL,
+                }),
             }))
         }
         _ => Err(CliError::Usage(
@@ -1628,6 +1633,12 @@ mod tests {
             config.client_authority.as_deref(),
             Some(b"authority".as_slice())
         );
+        // specs/0119: the service is told where the pair came from and
+        // checks there every 60 seconds; the client authority is not watched.
+        let reload_from = config.reload_from.unwrap();
+        assert_eq!(reload_from.certificate_chain, Path::new(certificate));
+        assert_eq!(reload_from.key, Path::new(key));
+        assert_eq!(reload_from.check_every, std::time::Duration::from_secs(60));
 
         let without_listener =
             network_config(&options(&["--tls-client-authority", authority_text])).err();

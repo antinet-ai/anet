@@ -3,6 +3,7 @@
 //! operating-system identity, read before any byte, and whose streams end
 //! their connection's sessions when they close (SRV-7).
 
+use crate::certificate_reload::ServerIdentity;
 use crate::peer::ConnectionInfo;
 use crate::sessions::ConnectionSessions;
 use anet_trust::{SecurityEvent, SecurityEventKind, SecurityLog};
@@ -431,26 +432,35 @@ fn network_peer(
     }
 }
 
+/// The network listener's TLS: what accepts its connections, and what a
+/// running listener is told about them.
+pub struct NetworkTls {
+    pub acceptor: tokio_rustls::TlsAcceptor,
+    /// The server identity the acceptor presents, replaced when the
+    /// certificate files are (specs/0119).
+    pub identity: Arc<ServerIdentity>,
+    pub provider: Arc<tokio_rustls::rustls::crypto::CryptoProvider>,
+    /// The SHA-256 of the leaf certificate presented at start.
+    pub certificate: anet_trust::Sha256Digest,
+    /// The SHA-256 of the client authority (specs/0118).
+    pub client_authority: Option<anet_trust::Sha256Digest>,
+}
+
 /// The TLS 1.3 server configuration of a certificate chain and its key, both
 /// PEM files (NET-2), and with a client authority, the client verifier that
 /// accepts certificates from it alone and clients without one (specs/0118,
-/// PCC-1). Returns the authority's digest with the acceptor.
+/// PCC-1).
 pub fn tls_acceptor(
     certificate_chain: &[u8],
     key: &[u8],
     client_authority: Option<&[u8]>,
-) -> Result<(tokio_rustls::TlsAcceptor, Option<anet_trust::Sha256Digest>), String> {
+) -> Result<NetworkTls, String> {
+    use tokio_rustls::rustls::pki_types::CertificateDer;
     use tokio_rustls::rustls::pki_types::pem::PemObject;
-    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(certificate_chain)
-        .collect::<Result<_, _>>()
-        .map_err(|error| format!("the certificate chain is not PEM: {error}"))?;
-    if chain.is_empty() {
-        return Err("the certificate file holds no certificate".to_string());
-    }
-    let key = PrivateKeyDer::from_pem_slice(key)
-        .map_err(|error| format!("the key file holds no private key: {error}"))?;
     let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let (certified, certificate) =
+        crate::certificate_reload::certified_key(certificate_chain, key, &provider)?;
+    let identity = Arc::new(ServerIdentity::new(certified));
     let builder = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
         .map_err(|error| format!("TLS 1.3 is not available: {error}"))?;
@@ -469,7 +479,7 @@ pub fn tls_acceptor(
             let verifier =
                 tokio_rustls::rustls::server::WebPkiClientVerifier::builder_with_provider(
                     Arc::new(roots),
-                    provider,
+                    Arc::clone(&provider),
                 )
                 .allow_unauthenticated()
                 .build()
@@ -477,11 +487,14 @@ pub fn tls_acceptor(
             (builder.with_client_cert_verifier(verifier), Some(digest))
         }
     };
-    let config = builder.with_single_cert(chain, key).map_err(|error| {
-        format!("the certificate and key do not form a server identity: {error}")
-    })?;
-    Ok((
-        tokio_rustls::TlsAcceptor::from(Arc::new(config)),
-        authority_digest,
-    ))
+    let resolver: Arc<dyn tokio_rustls::rustls::server::ResolvesServerCert> =
+        Arc::clone(&identity) as _;
+    let config = builder.with_cert_resolver(resolver);
+    Ok(NetworkTls {
+        acceptor: tokio_rustls::TlsAcceptor::from(Arc::new(config)),
+        identity,
+        provider,
+        certificate,
+        client_authority: authority_digest,
+    })
 }

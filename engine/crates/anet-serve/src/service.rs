@@ -18,7 +18,7 @@ use anet_explain::EngineBudget;
 use anet_records::DecisionRecords;
 use anet_trust::{
     AccessConfig, AccessControl, BundleKind, ModelRole, ModelStore, RolePatterns, SecurityEvent,
-    SecurityEventKind, SecurityLog, SecurityLogConfig, Sha256Digest, TrustAnchor, TrustAnchors,
+    SecurityEventKind, SecurityLog, SecurityLogConfig, TrustAnchor, TrustAnchors,
 };
 use aws_lc_rs::rand::SecureRandom;
 use std::path::{Path, PathBuf};
@@ -37,14 +37,14 @@ pub struct Service {
     socket_group: Option<u32>,
     release: Option<crate::config::RunningRelease>,
     memory_bytes: u64,
-    /// The address, the acceptor, the server certificate's digest and the
-    /// client authority's digest (specs/0118).
-    network: Option<(
-        std::net::SocketAddr,
-        tokio_rustls::TlsAcceptor,
-        Sha256Digest,
-        Option<Sha256Digest>,
-    )>,
+    network: Option<Network>,
+}
+
+/// The network listener, checked and not yet bound.
+struct Network {
+    address: std::net::SocketAddr,
+    tls: crate::listener::NetworkTls,
+    reload_from: Option<crate::certificate_reload::CertificateFiles>,
 }
 
 /// What `Service::open_with` hands to the engine's constructor.
@@ -79,16 +79,7 @@ impl Service {
                 Ok(engine)
             }),
             Some(worker) => Self::open_with(config, |parts| {
-                let engine: Arc<dyn Engine> = Arc::new(WorkerEngine::with_worker(
-                    parts.store,
-                    parts.access,
-                    parts.log,
-                    parts.budget,
-                    worker,
-                    parts.card_workers,
-                    parts.language_workers,
-                    parts.boards,
-                )?);
+                let engine: Arc<dyn Engine> = Arc::new(WorkerEngine::with_worker(parts, worker)?);
                 Ok(engine)
             }),
         }
@@ -180,15 +171,17 @@ impl Service {
         // (specs/0035, NET-2).
         let network = match config.network {
             Some(network) => {
-                let (acceptor, client_authority) = crate::listener::tls_acceptor(
+                let tls = crate::listener::tls_acceptor(
                     &network.certificate_chain,
                     &network.key,
                     network.client_authority.as_deref(),
                 )
                 .map_err(ServeError::NetworkConfig)?;
-                let leaf = leaf_certificate_digest(&network.certificate_chain)
-                    .map_err(ServeError::NetworkConfig)?;
-                Some((network.address, acceptor, leaf, client_authority))
+                Some(Network {
+                    address: network.address,
+                    tls,
+                    reload_from: network.reload_from,
+                })
             }
             None => None,
         };
@@ -301,13 +294,14 @@ impl Service {
             let _ = receiver.wait_for(|stop| *stop).await;
         };
         let network_served = match network {
-            Some((address, acceptor, certificate, client_authority)) => {
-                let tcp = tokio::net::TcpListener::bind(address)
+            Some(network) => {
+                let tcp = tokio::net::TcpListener::bind(network.address)
                     .await
                     .map_err(ServeError::Listener)?;
+                let client_authority = network.tls.client_authority;
                 let tls = TlsListener::new(
                     tcp,
-                    acceptor,
+                    network.tls.acceptor,
                     settings.max_network_connections as usize,
                     Arc::clone(&state.log),
                     Arc::clone(&state.sessions),
@@ -316,21 +310,30 @@ impl Service {
                 .map_err(ServeError::Listener)?;
                 let started = SecurityEvent::new(SecurityEventKind::NetworkListenerStarted, SOURCE)
                     .display_field("address", tls.address())
-                    .field("certificate", certificate);
+                    .field("certificate", network.tls.certificate);
                 let started = match client_authority {
                     Some(authority) => started.field("client_authority", authority.to_string()),
                     None => started,
                 };
                 state.log.record(started)?;
+                let certificate_watcher = network.reload_from.map(|files| {
+                    crate::certificate_reload::watch_certificate_files(
+                        files,
+                        network.tls.identity,
+                        network.tls.provider,
+                        Arc::clone(&state.log),
+                    )
+                });
                 let network_app = app.clone();
-                Some(tokio::spawn(
+                let serving = tokio::spawn(
                     axum::serve(
                         tls,
                         network_app.into_make_service_with_connect_info::<ConnectionInfo>(),
                     )
                     .with_graceful_shutdown(stopped_on(stop_rx.clone()))
                     .into_future(),
-                ))
+                );
+                Some((serving, certificate_watcher))
             }
             None => None,
         };
@@ -342,15 +345,25 @@ impl Service {
         .with_graceful_shutdown(stopped_on(stop_rx))
         .await;
         stopping.abort();
-        let network_result = match network_served {
-            Some(task) => task
-                .await
-                .map_err(|source| ServeError::BackgroundTask {
-                    task: "network listener",
-                    source,
-                })
-                .and_then(|served| served.map_err(ServeError::Listener)),
-            None => Ok(()),
+        let (network_result, certificate_watcher_result) = match network_served {
+            Some((serving, certificate_watcher)) => {
+                let network_result = serving
+                    .await
+                    .map_err(|source| ServeError::BackgroundTask {
+                        task: "network listener",
+                        source,
+                    })
+                    .and_then(|served| served.map_err(ServeError::Listener));
+                let certificate_watcher_result = match certificate_watcher {
+                    Some(watcher) => {
+                        watcher.abort();
+                        wait_for_aborted("certificate watcher", watcher).await
+                    }
+                    None => Ok(()),
+                };
+                (network_result, certificate_watcher_result)
+            }
+            None => (Ok(()), Ok(())),
         };
         keep_alive.abort();
         let keep_alive_result = wait_for_aborted("keep-alive", keep_alive).await;
@@ -372,6 +385,7 @@ impl Service {
             .map_err(ServeError::from);
         served.map_err(ServeError::Listener)?;
         network_result?;
+        certificate_watcher_result?;
         keep_alive_result?;
         vision_result?;
         stop_result?;
@@ -383,16 +397,6 @@ impl Service {
 
 /// The SHA-256 of the first certificate of a PEM chain, as recorded when the
 /// listener opens (NET-5).
-fn leaf_certificate_digest(chain: &[u8]) -> Result<Sha256Digest, String> {
-    use tokio_rustls::rustls::pki_types::CertificateDer;
-    use tokio_rustls::rustls::pki_types::pem::PemObject;
-    let leaf = CertificateDer::pem_slice_iter(chain)
-        .next()
-        .ok_or("the certificate file holds no certificate")?
-        .map_err(|error| format!("the certificate chain is not PEM: {error}"))?;
-    Ok(Sha256Digest::of_bytes(&leaf))
-}
-
 #[cfg(unix)]
 fn open_vision(
     config: Option<crate::vision::VisionConfig>,
