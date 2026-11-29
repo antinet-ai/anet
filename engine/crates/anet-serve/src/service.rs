@@ -37,10 +37,13 @@ pub struct Service {
     socket_group: Option<u32>,
     release: Option<crate::config::RunningRelease>,
     memory_bytes: u64,
+    /// The address, the acceptor, the server certificate's digest and the
+    /// client authority's digest (specs/0118).
     network: Option<(
         std::net::SocketAddr,
         tokio_rustls::TlsAcceptor,
         Sha256Digest,
+        Option<Sha256Digest>,
     )>,
 }
 
@@ -177,12 +180,15 @@ impl Service {
         // (specs/0035, NET-2).
         let network = match config.network {
             Some(network) => {
-                let acceptor =
-                    crate::listener::tls_acceptor(&network.certificate_chain, &network.key)
-                        .map_err(ServeError::NetworkConfig)?;
+                let (acceptor, client_authority) = crate::listener::tls_acceptor(
+                    &network.certificate_chain,
+                    &network.key,
+                    network.client_authority.as_deref(),
+                )
+                .map_err(ServeError::NetworkConfig)?;
                 let leaf = leaf_certificate_digest(&network.certificate_chain)
                     .map_err(ServeError::NetworkConfig)?;
-                Some((network.address, acceptor, leaf))
+                Some((network.address, acceptor, leaf, client_authority))
             }
             None => None,
         };
@@ -295,7 +301,7 @@ impl Service {
             let _ = receiver.wait_for(|stop| *stop).await;
         };
         let network_served = match network {
-            Some((address, acceptor, certificate)) => {
+            Some((address, acceptor, certificate, client_authority)) => {
                 let tcp = tokio::net::TcpListener::bind(address)
                     .await
                     .map_err(ServeError::Listener)?;
@@ -305,13 +311,17 @@ impl Service {
                     settings.max_network_connections as usize,
                     Arc::clone(&state.log),
                     Arc::clone(&state.sessions),
+                    client_authority,
                 )
                 .map_err(ServeError::Listener)?;
-                state.log.record(
-                    SecurityEvent::new(SecurityEventKind::NetworkListenerStarted, SOURCE)
-                        .display_field("address", tls.address())
-                        .field("certificate", certificate),
-                )?;
+                let started = SecurityEvent::new(SecurityEventKind::NetworkListenerStarted, SOURCE)
+                    .display_field("address", tls.address())
+                    .field("certificate", certificate);
+                let started = match client_authority {
+                    Some(authority) => started.field("client_authority", authority.to_string()),
+                    None => started,
+                };
+                state.log.record(started)?;
                 let network_app = app.clone();
                 Some(tokio::spawn(
                     axum::serve(

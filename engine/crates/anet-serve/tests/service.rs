@@ -1959,14 +1959,24 @@ fn network_config(key: &str) -> anet_serve::NetworkConfig {
         address: "127.0.0.1:0".parse().unwrap(),
         certificate_chain: tls_fixture("server.pem"),
         key: zeroize::Zeroizing::new(tls_fixture(key)),
+        client_authority: None,
     }
 }
 
 /// Starts a service with the network listener and answers its address,
 /// read from the event it records (NET-5).
 async fn start_networked(site: &Site) -> (Running, std::net::SocketAddr) {
+    start_networked_with(site, None).await
+}
+
+async fn start_networked_with(
+    site: &Site,
+    client_authority: Option<Vec<u8>>,
+) -> (Running, std::net::SocketAddr) {
     let mut config = site.config();
-    config.network = Some(network_config("server.key"));
+    let mut network = network_config("server.key");
+    network.client_authority = client_authority;
+    config.network = Some(network);
     let engine = StubEngine::new(vec!["ok"]);
     let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
     let log = Arc::clone(&service.state().log);
@@ -2001,6 +2011,16 @@ async fn tls_connect(
     address: std::net::SocketAddr,
     versions: &[&'static tokio_rustls::rustls::SupportedProtocolVersion],
 ) -> std::io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    tls_connect_as(address, versions, None).await
+}
+
+/// A TLS connection that presents the fixture certificate and key named,
+/// or none.
+async fn tls_connect_as(
+    address: std::net::SocketAddr,
+    versions: &[&'static tokio_rustls::rustls::SupportedProtocolVersion],
+    identity: Option<(&str, &str)>,
+) -> std::io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
     use tokio_rustls::rustls::pki_types::pem::PemObject;
     use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
     let mut roots = tokio_rustls::rustls::RootCertStore::empty();
@@ -2011,8 +2031,19 @@ async fn tls_connect(
     let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)
         .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        .with_root_certificates(roots);
+    let config = match identity {
+        None => config.with_no_client_auth(),
+        Some((certificate, key)) => {
+            use tokio_rustls::rustls::pki_types::PrivateKeyDer;
+            config
+                .with_client_auth_cert(
+                    vec![CertificateDer::from_pem_slice(&tls_fixture(certificate)).unwrap()],
+                    PrivateKeyDer::from_pem_slice(&tls_fixture(key)).unwrap(),
+                )
+                .unwrap()
+        }
+    };
     let tcp = tokio::net::TcpStream::connect(address).await?;
     tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(ServerName::try_from("localhost").unwrap(), tcp)
@@ -2154,6 +2185,300 @@ fn no_binding_names_a_network_peer() {
         ),
         "{refused:?}"
     );
+}
+
+// ------------------------------------------------- programs by client certificate
+
+fn client_authority_digest() -> anet_trust::Sha256Digest {
+    anet_trust::client_authority_digest(&tls_fixture("client-authority.pem")).unwrap()
+}
+
+fn bind_client_authority(fixture: &AccessFixture) {
+    fixture
+        .control
+        .set_binding(
+            &fixture.security_admin,
+            Binding {
+                principal: "vendor-product".to_string(),
+                account: anet_trust::PeerAccount::ClientAuthority {
+                    authority: client_authority_digest(),
+                },
+                executable_sha256: None,
+            },
+        )
+        .unwrap();
+}
+
+async fn program_client(address: std::net::SocketAddr, certificate: &str, key: &str) -> Client {
+    Client::over(
+        tls_connect_as(
+            address,
+            &[&tokio_rustls::rustls::version::TLS13],
+            Some((certificate, key)),
+        )
+        .await
+        .unwrap(),
+    )
+    .await
+}
+
+/// A TLS 1.3 server checks the client's certificate after the client's side
+/// of the handshake is done, so a refused certificate shows on the first
+/// request, never as an answer.
+async fn assert_certificate_refused(address: std::net::SocketAddr, certificate: &str, key: &str) {
+    let Ok(stream) = tls_connect_as(
+        address,
+        &[&tokio_rustls::rustls::version::TLS13],
+        Some((certificate, key)),
+    )
+    .await
+    else {
+        return;
+    };
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let request = hyper::Request::get("/health")
+        .header("host", "anet")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let answered = sender.send_request(request).await;
+    assert!(
+        answered.is_err(),
+        "the certificate {certificate} was answered: {:?}",
+        answered.map(|response| response.status())
+    );
+}
+
+/// specs/0118, PCC-1, PCC-3, PCC-4, PCC-7, PCC-8: a certificate from the
+/// bound authority is that program for the life of its connection, with
+/// one login recorded with the authority and the pseudonymised address;
+/// other certificates fail the handshake; connections without one are
+/// unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bound_client_certificate_is_its_program() {
+    let site = Site::prepare(false, bind_client_authority);
+    let (running, address) =
+        start_networked_with(&site, Some(tls_fixture("client-authority.pem"))).await;
+    let digest = client_authority_digest().to_string();
+    let opened = site.events_named(&running.log, "network_listener_started");
+    assert_eq!(opened[0]["fields"]["client_authority"], digest.as_str());
+
+    let mut program = program_client(address, "program.pem", "program.key").await;
+    for _ in 0..3 {
+        let (status, body) = program.json("GET", "/v1/models", None, None).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let logins: Vec<_> = site
+        .events_named(&running.log, "login_succeeded")
+        .into_iter()
+        .filter(|event| event["fields"]["authority"] == digest.as_str())
+        .collect();
+    assert_eq!(
+        logins.len(),
+        1,
+        "one session for the connection: {logins:?}"
+    );
+    assert_eq!(logins[0]["fields"]["kind"], "program");
+    let address_pseudonym = logins[0]["fields"]["address"].as_str().unwrap();
+    assert_eq!(address_pseudonym.len(), 64);
+    assert!(!address_pseudonym.contains("127.0.0.1"));
+    let session = logins[0]["fields"]["session"].as_str().unwrap().to_string();
+
+    let mut person = Client::over(
+        tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, body) = person.json("GET", "/v1/models", None, None).await;
+    assert_eq!(
+        status, 401,
+        "a connection without a certificate acted: {body}"
+    );
+    let token = person.login("operator", PERSON_PASSWORD).await;
+    let (status, body) = person.json("GET", "/v1/models", Some(&token), None).await;
+    assert_eq!(status, 200, "{body}");
+
+    assert_certificate_refused(address, "stranger.pem", "stranger.key").await;
+    assert_certificate_refused(
+        address,
+        "program-server-usage.pem",
+        "program-server-usage.key",
+    )
+    .await;
+
+    drop(program);
+    let mut ended = false;
+    for _ in 0..200 {
+        ended = site
+            .events_named(&running.log, "session_ended")
+            .iter()
+            .any(|event| event["fields"]["session"] == session.as_str());
+        if ended {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(ended, "closing the connection did not end its session");
+    running.stop().await;
+}
+
+/// specs/0118, PCC-3: only a SecurityAdmin binds a client authority, only to
+/// a program, and can remove it again.
+#[test]
+fn client_authority_bindings_are_for_programs_set_by_security_admins() {
+    let workspace = tempfile::tempdir().unwrap();
+    let access = workspace.path().join("access");
+    let log_directory = workspace.path().join("log");
+    for directory in [&access, &log_directory] {
+        private_directory(directory);
+    }
+    let (log, _) = SecurityLog::create(SecurityLogConfig::new(&log_directory)).unwrap();
+    let fixture = AccessFixture::create(&access, log, site_key());
+    let account = anet_trust::PeerAccount::ClientAuthority {
+        authority: client_authority_digest(),
+    };
+    let binding = |principal: &str| Binding {
+        principal: principal.to_string(),
+        account: account.clone(),
+        executable_sha256: None,
+    };
+    let by_operator = fixture
+        .control
+        .set_binding(&fixture.operator, binding("vendor-product"));
+    assert!(
+        matches!(
+            by_operator,
+            Err(anet_trust::errors::AccessError::Refused { .. })
+        ),
+        "{by_operator:?}"
+    );
+    let to_person = fixture
+        .control
+        .set_binding(&fixture.security_admin, binding("operator"));
+    assert!(
+        matches!(
+            to_person,
+            Err(anet_trust::errors::AccessError::NotAProgram(_))
+        ),
+        "{to_person:?}"
+    );
+    bind_client_authority(&fixture);
+    let bound = fixture.control.bindings(&fixture.security_admin).unwrap();
+    assert!(bound.iter().any(|binding| binding.account == account));
+    fixture
+        .control
+        .remove_binding(&fixture.security_admin, &account)
+        .unwrap();
+    assert!(fixture.control.peer_binding(&account).is_none());
+}
+
+/// specs/0118, PCC-5: a verified certificate whose authority no binding
+/// names is refused on every request and recorded once per connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unbound_client_authority_is_refused_once_per_connection() {
+    let site = Site::prepare(false, |_| {});
+    let (running, address) =
+        start_networked_with(&site, Some(tls_fixture("client-authority.pem"))).await;
+    let mut program = program_client(address, "program.pem", "program.key").await;
+    for _ in 0..2 {
+        let (status, body) = program.json("GET", "/v1/models", None, None).await;
+        assert_eq!(status, 401, "{body}");
+        assert_eq!(body["error"]["type"], "unbound_certificate");
+    }
+    let refused: Vec<_> = site
+        .events_named(&running.log, "login_refused")
+        .into_iter()
+        .filter(|event| event["fields"]["reason"] == "unbound certificate")
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    running.stop().await;
+}
+
+/// specs/0118, PCC-6: a bound connection that also sends a token acts as
+/// neither identity.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bound_connection_may_not_carry_a_token() {
+    let site = Site::prepare(false, bind_client_authority);
+    let (running, address) =
+        start_networked_with(&site, Some(tls_fixture("client-authority.pem"))).await;
+    let mut program = program_client(address, "program.pem", "program.key").await;
+    for header in [
+        ("authorization", "Bearer something"),
+        ("x-api-key", "something"),
+    ] {
+        let (status, _, bytes) = program
+            .send_with_headers("GET", "/v1/models", &[header], None)
+            .await;
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["type"], "ambiguous_identity");
+    }
+    let refused: Vec<_> = site
+        .events_named(&running.log, "request_refused")
+        .into_iter()
+        .filter(|event| event["fields"]["reason"] == "ambiguous_identity")
+        .collect();
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    assert!(
+        site.events_named(&running.log, "login_succeeded")
+            .iter()
+            .all(|event| event["fields"]["authority"].is_null()),
+        "a request with a token logged the program in"
+    );
+    running.stop().await;
+}
+
+/// specs/0118, PCC-10: a bound program's request ID is recorded with its
+/// request; a malformed one is refused; a person's is not recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bound_programs_request_id_is_recorded() {
+    let site = Site::prepare(false, bind_client_authority);
+    let (running, address) =
+        start_networked_with(&site, Some(tls_fixture("client-authority.pem"))).await;
+    let mut program = program_client(address, "program.pem", "program.key").await;
+    let (status, _, _) = program
+        .send_with_headers("GET", "/v1/models", &[("x-request-id", "req-0001")], None)
+        .await;
+    assert_eq!(status, 200);
+    let too_long = "a".repeat(129);
+    for malformed in [too_long.as_str(), "has space"] {
+        let (status, _, bytes) = program
+            .send_with_headers("GET", "/v1/models", &[("x-request-id", malformed)], None)
+            .await;
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["type"], "malformed");
+    }
+    let mut person = Client::over(
+        tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+            .await
+            .unwrap(),
+    )
+    .await;
+    let token = person.login("operator", PERSON_PASSWORD).await;
+    let bearer = format!("Bearer {token}");
+    let (status, _, _) = person
+        .send_with_headers(
+            "GET",
+            "/v1/models",
+            &[
+                ("authorization", bearer.as_str()),
+                ("x-request-id", "person-1"),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+
+    let recorded = site.events_named(&running.log, "program_request");
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0]["fields"]["request_id"], "req-0001");
+    assert_eq!(recorded[0]["fields"]["path"], "/v1/models");
+    assert_eq!(recorded[0]["fields"]["method"], "GET");
+    running.stop().await;
 }
 
 /// CON-1, CON-2, CON-3, CON-5: the console's files with their headers; the

@@ -30,6 +30,7 @@ dependencies = [
  "cedar-policy",
  "chrono",
  "rustix",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "thiserror",
@@ -1210,6 +1211,15 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys",
+]
+
+[[package]]
+name = "rustls-pki-types"
+version = "1.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
+dependencies = [
+ "zeroize",
 ]
 
 [[package]]

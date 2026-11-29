@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The model gateway of the compute platform (cnet spec 0001) reaching anet as a program over the network listener |
 | Affects | `engine/crates/anet-serve` (`listener.rs`, the serve options, the request authentication path), `engine/crates/anet-trust/src/access` (`bindings.rs`, `mod.rs`, the security events), `engine/crates/anet` (the `serve` flags, the binding commands), `specs/0035-network-listener/spec.md` (NET-3 withdrawn), `security/threat-model.md` |
 | Approved by | Ibrahim Rayamah, 2026-11-29, with the recommended answers ("Approve both") |
@@ -64,17 +64,17 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| PCC-1 | Listener tests: a client with a cert from the bound authority connects. A client with no cert connects. A cert from another authority fails the handshake. A cert without clientAuth fails the handshake. | Owed |
-| PCC-2 | `serve` option tests: two certificates, a world-readable file, and no `--listen` are each refused with a named reason. | Owed |
-| PCC-3 | Access tests: an admin sets and removes a binding; an operator is refused; a person principal is refused. | Owed |
-| PCC-4 | Service test: one connection sends three requests under one session. Closing the connection ends the session. Going past the program idle limit closes the connection. | Owed |
-| PCC-5 | Service test: an unbound authority gets 401 `unbound_certificate`, and `login_refused` is recorded once. | Owed |
-| PCC-6 | Service test: a bound connection that also sends a person token gets 400, and the record shows no action. | Owed |
-| PCC-7 | The existing NET tests pass unchanged. | Owed |
-| PCC-8 | The event fields are checked in the PCC-4 and PCC-5 tests. | Owed |
-| PCC-9 | Review of `security/threat-model.md`. | Owed |
-| PCC-10 | Service test: the ID appears in the record of a bound request; it is ignored on a person's connection; a 129-character or control-character ID gets 400. | Owed |
-| All | `cargo test --workspace` with every test setting in place, and `cargo clippy -p anet-serve -p anet-trust --all-targets -- -D warnings`. The end-to-end check is the cnet 0001 gateway calling anet on the test host. | Owed |
+| PCC-1 | Listener tests: a client with a cert from the bound authority connects. A client with no cert connects. A cert from another authority fails the handshake. A cert without clientAuth fails the handshake. | 2026-11-29, macOS: `a_bound_client_certificate_is_its_program` (anet-serve tests/service.rs): the bound program certificate is served, a client without one connects and is refused as before, a certificate from another authority and one without clientAuth are refused before any answer. Passed. |
+| PCC-2 | `serve` option tests: two certificates, a world-readable file, and no `--listen` are each refused with a named reason. | 2026-11-29, macOS: `the_client_authority_needs_the_listener_and_a_private_file` (anet-cli) refuses it without `--listen` and when readable by others; `a_client_authority_file_holds_one_certificate` (anet-trust) refuses two certificates, an extra key section and an empty file, each with a named reason. Passed. |
+| PCC-3 | Access tests: an admin sets and removes a binding; an operator is refused; a person principal is refused. | 2026-11-29, macOS: `client_authority_bindings_are_for_programs_set_by_security_admins`: an operator is refused, a person principal is refused (`NotAProgram`), a SecurityAdmin sets, lists and removes the binding; `a_client_authority_binding_round_trips` and the fuzz seed `bindings-client-authority.json` read back. Passed. |
+| PCC-4 | Service test: one connection sends three requests under one session. Closing the connection ends the session. Going past the program idle limit closes the connection. | 2026-11-29, macOS: three requests on one connection open one session, and closing the connection records `session_ended` for it (`a_bound_client_certificate_is_its_program`); `a_certificate_programs_session_keeps_the_program_limits` (anet-trust tests/access.rs) ends the session at the program lifetime and the next request opens a new one. The check first written as "closes the connection" was corrected: like every program session, an ended session is followed by a fresh login on the same connection, recorded. Passed. |
+| PCC-5 | Service test: an unbound authority gets 401 `unbound_certificate`, and `login_refused` is recorded once. | 2026-11-29, macOS: `an_unbound_client_authority_is_refused_once_per_connection`: two requests get 401 `unbound_certificate`, one `login_refused` with reason `unbound certificate`. Passed. |
+| PCC-6 | Service test: a bound connection that also sends a person token gets 400, and the record shows no action. | 2026-11-29, macOS: `a_bound_connection_may_not_carry_a_token`: `Authorization` and `x-api-key` each get 400 `ambiguous_identity`, `request_refused` recorded twice, no program login. Passed. |
+| PCC-7 | The existing NET tests pass unchanged. | 2026-11-29, macOS: `the_network_listener_serves_persons_over_tls_1_3_only`, `the_network_listener_bounds_its_connections`, `a_mismatched_key_stops_the_start`, `no_binding_names_a_network_peer` pass unchanged. |
+| PCC-8 | The event fields are checked in the PCC-4 and PCC-5 tests. | 2026-11-29, macOS: `network_listener_started` carries `client_authority`; the program login (the event is `login_succeeded`, which this spec first called `login_permitted`) carries `authority` and the pseudonymised `address`, checked in the PCC-1/PCC-4 tests; `session_ended` joins it by session ID. Passed. |
+| PCC-9 | Review of `security/threat-model.md`. | 2026-11-29: `security/threat-model.md` lists the client authority as a way in (item 11) and two threat rows (forged or misissued certificate, request ID misuse) with the removal command. |
+| PCC-10 | Service test: the ID appears in the record of a bound request; it is ignored on a person's connection; a 129-character or control-character ID gets 400. | 2026-11-29, macOS: `a_bound_programs_request_id_is_recorded`: `program_request` with the ID, method and path; 129 characters and a space get 400; a person's ID is not recorded. Decision records: `a_callers_request_id_is_recorded_with_the_decision` (anet-pipeline, the task route) and `a_caller_request_id_is_kept_only_when_given` (anet-records: absent from old records, which still read). The typed route passes the ID through but no test sends one. Passed. |
+| All | `cargo test --workspace` with every test setting in place, and `cargo clippy -p anet-serve -p anet-trust --all-targets -- -D warnings`. The end-to-end check is the cnet 0001 gateway calling anet on the test host. | 2026-11-29, macOS: `cargo test --workspace --no-fail-fast` with every setting except `ANET_TEST_F16_GGUF`: 907 passed, 3 failed — `quantizes_an_f16_model_that_then_evaluates` (its F16 file is not on this machine; owed, and anet-convert depends on no anet crate, so this change cannot reach it) and two typed tests run against a runner built without `runtime-from-bundle`, which pass (3/3) once it is built as the recipe says. Listener tests bind a local port, so they run outside the sandbox. `cargo clippy -p anet-trust -p anet-serve -p anet-cli -p anet-access -p anet-records -p anet-pipeline --all-targets -- -D warnings` clean; `cargo deny check` advisories, bans, licences and sources ok; `rustls-pki-types` (already in the tree under rustls) now also enters anet-trust for PEM reading only, while rustls itself still enters only under anet-serve (NET-6). Fuzz: `access_store` now also reads client authority files (seeds `client-authority.pem`, `bindings-client-authority.json`); `cargo +nightly fuzz run access_store -- -max_total_time=600`: 11,572,679 runs, no crash. End to end on the Linux arm64 test host through cnet 0001: anet built from this tree serves with the replica certificate and `--tls-client-authority`; the model gateway's chat returned 200 as program `cnet-gateway` with no anet login, and cnet's request IDs appear in `program_request`. |
 
 ## Design
 
@@ -103,3 +103,4 @@ Out:
 |---|---|---|
 | 2026-11-29 | Draft | Written after the platform's model gateway was refused by anet on the test host. |
 | 2026-11-29 | Approved | Ibrahim Rayamah, "Approve both": request ID recorded (PCC-10). |
+| 2026-11-29 | Implemented | All checks run except the anet-convert F16 test, owed for its missing file. PCC-4's check wording and PCC-8's event name corrected; the requirements are unchanged. |

@@ -1,6 +1,6 @@
 #![no_main]
 
-use anet_trust::access::fuzzing::{store_contents, tagged_file};
+use anet_trust::access::fuzzing::{client_authority, store_contents, tagged_file};
 use libfuzzer_sys::fuzz_target;
 
 // The access store's files sit on the site's disk, where a damaged disk or
@@ -9,4 +9,5 @@ use libfuzzer_sys::fuzz_target;
 fuzz_target!(|data: &[u8]| {
     tagged_file(data);
     store_contents(data);
+    client_authority(data);
 });

@@ -84,6 +84,8 @@ pub struct TypedRequest<'a> {
     pub state: &'a Value,
     pub questions: &'a Value,
     pub refuse_cut_state: bool,
+    /// The request ID a bound program sent (specs/0118, PCC-10).
+    pub caller_request_id: Option<&'a str>,
 }
 
 /// What a decision produced: the answers in question order, the reply's facts, and the record
@@ -432,6 +434,7 @@ impl TypedModels {
             state,
             questions: engine_questions,
             refuse_cut_state,
+            caller_request_id,
         } = request;
         let task = typed_task(&model.name);
         self.access
@@ -484,6 +487,7 @@ impl TypedModels {
                 confidence: Some(confidence),
                 threshold: None,
                 sent_to_person: false,
+                caller_request_id: caller_request_id.map(str::to_string),
             })?);
         }
         Ok(TypedDecision {

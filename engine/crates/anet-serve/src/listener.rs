@@ -237,6 +237,7 @@ impl PeerListener {
         Ok(anet_trust::PeerIdentity {
             account: anet_trust::PeerAccount::Windows { sid },
             pid: Some(pid),
+            network_address: None,
         })
     }
 }
@@ -319,6 +320,7 @@ impl TlsListener {
         most_connections: usize,
         log: Arc<SecurityLog>,
         sessions: Arc<ConnectionSessions>,
+        client_authority: Option<anet_trust::Sha256Digest>,
     ) -> std::io::Result<Self> {
         let address = tcp.local_addr()?;
         let accepting = Arc::new(Accepting {
@@ -350,14 +352,9 @@ impl TlsListener {
                 tokio::spawn(async move {
                     let handshake =
                         tokio::time::timeout(HANDSHAKE_DEADLINE, tls.accept(stream)).await;
-                    let peer = anet_trust::PeerIdentity {
-                        account: anet_trust::PeerAccount::Network {
-                            address: remote.to_string(),
-                        },
-                        pid: None,
-                    };
                     match handshake {
                         Ok(Ok(connection)) => {
+                            let peer = network_peer(&connection, remote, client_authority);
                             let (mut tracked, info) = accepting.track(connection, peer);
                             tracked._slot = Some(slot);
                             let _ = sender.send((tracked, info)).await;
@@ -407,12 +404,42 @@ impl Connected<IncomingStream<'_, TlsListener>> for ConnectionInfo {
     }
 }
 
+/// A network connection's peer: the bound client authority when its client
+/// certificate verified against it (specs/0118, PCC-1), else its address
+/// alone (specs/0035, NET-3). The verifier only exists with an authority, so
+/// a certificate without one cannot reach here.
+fn network_peer(
+    connection: &TlsConnection,
+    remote: std::net::SocketAddr,
+    client_authority: Option<anet_trust::Sha256Digest>,
+) -> anet_trust::PeerIdentity {
+    let certified = connection
+        .get_ref()
+        .1
+        .peer_certificates()
+        .is_some_and(|chain| !chain.is_empty());
+    let account = match client_authority {
+        Some(authority) if certified => anet_trust::PeerAccount::ClientAuthority { authority },
+        _ => anet_trust::PeerAccount::Network {
+            address: remote.to_string(),
+        },
+    };
+    anet_trust::PeerIdentity {
+        account,
+        pid: None,
+        network_address: Some(remote.to_string()),
+    }
+}
+
 /// The TLS 1.3 server configuration of a certificate chain and its key, both
-/// PEM files (NET-2).
+/// PEM files (NET-2), and with a client authority, the client verifier that
+/// accepts certificates from it alone and clients without one (specs/0118,
+/// PCC-1). Returns the authority's digest with the acceptor.
 pub fn tls_acceptor(
     certificate_chain: &[u8],
     key: &[u8],
-) -> Result<tokio_rustls::TlsAcceptor, String> {
+    client_authority: Option<&[u8]>,
+) -> Result<(tokio_rustls::TlsAcceptor, Option<anet_trust::Sha256Digest>), String> {
     use tokio_rustls::rustls::pki_types::pem::PemObject;
     use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(certificate_chain)
@@ -424,13 +451,37 @@ pub fn tls_acceptor(
     let key = PrivateKeyDer::from_pem_slice(key)
         .map_err(|error| format!("the key file holds no private key: {error}"))?;
     let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
-    let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(provider)
+    let builder = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])
-        .map_err(|error| format!("TLS 1.3 is not available: {error}"))?
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .map_err(|error| {
-            format!("the certificate and key do not form a server identity: {error}")
-        })?;
-    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
+        .map_err(|error| format!("TLS 1.3 is not available: {error}"))?;
+    let (builder, authority_digest) = match client_authority {
+        None => (builder.with_no_client_auth(), None),
+        Some(pem) => {
+            let digest = anet_trust::client_authority_digest(pem)?;
+            let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+            for certificate in CertificateDer::pem_slice_iter(pem) {
+                let certificate = certificate
+                    .map_err(|error| format!("the client authority is not PEM: {error}"))?;
+                roots.add(certificate).map_err(|error| {
+                    format!("the client authority is not a usable certificate: {error}")
+                })?;
+            }
+            let verifier =
+                tokio_rustls::rustls::server::WebPkiClientVerifier::builder_with_provider(
+                    Arc::new(roots),
+                    provider,
+                )
+                .allow_unauthenticated()
+                .build()
+                .map_err(|error| format!("the client authority cannot verify clients: {error}"))?;
+            (builder.with_client_cert_verifier(verifier), Some(digest))
+        }
+    };
+    let config = builder.with_single_cert(chain, key).map_err(|error| {
+        format!("the certificate and key do not form a server identity: {error}")
+    })?;
+    Ok((
+        tokio_rustls::TlsAcceptor::from(Arc::new(config)),
+        authority_digest,
+    ))
 }

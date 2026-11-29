@@ -75,4 +75,7 @@ pub struct NetworkConfig {
     pub address: std::net::SocketAddr,
     pub certificate_chain: Vec<u8>,
     pub key: zeroize::Zeroizing<Vec<u8>>,
+    /// The one client authority whose certificates identify bound programs
+    /// (specs/0118, PCC-1), PEM.
+    pub client_authority: Option<Vec<u8>>,
 }

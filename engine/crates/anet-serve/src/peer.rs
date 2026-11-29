@@ -21,6 +21,7 @@ pub fn unix_peer(stream: &tokio::net::UnixStream) -> std::io::Result<PeerIdentit
             uid: credentials.uid(),
         },
         pid: credentials.pid().map(|pid| pid as u32),
+        network_address: None,
     })
 }
 

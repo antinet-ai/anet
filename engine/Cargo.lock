@@ -487,6 +487,7 @@ dependencies = [
  "cedar-policy",
  "chrono",
  "rustix",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "tempfile",

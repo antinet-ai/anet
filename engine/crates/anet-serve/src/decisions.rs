@@ -107,6 +107,7 @@ trait DecisionSurface: Send + Sync {
         session: &Session,
         case: &serde_json::Value,
         now: DateTime<Utc>,
+        caller_request_id: Option<String>,
     ) -> Result<Decision, PipelineError>;
 
     fn act(
@@ -125,9 +126,10 @@ impl<T: JsonTask + 'static> DecisionSurface for Pipeline<T> {
         session: &Session,
         case: &serde_json::Value,
         now: DateTime<Utc>,
+        caller_request_id: Option<String>,
     ) -> Result<Decision, PipelineError> {
         let case = self.task().parse_case(case)?;
-        Pipeline::decide(self, session, &case, now)
+        Pipeline::decide_for_request(self, session, &case, now, caller_request_id)
     }
 
     fn act(
@@ -219,11 +221,12 @@ impl LoadedTask {
         &self,
         session: &Session,
         case: &serde_json::Value,
+        caller_request_id: Option<String>,
     ) -> Result<DecisionAnswer, ServeError> {
         let now = Utc::now();
         let decision = self
             .pipeline
-            .decide(session, case, now)
+            .decide(session, case, now, caller_request_id)
             .map_err(pipeline_error)?;
         let (to_person, state) = match decision.route {
             Route::Advice => (false, SlotState::Advice),

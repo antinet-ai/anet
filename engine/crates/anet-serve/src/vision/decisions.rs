@@ -101,6 +101,7 @@ impl DecisionSource {
             confidence: wire.confidence,
             threshold: wire.threshold,
             sent_to_person: true,
+            caller_request_id: None,
         };
         let named: Vec<serde_json::Value> = wire
             .models

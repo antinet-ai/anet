@@ -32,6 +32,12 @@ pub fn store_contents(bytes: &[u8]) {
     let _ = site_signing::unseal(&SITE_KEY, bytes);
 }
 
+/// A client authority file, read as `anet serve --tls-client-authority` and
+/// `anet-access binding set --client-authority` read it (specs/0118).
+pub fn client_authority(bytes: &[u8]) {
+    let _ = super::bindings::client_authority_digest(bytes);
+}
+
 /// The site policies, read as `policies.cedar` is read when the store opens.
 pub fn site_policies(bytes: &[u8]) {
     thread_local! {

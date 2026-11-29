@@ -29,8 +29,8 @@ const USAGE: &str = "usage:
   anet-access policy show|set <access dir> <common options> [--file <cedar file>]
   anet-access site-key create <access dir> <common options>
   anet-access binding list <access dir> <common options>
-  anet-access binding set <access dir> <common options> --name <program> (--uid <n> | --sid <S-1-...>) [--executable <file>]
-  anet-access binding remove <access dir> <common options> (--uid <n> | --sid <S-1-...>)
+  anet-access binding set <access dir> <common options> --name <program> (--uid <n> | --sid <S-1-...> | --client-authority <pem>) [--executable <file>]
+  anet-access binding remove <access dir> <common options> (--uid <n> | --sid <S-1-...> | --client-authority <pem>)
 
 common options: --log-dir <security log dir> --site-key-file <file> --as <SecurityAdmin name>
 
@@ -40,7 +40,10 @@ the terminal and never from the command line. The roles are Observer,
 Operator, Engineer, Supervisor, ConfigureAdmin and SecurityAdmin; the
 program purposes are product, training and audit. A binding makes every
 connection to the local service from that operating-system account the
-named program (specs/0015); `--executable` pins the program's file by hash.";
+named program (specs/0015); `--executable` pins the program's file by hash.
+`--client-authority` names the one certificate authority given to `anet serve
+--tls-client-authority`: every network connection whose client certificate
+it issued is the named program (specs/0118).";
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
@@ -270,6 +273,12 @@ impl OpenStore {
     fn set_binding(&self, options: &Options) -> Result<(), CliError> {
         let name = options.required(&options.name, "--name")?;
         let account = options.account()?;
+        if matches!(account, PeerAccount::ClientAuthority { .. }) && options.executable.is_some() {
+            return Err(CliError::Usage(
+                "--executable pins a local process's file; a network program has none to pin"
+                    .to_string(),
+            ));
+        }
         let executable_sha256 = match &options.executable {
             Some(path) => {
                 let mut file = fs::File::open(path).map_err(io_error("open", path))?;
@@ -347,6 +356,7 @@ struct Options {
     file: Option<PathBuf>,
     uid: Option<u32>,
     sid: Option<String>,
+    client_authority: Option<PathBuf>,
     executable: Option<PathBuf>,
 }
 
@@ -382,6 +392,11 @@ impl Options {
                     duplicate,
                 )?,
                 "--sid" => set_once(&mut parsed.sid, value.clone(), duplicate)?,
+                "--client-authority" => set_once(
+                    &mut parsed.client_authority,
+                    PathBuf::from(value),
+                    duplicate,
+                )?,
                 "--executable" => {
                     set_once(&mut parsed.executable, PathBuf::from(value), duplicate)?
                 }
@@ -410,11 +425,17 @@ impl Options {
     /// The operating-system account a binding names: exactly one of
     /// `--uid` and `--sid`.
     fn account(&self) -> Result<PeerAccount, CliError> {
-        match (self.uid, &self.sid) {
-            (Some(uid), None) => Ok(PeerAccount::Unix { uid }),
-            (None, Some(sid)) => Ok(PeerAccount::Windows { sid: sid.clone() }),
+        match (self.uid, &self.sid, &self.client_authority) {
+            (Some(uid), None, None) => Ok(PeerAccount::Unix { uid }),
+            (None, Some(sid), None) => Ok(PeerAccount::Windows { sid: sid.clone() }),
+            (None, None, Some(path)) => {
+                let pem = fs::read(path).map_err(io_error("read", path))?;
+                let authority =
+                    anet_trust::client_authority_digest(&pem).map_err(CliError::Usage)?;
+                Ok(PeerAccount::ClientAuthority { authority })
+            }
             _ => Err(CliError::Usage(
-                "exactly one of --uid and --sid is required".to_string(),
+                "exactly one of --uid, --sid and --client-authority is required".to_string(),
             )),
         }
     }
