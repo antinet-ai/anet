@@ -1,5 +1,7 @@
 #![no_main]
 
+mod fuzzer_entry;
+
 use anet_explain::grammar_engine::check_json_schema;
 use libfuzzer_sys::fuzz_target;
 

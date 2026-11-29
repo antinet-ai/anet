@@ -1,5 +1,7 @@
 #![no_main]
 
+mod fuzzer_entry;
+
 use libfuzzer_sys::fuzz_target;
 
 // The running listener reads its certificate chain and key again whenever

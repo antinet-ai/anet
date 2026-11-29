@@ -1,5 +1,7 @@
 #![no_main]
 
+mod fuzzer_entry;
+
 use anet_serve::vision::protocol::{
     VisionServiceMessage, VisionWorkerMessage, read_message,
 };
