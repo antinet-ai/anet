@@ -342,6 +342,18 @@ impl<T: Task> Pipeline<T> {
         case: &T::Case,
         now: DateTime<Utc>,
     ) -> Result<Decision, PipelineError> {
+        self.decide_for_request(session, case, now, None)
+    }
+
+    /// `decide`, with the request ID a bound program sent recorded beside
+    /// the decision (specs/0118, PCC-10).
+    pub fn decide_for_request(
+        &self,
+        session: &Session,
+        case: &T::Case,
+        now: DateTime<Utc>,
+        caller_request_id: Option<String>,
+    ) -> Result<Decision, PipelineError> {
         self.records.access().authorize(
             session,
             Action::Decide,
@@ -372,6 +384,7 @@ impl<T: Task> Pipeline<T> {
             confidence: Some(verdict.confidence),
             threshold: Some(self.threshold),
             sent_to_person: to_person,
+            caller_request_id,
         })?;
         let route = if to_person {
             let request = ExplanationRequest {

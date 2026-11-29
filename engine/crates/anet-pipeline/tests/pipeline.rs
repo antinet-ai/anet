@@ -473,6 +473,26 @@ fn pairing_and_threshold_are_checked_when_the_pipeline_is_built() {
     pipeline(ScoredSum::new(), false, 1.0).unwrap();
 }
 
+/// specs/0118, PCC-10: the request ID a bound program sent is kept in the
+/// decision's record.
+#[test]
+fn a_callers_request_id_is_recorded_with_the_decision() {
+    let pipeline = pipeline(ScoredSum::new(), false, 0.8).unwrap();
+    let decision = pipeline
+        .decide_for_request(
+            &shared_loop().access.product,
+            &case("widget-20", 0.9),
+            at(20),
+            Some("req-0020".to_string()),
+        )
+        .unwrap();
+    let record = decision_record(decision.id);
+    assert_eq!(
+        record.decision.caller_request_id.as_deref(),
+        Some("req-0020")
+    );
+}
+
 /// PIP-2, EXP-1 and EXP-3: a confident case is advice and is recorded with
 /// every field; an unsure case goes to a person and its explanation is
 /// recorded with its writer.
@@ -501,6 +521,7 @@ fn decisions_are_routed_and_recorded() {
     assert_eq!(record.decision.answer, confident.verdict.answer);
     assert_eq!(record.decision.threshold, Some(0.8));
     assert!(!record.decision.sent_to_person);
+    assert_eq!(record.decision.caller_request_id, None);
     assert_eq!(record.decision.time, at(1));
     assert_eq!(explanation_record(&the_loop.records, confident.id), None);
 

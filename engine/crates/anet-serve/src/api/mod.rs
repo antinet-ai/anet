@@ -15,6 +15,7 @@ pub mod embeddings;
 pub mod fuzzing;
 pub mod messages;
 mod model_import;
+pub mod program_requests;
 pub mod records;
 pub mod responses;
 mod signed_bundle;
@@ -445,6 +446,10 @@ pub fn router(state: AppState) -> Router {
             get(vision_listeners::read_listeners).put(vision_listeners::change_listeners),
         );
     router
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            program_requests::certificate_requests,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             console::refuse_cross_site,

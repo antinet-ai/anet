@@ -36,7 +36,7 @@ const USAGE: &str = "usage:
              [--vision <anet-vision file> --vision-data <dir> --vision-install <dir>
               --vision-memory <bytes> --vision-cpus <cores> --vision-cgroup <dir>
               --vision-chip <bm1688|cv186x|rk3576|rv1126b|x86> [--host-helper <socket>]]
-             [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--console <dir>]]
+             [--listen <ip:port> --tls-certificate <pem chain> --tls-key <pem key> [--tls-client-authority <pem>] [--console <dir>]]
              [--typed-runner <anet-typed file>] [--npu-card-worker <anet-npu-card file> --npu-card-cgroup <dir>]
              [--lm-worker <anet-lm-worker file> --lm-cgroup <dir>]
              [--npu-lm-worker <anet-npu-lm-worker file> --npu-lm-cgroup <dir>]
@@ -263,6 +263,7 @@ struct Options {
     listen: Option<std::net::SocketAddr>,
     tls_certificate: Option<PathBuf>,
     tls_key: Option<PathBuf>,
+    tls_client_authority: Option<PathBuf>,
     console: Option<PathBuf>,
     typed_runner: Option<PathBuf>,
     npu_card_worker: Option<PathBuf>,
@@ -336,6 +337,10 @@ impl Options {
                     options.tls_certificate = Some(PathBuf::from(value("--tls-certificate")?))
                 }
                 "--tls-key" => options.tls_key = Some(PathBuf::from(value("--tls-key")?)),
+                "--tls-client-authority" => {
+                    options.tls_client_authority =
+                        Some(PathBuf::from(value("--tls-client-authority")?))
+                }
                 "--console" => options.console = Some(PathBuf::from(value("--console")?)),
                 "--typed-runner" => {
                     options.typed_runner = Some(PathBuf::from(value("--typed-runner")?))
@@ -532,8 +537,27 @@ async fn connect(options: &Options) -> Result<Client, CliError> {
 }
 
 /// The network listener, all three options or none (specs/0035, NET-1).
-/// The key file passes the site key file's owner and mode check.
+/// The key file passes the site key file's owner and mode check, and so
+/// does a client authority, since whoever can replace it chooses which
+/// certificates are a program (specs/0118, PCC-2).
 fn network_config(options: &Options) -> Result<Option<NetworkConfig>, CliError> {
+    let client_authority = match &options.tls_client_authority {
+        None => None,
+        Some(_) if options.listen.is_none() => {
+            return Err(CliError::Usage(
+                "--tls-client-authority is given with --listen only".to_string(),
+            ));
+        }
+        Some(path) => {
+            anet_trust::store::ensure_private_path(path).map_err(|error| {
+                CliError::Usage(format!(
+                    "{} must belong to this account and be readable by it alone: {error}",
+                    path.display()
+                ))
+            })?;
+            Some(std::fs::read(path).map_err(io_error("read", path))?)
+        }
+    };
     match (&options.listen, &options.tls_certificate, &options.tls_key) {
         (None, None, None) => Ok(None),
         (Some(address), Some(certificate), Some(key)) => {
@@ -548,6 +572,7 @@ fn network_config(options: &Options) -> Result<Option<NetworkConfig>, CliError> 
                 certificate_chain: std::fs::read(certificate)
                     .map_err(io_error("read", certificate))?,
                 key: zeroize::Zeroizing::new(std::fs::read(key).map_err(io_error("read", key))?),
+                client_authority,
             }))
         }
         _ => Err(CliError::Usage(
@@ -1560,6 +1585,62 @@ mod tests {
         let not_an_address = ["--listen", "localhost:8443"];
         let arguments: Vec<String> = not_an_address.iter().map(|text| text.to_string()).collect();
         assert!(Options::parse(&arguments).is_err());
+    }
+
+    /// specs/0118, PCC-2: the client authority goes with --listen only and
+    /// passes the private-file check; its content is checked when the
+    /// listener opens.
+    #[cfg(unix)]
+    #[test]
+    fn the_client_authority_needs_the_listener_and_a_private_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = tempfile::tempdir().unwrap();
+        let certificate = workspace.path().join("server.pem");
+        let key = workspace.path().join("server.key");
+        let authority = workspace.path().join("authority.pem");
+        for (path, bytes) in [
+            (&certificate, b"chain".as_slice()),
+            (&key, b"key"),
+            (&authority, b"authority"),
+        ] {
+            std::fs::write(path, bytes).unwrap();
+        }
+        for path in [&key, &authority] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let (certificate, key, authority_text) = (
+            certificate.to_str().unwrap(),
+            key.to_str().unwrap(),
+            authority.to_str().unwrap(),
+        );
+        let all = [
+            "--listen",
+            "127.0.0.1:8443",
+            "--tls-certificate",
+            certificate,
+            "--tls-key",
+            key,
+            "--tls-client-authority",
+            authority_text,
+        ];
+        let config = network_config(&options(&all)).unwrap().unwrap();
+        assert_eq!(
+            config.client_authority.as_deref(),
+            Some(b"authority".as_slice())
+        );
+
+        let without_listener =
+            network_config(&options(&["--tls-client-authority", authority_text])).err();
+        assert!(
+            matches!(&without_listener, Some(CliError::Usage(message)) if message.contains("with --listen only")),
+            "{without_listener:?}"
+        );
+        std::fs::set_permissions(&authority, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let readable = network_config(&options(&all)).err();
+        assert!(
+            matches!(&readable, Some(CliError::Usage(message)) if message.contains("readable by it alone")),
+            "{readable:?}"
+        );
     }
 
     #[test]

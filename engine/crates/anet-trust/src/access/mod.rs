@@ -20,7 +20,7 @@ mod site_signing;
 mod store;
 
 pub use actions::{Action, OwnedResource, Resource};
-pub use bindings::{Binding, PeerAccount, PeerIdentity};
+pub use bindings::{Binding, PeerAccount, PeerIdentity, client_authority_digest};
 pub use passwords::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, Password};
 pub use principals::PrincipalSummary;
 pub use program_login::{CHALLENGE_LIFETIME_SECONDS, Challenge, LOGIN_PAYLOAD_TYPE, LoginPayload};
@@ -1178,16 +1178,48 @@ impl AccessControl {
     ) -> Result<Session, AccessError> {
         let now = self.clock.now();
         let account_pseudonym = self.pseudonym(&peer.account.to_string())?;
+        let address_pseudonym = match &peer.network_address {
+            Some(address) => Some(self.pseudonym(address)?),
+            None => None,
+        };
+        // A certificate peer's authority digest is public, so it is
+        // recorded as it is beside the pseudonymised address (PCC-8).
+        let authority = match &peer.account {
+            PeerAccount::ClientAuthority { authority } => Some(authority.to_string()),
+            _ => None,
+        };
+        let with_address = |event: SecurityEvent| {
+            let event = match &address_pseudonym {
+                Some(address) => event.field("address", address.clone()),
+                None => event,
+            };
+            match &authority {
+                Some(authority) => event.field("authority", authority.clone()),
+                None => event,
+            }
+        };
         let mut state = self.lock_state();
         let Some(binding) = state.bindings.get(&peer.account).cloned() else {
             drop(state);
-            self.record(
+            let certificate = matches!(peer.account, PeerAccount::ClientAuthority { .. });
+            self.record(with_address(
                 SecurityEvent::new(SecurityEventKind::LoginRefused, SOURCE)
                     .field("peer", account_pseudonym)
                     .field("kind", PrincipalKind::Program.name())
-                    .field("reason", "unbound peer"),
-            )?;
-            return Err(AccessError::UnboundPeer(peer.account.to_string()));
+                    .field(
+                        "reason",
+                        if certificate {
+                            "unbound certificate"
+                        } else {
+                            "unbound peer"
+                        },
+                    ),
+            ))?;
+            return Err(if certificate {
+                AccessError::UnboundCertificate(peer.account.to_string())
+            } else {
+                AccessError::UnboundPeer(peer.account.to_string())
+            });
         };
         let refusal = match state.principals.get(&binding.principal) {
             None => Some("unknown principal"),
@@ -1218,24 +1250,24 @@ impl AccessControl {
         let pseudonym = self.pseudonym(&binding.principal)?;
         match outcome {
             Ok(session) => {
-                self.record(
+                self.record(with_address(
                     SecurityEvent::new(SecurityEventKind::LoginSucceeded, SOURCE)
                         .field("principal", pseudonym)
                         .field("kind", PrincipalKind::Program.name())
                         .field("session", session.id().to_string())
                         .field("reason", "bound")
                         .field("peer", account_pseudonym),
-                )?;
+                ))?;
                 Ok(session)
             }
             Err(LoginFailure::Refused(reason)) => {
-                self.record(
+                self.record(with_address(
                     SecurityEvent::new(SecurityEventKind::LoginRefused, SOURCE)
                         .field("principal", pseudonym)
                         .field("kind", PrincipalKind::Program.name())
                         .field("reason", reason)
                         .field("peer", account_pseudonym),
-                )?;
+                ))?;
                 Err(AccessError::LoginRefused)
             }
             Err(LoginFailure::Fault(error)) => Err(error),

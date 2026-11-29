@@ -11,8 +11,9 @@ use anet_trust::access::{Challenge, LoginPayload, PrincipalKind};
 use anet_trust::errors::AccessError;
 use anet_trust::security_log;
 use anet_trust::{
-    AccessConfig, AccessControl, Action, Clock, Password, ProgramPurpose, Resource, Role,
-    SecurityLog, SecurityLogConfig, Session, Settings, SignerKeyPair, SiteKey,
+    AccessConfig, AccessControl, Action, Binding, Clock, Password, PeerAccount, PeerIdentity,
+    ProgramPurpose, Resource, Role, SecurityLog, SecurityLogConfig, Session, Settings,
+    Sha256Digest, SignerKeyPair, SiteKey,
 };
 use base64::Engine;
 use chrono::Duration;
@@ -723,6 +724,59 @@ fn store_files_hold_no_secret() {
     let tagged = site.read_tagged_content("principals.json");
     let content = String::from_utf8(tagged).unwrap();
     assert!(!content.contains(secret_password));
+}
+
+/// specs/0118, PCC-4: a certificate program's session keeps the program
+/// session limits, and the next request on a live connection logs it in again.
+#[test]
+fn a_certificate_programs_session_keeps_the_program_limits() {
+    let site = Site::new();
+    let control = site.control();
+    let account = PeerAccount::ClientAuthority {
+        authority: Sha256Digest::of_bytes(b"a client authority certificate"),
+    };
+    control
+        .set_binding(
+            &site.fixture.security_admin,
+            Binding {
+                principal: "audit-tool".to_string(),
+                account: account.clone(),
+                executable_sha256: None,
+            },
+        )
+        .unwrap();
+    let peer = PeerIdentity {
+        account,
+        pid: None,
+        network_address: Some("192.0.2.7:50000".to_string()),
+    };
+    let clock = &site.fixture.clock;
+    let first = control.login_bound(&peer, None).unwrap();
+    let login = site.last_event_named("login_succeeded");
+    assert_eq!(login["fields"]["kind"], "program");
+    assert!(login["fields"]["authority"].is_string());
+    assert!(
+        !login["fields"]["address"]
+            .as_str()
+            .unwrap()
+            .contains("192.0.2.7")
+    );
+    clock.advance(Duration::hours(23));
+    control
+        .authorize(&first, Action::ReadDecisionRecords, Resource::Engine)
+        .unwrap();
+    clock.advance(Duration::hours(2));
+    let result = control.authorize(&first, Action::ReadDecisionRecords, Resource::Engine);
+    assert!(
+        matches!(result, Err(AccessError::SessionEnded)),
+        "{result:?}"
+    );
+    assert_eq!(
+        site.last_event_named("session_ended")["fields"]["reason"],
+        "lifetime"
+    );
+    let second = control.login_bound(&peer, None).unwrap();
+    assert_ne!(second.id(), first.id());
 }
 
 /// ACC-13

@@ -264,6 +264,9 @@ pub enum SecurityEventKind {
     VisionEgress,
     /// The network listener opened (specs/0035, NET-5).
     NetworkListenerStarted,
+    /// A request from a program on a certificate-bound connection that
+    /// carried the platform's request ID (specs/0118, PCC-10).
+    ProgramRequest,
     /// A typed-decision runner held more memory than its model reserved and
     /// was stopped (specs/0048, TRF-6).
     TypedRunnerOverBudget,
@@ -333,6 +336,7 @@ impl SecurityEventKind {
             Self::VisionHostChange => "vision_host_change",
             Self::VisionEgress => "vision_egress",
             Self::NetworkListenerStarted => "network_listener_started",
+            Self::ProgramRequest => "program_request",
             Self::TypedRunnerOverBudget => "typed_runner_over_budget",
         }
     }
@@ -381,7 +385,8 @@ impl SecurityEventKind {
             | Self::AccessPermitted
             | Self::AccessRefused
             | Self::PolicyError
-            | Self::BindingChanged => EventCategory::Access,
+            | Self::BindingChanged
+            | Self::ProgramRequest => EventCategory::Access,
             Self::ServeStarted
             | Self::ServeStopped
             | Self::PeerRefused
@@ -448,7 +453,8 @@ impl SecurityEventKind {
             | Self::VisionListenersChanged
             | Self::VisionHostChange
             | Self::VisionEgress
-            | Self::NetworkListenerStarted => EventOutcome::Success,
+            | Self::NetworkListenerStarted
+            | Self::ProgramRequest => EventOutcome::Success,
             Self::StoreOpenRefused
             | Self::BundleImportRefused
             | Self::ModelLoadRefused
@@ -539,6 +545,7 @@ impl SecurityEventKind {
             Self::VisionHostChange => "The vision worker asked for a host change",
             Self::VisionEgress => "The vision worker opened outbound connections",
             Self::NetworkListenerStarted => "Opened the network listener over TLS",
+            Self::ProgramRequest => "A bound program sent a request with the platform's request ID",
             Self::TypedRunnerOverBudget => {
                 "Stopped a typed-decision runner that held more memory than its model reserved"
             }

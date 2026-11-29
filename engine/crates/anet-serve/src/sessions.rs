@@ -29,6 +29,9 @@ const MOST_BROWSER_SESSIONS: usize = 1024;
 struct ConnectionState {
     program: Option<Session>,
     person: Option<(String, Session)>,
+    /// The connection's certificate verified but no binding names its
+    /// authority: refused once and recorded once (specs/0118, PCC-5).
+    unbound_certificate: bool,
 }
 
 pub struct ConnectionSessions {
@@ -147,12 +150,17 @@ impl ConnectionSessions {
         if let Some(token) = bearer {
             return self.person_session(connection, token);
         }
-        if let Some(session) = self
-            .lock()
-            .get(&connection.id)
-            .and_then(|state| state.program.clone())
-        {
-            return Ok(session);
+        if let Some(state) = self.lock().get(&connection.id) {
+            if let Some(session) = &state.program {
+                return Ok(session.clone());
+            }
+            if state.unbound_certificate {
+                return Err(ServeError::Access(
+                    anet_trust::errors::AccessError::UnboundCertificate(
+                        connection.peer.account.to_string(),
+                    ),
+                ));
+            }
         }
         let executable = match self.access.peer_binding(&connection.peer.account) {
             Some(binding) if binding.executable_sha256.is_some() => {
@@ -163,7 +171,17 @@ impl ConnectionSessions {
             }
             _ => None,
         };
-        let session = self.access.login_bound(&connection.peer, executable)?;
+        let session = match self.access.login_bound(&connection.peer, executable) {
+            Ok(session) => session,
+            Err(error @ anet_trust::errors::AccessError::UnboundCertificate(_)) => {
+                self.lock()
+                    .entry(connection.id)
+                    .or_default()
+                    .unbound_certificate = true;
+                return Err(error.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         self.lock().entry(connection.id).or_default().program = Some(session.clone());
         Ok(session)
     }
@@ -337,6 +355,15 @@ impl ConnectionSessions {
             state.program = None;
         }
     }
+}
+
+/// Whether the connection's peer is a program identified by its client
+/// certificate (specs/0118, PCC-4).
+pub fn certificate_bound(connection: &ConnectionInfo) -> bool {
+    matches!(
+        connection.peer.account,
+        anet_trust::PeerAccount::ClientAuthority { .. }
+    )
 }
 
 /// The remote address of a network connection, or none for the local

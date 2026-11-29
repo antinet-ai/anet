@@ -95,6 +95,10 @@ pub struct DecisionInput {
     /// None when no single threshold decided the case (VDE-5).
     pub threshold: Option<f64>,
     pub sent_to_person: bool,
+    /// The request ID a bound program sent with the request that made this
+    /// decision (specs/0118, PCC-10), so its caller's record can be joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_request_id: Option<String>,
 }
 
 /// The SHA-256 of the input reference, the model digest and the time, so

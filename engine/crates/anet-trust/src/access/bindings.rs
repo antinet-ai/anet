@@ -28,6 +28,13 @@ pub enum PeerAccount {
     Network {
         address: String,
     },
+    /// A peer on the network listener whose client certificate verified
+    /// against the listener's one client authority (specs/0118, PCC-1,
+    /// PCC-3): the SHA-256 of that authority certificate's DER.
+    #[serde(rename = "client-authority")]
+    ClientAuthority {
+        authority: Sha256Digest,
+    },
 }
 
 impl fmt::Display for PeerAccount {
@@ -36,6 +43,9 @@ impl fmt::Display for PeerAccount {
             PeerAccount::Unix { uid } => write!(formatter, "unix uid {uid}"),
             PeerAccount::Windows { sid } => write!(formatter, "windows sid {sid}"),
             PeerAccount::Network { address } => write!(formatter, "network {address}"),
+            PeerAccount::ClientAuthority { authority } => {
+                write!(formatter, "client authority {authority}")
+            }
         }
     }
 }
@@ -46,6 +56,34 @@ impl fmt::Display for PeerAccount {
 pub struct PeerIdentity {
     pub account: PeerAccount,
     pub pid: Option<u32>,
+    /// The remote address of a network peer, recorded pseudonymised with
+    /// its login (specs/0118, PCC-8); none on the local socket or pipe.
+    pub network_address: Option<String>,
+}
+
+/// The SHA-256 of the one certificate a client authority file holds
+/// (specs/0118, PCC-2, PCC-3). Anything else in the file, a second
+/// certificate or a key included, refuses it.
+pub fn client_authority_digest(pem: &[u8]) -> Result<Sha256Digest, String> {
+    use rustls_pki_types::pem::{PemObject, SectionKind};
+    let mut certificate = None;
+    for section in <(SectionKind, Vec<u8>) as PemObject>::pem_slice_iter(pem) {
+        let (kind, der) =
+            section.map_err(|error| format!("the client authority is not PEM: {error}"))?;
+        if kind != SectionKind::Certificate {
+            return Err(format!(
+                "the client authority file holds a {kind:?} section; it may hold one certificate only"
+            ));
+        }
+        if certificate.replace(der).is_some() {
+            return Err(
+                "the client authority file holds more than one certificate; it may hold one only"
+                    .to_string(),
+            );
+        }
+    }
+    let der = certificate.ok_or("the client authority file holds no certificate")?;
+    Ok(Sha256Digest::of_bytes(&der))
 }
 
 /// A SecurityAdmin's rule: connections from `account` are the program
@@ -109,5 +147,61 @@ impl BindingTable {
 
     pub(crate) fn all(&self) -> Vec<Binding> {
         self.bindings.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AUTHORITY: &[u8] = include_bytes!("../../fuzz/seeds/access_store/client-authority.pem");
+    const AUTHORITY_DER_SHA256: &str =
+        "ec5fe8d498ead94b9f915eddce24b244e9614c3cb6e016c3b13ed35122221682";
+
+    /// specs/0118, PCC-2, PCC-3: the digest is of the one certificate's DER,
+    /// and anything but exactly one certificate is refused.
+    #[test]
+    fn a_client_authority_file_holds_one_certificate() {
+        let digest = client_authority_digest(AUTHORITY).unwrap();
+        assert_eq!(digest.to_string(), AUTHORITY_DER_SHA256);
+
+        let twice = [AUTHORITY, AUTHORITY].concat();
+        assert!(
+            client_authority_digest(&twice)
+                .unwrap_err()
+                .contains("more than one")
+        );
+        assert!(
+            client_authority_digest(b"")
+                .unwrap_err()
+                .contains("no certificate")
+        );
+        let with_key = [
+            AUTHORITY,
+            b"-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----\n",
+        ]
+        .concat();
+        assert!(client_authority_digest(&with_key).is_err());
+    }
+
+    #[test]
+    fn a_client_authority_binding_round_trips() {
+        let authority = client_authority_digest(AUTHORITY).unwrap();
+        let mut table = BindingTable::default();
+        table.set(Binding {
+            principal: "cnet-gateway".to_string(),
+            account: PeerAccount::ClientAuthority { authority },
+            executable_sha256: None,
+        });
+        let read = BindingTable::from_bytes(&table.to_bytes().unwrap()).unwrap();
+        let account = PeerAccount::ClientAuthority { authority };
+        assert_eq!(read.get(&account).unwrap().principal, "cnet-gateway");
+        let seed = include_bytes!("../../fuzz/seeds/access_store/bindings-client-authority.json");
+        assert!(
+            BindingTable::from_bytes(seed)
+                .unwrap()
+                .get(&account)
+                .is_some()
+        );
     }
 }

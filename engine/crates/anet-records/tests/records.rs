@@ -105,6 +105,7 @@ fn decision(time: DateTime<Utc>, transition_index: u64) -> DecisionInput {
         confidence: Some(0.93),
         threshold: Some(0.8),
         sent_to_person: false,
+        caller_request_id: None,
     }
 }
 
@@ -153,6 +154,23 @@ fn any_file_contains(directory: &Path, needle: &[u8]) -> bool {
 
 /// REC-1, REC-2, REC-4: a decision and an action round-trip through the
 /// sealed stream, and the operator's identifier is in no file.
+/// specs/0118, PCC-10: a decision's caller request ID is written only when
+/// there is one, so records written before it still read.
+#[test]
+fn a_caller_request_id_is_kept_only_when_given() {
+    let without = decision(at(1, 0), 1);
+    let text = serde_json::to_string(&without).unwrap();
+    assert!(!text.contains("caller_request_id"), "{text}");
+    let read: DecisionInput = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, without);
+
+    let mut with = decision(at(1, 0), 2);
+    with.caller_request_id = Some("req-0002".to_string());
+    let text = serde_json::to_string(&with).unwrap();
+    let read: DecisionInput = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.caller_request_id.as_deref(), Some("req-0002"));
+}
+
 #[test]
 fn decisions_and_actions_round_trip_sealed() {
     let mut site = Site::new(7, 30);

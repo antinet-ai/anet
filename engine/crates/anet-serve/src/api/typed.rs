@@ -3,6 +3,7 @@
 //! import over the connection and operator actions. Refusals use the imported error body.
 
 use super::body::{create_staged_file, read_import_description, stage_files};
+use super::program_requests::RequestId;
 use super::tasks::{ActionRequest, bound_action, decision_id};
 use super::{AppState, ServeError};
 use crate::peer::ConnectionInfo;
@@ -14,11 +15,11 @@ use anet_trust::typed::{
 };
 use anet_trust::{Action, BundleKind, ModelRole, Resource, TypedModelEntry};
 use anet_typed_api::{ErrorBody, ErrorCode, SystemOneResponse, Usage};
-use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -148,6 +149,7 @@ async fn decide_common(
     headers: &HeaderMap,
     body: &Bytes,
     route: DecideRoute,
+    caller_request_id: Option<String>,
 ) -> Result<(TypedDecision, IndexMap<String, anet_typed_api::Answer>), TypedApiError> {
     let settings = state.settings();
     let session = state
@@ -194,6 +196,7 @@ async fn decide_common(
                 state: &request.state,
                 questions: &engine_questions,
                 refuse_cut_state,
+                caller_request_id: caller_request_id.as_deref(),
             },
         )
     })
@@ -208,6 +211,7 @@ async fn decide_common(
 pub(super) async fn system_one(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    caller_request_id: Option<Extension<RequestId>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, TypedApiError> {
@@ -217,6 +221,7 @@ pub(super) async fn system_one(
         &headers,
         &body,
         DecideRoute::Compatible,
+        caller_request_id.map(|Extension(RequestId(id))| id),
     )
     .await?;
     let listed: Vec<String> = decided
@@ -244,11 +249,19 @@ pub(super) async fn system_one(
 pub(super) async fn native_decide(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    caller_request_id: Option<Extension<RequestId>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<NativeDecideResponse>, TypedApiError> {
-    let (decided, answers) =
-        decide_common(&state, &connection, &headers, &body, DecideRoute::Native).await?;
+    let (decided, answers) = decide_common(
+        &state,
+        &connection,
+        &headers,
+        &body,
+        DecideRoute::Native,
+        caller_request_id.map(|Extension(RequestId(id))| id),
+    )
+    .await?;
     let decisions = decided
         .questions
         .keys()

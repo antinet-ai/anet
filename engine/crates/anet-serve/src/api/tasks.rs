@@ -3,16 +3,17 @@
 //! actions recorded, and the site settings read and replaced, each under
 //! the session's own rules.
 
+use super::program_requests::RequestId;
 use super::{ApiError, AppState, parse_body};
 use crate::decisions::{ExplanationOutcome, LoadParts, LoadedTask};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_records::{DecisionId, OperatorAction};
 use anet_trust::{Action, Resource, Settings, Sha256Digest};
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -210,6 +211,7 @@ pub async fn decide(
     State(state): State<AppState>,
     ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
     Path(task): Path<String>,
+    caller_request_id: Option<Extension<RequestId>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<DecisionObject>, ApiError> {
@@ -228,10 +230,12 @@ pub async fn decide(
         .await?;
     let task_for_decision = Arc::clone(&loaded);
     let session_for_decision = session.clone();
-    let decided =
-        tokio::task::spawn_blocking(move || task_for_decision.decide(&session_for_decision, &case))
-            .await
-            .map_err(|error| ServeError::Engine(format!("the decision task failed: {error}")))?;
+    let caller_request_id = caller_request_id.map(|Extension(RequestId(id))| id);
+    let decided = tokio::task::spawn_blocking(move || {
+        task_for_decision.decide(&session_for_decision, &case, caller_request_id)
+    })
+    .await
+    .map_err(|error| ServeError::Engine(format!("the decision task failed: {error}")))?;
     let decided = state
         .refuse_recorded(&session, decided)
         .map_err(|error| state.settle(&connection, error))?;

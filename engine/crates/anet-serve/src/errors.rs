@@ -89,6 +89,10 @@ pub enum ServeError {
     Refused(#[from] Refusal),
     #[error("Authentication required: {0}")]
     Unauthenticated(&'static str),
+    #[error(
+        "The connection is a bound program's, so the request may not also carry a token (specs/0118, PCC-6)"
+    )]
+    AmbiguousIdentity,
     #[error("Could not {action} {path}: {source}")]
     Io {
         action: &'static str,
@@ -247,9 +251,13 @@ impl ServeError {
             | ServeError::CrossSiteRequest => 403,
             ServeError::Access(AccessError::Settings { .. }) => 400,
             ServeError::Access(
-                AccessError::LoginRefused | AccessError::SessionEnded | AccessError::UnboundPeer(_),
+                AccessError::LoginRefused
+                | AccessError::SessionEnded
+                | AccessError::UnboundPeer(_)
+                | AccessError::UnboundCertificate(_),
             )
             | ServeError::Unauthenticated(_) => 401,
+            ServeError::AmbiguousIdentity => 400,
             ServeError::Bound { .. }
             | ServeError::Malformed(_)
             | ServeError::Refused(_)
@@ -348,6 +356,8 @@ impl ServeError {
             ServeError::Access(AccessError::LoginRefused) => "login_refused",
             ServeError::Access(AccessError::SessionEnded) => "session_ended",
             ServeError::Access(AccessError::UnboundPeer(_)) => "unbound_peer",
+            ServeError::Access(AccessError::UnboundCertificate(_)) => "unbound_certificate",
+            ServeError::AmbiguousIdentity => "ambiguous_identity",
             ServeError::Unauthenticated(_) => "unauthenticated",
             ServeError::Bound { .. } => "bound",
             ServeError::Malformed(_) => "malformed",

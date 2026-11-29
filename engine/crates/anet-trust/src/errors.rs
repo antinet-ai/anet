@@ -156,6 +156,8 @@ pub enum AccessError {
     UnboundPeer(String),
     #[error("a network peer has no operating-system identity, so no binding may name it")]
     NetworkBinding,
+    #[error("No binding maps the client authority {0} to a program")]
+    UnboundCertificate(String),
     #[error("No binding exists for account {0}")]
     UnknownBinding(String),
     #[error("A site signing key already exists; it is created once")]
