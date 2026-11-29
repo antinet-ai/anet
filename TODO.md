@@ -388,6 +388,52 @@ Every target runs every model family the matrix in specs/0080 marks ✓ or ◐ f
 
 ## Decisions needed
 
+## Lifecycle state findings (found 2026-11-30, specs/0120)
+
+A read of the first-party Rust crates and the SDKs for lifecycles kept as flags, `Option`s, map membership, strings, files on disk or the position in a function, instead of one stated set of states. Nothing was run to find them. The imported sub-engines, the Python tools, the tests and the Windows-only files were not read.
+
+High risk:
+
+- [ ] **Queue waiting count (`anet-serve/src/scheduler.rs`).** A request dropped while it waits for a model's turn stays counted, so after `max_queue` disconnects the model answers `QueueFull` until restart.
+- [ ] **Loaded model in the engine (`anet-serve/src/engine.rs`).** `unload` checks neither the requests in flight nor a load in progress, so an idle unload can cut an answer and a model can be loaded twice; the listing marks the newest version loaded when an older one answers.
+- [ ] **Card worker slot (`anet-serve/src/npu_card/chat.rs`, `speech.rs`).** `ensure_ready` waits on a busy worker while the engine-wide load lock is held, so one card answer stalls every load; a stopped answer still runs to its token limit.
+- [ ] **Explanation slot (`anet-serve/src/decisions.rs`).** The first reader takes the handle; when that request is dropped or refused the slot keeps no handle and every later read is a 500.
+- [ ] **Service start and stop (`anet-serve/src/service.rs`).** Stopping waits for every connection before the vision worker is stopped, so an open vision stream holds it; a failure after `serve_started` returns without teardown or `serve_stopped`.
+- [ ] **Security log directory (`anet-trust/src/security_log.rs`).** A torn last line makes every later open fail with no repair; a creation cut off after `key.state` can be neither created nor opened; a creation cut off before its first record opens as a log nobody holds the initial key of.
+- [ ] **Day keys of the decision records (`anet-records/src/store.rs`).** A key is put in memory before its file is written; a record stamped into a shredded day makes a new key for it; a shred cut off before its event can never be recorded.
+- [ ] **Drafting on models whose memory cannot be cut (`anet-explain/src/engine_thread.rs`).** The prefix store is switched off for recurrent layers but drafting is not, and a refused draft fails every request.
+- [ ] **Grammar compile hand-off (`anet-explain/src/engine_thread.rs`).** A request is in no table while its grammar compiles, so a cancel misses it.
+- [ ] **Rust and C client session (`anet-client`, `anet-client-c`).** A chunk error drops the stream before its end, which closes the connection; the client then fails for good with its token set. A callback that calls the client deadlocks or poisons the handle.
+- [ ] **Host network change (`anet-host-helper/src/apply.rs`).** The old profile is deleted before the new one is up, with no way back.
+
+Medium risk:
+
+- [ ] **Access state in memory, files and log (`anet-trust/src/access/mod.rs`).** Changed in differing order; a failed write leaves memory ahead of the file.
+- [ ] **Principal lockout (`access/principals.rs`, `access/mod.rs`).** `change_own_password` does not count a wrong current password; a login does not check the principal again after the password check; a program can hold `SecurityAdmin` outside the last-admin guards; a credential change ends no session; an expired lock is shown as a lock.
+- [ ] **Decision, explanation, action (`anet-records/src/store.rs`).** An action is accepted for an id never recorded and after another action.
+- [ ] **Model store import (`anet-trust/src/store.rs`).** Staging folders are left behind; one bundle that no longer verifies fails every listing.
+- [ ] **Site and store creation (`access/mod.rs`, `anet-records`, `anet-cli/src/setup.rs`).** A creation cut off part-way can be neither created nor opened; the auditor's keys are lost if printing them fails.
+- [ ] **Vision supervisor (`anet-serve/src/vision/supervisor.rs`).** A change of the active set during a start is not applied; the state text and `serving()` disagree; a failed greeting leaves the child running.
+- [ ] **Board model and conversation (`anet-serve/src/board`).** The engine says loaded when the board serves something else; a dead link is kept on the load path; a failed finish leaves the conversation advanced.
+- [ ] **Language worker, service side (`anet-serve/src/worker/supervisor.rs`).** A worker that dies between its load reply and registration keeps its reservation; `fail` waits behind a reload.
+- [ ] **Network connection (`anet-serve/src/listener.rs`).** No deadline for the first request after the handshake, so idle peers can hold every slot.
+- [ ] **Connection session cache (`anet-serve/src/sessions.rs`, `api/audio.rs`, `api/mod.rs`).** The audio routes do not forget an ended session; `settle` forgets the program session when the person's ended.
+- [ ] **End of a generation (`anet-serve/src/api/stream.rs`).** A stop string with tools is a 500; the in-flight slot of a streamed answer is released before it runs; finish reasons are compared as strings.
+- [ ] **Import staging (`anet-serve/src/api/model_import.rs`, `typed.rs`, `signed_bundle.rs`).** A dropped request leaves its staging folder and releases the one-import lock while the import still runs; the typed route takes no lock.
+- [ ] **Media chunk counter (`anet-explain/src/tokenizer.rs`).** Positions are used as context cells.
+- [ ] **Alarm record (`anet-alarms/src/record.rs`, `opcua.rs`).** Leaving suppression ignores latching; a repeated activation while suppressed unsets an acknowledgement; a snapshot can build `Normal` with the acknowledged flag unset; shelving times are never compared with the event's time.
+- [ ] **Board exchange (`anet-micro-link/src/chat.rs`, `lib.rs`).** A reply given up on leaves the board generating and the next request swallowed; an error frame is accepted whatever its sequence.
+- [ ] **Service install, update and uninstall (`anet-cli/src/service`).** "Installed" is the unit file alone; a step that fails leaves a state only uninstall and install repair.
+- [ ] **Release record (`anet-cli/src/release/install.rs`).** A folder without its record blocks every later install.
+- [ ] **Python, Node and .NET clients (`sdk/`).** After a reconnect the old token is still sent and `logout` cannot clear it.
+
+Low risk:
+
+- [ ] **`anet-serve`:** tool streams do not notice a client that left (`api/stream.rs`, `messages.rs`, `responses/events.rs`); a task unloaded while a reader holds it (`decisions.rs`); vision settings written without the models lock (`api/tasks.rs`); a certificate reload not recorded when the log fails (`certificate_reload.rs`); the Windows pipe's next instance (`listener.rs`); abandoned vision requests kept in `callers` (`vision/supervisor.rs`); typed and speech models listing a newer version as the loaded one (`typed/mod.rs`, `transcription.rs`); the speech load lock taken before the loaded check; the worker child's `Unload` during a `Load` of the same name (`worker/child.rs`).
+- [ ] **`anet-trust`:** expired sessions never swept and displaced under the wrong reason (`access/sessions.rs`); a binding left after its principal is removed (`access/bindings.rs`); the challenge table evicts a pending challenge (`access/program_login.rs`); `anet-sign keygen` leaves a folder a retry refuses.
+- [ ] **Inference crates:** an accelerator worker keeps a model after `Failed` (`anet-lm-worker/src/worker.rs`, `anet-npu-card/src/worker/mod.rs`); a card answer without a final event keeps its conversation key (`anet-npu-card/src/language.rs`); the one-per-process decision runtime cannot tell in progress from failed (`anet-decide/src/runtime.rs`); the engine loop repeats a plan when a decoding request has no chosen token (`anet-explain/src/engine_steps.rs`); the partial-character buffer of a request is not flushed at its end (`engine_request.rs`).
+- [ ] **Other crates:** a decision recorded as sent to a person when the explanation thread is gone (`anet-pipeline`); a board upload cut off leaves the slot erased (`anet-micro-link/src/lib.rs`); the frame parser drops `A5 A5 4E` and has no resync (`frame.rs`); device states compared as strings (`anet-micro-link`, `anet-serve/src/board`); `ProcessWatch` after a consumed event (`anet-host/src/process.rs`); the comparison client counts a cut stream as complete (`anet-coverage/src/compare/client.rs`); the SBOM's two files renamed in turn (`anet-sbom/src/main.rs`).
+
 - [x] **The chat runtime's threads on CPUs with simultaneous multithreading.** Decided 2026-11-17 from a measurement on the Windows PC (i5-11400H, 6 cores and 12 logical processors; specs/0063 results, `anet-coverage speed` on Qwen3 0.6B Q4_K_M, repack on): 11 threads against 5 decode at the same speed at an empty context (68 to 69 tokens a second both), read prompts 17 percent faster (353 against 301 tokens a second at 512) and decode 26 percent faster at 2,048 tokens of context (31.2 against 24.8). The chat runtime keeps the cap of every logical processor but one: the second logical processor per core does not slow llama.cpp here, unlike OpenVINO's CPU plugin (DEC-10). How many threads a site gives the engine stays the site's choice in its budget, since five threads leave the vendor's software six free cores for 0 to 26 percent less speed.
 
 - [ ] **Security contact and reporting entity.** `SECURITY.md` routes reports through the vendor contract until a dedicated security contact exists; decide the address, the private tracker for report records, and, with legal counsel, which entity submits Cyber Resilience Act reports for Antinet and how Antinet and vendors tell each other within 24 hours. Decided 2026-11-18 by Ibrahim Rayamah: reports go to hi@antinet.co (`SECURITY.md`). Still open: the private tracker for report records and the entity that submits CRA reports.
