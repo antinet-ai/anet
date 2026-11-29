@@ -293,7 +293,12 @@ impl<'client> ChatStream<'client> {
                 }
             }
             match self.connection.next_frame(&mut self.body).await {
-                Err(error) => return Some(Err(error)),
+                Err(error) => {
+                    // The body is over, by a timeout or a failed
+                    // connection, and reading it again cannot continue it.
+                    self.finished = true;
+                    return Some(Err(error));
+                }
                 Ok(None) => {
                     self.finished = true;
                     return Some(Err(AnetError::StreamCut));
@@ -313,6 +318,21 @@ impl<'client> ChatStream<'client> {
 }
 
 impl ChatStream<'_> {
+    /// Reads the rest of the answer and drops it, for a caller that stops at
+    /// a chunk it cannot use: the stream is then read to its end, so the
+    /// connection, and a person's session on it, stay usable. A chunk that
+    /// cannot be read is skipped; an error that ends the stream is returned.
+    pub async fn finish(&mut self) -> Result<(), AnetError> {
+        while let Some(chunk) = self.next().await {
+            if let Err(error) = chunk
+                && self.finished
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Reads what follows `[DONE]`, which may only be blank.
     async fn read_to_end(&mut self) -> Result<(), AnetError> {
         if !self.buffer.trim().is_empty() {

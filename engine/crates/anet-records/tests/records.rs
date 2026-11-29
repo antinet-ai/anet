@@ -680,3 +680,164 @@ fn an_answer_outside_its_bounds_is_refused_before_anything_is_written() {
     }
     assert_eq!(site.records().log().head().unwrap(), head_before);
 }
+
+fn day_of_november(day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 11, day).unwrap()
+}
+
+/// Rewrites the closed stream's key file as JSON.
+fn edit_key_file(site: &Site, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = site.directory.join("day-keys.json");
+    let mut key_file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    edit(&mut key_file);
+    std::fs::write(&path, serde_json::to_vec_pretty(&key_file).unwrap()).unwrap();
+}
+
+/// specs/0120 LCS-11: a day key is used only once its key file is on disk,
+/// so a record sealed after a failed write still reads back after a restart.
+#[cfg(unix)]
+#[test]
+fn a_day_key_that_could_not_be_written_seals_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let set_mode = |directory: &Path, mode: u32| {
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut site = Site::new(7, 30);
+
+    set_mode(&site.directory, 0o500);
+    let refused = site.records().record_decision(decision(at(1, 9), 1));
+    set_mode(&site.directory, 0o700);
+    assert!(matches!(refused, Err(RecordsError::Io { .. })));
+    assert!(site.records().readable_days().is_empty());
+
+    let id = site
+        .records()
+        .record_decision(decision(at(1, 9), 1))
+        .unwrap();
+    let head = site.records().log().head().unwrap();
+    let reopened = site.reopen(7).unwrap();
+    let records = reopened.read(&site.access.engineer, 1, head.seq).unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|record| matches!(record, ReadRecord::Decision { record, .. } if record.id == id))
+    );
+}
+
+/// specs/0120 LCS-13: nothing is recorded into a shredded day, and the day's
+/// old records still read back as shredded.
+#[test]
+fn a_record_stamped_into_a_shredded_day_is_refused() {
+    let site = Site::new(7, 2);
+    site.records()
+        .record_decision(decision(at(1, 9), 1))
+        .unwrap();
+    site.records()
+        .shred_day(&site.access.configure_admin, day_of_november(1), at(4, 12))
+        .unwrap();
+
+    assert!(matches!(
+        site.records().record_decision(decision(at(1, 10), 2)),
+        Err(RecordsError::DayShredded { day }) if day == day_of_november(1)
+    ));
+    assert!(site.records().readable_days().is_empty());
+
+    let head = site.records().log().head().unwrap();
+    let records = site
+        .records()
+        .read(&site.access.engineer, 1, head.seq)
+        .unwrap();
+    assert!(matches!(&records[1], ReadRecord::Shredded { seq: 2, .. }));
+}
+
+/// specs/0120 LCS-12, LCS-14: a shredding cut off after the key was removed
+/// and before its event is finished by the next call, once.
+#[test]
+fn a_shredding_cut_off_before_its_event_is_finished_by_a_retry() {
+    let mut site = Site::new(7, 2);
+    site.records()
+        .record_decision(decision(at(1, 9), 1))
+        .unwrap();
+    site.close();
+    edit_key_file(&site, |key_file| {
+        key_file["days"].as_object_mut().unwrap().clear();
+        key_file["shredded"] = serde_json::json!({ "2026-11-01": "owed" });
+    });
+    // The reopened stream keeps records for 30 days.
+    let after_retention = Utc.with_ymd_and_hms(2027, 1, 10, 12, 0, 0).unwrap();
+    let records = site.reopen(7).unwrap();
+    let shredded_events = |records: &DecisionRecords| {
+        let head = records.log().head().unwrap();
+        records
+            .read(&site.access.engineer, 1, head.seq)
+            .unwrap()
+            .into_iter()
+            .filter(|record| {
+                matches!(record, ReadRecord::Other { event, .. } if event == "records_shredded")
+            })
+            .count()
+    };
+    assert_eq!(shredded_events(&records), 0);
+
+    records
+        .shred_day(
+            &site.access.configure_admin,
+            day_of_november(1),
+            after_retention,
+        )
+        .unwrap();
+    assert_eq!(shredded_events(&records), 1);
+
+    assert!(matches!(
+        records.shred_day(
+            &site.access.configure_admin,
+            day_of_november(1),
+            after_retention
+        ),
+        Err(RecordsError::NotShreddable {
+            reason: "it is already shredded",
+            ..
+        })
+    ));
+    assert_eq!(shredded_events(&records), 1);
+}
+
+/// specs/0120 LCS-15: a key file written before the shredded days were kept
+/// opens with its keys and nothing shredded.
+#[test]
+fn a_key_file_from_before_opens_with_its_keys() {
+    let mut site = Site::new(7, 30);
+    let id = site
+        .records()
+        .record_decision(decision(at(1, 9), 1))
+        .unwrap();
+    let head = site.records().log().head().unwrap();
+    site.close();
+    edit_key_file(&site, |key_file| {
+        key_file.as_object_mut().unwrap().remove("shredded");
+    });
+
+    let reopened = site.reopen(7).unwrap();
+    assert_eq!(reopened.readable_days(), [day_of_november(1)]);
+    let records = reopened.read(&site.access.engineer, 1, head.seq).unwrap();
+    assert!(matches!(&records[1], ReadRecord::Decision { record, .. } if record.id == id));
+}
+
+/// specs/0120 LCS-12: a day is keyed or shredded, never both.
+#[test]
+fn a_key_file_with_a_day_both_keyed_and_shredded_is_refused() {
+    let mut site = Site::new(7, 30);
+    site.records()
+        .record_decision(decision(at(1, 9), 1))
+        .unwrap();
+    site.close();
+    edit_key_file(&site, |key_file| {
+        key_file["shredded"] = serde_json::json!({ "2026-11-01": "recorded" });
+    });
+
+    assert!(matches!(
+        site.reopen(7),
+        Err(RecordsError::KeyFile { reason, .. }) if reason.contains("2026-11-01")
+    ));
+}

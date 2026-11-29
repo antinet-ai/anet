@@ -20,8 +20,17 @@ fn config(network: NetworkKind, gpio_root: &Path) -> HelperConfig {
 }
 
 /// Stand-in programs that append their arguments, one call per line, to a
-/// log beside them; `nmcli` answers 10 (no such connection) to `delete`.
+/// log beside them; `nmcli` answers 10 (no such connection) to `show` and
+/// `delete`, as on a machine with no profile of ours.
 fn stand_ins(root: &Path) -> (Programs, PathBuf) {
+    stand_ins_with_nmcli(
+        root,
+        "case \"$*\" in *show*|*delete*) exit 10;; esac\nexit 0\n",
+    )
+}
+
+/// As `stand_ins`, with `nmcli` answering as `nmcli_body` says.
+fn stand_ins_with_nmcli(root: &Path, nmcli_body: &str) -> (Programs, PathBuf) {
     let log = root.join("calls.log");
     let make = |name: &str, body: &str| {
         let path = root.join(name);
@@ -36,7 +45,7 @@ fn stand_ins(root: &Path) -> (Programs, PathBuf) {
     let netplan_directory = root.join("netplan.d");
     std::fs::create_dir(&netplan_directory).unwrap();
     let programs = Programs {
-        nmcli: make("nmcli", "case \"$*\" in *delete*) exit 10;; esac\nexit 0\n"),
+        nmcli: make("nmcli", nmcli_body),
         netplan: make("netplan", "exit 0\n"),
         date: make("date", "exit 0\n"),
         hwclock: make("hwclock", "exit 0\n"),
@@ -250,9 +259,11 @@ fn changes_run_their_fixed_programs_with_checked_arguments() {
     assert_eq!(
         calls(&log),
         [
-            "nmcli --wait 15 connection delete id anet-eth0",
-            "nmcli --wait 15 connection add type ethernet ifname eth0 con-name anet-eth0 ipv4.method manual ipv4.addresses 192.0.2.10/24 ipv4.gateway 192.0.2.1",
-            "nmcli --wait 15 connection up id anet-eth0",
+            "nmcli --wait 15 connection show id anet-eth0",
+            "nmcli --wait 15 connection show id anet-eth0-next",
+            "nmcli --wait 15 connection add type ethernet ifname eth0 con-name anet-eth0-next ipv4.method manual ipv4.addresses 192.0.2.10/24 ipv4.gateway 192.0.2.1",
+            "nmcli --wait 15 connection up id anet-eth0-next",
+            "nmcli --wait 15 connection modify id anet-eth0-next connection.id anet-eth0",
             "nmcli --wait 15 connection modify id anet-eth0 ipv4.dns 192.0.2.53 ipv4.ignore-auto-dns yes",
             "nmcli --wait 15 connection up id anet-eth0",
             "date --utc --set=@1800000000",
@@ -303,6 +314,136 @@ fn changes_run_their_fixed_programs_with_checked_arguments() {
         Err(HelperError::Failed(reason)) => assert!(reason.contains("clock is locked"), "{reason}"),
         other => panic!("expected a failure, got {other:?}"),
     }
+}
+
+fn static_address() -> HostChange {
+    HostChange::Address {
+        interface: "eth0".to_string(),
+        dhcp: false,
+        address: Some("192.0.2.10".to_string()),
+        prefix: Some(24),
+        gateway: None,
+    }
+}
+
+/// specs/0120 LCS-22, LCS-24: with a profile in use, the new one is a copy of
+/// it, so its other settings carry over, and it is up before the old one is
+/// removed.
+#[test]
+fn an_address_change_brings_the_new_profile_up_before_it_removes_the_old() {
+    let work = tempfile::tempdir().unwrap();
+    let (programs, log) = stand_ins_with_nmcli(
+        work.path(),
+        "case \"$*\" in *'show id anet-eth0-next'*) exit 10;; esac\nexit 0\n",
+    );
+    let nmcli = config(NetworkKind::Nmcli, work.path());
+
+    apply(&static_address(), &nmcli, &programs).unwrap();
+    assert_eq!(
+        calls(&log),
+        [
+            "nmcli --wait 15 connection show id anet-eth0",
+            "nmcli --wait 15 connection show id anet-eth0-next",
+            "nmcli --wait 15 connection clone id anet-eth0 anet-eth0-next",
+            "nmcli --wait 15 connection modify id anet-eth0-next ipv4.method manual ipv4.addresses 192.0.2.10/24 ipv4.gateway ",
+            "nmcli --wait 15 connection up id anet-eth0-next",
+            "nmcli --wait 15 connection delete id anet-eth0",
+            "nmcli --wait 15 connection modify id anet-eth0-next connection.id anet-eth0",
+        ]
+    );
+
+    std::fs::remove_file(&log).unwrap();
+    apply(
+        &HostChange::Address {
+            interface: "eth0".to_string(),
+            dhcp: true,
+            address: None,
+            prefix: None,
+            gateway: None,
+        },
+        &nmcli,
+        &programs,
+    )
+    .unwrap();
+    assert_eq!(
+        calls(&log)[3],
+        "nmcli --wait 15 connection modify id anet-eth0-next ipv4.method auto ipv4.addresses  ipv4.gateway "
+    );
+}
+
+/// specs/0120 LCS-23: a new profile that does not come up is removed and the
+/// old one is brought up again; the old one is never deleted.
+#[test]
+fn a_new_profile_that_does_not_come_up_is_undone() {
+    let work = tempfile::tempdir().unwrap();
+    let (programs, log) = stand_ins_with_nmcli(
+        work.path(),
+        "case \"$*\" in *'show id anet-eth0-next'*) exit 10;; *'up id anet-eth0-next'*) echo 'no carrier' >&2; exit 4;; esac\nexit 0\n",
+    );
+    let nmcli = config(NetworkKind::Nmcli, work.path());
+
+    match apply(&static_address(), &nmcli, &programs) {
+        Err(HelperError::Failed(reason)) => assert!(reason.contains("no carrier"), "{reason}"),
+        other => panic!("expected a failure, got {other:?}"),
+    }
+    let calls = calls(&log);
+    assert_eq!(
+        calls[4..],
+        [
+            "nmcli --wait 15 connection up id anet-eth0-next",
+            "nmcli --wait 15 connection delete id anet-eth0-next",
+            "nmcli --wait 15 connection up id anet-eth0",
+        ]
+    );
+    assert!(!calls.contains(&"nmcli --wait 15 connection delete id anet-eth0".to_string()));
+}
+
+/// specs/0120 LCS-23: with no profile of ours to go back to, a failed new one
+/// is still removed.
+#[test]
+fn a_first_profile_that_does_not_come_up_is_removed() {
+    let work = tempfile::tempdir().unwrap();
+    let (programs, log) = stand_ins_with_nmcli(
+        work.path(),
+        "case \"$*\" in *show*) exit 10;; *' up id '*) exit 4;; esac\nexit 0\n",
+    );
+    let nmcli = config(NetworkKind::Nmcli, work.path());
+
+    assert!(matches!(
+        apply(&static_address(), &nmcli, &programs),
+        Err(HelperError::Failed(_))
+    ));
+    assert_eq!(
+        calls(&log)[3..],
+        [
+            "nmcli --wait 15 connection up id anet-eth0-next",
+            "nmcli --wait 15 connection delete id anet-eth0-next",
+        ]
+    );
+}
+
+/// specs/0120 LCS-22: a change that stopped between removing the old profile
+/// and naming the new one is finished first, so the profile in use is never
+/// the one deleted.
+#[test]
+fn a_change_that_stopped_before_its_rename_is_finished_first() {
+    let work = tempfile::tempdir().unwrap();
+    let (programs, log) = stand_ins_with_nmcli(
+        work.path(),
+        "case \"$*\" in *'show id anet-eth0-next'*) exit 0;; *'show id anet-eth0'*) exit 10;; esac\nexit 0\n",
+    );
+    let nmcli = config(NetworkKind::Nmcli, work.path());
+
+    apply(&static_address(), &nmcli, &programs).unwrap();
+    assert_eq!(
+        calls(&log)[..4],
+        [
+            "nmcli --wait 15 connection show id anet-eth0",
+            "nmcli --wait 15 connection show id anet-eth0-next",
+            "nmcli --wait 15 connection modify id anet-eth0-next connection.id anet-eth0",
+            "nmcli --wait 15 connection clone id anet-eth0 anet-eth0-next",
+        ]
+    );
 }
 
 /// HHL-1: the socket serves the engine's account only.

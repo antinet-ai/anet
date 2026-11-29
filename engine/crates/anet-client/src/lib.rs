@@ -19,6 +19,10 @@ mod connection;
 mod decisions;
 mod errors;
 mod import;
+#[cfg(all(test, unix))]
+mod lifecycle_tests;
+#[cfg(all(test, unix))]
+mod scripted_service;
 mod typed;
 
 pub use chat::{
@@ -41,6 +45,9 @@ pub struct Client {
     connection: Connection,
     token: Option<String>,
 }
+
+/// The service's code for a request whose session has ended.
+const SESSION_ENDED_CODE: &str = "session_ended";
 
 /// A path segment with everything but unreserved characters escaped, so a
 /// name such as `largha:v1` or `a/b` stays one segment.
@@ -178,11 +185,20 @@ impl Client {
         Ok(())
     }
 
-    /// Ends the person's session.
+    /// Ends the person's session. The service also ends a session itself,
+    /// at its idle limit or when an administrator ends it; a logout it
+    /// refuses for that reason has nothing left to end, so the token is
+    /// forgotten and the refusal returned.
     pub async fn logout(&mut self) -> Result<(), AnetError> {
-        self.call("POST", "/v1/logout", None).await?;
-        self.token = None;
-        Ok(())
+        let answered = self.call("POST", "/v1/logout", None).await;
+        let session_is_over = match &answered {
+            Ok(_) => true,
+            Err(error) => error.code() == Some(SESSION_ENDED_CODE),
+        };
+        if session_is_over {
+            self.token = None;
+        }
+        answered.map(|_answer| ())
     }
 
     pub async fn chat(&mut self, request: &ChatRequest) -> Result<ChatCompletion, AnetError> {

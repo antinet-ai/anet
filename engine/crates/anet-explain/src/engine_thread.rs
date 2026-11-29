@@ -1,7 +1,7 @@
 //! What the engine thread does with each request and each step
 //! (specs/0063, SCH-1 to SCH-12, REP-1 and PCH-1 to PCH-8).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -26,6 +26,17 @@ use crate::tokenizer::{Tokenizer, TokenizerChunk, TokenizerChunks};
 
 const THINKING_TEMPLATE_VARIABLE: &str = "enable_thinking";
 
+/// The tokens a step may draft ahead. A refused draft is cut out of the
+/// model's memory again, which a model with recurrent layers cannot do, so
+/// such a model drafts nothing (specs/0120, LCS-16).
+fn draft_limit(memory_can_be_cut: bool, max_draft_tokens: u32) -> u32 {
+    if memory_can_be_cut {
+        max_draft_tokens
+    } else {
+        0
+    }
+}
+
 #[path = "engine_steps.rs"]
 mod steps;
 
@@ -33,6 +44,10 @@ pub(crate) struct EngineThread<'model> {
     context: SharedStepContext<'model>,
     scheduler: Scheduler,
     active: HashMap<RequestId, ActiveRequest>,
+    /// The requests handed to a grammar thread and not back yet. Such a
+    /// request is in neither `active` nor the scheduler, so a cancel finds
+    /// it here (specs/0120, LCS-17).
+    compiling_grammar: HashSet<RequestId>,
     prefix_store: PrefixStore,
     tokenizer: Tokenizer<'model>,
     chat_template: ChatTemplate,
@@ -76,7 +91,7 @@ impl<'model> EngineThread<'model> {
             output_reserve_cells: settings.output_reserve_cells,
             prompt_chunk_beside_answers: settings.prompt_chunk_beside_answers,
             prompt_chunk_without_answers: context.micro_batch_tokens(),
-            max_draft_tokens: settings.max_draft_tokens,
+            max_draft_tokens: draft_limit(memory_can_be_cut, settings.max_draft_tokens),
         });
         let thinking_markers = ThinkingMarkers::of(&model.language_model)
             .map_err(|error| InitWorkerError::ThinkingMarkers(error.to_string()))?;
@@ -84,6 +99,7 @@ impl<'model> EngineThread<'model> {
             context,
             scheduler,
             active: HashMap::new(),
+            compiling_grammar: HashSet::new(),
             prefix_store,
             tokenizer: Tokenizer::new(&model.language_model)
                 .with_projector(model.projector_context()),
@@ -116,11 +132,20 @@ impl<'model> EngineThread<'model> {
                     output_tx,
                 };
                 let command = if grammar_is_ready {
+                    // Only a grammar thread sends a request with its
+                    // grammar ready; one cancelled meanwhile is dropped
+                    // here, which closes its caller's channels.
+                    if !self.compiling_grammar.remove(&id) {
+                        return;
+                    }
                     command
                 } else {
                     match self.compile_grammar_elsewhere(command) {
                         Some(command_to_handle_here) => command_to_handle_here,
-                        None => return,
+                        None => {
+                            self.compiling_grammar.insert(id);
+                            return;
+                        }
                     }
                 };
                 let Command::Complete {
@@ -183,8 +208,12 @@ impl<'model> EngineThread<'model> {
                     ..self.stats
                 });
             }
-            Command::Cancel(id) => self.drop_request(id),
+            Command::Cancel(id) => {
+                self.compiling_grammar.remove(&id);
+                self.drop_request(id);
+            }
             Command::CancelEvery => {
+                self.compiling_grammar.clear();
                 let ids: Vec<RequestId> = self.active.keys().copied().collect();
                 for id in ids {
                     self.drop_request(id);
@@ -408,5 +437,17 @@ impl<'model> EngineThread<'model> {
         for id in ids {
             self.fail_request(id, error);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::draft_limit;
+
+    #[test]
+    fn a_model_whose_memory_cannot_be_cut_drafts_nothing() {
+        assert_eq!(draft_limit(true, 8), 8);
+        assert_eq!(draft_limit(true, 0), 0);
+        assert_eq!(draft_limit(false, 8), 0);
     }
 }

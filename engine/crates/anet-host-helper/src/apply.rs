@@ -131,52 +131,165 @@ fn unreachable_network() -> Result<(), HelperError> {
     ))
 }
 
+/// Changes an interface's address with the old profile kept until the new
+/// one is up (specs/0120, LCS-22 to LCS-24). `anet-<interface>` is the
+/// profile in use; `anet-<interface>-next` exists only inside a change. The
+/// new profile is a copy of the old one, so what was set on it beside the
+/// address, the DNS servers among it, carries over.
 fn nmcli_address(
     programs: &Programs,
     interface: &str,
     address: Option<&StaticAddress>,
 ) -> Result<(), HelperError> {
-    let connection = format!("anet-{interface}");
-    run(
-        &programs.nmcli,
-        &["--wait", "15", "connection", "delete", "id", &connection],
-        &[NMCLI_NOT_FOUND],
-    )?;
-    let mut arguments: Vec<String> = [
-        "--wait",
-        "15",
-        "connection",
-        "add",
-        "type",
-        "ethernet",
-        "ifname",
-        interface,
-        "con-name",
-        &connection,
-    ]
-    .iter()
-    .map(ToString::to_string)
-    .collect();
+    let in_use = format!("anet-{interface}");
+    let next = format!("anet-{interface}-next");
+
+    let mut old_profile_exists = nmcli_profile_exists(programs, &in_use)?;
+    if nmcli_profile_exists(programs, &next)? {
+        if old_profile_exists {
+            // An earlier change stopped before its new profile was up.
+            nmcli_delete(programs, &next)?;
+        } else {
+            // An earlier change stopped after it removed the old profile
+            // and before it named the new one, which is the one in use.
+            nmcli_rename(programs, &next, &in_use)?;
+            old_profile_exists = true;
+        }
+    }
+
+    let prepared = if old_profile_exists {
+        nmcli(programs, &["connection", "clone", "id", &in_use, &next]).and_then(|()| {
+            let mut arguments = vec!["connection", "modify", "id", next.as_str()];
+            let settings = ipv4_settings(address, true);
+            arguments.extend(settings.iter().map(String::as_str));
+            nmcli(programs, &arguments)
+        })
+    } else {
+        let mut arguments = vec![
+            "connection",
+            "add",
+            "type",
+            "ethernet",
+            "ifname",
+            interface,
+            "con-name",
+            next.as_str(),
+        ];
+        let settings = ipv4_settings(address, false);
+        arguments.extend(settings.iter().map(String::as_str));
+        nmcli(programs, &arguments)
+    };
+    let brought_up = prepared.and_then(|()| nmcli(programs, &["connection", "up", "id", &next]));
+    if let Err(failure) = brought_up {
+        return Err(abandon_new_profile(
+            programs,
+            &next,
+            old_profile_exists.then_some(in_use.as_str()),
+            failure,
+        ));
+    }
+
+    if old_profile_exists {
+        nmcli_delete(programs, &in_use)?;
+    }
+    nmcli_rename(programs, &next, &in_use)
+}
+
+/// The IPv4 settings of a profile. A copy of an old profile also has the
+/// settings it must lose cleared: its addresses when the interface goes to
+/// DHCP, its gateway when the new address has none.
+fn ipv4_settings(address: Option<&StaticAddress>, clear_old_settings: bool) -> Vec<String> {
+    let mut settings = Vec::new();
+    let mut set = |name: &str, value: String| {
+        settings.push(name.to_string());
+        settings.push(value);
+    };
     match address {
-        None => arguments.extend(["ipv4.method".to_string(), "auto".to_string()]),
+        None => {
+            set("ipv4.method", "auto".to_string());
+            if clear_old_settings {
+                set("ipv4.addresses", String::new());
+                set("ipv4.gateway", String::new());
+            }
+        }
         Some(address) => {
-            arguments.extend([
-                "ipv4.method".to_string(),
-                "manual".to_string(),
-                "ipv4.addresses".to_string(),
+            set("ipv4.method", "manual".to_string());
+            set(
+                "ipv4.addresses",
                 format!("{}/{}", address.address, address.prefix),
-            ]);
-            if let Some(gateway) = address.gateway {
-                arguments.extend(["ipv4.gateway".to_string(), gateway.to_string()]);
+            );
+            match address.gateway {
+                Some(gateway) => set("ipv4.gateway", gateway.to_string()),
+                None if clear_old_settings => set("ipv4.gateway", String::new()),
+                None => {}
             }
         }
     }
-    let borrowed: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    run(&programs.nmcli, &borrowed, &[])?;
+    settings
+}
+
+/// Removes a new profile that could not be made or brought up and puts the
+/// old one, where there was one, back in use. Returns the failure to
+/// report, with what could not be undone added to it.
+fn abandon_new_profile(
+    programs: &Programs,
+    new_profile: &str,
+    old_profile: Option<&str>,
+    failure: HelperError,
+) -> HelperError {
+    let removed = nmcli_delete(programs, new_profile);
+    let restored = match old_profile {
+        Some(old_profile) => nmcli(programs, &["connection", "up", "id", old_profile]),
+        None => Ok(()),
+    };
+    let not_undone: Vec<String> = [removed, restored]
+        .into_iter()
+        .filter_map(|undone| undone.err().map(|error| error.to_string()))
+        .collect();
+    if not_undone.is_empty() {
+        return failure;
+    }
+    HelperError::Failed(format!(
+        "{failure}; and the change could not be undone: {}",
+        not_undone.join("; ")
+    ))
+}
+
+fn nmcli(programs: &Programs, arguments: &[&str]) -> Result<(), HelperError> {
+    let mut with_wait = vec!["--wait", "15"];
+    with_wait.extend_from_slice(arguments);
+    run(&programs.nmcli, &with_wait, &[])
+}
+
+fn nmcli_profile_exists(programs: &Programs, profile: &str) -> Result<bool, HelperError> {
+    let ended = run_to_end(
+        &programs.nmcli,
+        &["--wait", "15", "connection", "show", "id", profile],
+        &[NMCLI_NOT_FOUND],
+    )?;
+    Ok(ended == Ended::Succeeded)
+}
+
+/// Deletes a profile; one that does not exist is already gone.
+fn nmcli_delete(programs: &Programs, profile: &str) -> Result<(), HelperError> {
     run(
         &programs.nmcli,
-        &["--wait", "15", "connection", "up", "id", &connection],
-        &[],
+        &["--wait", "15", "connection", "delete", "id", profile],
+        &[NMCLI_NOT_FOUND],
+    )
+}
+
+fn nmcli_rename(programs: &Programs, profile: &str, new_name: &str) -> Result<(), HelperError> {
+    nmcli(
+        programs,
+        &[
+            "connection",
+            "modify",
+            "id",
+            profile,
+            "connection.id",
+            new_name,
+        ],
     )
 }
 
@@ -234,9 +347,21 @@ fn write_pin(path: &Path, value: &[u8]) -> Result<(), HelperError> {
         .map_err(|error| HelperError::Failed(format!("{}: {error}", path.display())))
 }
 
+/// How a program that did not fail ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    Succeeded,
+    /// With one of the statuses the caller reads as an answer.
+    WithAcceptedStatus,
+}
+
 /// Runs `program` with `arguments` and a fixed environment, within the
 /// deadline; an exit status in `accepted` counts as success too.
 fn run(program: &Path, arguments: &[&str], accepted: &[i32]) -> Result<(), HelperError> {
+    run_to_end(program, arguments, accepted).map(|_ended| ())
+}
+
+fn run_to_end(program: &Path, arguments: &[&str], accepted: &[i32]) -> Result<Ended, HelperError> {
     let mut child = Command::new(program)
         .args(arguments)
         .env_clear()
@@ -280,8 +405,11 @@ fn run(program: &Path, arguments: &[&str], accepted: &[i32]) -> Result<(), Helpe
             }
         }
     };
-    if status.success() || status.code().is_some_and(|code| accepted.contains(&code)) {
-        return Ok(());
+    if status.success() {
+        return Ok(Ended::Succeeded);
+    }
+    if status.code().is_some_and(|code| accepted.contains(&code)) {
+        return Ok(Ended::WithAcceptedStatus);
     }
     let mut error_output = Vec::new();
     if let Some(stderr) = child.stderr.take() {

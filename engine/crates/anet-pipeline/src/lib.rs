@@ -146,15 +146,43 @@ impl PendingExplanation {
     /// recorded in its place (EXP-3), for a caller permitted
     /// `ReadExplanation` on the task (specs/0014, ACC-23).
     pub fn wait(self, session: &Session) -> Result<String, PipelineError> {
-        self.access
-            .authorize(session, Action::ReadExplanation, Resource::Task(&self.task))?;
-        match self.outcome.recv() {
+        match self.try_wait(session) {
+            Ok(outcome) => outcome,
+            Err(refused) => Err(refused.error),
+        }
+    }
+
+    /// As `wait`, for a caller that keeps the handle for other readers: a
+    /// session that may not read the explanation gets the handle back with
+    /// its refusal, so the refusal does not use the explanation up
+    /// (specs/0120, LCS-9).
+    pub fn try_wait(
+        self,
+        session: &Session,
+    ) -> Result<Result<String, PipelineError>, Box<RefusedWait>> {
+        if let Err(error) =
+            self.access
+                .authorize(session, Action::ReadExplanation, Resource::Task(&self.task))
+        {
+            return Err(Box::new(RefusedWait {
+                error: error.into(),
+                pending: self,
+            }));
+        }
+        Ok(match self.outcome.recv() {
             Ok(outcome) => outcome,
             Err(mpsc::RecvError) => Err(PipelineError::ExplanationLost {
                 decision: self.decision,
             }),
-        }
+        })
     }
+}
+
+/// A wait that was refused before it began, with the handle it did not use.
+#[derive(Debug)]
+pub struct RefusedWait {
+    pub error: PipelineError,
+    pub pending: PendingExplanation,
 }
 
 impl std::fmt::Debug for PendingExplanation {
