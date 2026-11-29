@@ -1,5 +1,7 @@
 #![no_main]
 
+mod fuzzer_entry;
+
 use anet_serve::worker::protocol::{
     PacketLimits, ServiceMessage, WorkerMessage, decode_completion, read_packet,
     samples_from_bytes,

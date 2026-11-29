@@ -1,5 +1,7 @@
 #![no_main]
 
+mod fuzzer_entry;
+
 use anet_serve::api::fuzzing::{
     administration_bodies, chat_body, embeddings_body, import_descriptions, messages_body,
     responses_body, task_bodies, typed_bodies,
