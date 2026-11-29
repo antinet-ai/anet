@@ -608,9 +608,16 @@ async fn unload_model(
         .access
         .authorize(&session, Action::UnloadModel, Resource::Engine)
         .map_err(|error| state.settle(&connection, error.into()))?;
-    let unloaded = state
-        .engine
-        .unload(Some(&session), &request.model, UnloadReason::Requested)?;
+    // An unload waits for a load in progress and for the model's runtime to
+    // stop (specs/0120, LCS-3), so it runs off the request threads, as a
+    // load does.
+    let engine = Arc::clone(&state.engine);
+    let model = request.model.clone();
+    let unloaded = tokio::task::spawn_blocking(move || {
+        engine.unload(Some(&session), &model, UnloadReason::Requested)
+    })
+    .await
+    .map_err(|error| ServeError::Engine(format!("the unload task failed: {error}")))??;
     Ok(Json(UnloadResponse {
         model: request.model,
         unloaded,

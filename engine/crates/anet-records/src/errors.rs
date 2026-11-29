@@ -28,6 +28,8 @@ pub enum RecordsError {
         day: NaiveDate,
         reason: &'static str,
     },
+    #[error("The day {day} is shredded, so nothing can be recorded in it")]
+    DayShredded { day: NaiveDate },
     #[error("Could not serialise a record: {0}")]
     Serialize(#[source] serde_json::Error),
     #[error("The random number source failed")]

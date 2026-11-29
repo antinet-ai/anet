@@ -154,6 +154,28 @@ fn a_cancelled_request_frees_the_only_sequence_for_the_next() {
     assert!(!answer.text.trim().is_empty());
 }
 
+/// specs/0120 LCS-17: a request cancelled while its grammar compiles is
+/// dropped when the compile returns, and is never read or decoded. The
+/// grammar is this test's own, so no other test has compiled it.
+#[test]
+fn a_request_cancelled_while_its_grammar_compiles_is_never_run() {
+    let engine = engine(4096, 1);
+    let constrained = CompletionRequest {
+        sampler_config: SamplerPresets::grammar(
+            "start: \"cancelled while compiling, specs 0120\"".to_string(),
+        )
+        .sample(SampleStep::Greedy),
+        ..request(LONG_ANSWER_PROMPT, 64)
+    };
+
+    let running = engine.complete(constrained, RequestClass::Standard);
+    engine.cancel(running.request);
+
+    assert!(read(running.completion).is_err());
+    let stats = engine.stats().blocking_recv().expect("the engine is up");
+    assert_eq!(stats.decoded_tokens, 0, "{stats:?}");
+}
+
 #[test]
 fn a_request_beyond_the_waiting_limit_is_refused_as_queue_full() {
     let mut narrow = settings(4096, 1);

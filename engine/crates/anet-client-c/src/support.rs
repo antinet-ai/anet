@@ -100,11 +100,46 @@ pub(crate) fn answer(value: &impl serde::Serialize) -> Result<*mut c_char, Failu
     Ok(c_text(text).into_raw())
 }
 
+thread_local! {
+    /// Whether this thread is inside a stream's chunk callback.
+    static IN_STREAM_CALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the thread for as long as a chunk callback runs.
+pub(crate) struct StreamCallback;
+
+impl StreamCallback {
+    pub(crate) fn begin() -> Self {
+        IN_STREAM_CALLBACK.set(true);
+        Self
+    }
+}
+
+impl Drop for StreamCallback {
+    fn drop(&mut self) {
+        IN_STREAM_CALLBACK.set(false);
+    }
+}
+
+/// Refuses a call made from inside a chunk callback. The stream holds its
+/// client and the thread's runtime until it returns: a call on the same
+/// client would wait for itself, and one on another client would start a
+/// runtime inside a runtime (specs/0120, LCS-20).
+pub(crate) fn refuse_inside_stream_callback() -> Result<(), Failure> {
+    if IN_STREAM_CALLBACK.get() {
+        return Err(argument(
+            "a client function was called from inside a stream callback; return from the callback first",
+        ));
+    }
+    Ok(())
+}
+
 /// Runs an async call on the client's runtime, holding its connection.
 pub(crate) unsafe fn with_client<T>(
     client: *mut AnetClient,
     call: impl AsyncFnOnce(&mut Client) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
+    refuse_inside_stream_callback()?;
     if client.is_null() {
         return Err(argument("client is null"));
     }
@@ -115,4 +150,29 @@ pub(crate) unsafe fn with_client<T>(
         .lock()
         .map_err(|_| argument("the client is unusable after an internal failure"))?;
     client.runtime.block_on(call(&mut connection))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message_of(failure: Result<(), Failure>) -> String {
+        match failure {
+            Err(failure) => failure.message,
+            Ok(()) => panic!("the call was not refused"),
+        }
+    }
+
+    #[test]
+    fn a_call_from_inside_a_stream_callback_is_refused_until_the_callback_returns() {
+        assert!(refuse_inside_stream_callback().is_ok());
+        {
+            let _callback = StreamCallback::begin();
+            assert!(message_of(refuse_inside_stream_callback()).contains("stream callback"));
+            // SAFETY: a null client is refused before it is read.
+            let on_a_client = unsafe { with_client(std::ptr::null_mut(), async |_client| Ok(())) };
+            assert!(message_of(on_a_client).contains("stream callback"));
+        }
+        assert!(refuse_inside_stream_callback().is_ok());
+    }
 }

@@ -15,7 +15,10 @@ use anet_client::{Action, ChatRequest, Client, ConnectOptions, Question};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use support::{Failure, answer, argument, guarded, json, optional_text, text, with_client};
+use support::{
+    Failure, StreamCallback, answer, argument, guarded, json, optional_text,
+    refuse_inside_stream_callback, text, with_client,
+};
 
 pub struct AnetClient {
     runtime: tokio::runtime::Runtime,
@@ -55,6 +58,7 @@ pub unsafe extern "C" fn anet_client_connect(
     // SAFETY: the arguments follow the header's contract.
     unsafe {
         guarded(error, std::ptr::null_mut(), || {
+            refuse_inside_stream_callback()?;
             let socket = optional_text(socket, "socket")?.map(PathBuf::from);
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -202,9 +206,24 @@ pub unsafe extern "C" fn anet_client_chat_stream(
             with_client(client, async |connection| {
                 let mut stream = connection.chat_stream(&request).await?;
                 while let Some(chunk) = stream.next().await {
-                    let chunk = answer(&chunk?)?;
+                    let chunk = match chunk
+                        .map_err(Failure::from)
+                        .and_then(|chunk| answer(&chunk))
+                    {
+                        Ok(chunk) => chunk,
+                        Err(failure) => {
+                            // The rest of the answer is read and dropped, so
+                            // the connection and a person's session on it
+                            // outlive this call (specs/0120, LCS-19). The
+                            // chunk's failure is the one reported.
+                            let _ = stream.finish().await;
+                            return Err(failure);
+                        }
+                    };
+                    let callback = StreamCallback::begin();
                     // SAFETY: the caller's callback reads the text during the call.
                     on_chunk(chunk, context);
+                    drop(callback);
                     drop(CString::from_raw(chunk));
                 }
                 Ok(true)

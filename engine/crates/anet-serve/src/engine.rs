@@ -735,24 +735,32 @@ impl<R: ModelRuntime> ManagedEngine<R> {
     }
 
     /// Unloads the unpinned idle model that has been idle longest, for
-    /// room.
+    /// room. Called by a load, so under the `loading` mutex.
     fn unload_one_idle(&self, session: &Session) -> Result<(), ServeError> {
-        let victim = {
-            let loaded = self.lock_loaded();
-            loaded
-                .iter()
-                .filter(|(_, model)| !model.pinned())
-                .filter_map(|(name, model)| model.idle().map(|idle| (idle, name.clone())))
-                .max_by_key(|(idle, _)| *idle)
-                .map(|(_, name)| name)
-        };
+        let victim = take_longest_idle(&mut self.lock_loaded());
         match victim {
-            Some(name) => {
-                self.unload(Some(session), &name, UnloadReason::MakingRoom)?;
-                Ok(())
-            }
+            Some(model) => self.release(Some(session), model, UnloadReason::MakingRoom),
             None => Err(ServeError::NoIdleModel),
         }
+    }
+
+    /// Records the unload of a model already taken out of the table and
+    /// lets go of its runtime, which can take as long as a worker takes to
+    /// stop. The caller holds the `loading` mutex and not the table's lock
+    /// (specs/0120, LCS-3).
+    fn release(
+        &self,
+        session: Option<&Session>,
+        model: LoadedModel<R>,
+        reason: UnloadReason,
+    ) -> Result<(), ServeError> {
+        self.record_unloaded(session, &model, reason)?;
+        drop(model);
+        Ok(())
+    }
+
+    fn lock_loading(&self) -> MutexGuard<'_, ()> {
+        self.loading.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn record_unloaded(
@@ -780,6 +788,60 @@ impl<R: ModelRuntime> ManagedEngine<R> {
         change(&mut model.pins);
         Ok(())
     }
+}
+
+/// Takes the unpinned model with no request in flight that has been idle
+/// longest out of the table. The test and the removal share one hold of the
+/// table's lock, so a request that began meanwhile keeps its model
+/// (specs/0120, LCS-2).
+fn take_longest_idle<R: ModelRuntime>(
+    loaded: &mut HashMap<String, LoadedModel<R>>,
+) -> Option<LoadedModel<R>> {
+    let name = loaded
+        .iter()
+        .filter(|(_, model)| !model.pinned())
+        .filter_map(|(name, model)| model.idle().map(|idle| (idle, name.clone())))
+        .max_by_key(|(idle, _)| *idle)
+        .map(|(_, name)| name)?;
+    loaded.remove(&name)
+}
+
+/// Takes one unpinned model that has been idle past its keep-alive out of
+/// the table, under the same rule as `take_longest_idle`. A negative
+/// keep-alive keeps a model for ever.
+fn take_one_idle_past_keep_alive<R: ModelRuntime>(
+    loaded: &mut HashMap<String, LoadedModel<R>>,
+    default_keep_alive_seconds: i64,
+) -> Option<LoadedModel<R>> {
+    let name = loaded
+        .iter()
+        .filter(|(_, model)| !model.pinned())
+        .find(|(_, model)| {
+            let keep_alive = model
+                .keep_alive_override
+                .unwrap_or(default_keep_alive_seconds);
+            let Ok(keep_alive) = u64::try_from(keep_alive) else {
+                return false;
+            };
+            model
+                .idle()
+                .is_some_and(|idle| idle >= Duration::from_secs(keep_alive))
+        })
+        .map(|(name, _)| name.clone())?;
+    loaded.remove(&name)
+}
+
+/// Whether the bundle `digest` is the one in memory under `name`. A newer
+/// version imported under a loaded name is not loaded until the name is
+/// unloaded and loaded again (specs/0120, LCS-4).
+fn bundle_is_loaded<R: ModelRuntime>(
+    loaded: &HashMap<String, LoadedModel<R>>,
+    name: &str,
+    digest: Sha256Digest,
+) -> bool {
+    loaded
+        .get(name)
+        .is_some_and(|model| model.info.digest == digest)
 }
 
 pub(crate) fn runs_on_card(entry: &str) -> bool {
@@ -919,8 +981,8 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         let loaded = self.lock_loaded();
         let mut models = Vec::new();
         for (name, summary) in self.catalogue(session)? {
-            let is_loaded = loaded.contains_key(&name);
             let digest = summary.digest;
+            let is_loaded = bundle_is_loaded(&loaded, &name, digest);
             match self.info_of(&name, summary, is_loaded) {
                 Ok(info) => models.push(info),
                 Err(
@@ -937,7 +999,7 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
     }
 
     fn load(&self, session: &Session, name: &str) -> Result<ModelInfo, ServeError> {
-        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        let _loading = self.lock_loading();
         let already_loaded = self
             .lock_loaded()
             .get(name)
@@ -989,19 +1051,20 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
         name: &str,
         reason: UnloadReason,
     ) -> Result<bool, ServeError> {
-        let mut loaded = self.lock_loaded();
-        let Some(model) = loaded.get(name) else {
-            return Ok(false);
+        let _loading = self.lock_loading();
+        let model = {
+            let mut loaded = self.lock_loaded();
+            let Some(model) = loaded.get(name) else {
+                return Ok(false);
+            };
+            if model.pinned() && reason != UnloadReason::Stopped {
+                return Err(ServeError::ModelPinned(name.to_string()));
+            }
+            loaded
+                .remove(name)
+                .ok_or_else(|| ServeError::Engine(format!("model {name:?} vanished")))?
         };
-        if model.pinned() && reason != UnloadReason::Stopped {
-            return Err(ServeError::ModelPinned(name.to_string()));
-        }
-        let model = loaded
-            .remove(name)
-            .ok_or_else(|| ServeError::Engine(format!("model {name:?} vanished")))?;
-        drop(loaded);
-        self.record_unloaded(session, &model, reason)?;
-        drop(model);
+        self.release(session, model, reason)?;
         Ok(true)
     }
 
@@ -1028,32 +1091,25 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
     }
 
     fn unload_idle(&self, default_keep_alive_seconds: i64) -> Result<Vec<String>, ServeError> {
-        let expired: Vec<String> = {
-            let loaded = self.lock_loaded();
-            loaded
-                .iter()
-                .filter(|(_, model)| !model.pinned())
-                .filter(|(_, model)| {
-                    let keep_alive = model
-                        .keep_alive_override
-                        .unwrap_or(default_keep_alive_seconds);
-                    if keep_alive < 0 {
-                        return false;
-                    }
-                    model
-                        .idle()
-                        .is_some_and(|idle| idle >= Duration::from_secs(keep_alive as u64))
-                })
-                .map(|(name, _)| name.clone())
-                .collect()
+        // The sweep runs on the service's timer, which must not wait for a
+        // load that takes minutes: while one runs, this sweep is skipped
+        // and the next one finds the same idle models (specs/0120, LCS-3).
+        let _loading = match self.loading.try_lock() {
+            Ok(loading) => loading,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(Vec::new()),
         };
         let mut unloaded = Vec::new();
-        for name in expired {
-            if self.unload(None, &name, UnloadReason::Idle)? {
-                unloaded.push(name);
-            }
+        loop {
+            let expired =
+                take_one_idle_past_keep_alive(&mut self.lock_loaded(), default_keep_alive_seconds);
+            let Some(model) = expired else {
+                return Ok(unloaded);
+            };
+            let name = model.info.name.clone();
+            self.release(None, model, UnloadReason::Idle)?;
+            unloaded.push(name);
         }
-        Ok(unloaded)
     }
 
     fn complete(
@@ -1169,5 +1225,156 @@ impl<R: ModelRuntime> Engine for ManagedEngine<R> {
             .collect();
         summaries.sort_by(|a, b| a.name.cmp(&b.name));
         summaries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StubChat;
+    struct StubEmbedding;
+    struct StubRuntime;
+
+    impl ChatModel for StubChat {
+        fn complete(&self, _request: CompletionRequest) -> Result<RunningCompletion, ServeError> {
+            Err(ServeError::Engine("the stub completes nothing".to_string()))
+        }
+
+        fn count(&self, _request: CompletionRequest) -> Result<usize, ServeError> {
+            Ok(0)
+        }
+
+        fn forget_owner(&self, _owner: &str) -> Result<(), ServeError> {
+            Ok(())
+        }
+    }
+
+    impl EmbeddingModel for StubEmbedding {
+        fn embed_many(&self, _inputs: &[String]) -> Result<Vec<Embedding>, EmbedFailure> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl ModelRuntime for StubRuntime {
+        type Chat = StubChat;
+        type Embedding = StubEmbedding;
+
+        fn load(
+            &self,
+            _session: &Session,
+            _info: &ModelInfo,
+            _settings: &ServeSettings,
+        ) -> Result<RuntimeModel<Self>, ServeError> {
+            Err(ServeError::Engine("the stub loads nothing".to_string()))
+        }
+
+        fn budget_bytes(&self) -> u64 {
+            0
+        }
+    }
+
+    type Table = HashMap<String, LoadedModel<StubRuntime>>;
+
+    fn digest_of(version: u64) -> Sha256Digest {
+        Sha256Digest::of_bytes(&version.to_le_bytes())
+    }
+
+    fn add_model(table: &mut Table, name: &str, version: u64, idle_for: Duration) {
+        let info = ModelInfo {
+            name: name.to_string(),
+            role: ModelRole::new(ModelRole::EXPLANATION).unwrap(),
+            digest: digest_of(version),
+            version,
+            signer: "test".to_string(),
+            bytes: 0,
+            estimated_bytes: 0,
+            loaded: true,
+            media: Vec::new(),
+            prefix_store_megabytes: 0,
+            host: ModelHost::Engine,
+        };
+        table.insert(
+            name.to_string(),
+            LoadedModel {
+                info,
+                runtime_model: RuntimeModel::Chat(Arc::new(StubChat)),
+                in_flight: Arc::new(AtomicU32::new(0)),
+                last_used: Arc::new(Mutex::new(
+                    Instant::now()
+                        .checked_sub(idle_for)
+                        .expect("the machine has been up longer than the test's idle time"),
+                )),
+                keep_alive_override: None,
+                pins: 0,
+            },
+        );
+    }
+
+    fn names(table: &Table) -> Vec<&str> {
+        let mut names: Vec<&str> = table.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn room_is_made_from_the_longest_idle_model_and_never_from_one_in_use() {
+        let mut table = Table::new();
+        add_model(&mut table, "busy", 1, Duration::from_secs(900));
+        add_model(&mut table, "pinned", 1, Duration::from_secs(800));
+        add_model(&mut table, "older", 1, Duration::from_secs(600));
+        add_model(&mut table, "newer", 1, Duration::from_secs(60));
+        let in_use = table.get_mut("busy").unwrap().take_in_flight(None);
+        table.get_mut("pinned").unwrap().pins = 1;
+
+        let taken = take_longest_idle(&mut table).unwrap();
+        assert_eq!(taken.info.name, "older");
+        let taken = take_longest_idle(&mut table).unwrap();
+        assert_eq!(taken.info.name, "newer");
+        assert!(take_longest_idle(&mut table).is_none());
+        assert_eq!(names(&table), ["busy", "pinned"]);
+
+        drop(in_use);
+        let taken = take_longest_idle(&mut table).unwrap();
+        assert_eq!(taken.info.name, "busy");
+    }
+
+    #[test]
+    fn the_idle_sweep_leaves_a_model_with_a_request_in_flight() {
+        let mut table = Table::new();
+        add_model(&mut table, "busy", 1, Duration::from_secs(900));
+        add_model(&mut table, "idle", 1, Duration::from_secs(900));
+        add_model(&mut table, "fresh", 1, Duration::ZERO);
+        add_model(&mut table, "kept", 1, Duration::from_secs(900));
+        let in_use = table.get_mut("busy").unwrap().take_in_flight(None);
+        table.get_mut("kept").unwrap().keep_alive_override = Some(-1);
+
+        let taken = take_one_idle_past_keep_alive(&mut table, 300).unwrap();
+        assert_eq!(taken.info.name, "idle");
+        assert!(take_one_idle_past_keep_alive(&mut table, 300).is_none());
+        assert_eq!(names(&table), ["busy", "fresh", "kept"]);
+
+        // A keep-alive of 0 unloads a model the moment its last request
+        // ends, and not a moment before.
+        assert!(
+            take_one_idle_past_keep_alive(&mut table, 0)
+                .is_some_and(|model| model.info.name == "fresh")
+        );
+        assert!(take_one_idle_past_keep_alive(&mut table, 0).is_none());
+        drop(in_use);
+        assert!(
+            take_one_idle_past_keep_alive(&mut table, 0)
+                .is_some_and(|model| model.info.name == "busy")
+        );
+    }
+
+    #[test]
+    fn a_bundle_is_loaded_only_when_its_own_digest_is_in_memory() {
+        let mut table = Table::new();
+        add_model(&mut table, "model", 1, Duration::ZERO);
+
+        assert!(bundle_is_loaded(&table, "model", digest_of(1)));
+        assert!(!bundle_is_loaded(&table, "model", digest_of(2)));
+        assert!(!bundle_is_loaded(&table, "other", digest_of(1)));
     }
 }

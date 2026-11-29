@@ -31,12 +31,47 @@ const BOARD_REPLY_EVENT: &str = "board_reply_recorded";
 /// One decision in this many is held out of training (REC-7).
 pub const HELD_OUT_ONE_IN: u8 = 10;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct KeyFile {
     v: u32,
     /// Day to the day key sealed under the key-file key with the day as
     /// associated data.
     days: BTreeMap<NaiveDate, String>,
+    /// The days whose key was removed, each with whether its
+    /// `records_shredded` event is in the stream (specs/0120, LCS-12). A
+    /// file written before that spec has none.
+    #[serde(default)]
+    shredded: BTreeMap<NaiveDate, ShredNote>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ShredNote {
+    /// The key is gone and the event is still to be recorded: the process
+    /// stopped, or the stream refused, between the two.
+    Owed,
+    Recorded,
+}
+
+/// Where one day of records stands. The key file is the only place this is
+/// kept, and a day is in exactly one of these.
+enum DayState<'key_file> {
+    /// No record was ever sealed for the day.
+    NeverKeyed,
+    Keyed(&'key_file str),
+    Shredded(ShredNote),
+}
+
+impl KeyFile {
+    fn state_of(&self, day: NaiveDate) -> DayState<'_> {
+        if let Some(note) = self.shredded.get(&day) {
+            return DayState::Shredded(*note);
+        }
+        match self.days.get(&day) {
+            Some(sealed) => DayState::Keyed(sealed),
+            None => DayState::NeverKeyed,
+        }
+    }
 }
 
 pub struct DecisionRecords {
@@ -72,6 +107,7 @@ impl DecisionRecords {
         let key_file = KeyFile {
             v: KEY_FILE_VERSION,
             days: BTreeMap::new(),
+            shredded: BTreeMap::new(),
         };
         write_key_file(directory, &key_file)?;
         Ok((
@@ -286,7 +322,7 @@ impl DecisionRecords {
         let day: NaiveDate = field("day")?
             .parse()
             .map_err(|_| unreadable("the day is not a date".to_string()))?;
-        let Some(sealed_day_key) = key_file.days.get(&day) else {
+        let DayState::Keyed(sealed_day_key) = key_file.state_of(day) else {
             return Ok(ReadRecord::Shredded {
                 seq,
                 event,
@@ -358,21 +394,38 @@ impl DecisionRecords {
                 reason: "it is within the retention period",
             });
         }
-        {
-            let mut key_file = self.lock_key_file();
-            if key_file.days.remove(&day).is_none() {
+        // Held from the key's removal to the note that its event is
+        // recorded, so two callers cannot both find the event owed.
+        let mut key_file = self.lock_key_file();
+        match key_file.state_of(day) {
+            DayState::NeverKeyed => {
                 return Err(RecordsError::NotShreddable {
                     day,
                     reason: "it has no key, so it holds no readable records",
                 });
             }
-            write_key_file(&self.directory, &key_file)?;
+            DayState::Shredded(ShredNote::Recorded) => {
+                return Err(RecordsError::NotShreddable {
+                    day,
+                    reason: "it is already shredded",
+                });
+            }
+            DayState::Keyed(_) => {
+                let mut without_the_key = key_file.clone();
+                without_the_key.days.remove(&day);
+                without_the_key.shredded.insert(day, ShredNote::Owed);
+                self.replace_key_file(&mut key_file, without_the_key)?;
+            }
+            // An earlier call removed the key and stopped before its event.
+            DayState::Shredded(ShredNote::Owed) => {}
         }
         let event = SecurityEvent::new(SecurityEventKind::RecordsShredded, SOURCE)
             .field("day", day.to_string())
             .field("at", now.to_rfc3339());
         self.log.record(event)?;
-        Ok(())
+        let mut noted = key_file.clone();
+        noted.shredded.insert(day, ShredNote::Recorded);
+        self.replace_key_file(&mut key_file, noted)
     }
 
     /// The days that still have a key, oldest first.
@@ -386,23 +439,37 @@ impl DecisionRecords {
         self.key_file.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The one way the key file changes: the next file is on disk before
+    /// memory holds it, so memory never knows a key that a restart would
+    /// not, and never forgets one that a restart would bring back
+    /// (specs/0120, LCS-11).
+    fn replace_key_file(&self, held: &mut KeyFile, next: KeyFile) -> Result<(), RecordsError> {
+        write_key_file(&self.directory, &next)?;
+        *held = next;
+        Ok(())
+    }
+
     fn day_key_for(
         &self,
         key_file: &mut KeyFile,
         day: NaiveDate,
         create: bool,
     ) -> Result<Option<DayKey>, RecordsError> {
-        if let Some(sealed) = key_file.days.get(&day) {
-            return self
-                .open_day_key(day, sealed)
-                .map(Some)
-                .ok_or_else(|| RecordsError::KeyFile {
-                    path: self.directory.join(KEY_FILE_NAME),
-                    reason: format!("the key of {day} does not open under this site key"),
+        match key_file.state_of(day) {
+            DayState::Keyed(sealed) => {
+                return self.open_day_key(day, sealed).map(Some).ok_or_else(|| {
+                    RecordsError::KeyFile {
+                        path: self.directory.join(KEY_FILE_NAME),
+                        reason: format!("the key of {day} does not open under this site key"),
+                    }
                 });
-        }
-        if !create {
-            return Ok(None);
+            }
+            // A new key for a shredded day would leave the day's old
+            // records unreadable under a key that exists (specs/0120,
+            // LCS-13).
+            DayState::Shredded(_) if create => return Err(RecordsError::DayShredded { day }),
+            DayState::Shredded(_) | DayState::NeverKeyed if !create => return Ok(None),
+            DayState::NeverKeyed | DayState::Shredded(_) => {}
         }
         let day_key = DayKey::generate()?;
         let sealed = seal(
@@ -410,8 +477,9 @@ impl DecisionRecords {
             day.to_string().as_bytes(),
             day_key.bytes(),
         )?;
-        key_file.days.insert(day, sealed);
-        write_key_file(&self.directory, key_file)?;
+        let mut with_the_key = key_file.clone();
+        with_the_key.days.insert(day, sealed);
+        self.replace_key_file(key_file, with_the_key)?;
         Ok(Some(day_key))
     }
 
@@ -442,6 +510,16 @@ fn read_key_file(directory: &Path) -> Result<KeyFile, RecordsError> {
         return Err(RecordsError::KeyFile {
             path,
             reason: format!("version {} is not {KEY_FILE_VERSION}", key_file.v),
+        });
+    }
+    if let Some(day) = key_file
+        .shredded
+        .keys()
+        .find(|day| key_file.days.contains_key(day))
+    {
+        return Err(RecordsError::KeyFile {
+            path,
+            reason: format!("the day {day} is both keyed and shredded"),
         });
     }
     Ok(key_file)

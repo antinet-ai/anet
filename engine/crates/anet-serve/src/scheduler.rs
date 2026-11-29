@@ -20,6 +20,30 @@ pub struct Turn {
     _permit: OwnedSemaphorePermit,
 }
 
+/// One request's place among those waiting for a model's turn. The count
+/// follows the wait itself: a handler whose client left is dropped while it
+/// waits, and a count lowered only after the wait would keep that request
+/// for ever (specs/0120, LCS-1).
+struct CountedWait {
+    queue: Arc<ModelQueue>,
+    others_ahead: u32,
+}
+
+impl CountedWait {
+    fn begin(queue: &Arc<ModelQueue>) -> Self {
+        Self {
+            queue: Arc::clone(queue),
+            others_ahead: queue.waiting.fetch_add(1, Ordering::SeqCst),
+        }
+    }
+}
+
+impl Drop for CountedWait {
+    fn drop(&mut self) {
+        self.queue.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Default)]
 pub struct ModelQueues {
     queues: Mutex<HashMap<String, Arc<ModelQueue>>>,
@@ -40,12 +64,12 @@ impl ModelQueues {
     /// already wait for it.
     pub async fn turn(&self, name: &str, max_queue: u32) -> Result<Turn, ServeError> {
         let queue = self.queue(name);
-        if queue.waiting.fetch_add(1, Ordering::SeqCst) >= max_queue {
-            queue.waiting.fetch_sub(1, Ordering::SeqCst);
+        let waiting = CountedWait::begin(&queue);
+        if waiting.others_ahead >= max_queue {
             return Err(ServeError::QueueFull(name.to_string()));
         }
         let acquired = Arc::clone(&queue.turn).acquire_owned().await;
-        queue.waiting.fetch_sub(1, Ordering::SeqCst);
+        drop(waiting);
         let permit = acquired.map_err(|_| ServeError::ShuttingDown)?;
         Ok(Turn { _permit: permit })
     }
@@ -56,5 +80,46 @@ impl ModelQueues {
             .values()
             .map(|queue| queue.waiting.load(Ordering::SeqCst))
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    #[tokio::test]
+    async fn a_wait_that_is_dropped_is_no_longer_counted() {
+        let queues = ModelQueues::default();
+        let max_queue = 2;
+        let held = queues.turn("model", max_queue).await.unwrap();
+
+        for _ in 0..max_queue {
+            let mut wait = pin!(queues.turn("model", max_queue));
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(matches!(wait.as_mut().poll(&mut context), Poll::Pending));
+            assert_eq!(queues.waiting(), 1);
+        }
+        assert_eq!(queues.waiting(), 0);
+
+        drop(held);
+        assert!(queues.turn("model", max_queue).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_refuses_and_counts_only_those_waiting() {
+        let queues = ModelQueues::default();
+        let _held = queues.turn("model", 1).await.unwrap();
+        let mut context = Context::from_waker(Waker::noop());
+
+        let mut first = pin!(queues.turn("model", 1));
+        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending));
+        assert!(matches!(
+            queues.turn("model", 1).await,
+            Err(ServeError::QueueFull(_))
+        ));
+        assert_eq!(queues.waiting(), 1);
     }
 }

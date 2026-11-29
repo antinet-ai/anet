@@ -151,17 +151,127 @@ pub enum ExplanationOutcome {
     Failed(String),
 }
 
-enum SlotState {
+/// Where one decision's explanation stands (specs/0120, LCS-7). `Handle` is
+/// the pipeline's handle; the tests of the slot use a stand-in.
+enum SlotState<Handle> {
     /// The decision was advice, so nothing is written for it.
     Advice,
-    /// The handle, taken by the first reader while it waits.
-    Pending(Option<PendingExplanation>),
+    /// Nobody has read the explanation yet.
+    Pending(Handle),
+    /// A reader's wait has the handle. The wait holds the slot's lock for
+    /// as long as this lasts, so no reader finds it.
+    Waiting,
     Done(ExplanationOutcome),
 }
 
+/// What a wait gives back.
+enum Waited<Handle> {
+    /// The explanation, or the error recorded in its place.
+    Outcome(Result<String, PipelineError>),
+    /// The reader may not read it; the handle was not used.
+    Refused(PipelineError, Handle),
+}
+
+const WAIT_DID_NOT_FINISH: &str = "the wait for the explanation did not finish";
+const EXPLANATION_NOT_RECORDED: &str = "the explanation could not be recorded";
+
 /// One decision's explanation as the service holds it, in memory only.
-pub struct ExplanationSlot {
-    state: tokio::sync::Mutex<SlotState>,
+pub struct ExplanationSlot<Handle = PendingExplanation> {
+    state: Arc<tokio::sync::Mutex<SlotState<Handle>>>,
+}
+
+/// The slot's lock for the whole of a wait. However the wait ends, a panic
+/// included, the slot is left in a state the next reader can use (specs/0120,
+/// LCS-10).
+struct WaitInProgress<Handle> {
+    state: tokio::sync::OwnedMutexGuard<SlotState<Handle>>,
+}
+
+impl<Handle> Drop for WaitInProgress<Handle> {
+    fn drop(&mut self) {
+        if matches!(*self.state, SlotState::Waiting) {
+            *self.state =
+                SlotState::Done(ExplanationOutcome::Failed(WAIT_DID_NOT_FINISH.to_string()));
+        }
+    }
+}
+
+impl<Handle> WaitInProgress<Handle> {
+    fn finish(
+        mut self,
+        waited: Result<Waited<Handle>, tokio::task::JoinError>,
+    ) -> Result<ExplanationOutcome, ServeError> {
+        let (next, answer) = match waited {
+            Err(error) => (
+                SlotState::Done(ExplanationOutcome::Failed(WAIT_DID_NOT_FINISH.to_string())),
+                Err(ServeError::Engine(format!(
+                    "the explanation wait failed: {error}"
+                ))),
+            ),
+            Ok(Waited::Refused(refusal, pending)) => {
+                (SlotState::Pending(pending), Err(pipeline_error(refusal)))
+            }
+            Ok(Waited::Outcome(written)) => {
+                let (outcome, error) = match written {
+                    Ok(text) => (ExplanationOutcome::Written(text), None),
+                    Err(PipelineError::Explanation { source, .. }) => {
+                        (ExplanationOutcome::Failed(source.0), None)
+                    }
+                    Err(error @ PipelineError::ExplanationLost { .. }) => {
+                        (ExplanationOutcome::Failed(error.to_string()), None)
+                    }
+                    Err(error) => (
+                        ExplanationOutcome::Failed(EXPLANATION_NOT_RECORDED.to_string()),
+                        Some(error),
+                    ),
+                };
+                let answer = match error {
+                    Some(error) => Err(pipeline_error(error)),
+                    None => Ok(outcome.clone()),
+                };
+                (SlotState::Done(outcome), answer)
+            }
+        };
+        *self.state = next;
+        answer
+    }
+}
+
+impl<Handle: Send + 'static> ExplanationSlot<Handle> {
+    fn new(state: SlotState<Handle>) -> Self {
+        Self {
+            state: Arc::new(tokio::sync::Mutex::new(state)),
+        }
+    }
+
+    /// The explanation, waited for with `wait` by the first reader and
+    /// stored for every later one (specs/0120, LCS-8). The wait runs in a
+    /// task of its own, which owns the slot until the outcome is stored: a
+    /// reader whose request is dropped mid-wait leaves the wait running.
+    async fn read(
+        &self,
+        id: DecisionId,
+        wait: impl FnOnce(Handle) -> Waited<Handle> + Send + 'static,
+    ) -> Result<ExplanationOutcome, ServeError> {
+        let mut state = Arc::clone(&self.state).lock_owned().await;
+        match &*state {
+            SlotState::Advice => return Err(ServeError::NoExplanation(id.to_string())),
+            SlotState::Done(outcome) => return Ok(outcome.clone()),
+            SlotState::Pending(_) | SlotState::Waiting => {}
+        }
+        let SlotState::Pending(pending) = std::mem::replace(&mut *state, SlotState::Waiting) else {
+            let outcome = ExplanationOutcome::Failed(WAIT_DID_NOT_FINISH.to_string());
+            *state = SlotState::Done(outcome.clone());
+            return Ok(outcome);
+        };
+        let in_progress = WaitInProgress { state };
+        tokio::spawn(async move {
+            let waited = tokio::task::spawn_blocking(move || wait(pending)).await;
+            in_progress.finish(waited)
+        })
+        .await
+        .map_err(|error| ServeError::Engine(format!("the explanation wait failed: {error}")))?
+    }
 }
 
 /// The explanations of one task, bounded in count and age (VEN-5).
@@ -173,7 +283,7 @@ struct ExplanationTable {
 }
 
 impl ExplanationTable {
-    fn insert(&mut self, id: DecisionId, state: SlotState) {
+    fn insert(&mut self, id: DecisionId, state: SlotState<PendingExplanation>) {
         let now = Instant::now();
         while let Some((oldest, at)) = self.order.front() {
             if self.order.len() >= self.max || now.saturating_duration_since(*at) > self.retention {
@@ -183,12 +293,7 @@ impl ExplanationTable {
                 break;
             }
         }
-        self.slots.insert(
-            id,
-            Arc::new(ExplanationSlot {
-                state: tokio::sync::Mutex::new(state),
-            }),
-        );
+        self.slots.insert(id, Arc::new(ExplanationSlot::new(state)));
         self.order.push_back((id, now));
     }
 }
@@ -230,7 +335,7 @@ impl LoadedTask {
             .map_err(pipeline_error)?;
         let (to_person, state) = match decision.route {
             Route::Advice => (false, SlotState::Advice),
-            Route::ToPerson(pending) => (true, SlotState::Pending(Some(pending))),
+            Route::ToPerson(pending) => (true, SlotState::Pending(pending)),
         };
         self.explanations
             .lock()
@@ -270,35 +375,22 @@ impl LoadedTask {
     /// The explanation of a decision once it is recorded (VEN-5): the first
     /// reader waits on the pipeline's handle, every later reader gets what
     /// it stored. The caller has already been checked for `ReadExplanation`
-    /// on the task; `wait` checks it again.
+    /// on the task; the wait checks it again and, refused, leaves the
+    /// handle for the next reader.
     pub async fn explanation(
         &self,
         session: &Session,
         id: DecisionId,
     ) -> Result<ExplanationOutcome, ServeError> {
         let slot = self.slot(id)?;
-        let mut state = slot.state.lock().await;
-        let pending = match &mut *state {
-            SlotState::Advice => return Err(ServeError::NoExplanation(id.to_string())),
-            SlotState::Done(outcome) => return Ok(outcome.clone()),
-            SlotState::Pending(handle) => handle.take().ok_or_else(|| {
-                ServeError::Engine(format!("the explanation handle of {id} was lost"))
-            })?,
-        };
         let session = session.clone();
-        let waited = tokio::task::spawn_blocking(move || pending.wait(&session))
-            .await
-            .map_err(|error| ServeError::Engine(format!("the explanation wait failed: {error}")))?;
-        let outcome = match waited {
-            Ok(text) => ExplanationOutcome::Written(text),
-            Err(PipelineError::Explanation { source, .. }) => ExplanationOutcome::Failed(source.0),
-            Err(error @ PipelineError::ExplanationLost { .. }) => {
-                ExplanationOutcome::Failed(error.to_string())
+        slot.read(id, move |pending: PendingExplanation| {
+            match pending.try_wait(&session) {
+                Ok(outcome) => Waited::Outcome(outcome),
+                Err(refused) => Waited::Refused(refused.error, refused.pending),
             }
-            Err(error) => return Err(pipeline_error(error)),
-        };
-        *state = SlotState::Done(outcome.clone());
-        Ok(outcome)
+        })
+        .await
     }
 }
 
@@ -783,5 +875,108 @@ fn device_for(device: TaskDevice) -> Device {
         TaskDevice::Gpu => Device::Gpu,
         TaskDevice::Npu => Device::Npu,
         TaskDevice::NpuCard => Device::NpuCard,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    type TextSource = mpsc::Receiver<String>;
+
+    fn id() -> DecisionId {
+        DecisionId(Sha256Digest::of_bytes(b"a decision"))
+    }
+
+    fn pending_slot() -> (ExplanationSlot<TextSource>, mpsc::Sender<String>) {
+        let (text, source) = mpsc::channel();
+        (ExplanationSlot::new(SlotState::Pending(source)), text)
+    }
+
+    fn wait_for_text(source: TextSource) -> Waited<TextSource> {
+        Waited::Outcome(Ok(source
+            .recv()
+            .expect("the test sends a text before it drops the sender")))
+    }
+
+    fn never_waits(_source: TextSource) -> Waited<TextSource> {
+        panic!("a stored outcome is read without a wait")
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_leaves_mid_wait_does_not_take_the_explanation_with_it() {
+        let (slot, text) = pending_slot();
+
+        let first = tokio::time::timeout(Duration::from_millis(50), slot.read(id(), wait_for_text));
+        assert!(first.await.is_err(), "the first reader gave up waiting");
+
+        text.send("the bearing runs hot".to_string()).unwrap();
+        let second = slot.read(id(), never_waits).await.unwrap();
+        assert_eq!(
+            second,
+            ExplanationOutcome::Written("the bearing runs hot".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_reader_leaves_the_handle_for_the_next_one() {
+        let (slot, text) = pending_slot();
+        text.send("the bearing runs hot".to_string()).unwrap();
+
+        let refused = slot
+            .read(id(), |source| {
+                Waited::Refused(
+                    PipelineError::Task(TaskError::Case("refused in this test".to_string())),
+                    source,
+                )
+            })
+            .await;
+        assert!(matches!(refused, Err(ServeError::Bound { .. })));
+
+        let permitted = slot.read(id(), wait_for_text).await.unwrap();
+        assert_eq!(
+            permitted,
+            ExplanationOutcome::Written("the bearing runs hot".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_explanation_is_a_failure_every_reader_gets() {
+        let (slot, _text) = pending_slot();
+
+        let first = slot
+            .read(id(), |_source| {
+                Waited::Outcome(Err(PipelineError::ExplanationLost { decision: id() }))
+            })
+            .await
+            .unwrap();
+        assert!(matches!(first, ExplanationOutcome::Failed(_)));
+        assert_eq!(slot.read(id(), never_waits).await.unwrap(), first);
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_panics_leaves_a_failure_and_not_an_empty_slot() {
+        let (slot, _text) = pending_slot();
+
+        let first = slot
+            .read(id(), |_source| panic!("the wait fails in this test"))
+            .await;
+        assert!(matches!(first, Err(ServeError::Engine(_))));
+
+        let second = slot.read(id(), never_waits).await.unwrap();
+        assert_eq!(
+            second,
+            ExplanationOutcome::Failed(WAIT_DID_NOT_FINISH.to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn advice_has_no_explanation() {
+        let slot: ExplanationSlot<TextSource> = ExplanationSlot::new(SlotState::Advice);
+        assert!(matches!(
+            slot.read(id(), never_waits).await,
+            Err(ServeError::NoExplanation(_))
+        ));
     }
 }
