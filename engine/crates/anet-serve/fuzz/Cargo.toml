@@ -50,3 +50,10 @@ path = "fuzz_targets/request_bodies.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "certificate_files"
+path = "fuzz_targets/certificate_files.rs"
+test = false
+doc = false
+bench = false

@@ -7,6 +7,7 @@
 pub mod api;
 pub mod board;
 mod cache_owners;
+pub mod certificate_reload;
 pub mod config;
 pub mod decisions;
 pub mod engine;
@@ -23,6 +24,7 @@ pub mod typed;
 pub mod vision;
 pub mod worker;
 
+pub use certificate_reload::{CERTIFICATE_CHECK_INTERVAL, CertificateFiles};
 pub use config::{NetworkConfig, RunningRelease, ServeConfig};
 pub use decisions::{TaskRegistration, TaskRegistry};
 pub use engine::{EmbeddingBatch, Engine, InProcessEngine, ModelInfo, UnloadReason};

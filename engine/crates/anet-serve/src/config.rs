@@ -78,4 +78,8 @@ pub struct NetworkConfig {
     /// The one client authority whose certificates identify bound programs
     /// (specs/0118, PCC-1), PEM.
     pub client_authority: Option<Vec<u8>>,
+    /// The files the chain and key above were read from. With them, a
+    /// running listener takes a replaced pair into use (specs/0119);
+    /// without them it keeps what it started with.
+    pub reload_from: Option<crate::certificate_reload::CertificateFiles>,
 }

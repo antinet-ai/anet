@@ -13,7 +13,6 @@ use crate::engine::{
     RunningCompletion, RuntimeModel, compute_device,
 };
 use crate::errors::ServeError;
-use crate::npu_card::CardWorkers;
 use crate::npu_card::runtime::WithCard;
 use anet_explain::chat::CompletionRequest;
 use anet_explain::embed::Embedding;
@@ -24,9 +23,7 @@ use anet_explain::llm::{
 };
 use anet_explain::tokenizer::ProjectorCapabilities;
 use anet_explain::{EngineBudget, MemoryReservation};
-use anet_trust::{
-    AccessControl, ModelStore, SecurityLog, ServeSettings, Session, Sha256Digest, VerifiedBundle,
-};
+use anet_trust::{ModelStore, ServeSettings, Session, Sha256Digest, VerifiedBundle};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// The engine whose language models live in a worker process, with the NPU
@@ -35,15 +32,18 @@ pub type WorkerEngine = ManagedEngine<WithCard<WorkerRuntime>>;
 
 impl ManagedEngine<WithCard<WorkerRuntime>> {
     pub fn with_worker(
-        store: Arc<ModelStore>,
-        access: Arc<AccessControl>,
-        log: Arc<SecurityLog>,
-        budget: Arc<EngineBudget>,
+        parts: crate::service::EngineParts,
         config: WorkerConfig,
-        card_workers: Option<CardWorkers>,
-        language_workers: crate::lm_worker::LanguageWorkerSet,
-        boards: crate::board::Boards,
     ) -> Result<Self, ServeError> {
+        let crate::service::EngineParts {
+            store,
+            access,
+            log,
+            budget,
+            card_workers,
+            language_workers,
+            boards,
+        } = parts;
         let supervisor = Arc::new(Supervisor::new(
             config,
             Arc::clone(&log),

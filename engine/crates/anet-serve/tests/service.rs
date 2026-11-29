@@ -1960,6 +1960,7 @@ fn network_config(key: &str) -> anet_serve::NetworkConfig {
         certificate_chain: tls_fixture("server.pem"),
         key: zeroize::Zeroizing::new(tls_fixture(key)),
         client_authority: None,
+        reload_from: None,
     }
 }
 
@@ -1973,9 +1974,16 @@ async fn start_networked_with(
     site: &Site,
     client_authority: Option<Vec<u8>>,
 ) -> (Running, std::net::SocketAddr) {
-    let mut config = site.config();
     let mut network = network_config("server.key");
     network.client_authority = client_authority;
+    start_networked_as(site, network).await
+}
+
+async fn start_networked_as(
+    site: &Site,
+    network: anet_serve::NetworkConfig,
+) -> (Running, std::net::SocketAddr) {
+    let mut config = site.config();
     config.network = Some(network);
     let engine = StubEngine::new(vec!["ok"]);
     let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
@@ -2024,9 +2032,11 @@ async fn tls_connect_as(
     use tokio_rustls::rustls::pki_types::pem::PemObject;
     use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
     let mut roots = tokio_rustls::rustls::RootCertStore::empty();
-    roots
-        .add(CertificateDer::from_pem_slice(&tls_fixture("ca.pem")).unwrap())
-        .unwrap();
+    for authority in ["ca.pem", "renewed-ca.pem"] {
+        roots
+            .add(CertificateDer::from_pem_slice(&tls_fixture(authority)).unwrap())
+            .unwrap();
+    }
     let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
     let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)
@@ -2155,6 +2165,212 @@ fn a_mismatched_key_stops_the_start() {
         panic!("the service opened with a mismatched key");
     };
     assert!(error.to_string().contains("network listener"), "{error}");
+}
+
+// ---------------------------------------------------------------- certificate reload
+
+/// The certificate files of a running listener, replaced by rename as a
+/// platform that renews them does (specs/0119).
+#[cfg(unix)]
+struct ReplaceableCertificate {
+    directory: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl ReplaceableCertificate {
+    const CHECK_EVERY: Duration = Duration::from_millis(100);
+
+    fn holding(certificate: &str, key: &str) -> Self {
+        let files = Self {
+            directory: tempfile::tempdir().unwrap(),
+        };
+        files.replace_key(&tls_fixture(key), 0o600);
+        files.replace_certificate(&tls_fixture(certificate));
+        files
+    }
+
+    fn certificate_path(&self) -> PathBuf {
+        self.directory.path().join("server.pem")
+    }
+
+    fn key_path(&self) -> PathBuf {
+        self.directory.path().join("server.key")
+    }
+
+    fn replace_certificate(&self, bytes: &[u8]) {
+        Self::replace(&self.certificate_path(), bytes, 0o600);
+    }
+
+    fn replace_key(&self, bytes: &[u8], mode: u32) {
+        Self::replace(&self.key_path(), bytes, mode);
+    }
+
+    fn replace(path: &Path, bytes: &[u8], mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let incoming = path.with_extension("incoming");
+        std::fs::write(&incoming, bytes).unwrap();
+        std::fs::set_permissions(&incoming, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::rename(&incoming, path).unwrap();
+    }
+
+    fn network_config(&self) -> anet_serve::NetworkConfig {
+        anet_serve::NetworkConfig {
+            address: "127.0.0.1:0".parse().unwrap(),
+            certificate_chain: std::fs::read(self.certificate_path()).unwrap(),
+            key: zeroize::Zeroizing::new(std::fs::read(self.key_path()).unwrap()),
+            client_authority: None,
+            reload_from: Some(anet_serve::CertificateFiles {
+                certificate_chain: self.certificate_path(),
+                key: self.key_path(),
+                check_every: Self::CHECK_EVERY,
+            }),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn fixture_leaf_digest(name: &str) -> String {
+    use tokio_rustls::rustls::pki_types::CertificateDer;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    let leaf = CertificateDer::from_pem_slice(&tls_fixture(name)).unwrap();
+    anet_trust::Sha256Digest::of_bytes(&leaf).to_string()
+}
+
+/// The SHA-256 of the leaf certificate a new connection is shown.
+#[cfg(unix)]
+async fn presented_leaf_digest(address: std::net::SocketAddr) -> String {
+    let connection = tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+        .await
+        .unwrap();
+    let leaf = &connection.get_ref().1.peer_certificates().unwrap()[0];
+    anet_trust::Sha256Digest::of_bytes(leaf).to_string()
+}
+
+#[cfg(unix)]
+async fn wait_for_presented_leaf(address: std::net::SocketAddr, digest: &str) {
+    for _ in 0..100 {
+        if presented_leaf_digest(address).await == digest {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no new connection was shown the certificate {digest}");
+}
+
+#[cfg(unix)]
+async fn wait_for_events(
+    site: &Site,
+    log: &SecurityLog,
+    name: &str,
+    count: usize,
+) -> Vec<serde_json::Value> {
+    for _ in 0..100 {
+        let events = site.events_named(log, name);
+        if events.len() >= count {
+            return events;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("fewer than {count} {name} events were recorded");
+}
+
+/// CRL-1, CRL-2: a certificate and key renamed into place serve every new
+/// connection, an open connection keeps its session, and the reload is
+/// recorded with the new leaf. Unchanged files record nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_certificate_serves_new_connections_and_keeps_open_ones() {
+    let site = Site::prepare(true, |_| {});
+    let files = ReplaceableCertificate::holding("server.pem", "server.key");
+    let (running, address) = start_networked_as(&site, files.network_config()).await;
+    let mut held = Client::over(
+        tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+            .await
+            .unwrap(),
+    )
+    .await;
+    let token = held.login("operator", PERSON_PASSWORD).await;
+
+    tokio::time::sleep(ReplaceableCertificate::CHECK_EVERY * 4).await;
+    assert_eq!(
+        presented_leaf_digest(address).await,
+        fixture_leaf_digest("server.pem")
+    );
+    for event in [
+        "network_certificate_reloaded",
+        "network_certificate_refused",
+    ] {
+        let recorded = site.events_named(&running.log, event);
+        assert!(recorded.is_empty(), "unchanged files gave {recorded:?}");
+    }
+
+    files.replace_key(&tls_fixture("renewed-server.key"), 0o600);
+    files.replace_certificate(&tls_fixture("renewed-server.pem"));
+    let renewed = fixture_leaf_digest("renewed-server.pem");
+    wait_for_presented_leaf(address, &renewed).await;
+
+    let (status, body) = held.json("GET", "/v1/models", Some(&token), None).await;
+    assert_eq!(status, 200, "the open connection lost its session: {body}");
+    let reloaded = wait_for_events(&site, &running.log, "network_certificate_reloaded", 1).await;
+    assert_eq!(reloaded.len(), 1, "{reloaded:?}");
+    assert_eq!(reloaded[0]["fields"]["certificate"], renewed);
+    running.stop().await;
+}
+
+/// CRL-3, CRL-4: a key others can read, a certificate that is not PEM and
+/// a certificate caught without its key are each refused and recorded once
+/// with the reason, new connections keep the certificate in use, and the
+/// matching key arriving is loaded at the next check.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_replacement_is_refused_and_the_listener_keeps_its_certificate() {
+    let site = Site::prepare(true, |_| {});
+    let files = ReplaceableCertificate::holding("server.pem", "server.key");
+    let (running, address) = start_networked_as(&site, files.network_config()).await;
+    let in_use = fixture_leaf_digest("server.pem");
+    let refusal_reasons = async |count: usize| -> Vec<String> {
+        wait_for_events(&site, &running.log, "network_certificate_refused", count)
+            .await
+            .iter()
+            .map(|event| event["fields"]["reason"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    files.replace_key(&tls_fixture("server.key"), 0o644);
+    let reasons = refusal_reasons(1).await;
+    assert!(reasons[0].contains("readable by it alone"), "{reasons:?}");
+    assert_eq!(presented_leaf_digest(address).await, in_use);
+
+    files.replace_key(&tls_fixture("server.key"), 0o600);
+    files.replace_certificate(b"not a certificate");
+    let reasons = refusal_reasons(2).await;
+    assert!(reasons[1].contains("no certificate"), "{reasons:?}");
+    assert_eq!(presented_leaf_digest(address).await, in_use);
+
+    files.replace_certificate(&tls_fixture("renewed-server.pem"));
+    let reasons = refusal_reasons(3).await;
+    assert!(
+        reasons[2].contains("do not form a server identity"),
+        "{reasons:?}"
+    );
+    // The files stay as they are over several checks and are recorded once.
+    tokio::time::sleep(ReplaceableCertificate::CHECK_EVERY * 4).await;
+    assert_eq!(refusal_reasons(3).await.len(), 3);
+    assert_eq!(presented_leaf_digest(address).await, in_use);
+    assert!(
+        site.events_named(&running.log, "network_certificate_reloaded")
+            .is_empty()
+    );
+
+    files.replace_key(&tls_fixture("renewed-server.key"), 0o600);
+    let renewed = fixture_leaf_digest("renewed-server.pem");
+    wait_for_presented_leaf(address, &renewed).await;
+    let reloaded = wait_for_events(&site, &running.log, "network_certificate_reloaded", 1).await;
+    assert_eq!(reloaded[0]["fields"]["certificate"], renewed);
+    for reason in refusal_reasons(3).await {
+        assert!(!reason.contains("BEGIN"), "a refusal carries file content");
+    }
+    running.stop().await;
 }
 
 /// NET-3: no binding may name a network peer.
