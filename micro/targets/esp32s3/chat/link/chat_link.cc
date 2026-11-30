@@ -37,6 +37,22 @@ bool SendAnswer(::anet_chat_link* link, uint8_t type, uint32_t sequence, size_t 
   return true;
 }
 
+void Observe(const ::anet_chat_link* link, const anet_chat_link_event& event) {
+  if (link->platform.observe != nullptr) {
+    link->platform.observe(link->platform.context, &event);
+  }
+}
+
+void ObserveModel(const ::anet_chat_link* link) {
+  anet_chat_link_event event{};
+  event.kind = ANET_CHAT_LINK_EVENT_MODEL;
+  event.model_state = link->model_state;
+  event.reason = link->reason;
+  event.context_used = link->serving ? static_cast<uint32_t>(link->dialogue.n_hist) : 0;
+  event.context_size = link->serving ? static_cast<uint32_t>(link->buffers.seq_len) : 0;
+  Observe(link, event);
+}
+
 namespace {
 
 void Unload(::anet_chat_link* link) {
@@ -143,6 +159,8 @@ bool HandleInfo(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, F
   writer.U32(link->serving ? static_cast<uint32_t>(link->dialogue.n_hist) : 0);
   writer.Bytes(platform.device_key, sizeof(platform.device_key));
   writer.Name(link->reason);
+  writer.U8(platform.screen_state != nullptr ? platform.screen_state(platform.context)
+                                             : static_cast<uint8_t>(ANET_CHAT_LINK_SCREEN_NONE));
   SendAnswer(link, anet_micro_link_answer_type(ANET_MICRO_LINK_INFO), sequence, writer.Size());
   return true;
 }
@@ -307,10 +325,16 @@ void Answer(::anet_chat_link* link, const anet_micro_link_frame& frame) {
   // The request is accepted: whatever its handler answers, the next one follows it.
   link->last_sequence = frame.sequence;
   link->send_failed = false;
+  const uint8_t model_state_before = link->model_state;
   ByteReader reader(frame.payload, frame.payload_size);
   Failure failure{0, nullptr};
   if (!handler(link, frame.sequence, &reader, &failure)) {
     SendError(link, frame.sequence, failure);
+  }
+  // Uploads are the only requests that change the model's state; a screen hears of each change
+  // once, after its answer has gone to the host.
+  if (link->model_state != model_state_before) {
+    ObserveModel(link);
   }
 }
 
@@ -335,13 +359,12 @@ extern "C" anet_chat_link* anet_chat_link_start(void* storage,
   if (link->state.active_slot == anet_chat_service::kModelSlot && record.present &&
       record.kind == ANET_MICRO_MODEL_CHAT) {
     anet_chat_service::Failure failure;
-    if (!anet_chat_service::LoadModel(link, record, &failure)) {
-      return link;
-    }
+    anet_chat_service::LoadModel(link, record, &failure);
   } else if (link->state.active_slot != anet_micro_link::kNoSlot) {
     link->model_state = ANET_CHAT_LINK_MODEL_REFUSED;
     anet_chat_service::SetReason(link, "the stored model is not a chat model; upload a chat model");
   }
+  anet_chat_service::ObserveModel(link);
   return link;
 }
 

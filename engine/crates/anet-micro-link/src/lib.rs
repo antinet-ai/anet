@@ -176,7 +176,12 @@ impl<T: Read + Write> Link<T> {
     pub fn device_info(&mut self) -> Result<DeviceInfo, LinkError> {
         let payload = self.request(RequestType::Info, &[], Duration::from_secs(10))?;
         match payload.get(..2) {
-            Some([low, high]) if u16::from_le_bytes([*low, *high]) == chat::CHAT_INFO_VERSION => {
+            Some([low, high])
+                if matches!(
+                    u16::from_le_bytes([*low, *high]),
+                    chat::CHAT_INFO_VERSION | chat::CHAT_INFO_VERSION_WITHOUT_SCREEN
+                ) =>
+            {
                 Ok(DeviceInfo::Chat(chat::decode_chat_info(&payload)?))
             }
             _ => Ok(DeviceInfo::Decision(records::decode_info(&payload)?)),

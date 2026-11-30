@@ -155,7 +155,7 @@ Reply DecodeReply(const std::vector<SentFrame>& frames, bool* parts_in_order) {
     reply.reply_tokens = reader.U32();
     reader.U32();
     reader.U32();
-    reader.U32();
+    reply.tokens_per_second_times_1000 = reader.U32();
     reply.context_used = reader.U32();
     reply.context_size = reader.U32();
     reply.dropped_turns = reader.U32();
@@ -190,6 +190,7 @@ Info DecodeInfo(const SentFrame& frame) {
   uint8_t key[32];
   reader.Bytes(key, sizeof(key));
   info.reason = ReadName(&reader);
+  info.screen = reader.U8();
   if (reader.Failed() || !reader.AtEnd()) {
     info.model_state = 0xFF;
   }

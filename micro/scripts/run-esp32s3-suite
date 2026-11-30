@@ -2,12 +2,15 @@
 # Builds the micro tier's suite for the ESP32-S3 and, given a board, runs it there (specs/0112,
 # ES3-2, ES3-4 and ES3-5). With --firmware, builds the link firmware with the given 32-byte device
 # key instead and, given a board, flashes it and leaves it running. With --chat, builds the chat
-# firmware of specs/0113 the same way; --step-bound-ms sets its watchdog's bound on each step, and
-# --diagnostics builds it to print the read speeds and step timings of specs/0115 once the stored
-# model is staged, then prints that console.
+# firmware of specs/0113 the same way; --step-bound-ms sets its watchdog's bound on each step,
+# --display builds in the SSD1306 status screen of specs/0121 (SDA GPIO8, SCL GPIO9, address 0x3C,
+# or --display-pins <sda>,<scl> and --display-address <0xNN>), and --diagnostics builds it to
+# print the read speeds and step timings of specs/0115 once the stored model is staged, then
+# prints that console.
 #
 # Usage: micro/scripts/run-esp32s3-suite [--kernels esp_nn|reference] [--board <serial port>]
-#          [--firmware <device key file> | --chat <device key file> [--step-bound-ms <ms>] [--diagnostics]]
+#          [--firmware <device key file> | --chat <device key file> [--step-bound-ms <ms>] [--diagnostics]
+#           [--display [--display-pins <sda>,<scl>] [--display-address <0xNN>]]]
 #
 # ESP-IDF, the Xtensa toolchain and CMake are read from vendor/micro-esp32s3-downloads and checked by
 # SHA-256 when the image is built; the build itself runs with --network none. The board is flashed
@@ -21,6 +24,10 @@ device_key=""
 image="decision"
 step_bound_ms="30000"
 diagnostics="OFF"
+display="OFF"
+display_sda="8"
+display_scl="9"
+display_address="0x3C"
 while [ $# -gt 0 ]; do
   case "$1" in
     --kernels) kernels="${2:?--kernels needs esp_nn or reference}"; shift 2 ;;
@@ -29,6 +36,11 @@ while [ $# -gt 0 ]; do
     --chat) device_key="${2:?--chat needs a device key file}"; image="chat"; shift 2 ;;
     --step-bound-ms) step_bound_ms="${2:?--step-bound-ms needs milliseconds}"; shift 2 ;;
     --diagnostics) diagnostics="ON"; shift ;;
+    --display) display="ON"; shift ;;
+    --display-pins)
+      pins="${2:?--display-pins needs <sda>,<scl>}"
+      display_sda="${pins%%,*}"; display_scl="${pins#*,}"; shift 2 ;;
+    --display-address) display_address="${2:?--display-address needs an address such as 0x3C}"; shift 2 ;;
     *) echo "run-esp32s3-suite: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -36,6 +48,18 @@ case "$kernels" in
   esp_nn|reference) ;;
   *) echo "run-esp32s3-suite: --kernels must be esp_nn or reference" >&2; exit 2 ;;
 esac
+for pin in "$display_sda" "$display_scl"; do
+  case "$pin" in
+    ''|*[!0-9]*) echo "run-esp32s3-suite: --display-pins takes two GPIO numbers, <sda>,<scl>" >&2; exit 2 ;;
+  esac
+done
+case "$display_address" in
+  0x[0-7][0-9A-Fa-f]) ;;
+  *) echo "run-esp32s3-suite: --display-address must be a 7-bit address such as 0x3C" >&2; exit 2 ;;
+esac
+if [ "$display" = "ON" ] && [ "$image" != "chat" ]; then
+  echo "run-esp32s3-suite: --display is for the chat firmware (--chat)" >&2; exit 2
+fi
 case "$step_bound_ms" in
   ''|*[!0-9]*|0*) echo "run-esp32s3-suite: --step-bound-ms must be a whole number above zero" >&2; exit 2 ;;
 esac
@@ -90,11 +114,11 @@ fi
 
 mkdir -p "$output"
 if [ "$image" = "chat" ]; then
-  name="chat-firmware-$step_bound_ms-diagnostics-$diagnostics"
+  name="chat-firmware-$step_bound_ms-diagnostics-$diagnostics-display-$display"
   program="anet_chat_firmware"
   elf="targets/esp32s3/chat/firmware/anet_chat_firmware"
   cp "$device_key" "$output/device.key"
-  options="-DANET_MICRO_BUILD_TESTS=OFF -DANET_MICRO_ESP32S3_IMAGE=chat -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key -DANET_CHAT_STEP_BOUND_MS=$step_bound_ms -DANET_CHAT_DIAGNOSTICS=$diagnostics"
+  options="-DANET_MICRO_BUILD_TESTS=OFF -DANET_MICRO_ESP32S3_IMAGE=chat -DANET_MICRO_DEVICE_KEY_FILE=/out/device.key -DANET_CHAT_STEP_BOUND_MS=$step_bound_ms -DANET_CHAT_DIAGNOSTICS=$diagnostics -DANET_CHAT_DISPLAY=$display -DANET_CHAT_DISPLAY_SDA=$display_sda -DANET_CHAT_DISPLAY_SCL=$display_scl -DANET_CHAT_DISPLAY_ADDRESS=$display_address"
 elif [ -n "$device_key" ]; then
   name="firmware-$kernels"
   program="anet_micro_firmware"

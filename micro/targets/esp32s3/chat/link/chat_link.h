@@ -28,11 +28,11 @@
 //   why the reply ended (u8: 0 end of turn, 1 reply token limit, 2 full context, 3 stop
 //   request), FNV-1a of the conversation's token ids (u32), which equals another build's only
 //   when every token matched.
-// Info record: version (u16) = 2, target, kernels and firmware names, reset reason (u32, the
+// Info record: version (u16) = 3, target, kernels and firmware names, reset reason (u32, the
 //   platform's code), watchdog reset (u8), model state (u8: 0 none, 1 served, 2 refused,
 //   3 upload in progress), model size (u32), model SHA-256 (32), context size and context used
 //   (u32 each), device key (32), why the model is not served (u8 length + bytes, empty when it
-//   is).
+//   is), screen (u8: 0 none built in, 1 working, 2 absent, 3 failed; specs/0121 SCR-5).
 #ifndef ANET_CHAT_LINK_H_
 #define ANET_CHAT_LINK_H_
 
@@ -48,7 +48,7 @@ extern "C" {
 #endif
 
 #define ANET_CHAT_LINK_MAX_TEXT 1024
-#define ANET_CHAT_LINK_INFO_VERSION 2
+#define ANET_CHAT_LINK_INFO_VERSION 3
 
 typedef enum anet_chat_link_model_state {
   ANET_CHAT_LINK_MODEL_NONE = 0,
@@ -63,6 +63,38 @@ typedef enum anet_chat_link_reply_end {
   ANET_CHAT_LINK_END_FULL_CONTEXT = 2,
   ANET_CHAT_LINK_END_STOP_REQUEST = 3
 } anet_chat_link_reply_end;
+
+typedef enum anet_chat_link_screen_state {
+  ANET_CHAT_LINK_SCREEN_NONE = 0,
+  ANET_CHAT_LINK_SCREEN_WORKING = 1,
+  ANET_CHAT_LINK_SCREEN_ABSENT = 2,
+  ANET_CHAT_LINK_SCREEN_FAILED = 3
+} anet_chat_link_screen_state;
+
+// What the service tells a board's screen (specs/0121, SCR-2).
+typedef enum anet_chat_link_event_kind {
+  // The model's state changed: model_state, and reason when it is not served.
+  ANET_CHAT_LINK_EVENT_MODEL = 0,
+  // A message was accepted and its prompt is being read.
+  ANET_CHAT_LINK_EVENT_READING = 1,
+  // A piece of reply text, the same bytes the host is sent.
+  ANET_CHAT_LINK_EVENT_TEXT = 2,
+  // The reply ended: tokens_per_second_times_1000, context_used and context_size.
+  ANET_CHAT_LINK_EVENT_REPLY_END = 3,
+  // A new conversation began: context_used and context_size.
+  ANET_CHAT_LINK_EVENT_RESET = 4
+} anet_chat_link_event_kind;
+
+typedef struct anet_chat_link_event {
+  anet_chat_link_event_kind kind;
+  uint8_t model_state;
+  const char* reason;
+  const uint8_t* text;
+  size_t text_size;
+  uint32_t tokens_per_second_times_1000;
+  uint32_t context_used;
+  uint32_t context_size;
+} anet_chat_link_event;
 
 // Where staging put the model's bytes: moved to faster memory, or read where they are stored.
 typedef struct anet_chat_link_staging {
@@ -103,6 +135,11 @@ typedef struct anet_chat_link_platform {
                anet_chat_link_staging* staging, char* reason, size_t reason_size);
   // Releases what stage took.
   void (*unstage)(void* context, anet_chat_model* model, anet_chat_state* state, uint16_t* history);
+  // Optional, NULL on a board without a screen (specs/0121): told what the service does. The
+  // event's pointers are valid only during the call, which must not send to the host or block.
+  void (*observe)(void* context, const anet_chat_link_event* event);
+  // Optional, NULL when no screen is built in: an anet_chat_link_screen_state.
+  uint8_t (*screen_state)(void* context);
   // The reply token limit (ES3C-6's 256-token limit on the board).
   int max_reply_tokens;
   uint8_t device_key[ANET_MICRO_DEVICE_KEY_BYTES];

@@ -22,6 +22,17 @@ struct SentFrame {
   std::vector<uint8_t> payload;
 };
 
+// One event the service told the board's observer (specs/0121), copied.
+struct ObservedEvent {
+  anet_chat_link_event_kind kind;
+  uint8_t model_state;
+  std::string reason;
+  std::string text;
+  uint32_t tokens_per_second_times_1000;
+  uint32_t context_used;
+  uint32_t context_size;
+};
+
 struct MemoryBoardOptions {
   size_t model_capacity = 16 * 1024 * 1024;
   // The most bytes the model's state may take on the heap; a model that needs more is refused.
@@ -31,6 +42,10 @@ struct MemoryBoardOptions {
   bool real_clock = false;
   // The host's stop byte arrives after this many steps of every reply; 0 never.
   uint32_t stop_after_steps = 0;
+  // Whether the platform has an observer, which records every event in `observed`.
+  bool observe = true;
+  // The screen state the platform reports; none leaves the platform without a screen.
+  uint8_t screen_state = ANET_CHAT_LINK_SCREEN_NONE;
 };
 
 class MemoryBoard {
@@ -58,6 +73,7 @@ class MemoryBoard {
   uint32_t steps_this_reply = 0;
   int fail_next_state_write = 0;
   int fail_sends = 0;
+  std::vector<ObservedEvent> observed;
 
  private:
   static MemoryBoard* Of(void* context) { return static_cast<MemoryBoard*>(context); }
@@ -78,6 +94,8 @@ class MemoryBoard {
                    size_t reason_size);
   static void Unstage(void* context, anet_chat_model* model, anet_chat_state* state,
                       uint16_t* history);
+  static void Observe(void* context, const anet_chat_link_event* event);
+  static uint8_t ScreenState(void* context);
 
   MemoryBoardOptions options_;
   uint8_t* model_;

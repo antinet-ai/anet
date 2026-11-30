@@ -49,6 +49,11 @@ void SendText(void* context, const uint8_t* bytes, int count) {
   if (link->send_failed) {
     return;
   }
+  anet_chat_link_event event{};
+  event.kind = ANET_CHAT_LINK_EVENT_TEXT;
+  event.text = bytes;
+  event.text_size = static_cast<size_t>(count);
+  Observe(link, event);
   ByteWriter writer(link->answer_payload, sizeof(link->answer_payload));
   writer.U8(kPartText);
   writer.Bytes(bytes, static_cast<size_t>(count));
@@ -89,6 +94,20 @@ uint32_t TokensPerSecondTimesThousand(int tokens, uint32_t microseconds) {
   return rate > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(rate);
 }
 
+uint32_t Clamp32(uint64_t value) {
+  return value > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(value);
+}
+
+void ObserveContext(const ::anet_chat_link* link, anet_chat_link_event_kind kind,
+                    uint32_t tokens_per_second_times_1000) {
+  anet_chat_link_event event{};
+  event.kind = kind;
+  event.tokens_per_second_times_1000 = tokens_per_second_times_1000;
+  event.context_used = static_cast<uint32_t>(link->dialogue.n_hist);
+  event.context_size = static_cast<uint32_t>(link->buffers.seq_len);
+  Observe(link, event);
+}
+
 }  // namespace
 
 bool HandleChat(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, Failure* failure) {
@@ -106,17 +125,26 @@ bool HandleChat(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, F
   anet_chat_turn_stats stats{};
   Turn turn{link, sequence, &stats, platform.now_microseconds(platform.context), 0, false};
   turn.prompt_ended = turn.prompt_started;
+  anet_chat_link_event reading{};
+  reading.kind = ANET_CHAT_LINK_EVENT_READING;
+  Observe(link, reading);
   platform.watch_begin(platform.context);
   const int result = anet_dialogue_turn(&link->dialogue, reinterpret_cast<const char*>(text), size,
                                         SendText, AfterStep, &turn, &stats);
   platform.watch_end(platform.context);
   const uint64_t ended = platform.now_microseconds(platform.context);
+  const uint32_t prompt_microseconds = Clamp32(turn.prompt_ended - turn.prompt_started);
+  const uint32_t reply_microseconds = Clamp32(ended - turn.prompt_ended);
+  const uint32_t tokens_per_second =
+      TokensPerSecondTimesThousand(stats.new_tokens, reply_microseconds);
   if (result < 0) {
     anet_dialogue_reset(&link->dialogue);
+    ObserveContext(link, ANET_CHAT_LINK_EVENT_RESET, 0);
     *failure = {ANET_MICRO_LINK_ERROR_INFERENCE,
                 "the model failed while replying; the conversation was reset"};
     return false;
   }
+  ObserveContext(link, ANET_CHAT_LINK_EVENT_REPLY_END, tokens_per_second);
   if (stats.stop == ANET_CHAT_STOP_TOOLONG) {
     *failure = {ANET_MICRO_LINK_ERROR_PAYLOAD,
                 "the message does not fit the context even with every earlier turn dropped"};
@@ -126,12 +154,6 @@ bool HandleChat(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, F
   if (link->send_failed) {
     return true;
   }
-  const uint32_t prompt_microseconds =
-      static_cast<uint32_t>(turn.prompt_ended - turn.prompt_started > UINT32_MAX
-                                ? UINT32_MAX
-                                : turn.prompt_ended - turn.prompt_started);
-  const uint32_t reply_microseconds = static_cast<uint32_t>(
-      ended - turn.prompt_ended > UINT32_MAX ? UINT32_MAX : ended - turn.prompt_ended);
   ByteWriter writer(link->answer_payload, sizeof(link->answer_payload));
   writer.U8(kPartRecord);
   WriteRecordOrigin(link, &writer);
@@ -140,7 +162,7 @@ bool HandleChat(::anet_chat_link* link, uint32_t sequence, ByteReader* reader, F
   writer.U32(static_cast<uint32_t>(stats.new_tokens));
   writer.U32(prompt_microseconds);
   writer.U32(reply_microseconds);
-  writer.U32(TokensPerSecondTimesThousand(stats.new_tokens, reply_microseconds));
+  writer.U32(tokens_per_second);
   writer.U32(static_cast<uint32_t>(link->dialogue.n_hist));
   writer.U32(static_cast<uint32_t>(link->buffers.seq_len));
   writer.U32(static_cast<uint32_t>(stats.dropped_turns));
@@ -161,6 +183,7 @@ bool HandleChatReset(::anet_chat_link* link, uint32_t sequence, ByteReader* read
     return false;
   }
   anet_dialogue_reset(&link->dialogue);
+  ObserveContext(link, ANET_CHAT_LINK_EVENT_RESET, 0);
   ByteWriter writer(link->answer_payload, sizeof(link->answer_payload));
   writer.U32(static_cast<uint32_t>(link->dialogue.n_hist));
   SendAnswer(link, anet_micro_link_answer_type(ANET_MICRO_LINK_CHAT_RESET), sequence,
