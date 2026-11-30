@@ -56,9 +56,9 @@ Out of scope:
 
 | ID | How it is shown | Evidence so far |
 |---|---|---|
-| SCR-1, SCR-7 | Both builds: `check-esp32s3-radio`; the image without `--display` has no `esp_lcd` symbol. | Owed. |
+| SCR-1, SCR-7 | Both builds: `check-esp32s3-radio`; the image without `--display` has no `esp_lcd` symbol. | 2026-11-30, e92ceb59: without `--display`, 1,718 symbols, none from a radio or network stack, and no `esp_lcd`, `i2c_master`, `ssd1306` or screen symbol (the ROM's `rom_i2c_master_reset` address is in both images); with it, 1,900 symbols, none from a radio or network stack. Text 310,007 bytes without, 334,679 with. |
 | SCR-2, SCR-3 | On the board with the OLED: each state seen on the screen while chatting through `anet-micro-link chat`, photographed. | Owed. |
-| SCR-4, SCR-5 | On the board: the screen unplugged before a start (`info` says absent, chat works); unplugged mid-reply (`info` says failed, the reply completes); `anet-micro-link` unit test of the new record. | Owed. |
+| SCR-4, SCR-5 | On the board: the screen unplugged before a start (`info` says absent, chat works); unplugged mid-reply (`info` says failed, the reply completes); `anet-micro-link` unit test of the new record. | 2026-11-30, e92ceb59: host chat tests 10 of 10, among them the screen's events matching what the host is sent and the record's four screen states; `anet-micro-link` tests 18 of 18, versions 2 and 3 decoded and an unknown state refused; chat link fuzz target replayed its 12 regression inputs and ran 120 s clean. On the board with the screen build: `info` says `"screen": "absent"` and a chat reply completes. The failed path is owed. |
 | SCR-6 | The 10 parity prompts on the board with the screen against the host build, and tokens per second with and without the screen. | Owed. |
 
 ## Design
@@ -91,3 +91,4 @@ Open-source search (SPEC-19): ESP-IDF's own `esp_lcd` SSD1306 driver and its `i2
 |---|---|---|---|
 | 2026-11-30 | Draft | Claude, for Ibrahim Rayamah | Written from the wiring photo and ESP-IDF v6.1.1's source |
 | 2026-11-30 | Approved | Ibrahim Rayamah | "Approve and build" |
+| 2026-11-30 | Approved | Claude, for Ibrahim Rayamah | Built (e92ceb59). On the board no I2C device answers at 0x3C or 0x3D on GPIO8 and 9 in either order, nor on any of 600 pairs of 25 free GPIOs (a scan build that was not kept): the screen gets no power or a wire is loose; SCR-2, SCR-3, SCR-4's failed path and SCR-6 wait for it |
