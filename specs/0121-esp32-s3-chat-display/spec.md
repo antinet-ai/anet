@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | Ibrahim Rayamah's request of 2026-11-30 (an SSD1306 OLED wired to the chat board) |
 | Affects | `micro/targets/esp32s3/chat/firmware/` (the screen), `micro/targets/esp32s3/chat/link/` (the information record's screen field), `micro/targets/esp32s3/device.cmake` (ESP-IDF's `esp_lcd` and `esp_driver_i2c` components), `micro/scripts/run-esp32s3-suite` (`--display`), `engine/crates/anet-micro-link` (decoding the screen field), `micro/scripts/check-esp32s3-chat`, `docs/micro-esp32s3.md`, `security/threat-model.md`, `TODO.md` |
-| Approved by | |
+| Approved by | Ibrahim Rayamah, 2026-11-30 ("Approve and build") |
 | Model change | No |
 
 ## Problem and outcome
@@ -90,3 +90,4 @@ Open-source search (SPEC-19): ESP-IDF's own `esp_lcd` SSD1306 driver and its `i2
 | Date | Status | By | Note |
 |---|---|---|---|
 | 2026-11-30 | Draft | Claude, for Ibrahim Rayamah | Written from the wiring photo and ESP-IDF v6.1.1's source |
+| 2026-11-30 | Approved | Ibrahim Rayamah | "Approve and build" |
