@@ -27,7 +27,7 @@ Each load and each answer comes back as a record naming the target, the kernel l
 - The firmware links no Wi-Fi, Bluetooth or network stack; the build refuses an image that does. The board's only way in is its USB serial link.
 - A model that runs longer than 30 seconds restarts the board through the task watchdog, and `info` then names the watchdog as the reset reason.
 - **Physical access is not covered by the firmware.** On a board whose eFuses are unburned, anyone who can put the chip into its download mode can write any firmware, with any device key. Secure boot V2 with flash encryption closes this, at the cost of a one-way eFuse change made by the site. No script or build in `micro/` burns eFuses or enables either; doing so is the site's decision, made with Espressif's tools.
-- Antinet only advises: the firmware never drives a pin or an output.
+- Antinet only advises: the firmware never drives a machine output. The one pin it may drive is the chat firmware's own status screen, and only when it is built in on purpose (below).
 
 ## Chat firmware: Antinet Codon Beta
 
@@ -50,12 +50,15 @@ The first `anet run codon` uploads the model to the board (about two minutes) wh
 |---|---|---|
 | Fetch the model | Build machine | `micro/scripts/fetch-third-party` (installs `vendor/micro/antinet-codon/antinet-codon-1.0.0-beta.1-54m-2bit.bin`, checked by SHA-256) |
 | Build and flash the firmware | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chat <device key> --board <port>` |
+| Build in a status screen (an SSD1306 128 × 64 over I2C) | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chat <device key> --display --board <port>` |
 | Measure read speeds and step times, and self-test the kernels (never for a site) | Build machine with the board on USB | `micro/scripts/run-esp32s3-suite --chat <device key> --diagnostics --board <port>` |
 | Sign the model | Build machine | `anet-sign micro-model <model> --key <signing-key.json> --out <signature>` |
 | Upload it | The host the board is plugged into | `anet-micro-link put <model> --signature <signature> --kind chat` |
 | Chat | The same host | `anet-micro-link chat` |
 
 `chat` sends each line typed as a message, and the reply prints as it streams. `/reset` starts a new conversation, and pressing Enter while a reply streams stops it. Each reply's record stays out of the conversation: `/record` prints the last one, `--records` prints each after its reply, and `--log <file>` appends each to a file as one JSON line, without the message or the reply. `--json` prints one JSON line a reply, record included, instead.
+
+**Status screen (specs/0121).** Built with `--display`, the firmware drives an SSD1306 128 × 64 OLED wired to the board's 3V3 and GND, with SDA on GPIO8 and SCL on GPIO9 at address 0x3C; `--display-pins <sda>,<scl>` and `--display-address <0xNN>` set others. The top line shows the state (`starting`, `ready`, `reading`, `writing`, or `no model` with why below it), the middle six lines the reply's last lines, and the bottom line the last reply's tokens per second and the context used of its size. It redraws between generation steps, at most twice a second, and changes no reply. A board whose screen is missing or stops answering keeps chatting, and `anet-micro-link info` says `"screen": "absent"` or `"failed"`; without `--display` the image holds no screen code and says `"none built in"`.
 
 **Limits.** The model has 54 million parameters at 2 bits and a 512-token context. It writes about 2.6 to 2.75 tokens a second, with the first text 3 to 5 seconds after a message, and the board takes about 20 seconds after a start to verify and load it. Its facts are often wrong: it is for small talk at a machine, and nobody may act on what it says. See `micro/targets/esp32s3/chat/model-card.md`.
 

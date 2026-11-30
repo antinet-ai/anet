@@ -56,6 +56,9 @@ anet_chat_link_platform MemoryBoard::Platform(
   platform.stop_requested = StopRequested;
   platform.stage = Stage;
   platform.unstage = Unstage;
+  platform.observe = options_.observe ? Observe : nullptr;
+  platform.screen_state =
+      options_.screen_state == ANET_CHAT_LINK_SCREEN_NONE ? nullptr : ScreenState;
   platform.max_reply_tokens = options_.max_reply_tokens;
   std::memcpy(platform.device_key, device_key, ANET_MICRO_DEVICE_KEY_BYTES);
   platform.target_name = "host";
@@ -82,6 +85,19 @@ void MemoryBoard::StoreModel(const uint8_t* model, size_t size,
     Stop("the state record could not be written");
   }
 }
+
+void MemoryBoard::Observe(void* context, const anet_chat_link_event* event) {
+  ObservedEvent copy{event->kind,
+                     event->model_state,
+                     event->reason != nullptr ? event->reason : "",
+                     std::string(reinterpret_cast<const char*>(event->text), event->text_size),
+                     event->tokens_per_second_times_1000,
+                     event->context_used,
+                     event->context_size};
+  Of(context)->observed.push_back(copy);
+}
+
+uint8_t MemoryBoard::ScreenState(void* context) { return Of(context)->options_.screen_state; }
 
 std::vector<SentFrame> MemoryBoard::TakeSent() {
   std::vector<SentFrame> frames;

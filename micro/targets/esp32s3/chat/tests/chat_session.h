@@ -79,6 +79,7 @@ struct Reply {
   uint32_t announced_context_used = 0;
   uint32_t prompt_tokens = 0;
   uint32_t reply_tokens = 0;
+  uint32_t tokens_per_second_times_1000 = 0;
   uint32_t context_used = 0;
   uint32_t context_size = 0;
   uint32_t dropped_turns = 0;
@@ -97,6 +98,7 @@ struct Info {
   uint32_t context_size = 0;
   uint32_t context_used = 0;
   std::string reason;
+  uint8_t screen = 0xFF;
 };
 
 Info DecodeInfo(const SentFrame& frame);

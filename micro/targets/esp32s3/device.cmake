@@ -10,9 +10,14 @@ endif()
 # The chat image (specs/0113) has its own partition table and settings over the shared ones.
 set(ANET_MICRO_ESP32S3_PARTITIONS "${ANET_MICRO_DEVICE_DIRECTORY}/partitions.csv")
 set(ANET_MICRO_ESP32S3_IMAGE_DEFAULTS "")
+set(ANET_MICRO_ESP32S3_IMAGE_COMPONENTS "")
 if(ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat")
   set(ANET_MICRO_ESP32S3_PARTITIONS "${ANET_MICRO_DEVICE_DIRECTORY}/chat/firmware/partitions.csv")
   set(ANET_MICRO_ESP32S3_IMAGE_DEFAULTS "${ANET_MICRO_DEVICE_DIRECTORY}/chat/firmware/sdkconfig.defaults")
+  # The status screen's driver is built only into a chat image that asks for it (specs/0121).
+  if(ANET_CHAT_DISPLAY)
+    set(ANET_MICRO_ESP32S3_IMAGE_COMPONENTS esp_lcd esp_driver_i2c)
+  endif()
 endif()
 
 # Kconfig takes the partition table's path as a string, so it is written with this checkout's
@@ -40,6 +45,7 @@ idf_build_process(esp32s3
     esp_rom
     esp_hw_support
     esp-nn
+    ${ANET_MICRO_ESP32S3_IMAGE_COMPONENTS}
   SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig"
   SDKCONFIG_DEFAULTS
     "${ANET_MICRO_DEVICE_DIRECTORY}/sdkconfig.defaults"

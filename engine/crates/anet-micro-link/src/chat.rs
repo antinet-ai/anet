@@ -11,8 +11,10 @@ use crate::frame::{ANSWER_BIT, ERROR_TYPE, RequestType, encode};
 use crate::records::{self, Reader};
 use crate::{Link, LinkError, SEQUENCE_ERROR};
 
-/// The chat firmware's information record version.
-pub const CHAT_INFO_VERSION: u16 = 2;
+/// The chat firmware's information record version; version 3 adds the screen (specs/0121).
+pub const CHAT_INFO_VERSION: u16 = 3;
+/// The version before the screen, which boards flashed before specs/0121 still send.
+pub const CHAT_INFO_VERSION_WITHOUT_SCREEN: u16 = 2;
 /// The longest message the board takes, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024;
 /// Any byte sent while a reply streams stops it; this one is ASCII's end of text.
@@ -39,6 +41,9 @@ pub struct ChatInfo {
     pub context_used: u32,
     pub device_key: String,
     pub not_served_because: String,
+    /// "none built in", "working", "absent" or "failed"; absent from a version 2 record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen: Option<&'static str>,
 }
 
 /// What the board says once a reply's prompt is read, before any text (specs/0073, DGW-13).
@@ -80,12 +85,13 @@ pub struct ChatRecord {
 
 pub fn decode_chat_info(payload: &[u8]) -> Result<ChatInfo, LinkError> {
     let mut reader = Reader::new(payload);
-    if reader.u16()? != CHAT_INFO_VERSION {
+    let version = reader.u16()?;
+    if version != CHAT_INFO_VERSION && version != CHAT_INFO_VERSION_WITHOUT_SCREEN {
         return Err(LinkError::Record(
             "an information record of another version",
         ));
     }
-    let info = ChatInfo {
+    let mut info = ChatInfo {
         target: reader.name()?,
         kernels: reader.name()?,
         firmware: reader.name()?,
@@ -104,7 +110,17 @@ pub fn decode_chat_info(payload: &[u8]) -> Result<ChatInfo, LinkError> {
         context_used: reader.u32()?,
         device_key: reader.hex(32)?,
         not_served_because: reader.name()?,
+        screen: None,
     };
+    if version == CHAT_INFO_VERSION {
+        info.screen = Some(match reader.u8()? {
+            0 => "none built in",
+            1 => "working",
+            2 => "absent",
+            3 => "failed",
+            _ => return Err(LinkError::Record("an unknown screen state")),
+        });
+    }
     reader.finish()?;
     Ok(info)
 }

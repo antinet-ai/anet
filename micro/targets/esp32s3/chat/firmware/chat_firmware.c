@@ -14,6 +14,9 @@
 #if ANET_CHAT_DIAGNOSTICS
 #include "chat_diagnostics.h"
 #endif
+#if ANET_CHAT_DISPLAY
+#include "chat_screen.h"
+#endif
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp32s3/rom/cache.h"
@@ -169,6 +172,9 @@ static void WatchBegin(void* context) {
 static void WatchStep(void* context) {
   (void)context;
   ESP_ERROR_CHECK(esp_task_wdt_reset());
+#if ANET_CHAT_DISPLAY
+  anet_chat_screen_draw_if_due();
+#endif
 }
 
 static void WatchEnd(void* context) {
@@ -278,7 +284,15 @@ static void ServeLink(void* unused) {
   (void)unused;
   static uint8_t received[READ_CHUNK_BYTES];
   for (;;) {
+#if ANET_CHAT_DISPLAY
+    // A change waiting to be drawn bounds the wait for the host, so the screen catches up between
+    // replies too (specs/0121, SCR-3).
+    const int count =
+        usb_serial_jtag_read_bytes(received, sizeof(received), anet_chat_screen_wait_ticks());
+    anet_chat_screen_draw_if_due();
+#else
     const int count = usb_serial_jtag_read_bytes(received, sizeof(received), portMAX_DELAY);
+#endif
     size_t offset = 0;
     while (count > 0 && offset < (size_t)count) {
       size_t consumed = 0;
@@ -329,6 +343,11 @@ void app_main(void) {
   platform.stop_requested = StopRequested;
   platform.stage = Stage;
   platform.unstage = Unstage;
+#if ANET_CHAT_DISPLAY
+  anet_chat_screen_start();
+  platform.observe = anet_chat_screen_observe;
+  platform.screen_state = anet_chat_screen_state;
+#endif
   platform.max_reply_tokens = ANET_DIALOGUE_MAX_NEW;
   memcpy(platform.device_key, anet_device_key, ANET_MICRO_DEVICE_KEY_BYTES);
   platform.target_name = "esp32s3";

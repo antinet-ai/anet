@@ -239,6 +239,88 @@ void ADecisionModelIsNeitherServedNorTaken() {
   CHAT_CHECK(AskInfo(&session).model_state == ANET_CHAT_LINK_MODEL_REFUSED);
 }
 
+using anet_chat_host::ObservedEvent;
+
+// The screen hears the model's state, each reply's text as the host gets it and its figures,
+// and each new conversation; it changes nothing the host is sent (specs/0121, SCR-2, SCR-3).
+void TheScreenHearsWhatTheHostIsSentAndChangesNothing() {
+  MemoryBoardOptions quiet_options;
+  quiet_options.observe = false;
+  Session quiet{quiet_options};
+  StoreSigned(&quiet, Model(), kSiteSeed);
+  quiet.Start();
+  bool quiet_in_order = false;
+  const Reply quiet_reply =
+      DecodeReply(quiet.Send(ANET_MICRO_LINK_CHAT, Text("Hello!")), &quiet_in_order);
+  CHAT_CHECK(quiet_in_order && quiet_reply.recorded);
+
+  Session session{MemoryBoardOptions{}};
+  StoreSigned(&session, Model(), kSiteSeed);
+  session.Start();
+  CHAT_CHECK(session.board.observed.size() == 1);
+  CHAT_CHECK(session.board.observed[0].kind == ANET_CHAT_LINK_EVENT_MODEL);
+  CHAT_CHECK(session.board.observed[0].model_state == ANET_CHAT_LINK_MODEL_SERVED);
+  CHAT_CHECK(session.board.observed[0].context_size == 512);
+  session.board.observed.clear();
+
+  bool in_order = false;
+  const Reply reply = DecodeReply(session.Send(ANET_MICRO_LINK_CHAT, Text("Hello!")), &in_order);
+  CHAT_CHECK(in_order && reply.recorded);
+  CHAT_CHECK(reply.text == quiet_reply.text);
+  CHAT_CHECK(reply.history_fnv1a == quiet_reply.history_fnv1a);
+  const std::vector<ObservedEvent>& events = session.board.observed;
+  CHAT_CHECK(events.size() >= 3);
+  CHAT_CHECK(events.front().kind == ANET_CHAT_LINK_EVENT_READING);
+  CHAT_CHECK(events.back().kind == ANET_CHAT_LINK_EVENT_REPLY_END);
+  std::string heard;
+  for (size_t index = 1; index + 1 < events.size(); ++index) {
+    CHAT_CHECK(events[index].kind == ANET_CHAT_LINK_EVENT_TEXT);
+    heard += events[index].text;
+  }
+  CHAT_CHECK(heard == reply.text);
+  CHAT_CHECK(events.back().tokens_per_second_times_1000 == reply.tokens_per_second_times_1000);
+  CHAT_CHECK(events.back().context_used == reply.context_used);
+  CHAT_CHECK(events.back().context_size == reply.context_size);
+  session.board.observed.clear();
+
+  const std::vector<SentFrame> reset = session.Send(ANET_MICRO_LINK_CHAT_RESET, {});
+  CHAT_CHECK(reset.size() == 1 && reset[0].payload.size() == 4);
+  uint32_t reset_context = 0;
+  std::memcpy(&reset_context, reset[0].payload.data(), sizeof(reset_context));
+  CHAT_CHECK(session.board.observed.size() == 1);
+  CHAT_CHECK(session.board.observed[0].kind == ANET_CHAT_LINK_EVENT_RESET);
+  CHAT_CHECK(session.board.observed[0].context_used == reset_context);
+  session.board.observed.clear();
+
+  // An upload is heard as it begins and as the new model is served, once each.
+  const Signed made = SignWith(kSiteSeed, Model());
+  session.Upload(Model(), made.signature);
+  CHAT_CHECK(session.board.observed.size() == 2);
+  CHAT_CHECK(session.board.observed[0].model_state == ANET_CHAT_LINK_MODEL_UPLOADING);
+  CHAT_CHECK(session.board.observed[0].reason == "an upload is in progress");
+  CHAT_CHECK(session.board.observed[1].model_state == ANET_CHAT_LINK_MODEL_SERVED);
+}
+
+// The information record says whether a screen is built in and how it fares (SCR-4, SCR-5).
+void TheInformationRecordCarriesTheScreenState() {
+  Session plain{MemoryBoardOptions{}};
+  plain.Start();
+  const Info none = AskInfo(&plain);
+  CHAT_CHECK(none.model_state == ANET_CHAT_LINK_MODEL_NONE);
+  CHAT_CHECK(none.screen == ANET_CHAT_LINK_SCREEN_NONE);
+  CHAT_CHECK(plain.board.observed.size() == 1);
+  CHAT_CHECK(plain.board.observed[0].model_state == ANET_CHAT_LINK_MODEL_NONE);
+  CHAT_CHECK(plain.board.observed[0].reason == "no chat model has been uploaded");
+  for (const uint8_t state : {ANET_CHAT_LINK_SCREEN_WORKING, ANET_CHAT_LINK_SCREEN_ABSENT,
+                              ANET_CHAT_LINK_SCREEN_FAILED}) {
+    MemoryBoardOptions options;
+    options.screen_state = state;
+    Session session{options};
+    session.Start();
+    CHAT_CHECK(AskInfo(&session).screen == state);
+  }
+}
+
 struct TestCase {
   const char* name;
   void (*run)();
@@ -256,6 +338,10 @@ const TestCase kTests[] = {
     {"a failed state write serves nothing after restart",
      AFailedStateWriteServesNothingAfterRestart},
     {"a decision model is neither served nor taken", ADecisionModelIsNeitherServedNorTaken},
+    {"the screen hears what the host is sent and changes nothing",
+     TheScreenHearsWhatTheHostIsSentAndChangesNothing},
+    {"the information record carries the screen state",
+     TheInformationRecordCarriesTheScreenState},
 };
 
 }  // namespace

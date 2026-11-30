@@ -76,6 +76,11 @@ void WriteRecordOrigin(const ::anet_chat_link* link, anet_micro_link::ByteWriter
 // Encodes an answer to the request with `sequence` and sends it; false when the host is gone.
 bool SendAnswer(::anet_chat_link* link, uint8_t type, uint32_t sequence, size_t payload_size);
 
+// Tells the platform's observer, when it has one, of `event` (specs/0121).
+void Observe(const ::anet_chat_link* link, const anet_chat_link_event& event);
+// Tells the observer the model's state and why it is not served.
+void ObserveModel(const ::anet_chat_link* link);
+
 bool HandleChat(::anet_chat_link* link, uint32_t sequence, anet_micro_link::ByteReader* reader,
                 Failure* failure);
 bool HandleChatReset(::anet_chat_link* link, uint32_t sequence, anet_micro_link::ByteReader* reader,
