@@ -92,6 +92,8 @@ pub enum GgufError {
     },
     #[error("Metadata key {0:?} is missing")]
     MissingKey(String),
+    #[error("Metadata key {key:?} holds {value}, where a count cannot be negative")]
+    NegativeValue { key: String, value: i64 },
     #[error("Metadata key {key:?} is an array of {found} values, not {expected}")]
     WrongArrayLength {
         key: String,
@@ -270,20 +272,39 @@ impl GgufHeader {
     }
 
     /// A key llama.cpp reads with `get_key_or_arr`: one u32 for every
-    /// layer, or an array of exactly `count` u32 values.
+    /// layer, or an array of exactly `count` u32 or i32 values, both of
+    /// which its loader takes (`get_arr`). A negative i32, which the loader
+    /// would read as a count above two billion, is refused.
     pub fn u32_per_layer(&self, key: &str, count: u32) -> Result<Option<Vec<u32>>, GgufError> {
+        let check_length = |found: usize| {
+            if found as u64 != u64::from(count) {
+                return Err(GgufError::WrongArrayLength {
+                    key: key.to_string(),
+                    expected: u64::from(count),
+                    found: found as u64,
+                });
+            }
+            Ok(())
+        };
         match self.metadata.get(key) {
             None => Ok(None),
             Some(MetadataValue::U32(value)) => Ok(Some(vec![*value; count as usize])),
             Some(MetadataValue::Array(MetadataArray::U32(values))) => {
-                if values.len() as u64 != u64::from(count) {
-                    return Err(GgufError::WrongArrayLength {
-                        key: key.to_string(),
-                        expected: u64::from(count),
-                        found: values.len() as u64,
-                    });
-                }
+                check_length(values.len())?;
                 Ok(Some(values.clone()))
+            }
+            Some(MetadataValue::Array(MetadataArray::I32(values))) => {
+                check_length(values.len())?;
+                values
+                    .iter()
+                    .map(|value| {
+                        u32::try_from(*value).map_err(|_| GgufError::NegativeValue {
+                            key: key.to_string(),
+                            value: i64::from(*value),
+                        })
+                    })
+                    .collect::<Result<Vec<u32>, GgufError>>()
+                    .map(Some)
             }
             Some(other) => Err(wrong_type(key, "u32 or an array of u32", other)),
         }
@@ -727,6 +748,45 @@ pub mod test_support {
 mod tests {
     use super::test_support::{self, Tensor};
     use super::*;
+
+    /// An i32 per-layer array, as LFM2-8B-A1B stores its key-value head
+    /// counts, is read as the runtime reads it; a negative entry is refused.
+    #[test]
+    fn signed_per_layer_arrays_are_read_and_negatives_refused() {
+        let header_with = |values: &[i32]| {
+            let mut metadata = BTreeMap::new();
+            metadata.insert(
+                "lfm2moe.attention.head_count_kv".to_string(),
+                MetadataValue::Array(MetadataArray::I32(values.to_vec())),
+            );
+            GgufHeader {
+                version: 3,
+                alignment: DEFAULT_ALIGNMENT,
+                metadata,
+                tensors: Vec::new(),
+                data_offset: 0,
+                data_size: 0,
+            }
+        };
+        assert_eq!(
+            header_with(&[0, 8, 0])
+                .u32_per_layer("lfm2moe.attention.head_count_kv", 3)
+                .unwrap(),
+            Some(vec![0, 8, 0])
+        );
+        assert!(matches!(
+            header_with(&[0, -1, 0]).u32_per_layer("lfm2moe.attention.head_count_kv", 3),
+            Err(GgufError::NegativeValue { value: -1, .. })
+        ));
+        assert!(matches!(
+            header_with(&[0, 8]).u32_per_layer("lfm2moe.attention.head_count_kv", 3),
+            Err(GgufError::WrongArrayLength {
+                expected: 3,
+                found: 2,
+                ..
+            })
+        ));
+    }
 
     fn small_model() -> Vec<u8> {
         let mut key_values = Vec::new();
