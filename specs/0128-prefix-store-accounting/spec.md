@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Implements | The store overrun found while tracing specs/0126 MOE-22 (`TODO.md`, "The prefix store holds more than it reserves"); amends specs/0077 EFM-13; replaces specs/0126 MOE-22 |
 | Affects | `engine/crates/anet-explain` (`prefix_store.rs`, `engine_thread.rs` stats, `engine_store_tests.rs`), `engine/crates/anet-coverage` (`compare serve-anet`), `specs/0064-engine-comparison/run-tier1.sh` and `results/`, `specs/0077-engine-follow-ups-on-the-mac/spec.md` (EFM-13 evidence), `specs/0126-mixture-of-experts/spec.md` (MOE-22 withdrawn), `security/threat-model.md` (the prefix store row), `TODO.md` |
-| Approved by | |
+| Approved by | Ibrahim Rayamah, 2026-12-03 ("Approve, build it") |
 | Model change | No |
 
 ## Problem and outcome
@@ -108,3 +108,4 @@ On MOE-22: two replacements were considered, both stores off (PSA-8) or both at 
 | Date | Status | By | Note |
 |---|---|---|---|
 | 2026-12-02 | Draft | Claude | Written from the MOE-22 trace and a code read of the store, its index and the binding; no code changed |
+| 2026-12-03 | Approved | Ibrahim Rayamah | "Approve, build it": PSA-8 (both prompt stores off) replaces MOE-22 |
