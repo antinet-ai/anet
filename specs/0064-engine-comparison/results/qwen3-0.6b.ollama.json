@@ -2,8 +2,8 @@
   "format": 1,
   "engine": {
     "name": "ollama",
-    "version": "Warning: could not connect to a running Ollama instance\n0.40.14",
-    "source_revision": "release Warning: could not connect to a running Ollama instance\n0.40.14",
+    "version": "0.40.14",
+    "source_revision": "release 0.40.14",
     "start_command": "exec env OLLAMA_HOST=127.0.0.1:18083 OLLAMA_NUM_PARALLEL=4 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_KEEP_ALIVE=60m ollama serve",
     "runtime_under_it": "its own runner",
     "gpu": "none (CPU only)"

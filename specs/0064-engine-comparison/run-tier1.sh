@@ -98,7 +98,9 @@ if wanted ollama; then
     printf 'FROM %s\nPARAMETER num_gpu 0\nPARAMETER num_thread %s\nPARAMETER num_ctx %s\n' \
         "$ollama_base" "$threads" "$context" > "$work/Modelfile"
     ollama_store_command create create "$ollama_model" -f "$work/Modelfile"
-    ollama_version=$(ollama --version | sed 's/.*is //')
+    # With no Ollama server running, `ollama --version` prints a warning
+    # line before the client version, which ended up in the table.
+    ollama_version=$(ollama --version 2>/dev/null | tail -n 1 | sed 's/.*is //')
     plan_engine ollama "$ollama_version" "release $ollama_version" "its own runner" "$ollama_model" \
         "exec env $ollama_environment ollama serve" \
         tcp:127.0.0.1:18083 "" "" "$ollama_no_thinking"
