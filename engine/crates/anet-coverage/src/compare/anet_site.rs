@@ -21,6 +21,9 @@ pub struct AnetSiteOptions {
     pub context_tokens_per_request: u32,
     /// The scheduling class the service computes in (specs/0065, PRI-6).
     pub compute_priority: ServePriority,
+    /// The prefix store's limit; `None` keeps the site default of
+    /// specs/0077 EFM-10, and 0 keeps no store (specs/0128, PSA-9).
+    pub prefix_store_megabytes: Option<u32>,
 }
 
 pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
@@ -35,6 +38,9 @@ pub fn serve(options: &AnetSiteOptions) -> Result<(), CompareError> {
         settings.serve.context_tokens = context_tokens;
         settings.serve.max_queue = WAITING_REQUESTS;
         settings.serve.compute_priority = options.compute_priority;
+        if let Some(megabytes) = options.prefix_store_megabytes {
+            settings.serve.prefix_store_megabytes = Some(megabytes);
+        }
         if let Err(error) = fixture
             .control
             .set_settings(&fixture.configure_admin, settings)

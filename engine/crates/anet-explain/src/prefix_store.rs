@@ -21,7 +21,8 @@ pub(crate) struct PrefixStore {
     states: HashMap<u64, SeqState>,
     /// Wiped buffers of states that left the store, kept for the next
     /// store instead of handed back to the allocator, within the store's
-    /// byte limit beside what it holds (specs/0077, EFM-13).
+    /// byte limit beside what it holds (specs/0077, EFM-13; specs/0128,
+    /// PSA-2).
     spare_buffers: Vec<SeqState>,
     byte_limit: u64,
     /// Whether a request's state is also stored where its conversation's
@@ -69,7 +70,18 @@ impl PrefixStore {
         self.stores_shared_heads
     }
 
+    /// The bytes the buffers of the stored states hold allocated
+    /// (specs/0128, PSA-6).
     pub(crate) fn held_bytes(&self) -> u64 {
+        self.states
+            .values()
+            .map(|state| state.capacity() as u64)
+            .sum()
+    }
+
+    /// The bytes the index is charged for what it keeps.
+    #[cfg(test)]
+    pub(crate) fn charged_bytes(&self) -> u64 {
         self.index.held_bytes()
     }
 
@@ -146,6 +158,11 @@ impl PrefixStore {
     /// Keeps what `sequence` holds, the positions `keys`, for `owner`,
     /// where the index has room for it (HPS-3, HPS-6). The state's size is
     /// asked before anything is copied.
+    ///
+    /// The buffer is chosen before the index is charged, so the charge is
+    /// what the buffer holds allocated, and spares are freed before a new
+    /// buffer is allocated, so the store never passes its limit, not even
+    /// while a state is being saved (specs/0128, PSA-1 to PSA-5).
     pub(crate) fn store(
         &mut self,
         owner: &str,
@@ -157,13 +174,21 @@ impl PrefixStore {
             return Ok(());
         }
         let bytes = context.sequence_state_bytes(sequence)?;
-        let Some(storing) = self.index.store(owner, keys, bytes) else {
+        let reused_spare = self.take_spare_for(bytes);
+        let charged_bytes = reused_spare
+            .as_ref()
+            .map_or(bytes, |state| state.capacity() as u64);
+        let Some(storing) = self.index.store(owner, keys, charged_bytes) else {
+            if let Some(state) = reused_spare {
+                self.keep_spare(state);
+            }
             return Ok(());
         };
         for dropped in storing.dropped {
             self.release(dropped);
         }
-        let mut state = self.spare_buffer_for(bytes);
+        self.free_spares_beyond_the_limit();
+        let mut state = reused_spare.unwrap_or_else(SeqState::empty);
         match context.save_sequence_into(sequence, &mut state) {
             Ok(()) => {
                 self.states.insert(storing.handle, state);
@@ -172,6 +197,7 @@ impl PrefixStore {
             Err(error) => {
                 self.index.forget(storing.handle);
                 self.keep_spare(state);
+                self.free_spares_beyond_the_limit();
                 Err(error)
             }
         }
@@ -182,6 +208,7 @@ impl PrefixStore {
         for dropped in self.index.forget_owner(owner) {
             self.release(dropped);
         }
+        self.free_spares_beyond_the_limit();
     }
 
     /// The bytes the spare buffers hold allocated.
@@ -199,32 +226,48 @@ impl PrefixStore {
         }
     }
 
-    /// Wipes `state` and keeps it where the spares and what the store
-    /// holds stay within the byte limit; otherwise its memory is freed.
+    /// Wipes `state` and keeps it among the spares; the caller then frees
+    /// what goes beyond the limit with
+    /// [`Self::free_spares_beyond_the_limit`]. A buffer that holds nothing
+    /// allocated is dropped.
     fn keep_spare(&mut self, mut state: SeqState) {
+        if state.capacity() == 0 {
+            return;
+        }
         state.wipe();
-        let room = self
-            .byte_limit
-            .saturating_sub(self.index.held_bytes())
-            .saturating_sub(self.spare_bytes());
-        if (state.capacity() as u64) <= room {
-            self.spare_buffers.push(state);
+        self.spare_buffers.push(state);
+    }
+
+    /// Frees spare buffers, smallest first, until the index's charges and
+    /// the spares fit within the byte limit (PSA-4). The charges include
+    /// a state about to be saved, so its new buffer is counted before it
+    /// is allocated. The largest spares stay, as they fit the most.
+    fn free_spares_beyond_the_limit(&mut self) {
+        self.spare_buffers
+            .sort_unstable_by_key(|state| std::cmp::Reverse(state.capacity()));
+        while self.index.held_bytes().saturating_add(self.spare_bytes()) > self.byte_limit {
+            if self.spare_buffers.pop().is_none() {
+                break;
+            }
         }
     }
 
-    /// The smallest spare buffer that holds `bytes`, or a new empty state
-    /// where none does.
-    fn spare_buffer_for(&mut self, bytes: u64) -> SeqState {
+    /// The smallest spare buffer that holds `bytes` and is at most a
+    /// quarter larger, taken out of the spares (PSA-3). A larger one would
+    /// be charged for room the state does not use.
+    fn take_spare_for(&mut self, bytes: u64) -> Option<SeqState> {
+        let most_bytes = bytes.saturating_add(bytes / 4);
         let best_fit = self
             .spare_buffers
             .iter()
             .enumerate()
-            .filter(|(_, state)| state.capacity() as u64 >= bytes)
+            .filter(|(_, state)| (bytes..=most_bytes).contains(&(state.capacity() as u64)))
             .min_by_key(|(_, state)| state.capacity())
-            .map(|(index, _)| index);
-        match best_fit {
-            Some(index) => self.spare_buffers.swap_remove(index),
-            None => SeqState::empty(),
-        }
+            .map(|(index, _)| index)?;
+        Some(self.spare_buffers.swap_remove(best_fit))
     }
 }
+
+#[cfg(test)]
+#[path = "prefix_store_tests.rs"]
+mod tests;
