@@ -5,6 +5,10 @@
 #
 #   run-tier1.sh <label> <gguf file> <ollama model to build on> [rounds]
 #
+# PROMPT_STORES=off runs anet and llama-server with their host prompt
+# stores off and records them under results/no-prompt-stores/, apart from
+# the default comparison (specs/0128, PSA-9).
+#
 # Run from the repository root after `cargo build --release -p anet-coverage`
 # and after building llama-server in vendor/llama.cpp/build-compare and
 # vendor/ik_llama.cpp/build-compare.
@@ -21,13 +25,41 @@ context=4096
 all_slots_context=$((context * at_once))
 root=$(pwd)
 out=$root/specs/0064-engine-comparison/results
+prompt_stores=${PROMPT_STORES:-on}
+anet_store_option=""
+llama_store_option=""
+case $prompt_stores in
+    on) default_engines="anet llama-server ik_llama.cpp ollama" ;;
+    off)
+        default_engines="anet llama-server"
+        anet_store_option="--prefix-store-megabytes 0"
+        llama_store_option="--cache-ram 0"
+        out=$out/no-prompt-stores
+        mkdir -p "$out"
+        ;;
+    *)
+        echo "PROMPT_STORES must be on or off, not $prompt_stores" >&2
+        exit 2
+        ;;
+esac
 work=$(mktemp -d)
 tool=$root/engine/target/release/anet-coverage
 sha256=$(shasum -a 256 "$model_file" | cut -d' ' -f1)
 quantisation=Q4_K_M
 
 # ENGINES names the engines to run, for a rerun of some of them.
-engines=${ENGINES:-"anet llama-server ik_llama.cpp ollama"}
+engines=${ENGINES:-$default_engines}
+if [ "$prompt_stores" = off ]; then
+    for engine in $engines; do
+        case $engine in
+            anet | llama-server) ;;
+            *)
+                echo "$engine has no prompt-store switch in this runner; PROMPT_STORES=off runs anet and llama-server only" >&2
+                exit 2
+                ;;
+        esac
+    done
+fi
 wanted() {
     case " $engines " in *" $1 "*) return 0 ;; esac
     return 1
@@ -65,13 +97,13 @@ plan_engine() {
 # comparison measures.
 anet_revision=$(git -C "$root" rev-parse --short HEAD)
 plan_engine anet "0.1.0" "$anet_revision" "llama.cpp as pinned by llama-cpp-2 0.1.154" test-model \
-    "TEST_MODEL=$model_file exec $tool compare serve-anet --socket-file $work/anet.socket --ready-marker $work/anet.ready --threads $threads --at-once $at_once --context $context --priority normal" \
+    "TEST_MODEL=$model_file exec $tool compare serve-anet --socket-file $work/anet.socket --ready-marker $work/anet.ready --threads $threads --at-once $at_once --context $context --priority normal $anet_store_option" \
     "" "$work/anet.socket" "$work/anet.ready" "$template_no_thinking"
 
 llama_server=$root/vendor/llama.cpp/build-compare/bin/llama-server
 llama_revision=$(git -C "$root/vendor/llama.cpp" rev-parse --short HEAD)
 plan_engine llama-server "build of $llama_revision" "$llama_revision" "llama.cpp $llama_revision" "$label" \
-    "exec $llama_server -m $model_file --host 127.0.0.1 --port 18081 -ngl 0 -t $threads -tb $threads -c $all_slots_context -np $at_once --no-webui" \
+    "exec $llama_server -m $model_file --host 127.0.0.1 --port 18081 -ngl 0 -t $threads -tb $threads -c $all_slots_context -np $at_once --no-webui $llama_store_option" \
     tcp:127.0.0.1:18081 "" "" "$template_no_thinking"
 
 ik_server=$root/vendor/ik_llama.cpp/build-compare/bin/llama-server
