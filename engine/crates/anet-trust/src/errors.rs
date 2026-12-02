@@ -507,6 +507,14 @@ pub enum SecurityLogError {
     )]
     KeyStateMismatch { key_for: u64, last_record: u64 },
     #[error(
+        "Security log record file {path} ends with part of a line, but the key state is for record {key_for} and the last complete record is {last_complete}: a record that was complete has lost bytes, which a crash cannot do, so the log is refused"
+    )]
+    CompleteRecordCut {
+        path: PathBuf,
+        key_for: u64,
+        last_complete: u64,
+    },
+    #[error(
         "Security log records end at record {found_seq} with hash {found_hash}, not at the expected record {expected_seq} with hash {expected_hash}"
     )]
     HeadMismatch {

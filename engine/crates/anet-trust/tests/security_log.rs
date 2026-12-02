@@ -505,7 +505,7 @@ fn helper_opens_the_log_named_by_the_environment() {
     }
 }
 
-/// LOG-9: reopening continues the chain, a truncated last line is refused,
+/// SLR-1 (was LOG-9): reopening continues the chain, a cut complete record is refused,
 /// a key state one step behind is repaired, and any other mismatch is
 /// refused.
 #[test]
@@ -557,10 +557,13 @@ fn reopening_checks_the_newest_file_against_the_key_state() {
     fs::write(&key_state_path, &good_key_state).unwrap();
     let record_file = fixture.record_files().pop().unwrap();
     let contents = fs::read_to_string(&record_file).unwrap();
+    // A complete record whose key was evolved past it, cut afterwards, is
+    // refused; a write cut off before its key moved on is recovered
+    // (specs/0127, tests/security_log_recovery.rs).
     fs::write(&record_file, &contents[..contents.len() - 10]).unwrap();
     let result = SecurityLog::open(fixture.config());
     assert!(
-        matches!(result, Err(SecurityLogError::IncompleteLastRecord(_))),
+        matches!(result, Err(SecurityLogError::CompleteRecordCut { .. })),
         "{result:?}"
     );
     fs::write(&record_file, &contents).unwrap();
