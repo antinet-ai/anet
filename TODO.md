@@ -134,6 +134,9 @@ Every target runs every model family the matrix in specs/0080 marks ✓ or ◐ f
 
 ## Gaps between the plan and the code
 
+- [ ] **Mixture-of-experts language models (specs/0126, Approved 2026-12-02).** Found 2026-12-02 by a code read, nothing run: (1) no expert model is in the specs/0021 coverage records, so support is not shown; (2) a GPU load is all layers or refused (`plan_gpu_offload`), with no placement of experts in host memory; (3) the estimator refuses `qwen35moe` and `qwen35` by name; (4) a header with impossible expert counts aborts the process in the runtime's asserts instead of being refused; (5) the binding's `add_cpu_moe_override` pattern misses the `gate_up` expert tensors. All five are in specs/0126. (6) On Linux a CPU load maps the sealed copy and also holds the repacked copies, so weights are held about twice; in worker mode WRK-5 keeps the copy alive on purpose. Also in specs/0126 (MOE-17 to MOE-20).
+- [ ] **Layer offload for dense models on a GPU too small for the whole model.** Left out of specs/0126; today such a load is refused. Needs its own spec amending specs/0004.
+
 - [x] **Relicense Quaynor to Apache-2.0.**
 - [x] **Add an OpenVINO backend.** Done as `anet-decide` (specs/0005): signed runtime bundle, IR decision models from buffers, CPU device. GPU and NPU devices are goals below.
 - [x] **Give TSPulse a runtime.** Done as specs/0013: `tools/anet-sensor-export` exports the scorer to IR (input `window` f32 [1, 513, 1]; outputs `forecast_error`, `time_error`, `frequency_error` f32 [1]), checked against the vendor's model at export, and `anet-sensors` runs it as the `sensor-pattern` task on the pipeline. Its memory was measured on Linux and macOS (see the decision runtime goals).
