@@ -106,13 +106,43 @@ pub mod test_utils {
         std::env::var("TEST_MODEL").unwrap_or_else(|_| "model.gguf".to_string())
     }
 
-    /// What a CPU load of the test model reserves (specs/0022, MEM-6).
-    pub fn test_model_reservation(repack: bool) -> u64 {
+    fn test_model_estimate(repack: bool) -> crate::memory::ModelMemory {
         let header = anet_gguf::read(std::path::Path::new(&test_model_path()))
             .expect("Failed to read the test model's header");
         crate::memory::model_memory(&header, &crate::memory::RepackCpu::of_build(), repack)
             .expect("Failed to estimate the test model")
-            .reservation()
+    }
+
+    /// Whether a CPU load reads the test model instead of mapping it: on
+    /// Linux the verified model is a sealed copy, read when weights are
+    /// repacked (specs/0126, MOE-17).
+    fn reads_sealed_copy(estimate: &crate::memory::ModelMemory) -> bool {
+        cfg!(any(target_os = "linux", target_os = "android")) && estimate.repack > 0
+    }
+
+    /// What a CPU load of the test model keeps reserved once loaded
+    /// (specs/0022, MEM-6; specs/0126, MOE-19).
+    pub fn test_model_reservation(repack: bool) -> u64 {
+        let estimate = test_model_estimate(repack);
+        if reads_sealed_copy(&estimate) {
+            crate::memory::with_margin(estimate.held_once())
+        } else {
+            estimate.reservation()
+        }
+    }
+
+    /// What a CPU load of the test model reserves while it loads: the
+    /// sealed copy as well where it reads one (specs/0126, MOE-19).
+    pub fn test_model_load_peak(repack: bool) -> u64 {
+        let estimate = test_model_estimate(repack);
+        if reads_sealed_copy(&estimate) {
+            std::fs::metadata(test_model_path())
+                .expect("Failed to read the test model's size")
+                .len()
+                + crate::memory::with_margin(estimate.held_once())
+        } else {
+            estimate.reservation()
+        }
     }
 
     /// A throwaway store next to the test model that holds it as a signed

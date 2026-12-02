@@ -6,6 +6,7 @@
 //! way llama.cpp's own reader (`ggml/src/gguf.cpp`) demands, so a header
 //! this crate accepts is one llama.cpp accepts too.
 
+pub mod experts;
 pub mod types;
 
 pub use types::{ALL_TYPES, GgmlType};

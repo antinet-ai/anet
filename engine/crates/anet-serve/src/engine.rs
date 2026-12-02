@@ -503,7 +503,7 @@ impl ModelRuntime for InProcessRuntime {
         let model = Arc::new(get_model(
             session,
             self.store.verified_bundle(info.digest)?,
-            compute_device(settings)?,
+            compute_device(settings, info.role.is_embedding())?,
             self.budget.threads(),
             &self.budget,
         )?);
@@ -530,13 +530,28 @@ impl ModelRuntime for InProcessRuntime {
 }
 
 /// The device the site's settings name for language models the engine runs itself (SRV-16); the
-/// NPU runs only models compiled for it on the Intel language worker (specs/0108 INP-6).
-pub fn compute_device(settings: &ServeSettings) -> Result<ComputeDevice, ServeError> {
+/// NPU runs only models compiled for it on the Intel language worker (specs/0108 INP-6). A GPU
+/// load is told the context the model will be served with (specs/0126, MOE-9).
+pub fn compute_device(
+    settings: &ServeSettings,
+    embedding: bool,
+) -> Result<ComputeDevice, ServeError> {
     match settings.device {
         ServeDevice::Cpu => Ok(ComputeDevice::Cpu {
             repack: settings.repack,
         }),
-        ServeDevice::Gpu => Ok(ComputeDevice::Gpu),
+        ServeDevice::Gpu => Ok(ComputeDevice::Gpu {
+            serving: anet_explain::llm::ServingContext {
+                tokens: settings.context_tokens,
+                context_use: if embedding {
+                    anet_explain::llm::ContextUse::Embedding
+                } else {
+                    anet_explain::llm::ContextUse::Chat {
+                        sequences: WireEngineSettings::of(settings, 0).sequences,
+                    }
+                },
+            },
+        }),
         ServeDevice::Npu => Err(ServeError::Engine(
             "the site's serve.device is npu, and the engine runs GGUF models on the cpu or gpu only; models for the NPU are OpenVINO IR with an NPU blob compiled on the build machine".to_string(),
         )),

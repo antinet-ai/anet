@@ -145,18 +145,6 @@ const MUL_MAT_WEIGHTS: &[&str] = &[
     "posnet.%d.attn_v",
 ];
 
-/// Expert weights (op `GGML_OP_MUL_MAT_ID`, three-dimensional), which the
-/// repack buffer accepts too.
-const MUL_MAT_ID_WEIGHTS: &[&str] = &[
-    "blk.%d.ffn_down_chexps",
-    "blk.%d.ffn_down_exps",
-    "blk.%d.ffn_gate_chexps",
-    "blk.%d.ffn_gate_exps",
-    "blk.%d.ffn_gate_up_exps",
-    "blk.%d.ffn_up_chexps",
-    "blk.%d.ffn_up_exps",
-];
-
 /// The CPU features ggml answers for, which are those the pinned
 /// llama.cpp was compiled with (`ggml_cpu_has_*` are `#if defined` on the
 /// build's instruction sets, not probes of the running CPU). The repack
@@ -255,7 +243,9 @@ pub fn matmul_rank(tensor_name: &str) -> Option<usize> {
         .join(".");
     if MUL_MAT_WEIGHTS.contains(&pattern.as_str()) {
         Some(2)
-    } else if MUL_MAT_ID_WEIGHTS.contains(&pattern.as_str()) {
+    } else if anet_gguf::experts::is_expert_weight(tensor_name) {
+        // Expert weights (op `GGML_OP_MUL_MAT_ID`), which the repack
+        // buffer accepts too.
         Some(3)
     } else {
         None
@@ -269,6 +259,10 @@ pub struct ModelMemory {
     /// The CPU repack copies, each padded to the tensor alignment (MEM-3).
     pub repack: u64,
     pub repacked_tensors: u32,
+    /// The stored bytes of the tensors that are repacked, which a load that
+    /// reads the file instead of mapping it never holds besides their
+    /// copies (specs/0126, MOE-19).
+    pub repacked_source: u64,
 }
 
 impl ModelMemory {
@@ -278,6 +272,14 @@ impl ModelMemory {
 
     pub fn reservation(&self) -> u64 {
         with_margin(self.total())
+    }
+
+    /// What a load that reads the file into the runtime's buffers holds:
+    /// each tensor once, at its repacked size where it is repacked
+    /// (specs/0126, MOE-19). The tied output's copy is a second tensor, so
+    /// it stays.
+    pub fn held_once(&self) -> u64 {
+        self.weights - self.repacked_source + self.repack
     }
 }
 
@@ -297,6 +299,7 @@ pub fn model_memory(
     let mut weights = 0u64;
     let mut repack = 0u64;
     let mut repacked_tensors = 0u32;
+    let mut repacked_source = 0u64;
     for tensor in &header.tensors {
         weights = weights
             .checked_add(tensor.bytes)
@@ -308,6 +311,7 @@ pub fn model_memory(
             .and_then(|required_rank| repack_bytes(tensor, cpu, required_rank));
         if let Some(bytes) = copy {
             repack = repack.checked_add(bytes).ok_or(MemoryError::SizeOverflow)?;
+            repacked_source += tensor.bytes;
             repacked_tensors += 1;
         }
     }
@@ -329,6 +333,7 @@ pub fn model_memory(
         weights,
         repack,
         repacked_tensors,
+        repacked_source,
     })
 }
 

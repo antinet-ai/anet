@@ -296,7 +296,10 @@ fn open_files(process_id: u32) -> Vec<String> {
 
 /// WRK-2, WRK-3, WRK-5 on Linux: the worker was started with no argument
 /// and no environment, holds a socket and no listener, has no file of the
-/// engine's state open, and maps the model from a sealed in-memory file.
+/// engine's state open, and maps nothing of the site. Where the build
+/// repacks the model's weights the worker read the sealed copy it was
+/// handed and holds none of it; otherwise it maps that copy (specs/0126,
+/// MOE-17).
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_worker_holds_the_model_and_nothing_of_the_engine() {
@@ -338,10 +341,21 @@ async fn the_worker_holds_the_model_and_nothing_of_the_engine() {
     );
 
     let maps = std::fs::read_to_string(format!("/proc/{worker}/maps")).unwrap();
-    assert!(
-        maps.lines().any(|line| line.contains("/memfd:")),
-        "the model is not mapped from an in-memory file"
-    );
+    let maps_the_copy = maps.contains("memfd:anet-bundle-file");
+    if common::build_repacks_the_test_model() {
+        assert!(!maps_the_copy, "the worker maps the sealed copy it read");
+        assert!(
+            !files
+                .iter()
+                .any(|file| file.contains("memfd:anet-bundle-file")),
+            "the worker holds the sealed copy it read: {files:?}"
+        );
+    } else {
+        assert!(
+            maps_the_copy,
+            "the model is not mapped from its sealed copy"
+        );
+    }
     assert!(
         !maps.contains(&workspace),
         "the worker maps a file of the site"
@@ -882,10 +896,11 @@ fn a_greeted_worker_answers_and_exits_with_its_channel() {
     // refusal of specs/0052 (SFT-4) and the engine settings and request
     // owner of specs/0063, and 4, before the dropping of a principal's
     // cached prefixes (PCH-8), and 5, before the prefix store's limit and
-    // the compute priority of specs/0065, are refused like any version but
-    // this one.
-    assert_eq!(PROTOCOL_VERSION, 7);
-    for version in [1, 2, 3, 4, 5, 6, PROTOCOL_VERSION + 1] {
+    // the compute priority of specs/0065, and 7, before the GPU placement
+    // and the release of read files of specs/0126, are refused like any
+    // version but this one.
+    assert_eq!(PROTOCOL_VERSION, 8);
+    for version in [1, 2, 3, 4, 5, 6, 7, PROTOCOL_VERSION + 1] {
         let mut other_version = HandDrivenWorker::start();
         other_version.hello(version, this_process);
         assert_eq!(

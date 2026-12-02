@@ -38,10 +38,30 @@ pub enum ComputeDevice {
     /// `repack` lets llama.cpp's CPU backend repack weights into its own
     /// layout for speed, at the cost of a second copy of every repacked
     /// tensor (specs/0022, MEM-8).
-    Cpu {
-        repack: bool,
-    },
-    Gpu,
+    Cpu { repack: bool },
+    /// `serving` is the context the model will be served with, which a GPU
+    /// load leaves room for on the card (specs/0126, MOE-9).
+    Gpu { serving: ServingContext },
+}
+
+/// A GPU device for tests that load one model with a small chat context.
+#[cfg(test)]
+pub(crate) fn test_gpu_device() -> ComputeDevice {
+    ComputeDevice::Gpu {
+        serving: ServingContext {
+            tokens: 512,
+            context_use: ContextUse::Chat {
+                sequences: std::num::NonZeroU32::MIN,
+            },
+        },
+    }
+}
+
+/// The context a model is loaded to serve: its size in tokens and its use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServingContext {
+    pub tokens: u32,
+    pub context_use: ContextUse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +111,11 @@ pub struct Model {
     digest: Sha256Digest,
     version: u64,
     pub(crate) placement: Placement,
+    /// Where a GPU load put the weights (specs/0126, MOE-14).
+    gpu_placement: Option<memory::placement::GpuPlacement>,
+    /// Whether the load read the file and let it go, so nothing maps it
+    /// (specs/0126, MOE-17).
+    files_released: bool,
     pub(crate) n_threads: i32,
     pub(crate) budget: Arc<EngineBudget>,
     shape: memory::ModelShape,
@@ -227,6 +252,8 @@ impl Model {
                 .as_str()
                 .to_string(),
             projector: self.projector().cloned(),
+            gpu_placement: self.gpu_placement,
+            files_released: self.files_released,
         }
     }
 
@@ -349,33 +376,142 @@ impl Model {
     }
 }
 
-/// A CPU load holds the weights once, mapped or sealed, plus the copies
-/// llama.cpp's CPU kernels repack, estimated from the header for the way
-/// the pinned llama.cpp was built (specs/0022, MEM-6). A GPU load holds the
-/// sealed copy while loading and whatever stays on the host afterwards,
-/// which the file bounds (specs/0004).
-fn model_memory_for(
+/// Where a load puts the weights and what it holds of the budget while
+/// loading and afterwards.
+struct WeightsPlan {
+    model_memory: memory::ModelMemory,
+    device: PlannedDevice,
+    /// Whether the runtime maps the model file; otherwise it reads it into
+    /// its own buffers and the file can be let go after the load.
+    use_mmap: bool,
+    /// What the weights hold of the budget while the files are open.
+    loading_bytes: u64,
+    /// What they hold once the files are let go; equal to `loading_bytes`
+    /// when the load maps the file.
+    held_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlannedDevice {
+    Cpu {
+        repack: bool,
+    },
+    Gpu {
+        device_index: usize,
+        placement: memory::placement::GpuPlacement,
+    },
+}
+
+/// A CPU load holds the weights once plus the copies llama.cpp's CPU
+/// kernels repack, estimated from the header for the way the pinned
+/// llama.cpp was built (specs/0022, MEM-6). A sealed copy is memory, not a
+/// cache of a disk file, so mapping it beside repacked copies would hold
+/// those weights twice for the model's life: such a load reads the copy
+/// instead and lets it go once loaded (specs/0126, MOE-17, MOE-19). A GPU
+/// load is placed by `plan_gpu_placement`; a whole model holds the sealed
+/// copy while loading and whatever stays on the host afterwards, which the
+/// file bounds (specs/0004), and a split one holds the copy while loading
+/// and its host-side weights afterwards (MOE-8, MOE-12).
+fn plan_weights(
     header: &anet_gguf::GgufHeader,
+    has_experts: bool,
+    shape: &memory::ModelShape,
     files: &dyn ModelFiles,
     device: ComputeDevice,
-) -> Result<(memory::ModelMemory, u64), LoadModelError> {
+) -> Result<WeightsPlan, LoadModelError> {
+    let sealed = files.is_sealed_in_memory();
     match device {
         ComputeDevice::Cpu { repack } => {
             let estimate = memory::model_memory(header, &memory::RepackCpu::of_build(), repack)?;
-            Ok((estimate, estimate.reservation()))
+            let device = PlannedDevice::Cpu { repack };
+            if sealed && estimate.repack > 0 {
+                let held_bytes = memory::with_margin(estimate.held_once());
+                return Ok(WeightsPlan {
+                    model_memory: estimate,
+                    device,
+                    use_mmap: false,
+                    loading_bytes: entry_bytes_of(files)?.saturating_add(held_bytes),
+                    held_bytes,
+                });
+            }
+            Ok(WeightsPlan {
+                model_memory: estimate,
+                device,
+                use_mmap: true,
+                loading_bytes: estimate.reservation(),
+                held_bytes: estimate.reservation(),
+            })
         }
-        ComputeDevice::Gpu => {
+        ComputeDevice::Gpu { serving } => {
             let entry_bytes = entry_bytes_of(files)?;
-            let gpu = memory::select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
+            let (device_index, card) = memory::gpu_card()?;
+            let context_bytes = serving_context_memory(shape, serving)?.reservation();
+            let placement = memory::placement::plan_gpu_placement(
+                &header.tensors,
+                has_experts,
+                entry_bytes,
+                context_bytes,
+                card,
+            )?;
             let estimate = memory::ModelMemory {
                 weights: header.tensors.iter().map(|tensor| tensor.bytes).sum(),
                 repack: 0,
                 repacked_tensors: 0,
+                repacked_source: 0,
             };
+            let device = PlannedDevice::Gpu {
+                device_index,
+                placement,
+            };
+            if placement.splits_experts() {
+                let held_bytes = memory::with_margin(placement.host_bytes);
+                let sealed_copy = if sealed { entry_bytes } else { 0 };
+                return Ok(WeightsPlan {
+                    model_memory: estimate,
+                    device,
+                    use_mmap: false,
+                    loading_bytes: sealed_copy.saturating_add(held_bytes),
+                    held_bytes,
+                });
+            }
             let reserved_bytes =
-                memory::gpu_model_reservation(entry_bytes, memory::shares_host_memory(&gpu));
-            Ok((estimate, reserved_bytes))
+                memory::gpu_model_reservation(entry_bytes, card.shares_host_memory);
+            // After offloading, llama.cpp keeps the CPU-side tensors mapped,
+            // and a mapped fragment keeps the whole sealed copy resident.
+            // Without mmap the weights are read into their own buffers and
+            // the file is closed, so the copy is freed when the files drop.
+            // Loading then briefly holds the copy plus the CPU-side tensors,
+            // which llama.cpp puts in page-locked host buffers.
+            Ok(WeightsPlan {
+                model_memory: estimate,
+                device,
+                use_mmap: !sealed,
+                loading_bytes: reserved_bytes,
+                held_bytes: reserved_bytes,
+            })
         }
+    }
+}
+
+/// The memory of the context a model is served with: a chat context shared
+/// by its sequences, or an embedding context as wide as its input.
+fn serving_context_memory(
+    shape: &memory::ModelShape,
+    serving: ServingContext,
+) -> Result<memory::ContextMemory, MemoryError> {
+    match serving.context_use {
+        ContextUse::Chat { sequences } => memory::shared_context_memory(
+            shape,
+            serving.tokens,
+            memory::runtime_ubatch(serving.tokens),
+            sequences,
+        ),
+        ContextUse::Embedding => memory::shared_context_memory(
+            shape,
+            serving.tokens,
+            serving.tokens,
+            crate::embed::EMBEDDING_SEQUENCES,
+        ),
     }
 }
 
@@ -489,20 +625,13 @@ pub fn load_reservation(
     context_use: ContextUse,
 ) -> Result<LoadReservation, LoadModelError> {
     let plan = plan_model(files, device)?;
-    let context = match context_use {
-        ContextUse::Chat { sequences } => memory::shared_context_memory(
-            &plan.shape,
-            context_tokens,
-            memory::runtime_ubatch(context_tokens),
-            sequences,
-        )?,
-        ContextUse::Embedding => memory::shared_context_memory(
-            &plan.shape,
-            context_tokens,
-            context_tokens,
-            crate::embed::EMBEDDING_SEQUENCES,
-        )?,
-    };
+    let context = serving_context_memory(
+        &plan.shape,
+        ServingContext {
+            tokens: context_tokens,
+            context_use,
+        },
+    )?;
     Ok(LoadReservation {
         model_bytes: plan.reserved_bytes,
         context_bytes: context.reservation(),
@@ -523,16 +652,25 @@ struct ModelPlan {
     shape: memory::ModelShape,
     model_memory: memory::ModelMemory,
     projector_header: Option<ProjectorHeader>,
-    /// The model's weights and repack copies, and the projector's weights
-    /// twice (its file and the CPU plan) with its encoder buffers
-    /// (specs/0022, MEM-6; specs/0026, VIS-1).
+    device: PlannedDevice,
+    use_mmap: bool,
+    /// What the load reserves while the files are open: the weights as
+    /// `plan_weights` counts them, and the projector's weights twice (its
+    /// file and the CPU plan) with its encoder buffers (specs/0022, MEM-6;
+    /// specs/0026, VIS-1).
     reserved_bytes: u64,
+    /// What the loaded model keeps of it once the files are let go
+    /// (specs/0126, MOE-19).
+    held_bytes: u64,
 }
 
 fn plan_model(files: &dyn ModelFiles, device: ComputeDevice) -> Result<ModelPlan, LoadModelError> {
     let header = read_header(files)?;
+    // Checked before anything else reads the counts: the runtime aborts
+    // the process on an expert layout it cannot hold (specs/0126, MOE-4).
+    let experts = anet_gguf::experts::expert_layout(&header).map_err(MemoryError::from)?;
     let shape = memory::ModelShape::from_header(&header)?;
-    let (model_memory, model_reserved_bytes) = model_memory_for(&header, files, device)?;
+    let weights = plan_weights(&header, experts.is_some(), &shape, files, device)?;
     drop(header);
     let projector_header = read_projector_header(files)?;
     let projector_reserved_bytes = projector_header.as_ref().map_or(0, |projector| {
@@ -543,9 +681,14 @@ fn plan_model(files: &dyn ModelFiles, device: ComputeDevice) -> Result<ModelPlan
     });
     Ok(ModelPlan {
         shape,
-        model_memory,
+        model_memory: weights.model_memory,
         projector_header,
-        reserved_bytes: model_reserved_bytes.saturating_add(projector_reserved_bytes),
+        device: weights.device,
+        use_mmap: weights.use_mmap,
+        reserved_bytes: weights
+            .loading_bytes
+            .saturating_add(projector_reserved_bytes),
+        held_bytes: weights.held_bytes.saturating_add(projector_reserved_bytes),
     })
 }
 
@@ -558,6 +701,12 @@ pub struct LoadedFacts {
     /// KVM-2), as the record states it.
     pub flash_attention: String,
     pub projector: Option<ProjectorInfo>,
+    /// Where a GPU load put the weights (specs/0126, MOE-14).
+    pub gpu_placement: Option<memory::placement::GpuPlacement>,
+    /// Whether the load read the model file and let it go (specs/0126,
+    /// MOE-17), so the process that verified it may let go of it too
+    /// (MOE-18).
+    pub files_released: bool,
 }
 
 /// The part of a verified bundle a load record needs, taken before the
@@ -598,7 +747,17 @@ impl LoadRecord {
             .field("version", self.version)
             .field("signer", self.signer.as_str())
             .field("device", facts.device.as_str())
-            .field("flash_attention", facts.flash_attention.as_str());
+            .field("flash_attention", facts.flash_attention.as_str())
+            .field("model_file_mapped", !facts.files_released);
+        if let Some(placement) = &facts.gpu_placement {
+            event = event
+                .field(
+                    "host_expert_layers",
+                    u64::from(placement.host_expert_layers),
+                )
+                .field("card_bytes", placement.card_bytes)
+                .field("host_bytes", placement.host_bytes);
+        }
         if let Some(projector) = &facts.projector {
             event = event
                 .field("projector", projector.digest)
@@ -684,42 +843,60 @@ pub fn load_files(
 ) -> Result<Model, LoadModelError> {
     anet_host::ensure_supported_cpu()?;
     budget.check_threads(n_threads)?;
-    let real_model_path = files.entry_path();
     let n_threads = validated_thread_count(n_threads)?;
+    let plan = plan_model(files.as_ref(), device)?;
+    load_planned(files, plan, n_threads, budget)
+}
+
+/// The load of `load_files` once its plan is made.
+fn load_planned(
+    files: Box<dyn ModelFiles>,
+    plan: ModelPlan,
+    n_threads: i32,
+    budget: &Arc<EngineBudget>,
+) -> Result<Model, LoadModelError> {
+    let real_model_path = files.entry_path();
     // Reserved before any llama.cpp code runs, so a refused load costs
     // nothing (specs/0004, CAP-3; specs/0022, MEM-6).
     let ModelPlan {
         shape,
         model_memory,
         projector_header,
+        device: planned_device,
+        use_mmap,
         reserved_bytes,
-    } = plan_model(files.as_ref(), device)?;
-    let memory = budget.reserve(reserved_bytes, "The language model")?;
+        held_bytes,
+    } = plan;
+    let mut memory = budget.reserve(reserved_bytes, "The language model")?;
 
-    let (placement, model_params) = match device {
-        ComputeDevice::Cpu { repack } => (
+    // Borrowed by the runtime's parameters until the load returns, so it is
+    // declared before them and outlives them.
+    let mut host_experts = None;
+    let (placement, gpu_placement, model_params) = match planned_device {
+        PlannedDevice::Cpu { repack } => (
             Placement::Cpu,
+            None,
             LlamaModelParams::default()
                 .with_devices(&[])?
                 .with_n_gpu_layers(0)
-                .with_use_extra_bufts(repack),
+                .with_use_extra_bufts(repack)
+                .with_use_mmap(use_mmap),
         ),
-        ComputeDevice::Gpu => {
-            let offload = memory::plan_gpu_offload(entry_bytes_of(files.as_ref())?)?;
-            // After offloading, llama.cpp keeps the CPU-side tensors mapped,
-            // and a mapped fragment keeps the whole sealed copy resident.
-            // Without mmap the weights are read into their own buffers and
-            // the file is closed, so the copy is freed when the files drop.
-            // Loading then briefly holds the copy plus the CPU-side tensors,
-            // which llama.cpp puts in page-locked host buffers.
-            let use_mmap = !files.is_sealed_in_memory();
+        PlannedDevice::Gpu {
+            device_index,
+            placement,
+        } => {
+            if placement.splits_experts() {
+                host_experts = Some(memory::placement::host_expert_pattern(
+                    placement.host_expert_layers,
+                ));
+            }
             (
-                Placement::Gpu {
-                    device_index: offload.device_index,
-                },
+                Placement::Gpu { device_index },
+                Some(placement),
                 LlamaModelParams::default()
-                    .with_devices(&[offload.device_index])?
-                    .with_n_gpu_layers(offload.gpu_layers)
+                    .with_devices(&[device_index])?
+                    .with_n_gpu_layers(memory::ALL_LAYERS_ON_GPU)
                     .with_use_mmap(use_mmap),
             )
         }
@@ -727,14 +904,20 @@ pub fn load_files(
 
     info!(
         ?placement,
+        ?gpu_placement,
         n_threads,
+        use_mmap,
         weights = model_memory.weights,
         repack = model_memory.repack,
         reserved = reserved_bytes,
+        held = held_bytes,
         "Loading model"
     );
 
-    let model_params = pin!(model_params);
+    let mut model_params = pin!(model_params);
+    if let Some(pattern) = &host_experts {
+        model_params.as_mut().add_cpu_buft_override(pattern);
+    }
     let load_span = info_span!("model_load", path = %real_model_path.display());
     let _guard = load_span.enter();
 
@@ -769,19 +952,35 @@ pub fn load_files(
         )?),
         None => None,
     };
+    let digest = files.digest();
+    let version = files.version();
+
+    // A load that read the file holds none of it now, so letting the files
+    // go frees a sealed copy, and the reservation follows (specs/0126,
+    // MOE-17, MOE-19). Windows keeps the pinned handles while the model
+    // lives (specs/0002, WIN-9); its files are never sealed copies.
+    #[cfg(not(windows))]
+    drop(files);
+    if held_bytes < memory.bytes() {
+        if let Err(error) = memory.shrink_to(held_bytes) {
+            error!(%error, held_bytes, "The model's reservation could not shrink after its load");
+        }
+    }
 
     Ok(Model {
         language_model,
         projector,
-        digest: files.digest(),
-        version: files.version(),
+        digest,
+        version,
         placement,
+        gpu_placement,
+        files_released: !use_mmap,
         n_threads,
         budget: Arc::clone(budget),
         shape,
         model_memory,
         grammar_engine: std::sync::OnceLock::new(),
-        reserved_bytes,
+        reserved_bytes: memory.bytes(),
         _memory: memory,
         #[cfg(windows)]
         _verified_files: files,
@@ -1028,6 +1227,10 @@ impl<'a> Worker<'a> {
 }
 
 #[cfg(test)]
+#[path = "expert_load_tests.rs"]
+mod expert_load_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::CString;
@@ -1136,11 +1339,14 @@ mod tests {
 
     /// specs/0022, MEM-6: a CPU load reserves the estimated weights and
     /// repack copies plus the margin, refuses a budget one byte short of
-    /// that, and returns the bytes on drop.
+    /// that, and returns the bytes on drop. Where it reads a sealed copy it
+    /// reserves the copy too while loading and keeps each weight once after
+    /// (specs/0126, MOE-19).
     #[test]
     fn model_reservation_is_taken_refused_and_returned() {
         let test_store = crate::test_utils::signed_test_store();
-        let reservation = crate::test_utils::test_model_reservation(true);
+        let reservation = crate::test_utils::test_model_load_peak(true);
+        let held = crate::test_utils::test_model_reservation(true);
 
         let short_budget = EngineBudget::new(reservation - 1, NonZeroU32::new(1).unwrap())
             .expect("Failed to make the short budget");
@@ -1185,7 +1391,7 @@ mod tests {
             &exact_budget,
         )
         .expect("Failed to load the test model within its exact budget");
-        assert_eq!(exact_budget.reserved_bytes(), reservation);
+        assert_eq!(exact_budget.reserved_bytes(), held);
         // specs/0012, EXP-11: the model names the bundle it came from.
         assert_eq!(model.digest(), test_store.digest);
         assert_eq!(model.version(), 1);

@@ -320,3 +320,16 @@ pub fn site_directory(site: &Site, name: &str) -> PathBuf {
     anet_test_support::private_directory(&directory);
     directory
 }
+
+/// Whether this build's CPU kernels repack any weight of the test model,
+/// which decides whether a load of its sealed copy reads it or maps it
+/// (specs/0126, MOE-17).
+pub fn build_repacks_the_test_model() -> bool {
+    let path = std::env::var("TEST_MODEL").expect("TEST_MODEL is not set");
+    let header = anet_gguf::read(Path::new(&path)).expect("the test model's header");
+    let repack_cpu = anet_explain::memory::RepackCpu::of_build();
+    anet_explain::memory::model_memory(&header, &repack_cpu, true)
+        .expect("the test model's estimate")
+        .repack
+        > 0
+}

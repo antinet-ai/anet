@@ -15,6 +15,11 @@ pub enum MemoryError {
     #[error("Model does not fit in GPU memory. Required: ~{required_gb:.1} GB, available: ~{available_gb:.1} GB")]
     InsufficientGpuMemory { required_gb: f64, available_gb: f64 },
 
+    #[error(
+        "The model's weights other than its experts, and its context, need {needed_bytes} bytes on the GPU, which has {free_bytes} free (specs/0126, MOE-10)"
+    )]
+    CardTooSmallForNonExperts { needed_bytes: u64, free_bytes: u64 },
+
     #[error("GPU was requested, but no GPU device is available")]
     NoGpuDevice,
 
@@ -49,6 +54,9 @@ pub enum MemoryError {
 
     #[error("Could not read the model's GGUF header: {0}")]
     Header(#[from] anet_gguf::GgufError),
+
+    #[error("The model's experts were refused: {0}")]
+    Experts(#[from] anet_gguf::experts::ExpertError),
 
     #[error("The model's metadata has no {0}")]
     MissingMetadata(String),
