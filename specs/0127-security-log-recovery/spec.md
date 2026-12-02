@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The decision "Recovering a security log with a cut-off last line" (`TODO.md`, found by specs/0120) |
 | Affects | `engine/crates/anet-trust` (`security_log.rs`, `errors.rs`, `tests/security_log.rs`), `security/threat-model.md`, `specs/0003-security-log/spec.md` (LOG-9 and LOG-10 withdrawn here) |
 | Approved by | Ibrahim Rayamah, 2026-12-02 ("decide on this … the customer is the priority") |
@@ -52,12 +52,12 @@ A **cut-off write** is the bytes after the last line break of a record file, or 
 
 | Requirement | Check | Evidence |
 |---|---|---|
-| SLR-1, SLR-4 | `reopening_checks_the_newest_file_against_the_key_state` changed: a complete record with bytes cut from its end is refused as a cut complete record; every other case as before. | Owed |
-| SLR-2, SLR-5, SLR-7 | `a_cut_off_write_is_recovered_in_a_new_file`: a log whose newest file ends with part of a line and whose key state is for that line opens; the cut-off file is byte for byte as it was; a new file named after the next sequence number starts with `log_recovered` carrying the offset, length and SHA-256; further records go to the new file; the whole log exports and verifies against the initial key and head. | Owed |
-| SLR-3, SLR-8 | `a_file_holding_only_a_cut_off_write_is_moved_aside`: the same after a rotation whose first line was cut; and a recovery whose own first line is cut is recovered again on the next open, with both cut-off writes kept. | Owed |
-| SLR-6 | `an_export_skips_a_cut_off_write_only_where_it_was_recorded`: an older file with bytes appended after its last line and no matching `log_recovered` fails to export; a recovered file exports. | Owed |
-| SLR-9 | Unit check of the kind's name, category and outcome in the recovery test. | Owed |
-| All | `cargo fmt --all -- --check`; `cargo clippy -p anet-trust --all-targets -- -D warnings`; `cargo test -p anet-trust`; the crates that export logs in their tests (`anet-records`, `anet-access`, `anet-cli`, `anet-audit`). | Owed |
+| SLR-1, SLR-4 | `reopening_checks_the_newest_file_against_the_key_state` changed: a complete record with bytes cut from its end is refused as a cut complete record; every other case as before. Added: `a_cut_complete_record_is_refused` in `tests/security_log_recovery.rs`. | macOS arm64 and the Linux arm64 container, 2026-12-02: both pass; on the code as it was the reopen test's cut was refused as `IncompleteLastRecord`, which a crash could also produce. |
+| SLR-2, SLR-5, SLR-7 | `a_cut_off_write_is_recovered_in_a_new_file`: a log whose newest file ends with part of a line and whose key state is for that line opens; the cut-off file is byte for byte as it was; a new file named after the next sequence number starts with `log_recovered` carrying the offset, length and SHA-256; further records go to the new file; the whole log exports and verifies against the initial key and head. Also `a_recovered_log_rotates_and_verifies`. | macOS arm64 and the Linux arm64 container, 2026-12-02: both pass. |
+| SLR-3, SLR-8 | `a_file_holding_only_a_cut_off_write_is_moved_aside`: the same after a rotation whose first line was cut; and a recovery whose own first line is cut is recovered again on the next open, with both cut-off writes kept. Also `a_recovery_cut_off_before_its_first_record_is_finished`: an empty file left by a recovery cut off before its first record takes the recovery record. | macOS arm64 and the Linux arm64 container, 2026-12-02: both pass; the second name for a moved file (`-2`) is taken when `-1` exists. |
+| SLR-6 | `an_export_skips_a_cut_off_write_only_where_it_was_recorded`: an older file with bytes appended after its last line and no matching `log_recovered` fails to export; a recovered file exports. | macOS arm64 and the Linux arm64 container, 2026-12-02: passes; a newest file with a cut-off write not yet recovered also fails to export. |
+| SLR-9 | Unit check of the kind's name, category and outcome in the recovery test. | macOS arm64 and the Linux arm64 container, 2026-12-02: every recovery record checked is `log_recovered`, category `log`, outcome `failed`. |
+| All | `cargo fmt --all -- --check`; `cargo clippy -p anet-trust --all-targets -- -D warnings`; `cargo test -p anet-trust`; the crates that export logs in their tests (`anet-records`, `anet-access`, `anet-cli`, `anet-audit`). | macOS arm64, 2026-12-02: fmt clean; clippy clean on anet-trust and anet-audit; anet-trust lib 101, security_log 15, security_log_recovery 6, store 28, access 30; anet-records 18; anet-access 4 and 3; anet-audit 2 and 1, all passed. Linux arm64 container: security_log 15 and security_log_recovery 6 passed. `anet-cli`'s export tests not run here (they need the service set-up recipe); they call `export_records` on logs with no cut-off write, which reads as before. Windows owed (`TODO.md`). |
 
 ## Design
 
@@ -85,4 +85,5 @@ A **cut-off write** is the bytes after the last line break of a record file, or 
 
 ## Status log
 
+- 2026-12-02: Implemented. Every row has a run recorded on macOS and Linux; the Windows run is owed (`TODO.md`, "Not yet verified").
 - 2026-12-02: Drafted and approved. Ibrahim Rayamah, asked to decide the recovery of a cut-off security log, answered "decide on this … the customer is the priority". Chosen: automatic recovery at open that keeps every byte and records it; refusal kept for every case a crash cannot produce. LOG-9 and LOG-10 of specs/0003 are withdrawn and replaced by SLR-1 and SLR-5.

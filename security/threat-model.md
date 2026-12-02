@@ -156,7 +156,7 @@ A language model's requests are computed by one engine thread, several in the sa
 
 | Threat | Control | IDs | Shown on |
 |---|---|---|---|
-| Tampering with the security log | A hash chain with an evolving MAC key, append-only handles, one writer, fail-closed recording, verification against an initial key kept off the machine | LOG-1 to LOG-14 | macOS, Linux (LOG-5 and LOG-7 on Windows not run) |
+| Tampering with the security log | A hash chain with an evolving MAC key, append-only handles, one writer, fail-closed recording, verification against an initial key kept off the machine. A write cut off by a crash or a full disk is kept byte for byte, recorded by its offset, length and SHA-256, and the chain goes on in a new file at the next start; a record that was complete and lost bytes is still refused, and an export reads past a cut-off write only where its recovery is recorded | LOG-1 to LOG-8, LOG-11 to LOG-14, SLR-1 to SLR-9 | macOS, Linux (LOG-5 and LOG-7 on Windows not run; SLR not run on Windows) |
 | Tampering with the access store | Each file carries an HMAC tag under a key derived from the site key; owner and mode checks | ACC-20, ACC-21 | macOS (Windows DACL checks not run) |
 | Reading records from a stolen disk | Records sealed with AES-256-GCM under day keys; operators only as pseudonyms; old days crypto-shredded | REC-1 to REC-9, ACC-22 | macOS, Linux |
 | Reading or changing the store as another account | The store root must belong to the engine's account with no access for others | WIN-1 to WIN-6 (Windows), store checks on Unix | macOS, Linux |

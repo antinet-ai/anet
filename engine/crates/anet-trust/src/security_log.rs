@@ -34,6 +34,8 @@ const LOCK_FILE: &str = "security.lock";
 const RECORD_FILE_PREFIX: &str = "security-";
 const RECORD_FILE_SUFFIX: &str = ".jsonl";
 const RECORD_FILE_SEQ_DIGITS: usize = 20;
+const CUT_OFF_FILE_PREFIX: &str = "cut-off-";
+const CUT_OFF_FILE_SUFFIX: &str = ".bytes";
 const GENESIS: &[u8] = b"anet security log genesis v1";
 const KEY_EVOLUTION: &[u8] = b"anet security log key evolution";
 const HASH_MEMBER_START: &[u8] = b",\"hash\":\"";
@@ -216,6 +218,9 @@ pub enum SecurityEventKind {
     LogCreated,
     LogOpened,
     LogRotated,
+    /// A record write cut off by a crash or a full disk was kept and the
+    /// chain continued in a new file (specs/0127).
+    LogRecovered,
     LogStorageWarning,
     AccessStoreCreated,
     AccessStoreOpened,
@@ -299,6 +304,7 @@ impl SecurityEventKind {
             Self::LogCreated => "log_created",
             Self::LogOpened => "log_opened",
             Self::LogRotated => "log_rotated",
+            Self::LogRecovered => "log_recovered",
             Self::LogStorageWarning => "log_storage_warning",
             Self::AccessStoreCreated => "access_store_created",
             Self::AccessStoreOpened => "access_store_opened",
@@ -370,9 +376,11 @@ impl SecurityEventKind {
             | Self::BoardReplyRecorded
             | Self::RecordsShredded
             | Self::RecordsCreated => EventCategory::Decision,
-            Self::LogCreated | Self::LogOpened | Self::LogRotated | Self::LogStorageWarning => {
-                EventCategory::Log
-            }
+            Self::LogCreated
+            | Self::LogOpened
+            | Self::LogRotated
+            | Self::LogRecovered
+            | Self::LogStorageWarning => EventCategory::Log,
             Self::AccessStoreCreated
             | Self::AccessStoreOpened
             | Self::AccessStoreOpenRefused
@@ -481,6 +489,7 @@ impl SecurityEventKind {
             | Self::VisionWorkerStartRefused
             | Self::VisionBundleImportRefused => EventOutcome::Refused,
             Self::BundleVerificationFailed
+            | Self::LogRecovered
             | Self::LogStorageWarning
             | Self::PolicyError
             | Self::WorkerExited
@@ -508,6 +517,9 @@ impl SecurityEventKind {
             Self::LogCreated => "Created the security log",
             Self::LogOpened => "Opened the security log",
             Self::LogRotated => "Started a new security log record file",
+            Self::LogRecovered => {
+                "Kept a security log record write that was cut off and continued in a new file"
+            }
             Self::LogStorageWarning => {
                 "The security log record files exceed the configured warning size"
             }
@@ -780,69 +792,95 @@ impl SecurityLog {
     }
 
     /// Opens an existing log, checks the newest record file against the key
-    /// state (LOG-9) and records where this run begins.
+    /// state, recovers a record write cut off by a crash or a full disk
+    /// (specs/0127, SLR-1 to SLR-4) and records where this run begins.
     pub fn open(config: SecurityLogConfig) -> Result<Arc<Self>, SecurityLogError> {
         let directory = checked_directory(&config.directory)?;
         let lock_file = take_lock(&directory)?;
         let key_state = read_key_state(&directory)?;
-        let files = record_files(&directory)?;
-        let Some(newest) = files.last() else {
+        let mut files = record_files(&directory)?;
+        if files.is_empty() {
             return Err(SecurityLogError::KeyStateMismatch {
                 key_for: key_state.next_seq,
                 last_record: 0,
             });
-        };
-        let retained_bytes = files.iter().map(|file| file.bytes).sum();
+        }
 
-        let last = if newest.bytes == 0 {
-            // A rotation, or the creation of the log, was cut off between
-            // creating the file and writing its first record. The chain
-            // continues from the file before it, and the empty file is used
-            // as it was meant to be.
-            let last = match files.len().checked_sub(2).map(|index| &files[index]) {
-                Some(previous) => check_record_file(&previous.path, previous.first_seq)?,
-                None => LogHead {
-                    seq: 0,
-                    hash: Sha256Digest::of_bytes(GENESIS),
-                },
-            };
-            if newest.first_seq != last.seq + 1 {
-                return Err(SecurityLogError::FileNameMismatch {
-                    path: newest.path.clone(),
-                    seq: last.seq + 1,
-                });
-            }
-            last
-        } else {
-            check_record_file(&newest.path, newest.first_seq)?
+        // Every check runs before anything is written, moved or created.
+        let newest_holds_only_a_cut_off_write = match files.last() {
+            Some(newest) if newest.bytes > 0 => holds_only_a_cut_off_write(&newest.path)?,
+            _ => None,
         };
-        let last_record = last.seq;
+        let file_to_move_aside = match newest_holds_only_a_cut_off_write {
+            Some(cut_off_write) => files.pop().map(|file| (file, cut_off_write)),
+            None => None,
+        };
+        let point = find_continuation_point(&files)?;
+        let last_record = point.last.seq;
+        if let Some((file, _)) = &file_to_move_aside
+            && file.first_seq != last_record + 1
+        {
+            return Err(SecurityLogError::FileNameMismatch {
+                path: file.path.clone(),
+                seq: last_record + 1,
+            });
+        }
         let mut key = RecordKey {
             for_seq: key_state.next_seq,
             bytes: key_state.key_bytes()?,
         };
-        if key.for_seq == last_record {
-            // The process died after appending the last record and before
-            // storing the key for the next one, so the step is taken now.
-            key = key.evolve();
-            write_key_state(&directory, key_state.log_id, &key)?;
-        } else if key.for_seq != last_record + 1 {
-            return Err(SecurityLogError::KeyStateMismatch {
-                key_for: key.for_seq,
-                last_record,
+        // The process died after appending the last record and before
+        // storing the key for the next one, so the step is taken now.
+        let key_is_one_step_behind = key.for_seq == last_record;
+        if !key_is_one_step_behind && key.for_seq != last_record + 1 {
+            let cut_off_file = point
+                .cut_off_write
+                .as_ref()
+                .map(|(path, _)| path)
+                .or(file_to_move_aside.as_ref().map(|(file, _)| &file.path));
+            return Err(match cut_off_file {
+                Some(path) if key.for_seq > last_record + 1 => {
+                    SecurityLogError::CompleteRecordCut {
+                        path: path.clone(),
+                        key_for: key.for_seq,
+                        last_complete: last_record,
+                    }
+                }
+                _ => SecurityLogError::KeyStateMismatch {
+                    key_for: key.for_seq,
+                    last_record,
+                },
             });
         }
 
-        let current_file = open_append_only_file(&newest.path)?;
+        if key_is_one_step_behind {
+            key = key.evolve();
+            write_key_state(&directory, key_state.log_id, &key)?;
+        }
+        let moved_to = match &file_to_move_aside {
+            Some((file, _)) => Some(move_cut_off_file_aside(&directory, file)?),
+            None => None,
+        };
+        let (current_file, current_file_path, current_file_bytes) = match point.file {
+            ContinueIn::Existing { path, bytes } => (open_append_only_file(&path)?, path, bytes),
+            ContinueIn::Empty(path) => (open_append_only_file(&path)?, path, 0),
+            ContinueIn::New => {
+                let path = record_file_path(&directory, last_record + 1);
+                let file = create_append_only_file(&path)?;
+                sync_directory(&directory)?;
+                (file, path, 0)
+            }
+        };
+        let retained_bytes = files.iter().map(|file| file.bytes).sum();
         let log = Arc::new(Self {
             state: Mutex::new(WriterState {
                 next_seq: last_record + 1,
-                prev_hash: last.hash,
+                prev_hash: point.last.hash,
                 key,
                 log_id: key_state.log_id,
                 current_file,
-                current_file_path: newest.path.clone(),
-                current_file_bytes: newest.bytes,
+                current_file_path,
+                current_file_bytes,
                 retained_bytes,
                 warned_in_current_file: false,
                 broken: None,
@@ -852,11 +890,21 @@ impl SecurityLog {
             config,
             _lock_file: lock_file,
         });
+        if let Some((path, cut_off_write)) = &point.cut_off_write {
+            log.record(recovered_event(path, cut_off_write, None)?)?;
+        }
+        if let Some((file, cut_off_write)) = &file_to_move_aside {
+            log.record(recovered_event(
+                &file.path,
+                cut_off_write,
+                moved_to.as_deref(),
+            )?)?;
+        }
         log.record(
             SecurityEvent::new(SecurityEventKind::LogOpened, env!("CARGO_PKG_NAME"))
                 .field("log_id", key_state.log_id)
                 .field("head_seq", last_record)
-                .field("head_hash", last.hash),
+                .field("head_hash", point.last.hash),
         )?;
         Ok(log)
     }
@@ -1135,10 +1183,12 @@ pub fn export_records(
         if holds_nothing_wanted {
             continue;
         }
-        let mut lines = LineReader::open(&file.path)?;
+        let mut lines = LineReader::open(&file.path)?.keeping_cut_off_write();
+        let mut read_to_the_end = true;
         while let Some((line_number, line)) = lines.next_line()? {
             let parsed = parse_record(&line, &lines.location, line_number)?;
             if parsed.seq > to_seq {
+                read_to_the_end = false;
                 break;
             }
             if parsed.seq < from_seq {
@@ -1149,6 +1199,15 @@ pub fn export_records(
                 .and_then(|()| writer.write_all(b"\n"))
                 .map_err(io_error("write the export to", Path::new("the export")))?;
             written += 1;
+        }
+        if read_to_the_end && let Some(cut_off_write) = lines.take_cut_off_write() {
+            let recorded = match files.get(index + 1) {
+                Some(next) => recovery_is_recorded(&next.path, &file.path, &cut_off_write)?,
+                None => false,
+            };
+            if !recorded {
+                return Err(SecurityLogError::IncompleteLastRecord(file.path.clone()));
+            }
         }
     }
     if written != to_seq - from_seq + 1 {
@@ -1209,10 +1268,29 @@ impl ChainChecker {
     }
 }
 
-/// Reads a record file at open: every record must parse, hash correctly and
-/// chain to the one before it, and the file must end with a complete line.
-fn check_record_file(path: &Path, first_seq: u64) -> Result<LogHead, SecurityLogError> {
-    let mut lines = LineReader::open(path)?;
+/// A record write cut off by a crash or a full disk: the bytes after a
+/// record file's last line break, which are never changed (specs/0127).
+#[derive(Clone, Copy, Debug)]
+struct CutOffWrite {
+    at_byte: u64,
+    bytes: u64,
+    sha256: Sha256Digest,
+}
+
+/// What a record file holds: its last complete record, if any, and the
+/// cut-off write after it, if any.
+struct InspectedRecordFile {
+    head: Option<LogHead>,
+    cut_off_write: Option<CutOffWrite>,
+}
+
+/// Reads a record file at open: every complete record must parse, hash
+/// correctly and chain to the one before it.
+fn inspect_record_file(
+    path: &Path,
+    first_seq: u64,
+) -> Result<InspectedRecordFile, SecurityLogError> {
+    let mut lines = LineReader::open(path)?.keeping_cut_off_write();
     let mut checker: Option<ChainChecker> = None;
     while let Some((line_number, line)) = lines.next_line()? {
         let parsed = parse_record(&line, &lines.location, line_number)?;
@@ -1231,9 +1309,186 @@ fn check_record_file(path: &Path, first_seq: u64) -> Result<LogHead, SecurityLog
             }
         }
     }
-    checker
-        .map(|checker| checker.head())
-        .ok_or_else(|| SecurityLogError::IncompleteLastRecord(path.to_path_buf()))
+    Ok(InspectedRecordFile {
+        head: checker.map(|checker| checker.head()),
+        cut_off_write: lines.take_cut_off_write(),
+    })
+}
+
+/// The cut-off write a record file consists of, when it holds no line
+/// break at all: a file whose first record's write was cut off (SLR-3).
+fn holds_only_a_cut_off_write(path: &Path) -> Result<Option<CutOffWrite>, SecurityLogError> {
+    let mut lines = LineReader::open(path)?.keeping_cut_off_write();
+    if lines.next_line()?.is_some() {
+        return Ok(None);
+    }
+    Ok(lines.take_cut_off_write())
+}
+
+/// Where the chain continues at open, found before anything is written.
+struct ContinuationPoint {
+    last: LogHead,
+    /// A cut-off write after `last`, in the file named, still to be
+    /// recorded.
+    cut_off_write: Option<(PathBuf, CutOffWrite)>,
+    file: ContinueIn,
+}
+
+enum ContinueIn {
+    /// The newest file ends with a complete record.
+    Existing { path: PathBuf, bytes: u64 },
+    /// The newest file is empty: its creation, at the creation of the log,
+    /// a rotation or a recovery, was cut off before its first record.
+    Empty(PathBuf),
+    /// The newest file ends with a cut-off write and is never appended to
+    /// again, or there is no file: a file named after the next record is
+    /// created.
+    New,
+}
+
+fn find_continuation_point(files: &[RecordFile]) -> Result<ContinuationPoint, SecurityLogError> {
+    let genesis = LogHead {
+        seq: 0,
+        hash: Sha256Digest::of_bytes(GENESIS),
+    };
+    let Some(newest) = files.last() else {
+        return Ok(ContinuationPoint {
+            last: genesis,
+            cut_off_write: None,
+            file: ContinueIn::New,
+        });
+    };
+    if newest.bytes == 0 {
+        let (last, cut_off_write) = match files.len().checked_sub(2).map(|index| &files[index]) {
+            Some(previous) => {
+                let inspected = inspect_record_file(&previous.path, previous.first_seq)?;
+                let last = inspected
+                    .head
+                    .ok_or_else(|| SecurityLogError::IncompleteLastRecord(previous.path.clone()))?;
+                let cut_off_write = inspected
+                    .cut_off_write
+                    .map(|cut_off_write| (previous.path.clone(), cut_off_write));
+                (last, cut_off_write)
+            }
+            None => (genesis, None),
+        };
+        if newest.first_seq != last.seq + 1 {
+            return Err(SecurityLogError::FileNameMismatch {
+                path: newest.path.clone(),
+                seq: last.seq + 1,
+            });
+        }
+        return Ok(ContinuationPoint {
+            last,
+            cut_off_write,
+            file: ContinueIn::Empty(newest.path.clone()),
+        });
+    }
+    let inspected = inspect_record_file(&newest.path, newest.first_seq)?;
+    let last = inspected
+        .head
+        .ok_or_else(|| SecurityLogError::IncompleteLastRecord(newest.path.clone()))?;
+    Ok(match inspected.cut_off_write {
+        Some(cut_off_write) => ContinuationPoint {
+            last,
+            cut_off_write: Some((newest.path.clone(), cut_off_write)),
+            file: ContinueIn::New,
+        },
+        None => ContinuationPoint {
+            last,
+            cut_off_write: None,
+            file: ContinueIn::Existing {
+                path: newest.path.clone(),
+                bytes: newest.bytes,
+            },
+        },
+    })
+}
+
+/// Moves a record file holding only a cut-off write out of the record
+/// files, unchanged, so the file for its sequence number can be created
+/// (SLR-3). Returns the name it was given.
+fn move_cut_off_file_aside(
+    directory: &Path,
+    file: &RecordFile,
+) -> Result<String, SecurityLogError> {
+    let mut attempt: u32 = 1;
+    loop {
+        let name = format!(
+            "{CUT_OFF_FILE_PREFIX}{:0RECORD_FILE_SEQ_DIGITS$}-{attempt}{CUT_OFF_FILE_SUFFIX}",
+            file.first_seq
+        );
+        let target = directory.join(&name);
+        if !path_exists(&target)? {
+            fs::rename(&file.path, &target).map_err(io_error("move aside", &file.path))?;
+            sync_directory(directory)?;
+            return Ok(name);
+        }
+        attempt = attempt.checked_add(1).ok_or_else(|| SecurityLogError::Io {
+            action: "move aside",
+            path: file.path.clone(),
+            source: std::io::Error::other("every name for a cut-off write is taken"),
+        })?;
+    }
+}
+
+/// A record file's name, which `record_files` only accepts as ASCII.
+fn file_name_of(path: &Path) -> Result<&str, SecurityLogError> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| SecurityLogError::Io {
+            action: "name",
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "a security log record file must have a UTF-8 name",
+            ),
+        })
+}
+
+fn recovered_event(
+    path: &Path,
+    cut_off_write: &CutOffWrite,
+    moved_to: Option<&str>,
+) -> Result<SecurityEvent, SecurityLogError> {
+    let event = SecurityEvent::new(SecurityEventKind::LogRecovered, env!("CARGO_PKG_NAME"))
+        .field("file", file_name_of(path)?)
+        .field("cut_off_at_byte", cut_off_write.at_byte)
+        .field("cut_off_bytes", cut_off_write.bytes)
+        .field("cut_off_sha256", cut_off_write.sha256);
+    Ok(match moved_to {
+        Some(name) => event.field("moved_to", name),
+        None => event,
+    })
+}
+
+/// Whether the first record of `next_file` is the `log_recovered` record
+/// of `cut_off_write` at the end of `file` (SLR-6).
+fn recovery_is_recorded(
+    next_file: &Path,
+    file: &Path,
+    cut_off_write: &CutOffWrite,
+) -> Result<bool, SecurityLogError> {
+    #[derive(Deserialize)]
+    struct RecordedEvent {
+        event: String,
+        fields: BTreeMap<String, serde_json::Value>,
+    }
+    let mut lines = LineReader::open(next_file)?;
+    let Some((line_number, line)) = lines.next_line()? else {
+        return Ok(false);
+    };
+    parse_record(&line, &lines.location, line_number)?;
+    let recorded: RecordedEvent =
+        serde_json::from_slice(&line).map_err(|error| SecurityLogError::MalformedRecord {
+            location: lines.location.clone(),
+            line: line_number,
+            reason: error.to_string(),
+        })?;
+    let text_field = |name: &str| recorded.fields.get(name).and_then(|value| value.as_str());
+    Ok(recorded.event == SecurityEventKind::LogRecovered.name()
+        && text_field("file") == Some(file_name_of(file)?)
+        && text_field("cut_off_sha256") == Some(cut_off_write.sha256.to_string().as_str()))
 }
 
 fn parse_record(
@@ -1282,11 +1537,15 @@ fn parse_record(
 
 /// Hands out complete lines without their line break, and refuses a final
 /// line that has none, because a record is only durable once its line
-/// break is.
+/// break is. A reader of a record file may instead keep that final part as
+/// the file's cut-off write (specs/0127).
 struct LineReader<R> {
     reader: R,
     location: String,
     line_number: usize,
+    bytes_read: u64,
+    keeps_cut_off_write: bool,
+    cut_off_write: Option<Vec<u8>>,
 }
 
 impl LineReader<std::io::BufReader<fs::File>> {
@@ -1305,7 +1564,28 @@ impl<R: BufRead> LineReader<R> {
             reader,
             location: location.into(),
             line_number: 0,
+            bytes_read: 0,
+            keeps_cut_off_write: false,
+            cut_off_write: None,
         }
+    }
+
+    /// Ends at a final part without a line break instead of refusing it,
+    /// and keeps that part for `take_cut_off_write`.
+    fn keeping_cut_off_write(mut self) -> Self {
+        self.keeps_cut_off_write = true;
+        self
+    }
+
+    /// The final part without a line break, once the lines have run out,
+    /// with the byte offset where it starts.
+    fn take_cut_off_write(&mut self) -> Option<CutOffWrite> {
+        let bytes = self.cut_off_write.take()?;
+        Some(CutOffWrite {
+            at_byte: self.bytes_read - bytes.len() as u64,
+            bytes: bytes.len() as u64,
+            sha256: Sha256Digest::of_bytes(&bytes),
+        })
     }
 
     fn next_line(&mut self) -> Result<Option<(usize, Vec<u8>)>, SecurityLogError> {
@@ -1320,6 +1600,7 @@ impl<R: BufRead> LineReader<R> {
             return Ok(None);
         }
         self.line_number += 1;
+        self.bytes_read += bytes_read as u64;
         if line.last() != Some(&b'\n') {
             if line.len() > MAX_RECORD_BYTES {
                 return Err(SecurityLogError::RecordTooLong {
@@ -1328,9 +1609,15 @@ impl<R: BufRead> LineReader<R> {
                     limit: MAX_RECORD_BYTES,
                 });
             }
-            return Err(SecurityLogError::IncompleteLastRecord(PathBuf::from(
-                &self.location,
-            )));
+            if !self.keeps_cut_off_write {
+                return Err(SecurityLogError::IncompleteLastRecord(PathBuf::from(
+                    &self.location,
+                )));
+            }
+            // read_until stops short of a line break only at the end of the
+            // file, so nothing follows this part.
+            self.cut_off_write = Some(line);
+            return Ok(None);
         }
         line.pop();
         Ok(Some((self.line_number, line)))
