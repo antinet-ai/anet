@@ -144,6 +144,9 @@ impl Site {
 /// A running service and the log it writes to.
 struct Running {
     log: Arc<SecurityLog>,
+    /// The running service's own access control, for a test that changes a
+    /// principal or a session underneath it.
+    access: Arc<anet_trust::AccessControl>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<Result<(), ServeError>>>,
     socket_path: PathBuf,
@@ -153,6 +156,7 @@ impl Running {
     async fn start(site: &Site, engine: Arc<dyn Engine>) -> Self {
         let service = Service::open_with(site.config(), move |_| Ok(engine)).unwrap();
         let log = Arc::clone(&service.state().log);
+        let access = Arc::clone(&service.state().access);
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(service.run(async move {
             let _ = shutdown_rx.await;
@@ -169,6 +173,7 @@ impl Running {
         );
         Self {
             log,
+            access,
             shutdown: Some(shutdown_tx),
             task: Some(task),
             socket_path: site.socket_path.clone(),
@@ -233,6 +238,26 @@ impl Client {
         headers: &[(&str, &str)],
         body: Option<serde_json::Value>,
     ) -> (u16, String, Bytes) {
+        let response = self.open(method, path, headers, body).await;
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .map(|value| value.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, content_type, body)
+    }
+
+    /// Sends a request and answers with its head, leaving the body to the
+    /// caller: a streamed answer is still open then.
+    async fn open(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<serde_json::Value>,
+    ) -> hyper::Response<hyper::body::Incoming> {
         let mut request = hyper::Request::builder()
             .method(method)
             .uri(path)
@@ -247,19 +272,10 @@ impl Client {
             }
             None => Bytes::new(),
         };
-        let response = self
-            .sender
+        self.sender
             .send_request(request.body(Full::new(bytes)).unwrap())
             .await
-            .unwrap();
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .map(|value| value.to_str().unwrap().to_string())
-            .unwrap_or_default();
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        (status, content_type, body)
+            .unwrap()
     }
 
     async fn json(
@@ -325,6 +341,9 @@ enum StubEnding {
     Interrupted,
     /// The channel closes with no end on it (specs/0077, EFM-2).
     ClosedUnfinished,
+    /// The answer goes on, a token at a time, until it is stopped or
+    /// nobody reads it, as a long answer does.
+    Endless,
 }
 
 const STUB_FAILURE_CAUSE: &str = "llama.cpp failed computing the step";
@@ -466,6 +485,13 @@ impl Engine for StubEngine {
                     ));
                 }
                 StubEnding::ClosedUnfinished => drop(output_tx),
+                StubEnding::Endless => {
+                    while !stop_flag.load(Ordering::SeqCst)
+                        && output_tx.send(WriteOutput::Token("a".to_string())).is_ok()
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
             }
         });
         Ok(CompletionHandle::new(
@@ -1471,6 +1497,41 @@ async fn sessions_end_with_the_connection() {
     running.stop().await;
 }
 
+/// specs/0120 LCS-32: a program whose session the access layer ended is
+/// logged in again by its next request, on the same connection, instead of
+/// being refused once for the session the service still had cached.
+#[tokio::test]
+async fn a_program_whose_session_ended_is_logged_in_again_by_its_next_request() {
+    let site = Site::prepare(true, |_| {});
+    let running = Running::start(&site, StubEngine::new(vec!["x"])).await;
+    let mut client = running.connect().await;
+    let (status, body) = client.json("GET", "/v1/models", None, None).await;
+    assert_eq!(status, 200, "{body}");
+
+    let access = Arc::clone(&running.access);
+    tokio::task::spawn_blocking(move || {
+        let admin = access
+            .login_person(
+                anet_test_support::SECURITY_ADMIN,
+                &anet_trust::Password::new(anet_test_support::SECURITY_ADMIN_PASSWORD),
+            )
+            .unwrap();
+        access.set_enabled(&admin, "vendor-product", false).unwrap();
+        access.set_enabled(&admin, "vendor-product", true).unwrap();
+        access.logout(&admin).unwrap();
+    })
+    .await
+    .unwrap();
+
+    let (status, body) = client.json("GET", "/v1/models", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = client
+        .json("POST", "/v1/chat/completions", None, Some(chat_body("go")))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    running.stop().await;
+}
+
 /// SRV-7 at shutdown (specs/0017): a connection that closes as the service
 /// stops still has its sessions ended, and nothing is written after
 /// `serve_stopped`.
@@ -1636,6 +1697,31 @@ fn weather_tools() -> serde_json::Value {
             }
         }
     }])
+}
+
+/// specs/0120 LCS-37: with tools in effect a stop string applies to the
+/// reply, not to the JSON the reply arrives in, which it used to cut.
+#[tokio::test]
+async fn a_stop_string_with_tools_cuts_the_reply_and_not_its_json() {
+    let site = Site::prepare(true, |_| {});
+    let engine = StubEngine::new(vec!["{\"response\":\"It is 18 C in", " Lyon} today.\"}"]);
+    let running = Running::start(&site, engine).await;
+    let mut client = running.connect().await;
+
+    let mut body = chat_body("Weather in Lyon?");
+    body["tools"] = weather_tools();
+    body["stop"] = serde_json::json!(["}"]);
+    let (status, answer) = client
+        .json("POST", "/v1/chat/completions", None, Some(body))
+        .await;
+
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop", "{answer}");
+    assert_eq!(
+        answer["choices"][0]["message"]["content"],
+        "It is 18 C in Lyon"
+    );
+    running.stop().await;
 }
 
 /// VEN-12 to VEN-14, VEN-16, VEN-17 on the stub engine: the rendered
@@ -1983,17 +2069,26 @@ async fn start_networked_as(
     site: &Site,
     network: anet_serve::NetworkConfig,
 ) -> (Running, std::net::SocketAddr) {
+    start_networked_on(site, network, StubEngine::new(vec!["ok"])).await
+}
+
+async fn start_networked_on(
+    site: &Site,
+    network: anet_serve::NetworkConfig,
+    engine: Arc<StubEngine>,
+) -> (Running, std::net::SocketAddr) {
     let mut config = site.config();
     config.network = Some(network);
-    let engine = StubEngine::new(vec!["ok"]);
     let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
     let log = Arc::clone(&service.state().log);
+    let access = Arc::clone(&service.state().access);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(service.run(async move {
         let _ = shutdown_rx.await;
     }));
     let running = Running {
         log,
+        access,
         shutdown: Some(shutdown_tx),
         task: Some(task),
         socket_path: site.socket_path.clone(),
@@ -2120,6 +2215,91 @@ async fn the_network_listener_serves_persons_over_tls_1_3_only() {
     running.stop().await;
 }
 
+/// specs/0120 LCS-34: a streamed answer counts among its session's requests
+/// in flight until it has ended, and not only until its handler returned. A
+/// browser session spans connections, so it can hold several streams open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streamed_answer_is_in_flight_until_it_ends() {
+    let site = Site::prepare(false, |_| {});
+    let engine = StubEngine::ending_with(vec!["a"], StubEnding::Endless);
+    let (running, address) = start_networked_on(&site, network_config("server.key"), engine).await;
+    let connect = || async {
+        Client::over(
+            tls_connect(address, &[&tokio_rustls::rustls::version::TLS13])
+                .await
+                .unwrap(),
+        )
+        .await
+    };
+    let mut streaming = chat_body("go");
+    streaming["stream"] = true.into();
+    let mut first = connect().await;
+    let token = first.login("operator", PERSON_PASSWORD).await;
+    let bearer = format!("Bearer {token}");
+    let authorization = [("authorization", bearer.as_str())];
+
+    // The site's default lets a session have two requests in flight.
+    let first_stream = first
+        .open(
+            "POST",
+            "/v1/chat/completions",
+            &authorization,
+            Some(streaming.clone()),
+        )
+        .await;
+    assert_eq!(first_stream.status(), 200);
+    let mut second = connect().await;
+    let second_stream = second
+        .open(
+            "POST",
+            "/v1/chat/completions",
+            &authorization,
+            Some(streaming.clone()),
+        )
+        .await;
+    assert_eq!(second_stream.status(), 200);
+
+    let mut third = connect().await;
+    let (status, body) = third
+        .json(
+            "POST",
+            "/v1/chat/completions",
+            Some(&token),
+            Some(streaming.clone()),
+        )
+        .await;
+    assert_eq!(status, 429, "{body}");
+    assert_eq!(body["error"]["type"], "too_many_in_flight", "{body}");
+
+    // A stream whose reader left ends, and gives its place back.
+    drop(first_stream);
+    drop(first);
+    let mut given_back = false;
+    for _ in 0..200 {
+        let mut probe = connect().await;
+        let answer = probe
+            .open(
+                "POST",
+                "/v1/chat/completions",
+                &authorization,
+                Some(streaming.clone()),
+            )
+            .await;
+        if answer.status() == 200 {
+            given_back = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        given_back,
+        "the place of an ended stream was not given back"
+    );
+    drop(second_stream);
+    drop(second);
+    running.stop().await;
+}
+
 /// NET-4: connections over the bound are closed, and a peer that never
 /// finishes its handshake is dropped after ten seconds.
 #[tokio::test(flavor = "multi_thread")]
@@ -2165,6 +2345,31 @@ fn a_mismatched_key_stops_the_start() {
         panic!("the service opened with a mismatched key");
     };
     assert!(error.to_string().contains("network listener"), "{error}");
+}
+
+/// specs/0120 LCS-26, LCS-27: a start that fails after `serve_started` stops
+/// what it had started, removes its socket and records `serve_stopped`.
+#[tokio::test]
+async fn a_start_that_fails_after_serve_started_is_torn_down() {
+    let site = Site::prepare(false, |_| {});
+    let port_in_use = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut network = network_config("server.key");
+    network.address = port_in_use.local_addr().unwrap();
+    let mut config = site.config();
+    config.network = Some(network);
+    let engine = StubEngine::new(vec!["ok"]);
+    let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
+    let log = Arc::clone(&service.state().log);
+
+    let failed = service.run(std::future::pending::<()>()).await;
+
+    assert!(
+        matches!(failed, Err(anet_serve::ServeError::Listener(_))),
+        "{failed:?}"
+    );
+    assert!(!site.socket_path.exists());
+    assert_eq!(site.events_named(&log, "serve_started").len(), 1);
+    assert_eq!(site.events_named(&log, "serve_stopped").len(), 1);
 }
 
 // ---------------------------------------------------------------- certificate reload
@@ -2714,12 +2919,14 @@ async fn the_console_and_its_browser_session() {
     let engine = StubEngine::new(vec!["ok"]);
     let service = Service::open_with(config, move |_| Ok(engine)).unwrap();
     let log = Arc::clone(&service.state().log);
+    let access = Arc::clone(&service.state().access);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(service.run(async move {
         let _ = shutdown_rx.await;
     }));
     let running = Running {
         log,
+        access,
         shutdown: Some(shutdown_tx),
         task: Some(task),
         socket_path: site.socket_path.clone(),

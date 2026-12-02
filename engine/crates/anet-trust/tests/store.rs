@@ -192,6 +192,12 @@ fn source_changed_after_signing_is_refused_on_import() {
 
     let result = store.import(&site.access.engineer, &source);
     assert!(matches!(result, Err(StoreError::FileDigestMismatch { .. })));
+    // specs/0120 LCS-36: the copy that was refused is not left behind.
+    let left_in_staging: Vec<_> = fs::read_dir(site.store_root.join("staging"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left_in_staging.is_empty(), "{left_in_staging:?}");
 }
 
 #[test]

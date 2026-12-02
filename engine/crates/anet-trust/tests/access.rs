@@ -1415,6 +1415,167 @@ fn own_password_change_needs_the_current_one() {
     );
 }
 
+/// specs/0120 LCS-28: a wrong current password counts as a failed login, so
+/// an open session is no way to guess the password without limit.
+#[test]
+fn wrong_current_passwords_lock_the_principal() {
+    let site = Site::new();
+    let control = site.control();
+    let operator = &site.fixture.operator;
+    for _ in 0..4 {
+        let wrong = control.change_own_password(
+            operator,
+            &password("wrong password here"),
+            &password("turbine hall nine candles"),
+        );
+        assert!(matches!(wrong, Err(AccessError::LoginRefused)), "{wrong:?}");
+    }
+    assert!(site.events_named("principal_locked").is_empty());
+
+    let fifth = control.change_own_password(
+        operator,
+        &password("wrong password here"),
+        &password("turbine hall nine candles"),
+    );
+    assert!(matches!(fifth, Err(AccessError::LoginRefused)), "{fifth:?}");
+    let locked = site.last_event_named("principal_locked");
+    assert_eq!(locked["fields"]["subject"], pseudonym(&site, "operator"));
+
+    // The lock ended the session the guesses came from, and the right
+    // password no longer changes anything through it.
+    let after = control.change_own_password(
+        operator,
+        &password(PERSON_PASSWORD),
+        &password("turbine hall nine candles"),
+    );
+    assert!(matches!(after, Err(AccessError::SessionEnded)), "{after:?}");
+    assert!(
+        control
+            .login_person("operator", &password(PERSON_PASSWORD))
+            .is_err()
+    );
+}
+
+/// specs/0120 LCS-30: a changed credential ends the sessions opened with the
+/// old one; the session a person changes their own password from stays.
+#[test]
+fn a_credential_change_ends_the_sessions_of_the_old_credential() {
+    let site = Site::new();
+    let control = site.control();
+    let ended = |session: &Session| {
+        let result = control.authorize(session, Action::ReadDecisionRecords, Resource::Engine);
+        matches!(result, Err(AccessError::SessionEnded))
+    };
+    let operator = &site.fixture.operator;
+    let elsewhere = control
+        .login_person("operator", &password(PERSON_PASSWORD))
+        .unwrap();
+
+    control
+        .change_own_password(
+            operator,
+            &password(PERSON_PASSWORD),
+            &password("turbine hall nine candles"),
+        )
+        .unwrap();
+    assert!(ended(&elsewhere));
+    assert_eq!(
+        site.last_event_named("session_ended")["fields"]["reason"],
+        "credential_changed"
+    );
+    assert!(!ended(operator));
+
+    control
+        .set_password(
+            &site.fixture.security_admin,
+            "operator",
+            &password("reset by the administrator"),
+        )
+        .unwrap();
+    assert!(ended(operator));
+
+    let product = &site.fixture.product;
+    assert!(!ended(product));
+    let new_keys = SignerKeyPair::generate().unwrap();
+    control
+        .register_program_keys(
+            &site.fixture.security_admin,
+            "vendor-product",
+            &new_keys.public_keys().unwrap(),
+        )
+        .unwrap();
+    assert!(ended(product));
+}
+
+/// specs/0120 LCS-29: a principal disabled while its password is being
+/// checked gets no session. Password checks run one at a time, so three
+/// other logins queued first hold this one in its check long enough for the
+/// administrator's change to land.
+#[test]
+fn a_principal_disabled_during_its_login_gets_no_session() {
+    let site = Site::new();
+    let control = site.control();
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                let _ = control.login_person("engineer", &password("wrong password here"));
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let login = scope.spawn(|| control.login_person("operator", &password(PERSON_PASSWORD)));
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        control
+            .set_enabled(&site.fixture.security_admin, "operator", false)
+            .unwrap();
+
+        let outcome = login.join().unwrap();
+        assert!(
+            matches!(outcome, Err(AccessError::LoginRefused)),
+            "{outcome:?}"
+        );
+    });
+    let refusals = site.events_named("login_refused");
+    assert!(
+        refusals
+            .iter()
+            .any(|record| record["fields"]["reason"] == "the principal changed during the login"),
+        "{refusals:?}"
+    );
+}
+
+/// A lock that has run out is not listed as a lock.
+#[test]
+fn a_lock_that_ran_out_is_not_listed() {
+    let site = Site::new();
+    let control = site.control();
+    for _ in 0..5 {
+        assert!(
+            control
+                .login_person("operator", &password("wrong password here"))
+                .is_err()
+        );
+    }
+    let lock_of_operator = |admin: &Session| {
+        control
+            .principals(admin)
+            .unwrap()
+            .into_iter()
+            .find(|principal| principal.name == "operator")
+            .unwrap()
+            .locked_until
+    };
+    assert!(lock_of_operator(site.admin()).is_some());
+    // The fixture's own sessions are idle past their limit by then.
+    site.fixture.clock.advance(Duration::minutes(16));
+    let admin_again = control
+        .login_person(
+            anet_test_support::SECURITY_ADMIN,
+            &password(anet_test_support::SECURITY_ADMIN_PASSWORD),
+        )
+        .unwrap();
+    assert!(lock_of_operator(&admin_again).is_none());
+}
+
 /// ACC-13: settings are bounded and only a ConfigureAdmin changes them.
 #[test]
 fn settings_are_bounded() {

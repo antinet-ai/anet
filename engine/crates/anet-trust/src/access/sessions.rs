@@ -114,6 +114,8 @@ pub enum SessionEndReason {
     LoggedOut,
     EndedByAdmin,
     Displaced,
+    /// The principal's password or keys were replaced (specs/0120, LCS-30).
+    CredentialChanged,
 }
 
 impl SessionEndReason {
@@ -127,6 +129,7 @@ impl SessionEndReason {
             SessionEndReason::LoggedOut => "logged_out",
             SessionEndReason::EndedByAdmin => "ended_by_admin",
             SessionEndReason::Displaced => "displaced",
+            SessionEndReason::CredentialChanged => "credential_changed",
         }
     }
 }

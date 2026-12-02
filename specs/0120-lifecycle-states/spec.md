@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The lifecycle state findings of 2026-11-30 (`TODO.md`, "Lifecycle state findings") |
-| Affects | Part A: `engine/crates/anet-serve` (`scheduler.rs`, `engine.rs`, `decisions.rs`, `npu_card/chat.rs`), `anet-pipeline`, `anet-records` (`store.rs`), `anet-explain` (`engine_thread.rs`), `anet-client`, `anet-client-c`, `anet-host-helper` (`apply.rs`). Part B: `engine/crates/anet-serve/src/service.rs`. Part C1: `engine/crates/anet-trust/src/access` (`mod.rs`, `principals.rs`, `sessions.rs`). Later parts are added by amendment and name their own files. |
+| Affects | Part A: `engine/crates/anet-serve` (`scheduler.rs`, `engine.rs`, `decisions.rs`, `npu_card/chat.rs`), `anet-pipeline`, `anet-records` (`store.rs`), `anet-explain` (`engine_thread.rs`), `anet-client`, `anet-client-c`, `anet-host-helper` (`apply.rs`). Part B: `engine/crates/anet-serve/src/service.rs`. Part C1: `engine/crates/anet-trust/src/access` (`mod.rs`, `principals.rs`, `sessions.rs`). Part C2: `engine/crates/anet-serve` (`sessions.rs`, `api/mod.rs`, `api/stream.rs`, `api/model_import.rs`, `api/typed.rs`, `api/signed_bundle.rs`, `service.rs`), `engine/crates/anet-trust/src/store.rs`. Later parts are added by amendment and name their own files. |
 | Approved by | Ibrahim Rayamah, 2026-11-30 ("record and solve them, consider the entire project as context in order not to create a new problem while solving one") |
 
 ## Problem and outcome
@@ -50,6 +50,7 @@ In, Part A (this approval):
 In, added by amendment before their code is written:
 - Part B (added 2026-11-30): the service's start and stop sequence.
 - Part C1 (added 2026-11-30): a person's lockout, login and credential changes.
+- Part C2 (added 2026-11-30): the connection's cached program session, a streamed answer's place in flight, an import's staging directory.
 - Part C, further: the other medium-risk findings.
 - Part D: the low-risk findings that are defects.
 
@@ -95,6 +96,12 @@ Out:
 | LCS-29 | WHEN a login's password has been checked, the engine SHALL open the session only if, under the same lock that opens it, the principal is still enabled, still not locked, and still holds the password that was checked; otherwise it SHALL refuse the login and count nothing against the principal. |
 | LCS-30 | WHEN a SecurityAdmin sets a person's password or registers a program's keys, the engine SHALL end that principal's sessions, and WHEN a person changes their own password it SHALL end that person's other sessions, each with `session_ended` and the reason `credential_changed`. A session that changes its own principal's password stays open. |
 | LCS-31 | The listing of principals SHALL show a lock only while it holds. |
+| LCS-32 | WHEN a request arrives on a connection whose cached program session the access layer has ended, the service SHALL forget that session and log the peer in again for the same request, whatever route it is for. |
+| LCS-33 | The service SHALL forget a connection's cached program session only when that session has ended. |
+| LCS-34 | WHILE a chat answer started over the API is being generated, streamed or not, the service SHALL count its request among its session's requests in flight. |
+| LCS-35 | WHEN an import over the connection ends, by success, by refusal or by its request being dropped, the service SHALL remove that import's staging directory. |
+| LCS-36 | IF the model store refuses or fails an import after it began copying the bundle, THEN it SHALL remove the copy from its staging directory. |
+| LCS-37 | WHERE a chat request has tools in effect and stop strings, the service SHALL apply the stop strings to the reply text of the answer, and SHALL NOT apply them to the JSON the answer is generated as. |
 
 ## Verification
 
@@ -104,7 +111,7 @@ Out:
 | LCS-2 | Unit tests in `engine.rs` with a stub runtime: a model with a request in flight survives `unload_idle` at keep-alive 0 and a load that needs room; it is unloaded once the request ends. | macOS arm64, 2026-11-30: `room_is_made_from_the_longest_idle_model_and_never_from_one_in_use` and `the_idle_sweep_leaves_a_model_with_a_request_in_flight` pass on the table functions with a stub runtime. |
 | LCS-3 | Unit test in `engine.rs`: a runtime whose release blocks; a load of the same name started meanwhile begins only after the release ended. | macOS arm64, 2026-11-30: by review: `load`, `unload`, `unload_idle` and `unload_one_idle` are the only paths that load or release, and each holds `loading`; `tests/model.rs` (29 passed) and `tests/worker.rs` (11 passed) load, unload and make room through them. No unit test: it would need a signed store. |
 | LCS-4 | Unit test in `engine.rs`: load version 1, import version 2; the listing shows version 2 with `loaded: false`, and `loaded()` still names the model. | macOS arm64, 2026-11-30: `a_bundle_is_loaded_only_when_its_own_digest_is_in_memory` passes. |
-| LCS-5, LCS-6 | Unit tests in `npu_card/chat.rs` on the slot: `ensure_ready` returns while the slot is held; an answer stopped before `run` leaves a stand-in worker unasked. | Owed on Linux, where the card modules are compiled: `a_readiness_check_does_not_wait_for_a_busy_worker`, `a_readiness_check_starts_a_worker_where_there_is_none`, `an_answer_stopped_before_it_reaches_the_worker_starts_nothing`. |
+| LCS-5, LCS-6 | Unit tests in `npu_card/chat.rs` on the slot: `ensure_ready` returns while the slot is held; an answer stopped before `run` leaves a stand-in worker unasked. | Linux arm64 container, 2026-11-30: `a_readiness_check_does_not_wait_for_a_busy_worker`, `a_readiness_check_starts_a_worker_where_there_is_none` and `an_answer_stopped_before_it_reaches_the_worker_starts_nothing` pass (13 card chat unit tests passed). |
 | LCS-7 to LCS-10 | Tests in `decisions.rs` with a stub pipeline: a reader dropped mid-wait, then a second reader gets the text; a refused reader, then a permitted one gets the text; a wait whose explainer is gone gives a failure, twice. | macOS arm64, 2026-11-30: five tests in `decisions.rs` pass: a reader that leaves mid-wait, a refused reader, a lost explanation, a wait that panics, advice. They were written with the new slot, so none ran against the old one; the old slot's stuck state was read, not run. |
 | LCS-11 | Unit test in `anet-records`: the key file's folder made unwritable, an append fails, and after the folder is writable again the same day appends and reads back. | macOS arm64, 2026-11-30: `a_day_key_that_could_not_be_written_seals_nothing` failed on the code as it was (the key stayed in memory after the failed write) and passes now. |
 | LCS-12 to LCS-14 | Unit tests: a record stamped into a shredded day is refused; a key file with a day marked owed gets its event on the next `shred_day` and a second call is `NotShreddable`. | macOS arm64, 2026-11-30: `a_record_stamped_into_a_shredded_day_is_refused` and `a_shredding_cut_off_before_its_event_is_finished_by_a_retry` failed on the code as it was and pass now; `a_key_file_with_a_day_both_keyed_and_shredded_is_refused` passes. The whole suite: 18 passed. |
@@ -114,13 +121,18 @@ Out:
 | LCS-18, LCS-19, LCS-21 | Tests in `anet-client/tests` against the stub service: after a cut stream `next` is `None`; after `finish` a second request on the same connection answers; a refused logout clears the token. | macOS arm64, 2026-11-30: against a scripted service in `anet-client/src/lifecycle_tests.rs`: `a_stream_that_is_cut_ends_after_its_error` and `a_logout_refused_because_the_session_ended_forgets_the_token` fail with their fix taken out and pass with it; `a_stream_finished_after_a_bad_chunk_leaves_the_connection_usable` and `a_logout_that_failed_for_another_reason_keeps_the_token` pass. |
 | LCS-20 | Test in `anet-client-c`: a callback that calls `anet_client_chat` on its own client gets an error and the outer call still completes. | macOS arm64, 2026-11-30: `a_call_from_inside_a_stream_callback_is_refused_until_the_callback_returns` passes: the refusal, on a client call and before the client is read, and its end with the callback. |
 | LCS-22 to LCS-24 | Tests in `anet-host-helper/tests/helper.rs` with stand-in programs: the order of commands on success, the commands after a failed `up`, and the DNS servers carried into the new profile. A run against NetworkManager is owed (`TODO.md`). | macOS arm64, 2026-11-30: `an_address_change_brings_the_new_profile_up_before_it_removes_the_old`, `a_new_profile_that_does_not_come_up_is_undone`, `a_first_profile_that_does_not_come_up_is_removed` and `a_change_that_stopped_before_its_rename_is_finished_first` pass with stand-in programs (8 passed in all). A run against NetworkManager is owed (`TODO.md`). |
-| LCS-25 | Service test in `tests/vision.rs` (Linux, cgroup container): with `/v1/vision/events` open, the service is told to stop and returns within seconds, with `serve_stopped` recorded. | Owed |
-| LCS-26, LCS-27 | Service test in `tests/service.rs`: a network listener asked for on a port already in use; `run` returns the bind failure, the socket file is gone, and the log holds `serve_started` followed by `serve_stopped`. | Owed |
-| LCS-28 | `wrong_current_passwords_lock_the_principal` in `anet-trust/tests/access.rs`. | Owed |
-| LCS-29 | `a_principal_disabled_during_its_login_gets_no_session`: three other logins queued first hold the login in its password check while the principal is disabled; the refusal recorded is the new one. | Owed |
-| LCS-30 | `a_credential_change_ends_the_sessions_of_the_old_credential`: a person's own change, an administrator's reset and a program's new keys. | Owed |
-| LCS-31 | `a_lock_that_ran_out_is_not_listed`, with the test clock. | Owed |
-| All | `cargo fmt --all`; `cargo clippy --all-targets -- -D warnings` and `cargo test` on every crate touched. | Owed |
+| LCS-25 | Service test in `tests/vision.rs` (Linux, cgroup container): with `/v1/vision/events` open, the service is told to stop and returns within seconds, with `serve_stopped` recorded. | Linux arm64 cgroup container, 2026-11-30: `a_stop_is_not_held_by_an_open_events_stream` failed on the code as it was ("the stop waited for the open events stream: Elapsed") and passes now in 7 s. Part C2 later changed `service.rs` only in the import staging directory, which this test does not reach. |
+| LCS-26, LCS-27 | Service test in `tests/service.rs`: a network listener asked for on a port already in use; `run` returns the bind failure, the socket file is gone, and the log holds `serve_started` followed by `serve_stopped`. | macOS arm64, 2026-12-02: `a_start_that_fails_after_serve_started_is_torn_down` failed on the code as it was and passes now. |
+| LCS-28 | `wrong_current_passwords_lock_the_principal` in `anet-trust/tests/access.rs`. | macOS arm64, 2026-11-30: passes; the access suite 30 passed. |
+| LCS-29 | `a_principal_disabled_during_its_login_gets_no_session`: three other logins queued first hold the login in its password check while the principal is disabled; the refusal recorded is the new one. | macOS arm64, 2026-11-30: passes. |
+| LCS-30 | `a_credential_change_ends_the_sessions_of_the_old_credential`: a person's own change, an administrator's reset and a program's new keys. | macOS arm64, 2026-11-30: passes. |
+| LCS-31 | `a_lock_that_ran_out_is_not_listed`, with the test clock. | macOS arm64, 2026-11-30: passes. |
+| LCS-32, LCS-33 | Service test `a_program_whose_session_ended_is_logged_in_again_by_its_next_request`: the bound program's principal is disabled and enabled again under the running service; its next requests on the same connection answer 200. | macOS arm64, 2026-12-02: failed on the code as it was and passes now. |
+| LCS-34 | Service test `a_streamed_answer_is_in_flight_until_it_ends`: a browser session with two endless streams open is refused a third request as `too_many_in_flight`, and gets one once a stream's reader has left. | macOS arm64, 2026-12-02: on the code as it was the third request never came back (the test was still running after 60 s and was stopped); it passes now. |
+| LCS-35 | Unit test `a_staging_directory_is_removed_however_its_import_ends`; the import suites (`tests/bundles.rs`, `tests/typed.rs`, `tests/model.rs`). | macOS arm64, 2026-12-02: the unit test passes; bundles 1, typed 3 (5 need models not here and are ignored), model 29 passed. |
+| LCS-36 | `source_changed_after_signing_is_refused_on_import` in `anet-trust/tests/store.rs`, extended: after the refusal the store's staging directory is empty. | macOS arm64, 2026-12-02: passes; the store suite 28 passed. |
+| LCS-37 | Service test `a_stop_string_with_tools_cuts_the_reply_and_not_its_json` (the stop string `}`); unit tests `a_matcher_whose_stops_were_taken_emits_everything` and `a_reply_is_cut_at_the_stop_string_that_comes_first`. | macOS arm64, 2026-12-02: the service test failed on the code as it was and passes now; both unit tests pass. |
+| All | `cargo fmt --all`; `cargo clippy --all-targets -- -D warnings` and `cargo test` on every crate touched. | macOS arm64, 2026-12-02: `cargo fmt --all -- --check` clean; clippy with `-D warnings` clean on anet-serve, anet-trust, anet-access, anet-records and anet-pipeline (Part A crates on 2026-11-30); anet-serve: lib 102, service 39, model 29, worker 11, decisions 2, media 3, embeddings 3, typed 3, bundles 1 passed, none failed. Linux-only card and vision suites as in their rows. |
 
 ## Design
 
@@ -148,6 +160,16 @@ One rule runs through every fix: the lifecycle's state lives in one value, and i
 
 **A person's password (LCS-28 to LCS-31).** The count of a wrong password is one function, called by the login and by the change of one's own password. After a password check, which is done without the store's lock because it takes a tenth of a second or more, the store is read again under the lock: the session opens, the count rises or the new password is stored only if the principal is still enabled, unlocked and holding the password that was checked. A changed credential ends the sessions opened with the old one, with a reason of its own, `credential_changed`, added to the reasons of specs/0014 ACC-13. Alternative: keep the lock across the check. Rejected: every other access decision would wait behind each login's password check.
 
+**The cached program session (LCS-32, LCS-33).** The cache is checked against the access layer where it is read, in `authenticate`, so no route has to remember to forget an ended session; the hand-written forgetting in some thirty places stays and is now harmless where it was missing. Forgetting asks the access layer first and leaves a session that is still open alone.
+
+**A request in flight (LCS-34).** The in-flight slot moves from the started chat, which the handler drops when it returns the response, into the generation, which lives until the answer has ended. Connection-bound sessions cannot have a second request beside a stream, since HTTP/1 has one answer at a time; a browser session, which spans connections, can, and this is where the limit was not applied.
+
+**An import's staging directory (LCS-35).** The directory is a value that removes itself when dropped; the path that answers the caller removes it explicitly to report a failure. Not changed: the one-import lock is still released when a dropped request's handler goes, while its blocking import may run a little longer on its own staging directory; and the typed route takes no lock, since the store's own version gate refuses the second of two imports of one version.
+
+**The store's staging copy (LCS-36).** The copy, the version record and the move into place run as one step whose failure removes the staging copy before the refusal is returned. A retry of the same bundle after a cut-off import still works: it starts from an empty staging directory, as it did before.
+
+**Stop strings with tools (LCS-37).** A tool answer is generated as JSON under a grammar and is readable only whole. The stop strings are taken out of the generation before the answer is collected and applied to the reply text after it is parsed: the reply is cut at the stop string that comes first and the route reports that stop string as it does for a plain answer. Tool calls are not text and take no stop strings. Alternative: refuse a request that has both. Rejected: the OpenAI and Anthropic APIs accept both, and clients send both.
+
 ## Risks and open questions
 
 - Nothing here was found by a failing run, so each fix's test is written to fail on the code as it is; a test that passes before its fix is a finding of its own and is recorded.
@@ -157,6 +179,8 @@ One rule runs through every fix: the lifecycle's state lives in one value, and i
 
 ## Status log
 
+- 2026-12-02: Implemented. Every row has a run recorded; the runs owed on hardware not here (LCS-16 on a model with recurrent layers, LCS-22 to LCS-24 against NetworkManager) are in `TODO.md`. The findings not covered by LCS-1 to LCS-37 stay open in `TODO.md` for the next spec.
+- 2026-11-30: Part C2 added under the same instruction, before its code is committed: LCS-32 to LCS-37.
 - 2026-11-30: Part C1 added under the same instruction, before its code is committed: LCS-28 to LCS-31. Not taken up from the same finding: a program may hold `SecurityAdmin`, but the last-admin guards count people only, so a program never stands in for the last person; and a locked principal is refused before the decoy check, which specs/0014 ACC-8 asks for ("without verifying the password").
 - 2026-11-30: Part B added under the same instruction, before its code. The security log's cut-off last line was found to be specified (specs/0003) and moved out of scope as a decision for Ibrahim Rayamah; the connection deadline moved to Part C. Part A design text brought in line with what was built, no requirement changed: the idle sweep skips its turn while a load runs; the slot keeps `Waiting` behind a guard; the address change copies the old profile. Verification of LCS-3 is by review and the service suites, since a unit test would need a signed store; LCS-5 and LCS-6 run on Linux only, where the card modules are compiled; LCS-20 is a unit test of the refusal.
 - 2026-11-30: Drafted and approved. Ibrahim Rayamah's instruction after the findings were reported: "record and solve them, consider the entire project as context in order not to create a new problem while solving one". Choices delegated by that instruction and taken here: one spec in parts; an explicit unload keeps ending the answers in flight; a client whose connection ended is not reconnected.

@@ -716,14 +716,13 @@ async fn chat_completions(
     }
 }
 
-/// A chat that has its prompt in the context, with the in-flight slot it
-/// holds until the handler returns.
+/// A chat that has its prompt in the context. Its generation holds the
+/// request's in-flight slot until the answer has ended.
 pub struct StartedChat {
     pub generation: stream::Generation,
     pub model: String,
     pub stream: bool,
     pub tool_plan: Option<ToolPlan>,
-    _slot: InFlightSlot,
 }
 
 /// A bounded chat request that holds its in-flight slot, its permit and
@@ -772,13 +771,14 @@ async fn start_chat(
         .engine
         .complete(session, &model, bounded.conversation, bounded.options)
         .map_err(|error| state.settle(connection, error))?;
-    let generation = stream::Generation::start(handle, &model, bounded.stop, max_tokens).await?;
+    let generation = stream::Generation::start(handle, &model, bounded.stop, max_tokens)
+        .await?
+        .holding(slot);
     Ok(StartedChat {
         generation,
         model,
         stream: bounded.stream,
         tool_plan: bounded.tool_plan,
-        _slot: slot,
     })
 }
 

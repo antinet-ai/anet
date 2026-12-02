@@ -146,10 +146,10 @@ pub(super) async fn import(
     validate_model_name(&description.name)?;
     let role = import_role(description.role.as_deref())?;
     let files = staged_files(&description, &role, settings.model_max_import_bytes)?;
-    let staging = crate::service::private_subdirectory(&state.import_directory)?;
+    let staging = crate::service::StagingDirectory::create(&state.import_directory)?;
     let outcome = async {
-        stage_files(&mut reader, &staging, &files).await?;
-        let staged_directory = staging.clone();
+        stage_files(&mut reader, staging.path(), &files).await?;
+        let staged_directory = staging.path().to_path_buf();
         let session_for_import = session.clone();
         let store = Arc::clone(&state.store);
         let spec = BundleSpec {
@@ -170,7 +170,7 @@ pub(super) async fn import(
         .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
     }
     .await;
-    let removed = std::fs::remove_dir_all(&staging).map_err(ServeError::io("remove", &staging));
+    let removed = staging.remove();
     let digest = outcome.map_err(|error| state.settle(&connection, error))?;
     removed?;
     Ok(Json(ImportResponse {

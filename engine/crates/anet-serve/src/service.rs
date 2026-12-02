@@ -276,114 +276,137 @@ impl Service {
             None => started.field("release", "development"),
         };
         state.log.record(started)?;
-        let (stop_closer, closer_stop) = tokio::sync::oneshot::channel();
-        let closer = tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_rx, closer_stop));
-        #[cfg(unix)]
-        if let Some(vision) = &state.vision {
-            vision.start()?;
+
+        // Both listeners and the vision worker stop on the same signal.
+        let (stop, _) = tokio::sync::watch::channel(false);
+        let mut running = Running::new(stop);
+        let endpoints = Endpoints {
+            local: listener,
+            closed_connections: closed_rx,
+            network,
+            max_network_connections: settings.max_network_connections as usize,
+        };
+        let served = serve_until_stopped(&state, &mut running, endpoints, shutdown, ready).await;
+        let stopped = running.stop(&state, &listener_path).await;
+        served?;
+        stopped
+    }
+}
+
+/// What the service has started since `serve_started`, kept as each part
+/// starts, so that one teardown stops exactly that whether the service was
+/// told to stop or a step of its start failed (specs/0120, LCS-26, LCS-27).
+struct Running {
+    stop: tokio::sync::watch::Sender<bool>,
+    session_closer: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    )>,
+    /// Stops the vision worker as soon as the stop signal comes.
+    vision_stop: Option<tokio::task::JoinHandle<Result<(), ServeError>>>,
+    keep_alive: Option<tokio::task::JoinHandle<()>>,
+    /// Turns the caller's shutdown into the stop signal.
+    stop_relay: Option<tokio::task::JoinHandle<()>>,
+    network_listener: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+    certificate_watcher: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Running {
+    fn new(stop: tokio::sync::watch::Sender<bool>) -> Self {
+        Self {
+            stop,
+            session_closer: None,
+            vision_stop: None,
+            keep_alive: None,
+            stop_relay: None,
+            network_listener: None,
+            certificate_watcher: None,
         }
-        let keep_alive = tokio::spawn(keep_alive_loop(state.clone()));
-        let app = router(state.clone());
-        // Both listeners stop on the same signal.
-        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-        let stopping = tokio::spawn(async move {
-            shutdown.await;
-            let _ = stop_tx.send(true);
-        });
-        let stopped_on = |mut receiver: tokio::sync::watch::Receiver<bool>| async move {
-            let _ = receiver.wait_for(|stop| *stop).await;
+    }
+
+    /// Resolves once the stop signal has been given.
+    fn stopped(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut stop = self.stop.subscribe();
+        async move {
+            // An error means the sender is gone, which only happens once the
+            // service is past its teardown.
+            let _ = stop.wait_for(|stop| *stop).await;
+        }
+    }
+
+    /// Stops everything that was started, in one order, and records
+    /// `serve_stopped`. Every step runs whatever an earlier one returned;
+    /// the first failure is the one reported.
+    async fn stop(self, state: &AppState, listener_path: &Path) -> Result<(), ServeError> {
+        let Self {
+            stop,
+            session_closer,
+            vision_stop,
+            keep_alive,
+            stop_relay,
+            network_listener,
+            certificate_watcher,
+        } = self;
+        // Given already when the service was told to stop; given here when
+        // its start failed, so the parts that wait for it end.
+        stop.send_replace(true);
+        if let Some(stop_relay) = stop_relay {
+            stop_relay.abort();
+        }
+        let network_result = match network_listener {
+            Some(serving) => serving
+                .await
+                .map_err(|source| ServeError::BackgroundTask {
+                    task: "network listener",
+                    source,
+                })
+                .and_then(|served| served.map_err(ServeError::Listener)),
+            None => Ok(()),
         };
-        let network_served = match network {
-            Some(network) => {
-                let tcp = tokio::net::TcpListener::bind(network.address)
-                    .await
-                    .map_err(ServeError::Listener)?;
-                let client_authority = network.tls.client_authority;
-                let tls = TlsListener::new(
-                    tcp,
-                    network.tls.acceptor,
-                    settings.max_network_connections as usize,
-                    Arc::clone(&state.log),
-                    Arc::clone(&state.sessions),
-                    client_authority,
-                )
-                .map_err(ServeError::Listener)?;
-                let started = SecurityEvent::new(SecurityEventKind::NetworkListenerStarted, SOURCE)
-                    .display_field("address", tls.address())
-                    .field("certificate", network.tls.certificate);
-                let started = match client_authority {
-                    Some(authority) => started.field("client_authority", authority.to_string()),
-                    None => started,
-                };
-                state.log.record(started)?;
-                let certificate_watcher = network.reload_from.map(|files| {
-                    crate::certificate_reload::watch_certificate_files(
-                        files,
-                        network.tls.identity,
-                        network.tls.provider,
-                        Arc::clone(&state.log),
-                    )
-                });
-                let network_app = app.clone();
-                let serving = tokio::spawn(
-                    axum::serve(
-                        tls,
-                        network_app.into_make_service_with_connect_info::<ConnectionInfo>(),
-                    )
-                    .with_graceful_shutdown(stopped_on(stop_rx.clone()))
-                    .into_future(),
-                );
-                Some((serving, certificate_watcher))
+        let certificate_watcher_result = match certificate_watcher {
+            Some(watcher) => {
+                watcher.abort();
+                wait_for_aborted("certificate watcher", watcher).await
             }
-            None => None,
+            None => Ok(()),
         };
-        ready();
-        let served = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<ConnectionInfo>(),
-        )
-        .with_graceful_shutdown(stopped_on(stop_rx))
-        .await;
-        stopping.abort();
-        let (network_result, certificate_watcher_result) = match network_served {
-            Some((serving, certificate_watcher)) => {
-                let network_result = serving
-                    .await
-                    .map_err(|source| ServeError::BackgroundTask {
-                        task: "network listener",
-                        source,
-                    })
-                    .and_then(|served| served.map_err(ServeError::Listener));
-                let certificate_watcher_result = match certificate_watcher {
-                    Some(watcher) => {
-                        watcher.abort();
-                        wait_for_aborted("certificate watcher", watcher).await
-                    }
-                    None => Ok(()),
-                };
-                (network_result, certificate_watcher_result)
+        let keep_alive_result = match keep_alive {
+            Some(keep_alive) => {
+                keep_alive.abort();
+                wait_for_aborted("keep-alive", keep_alive).await
             }
-            None => (Ok(()), Ok(())),
+            None => Ok(()),
         };
-        keep_alive.abort();
-        let keep_alive_result = wait_for_aborted("keep-alive", keep_alive).await;
-        let vision_result = stop_vision(&state).await;
+        let vision_result = match vision_stop {
+            Some(vision_stop) => vision_stop
+                .await
+                .map_err(|source| ServeError::BackgroundTask {
+                    task: "vision worker stop",
+                    source,
+                })
+                .and_then(|stopped| stopped),
+            None => Ok(()),
+        };
         // The tasks go first: a pipeline finishes its queued explanations on
         // the engine before the engine's models are unloaded (EXP-2).
         state.tasks.stop();
         state.typed.stop();
-        let stop_result = stop_models(&state);
-        let _ = stop_closer.send(());
-        let closer_result = closer.await.map_err(|source| ServeError::BackgroundTask {
-            task: "session closer",
-            source,
-        });
-        remove_listener(&listener_path);
+        let stop_result = stop_models(state);
+        let closer_result = match session_closer {
+            Some((stop_closer, closer)) => {
+                let _ = stop_closer.send(());
+                closer.await.map_err(|source| ServeError::BackgroundTask {
+                    task: "session closer",
+                    source,
+                })
+            }
+            None => Ok(()),
+        };
+        remove_listener(listener_path);
         let stopped = state
             .log
             .record(SecurityEvent::new(SecurityEventKind::ServeStopped, SOURCE))
             .map_err(ServeError::from);
-        served.map_err(ServeError::Listener)?;
         network_result?;
         certificate_watcher_result?;
         keep_alive_result?;
@@ -393,6 +416,109 @@ impl Service {
         stopped?;
         Ok(())
     }
+}
+
+/// Where the service listens, bound or about to be.
+struct Endpoints {
+    local: PeerListener,
+    /// The connections the listeners report closed, for the session closer.
+    closed_connections: mpsc::UnboundedReceiver<u64>,
+    network: Option<Network>,
+    max_network_connections: usize,
+}
+
+/// Starts what the service runs beside its local listener, noting each part
+/// in `running` as it starts, and serves until the stop signal. A failure
+/// at any step returns at once; the caller's teardown stops what `running`
+/// holds by then.
+async fn serve_until_stopped(
+    state: &AppState,
+    running: &mut Running,
+    endpoints: Endpoints,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ready: impl FnOnce(),
+) -> Result<(), ServeError> {
+    let Endpoints {
+        local,
+        closed_connections,
+        network,
+        max_network_connections,
+    } = endpoints;
+    let (stop_closer, closer_stop) = tokio::sync::oneshot::channel();
+    let closer =
+        tokio::spawn(Arc::clone(&state.sessions).run_closer(closed_connections, closer_stop));
+    running.session_closer = Some((stop_closer, closer));
+
+    // The streams only the vision worker ends would hold the listeners'
+    // wait for their connections for ever, so the worker stops as soon as
+    // the signal comes and not after that wait (specs/0120, LCS-25). The
+    // task is noted before the worker starts: a start that fails part-way
+    // is stopped by it too.
+    let stopped = running.stopped();
+    let state_for_vision = state.clone();
+    running.vision_stop = Some(tokio::spawn(async move {
+        stopped.await;
+        stop_vision(&state_for_vision).await
+    }));
+    #[cfg(unix)]
+    if let Some(vision) = &state.vision {
+        vision.start()?;
+    }
+    running.keep_alive = Some(tokio::spawn(keep_alive_loop(state.clone())));
+    let app = router(state.clone());
+    let stop = running.stop.clone();
+    running.stop_relay = Some(tokio::spawn(async move {
+        shutdown.await;
+        stop.send_replace(true);
+    }));
+    if let Some(network) = network {
+        let tcp = tokio::net::TcpListener::bind(network.address)
+            .await
+            .map_err(ServeError::Listener)?;
+        let client_authority = network.tls.client_authority;
+        let tls = TlsListener::new(
+            tcp,
+            network.tls.acceptor,
+            max_network_connections,
+            Arc::clone(&state.log),
+            Arc::clone(&state.sessions),
+            client_authority,
+        )
+        .map_err(ServeError::Listener)?;
+        let started = SecurityEvent::new(SecurityEventKind::NetworkListenerStarted, SOURCE)
+            .display_field("address", tls.address())
+            .field("certificate", network.tls.certificate);
+        let started = match client_authority {
+            Some(authority) => started.field("client_authority", authority.to_string()),
+            None => started,
+        };
+        state.log.record(started)?;
+        running.certificate_watcher = network.reload_from.map(|files| {
+            crate::certificate_reload::watch_certificate_files(
+                files,
+                network.tls.identity,
+                network.tls.provider,
+                Arc::clone(&state.log),
+            )
+        });
+        let network_app = app.clone();
+        running.network_listener = Some(tokio::spawn(
+            axum::serve(
+                tls,
+                network_app.into_make_service_with_connect_info::<ConnectionInfo>(),
+            )
+            .with_graceful_shutdown(running.stopped())
+            .into_future(),
+        ));
+    }
+    ready();
+    axum::serve(
+        local,
+        app.into_make_service_with_connect_info::<ConnectionInfo>(),
+    )
+    .with_graceful_shutdown(running.stopped())
+    .await
+    .map_err(ServeError::Listener)
 }
 
 /// The SHA-256 of the first certificate of a PEM chain, as recorded when the
@@ -711,6 +837,47 @@ pub fn private_subdirectory(parent: &Path) -> Result<PathBuf, ServeError> {
     Ok(directory)
 }
 
+/// One import's staging directory, removed when the import is over however
+/// it ends: finished, refused, or dropped because the caller left while
+/// the files were still arriving (specs/0120, LCS-35).
+pub(crate) struct StagingDirectory {
+    path: PathBuf,
+    removed: bool,
+}
+
+impl StagingDirectory {
+    pub(crate) fn create(parent: &Path) -> Result<Self, ServeError> {
+        Ok(Self {
+            path: private_subdirectory(parent)?,
+            removed: false,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Removes the directory now and reports a failure to, for the path
+    /// that answers the caller.
+    pub(crate) fn remove(mut self) -> Result<(), ServeError> {
+        self.removed = true;
+        std::fs::remove_dir_all(&self.path).map_err(ServeError::io("remove", &self.path))
+    }
+}
+
+impl Drop for StagingDirectory {
+    fn drop(&mut self) {
+        if self.removed {
+            return;
+        }
+        if let Err(error) = std::fs::remove_dir_all(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!(%error, "an import's staging directory could not be removed");
+        }
+    }
+}
+
 fn create_directory(path: &Path, may_exist: bool) -> Result<(), ServeError> {
     let builder = private_directory_builder();
     match builder.create(path) {
@@ -722,8 +889,28 @@ fn create_directory(path: &Path, may_exist: bool) -> Result<(), ServeError> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::socket_bind_error;
+    use super::{StagingDirectory, socket_bind_error};
     use std::path::Path;
+
+    #[test]
+    fn a_staging_directory_is_removed_however_its_import_ends() {
+        let imports = tempfile::tempdir().unwrap();
+
+        let dropped = StagingDirectory::create(imports.path()).unwrap();
+        let dropped_path = dropped.path().to_path_buf();
+        std::fs::write(dropped_path.join("model.gguf"), b"part of a model").unwrap();
+        drop(dropped);
+        assert!(!dropped_path.exists());
+
+        let finished = StagingDirectory::create(imports.path()).unwrap();
+        let finished_path = finished.path().to_path_buf();
+        finished.remove().unwrap();
+        assert!(!finished_path.exists());
+
+        let taken_away = StagingDirectory::create(imports.path()).unwrap();
+        std::fs::remove_dir_all(taken_away.path()).unwrap();
+        assert!(taken_away.remove().is_err());
+    }
 
     #[tokio::test]
     async fn a_too_long_socket_path_names_its_length() {

@@ -322,12 +322,28 @@ impl ChatModel for CardChatModel {
     }
 
     fn ensure_ready(&self) -> Result<(), ServeError> {
-        let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
-        if worker.is_none() {
-            *worker = Some((self.reload)().map_err(|error| worker_error(self.refuser, error))?);
-        }
-        Ok(())
+        start_worker_unless_busy(&self.worker, || (self.reload)())
+            .map_err(|error| worker_error(self.refuser, error))
     }
+}
+
+/// Starts a worker where the slot holds none. A slot that is held is running
+/// an answer, which starts a worker itself when it finds none, so there is
+/// nothing to do and nothing to wait for: the engine calls this under the
+/// lock every load and unload takes (specs/0120, LCS-5).
+fn start_worker_unless_busy<Worker, Failure>(
+    slot: &Mutex<Option<Worker>>,
+    start: impl FnOnce() -> Result<Worker, Failure>,
+) -> Result<(), Failure> {
+    let mut worker = match slot.try_lock() {
+        Ok(worker) => worker,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+    };
+    if worker.is_none() {
+        *worker = Some(start()?);
+    }
+    Ok(())
 }
 
 /// One answer, run on its own thread while the worker is held.
@@ -355,6 +371,11 @@ impl Answer {
     fn run(mut self) {
         let held = Arc::clone(&self.worker);
         let mut slot = held.lock().unwrap_or_else(PoisonError::into_inner);
+        // The caller may have left while this answer waited for the worker;
+        // an answer nobody reads is not started (specs/0120, LCS-6).
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         if slot.is_none() {
             match (self.reload)() {
                 Ok(worker) => *slot = Some(worker),
@@ -471,5 +492,69 @@ impl Answer {
                     .send(WriteOutput::Failed(GenerationFailure::Interrupted(message)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn a_readiness_check_does_not_wait_for_a_busy_worker() {
+        let slot: Mutex<Option<u32>> = Mutex::new(None);
+        let held = slot.lock().unwrap();
+        let started: Result<(), &str> =
+            start_worker_unless_busy(&slot, || panic!("a busy slot starts no worker"));
+        assert_eq!(started, Ok(()));
+        drop(held);
+        assert_eq!(*slot.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn a_readiness_check_starts_a_worker_where_there_is_none() {
+        let slot: Mutex<Option<u32>> = Mutex::new(None);
+        assert_eq!(start_worker_unless_busy(&slot, || Ok::<_, &str>(7)), Ok(()));
+        assert_eq!(*slot.lock().unwrap(), Some(7));
+
+        let kept: Result<(), &str> =
+            start_worker_unless_busy(&slot, || panic!("a worker is already held"));
+        assert_eq!(kept, Ok(()));
+
+        let empty: Mutex<Option<u32>> = Mutex::new(None);
+        assert_eq!(
+            start_worker_unless_busy(&empty, || Err("no card")),
+            Err("no card")
+        );
+        assert_eq!(*empty.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn an_answer_stopped_before_it_reaches_the_worker_starts_nothing() {
+        let reloads = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&reloads);
+        let (started_sender, mut started) = tokio::sync::oneshot::channel();
+        let (tokens, mut stream) = tokio::sync::mpsc::unbounded_channel();
+        let answer = Answer {
+            worker: Arc::new(Mutex::new(None)),
+            reload: Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Err(ElsewhereError::Failed("no worker in this test".to_string()))
+            }),
+            message: ToWorker::Shutdown,
+            frames: Vec::new(),
+            with_tools: false,
+            calls_to_answer: false,
+            refuser: "the test",
+            started: Some(started_sender),
+            tokens,
+            stopped: Arc::new(AtomicBool::new(true)),
+        };
+
+        answer.run();
+
+        assert_eq!(reloads.load(Ordering::SeqCst), 0);
+        assert!(started.try_recv().is_err());
+        assert!(stream.try_recv().is_err());
     }
 }

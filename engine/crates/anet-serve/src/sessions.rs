@@ -150,17 +150,19 @@ impl ConnectionSessions {
         if let Some(token) = bearer {
             return self.person_session(connection, token);
         }
-        if let Some(state) = self.lock().get(&connection.id) {
-            if let Some(session) = &state.program {
-                return Ok(session.clone());
-            }
-            if state.unbound_certificate {
-                return Err(ServeError::Access(
-                    anet_trust::errors::AccessError::UnboundCertificate(
-                        connection.peer.account.to_string(),
-                    ),
-                ));
-            }
+        if let Some(session) = self.open_program_session(connection)? {
+            return Ok(session);
+        }
+        if self
+            .lock()
+            .get(&connection.id)
+            .is_some_and(|state| state.unbound_certificate)
+        {
+            return Err(ServeError::Access(
+                anet_trust::errors::AccessError::UnboundCertificate(
+                    connection.peer.account.to_string(),
+                ),
+            ));
         }
         let executable = match self.access.peer_binding(&connection.peer.account) {
             Some(binding) if binding.executable_sha256.is_some() => {
@@ -348,10 +350,63 @@ impl ConnectionSessions {
         Ok(session)
     }
 
-    /// Forgets a cached program session the access layer has ended, so the
-    /// next request logs the peer in again.
+    /// The connection's cached program session, if the access layer still
+    /// holds it open. One it has ended, at its idle or lifetime limit or
+    /// with its principal, is forgotten here, so the request that finds it
+    /// logs the peer in again. The cache is checked in this one place: a
+    /// route that hits an ended session in some later step need not
+    /// remember to forget it (specs/0120, LCS-32).
+    fn open_program_session(
+        &self,
+        connection: &ConnectionInfo,
+    ) -> Result<Option<Session>, ServeError> {
+        let cached = self
+            .lock()
+            .get(&connection.id)
+            .and_then(|state| state.program.clone());
+        let Some(session) = cached else {
+            return Ok(None);
+        };
+        match self.access.check_session(&session) {
+            Ok(()) => Ok(Some(session)),
+            Err(anet_trust::errors::AccessError::SessionEnded) => {
+                self.uncache_program_session(connection, &session);
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Forgets the cached program session if the access layer has ended
+    /// it. The session that ended may be the person's, whose token is on
+    /// the same connection; a program session still open stays cached, or
+    /// the next request would open a second one beside it (specs/0120,
+    /// LCS-33). A failure of the check itself leaves the cache as it is:
+    /// the next request checks again and reports it.
     pub fn forget_program_session(&self, connection: &ConnectionInfo) {
-        if let Some(state) = self.lock().get_mut(&connection.id) {
+        let cached = self
+            .lock()
+            .get(&connection.id)
+            .and_then(|state| state.program.clone());
+        if let Some(session) = cached
+            && matches!(
+                self.access.check_session(&session),
+                Err(anet_trust::errors::AccessError::SessionEnded)
+            )
+        {
+            self.uncache_program_session(connection, &session);
+        }
+    }
+
+    /// Takes `ended` out of the cache, unless another request has put a
+    /// newer session there meanwhile.
+    fn uncache_program_session(&self, connection: &ConnectionInfo, ended: &Session) {
+        if let Some(state) = self.lock().get_mut(&connection.id)
+            && state
+                .program
+                .as_ref()
+                .is_some_and(|held| held.id() == ended.id())
+        {
             state.program = None;
         }
     }
