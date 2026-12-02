@@ -6,6 +6,7 @@
 //! way the runtime's own reader (`anet/src/gguf.cpp`) demands, so a header
 //! this crate accepts is one the runtime accepts too.
 
+pub mod experts;
 pub mod types;
 
 pub use types::{ALL_TYPES, TensorType};

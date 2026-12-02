@@ -86,8 +86,9 @@ struct LoadParameters {
 /// What the service holds for a model while a worker has it loaded.
 struct Held {
     connection: Arc<Connection>,
-    // Kept until the worker lets go of the model (WRK-5).
-    _bundle: VerifiedBundle,
+    // Kept until the worker lets go of the model (WRK-5), unless the
+    // worker read the files and holds none of them (specs/0126, MOE-18).
+    _bundle: Option<VerifiedBundle>,
     _reservation: MemoryReservation,
 }
 
@@ -112,7 +113,7 @@ impl ModelRuntime for WorkerRuntime {
         settings: &ServeSettings,
     ) -> Result<RuntimeModel<Self>, ServeError> {
         let embedding = info.role.is_embedding();
-        let device = compute_device(settings)?;
+        let device = compute_device(settings, embedding)?;
         let model = Arc::new_cyclic(|this| WorkerModel {
             parameters: LoadParameters {
                 name: info.name.clone(),
@@ -233,6 +234,11 @@ impl WorkerModel {
         }
         let this: Weak<dyn ReleasedWithWorker> = self.this.clone();
         connection.register_model(parameters.name.clone(), this);
+        // A worker that read the files holds none of them, so the verified
+        // copy is let go: on Linux a sealed copy is memory the service's
+        // cgroup would otherwise carry for the model's life. A reload
+        // verifies the bundle from the store again (WRK-10).
+        let bundle = (!facts.files_released).then_some(bundle);
         Ok(Held {
             connection,
             _bundle: bundle,
@@ -257,7 +263,7 @@ impl WorkerModel {
             embedding: parameters.embedding,
             device: match parameters.device {
                 ComputeDevice::Cpu { repack } => WireDevice::Cpu { repack },
-                ComputeDevice::Gpu => WireDevice::Gpu,
+                ComputeDevice::Gpu { .. } => WireDevice::Gpu,
             },
             context_tokens: parameters.context_tokens,
             engine: parameters.engine,
@@ -301,6 +307,8 @@ impl WorkerModel {
                 device: reply.device,
                 flash_attention: reply.flash_attention,
                 projector,
+                gpu_placement: reply.gpu_placement.map(|placement| (*placement).into()),
+                files_released: reply.files_released,
             },
             reply.reserved_bytes,
         ))

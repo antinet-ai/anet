@@ -42,8 +42,6 @@ const UNSUPPORTED: &[&str] = &[
     "dflash",
     "kimi-linear",
     "nanbeige",
-    "qwen35",
-    "qwen35moe",
     "qwen3next",
 ];
 
@@ -142,16 +140,23 @@ impl ModelShape {
             && keys.u32_or("attention.value_length_mla", 0)? != 0;
 
         let has_memory = !NO_MEMORY.contains(&architecture.as_str());
+        let qwen35_layers = match architecture.as_str() {
+            "qwen35" | "qwen35moe" => Some(keys.qwen35_layers(n_layer)?),
+            _ => None,
+        };
         let kv_layers_from_start = match architecture.as_str() {
             "gemma3n" => Some(20),
             "gemma4" | "gemma4-assistant" => {
                 let shared = keys.u32_or("attention.shared_kv_layers", 0)?;
                 Some(n_layer.saturating_sub(shared))
             }
-            _ => None,
+            _ => qwen35_layers.as_ref().map(|(trunk, _)| *trunk),
         };
 
         let recurrent_layers: Vec<bool> = match architecture.as_str() {
+            _ if qwen35_layers.is_some() => qwen35_layers
+                .map(|(_, recurrent)| recurrent)
+                .unwrap_or_default(),
             name if RECURRENT.contains(&name) => vec![true; n_layer as usize],
             "falcon-h1" => vec![true; n_layer as usize],
             name if RECURRENT_WHERE_NO_KV_HEADS.contains(&name) => {
@@ -270,6 +275,47 @@ impl Keys<'_> {
             .header
             .u32_per_layer(&self.key(suffix), n_layer)?
             .unwrap_or_else(|| vec![default; n_layer as usize]))
+    }
+
+    /// Qwen3.5's trunk and its recurrent layers (`src/models/qwen35.cpp`
+    /// and `qwen35moe.cpp`, `load_arch_hparams`; the hybrid filters of
+    /// `create_memory`): the multi-token-prediction layers after the trunk
+    /// hold no cache in a chat context, and the linear-attention layers of
+    /// the trunk hold a recurrent state instead of a key-value cache. The
+    /// two values the runtime would abort on, or divide by, are refused.
+    fn qwen35_layers(&self, n_layer: u32) -> Result<(u32, Vec<bool>), MemoryError> {
+        let prediction_layers = self.u32_or("nextn_predict_layers", 0)?;
+        if prediction_layers >= n_layer {
+            return Err(MemoryError::InvalidArchitecture(format!(
+                "{} declares {prediction_layers} prediction layers in a model of {n_layer} layers; they must be fewer",
+                self.architecture
+            )));
+        }
+        let trunk = n_layer - prediction_layers;
+        let marked = match self
+            .header
+            .bool_per_layer(&self.key("attention.recurrent_layers"), n_layer)?
+        {
+            Some(marked) => marked,
+            None => {
+                let interval = self.u32_or("full_attention_interval", 4)?;
+                if interval == 0 {
+                    return Err(MemoryError::InvalidArchitecture(format!(
+                        "{} declares a full attention interval of 0",
+                        self.architecture
+                    )));
+                }
+                (0..n_layer)
+                    .map(|layer| (layer + 1) % interval != 0)
+                    .collect()
+            }
+        };
+        let recurrent = marked
+            .into_iter()
+            .zip(0..n_layer)
+            .map(|(marked, layer)| marked && layer < trunk)
+            .collect();
+        Ok((trunk, recurrent))
     }
 
     /// `n_embd_r` and `n_embd_s` from the recurrent keys (`lm-hparams.cpp`).
@@ -485,5 +531,71 @@ mod tests {
         assert_eq!(swa_pattern(4, 4, true), vec![false, true, true, true]);
         assert_eq!(swa_pattern(3, 0, false), vec![true, true, true]);
         assert_eq!(swa_pattern(3, 1, false), vec![false, false, false]);
+    }
+
+    fn qwen35_header(extra: &[(&str, anet_gguf::MetadataValue)]) -> GgufHeader {
+        use anet_gguf::MetadataValue::{String as Text, U32};
+        let mut metadata = std::collections::BTreeMap::new();
+        for (key, value) in [
+            ("general.architecture", Text("qwen35moe".to_string())),
+            ("qwen35moe.block_count", U32(9)),
+            ("qwen35moe.embedding_length", U32(64)),
+            ("qwen35moe.vocab_size", U32(100)),
+            ("qwen35moe.attention.head_count", U32(4)),
+            ("qwen35moe.attention.head_count_kv", U32(2)),
+            ("qwen35moe.ssm.conv_kernel", U32(4)),
+            ("qwen35moe.ssm.inner_size", U32(32)),
+            ("qwen35moe.ssm.state_size", U32(8)),
+            ("qwen35moe.ssm.group_count", U32(2)),
+        ] {
+            metadata.insert(key.to_string(), value);
+        }
+        for (key, value) in extra {
+            metadata.insert(key.to_string(), value.clone());
+        }
+        GgufHeader {
+            version: 3,
+            alignment: 32,
+            metadata,
+            tensors: Vec::new(),
+            data_offset: 0,
+            data_size: 0,
+        }
+    }
+
+    #[test]
+    fn qwen35_attends_every_fourth_trunk_layer_and_recurs_in_the_others() {
+        let header = qwen35_header(&[(
+            "qwen35moe.nextn_predict_layers",
+            anet_gguf::MetadataValue::U32(1),
+        )]);
+        let shape = ModelShape::from_header(&header).expect("a qwen35 shape");
+        let recurrent: Vec<bool> = (0..9).map(|layer| shape.is_recurrent(layer)).collect();
+        assert_eq!(
+            recurrent,
+            vec![true, true, true, false, true, true, true, false, false]
+        );
+        let cached: Vec<bool> = (0..9).map(|layer| shape.kv_layer(layer)).collect();
+        assert_eq!(
+            cached,
+            vec![false, false, false, true, false, false, false, true, false]
+        );
+        assert_eq!(shape.n_embd_r, 3 * (32 + 2 * 2 * 8));
+        assert_eq!(shape.n_embd_s, 8 * 32);
+    }
+
+    #[test]
+    fn qwen35_values_the_runtime_aborts_on_are_refused() {
+        use anet_gguf::MetadataValue::U32;
+        let all_prediction = qwen35_header(&[("qwen35moe.nextn_predict_layers", U32(9))]);
+        assert!(matches!(
+            ModelShape::from_header(&all_prediction),
+            Err(MemoryError::InvalidArchitecture(_))
+        ));
+        let no_interval = qwen35_header(&[("qwen35moe.full_attention_interval", U32(0))]);
+        assert!(matches!(
+            ModelShape::from_header(&no_interval),
+            Err(MemoryError::InvalidArchitecture(_))
+        ));
     }
 }

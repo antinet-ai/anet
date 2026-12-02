@@ -17,7 +17,9 @@ use anet_explain::engine_loop::{ModelEngine, RequestId};
 use anet_explain::errors::{
     CompletionError, EmbedError, InitWorkerError, LoadModelError, RequestError,
 };
-use anet_explain::llm::{ComputeDevice, ModelFiles, ProjectorFile, load_files};
+use anet_explain::llm::{
+    ComputeDevice, ContextUse, ModelFiles, ProjectorFile, ServingContext, load_files,
+};
 use anet_host::{ProcessIdentity, ProcessWatch, ProcessWatchError};
 use anet_trust::Sha256Digest;
 use std::collections::HashMap;
@@ -358,7 +360,18 @@ impl Worker {
         let files = HandedFiles::receive(&request).map_err(|error| refused(error, false))?;
         let device = match request.device {
             WireDevice::Cpu { repack } => ComputeDevice::Cpu { repack },
-            WireDevice::Gpu => ComputeDevice::Gpu,
+            WireDevice::Gpu => ComputeDevice::Gpu {
+                serving: ServingContext {
+                    tokens: request.context_tokens,
+                    context_use: if request.embedding {
+                        ContextUse::Embedding
+                    } else {
+                        ContextUse::Chat {
+                            sequences: request.engine.sequences,
+                        }
+                    },
+                },
+            },
         };
         let model = load_files(Box::new(files), device, self.budget.threads(), &self.budget)
             .map_err(|error| {
@@ -388,6 +401,10 @@ impl Worker {
         lock(&self.models).insert(request.name, loaded);
         Ok(WorkerMessage::Loaded {
             reserved_bytes,
+            gpu_placement: facts
+                .gpu_placement
+                .map(|placement| Box::new(placement.into())),
+            files_released: facts.files_released,
             device: facts.device,
             flash_attention: facts.flash_attention,
             projector: facts.projector.map(|projector| WireProjectorFacts {

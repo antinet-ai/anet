@@ -41,6 +41,18 @@ mod tests {
             (Arc::new(model), budget)
         }
 
+        /// Reserves all of the budget but `free_bytes`, so what comes next
+        /// meets a budget that is short by a known amount whatever the load
+        /// reserved while it loaded.
+        fn leave_free(budget: &Arc<EngineBudget>, free_bytes: u64) -> crate::MemoryReservation {
+            budget
+                .reserve(
+                    budget.memory_bytes() - budget.reserved_bytes() - free_bytes,
+                    "the test's filler",
+                )
+                .expect("the filler fits")
+        }
+
         fn context_reservation(model: &crate::llm::Model, n_ctx: u32) -> u64 {
             model
                 .context_memory(n_ctx)
@@ -53,13 +65,15 @@ mod tests {
         /// returned.
         #[test]
         fn context_reservation_is_taken_refused_and_returned() {
-            let (model, budget) = load_with_budget(model_reservation() + 1);
+            let (model, budget) = load_with_budget(16 << 30);
+            let filler = leave_free(&budget, 1);
             let refused =
                 ModelEngine::start(Arc::clone(&model), single_request_engine_settings(512));
             assert!(
                 matches!(refused, Err(crate::errors::InitWorkerError::Budget(_))),
                 "the engine ran without memory for its context"
             );
+            drop(filler);
             assert_eq!(budget.reserved_bytes(), model_reservation());
 
             let (model, budget) = load_with_budget(16 << 30);
@@ -112,7 +126,11 @@ mod tests {
             assert_eq!(budget.reserved_bytes(), model_reservation());
             drop(model);
 
-            let (model, _budget) = load_with_budget(reserved_without_a_store + STORE_BYTES - 1);
+            let (model, budget) = load_with_budget(16 << 30);
+            let _filler = leave_free(
+                &budget,
+                reserved_without_a_store + STORE_BYTES - 1 - budget.reserved_bytes(),
+            );
             let refused = ModelEngine::start(model, engine_settings(STORE_BYTES));
             assert!(
                 matches!(refused, Err(InitWorkerError::Budget(_))),
@@ -274,7 +292,7 @@ mod tests {
                 get_model(
                     &test_store.access.product,
                     bundle,
-                    ComputeDevice::Gpu,
+                    crate::llm::test_gpu_device(),
                     test_thread_count(),
                     &budget,
                 )
@@ -328,7 +346,7 @@ mod tests {
             let second = get_model(
                 &test_store.access.product,
                 second_bundle,
-                ComputeDevice::Gpu,
+                crate::llm::test_gpu_device(),
                 test_thread_count(),
                 &budget,
             )

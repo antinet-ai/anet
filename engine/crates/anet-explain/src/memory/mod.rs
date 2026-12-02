@@ -2,6 +2,7 @@
 //! specs/0004 and the estimate of specs/0022.
 
 pub mod estimate;
+pub mod placement;
 pub mod shape;
 
 pub use estimate::{
@@ -14,12 +15,9 @@ use crate::errors::MemoryError;
 use crate::llm::Placement;
 use tracing::warn;
 
-const ALL_LAYERS: u32 = u32::MAX;
-
-pub(crate) struct GpuOffload {
-    pub device_index: usize,
-    pub gpu_layers: u32,
-}
+/// `n_gpu_layers` for every layer on the GPU; expert weights kept on the
+/// host are moved by the placement pattern instead (specs/0126).
+pub(crate) const ALL_LAYERS_ON_GPU: u32 = u32::MAX;
 
 fn device_free(d: &anet_lm::LmBackendDevice) -> u64 {
     let memory_free = d.memory_free as u64;
@@ -149,22 +147,18 @@ fn check_driver_for(gpu: &anet_lm::LmBackendDevice) -> Result<(), MemoryError> {
     }
 }
 
-pub(crate) fn plan_gpu_offload(model_bytes: u64) -> Result<GpuOffload, MemoryError> {
+/// The GPU a load goes to, after its driver is checked, with what the
+/// placement needs to know about it.
+pub(crate) fn gpu_card() -> Result<(usize, placement::CardFacts), MemoryError> {
     let gpu = select_best_gpu().ok_or(MemoryError::NoGpuDevice)?;
     check_driver_for(&gpu)?;
-    let gpu_free = device_free(&gpu);
-
-    if model_bytes > gpu_free {
-        return Err(MemoryError::InsufficientGpuMemory {
-            required_gb: model_bytes as f64 / 1e9,
-            available_gb: gpu_free as f64 / 1e9,
-        });
-    }
-
-    Ok(GpuOffload {
-        device_index: gpu.index,
-        gpu_layers: ALL_LAYERS,
-    })
+    Ok((
+        gpu.index,
+        placement::CardFacts {
+            free_bytes: device_free(&gpu),
+            shares_host_memory: shares_host_memory(&gpu),
+        },
+    ))
 }
 
 // --- Context planning ---

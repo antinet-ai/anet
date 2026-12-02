@@ -87,6 +87,8 @@ pub(crate) struct LoadedReply {
     pub device: String,
     pub flash_attention: String,
     pub projector: Option<super::protocol::WireProjectorFacts>,
+    pub gpu_placement: Option<Box<super::protocol::WireGpuPlacement>>,
+    pub files_released: bool,
 }
 
 /// Why the worker did not load a model.
@@ -474,6 +476,8 @@ impl Connection {
                     device,
                     flash_attention,
                     projector,
+                    gpu_placement,
+                    files_released,
                 } => match pending.remove(&request) {
                     Some(Pending::Load(reply)) => {
                         // The loader waits without a deadline, so the
@@ -483,6 +487,8 @@ impl Connection {
                             device,
                             flash_attention,
                             projector,
+                            gpu_placement,
+                            files_released,
                         }));
                     }
                     _ => return Err(unexpected("a load result")),

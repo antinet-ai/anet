@@ -23,7 +23,7 @@ pub use anet_worker_channel::framing::{
 /// Version 2 adds the count and the reused prefix (specs/0050, RSP-10);
 /// version 3 the refusal of a conversation too long for the context
 /// (specs/0052, SFT-4).
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 const RGB_BYTES_PER_PIXEL: u64 = 3;
 const BYTES_PER_SAMPLE: usize = std::mem::size_of::<f32>();
@@ -228,6 +228,35 @@ impl From<WireRefusal> for Refusal {
     }
 }
 
+/// Where a GPU load put the weights (specs/0126, MOE-14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGpuPlacement {
+    pub host_expert_layers: u32,
+    pub card_bytes: u64,
+    pub host_bytes: u64,
+}
+
+impl From<anet_explain::memory::placement::GpuPlacement> for WireGpuPlacement {
+    fn from(placement: anet_explain::memory::placement::GpuPlacement) -> Self {
+        Self {
+            host_expert_layers: placement.host_expert_layers,
+            card_bytes: placement.card_bytes,
+            host_bytes: placement.host_bytes,
+        }
+    }
+}
+
+impl From<WireGpuPlacement> for anet_explain::memory::placement::GpuPlacement {
+    fn from(placement: WireGpuPlacement) -> Self {
+        Self {
+            host_expert_layers: placement.host_expert_layers,
+            card_bytes: placement.card_bytes,
+            host_bytes: placement.host_bytes,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireProjectorFacts {
@@ -301,6 +330,11 @@ pub enum WorkerMessage {
         device: String,
         flash_attention: String,
         projector: Option<WireProjectorFacts>,
+        // Boxed so the message stays small; the wire form is the same.
+        gpu_placement: Option<Box<WireGpuPlacement>>,
+        /// The worker read the model's files and holds none of them, so the
+        /// service may let go of its verified copy (specs/0126, MOE-18).
+        files_released: bool,
     },
     LoadFailed {
         error: String,
