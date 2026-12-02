@@ -28,6 +28,11 @@ pub struct Generation {
     completion_tokens: u32,
     finished: Option<&'static str>,
     stopped_by: Option<String>,
+    /// The request's place among its session's requests in flight, where
+    /// the request came over the API. A streamed answer is still being
+    /// written after its handler has returned, so the place is given up
+    /// with the generation and not with the handler (specs/0120, LCS-34).
+    in_flight: Option<super::InFlightSlot>,
 }
 
 impl Generation {
@@ -60,7 +65,13 @@ impl Generation {
             completion_tokens: 0,
             finished: None,
             stopped_by: None,
+            in_flight: None,
         })
+    }
+
+    pub(super) fn holding(mut self, in_flight: super::InFlightSlot) -> Self {
+        self.in_flight = Some(in_flight);
+        self
     }
 
     /// The next text to deliver, or `None` once the answer has ended.
@@ -213,6 +224,13 @@ impl StopMatcher {
     fn flush(&mut self) -> String {
         std::mem::take(&mut self.pending)
     }
+
+    /// Takes the stop strings out, so everything pushed from here on is
+    /// emitted as it comes.
+    fn take_stops(&mut self) -> Vec<String> {
+        self.hold_back = 0;
+        std::mem::take(&mut self.stops)
+    }
 }
 
 /// `prefix` and twelve bytes from the system random source in hexadecimal.
@@ -284,6 +302,12 @@ pub async fn collect_tool_answer(
     plan: &ToolPlan,
     id_prefix: &str,
 ) -> Result<ToolOutcome, ServeError> {
+    // A stop string applies to the reply, and the reply is a string inside
+    // the answer's JSON: matched against the JSON as it is generated, a stop
+    // string such as `}` cuts the JSON itself and the answer cannot be read
+    // (specs/0120, LCS-37). The answer is collected whole and the stop
+    // strings are applied to the reply once it is parsed.
+    let stops = generation.stops.take_stops();
     let mut text = String::new();
     while let Some(piece) = generation.next_text().await {
         text.push_str(&piece);
@@ -299,11 +323,17 @@ pub async fn collect_tool_answer(
         });
     }
     match parse_tool_answer(&text, plan)? {
-        ToolAnswer::Response(content) => Ok(ToolOutcome {
-            content: Some(content),
-            tool_calls: Vec::new(),
-            finish_reason: "stop",
-        }),
+        ToolAnswer::Response(content) => {
+            let (content, stopped_by) = cut_at_first_stop(content, &stops);
+            if stopped_by.is_some() {
+                generation.stopped_by = stopped_by;
+            }
+            Ok(ToolOutcome {
+                content: Some(content),
+                tool_calls: Vec::new(),
+                finish_reason: "stop",
+            })
+        }
         ToolAnswer::Calls(calls) => {
             let mut tool_calls = Vec::with_capacity(calls.len());
             for call in calls {
@@ -323,6 +353,22 @@ pub async fn collect_tool_answer(
                 finish_reason: "tool_calls",
             })
         }
+    }
+}
+
+/// `text` up to the stop string that comes first in it, and that stop
+/// string; the whole text where none occurs.
+fn cut_at_first_stop(mut text: String, stops: &[String]) -> (String, Option<String>) {
+    let first = stops
+        .iter()
+        .filter_map(|stop| text.find(stop.as_str()).map(|index| (index, stop)))
+        .min_by_key(|(index, _)| *index);
+    match first {
+        Some((index, stop)) => {
+            text.truncate(index);
+            (text, Some(stop.clone()))
+        }
+        None => (text, None),
     }
 }
 
@@ -554,5 +600,32 @@ mod tests {
         assert_eq!(plain.flush(), "b");
         let mut none = StopMatcher::new(vec![]);
         assert!(matches!(none.push("x"), StopOutcome::Emit(text) if text == "x"));
+    }
+
+    #[test]
+    fn a_matcher_whose_stops_were_taken_emits_everything() {
+        let mut matcher = StopMatcher::new(vec!["}".to_string(), "END".to_string()]);
+        assert_eq!(matcher.take_stops(), ["}", "END"]);
+        assert!(
+            matches!(matcher.push("{\"a\":1}"), StopOutcome::Emit(text) if text == "{\"a\":1}")
+        );
+        assert!(matches!(matcher.push("EN"), StopOutcome::Emit(text) if text == "EN"));
+    }
+
+    #[test]
+    fn a_reply_is_cut_at_the_stop_string_that_comes_first() {
+        let stops = ["b".to_string(), "zz".to_string()];
+        assert_eq!(
+            cut_at_first_stop("xzzab".to_string(), &stops),
+            ("x".to_string(), Some("zz".to_string()))
+        );
+        assert_eq!(
+            cut_at_first_stop("plain".to_string(), &stops),
+            ("plain".to_string(), None)
+        );
+        assert_eq!(
+            cut_at_first_stop("plain".to_string(), &[]),
+            ("plain".to_string(), None)
+        );
     }
 }

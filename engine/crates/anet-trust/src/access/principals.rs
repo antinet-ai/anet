@@ -67,14 +67,17 @@ impl PrincipalRecord {
             && self.roles.contains(&Role::SecurityAdmin)
     }
 
-    pub(crate) fn summary(&self) -> PrincipalSummary {
+    /// The record as a listing shows it at `now`. A lock that has run out
+    /// stays stored until the next login clears it; it is no lock any more
+    /// and is not listed as one.
+    pub(crate) fn summary(&self, now: DateTime<Utc>) -> PrincipalSummary {
         PrincipalSummary {
             name: self.name.clone(),
             kind: self.kind,
             purpose: self.purpose,
             roles: self.roles.clone(),
             enabled: self.enabled,
-            locked_until: self.locked_until,
+            locked_until: self.locked_until.filter(|until| now < *until),
         }
     }
 }
@@ -189,10 +192,10 @@ impl PrincipalTable {
             .count()
     }
 
-    pub(crate) fn summaries(&self) -> Vec<PrincipalSummary> {
+    pub(crate) fn summaries(&self, now: DateTime<Utc>) -> Vec<PrincipalSummary> {
         self.by_name
             .values()
-            .map(PrincipalRecord::summary)
+            .map(|record| record.summary(now))
             .collect()
     }
 }

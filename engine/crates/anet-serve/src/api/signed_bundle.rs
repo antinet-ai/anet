@@ -298,10 +298,9 @@ pub(super) async fn import_signed_bundle(
     read: BundleRead<'_>,
 ) -> Result<ImportedBundle, ServeError> {
     let principal = state.access.pseudonym(session.principal())?;
-    let staging = crate::service::private_subdirectory(&state.import_directory)?;
-    let outcome = read_and_import(state, session, headers, body, &staging, &read).await;
-    let removed = run_blocking(|| std::fs::remove_dir_all(&staging))
-        .map_err(ServeError::io("remove", &staging));
+    let staging = crate::service::StagingDirectory::create(&state.import_directory)?;
+    let outcome = read_and_import(state, session, headers, body, staging.path(), &read).await;
+    let removed = run_blocking(|| staging.remove());
     match outcome {
         Ok(imported) => {
             removed?;

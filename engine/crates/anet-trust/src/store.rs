@@ -316,25 +316,39 @@ impl ModelStore {
         }
         create_private_directory(&staging_directory)?;
 
-        for file in &checked.manifest.files {
-            copy_verified_file(
-                &source_directory.join(&file.name),
-                &staging_directory.join(&file.name),
-                file,
-            )?;
+        let published = (|| -> Result<(), StoreError> {
+            for file in &checked.manifest.files {
+                copy_verified_file(
+                    &source_directory.join(&file.name),
+                    &staging_directory.join(&file.name),
+                    file,
+                )?;
+            }
+            write_new_file(&staging_directory.join(ENVELOPE_FILE_NAME), &envelope_bytes)?;
+            sync_directory(&staging_directory)?;
+
+            // The version is recorded before the bundle becomes visible. If
+            // the import is cut off between the two steps, retrying the same
+            // bundle is still accepted because its digest matches the
+            // recorded one.
+            state.record(&checked);
+            self.write_state(&state)?;
+
+            fs::rename(&staging_directory, &final_directory)
+                .map_err(io_error("move into place", &final_directory))?;
+            sync_directory(&self.root.join(BUNDLES_DIRECTORY))
+        })();
+        if let Err(refusal) = published {
+            // A copy that stopped part-way can be as large as the model, and
+            // nothing else removes it until the same bundle is imported
+            // again (specs/0120, LCS-36). The refusal is what is reported.
+            if let Err(error) = fs::remove_dir_all(&staging_directory)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::error!(%error, "a refused import's staging directory could not be removed");
+            }
+            return Err(refusal);
         }
-        write_new_file(&staging_directory.join(ENVELOPE_FILE_NAME), &envelope_bytes)?;
-        sync_directory(&staging_directory)?;
-
-        // The version is recorded before the bundle becomes visible. If the
-        // import is cut off between the two steps, retrying the same bundle
-        // is still accepted because its digest matches the recorded one.
-        state.record(&checked);
-        self.write_state(&state)?;
-
-        fs::rename(&staging_directory, &final_directory)
-            .map_err(io_error("move into place", &final_directory))?;
-        sync_directory(&self.root.join(BUNDLES_DIRECTORY))?;
 
         Ok(checked)
     }

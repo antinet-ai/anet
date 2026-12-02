@@ -617,22 +617,22 @@ pub(super) async fn import(
         ))
         .into());
     }
-    let staging = crate::service::private_subdirectory(&state.import_directory)?;
+    let staging = crate::service::StagingDirectory::create(&state.import_directory)?;
     let outcome = async {
         let files: Vec<(String, u64)> = header
             .files
             .iter()
             .map(|file| (file.name.clone(), file.size))
             .collect();
-        stage_files(&mut reader, &staging, &files).await?;
-        let entry_path = staging.join(TYPED_ENTRY_FILE);
+        stage_files(&mut reader, staging.path(), &files).await?;
+        let entry_path = staging.path().join(TYPED_ENTRY_FILE);
         let entry_bytes = serde_json::to_vec_pretty(&entry)
             .map_err(|error| refused(format!("the entry could not be written: {error}")))?;
         create_staged_file(&entry_path)?
             .write_all(&entry_bytes)
             .map_err(ServeError::io("write", &entry_path))?;
         let signer = state.access.site_signing_key_pair(&session)?;
-        let staged_directory = staging.clone();
+        let staged_directory = staging.path().to_path_buf();
         let session_for_import = session.clone();
         let store = Arc::clone(&state.store);
         let version = header.version;
@@ -654,7 +654,7 @@ pub(super) async fn import(
         .map_err(|error| ServeError::Engine(format!("the import task failed: {error}")))?
     }
     .await;
-    let removed = std::fs::remove_dir_all(&staging).map_err(ServeError::io("remove", &staging));
+    let removed = staging.remove();
     let digest = outcome.map_err(|error| state.settle(&connection, error))?;
     removed?;
     Ok(Json(TypedImported {

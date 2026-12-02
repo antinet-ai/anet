@@ -2960,6 +2960,36 @@ impl Write for Capture {
     }
 }
 
+/// specs/0120 LCS-25: a stop is not held back by an open events stream, which
+/// only the worker ends: the worker is stopped as soon as the service is told
+/// to stop, beside the wait for the open connections.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs ANET_TEST_VISION_CGROUP"]
+async fn a_stop_is_not_held_by_an_open_events_stream() {
+    let site = Site::with_stub("normal", |_| {});
+    let running = Running::start(&site).await;
+    running.wait_until_serving(Duration::from_secs(20)).await;
+    let mut stream_client = running.client().await;
+    let bearer = format!("Bearer {}", stream_client.login("observer").await);
+    let stream = stream_client
+        .request(
+            "GET",
+            "/v1/vision/events",
+            &[("authorization", &bearer)],
+            None,
+        )
+        .await;
+    assert_eq!(stream.status(), 200);
+    let log = Arc::clone(&running.log);
+
+    tokio::time::timeout(Duration::from_secs(30), running.stop())
+        .await
+        .expect("the stop waited for the open events stream");
+
+    assert_eq!(site.events_named(&log, "serve_stopped").len(), 1);
+    drop(stream);
+}
+
 /// VW-17: a subscriber at `trace` captures everything the service logs while
 /// a body, an upload, an answer, a file and an event each carrying a marker
 /// cross it; the capture holds none of them.

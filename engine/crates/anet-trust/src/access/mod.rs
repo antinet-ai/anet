@@ -411,29 +411,22 @@ impl AccessControl {
             return Err(LoginFailure::Refused(reason));
         }
         let mut state = self.lock_state();
+        // The lock was let go for the password check, which takes long
+        // enough for an administrator to disable the principal, or for its
+        // lock or its password to change. What was checked is then no
+        // longer what the store holds (specs/0120, LCS-29).
+        if !Self::still_holds_password(&state, name, &phc, now) {
+            return Err(LoginFailure::Refused(
+                "the principal changed during the login",
+            ));
+        }
+        if !matches {
+            self.note_wrong_password(&mut state, name, now)?;
+            return Err(LoginFailure::Refused("wrong password"));
+        }
         let Some(record) = state.principals.get_mut(name) else {
             return Err(LoginFailure::Refused("unknown principal"));
         };
-        if !matches {
-            let locked = record.note_failed_login(now);
-            let locked_until = record.locked_until;
-            self.write_principals(&state)?;
-            if locked {
-                let pseudonym = self.pseudonym(name)?;
-                self.record(
-                    SecurityEvent::new(SecurityEventKind::PrincipalLocked, SOURCE)
-                        .field("subject", pseudonym)
-                        .display_field(
-                            "locked_until",
-                            locked_until
-                                .map(|until| until.to_rfc3339())
-                                .unwrap_or_default(),
-                        ),
-                )?;
-                self.end_sessions_of(&mut state, name, SessionEndReason::PrincipalLocked)?;
-            }
-            return Err(LoginFailure::Refused("wrong password"));
-        }
         if record.clear_failures() {
             self.write_principals(&state)?;
         }
@@ -448,6 +441,49 @@ impl AccessControl {
         Ok(state
             .sessions
             .open(name, incarnation, PrincipalKind::Person, now)?)
+    }
+
+    /// Whether `name` is still an enabled, unlocked person whose password
+    /// is the one `phc` was read from.
+    fn still_holds_password(state: &State, name: &str, phc: &str, now: DateTime<Utc>) -> bool {
+        state.principals.get(name).is_some_and(|record| {
+            record.enabled
+                && !record.is_locked(now)
+                && matches!(&record.credential, Credential::Password { phc: held } if held == phc)
+        })
+    }
+
+    /// Counts a wrong password against a person, at a login or at a change
+    /// of their own password alike, and at the fifth within the window
+    /// locks the principal and ends its sessions (ACC-8; specs/0120,
+    /// LCS-28).
+    fn note_wrong_password(
+        &self,
+        state: &mut State,
+        name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), AccessError> {
+        let Some(record) = state.principals.get_mut(name) else {
+            return Ok(());
+        };
+        let locked = record.note_failed_login(now);
+        let locked_until = record.locked_until;
+        self.write_principals(state)?;
+        if locked {
+            let pseudonym = self.pseudonym(name)?;
+            self.record(
+                SecurityEvent::new(SecurityEventKind::PrincipalLocked, SOURCE)
+                    .field("subject", pseudonym)
+                    .display_field(
+                        "locked_until",
+                        locked_until
+                            .map(|until| until.to_rfc3339())
+                            .unwrap_or_default(),
+                    ),
+            )?;
+            self.end_sessions_of(state, name, SessionEndReason::PrincipalLocked)?;
+        }
+        Ok(())
     }
 
     /// A challenge for a program to sign (ACC-10).
@@ -649,8 +685,22 @@ impl AccessControl {
         principal: &str,
         reason: SessionEndReason,
     ) -> Result<(), AccessError> {
+        self.end_sessions_of_except(state, principal, None, reason)
+    }
+
+    /// Ends the principal's sessions, all but `kept`: the session a person
+    /// changes their own password from stays open.
+    fn end_sessions_of_except(
+        &self,
+        state: &mut State,
+        principal: &str,
+        kept: Option<SessionId>,
+        reason: SessionEndReason,
+    ) -> Result<(), AccessError> {
         for id in state.sessions.of_principal(principal) {
-            self.end_session_in(state, id, reason)?;
+            if Some(id) != kept {
+                self.end_session_in(state, id, reason)?;
+            }
         }
         Ok(())
     }
@@ -932,7 +982,12 @@ impl AccessControl {
         self.write_principals(&state)?;
         self.record_change(admin, name, SecurityEventKind::CredentialChanged, |event| {
             event.field("credential", "password")
-        })
+        })?;
+        // Whoever held the old password holds no session any more; an
+        // administrator setting their own keeps the session they set it
+        // from (specs/0120, LCS-30).
+        let kept = (admin.principal() == name).then(|| admin.id());
+        self.end_sessions_of_except(&mut state, name, kept, SessionEndReason::CredentialChanged)
     }
 
     /// A person's change of their own password (ACC-23, `ChangePassword`).
@@ -959,10 +1014,23 @@ impl AccessControl {
             }
         };
         if !passwords::verify(self.pepper.as_ref(), &current_normalised, &stored_phc)? {
+            // A wrong current password is a wrong password: without the
+            // count, a session left open would let anyone at it guess the
+            // password with no limit (specs/0120, LCS-28).
+            let now = self.clock.now();
+            let mut state = self.lock_state();
+            if Self::still_holds_password(&state, name, &stored_phc, now) {
+                self.note_wrong_password(&mut state, name, now)?;
+            }
             return Err(AccessError::LoginRefused);
         }
         let phc = passwords::hash(self.pepper.as_ref(), &new_normalised)?;
         let mut state = self.lock_state();
+        // The password that was checked may have been replaced while the
+        // new one was hashed.
+        if !Self::still_holds_password(&state, name, &stored_phc, self.clock.now()) {
+            return Err(AccessError::LoginRefused);
+        }
         let record = state
             .principals
             .get_mut(name)
@@ -974,6 +1042,12 @@ impl AccessControl {
             name,
             SecurityEventKind::CredentialChanged,
             |event| event.field("credential", "password"),
+        )?;
+        self.end_sessions_of_except(
+            &mut state,
+            name,
+            Some(session.id()),
+            SessionEndReason::CredentialChanged,
         )
     }
 
@@ -1002,7 +1076,8 @@ impl AccessControl {
                 .field("credential", "keys")
                 .field("ed25519_key", keys.ed25519_key_id())
                 .field("ml_dsa_65_key", keys.ml_dsa_65_key_id())
-        })
+        })?;
+        self.end_sessions_of(&mut state, name, SessionEndReason::CredentialChanged)
     }
 
     pub fn assign_role(&self, admin: &Session, name: &str, role: Role) -> Result<(), AccessError> {
@@ -1044,7 +1119,8 @@ impl AccessControl {
     /// Every principal without its credential, for a SecurityAdmin.
     pub fn principals(&self, admin: &Session) -> Result<Vec<PrincipalSummary>, AccessError> {
         self.authorize(admin, Action::ManagePrincipals, Resource::Engine)?;
-        Ok(self.lock_state().principals.summaries())
+        let now = self.clock.now();
+        Ok(self.lock_state().principals.summaries(now))
     }
 
     // ----- rules and settings (ACC-18) -----
