@@ -1,0 +1,94 @@
+# 0130 Expert layers read prompts four rows at a time
+
+| Field | Value |
+|---|---|
+| Status | Approved |
+| Implements | `TODO.md`, "ik_llama.cpp leads anet on CPU prompt reading and long-prompt output for expert models" (found 2026-12-02), its prompt-reading part |
+| Affects | `engine/patches/llama-cpp-sys-2` (new: the runtime source the engine builds, with the changes this spec names), `engine/Cargo.toml` and `engine/Cargo.lock`, `engine/crates/anet-serve/fuzz/Cargo.toml` and its lock file, `engine/crates/anet-explain` (a kernel test), `engine/crates/anet-sbom` (test), `docs/engine.md`, `specs/0064-engine-comparison/results/`, `TODO.md` |
+| Approved by | Ibrahim Rayamah, 2026-12-03, by instruction ("copy their strategy and make it … better … without spoiling other functionality, dont ask me further questions solve it") |
+| Model change | No |
+
+## Problem and outcome
+
+A site that runs a mixture-of-experts model on a CPU waits longer for the first token of a long prompt on anet than on the fastest engine in the comparison of specs/0064. On the M4 with four threads, LFM2-8B-A1B reads a 2,302-token prompt in 26 s on anet against 20 s on ik_llama.cpp in the same sitting (14 against 11 s on 2026-12-02), and Granite 3B-A800M in 12 s against 9.2 s. On dense models anet is level or ahead (Qwen3-0.6B 4.29 s against 5.00 s), so the gap is in the expert layers alone. Expert models are the ones that fit the most capability into a CPU-only machine, which is the machine most sites have.
+
+Outcome: on expert models anet reads a long prompt at least as fast as every other engine in the comparison on the M4, with answers that agree with today's within the rounding the dense layers already show, and no change for dense models or for single-token steps.
+
+## Intent
+
+Give the expert multiply the kernel the dense multiply already uses. The dense layers multiply four prompt rows against the repacked weights in one kernel call; the expert layers call the one-row kernel once for every row. Grouping the rows that are routed to one expert into fours closes the difference without a new kernel.
+
+## Context
+
+- **Read from source (the pinned runtime, `ggml/src/ggml-cpu/repack.cpp`):** `forward_mul_mat` turns the input rows into four-row interleaved blocks and calls `gemm` for every four rows, with `gemv` for what is left over. `forward_mul_mat_id`, the expert multiply, turns each row into a block of its own and calls `gemv` once for each row of each expert, whatever the number of rows.
+- **Read from source (the fork that leads, `ggml/src/ggml.c`):** its expert multiply collects the rows of one expert and hands them to its matrix kernel together. Its kernels (about 50,000 lines) depend on data types only that fork has, so they are not taken; the strategy is.
+- **Measured (`specs/0064-engine-comparison/results/comparison.md`, 2026-12-03, one sitting):** LFM2-8B-A1B long prompt first token: anet 26 s (24 to 28), ik_llama.cpp 20 s (17 to 22), llama-server 31 s, Ollama 43 s.
+- **Where the runtime's source is today:** the engine builds the runtime from the `llama-cpp-sys-2` 0.1.154 package in Cargo's registry (27 MB, 1,115 files), which the repository cannot change. `engine/patches/llama-cpp-2` already holds the bindings above it as a path patch.
+- **During a prompt read** an expert of LFM2-8B-A1B (32 experts, 4 used for each token) receives about an eighth of the rows of a step, several hundred in a step of 2,048 tokens, so nearly every row falls into a group of four. While writing, a step has one row for each request, so groups form only when four or more requests are routed to one expert in the same step.
+
+## Scope
+
+In:
+- The runtime's source in the repository, as the pinned release, built through the workspace's patch table.
+- The expert multiply over repacked weights: rows of one expert in groups of four.
+- A kernel-level test of the grouped multiply and a model-level check on an expert model.
+- The comparison's rows on LFM2-8B-A1B and Granite 3B-A800M.
+
+Out:
+- The expert multiply over weights that are not repacked (repack off, the floor default), which has no four-row kernel; its own item in `TODO.md`.
+- New kernels, and the fork's own kernels.
+- The memory and start-time lead of engines that do not repack (`TODO.md`, traced separately).
+- Renaming the runtime's source as Antinet's (specs/0080 HWC-11), which is a larger change of its own.
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| EXG-1 | The engine SHALL build the runtime from `engine/patches/llama-cpp-sys-2`, which holds release 0.1.154 of the package with only the changes this spec names, through the patch tables of the workspace and of the fuzz workspace. A build SHALL need no network and SHALL pass `--locked`. |
+| EXG-2 | Before any change to the runtime's source, the copied tree SHALL be byte for byte the registry's package, shown by a recorded comparison, and that state SHALL be its own commit. |
+| EXG-3 | Where an expert multiply runs over repacked weights and four or more rows of a step are routed to one expert, the rows SHALL be multiplied four at a time by the kernel the dense multiply uses; rows left over SHALL be multiplied one at a time as before. |
+| EXG-4 | Every output row of the grouped multiply SHALL equal, within a relative difference of 1e-4 of the largest value in the row, the row computed alone, and every row SHALL be written to the place of its token and expert slot. This SHALL hold for each repacked weight type this build has a kernel for, with groups, left-over rows and experts that receive no row in one step. |
+| EXG-5 | The step SHALL hold no more work memory than the plan gives it; the plan for an expert multiply SHALL grow only where one input row serves several experts, by one converted row for each further expert. |
+| EXG-6 | On an expert model, the logits after a prompt read in one step SHALL have the same most likely token as after the same prompt read one token at a step, and SHALL differ by no more than they do before this change plus 0.05. |
+| EXG-7 | Dense models and steps of one row SHALL be unchanged: the engine's existing suites pass, and the dense rows of the comparison stay within their spread. |
+| EXG-8 | On the M4 with four threads, anet's first token of the long prompt on LFM2-8B-A1B and on Granite 3B-A800M SHALL arrive no later than the fastest other engine's in the same sitting. |
+| EXG-9 | The software bill of materials SHALL list the runtime source as a patched component with its place in the repository, as it lists the patched bindings. |
+
+## Verification
+
+| ID | Check | Evidence |
+|---|---|---|
+| EXG-1 | `cargo build --locked --offline` of the workspace and of the fuzz workspace's metadata; `cargo metadata` shows the package's path source. | |
+| EXG-2 | `diff -r` of the registry's package against the copied tree, run before the first change, and the commit that holds the unchanged tree. | |
+| EXG-3 | Code read of the changed function, and the kernel test of EXG-4 counting groups through its row counts. | |
+| EXG-4 | A test in `anet-explain` that builds an expert multiply over repacked random weights through the runtime's own functions and compares each row of a routed step with the same row computed alone, for every repacked type of this build. | |
+| EXG-5 | Code read of the plan; the kernel test run with the address sanitizer off and on is not available on this toolchain (`TODO.md`), so the bounds are asserted in the function itself. | |
+| EXG-6 | A test on the expert test model (`ANET_TEST_EXPERT_MODEL`), with the difference before the change measured first and recorded here. | |
+| EXG-7 | The `anet-explain` and `anet-engine` suites on macOS arm64 and Linux arm64; the comparison on Qwen3-0.6B. | |
+| EXG-8 | `run-tier1.sh` on LFM2-8B-A1B and Granite 3B-A800M, four engines in turns, 3 rounds, table and chart in `specs/0064-engine-comparison/results/`; the x86-64 floor run goes to `TODO.md`. | |
+| EXG-9 | The `anet-sbom` test extended to the new component. | |
+
+## Design
+
+**The source.** `engine/patches/llama-cpp-sys-2` is a copy of the package as Cargo unpacked it, added to `[patch.crates-io]` beside the bindings. The first commit holds it unchanged, so every later difference from the pinned release is one `git diff` away. It lives beside the patched bindings and not under a new top-level name because it is the same pinned release with a small change; importing and renaming the runtime as HWC-11 describes is a decision for its own spec.
+
+**The multiply.** In `forward_mul_mat_id` the first thread groups the rows by expert as today, while the others wait. After the barrier every thread works out where each expert's rows start in the work buffer (a running sum of the row counts) and takes its share of the units: a unit is four rows of one expert, or one left-over row. For a unit of four the thread copies the four input rows side by side and converts them with the dense multiply's four-row conversion into the expert's place in the work buffer; a left-over row is converted as before. After a second barrier every thread multiplies its band of weight rows: `gemm` for each unit of four into a small buffer of its own, from which the four rows are copied to their places in the output, and `gemv` for each left-over row, written in place as today.
+
+A converted block of four rows takes exactly the room of four converted rows, so the work buffer needs one converted row for each pair of token and expert. Where every expert slot has its own input row this is what the plan already gives. Where one input row serves several experts, the plan in `ggml-cpu.c` grows to one converted row for each pair; this is the smaller of the two expert inputs of a model whose inner width is at least its outer width, so the largest work buffer of such a graph does not grow.
+
+The buffers a thread keeps for itself (four input rows and four output bands) are a few hundred kilobytes for each thread at the widths of the models in the comparison, allocated once for the thread's life.
+
+**Why not convert the groups in each thread.** It needs no second barrier, but every thread would then convert every group, and with many threads on a small model the conversion would cost a third of the multiply.
+
+## Risks and open questions
+
+- The grouped kernel sums in a different order from the one-row kernel, so answers of expert models may differ in the last digits from today's, as answers of dense models already do between a step of one row and a step of several. EXG-4 and EXG-6 bound it.
+- A sitting where the machine is warm skews every engine; EXG-8 is judged within one sitting.
+- The x86-64 floor run and the AVX2 kernels are owed; the change is the same code for every repacked type, and the kernel test runs on whatever types the build has.
+- The repository grows by 27 MB.
+
+## Status log
+
+| Date | Status | By | Note |
+|---|---|---|---|
+| 2026-12-03 | Approved | Ibrahim Rayamah | Written and approved under the owner's instruction to close the gaps to other engines without further questions; the design choices above were made under that delegation |
