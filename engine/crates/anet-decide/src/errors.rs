@@ -142,6 +142,14 @@ pub enum LoadDecisionModelError {
         "The device npu-card runs only models compiled for the card (.hef), and the bundle's entry is {format} (specs/0088, NPC-6)"
     )]
     CardTakesCompiledModels { format: &'static str },
+    #[error(
+        "The bundle's entry runs on a board's link firmware (.tflite or .micro-trees), so its task names the device board, not {device} (specs/0133, BDG-9)"
+    )]
+    MicroModelNeedsTheBoard { device: Device },
+    #[error(
+        "The device board runs only models for the microcontroller tier (.tflite or .micro-trees), and the bundle's entry is {format} (specs/0133, BDG-9)"
+    )]
+    BoardTakesMicroModels { format: &'static str },
     /// The process that would hold the model refused it, naming its reason (specs/0088 NPC-4).
     #[error("The model's process refused the model ({code}): {message}")]
     RefusedElsewhere { code: String, message: String },

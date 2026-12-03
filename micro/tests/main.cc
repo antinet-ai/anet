@@ -61,6 +61,7 @@ const TestCase kTests[] = {
 #endif
 #if !defined(ANET_MICRO_DEVICE)
     {"a missing custom operator is named", AMissingCustomOperatorIsNamed},
+    {"a built-in operator outside the list is named", ABuiltInOperatorOutsideTheListIsNamed},
     {"an operator tensor index out of range is refused", AnOperatorTensorIndexOutOfRangeIsRefused},
     {"a buffer outside the file is refused", ABufferOutsideTheFileIsRefused},
     {"each content rule refuses its fault", EachContentRuleRefusesItsFault},

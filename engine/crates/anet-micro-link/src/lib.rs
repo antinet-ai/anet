@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 pub use chat::{ChatInfo, ChatLoadRecord, ChatRecord, PromptRead};
 use frame::{ANSWER_BIT, ERROR_TYPE, Frame, Parsed, Parser, RequestType};
-pub use records::{Answer, DeviceError, Info, LoadRecord};
+pub use records::{Answer, DeviceError, Info, LoadRecord, OperatorInfo};
 pub use serialport::SerialPort;
 
 /// The device's code for a request that is out of sequence; its answer names the next sequence.
@@ -199,16 +199,46 @@ impl<T: Read + Write> Link<T> {
         if kind == ModelKind::Chat {
             return Err(LinkError::ChatModelThroughPut);
         }
-        records::decode_load(&self.upload(model, signature, kind, Duration::from_secs(120))?)
+        if model.is_empty() {
+            return Err(LinkError::EmptyModel);
+        }
+        // A board short of RAM takes smaller chunks than the 16 KiB a larger one takes, and its
+        // information record says how large (specs/0133 BDG-7).
+        let largest_chunk = usize::try_from(self.info()?.largest_chunk).unwrap_or(usize::MAX);
+        if largest_chunk == 0 {
+            return Err(LinkError::Record(
+                "the board takes upload chunks of no bytes",
+            ));
+        }
+        let chunk_bytes = CHUNK_BYTES.min(largest_chunk);
+        records::decode_load(&self.upload_in_chunks(
+            model,
+            signature,
+            kind,
+            Duration::from_secs(120),
+            chunk_bytes,
+        )?)
     }
 
-    /// Sends an upload's begin, chunks and end, and gives the end's answer.
+    /// Sends an upload's begin, 16 KiB chunks and end, and gives the end's answer.
     pub(crate) fn upload(
         &mut self,
         model: &[u8],
         signature: &[u8; 64],
         kind: ModelKind,
         end_limit: Duration,
+    ) -> Result<Vec<u8>, LinkError> {
+        self.upload_in_chunks(model, signature, kind, end_limit, CHUNK_BYTES)
+    }
+
+    /// Sends an upload's begin, chunks of `chunk_bytes` and end, and gives the end's answer.
+    fn upload_in_chunks(
+        &mut self,
+        model: &[u8],
+        signature: &[u8; 64],
+        kind: ModelKind,
+        end_limit: Duration,
+        chunk_bytes: usize,
     ) -> Result<Vec<u8>, LinkError> {
         if model.is_empty() {
             return Err(LinkError::EmptyModel);
@@ -220,8 +250,8 @@ impl<T: Read + Write> Link<T> {
         begin.extend_from_slice(signature);
         // Erasing a slot of several megabytes takes tens of seconds.
         self.request(RequestType::PutBegin, &begin, Duration::from_secs(180))?;
-        for (index, chunk) in model.chunks(CHUNK_BYTES).enumerate() {
-            let offset = (index * CHUNK_BYTES) as u32;
+        for (index, chunk) in model.chunks(chunk_bytes).enumerate() {
+            let offset = (index * chunk_bytes) as u32;
             let mut payload = offset.to_le_bytes().to_vec();
             payload.extend_from_slice(chunk);
             self.request(RequestType::PutChunk, &payload, Duration::from_secs(30))?;
@@ -241,23 +271,32 @@ impl<T: Read + Write> Link<T> {
 /// Espressif's USB serial and JTAG unit, which every ESP32-S3 board answers on.
 const ESPRESSIF_USB_VENDOR: u16 = 0x303A;
 const ESP32S3_USB_SERIAL_JTAG: u16 = 0x1001;
+/// ST's on-board debugger, whose virtual serial port reaches the STM32 on Nucleo and Discovery
+/// boards (specs/0133 BDG-8): ST-LINK/V2-1, and ST-LINK/V3 in its four USB configurations.
+const ST_USB_VENDOR: u16 = 0x0483;
+const ST_LINK_SERIAL_PRODUCTS: [u16; 5] = [0x374B, 0x374E, 0x374F, 0x3753, 0x3754];
 
-/// The serial port of the one ESP32-S3 board plugged in over USB, found by its USB vendor and
-/// product IDs. With none or several plugged in, the caller must name the port, since picking
-/// one would talk to a board nobody chose.
+/// Whether a USB serial port is one the link firmware answers on.
+fn is_board_port(usb: &serialport::UsbPortInfo) -> bool {
+    (usb.vid == ESPRESSIF_USB_VENDOR && usb.pid == ESP32S3_USB_SERIAL_JTAG)
+        || (usb.vid == ST_USB_VENDOR && ST_LINK_SERIAL_PRODUCTS.contains(&usb.pid))
+}
+
+/// The serial port of the one board plugged in over USB, an ESP32-S3 or an STM32 behind its
+/// ST-LINK, found by its USB vendor and product IDs. With none or several plugged in, the caller
+/// must name the port, since picking one would talk to a board nobody chose.
 pub fn find_board() -> Result<String, LinkError> {
     pick_board(
         serialport::available_ports().map_err(|error| LinkError::ListPorts(error.to_string()))?,
     )
 }
 
-/// The one ESP32-S3 among `ports`, as `find_board` chooses it.
+/// The one board among `ports`, as `find_board` chooses it.
 fn pick_board(ports: Vec<serialport::SerialPortInfo>) -> Result<String, LinkError> {
     let mut boards: Vec<String> = ports
         .into_iter()
         .filter(|port| {
-            matches!(&port.port_type, serialport::SerialPortType::UsbPort(usb)
-                if usb.vid == ESPRESSIF_USB_VENDOR && usb.pid == ESP32S3_USB_SERIAL_JTAG)
+            matches!(&port.port_type, serialport::SerialPortType::UsbPort(usb) if is_board_port(usb))
         })
         .map(|port| port.port_name)
         // macOS lists each device twice; its call-out device (/dev/cu.*) is the one to open.
@@ -288,3 +327,6 @@ pub fn open_serial(path: &str) -> Result<Box<dyn serialport::SerialPort>, LinkEr
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod board_tests;

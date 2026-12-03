@@ -3,8 +3,11 @@
 //! carries when the board holds another, and every load and refusal in the security log.
 
 mod chat;
+mod decide;
+pub(crate) mod ports;
 
 pub use chat::BoardChatModel;
+pub use decide::BoardStarter;
 
 use crate::engine::ModelInfo;
 use crate::errors::ServeError;
@@ -104,6 +107,23 @@ impl Boards {
         ))
     }
 
+    /// Opens the link to the board when it is not open: the port `anet serve --board-port`
+    /// names, or the one board found by its USB IDs.
+    pub(crate) fn open_link(
+        &self,
+        state: &mut BoardState,
+    ) -> Result<(), anet_micro_link::LinkError> {
+        if state.link.is_none() {
+            let port = match &self.port {
+                Some(port) => port.clone(),
+                None => find_board()?,
+            };
+            state.link = Some(Link::new(open_serial(&port)?));
+            state.port = port;
+        }
+        Ok(())
+    }
+
     fn serve_on_board(
         &self,
         info: &ModelInfo,
@@ -113,14 +133,7 @@ impl Boards {
         let board_error =
             |error: anet_micro_link::LinkError| ServeError::Engine(format!("the board: {error}"));
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.link.is_none() {
-            let port = match &self.port {
-                Some(port) => port.clone(),
-                None => find_board().map_err(board_error)?,
-            };
-            state.link = Some(Link::new(open_serial(&port).map_err(board_error)?));
-            state.port = port;
-        }
+        self.open_link(&mut state).map_err(board_error)?;
         let device = format!("esp32s3 board on {}", state.port);
         let model_sha256 = Sha256Digest::of_bytes(model).to_string();
         let Some(link) = state.link.as_mut() else {

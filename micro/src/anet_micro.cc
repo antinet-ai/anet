@@ -306,4 +306,8 @@ anet_micro_status anet_micro_invoke(anet_micro_model* model, anet_micro_digest* 
   return ANET_MICRO_OK;
 }
 
+const char* anet_micro_operator_list_name(void) { return anet_micro::kOperatorListName; }
+
+const uint8_t* anet_micro_operator_list_digest(void) { return anet_micro::kOperatorListDigest; }
+
 }  // extern "C"

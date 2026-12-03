@@ -5,6 +5,11 @@ reads its console (specs/0132, F4-3 to F4-9).
 Usage: micro/scripts/run-stm32f401-suite --board <serial port> [--drive <ST-LINK drive>]
          [--families --signing-key <signing-key.json> --anet-sign <path> --host-run <path>
           --out <report.json>]
+       micro/scripts/run-stm32f401-suite --firmware <device key file> [--drive <ST-LINK drive>]
+
+With --firmware it builds the link firmware of specs/0133 with the given 32-byte device key (the
+site's, from `anet board key`), flashes it and leaves it serving; the board then takes signed
+models over its serial port.
 
 Without --families it runs the tier's suite. With --families it signs every model the board can
 hold with the key, builds them into the board-families image with the key's device half, and
@@ -137,7 +142,8 @@ def stage_families(arguments, staging: Path) -> list[dict]:
     return models
 
 
-def build(program: str, staging: Path | None, family_list: str = "") -> Path:
+def build(program: str, staging: Path | None, family_list: str = "",
+          device_key: Path | None = None) -> Path:
     image = run(["bash", "-c", "set -euo pipefail; source \"$0\"; build_micro_arm_image; echo \"$image\"",
                  str(MICRO / "scripts" / "micro-arm-image.sh")],
                 env={**os.environ, "repository": str(REPOSITORY),
@@ -148,6 +154,11 @@ def build(program: str, staging: Path | None, family_list: str = "") -> Path:
     output.mkdir(parents=True)
     family_options = ""
     mounts = ["-v", f"{REPOSITORY}:/antinet:ro", "-v", f"{output}:/out"]
+    if device_key is not None:
+        # The link firmware: its own image, operator list and frames (specs/0133 BDG-1 to BDG-3).
+        family_options = ("-DANET_MICRO_STM32F401_IMAGE=link -DANET_MICRO_BUILD_TESTS=OFF "
+                          "-DANET_MICRO_DEVICE_KEY=/key/device.key")
+        mounts += ["-v", f"{device_key.resolve()}:/key/device.key:ro"]
     if staging is not None:
         family_options = (f"-DANET_MICRO_FAMILIES_LIST=/families/{family_list}.txt "
                           "-DANET_MICRO_FAMILIES_DEVICE_KEY=/families/device.key")
@@ -254,13 +265,25 @@ def check_tree_rows(model: dict, record: dict, arrays: dict) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--board", required=True)
+    parser.add_argument("--board")
+    parser.add_argument("--firmware", type=Path, help="device key file; builds the link firmware")
     parser.add_argument("--drive", default="/Volumes/NOD_F401RE")
     parser.add_argument("--families", action="store_true")
     for flag in ("--signing-key", "--anet-sign", "--host-run", "--out"):
         parser.add_argument(flag)
     arguments = parser.parse_args()
     try:
+        if arguments.firmware is not None:
+            if arguments.families:
+                raise SuiteError("--firmware and --families are separate runs")
+            if arguments.firmware.stat().st_size != 32:
+                raise SuiteError(f"{arguments.firmware} does not hold a 32-byte device key")
+            flash(build("anet_micro_stm32f401_link_firmware", None, device_key=arguments.firmware),
+                  Path(arguments.drive))
+            print("run-stm32f401-suite: the link firmware is flashed and serving")
+            return 0
+        if arguments.board is None:
+            raise SuiteError("--board names the board's serial port")
         if not arguments.families:
             flash(build("anet_micro_tests", None), Path(arguments.drive))
             exit_code, lines = read_console(arguments.board)

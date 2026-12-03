@@ -47,6 +47,8 @@ const USAGE: &str = "usage:
   anet status [--as <person>] [--socket <path>]
   anet import <model file> --name <name> --version <n> [--role explanation|embedding|micro-chat] [--projector <mmproj gguf>]
              [--as <person>] [--socket <path>]
+  anet import <model.tflite|model.micro-trees> --for-board --ports <ports.json> --role <task> --name <name> --version <n>
+             [--as <person>] [--socket <path>]
   anet import <signed bundle directory> [--as <person>] [--socket <path>]
   anet vision import <signed vision bundle directory> [--as <person>] [--socket <path>]
   anet vision models [activate <bundle digest>...] [--as <person>] [--socket <path>]
@@ -236,6 +238,9 @@ struct Options {
     version: Option<u64>,
     role: Option<String>,
     projector: Option<PathBuf>,
+    /// The model runs on a board as a task's model (specs/0133 BDG-12).
+    for_board: bool,
+    ports: Option<PathBuf>,
     store: Option<PathBuf>,
     records: Option<PathBuf>,
     access: Option<PathBuf>,
@@ -305,6 +310,8 @@ impl Options {
                 }
                 "--role" => options.role = Some(value("--role")?),
                 "--projector" => options.projector = Some(PathBuf::from(value("--projector")?)),
+                "--for-board" => options.for_board = true,
+                "--ports" => options.ports = Some(PathBuf::from(value("--ports")?)),
                 "--store" => options.store = Some(PathBuf::from(value("--store")?)),
                 "--records" => options.records = Some(PathBuf::from(value("--records")?)),
                 "--access" => options.access = Some(PathBuf::from(value("--access")?)),
@@ -1208,21 +1215,30 @@ async fn import(arguments: &[String]) -> Result<(), CliError> {
             || options.version.is_some()
             || options.role.is_some()
             || options.projector.is_some()
+            || options.for_board
+            || options.ports.is_some()
         {
             return Err(CliError::Usage(
-                "a signed bundle carries its own name, version and role; --name, --version, --role and --projector are for a GGUF file".to_string(),
+                "a signed bundle carries its own name, version and role; --name, --version, --role, --projector, --for-board and --ports are for a model file".to_string(),
             ));
         }
         return send_signed_bundle(&options, Path::new(file), "/v1/bundles").await;
     }
     let name = options.required(&options.name, "--name")?;
     let version = *options.required(&options.version, "--version")?;
+    if options.for_board != options.ports.is_some() {
+        return Err(CliError::Usage(
+            "a board model is imported with both --for-board and --ports <ports.json>".to_string(),
+        ));
+    }
     let import = anet_client::ModelImport {
         model: PathBuf::from(file),
         name: name.clone(),
         version,
         role: options.role.clone(),
         projector: options.projector.clone(),
+        for_board: options.for_board,
+        ports: options.ports.clone(),
     };
     let mut client = connect(&options).await?;
     eprintln!(

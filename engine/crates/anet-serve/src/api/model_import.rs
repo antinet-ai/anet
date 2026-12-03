@@ -6,6 +6,7 @@
 use super::body::{read_import_description, stage_files};
 use super::types::{ImportResponse, ModelImportDescription};
 use super::{AppState, import_role, validate_model_name};
+use crate::board::ports::{PORTS_FILE, parse_ports};
 use crate::errors::ServeError;
 use crate::peer::ConnectionInfo;
 use anet_trust::BundleKind;
@@ -41,11 +42,86 @@ fn entry_name(name: &str, role: &ModelRole) -> String {
     }
 }
 
+/// The largest ports file a board model's import takes.
+const BOARD_PORTS_MAX_BYTES: u64 = 64 * 1024;
+
+/// The role a board model is imported under (specs/0133 BDG-12): the task's, which names no
+/// language model, runtime or chat board model.
+fn board_role(role: Option<&str>) -> Result<ModelRole, ServeError> {
+    let name = role.ok_or_else(|| refused("a board model is imported under its task's role"))?;
+    let role = ModelRole::new(name).map_err(|error| refused(error.to_string()))?;
+    if role.is_language_model()
+        || role.is_inference_runtime()
+        || role.is_micro_chat()
+        || role.is_transcription()
+    {
+        return Err(refused(format!(
+            "{name:?} is not a task's role; a board model is a task's decision model"
+        )));
+    }
+    Ok(role)
+}
+
+/// A board model's files: `model.tflite` or `model.micro-trees` and `ports.json`, staged as
+/// `<name>.tflite` or `<name>.micro-trees` and `ports.json`. The entry comes first.
+fn board_staged_files(
+    description: &ModelImportDescription,
+    max_total_bytes: u64,
+) -> Result<Vec<(String, u64)>, ServeError> {
+    let mut entry: Option<(String, u64)> = None;
+    let mut ports: Option<(String, u64)> = None;
+    for file in &description.files {
+        if file.size == 0 {
+            return Err(refused(format!("{:?} is empty", file.name)));
+        }
+        let extension = match file.name.as_str() {
+            "model.tflite" => "tflite",
+            "model.micro-trees" => "micro-trees",
+            PORTS_FILE => {
+                if ports.is_some() {
+                    return Err(refused(format!("{PORTS_FILE:?} is sent twice")));
+                }
+                if file.size > BOARD_PORTS_MAX_BYTES {
+                    return Err(refused(format!(
+                        "{PORTS_FILE} holds {} bytes; it may hold {BOARD_PORTS_MAX_BYTES}",
+                        file.size
+                    )));
+                }
+                ports = Some((PORTS_FILE.to_string(), file.size));
+                continue;
+            }
+            other => {
+                return Err(refused(format!(
+                    "{other:?} is not a file a board model's import takes; it takes model.tflite or model.micro-trees, and {PORTS_FILE}"
+                )));
+            }
+        };
+        if entry.is_some() {
+            return Err(refused("a board model is one model file"));
+        }
+        entry = Some((format!("{}.{extension}", description.name), file.size));
+    }
+    let entry =
+        entry.ok_or_else(|| refused("the import holds no model.tflite or model.micro-trees"))?;
+    let ports =
+        ports.ok_or_else(|| refused(format!("a board model's import holds {PORTS_FILE}")))?;
+    let total = entry.1.saturating_add(ports.1);
+    if total > max_total_bytes {
+        return Err(refused(format!(
+            "the files hold {total} bytes; the site allows {max_total_bytes} (model_max_import_bytes)"
+        )));
+    }
+    Ok(vec![entry, ports])
+}
+
 fn staged_files(
     description: &ModelImportDescription,
     role: &ModelRole,
     max_total_bytes: u64,
 ) -> Result<Vec<(String, u64)>, ServeError> {
+    if description.for_board {
+        return board_staged_files(description, max_total_bytes);
+    }
     let mut model_seen = false;
     let mut projector_seen = false;
     let mut total: u64 = 0;
@@ -111,7 +187,12 @@ fn write_device_signature(
 pub(super) fn fuzz_description(body: &[u8], max_total_bytes: u64) {
     if let Ok(description) = serde_json::from_slice::<ModelImportDescription>(body) {
         let _ = validate_model_name(&description.name);
-        if let Ok(role) = import_role(description.role.as_deref()) {
+        let role = if description.for_board {
+            board_role(description.role.as_deref())
+        } else {
+            import_role(description.role.as_deref())
+        };
+        if let Ok(role) = role {
             let _ = staged_files(&description, &role, max_total_bytes);
         }
     }
@@ -144,8 +225,19 @@ pub(super) async fn import(
     )
     .await?;
     validate_model_name(&description.name)?;
-    let role = import_role(description.role.as_deref())?;
+    let role = if description.for_board {
+        board_role(description.role.as_deref())?
+    } else {
+        import_role(description.role.as_deref())?
+    };
     let files = staged_files(&description, &role, settings.model_max_import_bytes)?;
+    let for_board = description.for_board;
+    // The entry is the first staged file of a board model, and named by role otherwise.
+    let entry = if for_board {
+        files[0].0.clone()
+    } else {
+        entry_name(&description.name, &role)
+    };
     let staging = crate::service::StagingDirectory::create(&state.import_directory)?;
     let outcome = async {
         stage_files(&mut reader, staging.path(), &files).await?;
@@ -157,10 +249,16 @@ pub(super) async fn import(
             kind: BundleKind::Base,
             version: description.version,
             base_bundle: None,
-            entry: entry_name(&description.name, &role),
+            entry,
         };
         tokio::task::spawn_blocking(move || {
-            if spec.role.is_micro_chat() {
+            if for_board {
+                let ports_path = staged_directory.join(PORTS_FILE);
+                let ports =
+                    std::fs::read(&ports_path).map_err(ServeError::io("read", &ports_path))?;
+                parse_ports(&ports)?;
+            }
+            if spec.role.is_micro_chat() || for_board {
                 write_device_signature(&staged_directory, &spec.entry, &signer)?;
             }
             sign_bundle_directory(&staged_directory, &spec, &signer)?;
@@ -191,6 +289,7 @@ mod tests {
             name: "site-model".to_string(),
             version: 1,
             role: None,
+            for_board: false,
             files: files
                 .iter()
                 .map(|(name, size)| ModelImportFile {
@@ -216,6 +315,69 @@ mod tests {
                 ("mmproj.gguf".to_string(), 5)
             ]
         );
+    }
+
+    fn board_description(files: &[(&str, u64)]) -> ModelImportDescription {
+        ModelImportDescription {
+            for_board: true,
+            role: Some("sensor-patterns".to_string()),
+            ..description(files)
+        }
+    }
+
+    #[test]
+    fn a_board_model_is_staged_entry_first_under_its_format() {
+        let staged = staged_files(
+            &board_description(&[("ports.json", 200), ("model.tflite", 40)]),
+            &board_role(Some("sensor-patterns")).unwrap(),
+            1000,
+        )
+        .unwrap();
+        assert_eq!(
+            staged,
+            vec![
+                ("site-model.tflite".to_string(), 40),
+                ("ports.json".to_string(), 200)
+            ]
+        );
+        let trees = staged_files(
+            &board_description(&[("model.micro-trees", 40), ("ports.json", 20)]),
+            &board_role(Some("sensor-patterns")).unwrap(),
+            1000,
+        )
+        .unwrap();
+        assert_eq!(trees[0].0, "site-model.micro-trees");
+    }
+
+    #[test]
+    fn bad_board_imports_are_refused() {
+        let role = board_role(Some("sensor-patterns")).unwrap();
+        let refusal = |files: &[(&str, u64)]| {
+            staged_files(&board_description(files), &role, 1000)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refusal(&[("model.gguf", 10), ("ports.json", 10)]).contains("not a file"));
+        assert!(refusal(&[("model.tflite", 10)]).contains("holds ports.json"));
+        assert!(refusal(&[("ports.json", 10)]).contains("no model.tflite"));
+        assert!(
+            refusal(&[
+                ("model.tflite", 10),
+                ("model.micro-trees", 10),
+                ("ports.json", 1)
+            ])
+            .contains("one model file")
+        );
+        assert!(refusal(&[("model.tflite", 10), ("ports.json", 70_000)]).contains("may hold"));
+        assert!(refusal(&[("model.tflite", 990), ("ports.json", 20)]).contains("allows 1000"));
+        for language_role in [
+            None,
+            Some("explanation"),
+            Some("micro-chat"),
+            Some("inference-runtime"),
+        ] {
+            assert!(board_role(language_role).is_err());
+        }
     }
 
     #[test]

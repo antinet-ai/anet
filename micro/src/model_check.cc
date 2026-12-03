@@ -1,5 +1,6 @@
 #include "model_check.h"
 
+#include "operators.h"
 #include "subgraph_calls.h"
 
 #include <cmath>
@@ -384,6 +385,19 @@ void CopyOperatorName(const flatbuffers::String* name, anet_micro_failure& failu
   failure.operator_name[copied] = '\0';
 }
 
+// A built-in operator outside the image's operator list is named too (specs/0133 BDG-2).
+void CopyBuiltinOperatorName(anet_runtime::BuiltinOperator code, anet_micro_failure& failure) {
+  const char* name = BuiltinOperatorName(static_cast<int32_t>(code));
+  if (name == nullptr) {
+    return;
+  }
+  const size_t length = std::strlen(name);
+  const size_t copied =
+      length < ANET_MICRO_OPERATOR_NAME_BYTES - 1 ? length : ANET_MICRO_OPERATOR_NAME_BYTES - 1;
+  std::memcpy(failure.operator_name, name, copied);
+  failure.operator_name[copied] = '\0';
+}
+
 }  // namespace
 
 bool ModelStructureIsValid(const uint8_t* model_bytes, size_t model_size) {
@@ -431,6 +445,8 @@ bool ModelOperatorsAreAvailable(const anet_runtime::Model& model, const anet_run
       failure.operator_code = static_cast<int32_t>(code);
       if (is_custom) {
         CopyOperatorName(custom_name, failure);
+      } else {
+        CopyBuiltinOperatorName(code, failure);
       }
       return false;
     }

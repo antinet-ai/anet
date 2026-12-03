@@ -6,7 +6,9 @@
 namespace anet_micro_link {
 namespace {
 
-constexpr uint16_t kInfoVersion = 1;
+// Version 5 adds the largest request payload, the arena bytes and the operator list to version 1
+// (specs/0133 BDG-7); the chat firmware's records are versions 2 to 4.
+constexpr uint16_t kInfoVersion = 5;
 
 bool HandleInfo(anet_micro_device_service* service, ByteReader* reader, Failure* failure,
                 ByteWriter* writer) {
@@ -34,6 +36,10 @@ bool HandleInfo(anet_micro_device_service* service, ByteReader* reader, Failure*
   writer->U32(static_cast<uint32_t>(platform.external_arena_size));
   writer->U32(ANET_MICRO_LINK_MAX_PAYLOAD - 4);
   writer->Bytes(platform.device_key, sizeof(platform.device_key));
+  writer->U32(ANET_MICRO_LINK_MAX_PAYLOAD);
+  writer->U32(static_cast<uint32_t>(platform.internal_arena_size + platform.external_arena_size));
+  writer->Name(anet_micro_operator_list_name());
+  writer->Bytes(anet_micro_operator_list_digest(), ANET_MICRO_OPERATOR_LIST_DIGEST_BYTES);
   return true;
 }
 

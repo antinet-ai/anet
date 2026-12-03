@@ -1,14 +1,13 @@
-/* Reset path, clock and console of the NUCLEO-F401RE image (specs/0132, F4-2 and F4-3). The core
- * runs at 84 MHz from the internal 16 MHz oscillator through the PLL, so the image runs on every
- * board revision whether or not the ST-LINK feeds the target a clock. The console is USART2, which
- * the board wires to the ST-LINK's virtual serial port; a program starts only when the host sends
- * a byte, because the reader opens the port after the ST-LINK has flashed and reset the chip, and
- * its exit code ends the run as a marker line, because nothing on the board reports a process. */
+/* Reset path, clock, console and faults of every NUCLEO-F401RE image (specs/0132, F4-2 and F4-3;
+ * specs/0133). The core runs at 84 MHz from the internal 16 MHz oscillator through the PLL, so an
+ * image runs on every board revision whether or not the ST-LINK feeds the target a clock. The
+ * console is USART2, which the board wires to the ST-LINK's virtual serial port. After the reset
+ * path, the image's program starts at anet_board_run: the tier's console programs
+ * (program_console.c) or the link firmware (firmware/link_firmware.c). */
 #include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
-#include <unistd.h>
 
+#include "board.h"
 #include "stm32f4xx.h"
 
 extern uint32_t __stack_top;
@@ -18,29 +17,36 @@ extern uint32_t __data_end__;
 extern uint32_t __bss_start__;
 extern uint32_t __bss_end__;
 extern void __libc_init_array(void);
-extern int main(int argument_count, char** arguments);
 void RegisterDebugLogCallback(void (*callback)(const char* text));
 
 enum {
-  kInternalOscillatorHz = 16000000,
   kPllInputDivider = 16,
   kPllMultiplier = 336,
   kPllSystemDivider = 4,
   kPllUsbDivider = 7,
   kApb1Hz = 42000000,
   kConsoleBaud = 115200,
-  kFaultExitCode = 98,
+  kCoreExceptionCount = 16,
+  kInterruptCount = 85,
 };
 
-void anet_device_write(const char* text) {
-  for (const char* character = text; *character != '\0'; ++character) {
+void anet_device_write_bytes(const uint8_t* bytes, size_t size) {
+  for (size_t index = 0; index < size; ++index) {
     while ((USART2->SR & USART_SR_TXE) == 0) {
     }
-    USART2->DR = (uint8_t)*character;
+    USART2->DR = bytes[index];
   }
 }
 
-static void WaitForTheConsoleToDrain(void) {
+void anet_device_write(const char* text) {
+  size_t length = 0;
+  while (text[length] != '\0') {
+    ++length;
+  }
+  anet_device_write_bytes((const uint8_t*)text, length);
+}
+
+void anet_board_wait_for_the_console_to_drain(void) {
   while ((USART2->SR & USART_SR_TC) == 0) {
   }
 }
@@ -86,39 +92,6 @@ static void StartTheConsole(void) {
   USART2->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
 }
 
-static void WaitForTheHostToStart(void) {
-  while ((USART2->SR & USART_SR_RXNE) == 0) {
-  }
-  (void)USART2->DR;
-}
-
-static void WriteUnsigned(uint32_t value) {
-  char text[11];
-  size_t position = sizeof(text) - 1;
-  text[position] = '\0';
-  do {
-    text[--position] = (char)('0' + value % 10);
-    value /= 10;
-  } while (value != 0);
-  anet_device_write(&text[position]);
-}
-
-/* The core clock as the clock registers set it, so the console shows what the chip runs at
- * rather than what the code meant to set (F4-2). */
-static void WriteTheCoreClock(void) {
-  const uint32_t pll = RCC->PLLCFGR;
-  const uint32_t input_divider = (pll & RCC_PLLCFGR_PLLM) >> RCC_PLLCFGR_PLLM_Pos;
-  const uint32_t multiplier = (pll & RCC_PLLCFGR_PLLN) >> RCC_PLLCFGR_PLLN_Pos;
-  const uint32_t system_divider = (((pll & RCC_PLLCFGR_PLLP) >> RCC_PLLCFGR_PLLP_Pos) + 1) * 2;
-  const int runs_on_pll = (RCC->CFGR & RCC_CFGR_SWS) == RCC_CFGR_SWS_PLL;
-  const uint32_t hertz = runs_on_pll ? kInternalOscillatorHz / input_divider * multiplier /
-                                           system_divider
-                                     : kInternalOscillatorHz;
-  anet_device_write(runs_on_pll ? "clock: pll from hsi, " : "clock: hsi, ");
-  WriteUnsigned(hertz);
-  anet_device_write(" Hz\n");
-}
-
 __attribute__((noreturn)) void Reset_Handler(void) {
   SCB->CPACR |= (3u << (10 * 2)) | (3u << (11 * 2));
   __DSB();
@@ -132,19 +105,7 @@ __attribute__((noreturn)) void Reset_Handler(void) {
   RunAt84MegahertzFromTheInternalOscillator();
   StartTheConsole();
   __libc_init_array();
-  WaitForTheHostToStart();
-  WriteTheCoreClock();
-  exit(main(0, NULL));
-}
-
-__attribute__((noreturn)) void _exit(int exit_code) {
-  anet_device_write("__ANET_MICRO_RUNTIME_EXIT_CODE=");
-  WriteUnsigned((uint32_t)exit_code);
-  anet_device_write("__\n");
-  WaitForTheConsoleToDrain();
-  for (;;) {
-    __WFI();
-  }
+  anet_board_run();
 }
 
 /* __libc_init_array calls these; the image has no .init or .fini code of its own. */
@@ -166,9 +127,9 @@ static void WriteRegister(const char* name, uint32_t value) {
   anet_device_write("\n");
 }
 
-/* Ends the run with its own exit code, so a fault is told apart from a failed test or from a
- * run that never ends. The frame is the one the processor stacked on entry: r0-r3, r12, lr, pc,
- * xpsr. */
+/* Reports the fault and hands it to the program, which ends a console run with its own exit code
+ * and restarts the link firmware. The frame is the one the processor stacked on entry: r0-r3,
+ * r12, lr, pc, xpsr. */
 __attribute__((noreturn, used)) static void StopOnFaultWithFrame(const uint32_t* frame) {
   anet_device_write("fault: the processor took an exception\n");
   WriteRegister("cfsr", SCB->CFSR);
@@ -177,7 +138,7 @@ __attribute__((noreturn, used)) static void StopOnFaultWithFrame(const uint32_t*
   WriteRegister("bfar", SCB->BFAR);
   WriteRegister("pc", frame[6]);
   WriteRegister("lr", frame[5]);
-  _exit(kFaultExitCode);
+  anet_board_stop_on_fault();
 }
 
 __attribute__((naked, noreturn)) static void StopOnFault(void) {
@@ -189,17 +150,20 @@ __attribute__((naked, noreturn)) static void StopOnFault(void) {
       "b StopOnFaultWithFrame\n");
 }
 
+/* The only interrupt any image enables is the console's receive in the link firmware; an image
+ * that does not define it leaves it at the fault stop. */
+void USART2_IRQHandler(void) __attribute__((weak, noreturn, alias("StopOnFault")));
+
 typedef void (*VectorEntry)(void);
 
-/* Initial stack pointer, reset, then NMI, HardFault, MemManage, BusFault and UsageFault, every
- * one of which ends the run with a message. The image enables no interrupt, so the table stops
- * there. */
-__attribute__((section(".vectors"), used)) const VectorEntry anet_vector_table[] = {
-    (VectorEntry)(uintptr_t)&__stack_top,
-    Reset_Handler,
-    StopOnFault,
-    StopOnFault,
-    StopOnFault,
-    StopOnFault,
-    StopOnFault,
+/* Initial stack pointer and reset, then every exception and interrupt at the fault stop except
+ * USART2's (interrupt 38). */
+__attribute__((section(".vectors"), used)) const VectorEntry
+    anet_vector_table[kCoreExceptionCount + kInterruptCount] = {
+        [0] = (VectorEntry)(uintptr_t)&__stack_top,
+        [1] = Reset_Handler,
+        [2 ... kCoreExceptionCount + USART2_IRQn - 1] = StopOnFault,
+        [kCoreExceptionCount + USART2_IRQn] = USART2_IRQHandler,
+        [kCoreExceptionCount + USART2_IRQn + 1 ... kCoreExceptionCount + kInterruptCount - 1] =
+            StopOnFault,
 };

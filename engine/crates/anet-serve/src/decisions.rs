@@ -427,6 +427,8 @@ pub struct Tasks {
     loading: Mutex<()>,
     /// The NPU card worker, for models compiled for a card (specs/0088).
     card_workers: Option<crate::npu_card::CardWorkers>,
+    /// The board on the machine's USB, for models of the microcontroller tier (specs/0133).
+    boards: crate::board::Boards,
 }
 
 /// One registered task as `GET /v1/tasks` lists it (VEN-2).
@@ -446,9 +448,11 @@ impl Tasks {
         registry: TaskRegistry,
         records: Option<Arc<DecisionRecords>>,
         card_workers: Option<crate::npu_card::CardWorkers>,
+        boards: crate::board::Boards,
     ) -> Self {
         Self {
             card_workers,
+            boards,
             registry: registry
                 .into_iter()
                 .map(|registration| (registration.name, registration))
@@ -540,11 +544,13 @@ impl Tasks {
         let bundles = parts.store.list(parts.session)?;
         let model_bundle = highest_bundle(&bundles, |role| role.as_str() == name)
             .ok_or_else(|| not_ready(format!("the store holds no bundle of role {name}")))?;
-        // A tree model runs on the engine's own tree library, and a model compiled for an NPU
-        // card in the card worker, so neither task needs an OpenVINO runtime bundle in the store
-        // (specs/0081 TRE-7, specs/0088).
+        // A tree model runs on the engine's own tree library, a model compiled for an NPU card in
+        // the card worker and a microcontroller model on its board, so none of these tasks needs
+        // an OpenVINO runtime bundle in the store (specs/0081 TRE-7, specs/0088, specs/0133).
         let entry_format = EntryFormat::from_entry_name(&model_bundle.entry);
-        let runtime = if matches!(entry_format, Some(EntryFormat::Trees | EntryFormat::Hef)) {
+        let runtime = if entry_format
+            .is_some_and(|format| format == EntryFormat::Trees || format.runs_elsewhere())
+        {
             None
         } else {
             Some(match DecisionRuntime::loaded() {
@@ -585,6 +591,22 @@ impl Tasks {
                 DecisionModel::load_elsewhere(
                     parts.session,
                     card_workers,
+                    verified_model,
+                    task_settings.model_allowance_bytes,
+                    device,
+                    parts.budget,
+                )
+            }
+            None if entry_format.is_some_and(EntryFormat::runs_on_a_board) => {
+                let starter = crate::board::BoardStarter::new(
+                    &self.boards,
+                    parts.session.principal(),
+                    parts.log,
+                    task.input_shapes(),
+                );
+                DecisionModel::load_elsewhere(
+                    parts.session,
+                    &starter,
                     verified_model,
                     task_settings.model_allowance_bytes,
                     device,
@@ -875,6 +897,7 @@ fn device_for(device: TaskDevice) -> Device {
         TaskDevice::Gpu => Device::Gpu,
         TaskDevice::Npu => Device::Npu,
         TaskDevice::NpuCard => Device::NpuCard,
+        TaskDevice::Board => Device::Board,
     }
 }
 

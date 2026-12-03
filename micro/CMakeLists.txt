@@ -113,11 +113,23 @@ target_include_directories(anet_micro_model_signature
 set_source_files_properties(src/model_signature.c src/sha256.cc PROPERTIES COMPILE_OPTIONS
   "${ANET_MICRO_WARNINGS}")
 
+# The operators the image registers (specs/0133 BDG-2): every one unless a target names a list.
+set(ANET_MICRO_OPERATOR_LIST "${CMAKE_CURRENT_SOURCE_DIR}/operators/all.txt"
+    CACHE FILEPATH "File naming the operators the runtime registers")
+set(ANET_MICRO_OPERATORS_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/operators_generated.cc")
+add_custom_command(
+  OUTPUT "${ANET_MICRO_OPERATORS_SOURCE}"
+  COMMAND "${CMAKE_COMMAND}" -DLIST=${ANET_MICRO_OPERATOR_LIST}
+          -DSCHEMA=${CMAKE_CURRENT_SOURCE_DIR}/runtime/anet_runtime/micro/schema/schema_generated.h
+          -DOUTPUT=${ANET_MICRO_OPERATORS_SOURCE} -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/operator_list.cmake"
+  DEPENDS "${ANET_MICRO_OPERATOR_LIST}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/operator_list.cmake"
+  VERBATIM)
+
 add_library(anet_micro STATIC
   src/anet_micro.cc
   src/model_check.cc
   src/subgraph_calls.cc
-  src/operators.cc
+  "${ANET_MICRO_OPERATORS_SOURCE}"
   src/trees/trees.cc)
 target_include_directories(anet_micro PUBLIC include PRIVATE src)
 target_link_libraries(anet_micro PUBLIC anet_micro_runtime::micro anet_micro_runtime::signal
@@ -196,8 +208,12 @@ if(NOT ANET_MICRO_DEVICE OR (ANET_MICRO_ESP32S3 AND ANET_MICRO_ESP32S3_IMAGE STR
   add_subdirectory(targets/esp32s3/chat)
 endif()
 
+include(cmake/embed.cmake)
+
 if(ANET_MICRO_BUILD_TESTS)
   add_subdirectory(tests)
+elseif(ANET_MICRO_STM32F401_IMAGE STREQUAL "link")
+  add_subdirectory(targets/stm32f401-nucleo/firmware)
 elseif(ANET_MICRO_ESP32S3 AND ANET_MICRO_ESP32S3_IMAGE STREQUAL "chat")
   add_subdirectory(targets/esp32s3/chat/firmware)
 elseif(ANET_MICRO_ESP32S3)

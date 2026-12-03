@@ -107,13 +107,7 @@ impl Service {
                 "site",
                 site_keys,
                 [BundleKind::Base],
-                RolePatterns::exactly([
-                    ModelRole::explanation(),
-                    ModelRole::embedding(),
-                    ModelRole::typed_decision(),
-                    ModelRole::transcription(),
-                    ModelRole::micro_chat(),
-                ])?,
+                RolePatterns::exactly(site_signed_roles(&config.tasks)?)?,
             )?);
         }
         let store = Arc::new(ModelStore::new(
@@ -151,6 +145,8 @@ impl Service {
             )?)),
             None => None,
         };
+        // One board per machine, shared by chat models and task models (specs/0133).
+        let boards = crate::board::Boards::new(config.board_port.clone(), records.clone());
         let engine = make_engine(EngineParts {
             store: Arc::clone(&store),
             access: Arc::clone(&access),
@@ -158,7 +154,7 @@ impl Service {
             budget: Arc::clone(&budget),
             card_workers: card_workers.clone(),
             language_workers,
-            boards: crate::board::Boards::new(config.board_port.clone(), records.clone()),
+            boards: boards.clone(),
         })?;
         let (sessions, closed_rx) = ConnectionSessions::new(Arc::clone(&access), Arc::clone(&log));
         let import_directory = config.store_root.join(IMPORTS_DIRECTORY);
@@ -166,7 +162,12 @@ impl Service {
         let vision = open_vision(config.vision, &store, &log, &access, records.clone())?;
         #[cfg(not(unix))]
         open_vision(config.vision, &store, &log, &access)?;
-        let tasks = Arc::new(Tasks::new(config.tasks, records, card_workers.clone()));
+        let tasks = Arc::new(Tasks::new(
+            config.tasks,
+            records,
+            card_workers.clone(),
+            boards,
+        ));
         // The network listener's identity is checked before anything listens
         // (specs/0035, NET-2).
         let network = match config.network {
@@ -937,4 +938,24 @@ mod tests {
         );
         assert!(!message.contains("bytes"), "{message}");
     }
+}
+
+/// The roles the site key signs: the models a site imports itself, and the registered tasks'
+/// models a site imports for a board, whose device signature only the site key can make
+/// (specs/0133 BDG-12). The import route signs a task's role only with `for_board`.
+fn site_signed_roles(tasks: &crate::decisions::TaskRegistry) -> Result<Vec<ModelRole>, ServeError> {
+    let mut roles = vec![
+        ModelRole::explanation(),
+        ModelRole::embedding(),
+        ModelRole::typed_decision(),
+        ModelRole::transcription(),
+        ModelRole::micro_chat(),
+    ];
+    for task in tasks {
+        roles.push(
+            ModelRole::new(task.name())
+                .map_err(|error| ServeError::Engine(format!("task {}: {error}", task.name())))?,
+        );
+    }
+    Ok(roles)
 }

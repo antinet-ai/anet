@@ -234,9 +234,13 @@ pub struct UnloadResponse {
 pub struct ModelImportDescription {
     pub name: String,
     pub version: u64,
-    /// `explanation` (the default) or `embedding` (VEN-20).
+    /// `explanation` (the default) or `embedding` (VEN-20), `micro-chat`, or a task's role for a
+    /// board model.
     pub role: Option<String>,
     pub files: Vec<ModelImportFile>,
+    /// A task's model that runs on a board; the service adds its device signature (specs/0133).
+    #[serde(default)]
+    pub for_board: bool,
 }
 
 /// `model.gguf`, and `mmproj.gguf` for a projector (specs/0026, VIS-1).

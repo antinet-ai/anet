@@ -1,5 +1,6 @@
 #include "service_internal.h"
 
+#include <cstdio>
 #include <cstring>
 
 namespace anet_micro_link {
@@ -64,18 +65,29 @@ bool LoadSlot(anet_micro_device_service* service, int slot, Failure* failure) {
   } else {
     // The internal RAM is tried first, because a model whose arena fits there runs faster than one
     // in external RAM; the arena it ends up in is part of the load record.
+    anet_micro_failure load_failure;
     anet_micro_status status = anet_micro_load(bytes, record.size, platform.internal_arena,
                                                platform.internal_arena_size, &service->model,
-                                               nullptr);
+                                               &load_failure);
     service->serving_arena = kArenaInternal;
     if (status == ANET_MICRO_ERROR_ARENA_TOO_SMALL && platform.external_arena != nullptr) {
       status = anet_micro_load(bytes, record.size, platform.external_arena,
-                               platform.external_arena_size, &service->model, nullptr);
+                               platform.external_arena_size, &service->model, &load_failure);
       service->serving_arena = kArenaExternal;
     }
     if (status != ANET_MICRO_OK) {
       service->model = nullptr;
       service->serving_arena = kArenaNone;
+      if (status == ANET_MICRO_ERROR_OPERATOR_UNAVAILABLE) {
+        // The refusal names the operator and the list, so a site knows which firmware to build
+        // (specs/0133 BDG-2).
+        std::snprintf(service->failure_text, sizeof(service->failure_text),
+                      "the board's operator list %s lacks %s", anet_micro_operator_list_name(),
+                      load_failure.operator_name[0] != '\0' ? load_failure.operator_name
+                                                             : "an operator the model needs");
+        *failure = {ANET_MICRO_LINK_ERROR_MODEL, service->failure_text};
+        return false;
+      }
       *failure = {ANET_MICRO_LINK_ERROR_MODEL,
                   status == ANET_MICRO_ERROR_ARENA_TOO_SMALL
                       ? "the model needs a larger arena than the board has"

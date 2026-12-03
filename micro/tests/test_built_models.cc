@@ -6,6 +6,8 @@
 
 #include "check.h"
 #include "fixtures.h"
+#include "model_check.h"
+#include "anet_runtime/micro/micro_mutable_op_resolver.h"
 #include "anet_runtime/micro/schema/schema_generated.h"
 #include "flatbuffers/flexbuffers.h"
 #include "test_list.h"
@@ -260,6 +262,20 @@ void AMissingCustomOperatorIsNamed() {
              ANET_MICRO_ERROR_OPERATOR_UNAVAILABLE);
   ANET_CHECK(failure.operator_code == anet_runtime::BuiltinOperator_CUSTOM);
   ANET_CHECK(std::strcmp(failure.operator_name, "AnetNotAnOperator") == 0);
+}
+
+// An image built with an operator list lacks the others; a model needing one is refused by the
+// operator's name (specs/0133 BDG-2). A resolver holding only ADD stands for such a list.
+void ABuiltInOperatorOutsideTheListIsNamed() {
+  const size_t size = BuildGatherModel(Damage::kNone);
+  ANET_CHECK(size > 0);
+  anet_runtime::MicroMutableOpResolver<1> resolver;
+  ANET_CHECK(resolver.AddAdd() == kAnetRuntimeOk);
+  anet_micro_failure failure{};
+  ANET_CHECK(!anet_micro::ModelOperatorsAreAvailable(*anet_runtime::GetModel(built_model), resolver,
+                                                     failure));
+  ANET_CHECK(failure.operator_code == anet_runtime::BuiltinOperator_GATHER);
+  ANET_CHECK(std::strcmp(failure.operator_name, "GATHER") == 0);
 }
 
 void AnOperatorTensorIndexOutOfRangeIsRefused() {

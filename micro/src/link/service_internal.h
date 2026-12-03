@@ -49,6 +49,10 @@ struct anet_micro_device_service {
   uint32_t upload_written = 0;
   uint8_t upload_signature[ANET_MICRO_SIGNATURE_BYTES] = {};
 
+  // Holds a refusal's text when it names something only known at run time, such as a missing
+  // operator.
+  char failure_text[96] = {};
+
   bool serving = false;
   int serving_slot = 0;
   uint8_t serving_kind = 0;

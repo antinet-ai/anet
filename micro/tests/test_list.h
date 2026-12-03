@@ -54,6 +54,7 @@ void TheNpuModelAnswersAsTheCpuModelDoes();
 
 #if !defined(ANET_MICRO_DEVICE)
 void AMissingCustomOperatorIsNamed();
+void ABuiltInOperatorOutsideTheListIsNamed();
 void AnOperatorTensorIndexOutOfRangeIsRefused();
 void ABufferOutsideTheFileIsRefused();
 void EachContentRuleRefusesItsFault();
