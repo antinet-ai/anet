@@ -45,6 +45,10 @@ resolver = "2"
 # already rewritten token_to_piece_bytes.
 [patch.crates-io]
 llama-cpp-2 = { path = "patches/llama-cpp-2" }
+# The runtime source of llama-cpp-sys-2 0.1.154 with the expert multiply of
+# specs/0130; `git log -- patches/llama-cpp-sys-2` shows every change since
+# the unchanged copy.
+llama-cpp-sys-2 = { path = "patches/llama-cpp-sys-2" }
 # opus-decoder 0.1.1 with the collapse-mask shift of celt/vq.rs bounded as libopus bounds it
 # (specs/0104, CFU-6); drop once a release carries the fix.
 opus-decoder = { path = "patches/opus-decoder" }

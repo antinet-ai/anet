@@ -22,6 +22,7 @@ members = ["."]
 # workspace of its own does not inherit.
 [patch.crates-io]
 llama-cpp-2 = { path = "../../../patches/llama-cpp-2" }
+llama-cpp-sys-2 = { path = "../../../patches/llama-cpp-sys-2" }
 
 [[bin]]
 name = "worker_protocol"
