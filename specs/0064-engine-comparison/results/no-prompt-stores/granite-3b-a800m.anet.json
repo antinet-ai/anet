@@ -1,0 +1,200 @@
+{
+  "format": 1,
+  "engine": {
+    "name": "anet",
+    "version": "0.1.0",
+    "source_revision": "0fa5246f",
+    "start_command": "TEST_MODEL=models/moe/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf exec /Users/ibz/Desktop/antinet/engine/target/release/anet-coverage compare serve-anet --socket-file /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.q7aX8QMVZy/anet.socket --ready-marker /var/folders/sr/_qzr7jy901l9kxb28f64f9nh0000gn/T/tmp.q7aX8QMVZy/anet.ready --threads 4 --at-once 4 --context 4096 --priority normal --prefix-store-megabytes 0",
+    "runtime_under_it": "llama.cpp as pinned by llama-cpp-2 0.1.154",
+    "gpu": "none (CPU only)"
+  },
+  "model": {
+    "name": "granite-3b-a800m",
+    "file_sha256": "48e0edcd578fd4462f26127f04c651d0e650741110185297741089aea01a82b3",
+    "quantisation": "Q4_K_M"
+  },
+  "machine": "macos aarch64 (10 cores)",
+  "threads": 4,
+  "context_tokens_per_request": 4096,
+  "requests_served_at_once": 4,
+  "recorded_passes": 3,
+  "cells": {
+    "at_once_16.first_token_95th": {
+      "measured": {
+        "median": 20.566487916,
+        "lowest": 0.452795458,
+        "highest": 20.870824542,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "at_once_16.first_token_median": {
+      "measured": {
+        "median": 10.5685371245,
+        "lowest": 0.452795458,
+        "highest": 20.870824542,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "at_once_16.total_output_rate": {
+      "measured": {
+        "median": 81.53941275249242,
+        "lowest": 80.8146507451874,
+        "highest": 82.0228286015062,
+        "unit": "tokens/s",
+        "better": "higher"
+      }
+    },
+    "at_once_4.first_token_95th": {
+      "measured": {
+        "median": 1.639768417,
+        "lowest": 0.421789333,
+        "highest": 1.639768417,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "at_once_4.first_token_median": {
+      "measured": {
+        "median": 1.628975625,
+        "lowest": 0.421789333,
+        "highest": 1.639768417,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "at_once_4.total_output_rate": {
+      "measured": {
+        "median": 83.82533477077956,
+        "lowest": 82.21817518349624,
+        "highest": 85.07824100294053,
+        "unit": "tokens/s",
+        "better": "higher"
+      }
+    },
+    "at_once_4_deep_1000.seconds_for_all": {
+      "measured": {
+        "median": 38.911632792,
+        "lowest": 38.12135025,
+        "highest": 39.242397833,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "at_once_4_deep_1000.slowest_first_token": {
+      "measured": {
+        "median": 32.109178167,
+        "lowest": 31.410008541,
+        "highest": 32.418704,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "at_once_4_deep_2000.seconds_for_all": {
+      "measured": {
+        "median": 80.847806125,
+        "lowest": 80.425156875,
+        "highest": 81.094744708,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "at_once_4_deep_2000.slowest_first_token": {
+      "measured": {
+        "median": 71.831759292,
+        "lowest": 71.364905125,
+        "highest": 71.903857292,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "long_prompt.first_token": {
+      "measured": {
+        "median": 13.350862917,
+        "lowest": 13.141739708,
+        "highest": 13.42295425,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "long_prompt.output_rate": {
+      "measured": {
+        "median": 57.67085441173025,
+        "lowest": 56.5819478673356,
+        "highest": 59.79971331999583,
+        "unit": "tokens/s",
+        "better": "higher"
+      }
+    },
+    "memory.peak": {
+      "measured": {
+        "median": 3017.6761322021484,
+        "lowest": 3016.7854614257812,
+        "highest": 3018.5823822021484,
+        "unit": "MiB",
+        "better": "lower"
+      }
+    },
+    "repeated_prompt.first_token": {
+      "measured": {
+        "median": 14.399448,
+        "lowest": 14.078100208,
+        "highest": 14.556076083,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "schema.output_rate": {
+      "measured": {
+        "median": 90.15352636608948,
+        "lowest": 88.94434929199731,
+        "highest": 94.2249843603352,
+        "unit": "tokens/s",
+        "better": "higher"
+      }
+    },
+    "schema.valid_answers": {
+      "measured": {
+        "median": 100.0,
+        "lowest": 100.0,
+        "highest": 100.0,
+        "unit": "% valid",
+        "better": "higher"
+      }
+    },
+    "short_prompt.first_token": {
+      "measured": {
+        "median": 0.393516125,
+        "lowest": 0.365098709,
+        "highest": 0.396573208,
+        "unit": "s",
+        "better": "lower"
+      }
+    },
+    "short_prompt.output_rate": {
+      "measured": {
+        "median": 96.7656893509573,
+        "lowest": 95.42754299144937,
+        "highest": 98.72861004141966,
+        "unit": "tokens/s",
+        "better": "higher"
+      }
+    },
+    "start.first_answer": {
+      "measured": {
+        "median": 2.616896042,
+        "lowest": 2.546012667,
+        "highest": 2.621603625,
+        "unit": "s",
+        "better": "lower"
+      }
+    }
+  },
+  "notes": {
+    "at_once_4_deep_1000.prompt_tokens": "1296 to 1297 in each request",
+    "at_once_4_deep_2000.prompt_tokens": "2536 to 2537 in each request",
+    "long_prompt.prompt_tokens": "2302",
+    "repeated_prompt.cached_tokens": "up to 0 prompt tokens reported as cached"
+  }
+}

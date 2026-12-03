@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved |
+| Status | Implemented |
 | Implements | The store overrun found while tracing specs/0126 MOE-22 (`TODO.md`, "The prefix store holds more than it reserves"); amends specs/0077 EFM-13; replaces specs/0126 MOE-22 |
 | Affects | `engine/crates/anet-explain` (`prefix_store.rs`, `engine_thread.rs` stats, `engine_store_tests.rs`), `engine/crates/anet-coverage` (`compare serve-anet`), `specs/0064-engine-comparison/run-tier1.sh` and `results/`, `specs/0077-engine-follow-ups-on-the-mac/spec.md` (EFM-13 evidence), `specs/0126-mixture-of-experts/spec.md` (MOE-22 withdrawn), `security/threat-model.md` (the prefix store row), `TODO.md` |
 | Approved by | Ibrahim Rayamah, 2026-12-03 ("Approve, build it") |
@@ -63,17 +63,17 @@ Out:
 
 | ID | Check | Evidence |
 |---|---|---|
-| PSA-1 | Test model: after each store, the sum of the held buffers' capacities equals the store's charged bytes. | |
-| PSA-2 | Two test-model tests written to fail on today's code, run and recorded failing before the fix: `a_large_spare_is_not_charged_as_a_small_state` (a long prompt stored and evicted, then short ones) and `spares_are_freed_when_held_states_grow` (spares kept, then a larger state saved into a new buffer). Both, and the EFM-13 test, assert held capacity plus spare capacity within the limit after each request and after the owner is forgotten. | |
-| PSA-3 | Test model: a spare more than a quarter larger than the state is not taken, one within it is. | |
-| PSA-4 | Covered by `spares_are_freed_when_held_states_grow`: the spare count drops before the new state's buffer is allocated, and the limit holds after it. | |
-| PSA-5 | Test model: a store refused by the index returns its buffer to the spares within the limit. | |
-| PSA-6 | The tests above read the capacity through the engine's stats. | |
-| PSA-7 | `run-tier1.sh` on Granite 3B-A800M and LFM2-8B-A1B with the default stores and again without stores, 3 rounds each, macOS arm64; the x86-64 floor run goes to `TODO.md`. | |
-| PSA-8 | The no-store run of PSA-7, anet against llama-server. | |
-| PSA-9 | `anet-coverage` compare tests for the new `--prefix-store-megabytes` option; the runner's no-store run writes under `results/no-prompt-stores/`. | |
+| PSA-1 | Test model: after each store, the sum of the held buffers' capacities equals the store's charged bytes. | macOS arm64, 2026-12-03, Qwen3 0.6B: `held_states_are_charged_at_their_capacity` passes. On the code before the fix it failed at the fifth store: 52,764,784 bytes charged against 83,733,784 held. |
+| PSA-2 | Two test-model tests written to fail on today's code, run and recorded failing before the fix: `a_large_spare_is_not_charged_as_a_small_state` (a long prompt stored and evicted, then short ones) and `spares_are_freed_when_held_states_grow` (spares kept, then a larger state saved into a new buffer). Both, and the EFM-13 test, assert held capacity plus spare capacity within the limit after each request and after the owner is forgotten. | macOS arm64, 2026-12-03, Qwen3 0.6B, a 96 MiB store of four entries. Before the fix both failed: the shrinking prompts left the store 16,334,880 bytes over its limit after the seventh store (92,909,784 held, 24,088,392 spare), the growing prompts 4,865,576 bytes over after the eighth. After the fix both pass, and `buffers_of_evicted_states_are_reused_within_the_limit` (EFM-13) passes with the stats now counting capacity. |
+| PSA-3 | Test model: a spare more than a quarter larger than the state is not taken, one within it is. | macOS arm64, 2026-12-03: `only_a_spare_within_a_quarter_of_the_state_is_reused` passes: the 200-token state's buffer (22,940,696 bytes) stays spare for a 100-token state and holds a 180-token one. |
+| PSA-4 | Covered by `spares_are_freed_when_held_states_grow`: the spare count drops before the new state's buffer is allocated, and the limit holds after it. | macOS arm64, 2026-12-03: `spares_are_freed_when_held_states_grow` passes; spares are freed in `free_spares_beyond_the_limit`, which runs after the index is charged for the new state and before its buffer is allocated. |
+| PSA-5 | Test model: a store refused by the index returns its buffer to the spares within the limit. | macOS arm64, 2026-12-03: `a_refused_state_returns_its_buffer_to_the_spares` passes (the same owner's prompt again: the taken spare returns). A failed save forgets the entry, keeps the buffer and frees spares beyond the limit (code read; the failure cannot be caused on a real model). |
+| PSA-6 | The tests above read the capacity through the engine's stats. | macOS arm64, 2026-12-03: `stored_prefix_bytes` comes from `PrefixStore::held_bytes`, the sum of the held buffers' capacities, which the EFM-13 test and the store tests read. The whole `anet-explain` library suite passes, 124 tests, with every test model set (one earlier run had a timing test fail once while four embedding tests failed for a missing model setting; it passed alone and in the full rerun). |
+| PSA-7 | `run-tier1.sh` on Granite 3B-A800M and LFM2-8B-A1B with the default stores and again without stores, 3 rounds each, macOS arm64; the x86-64 floor run goes to `TODO.md`. | Met, macOS arm64 (M4, CPU, 4 threads, 16 requests at once), 2026-12-03, median of 3 rounds, on battery with Low Power Mode off. Granite 3B-A800M peaks at 3,750 MiB (3,743 to 3,756) with its default store of 1,024 MiB and at 3,018 MiB (3,017 to 3,019) with the store off: 732 MiB apart, within the limit. Before the fix the two were 1,137 MiB apart (4,155 against 3,018). LFM2-8B-A1B keeps no store, being recurrent: 5,139 MiB with the default setting (run of 2026-12-02) and 5,139 MiB (5,138 to 5,140) with the store off. The x86-64 floor run is owed (`TODO.md`, "Not yet verified"). |
+| PSA-8 | The no-store run of PSA-7, anet against llama-server. | Met, the same runs with both stores off: Granite 3B-A800M anet 3,018 MiB (3,017 to 3,019) against llama-server 3,018 MiB (3,018 to 3,019); LFM2-8B-A1B anet 5,139 MiB (5,138 to 5,140) against 5,145 MiB (5,144 to 5,145). Table and charts in `specs/0064-engine-comparison/results/no-prompt-stores/`. With both stores on, anet now holds less on Granite than llama-server (4,109 MiB) and Ollama (4,256 MiB), `specs/0064-engine-comparison/results/comparison.md`. |
+| PSA-9 | `anet-coverage` compare tests for the new `--prefix-store-megabytes` option; the runner's no-store run writes under `results/no-prompt-stores/`. | macOS arm64, 2026-12-03: `the_prefix_store_limit_is_optional_and_a_number` and the 31 compare tests pass (run outside the command sandbox, which hides other processes from the process listing these tests read); `sh -n` accepts the runner, which refuses `PROMPT_STORES=off` with engines other than anet and llama-server. |
 
-The `anet-explain` engine tests also run on Linux arm64 in Docker. The tests touch no worker protocol, file format or dependency, so no workspace-wide run is required.
+The `anet-explain` engine tests also run on Linux arm64 in Docker. The tests touch no worker protocol, file format or dependency, so no workspace-wide run is required. Linux arm64 (Docker Desktop on the M4, Debian 12, CPU-only copy), 2026-12-03: the five `prefix_store` tests, the six engine store tests and the budget's store test pass, 12 of 12.
 
 ## Design
 
@@ -109,3 +109,4 @@ On MOE-22: two replacements were considered, both stores off (PSA-8) or both at 
 |---|---|---|---|
 | 2026-12-02 | Draft | Claude | Written from the MOE-22 trace and a code read of the store, its index and the binding; no code changed |
 | 2026-12-03 | Approved | Ibrahim Rayamah | "Approve, build it": PSA-8 (both prompt stores off) replaces MOE-22 |
+| 2026-12-03 | Implemented | Claude | Built as approved; PSA-1 to PSA-6 and PSA-9 checked on macOS arm64 and the store tests on Linux arm64; PSA-7 and PSA-8 measured on macOS arm64 and met. Owed: the x86-64 floor run of PSA-7 and PSA-8 (`TODO.md`) |

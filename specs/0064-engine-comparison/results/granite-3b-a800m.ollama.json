@@ -21,135 +21,135 @@
   "cells": {
     "at_once_16.first_token_95th": {
       "measured": {
-        "median": 20.415823083,
-        "lowest": 1.052416833,
-        "highest": 20.416025292,
+        "median": 23.504332958,
+        "lowest": 1.0887291669999999,
+        "highest": 23.504448875,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_16.first_token_median": {
       "measured": {
-        "median": 10.458872312499999,
-        "lowest": 1.052416833,
-        "highest": 20.416025292,
+        "median": 11.3082627085,
+        "lowest": 1.0887291669999999,
+        "highest": 23.504448875,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_16.total_output_rate": {
       "measured": {
-        "median": 78.86554038132519,
-        "lowest": 77.76247366985139,
-        "highest": 78.95441556627998,
+        "median": 78.33086501080327,
+        "lowest": 68.45377250394792,
+        "highest": 78.78685958360477,
         "unit": "tokens/s",
         "better": "higher"
       }
     },
     "at_once_4.first_token_95th": {
       "measured": {
-        "median": 1.172603792,
-        "lowest": 1.142850708,
-        "highest": 1.172603792,
+        "median": 1.3871609999999999,
+        "lowest": 1.185397667,
+        "highest": 1.3871609999999999,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4.first_token_median": {
       "measured": {
-        "median": 1.1593930625,
-        "lowest": 1.142850708,
-        "highest": 1.172603792,
+        "median": 1.1979338959999999,
+        "lowest": 1.185397667,
+        "highest": 1.3871609999999999,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4.total_output_rate": {
       "measured": {
-        "median": 78.18501529064574,
-        "lowest": 77.03402358996624,
-        "highest": 79.0659785603763,
+        "median": 75.33552587424938,
+        "lowest": 65.90220537482683,
+        "highest": 76.11030318273482,
         "unit": "tokens/s",
         "better": "higher"
       }
     },
     "at_once_4_deep_1000.seconds_for_all": {
       "measured": {
-        "median": 68.602879459,
-        "lowest": 67.176250375,
-        "highest": 68.9256475,
+        "median": 67.692143833,
+        "lowest": 66.821975458,
+        "highest": 75.874758417,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4_deep_1000.slowest_first_token": {
       "measured": {
-        "median": 60.477453708,
-        "lowest": 59.051225583,
-        "highest": 60.736301625,
+        "median": 59.48598425,
+        "lowest": 58.668814125,
+        "highest": 66.772263084,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4_deep_2000.seconds_for_all": {
       "measured": {
-        "median": 156.969909417,
-        "lowest": 155.1466435,
-        "highest": 164.315888583,
+        "median": 169.959167625,
+        "lowest": 160.8595575,
+        "highest": 177.800991875,
         "unit": "s",
         "better": "lower"
       }
     },
     "at_once_4_deep_2000.slowest_first_token": {
       "measured": {
-        "median": 146.715066875,
-        "lowest": 144.941223916,
-        "highest": 152.765188792,
+        "median": 158.519494833,
+        "lowest": 150.168113333,
+        "highest": 166.39442575,
         "unit": "s",
         "better": "lower"
       }
     },
     "long_prompt.first_token": {
       "measured": {
-        "median": 32.462832583,
-        "lowest": 31.597423542,
-        "highest": 32.607761958,
+        "median": 35.186261833,
+        "lowest": 32.190251666,
+        "highest": 37.060601917,
         "unit": "s",
         "better": "lower"
       }
     },
     "long_prompt.output_rate": {
       "measured": {
-        "median": 43.668577536149726,
-        "lowest": 42.0983808772718,
-        "highest": 45.5062990296933,
+        "median": 40.93910206220492,
+        "lowest": 38.045004862940054,
+        "highest": 43.81751621245435,
         "unit": "tokens/s",
         "better": "higher"
       }
     },
     "memory.peak": {
       "measured": {
-        "median": 4256.0827713012695,
-        "lowest": 4254.3171463012695,
-        "highest": 4260.676498413086,
+        "median": 4256.1608963012695,
+        "lowest": 4255.379623413086,
+        "highest": 4260.176544189453,
         "unit": "MiB",
         "better": "lower"
       }
     },
     "repeated_prompt.first_token": {
       "measured": {
-        "median": 0.0319595,
-        "lowest": 0.0315475,
-        "highest": 0.034052708,
+        "median": 0.0350405,
+        "lowest": 0.033580083,
+        "highest": 0.035911042,
         "unit": "s",
         "better": "lower"
       }
     },
     "schema.output_rate": {
       "measured": {
-        "median": 74.93931417513492,
-        "lowest": 74.2680774209801,
-        "highest": 76.64430868176792,
+        "median": 71.91834467208723,
+        "lowest": 60.11972482480511,
+        "highest": 75.47739950507393,
         "unit": "tokens/s",
         "better": "higher"
       }
@@ -165,27 +165,27 @@
     },
     "short_prompt.first_token": {
       "measured": {
-        "median": 0.256422292,
-        "lowest": 0.250268666,
-        "highest": 0.259946375,
+        "median": 0.274917458,
+        "lowest": 0.273166875,
+        "highest": 0.307609375,
         "unit": "s",
         "better": "lower"
       }
     },
     "short_prompt.output_rate": {
       "measured": {
-        "median": 81.71931209102617,
-        "lowest": 80.82318307592737,
-        "highest": 81.83469741915106,
+        "median": 76.21711261672343,
+        "lowest": 67.66620246976886,
+        "highest": 79.247143797375,
         "unit": "tokens/s",
         "better": "higher"
       }
     },
     "start.first_answer": {
       "measured": {
-        "median": 3.340675084,
-        "lowest": 3.335020125,
-        "highest": 3.52755125,
+        "median": 3.6239901249999997,
+        "lowest": 3.553998166,
+        "highest": 3.7611591669999997,
         "unit": "s",
         "better": "lower"
       }
