@@ -10,17 +10,17 @@ use anet_lm_sys as runtime;
 use std::ffi::{c_void, CStr};
 use std::num::NonZeroU32;
 
-const INPUT_WIDTH: i64 = 512;
-const OUTPUT_WIDTH: i64 = 64;
-const EXPERTS: i64 = 5;
-const EXPERTS_USED: i64 = 2;
+pub(super) const INPUT_WIDTH: i64 = 512;
+pub(super) const OUTPUT_WIDTH: i64 = 64;
+pub(super) const EXPERTS: i64 = 5;
+pub(super) const EXPERTS_USED: i64 = 2;
 const TOKENS: i64 = 23;
 /// Three bands of weight rows of unequal size, which the multiply aligns to
 /// its kernel's column count.
 const THREADS: i32 = 3;
 const LARGEST_RELATIVE_DIFFERENCE: f32 = 1e-4;
 const REPACK_BUFFER_TYPE_NAME: &str = "CPU_REPACK";
-const STEP_MEMORY_BYTES: usize = 16 << 20;
+pub(super) const STEP_MEMORY_BYTES: usize = 16 << 20;
 
 const WEIGHT_TYPES: [(runtime::anet_type, TensorType); 8] = [
     (runtime::ANET_TYPE_Q4_0, TensorType::Q4_0),
@@ -34,7 +34,7 @@ const WEIGHT_TYPES: [(runtime::anet_type, TensorType); 8] = [
 ];
 
 /// A fixed sequence of numbers between -1 and 1, so a failure repeats.
-struct NumberSource(u64);
+pub(super) struct NumberSource(pub(super) u64);
 
 impl NumberSource {
     fn next_number(&mut self) -> f32 {
@@ -45,7 +45,7 @@ impl NumberSource {
         unit * 2.0 - 1.0
     }
 
-    fn numbers(&mut self, count: i64) -> Vec<f32> {
+    pub(super) fn numbers(&mut self, count: i64) -> Vec<f32> {
         (0..count).map(|_| self.next_number()).collect()
     }
 }
@@ -64,10 +64,10 @@ fn routed_experts() -> Vec<i32> {
         .collect()
 }
 
-struct CpuBackend(runtime::anet_backend_t);
+pub(super) struct CpuBackend(pub(super) runtime::anet_backend_t);
 
 impl CpuBackend {
-    fn with_threads(threads: i32) -> CpuBackend {
+    pub(super) fn with_threads(threads: i32) -> CpuBackend {
         let backend = unsafe { runtime::anet_backend_cpu_init() };
         assert!(!backend.is_null(), "the CPU backend starts");
         unsafe { runtime::anet_backend_cpu_set_n_threads(backend, threads) };
@@ -76,7 +76,7 @@ impl CpuBackend {
 
     /// The buffer type whose tensors the CPU backend repacks, where this
     /// build has one.
-    fn repack_buffer_type(&self) -> Option<runtime::anet_backend_buffer_type_t> {
+    pub(super) fn repack_buffer_type(&self) -> Option<runtime::anet_backend_buffer_type_t> {
         unsafe {
             let device = runtime::anet_backend_get_device(self.0);
             let registry = runtime::anet_backend_dev_backend_reg(device);
@@ -112,17 +112,18 @@ impl Drop for CpuBackend {
 
 /// Random weights of every expert, quantized and handed to the repack
 /// buffer, which repacks them as a model load does.
-struct RepackedExperts {
+pub(super) struct RepackedExperts {
     context: *mut runtime::anet_context,
     buffer: runtime::anet_backend_buffer_t,
-    tensor: *mut runtime::anet_tensor,
+    pub(super) tensor: *mut runtime::anet_tensor,
 }
 
 impl RepackedExperts {
     /// None where this build has no kernel for `weight_type`.
-    fn of_type(
+    pub(super) fn of_type(
         repack_buffer_type: runtime::anet_backend_buffer_type_t,
         weight_type: runtime::anet_type,
+        experts_held: i64,
         numbers: &mut NumberSource,
     ) -> Option<RepackedExperts> {
         unsafe {
@@ -137,7 +138,7 @@ impl RepackedExperts {
                 weight_type,
                 INPUT_WIDTH,
                 OUTPUT_WIDTH,
-                EXPERTS,
+                experts_held,
             );
             let buffer =
                 runtime::anet_backend_alloc_ctx_tensors_from_buft(context, repack_buffer_type);
@@ -151,7 +152,7 @@ impl RepackedExperts {
                 return None;
             }
 
-            let rows = OUTPUT_WIDTH * EXPERTS;
+            let rows = OUTPUT_WIDTH * experts_held;
             let plain = numbers.numbers(INPUT_WIDTH * rows);
             let mut quantized = vec![0u8; runtime::anet_nbytes(tensor)];
             let written = runtime::anet_quantize_chunk(
@@ -182,7 +183,7 @@ impl Drop for RepackedExperts {
 /// One step of the expert multiply: `input` holds `rows_per_token` rows for
 /// each token and `routed` the experts of each token. The answer holds one
 /// row of `OUTPUT_WIDTH` numbers for each expert slot of each token.
-fn expert_multiply(
+pub(super) fn expert_multiply(
     backend: &CpuBackend,
     experts: &RepackedExperts,
     input: &[f32],
@@ -282,7 +283,7 @@ fn grouped_expert_rows_equal_rows_multiplied_alone() {
             .to_string_lossy()
             .into_owned();
         let experts = backend.repack_buffer_type().and_then(|buffer_type| {
-            RepackedExperts::of_type(buffer_type, weight_type, &mut numbers)
+            RepackedExperts::of_type(buffer_type, weight_type, EXPERTS, &mut numbers)
         });
         assert_eq!(
             experts.is_some(),
@@ -317,7 +318,7 @@ const PROMPT_TOKENS: usize = 192;
 /// which is what this bound is for.
 const LARGEST_LOGIT_DIFFERENCE: f32 = 2.5;
 
-fn most_likely(logits: &[f32]) -> usize {
+pub(super) fn most_likely(logits: &[f32]) -> usize {
     logits
         .iter()
         .enumerate()
@@ -340,8 +341,31 @@ fn an_expert_model_reads_a_prompt_in_one_step_as_it_does_token_by_token() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let model = test_utils::load_test_expert_model();
+    let (together, alone) = logits_in_one_step_and_token_by_token(&model);
+
+    let largest_difference = largest_difference_of(&together, &alone);
+    println!("largest logit difference between the two readings: {largest_difference}");
+    assert_eq!(most_likely(&together), most_likely(&alone));
+    assert!(
+        largest_difference <= LARGEST_LOGIT_DIFFERENCE,
+        "the readings differ by {largest_difference}"
+    );
+}
+
+pub(super) fn largest_difference_of(one: &[f32], other: &[f32]) -> f32 {
+    one.iter()
+        .zip(other)
+        .map(|(one, other)| (one - other).abs())
+        .fold(0.0f32, f32::max)
+}
+
+/// The logits after a prompt of `PROMPT_TOKENS` tokens, read in one step and
+/// read one token at a time.
+pub(super) fn logits_in_one_step_and_token_by_token(
+    model: &crate::llm::Model,
+) -> (Vec<f32>, Vec<f32>) {
     let context_of =
-        || SharedStepContext::new(&model, 1024, NonZeroU32::MIN).expect("the context is made");
+        || SharedStepContext::new(model, 1024, NonZeroU32::MIN).expect("the context is made");
     let tokens = context_of()
         .tokens_of_text(&PROMPT.repeat(8))
         .expect("the text is tokenized");
@@ -381,15 +405,5 @@ fn an_expert_model_reads_a_prompt_in_one_step_as_it_does_token_by_token() {
         }
     }
 
-    let largest_difference = together
-        .iter()
-        .zip(&alone)
-        .map(|(one, other)| (one - other).abs())
-        .fold(0.0f32, f32::max);
-    println!("largest logit difference between the two readings: {largest_difference}");
-    assert_eq!(most_likely(&together), most_likely(&alone));
-    assert!(
-        largest_difference <= LARGEST_LOGIT_DIFFERENCE,
-        "the readings differ by {largest_difference}"
-    );
+    (together, alone)
 }
