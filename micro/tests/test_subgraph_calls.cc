@@ -30,6 +30,16 @@ struct Call {
 
 constexpr size_t kLargestCallsPerSubgraph = 2;
 
+// The largest test model needs 13,504 bytes of builder memory and 3,776 bytes of file, measured
+// on the host on 2026-12-03; a small board keeps less margin (specs/0132, F4-4).
+#if defined(ANET_MICRO_TEST_SMALL_RAM)
+constexpr size_t kBuilderBytes = 16 * 1024;
+constexpr size_t kBuiltModelBytes = 6 * 1024;
+#else
+constexpr size_t kBuilderBytes = 48 * 1024;
+constexpr size_t kBuiltModelBytes = 16 * 1024;
+#endif
+
 struct SubgraphCalls {
   size_t call_count;
   Call calls[kLargestCallsPerSubgraph];
@@ -51,12 +61,12 @@ class FixedBufferAllocator : public flatbuffers::Allocator {
   void Reset() { used_ = 0; }
 
  private:
-  alignas(16) uint8_t memory_[48 * 1024];
+  alignas(16) uint8_t memory_[kBuilderBytes];
   size_t used_ = 0;
 };
 
 FixedBufferAllocator builder_memory;
-alignas(16) uint8_t built_model[16 * 1024];
+alignas(16) uint8_t built_model[kBuiltModelBytes];
 
 flatbuffers::Offset<anet_runtime::Operator> CreateCallOperator(
     flatbuffers::FlatBufferBuilder& builder, const Call& call, uint32_t opcode_index,

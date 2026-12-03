@@ -63,6 +63,19 @@
       ]
     },
     {
+      "name": "cmsis-device-f4",
+      "version": "v2.6.12 (8c79dcf2f1d866d139a5d66240083ae6194b6dd1)",
+      "licence": "Apache-2.0",
+      "url": "https://github.com/STMicroelectronics/cmsis-device-f4/archive/8c79dcf2f1d866d139a5d66240083ae6194b6dd1.tar.gz",
+      "sha256": "8ce38285fbfb7ec9c4936c0b23a0c8f9e4e67ae7729e0b7d10f2aef9f4f9ae25",
+      "unpack": "tar",
+      "destination": "cmsis-device-f4",
+      "include": [
+        "Include",
+        "Source/Templates"
+      ]
+    },
+    {
       "name": "esp-nn",
       "version": "1.5.0 (ace42ac7721119cd543fc40ffe719e601fa8f20f)",
       "licence": "Apache-2.0",

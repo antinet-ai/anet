@@ -226,7 +226,7 @@ void AnUnsignedOrChangedUploadIsRefusedAndTheModelStays() {
   Reply reply;
   ANET_CHECK(Upload(&link, fixture.file, *fixture.file_size, ANET_MICRO_MODEL_TREES, &reply));
   uint8_t wrong_signature[64];
-  SignWithFixtureKey(anet_test_person_model, anet_test_person_model_size, wrong_signature);
+  SignWithFixtureKey(LoadCheckModel(), LoadCheckModelSize(), wrong_signature);
   ANET_CHECK(Upload(&link, fixture.file, *fixture.file_size, ANET_MICRO_MODEL_TREES, &reply,
                     wrong_signature));
   ANET_CHECK(ErrorCode(reply) == ANET_MICRO_LINK_ERROR_SIGNATURE);
@@ -240,7 +240,7 @@ void UploadsSwitchSlotsAndRollBack() {
   const TreeFixture& fixture = FirstFloatTree();
   Reply reply;
   ANET_CHECK(Upload(&link, fixture.file, *fixture.file_size, ANET_MICRO_MODEL_TREES, &reply));
-  ANET_CHECK(Upload(&link, anet_test_person_model, anet_test_person_model_size,
+  ANET_CHECK(Upload(&link, LoadCheckModel(), LoadCheckModelSize(),
                     ANET_MICRO_MODEL_RUNTIME, &reply));
   ANET_CHECK(reply.type == anet_micro_link_answer_type(ANET_MICRO_LINK_PUT_END));
   // The person model is in slot 1 and, with 16 KiB of internal arena, in the external one.
@@ -311,7 +311,7 @@ void AFailedStateWriteKeepsTheEarlierModel() {
   Reply reply;
   ANET_CHECK(Upload(&link, fixture.file, *fixture.file_size, ANET_MICRO_MODEL_TREES, &reply));
   link.board.fail_next_state_write = 1;
-  ANET_CHECK(Upload(&link, anet_test_person_model, anet_test_person_model_size,
+  ANET_CHECK(Upload(&link, LoadCheckModel(), LoadCheckModelSize(),
                     ANET_MICRO_MODEL_RUNTIME, &reply));
   ANET_CHECK(ErrorCode(reply) == ANET_MICRO_LINK_ERROR_STORAGE);
   ANET_CHECK(TreeAnswersRowZero(&link));

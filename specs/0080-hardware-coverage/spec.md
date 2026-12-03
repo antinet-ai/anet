@@ -115,7 +115,7 @@ Waves:
 | FPGA | Lattice CertusPro-NX | ◐ | ✓ | ◐ | ? | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | None | 3 |
 | DSP | TI TDA4 / AM62A / AM68A | ✓ᶜ | ✓ | ✓ | ◐ | ◐ | ◐ | ◐ᶜ | ✗ | ✗ | ✗ | None | 2 |
 | DSP | Cadence / CEVA NPU IP (inside other chips) | ◐ | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ᵛ | ✗ | ✗ | ✗ | None | 3 |
-| MCU | Cortex-M without NPU | ✓ | ✓ | ◐ | ◐ | ✓ | ◐ tiny | ✗ | ✗ | ✗ | ✗ | Micro tier on Cortex-M55, run under QEMU (0069) | Have |
+| MCU | Cortex-M without NPU | ✓ | ✓ | ◐ | ◐ | ✓ | ◐ tiny | ✗ | ✗ | ✗ | ✗ | Micro tier on Cortex-M55, run under QEMU (0069); on a Cortex-M4F board (STM32F401RE, 96 KiB RAM, 512 KiB flash) trees, MLP, speech CNN, LSTM, binary net and encoder loaded from signed images and answered as the host does (0132) | Have |
 | MCU | Arm Ethos-U55 / U65 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | Simulator only (0074, 0103): a Vela-compiled CNN on the Corstone-300 Ethos-U55 and Ethos-U65; no board yet | 1 |
 | MCU | Arm Ethos-U85 | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ small | ◐ 1.1B, external DRAM | ✗ | ✗ | ✗ | Simulator only (0074): a Vela-compiled CNN on the Corstone-320 Ethos-U85; no board yet | 1 |
 | MCU | ST STM32N6 | ✓ | ✓ | ✓ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | NPU backend with signed relocatable models built (0105), not yet run on the board | 1 |

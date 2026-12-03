@@ -27,7 +27,7 @@ size_t OffsetInModel(const uint8_t* model_bytes, const void* field) {
 
 anet_micro_status LoadDamagedCopy(uint8_t* copy) {
   anet_micro_model* model = nullptr;
-  const anet_micro_status status = LoadModel(copy, anet_test_person_model_size, &model, nullptr);
+  const anet_micro_status status = LoadModel(copy, LoadCheckModelSize(), &model, nullptr);
   if (status == ANET_MICRO_OK) {
     anet_micro_unload(model);
   }
@@ -39,12 +39,12 @@ anet_micro_status LoadDamagedCopy(uint8_t* copy) {
 void TheTestModelLoadsAndCarriesItsDigest() {
   anet_micro_model* model = nullptr;
   anet_micro_failure failure;
-  ANET_CHECK(LoadModel(anet_test_person_model, anet_test_person_model_size, &model, &failure) ==
+  ANET_CHECK(LoadModel(LoadCheckModel(), LoadCheckModelSize(), &model, &failure) ==
              ANET_MICRO_OK);
   anet_micro_digest digest;
   ANET_CHECK(anet_micro_model_digest(model, &digest) == ANET_MICRO_OK);
   uint8_t expected[32];
-  anet_micro::Sha256(anet_test_person_model, anet_test_person_model_size, expected);
+  anet_micro::Sha256(LoadCheckModel(), LoadCheckModelSize(), expected);
   ANET_CHECK(BytesEqual(digest.bytes, expected, sizeof(expected)));
   size_t used_bytes = 0;
   ANET_CHECK(anet_micro_arena_used_bytes(model, &used_bytes) == ANET_MICRO_OK);
@@ -55,35 +55,35 @@ void TheTestModelLoadsAndCarriesItsDigest() {
 
 void NullAndMisalignedArgumentsAreRefused() {
   anet_micro_model* model = nullptr;
-  ANET_CHECK(LoadModel(nullptr, anet_test_person_model_size, &model, nullptr) ==
+  ANET_CHECK(LoadModel(nullptr, LoadCheckModelSize(), &model, nullptr) ==
              ANET_MICRO_ERROR_ARGUMENT);
-  ANET_CHECK(LoadModel(anet_test_person_model, 0, &model, nullptr) == ANET_MICRO_ERROR_ARGUMENT);
-  ANET_CHECK(anet_micro_load(anet_test_person_model, anet_test_person_model_size, nullptr,
+  ANET_CHECK(LoadModel(LoadCheckModel(), 0, &model, nullptr) == ANET_MICRO_ERROR_ARGUMENT);
+  ANET_CHECK(anet_micro_load(LoadCheckModel(), LoadCheckModelSize(), nullptr,
                              kArenaBytes, &model, nullptr) == ANET_MICRO_ERROR_ARGUMENT);
-  ANET_CHECK(LoadModel(anet_test_person_model, anet_test_person_model_size, nullptr, nullptr) ==
+  ANET_CHECK(LoadModel(LoadCheckModel(), LoadCheckModelSize(), nullptr, nullptr) ==
              ANET_MICRO_ERROR_ARGUMENT);
-  ANET_CHECK(LoadModel(anet_test_person_model + 1, anet_test_person_model_size - 1, &model,
+  ANET_CHECK(LoadModel(LoadCheckModel() + 1, LoadCheckModelSize() - 1, &model,
                        nullptr) == ANET_MICRO_ERROR_ARGUMENT);
   ANET_CHECK(model == nullptr);
 }
 
 void ATruncatedModelIsRefused() {
   anet_micro_model* model = nullptr;
-  ANET_CHECK(LoadModel(anet_test_person_model, anet_test_person_model_size / 2, &model, nullptr) ==
+  ANET_CHECK(LoadModel(LoadCheckModel(), LoadCheckModelSize() / 2, &model, nullptr) ==
              ANET_MICRO_ERROR_MODEL_INVALID);
-  ANET_CHECK(LoadModel(anet_test_person_model, 7, &model, nullptr) ==
+  ANET_CHECK(LoadModel(LoadCheckModel(), 7, &model, nullptr) ==
              ANET_MICRO_ERROR_MODEL_INVALID);
 }
 
 void AWrongFileIdentifierIsRefused() {
-  uint8_t* copy = PersonModelCopy();
+  uint8_t* copy = LoadCheckModelCopy();
   ANET_CHECK(copy != nullptr);
   std::memcpy(copy + 4, "XXXX", 4);
   ANET_CHECK(LoadDamagedCopy(copy) == ANET_MICRO_ERROR_MODEL_INVALID);
 }
 
 void AWrongSchemaVersionIsRefused() {
-  uint8_t* copy = PersonModelCopy();
+  uint8_t* copy = LoadCheckModelCopy();
   ANET_CHECK(copy != nullptr);
   const anet_runtime::Model* parsed = anet_runtime::GetModel(copy);
   const uint8_t* version_field = FieldAddress(parsed, anet_runtime::Model::VT_VERSION);
@@ -93,7 +93,7 @@ void AWrongSchemaVersionIsRefused() {
 }
 
 void AVectorLengthPastTheEndIsRefused() {
-  uint8_t* copy = PersonModelCopy();
+  uint8_t* copy = LoadCheckModelCopy();
   ANET_CHECK(copy != nullptr);
   const anet_runtime::Model* parsed = anet_runtime::GetModel(copy);
   // A flatbuffer vector starts with its element count.
@@ -102,7 +102,7 @@ void AVectorLengthPastTheEndIsRefused() {
 }
 
 void ATensorBufferIndexOutOfRangeIsRefused() {
-  uint8_t* copy = PersonModelCopy();
+  uint8_t* copy = LoadCheckModelCopy();
   ANET_CHECK(copy != nullptr);
   const anet_runtime::Model* parsed = anet_runtime::GetModel(copy);
   const uint8_t* buffer_field = nullptr;
@@ -120,20 +120,21 @@ void ATensorBufferIndexOutOfRangeIsRefused() {
 void ASmallArenaIsRefusedWithTheShortfall() {
   anet_micro_model* model = nullptr;
   anet_micro_failure failure;
-  const size_t small_arena_bytes = 16 * 1024;
-  ANET_CHECK(anet_micro_load(anet_test_person_model, anet_test_person_model_size, Arena(),
+  // Below what either load-check model needs (specs/0132, F4-4).
+  const size_t small_arena_bytes = 1024;
+  ANET_CHECK(anet_micro_load(LoadCheckModel(), LoadCheckModelSize(), Arena(),
                              small_arena_bytes, &model, &failure) ==
              ANET_MICRO_ERROR_ARENA_TOO_SMALL);
   ANET_CHECK(failure.missing_arena_bytes > 0);
   ANET_CHECK(model == nullptr);
-  ANET_CHECK(anet_micro_load(anet_test_person_model, anet_test_person_model_size, Arena(), 64,
+  ANET_CHECK(anet_micro_load(LoadCheckModel(), LoadCheckModelSize(), Arena(), 64,
                              &model, &failure) == ANET_MICRO_ERROR_ARENA_TOO_SMALL);
   ANET_CHECK(failure.missing_arena_bytes > 0);
 }
 
 void CallsOnAnUnloadedModelAreRefused() {
   anet_micro_model* model = nullptr;
-  ANET_CHECK(LoadModel(anet_test_person_model, anet_test_person_model_size, &model, nullptr) ==
+  ANET_CHECK(LoadModel(LoadCheckModel(), LoadCheckModelSize(), &model, nullptr) ==
              ANET_MICRO_OK);
   ANET_CHECK(anet_micro_unload(model) == ANET_MICRO_OK);
   anet_micro_digest digest;

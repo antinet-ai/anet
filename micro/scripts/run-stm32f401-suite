@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Builds the micro tier for the NUCLEO-F401RE, flashes it through the board's ST-LINK drive and
+reads its console (specs/0132, F4-3 to F4-9).
+
+Usage: micro/scripts/run-stm32f401-suite --board <serial port> [--drive <ST-LINK drive>]
+         [--families --signing-key <signing-key.json> --anet-sign <path> --host-run <path>
+          --out <report.json>]
+
+Without --families it runs the tier's suite. With --families it signs every model the board can
+hold with the key, builds them into the board-families image with the key's device half, and
+compares each answer with the host's: a network's int8 outputs within one step of anet_micro_run
+(the host's reference kernels), a tree's sums before the post-processor bit for bit and its outputs
+within 4 units in the last place of the tree fixtures. One model carries a signature made over
+other bytes, and the board must refuse it. The report holds, per model, the size, the arena, the
+verify and load time and the median and worst of 100 runs.
+
+The build runs in the tier's Arm build image with --network none. The image is flashed by copying
+it to the ST-LINK's drive, which programs the chip and restarts it; the program then waits for a
+byte on the console, so nothing it prints is lost.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import wave
+from pathlib import Path
+
+MICRO = Path(__file__).resolve().parents[1]
+REPOSITORY = MICRO.parent
+TARGET = "stm32f401-nucleo"
+BUILD_OUTPUT = REPOSITORY / "vendor" / "micro-builds" / TARGET
+RUNTIME_EXAMPLES = MICRO / "runtime" / "anet_runtime" / "micro" / "examples"
+SPEECH_MODELS = RUNTIME_EXAMPLES / "micro_speech" / "models"
+HEAP_ENTRY_POINTS = ("malloc", "free", "calloc", "realloc", "_malloc_r", "_free_r", "_calloc_r",
+                     "_realloc_r")
+CONSOLE_PYSERIAL = "pyserial==3.5"
+
+# The ESP32-S3 families runner holds the tree fixtures, the tolerance helpers and the network
+# comparison; this board is compared the same way (specs/0112, ES3-17).
+families = importlib.machinery.SourceFileLoader(
+    "run_esp32s3_families", str(MICRO / "scripts" / "run-esp32s3-families")).load_module()
+
+
+class SuiteError(Exception):
+    pass
+
+
+def run(command: list[str], **options) -> str:
+    completed = subprocess.run(command, capture_output=True, text=True, check=False, **options)
+    if completed.returncode != 0:
+        raise SuiteError(f"{' '.join(command)} failed:\n{completed.stdout}{completed.stderr}".strip())
+    return completed.stdout
+
+
+def speech_features(host_run: str, scratch: Path) -> bytes:
+    """An input for the speech CNN from the runtime's one-second "yes" recording: 49 rows of 40
+    features, each from 30 ms of audio every 20 ms, made by the runtime's int8 preprocessor model
+    on the host. Each window is a fresh run of the preprocessor, so its noise estimate does not
+    carry from one window to the next as in the runtime's streaming example; the input serves the
+    comparison with the host, not as a recognition test."""
+    with wave.open(str(RUNTIME_EXAMPLES / "micro_speech" / "testdata" / "yes_1000ms.wav")) as audio:
+        if audio.getframerate() != 16000 or audio.getsampwidth() != 2 or audio.getnchannels() != 1:
+            raise SuiteError("yes_1000ms.wav is not 16 kHz, 16-bit mono")
+        samples = audio.readframes(audio.getnframes())
+    window_samples, stride_samples, rows = 480, 320, 49
+    features = b""
+    for row in range(rows):
+        window = samples[row * stride_samples * 2:(row * stride_samples + window_samples) * 2]
+        path = scratch / "speech-window.bin"
+        path.write_bytes(window)
+        answer = json.loads(run([host_run, str(SPEECH_MODELS / "audio_preprocessor_int8.tflite"),
+                                 str(path)]))
+        features += bytes.fromhex(answer["outputs"][0]["hex"])
+    if len(features) != rows * 40:
+        raise SuiteError(f"the preprocessor gave {len(features)} feature bytes, not {rows * 40}")
+    return features
+
+
+def tree_rows(prefix: str, arrays: dict) -> bytes:
+    inputs = arrays[prefix + "Input"]
+    bits = 32 if all(value < (1 << 32) for value in inputs) else 64
+    return b"".join(struct.pack("<I" if bits == 32 else "<Q", value) for value in inputs)
+
+
+def stage_families(arguments, staging: Path) -> list[dict]:
+    """Signs each model and writes the list the image's build reads, with paths as the build
+    container sees them."""
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    arrays = families.tree_fixture_arrays()
+    models = [{"name": name, "kind": "network", "path": families.FAMILIES / f"{name}.tflite",
+               "input": (families.FAMILIES / f"{name}.input.bin").read_bytes()}
+              for name in ("mlp", "lstm", "binary", "encoder")]
+    models.append({"name": "micro_speech", "kind": "network",
+                   "path": SPEECH_MODELS / "micro_speech_quantized.tflite",
+                   "input": speech_features(arguments.host_run, staging)})
+    for name, prefix in families.TREE_FIXTURES.items():
+        models.append({"name": name, "kind": "trees", "path": families.TREES / f"{name}.micro-trees",
+                       "input": tree_rows(prefix, arrays), "prefix": prefix})
+    device_key = staging / "device.key"
+    lines = []
+    for index, model in enumerate(models):
+        signature = staging / f"{model['name']}.sig"
+        command = [arguments.anet_sign, "micro-model", str(model["path"]), "--key",
+                   str(arguments.signing_key), "--out", str(signature)]
+        if index == 0:
+            command += ["--public-out", str(device_key)]
+        run(command)
+        shutil.copyfile(model["path"], staging / f"{model['name']}.model")
+        (staging / f"{model['name']}.input").write_bytes(model["input"])
+        lines.append(f"{model['name']}|{model['kind']}|/families/{model['name']}.model|"
+                     f"/families/{model['name']}.sig|/families/{model['name']}.input")
+    # F4-8: the MLP's own bytes with a signature made over the same file with its last byte
+    # changed, so only the signature check can tell them apart.
+    altered = bytearray(families.FAMILIES.joinpath("mlp.tflite").read_bytes())
+    altered[-1] ^= 0x01
+    (staging / "mlp-altered.signed-bytes").write_bytes(altered)
+    run([arguments.anet_sign, "micro-model", str(staging / "mlp-altered.signed-bytes"), "--key",
+         str(arguments.signing_key), "--out", str(staging / "mlp-altered.sig")])
+    shutil.copyfile(staging / "mlp.model", staging / "mlp-altered.model")
+    shutil.copyfile(staging / "mlp.input", staging / "mlp-altered.input")
+    lines.append("mlp-altered|network|/families/mlp-altered.model|/families/mlp-altered.sig|"
+                 "/families/mlp-altered.input")
+    # 512 KiB of flash holds the runtime and either the networks or the tree files, not both, so
+    # they go to the board as two images (specs/0132, risks).
+    (staging / "networks.txt").write_text("\n".join(line for line in lines if "|network|" in line) + "\n")
+    (staging / "trees.txt").write_text("\n".join(line for line in lines if "|trees|" in line) + "\n")
+    return models
+
+
+def build(program: str, staging: Path | None, family_list: str = "") -> Path:
+    image = run(["bash", "-c", "set -euo pipefail; source \"$0\"; build_micro_arm_image; echo \"$image\"",
+                 str(MICRO / "scripts" / "micro-arm-image.sh")],
+                env={**os.environ, "repository": str(REPOSITORY),
+                     "caller": "run-stm32f401-suite"}).split()[-1]
+    output = BUILD_OUTPUT / (program + (f"-{family_list}" if family_list else ""))
+    if output.exists():
+        shutil.rmtree(output)
+    output.mkdir(parents=True)
+    family_options = ""
+    mounts = ["-v", f"{REPOSITORY}:/antinet:ro", "-v", f"{output}:/out"]
+    if staging is not None:
+        family_options = (f"-DANET_MICRO_FAMILIES_LIST=/families/{family_list}.txt "
+                          "-DANET_MICRO_FAMILIES_DEVICE_KEY=/families/device.key")
+        mounts += ["-v", f"{staging}:/families:ro"]
+    heap_pattern = "|".join(HEAP_ENTRY_POINTS)
+    script = f"""
+      set -euo pipefail
+      cmake -S /antinet/micro -B /tmp/build -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \\
+        -DANET_MICRO_THIRD_PARTY=/antinet/vendor/micro \\
+        -DCMAKE_TOOLCHAIN_FILE=/antinet/micro/targets/{TARGET}/toolchain.cmake {family_options} \\
+        >/tmp/configure.log 2>&1 || {{ cat /tmp/configure.log; exit 1; }}
+      cmake --build /tmp/build --target {program} >/tmp/build.log 2>&1 || {{ tail -80 /tmp/build.log; exit 1; }}
+      elf=$(find /tmp/build -name {program} -type f | head -1)
+      arm-none-eabi-size "$elf"
+      # F4-9: the C library's heap entry points must not be in the image, only the traps.
+      if arm-none-eabi-nm "$elf" | grep -E ' [Tt] ({heap_pattern})$'; then
+        echo 'a heap entry point is linked into the image' >&2; exit 1
+      fi
+      cp "$elf" "$elf.bin" "$elf.map" /out/
+    """
+    sizes = run(["docker", "run", "--rm", "--network", "none", *mounts, image, "bash", "-c", script])
+    print(sizes.strip(), flush=True)
+    return output / f"{program}.bin"
+
+
+def flash(binary: Path, drive: Path) -> None:
+    if not (drive / "DETAILS.TXT").is_file():
+        raise SuiteError(f"{drive} is not an ST-LINK drive; is the board connected?")
+    shutil.copyfile(binary, drive / binary.name)
+    # The ST-LINK takes the drive away while it programs the chip and brings it back after.
+    deadline = time.monotonic() + 60
+    time.sleep(2)
+    while not (drive / "DETAILS.TXT").is_file():
+        if time.monotonic() > deadline:
+            raise SuiteError(f"{drive} did not come back after flashing")
+        time.sleep(0.5)
+    failure = drive / "FAIL.TXT"
+    if failure.is_file():
+        raise SuiteError(f"the ST-LINK refused the image: {failure.read_text().strip()}")
+
+
+def read_console(board: str) -> tuple[int, list[str]]:
+    completed = subprocess.run(
+        ["uvx", "--from", CONSOLE_PYSERIAL, "python", "-I", str(MICRO / "scripts" / "esp32s3-console"),
+         "--port", board, "--timeout", "600"],
+        capture_output=True, text=True, check=False)
+    sys.stderr.write(completed.stderr)
+    return completed.returncode, completed.stdout.splitlines()
+
+
+def check_families(arguments, models: list[dict], lines: list[str], staging: Path) -> dict:
+    records = {}
+    for line in lines:
+        if line.startswith("record "):
+            record = json.loads(line[len("record "):])
+            records[record["model"]] = record
+    if not any(line.startswith("refused mlp-altered: ") for line in lines):
+        raise SuiteError("the board did not refuse the model whose signature was made over other bytes")
+    report = {"board": arguments.board, "target": TARGET, "runs_per_model": 100, "models": []}
+    arrays = families.tree_fixture_arrays()
+    for model in models:
+        record = records.get(model["name"])
+        if record is None:
+            raise SuiteError(f"the board printed no record for {model['name']}")
+        if record["target"] != TARGET:
+            raise SuiteError(f"{model['name']}: the record names target {record['target']}")
+        entry = {key: record[key] for key in ("model", "precision", "sha256", "size", "arena",
+                                              "verify_and_load_us", "median_us", "worst_us")}
+        entry["kernels"] = record["kernels"]
+        if model["kind"] == "network":
+            answer = {"outputs": [{"values": list(struct.unpack(f"{len(bytes.fromhex(out['hex']))}b",
+                                                                bytes.fromhex(out["hex"])))}
+                                  for out in record["outputs"]]}
+            input_path = staging / f"{model['name']}.input"
+            entry["largest_int8_step_from_host"] = families.check_network(
+                arguments, model["name"], model["path"], input_path, answer)
+        else:
+            entry["largest_ulps_from_anet_trees"] = check_tree_rows(model, record, arrays)
+        report["models"].append(entry)
+    return report
+
+
+def check_tree_rows(model: dict, record: dict, arrays: dict) -> int:
+    prefix = model["prefix"]
+    raws, outputs = arrays[prefix + "Raw"], arrays[prefix + "Output"]
+    bits = 32 if record["precision"] == "f32" else 64
+    width = bits // 8
+    rows = record["rows"]
+    per_row = len(outputs) // len(rows)
+    worst = 0
+    for row, answer in enumerate(rows):
+        raw = bytes.fromhex(answer["raw"])
+        out = bytes.fromhex(answer["out"])
+        for index in range(per_row):
+            board_raw = int.from_bytes(raw[index * width:(index + 1) * width], "little")
+            board_out = int.from_bytes(out[index * width:(index + 1) * width], "little")
+            if board_raw != raws[row * per_row + index]:
+                raise SuiteError(f"{model['name']} row {row}: a sum before the post-processor differs")
+            worst = max(worst, families.units_apart(board_out, outputs[row * per_row + index], bits))
+    if worst > 4:
+        raise SuiteError(f"{model['name']}: the board answers {worst} units in the last place from anet-trees")
+    return worst
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--board", required=True)
+    parser.add_argument("--drive", default="/Volumes/NOD_F401RE")
+    parser.add_argument("--families", action="store_true")
+    for flag in ("--signing-key", "--anet-sign", "--host-run", "--out"):
+        parser.add_argument(flag)
+    arguments = parser.parse_args()
+    try:
+        if not arguments.families:
+            flash(build("anet_micro_tests", None), Path(arguments.drive))
+            exit_code, lines = read_console(arguments.board)
+            print("\n".join(lines), flush=True)
+            if exit_code != 0:
+                raise SuiteError(f"the board's program ended with exit code {exit_code}")
+        else:
+            if not all((arguments.signing_key, arguments.anet_sign, arguments.host_run, arguments.out)):
+                raise SuiteError("--families needs --signing-key, --anet-sign, --host-run and --out")
+            staging = BUILD_OUTPUT / "families-staging"
+            models = stage_families(arguments, staging)
+            lines = []
+            for family_list in ("networks", "trees"):
+                flash(build("anet_micro_board_families", staging, family_list), Path(arguments.drive))
+                exit_code, image_lines = read_console(arguments.board)
+                print("\n".join(image_lines), flush=True)
+                if exit_code != 0:
+                    raise SuiteError(f"the {family_list} image ended with exit code {exit_code}")
+                lines += image_lines
+            report = check_families(arguments, models, lines, staging)
+            Path(arguments.out).write_text(json.dumps(report, indent=2) + "\n")
+            print(f"run-stm32f401-suite: {len(report['models'])} models answered within bounds, the "
+                  f"altered model was refused; report in {arguments.out}")
+    except (SuiteError, families.FamilyError) as error:
+        print(f"run-stm32f401-suite: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
