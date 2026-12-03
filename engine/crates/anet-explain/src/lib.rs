@@ -352,17 +352,18 @@ pub mod test_utils {
         Arc::clone(&TEST_RECURRENT_MODEL)
     }
 
+    /// Held by every test that loads the mixture-of-experts model: one of
+    /// them checks that no sealed copy stays mapped in the process, so the
+    /// loads take turns and each test lets its model go.
+    pub static EXPERT_MODEL_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The mixture-of-experts language model named by
-    /// `ANET_TEST_EXPERT_MODEL` (specs/0130), loaded once per test binary.
-    static TEST_EXPERT_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+    /// `ANET_TEST_EXPERT_MODEL` (specs/0130), loaded for one test.
+    pub fn load_test_expert_model() -> Arc<Model> {
         load_model_named_by(
             "ANET_TEST_EXPERT_MODEL",
             "a mixture-of-experts language model",
         )
-    });
-
-    pub fn load_test_expert_model() -> Arc<Model> {
-        Arc::clone(&TEST_EXPERT_MODEL)
     }
 
     pub fn load_test_sliding_window_model() -> Arc<Model> {

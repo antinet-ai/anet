@@ -56,6 +56,9 @@ fn expert_model_path() -> Option<std::path::PathBuf> {
 /// answer.
 #[test]
 fn a_split_load_moves_exactly_the_planned_experts_and_answers() {
+    let _one_at_a_time = crate::test_utils::EXPERT_MODEL_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(path) = expert_model_path() else {
         return;
     };
@@ -167,6 +170,9 @@ fn shared_memory_bytes() -> u64 {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_sealed_cpu_load_reads_the_copy_and_lets_it_go() {
+    let _one_at_a_time = crate::test_utils::EXPERT_MODEL_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = expert_model_path()
         .unwrap_or_else(|| std::path::PathBuf::from(crate::test_utils::test_model_path()));
     let test_store = signed_store_of(&path);

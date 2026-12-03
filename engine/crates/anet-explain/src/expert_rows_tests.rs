@@ -336,6 +336,9 @@ fn an_expert_model_reads_a_prompt_in_one_step_as_it_does_token_by_token() {
     if std::env::var_os("ANET_TEST_EXPERT_MODEL").is_none() {
         return;
     }
+    let _one_at_a_time = crate::test_utils::EXPERT_MODEL_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let model = test_utils::load_test_expert_model();
     let context_of =
         || SharedStepContext::new(&model, 1024, NonZeroU32::MIN).expect("the context is made");
