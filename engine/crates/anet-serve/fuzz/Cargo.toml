@@ -22,6 +22,7 @@ members = ["."]
 # workspace of its own does not inherit.
 [patch.crates-io]
 anet-lm = { path = "../../../runtime/lm" }
+anet-lm-sys = { path = "../../../runtime/lm-sys" }
 
 [[bin]]
 name = "worker_protocol"
