@@ -352,6 +352,19 @@ pub mod test_utils {
         Arc::clone(&TEST_RECURRENT_MODEL)
     }
 
+    /// The mixture-of-experts language model named by
+    /// `ANET_TEST_EXPERT_MODEL` (specs/0130), loaded once per test binary.
+    static TEST_EXPERT_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+        load_model_named_by(
+            "ANET_TEST_EXPERT_MODEL",
+            "a mixture-of-experts language model",
+        )
+    });
+
+    pub fn load_test_expert_model() -> Arc<Model> {
+        Arc::clone(&TEST_EXPERT_MODEL)
+    }
+
     pub fn load_test_sliding_window_model() -> Arc<Model> {
         Arc::clone(&TEST_SLIDING_WINDOW_MODEL)
     }
