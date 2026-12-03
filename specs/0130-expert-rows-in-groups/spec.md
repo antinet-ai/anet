@@ -52,6 +52,7 @@ Out:
 | EXG-6 | On an expert model, the logits after a prompt read in one step SHALL have the same most likely token as after the same prompt read one token at a step, and SHALL differ by no more than they do before this change plus 0.05. |
 | EXG-7 | Dense models and steps of one row SHALL be unchanged: the engine's existing suites pass, and the dense rows of the comparison stay within their spread. |
 | EXG-8 | On the M4 with four threads, anet's first token of the long prompt on LFM2-8B-A1B and on Granite 3B-A800M SHALL arrive no later than the fastest other engine's in the same sitting. |
+| EXG-10 | The weight rows of each expert SHALL be shared out as the dense multiply shares them: cut into the same bands, with a thread taking the next band when it is free, so that one thread that falls behind does not hold the others at the end of every expert layer. |
 | EXG-9 | The software bill of materials SHALL list the runtime source as a patched component with its place in the repository, as it lists the patched bindings. |
 
 ## Verification
@@ -67,16 +68,19 @@ Out:
 | EXG-7 | The `anet-explain` and `anet-engine` suites on macOS arm64 and Linux arm64; the comparison on Qwen3-0.6B. | |
 | EXG-8 | `run-tier1.sh` on LFM2-8B-A1B and Granite 3B-A800M, four engines in turns, 3 rounds, table and chart in `specs/0064-engine-comparison/results/`; the x86-64 floor run goes to `TODO.md`. | |
 | EXG-9 | The `anet-sbom` test extended to the new component. | |
+| EXG-10 | Code read, the kernel test of EXG-4 with three threads, and a prompt read on LFM2-8B-A1B with four threads from a calling thread the system runs slower than the workers, timed with fixed bands and with shared bands. | |
 
 ## Design
 
 **The source.** `engine/patches/llama-cpp-sys-2` is a copy of the package as Cargo unpacked it, added to `[patch.crates-io]` beside the bindings. The first commit holds it unchanged, so every later difference from the pinned release is one `git diff` away. It lives beside the patched bindings and not under a new top-level name because it is the same pinned release with a small change; importing and renaming the runtime as HWC-11 describes is a decision for its own spec.
 
-**The multiply.** In `forward_mul_mat_id` the first thread groups the rows by expert as today, while the others wait. After the barrier every thread works out where each expert's rows start in the work buffer (a running sum of the row counts) and takes its share of the units: a unit is four rows of one expert, or one left-over row. For a unit of four the thread copies the four input rows side by side and converts them with the dense multiply's four-row conversion into the expert's place in the work buffer; a left-over row is converted as before. After a second barrier every thread multiplies its band of weight rows: `gemm` for each unit of four into a small buffer of its own, from which the four rows are copied to their places in the output, and `gemv` for each left-over row, written in place as today.
+**The multiply.** In `forward_mul_mat_id` the first thread groups the rows by expert as today, while the others wait. After the barrier every thread works out where each expert's rows start in the work buffer (a running sum of the row counts) and takes its share of the units: a unit is four rows of one expert, or one left-over row. For a unit of four the thread copies the four input rows side by side and converts them with the dense multiply's four-row conversion into the expert's place in the work buffer; a left-over row is converted as before. After a second barrier the threads multiply. The weight rows of each expert that received rows are cut into the bands `forward_mul_mat` cuts them into (four for each thread, rounded to the kernel's column count), and a thread takes the next band of the next expert from the thread pool's shared counter when it is free. For a band it calls `gemm` for each unit of four into a small buffer of its own, from which the four rows are copied to their places in the output, and `gemv` for each left-over row, written in place as today.
 
 A converted block of four rows takes exactly the room of four converted rows, so the work buffer needs one converted row for each pair of token and expert. Where every expert slot has its own input row this is what the plan already gives. Where one input row serves several experts, the work size the repacked multiply asks for (`work_size` in `repack.cpp`) grows to one converted row for each pair; this is the smaller of the two expert inputs of a model whose inner width is at least its outer width, so the largest work buffer of such a graph does not grow.
 
 The buffers a thread keeps for itself (four input rows and four output bands) are a few hundred kilobytes for each thread at the widths of the models in the comparison, allocated once for the thread's life.
+
+**Why shared bands (EXG-10, added 2026-12-03).** The first build gave every thread one fixed band of every expert, as the runtime did before. A profile of a prompt read on LFM2-8B-A1B then showed the calling thread busy 93% of the time and each worker 39%, spinning at the barrier for the rest: the system ran the calling thread slower, and every expert layer waited for it. The dense multiply does not have this weakness because its threads take chunks as they become free. On a site the engine shares its machine with other software, so a thread that falls behind is the normal case, not the exception.
 
 **Why not convert the groups in each thread.** It needs no second barrier, but every thread would then convert every group, and with many threads on a small model the conversion would cost a third of the multiply.
 
@@ -92,3 +96,4 @@ The buffers a thread keeps for itself (four input rows and four output bands) ar
 | Date | Status | By | Note |
 |---|---|---|---|
 | 2026-12-03 | Approved | Ibrahim Rayamah | Written and approved under the owner's instruction to close the gaps to other engines without further questions; the design choices above were made under that delegation |
+| 2026-12-03 | Approved | Claude | EXG-10 added under the same delegation after a profile of the first build showed worker threads waiting 58% of the time for the calling thread; the work-size wording of EXG-5 corrected to the function the repacked multiply uses |

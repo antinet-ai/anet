@@ -4506,45 +4506,91 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
             }
         }
 
+        // Every thread knows the experts that received rows and where each
+        // one's converted rows start, from the counts alone.
+        thread_local std::vector<int64_t> as_with_rows; // pairs of expert and first row
+        as_with_rows.clear();
+        {
+            int64_t first_row_of_as = 0;
+            for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+                const int64_t cne1 = matrix_row_counts[cur_a];
+                if (cne1 > 0) {
+                    as_with_rows.push_back(cur_a);
+                    as_with_rows.push_back(first_row_of_as);
+                }
+                first_row_of_as += cne1;
+            }
+        }
+        const int64_t n_as_with_rows = (int64_t) as_with_rows.size() / 2;
+
+        // The src0 rows of every expert are cut into the bands forward_mul_mat
+        // cuts them into, and a thread takes the next band of the next expert
+        // when it is free, so a thread that falls behind holds no other up.
+        const bool disable_chunking = ggml_is_numa();
+
+        const int64_t nr0 = ne01;
+
+        int     nth_scaled  = nth * 4;
+        int64_t chunk_size0 = (nr0 + nth_scaled - 1) / nth_scaled;
+        int64_t nchunk0     = (nr0 + chunk_size0 - 1) / chunk_size0;
+
+        const int64_t min_chunk_size = NB_COLS;
+        if (nchunk0 > 0 && (nr0 / nchunk0) < min_chunk_size && nr0 >= min_chunk_size) {
+            nchunk0 = (nr0 + min_chunk_size - 1) / min_chunk_size;
+        }
+
+        int64_t dr0 = (nr0 + nchunk0 - 1) / nchunk0;
+        if (nth == 1 || ((nchunk0 < nth || disable_chunking) && (nr0 + nth - 1) / nth >= min_chunk_size)) {
+            nchunk0 = nth;
+            dr0 = (nr0 + nchunk0 - 1) / nchunk0;
+        }
+
+        const int64_t max_nchunk = (nr0 + min_chunk_size - 1) / min_chunk_size;
+        nchunk0                  = MIN(nchunk0, max_nchunk);
+
+        if (ith == 0) {
+            // Every thread starts at ith, so the first unprocessed chunk is nth.
+            ggml_threadpool_chunk_set(params->threadpool, nth);
+        }
+
         ggml_barrier(params->threadpool);
 
-        int64_t src0_cur_start = (ith * ne01) / nth;
-        int64_t src0_cur_end   = ((ith + 1) * ne01) / nth;
-
-        // Align boundaries to NB_COLS - round up to ensure all data is included
-        src0_cur_start = (src0_cur_start % NB_COLS) ? src0_cur_start + NB_COLS - (src0_cur_start % NB_COLS) : src0_cur_start;
-        src0_cur_end   = (src0_cur_end   % NB_COLS) ? src0_cur_end   + NB_COLS - (src0_cur_end   % NB_COLS) : src0_cur_end;
-        if (src0_cur_end > ne01) {
-            src0_cur_end = ne01;
-        }
-
-        if (src0_cur_start >= src0_cur_end) {
-            return;
-        }
-
-        const int64_t band = src0_cur_end - src0_cur_start; // this thread's src0 rows
-
         // gemm writes its four output rows a fixed distance apart, and the rows
-        // of a group belong to different tokens, so it writes here first.
+        // of a group belong to different tokens, so it writes here first. A
+        // band rounded to NB_COLS at both ends is shorter than dr0 + NB_COLS.
         thread_local std::vector<float> four_rows_out;
-        if (four_rows_out.size() < (size_t) (4 * band)) {
-            four_rows_out.resize(4 * band);
+        if (four_rows_out.size() < (size_t) (4 * (dr0 + NB_COLS))) {
+            four_rows_out.resize(4 * (dr0 + NB_COLS));
         }
 
-        // compute each matrix multiplication in sequence
-        int64_t first_row_of_as = 0;
-        for (int cur_a = 0; cur_a < n_as; ++cur_a) {
-            const int64_t cne1 = matrix_row_counts[cur_a];
+        // The first chunk comes from our thread_id, the rest will get auto-assigned.
+        int64_t current_chunk = ith;
 
-            if (cne1 == 0) {
+        while (current_chunk < n_as_with_rows * nchunk0) {
+            const int64_t cur_a           = as_with_rows[2 * (current_chunk / nchunk0)];
+            const int64_t first_row_of_as = as_with_rows[2 * (current_chunk / nchunk0) + 1];
+            const int64_t ith0            = current_chunk % nchunk0;
+
+            int64_t src0_cur_start = dr0 * ith0;
+            int64_t src0_cur_end   = MIN(src0_cur_start + dr0, nr0);
+
+            // Align boundaries to NB_COLS - round up to ensure all data is included
+            src0_cur_start = (src0_cur_start % NB_COLS) ? src0_cur_start + NB_COLS - (src0_cur_start % NB_COLS) : src0_cur_start;
+            src0_cur_end   = (src0_cur_end   % NB_COLS) ? src0_cur_end   + NB_COLS - (src0_cur_end   % NB_COLS) : src0_cur_end;
+            src0_cur_end   = MIN(src0_cur_end, ne01);
+
+            if (src0_cur_start >= src0_cur_end) {
+                current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
                 continue;
             }
 
+            const int64_t band = src0_cur_end - src0_cur_start;
+
+            const int64_t cne1    = matrix_row_counts[cur_a];
+            const int64_t grouped = cne1 - cne1 % 4;
+
             const auto * src0_cur = (const char *) src0->data + cur_a*nb02;
             const auto * src1_cur = (const char *) wdata + first_row_of_as * nbw1;
-            first_row_of_as += cne1;
-
-            const int64_t grouped = cne1 - cne1 % 4;
 
             for (int64_t ir1 = 0; ir1 < grouped; ir1 += 4) {
                 gemm<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(
@@ -4572,6 +4618,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                     ne00, (float *) ((char *) dst->data + (i1 * nb1 + i2 * nb2)) + src0_cur_start, ne01,
                     src0_cur + src0_cur_start * nb01, src1_cur + ir1 * nbw1, 1, band);
             }
+
+            current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
         }
 #undef MMID_SRC1_ROW
 #undef MMID_MATRIX_ROW
