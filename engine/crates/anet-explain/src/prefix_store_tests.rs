@@ -196,7 +196,7 @@ fn store_prompt_with_its_rewind_point(bench: &mut StoreBench<'_>, index: u64, to
     let owner = format!("owner {index}");
     let tokens = bench.prompt_tokens[..token_count].to_vec();
     let rewind_position = token_count - 1;
-    let mut read = |context: &mut SharedStepContext<'_>, first_position: usize, tokens: &[i32]| {
+    let read = |context: &mut SharedStepContext<'_>, first_position: usize, tokens: &[i32]| {
         context
             .run_step(&[StepEntry {
                 sequence: SEQUENCE,
