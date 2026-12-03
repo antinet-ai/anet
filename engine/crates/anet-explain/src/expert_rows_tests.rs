@@ -1,0 +1,386 @@
+//! The expert multiply over repacked weights (specs/0130, EXG-3 to EXG-6):
+//! rows routed to one expert are multiplied four at a time, and every row
+//! must come out as it does when it is multiplied alone.
+
+use crate::memory::RepackCpu;
+use crate::shared_steps::{LogitsWanted, SharedStepContext, StepEntry};
+use crate::test_utils;
+use anet_gguf::GgmlType;
+use llama_cpp_sys_2 as runtime;
+use std::ffi::{c_void, CStr};
+use std::num::NonZeroU32;
+
+const INPUT_WIDTH: i64 = 512;
+const OUTPUT_WIDTH: i64 = 64;
+const EXPERTS: i64 = 5;
+const EXPERTS_USED: i64 = 2;
+const TOKENS: i64 = 23;
+/// Three bands of weight rows of unequal size, which the multiply aligns to
+/// its kernel's column count.
+const THREADS: i32 = 3;
+const LARGEST_RELATIVE_DIFFERENCE: f32 = 1e-4;
+const REPACK_BUFFER_TYPE_NAME: &str = "CPU_REPACK";
+const STEP_MEMORY_BYTES: usize = 16 << 20;
+
+const WEIGHT_TYPES: [(runtime::ggml_type, GgmlType); 8] = [
+    (runtime::GGML_TYPE_Q4_0, GgmlType::Q4_0),
+    (runtime::GGML_TYPE_Q8_0, GgmlType::Q8_0),
+    (runtime::GGML_TYPE_Q2_K, GgmlType::Q2K),
+    (runtime::GGML_TYPE_Q4_K, GgmlType::Q4K),
+    (runtime::GGML_TYPE_Q5_K, GgmlType::Q5K),
+    (runtime::GGML_TYPE_Q6_K, GgmlType::Q6K),
+    (runtime::GGML_TYPE_IQ4_NL, GgmlType::Iq4Nl),
+    (runtime::GGML_TYPE_MXFP4, GgmlType::Mxfp4),
+];
+
+/// A fixed sequence of numbers between -1 and 1, so a failure repeats.
+struct NumberSource(u64);
+
+impl NumberSource {
+    fn next_number(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        let unit = (self.0 >> 40) as f32 / (1u64 << 24) as f32;
+        unit * 2.0 - 1.0
+    }
+
+    fn numbers(&mut self, count: i64) -> Vec<f32> {
+        (0..count).map(|_| self.next_number()).collect()
+    }
+}
+
+/// The two experts of each token. Expert 0 receives 13 rows (three groups
+/// and one row left over), expert 1 receives 10 (two groups and two left
+/// over), expert 2 receives 3 (no group), expert 3 none and expert 4
+/// receives 20 (five groups).
+fn routed_experts() -> Vec<i32> {
+    (0..TOKENS)
+        .flat_map(|token| {
+            let first = if token < 13 { 0 } else { 1 };
+            let second = if token < 3 { 2 } else { 4 };
+            [first, second]
+        })
+        .collect()
+}
+
+struct CpuBackend(runtime::ggml_backend_t);
+
+impl CpuBackend {
+    fn with_threads(threads: i32) -> CpuBackend {
+        let backend = unsafe { runtime::ggml_backend_cpu_init() };
+        assert!(!backend.is_null(), "the CPU backend starts");
+        unsafe { runtime::ggml_backend_cpu_set_n_threads(backend, threads) };
+        CpuBackend(backend)
+    }
+
+    /// The buffer type whose tensors the CPU backend repacks, where this
+    /// build has one.
+    fn repack_buffer_type(&self) -> Option<runtime::ggml_backend_buffer_type_t> {
+        unsafe {
+            let device = runtime::ggml_backend_get_device(self.0);
+            let registry = runtime::ggml_backend_dev_backend_reg(device);
+            let address = runtime::ggml_backend_reg_get_proc_address(
+                registry,
+                c"ggml_backend_dev_get_extra_bufts".as_ptr(),
+            );
+            if address.is_null() {
+                return None;
+            }
+            let extra_buffer_types: runtime::ggml_backend_dev_get_extra_bufts_t =
+                std::mem::transmute::<*mut c_void, runtime::ggml_backend_dev_get_extra_bufts_t>(
+                    address,
+                );
+            let mut entry = extra_buffer_types.expect("a function address")(device);
+            while !entry.is_null() && !(*entry).is_null() {
+                let name = CStr::from_ptr(runtime::ggml_backend_buft_name(*entry));
+                if name.to_bytes() == REPACK_BUFFER_TYPE_NAME.as_bytes() {
+                    return Some(*entry);
+                }
+                entry = entry.add(1);
+            }
+            None
+        }
+    }
+}
+
+impl Drop for CpuBackend {
+    fn drop(&mut self) {
+        unsafe { runtime::ggml_backend_free(self.0) };
+    }
+}
+
+/// Random weights of every expert, quantized and handed to the repack
+/// buffer, which repacks them as a model load does.
+struct RepackedExperts {
+    context: *mut runtime::ggml_context,
+    buffer: runtime::ggml_backend_buffer_t,
+    tensor: *mut runtime::ggml_tensor,
+}
+
+impl RepackedExperts {
+    /// None where this build has no kernel for `weight_type`.
+    fn of_type(
+        repack_buffer_type: runtime::ggml_backend_buffer_type_t,
+        weight_type: runtime::ggml_type,
+        numbers: &mut NumberSource,
+    ) -> Option<RepackedExperts> {
+        unsafe {
+            let context = runtime::ggml_init(runtime::ggml_init_params {
+                mem_size: runtime::ggml_tensor_overhead() * 2,
+                mem_buffer: std::ptr::null_mut(),
+                no_alloc: true,
+            });
+            assert!(!context.is_null());
+            let tensor = runtime::ggml_new_tensor_3d(
+                context,
+                weight_type,
+                INPUT_WIDTH,
+                OUTPUT_WIDTH,
+                EXPERTS,
+            );
+            let buffer =
+                runtime::ggml_backend_alloc_ctx_tensors_from_buft(context, repack_buffer_type);
+            assert!(!buffer.is_null());
+            let experts = RepackedExperts {
+                context,
+                buffer,
+                tensor,
+            };
+            if (*tensor).extra.is_null() {
+                return None;
+            }
+
+            let rows = OUTPUT_WIDTH * EXPERTS;
+            let plain = numbers.numbers(INPUT_WIDTH * rows);
+            let mut quantized = vec![0u8; runtime::ggml_nbytes(tensor)];
+            let written = runtime::ggml_quantize_chunk(
+                weight_type,
+                plain.as_ptr(),
+                quantized.as_mut_ptr().cast(),
+                0,
+                rows,
+                INPUT_WIDTH,
+                std::ptr::null(),
+            );
+            assert_eq!(written, quantized.len());
+            runtime::ggml_backend_tensor_set(tensor, quantized.as_ptr().cast(), 0, quantized.len());
+            Some(experts)
+        }
+    }
+}
+
+impl Drop for RepackedExperts {
+    fn drop(&mut self) {
+        unsafe {
+            runtime::ggml_backend_buffer_free(self.buffer);
+            runtime::ggml_free(self.context);
+        }
+    }
+}
+
+/// One step of the expert multiply: `input` holds `rows_per_token` rows for
+/// each token and `routed` the experts of each token. The answer holds one
+/// row of `OUTPUT_WIDTH` numbers for each expert slot of each token.
+fn expert_multiply(
+    backend: &CpuBackend,
+    experts: &RepackedExperts,
+    input: &[f32],
+    rows_per_token: i64,
+    routed: &[i32],
+) -> Vec<f32> {
+    let tokens = i64::try_from(routed.len()).expect("a count") / EXPERTS_USED;
+    unsafe {
+        let context = runtime::ggml_init(runtime::ggml_init_params {
+            mem_size: STEP_MEMORY_BYTES,
+            mem_buffer: std::ptr::null_mut(),
+            no_alloc: false,
+        });
+        assert!(!context.is_null());
+        let input_tensor = runtime::ggml_new_tensor_3d(
+            context,
+            runtime::GGML_TYPE_F32,
+            INPUT_WIDTH,
+            rows_per_token,
+            tokens,
+        );
+        std::ptr::copy_nonoverlapping(input.as_ptr(), (*input_tensor).data.cast(), input.len());
+        let routed_tensor =
+            runtime::ggml_new_tensor_2d(context, runtime::GGML_TYPE_I32, EXPERTS_USED, tokens);
+        std::ptr::copy_nonoverlapping(routed.as_ptr(), (*routed_tensor).data.cast(), routed.len());
+
+        let output = runtime::ggml_mul_mat_id(context, experts.tensor, input_tensor, routed_tensor);
+        let graph = runtime::ggml_new_graph(context);
+        runtime::ggml_build_forward_expand(graph, output);
+        let status = runtime::ggml_backend_graph_compute(backend.0, graph);
+        assert_eq!(status, runtime::GGML_STATUS_SUCCESS);
+
+        let count = usize::try_from(OUTPUT_WIDTH * EXPERTS_USED * tokens).expect("a count");
+        let answer = std::slice::from_raw_parts((*output).data.cast::<f32>(), count).to_vec();
+        runtime::ggml_free(context);
+        answer
+    }
+}
+
+/// EXG-4 for one weight type and one input shape: every row of a routed
+/// step against the same row of a step that holds its token alone.
+fn rows_in_a_routed_step_equal_rows_alone(
+    backend: &CpuBackend,
+    experts: &RepackedExperts,
+    rows_per_token: i64,
+    numbers: &mut NumberSource,
+) {
+    let routed = routed_experts();
+    let input = numbers.numbers(INPUT_WIDTH * rows_per_token * TOKENS);
+    let together = expert_multiply(backend, experts, &input, rows_per_token, &routed);
+
+    let input_of_token = usize::try_from(INPUT_WIDTH * rows_per_token).expect("a count");
+    let output_of_token = usize::try_from(OUTPUT_WIDTH * EXPERTS_USED).expect("a count");
+    let row = usize::try_from(OUTPUT_WIDTH).expect("a count");
+    let slots = usize::try_from(EXPERTS_USED).expect("a count");
+    for token in 0..usize::try_from(TOKENS).expect("a count") {
+        let alone = expert_multiply(
+            backend,
+            experts,
+            &input[token * input_of_token..(token + 1) * input_of_token],
+            rows_per_token,
+            &routed[token * slots..(token + 1) * slots],
+        );
+        let in_the_step = &together[token * output_of_token..(token + 1) * output_of_token];
+        for slot in 0..slots {
+            let alone_row = &alone[slot * row..(slot + 1) * row];
+            let step_row = &in_the_step[slot * row..(slot + 1) * row];
+            let largest_value = alone_row.iter().fold(0.0f32, |most, v| most.max(v.abs()));
+            assert!(
+                largest_value > 0.0,
+                "token {token}, slot {slot} is all zero"
+            );
+            let largest_difference = alone_row
+                .iter()
+                .zip(step_row)
+                .map(|(one, other)| (one - other).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                largest_difference <= LARGEST_RELATIVE_DIFFERENCE * largest_value,
+                "token {token}, slot {slot}: the row differs by {largest_difference} \
+                 where its largest value is {largest_value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn grouped_expert_rows_equal_rows_multiplied_alone() {
+    let backend = CpuBackend::with_threads(THREADS);
+    let build = RepackCpu::of_build();
+    let rows = u64::try_from(OUTPUT_WIDTH).expect("a count");
+    let mut numbers = NumberSource(0x9E37_79B9_7F4A_7C15);
+    let mut types_checked = 0;
+
+    for (weight_type, estimator_type) in WEIGHT_TYPES {
+        let name = unsafe { CStr::from_ptr(runtime::ggml_type_name(weight_type)) }
+            .to_string_lossy()
+            .into_owned();
+        let experts = backend.repack_buffer_type().and_then(|buffer_type| {
+            RepackedExperts::of_type(buffer_type, weight_type, &mut numbers)
+        });
+        assert_eq!(
+            experts.is_some(),
+            build.repacks(estimator_type, rows),
+            "{name}: the estimator and the runtime disagree on whether this build repacks it"
+        );
+        let Some(experts) = experts else {
+            println!("{name}: this build has no kernel for it");
+            continue;
+        };
+        // One input row serving every expert slot, as the first expert
+        // layer of a block gets it, and one row for each slot, as the
+        // second does.
+        rows_in_a_routed_step_equal_rows_alone(&backend, &experts, 1, &mut numbers);
+        rows_in_a_routed_step_equal_rows_alone(&backend, &experts, EXPERTS_USED, &mut numbers);
+        println!("{name}: every row of the routed step equals the row alone");
+        types_checked += 1;
+    }
+    println!("{types_checked} repacked weight types checked");
+}
+
+const PROMPT: &str = "The pump house keeps three pumps. Pump one runs by day, pump two runs by \
+    night and pump three stands by for either. A pump that runs hot is stopped and the standby \
+    takes its place until the fitter has looked at it. ";
+const PROMPT_TOKENS: usize = 192;
+/// The two readings differ without any fault: a step of several rows and a
+/// step of one row sum in different orders, and where that moves a token to
+/// another expert the logits move with it. On the 1B expert test model on
+/// macOS arm64 they differed by 1.2004633 before the grouped multiply and by
+/// 1.1973827 with it (specs/0130, EXG-6). A row written to the wrong place
+/// gives a different most likely token and a difference many times larger,
+/// which is what this bound is for.
+const LARGEST_LOGIT_DIFFERENCE: f32 = 2.5;
+
+fn most_likely(logits: &[f32]) -> usize {
+    logits
+        .iter()
+        .enumerate()
+        .max_by(|one, other| one.1.total_cmp(other.1))
+        .map(|(token, _)| token)
+        .expect("logits")
+}
+
+/// EXG-6: the expert layers see groups of four in the one-step reading and
+/// single rows in the other.
+#[test]
+fn an_expert_model_reads_a_prompt_in_one_step_as_it_does_token_by_token() {
+    let model = test_utils::load_test_expert_model();
+    let context_of =
+        || SharedStepContext::new(&model, 1024, NonZeroU32::MIN).expect("the context is made");
+    let tokens = context_of()
+        .tokens_of_text(&PROMPT.repeat(8))
+        .expect("the text is tokenized");
+    assert!(tokens.len() >= PROMPT_TOKENS, "{} tokens", tokens.len());
+    let tokens = &tokens[..PROMPT_TOKENS];
+
+    let mut in_one_step = context_of();
+    let rows = in_one_step
+        .run_step(&[StepEntry {
+            sequence: 0,
+            first_position: 0,
+            tokens,
+            logits: LogitsWanted::AfterLastToken,
+        }])
+        .expect("the prompt is read");
+    let together = in_one_step.logits(rows[0][0]).to_vec();
+    drop(in_one_step);
+
+    let mut token_by_token = context_of();
+    let mut alone = Vec::new();
+    for (position, token) in tokens.iter().enumerate() {
+        let last = position + 1 == tokens.len();
+        let rows = token_by_token
+            .run_step(&[StepEntry {
+                sequence: 0,
+                first_position: u32::try_from(position).expect("a position"),
+                tokens: std::slice::from_ref(token),
+                logits: if last {
+                    LogitsWanted::AfterLastToken
+                } else {
+                    LogitsWanted::None
+                },
+            }])
+            .expect("the token is read");
+        if last {
+            alone = token_by_token.logits(rows[0][0]).to_vec();
+        }
+    }
+
+    let largest_difference = together
+        .iter()
+        .zip(&alone)
+        .map(|(one, other)| (one - other).abs())
+        .fold(0.0f32, f32::max);
+    println!("largest logit difference between the two readings: {largest_difference}");
+    assert_eq!(most_likely(&together), most_likely(&alone));
+    assert!(
+        largest_difference <= LARGEST_LOGIT_DIFFERENCE,
+        "the readings differ by {largest_difference}"
+    );
+}

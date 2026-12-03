@@ -24,6 +24,8 @@ anet is a Rust workspace in [`engine/`](../engine/); its crates are in `engine/c
 
 `engine/patches/llama-cpp-2` is a patched `llama-cpp-2`, kept until upstream releases the fix.
 
+`engine/patches/llama-cpp-sys-2` is the source of the language-model runtime the engine builds, release 0.1.154 of `llama-cpp-sys-2` with the expert multiply of specs/0130; `git log -- engine/patches/llama-cpp-sys-2` shows every change since the unchanged copy.
+
 ## Decision loop and workloads
 
 | Crate | What it does |

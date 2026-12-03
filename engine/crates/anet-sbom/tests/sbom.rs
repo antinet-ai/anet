@@ -286,6 +286,12 @@ fn document_describes_the_engine_its_crates_and_its_bundles() {
         property(patched, "anet:source"),
         Some("patches/llama-cpp-2")
     );
+    let patched_runtime = component(&document, "pkg:cargo/llama-cpp-sys-2@0.1.154");
+    assert!(patched_runtime.get("hashes").is_none(), "{patched_runtime}");
+    assert_eq!(
+        property(patched_runtime, "anet:source"),
+        Some("patches/llama-cpp-sys-2")
+    );
     let trust = component(&document, "pkg:cargo/anet-trust@0.1.0");
     assert_eq!(property(trust, "anet:source"), Some("crates/anet-trust"));
     assert_eq!(property(trust, "anet:workspace-member"), Some("true"));

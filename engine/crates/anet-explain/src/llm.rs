@@ -1231,6 +1231,10 @@ impl<'a> Worker<'a> {
 mod expert_load_tests;
 
 #[cfg(test)]
+#[path = "expert_rows_tests.rs"]
+mod expert_rows_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::CString;

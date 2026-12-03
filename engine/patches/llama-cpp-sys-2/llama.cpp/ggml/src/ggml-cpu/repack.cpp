@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cassert>
 #include <cstdio>  // for GGML_ASSERT
+#include <vector>
 
 #include "repack.h"
 
@@ -4167,7 +4168,10 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                 }
             case GGML_OP_MUL_MAT_ID:
                 {
-                    size = ggml_row_size(PARAM_TYPE, ggml_nelements(op->src[1]));
+                    // one converted row for each pair of token and expert slot,
+                    // as forward_mul_mat_id lays them out
+                    const int64_t n_elements_of_pairs = op->src[1]->ne[0] * op->src[2]->ne[0] * op->src[2]->ne[1];
+                    size = ggml_row_size(PARAM_TYPE, n_elements_of_pairs);
                     size = GGML_PAD(size, sizeof(int64_t)); // + padding for next block.
 
                     const int64_t ne02 = op->src[0]->ne[2]; // n_as, n_expert
@@ -4416,9 +4420,13 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         const int n_ids = ids->ne[0]; // n_expert_used
         const int n_as  = ne02;       // n_expert
 
-        const size_t nbw1 = ggml_row_size(PARAM_TYPE, ne10);
-        const size_t nbw2 = nbw1*ne11;
-        const size_t nbw3 = nbw2*ne12;
+        const int64_t n_tokens = ids->ne[1];
+
+        // One converted row for every pair of token and expert slot. The rows
+        // of one expert lie together, so four of them can be one interleaved
+        // block for gemm; a block of four takes the room of four single rows.
+        const size_t nbw1      = ggml_row_size(PARAM_TYPE, ne10);
+        const size_t nbw_pairs = nbw1 * n_ids * n_tokens;
 
         struct mmid_row_mapping {
             int32_t i1;
@@ -4426,34 +4434,27 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         };
 
         GGML_ASSERT(params->wsize >=
-                (GGML_PAD(nbw3, sizeof(int64_t)) +
+                (GGML_PAD(nbw_pairs, sizeof(int64_t)) +
                  n_as*(ne12 + 1)*sizeof(mmid_row_mapping))
                 );
 
-        auto * wdata          = (char *)params->wdata;
-        auto * wdata_src1_end = (char *)wdata + GGML_PAD(nbw3, sizeof(int64_t));
+        auto * wdata           = (char *)params->wdata;
+        auto * wdata_pairs_end = (char *)wdata + GGML_PAD(nbw_pairs, sizeof(int64_t));
 
         // total of [n_as][ne12 + 1] elements of type mmid_row_mapping (2*int32_t = int64_t)
-        auto * matrix_row_counts = (int64_t *) (wdata_src1_end);                                        // [n_as]
+        auto * matrix_row_counts = (int64_t *) (wdata_pairs_end);                                       // [n_as]
         struct mmid_row_mapping * matrix_rows = (struct mmid_row_mapping *) (matrix_row_counts + n_as); // [n_as][ne12]
 
-        // src1: float32 => param type
-        for (int64_t i12 = 0; i12 < ne12; ++i12) {
-            for (int64_t i11 = ith; i11 < ne11; i11 += nth) {
-                from_float((float *)((char *) src1->data + i12 * nb12 + i11 * nb11),
-                           (void *)               (wdata + i12 * nbw2 + i11 * nbw1),
-                           ne10);
-            }
-        }
-
 #define MMID_MATRIX_ROW(row_id, i1) matrix_rows[(row_id) * ne12 + (i1)]
+#define MMID_SRC1_ROW(mapping) \
+    ((const float *) ((const char *) src1->data + (mapping).i2 * nb12 + ((mapping).i1 % ne11) * nb11))
 
         if (ith == 0) {
             // initialize matrix_row_counts
             memset(matrix_row_counts, 0, n_as * sizeof(int64_t));
 
             // group rows by src0 matrix
-            for (int32_t iid1 = 0; iid1 < ids->ne[1]; ++iid1) {
+            for (int32_t iid1 = 0; iid1 < n_tokens; ++iid1) {
                 for (int32_t id = 0; id < n_ids; ++id) {
                     const int32_t i02 =
                         *(const int32_t *) ((const char *) ids->data + iid1 * ids->nb[1] + id * ids->nb[0]);
@@ -4468,7 +4469,70 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 
         ggml_barrier(params->threadpool);
 
+        // src1: float32 => param type, each row into its expert's place. A unit
+        // is four rows of one expert converted together, or one row left over;
+        // the threads take the units in turn.
+        {
+            thread_local std::vector<float> four_rows_side_by_side;
+            if (four_rows_side_by_side.size() < (size_t) (4 * ne10)) {
+                four_rows_side_by_side.resize(4 * ne10);
+            }
+
+            int64_t unit            = 0;
+            int64_t first_row_of_as = 0;
+            for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+                const int64_t cne1    = matrix_row_counts[cur_a];
+                const int64_t grouped = cne1 - cne1 % 4;
+
+                for (int64_t ir1 = 0; ir1 < grouped; ir1 += 4, ++unit) {
+                    if (unit % nth != ith) {
+                        continue;
+                    }
+                    for (int64_t k = 0; k < 4; ++k) {
+                        memcpy(four_rows_side_by_side.data() + k * ne10,
+                               MMID_SRC1_ROW(MMID_MATRIX_ROW(cur_a, ir1 + k)), ne10 * sizeof(float));
+                    }
+                    ggml_quantize_mat_t<INTER_SIZE, PARAM_TYPE>(four_rows_side_by_side.data(),
+                                                                (void *) (wdata + (first_row_of_as + ir1) * nbw1), 4, ne10);
+                }
+                for (int64_t ir1 = grouped; ir1 < cne1; ++ir1, ++unit) {
+                    if (unit % nth != ith) {
+                        continue;
+                    }
+                    from_float(MMID_SRC1_ROW(MMID_MATRIX_ROW(cur_a, ir1)),
+                               (void *) (wdata + (first_row_of_as + ir1) * nbw1), ne10);
+                }
+                first_row_of_as += cne1;
+            }
+        }
+
+        ggml_barrier(params->threadpool);
+
+        int64_t src0_cur_start = (ith * ne01) / nth;
+        int64_t src0_cur_end   = ((ith + 1) * ne01) / nth;
+
+        // Align boundaries to NB_COLS - round up to ensure all data is included
+        src0_cur_start = (src0_cur_start % NB_COLS) ? src0_cur_start + NB_COLS - (src0_cur_start % NB_COLS) : src0_cur_start;
+        src0_cur_end   = (src0_cur_end   % NB_COLS) ? src0_cur_end   + NB_COLS - (src0_cur_end   % NB_COLS) : src0_cur_end;
+        if (src0_cur_end > ne01) {
+            src0_cur_end = ne01;
+        }
+
+        if (src0_cur_start >= src0_cur_end) {
+            return;
+        }
+
+        const int64_t band = src0_cur_end - src0_cur_start; // this thread's src0 rows
+
+        // gemm writes its four output rows a fixed distance apart, and the rows
+        // of a group belong to different tokens, so it writes here first.
+        thread_local std::vector<float> four_rows_out;
+        if (four_rows_out.size() < (size_t) (4 * band)) {
+            four_rows_out.resize(4 * band);
+        }
+
         // compute each matrix multiplication in sequence
+        int64_t first_row_of_as = 0;
         for (int cur_a = 0; cur_a < n_as; ++cur_a) {
             const int64_t cne1 = matrix_row_counts[cur_a];
 
@@ -4477,42 +4541,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
             }
 
             const auto * src0_cur = (const char *) src0->data + cur_a*nb02;
+            const auto * src1_cur = (const char *) wdata + first_row_of_as * nbw1;
+            first_row_of_as += cne1;
 
-            //const int64_t nr0 = ne01; // src0 rows
-            const int64_t nr1 = cne1; // src1 rows
+            const int64_t grouped = cne1 - cne1 % 4;
 
-            int64_t src0_cur_start = (ith * ne01) / nth;
-            int64_t src0_cur_end   = ((ith + 1) * ne01) / nth;
+            for (int64_t ir1 = 0; ir1 < grouped; ir1 += 4) {
+                gemm<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(
+                    ne00, four_rows_out.data(), band,
+                    src0_cur + src0_cur_start * nb01, src1_cur + ir1 * nbw1, 4, band);
 
-            // Align boundaries to NB_COLS - round up to ensure all data is included
-            src0_cur_start = (src0_cur_start % NB_COLS) ? src0_cur_start + NB_COLS - (src0_cur_start % NB_COLS) : src0_cur_start;
-            src0_cur_end   = (src0_cur_end   % NB_COLS) ? src0_cur_end   + NB_COLS - (src0_cur_end   % NB_COLS) : src0_cur_end;
-            if (src0_cur_end > ne01) {
-                src0_cur_end = ne01;
+                for (int64_t k = 0; k < 4; ++k) {
+                    const struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1 + k);
+
+                    const int64_t i1 = row_mapping.i1; // selected expert index
+                    const int64_t i2 = row_mapping.i2; // row
+
+                    memcpy((float *) ((char *) dst->data + (i1 * nb1 + i2 * nb2)) + src0_cur_start,
+                           four_rows_out.data() + k * band, band * sizeof(float));
+                }
             }
 
-            if (src0_cur_start >= src0_cur_end) {
-                return;
-            }
+            for (int64_t ir1 = grouped; ir1 < cne1; ir1++) {
+                const struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1);
 
-            for (int ir1 = 0; ir1 < nr1; ir1++) {
-                struct mmid_row_mapping row_mapping = MMID_MATRIX_ROW(cur_a, ir1);
-
-                const int id = row_mapping.i1;  // selected expert index
-
-                const int64_t i11 = id % ne11;
-                const int64_t i12 = row_mapping.i2;  // row index in src1
-
-                const int64_t i1 = id;               // selected expert index
-                const int64_t i2 = i12;              // row
-
-                const auto * src1_col = (const char *) wdata + (i11 * nbw1 + i12 * nbw2);
+                const int64_t i1 = row_mapping.i1; // selected expert index
+                const int64_t i2 = row_mapping.i2; // row
 
                 gemv<BLOC_TYPE, INTER_SIZE, NB_COLS, PARAM_TYPE>(
                     ne00, (float *) ((char *) dst->data + (i1 * nb1 + i2 * nb2)) + src0_cur_start, ne01,
-                    src0_cur + src0_cur_start * nb01, src1_col, 1, src0_cur_end - src0_cur_start);
+                    src0_cur + src0_cur_start * nb01, src1_cur + ir1 * nbw1, 1, band);
             }
         }
+#undef MMID_SRC1_ROW
 #undef MMID_MATRIX_ROW
     }
 
