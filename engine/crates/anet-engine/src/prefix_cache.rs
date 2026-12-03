@@ -49,11 +49,17 @@ struct Entry<K> {
     handle: u64,
     bytes: u64,
     last_used: u64,
+    /// A position before the entry's end that the runtime can also
+    /// continue the state from (specs/0129, RPR-2).
+    rewind_position: Option<usize>,
 }
 
 #[derive(Debug)]
 pub struct PrefixCache<K> {
     entries: Vec<Entry<K>>,
+    /// Bytes the runtime holds for rewind points whose sequences have not
+    /// ended, counted against the limit like a stored state (RPR-4).
+    pending_bytes: u64,
     byte_limit: u64,
     entry_limit: usize,
     continuation: Continuation,
@@ -80,6 +86,7 @@ impl<K: PartialEq> PrefixCache<K> {
     pub fn new(byte_limit: u64, entry_limit: u32, continuation: Continuation) -> Self {
         Self {
             entries: Vec::new(),
+            pending_bytes: 0,
             byte_limit,
             entry_limit: entry_limit as usize,
             continuation,
@@ -88,8 +95,14 @@ impl<K: PartialEq> PrefixCache<K> {
         }
     }
 
+    /// The bytes charged for the stored states, their rewind points and
+    /// the rewind points still pending.
     pub fn held_bytes(&self) -> u64 {
-        self.entries.iter().map(|entry| entry.bytes).sum()
+        self.entries
+            .iter()
+            .map(|entry| entry.bytes)
+            .sum::<u64>()
+            .saturating_add(self.pending_bytes)
     }
 
     pub fn entry_count(&self) -> usize {
@@ -125,18 +138,47 @@ impl<K: PartialEq> PrefixCache<K> {
             .iter()
             .enumerate()
             .filter(|(_, entry)| entry.owner == owner)
-            .map(|(index, entry)| (index, common_prefix(&entry.keys, keys)))
-            .filter(|(index, positions)| {
-                let entry_positions = self.entries[*index].keys.len();
-                match self.continuation {
-                    Continuation::AtAnyPosition => is_worth_restoring(*positions, entry_positions),
-                    Continuation::AtItsEndOnly => {
-                        *positions == entry_positions
-                            && *positions >= FEWEST_POSITIONS_WORTH_RESTORING
+            .filter_map(|(index, entry)| {
+                let equal_positions = common_prefix(&entry.keys, keys);
+                let positions = match self.continuation {
+                    Continuation::AtAnyPosition => {
+                        is_worth_restoring(equal_positions, entry.keys.len())
+                            .then_some(equal_positions)
                     }
-                }
+                    Continuation::AtItsEndOnly => {
+                        Self::end_or_rewind_position(entry, equal_positions, keys.len())
+                    }
+                }?;
+                Some((index, positions))
             })
             .max_by_key(|(_, positions)| *positions)
+    }
+
+    /// Where a prompt of `prompt_positions` positions, equal to `entry`
+    /// in its first `equal_positions`, can start from an entry that
+    /// continues at its end or at its rewind position only. The prompt's
+    /// last position is always read, so an entry that is the whole prompt
+    /// serves it from its rewind position where it has one (specs/0129,
+    /// RPR-3).
+    fn end_or_rewind_position(
+        entry: &Entry<K>,
+        equal_positions: usize,
+        prompt_positions: usize,
+    ) -> Option<usize> {
+        let entry_positions = entry.keys.len();
+        let rewind_position = entry.rewind_position.filter(|rewind_position| {
+            *rewind_position <= equal_positions && *rewind_position < prompt_positions
+        });
+        let end_position = (equal_positions == entry_positions).then_some(entry_positions);
+        let position = match (end_position, rewind_position) {
+            (Some(end_position), Some(rewind_position)) if end_position >= prompt_positions => {
+                rewind_position
+            }
+            (Some(end_position), _) => end_position,
+            (None, Some(rewind_position)) => rewind_position,
+            (None, None) => return None,
+        };
+        (position >= FEWEST_POSITIONS_WORTH_RESTORING).then_some(position)
     }
 
     /// The position at which the state of a sequence reading `keys` is
@@ -174,9 +216,25 @@ impl<K: PartialEq> PrefixCache<K> {
     /// one principal cannot push another's out while it has entries of its
     /// own (PCH-10).
     pub fn store(&mut self, owner: &str, keys: Vec<K>, bytes: u64) -> Option<Storing> {
+        self.store_with_rewind_point(owner, keys, bytes, None)
+    }
+
+    /// As [`Self::store`], for a state the runtime can also continue from
+    /// `rewind_position`, a position before its end; `bytes` counts the
+    /// rewind point too (specs/0129, RPR-2 and RPR-4).
+    pub fn store_with_rewind_point(
+        &mut self,
+        owner: &str,
+        keys: Vec<K>,
+        bytes: u64,
+        rewind_position: Option<u32>,
+    ) -> Option<Storing> {
         if keys.is_empty() || self.entry_limit == 0 || bytes > self.byte_limit {
             return None;
         }
+        let rewind_position = rewind_position
+            .map(|position| position as usize)
+            .filter(|position| *position < keys.len());
         let already_stored = self.entries.iter().any(|entry| {
             entry.owner == owner
                 && common_prefix(&entry.keys, &keys) == keys.len()
@@ -200,17 +258,7 @@ impl<K: PartialEq> PrefixCache<K> {
         while self.entries.len() >= self.entry_limit
             || self.held_bytes().saturating_add(bytes) > self.byte_limit
         {
-            let least_recently_used_of = |entries: &[Entry<K>], only_owner: Option<&str>| {
-                entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| only_owner.is_none_or(|owner| entry.owner == owner))
-                    .min_by_key(|(_, entry)| entry.last_used)
-                    .map(|(index, _)| index)
-            };
-            let replaced_index = least_recently_used_of(&self.entries, Some(owner))
-                .or_else(|| least_recently_used_of(&self.entries, None))?;
-            dropped.push(self.entries.remove(replaced_index).handle);
+            dropped.push(self.drop_least_recently_used(owner)?);
         }
         self.uses += 1;
         let handle = self.next_handle;
@@ -221,8 +269,48 @@ impl<K: PartialEq> PrefixCache<K> {
             handle,
             bytes,
             last_used: self.uses,
+            rewind_position,
         });
         Some(Storing { handle, dropped })
+    }
+
+    /// Drops the least recently used entry, one of `owner`'s own where it
+    /// has any (PCH-10), and returns its handle.
+    fn drop_least_recently_used(&mut self, owner: &str) -> Option<u64> {
+        let least_recently_used_of = |entries: &[Entry<K>], only_owner: Option<&str>| {
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| only_owner.is_none_or(|owner| entry.owner == owner))
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(index, _)| index)
+        };
+        let dropped_index = least_recently_used_of(&self.entries, Some(owner))
+            .or_else(|| least_recently_used_of(&self.entries, None))?;
+        Some(self.entries.remove(dropped_index).handle)
+    }
+
+    /// Counts `bytes` that the runtime is about to hold for a rewind
+    /// point of `owner`'s running request, and returns the handles of the
+    /// states to drop first so that they fit. `None`, with nothing
+    /// counted, when the store keeps nothing or cannot make the room
+    /// (specs/0129, RPR-4).
+    pub fn hold_pending(&mut self, owner: &str, bytes: u64) -> Option<Vec<u64>> {
+        if self.entry_limit == 0 || bytes > self.byte_limit.saturating_sub(self.pending_bytes) {
+            return None;
+        }
+        let mut dropped = Vec::new();
+        while self.held_bytes().saturating_add(bytes) > self.byte_limit {
+            dropped.push(self.drop_least_recently_used(owner)?);
+        }
+        self.pending_bytes += bytes;
+        Some(dropped)
+    }
+
+    /// Takes back what [`Self::hold_pending`] counted, when the rewind
+    /// point is dropped or becomes part of a stored state's bytes.
+    pub fn release_pending(&mut self, bytes: u64) {
+        self.pending_bytes = self.pending_bytes.saturating_sub(bytes);
     }
 
     /// Forgets the entry under `handle`, whose state the runtime could not
@@ -244,6 +332,10 @@ impl<K: PartialEq> PrefixCache<K> {
         dropped
     }
 }
+
+#[cfg(test)]
+#[path = "prefix_cache_rewind_tests.rs"]
+mod rewind_tests;
 
 #[cfg(test)]
 mod tests {

@@ -90,6 +90,51 @@ fn store_checkpoint_on_the_way(
     Ok((checkpoint, tokens[tokens_before..].to_vec()))
 }
 
+/// Saves the request's rewind point at its position, where that position
+/// lies at the start of `tokens` or inside them, reading the tokens before
+/// it in a step of their own first (specs/0129, RPR-2). Returns the
+/// position and the tokens left for the shared step.
+fn save_rewind_point_on_the_way(
+    context: &mut SharedStepContext<'_>,
+    prefix_store: &mut PrefixStore,
+    request: &mut ActiveRequest,
+    request_id: RequestId,
+    sequence: u32,
+    first_position: u32,
+    tokens: Vec<i32>,
+) -> Result<(u32, Vec<i32>), SharedStepError> {
+    let Some(rewind_point_at) = request.rewind_point_at else {
+        return Ok((first_position, tokens));
+    };
+    let end_position = first_position + tokens.len() as u32;
+    if rewind_point_at >= end_position {
+        return Ok((first_position, tokens));
+    }
+    request.rewind_point_at = None;
+    // A position inside a medium was passed without a text position to
+    // stop at.
+    if rewind_point_at < first_position {
+        return Ok((first_position, tokens));
+    }
+    let tokens_before = (rewind_point_at - first_position) as usize;
+    if tokens_before > 0 {
+        context.run_step(&[StepEntry {
+            sequence,
+            first_position,
+            tokens: &tokens[..tokens_before],
+            logits: LogitsWanted::None,
+        }])?;
+    }
+    prefix_store.save_rewind_point(
+        request_id,
+        &request.owner,
+        rewind_point_at,
+        context,
+        sequence,
+    )?;
+    Ok((rewind_point_at, tokens[tokens_before..].to_vec()))
+}
+
 impl EngineThread<'_> {
     /// Plans and runs one step. Returns whether there was anything to do.
     pub(crate) fn step(&mut self) -> bool {
@@ -266,6 +311,15 @@ impl EngineThread<'_> {
                                 request,
                                 entry.sequence,
                                 entry.first_position,
+                                piece_tokens,
+                            )?;
+                            let (first_position, piece_tokens) = save_rewind_point_on_the_way(
+                                &mut self.context,
+                                &mut self.prefix_store,
+                                request,
+                                entry.request,
+                                entry.sequence,
+                                first_position,
                                 piece_tokens,
                             )?;
                             entries.push(RunEntry {

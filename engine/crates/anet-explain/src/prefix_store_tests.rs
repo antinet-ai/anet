@@ -1,6 +1,7 @@
 //! The prefix store's memory on the test model (specs/0128, PSA-1 to
 //! PSA-6): what it holds and keeps spare, counted as allocated, stays
-//! within its byte limit.
+//! within its byte limit. The rewind points of a recurrent model are
+//! counted the same way (specs/0129, RPR-4 and RPR-5).
 
 use super::*;
 use crate::engine_request::PositionKey;
@@ -185,4 +186,135 @@ fn a_refused_state_returns_its_buffer_to_the_spares() {
     assert_eq!(bench.store.entry_count(), 1);
     assert_eq!(bench.store.held_bytes(), held_before);
     assert_eq!(bench.store.spare_bytes(), first_bytes);
+}
+
+/// As `store_prompt`, the way a request does it on a model that keeps
+/// rewind points: the rewind point is saved one position before the
+/// prompt's end and kept with the state.
+fn store_prompt_with_its_rewind_point(bench: &mut StoreBench<'_>, index: u64, token_count: usize) {
+    let request = RequestId(index);
+    let owner = format!("owner {index}");
+    let tokens = bench.prompt_tokens[..token_count].to_vec();
+    let rewind_position = token_count - 1;
+    let mut read = |context: &mut SharedStepContext<'_>, first_position: usize, tokens: &[i32]| {
+        context
+            .run_step(&[StepEntry {
+                sequence: SEQUENCE,
+                first_position: first_position as u32,
+                tokens,
+                logits: LogitsWanted::None,
+            }])
+            .expect("the tokens are read");
+    };
+    read(&mut bench.context, 0, &tokens[..rewind_position]);
+    bench
+        .store
+        .save_rewind_point(
+            request,
+            &owner,
+            rewind_position as u32,
+            &bench.context,
+            SEQUENCE,
+        )
+        .expect("the rewind point is saved");
+    read(
+        &mut bench.context,
+        rewind_position,
+        &tokens[rewind_position..],
+    );
+    let keys = tokens.iter().copied().map(PositionKey::Token).collect();
+    bench
+        .store
+        .store_ended(request, &owner, keys, &bench.context, SEQUENCE)
+        .expect("the state is stored");
+    bench
+        .context
+        .remove_from(SEQUENCE, 0)
+        .expect("the sequence is emptied");
+}
+
+/// RPR-4: rewind points are charged at what their buffers hold, pending
+/// or stored, and the store stays within its limit with them.
+#[test]
+fn rewind_points_are_counted_within_the_limit() {
+    let model = test_utils::load_test_recurrent_model();
+    let mut bench = StoreBench::new(&model, STORE_LIMIT_BYTES, STORED_PREFIXES);
+    assert_eq!(bench.store.rewind_position_for(100), Some(99));
+    let token_counts = SHRINKING_TOKEN_COUNTS
+        .iter()
+        .chain(&GROWING_TOKEN_COUNTS)
+        .copied();
+    for (index, token_count) in token_counts.enumerate() {
+        store_prompt_with_its_rewind_point(&mut bench, index as u64, token_count);
+        assert_eq!(
+            bench.store.charged_bytes(),
+            bench.store.held_bytes(),
+            "after storing {token_count} tokens (store {index})"
+        );
+        bench.assert_within_limit(
+            STORE_LIMIT_BYTES,
+            &format!("storing {token_count} tokens (store {index})"),
+        );
+        assert_eq!(bench.store.rewind_points.len(), bench.store.entry_count());
+    }
+    assert!(bench.store.entry_count() > 1);
+}
+
+/// RPR-5: the rewind point of a request whose state is not stored leaves
+/// the count, and one stored leaves with its state.
+#[test]
+fn a_rewind_point_leaves_with_its_request_or_its_state() {
+    let model = test_utils::load_test_recurrent_model();
+    let mut bench = StoreBench::new(&model, STORE_LIMIT_BYTES, 1);
+    let cancelled = RequestId(7);
+    let tokens = bench.prompt_tokens[..120].to_vec();
+    bench
+        .context
+        .run_step(&[StepEntry {
+            sequence: SEQUENCE,
+            first_position: 0,
+            tokens: &tokens,
+            logits: LogitsWanted::None,
+        }])
+        .expect("the tokens are read");
+    bench
+        .store
+        .save_rewind_point(cancelled, "owner", 120, &bench.context, SEQUENCE)
+        .expect("the rewind point is saved");
+    let pending_bytes = bench.store.held_bytes();
+    assert!(pending_bytes > 0, "the model has nothing a cut cannot keep");
+    assert_eq!(bench.store.charged_bytes(), pending_bytes);
+
+    bench.store.drop_pending_rewind_point(cancelled);
+    assert_eq!(bench.store.held_bytes(), 0);
+    assert_eq!(bench.store.charged_bytes(), 0);
+    bench
+        .context
+        .remove_from(SEQUENCE, 0)
+        .expect("the sequence is emptied");
+
+    // One entry at most: the second state pushes the first out, and the
+    // first's rewind point goes with it.
+    store_prompt_with_its_rewind_point(&mut bench, 0, 100);
+    store_prompt_with_its_rewind_point(&mut bench, 1, 140);
+    assert_eq!(bench.store.entry_count(), 1);
+    assert_eq!(bench.store.rewind_points.len(), 1);
+    assert_eq!(bench.store.charged_bytes(), bench.store.held_bytes());
+
+    bench.store.forget_owner("owner 1");
+    assert_eq!(bench.store.held_bytes(), 0);
+    assert_eq!(bench.store.charged_bytes(), 0);
+}
+
+/// RPR-2 and RPR-6: only a model with recurrent layers keeps rewind
+/// points.
+#[test]
+fn models_without_recurrent_layers_keep_no_rewind_points() {
+    let dense = test_utils::load_test_model();
+    let dense_store = PrefixStore::new(&dense, STORE_LIMIT_BYTES, 1).expect("the store");
+    assert_eq!(dense_store.rewind_position_for(100), None);
+
+    let window = test_utils::load_test_sliding_window_model();
+    let window_store = PrefixStore::new(&window, STORE_LIMIT_BYTES, 1).expect("the store");
+    assert_eq!(window_store.rewind_position_for(100), None);
 }

@@ -338,6 +338,20 @@ pub mod test_utils {
         )
     });
 
+    /// The language model with recurrent layers named by
+    /// `ANET_TEST_RECURRENT_MODEL` (specs/0129), loaded once per test
+    /// binary.
+    static TEST_RECURRENT_MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+        load_model_named_by(
+            "ANET_TEST_RECURRENT_MODEL",
+            "a language model with recurrent layers",
+        )
+    });
+
+    pub fn load_test_recurrent_model() -> Arc<Model> {
+        Arc::clone(&TEST_RECURRENT_MODEL)
+    }
+
     pub fn load_test_sliding_window_model() -> Arc<Model> {
         Arc::clone(&TEST_SLIDING_WINDOW_MODEL)
     }

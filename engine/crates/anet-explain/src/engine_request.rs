@@ -59,6 +59,10 @@ pub(crate) struct ActiveRequest {
     /// their end: a later request with the same system prompt and history
     /// starts there (specs/0077, EFM-11).
     pub(crate) shared_head_end: Option<u32>,
+    /// The position at which the part of the sequence's state that
+    /// cannot be cut is saved on the way through the prompt, for a model
+    /// that keeps rewind points (specs/0129, RPR-2).
+    pub(crate) rewind_point_at: Option<u32>,
     prompt: TokenizerChunks,
     /// The answer's tokens already decoded into the sequence. A suspended
     /// request reads them again after its prompt.
@@ -110,6 +114,7 @@ impl ActiveRequest {
             cached_positions: None,
             checkpoint_at: None,
             shared_head_end,
+            rewind_point_at: None,
             prompt,
             history,
             answer_tokens_left: answer_token_limit,

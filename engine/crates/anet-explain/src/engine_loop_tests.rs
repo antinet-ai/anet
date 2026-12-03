@@ -472,5 +472,8 @@ mod timing_tests;
 #[path = "engine_window_tests.rs"]
 mod window_tests;
 
+#[path = "engine_rewind_tests.rs"]
+mod rewind_tests;
+
 #[path = "engine_store_tests.rs"]
 mod store_tests;

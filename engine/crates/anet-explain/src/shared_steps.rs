@@ -287,8 +287,34 @@ impl<'model> SharedStepContext<'model> {
         Ok(())
     }
 
-    /// Puts a state `save_sequence` gave into `sequence`, replacing what
-    /// it holds.
+    /// The bytes `save_rewind_point_into` would copy for `sequence`.
+    pub fn rewind_point_bytes(&self, sequence: u32) -> Result<u64, SharedStepError> {
+        let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        let bytes = self
+            .ctx
+            .state_seq_get_size_ext(sequence, LmStateSeqFlags::PARTIAL_ONLY);
+        Ok(bytes as u64)
+    }
+
+    /// Copies out of the context the part of what `sequence` holds that
+    /// cannot be cut at a position: the recurrent state, or the cells of
+    /// the sliding-window layers (specs/0129, RPR-2). Put back over a
+    /// later state of the same sequence with [`Self::restore_sequence`],
+    /// it lets the sequence be cut after the position it was saved at.
+    pub fn save_rewind_point_into(
+        &self,
+        sequence: u32,
+        state: &mut SeqState,
+    ) -> Result<(), SharedStepError> {
+        let sequence = i32::try_from(sequence).map_err(|_| SharedStepError::PositionOutOfRange)?;
+        self.ctx
+            .state_seq_get_into(sequence, LmStateSeqFlags::PARTIAL_ONLY, state)?;
+        Ok(())
+    }
+
+    /// Puts a state `save_sequence` or `save_rewind_point_into` gave into
+    /// `sequence`. A whole state replaces what the sequence holds; a
+    /// rewind point replaces only the part it holds.
     pub fn restore_sequence(
         &mut self,
         state: &SeqState,

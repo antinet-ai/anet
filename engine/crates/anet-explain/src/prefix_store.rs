@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use anet_engine::{Continuation, PrefixCache};
+use anet_engine::{Continuation, PrefixCache, RequestId};
 use anet_lm::context::session::SeqState;
 use tracing::info;
 
@@ -16,9 +16,27 @@ use crate::errors::{InitWorkerError, SharedStepError};
 use crate::llm::Model;
 use crate::shared_steps::SharedStepContext;
 
+/// The part of a sequence's state that cannot be cut at a position, saved
+/// when the sequence held `positions` positions (specs/0129, RPR-2).
+struct RewindPoint {
+    positions: u32,
+    state: SeqState,
+    /// What the index counts for it.
+    charged_bytes: u64,
+}
+
 pub(crate) struct PrefixStore {
     index: PrefixCache<PositionKey>,
     states: HashMap<u64, SeqState>,
+    /// The rewind point of a stored state, under the state's handle.
+    rewind_points: HashMap<u64, RewindPoint>,
+    /// The rewind points of requests whose sequences have not ended.
+    pending_rewind_points: HashMap<RequestId, RewindPoint>,
+    /// Whether a request's rewind point is saved on its way through the
+    /// prompt: on a model with recurrent layers. A sliding-window model
+    /// keeps none, because its states do not come back exactly
+    /// (specs/0129, RPR-2).
+    keeps_rewind_points: bool,
     /// Wiped buffers of states that left the store, kept for the next
     /// store instead of handed back to the allocator, within the store's
     /// byte limit beside what it holds (specs/0077, EFM-13; specs/0128,
@@ -48,10 +66,13 @@ impl PrefixStore {
             None
         };
         // The runtime keeps, in a sequence's state, only the window before
-        // its end for sliding-window layers, so such a model continues a
-        // stored state at its end and nowhere else (PCH-5).
+        // its end for sliding-window layers, and a recurrent layer's state
+        // cannot be cut, so such a model continues a stored state at its
+        // end and nowhere else (PCH-5; specs/0129, RPR-1).
         let shape = model.shape();
-        let continuation = if (0..shape.n_layer).any(|layer| shape.is_swa(layer)) {
+        let has_window_layers = (0..shape.n_layer).any(|layer| shape.is_swa(layer));
+        let has_recurrent_layers = (0..shape.n_layer).any(|layer| shape.is_recurrent(layer));
+        let continuation = if has_window_layers || has_recurrent_layers {
             Continuation::AtItsEndOnly
         } else {
             Continuation::AtAnyPosition
@@ -59,6 +80,9 @@ impl PrefixStore {
         Ok(Self {
             index: PrefixCache::new(byte_limit, entry_limit, continuation),
             states: HashMap::new(),
+            rewind_points: HashMap::new(),
+            pending_rewind_points: HashMap::new(),
+            keeps_rewind_points: keeps_anything && has_recurrent_layers && !has_window_layers,
             spare_buffers: Vec::new(),
             byte_limit: if keeps_anything { byte_limit } else { 0 },
             stores_shared_heads: keeps_anything && continuation == Continuation::AtItsEndOnly,
@@ -70,13 +94,85 @@ impl PrefixStore {
         self.stores_shared_heads
     }
 
-    /// The bytes the buffers of the stored states hold allocated
-    /// (specs/0128, PSA-6).
+    /// The bytes the buffers of the stored states and of every rewind
+    /// point hold allocated (specs/0128, PSA-6; specs/0129, RPR-4).
     pub(crate) fn held_bytes(&self) -> u64 {
-        self.states
+        let state_bytes: u64 = self
+            .states
             .values()
             .map(|state| state.capacity() as u64)
-            .sum()
+            .sum();
+        let rewind_point_bytes: u64 = self
+            .rewind_points
+            .values()
+            .chain(self.pending_rewind_points.values())
+            .map(|rewind_point| rewind_point.state.capacity() as u64)
+            .sum();
+        state_bytes + rewind_point_bytes
+    }
+
+    /// The position at which a request with a prompt of
+    /// `prompt_positions` positions saves its rewind point: one before
+    /// the prompt's end, so the same prompt sent again reads its last
+    /// position only (RPR-2).
+    pub(crate) fn rewind_position_for(&self, prompt_positions: u32) -> Option<u32> {
+        if !self.keeps_rewind_points {
+            return None;
+        }
+        prompt_positions
+            .checked_sub(1)
+            .filter(|position| *position > 0)
+    }
+
+    /// Saves the rewind point of `request`, whose `sequence` holds
+    /// `positions` positions, where the store has room for it. It is
+    /// counted from here on (RPR-4) and waits for the request's sequence
+    /// to end.
+    pub(crate) fn save_rewind_point(
+        &mut self,
+        request: RequestId,
+        owner: &str,
+        positions: u32,
+        context: &SharedStepContext<'_>,
+        sequence: u32,
+    ) -> Result<(), SharedStepError> {
+        if !self.keeps_rewind_points {
+            return Ok(());
+        }
+        self.drop_pending_rewind_point(request);
+        let bytes = context.rewind_point_bytes(sequence)?;
+        if bytes == 0 {
+            return Ok(());
+        }
+        let Some(dropped) = self.index.hold_pending(owner, bytes) else {
+            return Ok(());
+        };
+        for handle in dropped {
+            self.release(handle);
+        }
+        self.free_spares_beyond_the_limit();
+        let mut state = SeqState::empty();
+        if let Err(error) = context.save_rewind_point_into(sequence, &mut state) {
+            self.index.release_pending(bytes);
+            return Err(error);
+        }
+        self.pending_rewind_points.insert(
+            request,
+            RewindPoint {
+                positions,
+                state,
+                charged_bytes: bytes,
+            },
+        );
+        Ok(())
+    }
+
+    /// Drops the rewind point of a request whose state is not stored
+    /// (RPR-5). Its buffer is wiped as it is freed.
+    pub(crate) fn drop_pending_rewind_point(&mut self, request: RequestId) {
+        if let Some(rewind_point) = self.pending_rewind_points.remove(&request) {
+            self.index.release_pending(rewind_point.charged_bytes);
+        }
     }
 
     /// The bytes the index is charged for what it keeps.
@@ -124,9 +220,24 @@ impl PrefixStore {
         }
         let Some(state) = self.states.get(&prefix.handle) else {
             self.index.forget(prefix.handle);
+            self.rewind_points.remove(&prefix.handle);
             return Ok(0);
         };
-        if let Err(error) = context.restore_sequence(state, sequence) {
+        // Put over the whole state, the rewind point makes its position
+        // the last the uncuttable part holds, so the cut below is accepted
+        // (specs/0129, RPR-3).
+        let rewind_point = self
+            .rewind_points
+            .get(&prefix.handle)
+            .filter(|rewind_point| {
+                positions < prefix.entry_positions && rewind_point.positions == positions
+            });
+        let restored = context.restore_sequence(state, sequence).and_then(|()| {
+            rewind_point.map_or(Ok(()), |rewind_point| {
+                context.restore_sequence(&rewind_point.state, sequence)
+            })
+        });
+        if let Err(error) = restored {
             info!(
                 sequence,
                 %error,
@@ -170,15 +281,55 @@ impl PrefixStore {
         context: &SharedStepContext<'_>,
         sequence: u32,
     ) -> Result<(), SharedStepError> {
+        self.store_state(owner, keys, context, sequence, None)
+    }
+
+    /// As [`Self::store`], for the sequence `request` leaves: its rewind
+    /// point, where it saved one before the end of `keys`, is kept with
+    /// the state (specs/0129, RPR-2).
+    pub(crate) fn store_ended(
+        &mut self,
+        request: RequestId,
+        owner: &str,
+        keys: Vec<PositionKey>,
+        context: &SharedStepContext<'_>,
+        sequence: u32,
+    ) -> Result<(), SharedStepError> {
+        let rewind_point = self
+            .pending_rewind_points
+            .remove(&request)
+            .inspect(|rewind_point| self.index.release_pending(rewind_point.charged_bytes))
+            .filter(|rewind_point| (rewind_point.positions as usize) < keys.len());
+        self.store_state(owner, keys, context, sequence, rewind_point)
+    }
+
+    fn store_state(
+        &mut self,
+        owner: &str,
+        keys: Vec<PositionKey>,
+        context: &SharedStepContext<'_>,
+        sequence: u32,
+        rewind_point: Option<RewindPoint>,
+    ) -> Result<(), SharedStepError> {
         if keys.is_empty() {
             return Ok(());
         }
         let bytes = context.sequence_state_bytes(sequence)?;
         let reused_spare = self.take_spare_for(bytes);
-        let charged_bytes = reused_spare
+        let state_bytes = reused_spare
             .as_ref()
             .map_or(bytes, |state| state.capacity() as u64);
-        let Some(storing) = self.index.store(owner, keys, charged_bytes) else {
+        let charged_bytes = state_bytes
+            + rewind_point
+                .as_ref()
+                .map_or(0, |rewind_point| rewind_point.charged_bytes);
+        let rewind_position = rewind_point
+            .as_ref()
+            .map(|rewind_point| rewind_point.positions);
+        let Some(storing) =
+            self.index
+                .store_with_rewind_point(owner, keys, charged_bytes, rewind_position)
+        else {
             if let Some(state) = reused_spare {
                 self.keep_spare(state);
             }
@@ -192,6 +343,9 @@ impl PrefixStore {
         match context.save_sequence_into(sequence, &mut state) {
             Ok(()) => {
                 self.states.insert(storing.handle, state);
+                if let Some(rewind_point) = rewind_point {
+                    self.rewind_points.insert(storing.handle, rewind_point);
+                }
                 Ok(())
             }
             Err(error) => {
@@ -220,7 +374,9 @@ impl PrefixStore {
     }
 
     /// Takes a stored state out and keeps its buffer, wiped, as a spare.
+    /// Its rewind point is freed, wiped (RPR-5).
     fn release(&mut self, handle: u64) {
+        self.rewind_points.remove(&handle);
         if let Some(state) = self.states.remove(&handle) {
             self.keep_spare(state);
         }
